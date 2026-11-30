@@ -49,11 +49,19 @@ DB_TIMEOUT = 5.0
 @contextlib.contextmanager
 def _read_only(settings):
     """The database opened `mode=ro`, as /healthz does: no tool can write,
-    migrate (db.init), or create the file."""
+    migrate (db.init), or create the file.
+
+    Every tool passes the settings it loaded, so this is also where a busy
+    read of the declarations stored on /ops is caught: load_settings
+    waits out a poll's write lock, then falls back to env-only
+    declarations, and an answer built on those would quietly drop declared
+    links, capacities, and VLAN filters. The assistant gets "busy" instead."""
     path = Path(settings.db_path)
     if not path.is_file():
         raise ToolError("patchbay has no database yet: start the poller "
                         "and wait for its first poll")
+    if not settings.declarations_readable:
+        raise ToolError(db.BUSY_TEXT)
     conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True,
                            timeout=DB_TIMEOUT)
     conn.row_factory = sqlite3.Row
