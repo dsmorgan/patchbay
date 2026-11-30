@@ -801,6 +801,10 @@ def test_stage3_tools_return_no_secret(clean_env, demo_db):
     # an IPAM that gives deep links: /drift links each address into it, the
     # tool doesn't (IPAM_URL is a setting's value)
     clean_env.setenv("IPAM_URL", "https://ipam-user:ipam-pass-2b7e@ipam.example.net/api")
+    # the routed page names the virtualization box after VSPHERE_HOST once
+    # a hypervisor is vSphere's; the tool names only the platform
+    clean_env.setenv("VSPHERE_HOST", "vcsa-9d41.example.net")
+    clean_env.setenv("VSPHERE_USER", "vsphere-user-5e0b")
     conn = sqlite3.connect(demo_db)
     conn.row_factory = sqlite3.Row
     session = auth.session_secret(load_settings())
@@ -812,10 +816,12 @@ def test_stage3_tools_return_no_secret(clean_env, demo_db):
                  (db.now(), json.dumps({"secret": "raw-payload-8e71"})))
     conn.execute("UPDATE ipam_addresses SET ipam_id = 7, ipam_subnet_id = 3, "
                  "ipam_section_id = 1")
+    conn.execute("UPDATE devices SET source = 'vsphere' WHERE role = 'hypervisor'")
     transport_url = conn.execute("SELECT url FROM alert_transports").fetchone()[0]
     conn.commit()
     conn.close()
     hidden = [*SECRETS.values(), "nms-pass-3c9d", "ipam-pass-2b7e", "ipam.example.net",
+              "vcsa-9d41", "vsphere-user-5e0b",
               session.decode(), transport_url, "stored-setting-6a2f",
               "raw-payload-8e71", "pbkdf2$", redaction]
 
@@ -823,6 +829,7 @@ def test_stage3_tools_return_no_secret(clean_env, demo_db):
     outputs = []
     with TestClient(web.app) as c:
         assert "ipam.example.net" in c.get("/drift").text   # the page links out
+        assert "vcsa-9d41" in c.get("/routed").text         # and names the box
         calls = [*STAGE3_CALLS,
                  *[("device", {"name": n, "show_all": True})
                    for n in _demo_devices(demo_db)]]
