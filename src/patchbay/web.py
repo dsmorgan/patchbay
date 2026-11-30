@@ -2282,6 +2282,7 @@ def ops_poll(source: str | None = None):
             raise HTTPException(503, BUSY_TEXT, headers={"Retry-After": "5"})
         claimed = True
         poll_started = db.now()   # see db.last_poll_started
+        complete = not source   # a full poll, until something fails
         heartbeat.enter_context(db.lease_heartbeat(settings.db_path, owner))
         for name, collector in sorted(collectors.items()):
             started = time.monotonic()
@@ -2298,12 +2299,18 @@ def ops_poll(source: str | None = None):
                                     ok=False, mode=poll_mode(collector, settings))
                 conn.commit()
                 lines.append(f"[fail] {name}: {hide_userinfo(str(e))}")
+                complete = False
         try:
             lines.append(f"[ok]   normalize: {normalize(conn, settings.aliases, settings.unmanaged, settings.links, settings.vlan_filters, prune_declared=settings.declarations_readable)}")
             conn.commit()
         except Exception as e:
             conn.rollback()
             lines.append(f"[fail] normalize: {e}")
+            complete = False
+        # only a complete, failure-free poll moves the recorded start; a
+        # partial or failed one carries the previous start forward
+        if not complete:
+            poll_started = None
         # the alert lifecycle (ADR-0003), same place the poller runs it
         notes = []
         try:

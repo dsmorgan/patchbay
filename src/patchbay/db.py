@@ -729,9 +729,15 @@ def save_last_poll(conn: sqlite3.Connection, lines: list[str],
                    started: float | None = None) -> None:
     """The most recent poll's per-source results. /ops renders these so a
     headless deployment's overnight failures are visible without a shell.
-    `started` is when the poll began: every row the poll refreshed has a
-    last_seen at or after it (see last_poll_started)."""
+
+    `started` is when the poll began, passed only for a complete poll:
+    every configured collector ran and succeeded, so every row a live
+    source still reports has a last_seen at or after it. Any other poll
+    passes None and the previous record's start carries forward (see
+    last_poll_started)."""
     record: dict[str, Any] = {"ts": now(), "lines": lines}
+    if started is None:
+        started = _last_poll_field(conn, "started")
     if started is not None:
         record["started"] = started
     set_state(conn, "last_poll", json.dumps(record))
@@ -757,11 +763,14 @@ def last_poll_ts(conn: sqlite3.Connection) -> float | None:
 
 
 def last_poll_started(conn: sqlite3.Connection) -> float | None:
-    """When the last poll began (epoch seconds), or None when its record
-    doesn't say (a poll by a version before this field). A row whose
-    last_seen is older than this, the last poll didn't see again. The
-    finish time can't answer that: a poll takes time, so rows it refreshed
-    early are older than its finish."""
+    """The start of the last complete, failure-free poll (epoch seconds):
+    a full poll, not one source, in which every configured collector and
+    the closing normalize succeeded. None until such a poll has run on a
+    version that records it. A row whose last_seen is older than this, no
+    source has reported since. A partial or failed poll never moves it: a
+    source that didn't run would leave all of its rows looking stale. The
+    finish time can't answer this either: a poll takes time, so rows it
+    refreshed early are older than its finish."""
     return _last_poll_field(conn, "started")
 
 
