@@ -129,8 +129,10 @@ bundle path) in any OIDC deployment.
 
 patchbay can answer an AI assistant's questions over the
 [Model Context Protocol](https://modelcontextprotocol.io) (MCP): where a
-MAC address or host is, which alerts are open and since when, and how fresh
-the data is. The tools are read-only: they open the database read-only and
+MAC address or host is, what state a device and its ports are in, how the
+network is cabled and routed, where IPAM and the network disagree, which
+alerts are open and since when, and how fresh the data is. The tools are
+read-only: they open the database read-only and
 can't change settings, silences, or devices.
 [ADR-0004](adr/0004-mcp-server.md) records the design.
 
@@ -195,6 +197,13 @@ claude mcp add patchbay -e PATCHBAY_DB=/path/to/demo.db -- patchbay mcp
 | `freshness` | When the last poll finished, and each source's age |
 | `find(query)` | Where a MAC address (any common format), IP address, hostname, or alias is: the device, the port the normalizer placed it on, every switch port that learned the MAC, the cables at it, its IPAM record, and whether the topology and routed maps draw it. An endpoint that may be placed where the MAC no longer is carries `stale`, and a MAC-table entry on a down or mirror port carries `residue`, because neither says where the MAC is now |
 | `alerts(history, since_hours, limit)` | Open alerts with severity, first seen, and whether the engine holds them; silenced alerts apart; with `history`, the engine's events from the last `since_hours` (default 24, up to 2,160), newest first and at most `limit` (default 50, up to 200). `history_truncated` says when the window holds more |
+| `device(name, show_all, port)` | One device as its page shows it: status and last-seen time, then each port's oper and admin status, speed, rates, VLANs, the cables at it, and the endpoints on it; also its links, VPN tunnels, guest VMs, and wireless clients. `name` can be an alias. Like the page, it lists idle logical ports only with `show_all`. Each port lists 10 endpoints unless you name it with `port` |
+| `links(slow_only, hosts)` | The topology map's edges: both ends, who reported each, speed, utilization now and over 24 hours, and VLANs. `slow_only` keeps the edges at or below 100M; `hosts` adds wired hosts, which the map also hides by default |
+| `drift` | Where IPAM and the network disagree: live addresses IPAM lacks, documented fixed addresses nothing observes, and hostname or MAC conflicts |
+| `routed` | The routed view: each network with its subnets, routers, gateways, and hosts; default routes and their gateways; VPN tunnels; multi-homed hosts; and the hypervisor and AP boxes |
+
+Long lists stop at a limit and the answer sets `truncated`. Counts, such
+as a port's `endpoint_count`, stay exact.
 
 Hostnames and descriptions come from the network itself, such as DHCP and
 LLDP, so a hostile device can name itself with text aimed at the assistant.
