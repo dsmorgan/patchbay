@@ -85,10 +85,11 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
     `kind` (mac, ip, or name), `found`, and lists: `devices` (devices the
     query names or whose interface it matches), `endpoints` (where the
     normalizer placed each matching MAC, and `stale` when the last poll
-    didn't see it again), `mac_table` (every switch port
-    that learned one, with the device at the far end when the port carries
-    a cable, which makes it a transit port rather than the host's own, and
-    `residue` naming why an entry on a down or mirror port is no sighting),
+    didn't see it again or its switch now learns it only elsewhere),
+    `mac_table` (every switch port that learned one, with the device at
+    the far end when the port carries a cable, which makes it a transit
+    port rather than the host's own, and `residue` naming why an entry on
+    a down or mirror port is no sighting),
     `links` (cables at a matched device), `ipam` (IPAM records), `maps`
     (the labels each map draws for it), and `notes` (why something isn't
     drawn, where the model says)."""
@@ -241,6 +242,21 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
                         # the subject's own cable is its port, not transit
                         "toward": (None if far in names else far),
                         "residue": residue.get((r["device"], r["interface"]))})
+    # the switch a MAC is placed on now learns it only on other ports: the
+    # placement is outdated even when another source (ARP, DHCP) keeps its
+    # last_seen fresh. Placement skips a port with a cable, so a move onto
+    # one rewrites nothing until the row ages out.
+    learned: dict[str, set[tuple[str, str]]] = {}
+    for f in fdb:
+        if not f["residue"]:
+            learned.setdefault(canon_mac(f["mac"]), set()).add(
+                (f["device"], f["interface"]))
+    for e in out["endpoints"]:
+        here = learned.get(canon_mac(e["mac"]), set())
+        if (e["interface"] and e["interface"] != "?"
+                and any(d == e["device"] for d, _ in here)
+                and (e["device"], e["interface"]) not in here):
+            e["stale"] = True
     out["mac_table"] = _capped(fdb, out)
     out["devices"] = _capped(sorted(dev_hits.values(), key=lambda d: d["name"]), out)
 
@@ -281,10 +297,11 @@ def _notes(out: dict) -> list[str]:
         notes.append("Only IPAM records it. IPAM names and fills in hosts but "
                      "never places one: no source has observed it on the network.")
     if any(e["stale"] for e in out["endpoints"]):
-        notes.append("Endpoints with stale set weren't seen by the last poll, "
-                     "so their placement may be outdated: patchbay keeps a "
-                     f"placement up to {ENDPOINT_TTL // 86400} days after its "
-                     "last_seen. mac_table lists where switches learn the MAC now.")
+        notes.append("Endpoints with stale set may be placed where the MAC "
+                     "no longer is: the last poll didn't see them again, or the "
+                     "switch now learns the MAC only on other ports. patchbay "
+                     f"keeps a placement up to {ENDPOINT_TTL // 86400} days after "
+                     "its last_seen. mac_table lists where switches learn the MAC now.")
     if len(live) < len(out["mac_table"]):
         notes.append("MAC-table rows with residue set are no sighting, and the "
                      "normalizer ignores them. port_down: the port is down, so "

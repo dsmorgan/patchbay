@@ -128,8 +128,9 @@ class EndpointHit(BaseModel):
     source: str
     last_seen: str | None
     stale: bool | None = Field(
-        description="The last poll didn't see it again, so the placement may "
-                    "be outdated; null when patchbay can't tell yet")
+        description="The placement may be outdated: the last poll didn't see "
+                    "it again, or the switch now learns the MAC only on other "
+                    "ports. Null when patchbay can't tell yet")
 
 
 class MacTableHit(BaseModel):
@@ -191,9 +192,9 @@ def find(query: str) -> FindResult:
     a bare 12-hex-digit string reads as a MAC. The answer gives the device
     it names, where the normalizer placed it, every switch port that
     learned its MAC, the cables at it, its IPAM record, and which maps
-    draw it. An endpoint with stale set wasn't seen by the last poll, and
-    a MAC-table row with residue set is on a down or mirror port: neither
-    says where the MAC is now."""
+    draw it. An endpoint with stale set may be placed where the MAC no
+    longer is, and a MAC-table row with residue set is on a down or mirror
+    port: neither says where the MAC is now."""
     # a bad argument is an error, as the SDK answers a limit out of range;
     # an empty answer would read as "nothing on the network matches"
     if not (query or "").strip():
