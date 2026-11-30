@@ -8,6 +8,9 @@ put.
 
 ## [Unreleased]
 
+### Added
+- Four more MCP tools let an assistant answer "what state is this device in" and "how is the network wired" directly, instead of piecing it together from alerts. `device` gives a device's status and last-seen time, and each port's oper status, speed, VLANs, the cables at it, and the endpoints on it, plus its tunnels and guest VMs; it accepts an alias. `links` lists the topology map's edges with speed, who reported each, and 24-hour peak, optionally only the slow ones. `drift` lists where IPAM and the network disagree, and `routed` gives each network's routers, gateways, and hosts, the default routes, and VPN tunnels. Each tool reads the same data as its page. (#155)
+
 ### Changed
 - The MCP `alerts` tool's history is now a window: with `history`, it returns the events from the last 24 hours, at most 50, newest first. Set `since_hours` (up to 2,160, the 90 days the history keeps) and `limit` (up to 200) to widen it. `history_truncated` says when the window held more events than the limit. Before, it returned the newest 200 events whatever their age, which could reach back weeks and crowd the assistant's context. The **Alerts** → **History** tab is unchanged. (#155)
 
