@@ -33,9 +33,11 @@ def _rpc(method, params=None, id_=1):
     return msg
 
 
-# every tool, in registration order
+# every tool, in registration order; config_diff joins them only with
+# PATCHBAY_MCP_CONFIG_DIFFS=on
 TOOL_NAMES = ["freshness", "find", "alerts", "device", "links", "drift",
-              "routed"]
+              "routed", "config_changes"]
+DIFF_TOOL_NAMES = [*TOOL_NAMES, "config_diff"]
 
 INIT = _rpc("initialize", {"protocolVersion": PROTO, "capabilities": {},
                            "clientInfo": {"name": "pytest", "version": "0"}})
@@ -58,6 +60,16 @@ def demo_db(clean_env, tmp_path):
 def mcp_client(clean_env, demo_db):
     """A web client with the app's lifespan running and the token set."""
     clean_env.setenv("PATCHBAY_MCP_TOKEN", TOKEN)
+    from patchbay import web
+    with TestClient(web.app, follow_redirects=False) as c:
+        yield c
+
+
+@pytest.fixture()
+def diffs_client(clean_env, demo_db):
+    """mcp_client with PATCHBAY_MCP_CONFIG_DIFFS=on: config_diff registered."""
+    clean_env.setenv("PATCHBAY_MCP_TOKEN", TOKEN)
+    clean_env.setenv("PATCHBAY_MCP_CONFIG_DIFFS", "on")
     from patchbay import web
     with TestClient(web.app, follow_redirects=False) as c:
         yield c
@@ -829,7 +841,8 @@ def test_routed_caps_the_boxes(mcp_client, demo_db):
     assert len(out["aps"]) == 50 and out["truncated"]
 
 ALL_CALLS = [("freshness", {}), ("find", {"query": "nas1"}), ("alerts", {}),
-             *STAGE3_CALLS]
+             *STAGE3_CALLS,
+             ("config_changes", {}), ("config_diff", {"device": "fw1", "revision": "2"})]
 
 
 @pytest.mark.parametrize("name,args", ALL_CALLS)
@@ -842,6 +855,7 @@ def test_a_busy_declarations_read_says_retry(clean_env, demo_db, monkeypatch,
     # real; only its 10 s wait shrinks.
     from mcp.server.mcpserver.exceptions import ToolError
 
+    clean_env.setenv("PATCHBAY_MCP_CONFIG_DIFFS", "on")
     holder = sqlite3.connect(demo_db)
     holder.execute("BEGIN EXCLUSIVE")
     real = sqlite3.connect
@@ -1024,3 +1038,401 @@ def test_text_without_detail_fails_closed():
     assert text_without_detail("snapshot-failed", "reworded: /srv/x") == (
         "snapshot-failed (error detail on the /alerts page)")
     assert text_without_detail("transport-failing", None) is None
+
+
+# --- config_changes and config_diff (ADR-0004 stage 4) --------------------------
+
+def _tools(c) -> list[str]:
+    r = c.post("/mcp", headers=HEADERS, json=_rpc("tools/list"))
+    return [t["name"] for t in r.json()["result"]["tools"]]
+
+
+def test_config_diff_is_absent_unless_enabled(mcp_client):
+    assert _tools(mcp_client) == TOOL_NAMES and "config_diff" not in TOOL_NAMES
+    r = mcp_client.post("/mcp", headers=HEADERS, json=_rpc(
+        "tools/call", {"name": "config_diff",
+                       "arguments": {"device": "fw1", "revision": "2"}}))
+    assert "config_diff" not in r.text or r.json()["result"]["isError"]
+    out = _call(mcp_client, "config_changes")
+    assert out["config_diff"] is False
+    assert "PATCHBAY_MCP_CONFIG_DIFFS=on" in out["diffs"]
+    # the function refuses too, should anything call it unregistered
+    from mcp.server.mcpserver.exceptions import ToolError
+    with pytest.raises(ToolError, match="PATCHBAY_MCP_CONFIG_DIFFS"):
+        mcp_server.config_diff("fw1", "2")
+
+
+@pytest.mark.parametrize("value", ["off", "", "maybe"])
+def test_config_diff_needs_an_explicit_on(clean_env, demo_db, value):
+    clean_env.setenv("PATCHBAY_MCP_TOKEN", TOKEN)
+    clean_env.setenv("PATCHBAY_MCP_CONFIG_DIFFS", value)
+    from patchbay import web
+    with TestClient(web.app) as c:
+        assert _tools(c) == TOOL_NAMES
+    if value == "maybe":
+        assert any("PATCHBAY_MCP_CONFIG_DIFFS" in w
+                   for w in load_settings(read_db=False).parse_warnings)
+
+
+def test_config_diff_is_registered_when_on(diffs_client):
+    r = diffs_client.post("/mcp", headers=HEADERS, json=_rpc("tools/list"))
+    tools = {t["name"]: t for t in r.json()["result"]["tools"]}
+    assert list(tools) == DIFF_TOOL_NAMES
+    assert tools["config_diff"]["annotations"]["readOnlyHint"] is True
+    assert "never carries a whole file" in tools["config_diff"]["description"]
+    out = _call(diffs_client, "config_changes")
+    assert out["config_diff"] is True and "config_diff(device, revision)" in out["diffs"]
+
+
+def test_ops_says_whether_config_diffs_are_on(diffs_client, clean_env):
+    assert "PATCHBAY_MCP_CONFIG_DIFFS" in diffs_client.get("/ops").text
+    assert "config_diff returns scrubbed diffs" in diffs_client.get("/ops").text
+
+
+def test_stdio_registers_config_diff_only_when_on(clean_env, demo_db):
+    from mcp import Client, StdioServerParameters
+
+    clean_env.setenv("PATCHBAY_MCP_CONFIG_DIFFS", "on")
+    params = StdioServerParameters(command=sys.executable, args=["-m", "patchbay", "mcp"],
+                                   env=dict(os.environ))
+
+    async def run():
+        async with Client(params) as client:
+            names = [t.name for t in (await client.list_tools()).tools]
+            r = await client.call_tool("config_diff", {"device": "fw1", "revision": "2"})
+            return names, r.structured_content
+
+    names, out = asyncio.run(run())
+    assert names == DIFF_TOOL_NAMES
+    assert out["found"] and out["lines_added"] == 1
+
+
+def test_in_process_server_follows_the_setting(clean_env, demo_db):
+    assert [t.name for t in asyncio.run(mcp_server.build_server().list_tools())] \
+        == TOOL_NAMES
+    clean_env.setenv("PATCHBAY_MCP_CONFIG_DIFFS", "on")
+    assert [t.name for t in asyncio.run(mcp_server.build_server().list_tools())] \
+        == DIFF_TOOL_NAMES
+
+
+def test_config_changes_match_the_configs_page(mcp_client):
+    out = _call(mcp_client, "config_changes")
+    assert out["oxidized"] == "off" and out["unread"] == [] and not out["truncated"]
+    assert [(n["device"], n["source"], n["changes"]) for n in out["nodes"]] == [
+        ("fw1", "patchbay", 2)]
+    new, base = out["changes"]
+    assert (new["revision"], new["previous"], new["lines_added"],
+            new["lines_removed"]) == ("2", "1", 1, 0)
+    assert new["message"] == "demo: publish vm-web1 on 443"
+    # the first capture is a baseline: no previous revision, nothing counted
+    assert (base["previous"], base["lines_added"]) == (None, None)
+    # the page lists the same revisions, and links the same pair
+    page = html.unescape(mcp_client.get("/configs").text)
+    assert "/configs/fw1?v=2&prev=1#cfg" in page and "/configs/fw1?v=1#cfg" in page
+    # metadata only: no config text in the answer
+    r = mcp_client.post("/mcp", headers=HEADERS, json=_rpc(
+        "tools/call", {"name": "config_changes", "arguments": {}}))
+    assert "<rule>" not in r.text and "vm-web1:443" not in r.text.replace(
+        "demo: publish vm-web1 on 443", "")
+
+
+def test_config_changes_window_and_device(mcp_client):
+    # the demo's baseline is three days old, its change two hours
+    out = _call(mcp_client, "config_changes", {"since_hours": 24})
+    assert [c["revision"] for c in out["changes"]] == ["2"] and out["total"] == 1
+    assert out["nodes"][0]["changes"] == 1
+    out = _call(mcp_client, "config_changes", {"device": "FW1"})
+    assert out["device_found"] and out["total"] == 2
+    out = _call(mcp_client, "config_changes", {"device": "core1"})
+    assert out["device_found"] is False and out["changes"] == [] and out["nodes"] == []
+    assert _call(mcp_client, "config_changes")["device_found"] is None
+
+
+@pytest.mark.parametrize("args", [{"since_hours": 0}, {"since_hours": 24 * 366},
+                                  {"since_hours": "yesterday"}])
+def test_config_changes_bounds_its_window(mcp_client, args):
+    r = mcp_client.post("/mcp", headers=HEADERS, json=_rpc(
+        "tools/call", {"name": "config_changes", "arguments": args}))
+    assert r.json()["result"]["isError"], args
+
+
+def test_config_changes_caps_and_counts_exactly(mcp_client, demo_db):
+    _seed(demo_db, *[(
+        "INSERT INTO config_revisions (device, fetched_at, sha, message, author, text) "
+        "VALUES ('fw2', ?, ?, ?, NULL, ?)",
+        (db.now() - 3600 - i, f"sha{i}", f"rule {i}",
+         "<opnsense>\n" + "".join(f"  <rule>{j}</rule>\n" for j in range(60 - i))
+         + "</opnsense>\n")) for i in range(60)])
+    out = _call(mcp_client, "config_changes")
+    assert out["total"] == 62 and len(out["changes"]) == mcp_server.CHANGES_LIMIT
+    assert out["truncated"]
+    fw2 = next(n for n in out["nodes"] if n["device"] == "fw2")
+    assert fw2["changes"] == 60
+    assert all(c["lines_added"] == 1 and c["lines_removed"] == 0
+               for c in out["changes"] if c["device"] == "fw2" and c["previous"])
+
+
+def test_config_diff_is_the_pages_diff_scrubbed(diffs_client):
+    out = _call(diffs_client, "config_diff", {"device": "fw1", "revision": "2"})
+    assert out["found"] and out["source"] == "patchbay" and out["previous"] == "1"
+    assert out["withheld"] is None and not out["truncated"]
+    page = html.unescape(diffs_client.get("/configs/fw1?v=2&prev=1").text)
+    for ln in out["diff"]:
+        assert ln in page, ln
+    assert "+    <rule><descr>wan to vm-web1:443</descr></rule>" in out["diff"]
+    assert out["diff_line_count"] == len(out["diff"])
+    gone = _call(diffs_client, "config_diff", {"device": "fw1", "revision": "99"})
+    assert gone["device_found"] and not gone["found"] and gone["diff"] == []
+    nobody = _call(diffs_client, "config_diff", {"device": "core1", "revision": "2"})
+    assert not nobody["device_found"] and not nobody["found"]
+
+
+def test_config_diff_never_returns_a_first_revision(diffs_client):
+    out = _call(diffs_client, "config_diff", {"device": "fw1", "revision": "1"})
+    assert out["found"] and out["withheld"] == "baseline"
+    assert out["diff"] == [] and out["lines_added"] is None
+    assert "lan to any" not in json.dumps(out)
+
+
+def _revisions(path, device, *texts, start=None):
+    """Store each text as a revision of `device`, oldest first, as raw as a
+    collector bug would leave it: no capture-time redaction."""
+    start = db.now() - 3600 if start is None else start
+    _seed(path, *[(
+        "INSERT INTO config_revisions (device, fetched_at, sha, message, author, text) "
+        "VALUES (?, ?, ?, ?, 'test', ?)",
+        (device, start + i, hashlib.sha256(t.encode()).hexdigest(), f"rev {i}", t))
+        for i, t in enumerate(texts)])
+
+
+def _ids(path, device) -> list[str]:
+    c = sqlite3.connect(path)
+    ids = [str(r[0]) for r in c.execute(
+        "SELECT id FROM config_revisions WHERE device = ? ORDER BY id", (device,))]
+    c.close()
+    return ids
+
+
+def test_config_diff_stays_within_its_cap(diffs_client, demo_db):
+    body = [f"interface ge-0/0/{i}\n description port {i}\n" for i in range(500)]
+    big_old = "".join(body)
+    # 300 interfaces get a new line each: a big change, not most of the file
+    big_new = "".join(b + (" mtu 9000\n" if i % 5 < 3 else "") for i, b in enumerate(body))
+    one_line = "<opnsense>" + "<rule>allow</rule>" * 2000 + "</opnsense>"
+    long_line = "hostname small\nntp 192.0.2.5\n" * 5 + one_line + "\n"
+    _revisions(demo_db, "fw-big", big_old, big_new, "hostname small\nntp 192.0.2.5\n",
+               one_line, one_line.replace("allow", "block", 1),
+               long_line, long_line.replace("allow", "block", 1))
+    first, big, small, line1, line2, long1, long2 = _ids(demo_db, "fw-big")
+    out = _call(diffs_client, "config_diff", {"device": "fw-big", "revision": big})
+    assert out["lines_added"] == 300 and out["lines_removed"] == 0
+    assert out["withheld"] is None and out["truncated"]
+    assert len(out["diff"]) == mcp_server.DIFF_LINE_LIMIT < out["diff_line_count"]
+    assert all(len(ln) <= mcp_server.DIFF_LINE_CHARS + 1 for ln in out["diff"])
+    # a first capture of a big file shows nothing of it
+    out = _call(diffs_client, "config_diff", {"device": "fw-big", "revision": first})
+    assert out["withheld"] == "baseline" and out["diff"] == []
+    # most of the old file removed, or most of the new one added: a rewrite
+    out = _call(diffs_client, "config_diff", {"device": "fw-big", "revision": small})
+    assert out["withheld"] == "rewrite" and out["diff"] == []
+    assert out["lines_removed"] == 1300 and out["lines_added"] == 2
+    for rev in (line1, line2, long1):
+        out = _call(diffs_client, "config_diff", {"device": "fw-big", "revision": rev})
+        assert out["withheld"] == "rewrite" and "<rule>" not in json.dumps(out), rev
+    # a one-line config is the whole file; a long line in a longer one is cut
+    out = _call(diffs_client, "config_diff", {"device": "fw-big", "revision": long2})
+    assert out["withheld"] is None and out["truncated"]
+    assert (out["lines_added"], out["lines_removed"]) == (1, 1)
+    assert max(len(ln) for ln in out["diff"]) == mcp_server.DIFF_LINE_CHARS + 1
+    assert len(json.dumps(out)) < 20 * mcp_server.DIFF_LINE_CHARS * 10
+
+
+# secrets a stored revision and an Oxidized version may carry, each in a
+# line the change touches and in context the diff shows
+HELD_SECRETS = ["held-pw-6d1f", "held-psk-4a7c", "held-comm-93be", "heldkey0c51",
+                "held-pw2-8e2a", "held-psk2-1d90", "held-comm2-5f63", "heldkey2b7e",
+                "held-pw3-77aa"]
+OX_SECRETS = ["oxhash-2c8e", "oxpw-5b19", "oxcomm-77d0", "oxpsk-e3a2", "oxkey9a4d",
+              "oxhash2-41c6", "oxpw2-0e7b", "oxcomm2-cc15", "oxpsk2-9f80", "oxkey2d3e1"]
+
+
+def _held_config(pw, psk, comm, key, rules):
+    return ("<opnsense>\n  <system>\n"
+            f"    <user><name>root</name><password>{pw}</password></user>\n"
+            "  </system>\n"
+            f"  <ipsec><phase1><pre-shared-key>{psk}</pre-shared-key></phase1></ipsec>\n"
+            f"  <snmpd><rocommunity>{comm}</rocommunity></snmpd>\n"
+            "  <cert><descr>web</descr>\n"
+            "-----BEGIN RSA PRIVATE KEY-----\n"
+            f"MIIEow{key}AAAA\nMIIEow{key}BBBB\n"
+            "-----END RSA PRIVATE KEY-----\n  </cert>\n"
+            + "".join(f"  <rule>{r}</rule>\n" for r in rules) + "</opnsense>\n")
+
+
+def _ox_config(h, pw, comm, psk, key, extra=""):
+    return (f"hostname core9\nenable secret 5 $1$mERr${h}\n"
+            f"username admin privilege 15 password 7 {pw}\n"
+            f"snmp-server community {comm} RO\n"
+            f"crypto isakmp key {psk} address 192.0.2.50\n"
+            "crypto pki certificate chain TP\n -----BEGIN PRIVATE KEY-----\n"
+            f" {key}QUJD\n -----END PRIVATE KEY-----\n"
+            f"interface Gi1\n description uplink{extra}\n")
+
+
+OX_V = {"9a9a9a9a9a9a": _ox_config(*OX_SECRETS[5:], extra="\n shutdown"),
+        "8b8b8b8b8b8b": _ox_config(*OX_SECRETS[:5])}
+
+
+def _ox_handler(request):
+    import httpx
+    p = request.url.path
+    if p == "/nodes.json":
+        return httpx.Response(200, json=[{"name": "core9.example.net", "model": "ios",
+                                          "last": {"status": "success",
+                                                   "end": "2026-11-28 10:00:00 +0000"}}])
+    if p == "/node/version.json":
+        now = datetime.fromtimestamp(db.now(), timezone.utc)
+        return httpx.Response(200, json=[
+            {"oid": oid, "date": now.strftime("%Y-%m-%d %H:%M:%S +0000"),
+             "message": f"change {i}", "author": {"name": "netops"}}
+            for i, oid in enumerate(OX_V)])
+    if p == "/node/version/view.json":
+        return httpx.Response(200, json=OX_V[request.url.params["oid"]].splitlines(True))
+    raise AssertionError(f"unexpected request: {request.url}")
+
+
+def _ox_mock(monkeypatch, handler, base="https://ox-user:ox-pass-1f7a@oxidized.example.net"):
+    import httpx
+    from patchbay import config_view
+    monkeypatch.setattr(config_view, "ox_client", lambda settings: httpx.Client(
+        transport=httpx.MockTransport(handler), base_url=base))
+
+
+def test_config_tools_read_oxidized_too(clean_env, demo_db, monkeypatch):
+    clean_env.setenv("OXIDIZED_URL", "https://ox-user:ox-pass-1f7a@oxidized.example.net")
+    clean_env.setenv("PATCHBAY_MCP_CONFIG_DIFFS", "on")
+    _ox_mock(monkeypatch, _ox_handler)
+    out = mcp_server.config_changes().model_dump()
+    assert out["oxidized"] == "ok"
+    ox = [n for n in out["nodes"] if n["source"] == "oxidized"]
+    assert [(n["device"], n["label"], n["backup_status"]) for n in ox] == [
+        ("core9.example.net", "core9.example.net", "success")]
+    change = next(c for c in out["changes"] if c["source"] == "oxidized"
+                  and c["previous"])
+    assert (change["revision"], change["previous"]) == ("9a9a9a9a9a9a", "8b8b8b8b8b8b")
+    # every secret line changed, but scrubbed they read the same: one line added
+    assert (change["lines_added"], change["lines_removed"]) == (1, 0)
+    diff = mcp_server.config_diff("core9.example.net", "9a9a9a9a9a9a").model_dump()
+    assert diff["found"] and diff["source"] == "oxidized" and diff["author"] == "netops"
+    assert "+ shutdown" in diff["diff"] and diff["withheld"] is None
+    assert mcp_server.config_diff("core9.example.net", "8b8b8b8b8b8b").withheld \
+        == "baseline"
+
+
+def test_no_config_tool_returns_a_seeded_secret(clean_env, demo_db, monkeypatch):
+    clean_env.setenv("PATCHBAY_MCP_TOKEN", TOKEN)
+    clean_env.setenv("PATCHBAY_MCP_CONFIG_DIFFS", "on")
+    clean_env.setenv("OXIDIZED_URL", "https://ox-user:ox-pass-1f7a@oxidized.example.net")
+    _ox_mock(monkeypatch, _ox_handler)
+    old = _held_config(*HELD_SECRETS[:4], ["a", "b"])
+    new = _held_config(*HELD_SECRETS[4:8], [
+        "a", "b", "c", f"<user><name>ops</name><password>{HELD_SECRETS[8]}</password></user>"])
+    _revisions(demo_db, "fw9", old, new)
+    held = _ids(demo_db, "fw9")[-1]
+    hidden = [*HELD_SECRETS, *OX_SECRETS, "ox-pass-1f7a", "oxidized.example.net",
+              "$1$mERr$"]
+
+    from patchbay import web
+    outputs = []
+    with TestClient(web.app) as c:
+        # the page shows stored text as stored; the tool scrubs it again
+        assert "held-psk2-1d90" in c.get(f"/configs/fw9?v={held}").text
+        for name, args in (("config_changes", {}),
+                           ("config_changes", {"device": "fw9", "since_hours": 1}),
+                           ("config_diff", {"device": "fw9", "revision": held}),
+                           ("config_diff", {"device": "fw9", "revision": _ids(demo_db, "fw9")[0]}),
+                           ("config_diff", {"device": "core9.example.net",
+                                            "revision": "9a9a9a9a9a9a"}),
+                           ("config_diff", {"device": "core9.example.net",
+                                            "revision": "8b8b8b8b8b8b"})):
+            r = c.post("/mcp", headers=HEADERS, json=_rpc(
+                "tools/call", {"name": name, "arguments": args}))
+            assert r.status_code == 200 and not r.json()["result"].get("isError"), r.text
+            outputs.append(r.text)
+        held_diff = json.loads(outputs[2])["result"]["structuredContent"]
+    assert "+  <rule>c</rule>" in held_diff["diff"]
+    assert held_diff["withheld"] is None
+    # an added secret shows as added, redacted; a changed one, not at all
+    assert any(ln.startswith("+") and "<name>ops</name>" in ln and "redacted" in ln
+               for ln in held_diff["diff"])
+    assert (held_diff["lines_added"], held_diff["lines_removed"]) == (2, 0)
+    blob = "\n".join(outputs)
+    for s in hidden:
+        assert s not in blob, s
+
+
+def test_an_unreachable_oxidized_names_no_url(clean_env, demo_db, monkeypatch):
+    import httpx
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    clean_env.setenv("OXIDIZED_URL", "https://ox-user:ox-pass-1f7a@oxidized.example.net")
+    clean_env.setenv("PATCHBAY_MCP_CONFIG_DIFFS", "on")
+
+    def down(request):
+        raise httpx.ConnectError(f"cannot reach {request.url}", request=request)
+
+    _ox_mock(monkeypatch, down)
+    out = mcp_server.config_changes()
+    assert out.oxidized == "error" and out.oxidized_problem == "Oxidized was unreachable"
+    assert [c.device for c in out.changes] == ["fw1", "fw1"]   # its own history stands
+    assert "oxidized.example.net" not in out.model_dump_json()
+    with pytest.raises(ToolError) as e:
+        mcp_server.config_diff("core9", "9a9a9a9a9a9a")
+    assert str(e.value) == "Oxidized was unreachable"
+
+
+# the config calls the read-only and busy tests make
+CONFIG_CALLS = [("config_changes", {}),
+                ("config_changes", {"device": "fw1", "since_hours": 24}),
+                ("config_diff", {"device": "fw1", "revision": "2"})]
+
+
+def test_config_tools_never_write_the_database(clean_env, demo_db, monkeypatch):
+    clean_env.setenv("PATCHBAY_MCP_TOKEN", TOKEN)
+    clean_env.setenv("PATCHBAY_MCP_CONFIG_DIFFS", "on")
+    before = hashlib.sha256(demo_db.read_bytes()).hexdigest()
+    mtime = demo_db.stat().st_mtime_ns
+    demo_db.chmod(stat.S_IRUSR | stat.S_IRGRP)
+    try:
+        from patchbay import web
+        with TestClient(web.app) as c:
+            for name, args in CONFIG_CALLS:
+                _call(c, name, args)
+    finally:
+        demo_db.chmod(stat.S_IRUSR | stat.S_IWUSR)
+    assert hashlib.sha256(demo_db.read_bytes()).hexdigest() == before
+    assert demo_db.stat().st_mtime_ns == mtime
+    assert not list(demo_db.parent.glob("test.db-*"))
+    called = []
+    monkeypatch.setattr(db, "init", lambda conn: called.append(conn))
+    for name, args in CONFIG_CALLS:
+        getattr(mcp_server, name)(**args)
+    assert not called
+
+
+@pytest.mark.parametrize("name,args", CONFIG_CALLS)
+def test_config_tools_say_retry_on_a_busy_database(diffs_client, monkeypatch, name, args):
+    import dataclasses
+    monkeypatch.setattr(mcp_server, "DB_TIMEOUT", 0.1)
+    monkeypatch.setattr(mcp_server, "load_settings", lambda **_: dataclasses.replace(
+        load_settings(read_db=False), declarations_readable=True))
+    holder = sqlite3.connect(os.environ["PATCHBAY_DB"])
+    holder.execute("BEGIN EXCLUSIVE")
+    try:
+        r = diffs_client.post("/mcp", headers=HEADERS, json=_rpc(
+            "tools/call", {"name": name, "arguments": args}))
+    finally:
+        holder.rollback()
+        holder.close()
+    result = r.json()["result"]
+    assert result["isError"] and db.BUSY_TEXT in result["content"][0]["text"]

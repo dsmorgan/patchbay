@@ -131,9 +131,9 @@ patchbay can answer an AI assistant's questions over the
 [Model Context Protocol](https://modelcontextprotocol.io) (MCP): where a
 MAC address or host is, what state a device and its ports are in, how the
 network is cabled and routed, where IPAM and the network disagree, which
-alerts are open and since when, and how fresh the data is. The tools are
-read-only: they open the database read-only and
-can't change settings, silences, or devices.
+alerts are open and since when, which device configs changed, and how
+fresh the data is. The tools are read-only: they open the database
+read-only and can't change settings, silences, or devices.
 [ADR-0004](adr/0004-mcp-server.md) records the design.
 
 | Variable | Default | Meaning |
@@ -202,6 +202,8 @@ claude mcp add patchbay -e PATCHBAY_DB=/path/to/demo.db -- patchbay mcp
 | `links(slow_only, hosts)` | The topology map's edges: both ends, who reported each, speed, utilization now and over 24 hours, and VLANs. `slow_only` keeps the edges at or below 100M; `hosts` adds wired hosts, which the map also hides by default |
 | `drift` | Where IPAM and the network disagree: live addresses IPAM lacks, documented fixed addresses nothing observes, and hostname or MAC conflicts |
 | `routed` | The routed view: each network with its subnets, routers, gateways, and hosts; default routes and their gateways; VPN tunnels; multi-homed hosts; and the hypervisor and AP boxes |
+| `config_changes(device, since_hours)` | Which configs changed, when, and by how many lines, from the history `/configs` shows: the firewall revisions patchbay stores and the Oxidized history. Metadata only, never config text. Covers the last `since_hours` (default 168, up to 8,760), at most 50 changes, newest first; `device` narrows it to one device. Each change names the revision `config_diff` takes. The answer says whether `config_diff` is on, and when it's off, names `PATCHBAY_MCP_CONFIG_DIFFS` |
+| `config_diff(device, revision)` | Only with `PATCHBAY_MCP_CONFIG_DIFFS=on`. One change as a scrubbed unified diff against the revision before it. See [Config diffs](#config-diffs) |
 
 Long lists stop at a limit and the answer sets `truncated`. Counts, such
 as a port's `endpoint_count`, stay exact.
@@ -214,6 +216,36 @@ fields as data.
 The `alerts` tool leaves out the error a failed snapshot or alert transport
 recorded, because an error can name a setting's value, such as
 `PATCHBAY_SNAPSHOT_DELIVER_DIR`. The **Alerts** page still shows it.
+
+#### Config diffs
+
+Config text leaves patchbay only through `config_diff`, and only after you
+turn it on with `PATCHBAY_MCP_CONFIG_DIFFS=on`. Each diff passes through
+the snapshot's scrubber, which redacts passwords, keys, pre-shared keys,
+SNMP communities, password hashes, and private key blocks, in patchbay's
+firewall revisions and in Oxidized text alike. patchbay scrubs both
+revisions whole before it diffs them, so a key block split across a hunk
+never shows. A secret whose value alone changed leaves no diff line, and a
+new one shows redacted.
+
+A diff never carries a whole file:
+
+- It shows three lines of context around each change.
+- It stops at 200 lines, and cuts any line at 200 characters; `truncated`
+  says when it did. `lines_added`, `lines_removed`, and `diff_line_count`
+  always describe the whole diff.
+- A device's first capture has nothing to diff against, so `withheld` reads
+  `baseline` and the answer has no diff lines.
+- A change that adds more than half of the new revision's lines, or removes
+  more than half of the old one's, is a rewrite: `withheld` reads `rewrite`,
+  and the answer gives only the line counts. A one-line config is one such
+  file.
+
+`config_changes` counts lines on the same scrubbed text, so a change with 0
+lines added and 0 removed touched only redacted values. To count Oxidized
+changes, it reads their text from Oxidized but returns none of it. It
+spends at most 8 seconds on that, and a change it doesn't reach keeps null
+counts.
 
 ### Config history
 
