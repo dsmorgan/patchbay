@@ -540,17 +540,22 @@ def test_the_tool_connection_refuses_writes(clean_env, demo_db, monkeypatch):
     assert not called
 
 
-def test_a_busy_database_says_retry(mcp_client, monkeypatch):
+@pytest.mark.parametrize("name,args", [("freshness", {}), ("find", {"query": "nas1"}),
+                                       ("alerts", {"history": True})])
+def test_a_busy_database_says_retry(mcp_client, monkeypatch, name, args):
     # a poll holding the write lock: rollback-journal readers wait, then fail
+    import dataclasses
     monkeypatch.setattr(mcp_server, "DB_TIMEOUT", 0.1)
-    # skip the stored declarations, whose own read would wait out its 10 s
-    monkeypatch.setattr(mcp_server, "load_settings",
-                        lambda **_: load_settings(read_db=False))
+    # skip the stored declarations, whose own read would wait out its 10 s,
+    # but keep them readable: _read_only refuses unreadable declarations
+    # before it connects, and this test is about the tool's own query
+    monkeypatch.setattr(mcp_server, "load_settings", lambda **_: dataclasses.replace(
+        load_settings(read_db=False), declarations_readable=True))
     holder = sqlite3.connect(os.environ["PATCHBAY_DB"])
     holder.execute("BEGIN EXCLUSIVE")
     try:
         r = mcp_client.post("/mcp", headers=HEADERS, json=_rpc(
-            "tools/call", {"name": "freshness", "arguments": {}}))
+            "tools/call", {"name": name, "arguments": args}))
     finally:
         holder.rollback()
         holder.close()
