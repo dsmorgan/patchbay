@@ -566,7 +566,85 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
     return DeviceDetail(**out)
 
 
-TOOLS = (freshness, find, alerts, device)
+# --- links ------------------------------------------------------------------
+
+# Edges per answer: a homelab's switches, hypervisors, and APs fit; wired
+# hosts, off by default as on the map, may not
+LINKS_LIMIT = 100
+
+
+class TopologyLink(BaseModel):
+    a_device: str
+    a_interface: str = Field(description="Empty or ? when the end has no port")
+    b_device: str
+    b_interface: str
+    evidence: str = Field(
+        description="Who reported the edge: lldp, unifi, declared, fdb-uplink, "
+                    "vsphere-hint, or fdb-inference for a cable; fdb-host for "
+                    "a wired host learned from a MAC table; virtualized for a "
+                    "VM on its hypervisor; wan, tunnel, or oob")
+    speed: str = Field(description="The map's label: the a end's port speed, "
+                       "else the b end's, with a declared capacity in "
+                       "parentheses; empty when neither end reports one")
+    speed_bps: int | None = Field(description="That port speed in bit/s")
+    slow: Literal["slow", "very slow"] | None = Field(
+        description="At or below 100M (slow) or 10M (very slow), the slow-link "
+                    "check's threshold")
+    utilization_percent: float | None = Field(
+        description="The busier end's busier direction over its capacity, now")
+    peak_24h_percent: float | None = Field(
+        description="The same over the last 24 hours of poll samples")
+    vlans: list[int] | None = Field(description="VLANs the edge carries, as the "
+                                    "map's VLAN view reads them")
+    a_mode: str | None = Field(description="access, trunk, or monitor (a mirror "
+                               "destination); null when no config was parsed")
+    b_mode: str | None
+    note: str | None
+
+
+class Links(BaseModel):
+    peak_ready: bool = Field(description="Whether any 24-hour samples exist; "
+                             "false means peaks are unknown, not zero")
+    total: int = Field(description="Edges matching the call, before the limit")
+    links: list[TopologyLink]
+    truncated: bool = Field(description=f"The list stopped at {LINKS_LIMIT} edges")
+
+
+def links(slow_only: bool = False, hosts: bool = False) -> Links:
+    """The topology map's edges: every cable between switches, the
+    firewall, hypervisors, and APs, plus VMs on their hypervisor, the WAN,
+    and VPN tunnels. Each edge gives both ends, who reported it, its
+    speed, current utilization, and 24-hour peak.
+
+    Set `slow_only` for only the edges at or below 100M, the slow-link
+    check's threshold. Set `hosts` to include wired hosts learned from
+    switch MAC tables, which the map also hides by default. For the
+    cables at one device, call `device` instead."""
+    from .web import build_topology_graph
+
+    settings = load_settings()
+    with _read_only(settings) as conn:
+        graph = build_topology_graph(conn, settings)
+    tier = {"slow": "slow", "vslow": "very slow"}
+    edges = []
+    for e in graph["links"]:
+        if e["evidence"] == "fdb-host" and not hosts:
+            continue
+        slow = tier.get(attention.speed_tier(e["speed_bps"]))
+        if slow_only and not slow:
+            continue
+        edges.append(TopologyLink(
+            a_device=e["source"], a_interface=e["a_interface"],
+            b_device=e["target"], b_interface=e["b_interface"],
+            evidence=e["evidence"], speed=e["speed"], speed_bps=e["speed_bps"],
+            slow=slow, utilization_percent=e["util"], peak_24h_percent=e["putil"],
+            vlans=e["vlans"], a_mode=e["amode"], b_mode=e["bmode"], note=e["note"]))
+    flags = {"truncated": False}
+    return Links(peak_ready=graph["peak_ready"], total=len(edges),
+                 links=_cap(edges, LINKS_LIMIT, flags), truncated=flags["truncated"])
+
+
+TOOLS = (freshness, find, alerts, device, links)
 
 
 def build_server() -> MCPServer:
