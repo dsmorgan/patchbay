@@ -186,3 +186,40 @@ def test_find_and_the_normalizer_read_one_residue_rule(model, monkeypatch):
                         lambda c: {("edge1", "e1/0/10"): normalize.PORT_DOWN})
     r = find.find(conn, settings, NAS_MAC)
     assert r["mac_table"][0]["residue"] == "port_down"
+
+
+def _poll_started(conn, ts):
+    from patchbay import db
+    db.save_last_poll(conn, ["[ok]   test"], started=ts)
+
+
+def test_endpoint_the_last_poll_missed_is_stale(model):
+    # the switch now learns the MAC elsewhere, on a port whose declared
+    # cable keeps placement off it, so nothing rewrote the old row
+    from patchbay import db
+    conn, settings = model
+    _poll_started(conn, db.now() - 120)
+    conn.execute("UPDATE endpoints SET last_seen = ? WHERE mac = ?",
+                 (db.now() - 3 * 86400, NAS_MAC))
+    r = find.find(conn, settings, NAS_MAC)
+    assert [e["stale"] for e in r["endpoints"]] == [True]
+    assert any("stale" in n and "7 days" in n for n in r["notes"])
+
+
+def test_endpoint_the_last_poll_saw_is_not_stale(model):
+    from patchbay import db
+    conn, settings = model
+    _poll_started(conn, db.now() - 120)
+    r = find.find(conn, settings, NAS_MAC)
+    assert [e["stale"] for e in r["endpoints"]] == [False]
+    assert not any("stale" in n for n in r["notes"])
+
+
+def test_staleness_is_unknown_without_a_recorded_poll_start(model):
+    # a record from a version that didn't save the start: say nothing
+    from patchbay import db
+    conn, settings = model
+    db.save_last_poll(conn, ["[ok]   test"])
+    assert db.last_poll_started(conn) is None and db.last_poll_ts(conn)
+    r = find.find(conn, settings, NAS_MAC)
+    assert [e["stale"] for e in r["endpoints"]] == [None]

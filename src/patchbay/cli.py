@@ -127,6 +127,10 @@ def cmd_poll(args: argparse.Namespace) -> int:
             return 1
         from .normalize import normalize
 
+        # every row this poll refreshes has a last_seen at or after this,
+        # so a reader can tell what the poll didn't see again
+        poll_started = db.now()
+
         def run_normalize() -> str:
             return normalize(conn, settings.aliases, settings.unmanaged,
                              settings.links, settings.vlan_filters,
@@ -179,7 +183,7 @@ def cmd_poll(args: argparse.Namespace) -> int:
             notes = alerting.run(conn, settings)
         except Exception as e:
             say(f"[warn] alerting: {e}", err=True)
-        db.save_last_poll(conn, lines)
+        db.save_last_poll(conn, lines, poll_started)
         try:
             from . import snapshot as snap
 
@@ -233,7 +237,7 @@ def cmd_poll(args: argparse.Namespace) -> int:
     # /ops shows it so a headless deployment's failures are visible
     try:
         with db.connect(settings.db_path) as conn:
-            db.save_last_poll(conn, lines)
+            db.save_last_poll(conn, lines, poll_started)
     except sqlite3.Error as e:
         print(f"[warn] last poll record not saved: {e}", file=sys.stderr)
     return rc

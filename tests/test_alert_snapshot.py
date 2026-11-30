@@ -386,6 +386,16 @@ def test_cli_last_poll_keeps_dispatch_and_alert_snapshot_lines(env, monkeypatch)
     assert "[ok]   quiet: nothing" in lines
     assert "[warn] notify hook: HTTP 503; retrying next cycle" in lines
     assert "[warn] alert snapshot failed: renderer crashed" in lines
+    _assert_start_recorded(env)
+
+
+def _assert_start_recorded(env):
+    # the closing record keeps when the poll began, so find can tell a row
+    # this poll refreshed from one it didn't (#155)
+    with pdb.connect(str(env / "test.db")) as c:
+        started, ts = pdb.last_poll_started(c), pdb.last_poll_ts(c)
+    assert started is not None and ts is not None
+    assert pdb.now() - 60 < started <= ts
 
 
 def test_ops_poll_last_poll_keeps_dispatch_lines(env, monkeypatch):
@@ -398,6 +408,7 @@ def test_ops_poll_last_poll_keeps_dispatch_lines(env, monkeypatch):
     assert "[warn] notify hook: HTTP 503; retrying next cycle" in client.post(
         "/ops/poll").json()["lines"]
     assert "[warn] notify hook: HTTP 503; retrying next cycle" in _last_poll(env)
+    _assert_start_recorded(env)
 
 
 def test_saving_the_flag_shows_only_its_own_warnings(env, clean_env):

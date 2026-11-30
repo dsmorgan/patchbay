@@ -18,7 +18,8 @@ import re
 import sqlite3
 from datetime import datetime, timezone
 
-from .normalize import canon_mac, canonical_name, residue_ports
+from . import db
+from .normalize import ENDPOINT_TTL, canon_mac, canonical_name, residue_ports
 
 # Each list in a result stops at this many entries; `truncated` says so.
 FIND_LIMIT = 50
@@ -83,7 +84,8 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
     """Look `query` up across the model. Returns a dict with `query`,
     `kind` (mac, ip, or name), `found`, and lists: `devices` (devices the
     query names or whose interface it matches), `endpoints` (where the
-    normalizer placed each matching MAC), `mac_table` (every switch port
+    normalizer placed each matching MAC, and `stale` when the last poll
+    didn't see it again), `mac_table` (every switch port
     that learned one, with the device at the far end when the port carries
     a cable, which makes it a transit port rather than the host's own, and
     `residue` naming why an entry on a down or mirror port is no sighting),
@@ -165,10 +167,16 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
         if r["hostname"]:
             hn = canonical_name(r["hostname"])
             names.add(alias_map.get(hn, hn))
+    # a placement the last poll didn't refresh may be outdated: the row
+    # stays until ENDPOINT_TTL, whatever the switches learn meanwhile.
+    # Unknown (None) until a poll records when it started.
+    started = db.last_poll_started(conn)
     out["endpoints"] = _capped([
         {"mac": r["mac"], "ip": r["ip"], "hostname": r["hostname"],
          "device": r["device"], "interface": r["interface"], "vlan": r["vlan"],
-         "source": r["source"], "last_seen": iso_utc(r["last_seen"])}
+         "source": r["source"], "last_seen": iso_utc(r["last_seen"]),
+         "stale": (None if started is None
+                   else (r["last_seen"] or 0) < started)}
         for r in ep_rows], out)
 
     # a device found by name brings its own MACs, so the MAC table can say
@@ -272,6 +280,11 @@ def _notes(out: dict) -> list[str]:
     if out["ipam"] and not (out["devices"] or out["endpoints"] or out["mac_table"]):
         notes.append("Only IPAM records it. IPAM names and fills in hosts but "
                      "never places one: no source has observed it on the network.")
+    if any(e["stale"] for e in out["endpoints"]):
+        notes.append("Endpoints with stale set weren't seen by the last poll, "
+                     "so their placement may be outdated: patchbay keeps a "
+                     f"placement up to {ENDPOINT_TTL // 86400} days after its "
+                     "last_seen. mac_table lists where switches learn the MAC now.")
     if len(live) < len(out["mac_table"]):
         notes.append("MAC-table rows with residue set are no sighting, and the "
                      "normalizer ignores them. port_down: the port is down, so "

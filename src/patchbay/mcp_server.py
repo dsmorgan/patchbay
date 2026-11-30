@@ -127,6 +127,9 @@ class EndpointHit(BaseModel):
     vlan: int | None
     source: str
     last_seen: str | None
+    stale: bool | None = Field(
+        description="The last poll didn't see it again, so the placement may "
+                    "be outdated; null when patchbay can't tell yet")
 
 
 class MacTableHit(BaseModel):
