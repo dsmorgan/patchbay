@@ -227,12 +227,20 @@ SECRET_LINES = [
     ("aireos radius acct", "config radius acct add 1 192.0.2.1 1813 ascii AireosAcctSecret", "AireosAcctSecret"),
     ("panos api-key", "set deviceconfig system api-key PanApiKey", "PanApiKey"),
     ("ios pkcs12 import", "crypto pki import TP pkcs12 data MIIKqQIBAzCCCm8GCSqGSIb3DQEHAaCCCmAEggpcMIIKWDCCBQ8GCSqGSIb3DQEHBqCCBQAwggT8AgEAMIIE9QYJKoZIhvcNAQcBMBwGCiqGSIb3DQEMAQYwDgQI", "MIIKqQIBAzCCCm8G"),
-    ("slack webhook url", "<url>https://hooks.slack.com/services/T0AAAA/B0BBBB/qR7sT8uV9wX0yZ1aB2cD3eF4</url>", "qR7sT8uV9wX0yZ1aB2cD3eF4"),
+    ("webhook token url", "<url>https://hooks.example.net/services/T0AAAA/B0BBBB/qR7sT8uV9wX0yZ1aB2cD3eF4</url>", "qR7sT8uV9wX0yZ1aB2cD3eF4"),
     ("url query token", "  update-url https://updates.example.net/check?key=QueryTok3n", "QueryTok3n"),
     ("xml subscription", "<firmware><subscription>ABCD-1234-EFGH-5678</subscription></firmware>", "ABCD-1234-EFGH-5678"),
     ("huawei cipher after password", " local-user ops password %^%#HwBareCipher%^%#", "HwBareCipher"),
     # a keyword inside a longer word redacts from the word's start
     ("keyword inside a token", "  notify-id AbCdSecretXyZ", "AbCdSecret"),
+    # #155 second review
+    ("htpasswd apr1", "admin:$apr1$abc$HtHash66", "HtHash66"),
+    ("shadow yescrypt", "root:$y$j9T$saltsaltsalt$YesHashYesHash:19000:0:99999:7:::", "YesHashYesHash"),
+    ("yaml yescrypt", "  password: $y$j9T$s$YesHash2", "YesHash2"),
+    ("netplan wg private", "      private: kPq3n8sT0rUvW2xYz9aBcDeFgHiJkLmNoPqRsTuVwXy=", "kPq3n8sT0rUvW2xYz9"),
+    ("xml attr key", '<peer key="AttrKey55" addr="192.0.2.1"/>', "AttrKey55"),
+    ("ini pass", "pass = IniPass11", "IniPass11"),
+    ("ini pwd", "pwd=PwdOnly22", "PwdOnly22"),
 ]
 
 
@@ -250,6 +258,12 @@ def test_scrub_config_redacts_multiline_forms():
                           f"[Peer]\nPresharedKey = {b64}\nPublicKey = pubkeyQUJD=\n")
     assert b64 not in out
     assert "Address = 198.18.0.2/32" in out and "PublicKey = pubkeyQUJD=" in out
+
+
+def test_scrub_config_counts_each_kind_on_a_line():
+    # a line with both URL userinfo and a hash counts both
+    _, n = scrub_config("fetch https://u:UrlPw-3a1f@mirror.example.net/x $1$salt$hash")
+    assert n == 2
 
 
 def test_scrub_config_masks_url_userinfo_and_token_paths():
@@ -290,6 +304,11 @@ HARMLESS_LINES = [
     " encapsulation dot1Q 20",
     "sha256 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "<password>redacted</password>",
+    # IPsec proposals: `enc` here names an algorithm, not a value
+    "/ip ipsec proposal set [ find default=yes ] enc-algorithms=aes-256-cbc,aes-128-cbc",
+    "    set enc-algorithm aes256",
+    "set system ntp server 192.0.2.5 key 1",
+    "echo $HOME$PATH",
 ]
 
 
@@ -327,6 +346,8 @@ def test_scrub_config_block_state_follows_the_last_marker():
     "%^%#" * 75000,
     "secret" * 50000,
     "x" + "Token" * 60000,
+    "$abcdef$" * 120000,
+    "key = " * 160000,
 ])
 def test_scrub_config_stays_linear_on_long_lines(line):
     """An unbounded `.*?` after each BEGIN/END word rescanned the rest of

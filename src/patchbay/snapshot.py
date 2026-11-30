@@ -55,7 +55,9 @@ SECRET_PAT = re.compile(
     r"pre-?shared?[- ]key|nhrp authentication|failover key|"
     # FortiOS: `set <name> ENC <ciphertext>`, `set key`, `set auth-pwd`,
     # `set md5-keys 1 ...`
-    r"\bENC\b|\bset key\b|\bkey\s+(?:ENC|7|0)\b|-pwd\b|md5-keys?\b|"
+    # ENC is case-sensitive and spaced: `enc-algorithms=aes-256-cbc` and
+    # `set enc-algorithm aes256` are IPsec proposals, not secrets
+    r"(?-i:\bENC )|\bset key\b|\bkey\s+(?:ENC|7|0)\b|-pwd\b|md5-keys?\b|"
     # Huawei/H3C `... cipher <ciphertext>`: a bare cipher word, never
     # `cipher-suite` or `ciphers`; an algorithm after it is redacted too
     r"\bcipher(?![\w-])|"
@@ -66,9 +68,19 @@ SECRET_PAT = re.compile(
     # `-cvauth=key,...`
     r"api[-_ ]?key|(?<![a-z0-9])token(?![a-z0-9])|\bbearer\b|cvauth=\w+,|"
     # WireGuard and INI `PrivateKey =`, `PresharedKey =`, `private_key:`
-    r"(?:private|preshared)[-_ ]?key)",
+    r"(?:private|preshared)[-_ ]?key|"
+    # netplan WireGuard `private: <key>`, a secret-named XML attribute
+    # `key="..."`, INI `pass = ...` and `pwd=...`
+    r"\bprivate\s*[:=]|\bkey\s*=\s*[\"']|\b(?:pass|pwd)\s*[:=])",
     re.I)
-HASH_PAT = re.compile(r"\$\d+\w*\$\S+")  # $1$salt$hash and friends
+# Known limits: a ppp chap-secrets line (`user * "secret" *`) names no
+# keyword, nor does a schemeless proxy `user:pass@host`, and a short
+# token in a URL path (under 16 characters) stays readable.
+#
+# crypt(3) hashes: $1$salt$hash and $6$..., $2y$10$..., Junos $9$..., and
+# the schemes whose id has letters: $apr1$, $y$ and $gy$ (yescrypt),
+# $sha1$, $md5$
+HASH_PAT = re.compile(r"\$\d+\w*\$\S+|\$[a-z0-9]{1,6}\$[^\s$]+\$\S+", re.I)
 # Huawei/VRP ciphertext between its own delimiters, wherever it sits
 CIPHER_PAT = re.compile(r"%\^%#\S{1,512}?%\^%#|%@%@\S{1,512}?%@%@|%\$%\$\S{1,512}?%\$%\$")
 # key material outside XML: a long unbroken base64 run on one line, such
@@ -165,7 +177,7 @@ def scrub_config(text: str) -> tuple[str, int]:
             hit = hit or bool(n)
         if HASH_PAT.search(line):
             out.append(HASH_PAT.sub("<redacted>", line))
-            redacted += 1
+            redacted += 1 + hit
             continue
         m = SECRET_PAT.search(line)
         if m and _HARMLESS_REST.sub("", line[m.end():]):

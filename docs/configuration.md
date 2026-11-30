@@ -227,8 +227,11 @@ values, private key blocks and long base64 key material, URL credentials,
 and tokens in URL paths and queries, in patchbay's firewall revisions and
 in Oxidized text alike. The scrubber errs toward redacting too much: a
 `cipher` keyword's algorithm, a 128-character hex digest, an SSH public
-key, and a URL's path when a segment is 16 characters or longer read as
-redacted too. patchbay scrubs both
+key, the rest of a line after an XML attribute named `key` or a word such
+as `token`, and a URL's path when a segment is 16 characters or longer
+read as redacted too. It can't recognize a secret that no keyword or
+shape announces, such as a PPP `chap-secrets` line, a `user:password@host`
+without a URL scheme, or a token under 16 characters in a URL path. patchbay scrubs both
 revisions whole before it diffs them, so a key block split across a hunk
 never shows. A secret whose value alone changed leaves no diff line, and a
 new one shows redacted.
