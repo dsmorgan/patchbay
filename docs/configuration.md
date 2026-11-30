@@ -139,6 +139,7 @@ can't change settings, silences, or devices.
 | Variable | Default | Meaning |
 |---|---|---|
 | `PATCHBAY_MCP_TOKEN` | — | Bearer token for `/mcp`. Unset, `/mcp` answers `404`. Treat it like a password: patchbay never shows, logs, or returns it, and `/ops` says only whether it's set |
+| `PATCHBAY_MCP_CONFIG_DIFFS` | off | Register the `config_diff` tool, the only tool that returns config text (`on`/`off`; also `true`/`false`, `yes`/`no`, `1`/`0`). Off, the tool is absent from the tool list and no config text leaves patchbay. An unreadable value warns and stays off. Restart the web UI, or `patchbay mcp`, after you change it. `/ops` shows whether it's on |
 
 To turn the endpoint on, generate a long random token, set it in the env
 file, and restart the web UI:

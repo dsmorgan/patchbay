@@ -1854,6 +1854,8 @@ def _effective_config(s) -> list[tuple[str, list[tuple[str, str]]]]:
              else ", ".join(s.allowed_hosts) or "loopback only (no usable entry)"),
             # whether the endpoint is on, never the token
             ("PATCHBAY_MCP_TOKEN", "set · /mcp answers" if s.mcp_token else "— · /mcp off"),
+            ("PATCHBAY_MCP_CONFIG_DIFFS", "on · config_diff returns scrubbed diffs"
+             if s.mcp_config_diffs else "off · no config text leaves"),
         ]),
         ("sources", [
             (name, (hide_userinfo(url) or "—")
