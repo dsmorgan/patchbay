@@ -413,6 +413,10 @@ class Settings:
     # Bearer token for the MCP endpoint (PATCHBAY_MCP_TOKEN, ADR-0004). None
     # = unset: /mcp answers 404. A secret: never shown, logged, or returned.
     mcp_token: str | None = None
+    # Whether the MCP server registers config_diff, the one tool that
+    # returns config text (PATCHBAY_MCP_CONFIG_DIFFS, ADR-0004 Decision 4).
+    # Env-only: config content leaving the host is the owner's call.
+    mcp_config_diffs: bool = False
 
     @property
     def snapshot_keep_unknown(self) -> bool:
@@ -669,6 +673,12 @@ def load_settings(*, read_db: bool = True) -> Settings:
         warnings.append(f"PATCHBAY_LIBRENMS_DISCARDS: {raw_discards!r} is not on "
                         "or off — discard collection is off")
 
+    raw_diffs = (env("PATCHBAY_MCP_CONFIG_DIFFS") or "").strip().lower()
+    mcp_config_diffs = raw_diffs in _TRUE
+    if raw_diffs and raw_diffs not in _TRUE + _FALSE:
+        warnings.append(f"PATCHBAY_MCP_CONFIG_DIFFS: {raw_diffs!r} is not on "
+                        "or off — config_diff stays off")
+
     def whole(var: str, default: int) -> int:
         raw = (env(var) or "").strip()
         if not raw:
@@ -790,4 +800,5 @@ def load_settings(*, read_db: bool = True) -> Settings:
         allowed_hosts=allowed_hosts,
         poll_interval=poll_interval,
         mcp_token=(env("PATCHBAY_MCP_TOKEN") or "").strip() or None,
+        mcp_config_diffs=mcp_config_diffs,
     )
