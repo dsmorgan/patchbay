@@ -97,6 +97,208 @@ def test_scrub_config_covers_oxidized_secret_forms():
         assert n >= 1, line
 
 
+# (label, line, secret that must not survive). Every value is fictional.
+SECRET_LINES = [
+    # Cisco IOS / IOS-XE
+    ("ios enable secret", "enable secret 9 $9$abcDEF$ghiJKL1234567", "ghiJKL1234567"),
+    ("ios enable password", "enable password S3cr3tEn4ble", "S3cr3tEn4ble"),
+    ("ios username secret", "username admin privilege 15 secret 0 Adm1nPw!", "Adm1nPw!"),
+    ("ios snmp community", "snmp-server community Publ1cRW RW", "Publ1cRW"),
+    ("ios snmp host", "snmp-server host 192.0.2.10 version 2c TrapC0mm", "TrapC0mm"),
+    ("ios snmp user", "snmp-server user mon grp v3 auth sha AuthPw111 priv aes 128 PrivPw222", "AuthPw111"),
+    ("ios tacacs key", "tacacs-server key 7 0822455D0A16", "0822455D0A16"),
+    ("ios radius key", "radius-server key R4diusK3y", "R4diusK3y"),
+    ("ios radius block key", " key 7 1511021F0725", "1511021F0725"),
+    ("ios key-string", "  key-string 7 KeyStr1ng99", "KeyStr1ng99"),
+    ("ios isakmp key", "crypto isakmp key IsakmpPSK1 address 0.0.0.0", "IsakmpPSK1"),
+    ("ios keyring psk", "  pre-shared-key address 0.0.0.0 0.0.0.0 key KeyringPSK2", "KeyringPSK2"),
+    ("ios ikev2 psk", "  pre-shared-key local Ikev2Local3", "Ikev2Local3"),
+    ("ios ospf md5", " ip ospf message-digest-key 1 md5 OspfMd5Key", "OspfMd5Key"),
+    ("ios ospf authkey", " ip ospf authentication-key OspfAuthK", "OspfAuthK"),
+    ("ios bgp password", " neighbor 192.0.2.1 password 7 BgpPw0987", "BgpPw0987"),
+    ("ios nhrp auth", " ip nhrp authentication NhrpK3y", "NhrpK3y"),
+    ("ios hsrp", " standby 1 authentication HsrpPw1", "HsrpPw1"),
+    ("ios vrrp text", " vrrp 1 authentication text VrrpPw1", "VrrpPw1"),
+    ("ios vtp", "vtp password VtpPw123", "VtpPw123"),
+    ("ios ntp", "ntp authentication-key 1 md5 NtpKey77 7", "NtpKey77"),
+    ("ios wlan psk", " security wpa akm psk set-key ascii 0 WlanPsk88", "WlanPsk88"),
+    ("ios ppp chap", " ppp chap password 0 ChapPw55", "ChapPw55"),
+    ("ios isis area pw", " area-password IsisArea1", "IsisArea1"),
+    ("ios config-key", "key config-key password-encrypt MasterK3y", "MasterK3y"),
+    ("ios l2tp", " digest secret L2tpS3c", "L2tpS3c"),
+    ("ios ftp", "ip ftp password FtpPw44", "FtpPw44"),
+    # ASA
+    ("asa failover key", "failover key FailoverK3y", "FailoverK3y"),
+    ("asa aaa key", " key AaaK3y99", "AaaK3y99"),
+    ("asa tunnel-group psk", " ikev1 pre-shared-key TgPsk01", "TgPsk01"),
+    ("asa ikev2 remote psk", " ikev2 remote-authentication pre-shared-key TgPsk02", "TgPsk02"),
+    ("asa ldap", " ldap-login-password LdapPw1", "LdapPw1"),
+    # NX-OS
+    ("nxos snmp user", "snmp-server user admin network-admin auth md5 0xAABBCCDD priv 0xEEFF0011 localizedkey", "0xAABBCCDD"),
+    ("nxos tacacs host", "tacacs-server host 192.0.2.5 key 7 \"TacK3yNx\"", "TacK3yNx"),
+    # Arista
+    ("eos username", "username admin privilege 15 role network-admin secret sha512 $6$salt$HASHVALUEabc", "HASHVALUEabc"),
+    ("eos terminattr cvauth", "   exec /usr/bin/TerminAttr -cvaddr=192.0.2.9:9910 -cvauth=key,CvSharedK3y -taillogs", "CvSharedK3y"),
+    ("eos radius", "radius-server host 192.0.2.7 key 7 EosRad1", "EosRad1"),
+    # Junos
+    ("junos root pw", "set system root-authentication encrypted-password \"$6$abc$JunosHash1\"", "JunosHash1"),
+    ("junos snmp", "set snmp community JnCommunity authorization read-only", "JnCommunity"),
+    ("junos ike psk", "set security ike policy P pre-shared-key ascii-text \"$9$JnPskEnc\"", "JnPskEnc"),
+    ("junos hier secret", "            secret \"$9$JnRadSec\"; ## SECRET-DATA", "JnRadSec"),
+    ("junos hier md5 key", "                md5 1 key \"$9$JnOspfK\"; ## SECRET-DATA", "JnOspfK"),
+    ("junos hier key plain-ish", "    authentication-key \"$9$JnBgpK\"; ## SECRET-DATA", "JnBgpK"),
+    # MikroTik
+    ("ros wpa2", "/interface wireless security-profiles set [ find default=yes ] authentication-types=wpa2-psk mode=dynamic-keys wpa2-pre-shared-key=RosWpa2Key", "RosWpa2Key"),
+    ("ros wireguard", "add listen-port=13231 mtu=1420 name=wg0 private-key=\"RosWgPrivKeyBase64AAAAAAAAAAAAAAAAAAAAAAAA=\"", "RosWgPrivKey"),
+    ("ros wg peer psk", "add allowed-address=198.18.0.2/32 interface=wg0 preshared-key=\"RosWgPskBase64=\" public-key=\"pub=\"", "RosWgPsk"),
+    ("ros ppp secret", "add name=vpnuser password=RosPppPw profile=default", "RosPppPw"),
+    ("ros ipsec secret", "add peer=p1 secret=RosIpsecS", "RosIpsecS"),
+    ("ros radius", "add address=192.0.2.3 secret=RosRadS service=login", "RosRadS"),
+    ("ros snmp v3", "add authentication-password=RosSnmpA encryption-password=RosSnmpE name=mon security=private", "RosSnmpA"),
+    ("ros email", "/tool e-mail set address=192.0.2.4 from=x user=y password=RosMailPw", "RosMailPw"),
+    ("ros pppoe", "add interface=ether1 name=pppoe-out1 password=RosPppoePw user=isp", "RosPppoePw"),
+    ("ros wifi passphrase", "add authentication-types=wpa2-psk,wpa3-psk name=sec1 passphrase=RosWifiPass", "RosWifiPass"),
+    # FortiOS
+    ("fgt admin pw", "        set password ENC SH2FortiAdminHash", "SH2FortiAdminHash"),
+    ("fgt psksecret", "        set psksecret ENC FortiPskEnc", "FortiPskEnc"),
+    ("fgt radius secret", "        set secret ENC FortiRadEnc", "FortiRadEnc"),
+    ("fgt tacacs key", "        set key ENC FortiTacKeyEnc", "FortiTacKeyEnc"),
+    ("fgt snmp auth-pwd", "        set auth-pwd ENC FortiSnmpAuthEnc", "FortiSnmpAuthEnc"),
+    ("fgt snmp priv-pwd", "        set priv-pwd ENC FortiSnmpPrivEnc", "FortiSnmpPrivEnc"),
+    ("fgt wifi passphrase", "        set passphrase ENC FortiWifiEnc", "FortiWifiEnc"),
+    ("fgt ha password", "        set password ENC FortiHaEnc", "FortiHaEnc"),
+    ("fgt api-key", "        set api-key ENC FortiApiKeyEnc", "FortiApiKeyEnc"),
+    ("fgt ldap", "        set password ENC FortiLdapEnc", "FortiLdapEnc"),
+    ("fgt ppk-secret", "        set ppk-secret ENC FortiPpkEnc", "FortiPpkEnc"),
+    ("fgt ntp key", "                set key ENC FortiNtpEnc", "FortiNtpEnc"),
+    ("fgt md5-keys", "                set md5-keys 1 FortiMd5Enc", "FortiMd5Enc"),
+    ("fgt sae-password", "        set sae-password ENC FortiSaeEnc", "FortiSaeEnc"),
+    ("fgt fortitoken seed", "        set seed FortiSeedEnc", "FortiSeedEnc"),
+    # Netgear / ProCurve / Aruba / Comware / Huawei / VyOS / EdgeOS
+    ("netgear users passwd", "users passwd \"admin\" encrypted NgEncPw", "NgEncPw"),
+    ("netgear radius key", "radius server key auth 192.0.2.1 encrypted NgRadEnc", "NgRadEnc"),
+    ("procurve manager", "password manager user-name \"admin\" sha1 \"PcSha1Hash\"", "PcSha1Hash"),
+    ("aoscx user", "user admin group administrators password ciphertext AQBapCxPw", "AQBapCxPw"),
+    ("comware radius key", " key authentication cipher $c$3$ComwareRad", "ComwareRad"),
+    ("comware snmp usm", "snmp-agent usm-user v3 u g authentication-mode sha cipher $c$3$CwAuth privacy-mode aes128 cipher $c$3$CwPriv", "CwAuth"),
+    ("huawei ospf auth", " authentication-mode md5 1 cipher %^%#HwOspfCipher%^%#", "HwOspfCipher"),
+    ("huawei isis auth", " isis authentication-mode md5 cipher %^%#HwIsisCipher%^%#", "HwIsisCipher"),
+    ("huawei local-user", " local-user admin password irreversible-cipher $1a$HwLocalHash$", "HwLocalHash"),
+    ("huawei radius shared-key", " radius-server shared-key cipher %^%#HwRadCipher%^%#", "HwRadCipher"),
+    ("vyos wg", "set interfaces wireguard wg0 private-key VyosWgPrivKey=", "VyosWgPrivKey"),
+    ("edgeos plaintext", "                plaintext-password EdgePlainPw", "EdgePlainPw"),
+    ("edgeos ipsec", "                pre-shared-secret EdgeIpsecPsk", "EdgeIpsecPsk"),
+    # WireGuard / ini-style
+    ("wg conf privkey", "PrivateKey = WgConfPrivKeyBase64AAAAAAAAAAAAAAAAAAAAA=", "WgConfPrivKey"),
+    ("wg conf psk", "PresharedKey = WgConfPskBase64AAAA=", "WgConfPsk"),
+    # tokens / api keys in text configs
+    ("yaml api_key", "  api_key: TxtApiKey123456", "TxtApiKey123456"),
+    ("yaml token", "  token: TxtTok3n987654", "TxtTok3n987654"),
+    ("json apikey", '  "apiKey": "JsonApiKeyZZ",', "JsonApiKeyZZ"),
+    ("bearer", "  Authorization: Bearer BearerTok3nXYZ", "BearerTok3nXYZ"),
+    # OPNsense / pfSense XML
+    ("xml password", "      <password>$2y$10$OpnBcryptHash</password>", "OpnBcryptHash"),
+    ("xml prv", "    <prv>LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0tCk1JSUV2Z0lC</prv>", "LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0tCk1JSUV2Z0lC"),
+    ("xml ldap bindpw", "    <ldap_bindpw>OpnLdapBind</ldap_bindpw>", "OpnLdapBind"),
+    ("xml radius secret", "    <radius_secret>OpnRadSec</radius_secret>", "OpnRadSec"),
+    ("xml apikeys secret", "        <secret>$6$x$OpnApiSecretHash</secret>", "OpnApiSecretHash"),
+    ("xml ipsec psk", "      <pre-shared-key>OpnIpsecPsk</pre-shared-key>", "OpnIpsecPsk"),
+    ("xml wg privkey", "          <privkey>OpnWgPrivKey=</privkey>", "OpnWgPrivKey"),
+    ("xml rocommunity", "    <rocommunity>OpnSnmpRO</rocommunity>", "OpnSnmpRO"),
+    ("xml acme cf token", "        <dns_cf_token>OpnCfToken</dns_cf_token>", "OpnCfToken"),
+    ("xml api (pfsense telegram)", "      <api>123456:PfTelegramTok</api>", "PfTelegramTok"),
+    ("xml ddns", "      <username>u</username><password>OpnDdnsPw</password>", "OpnDdnsPw"),
+    ("xml attr secret", '    <item name="x" password="OpnAttrPw"/>', "OpnAttrPw"),
+    ("xml webhook url", "      <url>https://hooks.example.net/services/T000/B000/XoxWebhookSecret</url>", "XoxWebhookSecret"),
+    ("xml cdata", "    <password><![CDATA[OpnCdataPw]]></password>", "OpnCdataPw"),
+    ("xml openvpn static", "    <shared_key>IyBPcGVuVlBOIHN0YXRpYw==</shared_key>", "IyBPcGVuVlBOIHN0YXRpYw=="),
+    ("xml dhcp ddnsdomainkey", "      <ddnsdomainkey>OpnDdnsKey==</ddnsdomainkey>", "OpnDdnsKey=="),
+    ("xml tailscale authkey", "      <authKey>tskey-auth-OpnTsKey</authKey>", "OpnTsKey"),
+    ("xml smtp", "      <smtp_password>OpnSmtpPw</smtp_password>", "OpnSmtpPw"),
+    ("xml user md5 (legacy)", "      <md5-hash>OpnMd5Hash</md5-hash>", "OpnMd5Hash"),
+    ("xml nut", "      <password>OpnNutPw</password>", "OpnNutPw"),
+    ("xml captive voucher", "      <vouchersync_pass>OpnVoucher</vouchersync_pass>", "OpnVoucher"),
+    ("xml dyndns nsupdate key", '      <keydata>OpnTsigKeyData</keydata>', "OpnTsigKeyData"),
+    ("xml url with userinfo", "      <url>https://user:OpnUrlPw@example.net/x</url>", "OpnUrlPw"),
+    # #155 review: forms the line rules missed
+    ("ikev2 remote pre-share", " authentication remote pre-share key IkeRemoteKey", "IkeRemoteKey"),
+    ("ikev2 local pre-share", " authentication local pre-share key IkeLocalKey", "IkeLocalKey"),
+    ("aireos radius auth", "config radius auth add 1 192.0.2.1 1812 ascii AireosRadSecret", "AireosRadSecret"),
+    ("aireos radius acct", "config radius acct add 1 192.0.2.1 1813 ascii AireosAcctSecret", "AireosAcctSecret"),
+    ("panos api-key", "set deviceconfig system api-key PanApiKey", "PanApiKey"),
+    ("ios pkcs12 import", "crypto pki import TP pkcs12 data MIIKqQIBAzCCCm8GCSqGSIb3DQEHAaCCCmAEggpcMIIKWDCCBQ8GCSqGSIb3DQEHBqCCBQAwggT8AgEAMIIE9QYJKoZIhvcNAQcBMBwGCiqGSIb3DQEMAQYwDgQI", "MIIKqQIBAzCCCm8G"),
+    ("slack webhook url", "<url>https://hooks.slack.com/services/T0AAAA/B0BBBB/qR7sT8uV9wX0yZ1aB2cD3eF4</url>", "qR7sT8uV9wX0yZ1aB2cD3eF4"),
+    ("url query token", "  update-url https://updates.example.net/check?key=QueryTok3n", "QueryTok3n"),
+    ("xml subscription", "<firmware><subscription>ABCD-1234-EFGH-5678</subscription></firmware>", "ABCD-1234-EFGH-5678"),
+    ("huawei cipher after password", " local-user ops password %^%#HwBareCipher%^%#", "HwBareCipher"),
+    # a keyword inside a longer word redacts from the word's start
+    ("keyword inside a token", "  notify-id AbCdSecretXyZ", "AbCdSecret"),
+]
+
+
+@pytest.mark.parametrize("label,line,secret", SECRET_LINES,
+                         ids=[c[0] for c in SECRET_LINES])
+def test_scrub_config_redacts_each_vendor_form(label, line, secret):
+    out, n = scrub_config(line)
+    assert secret not in out, out
+    assert n >= 1
+
+
+def test_scrub_config_redacts_multiline_forms():
+    b64 = "kPq3n8sT0rUvW2xYz9aBcDeFgHiJkLmNoPqRsTuVwXy="
+    out, _ = scrub_config(f"[Interface]\nPrivateKey = {b64}\nAddress = 198.18.0.2/32\n"
+                          f"[Peer]\nPresharedKey = {b64}\nPublicKey = pubkeyQUJD=\n")
+    assert b64 not in out
+    assert "Address = 198.18.0.2/32" in out and "PublicKey = pubkeyQUJD=" in out
+
+
+def test_scrub_config_masks_url_userinfo_and_token_paths():
+    out, _ = scrub_config("<url>https://user:UrlPw-77c1@mirror.example.net/pub</url>\n"
+                          "<url>https://pkg.example.net/opnsense/24.7</url>\n"
+                          "webhook https://hooks.example.net/services/T0/B0/AbCdEfGhIjKlMnOp")
+    assert "UrlPw-77c1" not in out and "AbCdEfGhIjKlMnOp" not in out
+    assert "<url>https://***@mirror.example.net/pub</url>" in out
+    # a short path names a mirror, not a credential
+    assert "<url>https://pkg.example.net/opnsense/24.7</url>" in out
+    assert "https://hooks.example.net/<redacted>" in out
+
+
+# lines that carry no secret and must come out as they went in: the
+# patterns above stay off ordinary config
+HARMLESS_LINES = [
+    "hostname core1",
+    "interface GigabitEthernet1/0/1",
+    " description uplink to core1 port 24",
+    " switchport mode trunk",
+    "spanning-tree mode rstp",
+    "vlan 30",
+    " name iot",
+    "ntp server 192.0.2.5",
+    "logging host 192.0.2.6",
+    "ip ssh pubkey-chain",
+    "crypto key generate rsa modulus 2048",
+    "ssl cipher-suite tls13-aes256-gcm-sha384",
+    "ip ssh server algorithm encryption aes256-ctr aes128-ctr",
+    "set system host-name fw1",
+    "set interfaces ethernet eth0 address 198.51.100.2/24",
+    "        set srcintf \"port1\"",
+    "        set schedule \"always\"",
+    "  <descr>lan to any</descr>",
+    "  <url>https://pkg.example.net/opnsense</url>",
+    "PublicKey = pubkeyQUJDREVGR0g=",
+    "Endpoint = 192.0.2.50:51820",
+    " encapsulation dot1Q 20",
+    "sha256 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "<password>redacted</password>",
+]
+
+
+@pytest.mark.parametrize("line", HARMLESS_LINES)
+def test_scrub_config_keeps_each_harmless_line(line):
+    out, n = scrub_config(line)
+    assert out == line and n == 0
+
+
 def test_scrub_config_one_line_key_block_does_not_swallow_the_rest():
     cfg = ("a -----BEGIN PRIVATE KEY-----FAKE-----END PRIVATE KEY-----\n"
            "hostname sw1\n")
@@ -120,6 +322,11 @@ def test_scrub_config_block_state_follows_the_last_marker():
     "PRIVATE KEY " + "end " * 80000,
     "-----BEGIN " * 30000,
     "-" * 300000,
+    "http://" + "a" * 300000,
+    "a1" * 150000,
+    "%^%#" * 75000,
+    "secret" * 50000,
+    "x" + "Token" * 60000,
 ])
 def test_scrub_config_stays_linear_on_long_lines(line):
     """An unbounded `.*?` after each BEGIN/END word rescanned the rest of

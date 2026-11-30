@@ -222,8 +222,13 @@ recorded, because an error can name a setting's value, such as
 Config text leaves patchbay only through `config_diff`, and only after you
 turn it on with `PATCHBAY_MCP_CONFIG_DIFFS=on`. Each diff passes through
 the snapshot's scrubber, which redacts passwords, keys, pre-shared keys,
-SNMP communities, password hashes, and private key blocks, in patchbay's
-firewall revisions and in Oxidized text alike. patchbay scrubs both
+SNMP communities, API keys and tokens, password hashes and encrypted
+values, private key blocks and long base64 key material, URL credentials,
+and tokens in URL paths and queries, in patchbay's firewall revisions and
+in Oxidized text alike. The scrubber errs toward redacting too much: a
+`cipher` keyword's algorithm, a 128-character hex digest, an SSH public
+key, and a URL's path when a segment is 16 characters or longer read as
+redacted too. patchbay scrubs both
 revisions whole before it diffs them, so a key block split across a hunk
 never shows. A secret whose value alone changed leaves no diff line, and a
 new one shows redacted.

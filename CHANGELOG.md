@@ -22,6 +22,9 @@ put.
 - The MCP `find` tool answers an empty query, or one that is only whitespace or dots, with an error that asks for a MAC address, IP address, hostname, or alias. It used to return `found: false` and nothing else, which reads as "nothing on the network matches". (#155)
 - A device polled through LibreNMS now has its model in `model` instead of `vendor`. LibreNMS reports the model, such as `M4300-16X`, in its `hardware` field, and patchbay stored it as the vendor, so the MCP `find` tool showed the model as the vendor and the model as null. The first poll after you upgrade moves it. When a device's records merge, the model UniFi or vSphere reports wins over LibreNMS's. Pages show vendor and model together and no longer repeat a vendor the model starts with, so a device LibreNMS alone reports reads the same as before. A device that LibreNMS names by its FQDN and UniFi or vSphere by its short name now reads the way it does when both use one name, for example "Ubiquiti UAP AC Pro" instead of "UAP-AC-Pro UAP AC Pro". (#155)
 
+### Security
+- Snapshots and MCP config diffs now redact more secret formats: API keys and tokens, WireGuard-style private and pre-shared keys, encrypted values in several more vendors' syntax, long base64 key material outside XML, URL credentials, and webhook tokens in URL paths and queries. A snapshot written before this release may contain such values. If you deliver snapshots off-host, regenerate them and delete the old copies. (#155)
+
 ## [0.25.0] — 2026-11-26
 
 ### Added
