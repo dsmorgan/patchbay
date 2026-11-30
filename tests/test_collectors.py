@@ -1080,6 +1080,33 @@ def test_librenms_hardware_is_the_model_not_the_vendor(conn, clean_env, monkeypa
     assert hardware(rows["hyp1"]) == "ACME Rack1"
 
 
+def test_librenms_vendor_repair_touches_only_the_reporting_device(conn, clean_env,
+                                                                  monkeypatch):
+    from patchbay.collectors.librenms import LibreNmsCollector
+    # the switch's pre-#155 row, merged under its short name while LibreNMS
+    # names it by FQDN; and another device whose vendor happens to read
+    # like the switch's hardware string
+    pdb.upsert_device(conn, name="sw1", source="librenms", vendor="M4300-16X")
+    pdb.upsert_device(conn, name="other1", source="vsphere", vendor="M4300-16X")
+    pdb.upsert_device(conn, name="hyp1", source="vsphere", vendor="ACME")
+
+    class FqdnClient(_LnmsSwitchClient):
+        def get(self, url, **kw):
+            r = super().get(url, **kw)
+            if url.endswith("/devices"):
+                devices = r.json()["devices"]
+                devices[0] = {**devices[0], "sysName": "sw1.example.net"}
+                r.json = lambda: {"devices": devices}
+            return r
+
+    monkeypatch.setattr(httpx, "Client", FqdnClient)
+    LibreNmsCollector().collect(_lnms_settings(clean_env), conn)
+    vendor = {r["name"]: r["vendor"] for r in conn.execute("SELECT name, vendor FROM devices")}
+    assert vendor["sw1"] is None              # its own legacy copy, by short name
+    assert vendor["other1"] == "M4300-16X"    # someone else's vendor stays
+    assert vendor["hyp1"] == "ACME"           # not its own hardware string
+
+
 class _LnmsRatesClient(_LnmsClient):
     """LibreNMS API stub: one switch whose ports listing answers with the
     columns asked for, the way get_device_ports selects them."""

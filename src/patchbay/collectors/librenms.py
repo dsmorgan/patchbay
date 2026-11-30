@@ -46,6 +46,28 @@ HARDWARE_ALIASES: dict[str, str] = {
 HARDWARE_JUNK = {"amd64", "x86_64", "i386", "generic"}
 
 
+def _withdraw_legacy_vendor(conn: sqlite3.Connection, name: str,
+                            hardware: str | None, aliases: dict[str, str]) -> None:
+    """`hardware` is the model, but versions before #155 stored it as the
+    vendor. Upserts never clear a column, and a merge fills an empty vendor
+    from any row, so the old copy would stay. Withdraw it from this device's
+    own rows only (its LibreNMS name, and the name it merged under), and
+    only where the vendor is this device's own hardware string: another
+    source's vendor, even one spelled like some host's hardware, stays."""
+    if not hardware:
+        return
+    from ..normalize import canonical_name
+
+    short = canonical_name(name)
+    names = {name, short} | {aliases[k] for k in (name.lower(), short)
+                             if k in aliases}
+    spellings = {hardware, HARDWARE_ALIASES.get(hardware, hardware)}
+    conn.execute(
+        f"UPDATE devices SET vendor = NULL WHERE name IN "
+        f"({','.join('?' * len(names))}) AND vendor IN "
+        f"({','.join('?' * len(spellings))})", (*sorted(names), *sorted(spellings)))
+
+
 def hardware_model(hardware: str | None) -> str | None:
     """A device's model from LibreNMS's `hardware` field ("M4300-16X"),
     corrected by HARDWARE_ALIASES, or None for junk. LibreNMS names no
@@ -345,19 +367,13 @@ class LibreNmsCollector:
         db.save_raw(conn, source=NAME, endpoint="devices", payload=devices)
         id_to_name: dict[int, str] = {}
         port_map: dict[int, tuple[str, str]] = {}  # port_id -> (device, ifName)
-        # `hardware` is the model, but versions before #155 stored it as the
-        # vendor. Upserts never clear a column, and a merge fills an empty
-        # vendor from any row, so the old copy would stay: withdraw what this
-        # poll's hardware strings put there
-        for hw in sorted({h for d in devices
-                          for h in (d.get("hardware"),
-                                    HARDWARE_ALIASES.get(d.get("hardware") or ""))
-                          if h}):
-            conn.execute("UPDATE devices SET vendor = NULL WHERE vendor = ?", (hw,))
+        aliases = {a.lower(): c for a, c in conn.execute(
+            "SELECT alias, canonical FROM aliases")}
         for d in devices:
             name = d.get("sysName") or d.get("hostname")
             if not name:
                 continue
+            _withdraw_legacy_vendor(conn, name, d.get("hardware"), aliases)
             status = "disabled" if d.get("disabled") else ("up" if d.get("status") else "down")
             dev_id = db.upsert_device(
                 conn, name=name, source=NAME,
