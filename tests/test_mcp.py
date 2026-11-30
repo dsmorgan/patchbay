@@ -34,7 +34,7 @@ def _rpc(method, params=None, id_=1):
 
 
 # every tool, in registration order
-TOOL_NAMES = ["freshness", "find", "alerts", "device"]
+TOOL_NAMES = ["freshness", "find", "alerts", "device", "links"]
 
 INIT = _rpc("initialize", {"protocolVersion": PROTO, "capabilities": {},
                            "clientInfo": {"name": "pytest", "version": "0"}})
@@ -580,6 +580,7 @@ def _demo_devices(path) -> list[str]:
 STAGE3_CALLS = [
     ("device", {"name": "hyp1", "show_all": True}),
     ("device", {"name": "edge1", "port": "e1/0/10"}),
+    ("links", {"hosts": True}),
 ]
 
 
@@ -679,6 +680,43 @@ def test_device_lists_tunnels_and_clients_off_any_port(mcp_client):
     assert fw["device"]["parent"] == "hyp1"
     ap = _call(mcp_client, "device", {"name": "ap-den"})
     assert {e["interface"] for e in ap["endpoints_other"]} == {"HouseNet"}
+
+
+def test_links_match_the_topology_map(mcp_client, demo_db):
+    from patchbay import web
+    out = _call(mcp_client, "links")
+    conn = sqlite3.connect(demo_db)
+    conn.row_factory = sqlite3.Row
+    graph = web.build_topology_graph(conn, load_settings())
+    conn.close()
+    drawn = [e for e in graph["links"] if e["evidence"] != "fdb-host"]
+    assert out["total"] == len(drawn) == len(out["links"]) and not out["truncated"]
+    assert out["peak_ready"] is graph["peak_ready"] is True
+    edge = next(e for e in out["links"] if e["b_device"] == "hyp1")
+    assert (edge["a_device"], edge["a_interface"], edge["b_interface"]) == (
+        "core1", "1/0/1", "vmnic0")
+    assert (edge["evidence"], edge["speed"], edge["speed_bps"]) == ("lldp", "10G", 10**10)
+    assert edge["peak_24h_percent"] is not None and edge["a_mode"] == "trunk"
+    assert {"lldp", "vsphere-hint", "fdb-inference", "virtualized", "wan",
+            "tunnel"} <= {e["evidence"] for e in out["links"]}
+    # the map draws the same edges, without the facts only the tool reads
+    page = mcp_client.get("/topology").text
+    start = page.index('"links": [')
+    assert page.count('"alab"', start) == len(graph["links"])
+    for fact in web.EDGE_FACTS:
+        assert f'"{fact}": ' not in page, fact     # never a key in the map's JSON
+
+
+def test_links_slow_only_and_wired_hosts(mcp_client, demo_db):
+    assert _call(mcp_client, "links", {"slow_only": True})["total"] == 0
+    _seed(demo_db, ("UPDATE interfaces SET speed_bps = 100000000 WHERE name = 'eth0' "
+                    "AND device_id = (SELECT id FROM devices WHERE name = 'ap-attic')", ()))
+    out = _call(mcp_client, "links", {"slow_only": True})
+    assert [(e["a_device"], e["b_device"], e["speed"], e["slow"]) for e in out["links"]] \
+        == [("ap-attic", "edge1", "100M", "slow")]
+    every = _call(mcp_client, "links", {"hosts": True})
+    hosts = [e for e in every["links"] if e["evidence"] == "fdb-host"]
+    assert hosts and every["total"] == _call(mcp_client, "links")["total"] + len(hosts)
 
 
 def test_stage3_tools_return_no_secret(clean_env, demo_db):
