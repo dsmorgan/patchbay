@@ -314,12 +314,16 @@ def merged_timeline(entries: list[dict]) -> tuple[list[dict], bool]:
 
 def diff_lines(old: str, new: str, old_label: str, new_label: str) -> list[tuple[str, str]]:
     """A unified diff (three lines of context) as (class, line) pairs:
-    add, del, hunk, or ctx."""
+    add, del, hunk, or ctx. The ---/+++ file headers are the first two
+    lines of a non-empty diff and read as ctx; after them a line is
+    classed by its first character alone, so an added "++x" is an add."""
     out = []
-    for ln in difflib.unified_diff(old.splitlines(), new.splitlines(),
-                                   fromfile=old_label, tofile=new_label, lineterm=""):
-        cls = ("add" if ln.startswith("+") and not ln.startswith("+++") else
-               "del" if ln.startswith("-") and not ln.startswith("---") else
+    for i, ln in enumerate(difflib.unified_diff(
+            old.splitlines(), new.splitlines(),
+            fromfile=old_label, tofile=new_label, lineterm="")):
+        cls = ("ctx" if i < 2 else
+               "add" if ln.startswith("+") else
+               "del" if ln.startswith("-") else
                "hunk" if ln.startswith("@@") else "ctx")
         out.append((cls, ln))
     return out
