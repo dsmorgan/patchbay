@@ -1,0 +1,387 @@
+"""What the /configs pages show, built without a web framework.
+
+Config history has two sources. patchbay holds firewall config.xml
+revisions itself (#23): the opnsense collector pulls them over the device
+API and redacts them before they reach `config_revisions`. Oxidized holds
+everything else, and patchbay proxies it live: its configs are never
+stored here. Both merge into one /configs timeline.
+
+The pages and the MCP config tools (ADR-0004) read both through the
+functions here, so the two can't disagree about which revisions exist or
+which one a change came from. Nothing here writes: callers that may
+migrate the database (`db.init`) do so before calling in. An Oxidized
+call takes a `connect(settings)` that returns an `httpx.Client`, so the
+web module keeps the seam its tests patch.
+"""
+
+from __future__ import annotations
+
+import difflib
+import sqlite3
+import time
+from collections.abc import Callable
+from datetime import datetime, timezone
+from urllib.parse import quote
+
+import httpx
+
+# cross-device "what changed" timeline: entries across every node, per node,
+# and a wall-clock budget so one slow oxidized instance can't hang the page
+OX_TIMELINE_LIMIT, OX_TIMELINE_PER_NODE, OX_TIMELINE_BUDGET = 50, 20, 8.0
+
+
+class UnknownNode(LookupError):
+    """The node is in neither patchbay's history nor Oxidized's node list."""
+
+
+# --- Oxidized (live proxy: configs are never stored here) --------------------
+
+def ox_client(settings) -> httpx.Client:
+    return httpx.Client(base_url=settings.oxidized_url.rstrip("/"),
+                        verify=settings.tls_verify, timeout=15)
+
+
+def ox_nodes(client: httpx.Client) -> list[dict]:
+    r = client.get("/nodes.json")
+    r.raise_for_status()
+    return r.json()
+
+
+def ox_ts(date: str | None) -> float | None:
+    """Parse an Oxidized version's `date` field into a sortable epoch time.
+    Normally "%Y-%m-%d %H:%M:%S %z"; some setups/versions emit ISO 8601.
+    None (missing or unparseable) so callers can push it to the end."""
+    if not date:
+        return None
+    try:
+        return datetime.strptime(date, "%Y-%m-%d %H:%M:%S %z").timestamp()
+    except ValueError:
+        pass
+    try:
+        return datetime.fromisoformat(date).timestamp()
+    except ValueError:
+        return None
+
+
+def _ox_author(v: dict):
+    author = v.get("author")
+    if isinstance(author, dict):
+        author = author.get("name") or author.get("email")
+    return author
+
+
+def ox_versions(client: httpx.Client, node: str) -> list[dict]:
+    """A node's versions as Oxidized lists them, newest first."""
+    r = client.get("/node/version.json", params={"node_full": node})
+    r.raise_for_status()
+    return r.json() or []
+
+
+def ox_history(client: httpx.Client, nodes: list[dict],
+               per_node: int | None = OX_TIMELINE_PER_NODE,
+               budget: float = OX_TIMELINE_BUDGET
+               ) -> tuple[list[dict], list[str], list[str]]:
+    """(entries, problems, skipped): one GET /node/version.json?node_full=<node>
+    per node, the same call the node page makes, merged newest first across
+    every node. A node whose fetch fails is named in `problems` and
+    contributes no rows: one bad or slow node must not blank the rest.
+    Stops picking up further nodes once `budget` seconds have elapsed and
+    names those in `skipped`; each node contributes at most `per_node`
+    entries (None = all). Each entry also keeps the node's version list
+    and its place in it (`versions`, `index`): `ox_version_row` turns
+    those into what reading a version's text takes."""
+    entries: list[dict] = []
+    problems: list[str] = []
+    skipped: list[str] = []
+    start = time.monotonic()
+    for n in nodes:
+        name = n.get("name")
+        if not name:
+            continue
+        if time.monotonic() - start > budget:
+            skipped.append(name)
+            continue
+        try:
+            raw = ox_versions(client, name)
+        except Exception:
+            problems.append(name)
+            continue
+        for i, v in enumerate(raw[:per_node]):
+            oid = v.get("oid", "")
+            prev = raw[i + 1].get("oid", "") if i + 1 < len(raw) else None
+            date = v.get("date") or v.get("time")
+            href = f"/configs/{quote(name, safe='')}?v={quote(oid, safe='')}"
+            if prev:
+                href += f"&prev={quote(prev, safe='')}"
+            href += "#cfg"
+            ts = ox_ts(date)
+            entries.append({
+                "node": name, "oid": oid, "prev": prev,
+                "date": utc_str(ts) or date,
+                "ts": ts,
+                "message": (v.get("message") or v.get("subject") or "").strip(),
+                "author": _ox_author(v), "href": href,
+                "versions": raw, "index": i,
+            })
+    entries.sort(key=lambda e: e["ts"] or 0, reverse=True)
+    return entries, problems, skipped
+
+
+def ox_timeline(client: httpx.Client, nodes: list[dict]) -> tuple[list[dict], list[str]]:
+    """The /configs timeline's Oxidized half: (entries, problems), at most
+    OX_TIMELINE_PER_NODE entries per node within OX_TIMELINE_BUDGET."""
+    entries, problems, _ = ox_history(client, nodes)
+    return entries, problems
+
+
+def ox_version_text(client: httpx.Client, node: str, v: dict, num: int) -> str:
+    """Config text at a given version. oxidized-web's view endpoint has varied
+    a little across releases, so accept any of the shapes it's known to emit."""
+    r = client.get("/node/version/view.json", params={
+        "node": node, "group": "", "oid": v.get("oid", ""),
+        "date": str(v.get("date", "")), "num": num,
+    })
+    r.raise_for_status()
+    data = r.json()
+
+    def clean(text: str) -> str:
+        # oxidized-web list items arrive with their own trailing newlines, so
+        # a plain "\n".join doubled every blank line (issue #12); CRLF bodies
+        # produced the same doubling on the string-shaped branches
+        return text.replace("\r\n", "\n")
+
+    if isinstance(data, str):
+        return clean(data)
+    if isinstance(data, list):
+        return clean("".join(x if str(x).endswith("\n") else f"{x}\n" for x in map(str, data)))
+    if isinstance(data, dict):
+        for k in ("output", "config", "data", "blob", "text"):
+            if isinstance(data.get(k), str):
+                return clean(data[k])
+    raise RuntimeError(f"unexpected version/view response shape: {type(data).__name__}")
+
+
+def ox_problem(exc: BaseException) -> str:
+    """Why Oxidized gave no answer, in words that carry no setting: an
+    httpx error names the URL it tried, OXIDIZED_URL's value."""
+    if isinstance(exc, httpx.HTTPError):
+        return "Oxidized was unreachable"
+    if isinstance(exc, ValueError):
+        # 200 with a body that is not JSON: a proxy or SSO login page
+        return "Oxidized did not answer with JSON"
+    return "Oxidized answered with an unexpected shape"
+
+
+# --- patchbay-held history (#23): firewall config.xml pulled over the device
+# API by the opnsense collector, redacted before storage. These nodes merge
+# into the same /configs page and timeline as the Oxidized ones; the
+# snapshot embeds the latest revision, scrubbed a second time on the way in.
+
+def held_devices(conn: sqlite3.Connection) -> list[str]:
+    return [r["device"] for r in conn.execute(
+        "SELECT DISTINCT device FROM config_revisions ORDER BY device")]
+
+
+def canonical_label(name: str, canon: set[str]) -> str:
+    """Display name for a config node. Oxidized inventories often enroll by
+    FQDN while patchbay's canonical device names are the short first label;
+    show the canonical name when it matches a known device so /configs reads
+    like every other page. The full node name stays in every URL — that's
+    the key Oxidized answers to."""
+    short = name.split(".", 1)[0]
+    return short if short != name and short.lower() in canon else name
+
+
+def utc_str(ts: float | None) -> str | None:
+    """Config history renders every timestamp the same way: UTC, labeled.
+    Oxidized hands out git dates (UTC) while patchbay-held revisions store
+    epochs; formatting locally left the page half local, half UTC."""
+    if ts is None:
+        return None
+    return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
+def canon_names(conn: sqlite3.Connection) -> set[str]:
+    return {r["name"].lower() for r in conn.execute("SELECT name FROM devices")}
+
+
+def held_versions(conn: sqlite3.Connection, device: str) -> list[dict]:
+    rows = conn.execute(
+        "SELECT id, fetched_at, message, author FROM config_revisions "
+        "WHERE device = ? ORDER BY fetched_at DESC, id DESC", (device,)).fetchall()
+    return [{
+        "oid": str(r["id"]), "num": i + 1,
+        "date": utc_str(r["fetched_at"]),
+        "ts": r["fetched_at"],
+        "message": r["message"] or "", "author": r["author"],
+        "prev": str(rows[i + 1]["id"]) if i + 1 < len(rows) else None,
+    } for i, r in enumerate(rows)]
+
+
+def held_text(conn: sqlite3.Connection, oid: str) -> str:
+    """A stored revision's text, as redacted at capture."""
+    return conn.execute("SELECT text FROM config_revisions WHERE id = ?",
+                        (int(oid),)).fetchone()["text"]
+
+
+def held_timeline(conn: sqlite3.Connection,
+                  per_node: int | None = OX_TIMELINE_PER_NODE) -> list[dict]:
+    entries = []
+    for device in held_devices(conn):
+        for v in held_versions(conn, device)[:per_node]:
+            href = f"/configs/{quote(device, safe='')}?v={v['oid']}"
+            if v["prev"]:
+                href += f"&prev={v['prev']}"
+            href += "#cfg"
+            entries.append({"node": device, "label": device,
+                            "oid": v["oid"], "prev": v["prev"],
+                            "date": v["date"], "ts": v["ts"],
+                            "message": v["message"], "author": v["author"],
+                            "href": href})
+    return entries
+
+
+# --- /configs ---------------------------------------------------------------
+
+def held_overview(conn: sqlite3.Connection) -> dict:
+    """/configs' patchbay-held half: {nodes, entries, canon}. `canon` is the
+    set of device names the Oxidized half labels its nodes against."""
+    nodes = []
+    mgmt_ips = dict(conn.execute(
+        "SELECT name, mgmt_ip FROM devices WHERE mgmt_ip IS NOT NULL"))
+    for device in held_devices(conn):
+        latest = conn.execute(
+            "SELECT MAX(fetched_at) AS t FROM config_revisions WHERE device = ?",
+            (device,)).fetchone()
+        nodes.append({"name": device, "label": device,
+                      "ip": mgmt_ips.get(device),
+                      "model": "config.xml", "group": "api", "status": "success",
+                      "time": utc_str(latest["t"]) if latest and latest["t"] else None})
+    return {"nodes": nodes, "entries": held_timeline(conn), "canon": canon_names(conn)}
+
+
+def ox_node_row(n: dict, canon: set[str]) -> dict:
+    """One Oxidized node as /configs' device table lists it."""
+    last = n.get("last") or {}
+    name = n.get("name") or ""
+    raw_time = last.get("end") or n.get("time") or n.get("mtime")
+    return {
+        "name": name, "label": canonical_label(name, canon),
+        "ip": n.get("ip"),
+        "model": n.get("model"), "group": n.get("group"),
+        "status": last.get("status") or n.get("status") or "never",
+        "time": (utc_str(ox_ts(str(raw_time))) or raw_time if raw_time else None),
+    }
+
+
+def oxidized_overview(settings, canon: set[str],
+                      connect: Callable[..., httpx.Client] = ox_client) -> dict:
+    """/configs' Oxidized half: {nodes, entries, problems, error}. An
+    unreachable Oxidized is a state, not a crash: `error` holds the
+    exception, and the nodes read before it stay."""
+    out: dict = {"nodes": [], "entries": [], "problems": [], "error": None}
+    try:
+        with connect(settings) as client:
+            raw_nodes = ox_nodes(client)
+            for n in raw_nodes:
+                out["nodes"].append(ox_node_row(n, canon))
+            entries, problems = ox_timeline(client, raw_nodes)
+            for e in entries:
+                e["label"] = canonical_label(e["node"], canon)
+            out["problems"] = [canonical_label(p, canon) for p in problems]
+            out["entries"] = entries
+    except Exception as exc:
+        out["error"] = exc
+    return out
+
+
+def merged_timeline(entries: list[dict]) -> tuple[list[dict], bool]:
+    """Both halves newest first, at most OX_TIMELINE_LIMIT: (entries, truncated)."""
+    entries = sorted(entries, key=lambda e: e["ts"] or 0, reverse=True)
+    if len(entries) > OX_TIMELINE_LIMIT:
+        return entries[:OX_TIMELINE_LIMIT], True
+    return entries, False
+
+
+# --- /configs/{node} --------------------------------------------------------
+
+def diff_lines(old: str, new: str, old_label: str, new_label: str) -> list[tuple[str, str]]:
+    """A unified diff (three lines of context) as (class, line) pairs:
+    add, del, hunk, or ctx."""
+    out = []
+    for ln in difflib.unified_diff(old.splitlines(), new.splitlines(),
+                                   fromfile=old_label, tofile=new_label, lineterm=""):
+        cls = ("add" if ln.startswith("+") and not ln.startswith("+++") else
+               "del" if ln.startswith("-") and not ln.startswith("---") else
+               "hunk" if ln.startswith("@@") else "ctx")
+        out.append((cls, ln))
+    return out
+
+
+def held_node(conn: sqlite3.Connection, node: str, want: str | None,
+              prev: str | None) -> dict | None:
+    """/configs/{node} for a patchbay-held node, or None when patchbay holds
+    no history for it. `want` is the revision to view ("current" = the
+    newest), and `prev` an older one to diff it against."""
+    if node not in held_devices(conn):
+        return None
+    versions = held_versions(conn, node)
+    by_oid = {v["oid"]: v for v in versions}
+    text, diff = None, None
+    if want == "current" and versions:
+        want = versions[0]["oid"]
+    if want and want in by_oid:
+        new = held_text(conn, want)
+        if prev and prev in by_oid:
+            diff = diff_lines(held_text(conn, prev), new, f"rev {prev}", f"rev {want}")
+        else:
+            text = new
+    return {"versions": versions, "text": text, "diff_lines": diff,
+            "want": want, "prev": prev}
+
+
+def ox_version_row(raw: list[dict], i: int) -> dict:
+    """Version `i` of a node's Oxidized list, as the node page lists it."""
+    v = raw[i]
+    return {
+        "oid": v.get("oid", ""), "num": i + 1,
+        "date": v.get("date") or v.get("time"),
+        "message": (v.get("message") or v.get("subject") or "").strip(),
+        "author": _ox_author(v),
+        "prev": raw[i + 1].get("oid", "") if i + 1 < len(raw) else None,
+    }
+
+
+def oxidized_node(settings, node: str, want: str | None, prev: str | None,
+                  connect: Callable[..., httpx.Client] = ox_client) -> dict:
+    """/configs/{node} for an Oxidized node: {versions, text, diff_lines,
+    error}. Raises UnknownNode when Oxidized doesn't list it: the path
+    segment never reaches their API unvalidated. Any other failure is
+    `error`, with the versions read before it."""
+    versions: list[dict] = []
+    text, diff, error = None, None, None
+    try:
+        with connect(settings) as client:
+            known = {n.get("name") for n in ox_nodes(client)}
+            if node not in known:
+                raise UnknownNode(node)
+            raw = ox_versions(client, node)
+            for i in range(len(raw)):
+                versions.append(ox_version_row(raw, i))
+            by_oid = {v["oid"]: v for v in versions}
+            if want == "current":
+                r = client.get(f"/node/fetch/{node}")
+                r.raise_for_status()
+                text = r.text
+            elif want and want in by_oid:
+                new = ox_version_text(client, node, by_oid[want], by_oid[want]["num"])
+                if prev and prev in by_oid:
+                    old = ox_version_text(client, node, by_oid[prev], by_oid[prev]["num"])
+                    diff = diff_lines(old, new, prev[:10], want[:10])
+                else:
+                    text = new
+    except UnknownNode:
+        raise
+    except Exception as exc:
+        error = exc
+    return {"versions": versions, "text": text, "diff_lines": diff, "error": error}
