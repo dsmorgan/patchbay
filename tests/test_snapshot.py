@@ -260,6 +260,21 @@ def test_scrub_config_redacts_multiline_forms():
     assert "Address = 198.18.0.2/32" in out and "PublicKey = pubkeyQUJD=" in out
 
 
+@pytest.mark.parametrize("hashed", [
+    "$6$salt$hash6", "$1$salt$hash1", "$2y$10$bcrypthash", "$apr1$salt$hashapr",
+    "$y$j9T$salt$hashy", "$9$junoshash"])
+def test_scrub_config_keeps_redacting_after_a_hash(hashed):
+    # the hash rule used to end the line's checks, so a keyword secret
+    # after the hash survived
+    line = ("set system login user admin authentication encrypted-password "
+            f"{hashed} plain-text-password-value TopS3cret-4b2e")
+    out, n = scrub_config(line)
+    assert "TopS3cret-4b2e" not in out and hashed not in out
+    assert n == 2
+    out, _ = scrub_config(f"enable secret 5 {hashed} privilege 15 key ExtraK3y-7d1c")
+    assert "ExtraK3y-7d1c" not in out and hashed not in out
+
+
 def test_scrub_config_counts_each_kind_on_a_line():
     # a line with both URL userinfo and a hash counts both
     _, n = scrub_config("fetch https://u:UrlPw-3a1f@mirror.example.net/x $1$salt$hash")
@@ -309,6 +324,8 @@ HARMLESS_LINES = [
     "    set enc-algorithm aes256",
     "set system ntp server 192.0.2.5 key 1",
     "echo $HOME$PATH",
+    "set banner motd $x$y$z",
+    "  route-map RM permit 10 match tag $a$b$c",
 ]
 
 

@@ -77,10 +77,10 @@ SECRET_PAT = re.compile(
 # keyword, nor does a schemeless proxy `user:pass@host`, and a short
 # token in a URL path (under 16 characters) stays readable.
 #
-# crypt(3) hashes: $1$salt$hash and $6$..., $2y$10$..., Junos $9$..., and
-# the schemes whose id has letters: $apr1$, $y$ and $gy$ (yescrypt),
-# $sha1$, $md5$
-HASH_PAT = re.compile(r"\$\d+\w*\$\S+|\$[a-z0-9]{1,6}\$[^\s$]+\$\S+", re.I)
+# crypt(3) hashes: an id that starts with a digit ($1$, $5$, $6$, $2y$,
+# Junos $9$, Cisco $7$), and the known ids with letters: $apr1$, $y$ and
+# $gy$ (yescrypt), $sha1$, $md5$. Only known ids, so `$a$b$c` text stays.
+HASH_PAT = re.compile(r"\$\d+\w*\$\S+|\$(?:apr1|gy|y|sha1|md5)\$[^\s$]+\$\S+")
 # Huawei/VRP ciphertext between its own delimiters, wherever it sits
 CIPHER_PAT = re.compile(r"%\^%#\S{1,512}?%\^%#|%@%@\S{1,512}?%@%@|%\$%\$\S{1,512}?%\$%\$")
 # key material outside XML: a long unbroken base64 run on one line, such
@@ -175,10 +175,11 @@ def scrub_config(text: str) -> tuple[str, int]:
         for pat in (LINE_BLOB_PAT, CIPHER_PAT):
             line, n = pat.subn("<redacted>", line)
             hit = hit or bool(n)
-        if HASH_PAT.search(line):
-            out.append(HASH_PAT.sub("<redacted>", line))
-            redacted += 1 + hit
-            continue
+        # a hash, then the keyword rules on what is left: a line can carry
+        # both, such as a Junos `encrypted-password $6$...` followed by
+        # `plain-text-password-value SECRET`
+        line, hashed = HASH_PAT.subn("<redacted>", line)
+        redacted += bool(hashed)
         m = SECRET_PAT.search(line)
         if m and _HARMLESS_REST.sub("", line[m.end():]):
             start = m.start()
