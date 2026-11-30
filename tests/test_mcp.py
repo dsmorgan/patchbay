@@ -818,6 +818,39 @@ def test_routed_caps_the_boxes(mcp_client, demo_db):
     assert out["counts"]["aps"] == 58
     assert len(out["aps"]) == 50 and out["truncated"]
 
+ALL_CALLS = [("freshness", {}), ("find", {"query": "nas1"}), ("alerts", {}),
+             *STAGE3_CALLS]
+
+
+@pytest.mark.parametrize("name,args", ALL_CALLS)
+def test_a_busy_declarations_read_says_retry(clean_env, demo_db, monkeypatch,
+                                             name, args):
+    # A poll holds the write lock while load_settings reads the declarations
+    # stored on /ops, and lets go before the tool's own query: the settings
+    # fell back to env-only declarations, and an answer built on them would
+    # quietly lose declared links and capacities. load_settings runs for
+    # real; only its 10 s wait shrinks.
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    holder = sqlite3.connect(demo_db)
+    holder.execute("BEGIN EXCLUSIVE")
+    real = sqlite3.connect
+
+    def connect(database, *a, timeout=5.0, **kw):
+        if timeout == 10:                 # config's declaration read
+            return real(database, *a, timeout=0.1, **kw)
+        holder.rollback()                 # the poll commits before the query
+        return real(database, *a, timeout=timeout, **kw)
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    try:
+        with pytest.raises(ToolError, match="busy"):
+            getattr(mcp_server, name)(**args)
+    finally:
+        holder.rollback()
+        holder.close()
+
+
 def test_stage3_tools_return_no_secret(clean_env, demo_db):
     for k, v in SECRETS.items():
         clean_env.setenv(k, v)
@@ -892,9 +925,12 @@ def test_stage3_tools_never_write_the_database(clean_env, demo_db, monkeypatch):
 
 @pytest.mark.parametrize("name,args", STAGE3_CALLS)
 def test_stage3_tools_say_retry_on_a_busy_database(mcp_client, monkeypatch, name, args):
+    import dataclasses
     monkeypatch.setattr(mcp_server, "DB_TIMEOUT", 0.1)
-    monkeypatch.setattr(mcp_server, "load_settings",
-                        lambda **_: load_settings(read_db=False))
+    # skip the stored declarations' 10 s read, but keep the settings
+    # readable, so the refusal comes from the tool's own query
+    monkeypatch.setattr(mcp_server, "load_settings", lambda **_: dataclasses.replace(
+        load_settings(read_db=False), declarations_readable=True))
     holder = sqlite3.connect(os.environ["PATCHBAY_DB"])
     holder.execute("BEGIN EXCLUSIVE")
     try:
