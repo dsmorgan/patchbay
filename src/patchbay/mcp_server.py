@@ -1385,11 +1385,10 @@ def config_diff(
                                                           prev["num"])
                     labels = ((row["prev"] or "")[:10], revision[:10])
                     break
-        except _OutOfTime:
-            raise ToolError(OX_LATE) from None
         except Exception as exc:
             if node is None or out["found"]:
-                raise ToolError(config_view.ox_problem(exc)) from None
+                raise ToolError(OX_LATE if isinstance(exc, _OutOfTime)
+                                else config_view.ox_problem(exc)) from None
             # patchbay's own history answered, and the revision isn't in it;
             # Oxidized can't say otherwise right now
             out.update(device_found=True, node=node, label=node, source="patchbay",
