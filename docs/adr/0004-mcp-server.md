@@ -151,4 +151,8 @@ each mirroring a page control so the answer stays the page's:
 is the device page's **show all**, `hosts` is the map's wired-hosts
 toggle, and `port` narrows a busy switch to one port so its endpoints fit
 in an answer. `drift` leaves out the page's IPAM deep links: they embed
-`IPAM_URL`, a setting's value (Decision 4).
+`IPAM_URL`, a setting's value (Decision 4), and `routed` names the
+virtualization platform rather than the `VSPHERE_HOST` label the page puts
+on its box. Declared topology, such as capacities, VLAN filters, declared
+links, and WAN names, is network data and may leave; connection targets,
+URLs, and credentials never do.
