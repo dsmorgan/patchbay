@@ -198,7 +198,7 @@ def find(query: str) -> FindResult:
     port: neither says where the MAC is now."""
     # a bad argument is an error, as the SDK answers a limit out of range;
     # an empty answer would read as "nothing on the network matches"
-    if not (query or "").strip():
+    if not find_mod.classify(query)[1]:
         raise ToolError("find needs a query: a MAC address, IP address, "
                         "hostname, or alias")
     settings = load_settings()
