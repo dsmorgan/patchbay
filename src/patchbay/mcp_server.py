@@ -130,7 +130,8 @@ class EndpointHit(BaseModel):
     stale: bool | None = Field(
         description="The placement may be outdated: the last poll didn't see "
                     "it again, or the switch now learns the MAC only on other "
-                    "ports. Null when patchbay can't tell yet")
+                    "ports. Null when patchbay can't tell yet, or when it has "
+                    "no placement (device is null)")
 
 
 class MacTableHit(BaseModel):

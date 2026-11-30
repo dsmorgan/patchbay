@@ -193,16 +193,25 @@ def _poll_started(conn, ts):
     db.save_last_poll(conn, ["[ok]   test"], started=ts)
 
 
-def test_endpoint_the_last_poll_missed_is_stale(model):
-    # the switch now learns the MAC elsewhere, on a port whose declared
-    # cable keeps placement off it, so nothing rewrote the old row
+CLIENT_MAC = "02:d3:00:00:02:f8"   # laptop-kay, a wireless client of ap-den
+
+
+def _place_nas(conn, interface):
+    """Place the NAS on an edge1 port, as fdb placement would have."""
+    conn.execute("UPDATE endpoints SET device = 'edge1', interface = ? "
+                 "WHERE mac = ?", (interface, NAS_MAC))
+
+
+def test_endpoint_no_source_reported_since_the_last_poll_is_stale(model):
+    # a client UniFi stopped reporting three days ago: its row waits out
+    # ENDPOINT_TTL on the AP it was last seen on
     from patchbay import db
     conn, settings = model
     _poll_started(conn, db.now() - 120)
     conn.execute("UPDATE endpoints SET last_seen = ? WHERE mac = ?",
-                 (db.now() - 3 * 86400, NAS_MAC))
-    r = find.find(conn, settings, NAS_MAC)
-    assert [e["stale"] for e in r["endpoints"]] == [True]
+                 (db.now() - 3 * 86400, CLIENT_MAC))
+    r = find.find(conn, settings, CLIENT_MAC)
+    assert [(e["device"], e["stale"]) for e in r["endpoints"]] == [("ap-den", True)]
     assert any("stale" in n and "7 days" in n for n in r["notes"])
 
 
@@ -210,12 +219,26 @@ def test_endpoint_the_last_poll_saw_is_not_stale(model):
     from patchbay import db
     conn, settings = model
     _poll_started(conn, db.now() - 120)
-    r = find.find(conn, settings, NAS_MAC)
+    r = find.find(conn, settings, CLIENT_MAC)
     assert [e["stale"] for e in r["endpoints"]] == [False]
-    # with only the mirror entry left, edge1 confirms nothing either way
-    conn.execute("DELETE FROM fdb WHERE mac = ? AND interface = 'e1/0/10'", (NAS_MAC,))
+    assert not any("stale" in n for n in r["notes"])
+    # a wired placement the switch still confirms on that port
+    _place_nas(conn, "e1/0/10")
     r = find.find(conn, settings, NAS_MAC)
-    assert [e["stale"] for e in r["endpoints"]] == [False]
+    assert [(e["interface"], e["stale"]) for e in r["endpoints"]] == [("e1/0/10", False)]
+    assert not any("stale" in n for n in r["notes"])
+
+
+def test_a_row_with_no_placement_is_never_stale(model):
+    # the demo NAS's ARP row names no port (its port carries a declared
+    # cable): there is no placement to doubt, however old the row
+    from patchbay import db
+    conn, settings = model
+    _poll_started(conn, db.now() - 120)
+    conn.execute("UPDATE endpoints SET last_seen = ? WHERE mac = ?",
+                 (db.now() - 3 * 86400, NAS_MAC))
+    r = find.find(conn, settings, NAS_MAC)
+    assert [(e["device"], e["stale"]) for e in r["endpoints"]] == [(None, None)]
     assert not any("stale" in n for n in r["notes"])
 
 
@@ -227,7 +250,7 @@ def test_staleness_is_unknown_without_a_recorded_poll_start(model):
     conn, settings = model
     db.set_state(conn, "last_poll", json.dumps({"ts": db.now(), "lines": []}))
     assert db.last_poll_started(conn) is None and db.last_poll_ts(conn)
-    r = find.find(conn, settings, NAS_MAC)
+    r = find.find(conn, settings, CLIENT_MAC)
     assert [e["stale"] for e in r["endpoints"]] == [None]
 
 
@@ -237,12 +260,27 @@ def test_endpoint_its_switch_learns_elsewhere_is_stale(model):
     from patchbay import db
     conn, settings = model
     _poll_started(conn, db.now() - 120)
-    conn.execute("UPDATE endpoints SET device = 'edge1', interface = 'e1/0/20', "
-                 "last_seen = ? WHERE mac = ?", (db.now(), NAS_MAC))
+    _place_nas(conn, "e1/0/8")
     r = find.find(conn, settings, NAS_MAC)
-    assert [(e["interface"], e["stale"]) for e in r["endpoints"]] == [("e1/0/20", True)]
+    assert [(e["interface"], e["stale"]) for e in r["endpoints"]] == [("e1/0/8", True)]
     assert [f["interface"] for f in r["mac_table"]] == ["e1/0/10"]
     assert any("only on other ports" in n for n in r["notes"])
+
+
+def test_the_elsewhere_rule_needs_a_real_port_of_the_device(model):
+    # an AP client's row names its SSID where a port would be; the AP's own
+    # bridge table learning the client on its uplink says nothing about it
+    from patchbay import db
+    conn, settings = model
+    _poll_started(conn, db.now() - 120)
+    conn.execute("INSERT INTO fdb (device, interface, mac, source) "
+                 "VALUES ('ap-den', 'eth0', ?, 'librenms')", (CLIENT_MAC,))
+    r = find.find(conn, settings, CLIENT_MAC)
+    assert [(e["interface"], e["stale"]) for e in r["endpoints"]] == [("HouseNet", False)]
+    # likewise a port name the switch doesn't have
+    _place_nas(conn, "e1/0/99")
+    r = find.find(conn, settings, NAS_MAC)
+    assert [e["stale"] for e in r["endpoints"]] == [False]
 
 
 def test_a_placement_its_switch_confirms_is_not_stale(model):
@@ -252,11 +290,10 @@ def test_a_placement_its_switch_confirms_is_not_stale(model):
     conn, settings = model
     _poll_started(conn, db.now() - 120)
     conn.execute("INSERT INTO port_roles (device, interface, role, detail, source) "
-                 "VALUES ('edge1', 'e1/0/30', 'monitor-dst', 'session 2', 'config')")
+                 "VALUES ('edge1', 'e1/0/8', 'monitor-dst', 'session 2', 'config')")
     conn.execute("INSERT INTO fdb (device, interface, mac, source) "
-                 "VALUES ('edge1', 'e1/0/30', ?, 'librenms')", (NAS_MAC,))
-    conn.execute("UPDATE endpoints SET device = 'edge1', interface = 'e1/0/10' "
-                 "WHERE mac = ?", (NAS_MAC,))
+                 "VALUES ('edge1', 'e1/0/8', ?, 'librenms')", (NAS_MAC,))
+    _place_nas(conn, "e1/0/10")
     r = find.find(conn, settings, NAS_MAC)
     assert [e["stale"] for e in r["endpoints"]] == [False]
     # with only the mirror entry left, edge1 confirms nothing either way
