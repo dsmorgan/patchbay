@@ -856,8 +856,9 @@ class Routed(BaseModel):
     gateways: list[Gateway] = Field(description="Gateways the firewall monitors")
     hosts: list[MultiHomedHost] = Field(description="Hosts with legs on two or "
                                         "more networks")
-    virtualization: str | None = Field(description="The vSphere server the "
-                                       "hypervisors' box is named after")
+    virtualization: str | None = Field(
+        description="The platform the hypervisors' box stands for, such as "
+                    "vsphere; null when no guest-aware collector owns one")
     hypervisors: list[Box]
     aps: list[Box]
     tunnels: list[RoutedTunnel]
@@ -930,7 +931,9 @@ def routed() -> Routed:
         gateways=[Gateway(name=gw["name"], address=gw["address"], status=gw["status"],
                           loss=gw["loss"], delay=gw["delay"]) for gw in g["gateways"]],
         hosts=[_host(h) for h in _cap(g["hosts"], limit, flags)],
-        virtualization=g["virt_name"],
+        # never virt_name: the page labels the box with VSPHERE_HOST's short
+        # name, a connection setting's value (ADR-0004 Decision 4)
+        virtualization=g["virt_platform"],
         hypervisors=[box(b) for b in g["hypervisors"]],
         aps=[box(b) for b in g["aps"]],
         tunnels=[RoutedTunnel(
