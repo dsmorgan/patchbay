@@ -260,11 +260,18 @@ def held_overview(conn: sqlite3.Connection) -> dict:
     return {"nodes": nodes, "entries": held_timeline(conn), "canon": canon_names(conn)}
 
 
+def ox_node_time(n: dict):
+    """When Oxidized last backed the node up, as its node list says it:
+    the last run's end, else the node's own time fields."""
+    last = n.get("last") or {}
+    return last.get("end") or n.get("time") or n.get("mtime")
+
+
 def ox_node_row(n: dict, canon: set[str]) -> dict:
     """One Oxidized node as /configs' device table lists it."""
     last = n.get("last") or {}
     name = n.get("name") or ""
-    raw_time = last.get("end") or n.get("time") or n.get("mtime")
+    raw_time = ox_node_time(n)
     return {
         "name": name, "label": canonical_label(name, canon),
         "ip": n.get("ip"),
