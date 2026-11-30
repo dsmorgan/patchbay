@@ -192,6 +192,11 @@ def find(query: str) -> FindResult:
     it names, where the normalizer placed it, every switch port that
     learned its MAC, the cables at it, its IPAM record, and which maps
     draw it."""
+    # a bad argument is an error, as the SDK answers a limit out of range;
+    # an empty answer would read as "nothing on the network matches"
+    if not (query or "").strip():
+        raise ToolError("find needs a query: a MAC address, IP address, "
+                        "hostname, or alias")
     settings = load_settings()
     with _read_only(settings) as conn:
         return FindResult.model_validate(find_mod.find(conn, settings, query))

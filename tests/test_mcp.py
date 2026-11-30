@@ -311,6 +311,15 @@ def test_find_over_http(mcp_client):
     assert not out["found"]
 
 
+@pytest.mark.parametrize("query", ["", "   ", "\t\n"])
+def test_find_refuses_an_empty_query(mcp_client, query):
+    r = mcp_client.post("/mcp", headers=HEADERS, json=_rpc(
+        "tools/call", {"name": "find", "arguments": {"query": query}}))
+    result = r.json()["result"]
+    assert result["isError"]
+    assert "find needs a query" in result["content"][0]["text"]
+
+
 def test_alerts_match_the_alerts_page(mcp_client):
     out = _call(mcp_client, "alerts")
     assert out["history"] is None
