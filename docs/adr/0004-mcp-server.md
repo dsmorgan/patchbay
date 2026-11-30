@@ -142,3 +142,13 @@ The `alerts` tool calls `stamp_first_seen`, which Decision 5 rules out.
 The function only reads: it joins each item to its open alert's
 `raised_at`, which is the "since when" the Active tab shows. The tool's
 `mode=ro` connection would fail the call if it ever wrote.
+
+## Follow-up (2026-11-29): stage 3 parameters
+
+`device` and `links` take more parameters than Decision 3's table lists,
+each mirroring a page control so the answer stays the page's:
+`device(name, show_all, port)` and `links(slow_only, hosts)`. `show_all`
+is the device page's **show all**, `hosts` is the map's wired-hosts
+toggle, and `port` narrows a busy switch to one port so its endpoints fit
+in an answer. `drift` leaves out the page's IPAM deep links: they embed
+`IPAM_URL`, a setting's value (Decision 4).
