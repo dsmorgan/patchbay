@@ -174,13 +174,17 @@ templates.env.filters["gateway_state"] = gateway_state
 
 
 def hardware(d) -> str:
-    """Best identity string for a device: vendor and model, each once, with
-    CPU-arch placeholders left out (rows stored before #155 carry LibreNMS's
-    model, or a server's arch, as the vendor)."""
+    """Best identity string for a device: vendor and model, with CPU-arch
+    placeholders left out (rows stored before #155 carry LibreNMS's model,
+    or a server's arch, as the vendor). The vendor is dropped when the
+    model already says it: "ACME Rack1", not "ACME ACME Rack1"."""
     junk = {"amd64", "x86_64", "i386", "generic"}
-    parts = [v for v in (d["vendor"], d["model"])
-             if v and v.lower() not in junk]
-    return " ".join(dict.fromkeys(parts))
+    vendor, model = (v if v and v.lower() not in junk else None
+                     for v in (d["vendor"], d["model"]))
+    if vendor and model and (model.lower() == vendor.lower()
+                             or model.lower().startswith(vendor.lower() + " ")):
+        vendor = None
+    return " ".join(v for v in (vendor, model) if v)
 
 
 templates.env.filters["hw"] = hardware

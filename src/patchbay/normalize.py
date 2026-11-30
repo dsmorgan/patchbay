@@ -37,6 +37,9 @@ def _is_raw_model_code(value: str | None) -> bool:
 # field conflict; later sources only fill gaps. 'vm' role never overrides a
 # network role (a firewall that happens to be a VM is still a firewall).
 SOURCE_PRIORITY = ["librenms", "unifi", "opnsense", "vsphere", "phpipam"]
+# ...except the model: these sources describe the hardware itself, while
+# LibreNMS's model is its SNMP `hardware` string, the fallback
+MODEL_SOURCES = ("unifi", "vsphere")
 NETWORK_ROLES = {"switch", "router", "firewall", "ap", "hypervisor"}
 
 
@@ -300,6 +303,12 @@ def _merge_group(conn: sqlite3.Connection, rows: list[sqlite3.Row],
                 continue
             if not merged.get(field) and r[field]:
                 merged[field] = r[field]
+    for src in MODEL_SOURCES:
+        r = next((r for r in rows if r["source"] == src and r["model"]
+                  and not _is_raw_model_code(r["model"])), None)
+        if r is not None:
+            merged["model"] = r["model"]
+            break
     # a self-reported OS with a version ("opnsense 26.1.11") beats a bare
     # SNMP fingerprint ("freebsd") from a higher-priority source
     if merged.get("os") and not any(c.isdigit() for c in merged["os"]):

@@ -1590,3 +1590,43 @@ def test_stored_identity_alias_row_heals(conn):
     normalize(conn)
     assert [tuple(r) for r in conn.execute("SELECT name, x, y FROM positions")] == [("fw1", 10, 20)]
     assert conn.execute("SELECT COUNT(*) FROM aliases WHERE alias = 'fw1'").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("lnms_model, other, page", [
+    # a UniFi AP LibreNMS also polls, under its FQDN
+    ("UAP-AC-Pro", ("unifi", "Ubiquiti", "UAP AC Pro", "ap"), "Ubiquiti UAP AC Pro"),
+    # a UniFi switch
+    ("USW-24-PoE", ("unifi", "Ubiquiti", "USW 24 PoE", "switch"), "Ubiquiti USW 24 PoE"),
+    # a hypervisor vSphere describes, whose LibreNMS hardware repeats the vendor
+    ("ACME Rack1", ("vsphere", "ACME", "Rack1", "hypervisor"), "ACME Rack1"),
+])
+def test_merge_takes_the_model_from_the_source_that_describes_the_hardware(
+        conn, lnms_model, other, page):
+    # LibreNMS leads the merge, but its model is its SNMP `hardware` string:
+    # UniFi's and vSphere's own model wins, and the merged device reads as
+    # it does when both sources share one name (#155)
+    from patchbay.web import hardware
+    src, vendor, model, role = other
+    dev(conn, "box1.example.net", "librenms", last_seen=NOW, model=lnms_model)
+    dev(conn, "box1", src, last_seen=NOW, vendor=vendor, model=model, role=role)
+    normalize(conn)
+    d = get_dev(conn, "box1")
+    assert (d["vendor"], d["model"]) == (vendor, model)
+    assert hardware(d) == page
+
+
+def test_merge_keeps_the_librenms_model_as_the_fallback(conn):
+    dev(conn, "sw4.example.net", "librenms", last_seen=NOW, model="M4300-16X")
+    dev(conn, "sw4", "phpipam", last_seen=NOW)
+    normalize(conn)
+    assert get_dev(conn, "sw4")["model"] == "M4300-16X"
+
+
+def test_hardware_names_a_vendor_once():
+    from patchbay.web import hardware
+    assert hardware({"vendor": "ACME", "model": "ACME Rack1"}) == "ACME Rack1"
+    assert hardware({"vendor": "ACME", "model": "acme"}) == "acme"
+    assert hardware({"vendor": "ACME", "model": "ACMEX 9"}) == "ACME ACMEX 9"
+    assert hardware({"vendor": "x86_64", "model": "Rack1"}) == "Rack1"
+    assert hardware({"vendor": None, "model": "M4300-16X"}) == "M4300-16X"
+    assert hardware({"vendor": "Ubiquiti", "model": None}) == "Ubiquiti"
