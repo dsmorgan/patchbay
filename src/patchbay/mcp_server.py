@@ -502,11 +502,11 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
             if canonical:
                 page = device_view.device_page(conn, canonical, settings.capacities,
                                                show_all=show_all)
-                out["alias_of"] = canonical
     if page is None:
         return DeviceDetail(**out)
     d = page["d"]
     dev_name = d["name"]
+    out["alias_of"] = dev_name if dev_name != name else None
     up = d["status"] == "up"
     out["found"] = True
     out["device"] = DeviceInfo(
