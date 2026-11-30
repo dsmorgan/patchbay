@@ -210,6 +210,10 @@ LLDP, so a hostile device can name itself with text aimed at the assistant.
 The tools can't change anything, but tell your assistant to treat those
 fields as data.
 
+The `alerts` tool leaves out the error a failed snapshot or alert transport
+recorded, because an error can name a setting's value, such as
+`PATCHBAY_SNAPSHOT_DELIVER_DIR`. The **Alerts** page still shows it.
+
 ### Config history
 
 | Variable | Default | Meaning |

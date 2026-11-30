@@ -951,3 +951,76 @@ def test_stage3_tools_say_retry_on_a_busy_database(mcp_client, monkeypatch, name
         holder.close()
     result = r.json()["result"]
     assert result["isError"] and db.BUSY_TEXT in result["content"][0]["text"]
+
+
+# --- recorded errors that name a setting (ADR-0004 Decision 4) ---------------
+
+def test_alerts_leave_out_errors_that_name_a_setting(clean_env, demo_db, tmp_path):
+    # a delivery share that can't be created: the real DeliveryError, whose
+    # text names PATCHBAY_SNAPSHOT_DELIVER_DIR's value, as the poller records it
+    from patchbay import snapshot
+    blocker = tmp_path / "share-not-a-dir"
+    blocker.write_text("")
+    deliver_dir = blocker / "offsite-7c4e" / "snapshots"
+    clean_env.setenv("PATCHBAY_SNAPSHOT_DELIVER_DIR", str(deliver_dir))
+    clean_env.setenv("PATCHBAY_MCP_TOKEN", TOKEN)
+    local = tmp_path / "patchbay-20261129-030000.html"
+    local.write_text("<html></html>")
+    with pytest.raises(snapshot.DeliveryError) as failed:
+        snapshot.deliver(load_settings(), local)
+    assert "offsite-7c4e" in str(failed.value)
+    receiver = "hooks-3b8d.example.net"
+    conn = sqlite3.connect(demo_db)
+    conn.row_factory = sqlite3.Row
+    db.record_snapshot_failure(conn, failed.value, kind="undelivered")
+    db.record_snapshot_failure(conn, OSError(f"[Errno 28] No space left: '{tmp_path}/snaps-91f2'"))
+    # a receiver's answer, redacted of its URL but still naming its host
+    conn.execute("UPDATE alert_transports SET enabled = 1, failures = 3, last_error = ?",
+                 (f"HTTP 404 no route on {receiver}",))
+    for rule, text in (
+            ("snapshot-failed", f"daily snapshot not delivered: {failed.value}"),
+            ("transport-failing", f"alert transport demo-webhook failing (3 polls): "
+                                  f"HTTP 404 no route on {receiver}")):
+        conn.execute("INSERT INTO alert_events (ts, event, key, rule, category, "
+                     "severity, text) VALUES (?, 'raised', ?, ?, 'source', 'warn', ?)",
+                     (db.now(), f"test:{rule}", rule, text))
+    conn.commit()
+    conn.close()
+    hidden = ["offsite-7c4e", str(blocker), "snaps-91f2", str(tmp_path), receiver]
+
+    from patchbay import web
+    with TestClient(web.app) as c:
+        page = c.get("/alerts").text
+        # the owner's page keeps the detail
+        assert "offsite-7c4e" in page and receiver in page
+        out = _call(c, "alerts", {"history": True})
+        blob = json.dumps(out)
+        for s in hidden:
+            assert s not in blob, s
+        texts = {it["rule"]: it["text"] for it in out["active"]}
+        assert texts["transport-failing"] == (
+            "alert transport demo-webhook failing (3 polls) "
+            "(error detail on the /alerts page)")
+        snaps = sorted(it["text"] for it in out["active"]
+                       if it["rule"] == "snapshot-failed")
+        assert snaps == ["daily snapshot failed (error detail on the /alerts page)",
+                         "daily snapshot not delivered (error detail on the /alerts page)"]
+        assert {e["text"] for e in out["history"] if e["rule"] in (
+            "snapshot-failed", "transport-failing")} >= {
+            "daily snapshot not delivered (error detail on the /alerts page)",
+            "alert transport demo-webhook failing (3 polls) "
+            "(error detail on the /alerts page)"}
+        # and no other tool repeats it
+        outputs = [json.dumps(_call(c, name, args)) for name, args in (
+            ("freshness", {}), ("find", {"query": "demo-webhook"}), *STAGE3_CALLS)]
+    blob = "\n".join(outputs)
+    for s in hidden:
+        assert s not in blob, s
+
+
+def test_text_without_detail_fails_closed():
+    from patchbay.attention import text_without_detail
+    assert text_without_detail("link-down", "a b ↔ c d is down") == "a b ↔ c d is down"
+    assert text_without_detail("snapshot-failed", "reworded: /srv/x") == (
+        "snapshot-failed (error detail on the /alerts page)")
+    assert text_without_detail("transport-failing", None) is None
