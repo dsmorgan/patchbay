@@ -19,6 +19,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Annotated, Literal
 
+import httpx
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
@@ -1038,9 +1039,26 @@ CHANGES_HOURS_MAX = 365 * 24
 # the /configs timeline's own limit
 CHANGES_LIMIT = config_view.OX_TIMELINE_LIMIT
 CONFIG_NODES_LIMIT = 100
-# Seconds config_changes spends reading Oxidized versions to count lines;
-# a change it doesn't reach in time keeps null counts
-COUNT_BUDGET = config_view.OX_TIMELINE_BUDGET
+# A config tool starts no new Oxidized read once this many seconds have
+# passed since its first one, and each read gives up after OX_TIMEOUT
+# without an answer: the page's 15 s timeout would let one call hang for
+# minutes. config_changes leaves what it didn't reach unread or uncounted;
+# config_diff answers that Oxidized was too slow.
+OX_BUDGET = config_view.OX_TIMELINE_BUDGET
+OX_TIMEOUT = httpx.Timeout(5.0, connect=3.0)
+OX_LATE = (f"Oxidized didn't answer within {OX_BUDGET:g} seconds; try again, "
+           "or call config_changes for the metadata")
+
+
+class _OutOfTime(Exception):
+    pass
+
+
+def _ox(settings) -> httpx.Client:
+    """An Oxidized client for a tool: the page's, with a short timeout."""
+    client = config_view.ox_client(settings)
+    client.timeout = OX_TIMEOUT
+    return client
 # A diff never carries a whole file: at most this many lines, each cut at
 # this many characters (a one-line config is one line), with the
 # difflib default of three lines of context around each change
@@ -1173,8 +1191,9 @@ def config_changes(
     ox_state, ox_problem, unread = "off", None, []
     if settings.oxidized_url:
         ox_state = "ok"
+        deadline = time.monotonic() + OX_BUDGET
         try:
-            with config_view.ox_client(settings) as client:
+            with _ox(settings) as client:
                 raw_nodes = config_view.ox_nodes(client)
                 ox_rows = [(n, config_view.ox_node_row(n, canon)) for n in raw_nodes]
                 if device is not None:
@@ -1189,7 +1208,8 @@ def config_changes(
                                         if raw_time else None),
                         "backup_status": r["status"]})
                 got, problems, skipped = config_view.ox_history(
-                    client, [n for n, _ in ox_rows], per_node=None)
+                    client, [n for n, _ in ox_rows], per_node=None,
+                    budget=max(0.0, deadline - time.monotonic()))
                 unread = problems + skipped
                 entries += [{**e, "label": config_view.canonical_label(e["node"], canon),
                              "source": "oxidized"} for e in got]
@@ -1216,28 +1236,29 @@ def config_changes(
                 new = _scrubbed(config_view.held_text(conn, e["oid"]), texts, e["oid"])
                 counts[id(e)] = _count(config_view.diff_lines(old, new, "", ""))
     ox_shown = [e for e in shown if e["source"] == "oxidized" and e["prev"]]
-    if ox_shown and ox_state == "ok":
-        start = time.monotonic()
+    if ox_shown and ox_state == "ok" and time.monotonic() <= deadline:
         try:
-            with config_view.ox_client(settings) as client:
+            with _ox(settings) as client:
                 def text(e: dict, i: int) -> str:
                     row = config_view.ox_version_row(e["versions"], i)
                     key = (e["node"], row["oid"])
                     if key not in texts:
+                        if time.monotonic() > deadline:
+                            raise _OutOfTime
                         texts[key] = scrub_config(config_view.ox_version_text(
                             client, e["node"], row, row["num"]))[0]
                     return texts[key]
                 for e in ox_shown:
-                    if time.monotonic() - start > COUNT_BUDGET:
-                        break
                     old, new = text(e, e["index"] + 1), text(e, e["index"])
                     counts[id(e)] = _count(config_view.diff_lines(old, new, "", ""))
         except Exception:
-            pass   # the rest keep null counts: the metadata stands
+            pass   # out of time or out of reach: the rest keep null counts
 
     return ConfigChanges(
         since=iso_utc(since), device=device,
-        device_found=None if device is None else bool(nodes),
+        # no history found while Oxidized gave no answer: unknown, not absent
+        device_found=(None if device is None else True if nodes
+                      else None if ox_state == "error" else False),
         config_diff=diffs_on, diffs=DIFFS_ON if diffs_on else DIFFS_OFF,
         nodes=[ConfigNode(**n) for n in _cap(nodes, CONFIG_NODES_LIMIT, flags)],
         total=len(entries),
@@ -1326,31 +1347,53 @@ def config_diff(
                 old = config_view.held_text(conn, v["prev"]) if v["prev"] else None
                 labels = (f"rev {v['prev']}", f"rev {revision}")
     if not out["found"] and settings.oxidized_url:
+        deadline = time.monotonic() + OX_BUDGET
+
+        def due() -> None:
+            if time.monotonic() > deadline:
+                raise _OutOfTime
+
         try:
-            with config_view.ox_client(settings) as client:
+            with _ox(settings) as client:
                 names = [n.get("name") for n in config_view.ox_nodes(client)]
-                ox_node = next((n for n in names if n and _matches(
-                    device, n, config_view.canonical_label(n, canon))), None)
-                if ox_node is not None:
+                # the exact node first, then every node whose label matches:
+                # two FQDNs can shorten to one label
+                candidates = sorted(
+                    (n for n in names if n and _matches(
+                        device, n, config_view.canonical_label(n, canon))),
+                    key=lambda n: n.lower() != device.strip().lower())
+                for ox_node in candidates:
+                    due()
                     raw = config_view.ox_versions(client, ox_node)
                     i = next((i for i, x in enumerate(raw)
                               if x.get("oid") == revision), None)
-                    if node is None or i is not None:
+                    if node is None and not out["device_found"] or i is not None:
                         out.update(device_found=True, node=ox_node, source="oxidized",
                                    label=config_view.canonical_label(ox_node, canon))
-                    if i is not None:
-                        row = config_view.ox_version_row(raw, i)
-                        out.update(found=True, previous=row["prev"],
-                                   at=iso_utc(config_view.ox_ts(row["date"])),
-                                   message=row["message"] or None, author=row["author"])
-                        new = config_view.ox_version_text(client, ox_node, row, row["num"])
-                        if row["prev"]:
-                            prev = config_view.ox_version_row(raw, i + 1)
-                            old = config_view.ox_version_text(client, ox_node, prev,
-                                                              prev["num"])
-                        labels = ((row["prev"] or "")[:10], revision[:10])
+                    if i is None:
+                        continue
+                    row = config_view.ox_version_row(raw, i)
+                    out.update(found=True, previous=row["prev"],
+                               at=iso_utc(config_view.ox_ts(row["date"])),
+                               message=row["message"] or None, author=row["author"])
+                    due()
+                    new = config_view.ox_version_text(client, ox_node, row, row["num"])
+                    if row["prev"]:
+                        prev = config_view.ox_version_row(raw, i + 1)
+                        due()
+                        old = config_view.ox_version_text(client, ox_node, prev,
+                                                          prev["num"])
+                    labels = ((row["prev"] or "")[:10], revision[:10])
+                    break
+        except _OutOfTime:
+            raise ToolError(OX_LATE) from None
         except Exception as exc:
-            raise ToolError(config_view.ox_problem(exc)) from None
+            if node is None or out["found"]:
+                raise ToolError(config_view.ox_problem(exc)) from None
+            # patchbay's own history answered, and the revision isn't in it;
+            # Oxidized can't say otherwise right now
+            out.update(device_found=True, node=node, label=node, source="patchbay",
+                       found=False, previous=None, at=None, message=None, author=None)
     if not out["found"]:
         return ConfigDiff(**out)
     if old is None:
