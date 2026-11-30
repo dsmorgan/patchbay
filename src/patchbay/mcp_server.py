@@ -222,7 +222,9 @@ class AlertItem(BaseModel):
     rule: str
     category: str
     severity: str = Field(description="crit, warn, or info")
-    text: str
+    text: str = Field(description="As the page shows it, except that a failed "
+                      "snapshot or alert transport leaves out its recorded error, "
+                      "which can name a setting's value")
     page: str | None = Field(description="The patchbay page that owns the answer")
     first_seen: str | None = Field(
         description="When the poll first recorded it (UTC); null if not yet recorded")
@@ -273,7 +275,9 @@ class Alerts(BaseModel):
 
 def _item(it: dict) -> dict:
     return {"key": it["key"], "rule": it["rule"], "category": it["category"],
-            "severity": it["severity"], "text": it["text"], "page": it.get("href"),
+            "severity": it["severity"],
+            "text": attention.text_without_detail(it["rule"], it["text"]),
+            "page": it.get("href"),
             "first_seen": iso_utc(it["first_seen"]), "firing_for": it["since"],
             "state": it["alert_state"], "held": it["held"] or None,
             "leaves_in": it["leaves"]}
@@ -316,7 +320,8 @@ def alerts(
         history=None if events is None else [
             AlertEvent(at=iso_utc(e["ts"]), event=e["event"], rule=e["rule"],
                        category=e["category"], severity=e["severity"],
-                       text=e["text"]) for e in events],
+                       text=attention.text_without_detail(e["rule"], e["text"]))
+            for e in events],
         history_since=iso_utc(since) if history else None,
         history_truncated=truncated)
 

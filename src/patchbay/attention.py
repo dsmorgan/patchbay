@@ -652,6 +652,31 @@ def _snapshot_failed(conn, now: float) -> list[dict]:
     return out
 
 
+# Two rules end their text in an error patchbay recorded, and an error can
+# carry a setting's value: a snapshot failure quotes the OSError naming
+# PATCHBAY_SNAPSHOT_DIR or PATCHBAY_SNAPSHOT_DELIVER_DIR, and a transport's
+# last_error quotes what its receiver answered, which may name the
+# receiver. The owner reads the detail on /alerts; text that leaves the
+# host (the MCP alerts tool, ADR-0004 Decision 4) stops before it.
+_DETAIL_HEADS = {
+    "snapshot-failed": re.compile(r"^(\w+ snapshot (?:failed|not delivered)): "),
+    "transport-failing": re.compile(r"^(alert transport .*? failing \(\d+ polls\)): "),
+}
+DETAIL_ELSEWHERE = "(error detail on the /alerts page)"
+
+
+def text_without_detail(rule: str, text: str | None) -> str | None:
+    """An item's or event's text, less the recorded error for the rules
+    whose errors can name a setting's value. Text that doesn't read as
+    the rule writes it keeps no part of itself, so a reworded rule can't
+    leak through here."""
+    head = _DETAIL_HEADS.get(rule)
+    if head is None or text is None:
+        return text
+    m = head.match(text)
+    return f"{m.group(1) if m else rule} {DETAIL_ELSEWHERE}"
+
+
 # --- port-counter canaries (#64, ADR-0003 Decision 5) -----------------------
 # A port whose error rate jumps orders of magnitude above its own baseline.
 # Defaults are the ADR's, provisional until a week of real samples exists to
