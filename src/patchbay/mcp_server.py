@@ -644,7 +644,97 @@ def links(slow_only: bool = False, hosts: bool = False) -> Links:
                  links=_cap(edges, LINKS_LIMIT, flags), truncated=flags["truncated"])
 
 
-TOOLS = (freshness, find, alerts, device, links)
+# --- drift ------------------------------------------------------------------
+
+class Conflict(BaseModel):
+    ip: str
+    field: Literal["hostname", "mac"]
+    ipam: str | None = Field(description="What IPAM records")
+    live: str | None = Field(description="What the network reports")
+
+
+class Undocumented(BaseModel):
+    ip: str
+    hostname: str | None
+    mac: str | None
+    seen_at: str | None = Field(description="The device and port it was seen "
+                                "on, or the collector that saw it")
+    subnet: str | None = Field(description="The documented subnet it sits in; "
+                               "null for an external address")
+
+
+class Unseen(BaseModel):
+    ip: str
+    hostname: str | None
+    state: str | None = Field(description="IPAM's tag: used, reserved, offline")
+    mac: str | None
+    subnet: str | None
+    description: str | None
+
+
+class DriftCounts(BaseModel):
+    conflicts: int
+    undocumented: int
+    external: int
+    unseen: int
+
+
+class Drift(BaseModel):
+    have_ipam: bool = Field(description="False until an IPAM poll stored "
+                            "addresses; every list is then empty")
+    in_sync: int = Field(description="Live addresses whose IPAM record agrees")
+    counts: DriftCounts = Field(description="Each list's full length")
+    conflicts: list[Conflict] = Field(
+        description="IPAM and the network disagree about an address's "
+                    "hostname or MAC (a hostname truncated by DHCP still agrees)")
+    undocumented: list[Undocumented] = Field(
+        description="Live inside a documented subnet, missing from IPAM")
+    external: list[Undocumented] = Field(
+        description="Live outside every documented subnet: usually WAN-side "
+                    "neighbors, informational only")
+    unseen: list[Unseen] = Field(
+        description="Fixed addresses IPAM documents that no source observes: "
+                    "gear that is gone, or powered off")
+    dhcp_quiet: int = Field(description="Quiet DHCP-pool records, left out "
+                            "because pool churn isn't drift")
+    truncated: bool = Field(description=f"A list stopped at {find_mod.FIND_LIMIT} entries")
+
+
+def drift() -> Drift:
+    """Where IPAM and the network disagree, as the /drift page shows it:
+    addresses live on the network but missing from IPAM, fixed addresses
+    IPAM documents that nothing observes, and addresses whose hostname or
+    MAC differs between the two. IPAM is identity, never liveness: an
+    unseen address may be powered off, not gone. Call `find` with an
+    address for everything else patchbay knows about it."""
+    settings = load_settings()
+    with _read_only(settings) as conn:
+        report = attention.drift_report(conn, settings)
+    flags = {"truncated": False}
+
+    def seen(e: dict) -> Undocumented:
+        return Undocumented(ip=e["ip"], hostname=e["hostname"], mac=e["mac"],
+                            seen_at=e["seen_at"], subnet=e["subnet"])
+
+    # the report's IPAM links embed IPAM_URL, a setting's value, so they
+    # stay home (ADR-0004 Decision 4)
+    return Drift(
+        have_ipam=report["have_ipam"], in_sync=report["in_sync"],
+        counts=DriftCounts(**{k: len(report[k]) for k in (
+            "conflicts", "undocumented", "external", "unseen")}),
+        conflicts=[Conflict(ip=c["ip"], field=c["kind"], ipam=c["ipam"], live=c["live"])
+                   for c in _cap(report["conflicts"], find_mod.FIND_LIMIT, flags)],
+        undocumented=[seen(e) for e in _cap(report["undocumented"],
+                                            find_mod.FIND_LIMIT, flags)],
+        external=[seen(e) for e in _cap(report["external"], find_mod.FIND_LIMIT, flags)],
+        unseen=[Unseen(ip=a["ip"], hostname=a["hostname"], state=a["state"],
+                       mac=a["mac"], subnet=a["subnet_cidr"],
+                       description=a["description"])
+                for a in _cap(report["unseen"], find_mod.FIND_LIMIT, flags)],
+        dhcp_quiet=report["n_dhcp_quiet"], truncated=flags["truncated"])
+
+
+TOOLS = (freshness, find, alerts, device, links, drift)
 
 
 def build_server() -> MCPServer:
