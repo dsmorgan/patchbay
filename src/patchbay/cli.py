@@ -183,7 +183,11 @@ def cmd_poll(args: argparse.Namespace) -> int:
             notes = alerting.run(conn, settings)
         except Exception as e:
             say(f"[warn] alerting: {e}", err=True)
-        db.save_last_poll(conn, lines, poll_started)
+        # only a full poll in which every collector and the closing pass
+        # succeeded vouches for every source's rows: a partial or failed one
+        # keeps the previous start (db.last_poll_started)
+        complete_start = poll_started if not args.source and rc == 0 else None
+        db.save_last_poll(conn, lines, complete_start)
         try:
             from . import snapshot as snap
 
@@ -237,7 +241,7 @@ def cmd_poll(args: argparse.Namespace) -> int:
     # /ops shows it so a headless deployment's failures are visible
     try:
         with db.connect(settings.db_path) as conn:
-            db.save_last_poll(conn, lines, poll_started)
+            db.save_last_poll(conn, lines, complete_start)
     except sqlite3.Error as e:
         print(f"[warn] last poll record not saved: {e}", file=sys.stderr)
     return rc

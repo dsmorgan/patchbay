@@ -221,9 +221,11 @@ def test_endpoint_the_last_poll_saw_is_not_stale(model):
 
 def test_staleness_is_unknown_without_a_recorded_poll_start(model):
     # a record from a version that didn't save the start: say nothing
+    import json
+
     from patchbay import db
     conn, settings = model
-    db.save_last_poll(conn, ["[ok]   test"])
+    db.set_state(conn, "last_poll", json.dumps({"ts": db.now(), "lines": []}))
     assert db.last_poll_started(conn) is None and db.last_poll_ts(conn)
     r = find.find(conn, settings, NAS_MAC)
     assert [e["stale"] for e in r["endpoints"]] == [None]
@@ -261,3 +263,101 @@ def test_a_placement_its_switch_confirms_is_not_stale(model):
     conn.execute("DELETE FROM fdb WHERE mac = ? AND interface = 'e1/0/10'", (NAS_MAC,))
     r = find.find(conn, settings, NAS_MAC)
     assert [e["stale"] for e in r["endpoints"]] == [False]
+
+
+# --- the poll start, end to end ------------------------------------------------
+# find's stale rule holds only if every row a poll refreshes has a last_seen
+# at or after the start the poll records, and if a poll that didn't run
+# every source records none
+
+FRESH_MAC, OLD_MAC = "02:5e:00:00:0f:01", "02:5e:00:00:0f:02"
+
+
+class _Writes:
+    """A collector that reports one endpoint on sw1 port p1."""
+    def collect(self, settings, conn):
+        from patchbay import db
+        db.upsert_device(conn, name="sw1", source="stub", role="switch")
+        db.upsert_endpoint(conn, mac=FRESH_MAC, source="stub",
+                           device="sw1", interface="p1")
+        return "1 endpoint"
+
+
+class _Fails:
+    def collect(self, settings, conn):
+        raise RuntimeError("source unreachable")
+
+
+@pytest.fixture()
+def polled_db(clean_env, tmp_path):
+    """A schema'd database holding one endpoint no source reports any more."""
+    from patchbay import db
+    with db.connect(str(tmp_path / "test.db")) as c:
+        db.init(c)
+        db.upsert_endpoint(c, mac=OLD_MAC, source="stub", device="sw1", interface="p2")
+        c.execute("UPDATE endpoints SET last_seen = ? WHERE mac = ?",
+                  (db.now() - 86400, OLD_MAC))
+    return tmp_path / "test.db"
+
+
+def _stale(path):
+    from patchbay import db
+    with db.connect(str(path)) as c:
+        return {m: find.find(c, load_settings(), m)["endpoints"][0]["stale"]
+                for m in (FRESH_MAC, OLD_MAC)}
+
+
+def _started(path):
+    from patchbay import db
+    with db.connect(str(path)) as c:
+        return db.last_poll_started(c)
+
+
+def _cli_poll(monkeypatch, collectors, source=None):
+    import argparse
+
+    from patchbay import cli
+    monkeypatch.setattr(cli, "available", lambda s: collectors)
+    return cli.cmd_poll(argparse.Namespace(source=source))
+
+
+def _ops_poll(monkeypatch, collectors, source=None):
+    from fastapi.testclient import TestClient
+
+    import patchbay.web as web
+    from patchbay import collectors as mod
+    monkeypatch.setattr(mod, "available", lambda s: collectors)
+    r = TestClient(web.app).post("/ops/poll" + (f"?source={source}" if source else ""))
+    assert r.status_code == 200, r.text
+
+
+@pytest.mark.parametrize("poll", [_cli_poll, _ops_poll])
+def test_a_full_poll_vouches_for_what_it_refreshed(polled_db, monkeypatch, poll):
+    poll(monkeypatch, {"fresh": _Writes()})
+    assert _stale(polled_db) == {FRESH_MAC: False, OLD_MAC: True}
+
+
+@pytest.mark.parametrize("poll", [_cli_poll, _ops_poll])
+def test_a_one_source_poll_keeps_the_previous_start(polled_db, monkeypatch, poll):
+    poll(monkeypatch, {"fresh": _Writes()})
+    first = _started(polled_db)
+    # the other source never ran, so its rows must not turn stale
+    poll(monkeypatch, {"fresh": _Writes(), "other": _Writes()},
+         source=["fresh"] if poll is _cli_poll else "fresh")
+    assert _started(polled_db) == first
+
+
+@pytest.mark.parametrize("poll", [_cli_poll, _ops_poll])
+def test_a_poll_with_a_failed_source_keeps_the_previous_start(polled_db, monkeypatch,
+                                                               poll):
+    poll(monkeypatch, {"fresh": _Writes()})
+    first = _started(polled_db)
+    poll(monkeypatch, {"fresh": _Writes(), "broken": _Fails()})
+    assert _started(polled_db) == first
+    assert _stale(polled_db) == {FRESH_MAC: False, OLD_MAC: True}
+
+
+def test_no_complete_poll_means_staleness_is_unknown(polled_db, monkeypatch):
+    _cli_poll(monkeypatch, {"fresh": _Writes(), "broken": _Fails()})
+    assert _started(polled_db) is None
+    assert _stale(polled_db) == {FRESH_MAC: None, OLD_MAC: None}
