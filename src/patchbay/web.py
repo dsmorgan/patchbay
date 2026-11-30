@@ -174,8 +174,9 @@ templates.env.filters["gateway_state"] = gateway_state
 
 
 def hardware(d) -> str:
-    """Best identity string for a device: LibreNMS puts the hardware name in
-    `vendor` for switches (model empty) and arch junk there for servers."""
+    """Best identity string for a device: vendor and model, each once, with
+    CPU-arch placeholders left out (rows stored before #155 carry LibreNMS's
+    model, or a server's arch, as the vendor)."""
     junk = {"amd64", "x86_64", "i386", "generic"}
     parts = [v for v in (d["vendor"], d["model"])
              if v and v.lower() not in junk]

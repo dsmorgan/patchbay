@@ -1036,8 +1036,48 @@ def test_librenms_hardware_alias_corrected(conn, clean_env, monkeypatch):
     from patchbay.collectors.librenms import LibreNmsCollector
     monkeypatch.setattr(httpx, "Client", _LnmsClient)
     LibreNmsCollector().collect(_lnms_settings(clean_env), conn)
-    dev = conn.execute("SELECT vendor FROM devices WHERE name='ap1'").fetchone()
-    assert dev is not None and dev["vendor"] == "UAP-AC-Pro", dev
+    dev = conn.execute("SELECT vendor, model FROM devices WHERE name='ap1'").fetchone()
+    assert dev is not None and dev["model"] == "UAP-AC-Pro", dict(dev)
+    assert dev["vendor"] is None
+
+
+class _LnmsSwitchClient(_LnmsClient):
+    """LibreNMS API stub: a switch, whose `hardware` is its model, and a
+    host polled as a generic server, whose `hardware` is its CPU arch."""
+    def get(self, url, **kw):
+        r = super().get(url, **kw)
+        if url.endswith("/devices"):
+            devices = [{"device_id": 1, "sysName": "sw1", "hardware": "M4300-16X",
+                        "os": "netgear", "status": 1, "disabled": 0,
+                        "serial": None, "ip": "192.0.2.2", "overwrite_ip": None},
+                       {"device_id": 2, "sysName": "hyp1", "hardware": "x86_64",
+                        "os": "linux", "status": 1, "disabled": 0,
+                        "serial": None, "ip": "192.0.2.30", "overwrite_ip": None}]
+            r.json = lambda: {"devices": devices}
+        return r
+
+
+def test_librenms_hardware_is_the_model_not_the_vendor(conn, clean_env, monkeypatch):
+    # LibreNMS's `hardware` names the model; it once landed in `vendor`,
+    # so the MCP find tool read vendor "M4300-16X" and model null (#155)
+    from patchbay.collectors.librenms import LibreNmsCollector
+    from patchbay.normalize import normalize
+    from patchbay.web import hardware
+    # a row stored before the fix, and a hypervisor vSphere describes
+    pdb.upsert_device(conn, name="sw1", source="librenms", vendor="M4300-16X")
+    pdb.upsert_device(conn, name="hyp1", source="vsphere", vendor="ACME",
+                      model="Rack1", role="hypervisor")
+    monkeypatch.setattr(httpx, "Client", _LnmsSwitchClient)
+    LibreNmsCollector().collect(_lnms_settings(clean_env), conn)
+    normalize(conn)
+    rows = {r["name"]: r for r in conn.execute(
+        "SELECT name, vendor, model FROM devices WHERE name IN ('sw1', 'hyp1')")}
+    assert (rows["sw1"]["vendor"], rows["sw1"]["model"]) == (None, "M4300-16X")
+    # arch junk is no model: the hypervisor keeps vSphere's
+    assert (rows["hyp1"]["vendor"], rows["hyp1"]["model"]) == ("ACME", "Rack1")
+    # the pages show the same string as before the fix
+    assert hardware(rows["sw1"]) == "M4300-16X"
+    assert hardware(rows["hyp1"]) == "ACME Rack1"
 
 
 class _LnmsRatesClient(_LnmsClient):

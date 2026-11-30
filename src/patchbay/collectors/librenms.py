@@ -40,6 +40,21 @@ HARDWARE_ALIASES: dict[str, str] = {
     "UAP-AC-Pro-Gen2": "UAP-AC-Pro",
 }
 
+# `hardware` on a host LibreNMS polls as a generic server is its CPU arch or
+# a placeholder, not a model: kept, it would outrank a hypervisor's real
+# model in a merge (LibreNMS is the first source in SOURCE_PRIORITY)
+HARDWARE_JUNK = {"amd64", "x86_64", "i386", "generic"}
+
+
+def hardware_model(hardware: str | None) -> str | None:
+    """A device's model from LibreNMS's `hardware` field ("M4300-16X"),
+    corrected by HARDWARE_ALIASES, or None for junk. LibreNMS names no
+    vendor; another source (UniFi, vSphere) fills that in a merge."""
+    hw = HARDWARE_ALIASES.get(hardware or "", hardware)
+    if not hw or hw.lower() in HARDWARE_JUNK:
+        return None
+    return hw
+
 # Netgear M4300 reports a factory string ("Unit: 1 Slot: 0 Port: 5 10G - Level")
 # as ifAlias when a port has no comment set — noise, not documentation.
 VENDOR_DEFAULT_DESCR = re.compile(r"^Unit: \d+ Slot: \d+ Port: \d+")
@@ -330,6 +345,15 @@ class LibreNmsCollector:
         db.save_raw(conn, source=NAME, endpoint="devices", payload=devices)
         id_to_name: dict[int, str] = {}
         port_map: dict[int, tuple[str, str]] = {}  # port_id -> (device, ifName)
+        # `hardware` is the model, but versions before #155 stored it as the
+        # vendor. Upserts never clear a column, and a merge fills an empty
+        # vendor from any row, so the old copy would stay: withdraw what this
+        # poll's hardware strings put there
+        for hw in sorted({h for d in devices
+                          for h in (d.get("hardware"),
+                                    HARDWARE_ALIASES.get(d.get("hardware") or ""))
+                          if h}):
+            conn.execute("UPDATE devices SET vendor = NULL WHERE vendor = ?", (hw,))
         for d in devices:
             name = d.get("sysName") or d.get("hostname")
             if not name:
@@ -338,7 +362,7 @@ class LibreNmsCollector:
             dev_id = db.upsert_device(
                 conn, name=name, source=NAME,
                 mgmt_ip=d.get("ip") or d.get("overwrite_ip"),
-                vendor=HARDWARE_ALIASES.get(d.get("hardware"), d.get("hardware")),
+                model=hardware_model(d.get("hardware")),
                 os=d.get("os"),
                 role=OS_ROLE.get(d.get("os")),
                 serial=(d.get("serial") or None),
