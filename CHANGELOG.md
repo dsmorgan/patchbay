@@ -14,6 +14,7 @@ put.
 ### Fixed
 - The MCP `find` tool no longer presents a MAC-table entry on a down port as a live sighting. A switch keeps listing a powered-off host's MACs on its port until its own aging timer drops them, and `find` listed those entries like any other. Each `mac_table` row now carries `residue`: `port_down` for an entry on a down port, `mirror_port` for one on a mirror (SPAN) destination, and null for a live entry, with a note that explains the flag. The rule is the one endpoint placement already uses to ignore those entries. (#155)
 - The MCP `find` tool now flags an endpoint placement that may be outdated. When a host's MAC moves to a port that carries a declared cable, endpoint placement skips that port and leaves the old placement in place for up to 7 days. Each `endpoints` row now carries `stale`, true when the last poll didn't see it again, with a note that points to `mac_table` for where switches learn the MAC now. Each poll records when it started, so `stale` is null until the first poll after you upgrade. (#155)
+- The MCP `find` tool answers an empty or whitespace-only query with an error that asks for a MAC address, IP address, hostname, or alias. It used to return `found: false` and nothing else, which reads as "nothing on the network matches". (#155)
 
 ## [0.25.0] — 2026-11-26
 
