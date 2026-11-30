@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field
 
 from . import __version__, alert_view, alerting, attention, db, device_view
 from . import find as find_mod
+from . import routed as routed_mod
 from .config import load_settings
 from .find import iso_utc
 
@@ -734,7 +735,212 @@ def drift() -> Drift:
         dhcp_quiet=report["n_dhcp_quiet"], truncated=flags["truncated"])
 
 
-TOOLS = (freshness, find, alerts, device, links, drift)
+# --- routed -----------------------------------------------------------------
+
+# Names listed per network or box group; the count beside it is exact
+NAMES_LIMIT = 25
+
+
+class Network(BaseModel):
+    id: str = Field(description="The routed view's key: v<VLAN id>, or "
+                    "net:<CIDR> for a network with no known VLAN")
+    vlan: int | None
+    name: str
+    subnets: list[str]
+    routed: bool = Field(description="A router holds an address in it")
+    gateway: str | None = Field(description="The first router's address in it")
+    gateway6: str | None
+    routers: list[str]
+    families: list[int] = Field(description="IP versions its subnets carry")
+    evidence: list[str] = Field(description="Who reports the network, strongest "
+                                "first: firewall, switch, controller, hypervisor, "
+                                "ipam, route, other")
+    wan: bool = Field(description="A default route leaves through it")
+    via_tunnel: list[str] = Field(description="Tunnels it is reached through")
+    single_homed_count: int = Field(description="Hosts with an address on this "
+                                    "network only, the page's ×N chip")
+    single_homed: list[str] = Field(description=f"Their names, first {NAMES_LIMIT}")
+    unnamed_macs: int = Field(description="MACs learned on it that resolve to no "
+                              "hostname or address: counted, never drawn")
+
+
+class RouterLeg(BaseModel):
+    network: str = Field(description="A network id")
+    interface: str | None
+    gateway: str | None
+    gateway6: str | None
+    utilization_percent: float | None
+    peak_24h_percent: float | None
+
+
+class Router(BaseModel):
+    name: str
+    role: str | None
+    parent: str | None = Field(description="The hypervisor it runs on, if a VM")
+    holds_default_route: bool
+    legs: list[RouterLeg]
+
+
+class DefaultRoute(BaseModel):
+    router: str
+    next_hop: str | None
+    interface: str | None
+    network: str | None = Field(description="The network id it leaves through; "
+                                "null when the exit port touches no known network")
+    gateway: str | None = Field(description="The monitored gateway that is the "
+                                "next hop, when one matches")
+    gateway_status: str | None
+    loss: str | None
+    delay: str | None
+    utilization_percent: float | None
+    peak_24h_percent: float | None
+
+
+class Gateway(BaseModel):
+    name: str
+    address: str | None
+    status: str | None
+    loss: str | None
+    delay: str | None
+
+
+class HostLeg(BaseModel):
+    network: str
+    interface: str | None = Field(description="The interface, or how the leg "
+                                  "is known: mgmt, ipam, fdb, ? (ARP)")
+    ip: str | None
+    ips: list[str] = Field(description="Every address it holds on the network")
+
+
+class MultiHomedHost(BaseModel):
+    name: str
+    role: str | None
+    home: str = Field(description="The network of its fastest interface")
+    legs: list[HostLeg]
+
+
+class Group(BaseModel):
+    network: str
+    count: int
+    names: list[str] = Field(description=f"First {NAMES_LIMIT}")
+
+
+class Box(BaseModel):
+    name: str
+    status: str | None
+    networks: list[str] = Field(description="Every network it or its tenants touch")
+    legs: list[HostLeg] = Field(description="Its own addresses")
+    groups: list[Group] = Field(description="Single-homed guests (hypervisor) "
+                                "or wireless clients (AP), per network")
+    guests: list[MultiHomedHost] = Field(description="Multi-homed guest VMs")
+    powered_off: list[str] = Field(description="Guests that are off and count nowhere")
+
+
+class RoutedTunnel(BaseModel):
+    name: str
+    type: str
+    status: str | None
+    router: str
+    peer: str | None
+    detail: str | None
+    networks: list[str] = Field(description="Network ids reached through it")
+    local_networks: list[str] = Field(description="Routed destinations that hold "
+                                      "local networks: who may use the tunnel, "
+                                      "not where it leads")
+
+
+class Routed(BaseModel):
+    networks: list[Network] = Field(description="In the page's order")
+    routers: list[Router]
+    default_routes: list[DefaultRoute]
+    gateways: list[Gateway] = Field(description="Gateways the firewall monitors")
+    hosts: list[MultiHomedHost] = Field(description="Hosts with legs on two or "
+                                        "more networks")
+    virtualization: str | None = Field(description="The vSphere server the "
+                                       "hypervisors' box is named after")
+    hypervisors: list[Box]
+    aps: list[Box]
+    tunnels: list[RoutedTunnel]
+    peak_ready: bool = Field(description="Whether any 24-hour samples exist")
+    truncated: bool = Field(description="A list stopped at its limit")
+
+
+def _legs(legs: list[dict]) -> list[HostLeg]:
+    return [HostLeg(network=leg["rail"], interface=leg["iface"], ip=leg["ip"],
+                    ips=leg.get("ips") or ([leg["ip"]] if leg["ip"] else []))
+            for leg in legs]
+
+
+def _host(h: dict) -> MultiHomedHost:
+    return MultiHomedHost(name=h["name"], role=h["role"], home=h["home"],
+                          legs=_legs(h["legs"]))
+
+
+def routed() -> Routed:
+    """The routed view, as the /routed page draws it: each network (VLAN
+    or subnet) with its subnets, the routers that hold an address in it
+    and their gateway addresses, and the hosts on it; the default routes
+    and the gateways they leave through; VPN tunnels and the networks
+    reached through them; hosts on two or more networks; and the
+    hypervisor and AP boxes with their guests and wireless clients.
+    Networks are referred to by id (v20, or net:<CIDR>). Call it for
+    "which network is X on" or "how does traffic leave"; call `find` for
+    one address or host."""
+    settings = load_settings()
+    with _read_only(settings) as conn:
+        g = routed_mod.build_routed_graph(conn, settings)
+    flags = {"truncated": False}
+    limit = find_mod.FIND_LIMIT
+
+    def groups(by_rail: dict[str, list[str]]) -> list[Group]:
+        return [Group(network=k, count=len(v), names=_cap(v, NAMES_LIMIT, flags))
+                for k, v in by_rail.items()]
+
+    def box(b: dict) -> Box:
+        return Box(name=b["name"], status=b["status"], networks=b["rails"],
+                   legs=_legs(b["legs"]), groups=groups(b["groups"]),
+                   guests=[_host(h) for h in _cap(b.get("guests", []), limit, flags)],
+                   powered_off=_cap(b.get("off", []), limit, flags))
+
+    return Routed(
+        networks=[Network(
+            id=r["key"], vlan=r["vid"], name=r["name"], subnets=r["subnets"],
+            routed=r["routed"], gateway=r["gateway"], gateway6=r["gateway6"],
+            routers=r["routers"], families=r["families"], evidence=r["evidence"],
+            wan=r["wan"], via_tunnel=r["via_tunnel"],
+            single_homed_count=r["hosts"],
+            single_homed=_cap(r["host_names"], NAMES_LIMIT, flags),
+            unnamed_macs=r["unnamed"]) for r in _cap(g["rails"], limit, flags)],
+        routers=[Router(
+            name=rt["name"], role=rt["role"], parent=rt["parent"],
+            holds_default_route=rt["default"],
+            legs=[RouterLeg(network=k, interface=rt["load"].get(k, {}).get("iface"),
+                            gateway=rt["gateways"].get(k, {}).get("ip"),
+                            gateway6=rt["gateways"].get(k, {}).get("ip6"),
+                            utilization_percent=rt["load"].get(k, {}).get("util"),
+                            peak_24h_percent=rt["load"].get(k, {}).get("peak"))
+                  for k in rt["rails"]]) for rt in g["routers"]],
+        default_routes=[DefaultRoute(
+            router=d["device"], next_hop=d["gateway"], interface=d["interface"],
+            network=d["rail"], gateway=(d["gw"] or {}).get("name"),
+            gateway_status=(d["gw"] or {}).get("status"),
+            loss=(d["gw"] or {}).get("loss"), delay=(d["gw"] or {}).get("delay"),
+            utilization_percent=d["util"], peak_24h_percent=d["peak"])
+            for d in g["defaults"]],
+        gateways=[Gateway(name=gw["name"], address=gw["address"], status=gw["status"],
+                          loss=gw["loss"], delay=gw["delay"]) for gw in g["gateways"]],
+        hosts=[_host(h) for h in _cap(g["hosts"], limit, flags)],
+        virtualization=g["virt_name"],
+        hypervisors=[box(b) for b in g["hypervisors"]],
+        aps=[box(b) for b in g["aps"]],
+        tunnels=[RoutedTunnel(
+            name=t["name"], type=t["type"], status=t["status"], router=t["device"],
+            peer=t["peer"], detail=t["detail"], networks=t["rails"],
+            local_networks=t["local_nets"]) for t in _cap(g["tunnels"], limit, flags)],
+        peak_ready=g["peak_ready"], truncated=flags["truncated"])
+
+
+TOOLS = (freshness, find, alerts, device, links, drift, routed)
 
 
 def build_server() -> MCPServer:
