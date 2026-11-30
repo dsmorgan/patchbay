@@ -24,7 +24,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
-from . import __version__, alert_view, alerting, attention, db
+from . import __version__, alert_view, alerting, attention, db, device_view
 from . import find as find_mod
 from .config import load_settings
 from .find import iso_utc
@@ -312,7 +312,261 @@ def alerts(
         history_truncated=truncated)
 
 
-TOOLS = (freshness, find, alerts)
+# --- device -----------------------------------------------------------------
+
+# A port lists at most this many endpoints unless the call names the port;
+# endpoint_count always gives the whole number
+PORT_ENDPOINT_LIMIT = 10
+# Ports per answer: a 48-port switch with its logical ports fits
+DEVICE_PORT_LIMIT = 100
+
+
+def _col(row, key: str):
+    """A named column, or None where an older database lacks it."""
+    return row[key] if key in row.keys() else None
+
+
+def _cap(items: list, limit: int, flags: dict) -> list:
+    """The first `limit` items; sets flags["truncated"] when more exist."""
+    if len(items) > limit:
+        flags["truncated"] = True
+    return items[:limit]
+
+
+class PortVlans(BaseModel):
+    mode: Literal["access", "trunk"]
+    untagged: list[int]
+    tagged: list[int]
+    known_from: str = Field(description="Where the membership comes from: the "
+                            "device's config, a hypervisor port group, or the "
+                            "subnet the port's address sits in")
+
+
+class PortEndpoint(BaseModel):
+    mac: str
+    ip: str | None
+    hostname: str | None
+    vlan: int | None
+    source: str = Field(description="The collector that reported it")
+    last_seen: str | None
+
+
+class OtherEndpoint(PortEndpoint):
+    interface: str | None = Field(description="The SSID for a wireless client; "
+                                  "null or ? when no port is known")
+
+
+class Cable(BaseModel):
+    interface: str = Field(description="This device's end; ? when unknowable")
+    peer: str = Field(description="The device at the far end")
+    peer_interface: str
+    source: str = Field(description="Who reported the cable: lldp, unifi, "
+                        "declared, fdb-uplink, vsphere-hint")
+
+
+class Port(BaseModel):
+    name: str
+    kind: str = Field(description="physical, kernel (a hypervisor vmk port: "
+                      "no cable ends on one), lag, vlan, or virtual")
+    oper_status: str | None = Field(description="up, down, lowerLayerDown, ... "
+                                    "as the device reports it")
+    admin_status: str | None
+    speed_bps: int | None = Field(description="Negotiated speed in bit/s")
+    speed: str = Field(description="The speed as the page shows it, such as 1G")
+    capacity_bps: int | None = Field(
+        description="A declared service capacity below the port speed, if any")
+    in_bps: int | None = Field(description="Current inbound rate, bit/s")
+    out_bps: int | None = Field(description="Current outbound rate, bit/s")
+    mac: str | None
+    ip: str | None
+    ip6: str | None
+    description: str | None
+    vlans: PortVlans | None
+    mirror: str | None = Field(
+        description="monitor-dst: a mirror destination, whose MAC table and "
+                    "neighbors describe other ports; monitor-src: a mirrored "
+                    "port. Null for an ordinary port")
+    mirror_detail: str | None
+    cables: list[Cable] = Field(description="What is cabled to this port")
+    endpoint_count: int = Field(description="Endpoints the normalizer placed on "
+                                "this port, all of them")
+    endpoints: list[PortEndpoint] = Field(
+        description=f"The first {PORT_ENDPOINT_LIMIT} of them, or "
+                    f"{find_mod.FIND_LIMIT} when the call names the port")
+    last_seen: str | None
+
+
+class Guest(BaseModel):
+    name: str
+    status: str | None
+    mgmt_ip: str | None
+    os: str | None
+    last_seen: str | None
+
+
+class Tunnel(BaseModel):
+    name: str
+    type: str = Field(description="wireguard, openvpn, ipsec, or vpn")
+    status: str | None = Field(description="up, down, or idle (a WireGuard "
+                               "peer with a stale handshake)")
+    peer: str | None = Field(description="The remote endpoint")
+    interface: str | None
+    last_handshake: str | None
+    detail: str | None
+
+
+class DeviceInfo(BaseModel):
+    name: str
+    role: str | None
+    status: str | None = Field(description="up, down, disabled, or unknown, "
+                               "from the freshest source")
+    last_seen: str | None
+    last_seen_age_minutes: float | None
+    stale: bool = Field(description="No source has refreshed it for 2 hours: "
+                        "the overview counts it as stale, whatever its status")
+    mgmt_ip: str | None
+    parent: str | None = Field(description="The hypervisor a guest runs on")
+    vendor: str | None
+    model: str | None
+    os: str | None
+    serial: str | None
+    temperature_c: float | None = Field(description="Only while up: the stored "
+                                        "reading is the last good one")
+    cpus: int | None
+    mem_bytes: int | None
+    source: str = Field(description="The collector that owns the record")
+
+
+class DeviceDetail(BaseModel):
+    query: str
+    found: bool
+    alias_of: str | None = Field(
+        description="The device name the query resolved to, when it was an alias")
+    device: DeviceInfo | None
+    show_all: bool
+    hidden_ports: dict[str, int] = Field(
+        description="Idle logical ports left out, by kind; show_all lists them")
+    ports: list[Port] = Field(description="Ports in the page's order; kernel "
+                              "(vmk) ports last")
+    links: list[Cable] = Field(description="Every cable at the device")
+    tunnels: list[Tunnel]
+    guests: list[Guest] = Field(description="VMs on a hypervisor, down ones last")
+    endpoints_other: list[OtherEndpoint] = Field(
+        description="Endpoints tied to no port: wireless clients by SSID, and "
+                    "MAC-only rows")
+    truncated: bool = Field(description="A list stopped at its limit")
+
+
+def _endpoint(e) -> dict:
+    return {"mac": e["mac"], "ip": e["ip"], "hostname": e["hostname"],
+            "vlan": e["vlan"], "source": e["source"],
+            "last_seen": iso_utc(e["last_seen"])}
+
+
+def _cable(link, name: str) -> Cable:
+    """A link from `name`'s side."""
+    here = link["a_device"] == name
+    return Cable(interface=link["a_interface"] if here else link["b_interface"],
+                 peer=link["b_device"] if here else link["a_device"],
+                 peer_interface=link["b_interface"] if here else link["a_interface"],
+                 source=link["source"])
+
+
+def device(name: str, show_all: bool = False, port: str | None = None) -> DeviceDetail:
+    """One device as its /device page shows it: its status and last-seen
+    time, and each port's oper and admin status, speed, current rates,
+    description, VLANs, the cables at it, and the endpoints on it. Also
+    the device's links, VPN tunnels, guest VMs (for a hypervisor), and
+    endpoints tied to no port (wireless clients by SSID).
+
+    `name` is a device name or an alias, resolved as the page resolves
+    it; an unknown name answers found: false. Call `find` first when you
+    have a MAC, an IP address, or a hostname that may not be a device.
+    Like the page, the answer lists physical and kernel ports always and
+    other logical ports (LAGs, VLAN interfaces) only while up; set
+    `show_all` to list every port. Set `port` to one port's name to get
+    only that port, with up to 50 of its endpoints instead of 10."""
+    from .ports import port_kind
+
+    settings = load_settings()
+    out: dict = {"query": name, "found": False, "alias_of": None, "device": None,
+                 "show_all": show_all, "hidden_ports": {}, "ports": [],
+                 "links": [], "tunnels": [], "guests": [], "endpoints_other": [],
+                 "truncated": False}
+    with _read_only(settings) as conn:
+        page = device_view.device_page(conn, name, settings.capacities,
+                                       show_all=show_all)
+        if page is None:
+            canonical = device_view.alias_target(conn, name)
+            if canonical:
+                page = device_view.device_page(conn, canonical, settings.capacities,
+                                               show_all=show_all)
+                out["alias_of"] = canonical
+    if page is None:
+        return DeviceDetail(**out)
+    d = page["d"]
+    dev_name = d["name"]
+    up = d["status"] == "up"
+    out["found"] = True
+    out["device"] = DeviceInfo(
+        name=dev_name, role=d["role"], status=d["status"],
+        last_seen=iso_utc(d["last_seen"]),
+        last_seen_age_minutes=(None if d["last_seen"] is None
+                               else round((db.now() - d["last_seen"]) / 60, 1)),
+        stale=(d["last_seen"] or 0) < db.now() - attention.DEVICE_STALE_S,
+        mgmt_ip=d["mgmt_ip"], parent=d["parent"], vendor=d["vendor"],
+        model=d["model"], os=d["os"], serial=_col(d, "serial"),
+        temperature_c=_col(d, "temperature") if up else None,
+        cpus=_col(d, "cpus"), mem_bytes=_col(d, "mem_bytes"), source=d["source"])
+    out["hidden_ports"] = page["hidden"]
+
+    ports = page["ports"] + page["kernel_ports"]
+    if port is not None:
+        ports = [p for p in ports
+                 if port in (p["name"], p["name"].removeprefix("ethernet"))]
+    ep_limit = find_mod.FIND_LIMIT if port is not None else PORT_ENDPOINT_LIMIT
+    built = []
+    for p in _cap(ports, DEVICE_PORT_LIMIT, out):
+        vp = device_view.for_port(page["port_vlans"], p["name"])
+        role = device_view.for_port(page["port_roles"], p["name"])
+        eps = page["endpoints_by_port"].get(p["name"], [])
+        cap = page["caps"].get(p["name"])
+        built.append(Port(
+            name=p["name"], kind=port_kind(p["name"]),
+            oper_status=p["oper_status"], admin_status=p["admin_status"],
+            speed_bps=p["speed_bps"], speed=attention.human_speed(p["speed_bps"]),
+            capacity_bps=cap if cap and cap != p["speed_bps"] else None,
+            in_bps=_col(p, "in_bps"), out_bps=_col(p, "out_bps"),
+            mac=p["mac"], ip=_col(p, "ip"), ip6=_col(p, "ip6"),
+            description=p["description"],
+            vlans=None if vp is None else PortVlans(
+                mode=vp["mode"], untagged=vp["untagged"], tagged=vp["tagged"],
+                known_from=vp["why"]),
+            mirror=role[0] if role else None,
+            mirror_detail=role[1] if role else None,
+            cables=[_cable(link, dev_name)
+                    for link in page["links_by_port"].get(p["name"], [])],
+            endpoint_count=len(eps),
+            endpoints=[PortEndpoint(**_endpoint(e)) for e in _cap(eps, ep_limit, out)],
+            last_seen=iso_utc(p["last_seen"])))
+    out["ports"] = built
+    out["links"] = [_cable(link, dev_name)
+                    for link in _cap(page["links"], find_mod.FIND_LIMIT, out)]
+    out["tunnels"] = [Tunnel(
+        name=t["name"], type=t["type"], status=t["status"], peer=t["peer"],
+        interface=t["interface"], last_handshake=iso_utc(t["last_handshake"]),
+        detail=t["detail"]) for t in _cap(page["tunnels"], find_mod.FIND_LIMIT, out)]
+    out["guests"] = [Guest(
+        name=g["name"], status=g["status"], mgmt_ip=g["mgmt_ip"], os=g["os"],
+        last_seen=iso_utc(g["last_seen"]))
+        for g in _cap(page["children"], find_mod.FIND_LIMIT, out)]
+    out["endpoints_other"] = [
+        OtherEndpoint(**_endpoint(e), interface=e["interface"])
+        for e in _cap(page["endpoints_other"], find_mod.FIND_LIMIT, out)]
+    return DeviceDetail(**out)
+
+
+TOOLS = (freshness, find, alerts, device)
 
 
 def build_server() -> MCPServer:

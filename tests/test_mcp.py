@@ -33,6 +33,9 @@ def _rpc(method, params=None, id_=1):
     return msg
 
 
+# every tool, in registration order
+TOOL_NAMES = ["freshness", "find", "alerts", "device"]
+
 INIT = _rpc("initialize", {"protocolVersion": PROTO, "capabilities": {},
                            "clientInfo": {"name": "pytest", "version": "0"}})
 
@@ -269,13 +272,13 @@ def test_the_token_is_never_logged(mcp_client, caplog):
 
 # --- the tools ----------------------------------------------------------------
 
-def test_tools_list_is_exactly_three_read_only_tools(mcp_client):
+def test_tools_list_is_exactly_the_read_only_tools(mcp_client):
     r = mcp_client.post("/mcp", headers=HEADERS, json=INIT)
     assert r.status_code == 200
     assert r.json()["result"]["serverInfo"]["name"] == "patchbay"
     r = mcp_client.post("/mcp", headers=HEADERS, json=_rpc("tools/list"))
     tools = r.json()["result"]["tools"]
-    assert sorted(t["name"] for t in tools) == ["alerts", "find", "freshness"]
+    assert sorted(t["name"] for t in tools) == sorted(TOOL_NAMES)
     for t in tools:
         assert t["annotations"]["readOnlyHint"] is True, t["name"]
         assert t["annotations"]["destructiveHint"] is False, t["name"]
@@ -423,7 +426,7 @@ def test_in_process_client_gets_structured_results(clean_env, demo_db):
     async def run():
         async with Client(mcp_server.build_server()) as client:
             tools = await client.list_tools()
-            assert [t.name for t in tools.tools] == ["freshness", "find", "alerts"]
+            assert [t.name for t in tools.tools] == TOOL_NAMES
             r = await client.call_tool("find", {"query": "ap-den"})
             assert not r.is_error
             return r.structured_content
@@ -445,7 +448,7 @@ def test_stdio_serves_the_same_tools(clean_env, demo_db):
             return names, r.structured_content
 
     names, out = asyncio.run(run())
-    assert names == ["freshness", "find", "alerts"]
+    assert names == TOOL_NAMES
     assert out["devices"][0]["name"] == "nas1"
 
 
@@ -553,3 +556,208 @@ def test_a_busy_database_says_retry(mcp_client, monkeypatch):
     result = r.json()["result"]
     assert result["isError"]
     assert db.BUSY_TEXT in result["content"][0]["text"]
+
+
+# --- device, links, drift, and routed (ADR-0004 stage 3) ----------------------
+
+def _seed(path, *statements):
+    """Run (sql, params) pairs against the demo database and commit."""
+    c = sqlite3.connect(path)
+    for sql, params in statements:
+        c.execute(sql, params)
+    c.commit()
+    c.close()
+
+
+def _demo_devices(path) -> list[str]:
+    c = sqlite3.connect(path)
+    names = [r[0] for r in c.execute("SELECT name FROM devices ORDER BY name")]
+    c.close()
+    return names
+
+
+# the stage-3 calls the secret, read-only, and busy tests make
+STAGE3_CALLS = [
+    ("device", {"name": "hyp1", "show_all": True}),
+    ("device", {"name": "edge1", "port": "e1/0/10"}),
+]
+
+
+def test_device_answers_what_state_a_hypervisor_is_in(mcp_client):
+    out = _call(mcp_client, "device", {"name": "hyp1"})
+    assert out["found"] and out["alias_of"] is None
+    d = out["device"]
+    assert (d["name"], d["role"], d["status"]) == ("hyp1", "hypervisor", "up")
+    assert d["last_seen"] and d["last_seen_age_minutes"] < 60 and not d["stale"]
+    ports = {p["name"]: p for p in out["ports"]}
+    up = ports["vmnic0"]
+    assert (up["oper_status"], up["speed_bps"], up["speed"]) == ("up", 10**10, "10G")
+    assert up["cables"] == [{"interface": "vmnic0", "peer": "core1",
+                             "peer_interface": "1/0/1", "source": "lldp"}]
+    assert ports["vmnic1"]["oper_status"] == "down"
+    # kernel ports come last, as the page lists them in a section of their own
+    kinds = [p["kind"] for p in out["ports"]]
+    assert kinds == sorted(kinds, key=lambda k: k == "kernel") and "kernel" in kinds
+    assert ports["vmk0"]["ip"] == "192.0.2.10"
+    assert ports["vmk0"]["vlans"]["untagged"] == [1]
+    assert {"fw1", "vm-web1"} <= {g["name"] for g in out["guests"]}
+    assert out["links"] == [up["cables"][0]]
+    page = mcp_client.get("/device/hyp1").text
+    for p in out["ports"]:
+        assert f">{p['name']}<" in page, p["name"]
+    for g in out["guests"]:
+        assert f"</span>{g['name']}</td>" in page, g["name"]
+
+
+def test_device_resolves_an_alias_the_way_the_page_does(mcp_client, demo_db):
+    _seed(demo_db, ("INSERT INTO aliases (alias, canonical) VALUES (?, ?)",
+                    ("hyp1.example.net", "hyp1")))
+    r = mcp_client.get("/device/hyp1.example.net")
+    assert r.status_code == 307 and r.headers["location"] == "/device/hyp1"
+    out = _call(mcp_client, "device", {"name": "hyp1.example.net"})
+    assert out["found"] and out["alias_of"] == "hyp1"
+    assert out["device"]["name"] == "hyp1" and out["ports"]
+    assert mcp_client.get("/device/no-such-device").status_code == 404
+    out = _call(mcp_client, "device", {"name": "no-such-device"})
+    assert not out["found"] and out["device"] is None
+    assert out["ports"] == [] and out["links"] == []
+
+
+def test_device_ports_match_the_page_and_cap_endpoints(mcp_client, demo_db):
+    _seed(demo_db, *[(
+        "INSERT INTO endpoints (mac, ip, hostname, device, interface, vlan, source, "
+        "last_seen) VALUES (?, ?, ?, 'edge1', 'e1/0/10', 1, 'test', ?)",
+        (f"02:00:5e:10:00:{i:02x}", f"198.18.0.{i}", f"cam{i}", db.now()))
+        for i in range(1, 16)])
+    out = _call(mcp_client, "device", {"name": "edge1"})
+    ports = {p["name"]: p for p in out["ports"]}
+    port = ports["e1/0/10"]
+    assert port["endpoint_count"] == 15
+    assert len(port["endpoints"]) == mcp_server.PORT_ENDPOINT_LIMIT
+    assert out["truncated"]
+    page = mcp_client.get("/device/edge1").text
+    for p in out["ports"]:
+        row = page[page.index(f'<tr id="port-{p["name"]}">'):]
+        row = row[:row.index("</tr>")]
+        assert f">{p['oper_status']}</td>" in row, p["name"]
+        assert f">{p['speed']}" in row, p["name"]
+    assert 'title="toggle endpoints seen on this port">15</a>' in page
+    # naming the port lists all of its endpoints, and only that port
+    one = _call(mcp_client, "device", {"name": "edge1", "port": "e1/0/10"})
+    assert [p["name"] for p in one["ports"]] == ["e1/0/10"]
+    assert len(one["ports"][0]["endpoints"]) == 15 and not one["truncated"]
+    assert {e["hostname"] for e in one["ports"][0]["endpoints"]} == {
+        f"cam{i}" for i in range(1, 16)}
+
+
+def test_device_reports_vlans_and_mirror_ports(mcp_client):
+    ports = {p["name"]: p for p in _call(mcp_client, "device", {"name": "core1"})["ports"]}
+    trunk = ports["1/0/1"]["vlans"]
+    assert trunk["mode"] == "trunk" and trunk["untagged"] == [1]
+    assert {20, 30, 103} <= set(trunk["tagged"])
+    assert trunk["known_from"] == "reported by config"     # the page's tooltip
+    assert ports["1/0/24"]["mirror"] == "monitor-dst"
+    assert ports["1/0/1"]["mirror"] == "monitor-src"
+
+
+def test_device_hides_idle_logical_ports_unless_show_all(mcp_client, demo_db):
+    _seed(demo_db, ("INSERT INTO interfaces (device_id, name, oper_status) "
+                    "SELECT id, 'vlan99', 'down' FROM devices WHERE name = 'core1'", ()))
+    out = _call(mcp_client, "device", {"name": "core1"})
+    assert "vlan99" not in {p["name"] for p in out["ports"]}
+    assert out["hidden_ports"] == {"vlan": 1} and not out["show_all"]
+    assert "1 vlan" in mcp_client.get("/device/core1").text
+    out = _call(mcp_client, "device", {"name": "core1", "show_all": True})
+    assert out["hidden_ports"] == {} and out["show_all"]
+    assert {"name": "vlan99", "kind": "vlan"}.items() <= next(
+        p for p in out["ports"] if p["name"] == "vlan99").items()
+
+
+def test_device_lists_tunnels_and_clients_off_any_port(mcp_client):
+    fw = _call(mcp_client, "device", {"name": "fw1"})
+    assert [(t["type"], t["status"]) for t in fw["tunnels"]] == [("wireguard", "up")]
+    assert fw["device"]["parent"] == "hyp1"
+    ap = _call(mcp_client, "device", {"name": "ap-den"})
+    assert {e["interface"] for e in ap["endpoints_other"]} == {"HouseNet"}
+
+
+def test_stage3_tools_return_no_secret(clean_env, demo_db):
+    for k, v in SECRETS.items():
+        clean_env.setenv(k, v)
+    clean_env.setenv("LIBRENMS_URL", "https://nms-user:nms-pass-3c9d@librenms.example.net")
+    # an IPAM that gives deep links: /drift links each address into it, the
+    # tool doesn't (IPAM_URL is a setting's value)
+    clean_env.setenv("IPAM_URL", "https://ipam-user:ipam-pass-2b7e@ipam.example.net/api")
+    conn = sqlite3.connect(demo_db)
+    conn.row_factory = sqlite3.Row
+    session = auth.session_secret(load_settings())
+    redaction = db.redaction_key(conn).decode()
+    conn.execute("INSERT INTO app_state (key, value) VALUES "
+                 "('cfg:PATCHBAY_SNAPSHOT_KEEP', 'stored-setting-6a2f')")
+    conn.execute("INSERT INTO raw_payloads (source, endpoint, fetched_at, payload) "
+                 "VALUES ('librenms', 'devices', ?, ?)",
+                 (db.now(), json.dumps({"secret": "raw-payload-8e71"})))
+    conn.execute("UPDATE ipam_addresses SET ipam_id = 7, ipam_subnet_id = 3, "
+                 "ipam_section_id = 1")
+    transport_url = conn.execute("SELECT url FROM alert_transports").fetchone()[0]
+    conn.commit()
+    conn.close()
+    hidden = [*SECRETS.values(), "nms-pass-3c9d", "ipam-pass-2b7e", "ipam.example.net",
+              session.decode(), transport_url, "stored-setting-6a2f",
+              "raw-payload-8e71", "pbkdf2$", redaction]
+
+    from patchbay import web
+    outputs = []
+    with TestClient(web.app) as c:
+        assert "ipam.example.net" in c.get("/drift").text   # the page links out
+        calls = [*STAGE3_CALLS,
+                 *[("device", {"name": n, "show_all": True})
+                   for n in _demo_devices(demo_db)]]
+        for name, args in calls:
+            r = c.post("/mcp", headers=HEADERS, json=_rpc(
+                "tools/call", {"name": name, "arguments": args}))
+            assert r.status_code == 200 and not r.json()["result"].get("isError"), name
+            outputs.append(r.text)
+    blob = "\n".join(outputs)
+    for s in hidden:
+        assert s not in blob, s
+
+
+def test_stage3_tools_never_write_the_database(clean_env, demo_db, monkeypatch):
+    clean_env.setenv("PATCHBAY_MCP_TOKEN", TOKEN)
+    before = hashlib.sha256(demo_db.read_bytes()).hexdigest()
+    mtime = demo_db.stat().st_mtime_ns
+    demo_db.chmod(stat.S_IRUSR | stat.S_IRGRP)
+    try:
+        from patchbay import web
+        with TestClient(web.app) as c:
+            for name, args in STAGE3_CALLS:
+                _call(c, name, args)
+    finally:
+        demo_db.chmod(stat.S_IRUSR | stat.S_IWUSR)
+    assert hashlib.sha256(demo_db.read_bytes()).hexdigest() == before
+    assert demo_db.stat().st_mtime_ns == mtime
+    assert not list(demo_db.parent.glob("test.db-*"))
+    # and none of them migrates the database on the way in
+    called = []
+    monkeypatch.setattr(db, "init", lambda conn: called.append(conn))
+    for name, args in STAGE3_CALLS:
+        getattr(mcp_server, name)(**args)
+    assert not called
+
+
+@pytest.mark.parametrize("name,args", STAGE3_CALLS)
+def test_stage3_tools_say_retry_on_a_busy_database(mcp_client, monkeypatch, name, args):
+    monkeypatch.setattr(mcp_server, "DB_TIMEOUT", 0.1)
+    monkeypatch.setattr(mcp_server, "load_settings",
+                        lambda **_: load_settings(read_db=False))
+    holder = sqlite3.connect(os.environ["PATCHBAY_DB"])
+    holder.execute("BEGIN EXCLUSIVE")
+    try:
+        r = mcp_client.post("/mcp", headers=HEADERS, json=_rpc(
+            "tools/call", {"name": name, "arguments": args}))
+    finally:
+        holder.rollback()
+        holder.close()
+    result = r.json()["result"]
+    assert result["isError"] and db.BUSY_TEXT in result["content"][0]["text"]
