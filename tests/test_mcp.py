@@ -1172,19 +1172,57 @@ def test_config_changes_caps_and_counts_exactly(mcp_client, demo_db):
                for c in out["changes"] if c["device"] == "fw2" and c["previous"])
 
 
-def test_config_diff_is_the_pages_diff_scrubbed(diffs_client):
-    out = _call(diffs_client, "config_diff", {"device": "fw1", "revision": "2"})
-    assert out["found"] and out["source"] == "patchbay" and out["previous"] == "1"
+def test_config_diff_is_the_pages_diff_scrubbed(diffs_client, demo_db):
+    rules = [f"    <rule><descr>rule {i}</descr></rule>\n" for i in range(40)]
+    old = "<opnsense>\n  <filter>\n" + "".join(rules) + "  </filter>\n</opnsense>\n"
+    new = old.replace("rule 20<", "wan to vm-web1:443<")
+    _revisions(demo_db, "fw3", old, new)
+    first, rev = _ids(demo_db, "fw3")
+    out = _call(diffs_client, "config_diff", {"device": "fw3", "revision": rev})
+    assert out["found"] and out["source"] == "patchbay" and out["previous"] == first
     assert out["withheld"] is None and not out["truncated"]
-    page = html.unescape(diffs_client.get("/configs/fw1?v=2&prev=1").text)
+    page = html.unescape(diffs_client.get(f"/configs/fw3?v={rev}&prev={first}").text)
     for ln in out["diff"]:
         assert ln in page, ln
     assert "+    <rule><descr>wan to vm-web1:443</descr></rule>" in out["diff"]
-    assert out["diff_line_count"] == len(out["diff"])
+    assert out["diff_line_count"] == len(out["diff"]) == 2 + 1 + 6 + 2
+    # the demo firewall's 7-line config is too short to show any of
+    small = _call(diffs_client, "config_diff", {"device": "fw1", "revision": "2"})
+    assert small["withheld"] == "small" and small["diff"] == []
+    assert (small["lines_added"], small["lines_removed"]) == (1, 0)
     gone = _call(diffs_client, "config_diff", {"device": "fw1", "revision": "99"})
     assert gone["device_found"] and not gone["found"] and gone["diff"] == []
     nobody = _call(diffs_client, "config_diff", {"device": "core1", "revision": "2"})
     assert not nobody["device_found"] and not nobody["found"]
+
+
+@pytest.mark.parametrize("old,new,withheld", [
+    # the review's cases: each would have returned most or all of its file
+    ("\n".join(f"line{i}" for i in range(7)),
+     "\n".join(f"line{i}" if i != 3 else "LINE3" for i in range(7)), "small"),
+    ("\n".join(f"line{i}" for i in range(20)),
+     "\n".join(f"X{i}" if i in (3, 10, 17) else f"line{i}" for i in range(20)), "rewrite"),
+    ("\n".join(f"line{i}" for i in range(100)),
+     "\n".join(f"X{i}" if i % 7 == 3 else f"line{i}" for i in range(100)), "rewrite"),
+    ("a\nb", "a\nB", "small"),
+    # most of the old file removed: the diff would be most of it
+    ("\n".join(f"line{i}" for i in range(60)),
+     "\n".join(f"line{i}" for i in range(25)), "rewrite"),
+    # one change in a long file: shown
+    ("\n".join(f"line{i}" for i in range(100)),
+     "\n".join(f"X{i}" if i == 50 else f"line{i}" for i in range(100)), None),
+])
+def test_config_diff_withholds_what_would_be_most_of_a_file(diffs_client, demo_db,
+                                                           old, new, withheld):
+    _revisions(demo_db, "fw-b", old, new)
+    out = _call(diffs_client, "config_diff",
+                {"device": "fw-b", "revision": _ids(demo_db, "fw-b")[-1]})
+    assert out["withheld"] == withheld
+    if withheld:
+        assert out["diff"] == [] and out["lines_added"] is not None
+    else:
+        shown = [ln for ln in out["diff"][2:] if not ln.startswith(("@@", "-"))]
+        assert len(shown) < len(new.splitlines()) / 2
 
 
 def test_config_diff_never_returns_a_first_revision(diffs_client):
@@ -1219,11 +1257,11 @@ def test_config_diff_stays_within_its_cap(diffs_client, demo_db):
     # 300 interfaces get a new line each: a big change, not most of the file
     big_new = "".join(b + (" mtu 9000\n" if i % 5 < 3 else "") for i, b in enumerate(body))
     one_line = "<opnsense>" + "<rule>allow</rule>" * 2000 + "</opnsense>"
-    long_line = "hostname small\nntp 192.0.2.5\n" * 5 + one_line + "\n"
-    _revisions(demo_db, "fw-big", big_old, big_new, "hostname small\nntp 192.0.2.5\n",
-               one_line, one_line.replace("allow", "block", 1),
+    long_line = "hostname small\nntp 192.0.2.5\n" * 15 + one_line + "\n"
+    _revisions(demo_db, "fw-big", big_old, big_new, one_line,
+               one_line.replace("allow", "block", 1),
                long_line, long_line.replace("allow", "block", 1))
-    first, big, small, line1, line2, long1, long2 = _ids(demo_db, "fw-big")
+    first, big, line1, line2, long1, long2 = _ids(demo_db, "fw-big")
     out = _call(diffs_client, "config_diff", {"device": "fw-big", "revision": big})
     assert out["lines_added"] == 300 and out["lines_removed"] == 0
     assert out["withheld"] is None and out["truncated"]
@@ -1232,14 +1270,11 @@ def test_config_diff_stays_within_its_cap(diffs_client, demo_db):
     # a first capture of a big file shows nothing of it
     out = _call(diffs_client, "config_diff", {"device": "fw-big", "revision": first})
     assert out["withheld"] == "baseline" and out["diff"] == []
-    # most of the old file removed, or most of the new one added: a rewrite
-    out = _call(diffs_client, "config_diff", {"device": "fw-big", "revision": small})
-    assert out["withheld"] == "rewrite" and out["diff"] == []
-    assert out["lines_removed"] == 1300 and out["lines_added"] == 2
-    for rev in (line1, line2, long1):
+    # a one-line config is the whole file
+    for rev in (line1, line2):
         out = _call(diffs_client, "config_diff", {"device": "fw-big", "revision": rev})
-        assert out["withheld"] == "rewrite" and "<rule>" not in json.dumps(out), rev
-    # a one-line config is the whole file; a long line in a longer one is cut
+        assert out["withheld"] == "small" and "<rule>" not in json.dumps(out), rev
+    # a long line in a longer file is cut
     out = _call(diffs_client, "config_diff", {"device": "fw-big", "revision": long2})
     assert out["withheld"] is None and out["truncated"]
     assert (out["lines_added"], out["lines_removed"]) == (1, 1)
@@ -1266,7 +1301,8 @@ def _held_config(pw, psk, comm, key, rules):
             "-----BEGIN RSA PRIVATE KEY-----\n"
             f"MIIEow{key}AAAA\nMIIEow{key}BBBB\n"
             "-----END RSA PRIVATE KEY-----\n  </cert>\n"
-            + "".join(f"  <rule>{r}</rule>\n" for r in rules) + "</opnsense>\n")
+            + "".join(f"  <rule>{r}</rule>\n" for r in rules)
+            + "".join(f"  <alias>host{i}</alias>\n" for i in range(30)) + "</opnsense>\n")
 
 
 def _ox_config(h, pw, comm, psk, key, extra=""):
@@ -1276,7 +1312,8 @@ def _ox_config(h, pw, comm, psk, key, extra=""):
             f"crypto isakmp key {psk} address 192.0.2.50\n"
             "crypto pki certificate chain TP\n -----BEGIN PRIVATE KEY-----\n"
             f" {key}QUJD\n -----END PRIVATE KEY-----\n"
-            f"interface Gi1\n description uplink{extra}\n")
+            + "".join(f"interface Gi1/0/{i}\n description port {i}\n" for i in range(15))
+            + f"interface Gi1\n description uplink{extra}\n")
 
 
 OX_V = {"9a9a9a9a9a9a": _ox_config(*OX_SECRETS[5:], extra="\n shutdown"),

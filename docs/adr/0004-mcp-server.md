@@ -164,8 +164,9 @@ both histories `/configs` shows: firewall revisions in the database and
 Oxidized, which the tools read live with the GETs the page makes. Revision
 ids are the page's: a stored revision's number, or an Oxidized commit id.
 "Never whole files" means three lines of context, at most 200 lines of
-200 characters, and only line counts for a first capture or a change
-that adds or removes more than half of a revision. `config_changes`
+200 characters, and only line counts for a first capture, a revision
+under 20 lines, or a diff whose shown lines reproduce half or more of
+either revision. `config_changes`
 counts lines on scrubbed text, so it reads Oxidized text it never
 returns. The `alerts` tool drops the recorded error from `snapshot-failed`
 and `transport-failing` text: it can name a path or receiver from a

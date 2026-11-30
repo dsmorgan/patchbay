@@ -241,10 +241,14 @@ A diff never carries a whole file:
   always describe the whole diff.
 - A device's first capture has nothing to diff against, so `withheld` reads
   `baseline` and the answer has no diff lines.
-- A change that adds more than half of the new revision's lines, or removes
-  more than half of the old one's, is a rewrite: `withheld` reads `rewrite`,
+- A revision under 20 lines is too short to show any of: one change and
+  its context would be a third of it or more. `withheld` reads `small`,
   and the answer gives only the line counts. A one-line config is one such
   file.
+- When the lines a diff would show reproduce half or more of either
+  revision (context counts toward both), `withheld` reads `rewrite`, and
+  the answer gives only the line counts. Many small changes spread through
+  a file count here, not only a change that replaces most of it.
 
 `config_changes` counts lines on the same scrubbed text, so a change with 0
 lines added and 0 removed touched only redacted values. To count Oxidized
