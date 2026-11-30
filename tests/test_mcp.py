@@ -324,9 +324,71 @@ def test_alerts_match_the_alerts_page(mcp_client):
     silenced = mcp_client.get("/alerts?tab=silenced").text
     for it in out["silenced"]:
         assert html.escape(it["text"], quote=False) in silenced
-    hist = _call(mcp_client, "alerts", {"history": True})["history"]
+    hist = _call(mcp_client, "alerts", {"history": True, "since_hours": 72})["history"]
     assert hist and {"raised", "cleared"} <= {e["event"] for e in hist}
     assert hist == sorted(hist, key=lambda e: e["at"], reverse=True)
+
+
+def _event_times():
+    conn = sqlite3.connect(os.environ["PATCHBAY_DB"])
+    ts = [r[0] for r in conn.execute("SELECT ts FROM alert_events ORDER BY ts DESC")]
+    conn.close()
+    return ts
+
+
+def test_alert_history_is_a_bounded_window(mcp_client):
+    # the demo's events span two days: the default window is the last 24 hours
+    times = _event_times()
+    out = _call(mcp_client, "alerts", {"history": True})
+    day = [t for t in times if t >= db.now() - 86400]
+    assert 0 < len(day) < len(times)
+    assert len(out["history"]) == len(day)
+    assert out["history_truncated"] is False
+    since = datetime.fromisoformat(out["history_since"]).timestamp()
+    assert abs(since - (db.now() - 86400)) < 60
+    assert all(datetime.fromisoformat(e["at"]).timestamp() >= since - 1
+               for e in out["history"])
+    # a limit below the window's count keeps the newest and says so
+    out = _call(mcp_client, "alerts", {"history": True, "since_hours": 72, "limit": 2})
+    assert [datetime.fromisoformat(e["at"]).timestamp() for e in out["history"]] == [
+        pytest.approx(t, abs=1) for t in times[:2]]
+    assert out["history_truncated"] is True
+    # without history, neither field claims anything
+    out = _call(mcp_client, "alerts")
+    assert out["history"] is None and out["history_since"] is None
+    assert out["history_truncated"] is None
+
+
+def test_alert_history_since_filters_in_sql(demo_db):
+    from patchbay import alert_view
+    conn = sqlite3.connect(demo_db)
+    conn.row_factory = sqlite3.Row
+    try:
+        every = alert_view.alert_history(conn)        # the History tab's call
+        assert len(every) == len(_event_times())      # unchanged: no window
+        cut = db.now() - 86400
+        recent = alert_view.alert_history(conn, since=cut)
+        assert recent == [e for e in every if e["ts"] >= cut]
+        assert alert_view.alert_history(conn, since=cut, limit=1) == recent[:1]
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("args", [{"limit": 0}, {"limit": 201},
+                                  {"since_hours": 0}, {"since_hours": 24 * 91}])
+def test_alert_history_bounds_are_enforced(mcp_client, args):
+    r = mcp_client.post("/mcp", headers=HEADERS, json=_rpc(
+        "tools/call", {"name": "alerts", "arguments": {"history": True, **args}}))
+    assert r.json()["result"]["isError"], args
+
+
+def test_alert_history_tool_describes_its_window(mcp_client):
+    r = mcp_client.post("/mcp", headers=HEADERS, json=_rpc("tools/list"))
+    tool = next(t for t in r.json()["result"]["tools"] if t["name"] == "alerts")
+    props = tool["inputSchema"]["properties"]
+    assert props["since_hours"]["default"] == 24 and props["limit"]["default"] == 50
+    assert props["limit"]["maximum"] == 200
+    assert "history_truncated" in tool["description"]
 
 
 def test_tools_fail_cleanly_without_a_database(clean_env):
