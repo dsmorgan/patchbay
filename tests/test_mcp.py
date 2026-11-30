@@ -34,7 +34,7 @@ def _rpc(method, params=None, id_=1):
 
 
 # every tool, in registration order
-TOOL_NAMES = ["freshness", "find", "alerts", "device", "links"]
+TOOL_NAMES = ["freshness", "find", "alerts", "device", "links", "drift"]
 
 INIT = _rpc("initialize", {"protocolVersion": PROTO, "capabilities": {},
                            "clientInfo": {"name": "pytest", "version": "0"}})
@@ -581,6 +581,7 @@ STAGE3_CALLS = [
     ("device", {"name": "hyp1", "show_all": True}),
     ("device", {"name": "edge1", "port": "e1/0/10"}),
     ("links", {"hosts": True}),
+    ("drift", {}),
 ]
 
 
@@ -717,6 +718,35 @@ def test_links_slow_only_and_wired_hosts(mcp_client, demo_db):
     every = _call(mcp_client, "links", {"hosts": True})
     hosts = [e for e in every["links"] if e["evidence"] == "fdb-host"]
     assert hosts and every["total"] == _call(mcp_client, "links")["total"] + len(hosts)
+
+
+def test_drift_matches_the_drift_page(mcp_client):
+    out = _call(mcp_client, "drift")
+    assert out["have_ipam"] and not out["truncated"]
+    assert out["counts"] == {k: len(out[k]) for k in (
+        "conflicts", "undocumented", "external", "unseen")}
+    assert out["conflicts"] and out["undocumented"] and out["unseen"]
+    page = html.unescape(mcp_client.get("/drift").text)
+    assert f'<div class="n">{out["in_sync"]}</div><div class="l">in sync' in page
+    for c in out["conflicts"]:
+        assert c["field"] in ("hostname", "mac")
+        assert f">{c['ipam']}</td>" in page and f">{c['live']}</td>" in page
+    for e in out["undocumented"] + out["external"]:
+        assert f">{e['ip']}</td>" in page and e["seen_at"] in page
+    for a in out["unseen"]:
+        assert f">{a['ip']}</" in page
+    assert f"({out['dhcp_quiet']} quiet DHCP-pool rows hidden" in page
+
+
+def test_drift_caps_each_list(mcp_client, demo_db):
+    _seed(demo_db, *[(
+        "INSERT INTO endpoints (mac, ip, hostname, source, last_seen) "
+        "VALUES (?, ?, ?, 'test', ?)",
+        (f"02:00:5e:20:00:{i:02x}", f"192.0.2.{150 + i}", f"stray{i}", db.now()))
+        for i in range(60)])
+    out = _call(mcp_client, "drift")
+    assert out["counts"]["undocumented"] >= 60
+    assert len(out["undocumented"]) == 50 and out["truncated"]
 
 
 def test_stage3_tools_return_no_secret(clean_env, demo_db):
