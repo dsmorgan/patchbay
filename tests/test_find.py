@@ -141,3 +141,48 @@ def test_routed_drawn_names_covers_every_box():
     assert routed.drawn_names(graph) == {
         "fw1", "nas1", "printer", "192.0.2.99", "hyp1", "vm-db1", "vm-web1",
         "ap-den", "phone"}
+
+
+def test_mac_table_rows_on_a_down_port_are_residue(model):
+    # a powered-off host: its switch port is down, but the switch still
+    # lists the MAC there until its own aging timer drops it
+    conn, settings = model
+    conn.execute("UPDATE interfaces SET oper_status = 'down' WHERE name = 'e1/0/10' "
+                 "AND device_id = (SELECT id FROM devices WHERE name = 'edge1')")
+    r = find.find(conn, settings, NAS_MAC)
+    assert [(f["device"], f["interface"], f["residue"]) for f in r["mac_table"]] == [
+        ("edge1", "e1/0/10", "port_down")]
+    assert any("residue" in n and "port_down" in n for n in r["notes"])
+
+
+def test_mac_table_rows_on_a_mirror_port_are_residue(model):
+    conn, settings = model
+    conn.execute("INSERT INTO port_roles (device, interface, role, detail, source) "
+                 "VALUES ('core1', 'span9', 'monitor-dst', 'session 2', 'config')")
+    conn.execute("INSERT INTO fdb (device, interface, mac, source) "
+                 "VALUES ('core1', 'span9', ?, 'librenms')", (NAS_MAC,))
+    r = find.find(conn, settings, NAS_MAC)
+    marks = {(f["device"], f["interface"]): f["residue"] for f in r["mac_table"]}
+    assert marks == {("edge1", "e1/0/10"): None, ("core1", "span9"): "mirror_port"}
+    assert any("mirror_port" in n for n in r["notes"])
+
+
+def test_live_mac_table_rows_carry_no_residue_or_note(model):
+    conn, settings = model
+    r = find.find(conn, settings, NAS_MAC)
+    assert all(f["residue"] is None for f in r["mac_table"])
+    assert not any("residue" in n for n in r["notes"])
+
+
+def test_find_and_the_normalizer_read_one_residue_rule(model, monkeypatch):
+    # find asks normalize.residue_ports, the function endpoint placement
+    # uses, so a change to the rule reaches both
+    from patchbay import normalize
+    conn, settings = model
+    ports = normalize.residue_ports(conn)
+    assert ports[("core1", "1/0/24")] == "mirror_port"
+    assert ("edge1", "e1/0/10") not in ports
+    monkeypatch.setattr(find, "residue_ports",
+                        lambda c: {("edge1", "e1/0/10"): normalize.PORT_DOWN})
+    r = find.find(conn, settings, NAS_MAC)
+    assert r["mac_table"][0]["residue"] == "port_down"

@@ -18,7 +18,7 @@ import re
 import sqlite3
 from datetime import datetime, timezone
 
-from .normalize import canon_mac, canonical_name
+from .normalize import canon_mac, canonical_name, residue_ports
 
 # Each list in a result stops at this many entries; `truncated` says so.
 FIND_LIMIT = 50
@@ -85,7 +85,8 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
     query names or whose interface it matches), `endpoints` (where the
     normalizer placed each matching MAC), `mac_table` (every switch port
     that learned one, with the device at the far end when the port carries
-    a cable, which makes it a transit port rather than the host's own),
+    a cable, which makes it a transit port rather than the host's own, and
+    `residue` naming why an entry on a down or mirror port is no sighting),
     `links` (cables at a matched device), `ipam` (IPAM records), `maps`
     (the labels each map draws for it), and `notes` (why something isn't
     drawn, where the model says)."""
@@ -215,6 +216,9 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
     for r in link_rows:
         toward.setdefault((r["a_device"], r["a_interface"]), r["b_device"])
         toward.setdefault((r["b_device"], r["b_interface"]), r["a_device"])
+    # entries on a down or mirror port: the normalizer ignores them, and
+    # each row says so rather than reading as a live sighting
+    residue = residue_ports(conn)
     fdb = []
     if macs:
         marks = ",".join("?" * len(macs))
@@ -227,7 +231,8 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
                         "mac": r["mac"], "vlan": r["vlan"] or None,
                         "source": r["source"],
                         # the subject's own cable is its port, not transit
-                        "toward": (None if far in names else far)})
+                        "toward": (None if far in names else far),
+                        "residue": residue.get((r["device"], r["interface"]))})
     out["mac_table"] = _capped(fdb, out)
     out["devices"] = _capped(sorted(dev_hits.values(), key=lambda d: d["name"]), out)
 
@@ -263,17 +268,24 @@ def _notes(out: dict) -> list[str]:
     restates a placement rule; none guesses."""
     notes = []
     drawn = out["maps"]["topology"] or out["maps"]["routed"]
+    live = [f for f in out["mac_table"] if not f["residue"]]
     if out["ipam"] and not (out["devices"] or out["endpoints"] or out["mac_table"]):
         notes.append("Only IPAM records it. IPAM names and fills in hosts but "
                      "never places one: no source has observed it on the network.")
-    if not drawn and out["mac_table"] and not any(
+    if len(live) < len(out["mac_table"]):
+        notes.append("MAC-table rows with residue set are no sighting, and the "
+                     "normalizer ignores them. port_down: the port is down, so "
+                     "the entry is left over from before and ages out on the "
+                     "switch. mirror_port: the port is a mirror (SPAN) "
+                     "destination, which carries copies of other ports' traffic.")
+    if not drawn and live and not any(
             e["hostname"] or e["ip"] for e in out["endpoints"]) and not out["devices"]:
         notes.append("A switch learned the MAC, but no source gives it a "
                      "hostname or address, so the maps count it without "
                      "drawing it (often a bond member or kernel port of a "
                      "host already on the map).")
-    if out["mac_table"] and all(f["toward"] for f in out["mac_table"]):
-        behind = sorted({f["toward"] for f in out["mac_table"]})
+    if live and all(f["toward"] for f in live):
+        behind = sorted({f["toward"] for f in live})
         notes.append("Every switch port that learned the MAC carries a cable "
                      f"to another device ({', '.join(behind)}), so it sits "
                      "behind that device rather than on a port of its own.")

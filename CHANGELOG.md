@@ -11,6 +11,9 @@ put.
 ### Changed
 - The MCP `alerts` tool's history is now a window: with `history`, it returns the events from the last 24 hours, at most 50, newest first. Set `since_hours` (up to 2,160, the 90 days the history keeps) and `limit` (up to 200) to widen it. `history_truncated` says when the window held more events than the limit. Before, it returned the newest 200 events whatever their age, which could reach back weeks and crowd the assistant's context. The **Alerts** → **History** tab is unchanged. (#155)
 
+### Fixed
+- The MCP `find` tool no longer presents a MAC-table entry on a down port as a live sighting. A switch keeps listing a powered-off host's MACs on its port until its own aging timer drops them, and `find` listed those entries like any other. Each `mac_table` row now carries `residue`: `port_down` for an entry on a down port, `mirror_port` for one on a mirror (SPAN) destination, and null for a live entry, with a note that explains the flag. The rule is the one endpoint placement already uses to ignore those entries. (#155)
+
 ## [0.25.0] — 2026-11-26
 
 ### Added
