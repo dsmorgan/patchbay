@@ -13,7 +13,6 @@ added later can't leak into an answer. The function only reads.
 from __future__ import annotations
 
 import ipaddress
-import json
 import re
 import sqlite3
 from datetime import datetime, timezone
@@ -290,12 +289,9 @@ def _drawn(conn: sqlite3.Connection, settings, labels: set[str]) -> dict:
     """The labels each map draws for the subject: its topology node names
     and its routed-view boxes, chips, guests, or clients."""
     from . import routed
-    # build_topology_graph still lives with its page; ADR-0004's next stage
-    # moves it out and returns a dict, and this parse goes away
     from .web import build_topology_graph
 
-    graph_json, _ = build_topology_graph(conn, settings)
-    topo = {n["name"] for n in json.loads(graph_json)["nodes"]}
+    topo = {n["name"] for n in build_topology_graph(conn, settings)["nodes"]}
     routed_names = routed.drawn_names(routed.build_routed_graph(conn, settings))
     return {"topology": sorted(n for n in topo if n.lower() in labels),
             "routed": sorted(n for n in routed_names if n.lower() in labels)}

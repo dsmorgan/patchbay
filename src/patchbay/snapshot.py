@@ -138,7 +138,8 @@ def generate(settings: Settings) -> str:
         # a demo-seeded model gets a shareable banner instead of the
         # treat-as-sensitive one — nothing in it is real
         is_demo = db.get_state(conn, "demo_seed") == "1"
-        graph_json, peak_ready = web.build_topology_graph(conn, settings)
+        graph = web.build_topology_graph(conn, settings)
+        graph_json, peak_ready = web.topology_json(graph), graph["peak_ready"]
         # the routed view rides along (#50): same builder and template as
         # /routed, the way the map reuses the topology's
         routed_json = web._script_safe_json(routed.build_routed_graph(conn, settings))
