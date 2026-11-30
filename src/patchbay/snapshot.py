@@ -77,10 +77,14 @@ SECRET_PAT = re.compile(
 # keyword, nor does a schemeless proxy `user:pass@host`, and a short
 # token in a URL path (under 16 characters) stays readable.
 #
-# crypt(3) hashes: an id that starts with a digit ($1$, $5$, $6$, $2y$,
-# Junos $9$, Cisco $7$), and the known ids with letters: $apr1$, $y$ and
-# $gy$ (yescrypt), $sha1$, $md5$. Only known ids, so `$a$b$c` text stays.
-HASH_PAT = re.compile(r"\$\d+\w*\$\S+|\$(?:apr1|gy|y|sha1|md5)\$[^\s$]+\$\S+")
+# Modular-crypt hashes: an id that starts with a digit ($1$, $5$, $6$,
+# $2b$, Junos $9$, Cisco $7$), or a letter id of two or more characters
+# ($apr1$, $argon2id$, $pbkdf2-sha256$, $scrypt$, $sha512$, any case)
+# or yescrypt's $y$, followed by a salt and a hash. A one-letter id other
+# than y, or two $-fields alone, stays text: `$a$b$c`, `$HOME$PATH`. A
+# false positive is cheap, since the keyword rules still run on the line.
+HASH_PAT = re.compile(
+    r"\$\d+\w*\$\S+|\$(?:[a-z][a-z0-9-]{1,15}|y)\$[^\s$]+\$\S+", re.I)
 # Huawei/VRP ciphertext between its own delimiters, wherever it sits
 CIPHER_PAT = re.compile(r"%\^%#\S{1,512}?%\^%#|%@%@\S{1,512}?%@%@|%\$%\$\S{1,512}?%\$%\$")
 # key material outside XML: a long unbroken base64 run on one line, such
