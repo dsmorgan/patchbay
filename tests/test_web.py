@@ -1280,6 +1280,81 @@ def test_confignode_styles_a_plus_plus_line_as_added(clean_env, tmp_path, client
     assert '<span class="dl-add">+++new</span>' in body
     assert '<span class="dl-del">---old</span>' in body
 
+
+# --- config pages: behaviors the config_view refactor must keep (#155) ---
+
+def test_confignode_current_opens_the_newest_held_revision(clean_env, tmp_path, client):
+    old_id, new_id = _seed_fw_history(str(tmp_path / "test.db"))
+    body = client.get("/configs/fw1?v=current").text
+    assert "allow lan and dmz" in body                  # the newest text
+    assert f"Config @ {new_id}" in body
+    row = body[body.index('<tr class="sel" aria-current="true">'):]
+    assert f'<td class="mono">{new_id}</td>' in row[:row.index("</tr>")]
+
+
+def test_confignode_refuses_a_node_oxidized_doesnt_list(clean_env, monkeypatch, client):
+    import httpx
+
+    clean_env.setenv("OXIDIZED_URL", "http://ox.invalid")
+    seen = []
+
+    def handler(request):
+        seen.append(request.url.path)
+        if request.url.path == "/nodes.json":
+            return httpx.Response(200, json=[{"name": "core1"}])
+        raise AssertionError(f"unexpected request: {request.url}")
+
+    _ox_mock(monkeypatch, handler)
+    r = client.get("/configs/not-a-node")
+    assert r.status_code == 404 and "unknown oxidized node" in r.text
+    assert seen == ["/nodes.json"]      # the name never reached their API
+
+
+def test_configs_timeline_caps_each_node(clean_env, tmp_path, monkeypatch, client):
+    import httpx
+
+    from patchbay import config_view
+    c = sqlite3.connect(tmp_path / "test.db")
+    c.row_factory = sqlite3.Row
+    pdb.init(c)
+    for i in range(25):
+        c.execute("INSERT INTO config_revisions (device, fetched_at, sha, message, "
+                  "author, text) VALUES ('fw1', ?, ?, ?, NULL, 'x')",
+                  (1.0e9 + i, f"s{i}", f"held change {i}"))
+    c.commit(); c.close()
+    clean_env.setenv("OXIDIZED_URL", "http://ox.invalid")
+    versions = [{"oid": f"{i:040x}", "date": f"2026-01-{i + 1:02d} 10:00:00 +0000",
+                 "message": f"ox change {i}"} for i in range(25)]
+
+    def handler(request):
+        if request.url.path == "/nodes.json":
+            return httpx.Response(200, json=[{"name": "core1"}])
+        return httpx.Response(200, json=versions[::-1])
+
+    _ox_mock(monkeypatch, handler)
+    body = client.get("/configs").text
+    per = config_view.OX_TIMELINE_PER_NODE
+    assert body.count("held change ") == per and body.count("ox change ") == per
+    assert "held change 24" in body and "held change 4<" not in body
+
+
+def test_configs_keeps_the_nodes_read_before_oxidized_failed(clean_env, monkeypatch,
+                                                             client):
+    import httpx
+
+    clean_env.setenv("OXIDIZED_URL", "http://ox.invalid")
+
+    def handler(request):
+        if request.url.path == "/nodes.json":
+            # the second entry is no node: reading it raises
+            return httpx.Response(200, json=[{"name": "core1", "model": "ios"}, "junk"])
+        raise AssertionError(f"unexpected request: {request.url}")
+
+    _ox_mock(monkeypatch, handler)
+    body = client.get("/configs").text
+    assert "unreachable" in body.lower()
+    assert '<a href="/configs/core1">core1</a>' in body
+
 # --- /routed (#17) -----------------------------------------------------------
 
 def test_routed_page_renders_graph(clean_env, tmp_path, client):
