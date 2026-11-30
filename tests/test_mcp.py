@@ -675,6 +675,13 @@ def test_device_hides_idle_logical_ports_unless_show_all(mcp_client, demo_db):
     assert out["hidden_ports"] == {} and out["show_all"]
     assert {"name": "vlan99", "kind": "vlan"}.items() <= next(
         p for p in out["ports"] if p["name"] == "vlan99").items()
+    # a named port is found whether or not the page would hide it
+    one = _call(mcp_client, "device", {"name": "core1", "port": "vlan99"})
+    assert one["port_found"] and one["show_all"]
+    assert [p["name"] for p in one["ports"]] == ["vlan99"]
+    assert _call(mcp_client, "device", {"name": "core1"})["port_found"] is None
+    none = _call(mcp_client, "device", {"name": "core1", "port": "9/9/99"})
+    assert none["found"] and none["port_found"] is False and none["ports"] == []
 
 
 def test_device_lists_tunnels_and_clients_off_any_port(mcp_client):
