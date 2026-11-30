@@ -1253,6 +1253,33 @@ def test_confignode_links_jump_to_the_result(clean_env, tmp_path, client):
     assert "#cfg" in client.get("/configs").text   # the timeline's links too
 
 
+
+def test_diff_lines_classes_headers_by_position():
+    # an added "++x" or removed "--x" line looks like a file header by its
+    # first characters; only the diff's first two lines are headers
+    from patchbay.config_view import diff_lines
+    old = "\n".join(["a", "--retired", "b"])
+    new = "\n".join(["a", "++fresh", "b"])
+    lines = diff_lines(old, new, "rev 1", "rev 2")
+    assert lines[:2] == [("ctx", "--- rev 1"), ("ctx", "+++ rev 2")]
+    assert ("del", "---retired") in lines and ("add", "+++fresh") in lines
+    assert diff_lines("same", "same", "a", "b") == []
+
+
+def test_confignode_styles_a_plus_plus_line_as_added(clean_env, tmp_path, client):
+    _seed_fw_history(str(tmp_path / "test.db"))
+    c = sqlite3.connect(tmp_path / "test.db")
+    for i, text in enumerate(("<a>\n--old\n</a>\n", "<a>\n++new\n</a>\n")):
+        c.execute("INSERT INTO config_revisions (device, fetched_at, sha, message, "
+                  "author, text) VALUES ('fw9', ?, ?, 'm', 'a', ?)", (100.0 + i, f"s{i}", text))
+    c.commit()
+    ids = [r[0] for r in c.execute("SELECT id FROM config_revisions WHERE device = 'fw9' "
+                                   "ORDER BY id")]
+    c.close()
+    body = client.get(f"/configs/fw9?v={ids[1]}&prev={ids[0]}").text
+    assert '<span class="dl-add">+++new</span>' in body
+    assert '<span class="dl-del">---old</span>' in body
+
 # --- /routed (#17) -----------------------------------------------------------
 
 def test_routed_page_renders_graph(clean_env, tmp_path, client):
