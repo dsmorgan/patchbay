@@ -383,7 +383,8 @@ class Port(BaseModel):
     speed_bps: int | None = Field(description="Negotiated speed in bit/s")
     speed: str = Field(description="The speed as the page shows it, such as 1G")
     capacity_bps: int | None = Field(
-        description="A declared service capacity below the port speed, if any")
+        description="The service capacity declared for the port, if any: "
+                    "utilization divides by it instead of the port speed")
     in_bps: int | None = Field(description="Current inbound rate, bit/s")
     out_bps: int | None = Field(description="Current outbound rate, bit/s")
     mac: str | None
@@ -507,8 +508,8 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
     Like the page, the answer lists physical and kernel ports always and
     other logical ports (LAGs, VLAN interfaces) only while up; set
     `show_all` to list every port. Set `port` to one port's name to get
-    only that port, hidden or not, with up to 50 of its endpoints instead
-    of 10; port_found says whether it exists."""
+    only that port, hidden or not, with up to {port_named} of its
+    endpoints instead of {per_port}; port_found says whether it exists."""
     from .ports import port_kind
 
     settings = load_settings()
@@ -565,7 +566,7 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
             name=p["name"], kind=port_kind(p["name"]),
             oper_status=p["oper_status"], admin_status=p["admin_status"],
             speed_bps=p["speed_bps"], speed=attention.human_speed(p["speed_bps"]),
-            capacity_bps=cap if cap and cap != p["speed_bps"] else None,
+            capacity_bps=cap or None,
             in_bps=_col(p, "in_bps"), out_bps=_col(p, "out_bps"),
             mac=p["mac"], ip=_col(p, "ip"), ip6=_col(p, "ip6"),
             description=p["description"],
@@ -597,6 +598,11 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
         ports=len(ports), links=len(page["links"]), tunnels=len(page["tunnels"]),
         guests=len(page["children"]), endpoints_other=len(page["endpoints_other"]))
     return DeviceDetail(**out)
+
+
+# the limits the description names are the ones the code applies
+device.__doc__ = device.__doc__.format(port_named=find_mod.FIND_LIMIT,
+                                       per_port=PORT_ENDPOINT_LIMIT)
 
 
 # --- links ------------------------------------------------------------------
