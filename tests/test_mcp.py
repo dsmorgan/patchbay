@@ -34,7 +34,8 @@ def _rpc(method, params=None, id_=1):
 
 
 # every tool, in registration order
-TOOL_NAMES = ["freshness", "find", "alerts", "device", "links", "drift"]
+TOOL_NAMES = ["freshness", "find", "alerts", "device", "links", "drift",
+              "routed"]
 
 INIT = _rpc("initialize", {"protocolVersion": PROTO, "capabilities": {},
                            "clientInfo": {"name": "pytest", "version": "0"}})
@@ -582,6 +583,7 @@ STAGE3_CALLS = [
     ("device", {"name": "edge1", "port": "e1/0/10"}),
     ("links", {"hosts": True}),
     ("drift", {}),
+    ("routed", {}),
 ]
 
 
@@ -748,6 +750,49 @@ def test_drift_caps_each_list(mcp_client, demo_db):
     assert out["counts"]["undocumented"] >= 60
     assert len(out["undocumented"]) == 50 and out["truncated"]
 
+
+def test_routed_matches_the_routed_view(mcp_client, demo_db):
+    from patchbay import routed
+    out = _call(mcp_client, "routed")
+    conn = sqlite3.connect(demo_db)
+    conn.row_factory = sqlite3.Row
+    graph = routed.build_routed_graph(conn, load_settings())
+    conn.close()
+    assert [n["id"] for n in out["networks"]] == [r["key"] for r in graph["rails"]]
+    nets = {n["id"]: n for n in out["networks"]}
+    assert nets["v20"]["gateway"] == "198.51.100.1" and nets["v20"]["routers"] == ["fw1"]
+    assert nets["v1"]["single_homed_count"] == len(nets["v1"]["single_homed"]) > 0
+    fw = out["routers"][0]
+    assert fw["name"] == "fw1" and fw["holds_default_route"]
+    assert {leg["network"] for leg in fw["legs"]} == {"v1", "v20", "v30"}
+    (default,) = out["default_routes"]
+    assert (default["router"], default["next_hop"], default["network"],
+            default["gateway"]) == ("fw1", "100.64.10.1", "v199", "WAN_GW")
+    assert nets["v199"]["wan"]
+    (tunnel,) = out["tunnels"]
+    assert tunnel["router"] == "fw1" and tunnel["networks"] == ["net:172.16.44.0/24"]
+    assert nets["net:172.16.44.0/24"]["via_tunnel"] == [tunnel["name"]]
+    nas = next(h for h in out["hosts"] if h["name"] == "nas1")
+    assert len(nas["legs"]) == 3
+    hyp1 = next(b for b in out["hypervisors"] if b["name"] == "hyp1")
+    assert {"vm-web1", "vm-git"} <= set(hyp1["groups"][0]["names"])
+    assert {b["name"] for b in out["aps"]} == {"ap-attic", "ap-den", "ap-garage"}
+    # the page draws the same graph: its embedded JSON names the same networks
+    page = mcp_client.get("/routed").text
+    drawn, _ = json.JSONDecoder().raw_decode(page, page.index("const rg = ") + 11)
+    assert [r["key"] for r in drawn["rails"]] == list(nets)
+
+
+def test_routed_caps_the_names_on_a_network(mcp_client, demo_db):
+    _seed(demo_db, *[(
+        "INSERT INTO endpoints (mac, ip, hostname, source, last_seen) "
+        "VALUES (?, ?, ?, 'test', ?)",
+        (f"02:00:5e:30:00:{i:02x}", f"203.0.113.{100 + i}", f"sensor{i}", db.now()))
+        for i in range(30)])
+    out = _call(mcp_client, "routed")
+    iot = next(n for n in out["networks"] if n["id"] == "v30")
+    assert iot["single_homed_count"] >= 30
+    assert len(iot["single_homed"]) == mcp_server.NAMES_LIMIT and out["truncated"]
 
 def test_stage3_tools_return_no_secret(clean_env, demo_db):
     for k, v in SECRETS.items():
