@@ -16,7 +16,7 @@ import contextlib
 import sqlite3
 from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -24,7 +24,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
-from . import __version__, alert_view, attention, db
+from . import __version__, alert_view, alerting, attention, db
 from . import find as find_mod
 from .config import load_settings
 from .find import iso_utc
@@ -223,14 +223,26 @@ class AlertEvent(BaseModel):
     text: str | None
 
 
+# alerts(history=true) answers into an assistant's context, so it reads a
+# window, not the archive: the last day's newest 50 events unless asked
+HISTORY_HOURS = 24
+HISTORY_HOURS_MAX = alerting.EVENT_KEEP_DAYS * 24
+HISTORY_LIMIT = 50
+HISTORY_LIMIT_MAX = alert_view.ALERT_HISTORY_ROWS
+
+
 class Alerts(BaseModel):
     checked: list[str] = Field(description="The checks that ran; an empty "
                                "active list only vouches for these")
     active: list[AlertItem]
     silenced: list[SilencedItem]
     history: list[AlertEvent] | None = Field(
-        description=f"Newest {alert_view.ALERT_HISTORY_ROWS} engine events, "
-                    "when asked for")
+        description="Engine events in the window, newest first, when asked for")
+    history_since: str | None = Field(
+        description="Where the history window starts (UTC); null without history")
+    history_truncated: bool | None = Field(
+        description="The window holds more events than the limit, so older "
+                    "ones were left out; null without history")
 
 
 def _item(it: dict) -> dict:
@@ -241,15 +253,34 @@ def _item(it: dict) -> dict:
             "leaves_in": it["leaves"]}
 
 
-def alerts(history: bool = False) -> Alerts:
+def alerts(
+        history: bool = False,
+        since_hours: Annotated[float, Field(
+            gt=0, le=HISTORY_HOURS_MAX,
+            description="With history: how many hours back the events go")
+        ] = HISTORY_HOURS,
+        limit: Annotated[int, Field(
+            ge=1, le=HISTORY_LIMIT_MAX,
+            description="With history: the most events to return, newest first")
+        ] = HISTORY_LIMIT) -> Alerts:
     """Open alerts, as the /alerts page's Active tab lists them: severity,
     first seen, how long each has fired, and whether the engine holds it
     while a device is down. Silenced items are listed apart. Set history
-    to also get the engine's recent events (raised, cleared, notified)."""
+    to also get the engine's events (raised, cleared, notified) from the
+    last since_hours (default 24), newest first and at most limit (default
+    50). history_truncated says when the window held more: narrow
+    since_hours or raise limit to see the rest."""
     settings = load_settings()
+    since = db.now() - since_hours * 3600
     with _read_only(settings) as conn:
         active, silenced, checked = alert_view.alert_lists(conn, settings)
-        events = alert_view.alert_history(conn) if history else None
+        # one row past the limit says whether the window held more
+        events = (alert_view.alert_history(conn, since=since, limit=limit + 1)
+                  if history else None)
+    truncated = None
+    if events is not None:
+        truncated = len(events) > limit
+        events = events[:limit]
     return Alerts(
         checked=checked,
         active=[AlertItem(**_item(it)) for it in active],
@@ -259,7 +290,9 @@ def alerts(history: bool = False) -> Alerts:
         history=None if events is None else [
             AlertEvent(at=iso_utc(e["ts"]), event=e["event"], rule=e["rule"],
                        category=e["category"], severity=e["severity"],
-                       text=e["text"]) for e in events])
+                       text=e["text"]) for e in events],
+        history_since=iso_utc(since) if history else None,
+        history_truncated=truncated)
 
 
 TOOLS = (freshness, find, alerts)

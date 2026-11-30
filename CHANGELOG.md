@@ -8,6 +8,9 @@ put.
 
 ## [Unreleased]
 
+### Changed
+- The MCP `alerts` tool's history is now a window: with `history`, it returns the events from the last 24 hours, at most 50, newest first. Set `since_hours` (up to 2,160, the 90 days the history keeps) and `limit` (up to 200) to widen it. `history_truncated` says when the window held more events than the limit. Before, it returned the newest 200 events whatever their age, which could reach back weeks and crowd the assistant's context. The **Alerts** → **History** tab is unchanged. (#155)
+
 ## [0.25.0] — 2026-11-26
 
 ### Added

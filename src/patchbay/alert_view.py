@@ -83,15 +83,18 @@ def alert_lists(conn: sqlite3.Connection, settings
 
 
 def alert_history(conn: sqlite3.Connection, *, category: str | None = None,
-                  severity: str | None = None,
+                  severity: str | None = None, since: float | None = None,
                   limit: int = ALERT_HISTORY_ROWS) -> list[dict]:
     """The History tab: the alert engine's event log, newest first, with
-    a local `when` for display."""
+    a local `when` for display. `since` (epoch seconds) keeps only events
+    at or after it; the tab passes none and reads the newest `limit`."""
     where, args = [], []
     if category:
         where.append("category = ?"); args.append(category)
     if severity:
         where.append("severity = ?"); args.append(severity)
+    if since is not None:
+        where.append("ts >= ?"); args.append(since)
     return [
         {**dict(r), "when": time.strftime("%Y-%m-%d %H:%M",
                                           time.localtime(r["ts"]))}
