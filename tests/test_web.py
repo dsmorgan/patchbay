@@ -1557,7 +1557,6 @@ def test_load_view_shows_the_busier_end(conn, clean_env):
     """Both ends of a cable read the same wire through different windows
     (#53): when both report, the edge carries the busier reading, for the
     current figure and the peak separately, whichever end sorts first."""
-    import json
     from patchbay.config import load_settings
     from patchbay.web import build_topology_graph
     ap = pdb.upsert_device(conn, name="ap1", source="unifi", role="ap", status="up")
@@ -1573,8 +1572,7 @@ def test_load_view_shows_the_busier_end(conn, clean_env):
     for dev, iface, pk in (("ap1", "eth0", 900_000_000), ("sw1", "Port 1", 600_000_000)):
         conn.execute("INSERT INTO rate_history (device, interface, ts, in_bps, out_bps) "
                      "VALUES (?, ?, ?, ?, 0)", (dev, iface, pdb.now(), pk))
-    graph_json, _ = build_topology_graph(conn, load_settings())
-    edge = next(e for e in json.loads(graph_json)["links"]
+    edge = next(e for e in build_topology_graph(conn, load_settings())["links"]
                 if {e["source"], e["target"]} == {"ap1", "sw1"})
     assert edge["util"] == 30.0         # the switch's 300M out, not the AP's 100M
     assert edge["putil"] == 90.0        # the AP's peak, not the switch's
@@ -1584,7 +1582,6 @@ def test_load_peak_ignores_counter_only_samples(conn, clean_env):
     """#83: a sample carrying only error or discard rates says nothing about
     traffic, so a port whose history holds nothing else has no 24-hour peak
     (not a peak of 0)."""
-    import json
     from patchbay.config import load_settings
     from patchbay.web import build_topology_graph
     for name in ("sw1", "sw2"):
@@ -1595,8 +1592,7 @@ def test_load_peak_ignores_counter_only_samples(conn, clean_env):
         pdb.record_rates(conn, name, "1/0/1", in_errors=0.0, in_discards=900.0)
     pdb.upsert_link(conn, a_device="sw1", a_interface="1/0/1",
                     b_device="sw2", b_interface="1/0/1", source="lldp")
-    graph_json, _ = build_topology_graph(conn, load_settings())
-    edge = next(e for e in json.loads(graph_json)["links"]
+    edge = next(e for e in build_topology_graph(conn, load_settings())["links"]
                 if {e["source"], e["target"]} == {"sw1", "sw2"})
     assert edge.get("putil") is None
 

@@ -933,9 +933,18 @@ def _busier(*readings: float | None) -> float | None:
     return max(have) if have else None
 
 
-def build_topology_graph(conn: sqlite3.Connection, settings) -> tuple[str, bool]:
-    """Build the topology graph as script-safe JSON (plus whether any 24h
-    peak samples exist). Shared by /topology and the snapshot generator."""
+# what an edge carries for the MCP links tool but the map never reads:
+# topology_json leaves these out, so the page's graph stays as drawn
+EDGE_FACTS = ("evidence", "a_interface", "b_interface", "speed_bps")
+
+
+def build_topology_graph(conn: sqlite3.Connection, settings) -> dict:
+    """Build the topology graph: `nodes`, `links` (edges), `vlans`,
+    `zones`, and `peak_ready` (whether any 24h peak samples exist).
+    Shared by /topology, the snapshot generator, and the MCP `links` and
+    `find` tools; the pages embed it through `topology_json`. Each edge
+    also carries the EDGE_FACTS: who reported it (`evidence`), the raw
+    interface names behind its labels, and the port speed in bit/s."""
     # declared unmanaged and VLAN-filter ports, under the names normalize
     # resolved them to (an FQDN or alias reaches its device, #126)
     unmanaged, _, vlan_filters = resolve_declarations(
@@ -1353,6 +1362,7 @@ def build_topology_graph(conn: sqlite3.Connection, settings) -> tuple[str, bool]
                     ev &= f
             evlans = sorted(ev) or None
         mon = monitor_ports.get(a_key) or monitor_ports.get(b_key)
+        bps = speed_of.get(a_key) or speed_of.get(b_key)
         edges.append({
             "source": e["a_device"], "target": e["b_device"],
             "alab": lab(e["a_device"], e["a_interface"]),
@@ -1363,6 +1373,8 @@ def build_topology_graph(conn: sqlite3.Connection, settings) -> tuple[str, bool]
             "sw": sw, "speed": slabel, "util": util, "putil": putil,
             "vlans": evlans,
             "note": f"port mirror · {mon}" if mon else None,
+            "evidence": e["source"], "a_interface": e["a_interface"],
+            "b_interface": e["b_interface"], "speed_bps": bps,
         })
     vlan_names = {r["vid"]: r["name"] for r in conn.execute("SELECT vid, name FROM vlans")}
     present_vlans = sorted({v for n in nodes for v in n.get("vlans", [])})
@@ -1389,11 +1401,20 @@ def build_topology_graph(conn: sqlite3.Connection, settings) -> tuple[str, bool]
                       "label": routed.virt_label(settings) or "virtualization",
                       "members": [m for hy in hyps
                                   for m in (hy["name"], *hyp_kids[hy["name"]])]})
+    return {"nodes": nodes, "links": edges, "vlans": vlan_opts, "zones": zones,
+            "peak_ready": bool(peak_of)}
+
+
+def topology_json(graph: dict) -> str:
+    """The topology graph as the map's script-safe JSON: what it draws,
+    without `peak_ready` (a template flag) or the EDGE_FACTS."""
     # names/labels come from the network (LLDP sysnames, client names) —
     # escape script-breaking chars so a hostile advertisement can't XSS
-    graph_json = _script_safe_json({"nodes": nodes, "links": edges,
-                                    "vlans": vlan_opts, "zones": zones})
-    return graph_json, bool(peak_of)
+    return _script_safe_json({
+        "nodes": graph["nodes"],
+        "links": [{k: v for k, v in e.items() if k not in EDGE_FACTS}
+                  for e in graph["links"]],
+        "vlans": graph["vlans"], "zones": graph["zones"]})
 
 
 def _script_safe_json(obj) -> str:
@@ -1427,10 +1448,10 @@ def topology(request: Request):
     conn = _conn()
     try:
         db.init(conn)
-        graph_json, peak_ready = build_topology_graph(conn, settings)
+        graph = build_topology_graph(conn, settings)
         return templates.TemplateResponse(request, "topology.html", {
-            "graph_json": graph_json,
-            "peak_ready": peak_ready,
+            "graph_json": topology_json(graph),
+            "peak_ready": graph["peak_ready"],
             "ages": source_ages(conn),
         })
     finally:
