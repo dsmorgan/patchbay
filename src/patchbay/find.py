@@ -168,15 +168,16 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
         if r["hostname"]:
             hn = canonical_name(r["hostname"])
             names.add(alias_map.get(hn, hn))
-    # a placement the last poll didn't refresh may be outdated: the row
-    # stays until ENDPOINT_TTL, whatever the switches learn meanwhile.
-    # Unknown (None) until a poll records when it started.
+    # a placement no source has refreshed since the last complete poll may
+    # be outdated: the row stays until ENDPOINT_TTL, whatever the switches
+    # learn meanwhile. Unknown (None) until such a poll records its start,
+    # and for a row with no placement to doubt.
     started = db.last_poll_started(conn)
     out["endpoints"] = _capped([
         {"mac": r["mac"], "ip": r["ip"], "hostname": r["hostname"],
          "device": r["device"], "interface": r["interface"], "vlan": r["vlan"],
          "source": r["source"], "last_seen": iso_utc(r["last_seen"]),
-         "stale": (None if started is None
+         "stale": (None if started is None or r["device"] is None
                    else (r["last_seen"] or 0) < started)}
         for r in ep_rows], out)
 
@@ -246,14 +247,27 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
     # placement is outdated even when another source (ARP, DHCP) keeps its
     # last_seen fresh. Placement skips a port with a cable, so a move onto
     # one rewrites nothing until the row ages out.
+    # Only for a placement on one of the device's own interfaces: an AP
+    # client's row names its SSID there, and a gateway's bridge table would
+    # otherwise outvote every client placed on it.
+    # Not caught: the placed switch aged the MAC out of its table entirely
+    # while ARP keeps last_seen fresh. An idle host looks the same (switch
+    # tables age out in minutes, ARP entries in hours), so flagging it
+    # would mark hosts that never moved.
     learned: dict[str, set[tuple[str, str]]] = {}
     for f in fdb:
         if not f["residue"]:
             learned.setdefault(canon_mac(f["mac"]), set()).add(
                 (f["device"], f["interface"]))
+    placed = {(e["device"], e["interface"]) for e in out["endpoints"]
+              if e["device"] and e["interface"]}
+    own_ports = {(r["dev"], r["iface"]) for r in conn.execute(
+        "SELECT d.name AS dev, i.name AS iface FROM interfaces i "
+        "JOIN devices d ON d.id = i.device_id")
+        if (r["dev"], r["iface"]) in placed}
     for e in out["endpoints"]:
         here = learned.get(canon_mac(e["mac"]), set())
-        if (e["interface"] and e["interface"] != "?"
+        if ((e["device"], e["interface"]) in own_ports
                 and any(d == e["device"] for d, _ in here)
                 and (e["device"], e["interface"]) not in here):
             e["stale"] = True

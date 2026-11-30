@@ -304,9 +304,12 @@ def test_find_over_http(mcp_client):
     assert out["kind"] == "mac" and out["found"]
     assert out["mac_table"][0]["device"] == "edge1"
     assert out["maps"]["topology"] == ["nas1"]
-    # the demo records its poll's start, and its placements are fresh
-    assert out["endpoints"][0]["stale"] is False
     assert out["mac_table"][0]["residue"] is None
+    # its endpoint row names no port, so it has no placement to doubt
+    assert out["endpoints"][0]["stale"] is None
+    # the demo records its poll's start, and its placements are fresh
+    out = _call(mcp_client, "find", {"query": "laptop-kay"})
+    assert [e["stale"] for e in out["endpoints"]] == [False]
     out = _call(mcp_client, "find", {"query": "no-such-host"})
     assert not out["found"]
 
