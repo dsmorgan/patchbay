@@ -438,6 +438,14 @@ class DeviceInfo(BaseModel):
     source: str = Field(description="The collector that owns the record")
 
 
+class DeviceCounts(BaseModel):
+    ports: int = Field(description="Ports the answer would list, before the limit")
+    links: int
+    tunnels: int
+    guests: int
+    endpoints_other: int
+
+
 class DeviceDetail(BaseModel):
     query: str
     found: bool
@@ -459,6 +467,7 @@ class DeviceDetail(BaseModel):
     endpoints_other: list[OtherEndpoint] = Field(
         description="Endpoints tied to no port: wireless clients by SSID, and "
                     "MAC-only rows")
+    counts: DeviceCounts = Field(description="Each list's full length")
     truncated: bool = Field(description="A list stopped at its limit")
 
 
@@ -502,6 +511,8 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
                  "show_all": show_all, "port_found": None,
                  "hidden_ports": {}, "ports": [],
                  "links": [], "tunnels": [], "guests": [], "endpoints_other": [],
+                 "counts": DeviceCounts(ports=0, links=0, tunnels=0, guests=0,
+                                        endpoints_other=0),
                  "truncated": False}
     with _read_only(settings) as conn:
         page = device_view.device_page(conn, name, settings.capacities,
@@ -574,6 +585,9 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
     out["endpoints_other"] = [
         OtherEndpoint(**_endpoint(e), interface=e["interface"])
         for e in _cap(page["endpoints_other"], find_mod.FIND_LIMIT, out)]
+    out["counts"] = DeviceCounts(
+        ports=len(ports), links=len(page["links"]), tunnels=len(page["tunnels"]),
+        guests=len(page["children"]), endpoints_other=len(page["endpoints_other"]))
     return DeviceDetail(**out)
 
 
@@ -788,6 +802,7 @@ class Router(BaseModel):
     role: str | None
     parent: str | None = Field(description="The hypervisor it runs on, if a VM")
     holds_default_route: bool
+    leg_count: int = Field(description="Networks it holds an address in, all of them")
     legs: list[RouterLeg]
 
 
@@ -835,6 +850,14 @@ class Group(BaseModel):
     names: list[str] = Field(description=f"First {NAMES_LIMIT}")
 
 
+class BoxCounts(BaseModel):
+    networks: int
+    legs: int
+    groups: int
+    guests: int
+    powered_off: int
+
+
 class Box(BaseModel):
     name: str
     status: str | None
@@ -844,6 +867,7 @@ class Box(BaseModel):
                                 "or wireless clients (AP), per network")
     guests: list[MultiHomedHost] = Field(description="Multi-homed guest VMs")
     powered_off: list[str] = Field(description="Guests that are off and count nowhere")
+    counts: BoxCounts = Field(description="Each list's full length")
 
 
 class RoutedTunnel(BaseModel):
@@ -857,6 +881,17 @@ class RoutedTunnel(BaseModel):
     local_networks: list[str] = Field(description="Routed destinations that hold "
                                       "local networks: who may use the tunnel, "
                                       "not where it leads")
+
+
+class RoutedCounts(BaseModel):
+    networks: int
+    routers: int
+    default_routes: int
+    gateways: int
+    hosts: int
+    hypervisors: int
+    aps: int
+    tunnels: int
 
 
 class Routed(BaseModel):
@@ -873,6 +908,7 @@ class Routed(BaseModel):
     aps: list[Box]
     tunnels: list[RoutedTunnel]
     peak_ready: bool = Field(description="Whether any 24-hour samples exist")
+    counts: RoutedCounts = Field(description="Each list's full length")
     truncated: bool = Field(description="A list stopped at its limit")
 
 
@@ -908,10 +944,16 @@ def routed() -> Routed:
                 for k, v in by_rail.items()]
 
     def box(b: dict) -> Box:
-        return Box(name=b["name"], status=b["status"], networks=b["rails"],
-                   legs=_legs(b["legs"]), groups=groups(b["groups"]),
-                   guests=[_host(h) for h in _cap(b.get("guests", []), limit, flags)],
-                   powered_off=_cap(b.get("off", []), limit, flags))
+        guests, off = b.get("guests", []), b.get("off", [])
+        return Box(name=b["name"], status=b["status"],
+                   networks=_cap(b["rails"], limit, flags),
+                   legs=_legs(_cap(b["legs"], limit, flags)),
+                   groups=groups(dict(_cap(list(b["groups"].items()), limit, flags))),
+                   guests=[_host(h) for h in _cap(guests, limit, flags)],
+                   powered_off=_cap(off, limit, flags),
+                   counts=BoxCounts(networks=len(b["rails"]), legs=len(b["legs"]),
+                                    groups=len(b["groups"]), guests=len(guests),
+                                    powered_off=len(off)))
 
     return Routed(
         networks=[Network(
@@ -924,33 +966,41 @@ def routed() -> Routed:
             unnamed_macs=r["unnamed"]) for r in _cap(g["rails"], limit, flags)],
         routers=[Router(
             name=rt["name"], role=rt["role"], parent=rt["parent"],
-            holds_default_route=rt["default"],
+            holds_default_route=rt["default"], leg_count=len(rt["rails"]),
             legs=[RouterLeg(network=k, interface=rt["load"].get(k, {}).get("iface"),
                             gateway=rt["gateways"].get(k, {}).get("ip"),
                             gateway6=rt["gateways"].get(k, {}).get("ip6"),
                             utilization_percent=rt["load"].get(k, {}).get("util"),
                             peak_24h_percent=rt["load"].get(k, {}).get("peak"))
-                  for k in rt["rails"]]) for rt in g["routers"]],
+                  for k in _cap(rt["rails"], limit, flags)])
+            for rt in _cap(g["routers"], limit, flags)],
         default_routes=[DefaultRoute(
             router=d["device"], next_hop=d["gateway"], interface=d["interface"],
             network=d["rail"], gateway=(d["gw"] or {}).get("name"),
             gateway_status=(d["gw"] or {}).get("status"),
             loss=(d["gw"] or {}).get("loss"), delay=(d["gw"] or {}).get("delay"),
             utilization_percent=d["util"], peak_24h_percent=d["peak"])
-            for d in g["defaults"]],
+            for d in _cap(g["defaults"], limit, flags)],
         gateways=[Gateway(name=gw["name"], address=gw["address"], status=gw["status"],
-                          loss=gw["loss"], delay=gw["delay"]) for gw in g["gateways"]],
+                          loss=gw["loss"], delay=gw["delay"])
+                  for gw in _cap(g["gateways"], limit, flags)],
         hosts=[_host(h) for h in _cap(g["hosts"], limit, flags)],
         # never virt_name: the page labels the box with VSPHERE_HOST's short
         # name, a connection setting's value (ADR-0004 Decision 4)
         virtualization=g["virt_platform"],
-        hypervisors=[box(b) for b in g["hypervisors"]],
-        aps=[box(b) for b in g["aps"]],
+        hypervisors=[box(b) for b in _cap(g["hypervisors"], limit, flags)],
+        aps=[box(b) for b in _cap(g["aps"], limit, flags)],
         tunnels=[RoutedTunnel(
             name=t["name"], type=t["type"], status=t["status"], router=t["device"],
             peer=t["peer"], detail=t["detail"], networks=t["rails"],
             local_networks=t["local_nets"]) for t in _cap(g["tunnels"], limit, flags)],
-        peak_ready=g["peak_ready"], truncated=flags["truncated"])
+        peak_ready=g["peak_ready"],
+        counts=RoutedCounts(**{k: len(g[src]) for k, src in (
+            ("networks", "rails"), ("routers", "routers"),
+            ("default_routes", "defaults"), ("gateways", "gateways"),
+            ("hosts", "hosts"), ("hypervisors", "hypervisors"), ("aps", "aps"),
+            ("tunnels", "tunnels"))}),
+        truncated=flags["truncated"])
 
 
 TOOLS = (freshness, find, alerts, device, links, drift, routed)
