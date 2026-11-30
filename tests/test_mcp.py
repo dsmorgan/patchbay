@@ -1211,6 +1211,19 @@ def test_config_diff_is_the_pages_diff_scrubbed(diffs_client, demo_db):
     # one change in a long file: shown
     ("\n".join(f"line{i}" for i in range(100)),
      "\n".join(f"X{i}" if i == 50 else f"line{i}" for i in range(100)), None),
+    # a block inserted into the middle: context and added lines reach half
+    # the new file (26 of 50) while context alone stays under half the old
+    ("\n".join(f"line{i}" for i in range(30)),
+     "\n".join([f"line{i}" for i in range(15)] + [f"new{j}" for j in range(20)]
+                + [f"line{i}" for i in range(15, 30)]), "rewrite"),
+    # exactly half: 6 context and 18 added lines of 48
+    ("\n".join(f"line{i}" for i in range(30)),
+     "\n".join([f"line{i}" for i in range(15)] + [f"new{j}" for j in range(18)]
+                + [f"line{i}" for i in range(15, 30)]), "rewrite"),
+    # one line short of half: shown
+    ("\n".join(f"line{i}" for i in range(30)),
+     "\n".join([f"line{i}" for i in range(15)] + [f"new{j}" for j in range(17)]
+                + [f"line{i}" for i in range(15, 30)]), None),
 ])
 def test_config_diff_withholds_what_would_be_most_of_a_file(diffs_client, demo_db,
                                                            old, new, withheld):
@@ -1494,7 +1507,7 @@ def _ox_clock(monkeypatch, cost):
     return now
 
 
-def _slow_ox(monkeypatch, cost, nodes=3, versions=3):
+def _slow_ox(monkeypatch, cost, nodes=3, versions=3, names=None):
     import httpx
     now = _ox_clock(monkeypatch, cost)
     seen = []
@@ -1505,8 +1518,8 @@ def _slow_ox(monkeypatch, cost, nodes=3, versions=3):
         seen.append(request.url.path)
         p = request.url.path
         if p == "/nodes.json":
-            return httpx.Response(200, json=[{"name": f"sw{i}.example.net"}
-                                             for i in range(nodes)])
+            return httpx.Response(200, json=[{"name": n} for n in names or [
+                f"sw{i}.example.net" for i in range(nodes)]])
         if p == "/node/version.json":
             return httpx.Response(200, json=[
                 {"oid": f"{k:012x}", "date": (stamp.replace(minute=0) if k == 0 else stamp)
@@ -1615,3 +1628,43 @@ def test_config_diff_finds_a_revision_under_either_fqdn(clean_env, demo_db, monk
     assert "+ shutdown" in out.diff
     exact = mcp_server.config_diff("core9.a.example.net", "bbbb2")
     assert exact.device_found and not exact.found
+
+
+def test_config_diff_prefers_the_exact_oxidized_node(clean_env, demo_db, monkeypatch):
+    # "core9.example.net" shortens to the label core9, and a node is also
+    # named core9 itself: both hold revision r2, and the exact name wins
+    import httpx
+
+    clean_env.setenv("OXIDIZED_URL", "https://oxidized.example.net")
+    clean_env.setenv("PATCHBAY_MCP_CONFIG_DIFFS", "on")
+    _seed(demo_db, ("INSERT INTO devices (name, role, source, last_seen) "
+                    "VALUES ('core9', 'switch', 'test', ?)", (db.now(),)))
+    stamp = datetime.fromtimestamp(db.now(), timezone.utc).strftime("%Y-%m-%d %H:%M:%S +0000")
+    body = "".join(f"interface Gi1/0/{i}\n description port {i}\n" for i in range(20))
+
+    def handler(request):
+        p = request.url.path
+        if p == "/nodes.json":
+            return httpx.Response(200, json=[{"name": "core9.example.net"}, {"name": "core9"}])
+        if p == "/node/version.json":
+            return httpx.Response(200, json=[{"oid": "r2", "date": stamp},
+                                             {"oid": "r1", "date": stamp}])
+        if p == "/node/version/view.json":
+            extra = f" shutdown {request.url.params['node']}\n" \
+                if request.url.params["oid"] == "r2" else ""
+            return httpx.Response(200, json=body + extra)
+        raise AssertionError(p)
+
+    _ox_mock(monkeypatch, handler)
+    out = mcp_server.config_diff("core9", "r2")
+    assert out.node == "core9" and "+ shutdown core9" in out.diff
+
+
+def test_a_slow_oxidized_leaves_stored_history_its_answer(clean_env, demo_db, monkeypatch):
+    # slow and down read alike: fw1's own history says revision 99 isn't there
+    clean_env.setenv("OXIDIZED_URL", "https://oxidized.example.net")
+    clean_env.setenv("PATCHBAY_MCP_CONFIG_DIFFS", "on")
+    seen = _slow_ox(monkeypatch, 9.0, names=["fw1.example.net"])
+    out = mcp_server.config_diff("fw1", "99")
+    assert out.device_found and not out.found and out.source == "patchbay"
+    assert seen == ["/nodes.json"]          # the deadline stopped the next read
