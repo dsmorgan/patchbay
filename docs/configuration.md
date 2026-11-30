@@ -193,8 +193,8 @@ claude mcp add patchbay -e PATCHBAY_DB=/path/to/demo.db -- patchbay mcp
 | Tool | Answers |
 |---|---|
 | `freshness` | When the last poll finished, and each source's age |
-| `find(query)` | Where a MAC address (any common format), IP address, hostname, or alias is: the device, the port the normalizer placed it on, every switch port that learned the MAC, the cables at it, its IPAM record, and whether the topology and routed maps draw it |
-| `alerts(history)` | Open alerts with severity, first seen, and whether the engine holds them; silenced alerts apart; with `history`, the engine's recent events |
+| `find(query)` | Where a MAC address (any common format), IP address, hostname, or alias is: the device, the port the normalizer placed it on, every switch port that learned the MAC, the cables at it, its IPAM record, and whether the topology and routed maps draw it. An endpoint the last poll didn't see again carries `stale`, and a MAC-table entry on a down or mirror port carries `residue`, because neither says where the MAC is now |
+| `alerts(history, since_hours, limit)` | Open alerts with severity, first seen, and whether the engine holds them; silenced alerts apart; with `history`, the engine's events from the last `since_hours` (default 24, up to 2,160), newest first and at most `limit` (default 50, up to 200). `history_truncated` says when the window holds more |
 
 Hostnames and descriptions come from the network itself, such as DHCP and
 LLDP, so a hostile device can name itself with text aimed at the assistant.
