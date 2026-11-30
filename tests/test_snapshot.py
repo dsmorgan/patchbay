@@ -260,9 +260,20 @@ def test_scrub_config_redacts_multiline_forms():
     assert "Address = 198.18.0.2/32" in out and "PublicKey = pubkeyQUJD=" in out
 
 
-@pytest.mark.parametrize("hashed", [
-    "$6$salt$hash6", "$1$salt$hash1", "$2y$10$bcrypthash", "$apr1$salt$hashapr",
-    "$y$j9T$salt$hashy", "$9$junoshash"])
+HASHES = ["$6$salt$hash6", "$1$salt$hash1", "$2y$10$bcrypthash", "$2b$12$bcrypthash2b",
+          "$apr1$salt$hashapr", "$y$j9T$salt$hashy", "$gy$j9T$salt$hashgy",
+          "$9$junoshash", "$argon2id$v=19$m=65536,t=3,p=4$c2FsdA$argonhash",
+          "$pbkdf2-sha256$29000$salt$pbkdfhash", "$scrypt$ln=16,r=8,p=1$salt$scrypthash",
+          "$sha512$5000$salt$sha512hash", "$SHA512$5000$salt$UPPERhash"]
+
+
+@pytest.mark.parametrize("hashed", HASHES)
+def test_scrub_config_redacts_each_hash_scheme(hashed):
+    out, n = scrub_config(f"admin:{hashed}:19000:0:99999:7:::")
+    assert hashed not in out and hashed.rsplit("$", 1)[1] not in out and n == 1
+
+
+@pytest.mark.parametrize("hashed", HASHES)
 def test_scrub_config_keeps_redacting_after_a_hash(hashed):
     # the hash rule used to end the line's checks, so a keyword secret
     # after the hash survived
@@ -326,6 +337,9 @@ HARMLESS_LINES = [
     "echo $HOME$PATH",
     "set banner motd $x$y$z",
     "  route-map RM permit 10 match tag $a$b$c",
+    "  cost $5",
+    "alias ll $a$b",
+    "export PATH=$HOME/bin:$PATH",
 ]
 
 
