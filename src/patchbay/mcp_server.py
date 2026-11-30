@@ -444,7 +444,11 @@ class DeviceDetail(BaseModel):
     alias_of: str | None = Field(
         description="The device name the query resolved to, when it was an alias")
     device: DeviceInfo | None
-    show_all: bool
+    show_all: bool = Field(description="Whether idle logical ports are listed: "
+                           "as asked, and always when the call names a port")
+    port_found: bool | None = Field(
+        description="Whether the port the call names exists on the device; "
+                    "null when the call names none")
     hidden_ports: dict[str, int] = Field(
         description="Idle logical ports left out, by kind; show_all lists them")
     ports: list[Port] = Field(description="Ports in the page's order; kernel "
@@ -486,12 +490,17 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
     Like the page, the answer lists physical and kernel ports always and
     other logical ports (LAGs, VLAN interfaces) only while up; set
     `show_all` to list every port. Set `port` to one port's name to get
-    only that port, with up to 50 of its endpoints instead of 10."""
+    only that port, hidden or not, with up to 50 of its endpoints instead
+    of 10; port_found says whether it exists."""
     from .ports import port_kind
 
     settings = load_settings()
+    # a named port must be found even where the page would hide it, and
+    # its endpoints and cables fold onto it only when it is shown
+    show_all = show_all or port is not None
     out: dict = {"query": name, "found": False, "alias_of": None, "device": None,
-                 "show_all": show_all, "hidden_ports": {}, "ports": [],
+                 "show_all": show_all, "port_found": None,
+                 "hidden_ports": {}, "ports": [],
                  "links": [], "tunnels": [], "guests": [], "endpoints_other": [],
                  "truncated": False}
     with _read_only(settings) as conn:
@@ -525,6 +534,7 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
     if port is not None:
         ports = [p for p in ports
                  if port in (p["name"], p["name"].removeprefix("ethernet"))]
+        out["port_found"] = bool(ports)
     ep_limit = find_mod.FIND_LIMIT if port is not None else PORT_ENDPOINT_LIMIT
     built = []
     for p in _cap(ports, DEVICE_PORT_LIMIT, out):
