@@ -212,6 +212,10 @@ def test_endpoint_the_last_poll_saw_is_not_stale(model):
     _poll_started(conn, db.now() - 120)
     r = find.find(conn, settings, NAS_MAC)
     assert [e["stale"] for e in r["endpoints"]] == [False]
+    # with only the mirror entry left, edge1 confirms nothing either way
+    conn.execute("DELETE FROM fdb WHERE mac = ? AND interface = 'e1/0/10'", (NAS_MAC,))
+    r = find.find(conn, settings, NAS_MAC)
+    assert [e["stale"] for e in r["endpoints"]] == [False]
     assert not any("stale" in n for n in r["notes"])
 
 
@@ -223,3 +227,37 @@ def test_staleness_is_unknown_without_a_recorded_poll_start(model):
     assert db.last_poll_started(conn) is None and db.last_poll_ts(conn)
     r = find.find(conn, settings, NAS_MAC)
     assert [e["stale"] for e in r["endpoints"]] == [None]
+
+
+def test_endpoint_its_switch_learns_elsewhere_is_stale(model):
+    # an ARP source keeps the row's last_seen fresh, but edge1 now learns
+    # the MAC only on another port: the placement is outdated all the same
+    from patchbay import db
+    conn, settings = model
+    _poll_started(conn, db.now() - 120)
+    conn.execute("UPDATE endpoints SET device = 'edge1', interface = 'e1/0/20', "
+                 "last_seen = ? WHERE mac = ?", (db.now(), NAS_MAC))
+    r = find.find(conn, settings, NAS_MAC)
+    assert [(e["interface"], e["stale"]) for e in r["endpoints"]] == [("e1/0/20", True)]
+    assert [f["interface"] for f in r["mac_table"]] == ["e1/0/10"]
+    assert any("only on other ports" in n for n in r["notes"])
+
+
+def test_a_placement_its_switch_confirms_is_not_stale(model):
+    # edge1 still learns the MAC on the placed port; a second entry on a
+    # mirror port is no sighting and changes nothing
+    from patchbay import db
+    conn, settings = model
+    _poll_started(conn, db.now() - 120)
+    conn.execute("INSERT INTO port_roles (device, interface, role, detail, source) "
+                 "VALUES ('edge1', 'e1/0/30', 'monitor-dst', 'session 2', 'config')")
+    conn.execute("INSERT INTO fdb (device, interface, mac, source) "
+                 "VALUES ('edge1', 'e1/0/30', ?, 'librenms')", (NAS_MAC,))
+    conn.execute("UPDATE endpoints SET device = 'edge1', interface = 'e1/0/10' "
+                 "WHERE mac = ?", (NAS_MAC,))
+    r = find.find(conn, settings, NAS_MAC)
+    assert [e["stale"] for e in r["endpoints"]] == [False]
+    # with only the mirror entry left, edge1 confirms nothing either way
+    conn.execute("DELETE FROM fdb WHERE mac = ? AND interface = 'e1/0/10'", (NAS_MAC,))
+    r = find.find(conn, settings, NAS_MAC)
+    assert [e["stale"] for e in r["endpoints"]] == [False]
