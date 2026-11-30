@@ -606,6 +606,8 @@ def test_device_answers_what_state_a_hypervisor_is_in(mcp_client):
     assert ports["vmk0"]["vlans"]["untagged"] == [1]
     assert {"fw1", "vm-web1"} <= {g["name"] for g in out["guests"]}
     assert out["links"] == [up["cables"][0]]
+    assert out["counts"] == {"ports": len(out["ports"]), "links": 1, "tunnels": 0,
+                             "guests": len(out["guests"]), "endpoints_other": 0}
     page = mcp_client.get("/device/hyp1").text
     for p in out["ports"]:
         assert f">{p['name']}<" in page, p["name"]
@@ -784,6 +786,11 @@ def test_routed_matches_the_routed_view(mcp_client, demo_db):
     hyp1 = next(b for b in out["hypervisors"] if b["name"] == "hyp1")
     assert {"vm-web1", "vm-git"} <= set(hyp1["groups"][0]["names"])
     assert {b["name"] for b in out["aps"]} == {"ap-attic", "ap-den", "ap-garage"}
+    assert out["counts"] == {k: len(out[k]) for k in (
+        "networks", "routers", "default_routes", "gateways", "hosts",
+        "hypervisors", "aps", "tunnels")}
+    assert fw["leg_count"] == len(fw["legs"])
+    assert hyp1["counts"]["networks"] == len(hyp1["networks"]) == 3
     # the page draws the same graph: its embedded JSON names the same networks
     page = mcp_client.get("/routed").text
     drawn, _ = json.JSONDecoder().raw_decode(page, page.index("const rg = ") + 11)
@@ -800,6 +807,16 @@ def test_routed_caps_the_names_on_a_network(mcp_client, demo_db):
     iot = next(n for n in out["networks"] if n["id"] == "v30")
     assert iot["single_homed_count"] >= 30
     assert len(iot["single_homed"]) == mcp_server.NAMES_LIMIT and out["truncated"]
+
+
+def test_routed_caps_the_boxes(mcp_client, demo_db):
+    _seed(demo_db, *[(
+        "INSERT INTO devices (name, role, status, mgmt_ip, source, last_seen) "
+        "VALUES (?, 'ap', 'up', ?, 'test', ?)",
+        (f"ap-test{i}", f"192.0.2.{100 + i}", db.now())) for i in range(55)])
+    out = _call(mcp_client, "routed")
+    assert out["counts"]["aps"] == 58
+    assert len(out["aps"]) == 50 and out["truncated"]
 
 def test_stage3_tools_return_no_secret(clean_env, demo_db):
     for k, v in SECRETS.items():
