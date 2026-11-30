@@ -156,3 +156,17 @@ virtualization platform rather than the `VSPHERE_HOST` label the page puts
 on its box. Declared topology, such as capacities, VLAN filters, declared
 links, and WAN names, is network data and may leave; connection targets,
 URLs, and credentials never do.
+
+## Follow-up (2026-11-29): config tools
+
+`config_changes` takes `since_hours`, the window `alerts` uses, and covers
+both histories `/configs` shows: firewall revisions in the database and
+Oxidized, which the tools read live with the GETs the page makes. Revision
+ids are the page's: a stored revision's number, or an Oxidized commit id.
+"Never whole files" means three lines of context, at most 200 lines of
+200 characters, and only line counts for a first capture or a change
+that adds or removes more than half of a revision. `config_changes`
+counts lines on scrubbed text, so it reads Oxidized text it never
+returns. The `alerts` tool drops the recorded error from `snapshot-failed`
+and `transport-failing` text: it can name a path or receiver from a
+setting's value.
