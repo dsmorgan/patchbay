@@ -23,7 +23,7 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from fastapi.templating import Jinja2Templates
 
 from . import alert_view, alerting, db, expected_tunnels, known_cables, silences, transports
-from . import routed
+from . import device_view, routed
 from .attention import (CATEGORIES, DEVICE_STALE_S, EVENT_WINDOW_S, STALE_MIN,
                         attention_items, device_totals, drift_report,
                         gateway_state, human_age, human_speed, ip_sort_key, ipam_link,
@@ -2934,7 +2934,7 @@ def all_ports(request: Request, state: str | None = None):
             shown = ports if show_all else up
             if not shown:
                 continue
-            pv, pr = _port_vlan_views(conn, d["name"], shown)
+            pv, pr = device_view.port_vlan_views(conn, d["name"], shown)
             eps = {r["interface"]: r["n"] for r in conn.execute(
                 "SELECT interface, COUNT(*) AS n FROM endpoints "
                 "WHERE device = ? GROUP BY interface", (d["name"],))}
@@ -3007,137 +3007,22 @@ def all_guests(request: Request, state: str | None = None):
         conn.close()
 
 
-def _port_vlan_views(conn: sqlite3.Connection, dev_name: str,
-                     ports: list) -> tuple[dict, dict]:
-    """Per-port VLAN membership, and where the answer came from — a switch's
-    own config, the hypervisor's port group, or the subnet an address sits
-    in. Naming the source is the difference between a number and a number
-    you can act on. Shared by the device page and /ports (#26)."""
-    WHERE = {
-        "oxidized": "from the device's backed-up running-config",
-        "vsphere": "from the hypervisor port group carrying this NIC — "
-                   "the vSwitch adds the tag, so the guest OS can't see it",
-    }
-    pvrows: dict[str, dict] = {}
-    for r in conn.execute(
-            "SELECT interface, vid, tagged, source FROM port_vlans WHERE device = ?",
-            (dev_name,)):
-        e = pvrows.setdefault(r["interface"], {"u": [], "t": [], "src": r["source"]})
-        (e["t"] if r["tagged"] else e["u"]).append(r["vid"])
-    port_vlans = {}
-    for iface, e in pvrows.items():
-        u = ",".join(map(str, sorted(e["u"])))
-        t = ",".join(map(str, sorted(e["t"])))
-        where = WHERE.get(e["src"], f"reported by {e['src']}")
-        if e["t"]:
-            port_vlans[iface] = {"mode": "trunk", "why": where,
-                                 "text": (f"{u}u {t}" if u else t)}
-        else:
-            port_vlans[iface] = {"mode": "access", "text": u, "why": where}
-    port_roles: dict[str, str] = {
-        r["interface"]: (r["role"], r["detail"]) for r in conn.execute(
-            "SELECT interface, role, detail FROM port_roles WHERE device = ?",
-            (dev_name,))}
-    # L3 ports with no switching config (firewall NICs, mgmt interfaces):
-    # the interface's own address places it in a subnet, and the subnet
-    # maps to a VLAN — untagged from this port's point of view, so it
-    # reads as access. Parsed config, where present, still wins above.
-    subnet_vl = []
-    for r in conn.execute("SELECT cidr, vlan FROM subnets WHERE vlan IS NOT NULL"):
-        try:
-            subnet_vl.append((ipaddress.ip_network(r["cidr"], strict=False), r["vlan"]))
-        except ValueError:
-            pass
-    for p in ports:
-        if p["ip"] and p["name"] not in port_vlans:
-            try:
-                a = ipaddress.ip_address(p["ip"].split("/")[0])
-            except ValueError:
-                continue
-            vids = {v for net, v in subnet_vl if a in net}
-            if vids:
-                port_vlans[p["name"]] = {
-                    "mode": "access", "text": ",".join(map(str, sorted(vids))),
-                    "why": "inferred from the subnet this port's address "
-                           "sits in, not read from a device"}
-    return port_vlans, port_roles
-
-
 @app.get("/device/{name:path}", response_class=HTMLResponse)
 def device(request: Request, name: str):
     # :path converter — inferred switch names embed interface names ("1/0/8")
     conn = _conn()
     try:
         db.init(conn)  # a fresh DB must 404 cleanly, not "no such table"
-        dev = conn.execute("SELECT * FROM devices WHERE name = ?", (name,)).fetchone()
-        if dev is None:
-            row = conn.execute("SELECT canonical FROM aliases WHERE alias = ?", (name,)).fetchone()
-            if row:
+        page = device_view.device_page(conn, name, load_settings().capacities,
+                                       show_all=request.query_params.get("all") == "1")
+        if page is None:
+            canonical = device_view.alias_target(conn, name)
+            if canonical:
                 from fastapi.responses import RedirectResponse
-                return RedirectResponse(f"/device/{quote(row['canonical'], safe='')}")
+                return RedirectResponse(f"/device/{quote(canonical, safe='')}")
             raise HTTPException(404, f"unknown device: {name}")
-        all_ports = conn.execute(
-            "SELECT * FROM interfaces WHERE device_id = ? ORDER BY ifindex, name",
-            (dev["id"],),
-        ).fetchall()
-        show_all = request.query_params.get("all") == "1"
-        ports = []
-        hidden: dict[str, int] = {}
-        for p in all_ports:
-            kind = port_kind(p["name"])
-            # physical and hypervisor kernel ports always shown (the latter
-            # carry the management addresses); other logical ports only while up
-            if show_all or kind in ("physical", "kernel") or p["oper_status"] == "up":
-                ports.append(p)
-            else:
-                hidden[kind] = hidden.get(kind, 0) + 1
-        # hypervisor kernel ports (vmk*) carry the management addresses but
-        # ride the vSwitch — no cable ends on one. Their own section keeps
-        # the Ports table reading as the physical NICs it is.
-        kernel_ports = [p for p in ports if port_kind(p["name"]) == "kernel"]
-        if kernel_ports:
-            ports = [p for p in ports if port_kind(p["name"]) != "kernel"]
-        port_vlans, port_roles = _port_vlan_views(conn, dev["name"],
-                                                  ports + kernel_ports)
-        endpoints = conn.execute(
-            "SELECT * FROM endpoints WHERE device = ? ORDER BY interface, hostname",
-            (name,),
-        ).fetchall()
-        # fold endpoints onto the port they were learned on: exact port name
-        # first, then the same "ethernet"-prefix strip used above for
-        # port_vlans/port_roles, so all three line up on one port identity.
-        # AP clients (interface = SSID) and MAC-only rows land in "other".
-        port_by_ifname: dict[str, str] = {}
-        for p in ports + kernel_ports:
-            port_by_ifname.setdefault(p["name"], p["name"])
-        for p in ports + kernel_ports:
-            port_by_ifname.setdefault(p["name"].removeprefix("ethernet"), p["name"])
-        endpoints_by_port: dict[str, list] = {}
-        endpoints_other: list = []
-        for e in endpoints:
-            port_name = port_by_ifname.get(e["interface"]) if e["interface"] else None
-            if port_name:
-                endpoints_by_port.setdefault(port_name, []).append(e)
-            else:
-                endpoints_other.append(e)
-        links = conn.execute(
-            "SELECT * FROM links WHERE a_device = ? OR b_device = ? "
-            "ORDER BY a_device, a_interface", (name, name),
-        ).fetchall()
-        children = conn.execute(
-            "SELECT * FROM devices WHERE parent = ? ORDER BY status != 'up', name", (name,),
-        ).fetchall()
-        caps = {i: c for (d, i), c in load_settings().capacities.items() if d == name}
-        tunnels = conn.execute(
-            "SELECT * FROM tunnels WHERE device = ? ORDER BY type, name", (name,),
-        ).fetchall()
         return templates.TemplateResponse(request, "device.html", {
-            "d": dev, "ports": ports, "kernel_ports": kernel_ports,
-            "hidden": hidden, "show_all": show_all,
-            "port_vlans": port_vlans, "caps": caps, "port_roles": port_roles,
-            "endpoints_by_port": endpoints_by_port, "endpoints_other": endpoints_other,
-            "links": links, "children": children,
-            "tunnels": tunnels, "tunnel_labels": TUNNEL_TYPE_LABEL, "now": db.now(),
+            **page, "tunnel_labels": TUNNEL_TYPE_LABEL, "now": db.now(),
         })
     finally:
         conn.close()
