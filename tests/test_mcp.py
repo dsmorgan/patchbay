@@ -656,8 +656,13 @@ def test_device_ports_match_the_page_and_cap_endpoints(mcp_client, demo_db):
         f"cam{i}" for i in range(1, 16)}
 
 
-def test_device_reports_vlans_and_mirror_ports(mcp_client):
+def test_device_reports_vlans_and_mirror_ports(clean_env, mcp_client):
+    # a declared capacity shows whenever it is set, as the page shows it
+    clean_env.setenv("PATCHBAY_CAPACITY", "core1:1/0/1=10G")
     ports = {p["name"]: p for p in _call(mcp_client, "device", {"name": "core1"})["ports"]}
+    assert ports["1/0/1"]["capacity_bps"] == ports["1/0/1"]["speed_bps"] == 10**10
+    assert '10G <span class="muted">(10G)</span>' in mcp_client.get("/device/core1").text
+    assert ports["1/0/2"]["capacity_bps"] is None
     trunk = ports["1/0/1"]["vlans"]
     assert trunk["mode"] == "trunk" and trunk["untagged"] == [1]
     assert {20, 30, 103} <= set(trunk["tagged"])
