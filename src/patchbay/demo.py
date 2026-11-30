@@ -343,7 +343,7 @@ def seed(conn: sqlite3.Connection, *, rnd: random.Random | None = None) -> str:
     _seed_alerts(conn, now)
     db.save_last_poll(conn, [
         "[ok]   demo: fictional network seeded — nothing here is real",
-        f"[ok]   normalize: {summary}"])
+        f"[ok]   normalize: {summary}"], started=now)
     db.set_state(conn, MARKER, "1")
     return summary
 

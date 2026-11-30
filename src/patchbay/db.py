@@ -725,24 +725,44 @@ def lease_heartbeat(path: str, owner: str, *,
         thread.join(timeout=10)
 
 
-def save_last_poll(conn: sqlite3.Connection, lines: list[str]) -> None:
+def save_last_poll(conn: sqlite3.Connection, lines: list[str],
+                   started: float | None = None) -> None:
     """The most recent poll's per-source results. /ops renders these so a
-    headless deployment's overnight failures are visible without a shell."""
-    set_state(conn, "last_poll", json.dumps({"ts": now(), "lines": lines}))
+    headless deployment's overnight failures are visible without a shell.
+    `started` is when the poll began: every row the poll refreshed has a
+    last_seen at or after it (see last_poll_started)."""
+    record: dict[str, Any] = {"ts": now(), "lines": lines}
+    if started is not None:
+        record["started"] = started
+    set_state(conn, "last_poll", json.dumps(record))
+
+
+def _last_poll_field(conn: sqlite3.Connection, key: str) -> float | None:
+    raw = get_state(conn, "last_poll")
+    if not raw:
+        return None
+    try:
+        value = json.loads(raw).get(key)
+    except (ValueError, AttributeError):
+        return None
+    return value if isinstance(value, (int, float)) and not isinstance(
+        value, bool) else None
 
 
 def last_poll_ts(conn: sqlite3.Connection) -> float | None:
     """When the last poll finished (epoch seconds), or None before the
     first poll or for an unreadable record. The top bar's refresh check
     and the MCP freshness tool both read it here."""
-    raw = get_state(conn, "last_poll")
-    if not raw:
-        return None
-    try:
-        ts = json.loads(raw).get("ts")
-    except (ValueError, AttributeError):
-        return None
-    return ts if isinstance(ts, (int, float)) else None
+    return _last_poll_field(conn, "ts")
+
+
+def last_poll_started(conn: sqlite3.Connection) -> float | None:
+    """When the last poll began (epoch seconds), or None when its record
+    doesn't say (a poll by a version before this field). A row whose
+    last_seen is older than this, the last poll didn't see again. The
+    finish time can't answer that: a poll takes time, so rows it refreshed
+    early are older than its finish."""
+    return _last_poll_field(conn, "started")
 
 
 # Seconds each collector's collect() took (#83), per source: the last

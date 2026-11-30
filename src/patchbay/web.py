@@ -2280,6 +2280,7 @@ def ops_poll(source: str | None = None):
         if answer == db.LEASE_BUSY:
             raise HTTPException(503, BUSY_TEXT, headers={"Retry-After": "5"})
         claimed = True
+        poll_started = db.now()   # see db.last_poll_started
         heartbeat.enter_context(db.lease_heartbeat(settings.db_path, owner))
         for name, collector in sorted(collectors.items()):
             started = time.monotonic()
@@ -2308,7 +2309,7 @@ def ops_poll(source: str | None = None):
             notes = alerting.run(conn, settings)
         except Exception as e:
             lines.append(f"[warn] alerting: {e}")
-        db.save_last_poll(conn, lines)
+        db.save_last_poll(conn, lines, poll_started)
         conn.commit()
     finally:
         try:
@@ -2329,14 +2330,14 @@ def ops_poll(source: str | None = None):
     from .snapshot import take_alert_snapshot
 
     lines += take_alert_snapshot(settings, notes)
-    _save_last_poll(lines)   # now with the dispatch and snapshot lines
+    _save_last_poll(lines, poll_started)   # now with the dispatch and snapshot lines
     return {"lines": lines}
 
 
-def _save_last_poll(lines: list[str]) -> None:
+def _save_last_poll(lines: list[str], started: float | None = None) -> None:
     conn = _conn()
     try:
-        db.save_last_poll(conn, lines)
+        db.save_last_poll(conn, lines, started)
         conn.commit()
     except sqlite3.Error:
         pass   # the response still carries every line
