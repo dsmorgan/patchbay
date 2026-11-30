@@ -138,6 +138,11 @@ class MacTableHit(BaseModel):
     toward: str | None = Field(
         description="The device at the far end when this port carries a cable: "
                     "a transit port, not the host's own")
+    residue: Literal["port_down", "mirror_port"] | None = Field(
+        description="Set when the entry is no sighting and the normalizer "
+                    "ignores it: port_down (the port is down; the entry is left "
+                    "over) or mirror_port (a SPAN destination sees other ports' "
+                    "traffic). Null for a live entry")
 
 
 class LinkHit(BaseModel):

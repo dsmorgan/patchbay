@@ -567,6 +567,34 @@ def _monitor_ports(conn: sqlite3.Connection) -> set[tuple[str, str]]:
         "SELECT device, interface FROM port_roles WHERE role = 'monitor-dst'")}
 
 
+# Why a port's MAC table isn't evidence of where a MAC lives (residue_ports)
+PORT_DOWN = "port_down"
+MIRROR_PORT = "mirror_port"
+
+
+def residue_ports(conn: sqlite3.Connection) -> dict[tuple[str, str], str]:
+    """Switch ports whose MAC-table entries say nothing about where a MAC
+    lives, as {(device, port): why}. Endpoint placement ignores entries on
+    them, and `find` marks them, so the two read one rule.
+
+    PORT_DOWN: a MAC table is only evidence while the port is up. Entries
+    on a down port are residue that hasn't aged out yet, and inferring from
+    them makes the map inconsistent: one powered-off host's cable shows up
+    because its residue happens to resolve while an identical cable next to
+    it doesn't.
+
+    MIRROR_PORT: a SPAN destination transmits copies of OTHER ports'
+    traffic. Any MAC that shows up there belongs somewhere else in the
+    fabric, so inferring from it would hang a phantom switch (or a wrong
+    uplink) off the probe port."""
+    ports = {(r["dev"], r["iface"]): PORT_DOWN for r in conn.execute(
+        "SELECT d.name AS dev, i.name AS iface FROM interfaces i "
+        "JOIN devices d ON d.id = i.device_id WHERE LOWER(i.oper_status) = 'down'")}
+    for port in _monitor_ports(conn):
+        ports.setdefault(port, MIRROR_PORT)
+    return ports
+
+
 def _learned_behind(x: str, macs: set[str], toward_macs: set[str],
                     fdb_at: dict[tuple[str, str], set[str]],
                     clients_of: dict[str, set[str]]) -> bool:
@@ -673,17 +701,8 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
     if stale:
         conn.executemany("DELETE FROM endpoints WHERE id = ?", stale)
 
-    # a MAC table is only evidence while the port is up: entries on a down
-    # port are residue that hasn't aged out yet, and inferring from them makes
-    # the map inconsistent — one powered-off host's cable shows up because its
-    # residue happens to resolve while an identical cable next to it doesn't
-    down_ports = {(r["dev"], r["iface"]) for r in conn.execute(
-        "SELECT d.name AS dev, i.name AS iface FROM interfaces i "
-        "JOIN devices d ON d.id = i.device_id WHERE LOWER(i.oper_status) = 'down'")}
-    # a SPAN destination transmits copies of OTHER ports' traffic. Any MAC that
-    # shows up there belongs somewhere else in the fabric, so inferring from it
-    # would hang a phantom switch (or a wrong uplink) off the probe port.
-    down_ports |= _monitor_ports(conn)
+    # MAC-table entries on a down port or a mirror port place nothing
+    down_ports = set(residue_ports(conn))
 
     # what each device's own MAC table says, for telling a managed switch
     # from the hosts behind it (see _learned_behind); a mirror port's table
