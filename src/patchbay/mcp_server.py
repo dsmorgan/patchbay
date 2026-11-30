@@ -191,7 +191,9 @@ def find(query: str) -> FindResult:
     a bare 12-hex-digit string reads as a MAC. The answer gives the device
     it names, where the normalizer placed it, every switch port that
     learned its MAC, the cables at it, its IPAM record, and which maps
-    draw it."""
+    draw it. An endpoint with stale set wasn't seen by the last poll, and
+    a MAC-table row with residue set is on a down or mirror port: neither
+    says where the MAC is now."""
     # a bad argument is an error, as the SDK answers a limit out of range;
     # an empty answer would read as "nothing on the network matches"
     if not (query or "").strip():
