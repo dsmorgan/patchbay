@@ -252,9 +252,14 @@ A diff never carries a whole file:
 
 `config_changes` counts lines on the same scrubbed text, so a change with 0
 lines added and 0 removed touched only redacted values. To count Oxidized
-changes, it reads their text from Oxidized but returns none of it. It
-spends at most 8 seconds on that, and a change it doesn't reach keeps null
-counts.
+changes, it reads their text from Oxidized but returns none of it.
+
+Both config tools give Oxidized less time than the `/configs` pages do. A
+tool starts no new Oxidized request once 8 seconds have passed since its
+first one, and each request gives up after 3 seconds without a connection
+or 5 seconds without data. `config_changes` lists the nodes whose history
+it didn't read in `unread`, and a change it didn't count keeps null
+counts. `config_diff` answers that Oxidized was too slow.
 
 ### Config history
 

@@ -1397,6 +1397,11 @@ def test_no_config_tool_returns_a_seeded_secret(clean_env, demo_db, monkeypatch)
             assert r.status_code == 200 and not r.json()["result"].get("isError"), r.text
             outputs.append(r.text)
         held_diff = json.loads(outputs[2])["result"]["structuredContent"]
+        listed = json.loads(outputs[1])["result"]["structuredContent"]["changes"]
+    # config_changes counts the scrubbed text too: the four changed secrets
+    # count nothing, the new rule and the new user one line each
+    (fw9,) = [c for c in listed if c["previous"]]
+    assert (fw9["lines_added"], fw9["lines_removed"]) == (2, 0)
     assert "+  <rule>c</rule>" in held_diff["diff"]
     assert held_diff["withheld"] is None
     # an added secret shows as added, redacted; a changed one, not at all
@@ -1473,3 +1478,140 @@ def test_config_tools_say_retry_on_a_busy_database(diffs_client, monkeypatch, na
         holder.close()
     result = r.json()["result"]
     assert result["isError"] and db.BUSY_TEXT in result["content"][0]["text"]
+
+
+# --- Oxidized time budgets and edge cases -------------------------------------
+
+def _ox_clock(monkeypatch, cost):
+    """A clock that only moves when the mock Oxidized answers: each request
+    costs `cost` seconds, so the budgets are tested without sleeping."""
+    import types
+    from patchbay import config_view
+    now = [0.0]
+    clock = types.SimpleNamespace(monotonic=lambda: now[0])
+    monkeypatch.setattr(config_view, "time", clock)
+    monkeypatch.setattr(mcp_server, "time", clock)
+    return now
+
+
+def _slow_ox(monkeypatch, cost, nodes=3, versions=3):
+    import httpx
+    now = _ox_clock(monkeypatch, cost)
+    seen = []
+    stamp = datetime.fromtimestamp(db.now(), timezone.utc)
+
+    def handler(request):
+        now[0] += cost
+        seen.append(request.url.path)
+        p = request.url.path
+        if p == "/nodes.json":
+            return httpx.Response(200, json=[{"name": f"sw{i}.example.net"}
+                                             for i in range(nodes)])
+        if p == "/node/version.json":
+            return httpx.Response(200, json=[
+                {"oid": f"{k:012x}", "date": (stamp.replace(minute=0) if k == 0 else stamp)
+                 .strftime("%Y-%m-%d %H:%M:%S +0000")} for k in range(versions)])
+        if p == "/node/version/view.json":
+            return httpx.Response(200, json=[f"line {j}\n" for j in range(30)])
+        raise AssertionError(p)
+
+    _ox_mock(monkeypatch, handler)
+    return seen
+
+
+def test_config_changes_starts_no_oxidized_read_past_its_budget(clean_env, demo_db,
+                                                                monkeypatch):
+    clean_env.setenv("OXIDIZED_URL", "https://oxidized.example.net")
+    # 3 s a request against an 8 s budget: two nodes' histories, no counting
+    seen = _slow_ox(monkeypatch, 3.0)
+    out = mcp_server.config_changes()
+    assert out.oxidized == "ok" and out.unread == ["sw2.example.net"]
+    assert seen.count("/node/version.json") == 2
+    assert "/node/version/view.json" not in seen
+    assert all(c.lines_added is None for c in out.changes if c.source == "oxidized")
+    # the stored history needs no Oxidized time
+    assert [c.lines_added for c in out.changes if c.source == "patchbay"] == [1, None]
+
+
+def test_config_changes_stops_counting_at_its_budget(clean_env, demo_db, monkeypatch):
+    clean_env.setenv("OXIDIZED_URL", "https://oxidized.example.net")
+    # 1 s a request: every history by 4 s, then version reads until 8 s
+    seen = _slow_ox(monkeypatch, 1.0)
+    out = mcp_server.config_changes()
+    assert out.unread == []
+    counted = [c for c in out.changes if c.source == "oxidized" and c.previous]
+    done = [c for c in counted if c.lines_added is not None]
+    assert len(counted) == 6 and 0 < len(done) < 6
+    assert seen.count("/node/version/view.json") == 5      # read at 4, 5, 6, 7, 8 s
+
+
+def test_config_diff_gives_up_at_its_budget(clean_env, demo_db, monkeypatch):
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    clean_env.setenv("OXIDIZED_URL", "https://oxidized.example.net")
+    clean_env.setenv("PATCHBAY_MCP_CONFIG_DIFFS", "on")
+    seen = _slow_ox(monkeypatch, 3.0)
+    with pytest.raises(ToolError, match="didn't answer within 8 seconds"):
+        mcp_server.config_diff("sw0.example.net", f"{0:012x}")
+    assert seen == ["/nodes.json", "/node/version.json", "/node/version/view.json"]
+
+
+def test_tool_reads_of_oxidized_use_a_short_timeout(clean_env):
+    clean_env.setenv("OXIDIZED_URL", "https://oxidized.example.net")
+    with mcp_server._ox(load_settings(read_db=False)) as client:
+        assert client.timeout.read == 5.0 and client.timeout.connect == 3.0
+    from patchbay import config_view
+    with config_view.ox_client(load_settings(read_db=False)) as client:
+        assert client.timeout.read == 15.0      # the page keeps its own
+
+
+def test_config_diff_with_oxidized_down_still_knows_its_own_history(clean_env, demo_db,
+                                                                     monkeypatch):
+    import httpx
+
+    clean_env.setenv("OXIDIZED_URL", "https://oxidized.example.net")
+    clean_env.setenv("PATCHBAY_MCP_CONFIG_DIFFS", "on")
+
+    def down(request):
+        raise httpx.ConnectError("refused", request=request)
+
+    _ox_mock(monkeypatch, down)
+    out = mcp_server.config_diff("fw1", "99")
+    assert out.device_found and not out.found and out.source == "patchbay"
+    # a device patchbay holds no history for: whether it exists is unknown
+    changes = mcp_server.config_changes(device="core9")
+    assert changes.oxidized == "error" and changes.device_found is None
+    assert mcp_server.config_changes(device="fw1").device_found is True
+
+
+def test_config_diff_finds_a_revision_under_either_fqdn(clean_env, demo_db, monkeypatch):
+    import httpx
+
+    clean_env.setenv("OXIDIZED_URL", "https://oxidized.example.net")
+    clean_env.setenv("PATCHBAY_MCP_CONFIG_DIFFS", "on")
+    _seed(demo_db, ("INSERT INTO devices (name, role, source, last_seen) "
+                    "VALUES ('core9', 'switch', 'test', ?)", (db.now(),)))
+    stamp = datetime.fromtimestamp(db.now(), timezone.utc).strftime("%Y-%m-%d %H:%M:%S +0000")
+    body = [f"interface Gi1/0/{i}\n description port {i}\n" for i in range(20)]
+    texts = {"bbbb1": "".join(body), "bbbb2": "".join(body) + " shutdown\n"}
+
+    def handler(request):
+        p = request.url.path
+        if p == "/nodes.json":
+            return httpx.Response(200, json=[{"name": "core9.a.example.net"},
+                                             {"name": "core9.b.example.net"}])
+        if p == "/node/version.json":
+            node = request.url.params["node_full"]
+            oids = ["aaaa2", "aaaa1"] if ".a." in node else ["bbbb2", "bbbb1"]
+            return httpx.Response(200, json=[{"oid": o, "date": stamp} for o in oids])
+        if p == "/node/version/view.json":
+            return httpx.Response(200, text=json.dumps(texts[request.url.params["oid"]]),
+                                  headers={"content-type": "application/json"})
+        raise AssertionError(p)
+
+    _ox_mock(monkeypatch, handler)
+    out = mcp_server.config_diff("core9", "bbbb2")
+    assert out.found and out.node == "core9.b.example.net" and out.label == "core9"
+    assert "+ shutdown" in out.diff
+    exact = mcp_server.config_diff("core9.a.example.net", "bbbb2")
+    assert exact.device_found and not exact.found
