@@ -1046,6 +1046,9 @@ COUNT_BUDGET = config_view.OX_TIMELINE_BUDGET
 # difflib default of three lines of context around each change
 DIFF_LINE_LIMIT = 200
 DIFF_LINE_CHARS = 200
+# A revision shorter than this is never shown: one change and its context
+# would be a third of it or more
+DIFF_MIN_FILE_LINES = 20
 
 DIFFS_OFF = ("config_diff is off, so no config text leaves patchbay. The "
              "owner can set PATCHBAY_MCP_CONFIG_DIFFS=on and restart patchbay "
@@ -1126,6 +1129,7 @@ def _matches(device: str, node: str, label: str) -> bool:
 
 
 def _count(lines: list[tuple[str, str]]) -> tuple[int, int]:
+    """(added, removed) in a config_view.diff_lines diff."""
     return (sum(1 for cls, _ in lines if cls == "add"),
             sum(1 for cls, _ in lines if cls == "del"))
 
@@ -1267,12 +1271,12 @@ class ConfigDiff(BaseModel):
     lines_added: int | None = Field(description="In the whole diff, not only "
                                     "the lines shown")
     lines_removed: int | None
-    withheld: Literal["baseline", "rewrite"] | None = Field(
+    withheld: Literal["baseline", "small", "rewrite"] | None = Field(
         description="Why no diff lines are shown: baseline, a device's first "
-                    "capture, which has nothing to diff against; rewrite, a "
-                    "change that adds more than half of the new revision's "
-                    "lines or removes more than half of the old one's. Null "
-                    "when the diff is shown")
+                    "capture, which has nothing to diff against; small, a "
+                    f"revision under {DIFF_MIN_FILE_LINES} lines; rewrite, a "
+                    "diff whose lines would be half or more of either "
+                    "revision. Null when the diff is shown")
     diff_line_count: int = Field(description="Lines in the whole diff, headers included")
     diff: list[str] = Field(description="Unified diff lines: ---/+++ headers, "
                             "@@ hunks, + added, - removed, space for context")
@@ -1286,17 +1290,19 @@ def config_diff(
         revision: Annotated[str, Field(description="A revision from config_changes")]
         ) -> ConfigDiff:
     """One config change as a unified diff against the revision before
-    it, scrubbed: passwords, keys, pre-shared keys, SNMP communities,
-    password hashes, and private key blocks read <redacted>. Take device
-    and revision from config_changes.
+    it, scrubbed: passwords, keys, pre-shared keys, SNMP communities, API
+    keys and tokens, password hashes, URL credentials, and private key
+    blocks show as <redacted> on a line, redacted inside an XML element,
+    or <redacted: private key block>. Take device and revision from
+    config_changes.
 
     A diff never carries a whole file. It shows three lines of context
     around each change, at most {lines} lines of at most {chars}
-    characters each, and truncated says when it stopped. A device's first
-    capture has nothing to diff against, and a change that adds more than
-    half of the new revision, or removes more than half of the old one,
-    is a rewrite: for both, withheld says why and only the line counts
-    are given."""
+    characters each, and truncated says when it stopped. Only the line
+    counts are given, and withheld says why, for a device's first
+    capture (baseline), a revision under {min_lines} lines (small), and a
+    diff whose shown lines would be half or more of either revision
+    (rewrite)."""
     settings = load_settings()
     if not settings.mcp_config_diffs:     # unregistered then; belt and braces
         raise ToolError(DIFFS_OFF)
@@ -1354,12 +1360,23 @@ def config_diff(
     lines = config_view.diff_lines(s_old, s_new, *labels)
     added, removed = _count(lines)
     out.update(lines_added=added, lines_removed=removed, diff_line_count=len(lines))
-    # most of either side in the diff would be most of that file
-    if added > len(s_new.splitlines()) / 2 or removed > len(s_old.splitlines()) / 2:
+    n_old, n_new = len(s_old.splitlines()), len(s_new.splitlines())
+    if min(n_old, n_new) < DIFF_MIN_FILE_LINES:
+        out["withheld"] = "small"
+        return ConfigDiff(**out)
+    # what would leave: the capped lines, and how much of each revision
+    # they reproduce (context counts on both sides)
+    flags = {"truncated": False}
+    capped = _cap(lines, DIFF_LINE_LIMIT, flags)
+    body = capped[2:]           # past the ---/+++ headers
+    from_new = sum(1 for cls, _ in body if cls in ("ctx", "add"))
+    from_old = sum(1 for cls, _ in body if cls in ("ctx", "del"))
+    if from_new >= n_new / 2 or from_old >= n_old / 2:
         out["withheld"] = "rewrite"
         return ConfigDiff(**out)
+    out["truncated"] = flags["truncated"]
     shown = []
-    for _, ln in _cap(lines, DIFF_LINE_LIMIT, out):
+    for _, ln in capped:
         if len(ln) > DIFF_LINE_CHARS:
             ln = ln[:DIFF_LINE_CHARS] + "…"
             out["truncated"] = True
@@ -1368,8 +1385,8 @@ def config_diff(
     return ConfigDiff(**out)
 
 
-config_diff.__doc__ = config_diff.__doc__.format(lines=DIFF_LINE_LIMIT,
-                                                 chars=DIFF_LINE_CHARS)
+config_diff.__doc__ = config_diff.__doc__.format(
+    lines=DIFF_LINE_LIMIT, chars=DIFF_LINE_CHARS, min_lines=DIFF_MIN_FILE_LINES)
 
 
 TOOLS = (freshness, find, alerts, device, links, drift, routed, config_changes)
