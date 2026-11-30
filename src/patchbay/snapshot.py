@@ -50,9 +50,67 @@ SECRET_PAT = re.compile(
     # the community string of `snmp-server host` follows the address and
     # an optional notification type and version, with no keyword before it
     r"snmp-server host \S+(?: (?:traps|informs))?(?: version (?:1|2c|3 \S+))?|"
-    r"snmp-server user \S+|tacacs|radius[- ]server)",
+    r"snmp-server user \S+|tacacs|radius[- ]server|"
+    # IKEv2 `authentication remote pre-share key`, DMVPN, ASA failover
+    r"pre-?shared?[- ]key|nhrp authentication|failover key|"
+    # FortiOS: `set <name> ENC <ciphertext>`, `set key`, `set auth-pwd`,
+    # `set md5-keys 1 ...`
+    r"\bENC\b|\bset key\b|\bkey\s+(?:ENC|7|0)\b|-pwd\b|md5-keys?\b|"
+    # Huawei/H3C `... cipher <ciphertext>`: a bare cipher word, never
+    # `cipher-suite` or `ciphers`; an algorithm after it is redacted too
+    r"\bcipher(?![\w-])|"
+    # AireOS `config radius auth add N ADDR PORT ascii SECRET`
+    r"radius (?:auth|acct) add \S+ \S+ \S+ (?:ascii|hex)\b|"
+    # API keys and tokens: PAN-OS `api-key`, YAML `api_key:`, JSON
+    # `"apiKey":`, `token:`, `Authorization: Bearer`, Arista TerminAttr
+    # `-cvauth=key,...`
+    r"api[-_ ]?key|(?<![a-z0-9])token(?![a-z0-9])|\bbearer\b|cvauth=\w+,|"
+    # WireGuard and INI `PrivateKey =`, `PresharedKey =`, `private_key:`
+    r"(?:private|preshared)[-_ ]?key)",
     re.I)
 HASH_PAT = re.compile(r"\$\d+\w*\$\S+")  # $1$salt$hash and friends
+# Huawei/VRP ciphertext between its own delimiters, wherever it sits
+CIPHER_PAT = re.compile(r"%\^%#\S{1,512}?%\^%#|%@%@\S{1,512}?%@%@|%\$%\$\S{1,512}?%\$%\$")
+# key material outside XML: a long unbroken base64 run on one line, such
+# as an IOS `crypto pki import ... pkcs12 data <base64>`. redact_xml's
+# blob rule covers element content; this is its line-level twin. 80
+# characters passes a SHA-256 hex digest (64); hex is base64 alphabet, so
+# a longer digest, and an SSH public key, are redacted too (accepted).
+LINE_BLOB_PAT = re.compile(r"[A-Za-z0-9+/]{80,}={0,2}")
+# a URL: scheme, optional userinfo, host, then its path, query, fragment
+URL_PAT = re.compile(
+    r"(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*://)([^/\s'\"<>]*@)?([^/\s'\"<>?#]*)"
+    r"([^\s'\"<>]*)", re.I)
+# a path or query segment that can be a token: webhook URLs carry theirs
+# in the path (hooks.slack.com/services/T../B../<token>)
+_TOKENISH = re.compile(r"[A-Za-z0-9_-]{16,}")
+# elements whose whole content is a secret that redact_xml's tag words
+# (shared with the stored history, which these never change) don't name
+SCRUB_TAGS = re.compile(r"<((?:\w+[-_])?(?:subscription|licen[cs]e)\w*)(\s[^>]*)?>"
+                        r"([^<]+)</\1\s*>", re.I)
+# what may follow a keyword without being a secret: closing tags, quotes,
+# punctuation, and a placeholder an earlier rule already left
+_HARMLESS_REST = re.compile(r"</?[\w:.-]*>|<redacted[^>]*>|\bredacted\b|[\s\"';,=:>]")
+
+
+def _scrub_urls(line: str) -> tuple[str, bool]:
+    """Every URL with its userinfo masked, and its path and query dropped
+    when either could carry a token: any query, or a path segment of 16
+    or more letters, digits, '-', or '_'."""
+    hit = False
+
+    def one(m: re.Match) -> str:
+        nonlocal hit
+        scheme, userinfo, host, rest = m.groups()
+        # the userinfo runs to the last '@', as hide_userinfo reads it
+        masked = scheme + ("***@" if userinfo else "") + host
+        hit = hit or bool(userinfo)
+        if "?" in rest or _TOKENISH.search(rest):
+            hit = True
+            return masked + "/<redacted>"
+        return masked + rest
+
+    return URL_PAT.sub(one, line), hit
 # any PEM key block, private or not: RSA/EC/ENCRYPTED PRIVATE KEY, an
 # OpenVPN static key, a PGP key block. Every gap is bounded, so a marker
 # search is linear in the line: an unbounded `.*?` after each BEGIN/END word
@@ -85,6 +143,8 @@ def scrub_config(text: str) -> tuple[str, int]:
     file leaves the host, and a short stamp of a weak secret can be tested
     against guesses."""
     text, redacted = redact_xml(strip_stamps(text))
+    text, n = SCRUB_TAGS.subn(lambda m: m.group(0).replace(m.group(3), "redacted"), text)
+    redacted += n
     out: list[str] = []
     in_key_block = False
     for line in text.splitlines():
@@ -99,16 +159,28 @@ def scrub_config(text: str) -> tuple[str, int]:
             if last:
                 in_key_block = last == "BEGIN"
             continue
+        line, hit = _scrub_urls(line)
+        for pat in (LINE_BLOB_PAT, CIPHER_PAT):
+            line, n = pat.subn("<redacted>", line)
+            hit = hit or bool(n)
         if HASH_PAT.search(line):
             out.append(HASH_PAT.sub("<redacted>", line))
             redacted += 1
             continue
         m = SECRET_PAT.search(line)
-        if m and line[m.end():].strip():
-            out.append(line[:m.end()] + " <redacted>")
-            redacted += 1
+        if m and _HARMLESS_REST.sub("", line[m.end():]):
+            start = m.start()
+            # a keyword inside a longer word (a token that happens to
+            # contain "secret") redacts from the word's start, or the
+            # token's head would show
+            while start and line[start - 1].isalnum():
+                start -= 1
+            end = m.end() if start == m.start() else start
+            out.append(line[:end].rstrip() + " <redacted>" if end else "<redacted>")
+            hit = True
         else:
             out.append(line)
+        redacted += hit
     return "\n".join(out), redacted
 
 
