@@ -15,6 +15,8 @@ put.
 ### Changed
 - The MCP `alerts` tool's history is now a window: with `history`, it returns the events from the last 24 hours, at most 50, newest first. Set `since_hours` (up to 2,160, the 90 days the history keeps) and `limit` (up to 200) to widen it. `history_truncated` says when the window held more events than the limit. Before, it returned the newest 200 events whatever their age, which could reach back weeks and crowd the assistant's context. The **Alerts** → **History** tab is unchanged. (#155)
 
+- The demo network's firewall config is now about 40 lines, long enough that the MCP `config_diff` tool shows its one change instead of withholding it as a small file. Its fictional admin password hash shows the scrubber at work on **Configs**. (#155)
+
 ### Fixed
 - The MCP `alerts` tool no longer returns the error a failed snapshot or a failing alert transport recorded. A snapshot that couldn't be delivered recorded the delivery directory's path, the value of `PATCHBAY_SNAPSHOT_DELIVER_DIR`, and a transport's error can quote what its receiver answered, so either could reach the assistant. The tool's text now ends before the error and points to the **Alerts** page, which still shows it. (#155)
 - The MCP `find` tool no longer presents a MAC-table entry on a down port as a live sighting. A switch keeps listing a powered-off host's MACs on its port until its own aging timer drops them, and `find` listed those entries like any other. Each `mac_table` row now carries `residue`: `port_down` for an entry on a down port, `mirror_port` for one on a mirror (SPAN) destination, and null for a live entry, with a note that explains the flag. The rule is the one endpoint placement already uses to ignore those entries. (#155)

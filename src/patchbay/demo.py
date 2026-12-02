@@ -299,13 +299,53 @@ def seed(conn: sqlite3.Connection, *, rnd: random.Random | None = None) -> str:
 
     # firewall config history (#23): a baseline and one change two hours
     # ago, so /configs has a diff and the config-changed rule has an event
-    base = ("<opnsense>\n  <system><hostname>fw1</hostname></system>\n"
-            "  <filter>\n    <rule><descr>lan to any</descr></rule>\n")
-    for age, body, msg in (
-            (3 * 86400, base, "demo: initial capture"),
-            (2 * 3600, base + "    <rule><descr>wan to vm-web1:443</descr></rule>\n",
+    # long enough that the MCP config_diff tool shows the change rather
+    # than withholding a small file
+    head = """<opnsense>
+  <system>
+    <hostname>fw1</hostname>
+    <domain>example.net</domain>
+    <timezone>Etc/UTC</timezone>
+    <dnsserver>192.0.2.53</dnsserver>
+    <user>
+      <name>admin</name>
+      <password>$2y$10$demoDemoDemoDemoDemoDeuQ1fictionalHashValue0000000</password>
+    </user>
+  </system>
+  <interfaces>
+    <wan><if>vmx0</if><ipaddr>100.64.10.2</ipaddr><subnet>30</subnet></wan>
+    <lan><if>vmx1</if><ipaddr>198.51.100.1</ipaddr><subnet>24</subnet></lan>
+    <opt1><descr>iot</descr><if>vmx2</if><ipaddr>192.0.2.1</ipaddr><subnet>24</subnet></opt1>
+    <opt2><descr>guest</descr><if>vmx3</if><ipaddr>203.0.113.1</ipaddr><subnet>24</subnet></opt2>
+  </interfaces>
+  <gateways>
+    <gateway_item><name>WAN_GW</name><gateway>100.64.10.1</gateway></gateway_item>
+  </gateways>
+  <filter>
+    <rule><descr>lan to any</descr><interface>lan</interface></rule>
+    <rule><descr>iot to dns only</descr><interface>opt1</interface></rule>
+"""
+    tail = """    <rule><descr>guest to wan only</descr><interface>opt2</interface></rule>
+    <rule><descr>block iot to lan</descr><interface>opt1</interface></rule>
+  </filter>
+  <nat>
+    <outbound><mode>automatic</mode></outbound>
+  </nat>
+  <dnsmasq>
+    <enable>1</enable>
+    <domain>example.net</domain>
+  </dnsmasq>
+  <syslog>
+    <remote>198.51.100.20</remote>
+  </syslog>
+</opnsense>
+"""
+    for age, middle, msg in (
+            (3 * 86400, "", "demo: initial capture"),
+            (2 * 3600, "    <rule><descr>wan to vm-web1:443</descr>"
+                       "<interface>wan</interface></rule>\n",
              "demo: publish vm-web1 on 443")):
-        text = body + "  </filter>\n</opnsense>\n"
+        text = head + middle + tail
         conn.execute(
             "INSERT INTO config_revisions (device, fetched_at, sha, message, "
             "author, text) VALUES ('fw1', ?, ?, ?, 'demo', ?)",

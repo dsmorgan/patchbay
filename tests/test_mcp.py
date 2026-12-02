@@ -1186,10 +1186,10 @@ def test_config_diff_is_the_pages_diff_scrubbed(diffs_client, demo_db):
         assert ln in page, ln
     assert "+    <rule><descr>wan to vm-web1:443</descr></rule>" in out["diff"]
     assert out["diff_line_count"] == len(out["diff"]) == 2 + 1 + 6 + 2
-    # the demo firewall's 7-line config is too short to show any of
-    small = _call(diffs_client, "config_diff", {"device": "fw1", "revision": "2"})
-    assert small["withheld"] == "small" and small["diff"] == []
-    assert (small["lines_added"], small["lines_removed"]) == (1, 0)
+    # the demo firewall's config is long enough to show its one change
+    demo = _call(diffs_client, "config_diff", {"device": "fw1", "revision": "2"})
+    assert demo["withheld"] is None and (demo["lines_added"], demo["lines_removed"]) == (1, 0)
+    assert sum(ln.startswith("+    <rule><descr>wan to vm-web1:443") for ln in demo["diff"]) == 1
     gone = _call(diffs_client, "config_diff", {"device": "fw1", "revision": "99"})
     assert gone["device_found"] and not gone["found"] and gone["diff"] == []
     nobody = _call(diffs_client, "config_diff", {"device": "core1", "revision": "2"})
