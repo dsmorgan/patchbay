@@ -77,6 +77,7 @@ def test_opnsense_privileges_never_name_an_admin_equivalent_grant():
     names = {p.name for p in PRIVILEGES}
     assert not names & {"System: Firmware", "All pages",
                         "System: Configuration: Backups",
+                        "Diagnostics: Backup / Restore",
                         "Interfaces: Assign network ports"}
 
 

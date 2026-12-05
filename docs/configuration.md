@@ -451,20 +451,28 @@ list for the page the logged endpoint path suggests.
   or reverting a config backup, while patchbay's reads keep working. Grant
   it: **System: Gateways** also lets the key edit gateway settings, and
   **Diagnostics: Configuration History** also lets it revert and delete
-  backups. The flag doesn't cover every action, such as applying a
-  service's settings, so still guard the key as you would an admin
-  password.
+  backups.
+
+  The flag blocks only config saves. These privileges also unlock actions
+  that change nothing in the config, and the flag doesn't stop them:
+  **Status: Interfaces** can reload an interface, which can drop the WAN;
+  **Status: OpenVPN** can kill sessions and start, stop, or restart
+  OpenVPN; **Status: IPsec** can connect and disconnect tunnels; and
+  **VPN: WireGuard: Status** and **System: Gateways** can reapply their
+  service's settings. OPNsense has no narrower privilege for these reads,
+  so guard the key as you would an admin password.
 
 Don't grant these privileges. Earlier patchbay docs and poll notes named
 the last two; if you granted them, remove them.
 
 - **System: Firmware**. It's the only privilege that unlocks the firmware
-  version read, but OPNsense marks it unrestricted: it can install and
-  upgrade packages. Without it, patchbay doesn't read the version and logs
-  nothing: the firewall shows no OS version, and a version read earlier is
-  cleared.
-- **All pages**, which OPNsense also marks unrestricted.
-- **System: Configuration: Backups**. OPNsense marks it unrestricted, and it
+  version read, but it can install and upgrade packages, and OPNsense 26.7
+  marks it unrestricted. Without it, patchbay doesn't read the version and
+  logs nothing: the firewall shows no OS version, and a version read
+  earlier is cleared.
+- **All pages**, which unlocks everything.
+- **System: Configuration: Backups**, which OPNsense 26.1 names
+  **Diagnostics: Backup / Restore**. It can restore a whole config, and it
   covers only the legacy backup page, not the API that config history
   reads.
 - **Interfaces: Assign network ports**. It can reassign the firewall's

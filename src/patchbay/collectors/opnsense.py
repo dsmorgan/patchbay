@@ -129,11 +129,12 @@ class Privilege(NamedTuple):
 # when the docs table and this list disagree (render it with
 # privilege_table()). Names are copied exactly from the ACL.xml files of
 # OPNsense core 26.1 and 26.7 and of the os-isc-dhcp plugin; each prefix
-# sits under one of that privilege's URL patterns. Re-check them against
+# sits under one of that privilege's URL patterns on those releases, except
+# getArp, which is the pattern on 25.1 and earlier. Re-check them against
 # upstream after a major OPNsense upgrade: ACL names have moved before.
-# Never list a privilege that upstream marks <authority>unrestricted</...>,
-# such as "System: Firmware" or "System: Configuration: Backups": those
-# are admin-equivalent.
+# Never list an admin-equivalent privilege, such as one 26.7 marks
+# <authority>unrestricted</authority>: "System: Firmware", "All pages", or
+# "System: Configuration: Backups" ("Diagnostics: Backup / Restore" on 26.1).
 PRIVILEGES: tuple[Privilege, ...] = (
     Privilege("Status: Interfaces", "Required",
               ("interfaces/overview/",),
