@@ -273,10 +273,11 @@ counts. `config_diff` answers that Oxidized was too slow.
 
 The **Configs** pages show Oxidized config text and diffs through the same
 scrubber as `config_diff`, so a secret that Oxidized's own filters miss
-shows as `<redacted>`. Each page says how many values it redacted, and a
-diff compares the scrubbed texts: a secret whose value alone changed
-leaves no diff line. Firewall revisions that patchbay stores are redacted
-when the collector captures them.
+shows redacted. When the scrubber redacts anything, the page says how
+many lines or elements it redacted. A diff compares the scrubbed texts: a
+secret whose value alone changed leaves no diff line, and the page reads
+"No differences outside redacted values." Firewall revisions that
+patchbay stores are redacted when the collector captures them.
 
 ### Snapshots
 

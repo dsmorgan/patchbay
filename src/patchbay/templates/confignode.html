@@ -78,6 +78,8 @@ Oxidized gave no answer.</p>
 {% if diff_lines %}
 <pre class="cfg">{% for cls, ln in diff_lines %}<span class="dl-{{ cls }}">{{ ln }}</span>
 {% endfor %}</pre>
+{% elif redacted or redacted_prev %}
+<p class="muted">No differences outside redacted values.</p>
 {% else %}
 <p class="muted">No differences between these two versions.</p>
 {% endif %}
