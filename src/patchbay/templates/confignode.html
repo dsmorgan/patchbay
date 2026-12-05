@@ -67,8 +67,14 @@ Oxidized gave no answer.</p>
 <p class="muted">No versions recorded yet for this node.</p>
 {% endif %}
 
+{% macro redactions(n) %}{{ n }} redaction{{ "" if n == 1 else "s" }}{% endmacro %}
 {% if diff_lines is not none %}
 <h2 id="cfg">Diff <span class="mono" style="text-transform: none">{{ prev[:10] }} → {{ want[:10] }}</span></h2>
+{% if redacted or redacted_prev %}
+<p class="muted">Secrets redacted before diffing: {{ redactions(redacted_prev) }} in
+<span class="mono">{{ prev[:10] }}</span>, {{ redactions(redacted) }} in
+<span class="mono">{{ want[:10] }}</span>.</p>
+{% endif %}
 {% if diff_lines %}
 <pre class="cfg">{% for cls, ln in diff_lines %}<span class="dl-{{ cls }}">{{ ln }}</span>
 {% endfor %}</pre>
@@ -77,6 +83,9 @@ Oxidized gave no answer.</p>
 {% endif %}
 {% elif text is not none %}
 <h2 id="cfg">{{ "Running config (live fetch)" if want == "current" else "Config @ " + want[:10] }}</h2>
+{% if redacted %}
+<p class="muted">Secrets redacted: {{ redactions(redacted) }}.</p>
+{% endif %}
 <pre class="cfg">{{ text }}</pre>
 {% endif %}
 

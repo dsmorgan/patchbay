@@ -8,7 +8,9 @@ stored here. Both merge into one /configs timeline.
 
 The pages and the MCP config tools (ADR-0004) read both through the
 functions here, so the two can't disagree about which revisions exist or
-which one a change came from. Nothing here writes: callers that may
+which one a change came from. Oxidized text reaches the pages through
+`scrub_config`, the scrubber the MCP tools and snapshots use: patchbay's
+own history was redacted at capture. Nothing here writes: callers that may
 migrate the database (`db.init`) do so before calling in. An Oxidized
 call takes a `connect(settings)` that returns an `httpx.Client`, so the
 web module keeps the seam its tests patch.
@@ -24,6 +26,8 @@ from datetime import datetime, timezone
 from urllib.parse import quote
 
 import httpx
+
+from .snapshot import scrub_config
 
 # cross-device "what changed" timeline: entries across every node, per node,
 # and a wall-clock budget so one slow oxidized instance can't hang the page
@@ -412,6 +416,38 @@ def forget_ox_names() -> None:
     _ox_names.clear()
 
 
+# Oxidized revision text, scrubbed, kept briefly per (OXIDIZED_URL, node,
+# oid) so paging through a node's versions with a view or diff open doesn't
+# refetch and rescrub it on every click. A revision's text never changes
+# under its oid; the bound keeps a long session's memory flat.
+OX_TEXTS_TTL = 60.0
+OX_TEXTS_MAX = 16
+_ox_texts: dict[tuple[str, str, str], tuple[float, str, int]] = {}
+
+
+def ox_scrubbed_text(settings, client: httpx.Client, node: str,
+                     v: dict) -> tuple[str, int]:
+    """(text, redactions): version `v` of `node` (an `ox_version_row`)
+    through `scrub_config`. Oxidized's own filters miss secret formats the
+    scrubber knows, so no Oxidized text reaches a page without it."""
+    key = (settings.oxidized_url, node, v["oid"])
+    now = time.monotonic()
+    hit = _ox_texts.get(key)
+    if hit is not None and now - hit[0] < OX_TEXTS_TTL:
+        return hit[1], hit[2]
+    text, redacted = scrub_config(ox_version_text(client, node, v, v["num"]))
+    _ox_texts.pop(key, None)            # re-insert: oldest first, for eviction
+    _ox_texts[key] = (now, text, redacted)
+    while len(_ox_texts) > OX_TEXTS_MAX:
+        del _ox_texts[next(iter(_ox_texts))]
+    return text, redacted
+
+
+def forget_ox_texts() -> None:
+    """Drop the cached revision texts, so each test starts from none."""
+    _ox_texts.clear()
+
+
 def ox_lists(settings, node: str,
              connect: Callable[..., httpx.Client] = ox_client) -> bool | None:
     """Whether Oxidized's node list names `node`: True, False, or None when
@@ -432,7 +468,9 @@ def oxidized_node(settings, node: str, want: str | None, prev: str | None,
                   connect: Callable[..., httpx.Client] = ox_client,
                   timeout: httpx.Timeout | None = None) -> dict:
     """/configs/{node} for an Oxidized node: {versions, text, diff_lines,
-    error, listed}. Raises UnknownNode when Oxidized doesn't list it: the
+    redacted, redacted_prev, error, listed}. Text and diffs are scrubbed
+    (`redacted` counts the redactions in the version shown, and
+    `redacted_prev` in the one a diff compares it with). Raises UnknownNode when Oxidized doesn't list it: the
     path segment never reaches their API unvalidated. A node the cached
     list names skips the node list; one it doesn't refetches it, so a node
     enrolled a moment ago opens. Any other failure is `error`, with the
@@ -440,6 +478,7 @@ def oxidized_node(settings, node: str, want: str | None, prev: str | None,
     before that. `timeout` replaces the client's own."""
     versions: list[dict] = []
     text, diff, error, listed = None, None, None, False
+    redacted = redacted_prev = None
     try:
         with connect(settings) as client:
             if timeout is not None:
@@ -457,17 +496,22 @@ def oxidized_node(settings, node: str, want: str | None, prev: str | None,
             if want == "current":
                 r = client.get(f"/node/fetch/{node}")
                 r.raise_for_status()
-                text = r.text
+                # the live config has no oid to cache it under
+                text, redacted = scrub_config(r.text)
             elif want and want in by_oid:
-                new = ox_version_text(client, node, by_oid[want], by_oid[want]["num"])
+                new, n_new = ox_scrubbed_text(settings, client, node, by_oid[want])
                 if prev and prev in by_oid:
-                    old = ox_version_text(client, node, by_oid[prev], by_oid[prev]["num"])
+                    # diff the scrubbed texts: a secret whose value alone
+                    # changed leaves no line, and a new one shows redacted
+                    old, n_old = ox_scrubbed_text(settings, client, node, by_oid[prev])
                     diff = diff_lines(old, new, prev[:10], want[:10])
+                    redacted, redacted_prev = n_new, n_old
                 else:
-                    text = new
+                    text, redacted = new, n_new
     except UnknownNode:
         raise
     except Exception as exc:
         error = exc
-    return {"versions": versions, "text": text, "diff_lines": diff, "error": error,
+    return {"versions": versions, "text": text, "diff_lines": diff,
+            "redacted": redacted, "redacted_prev": redacted_prev, "error": error,
             "listed": listed}

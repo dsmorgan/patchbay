@@ -24,13 +24,16 @@ def conn():
 
 
 @pytest.fixture(autouse=True)
-def _forget_oxidized_names():
-    """Oxidized's node names are cached per URL for a minute, and tests
-    share one fake URL: no test may answer from another's node list."""
+def _forget_oxidized_caches():
+    """Oxidized's node names and scrubbed revision texts are cached per URL
+    for a minute, and tests share one fake URL: no test may answer from
+    another's node list or text."""
     from patchbay import config_view
     config_view.forget_ox_names()
+    config_view.forget_ox_texts()
     yield
     config_view.forget_ox_names()
+    config_view.forget_ox_texts()
 
 
 @pytest.fixture()
