@@ -79,6 +79,46 @@ def test_no_comment_sits_between_the_last_column_and_its_comma(how, table):
     before = sql[:defs[-1].start(1)]
     comma = before.rfind(",")
     gap = before[before.rfind("\n", 0, comma) + 1:]
-    assert "--" not in gap, (
+    assert "--" not in gap and "/*" not in gap, (
         f"{table}: move the comment on the column before {last} above that "
         f"column (#159):\n{gap}")
+
+
+# alert_rules as databases created from 0.23.0 until #159 still store it
+OLD_ALERT_RULES = """CREATE TABLE alert_rules (
+    name TEXT PRIMARY KEY,     -- catalog rule id (alerting.RULES)
+    enabled INTEGER NOT NULL DEFAULT 1,
+    severity TEXT,             -- override; NULL = what the rule says per item
+    params TEXT NOT NULL DEFAULT '{}',  -- JSON: `for`, `remind`, rule knobs
+    route TEXT,                -- NULL = the site's default route; 'none' =
+                               -- attention list only, never dispatched
+    enabled_at REAL            -- when last switched on; NULL = always on.
+);"""
+
+
+def test_old_schema_text_needs_a_table_rebuild_to_drop_a_column():
+    """An existing database keeps the schema text it was created with, so a
+    migration that drops a column must rebuild the table (db.py, above
+    SCHEMA): DROP COLUMN fails on the old alert_rules text."""
+    c = sqlite3.connect(":memory:")
+    c.execute(OLD_ALERT_RULES)
+    c.execute("INSERT INTO alert_rules (name, route, enabled_at) "
+              "VALUES ('link-down', 'none', 1.0)")
+    with pytest.raises(sqlite3.OperationalError, match="incomplete input"):
+        c.execute("ALTER TABLE alert_rules DROP COLUMN enabled_at")
+
+    c.executescript("""
+        BEGIN;
+        CREATE TABLE alert_rules_new (name TEXT PRIMARY KEY,
+            enabled INTEGER NOT NULL DEFAULT 1, severity TEXT,
+            params TEXT NOT NULL DEFAULT '{}', route TEXT);
+        INSERT INTO alert_rules_new SELECT name, enabled, severity, params, route
+            FROM alert_rules;
+        DROP TABLE alert_rules;
+        ALTER TABLE alert_rules_new RENAME TO alert_rules;
+        COMMIT;
+    """)
+    assert [r[1] for r in c.execute("PRAGMA table_info(alert_rules)")] == [
+        "name", "enabled", "severity", "params", "route"]
+    assert c.execute("SELECT name, route FROM alert_rules").fetchall() == [
+        ("link-down", "none")]
