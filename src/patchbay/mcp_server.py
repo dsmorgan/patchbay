@@ -774,7 +774,8 @@ class Drift(BaseModel):
     have_ipam: bool = Field(description="False until an IPAM poll stored "
                             "addresses; every list is then empty")
     in_sync: int = Field(description="Live addresses whose IPAM record "
-                         "agrees, including addresses an up device holds")
+                         "agrees, plus documented addresses an up device "
+                         "holds, whose hostname and MAC aren't compared")
     counts: DriftCounts = Field(description="Each list's full length")
     conflicts: list[Conflict] = Field(
         description="IPAM and the network disagree about an address's "
