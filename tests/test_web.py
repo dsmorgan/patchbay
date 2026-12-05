@@ -1832,7 +1832,14 @@ def test_routed_page_renders_graph(clean_env, tmp_path, client):
     pdb.save_raw(c, source="opnsense", endpoint="arp", payload=[])
     c.commit(); c.close()
     assert "last polled" in client.get("/routed").text
-    assert "lab 24" in r.text or "lab" in r.text   # the seeded VLAN reaches the page
+    # the seeded VLAN reaches the page's graph as a rail, and the firewall
+    # as a router; page text alone can't show it ("lab" is in "labels")
+    import json
+    i = r.text.index("const rg = ") + len("const rg = ")
+    rg, _ = json.JSONDecoder().raw_decode(r.text, i)
+    assert [(x["vid"], x["name"], x["subnets"]) for x in rg["rails"]] == [
+        (24, "lab", ["192.0.2.0/24"])]
+    assert [x["name"] for x in rg["routers"]] == ["fw1"]
     # empty DB stays a page, not a crash; every state param is accepted
     r2 = client.get("/routed?hosts=0&groups=0&focus=v24&view=evidence&axis=v")
     assert r2.status_code == 200
