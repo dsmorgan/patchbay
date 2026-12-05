@@ -99,13 +99,19 @@ OLD_ALERT_RULES = """CREATE TABLE alert_rules (
 def test_old_schema_text_needs_a_table_rebuild_to_drop_a_column():
     """An existing database keeps the schema text it was created with, so a
     migration that drops a column must rebuild the table (db.py, above
-    SCHEMA): DROP COLUMN fails on the old alert_rules text."""
+    SCHEMA). DROP COLUMN on the old alert_rules text fails with SQLite
+    3.50.4 and works with older releases; the rebuild works with both."""
     c = sqlite3.connect(":memory:")
     c.execute(OLD_ALERT_RULES)
     c.execute("INSERT INTO alert_rules (name, route, enabled_at) "
               "VALUES ('link-down', 'none', 1.0)")
-    with pytest.raises(sqlite3.OperationalError, match="incomplete input"):
-        c.execute("ALTER TABLE alert_rules DROP COLUMN enabled_at")
+    copy = sqlite3.connect(":memory:")
+    c.backup(copy)
+    try:
+        copy.execute("ALTER TABLE alert_rules DROP COLUMN enabled_at")
+    except sqlite3.OperationalError as e:
+        assert "incomplete input" in str(e)
+    copy.close()
 
     c.executescript("""
         BEGIN;
