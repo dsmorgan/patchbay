@@ -49,6 +49,9 @@ locally administered MACs (`02:...`), as `demo.py` does.
   `clean_env` fixture. Every normalizer bug family has a regression test —
   add one when fixing anything there. The `scrub_config` linearity tests
   time themselves and can fail on a loaded machine.
+  A test still running after 120 s dumps every thread's stack
+  (`faulthandler_timeout` in `pyproject.toml`); read the dump to find a hang.
+  CI stops the job at 15 minutes.
 - **In a git worktree, test the worktree's code explicitly.** A worktree has
   no `.venv` of its own, and the main checkout's editable install points at the main
   checkout's `src/`, so plain `pytest` silently tests the wrong code. Run
