@@ -63,7 +63,13 @@ Set this whenever `PATCHBAY_AUTH=none`. Without it, a web page you visit can
 point its own hostname at patchbay's address (DNS rebinding) and use the UI
 from your browser as if it were you; `/ops` shows a warning in that case.
 List every name you reach patchbay by, for example
-`PATCHBAY_ALLOWED_HOSTS=patchbay.example.net,192.0.2.10:8080`.
+`PATCHBAY_ALLOWED_HOSTS=patchbay.example.net,192.0.2.10:8113`.
+
+An entry's port must be the one your browser or client connects to, not
+the one patchbay listens on. The example compose files publish the
+container's port 8080 on host port 8113, so list `:8113`. When you run
+`patchbay web` from a checkout, it listens on port 8080 by default, so list
+`:8080`. To match any port, leave the port off.
 
 patchbay checks the `Host` header and every `X-Forwarded-Host` value. Behind
 a reverse proxy that passes the original `Host` through (Caddy and Traefik
@@ -160,10 +166,14 @@ gets `401`. The token replaces the session cookie on `/mcp` in every
 and the token never opens a page. `PATCHBAY_ALLOWED_HOSTS` and the
 cross-origin check still apply, so list the name your assistant uses.
 
+The examples below use port 8113, the host port the example compose files
+publish. If you run `patchbay web` from a checkout, use its port instead:
+8080 by default.
+
 To add patchbay to Claude Code:
 
 ```sh
-claude mcp add --transport http patchbay http://patchbay.example.net:8080/mcp \
+claude mcp add --transport http patchbay http://patchbay.example.net:8113/mcp \
   --header "Authorization: Bearer <token>"
 ```
 
@@ -175,7 +185,7 @@ this:
   "mcpServers": {
     "patchbay": {
       "type": "http",
-      "url": "http://patchbay.example.net:8080/mcp",
+      "url": "http://patchbay.example.net:8113/mcp",
       "headers": {"Authorization": "Bearer <token>"}
     }
   }
