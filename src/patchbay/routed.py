@@ -15,7 +15,7 @@ import sqlite3
 from typing import Any
 
 from . import db
-from .attention import DEVICE_STALE_S, wan_networks
+from .attention import DEVICE_STALE_S, default_routes, wan_networks
 from .normalize import canonical_name
 
 # rails are keyed by VLAN id where one is known ("v20"), else by the subnet
@@ -255,16 +255,7 @@ def build_routed_graph(conn: sqlite3.Connection, settings) -> dict:
     # default routes + WAN health: one default per router that holds one
     # (a multi-egress site has two clouds); `default` stays the first for
     # the single-router reading
-    defaults: list[dict] = []
-    for r in conn.execute(
-            "SELECT device, gateway, interface, flags FROM routes WHERE "
-            "destination IN ('0.0.0.0/0', '::/0') ORDER BY device, proto"):
-        if any(f in (r["flags"] or "") for f in ("B", "R")):
-            continue
-        if any(d["device"] == r["device"] for d in defaults):
-            continue
-        defaults.append({"device": r["device"], "gateway": r["gateway"],
-                         "interface": r["interface"], "rail": None})
+    defaults = [{**d, "rail": None} for d in default_routes(conn)]
     default = defaults[0] if defaults else None
     gws = [dict(r) for r in conn.execute(
         "SELECT name, address, status, loss, delay FROM gateways "
@@ -454,12 +445,15 @@ def build_routed_graph(conn: sqlite3.Connection, settings) -> dict:
     # prefix. Added after the router legs, so the router doesn't claim the
     # carrier's network as one it routes, and after the tunnels, so their
     # local/remote split reads only the networks that existed before. A
-    # network another rail already holds stays where it is.
+    # network that overlaps one another rail holds stays off.
     for w in wan_networks(conn):
+        net = _net(w["cidr"])
+        if any(n.version == net.version and n.overlaps(net)
+               for n, _ in rails._nets):
+            continue
         for d in defaults:
             if (d["rail"] and d["device"] == w["device"]
-                    and (d["interface"] or "") == w["interface"]
-                    and rails.rail_of_ip(w["ip"]) is None):
+                    and (d["interface"] or "") == w["interface"]):
                 rails.attach_subnet(d["rail"], w["cidr"], "wan-interface")
 
     # hosts: multi-homed devices draw once; single-homed collapse to a count.
@@ -522,6 +516,11 @@ def build_routed_graph(conn: sqlite3.Connection, settings) -> dict:
     alias_map = dict(conn.execute("SELECT alias, canonical FROM aliases"))
     gw_ips = {r["gateway"].split("/")[0] for r in rails.rails.values()
               if r["gateway"]}
+    # a default route's next hop is the cloud the route leaves through,
+    # never a host on the WAN rail — by ARP or by the switch MAC table
+    next_hops = {str(a) for a in (_addr(d["gateway"].split("%")[0])
+                                  for d in defaults if d["gateway"]) if a}
+    gw_ips |= next_hops
     ap_clients: dict[str, dict[str, list[str]]] = {n: {} for n in ap_names}
     fused: dict[str, dict[str, dict]] = {}
     seen_mac_rails: set[tuple[str, str]] = set()
@@ -603,6 +602,8 @@ def build_routed_graph(conn: sqlite3.Connection, settings) -> dict:
         if mac in mac_owner:
             continue
         if key not in rails.rails or (mac, key) in seen_mac_rails:
+            continue
+        if any(i.split("/")[0] in next_hops for i in mac_ips.get(mac, ())):
             continue
         seen_mac_rails.add((mac, key))
         raw_hn = ep_names.get(mac) or ipam_names.get(mac) or ""

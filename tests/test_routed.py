@@ -199,9 +199,18 @@ def test_wan_rail_takes_its_subnet_from_the_exit_interface(conn):
     """#171: IPAM leaves the carrier's network undocumented, so the WAN
     rail's subnet comes from the address and prefix on the default route's
     exit interface. The firewall doesn't route that network, so it claims
-    no leg on it; the carrier's gateway counts as a host there."""
+    no leg on it. The carrier's gateway, the default route's next hop, is
+    the cloud, not a host, whether ARP or a switch MAC table sees it; a
+    second carrier address still counts as a host."""
     _wan_site(conn, "100.64.12.250/20", "2001:db8:ff::1/128")
     pdb.upsert_endpoint(conn, mac="02:00:00:00:29:02", source="test", ip="100.64.0.1")
+    pdb.upsert_endpoint(conn, mac="02:00:00:00:29:03", source="test", ip="100.64.0.2")
+    sw = dev(conn, "sw1", role="switch")
+    iface(conn, sw, "1/0/24")
+    conn.executemany(
+        "INSERT INTO fdb (device, interface, mac, source, vlan) "
+        "VALUES ('sw1', '1/0/24', ?, 'test', 299)",
+        [("02:00:00:00:29:02",), ("02:00:00:00:29:03",)])
     g = build_routed_graph(conn, _S())
     by = {r["key"]: r for r in g["rails"]}
     wan = by["v299"]
@@ -209,7 +218,7 @@ def test_wan_rail_takes_its_subnet_from_the_exit_interface(conn):
     assert wan["families"] == [4] and "firewall" in wan["evidence"]
     assert not wan["routed"] and wan["routers"] == [] and wan["gateway"] is None
     assert "v299" not in g["routers"][0]["rails"]
-    assert wan["host_names"] == ["100.64.0.1"]
+    assert wan["host_names"] == ["100.64.0.2"] and wan["unnamed"] == 0
 
 
 def test_wan_subnet_needs_a_prefix_and_a_free_network(conn):
@@ -226,6 +235,50 @@ def test_wan_subnet_another_rail_holds_stays_there(conn):
     rails = [r for r in g["rails"] if "100.64.0.0/20" in r["subnets"]]
     assert rails == []
     assert {r["key"]: r for r in g["rails"]}["v299"]["subnets"] == []
+
+
+def test_wan_subnet_skips_a_wide_prefix_holding_internal_networks(conn):
+    """Double NAT: a wide private WAN prefix can hold internal networks,
+    documented in IPAM or on another router interface. It's no carrier
+    network, so neither the routed view nor drift reads it as one."""
+    from patchbay.attention import drift_report, wan_networks
+    _wan_site(conn, "198.18.0.2/15")
+    subnet(conn, "198.19.5.0/24", descr="lab, inside the WAN prefix")
+    assert wan_networks(conn) == []
+    by = {r["key"]: r for r in build_routed_graph(conn, _S())["rails"]}
+    assert by["v299"]["subnets"] == []
+    # an undocumented internal host inside the wide prefix stays external
+    pdb.upsert_endpoint(conn, mac="02:00:00:00:29:04", source="test", ip="198.18.7.7")
+    drift = drift_report(conn, type("S", (), {"ipam_url": None})())
+    assert [e["ip"] for e in drift["external"]] == ["198.18.7.7"]
+    conn.execute("DELETE FROM subnets WHERE cidr = '198.19.5.0/24'")
+    fw = conn.execute("SELECT id FROM devices WHERE name = 'fw1'").fetchone()[0]
+    iface(conn, fw, "lab0", ip="198.19.9.1/24")
+    assert wan_networks(conn) == []
+    # an HA partner's WAN address on the same network doesn't count
+    conn.execute("DELETE FROM interfaces WHERE name = 'lab0'")
+    fw2 = dev(conn, "fw2", role="firewall")
+    iface(conn, fw2, "wan0", ip="198.18.0.3/15")
+    assert [w["cidr"] for w in wan_networks(conn)] == ["198.18.0.0/15"]
+
+
+def test_wan_networks_follow_the_routed_views_one_default(conn):
+    """A router with an IPv4 and an IPv6 default leaving on different
+    interfaces has one way out in the routed view (the first by protocol),
+    and drift's WAN networks are that one's, not both."""
+    from patchbay.attention import wan_networks
+    _wan_site(conn, "100.64.12.250/20")
+    fw = conn.execute("SELECT id FROM devices WHERE name = 'fw1'").fetchone()[0]
+    iface(conn, fw, "wan6", ip6="2001:db8:ff00::2/64")
+    conn.execute("INSERT INTO routes (device, destination, gateway, interface, "
+                 "proto, flags, source) VALUES "
+                 "('fw1', '::/0', '2001:db8:ff00::1', 'wan6', 'ipv6', 'UGS', 'test')")
+    g = build_routed_graph(conn, _S())
+    assert [(d["device"], d["interface"]) for d in g["defaults"]] == [("fw1", "wan0")]
+    assert [(w["interface"], w["cidr"]) for w in wan_networks(conn)] == [
+        ("wan0", "100.64.0.0/20")]
+    by = {r["key"]: r for r in g["rails"]}
+    assert by["v299"]["subnets"] == ["100.64.0.0/20"]
 
 
 def test_wan_rail_falls_back_to_gateway_address(conn):

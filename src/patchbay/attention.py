@@ -204,46 +204,95 @@ def ipam_link(settings, row) -> str | None:
     return None
 
 
+def default_routes(conn: sqlite3.Connection) -> list[dict]:
+    """One default route per router that holds one: {device, gateway,
+    interface}. A discard or reject default (flag B or R) is no way out.
+    With an IPv4 and an IPv6 default, the first by protocol (IPv4) wins.
+    The routed view's clouds and `wan_networks` both read this, so they
+    agree on which way out a router has."""
+    out: list[dict] = []
+    for r in conn.execute(
+            "SELECT device, gateway, interface, flags FROM routes WHERE "
+            "destination IN ('0.0.0.0/0', '::/0') ORDER BY device, proto"):
+        if any(f in (r["flags"] or "") for f in ("B", "R")):
+            continue
+        if any(d["device"] == r["device"] for d in out):
+            continue
+        out.append({"device": r["device"], "gateway": r["gateway"],
+                    "interface": r["interface"]})
+    return out
+
+
+def _iface_networks(ip: str | None, ip6: str | None):
+    """The networks an interface's addresses sit in, as (address, network);
+    an address stored without its prefix gives none."""
+    for addr in (ip, ip6):
+        a, _, prefix = (addr or "").partition("/")
+        if not a or not prefix:
+            continue
+        try:
+            ifc = ipaddress.ip_interface(f"{a.split('%')[0]}/{prefix}")
+        except ValueError:
+            continue
+        yield ifc.ip, ifc.network
+
+
 def wan_networks(conn: sqlite3.Connection) -> list[dict]:
     """The networks the default routes leave on (#171), from the address
-    and prefix on each exit interface: {device, interface, ip, cidr}. IPAM
-    leaves the carrier's network undocumented by design, so the router's
-    own interface config is the only record of it. A host prefix (/32,
-    /128) or a link-local address names no network, and an address
-    stored without its prefix gives none. The routed view draws these
-    subnets on the WAN rail; drift leaves addresses in them off its
-    external list. Discard and reject defaults are skipped, as the routed
-    view skips them."""
-    exits = set()
+    and prefix on each exit interface (`default_routes`): {device,
+    interface, ip, cidr}. IPAM leaves the carrier's network undocumented
+    by design, so the router's own interface config is the only record of
+    it. A host prefix (/32, /128) or a link-local address names no
+    network, and an address stored without its prefix gives none. A
+    network that overlaps a documented subnet, or holds a network on
+    another router interface, is no carrier's network: a wide private WAN
+    prefix behind double NAT can hold internal networks. (An HA partner's
+    WAN interface on the same network doesn't count against it.) The
+    routed view draws these subnets on the WAN rail; drift leaves
+    addresses in them off its external list."""
+    exits = {(d["device"], d["interface"]) for d in default_routes(conn)
+             if d["interface"]}
+    if not exits:
+        return []
+    documented = [n for n in (_net_of(r[0]) for r in conn.execute(
+        "SELECT cidr FROM subnets")) if n is not None]
+    inside = []
+    cands = []
     for r in conn.execute(
-            "SELECT device, interface, flags FROM routes WHERE "
-            "destination IN ('0.0.0.0/0', '::/0') AND interface IS NOT NULL"):
-        if not any(f in (r["flags"] or "") for f in ("B", "R")):
-            exits.add((r["device"], r["interface"]))
-    out = []
-    for r in conn.execute(
-            "SELECT d.name AS dev, i.name AS iface, i.ip, i.ip6 FROM interfaces i "
-            "JOIN devices d ON d.id = i.device_id ORDER BY d.name, i.name"):
-        if (r["dev"], r["iface"]) not in exits:
+            "SELECT d.name AS dev, d.role, i.name AS iface, i.ip, i.ip6 "
+            "FROM interfaces i JOIN devices d ON d.id = i.device_id "
+            "ORDER BY d.name, i.name"):
+        is_exit = (r["dev"], r["iface"]) in exits
+        if not is_exit and r["role"] not in ("firewall", "router"):
             continue
-        for addr in (r["ip"], r["ip6"]):
-            if not addr or "/" not in addr:
+        for ip, net in _iface_networks(r["ip"], r["ip6"]):
+            if net.prefixlen == net.max_prefixlen or ip.is_link_local:
                 continue
-            try:
-                ifc = ipaddress.ip_interface(addr)
-            except ValueError:
-                continue
-            if (ifc.network.prefixlen == ifc.max_prefixlen
-                    or ifc.ip.is_link_local):
-                continue
-            out.append({"device": r["dev"], "interface": r["iface"],
-                        "ip": str(ifc.ip), "cidr": str(ifc.network)})
-    return out
+            if is_exit:
+                cands.append({"device": r["dev"], "interface": r["iface"],
+                              "ip": str(ip), "cidr": str(net)})
+            else:
+                inside.append(net)
+
+    def clear(net) -> bool:
+        return not any(n.version == net.version and n.overlaps(net)
+                       for n in documented) and not any(
+            n.version == net.version and n != net and n.overlaps(net)
+            for n in inside)
+
+    return [w for w in cands if clear(ipaddress.ip_network(w["cidr"]))]
+
+
+def _net_of(cidr: str | None):
+    try:
+        return ipaddress.ip_network(cidr or "", strict=False)
+    except ValueError:
+        return None
 
 
 def router_addresses(conn: sqlite3.Connection) -> set[str]:
     """Every address on a firewall's or router's own interfaces, without
-    its prefix: the WAN address, each VLAN gateway, a tunnel's inner end."""
+    its prefix: the WAN address and each network's gateway address."""
     out = set()
     for r in conn.execute(
             "SELECT i.ip, i.ip6 FROM interfaces i JOIN devices d "
@@ -256,9 +305,11 @@ def router_addresses(conn: sqlite3.Connection) -> set[str]:
 
 
 def _addr_of(value: str | None):
-    """An address from `192.0.2.1` or `192.0.2.1/24`; None when it isn't one."""
+    """An address from `192.0.2.1`, `192.0.2.1/24`, or `fe80::1%em0`;
+    None when it isn't one."""
     try:
-        return ipaddress.ip_address((value or "").split("/")[0])
+        return ipaddress.ip_address(
+            (value or "").split("/")[0].split("%")[0])
     except ValueError:
         return None
 
