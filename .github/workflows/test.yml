@@ -12,9 +12,9 @@ permissions:
 jobs:
   pytest:
     runs-on: ubuntu-latest
-    # the run takes about 3 minutes; this stops a hung test long before
-    # GitHub's 6-hour cap, after pytest's faulthandler_timeout has dumped
-    # its stack (pyproject.toml)
+    # the run takes about 3 minutes; this stops a hang long before GitHub's
+    # 6-hour cap. A test that hangs has already dumped its stack by then
+    # (faulthandler_timeout in pyproject.toml)
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
