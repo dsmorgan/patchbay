@@ -69,8 +69,14 @@ class VsphereCollector:
         import socket
         prev_timeout = socket.getdefaulttimeout()
         socket.setdefaulttimeout(30)
-        si = SmartConnect(host=settings.vsphere_host, user=settings.vsphere_user,
-                          pwd=settings.vsphere_pass, sslContext=ctx)
+        try:
+            # inside the try: a failed connect must restore the timeout too,
+            # or the process (the web server, for /ops/poll) keeps it
+            si = SmartConnect(host=settings.vsphere_host, user=settings.vsphere_user,
+                              pwd=settings.vsphere_pass, sslContext=ctx)
+        except BaseException:
+            socket.setdefaulttimeout(prev_timeout)
+            raise
         try:
             content = si.RetrieveContent()
             dvpg_vlan: dict[str, int] = {}
