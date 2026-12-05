@@ -1670,29 +1670,35 @@ def _placed_on_p3(conn):
     assert tuple(_moved_host(conn))[:2] == ("sw1", "p3")
 
 
-@pytest.mark.parametrize("refreshed", [True, False], ids=["arp", "fdb-only"])
-def test_a_host_moved_onto_a_declared_cable_port_leaves_its_old_port(conn, refreshed):
+@pytest.mark.parametrize("seen", ["arp", "fdb-named", "fdb-bare"])
+def test_a_host_moved_onto_a_declared_cable_port_leaves_its_old_port(conn, seen):
     # The host moves from p3 to p5, where a declared cable runs to a
     # hypervisor. Placement skips the cabled port, so nothing rewrote the
     # row, and ARP kept it fresh: the device page listed the host on p3
     # for good, and the map drew a cable there.
+    #   arp:       ARP sees the host this poll too (the row's source is ARP's)
+    #   fdb-named: ARP saw it once, so the MAC-table row carries its address
+    #   fdb-bare:  only a MAC table ever saw it
     _mover_switch(conn, "sw1", "p3", "p5")
     dev(conn, "hyp1", "vsphere", last_seen=NOW, role="hypervisor", status="up")
     decl = [("sw1", "p5", "hyp1", "vmnic0")]
     _placed_on_p3(conn)
-    if refreshed:
+    if seen != "fdb-bare":
         _arp(conn)
+        normalize(conn)
     conn.execute("DELETE FROM fdb")
     _learn(conn, "sw1", "p5")
-    if refreshed:
+    if seen == "arp":
         _arp(conn)
     normalize(conn, declared_links=decl)
     host = _moved_host(conn)
-    assert (host["device"], host["interface"]) == (None, None)
-    if refreshed:
-        # the address book's facts stay: only the placement goes
-        assert (host["ip"], host["hostname"], host["source"]) == (
-            "192.0.2.40", "desk1", "opnsense")
+    if seen == "fdb-bare":
+        # nothing but the placement to keep: the row goes
+        assert host is None
+        return
+    # the address book's facts stay: only the placement goes
+    assert tuple(host) == (None, None, "192.0.2.40", "desk1",
+                           "opnsense" if seen == "arp" else "fdb")
     # and it stays withdrawn: the next pass finds nothing to place
     normalize(conn, declared_links=decl)
     assert tuple(_moved_host(conn))[:2] == (None, None)
