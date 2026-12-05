@@ -554,3 +554,11 @@ routed to a disabled transport.
 transport *t* is not routed to *t*, and does not hold *t*'s Kuma monitor
 down, which had kept a recovered monitor down for one more poll.
 
+## Amendment (2026-12-05): catalog corrections, issue #186
+
+Two rows of the v1 catalog describe behavior the code doesn't have.
+**Stale source** has no `minutes` parameter: its window is fixed at 15
+minutes, the same as the top bar's. **Gateway degraded** fires critical
+only when the firewall reports a gateway `down` or `offline`. Any other
+status, such as unknown or pending, raises nothing; the loss threshold
+and the stale-source rule cover a gateway with no data.
