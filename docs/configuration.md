@@ -443,6 +443,10 @@ list for the page the logged endpoint path suggests.
 Don't grant these privileges. Earlier patchbay docs and poll notes named
 the last two; if you granted them, remove them.
 
+- **System: Firmware**. It's the only privilege that unlocks the firmware
+  version read, but OPNsense marks it unrestricted: it can install and
+  upgrade packages. Without it, patchbay skips the version, so the firewall
+  shows no OS version, and logs nothing.
 - **All pages**, which OPNsense also marks unrestricted.
 - **System: Configuration: Backups**. OPNsense marks it unrestricted, and it
   covers only the legacy backup page, not the API that config history

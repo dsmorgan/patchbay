@@ -166,6 +166,11 @@ PRIVILEGES: tuple[Privilege, ...] = (
               "Nothing: refuses config changes made with this key"),
 )
 
+# the firmware read feeds only the version string, and the one privilege
+# that unlocks it ("System: Firmware") is unrestricted, so a 403 there is
+# expected on a least-privilege key and costs only the version
+FIRMWARE_PATH = "core/firmware/info"
+
 # path prefix → hint, so a 403 note names the exact thing to tick under
 # System → Access instead of "the matching page privilege"
 PRIV_HINT = {path: f"grant '{p.name}'" for p in PRIVILEGES for path in p.paths}
@@ -221,10 +226,12 @@ class OpnsenseCollector:
         refused: dict[str, list[str]] = {}
         key = ""
 
-        def get(path: str, optional: bool = False) -> Any | None:
+        def get(path: str, optional: bool = False,
+                quiet_403: bool = False) -> Any | None:
             r = client.get(f"{base}/{path}", auth=auth)
             if r.status_code == 403:
-                refused.setdefault(key, []).append(_forbidden_note(path))
+                if not quiet_403:
+                    refused.setdefault(key, []).append(_forbidden_note(path))
                 return None
             if optional and r.status_code in (400, 404):
                 # an endpoint this OPNsense doesn't have (older release,
@@ -248,7 +255,8 @@ class OpnsenseCollector:
         got: dict[str, Any] = {}
         with httpx.Client(verify=settings.tls_verify, timeout=20) as client:
             for key, fetch in (
-                ("fw", lambda: get("core/firmware/info")),
+                ("fw", lambda: get(FIRMWARE_PATH, optional=True,
+                                   quiet_403=True)),
                 ("ifaces", lambda: get("interfaces/overview/export")),
                 ("gws", lambda: get("routes/gateway/status")),
                 ("wg", lambda: get("wireguard/service/show", optional=True)),
