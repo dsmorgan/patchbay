@@ -121,7 +121,13 @@ class DeviceHit(BaseModel):
     name: str
     role: str | None
     status: str | None
-    mgmt_ip: str | None
+    mgmt_ip: str | None = Field(description="The management address, "
+                                "always an IP address; null when patchbay "
+                                "knows the device only by name")
+    mgmt_host: str | None = Field(description="The hostname a collector is "
+                                  "configured to reach the device by (a "
+                                  "firewall API host), when that is a name "
+                                  "rather than an address")
     parent: str | None = Field(description="The hypervisor a guest runs on")
     vendor: str | None
     model: str | None
@@ -419,7 +425,13 @@ class Port(BaseModel):
 class Guest(BaseModel):
     name: str
     status: str | None
-    mgmt_ip: str | None
+    mgmt_ip: str | None = Field(description="The management address, "
+                                "always an IP address; null when patchbay "
+                                "knows the device only by name")
+    mgmt_host: str | None = Field(description="The hostname a collector is "
+                                  "configured to reach the device by (a "
+                                  "firewall API host), when that is a name "
+                                  "rather than an address")
     os: str | None
     last_seen: str | None
 
@@ -444,7 +456,13 @@ class DeviceInfo(BaseModel):
     last_seen_age_minutes: float | None
     stale: bool = Field(description="No source has refreshed it for 2 hours: "
                         "the overview counts it as stale, whatever its status")
-    mgmt_ip: str | None
+    mgmt_ip: str | None = Field(description="The management address, "
+                                "always an IP address; null when patchbay "
+                                "knows the device only by name")
+    mgmt_host: str | None = Field(description="The hostname a collector is "
+                                  "configured to reach the device by (a "
+                                  "firewall API host), when that is a name "
+                                  "rather than an address")
     parent: str | None = Field(description="The hypervisor a guest runs on")
     vendor: str | None
     model: str | None
@@ -480,7 +498,9 @@ class DeviceDetail(BaseModel):
         description="Idle logical ports left out, by kind; show_all lists them")
     ports: list[Port] = Field(description="Ports in the page's order; kernel "
                               "(vmk) ports last")
-    links: list[Cable] = Field(description="Every cable at the device")
+    links: list[Cable] = Field(description="Every cable at the device, and "
+                               "the map's virtualized edge between a firewall "
+                               "or router VM and its hypervisor")
     tunnels: list[Tunnel]
     guests: list[Guest] = Field(description="VMs on a hypervisor, down ones last")
     endpoints_other: list[OtherEndpoint] = Field(
@@ -494,6 +514,11 @@ def _endpoint(e) -> dict:
     return {"mac": e["mac"], "ip": e["ip"], "hostname": e["hostname"],
             "vlan": e["vlan"], "source": e["source"],
             "last_seen": iso_utc(e["last_seen"])}
+
+
+def _mgmt(stored: str | None) -> dict:
+    mgmt_ip, mgmt_host = find_mod.split_mgmt(stored)
+    return {"mgmt_ip": mgmt_ip, "mgmt_host": mgmt_host}
 
 
 def _cable(link, name: str) -> Cable:
@@ -554,7 +579,7 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
         last_seen_age_minutes=(None if d["last_seen"] is None
                                else round((db.now() - d["last_seen"]) / 60, 1)),
         stale=(d["last_seen"] or 0) < db.now() - attention.DEVICE_STALE_S,
-        mgmt_ip=d["mgmt_ip"], parent=d["parent"], vendor=d["vendor"],
+        **_mgmt(d["mgmt_ip"]), parent=d["parent"], vendor=d["vendor"],
         model=d["model"], os=d["os"], serial=_col(d, "serial"),
         temperature_c=_col(d, "temperature") if up else None,
         cpus=_col(d, "cpus"), mem_bytes=_col(d, "mem_bytes"), source=d["source"])
@@ -598,7 +623,7 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
         interface=t["interface"], last_handshake=iso_utc(t["last_handshake"]),
         detail=t["detail"]) for t in _cap(page["tunnels"], find_mod.FIND_LIMIT, out)]
     out["guests"] = [Guest(
-        name=g["name"], status=g["status"], mgmt_ip=g["mgmt_ip"], os=g["os"],
+        name=g["name"], status=g["status"], **_mgmt(g["mgmt_ip"]), os=g["os"],
         last_seen=iso_utc(g["last_seen"]))
         for g in _cap(page["children"], find_mod.FIND_LIMIT, out)]
     out["endpoints_other"] = [

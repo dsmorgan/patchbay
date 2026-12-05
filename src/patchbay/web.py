@@ -912,7 +912,7 @@ def cable_retire(f: dict[str, str] = Depends(_form)):
     return RedirectResponse("/alerts", status_code=303)
 
 
-TOPO_ROLES = ("firewall", "router", "switch", "hypervisor", "ap", "unmanaged-switch")
+TOPO_ROLES = device_view.TOPO_ROLES
 RANK = {"cloud": -1, "tunnel": -1, "firewall": 0, "router": 0, "switch": 1,
         "hypervisor": 2, "ap": 2, "unmanaged-switch": 2, "host": 2}
 
@@ -957,11 +957,7 @@ def build_topology_graph(conn: sqlite3.Connection, settings) -> dict:
     raw_edges = [dict(r) for r in conn.execute("SELECT * FROM links").fetchall()
                  if r["a_device"] in names and r["b_device"] in names]
     # firewalls virtualized on a hypervisor hang off it (e.g. fw1 on vmhost2)
-    for d in devs:
-        if d["parent"] in names:
-            raw_edges.append({"a_device": d["name"], "a_interface": "vm",
-                              "b_device": d["parent"], "b_interface": "",
-                              "source": "virtualized"})
+    raw_edges.extend(device_view.virtualized_links(conn))
 
     import json
     import re as _re
