@@ -67,14 +67,15 @@ def split_mgmt(stored: str | None) -> tuple[str | None, str | None]:
     the MCP answers (#172). A firewall collector configured by hostname
     stores the API URL's host there, and the pages show it as is; an
     answer's `mgmt_ip` must be an address, so a name moves to `mgmt_host`.
-    DNS is never asked: the name is the configured one, not a lookup."""
+    DNS is never asked: the name is the configured one, not a lookup. An
+    address comes back bare, without a `/prefix` or an IPv6 `%zone`."""
     if not stored:
         return None, None
     try:
-        ipaddress.ip_address(stored.split("/", 1)[0].split("%", 1)[0])
+        return str(ipaddress.ip_address(
+            stored.split("/", 1)[0].split("%", 1)[0])), None
     except ValueError:
         return None, stored
-    return stored, None
 
 
 def iso_utc(ts: float | None) -> str | None:

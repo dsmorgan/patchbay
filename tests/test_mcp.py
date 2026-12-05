@@ -724,7 +724,9 @@ def test_device_lists_a_virtualized_firewalls_edge_to_its_hypervisor(mcp_client)
     assert [(e["a_interface"], e["b_device"]) for e in mapped] == [("vm", "hyp1")]
     page = html.unescape(mcp_client.get("/device/fw1").text)
     cabled = page[page.index("<h2>Cabled to</h2>"):]
-    assert 'href="/device/hyp1"' in cabled and "virtualized" in cabled
+    # the map's label for the edge: a VM on its host is no cable
+    assert 'href="/device/hyp1"' in cabled and ">VM on host</td>" in cabled
+    assert ">virtualized</td>" not in cabled
 
 
 def test_mgmt_ip_is_an_address_and_a_hostname_has_its_own_field(mcp_client, demo_db):
@@ -744,6 +746,11 @@ def test_mgmt_ip_is_an_address_and_a_hostname_has_its_own_field(mcp_client, demo
                if d["name"] == "fw1")
     assert (hit["mgmt_ip"], hit["mgmt_host"]) == (None, "fw1.example.net")
     assert "fw1.example.net" in mcp_client.get("/device/fw1").text
+    # an address comes back bare: no prefix, no IPv6 zone
+    for stored, bare in (("192.0.2.1/24", "192.0.2.1"), ("fe80::1%em0", "fe80::1")):
+        _seed(demo_db, ("UPDATE devices SET mgmt_ip = ? WHERE name = 'fw1'", (stored,)))
+        fw = _call(mcp_client, "device", {"name": "fw1"})["device"]
+        assert (fw["mgmt_ip"], fw["mgmt_host"]) == (bare, None)
 
 
 def test_device_lists_tunnels_and_clients_off_any_port(mcp_client):
