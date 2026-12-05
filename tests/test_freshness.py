@@ -1,0 +1,246 @@
+"""Source freshness (#183): each configured source's last successful
+collection, which the top bar, /ops, the stale-source rule, and MCP
+`freshness` all read. Synthetic sources only."""
+
+from __future__ import annotations
+
+import argparse
+import sqlite3
+
+import pytest
+from fastapi.testclient import TestClient
+
+from patchbay import alerting, attention, collectors, db
+from patchbay.normalize import normalize
+
+DAY = 86400.0
+
+
+class _Source:
+    def __init__(self, name, *, configured=True, fail=False):
+        self.name, self._configured, self.fail = name, configured, fail
+
+    def configured(self, settings):
+        return self._configured
+
+    def collect(self, settings, conn):
+        db.save_raw(conn, source=self.name, endpoint="x", payload=[])
+        if self.fail:
+            raise RuntimeError("source down")
+        return "ok"
+
+
+@pytest.fixture()
+def sources(monkeypatch):
+    """Install fake collectors; returns a setter taking _Source objects."""
+    def install(*srcs):
+        reg = {s.name: s for s in srcs}
+        monkeypatch.setattr(collectors, "all_collectors", lambda: dict(reg))
+        monkeypatch.setattr(collectors, "available",
+                            lambda settings: {n: c for n, c in reg.items()
+                                              if c.configured(settings)})
+    return install
+
+
+SETTINGS = object()   # the fake collectors never read it
+
+
+def _succeeded(conn, source, at):
+    db.record_source_success(conn, source, at - 5, at)
+
+
+def _stale_items(conn, now):
+    items, _ = attention.attention_items(conn, _settings(), now=now)
+    return {i["key"]: i["text"] for i in items if i["rule"] == "stale-source"}
+
+
+def _settings():
+    from types import SimpleNamespace
+    return SimpleNamespace(ipam_url=None, expected=None, aliases={}, unmanaged=set())
+
+
+def _notes(conn, now):
+    items, _ = attention.attention_items(conn, _settings(), now=now)
+    return [(n.kind, n.key) for n in alerting.evaluate(conn, items, now=now)
+            if n.rule == "stale-source"]
+
+
+def test_a_source_down_for_eight_days_stays_stale_and_alerting(conn, sources):
+    sources(_Source("librenms"), _Source("opnsense"))
+    now = db.now()
+    _succeeded(conn, "librenms", now - 60)
+    _succeeded(conn, "opnsense", now - 8 * DAY)
+    # its last payload, older than the 7 days housekeeping keeps
+    conn.execute("INSERT INTO raw_payloads (source, endpoint, fetched_at, payload) "
+                 "VALUES ('opnsense', 'x', ?, '[]')", (now - 8 * DAY,))
+    assert _notes(conn, now - 60) == [("raise", "source:stale:opnsense")]
+    normalize(conn)    # housekeeping prunes the payload
+    assert conn.execute("SELECT COUNT(*) FROM raw_payloads").fetchone()[0] == 0
+
+    fresh = attention.source_freshness(conn, SETTINGS, now=now)
+    assert list(fresh) == ["librenms", "opnsense"]
+    assert fresh["opnsense"].stale and round(fresh["opnsense"].age_minutes / 1440) == 8
+    assert not fresh["librenms"].stale
+    assert _stale_items(conn, now) == {"source:stale:opnsense":
+                                       "stale source: opnsense (8 d)"}
+    assert _notes(conn, now) == []     # still firing: no clear
+    assert conn.execute("SELECT state FROM alerts WHERE key = ?",
+                        ("source:stale:opnsense",)).fetchone()[0] == "active"
+
+
+def test_a_configured_source_that_never_succeeded_is_listed_and_stale(conn, sources):
+    sources(_Source("librenms"), _Source("oxidized"))
+    now = db.now()
+    _succeeded(conn, "librenms", now - 60)
+    fresh = attention.source_freshness(conn, SETTINGS, now=now)
+    assert fresh["oxidized"] == attention.SourceFreshness(
+        source="oxidized", started=None, finished=None, age_minutes=None, stale=True)
+    assert attention.source_ages(conn, SETTINGS) == {
+        "librenms": pytest.approx(1.0, abs=0.2), "oxidized": None}
+    assert _stale_items(conn, now) == {"source:stale:oxidized":
+                                       "stale source: oxidized (never succeeded)"}
+
+
+def test_two_stale_sources_raise_and_clear_independently(conn, sources):
+    sources(_Source("librenms"), _Source("unifi"), _Source("vsphere"))
+    t0 = db.now()
+    _succeeded(conn, "librenms", t0 - 60)
+    _succeeded(conn, "unifi", t0 - 60)
+    _succeeded(conn, "vsphere", t0 - 3600)
+    assert _notes(conn, t0) == [("raise", "source:stale:vsphere")]
+    # a second source going stale is news of its own
+    _succeeded(conn, "unifi", t0 - 1800)
+    assert _notes(conn, t0 + 300) == [("raise", "source:stale:unifi")]
+    # one recovering clears only itself
+    _succeeded(conn, "vsphere", t0 + 590)
+    assert _notes(conn, t0 + 600) == [("clear", "source:stale:vsphere")]
+    assert set(_stale_items(conn, t0 + 600)) == {"source:stale:unifi"}
+    _succeeded(conn, "unifi", t0 + 890)
+    _succeeded(conn, "librenms", t0 + 890)
+    assert _notes(conn, t0 + 900) == [("clear", "source:stale:unifi")]
+
+
+def test_a_key_silence_holds_one_source_only(conn, sources):
+    from patchbay import silences
+    sources(_Source("librenms"), _Source("phpipam"))
+    now = db.now()
+    _succeeded(conn, "phpipam", now - 3600)
+    _succeeded(conn, "librenms", now - 60)
+    silences.add(conn, {"kind": "key", "scope": "source:stale:phpipam",
+                        "until": None, "reason": "known", "created_by": "op",
+                        "created_at": now})
+    assert _notes(conn, now) == []
+    _succeeded(conn, "librenms", now - 2400)    # librenms stalls too
+    assert _notes(conn, now + 300) == [("raise", "source:stale:librenms")]
+
+
+def test_a_removed_source_drops_out_at_once(conn, sources):
+    sources(_Source("librenms"), _Source("phpipam", configured=False))
+    now = db.now()
+    _succeeded(conn, "librenms", now - 60)
+    _succeeded(conn, "phpipam", now - 3600)
+    assert list(attention.source_freshness(conn, SETTINGS, now=now)) == ["librenms"]
+    assert _stale_items(conn, now) == {}
+
+
+def test_with_nothing_configured_the_recorded_sources_are_listed(conn, sources):
+    # the demo, or an MCP server pointed at a copy of the database
+    sources(_Source("librenms", configured=False))
+    now = db.now()
+    _succeeded(conn, "unifi", now - 60)
+    conn.execute("INSERT INTO raw_payloads (source, endpoint, fetched_at, payload) "
+                 "VALUES ('opnsense', 'x', ?, '[]')", (now - 120,))
+    fresh = attention.source_freshness(conn, SETTINGS, now=now)
+    assert list(fresh) == ["opnsense", "unifi"]
+    assert attention.source_freshness(conn, None, now=now) == fresh
+    # a payload with no record (a database from before #183) says when,
+    # but not when that collection began
+    assert fresh["opnsense"].started is None and fresh["opnsense"].age_minutes == 2.0
+    assert fresh["unifi"].started == now - 65
+
+
+def test_the_pre_183_summary_alert_clears_once_as_replaced(conn, sources):
+    sources(_Source("librenms"), _Source("vsphere"))
+    t0 = db.now()
+    _succeeded(conn, "librenms", t0 - 60)
+    _succeeded(conn, "vsphere", t0 - 3600)
+    # what an older version left open and announced
+    conn.execute(
+        "INSERT INTO alerts (key, rule, category, severity, state, polls, raised_at, "
+        "active_at, last_notified_at, text, href) VALUES ('source:stale', "
+        "'stale-source', 'source', 'warn', 'active', 3, ?, ?, ?, "
+        "'stale source: vsphere (50 min)', '/ops')", (t0 - 900, t0 - 900, t0 - 900))
+    items, _ = attention.attention_items(conn, _settings(), now=t0)
+    notes = [n for n in alerting.evaluate(conn, items, now=t0)
+             if n.rule == "stale-source"]
+    assert [(n.kind, n.key, n.detail) for n in notes] == [
+        ("raise", "source:stale:vsphere", ""),
+        ("clear", "source:stale", "replaced by one alert per source")]
+    assert _notes(conn, t0 + 300) == []
+    assert _notes(conn, t0 + 600) == []
+
+
+def test_the_poll_records_success_only_for_a_collection_that_landed(
+        clean_env, sources, tmp_path):
+    from patchbay import cli
+    sources(_Source("a-down", fail=True), _Source("b-up"))
+    before = db.now()
+    assert cli.cmd_poll(argparse.Namespace(source=None)) == 1
+    with db.connect(str(tmp_path / "test.db")) as c:
+        rec = db.source_successes(c)
+        fresh = attention.source_freshness(c, SETTINGS)
+    assert set(rec) == {"b-up"}
+    assert before <= rec["b-up"]["started"] <= rec["b-up"]["finished"] <= db.now()
+    # the failing source's rolled-back payload doesn't vouch for it either
+    assert fresh["a-down"].age_minutes is None and fresh["a-down"].stale
+    assert not fresh["b-up"].stale
+
+
+def test_ops_poll_records_success_too(clean_env, sources, tmp_path):
+    import patchbay.web as web
+    sources(_Source("a-down", fail=True), _Source("b-up"))
+    r = TestClient(web.app).post("/ops/poll")
+    assert r.status_code == 200, r.text
+    with db.connect(str(tmp_path / "test.db")) as c:
+        assert set(db.source_successes(c)) == {"b-up"}
+
+
+def test_the_header_names_a_source_that_never_collected(clean_env, sources, tmp_path):
+    import patchbay.web as web
+    sources(_Source("b-up"), _Source("oxidized"))
+    c = sqlite3.connect(tmp_path / "test.db")
+    c.row_factory = sqlite3.Row
+    db.init(c)
+    _succeeded(c, "b-up", db.now() - 60)
+    c.commit()
+    c.close()
+    html = TestClient(web.app).get("/alerts").text
+    assert "1 source never collected" in html
+    assert "oxidized never" in html            # the per-source tooltip
+    assert 'data-never="1"' in html
+
+
+def test_unreadable_records_are_ignored(conn):
+    db.set_state(conn, db.SOURCE_SUCCESS, "not json")
+    assert db.source_successes(conn) == {}
+    db.set_state(conn, db.SOURCE_SUCCESS,
+                 '{"a": {"finished": "x"}, "b": [], "c": {"finished": 5, "started": true}}')
+    assert db.source_successes(conn) == {"c": {"finished": 5}}
+
+
+def test_mcp_freshness_lists_a_failing_and_a_never_succeeded_source(
+        clean_env, sources, tmp_path):
+    from patchbay import mcp_server
+    sources(_Source("librenms"), _Source("opnsense"), _Source("oxidized"))
+    c = sqlite3.connect(tmp_path / "test.db")
+    c.row_factory = sqlite3.Row
+    db.init(c)
+    _succeeded(c, "librenms", db.now() - 60)
+    _succeeded(c, "opnsense", db.now() - 8 * DAY)
+    c.commit()
+    c.close()
+    out = mcp_server.freshness()
+    got = {s.source: (s.stale, s.age_minutes is None, s.last_success is None)
+           for s in out.sources}
+    assert got == {"librenms": (False, False, False), "opnsense": (True, False, False),
+                   "oxidized": (True, True, True)}

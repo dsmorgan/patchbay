@@ -145,8 +145,8 @@ def test_kuma_down_while_active_up_when_clear_every_poll(dbp):
     tid = _add(dbp, "kuma", "kuma", KUMA)
     rec = Recorder()
     _poll(dbp, [], T0, rec)                       # nothing wrong: still pushes
-    _poll(dbp, [_item("source:stale")], T0 + 300, rec)
-    _poll(dbp, [_item("source:stale")], T0 + 600, rec)   # no new note, still down
+    _poll(dbp, [_item("source:stale:librenms")], T0 + 300, rec)
+    _poll(dbp, [_item("source:stale:librenms")], T0 + 600, rec)   # no new note, still down
     _poll(dbp, [], T0 + 900, rec)
 
     params = [dict(r.url.params) for r in rec.seen]
@@ -154,13 +154,13 @@ def test_kuma_down_while_active_up_when_clear_every_poll(dbp):
     assert all(r.method == "GET" for r in rec.seen)
     assert all("ping" not in p for p in params)   # Kuma's pasted ping= is dropped
     assert params[0]["msg"] == "OK"
-    assert params[2]["msg"].startswith("1 alert: [warn] stale-source: source:stale text (for 5 min)")
+    assert params[2]["msg"].startswith("1 alert: [warn] stale-source: source:stale:librenms text (for 5 min)")
     assert rec.seen[0].url.path == "/api/push/s3cr3tPushTok"
 
     # the raise and the clear are history; the steady-state push is not
     ev = _events(dbp, "notified")
     assert [(e["key"], e["detail"]) for e in ev] == [
-        ("source:stale", "kuma: pushed down"), ("source:stale", "kuma: pushed up")]
+        ("source:stale:librenms", "kuma: pushed down"), ("source:stale:librenms", "kuma: pushed up")]
     assert ev[0]["category"] == "source"
     t = _transport(dbp, tid)
     assert (t["failures"], t["last_sent_at"], t["last_error"]) == (0, T0 + 900, None)
@@ -172,8 +172,8 @@ def test_kuma_ignores_alerts_below_the_route_severity(dbp):
     pdb.set_state(c, transports.DEFAULT_ROUTE_KEY, f"{tid}:crit")
     c.commit(); c.close()
     rec = Recorder()
-    _poll(dbp, [_item("source:stale", severity="warn")], T0, rec)
-    _poll(dbp, [_item("source:stale", severity="warn"),
+    _poll(dbp, [_item("source:stale:librenms", severity="warn")], T0, rec)
+    _poll(dbp, [_item("source:stale:librenms", severity="warn"),
                 _item("ipam:conflicts", rule="ipam-drift", category="ipam",
                       severity="crit")], T0 + 300, rec)
     assert [r.url.params["status"] for r in rec.seen] == ["up", "down"]
@@ -186,7 +186,7 @@ def test_kuma_link_uses_the_link_base(dbp):
     pdb.set_state(c, transports.LINK_BASE_KEY, "https://patchbay.example.com")
     c.commit(); c.close()
     rec = Recorder()
-    _poll(dbp, [_item("source:stale")], T0, rec)
+    _poll(dbp, [_item("source:stale:librenms")], T0, rec)
     assert rec.seen[0].url.params["msg"].endswith("https://patchbay.example.com/ops")
 
 
@@ -203,15 +203,15 @@ def test_kuma_refusing_a_bad_token_is_a_failure(dbp):
 def test_generic_posts_raise_and_clear(dbp):
     _add(dbp, "hook", "generic", HOOK)
     rec = Recorder()
-    _poll(dbp, [_item("source:stale")], T0, rec)
-    _poll(dbp, [_item("source:stale")], T0 + 300, rec)   # still firing: quiet
+    _poll(dbp, [_item("source:stale:librenms")], T0, rec)
+    _poll(dbp, [_item("source:stale:librenms")], T0 + 300, rec)   # still firing: quiet
     _poll(dbp, [], T0 + 600, rec)
     bodies = [json.loads(r.content) for r in rec.seen]
     assert [r.method for r in rec.seen] == ["POST", "POST"]
     assert [b["event"] for b in bodies] == ["raise", "clear"]
     b = bodies[1]
     assert (b["key"], b["rule"], b["category"], b["severity"], b["text"]) == (
-        "source:stale", "stale-source", "source", "warn", "source:stale text")
+        "source:stale:librenms", "stale-source", "source", "warn", "source:stale:librenms text")
     assert (b["firing_s"], b["href"], b["source"]) == (600, "/ops", "patchbay")
     assert [e["event"] for e in _events(dbp) if e["event"] == "notified"] == ["notified"] * 2
 
@@ -245,14 +245,14 @@ def test_per_rule_override_picks_another_transport(dbp):
 def test_failed_delivery_retries_next_cycle_then_raises_a_source_item(dbp):
     tid = _add(dbp, "hook", "generic", HOOK)
     down = Recorder(status=500, body="boom")
-    _poll(dbp, [_item("source:stale")], T0, down)
+    _poll(dbp, [_item("source:stale:librenms")], T0, down)
     [failed] = _events(dbp, "delivery_failed")
     assert failed["detail"] == "hook: HTTP 500 boom"
     assert _transport(dbp, tid)["failures"] == 1
 
     # the raise waits in the outbox and is retried, not lost
-    _poll(dbp, [_item("source:stale")], T0 + 300, down)
-    _poll(dbp, [_item("source:stale")], T0 + 600, down)
+    _poll(dbp, [_item("source:stale:librenms")], T0 + 300, down)
+    _poll(dbp, [_item("source:stale:librenms")], T0 + 600, down)
     assert len(down.seen) == 3
     assert _transport(dbp, tid)["failures"] == 3
 
@@ -265,9 +265,9 @@ def test_failed_delivery_retries_next_cycle_then_raises_a_source_item(dbp):
     c.close()
 
     up = Recorder()
-    _poll(dbp, [_item("source:stale")], T0 + 900, up)
+    _poll(dbp, [_item("source:stale:librenms")], T0 + 900, up)
     [body] = [json.loads(r.content) for r in up.seen]
-    assert (body["event"], body["key"]) == ("raise", "source:stale")
+    assert (body["event"], body["key"]) == ("raise", "source:stale:librenms")
     assert _transport(dbp, tid)["failures"] == 0
     c = _c(dbp)
     assert json.loads(pdb.get_state(c, transports.OUTBOX_KEY)) == []
@@ -299,7 +299,7 @@ def test_outbox_is_capped(dbp, monkeypatch):
 def test_disabled_transport_sends_nothing(dbp):
     _add(dbp, "kuma", "kuma", KUMA, enabled=0)
     rec = Recorder()
-    _poll(dbp, [_item("source:stale")], T0, rec)
+    _poll(dbp, [_item("source:stale:librenms")], T0, rec)
     assert rec.seen == []
 
 
@@ -313,7 +313,7 @@ def test_slow_receiver_is_bounded_by_timeout_and_cycle_budget(dbp):
     _route(dbp, "stale-source", f"{hook}:warn")
     ticks = iter([0.0, 0.0, 25.0, 25.0, 25.0, 25.0])
     rec = Recorder(exc=httpx.ReadTimeout)
-    d = _poll(dbp, [_item("source:stale")], T0, rec, clock=lambda: next(ticks), budget=20)
+    d = _poll(dbp, [_item("source:stale:librenms")], T0, rec, clock=lambda: next(ticks), budget=20)
     assert len(rec.seen) == 1                     # kuma tried; budget then spent
     assert _transport(dbp, k1)["last_error"].startswith("ReadTimeout")
     assert _transport(dbp, hook)["failures"] == 0    # deferred is not failed
@@ -336,7 +336,7 @@ def test_secret_never_reaches_errors_events_or_poll_lines(dbp):
     h = _add(dbp, "hook", "generic", HOOK)
     _route(dbp, "ipam-drift", f"{h}:warn")
     # httpx puts the URL in its own messages; Recorder does the same
-    d = _poll(dbp, [_item("source:stale"),
+    d = _poll(dbp, [_item("source:stale:librenms"),
                     _item("ipam:conflicts", rule="ipam-drift", category="ipam")],
               T0, Recorder(exc=httpx.ConnectError))
     c = _c(dbp)
@@ -353,7 +353,7 @@ def test_secret_never_reaches_errors_events_or_poll_lines(dbp):
 
 def test_receiver_echoing_the_url_is_redacted(dbp):
     tid = _add(dbp, "hook", "generic", HOOK)
-    _poll(dbp, [_item("source:stale")], T0, Recorder(status=400, body=f"bad hook {HOOK}"))
+    _poll(dbp, [_item("source:stale:librenms")], T0, Recorder(status=400, body=f"bad hook {HOOK}"))
     assert "hookSecret99" not in _transport(dbp, tid)["last_error"]
 
 
@@ -556,7 +556,7 @@ def test_endless_body_is_capped():
 
 def test_kuma_test_button_pushes_down_while_held_down(dbp):
     tid = _add(dbp, "kuma", "kuma", KUMA)
-    _poll(dbp, [_item("source:stale")], T0, Recorder())
+    _poll(dbp, [_item("source:stale:librenms")], T0, Recorder())
     rec = Recorder()
     c = _c(dbp)
     ok, _ = transports.send_test(c, tid, transport=rec.transport)
@@ -575,7 +575,7 @@ def test_delete_clears_routes_default_and_outbox(clean_env, tmp_path, default):
     dbp = str(tmp_path / "test.db")
     tid = _add(dbp, "hook", "generic", HOOK)
     _route(dbp, "ipam-drift", str(tid))                  # a bare-id route
-    _poll(dbp, [_item("source:stale")], T0, Recorder(status=503))
+    _poll(dbp, [_item("source:stale:librenms")], T0, Recorder(status=503))
     c = _c(dbp)
     pdb.set_state(c, transports.DEFAULT_ROUTE_KEY, default)
     assert json.loads(pdb.get_state(c, transports.OUTBOX_KEY))
@@ -591,7 +591,7 @@ def test_delete_clears_routes_default_and_outbox(clean_env, tmp_path, default):
     # SQLite hands the freed id to the next transport, which starts clean
     assert _add(dbp, "new", "generic", HOOK) == tid
     rec = Recorder()
-    _poll(dbp, [_item("source:stale")], T0 + 300, rec)
+    _poll(dbp, [_item("source:stale:librenms")], T0 + 300, rec)
     assert rec.seen == []
 
 
@@ -600,8 +600,8 @@ def test_delete_clears_routes_default_and_outbox(clean_env, tmp_path, default):
 def test_generic_sends_escalate_as_its_own_event(dbp):
     _add(dbp, "hook", "generic", HOOK)
     rec = Recorder()
-    _poll(dbp, [_item("source:stale", severity="warn")], T0, rec)
-    _poll(dbp, [_item("source:stale", severity="crit")], T0 + 300, rec)
+    _poll(dbp, [_item("source:stale:librenms", severity="warn")], T0, rec)
+    _poll(dbp, [_item("source:stale:librenms", severity="crit")], T0 + 300, rec)
     bodies = [json.loads(r.content) for r in rec.seen]
     assert [(b["event"], b["severity"]) for b in bodies] == [
         ("raise", "warn"), ("escalate", "crit")]
@@ -613,9 +613,9 @@ def test_kuma_crit_route_goes_down_on_escalation_to_crit(dbp):
     pdb.set_state(c, transports.DEFAULT_ROUTE_KEY, f"{tid}:crit")
     c.commit(); c.close()
     rec = Recorder()
-    _poll(dbp, [_item("source:stale", severity="warn")], T0, rec)
-    _poll(dbp, [_item("source:stale", severity="crit")], T0 + 300, rec)
-    _poll(dbp, [_item("source:stale", severity="crit")], T0 + 600, rec)
+    _poll(dbp, [_item("source:stale:librenms", severity="warn")], T0, rec)
+    _poll(dbp, [_item("source:stale:librenms", severity="crit")], T0 + 300, rec)
+    _poll(dbp, [_item("source:stale:librenms", severity="crit")], T0 + 600, rec)
     assert [r.url.params["status"] for r in rec.seen] == ["up", "down", "down"]
     [ev] = _events(dbp, "notified")
     assert ev["detail"] == "kuma: pushed down" and ev["severity"] == "crit"
@@ -626,7 +626,7 @@ def test_disabling_a_rule_clears_generic_and_releases_kuma(dbp):
     kuma = _add(dbp, "kuma", "kuma", KUMA)
     _route(dbp, "stale-source", "2:warn")       # held down on kuma
     _route(dbp, "ipam-drift", "1:warn")         # posted to the hook
-    items = [_item("source:stale"),
+    items = [_item("source:stale:librenms"),
              _item("ipam:conflicts", rule="ipam-drift", category="ipam")]
     rec = Recorder()
     _poll(dbp, items, T0, rec)
@@ -720,7 +720,7 @@ def test_unbuildable_url_fails_one_delivery_not_the_cycle(dbp, monkeypatch):
     _add(dbp, "good", "generic", HOOK)
     _route(dbp, "stale-source", "2:warn")
     good = Recorder()
-    d = _poll(dbp, [_item("source:stale")], T0, good)
+    d = _poll(dbp, [_item("source:stale:librenms")], T0, good)
     assert len(good.seen) == 1                       # the healthy one still delivered
     row = _transport(dbp, bad_id)
     assert row["failures"] == 1 and "ValueError" in row["last_error"]
@@ -1203,7 +1203,7 @@ def test_another_receivers_reply_never_reaches_a_receiver(clean_env, dbp, kind):
             return httpx.Response(200, text='{"ok":true}')
 
     split = Split()
-    stale = [_item("source:stale")]
+    stale = [_item("source:stale:librenms")]
     now = T0
     for _ in range(3):                              # three strikes
         _poll(dbp, stale, now, split)

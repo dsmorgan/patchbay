@@ -469,7 +469,7 @@ def dashboard(request: Request):
             "hypervisors": hypervisors, "vms_by_host": vms_by_host,
             "orphan_vms": orphan_vms, "exceptions": exceptions, "checked": checked,
             "attn_summary": attn_summary,
-            "counts": counts, "detail": detail, "sub": sub, "ages": source_ages(conn),
+            "counts": counts, "detail": detail, "sub": sub, "ages": source_ages(conn, settings),
             "onboarding": onboarding,
         })
     finally:
@@ -511,7 +511,7 @@ def alerts(request: Request, category: str | None = None,
             "attn_summary": _attention_summary(items),
             "category": category, "severity": severity, "tab": tab,
             "history": history, "history_cap": alert_view.ALERT_HISTORY_ROWS,
-            "categories": CATEGORIES, "ages": source_ages(conn),
+            "categories": CATEGORIES, "ages": source_ages(conn, settings),
             **({"expected": expected_tunnels.load(conn),
                 "tunnel_types": expected_tunnels.TYPES}
                if tab == "tunnels" else {}),
@@ -1433,7 +1433,7 @@ def routed_page(request: Request):
         graph = routed.build_routed_graph(conn, settings)
         return templates.TemplateResponse(request, "routed.html", {
             "graph_json": _script_safe_json(graph),
-            "ages": source_ages(conn),
+            "ages": source_ages(conn, settings),
         })
     finally:
         conn.close()
@@ -1449,7 +1449,7 @@ def topology(request: Request):
         return templates.TemplateResponse(request, "topology.html", {
             "graph_json": topology_json(graph),
             "peak_ready": graph["peak_ready"],
-            "ages": source_ages(conn),
+            "ages": source_ages(conn, settings),
         })
     finally:
         conn.close()
@@ -1582,8 +1582,9 @@ def patchpanel(request: Request, panel: str | None = None):
                   "oper": None, "speed": None}
                  for n in range(1, top + 1) if n not in have]
         rows.sort(key=lambda r: (r["port"], r["dev"] or ""))
+        ages = source_ages(conn, load_settings())
         return templates.TemplateResponse(request, "patchpanel.html",
-                                          {"rows": rows, "ages": source_ages(conn),
+                                          {"rows": rows, "ages": ages,
                                            "panels": [p[0] for p in panels],
                                            "sel": sel, "size": size})
     finally:
@@ -1718,7 +1719,7 @@ def vlans(request: Request):
                                     "routed": routed_by(s["cidr"])})
         return templates.TemplateResponse(request, "vlans.html", {
             "vlans": rows, "orphans": orphans, "aggregates": aggregates,
-            "ages": source_ages(conn),
+            "ages": source_ages(conn, load_settings()),
         })
     finally:
         conn.close()
@@ -1734,7 +1735,7 @@ def drift(request: Request):
         db.init(conn)
         report = drift_report(conn, settings)
         return templates.TemplateResponse(request, "drift.html", {
-            **report, "ages": source_ages(conn),
+            **report, "ages": source_ages(conn, settings),
         })
     finally:
         conn.close()
@@ -1949,7 +1950,7 @@ def ops(request: Request):
                                           for l in last_poll["lines"])
             except (ValueError, KeyError, TypeError, AttributeError):
                 last_poll = None
-        ages = source_ages(conn)
+        ages = source_ages(conn, settings)
         conflicts = _json_state(conn, "declaration_conflicts") or []
         poll_cost = _poll_cost(conn, sorted(available(settings)))
     except sqlite3.Error:
@@ -2097,7 +2098,7 @@ def snapshots(request: Request):
     try:
         db.init(conn)
         is_demo = db.get_state(conn, demo.MARKER) == "1"
-        ages = source_ages(conn)
+        ages = source_ages(conn, settings)
         # alert snapshots (#66) beside the tiers, not inside them: their own
         # list, each with the alerts that took it, from the sidecar record
         from .snapshot import alert_log

@@ -232,7 +232,7 @@ def generate(settings: Settings) -> str:
         # the routed view rides along (#50): same builder and template as
         # /routed, the way the map reuses the topology's
         routed_json = web._script_safe_json(routed.build_routed_graph(conn, settings))
-        ages = web.source_ages(conn)
+        ages = web.source_ages(conn, settings)
         totals = web.device_totals(conn)   # frozen at generation, like ages
         devices = [dict(r) for r in conn.execute(
             "SELECT * FROM devices ORDER BY CASE role "

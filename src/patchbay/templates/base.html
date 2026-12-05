@@ -22,10 +22,16 @@
   {# one honest number: how stale the freshest full picture is. The oldest
      source sets it, so a stuck collector shows up instead of hiding behind
      a healthy one; per-source detail is in the tooltip and on /ops. #}
-  <span class="ages">{%- if ages %}{% set oldest = ages.values() | max %}
-    <span id="agespan" class="{{ 'stale' if oldest > STALE_MIN }}" data-mins="{{ oldest }}"
+  {# a configured source that has never succeeded (age none, #183) is the
+     stalest of all: the header says so instead of a number, and stays
+     stale until it does #}
+  <span class="ages">{%- if ages %}{% set known = ages.values() | reject("none") | list %}
+    {%- set never = ages.values() | select("none") | list | length %}
+    {%- set oldest = known | max if known else none %}
+    <span id="agespan" class="{{ 'stale' if never or oldest > STALE_MIN }}"
+          data-mins="{{ oldest if oldest is not none }}" data-never="{{ never or '' }}"
           title="time since each source last returned data — {% for s, m in ages.items() %}{{ s }} {{ m | age }}{{ ' · ' if not loop.last }}{% endfor %}"
-      >last polled <span id="agemin">{{ oldest | age }}</span> ago</span>
+      >{% if never %}{{ never }} source{{ 's' if never > 1 }} never collected{% else %}last polled <span id="agemin">{{ oldest | age }}</span> ago{% endif %}</span>
     <button type="button" id="autoref" class="autoref" aria-pressed="true"
             title="Reload this page automatically when a new poll lands">auto-refresh</button>
     {%- endif %}</span>
@@ -208,7 +214,7 @@ document.addEventListener("submit", e => {
 
   // the header age keeps time on its own between reloads
   const span = document.getElementById("agespan");
-  if (span) {
+  if (span && !span.dataset.never) {
     const base = parseFloat(span.dataset.mins), t0 = Date.now();
     setInterval(() => {
       const mins = base + (Date.now() - t0) / 60000;

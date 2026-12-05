@@ -20,6 +20,7 @@ import json
 import math
 import re
 import sqlite3
+from dataclasses import dataclass
 from urllib.parse import quote
 
 from . import db, silences
@@ -98,7 +99,9 @@ def human_age(mins) -> str:
     """Data age: minutes while they're readable, then hours, then days —
     "967 min ago" is arithmetic homework, "16 h ago" is a fact. The header,
     the stale-source item, and base.html's client-side ticker all apply the
-    same breakpoints."""
+    same breakpoints. None, a source that has never succeeded, is "never"."""
+    if mins is None:
+        return "never"
     m = round(mins)
     if m < 60:
         return f"{m} min"
@@ -107,12 +110,92 @@ def human_age(mins) -> str:
     return f"{m / 1440:.0f} d"
 
 
-def source_ages(conn: sqlite3.Connection) -> dict[str, float]:
-    rows = conn.execute(
-        "SELECT source, (strftime('%s','now') - MAX(fetched_at)) / 60.0 AS mins "
-        "FROM raw_payloads GROUP BY source"
-    ).fetchall()
-    return {r["source"]: round(r["mins"], 1) for r in rows}
+@dataclass(frozen=True)
+class SourceFreshness:
+    """One source's freshness (#183). `finished` is when its last
+    successful collection ended and `started` when it began (None when
+    only a raw payload vouches for it, as on a database from before #183);
+    both None for a source that has never succeeded, which is stale."""
+    source: str
+    started: float | None
+    finished: float | None
+    age_minutes: float | None
+    stale: bool
+
+
+def configured_sources(settings) -> list[str]:
+    """The collectors `settings` configures, sorted: the sources freshness
+    is judged for. A collector whose own check raises (a broken plugin) is
+    left out rather than failing every page and the alert rules."""
+    from .collectors import all_collectors
+
+    out = []
+    for name, collector in all_collectors().items():
+        try:
+            if collector.configured(settings):
+                out.append(name)
+        except Exception:
+            continue
+    return sorted(out)
+
+
+def source_freshness(conn: sqlite3.Connection, settings=None, *,
+                     now: float | None = None) -> dict[str, SourceFreshness]:
+    """Each source's last successful collection and whether it is stale,
+    by source name, sorted. The one freshness answer: the top bar, /ops,
+    the stale-source rule, MCP `freshness`, and find's stale flag all read
+    it, so they agree.
+
+    The sources are the collectors `settings` configures, each listed
+    whether or not it has ever succeeded: one that never has is stale with
+    no age. A removed source drops out at once. With nothing configured
+    (the demo, or an MCP server pointed at a copy of the database) or no
+    settings, they are the sources the database has records for.
+
+    The last success is the poll's record (db.record_source_success), or
+    the newest raw payload when that is newer: a database from before the
+    record has only payloads, and they cover a source until its first poll
+    on this version records it."""
+    now = db.now() if now is None else now
+    recorded = db.source_successes(conn)
+    raw = {r["source"]: r["at"] for r in conn.execute(
+        "SELECT source, MAX(fetched_at) AS at FROM raw_payloads GROUP BY source")}
+    names = configured_sources(settings) if settings is not None else []
+    if not names:
+        names = sorted(set(recorded) | set(raw))
+    out = {}
+    for name in names:
+        rec = recorded.get(name, {})
+        started, finished = rec.get("started"), rec.get("finished")
+        if raw.get(name) is not None and (finished is None or raw[name] > finished):
+            started, finished = None, raw[name]
+        age = None if finished is None else round((now - finished) / 60, 1)
+        out[name] = SourceFreshness(source=name, started=started, finished=finished,
+                                    age_minutes=age,
+                                    stale=age is None or age > STALE_MIN)
+    return out
+
+
+def source_ages(conn: sqlite3.Connection, settings=None) -> dict[str, float | None]:
+    """{source: minutes since its last successful collection}, None for a
+    source that has never succeeded: source_freshness, as the pages'
+    header and the snapshot show it."""
+    return {s: f.age_minutes for s, f in source_freshness(conn, settings).items()}
+
+
+# The stale-source rule's key: `source:stale:<source>`, one item per source
+# (#183). Before that, one item keyed `source:stale` named every stale
+# source; alerting.evaluate retires an alert still open under it.
+STALE_SOURCE_KEY = "source:stale"
+
+
+def stale_source_key(source: str) -> str:
+    return f"{STALE_SOURCE_KEY}:{source}"
+
+
+def _stale_order(f: SourceFreshness) -> tuple:
+    """Never-succeeded sources first, then the oldest."""
+    return (f.age_minutes is not None, -(f.age_minutes or 0), f.source)
 
 
 # a device nobody has reported for this long is stale whatever its last
@@ -472,22 +555,26 @@ def attention_items(conn: sqlite3.Connection, settings, *,
                 "href": "/drift",
             })
 
-    # stale-source: any source whose newest payload is older than STALE_MIN —
-    # same age the top bar already flags per-source. One line naming them.
-    ages = source_ages(conn)
-    if ages:
+    # stale-source: one item per source (#183) whose last successful
+    # collection is older than STALE_MIN, or that has never succeeded: the
+    # same judgment the top bar shows. Keyed by source, so one recovering
+    # clears only its own item and a second going stale is news.
+    fresh = source_freshness(conn, settings, now=now)
+    if fresh:
         checked.append("every source fresh")
-        stale = sorted(((s, m) for s, m in ages.items() if m > STALE_MIN),
-                       key=lambda x: -x[1])
-        if stale:
-            named = ", ".join(f"{s} ({human_age(m)})" for s, m in stale)
+        for f in sorted(fresh.values(), key=_stale_order):
+            if not f.stale:
+                continue
+            age = ("never succeeded" if f.age_minutes is None
+                   else human_age(f.age_minutes))
             items.append({
                 "rule": "stale-source",
-                "key": "source:stale",
+                "key": stale_source_key(f.source),
                 "category": "source",
                 "severity": "warn",
-                "text": f"stale source{'' if len(stale) == 1 else 's'}: {named}",
+                "text": f"stale source: {f.source} ({age})",
                 "href": "/ops",
+                "source": f.source,
             })
 
     now = db.now() if now is None else now
