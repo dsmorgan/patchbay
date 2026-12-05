@@ -615,13 +615,22 @@ def moved_placements(conn: sqlite3.Connection) -> set[tuple[str, str, str]]:
     the client on its uplink says nothing about it. Entries on down and
     mirror ports (residue_ports) are no sighting either way.
 
+    One MAC-table source per switch: the rule assumes the switch's entries
+    and the placed port use one set of port names. A switch that two
+    sources read can carry two names for one port (a controller's label
+    such as "Desk" where SNMP says "0/5"), so a MAC "on another port" may
+    be on the same one. A switch whose fdb rows come from more than one
+    source contradicts nothing.
+
     A switch that no longer lists the MAC at all contradicts nothing: an
     idle or powered-off host ages out of a switch table in minutes, and
     ENDPOINT_TTL deliberately keeps it on the map for a week."""
     residue = residue_ports(conn)
+    mixed = {r[0] for r in conn.execute(
+        "SELECT device FROM fdb GROUP BY device HAVING COUNT(DISTINCT source) > 1")}
     learned: dict[tuple[str, str], set[str]] = {}   # (device, mac) -> ports
     for r in conn.execute("SELECT DISTINCT device, interface, mac FROM fdb"):
-        if (r["device"], r["interface"]) not in residue:
+        if r["device"] not in mixed and (r["device"], r["interface"]) not in residue:
             learned.setdefault((r["device"], canon_mac(r["mac"])),
                                set()).add(r["interface"])
     own_ports = {(r["dev"], r["iface"]) for r in conn.execute(
