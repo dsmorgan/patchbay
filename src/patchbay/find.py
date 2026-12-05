@@ -264,7 +264,7 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
     # placement is outdated even when another source (ARP, DHCP) keeps its
     # last_seen fresh. The normalizer withdraws such a placement by the same
     # rule (#164), so this marks only one written since the last pass.
-    moved = moved_placements(conn)
+    moved = moved_placements(conn, macs=macs, residue=set(residue))
     for e in out["endpoints"]:
         if (e["mac"], e["device"], e["interface"]) in moved:
             e["stale"] = True
