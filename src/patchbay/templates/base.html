@@ -124,6 +124,17 @@
 </header>
 {% endif %}
 {% block main %}{% endblock %}</main>
+{# A form that asks before it submits carries its question in
+   data-confirm. Text in an inline onsubmit="confirm('…')" is JavaScript
+   once the browser decodes the attribute, so a quote in a device name
+   could end the string; read from data-, it stays text. Delegated, so
+   forms a live refresh swaps in ask too. #}
+<script>
+document.addEventListener("submit", e => {
+  const q = e.target.dataset && e.target.dataset.confirm;
+  if (q && !confirm(q)) e.preventDefault();
+});
+</script>
 {% if not bare %}
 <script>
 // The rail's preference (issue #21): "pinned" keeps it expanded across

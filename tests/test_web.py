@@ -2532,6 +2532,32 @@ def test_confignode_links_encode_the_node_name(clean_env, tmp_path, client):
     assert 'href="/configs/fw%20%232?v=current#cfg"' in body
     assert "/configs/fw%20%232?v=" in body and "/configs/fw #2" not in body
 
+def test_delete_confirms_keep_a_quoted_name_out_of_javascript(clean_env, tmp_path,
+                                                               client):
+    # the question rides in data-confirm, read as text by base.html's
+    # script: an inline onsubmit="confirm('…')" decodes &#39; back to a
+    # quote before the JavaScript runs, so a name could end the string
+    c = sqlite3.connect(str(tmp_path / "test.db"))
+    c.row_factory = sqlite3.Row
+    pdb.init(c)
+    name = """fw'); alert(1); ("x"""
+    for i in range(2):
+        c.execute("INSERT INTO config_revisions (device, fetched_at, text, sha, message)"
+                  " VALUES (?,?,?,?,?)", (name, 1000 + i, f"cfg {i}", f"h{i}", f"rev-{i}"))
+    c.commit(); c.close()
+    from urllib.parse import quote
+    body = client.get(f"/configs/{quote(name, safe='')}").text
+    assert ('data-confirm="Delete ALL stored revisions for fw&#39;); alert(1); '
+            '(&#34;x? The next poll starts history fresh."') in body
+    assert 'data-confirm="Delete revision ' in body
+    _seed_snapshots(clean_env, tmp_path, 1)
+    snaps = client.get("/snapshots").text
+    assert 'data-confirm="Delete patchbay-' in snaps
+    for page in (body, snaps):
+        assert "onsubmit" not in page and "confirm('" not in page
+        assert "dataset.confirm" in page                 # the script that asks
+
+
 def test_stale_gateway_rows_stay_off_the_cloud_and_overview(clean_env, tmp_path, client):
     """A gateway nothing has refreshed for DEVICE_STALE_S is gone, not
     'Offline': it drives neither the internet cloud nor an Overview tile."""

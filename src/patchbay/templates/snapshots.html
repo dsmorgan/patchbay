@@ -35,7 +35,7 @@ these snapshots are safe to share.</p>
     <td class="muted">{{ s.size_mb }} MB</td>
     <td><a href="{{ s.href }}">download</a></td>
     <td><form method="post" action="/snapshots/{{ s.name }}/delete"
-          onsubmit="return confirm('Delete {{ s.name }} (and its delivered copy)?')"
+          data-confirm="Delete {{ s.name }} (and its delivered copy)?"
           style="display: inline"><button class="linkbtn">delete</button></form></td>
   </tr>
   {% endfor %}
@@ -64,7 +64,7 @@ for one a day.</p>
     <td class="muted">{{ s.size_mb }} MB</td>
     <td><a href="{{ s.href }}">download</a></td>
     <td><form method="post" action="/snapshots/{{ s.name }}/delete"
-          onsubmit="return confirm('Delete {{ s.name }} (and its delivered copy)?')"
+          data-confirm="Delete {{ s.name }} (and its delivered copy)?"
           style="display: inline"><button class="linkbtn">delete</button></form></td>
   </tr>
   {% endfor %}
