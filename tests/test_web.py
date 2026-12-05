@@ -1439,6 +1439,183 @@ def test_confignode_stored_history_without_oxidized_twin(clean_env, tmp_path,
     assert "Revision " not in body
 
 
+# --- Oxidized text is scrubbed on the Configs pages (#179) ---
+
+# (line, secret) for each kind of secret scrub_config redacts: keyword
+# lines, password hashes, Huawei ciphertext, long base64 runs, URL
+# credentials and token paths, PEM key blocks, secret-bearing XML
+# elements, and the content stamps patchbay's own history carries.
+# Every value is fictional.
+OX_SECRET_FORMS = [
+    ("enable secret 0 FakeEnable1a", "FakeEnable1a"),
+    ("username admin privilege 15 password 0 FakeUserPw2b", "FakeUserPw2b"),
+    ("snmp-server community FakeComm3c RO", "FakeComm3c"),
+    ("snmp-server host 192.0.2.9 version 2c FakeHostComm4d", "FakeHostComm4d"),
+    ("snmp-server user mon grp v3 auth sha FakeAuth5e priv aes 128 FakePriv5f",
+     "FakeAuth5e"),
+    ("tacacs-server key 7 FakeTacKey6a", "FakeTacKey6a"),
+    ("crypto isakmp key 0 FakeIsakmp7b address 192.0.2.1", "FakeIsakmp7b"),
+    ("  key-string 7 FakeKeyString8c", "FakeKeyString8c"),
+    ("standby 1 authentication text FakeHsrp9d", "FakeHsrp9d"),
+    ("/ip ipsec identity add peer=p1 preshared-key=FakeIke10e", "FakeIke10e"),
+    ("set password ENC FakeFortiEnc11f", "FakeFortiEnc11f"),
+    ("api-key FakeApiKey12a", "FakeApiKey12a"),
+    ("Authorization: Bearer FakeBearer13b", "FakeBearer13b"),
+    ("PrivateKey = FakeWgPriv14c=", "FakeWgPriv14c"),
+    ("\toption psk 'FakeUciPsk15d'", "FakeUciPsk15d"),
+    ("mgmt-user admin FakeArubaPw16e", "FakeArubaPw16e"),
+    ("admin:$6$salt$FakeHash17f:19000:0:99999:7:::", "FakeHash17f"),
+    ("local-user ops %^%#FakeCipher18a%^%#", "FakeCipher18a"),
+    ("crypto pki import tp pkcs12 data " + "FakeBlob19b" * 8, "FakeBlob19b"),
+    ("fetch https://u:FakeUrlPw20c@mirror.example.net/pub", "FakeUrlPw20c"),
+    ("webhook https://hooks.example.net/services/T0/B0/FakeTokenPath21d",
+     "FakeTokenPath21d"),
+    ("-----BEGIN RSA PRIVATE KEY-----\nFakePemBody22e\n-----END RSA PRIVATE KEY-----",
+     "FakePemBody22e"),
+    ("<prv>FakeXmlPrv23f</prv>", "FakeXmlPrv23f"),
+    ("<apikey>FakeXmlApi24a</apikey>", "FakeXmlApi24a"),
+    ("<subscription>FakeSub25b</subscription>", "FakeSub25b"),
+    ("<password>redacted:0a1b2c3d</password>", "0a1b2c3d"),
+]
+OX_SECRETS = [secret for _, secret in OX_SECRET_FORMS]
+OX_BASE = "".join(f"interface ethernet 1/1/{i}\n" for i in range(30))
+OX_PLAIN, OX_SECRETED, OX_ROTATED = ("a1" * 20, "b2" * 20, "c3" * 20)
+OX_SCRUB_V = {
+    # newest first: the secrets rotated, the secrets added, a plain baseline
+    OX_ROTATED: OX_BASE + "".join(f"{line.replace(s, s + 'X')}\n"
+                                  for line, s in OX_SECRET_FORMS),
+    OX_SECRETED: OX_BASE + "".join(f"{line}\n" for line, _ in OX_SECRET_FORMS),
+    OX_PLAIN: OX_BASE,
+}
+
+
+def _ox_scrub_handler(node="sw9", seen=None):
+    import httpx
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        p = request.url.path
+        if p == "/nodes.json":
+            return httpx.Response(200, json=[{"name": node}])
+        if p == "/node/version.json":
+            return httpx.Response(200, json=[
+                {"oid": oid, "date": f"2026-08-2{i} 10:00:00 +0000",
+                 "message": f"backup {i}"}
+                for i, oid in zip((3, 2, 1), OX_SCRUB_V)])
+        if p == "/node/version/view.json":
+            oid = request.url.params["oid"]
+            if seen is not None:
+                seen.append(oid)
+            return httpx.Response(200, json=OX_SCRUB_V[oid].splitlines(True))
+        if p == f"/node/fetch/{node}":
+            return httpx.Response(200, text=OX_SCRUB_V[OX_ROTATED])
+        raise AssertionError(f"unexpected request: {request.url}")
+    return handler
+
+
+def _assert_scrubbed(body: str) -> None:
+    for secret in OX_SECRETS:
+        assert secret not in body, secret
+
+
+def test_confignode_scrubs_oxidized_full_text(clean_env, monkeypatch, client):
+    from patchbay.snapshot import scrub_config
+    clean_env.setenv("OXIDIZED_URL", "http://ox.invalid")
+    _ox_mock(monkeypatch, _ox_scrub_handler())
+    # the live fetch answers with the newest version's text
+    for q, oid in ((f"v={OX_SECRETED}", OX_SECRETED), ("v=current", OX_ROTATED)):
+        body = client.get(f"/configs/sw9?{q}").text
+        _assert_scrubbed(body)
+        assert "snmp-server community &lt;redacted&gt;" in body
+        assert "interface ethernet 1/1/29" in body     # context survives
+        n = scrub_config(OX_SCRUB_V[oid])[1]
+        assert f"Secrets redacted: {n} redactions." in body
+    # a version with nothing to redact says nothing about it
+    plain = client.get(f"/configs/sw9?v={OX_PLAIN}").text
+    assert "interface ethernet 1/1/29" in plain and "redact" not in plain
+
+
+def test_confignode_diffs_scrubbed_oxidized_text(clean_env, monkeypatch, client):
+    from patchbay.snapshot import scrub_config
+    clean_env.setenv("OXIDIZED_URL", "http://ox.invalid")
+    _ox_mock(monkeypatch, _ox_scrub_handler())
+    n = scrub_config(OX_SCRUB_V[OX_SECRETED])[1]
+    # every secret line is new here, so the diff adds each one, redacted
+    added = client.get(f"/configs/sw9?v={OX_SECRETED}&prev={OX_PLAIN}").text
+    _assert_scrubbed(added)
+    assert '<span class="dl-add">+snmp-server community &lt;redacted&gt;</span>' in added
+    assert (f"0 redactions in\n<span class=\"mono\">{OX_PLAIN[:10]}</span>, "
+            f"{n} redactions in\n<span class=\"mono\">{OX_SECRETED[:10]}</span>") in added
+    # a secret whose value alone changed leaves no diff line: patchbay diffs
+    # the scrubbed texts, so neither the old value nor the new one shows
+    rotated = client.get(f"/configs/sw9?v={OX_ROTATED}&prev={OX_SECRETED}").text
+    _assert_scrubbed(rotated)
+    for secret in OX_SECRETS:
+        assert secret + "X" not in rotated
+    assert "No differences between these two versions." in rotated
+
+
+def test_confignode_scrubs_oxidized_text_of_a_stored_name(clean_env, tmp_path,
+                                                          monkeypatch, client):
+    # a name with both histories: ?src=oxidized, and an Oxidized revision
+    # id that opens from the stored history's page
+    _seed_fw_history(str(tmp_path / "test.db"))
+    clean_env.setenv("OXIDIZED_URL", "http://ox.invalid")
+    _ox_mock(monkeypatch, _ox_scrub_handler(node="fw1"))
+    for q in (f"src=oxidized&v={OX_SECRETED}", f"v={OX_SECRETED}",
+              f"src=oxidized&v={OX_SECRETED}&prev={OX_PLAIN}",
+              f"v={OX_SECRETED}&prev={OX_PLAIN}", "src=oxidized&v=current"):
+        body = client.get(f"/configs/fw1?{q}").text
+        assert "redactions" in body, q
+        _assert_scrubbed(body)
+
+
+def test_confignode_caches_scrubbed_oxidized_text(clean_env, monkeypatch, client):
+    from patchbay import config_view
+    clean_env.setenv("OXIDIZED_URL", "http://ox.invalid")
+    seen = []
+    _ox_mock(monkeypatch, _ox_scrub_handler(seen=seen))
+    diff = f"/configs/sw9?v={OX_SECRETED}&prev={OX_PLAIN}"
+    first = client.get(diff).text
+    assert sorted(seen) == sorted([OX_SECRETED, OX_PLAIN])
+    # paging, reloading, and viewing a version the diff read: no refetch
+    for q in (diff + "&page=2", diff, f"/configs/sw9?v={OX_SECRETED}"):
+        client.get(q)
+    assert len(seen) == 2
+    assert client.get(diff).text == first
+    # the cache holds scrubbed text only
+    cached = " ".join(t for _, t, _ in config_view._ox_texts.values())
+    assert all(secret not in cached for secret in OX_SECRETS)
+    # an entry past its time is fetched again
+    monkeypatch.setattr(config_view, "OX_TEXTS_TTL", 0.0)
+    client.get(f"/configs/sw9?v={OX_SECRETED}")
+    assert seen[2:] == [OX_SECRETED]
+
+
+def test_scrubbed_oxidized_text_cache_is_bounded(clean_env, monkeypatch):
+    import httpx
+
+    from patchbay import config_view
+    from patchbay.config import load_settings
+    clean_env.setenv("OXIDIZED_URL", "http://ox.invalid")
+    monkeypatch.setattr(config_view, "OX_TEXTS_MAX", 2)
+    settings = load_settings()
+    seen = []
+    client = httpx.Client(transport=httpx.MockTransport(_ox_scrub_handler(seen=seen)),
+                          base_url="http://ox.invalid")
+    rows = {oid: {"oid": oid, "num": i + 1} for i, oid in enumerate(OX_SCRUB_V)}
+    for oid in (OX_ROTATED, OX_SECRETED, OX_PLAIN):
+        config_view.ox_scrubbed_text(settings, client, "sw9", rows[oid])
+    assert len(config_view._ox_texts) == 2
+    # the oldest entry went; the newest two answer from the cache
+    config_view.ox_scrubbed_text(settings, client, "sw9", rows[OX_SECRETED])
+    config_view.ox_scrubbed_text(settings, client, "sw9", rows[OX_PLAIN])
+    assert seen == [OX_ROTATED, OX_SECRETED, OX_PLAIN]
+    config_view.ox_scrubbed_text(settings, client, "sw9", rows[OX_ROTATED])
+    assert seen[3:] == [OX_ROTATED]
+    config_view.forget_ox_texts()
+    assert config_view._ox_texts == {}
+
+
 def test_confignode_stored_page_asks_oxidized_only_for_an_oxidized_id(
         clean_env, tmp_path, monkeypatch, client):
     import httpx

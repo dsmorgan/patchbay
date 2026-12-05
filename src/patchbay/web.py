@@ -2724,6 +2724,8 @@ def config_node(request: Request, node: str):
         "pager_base": _pager_base(node, want, prev, "oxidized" if both else None),
         "text": ox["text"],
         "diff_lines": ox["diff_lines"], "want": want, "prev": prev, "error": error,
+        # Oxidized text is scrubbed on the way to the page (#179)
+        "redacted": ox["redacted"], "redacted_prev": ox["redacted_prev"],
         "source": "oxidized", "other_source": both,
         # every link on the page keeps to Oxidized's history
         "ox_links": both,
