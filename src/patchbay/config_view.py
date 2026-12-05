@@ -382,36 +382,74 @@ def ox_version_row(raw: list[dict], i: int) -> dict:
     }
 
 
-# how long a stored-history node page waits to learn whether Oxidized also
-# backs the node up: the page itself needs nothing from Oxidized
+# How long a stored-history node page waits on Oxidized: to learn whether
+# Oxidized also backs the node up, and to look up a revision patchbay
+# doesn't hold. The page itself needs nothing from Oxidized. httpx applies
+# each limit per operation (connect, then each read), not to the request.
 OX_LISTS_TIMEOUT = httpx.Timeout(5.0, connect=3.0)
+
+# Oxidized's node names, kept briefly per OXIDIZED_URL so paging through a
+# node's versions doesn't refetch the whole node list on every click
+OX_NAMES_TTL = 60.0
+_ox_names: dict[str, tuple[float, frozenset]] = {}
+
+
+def _cached_names(settings) -> frozenset | None:
+    hit = _ox_names.get(settings.oxidized_url)
+    if hit is not None and time.monotonic() - hit[0] < OX_NAMES_TTL:
+        return hit[1]
+    return None
+
+
+def _fetch_names(settings, client: httpx.Client) -> frozenset:
+    names = frozenset(n.get("name") for n in ox_nodes(client))
+    _ox_names[settings.oxidized_url] = (time.monotonic(), names)
+    return names
+
+
+def forget_ox_names() -> None:
+    """Drop the cached node names, so each test starts from none."""
+    _ox_names.clear()
 
 
 def ox_lists(settings, node: str,
              connect: Callable[..., httpx.Client] = ox_client) -> bool | None:
     """Whether Oxidized's node list names `node`: True, False, or None when
-    Oxidized gave no answer to tell by."""
-    try:
-        with connect(settings) as client:
-            client.timeout = OX_LISTS_TIMEOUT
-            return node in {n.get("name") for n in ox_nodes(client)}
-    except Exception:
-        return None
+    Oxidized gave no answer to tell by. Answers from the cached list when
+    it's fresh, and waits OX_LISTS_TIMEOUT otherwise."""
+    names = _cached_names(settings)
+    if names is None:
+        try:
+            with connect(settings) as client:
+                client.timeout = OX_LISTS_TIMEOUT
+                names = _fetch_names(settings, client)
+        except Exception:
+            return None
+    return node in names
 
 
 def oxidized_node(settings, node: str, want: str | None, prev: str | None,
-                  connect: Callable[..., httpx.Client] = ox_client) -> dict:
+                  connect: Callable[..., httpx.Client] = ox_client,
+                  timeout: httpx.Timeout | None = None) -> dict:
     """/configs/{node} for an Oxidized node: {versions, text, diff_lines,
-    error}. Raises UnknownNode when Oxidized doesn't list it: the path
-    segment never reaches their API unvalidated. Any other failure is
-    `error`, with the versions read before it."""
+    error, listed}. Raises UnknownNode when Oxidized doesn't list it: the
+    path segment never reaches their API unvalidated. A node the cached
+    list names skips the node list; one it doesn't refetches it, so a node
+    enrolled a moment ago opens. Any other failure is `error`, with the
+    versions read before it; `listed` says whether Oxidized named the node
+    before that. `timeout` replaces the client's own."""
     versions: list[dict] = []
-    text, diff, error = None, None, None
+    text, diff, error, listed = None, None, None, False
     try:
         with connect(settings) as client:
-            known = {n.get("name") for n in ox_nodes(client)}
+            if timeout is not None:
+                client.timeout = timeout
+            known = _cached_names(settings)
+            if known is None or node not in known:
+                known = _fetch_names(settings, client)
             if node not in known:
                 raise UnknownNode(node)
+            listed = True
             raw = ox_versions(client, node)
             for i in range(len(raw)):
                 versions.append(ox_version_row(raw, i))
@@ -431,4 +469,5 @@ def oxidized_node(settings, node: str, want: str | None, prev: str | None,
         raise
     except Exception as exc:
         error = exc
-    return {"versions": versions, "text": text, "diff_lines": diff, "error": error}
+    return {"versions": versions, "text": text, "diff_lines": diff, "error": error,
+            "listed": listed}

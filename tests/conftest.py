@@ -23,6 +23,16 @@ def conn():
     c.close()
 
 
+@pytest.fixture(autouse=True)
+def _forget_oxidized_names():
+    """Oxidized's node names are cached per URL for a minute, and tests
+    share one fake URL: no test may answer from another's node list."""
+    from patchbay import config_view
+    config_view.forget_ox_names()
+    yield
+    config_view.forget_ox_names()
+
+
 @pytest.fixture()
 def clean_env(tmp_path, monkeypatch):
     """A hermetic environment: no site .env, throwaway DB, and every
