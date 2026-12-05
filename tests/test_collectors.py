@@ -28,16 +28,56 @@ def test_vendor_default_descr_scrubbed():
     assert _descr("uplink to core [3]") == "uplink to core [3]"
 
 
+_DOCS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs")
+
+
+def _docs_privilege_rows() -> dict[str, str]:
+    """Privilege → need, from the table in docs/configuration.md."""
+    text = open(os.path.join(_DOCS, "configuration.md"), encoding="utf-8").read()
+    section = text.split("### OPNsense API user privileges", 1)[1].split("\n### ", 1)[0]
+    rows = re.findall(r"^\| ([^|]+?) \| (Required|Optional|Recommended) \|", section, re.M)
+    return dict(rows)
+
+
 def test_opnsense_403_notes_name_the_privilege():
-    """A 403 should tell the operator what to click under System → Access,
+    """A 403 should tell the operator what to tick under System → Access,
     not just that a privilege is missing somewhere."""
     from patchbay.collectors.opnsense import _forbidden_note
 
     assert "'Status: OpenVPN'" in _forbidden_note("openvpn/service/searchSessions")
-    assert "'VPN: Wireguard: Status'" in _forbidden_note("wireguard/service/show")
+    assert "'VPN: WireGuard: Status'" in _forbidden_note("wireguard/service/show")
     assert "'Diagnostics: ARP Table'" in _forbidden_note("diagnostics/interface/get_arp")
+    # #188: the endpoints' own privileges, not write-capable or
+    # unrestricted pages that don't unlock them
+    assert "'Diagnostics: Configuration History'" in _forbidden_note("core/backup/download/this")
+    assert "'Status: Interfaces'" in _forbidden_note("interfaces/overview/export")
     # unknown endpoints keep the generic hint
     assert "matching page privilege" in _forbidden_note("some/new/endpoint")
+
+
+def test_opnsense_privilege_docs_table_matches_the_hints():
+    """docs/configuration.md lists exactly the privileges the 403 hints
+    name, with the same need, so the two can't drift (#188)."""
+    from patchbay.collectors.opnsense import PRIVILEGES, _forbidden_note, privilege_table
+
+    docs = _docs_privilege_rows()
+    assert docs == {p.name: p.need for p in PRIVILEGES}
+    text = open(os.path.join(_DOCS, "configuration.md"), encoding="utf-8").read()
+    assert privilege_table() in text, "regenerate the table with privilege_table()"
+    for p in PRIVILEGES:
+        for path in p.paths:
+            assert f"'{p.name}'" in _forbidden_note(path + "x")
+
+
+def test_opnsense_privileges_never_name_an_admin_equivalent_grant():
+    """Upstream marks these unrestricted, or they can change the firewall
+    without unlocking anything patchbay reads (#188)."""
+    from patchbay.collectors.opnsense import PRIVILEGES
+
+    names = {p.name for p in PRIVILEGES}
+    assert not names & {"System: Firmware", "All pages",
+                        "System: Configuration: Backups",
+                        "Interfaces: Assign network ports"}
 
 
 def test_ifname_echo_descr_scrubbed():
