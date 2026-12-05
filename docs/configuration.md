@@ -460,8 +460,9 @@ the last two; if you granted them, remove them.
 
 - **System: Firmware**. It's the only privilege that unlocks the firmware
   version read, but OPNsense marks it unrestricted: it can install and
-  upgrade packages. Without it, patchbay skips the version, so the firewall
-  shows no OS version, and logs nothing.
+  upgrade packages. Without it, patchbay doesn't read the version and logs
+  nothing: the firewall shows no OS version, and a version read earlier is
+  cleared.
 - **All pages**, which OPNsense also marks unrestricted.
 - **System: Configuration: Backups**. OPNsense marks it unrestricted, and it
   covers only the legacy backup page, not the API that config history
