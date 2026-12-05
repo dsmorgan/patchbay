@@ -1466,3 +1466,33 @@ def test_a_disabled_transport_gets_the_clear_of_a_raise_it_heard(dbp):
             for r in rec.seen] == [("raise", "source:a"), ("clear", "source:a")]
 
 
+def test_a_kuma_transports_own_failure_does_not_hold_it_down(dbp):
+    k = _add(dbp, "kuma", "kuma", KUMA)
+    k2 = _add(dbp, "kuma2", "kuma", KUMA.replace("s3cr3tPushTok", "otherTok"))
+    _route(dbp, "transport-failing", None)           # the default: k
+    own = _item(f"source:transport:{k}", rule="transport-failing")
+    other = _item(f"source:transport:{k2}", rule="transport-failing")
+    c = _c(dbp)
+    alerting.evaluate(c, [own, other], now=T0)
+    c.commit()
+    held = transports.kuma_alerts(c, transports.default_route(c))
+    assert [a["key"] for a in held[k]] == [other["key"]]
+    rec = Recorder()
+    ok, _ = transports.send_test(c, k, transport=rec.transport)
+    c.close()
+    assert ok and rec.seen[-1].url.params["status"] == "down"   # k2's failure
+    assert "1 alert:" in rec.seen[-1].url.params["msg"]
+    rec = Recorder()
+    _poll(dbp, [own], T0 + 300, rec)                 # k2 recovered: k is up
+    assert [r.url.params["status"] for r in rec.seen] == ["up", "up"]
+
+
+def test_a_generic_transports_own_failure_is_not_sent_to_it(dbp):
+    tid = _add(dbp, "hook", "generic", HOOK)
+    rec = Recorder()
+    own = _item(f"source:transport:{tid}", rule="transport-failing")
+    _poll(dbp, [own], T0, rec)
+    _poll(dbp, [], T0 + 300, rec)
+    assert rec.seen == []
+    assert _receivers(dbp, own["key"]) == []
+

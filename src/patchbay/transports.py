@@ -140,6 +140,14 @@ def meets(severity: str | None, route: Route) -> bool:
     return _RANK.get(severity or "", 1) >= _RANK[route.min_severity]
 
 
+def failure_key(tid: int) -> str:
+    """The key of transport `tid`'s own transport-failing alert
+    (attention.py). It never goes to `tid` itself: the transport cannot
+    deliver news of its own failure, and a Kuma monitor held down by it
+    would stay down a poll after Kuma came back."""
+    return f"source:transport:{tid}"
+
+
 class Router:
     """Which transports a note goes to: its route resolved against the
     default, if the transport is enabled and the severity meets the route.
@@ -160,7 +168,7 @@ class Router:
     def __call__(self, key: str, raw: str | None, severity: str | None) -> tuple[int, ...]:
         route = resolve(raw, self.default)
         if (route is None or route.transport_id not in self.enabled
-                or not meets(severity, route)):
+                or not meets(severity, route) or key == failure_key(route.transport_id)):
             return ()
         return (route.transport_id,)
 
@@ -428,12 +436,13 @@ def _request(client: httpx.Client, t, *, status: str | None = None, msg: str = "
 def kuma_alerts(conn: sqlite3.Connection, default: Route | None) -> dict[int, list]:
     """Active alerts per transport they hold down. Only `active` counts:
     pending has not held long enough, and a silenced alert (#62) has its
-    own state, so a silence releases the monitor on the next push."""
+    own state, so a silence releases the monitor on the next push. A
+    transport's own failure alert does not hold it down (#184)."""
     routes = rule_routes(conn)
     out: dict[int, list] = {}
     for a in conn.execute("SELECT * FROM alerts WHERE state = 'active' ORDER BY raised_at"):
         route = resolve(routes.get(a["rule"]), default)
-        if route and meets(a["severity"], route):
+        if route and meets(a["severity"], route) and a["key"] != failure_key(route.transport_id):
             out.setdefault(route.transport_id, []).append(dict(a))
     return out
 
