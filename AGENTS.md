@@ -8,10 +8,7 @@ variable), `deployment.md` (compose stack, upgrades, backups), and `adr/`
 (decisions: 0001 page shell, 0002 routed view, 0003 alerting, 0004 MCP).
 
 Personal notes belong in `CLAUDE.md` or `CLAUDE.local.md`, both gitignored,
-never here. Claude Code (2.1.277+) reads this file only when neither of
-those exists, so a personal file must start with `@AGENTS.md` to keep
-these notes in effect, or set the project-instructions setting to load
-both.
+never here.
 
 ## The two-repo split (absolute rule)
 
@@ -31,32 +28,40 @@ locally administered MACs (`02:...`), as `demo.py` does.
   (uv, not pip — the venv may not have pip bootstrapped).
 - Run the live instance:
   `PATCHBAY_ENV=../patchbay-site/.env PATCHBAY_DB=../patchbay-site/data/patchbay.db .venv/bin/patchbay web --host 127.0.0.1 --port 8080`
-- Polling: `patchbay poll` runs one cycle (`--source NAME` for one collector);
+  (from a worktree, see the worktree note below).
+- Polling: `patchbay poll` runs one cycle (`--source NAME`, repeatable, limits
+  it to those collectors);
   `patchbay poller` repeats it every `PATCHBAY_POLL_INTERVAL` (default 300 s)
   and stops cleanly on SIGTERM. The deployment's `patchbay-poller` container
   runs `patchbay poller`; nothing on a dev machine polls unless you run it.
 - Demo data, no site needed: `patchbay demo` writes `./demo.db` (`--db PATH`
   for elsewhere). It ignores `PATCHBAY_DB`, so set that for the commands
   that read it: `PATCHBAY_DB=demo.db patchbay web` (likewise `snapshot` and
-  `mcp`). `scripts/demo.py` runs the same demo in a container on port 8113.
+  `mcp`). `scripts/demo.py` runs the demo in a container on port 8113: the
+  published image by default, this checkout with `--build`.
 - Templates hot-reload; **Python changes need a server restart**. dotenv only fills
   *missing* env vars, so changed `.env` values also need a process cycle.
-- Quick verification without the server: FastAPI `TestClient` against the real site DB.
-- `pytest` (install `.[dev]`): 1441 tests, no network, hermetic env via the
+- Quick verification without the server: FastAPI `TestClient` against the
+  demo DB (`patchbay demo --db <path>`) or a copy made with `patchbay backup`,
+  never the live file: handlers run `db.init`, which migrates on connect.
+- `pytest` (after `uv sync --locked --all-extras`; the web extra carries
+  FastAPI and the MCP SDK): 1441 tests, no network, hermetic env via the
   `clean_env` fixture. Every normalizer bug family has a regression test —
   add one when fixing anything there. The `scrub_config` linearity tests
-  (tests/test_snapshot.py) hold a 1 s budget and can fail on a heavily
-  loaded machine; CI is the judge.
+  time themselves and can fail on a loaded machine.
 - **In a git worktree, test the worktree's code explicitly.** A worktree has
   no `.venv` of its own, and the main checkout's editable install points at the main
   checkout's `src/`, so plain `pytest` silently tests the wrong code. Run
   `PYTHONPATH=$PWD/src <main checkout>/.venv/bin/python -m pytest -q`, and the
-  same `PYTHONPATH` with `-m patchbay` for the CLI. Never add `-I`: isolated
-  mode ignores `PYTHONPATH` and imports the main checkout again. Put worktrees
+  same `PYTHONPATH` with `-m patchbay` for the CLI. Run scripts with that
+  interpreter too (`<main checkout>/.venv/bin/python scripts/screenshots.py`).
+  Never add `-I`: isolated mode ignores `PYTHONPATH` and imports the main
+  checkout again. Put worktrees
   beside the repo (`../patchbay-wt-<topic>`), never inside it.
-- Changes land on `main` by pull request. CI must pass: `test.yml` runs
-  `pytest` on Python 3.13 from `uv.lock`, and `container.yml` builds the
-  image. Small, single-topic commits. A user-facing change adds a
+- Agent work lands on `main` by pull request, with CI passing: `test.yml`
+  runs `pytest` on Python 3.13 from `uv.lock`, and `container.yml` builds the
+  image. The owner also commits small changes and release commits directly
+  to `main`. Small, single-topic commits. A user-facing change adds a
   `CHANGELOG.md` entry under `## [Unreleased]` ending in its issue number,
   `(#N)`; contributor-only docs such as this file don't.
 
@@ -81,8 +86,10 @@ positions); the MCP tools and `/healthz` open the database read-only.
   `silences.py`, `expected_tunnels.py`, `known_cables.py` — the alert engine
   around them (ADR-0003).
 - `web.py` — the FastAPI app: routes, nav, the `/graph` proxy, `/healthz`,
-  and the `/mcp` mount. Pages build their data in framework-free modules:
-  `device_view.py`, `alert_view.py`, `config_view.py`, `find.py`, `routed.py`.
+  and the `/mcp` mount. Most pages build their data in framework-free
+  modules (`device_view.py`, `alert_view.py`, `config_view.py`, `find.py`,
+  `routed.py`); the topology graph's `build_topology_graph` lives in `web.py`
+  itself, and the snapshot and the MCP `links` tool import it from there.
 - `mcp_server.py` — the read-only MCP tools (ADR-0004), on those same builders.
 - `snapshot.py` (break-glass HTML, `scrub_config`), `retention.py` (tiered
   keep), `redact.py` (secret redaction for config history, snapshots, and
@@ -104,7 +111,8 @@ positions); the MCP tools and `/healthz` open the database read-only.
   row in `app_state` (`db.claim_poll_lease`), not an in-process lock.
 - **Evidence ages out**: non-declared links and inferred switches expire after
   `EVIDENCE_TTL` (2h; `SOURCE_TTL` gives the intermittent `vsphere-hint`
-  24h) without a refresh; live evidence is re-upserted every
+  24h) without a refresh, except a link touching a down or notresponding
+  device, whose silence explains it (`normalize._outlived`); live evidence is re-upserted every
   poll/normalize. Declared rows live and die by the .env/DB declaration only.
   The link-down rule remembers stated cables past the TTL in `known_cables`
   (#79), so a pulled cable keeps alerting without the map drawing it; that
@@ -121,10 +129,13 @@ positions); the MCP tools and `/healthz` open the database read-only.
   interfaces share a MAC, the physical one wins.
 - **Auth is a gate, not an identity system** (`auth.py`): `PATCHBAY_AUTH` is
   none, password, or oidc; HMAC-signed cookie, secret persisted in
-  `app_state`; middleware also rejects cross-origin POSTs in every mode.
-  `/healthz` is public and says only ok or stale. `/mcp` has its own gate,
-  `PATCHBAY_MCP_TOKEN` as a bearer token: 404 while unset, 401 when wrong;
-  the cookie never opens it and the token opens nothing else. Declarations
+  `app_state`. `auth.gate` checks in order: a host off `PATCHBAY_ALLOWED_HOSTS`
+  gets 400 (the MCP SDK's DNS-rebinding check uses the same list); a
+  cross-origin request with any method but GET, HEAD, or OPTIONS gets 403 in
+  every mode, `/mcp` included even with a valid token; then `/mcp` gets its
+  own gate, `PATCHBAY_MCP_TOKEN` as a bearer token: 404 while unset, 401 for
+  a missing or wrong token. The cookie never opens `/mcp` and the token opens
+  nothing else. `/healthz` needs no sign-in and says only ok or stale. Declarations
   are editable on /ops with env-wins-else-DB precedence (`DECLARATION_VARS`
   in config.py) — the UI never writes the env file.
 - **The MCP server answers from the pages' builders** (`mcp_server.py`,
@@ -187,7 +198,8 @@ positions); the MCP tools and `/healthz` open the database read-only.
 - **Link evidence model**: `source` on a link records *who reported it* — `lldp` >
   `unifi` > `vsphere-hint` > `fdb-uplink` supersede per port (one cable per port); `declared`
   comes from `PATCHBAY_LINKS` and is pruned when undeclared; `fdb-inference`
-  and `inference` lead to inferred unmanaged switches. The map's
+  links lead to inferred unmanaged switches, whose device rows carry
+  `source = 'inference'`. The map's
   `virtualized` edge (a firewall or router VM to its hypervisor) is never
   stored: `device_view.virtualized_links` derives it. The topology legend
   maps color = reporter, dash = stated vs inferred; the load view strips both.
@@ -219,12 +231,8 @@ positions); the MCP tools and `/healthz` open the database read-only.
   count. Every placement rule has a scenario test in tests/test_routed.py; add
   one when changing how hosts, addresses, VLANs, or MACs are captured.
 - **The frontend stays frameworkless**: Jinja templates + vanilla JS + one
-  vendored d3, no build step, no npm. React Flow was evaluated (2026-09) and
-  declined — it wouldn't solve layout, and it would break the
-  snapshot-reuses-the-live-template guarantee. The 0.14 UI polish (#43–#48:
-  edge chips, node cards, the detail panel, rail totals, derived zones,
-  hover-only port names) each carried a patchbay-fit constraint, recorded
-  in its issue. Color = reporter on edges stays authoritative — new visual
+  vendored d3, no build step, no npm; a graph framework would break the
+  snapshot-reuses-the-live-template guarantee. Color = reporter on edges stays authoritative — new visual
   channels must not reassign it; chips and zones are deliberately neutral
   or role-colored, never reporter-colored. Every map toggle is a URL state
   key (ADR-0001's table), and the snapshot runs the same template.
@@ -251,15 +259,13 @@ positions); the MCP tools and `/healthz` open the database read-only.
   block link fusion.
 - ESXi standard vSwitches speak CDP only (LLDP needs a dvSwitch); CDP advertisements
   source from the vmnic's own MAC.
-- On this dev Mac, piped `grep` has been unreliable on unicode content — verify text
-  transformations with python, not grep.
 - **Inline SVG needs `/>` intact.** The HTML parser only self-closes a tag in
   foreign content when the slash and bracket are adjacent, so the whitespace-eating
   `.../\n  ><g ...` style leaves the element *open* and nests the rest of the
   drawing inside it, where it renders nothing. Cost an hour on the header mark;
   the page still returns 200, so only a screenshot catches it.
 - Verify UI changes by screenshotting, not by reading markup:
-  `python scripts/screenshots.py --out artifacts/shots/<change>` seeds the
+  `.venv/bin/python scripts/screenshots.py --out artifacts/shots/<change>` seeds the
   demo, serves the checkout's code, and photographs pages with headless
   Chrome (`--pages`, `--widths`; 600px exercises the collapsed rail). It
   exits 1 if a page fails.
@@ -283,10 +289,6 @@ commit on `main`, `Release X.Y.Z`, that:
 Then push the tag `vX.Y.Z`: `container.yml` publishes
 `ghcr.io/dsmorgan/patchbay` as `X.Y.Z`, `X.Y`, and `latest` for amd64 and
 arm64 (a push to `main` publishes `main` and the short SHA). Create the
-GitHub release `X.Y.Z` with the changelog section as its body.
-
-The compose examples run that image as two services sharing `./data` at
-`/data` (`.env` and `patchbay.db`): `patchbay` (the UI, host port 8113 →
-container 8080) and `patchbay-poller` (`patchbay poller`). The image runs as
-uid 10001, and `/healthz` turns 503 when no poll has finished in three poll
-intervals. docs/deployment.md covers permissions, upgrades, and backups.
+GitHub release `X.Y.Z` with the changelog section as its body. The image
+runs as uid 10001; docs/deployment.md covers the compose services,
+permissions, upgrades, and backups.

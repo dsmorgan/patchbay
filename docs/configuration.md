@@ -31,6 +31,7 @@ UI edits take effect on the next poll (declarations act during normalize).
 |---|---|---|
 | `PATCHBAY_ENV` | `./.env` | Path to the env file to load (set in the process environment, not in the file itself) |
 | `PATCHBAY_DB` | `patchbay.db` | SQLite database path |
+| `PATCHBAY_POLL_INTERVAL` | `300` | Seconds between polls for `patchbay poller`, which reads it again every cycle. `/healthz` reports the poller stale after three intervals, so set the same value for the UI and the poller. The process environment wins over the env file, and an empty value counts as unset. A value under 1 or not a number falls back to 300, and one over a day is capped at 86400; either way `/ops` shows a warning. With docker compose, see [deployment.md](deployment.md#detect-a-stopped-poller) |
 | `PATCHBAY_TLS_VERIFY` | `1` | Verification for *outbound* API calls: `1`, `0`, or a CA bundle path |
 | `PATCHBAY_BUILD` | — | Build identity shown in the page header, so "is this the version I think it is?" has an answer. The Dockerfile sets it from the `GIT_SHA` build argument; set it yourself only if you package patchbay some other way |
 
