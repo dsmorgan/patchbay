@@ -2643,9 +2643,10 @@ def config_node(request: Request, node: str):
     """One node's config history. A name can have two: firewall revisions
     patchbay stores, and Oxidized backups (#166). The stored one opens by
     default; ?src=oxidized opens Oxidized's, and ?src=patchbay pins the
-    stored one. Otherwise a ?v= revision patchbay doesn't hold resolves
-    against Oxidized, the way config_diff resolves (device, revision), so
-    one revision id opens the same version in both."""
+    stored one. Otherwise a ?v= revision patchbay can't hold (stored ids
+    are whole numbers, Oxidized's commit ids hex) resolves against
+    Oxidized, the way config_diff resolves (device, revision), so one
+    revision id opens the same version in both."""
     settings = load_settings()
     want = request.query_params.get("v")        # oid to view ("current" = live)
     prev = request.query_params.get("prev")     # older oid => show a diff
@@ -2660,34 +2661,49 @@ def config_node(request: Request, node: str):
     finally:
         conn.close()
     ox = None
+    also: bool | None = False    # Oxidized lists the node too; None = no answer
+    asked = False                # whether Oxidized was already asked
+    missing = None               # (revision, why) when a lookup found nothing
     if held is not None and settings.oxidized_url:
-        not_held = (src != "patchbay" and want not in (None, "current")
-                    and want not in {v["oid"] for v in held["versions"]})
-        if src == "oxidized" or not_held:
+        lookup = (src != "patchbay" and bool(want) and want != "current"
+                  and not want.isdigit())
+        if src == "oxidized" or lookup:
+            asked = True
             try:
-                ox = config_view.oxidized_node(settings, node, want, prev,
-                                               connect=_ox_client)
+                ox = config_view.oxidized_node(
+                    settings, node, want, prev, connect=_ox_client,
+                    timeout=None if src == "oxidized" else config_view.OX_LISTS_TIMEOUT)
+                also = True if ox["listed"] else None
             except config_view.UnknownNode:
                 if src == "oxidized":
                     raise HTTPException(404, f"unknown oxidized node: {node}")
             # a revision neither history holds stays on the stored one
-            if src != "oxidized" and ox is not None and ox["text"] is None \
-                    and ox["diff_lines"] is None:
+            if src != "oxidized" and (ox is None or ox["text"] is None
+                                      and ox["diff_lines"] is None):
+                missing = (want[:10], "Oxidized gave no answer"
+                           if ox is not None and ox["error"] is not None
+                           else "neither the stored history nor Oxidized has it")
                 ox = None
     if held is not None and ox is None:
         if src == "oxidized":
             raise HTTPException(503, "OXIDIZED_URL is not configured")
         # say whether Oxidized has this node too: its versions are a click away
-        also = (config_view.ox_lists(settings, node, connect=_ox_client)
-                if settings.oxidized_url else False)
+        if settings.oxidized_url and not asked:
+            also = config_view.ox_lists(settings, node, connect=_ox_client)
+        oids = {v["oid"] for v in held["versions"]}
+        shown = held["want"] if held["want"] in oids else None
         pager = _paginate(held["versions"], request.query_params.get("page"))
         return templates.TemplateResponse(request, "confignode.html", {
             "node": node, "label": label, "versions": pager["items"],
-            "pager": pager, "pager_base": _pager_base(node, held["want"], prev),
+            "pager": pager,
+            # paging keeps what's open, and drops a revision that isn't here
+            "pager_base": _pager_base(node, shown, prev if shown and prev in oids
+                                      else None,
+                                      "patchbay" if src == "patchbay" else None),
             "text": held["text"],
             "diff_lines": held["diff_lines"], "want": held["want"], "prev": prev,
             "error": None, "db_held": True, "source": "patchbay",
-            "other_source": also, "ox_links": False,
+            "other_source": also, "ox_links": False, "missing": missing,
         })
 
     if ox is None:

@@ -1398,7 +1398,8 @@ def test_confignode_stored_history_without_oxidized_twin(clean_env, tmp_path,
                                                          monkeypatch, client):
     import httpx
 
-    _seed_fw_history(str(tmp_path / "test.db"))
+    from patchbay import config_view
+    old_id, new_id = _seed_fw_history(str(tmp_path / "test.db"))
     # no OXIDIZED_URL: no switch, and no Oxidized request
     assert "Oxidized" not in client.get("/configs/fw1").text
     assert client.get("/configs/fw1?src=oxidized").status_code == 503
@@ -1408,15 +1409,94 @@ def test_confignode_stored_history_without_oxidized_twin(clean_env, tmp_path,
     body = client.get("/configs/fw1").text
     assert "Oxidized backups" not in body and "Couldn't check" not in body
     assert seen == ["/nodes.json"]
+    client.get("/configs/fw1?page=1")
+    assert seen == ["/nodes.json"]          # paging answers from the cached list
+    # a name the cached list lacks is asked again: it may be newly enrolled
     assert client.get("/configs/fw1?src=oxidized").status_code == 404
+    assert seen == ["/nodes.json", "/nodes.json"]
+
+    def down(request):
+        raise httpx.ConnectError("connection refused", request=request)
+
+    config_view.forget_ox_names()
+    _ox_mock(monkeypatch, down)
+    body = client.get("/configs/fw1").text
+    assert f'<td class="mono">{new_id}</td>' in body and "rule edited" in body
+    assert "Couldn't check whether Oxidized also backs up fw1" in body
+    assert "Revision " not in body
+
+
+def test_confignode_stored_page_asks_oxidized_only_for_an_oxidized_id(
+        clean_env, tmp_path, monkeypatch, client):
+    import httpx
+
+    old_id, new_id = _seed_fw_history(str(tmp_path / "test.db"))
+    clean_env.setenv("OXIDIZED_URL", "http://ox.invalid")
+    seen, timeouts = [], []
+    inner = _ox_fw_handler(seen=seen)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        timeouts.append(request.extensions.get("timeout"))
+        return inner(request)
+
+    _ox_mock(monkeypatch, handler)
+    body = client.get(f"/configs/fw1?v={new_id}").text
+    assert seen == ["/nodes.json"]          # the switch's one question
+    assert '<a href="/configs/fw1?src=oxidized">Oxidized backups</a>' in body
+    # an empty v, or a whole number, is never an Oxidized id: no lookup
+    for q in ("v=", "v=999999", f"v=999999&prev={old_id}"):
+        body = client.get(f"/configs/fw1?{q}").text
+        assert '<td class="mono">' in body and "Revision " not in body
+    assert seen == ["/nodes.json"]
+    # a hex id patchbay can't hold is looked up, once, with the short timeout
+    body = client.get("/configs/fw1?v=deadbeef0042").text
+    assert seen == ["/nodes.json", "/node/version.json"]
+    assert timeouts[-1] == {"connect": 3.0, "read": 5.0, "write": 5.0, "pool": 5.0}
+    assert ("Revision <span class=\"mono\">deadbeef00</span>: neither the stored "
+            "history nor Oxidized has it.") in body
+    assert f'<td class="mono">{new_id}</td>' in body
+    assert '<tr class="sel"' not in body
+    assert '<a href="/configs/fw1?src=oxidized">Oxidized backups</a>' in body
+
+
+def test_confignode_says_when_oxidized_cant_read_a_revision(clean_env, tmp_path,
+                                                            monkeypatch, client):
+    import httpx
+
+    old_id, new_id = _seed_fw_history(str(tmp_path / "test.db"))
+    clean_env.setenv("OXIDIZED_URL", "http://ox.invalid")
 
     def down(request):
         raise httpx.ConnectError("connection refused", request=request)
 
     _ox_mock(monkeypatch, down)
-    body = client.get("/configs/fw1").text
-    assert "allow lan" in body or "rule edited" in body
+    body = client.get(f"/configs/fw1?v={OX_FW_NEW}&prev={OX_FW_FIRST}").text
+    assert ('Revision <span class="mono">c0ffee0000</span>: Oxidized gave no '
+            'answer.') in body
     assert "Couldn't check whether Oxidized also backs up fw1" in body
+    assert f'<td class="mono">{new_id}</td>' in body       # the stored history
+    assert '<tr class="sel"' not in body and '<h2 id="cfg">' not in body
+
+
+def test_confignode_stored_pager_keeps_src_and_drops_a_foreign_revision(
+        clean_env, tmp_path, monkeypatch, client):
+    c = sqlite3.connect(str(tmp_path / "test.db"))
+    c.row_factory = sqlite3.Row
+    pdb.init(c)
+    for i in range(30):
+        c.execute("INSERT INTO config_revisions (device, fetched_at, text, sha, message)"
+                  " VALUES (?,?,?,?,?)", ("fw1", 1000 + i, f"cfg {i}", f"h{i}", f"rev-{i:02d}"))
+    newest = c.execute("SELECT MAX(id) FROM config_revisions").fetchone()[0]
+    c.commit(); c.close()
+    clean_env.setenv("OXIDIZED_URL", "http://ox.invalid")
+    seen = []
+    _ox_mock(monkeypatch, _ox_fw_handler(seen=seen))
+    body = client.get(f"/configs/fw1?src=patchbay&v={OX_FW_NEW}").text
+    assert '<a href="/configs/fw1?src=patchbay&amp;page=2">older</a>' in body
+    assert "/node/version.json" not in seen      # src=patchbay asks no lookup
+    # a stored revision stays open while paging
+    body = client.get(f"/configs/fw1?v={newest}").text
+    assert f'<a href="/configs/fw1?v={newest}&amp;page=2">older</a>' in body
 
 
 def test_diff_lines_classes_headers_by_position():

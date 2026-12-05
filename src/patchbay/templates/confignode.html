@@ -30,6 +30,9 @@
 <p class="muted">Couldn't check whether Oxidized also backs up {{ label or node }}:
 Oxidized gave no answer.</p>
 {% endif %}
+{% if missing %}
+<p class="muted">Revision <span class="mono">{{ missing[0] }}</span>: {{ missing[1] }}.</p>
+{% endif %}
 <h2>Versions</h2>
 {% if error %}
 <p><span class="dot down"></span><span class="muted">{{ error }}</span></p>
