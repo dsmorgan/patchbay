@@ -74,7 +74,7 @@ same object:
 |---|---|---|
 | `devices` | name, role, vendor/model/OS, mgmt IP, status, `parent` (VM→host) | all |
 | `interfaces` | per-port oper/admin status, speed, MAC, description, IP | NMS, firewall, hypervisor |
-| `links` | A-side ↔ B-side port pairs, each with an evidence `source`: `lldp`, `vsphere-hint`, `fdb-uplink`, `fdb-inference`, or `declared` | NMS, normalizer, operator |
+| `links` | A-side ↔ B-side port pairs, each with an evidence `source`: `lldp`, `unifi`, `vsphere-hint`, `fdb-uplink`, `fdb-inference`, or `declared` | NMS, wireless controller, normalizer, operator |
 | `endpoints` | MAC-keyed things *on* the network: IP, hostname, port or SSID, VLAN | wireless, IPAM, firewall |
 | `fdb` | raw MAC→port learning table, keyed with the VLAN each MAC was learned in (0 when the platform doesn't say) | NMS |
 | `subnets`, `vlans`, `device_vlans`, `port_vlans` | L3/L2 definitions and per-device / per-port VLAN membership (tagged/untagged), each row tagged with its evidence source | IPAM, NMS, config parser, normalizer |
@@ -82,7 +82,7 @@ same object:
 | `vnic_vlans` | virtual NIC MAC → its port group VLAN, which the guest OS cannot see | hypervisor |
 | `ipam_addresses` | the IPAM address book verbatim (for drift comparison) | IPAM |
 | `gateways` | WAN/gateway state | firewall |
-| `rate_history` | per-port in/out samples (feeds the 24 h-peak load view), plus error and discard rates for the port canaries | NMS (error and discard rates), wireless controller (switch ports, AP uplinks; UniFi supplies error rates only, by delta of `rx_errors`/`tx_errors`) |
+| `rate_history` | per-port in/out samples (feeds the 24 h-peak load view), plus error rates for the port canaries and discard rates, which are collected but not judged | NMS (error and discard rates), wireless controller (switch ports, AP uplinks; UniFi supplies error and discard rates, by delta of `rx_errors`/`tx_errors` and `rx_dropped`/`tx_dropped`) |
 | `raw_payloads` | cached raw API responses, for debugging collectors | all |
 
 Rows carry their **evidence source**, and the normalizer resolves conflicts by
@@ -226,8 +226,12 @@ truth, add `parse_ios()` to the oxidized collector and dispatch on `model == "io
 
 - **Read-only.** Collectors only ever read. patchbay never writes to a device, and
   write operations are out of scope for good (#24).
-- **Config text is never persisted.** The oxidized collector parses configs in memory
-  and stores only the derived VLAN facts; secrets in configs never touch the DB.
+- **Oxidized config text is never persisted.** The oxidized collector parses configs in
+  memory and stores only the derived VLAN facts. Firewall config history is the
+  exception: the opnsense collector stores each `config.xml` revision in
+  `config_revisions`, with secret-bearing elements replaced by keyed stamps. Treat
+  `patchbay.db` like the env file, because it also holds webhook URLs and the key
+  behind those stamps.
 - **No collector talks to another.** Correlation happens in the normalizer, against the
   shared model — so collectors stay independent, and one source being down never breaks
   the others.
