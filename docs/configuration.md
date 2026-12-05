@@ -276,7 +276,7 @@ through the same scrubber, for the firewall revisions patchbay stores and
 for Oxidized text alike, so a secret that Oxidized's own filters or the
 collector's capture miss shows redacted everywhere. When the scrubber
 redacts anything, the page says how many lines or elements it redacted.
-A diff compares the scrubbed texts: in Oxidized text, a secret whose
+A diff compares the scrubbed texts: a secret the scrubber redacts whose
 value alone changed leaves no diff line, and the page reads "No
 differences outside redacted values."
 

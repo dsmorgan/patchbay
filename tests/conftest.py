@@ -30,24 +30,31 @@ def assert_linear():
     times fn(make(k)). A budget relative to the same call on a quarter of
     the input holds on a loaded machine, where an absolute one doesn't: a
     linear scan grows about 4 times, a quadratic one 16. The best of three
-    runs filters scheduling noise, and the small floor covers calls too
-    fast to time. Size k so the small input of a quadratic scan takes a
-    few hundredths of a second at least, or the floor hides it."""
-    def best(fn, text, runs: int = 3, under: float | None = None) -> float:
+    runs filters scheduling noise, the small floor covers calls too fast
+    to time, and a failed pair is measured once more before the test
+    fails, since a burst of load can land on one size alone. A run far
+    over budget ends its sample early, so a real regression fails in
+    seconds, not minutes. Size k so the small input of a quadratic scan
+    takes a few hundredths of a second at least, or the floor hides it."""
+    def best(fn, text, budget: float | None = None) -> float:
         times = []
-        for _ in range(runs):
+        for _ in range(3):
             t = time.perf_counter()
             fn(text)
             times.append(time.perf_counter() - t)
-            if under is not None and times[-1] < under:
-                break               # within budget: no need to run again
+            if budget is not None and (times[-1] < budget or times[-1] > 3 * budget):
+                break       # within budget, or too far over for a rerun to help
         return min(times)
 
     def check(fn, make, k: int) -> None:
-        small = best(fn, make(k))
-        budget = 8 * small + 0.05
-        big = best(fn, make(4 * k), under=budget)
-        assert big < budget, (
+        small_text, big_text = make(k), make(4 * k)
+        for _ in range(2):
+            small = best(fn, small_text)
+            budget = 8 * small + 0.05
+            big = best(fn, big_text, budget)
+            if big < budget:
+                return
+        raise AssertionError(
             f"{big:.3f}s at 4x the input against {small:.3f}s: not linear")
     return check
 

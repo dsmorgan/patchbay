@@ -1580,9 +1580,9 @@ def test_confignode_scrubs_oxidized_text_of_a_stored_name(clean_env, tmp_path,
 def _held_raw(psk: str, rule: str = "") -> str:
     return ("<opnsense>\n"
             f"  <ipsec><Key>{psk}</Key></ipsec>\n"
-            "  <aliases><alias><type>urltable</type><content>"
-            "https://feeduser:FakeFeedPw-8c1e@lists.example.net/block.txt"
-            "</content></alias></aliases>\n"
+            "  <system><firmware><mirror>"
+            "https://pkgsync:FakeFeedPw-8c1e@mirror.example.net/pub"
+            "</mirror></firmware></system>\n"
             "  <snmpd><custom>trapsink 192.0.2.8 FakeTrapComm-5b2d</custom></snmpd>\n"
             + "".join(f"  <rule><descr>rule {i}</descr></rule>\n" for i in range(30))
             + rule + "</opnsense>\n")
@@ -1634,7 +1634,7 @@ def test_confignode_scrubs_stored_history(clean_env, tmp_path, client):
         for secret in HELD_HIDDEN:
             assert secret not in body, secret
     text = _page_text(view)
-    assert "https://***@lists.example.net/block.txt" in text
+    assert "https://***@mirror.example.net/pub" in text
     assert "  <snmpd><custom>trapsink 192.0.2.8 <redacted>\n" in text
     assert "<Key>redacted:" in text                       # the stored stamp
     with closing(_ro(tmp_path)) as c:
@@ -1739,21 +1739,47 @@ def test_every_surface_shows_an_oxidized_revision_the_same(clean_env, tmp_path,
     _assert_scrubbed(snap + out.model_dump_json() + "".join(page_diff))
 
 
+def test_shown_text_never_serves_stamps_cached_for_the_pages():
+    """The cache keys on keep_stamps: text that leaves the host must not
+    get the stamped copy a page view cached, nor the reverse."""
+    from patchbay import config_view
+    text = "<a><Key>redacted:0123abcd</Key></a>"
+    for order in ((True, False), (False, True)):
+        config_view.forget_shown_texts()
+        got = {keep: config_view.shown_text(text, keep)[0] for keep in order}
+        assert "0123abcd" in got[True] and "0123abcd" not in got[False], order
+
+
 def test_only_config_view_calls_the_scrubber():
     """Surfaces show config text through config_view.shown_text, never the
-    scrubber or a stored revision directly, so they can't drift apart."""
+    scrubber, raw Oxidized text, or a stored revision directly, so they
+    can't drift apart."""
     import re
     from pathlib import Path
 
     import patchbay
     src = Path(patchbay.__file__).parent
-    calls = {p.relative_to(src).as_posix() for p in src.rglob("*.py")
-             if re.search(r"\bscrub_config\(|\bstrip_stamps\(", p.read_text())}
-    assert calls == {"config_view.py", "snapshot.py", "redact.py"}, calls
-    reads = {p.relative_to(src).as_posix() for p in src.rglob("*.py")
-             if re.search(r"SELECT[^\"']*\btext\b[^\"']*FROM config_revisions",
-                          p.read_text())}
-    assert reads <= {"config_view.py", "snapshot.py", "db.py"}, reads
+    code = {p.relative_to(src).as_posix(): p.read_text() for p in src.rglob("*.py")}
+
+    def files(pattern: str) -> set[str]:
+        return {name for name, text in code.items() if re.search(pattern, text)}
+
+    assert files(r"\bscrub_config\(|\bstrip_stamps\(") == {
+        "config_view.py", "snapshot.py", "redact.py"}
+    # snapshot.py only defines the scrubber; redact.py only strip_stamps
+    assert len(re.findall(r"\bscrub_config\(", code["snapshot.py"])) == 1
+    assert len(re.findall(r"\bstrip_stamps\(", code["redact.py"])) == 1
+    # raw Oxidized text: fetched in config_view, by the snapshot, which
+    # hands the live config straight to shown_text, and by the collector,
+    # which parses it and shows none of it
+    assert files(r"\box_version_text\(") == {"config_view.py"}
+    assert files(r"node/fetch") == {
+        "config_view.py", "snapshot.py", "collectors/oxidized.py"}
+    # stored revision text (any SELECT of config_revisions that isn't an
+    # id, sha, or metadata read) only where it is redacted or shown
+    assert files(r"SELECT[^;]{0,200}?\btext\b[^;]{0,200}?FROM config_revisions"
+                 r"|SELECT \* FROM config_revisions") <= {
+        "config_view.py", "snapshot.py", "db.py"}
 
 
 def test_confignode_caches_scrubbed_oxidized_text(clean_env, monkeypatch, client):
