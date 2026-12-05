@@ -8,17 +8,19 @@ stored here. Both merge into one /configs timeline.
 
 The pages and the MCP config tools (ADR-0004) read both through the
 functions here, so the two can't disagree about which revisions exist or
-which one a change came from. Oxidized text reaches the pages through
-`scrub_config`, the scrubber the MCP tools and snapshots use: patchbay's
-own history was redacted at capture. Nothing here writes: callers that may
-migrate the database (`db.init`) do so before calling in. An Oxidized
-call takes a `connect(settings)` that returns an `httpx.Client`, so the
-web module keeps the seam its tests patch.
+which one a change came from. Every config text patchbay shows, on the
+pages, in a snapshot, or in an MCP answer, from either history, comes out
+of `shown_text`, so no surface can show text another would redact (#182).
+Nothing here writes: callers that may migrate the database (`db.init`) do
+so before calling in. An Oxidized call takes a `connect(settings)` that
+returns an `httpx.Client`, so the web module keeps the seam its tests
+patch.
 """
 
 from __future__ import annotations
 
 import difflib
+import hashlib
 import sqlite3
 import threading
 import time
@@ -37,6 +39,51 @@ OX_TIMELINE_LIMIT, OX_TIMELINE_PER_NODE, OX_TIMELINE_BUDGET = 50, 20, 8.0
 
 class UnknownNode(LookupError):
     """The node is in neither patchbay's history nor Oxidized's node list."""
+
+
+# --- the one way config text is shown (#182) ---------------------------------
+
+# Scrubbed texts, kept per (digest of the input, keep_stamps) so paging
+# through a stored history with a view or diff open doesn't rescrub a large
+# config.xml on every click. Keyed by content, so an entry can't outlive the
+# text it was made from; the bound keeps memory flat.
+SHOWN_MAX = 16
+_shown: dict[tuple[str, bool], tuple[str, int]] = {}
+_shown_lock = threading.Lock()
+
+
+def shown_text(text: str, keep_stamps: bool = False) -> tuple[str, int]:
+    """(text, redactions): config text as patchbay shows it. The /configs
+    pages, snapshots, and the MCP config tools all show config text
+    through this, for patchbay's stored firewall history and Oxidized's
+    alike, so they apply the same redaction. Capture redacts only
+    secret-bearing XML elements (to keyed stamps); this adds the
+    scrubber's line rules, such as URL credentials and vendor secret
+    lines. `redactions` counts what this call redacted.
+
+    `keep_stamps` keeps the stored history's keyed stamps, so a rotated
+    secret still reads as a changed line: only for the /configs pages,
+    which never leave the host. Text that leaves it, a snapshot or an MCP
+    answer, gets the constant placeholder instead, and otherwise reads the
+    same."""
+    key = (hashlib.sha256(text.encode()).hexdigest(), keep_stamps)
+    with _shown_lock:
+        hit = _shown.get(key)
+    if hit is not None:
+        return hit
+    out = scrub_config(text, keep_stamps=keep_stamps)
+    with _shown_lock:
+        _shown.pop(key, None)           # re-insert: oldest first, for eviction
+        _shown[key] = out
+        while len(_shown) > SHOWN_MAX:
+            del _shown[next(iter(_shown))]
+    return out
+
+
+def forget_shown_texts() -> None:
+    """Drop the cached scrubbed texts, so each test starts from none."""
+    with _shown_lock:
+        _shown.clear()
 
 
 # --- Oxidized (live proxy: configs are never stored here) --------------------
@@ -227,10 +274,12 @@ def held_versions(conn: sqlite3.Connection, device: str) -> list[dict]:
     } for i, r in enumerate(rows)]
 
 
-def held_text(conn: sqlite3.Connection, oid: str) -> str:
-    """A stored revision's text, as redacted at capture."""
-    return conn.execute("SELECT text FROM config_revisions WHERE id = ?",
-                        (int(oid),)).fetchone()["text"]
+def held_text(conn: sqlite3.Connection, oid: str,
+              keep_stamps: bool = False) -> tuple[str, int]:
+    """(text, redactions): a stored revision through `shown_text`."""
+    row = conn.execute("SELECT text FROM config_revisions WHERE id = ?",
+                       (int(oid),)).fetchone()
+    return shown_text(row[0], keep_stamps)
 
 
 def held_timeline(conn: sqlite3.Connection,
@@ -357,21 +406,27 @@ def held_node(conn: sqlite3.Connection, node: str, want: str | None,
               prev: str | None) -> dict | None:
     """/configs/{node} for a patchbay-held node, or None when patchbay holds
     no history for it. `want` is the revision to view ("current" = the
-    newest), and `prev` an older one to diff it against."""
+    newest), and `prev` an older one to diff it against. Text and diffs
+    keep the stored stamps (see `shown_text`); `redacted` and
+    `redacted_prev` count what showing them redacted, as on an Oxidized
+    node."""
     if node not in held_devices(conn):
         return None
     versions = held_versions(conn, node)
     by_oid = {v["oid"]: v for v in versions}
     text, diff = None, None
+    redacted = redacted_prev = None
     if want == "current" and versions:
         want = versions[0]["oid"]
     if want and want in by_oid:
-        new = held_text(conn, want)
+        new, redacted = held_text(conn, want, keep_stamps=True)
         if prev and prev in by_oid:
-            diff = diff_lines(held_text(conn, prev), new, f"rev {prev}", f"rev {want}")
+            old, redacted_prev = held_text(conn, prev, keep_stamps=True)
+            diff = diff_lines(old, new, f"rev {prev}", f"rev {want}")
         else:
             text = new
     return {"versions": versions, "text": text, "diff_lines": diff,
+            "redacted": redacted, "redacted_prev": redacted_prev,
             "want": want, "prev": prev}
 
 
@@ -431,15 +486,15 @@ _ox_texts_lock = threading.Lock()
 def ox_scrubbed_text(settings, client: httpx.Client, node: str,
                      v: dict) -> tuple[str, int]:
     """(text, redactions): version `v` of `node` (an `ox_version_row`)
-    through `scrub_config`. Oxidized's own filters miss secret formats the
-    scrubber knows, so no Oxidized text reaches a page without it."""
+    through `shown_text`. Oxidized's own filters miss secret formats the
+    scrubber knows, so no Oxidized text is shown without it."""
     key = (settings.oxidized_url, node, v["oid"])
     with _ox_texts_lock:
         hit = _ox_texts.get(key)
     if hit is not None and time.monotonic() - hit[0] < OX_TEXTS_TTL:
         return hit[1], hit[2]
     # fetch and scrub outside the lock: one slow node mustn't stall the rest
-    text, redacted = scrub_config(ox_version_text(client, node, v, v["num"]))
+    text, redacted = shown_text(ox_version_text(client, node, v, v["num"]))
     with _ox_texts_lock:
         _ox_texts.pop(key, None)        # re-insert: oldest first, for eviction
         _ox_texts[key] = (time.monotonic(), text, redacted)
@@ -504,7 +559,7 @@ def oxidized_node(settings, node: str, want: str | None, prev: str | None,
                 r = client.get(f"/node/fetch/{node}")
                 r.raise_for_status()
                 # the live config has no oid to cache it under
-                text, redacted = scrub_config(r.text)
+                text, redacted = shown_text(r.text)
             elif want and want in by_oid:
                 new, n_new = ox_scrubbed_text(settings, client, node, by_oid[want])
                 if prev and prev in by_oid:

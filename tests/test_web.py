@@ -3,6 +3,7 @@ collector has ever run) and on a small synthetic model; missing integrations
 shrink features, never 500."""
 
 import sqlite3
+from contextlib import closing
 
 import pytest
 from fastapi.testclient import TestClient
@@ -1569,6 +1570,190 @@ def test_confignode_scrubs_oxidized_text_of_a_stored_name(clean_env, tmp_path,
         body = client.get(f"/configs/fw1?{q}").text
         assert "redactions" in body, q
         _assert_scrubbed(body)
+
+
+# --- every surface shows config text through one function (#182) ---
+
+# a firewall config.xml with secrets capture leaves to the scrubber: URL
+# credentials and a keyword line under an element with no secret name,
+# beside an element capture stamps. Every value is fictional.
+def _held_raw(psk: str, rule: str = "") -> str:
+    return ("<opnsense>\n"
+            f"  <ipsec><Key>{psk}</Key></ipsec>\n"
+            "  <aliases><alias><type>urltable</type><content>"
+            "https://feeduser:FakeFeedPw-8c1e@lists.example.net/block.txt"
+            "</content></alias></aliases>\n"
+            "  <snmpd><custom>trapsink 192.0.2.8 FakeTrapComm-5b2d</custom></snmpd>\n"
+            + "".join(f"  <rule><descr>rule {i}</descr></rule>\n" for i in range(30))
+            + rule + "</opnsense>\n")
+
+
+HELD_HIDDEN = ("FakeFeedPw-8c1e", "FakeTrapComm-5b2d", "FakePsk-1", "FakePsk-2")
+
+
+def _seed_held_secrets(db_path) -> tuple[str, str]:
+    """Two captured revisions of fw1: the IPsec key rotated and a rule
+    added. Returns their ids, oldest first."""
+    from patchbay.collectors.opnsense import save_config_revision
+    c = sqlite3.connect(db_path)
+    c.row_factory = sqlite3.Row
+    pdb.init(c)
+    pdb.upsert_device(c, name="fw1", source="opnsense", role="firewall")
+    save_config_revision(c, "fw1", _held_raw("FakePsk-1"))
+    save_config_revision(c, "fw1", _held_raw(
+        "FakePsk-2", "  <rule><descr>wan to web</descr></rule>\n"))
+    ids = [str(r[0]) for r in c.execute(
+        "SELECT id FROM config_revisions ORDER BY fetched_at, id")]
+    stored = {str(r[0]): r[1] for r in c.execute("SELECT id, text FROM config_revisions")}
+    c.commit(); c.close()
+    for text in stored.values():        # capture left these to the scrubber
+        assert "FakeFeedPw-8c1e" in text and "FakePsk" not in text
+    return ids[0], ids[1]
+
+
+def _page_text(body: str) -> str:
+    import html
+    return html.unescape(body.split('<pre class="cfg">', 1)[1].split("</pre>", 1)[0])
+
+
+def _page_diff(body: str) -> list[str]:
+    import html
+    import re
+    return [html.unescape(m) for m in re.findall(r'<span class="dl-\w+">(.*?)</span>', body)]
+
+
+def test_confignode_scrubs_stored_history(clean_env, tmp_path, client):
+    """The stored history goes through the scrubber the snapshot and the MCP
+    tools use, so a secret capture leaves in place doesn't reach the page;
+    the stored stamps stay, so a rotated key still reads as a change."""
+    from patchbay import config_view
+    old, new = _seed_held_secrets(str(tmp_path / "test.db"))
+    view = client.get(f"/configs/fw1?v={new}").text
+    diff = client.get(f"/configs/fw1?v={new}&prev={old}").text
+    for body in (view, diff):
+        for secret in HELD_HIDDEN:
+            assert secret not in body, secret
+    text = _page_text(view)
+    assert "https://***@lists.example.net/block.txt" in text
+    assert "  <snmpd><custom>trapsink 192.0.2.8 <redacted>\n" in text
+    assert "<Key>redacted:" in text                       # the stored stamp
+    with closing(_ro(tmp_path)) as c:
+        n = config_view.held_text(c, new, keep_stamps=True)[1]
+    assert n == 2 and "Secrets redacted: 2 redactions." in view
+    lines = _page_diff(diff)
+    assert any(ln.startswith("-  <ipsec><Key>redacted:") for ln in lines)
+    assert any(ln.startswith("+  <ipsec><Key>redacted:") for ln in lines)
+    assert "+  <rule><descr>wan to web</descr></rule>" in lines
+
+
+def _ro(tmp_path):
+    c = sqlite3.connect(tmp_path / "test.db")
+    c.row_factory = sqlite3.Row
+    return c
+
+
+def test_every_surface_shows_a_stored_revision_the_same(clean_env, tmp_path, client):
+    """The page, the snapshot, and the MCP tools show one stored revision
+    with the same redaction. Only the stamps differ: the page keeps them,
+    and text that leaves the host has the constant placeholder."""
+    from patchbay import config_view, mcp_server
+    from patchbay.config import load_settings
+    from patchbay.redact import strip_stamps
+    from patchbay.snapshot import write_snapshot
+    old, new = _seed_held_secrets(str(tmp_path / "test.db"))
+    clean_env.setenv("PATCHBAY_MCP_CONFIG_DIFFS", "on")
+    clean_env.setenv("PATCHBAY_SNAPSHOT_DIR", str(tmp_path / "snaps"))
+    with closing(_ro(tmp_path)) as c:
+        stored = {oid: c.execute("SELECT text FROM config_revisions WHERE id = ?",
+                                 (oid,)).fetchone()[0] for oid in (old, new)}
+    shown = {oid: config_view.shown_text(t)[0] for oid, t in stored.items()}
+
+    page = {oid: _page_text(client.get(f"/configs/fw1?v={oid}").text) for oid in (old, new)}
+    assert {oid: strip_stamps(t) for oid, t in page.items()} == shown
+
+    snap = write_snapshot(load_settings()).read_text()
+    import html
+    body = snap.split("<summary>fw1 — ", 1)[1].split("<pre>", 1)[1].split("</pre>", 1)[0]
+    assert html.unescape(body) == shown[new]
+
+    out = mcp_server.config_diff("fw1", new)
+    assert out.withheld is None and not out.truncated
+    assert out.diff == [ln for _, ln in config_view.diff_lines(
+        shown[old], shown[new], f"rev {old}", f"rev {new}")]
+    # the page's diff, stamps dropped, holds every line the tool returns
+    page_diff = [strip_stamps(ln) for ln in _page_diff(
+        client.get(f"/configs/fw1?v={new}&prev={old}").text)]
+    assert all(ln in page_diff for ln in out.diff[2:])
+    (change,) = [c for c in mcp_server.config_changes().changes
+                 if c.device == "fw1" and c.previous]
+    assert (change.lines_added, change.lines_removed) == (out.lines_added, out.lines_removed)
+    blob = snap + out.model_dump_json() + "".join(page.values())
+    for secret in HELD_HIDDEN:
+        assert secret not in blob, secret
+
+
+def test_every_surface_shows_an_oxidized_revision_the_same(clean_env, tmp_path,
+                                                          monkeypatch, client):
+    import html
+
+    import httpx
+
+    from patchbay import config_view, mcp_server
+    from patchbay.config import load_settings
+    from patchbay.snapshot import write_snapshot
+    clean_env.setenv("OXIDIZED_URL", "http://ox.invalid")
+    clean_env.setenv("PATCHBAY_MCP_CONFIG_DIFFS", "on")
+    clean_env.setenv("PATCHBAY_SNAPSHOT_DIR", str(tmp_path / "snaps"))
+    handler = _ox_scrub_handler()
+
+    def with_status(request):            # the snapshot reads successful nodes only
+        r = handler(request)
+        if request.url.path == "/nodes.json":
+            return httpx.Response(200, json=[{"name": "sw9", "status": "success"}])
+        return r
+
+    _ox_mock(monkeypatch, with_status)
+    monkeypatch.setattr(config_view, "ox_client", lambda settings: httpx.Client(
+        transport=httpx.MockTransport(with_status), base_url="http://ox.invalid"))
+    shown = {oid: config_view.shown_text(t)[0] for oid, t in OX_SCRUB_V.items()}
+    for oid in OX_SCRUB_V:
+        config_view.forget_ox_texts()
+        assert _page_text(client.get(f"/configs/sw9?v={oid}").text) == shown[oid]
+    assert _page_text(client.get("/configs/sw9?v=current").text) == shown[OX_ROTATED]
+
+    snap = write_snapshot(load_settings()).read_text()
+    body = snap.split("<summary>sw9 — ", 1)[1].split("<pre>", 1)[1].split("</pre>", 1)[0]
+    assert html.unescape(body) == shown[OX_ROTATED]
+
+    out = mcp_server.config_diff("sw9", OX_SECRETED)
+    assert out.found and out.previous == OX_PLAIN
+    want = [ln for _, ln in config_view.diff_lines(
+        shown[OX_PLAIN], shown[OX_SECRETED], OX_PLAIN[:10], OX_SECRETED[:10])]
+    # every line is new, so the tool withholds it as a rewrite; its counts
+    # describe the same diff
+    assert out.withheld == "rewrite" and out.diff_line_count == len(want)
+    assert (out.lines_added, out.lines_removed) == (
+        sum(ln[0] == "+" for ln in want[2:]), sum(ln[0] == "-" for ln in want[2:]))
+    page_diff = _page_diff(client.get(f"/configs/sw9?v={OX_SECRETED}&prev={OX_PLAIN}").text)
+    assert page_diff == want
+    _assert_scrubbed(snap + out.model_dump_json() + "".join(page_diff))
+
+
+def test_only_config_view_calls_the_scrubber():
+    """Surfaces show config text through config_view.shown_text, never the
+    scrubber or a stored revision directly, so they can't drift apart."""
+    import re
+    from pathlib import Path
+
+    import patchbay
+    src = Path(patchbay.__file__).parent
+    calls = {p.relative_to(src).as_posix() for p in src.rglob("*.py")
+             if re.search(r"\bscrub_config\(|\bstrip_stamps\(", p.read_text())}
+    assert calls == {"config_view.py", "snapshot.py", "redact.py"}, calls
+    reads = {p.relative_to(src).as_posix() for p in src.rglob("*.py")
+             if re.search(r"SELECT[^\"']*\btext\b[^\"']*FROM config_revisions",
+                          p.read_text())}
+    assert reads <= {"config_view.py", "snapshot.py", "db.py"}, reads
 
 
 def test_confignode_caches_scrubbed_oxidized_text(clean_env, monkeypatch, client):

@@ -47,8 +47,10 @@ locally administered MACs (`02:...`), as `demo.py` does.
 - `pytest` (after `uv sync --locked --all-extras`; the web extra carries
   FastAPI and the MCP SDK): 1441 tests, no network, hermetic env via the
   `clean_env` fixture. Every normalizer bug family has a regression test —
-  add one when fixing anything there. The `scrub_config` linearity tests
-  time themselves and can fail on a loaded machine.
+  add one when fixing anything there. The `scrub_config` and `redact_xml`
+  linearity tests time each call against the same call on a quarter of the
+  input (the `assert_linear` fixture); heavy load can still fail one, so
+  rerun it alone.
   A test still running after 120 s dumps every thread's stack
   (`faulthandler_timeout` in `pyproject.toml`); read the dump to find a hang.
   CI stops the job at 15 minutes.
@@ -147,7 +149,9 @@ positions); the MCP tools and `/healthz` open the database read-only.
   never its own copy of the logic — opens the database `mode=ro`, and returns a typed
   model of named fields, so a new column never leaks into an answer. Config
   text leaves only through `config_diff`, registered only with
-  `PATCHBAY_MCP_CONFIG_DIFFS=on` and scrubbed by `snapshot.scrub_config`.
+  `PATCHBAY_MCP_CONFIG_DIFFS=on`. Every surface (pages, snapshot, MCP) shows
+  config text through `config_view.shown_text`, which runs
+  `snapshot.scrub_config`; a test fails if anything else calls the scrubber.
 - **Alerting is one engine over the attention rules** (ADR-0003):
   `attention.py` decides what is wrong; `alerting.run()` diffs those items
   against the `alerts` table each poll (pending, active, silenced, cleared) and

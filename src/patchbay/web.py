@@ -2713,6 +2713,8 @@ def config_node(request: Request, node: str):
                                       "patchbay" if src == "patchbay" else None),
             "text": held["text"],
             "diff_lines": held["diff_lines"], "want": held["want"], "prev": prev,
+            # stored text is scrubbed on the way to the page too (#182)
+            "redacted": held["redacted"], "redacted_prev": held["redacted_prev"],
             "error": None, "db_held": True, "source": "patchbay",
             "other_source": also, "ox_links": False, "missing": missing,
         })

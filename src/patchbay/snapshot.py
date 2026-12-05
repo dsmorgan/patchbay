@@ -118,8 +118,11 @@ _TOKENISH = re.compile(r"[A-Za-z0-9_-]{16,}")
 SCRUB_TAGS = re.compile(r"<((?:\w+[-_])?(?:subscription|licen[cs]e)\w*)(\s[^<>]*+)?>"
                         r"([^<]+)</\1\s*>", re.I)
 # what may follow a keyword without being a secret: closing tags, quotes,
-# punctuation, and a placeholder an earlier rule already left
-_HARMLESS_REST = re.compile(r"</?[\w:.-]*>|<redacted[^>]*>|\bredacted\b|[\s\"';,=:>]")
+# punctuation, and a placeholder or stored stamp an earlier rule already left
+_HARMLESS_REST = re.compile(
+    r"</?[\w:.-]*>|<redacted[^>]*>|\bredacted(?::[0-9a-f]{8})?\b|[\s\"';,=:>]")
+# a SCRUB_TAGS element whose content an earlier rule already redacted
+_PLACEHOLDER = re.compile(r"redacted(?::[0-9a-f]{8})?")
 
 
 def _scrub_urls(line: str) -> tuple[str, bool]:
@@ -163,17 +166,31 @@ def _key_markers(line: str) -> tuple[bool, str | None]:
     return "BEGIN" in kinds, last
 
 
-def scrub_config(text: str) -> tuple[str, int]:
+def scrub_config(text: str, keep_stamps: bool = False) -> tuple[str, int]:
     """Redact secrets from a device config; returns (scrubbed text, count).
     Secret-bearing XML elements (a config.xml Oxidized backed up from a
     firewall) go through the same element rules as patchbay's own firewall
     history first; then each line is checked for secret keywords. The
-    stamps patchbay's history carries become the constant placeholder: this
-    file leaves the host, and a short stamp of a weak secret can be tested
-    against guesses."""
-    text, redacted = redact_xml(strip_stamps(text))
-    text, n = SCRUB_TAGS.subn(lambda m: m.group(0).replace(m.group(3), "redacted"), text)
-    redacted += n
+    count is what this call redacted, not what capture already had.
+
+    The stamps patchbay's history carries become the constant placeholder
+    unless `keep_stamps`: text that leaves the host must not carry them,
+    since a short stamp of a weak secret can be tested against guesses by
+    anyone who also holds the key. Only the /configs pages keep them, so a
+    rotated secret still reads as a change there. Callers go through
+    config_view.shown_text, which picks."""
+    if not keep_stamps:
+        text = strip_stamps(text)
+    text, redacted = redact_xml(text)
+
+    def scrub_tag(m: re.Match) -> str:
+        nonlocal redacted
+        if _PLACEHOLDER.fullmatch(m.group(3)):
+            return m.group(0)
+        redacted += 1
+        return m.group(0).replace(m.group(3), "redacted")
+
+    text = SCRUB_TAGS.sub(scrub_tag, text)
     out: list[str] = []
     in_key_block = False
     for line in text.splitlines():
@@ -229,7 +246,7 @@ GRAPH_TIMEOUT = httpx.Timeout(15.0, connect=3.0)
 def generate(settings: Settings) -> str:
     """Render the snapshot HTML. Requires the web extra (jinja2/fastapi) —
     the generator reuses the live UI's graph builder, templates, and proxies."""
-    from . import web  # deferred: pulls fastapi
+    from . import config_view, web  # deferred: fastapi, and config_view imports us
 
     conn = web._conn()
     try:
@@ -276,10 +293,10 @@ def generate(settings: Settings) -> str:
             tunnels_by_dev.setdefault(r["device"], []).append(dict(r))
         n_ipam = conn.execute("SELECT COUNT(*) FROM ipam_addresses").fetchone()[0]
         # patchbay-held firewall history (#23): the latest revision per
-        # device. Stored text is already redacted at capture (secret tags +
-        # long-blob digests); scrub_config runs over it again below anyway —
-        # this file lands on cloud-synced storage, and two independent
-        # layers beat one.
+        # device. Stored text is redacted at capture (secret elements to
+        # keyed stamps); below it goes through config_view.shown_text like
+        # every other config text patchbay shows, which applies the line
+        # rules capture doesn't and drops the stamps.
         fw_configs = [dict(r) for r in conn.execute(
             "SELECT device, text FROM config_revisions cr "
             "WHERE fetched_at = (SELECT MAX(fetched_at) FROM config_revisions "
@@ -317,7 +334,7 @@ def generate(settings: Settings) -> str:
     # note saying why, never no snapshot.
     configs: list[dict] = []
     for fw in fw_configs:
-        text, redacted = scrub_config(fw["text"])
+        text, redacted = config_view.shown_text(fw["text"])
         configs.append({"name": fw["device"], "text": text,
                         "redacted": redacted, "lines": text.count("\n") + 1})
     configs_error = None
@@ -336,7 +353,7 @@ def generate(settings: Settings) -> str:
                     cr = client.get(f"/node/fetch/{full}")
                     if cr.status_code != 200:
                         continue
-                    text, redacted = scrub_config(cr.text)
+                    text, redacted = config_view.shown_text(cr.text)
                     configs.append({"name": node.get("name") or full, "text": text,
                                     "redacted": redacted,
                                     "lines": text.count("\n") + 1})

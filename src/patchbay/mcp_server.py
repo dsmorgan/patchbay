@@ -31,7 +31,6 @@ from . import find as find_mod
 from . import routed as routed_mod
 from .config import load_settings
 from .find import iso_utc
-from .snapshot import scrub_config
 
 INSTRUCTIONS = (
     "patchbay models a homelab network from its switches, firewall, "
@@ -1180,12 +1179,6 @@ class ConfigChanges(BaseModel):
     truncated: bool = Field(description="A list stopped at its limit")
 
 
-def _scrubbed(text: str, cache: dict, key) -> str:
-    if key not in cache:
-        cache[key] = scrub_config(text)[0]
-    return cache[key]
-
-
 def _matches(device: str, node: str, label: str) -> bool:
     want = device.strip().lower()
     return want in (node.lower(), label.lower())
@@ -1276,9 +1269,12 @@ def config_changes(
     held_shown = [e for e in shown if e["source"] == "patchbay" and e["prev"]]
     if held_shown:
         with _read_only(settings) as conn:
+            def held(oid: str) -> str:
+                if oid not in texts:
+                    texts[oid] = config_view.held_text(conn, oid)[0]
+                return texts[oid]
             for e in held_shown:
-                old = _scrubbed(config_view.held_text(conn, e["prev"]), texts, e["prev"])
-                new = _scrubbed(config_view.held_text(conn, e["oid"]), texts, e["oid"])
+                old, new = held(e["prev"]), held(e["oid"])
                 counts[id(e)] = _count(config_view.diff_lines(old, new, "", ""))
     ox_shown = [e for e in shown if e["source"] == "oxidized" and e["prev"]]
     if ox_shown and ox_state == "ok" and time.monotonic() <= deadline:
@@ -1290,8 +1286,8 @@ def config_changes(
                     if key not in texts:
                         if time.monotonic() > deadline:
                             raise _OutOfTime
-                        texts[key] = scrub_config(config_view.ox_version_text(
-                            client, e["node"], row, row["num"]))[0]
+                        texts[key] = config_view.ox_scrubbed_text(
+                            settings, client, e["node"], row)[0]
                     return texts[key]
                 for e in ox_shown:
                     old, new = text(e, e["index"] + 1), text(e, e["index"])
@@ -1388,8 +1384,8 @@ def config_diff(
             if v is not None:
                 out.update(found=True, previous=v["prev"], at=iso_utc(v["ts"]),
                            message=v["message"] or None, author=v["author"])
-                new = config_view.held_text(conn, revision)
-                old = config_view.held_text(conn, v["prev"]) if v["prev"] else None
+                new = config_view.held_text(conn, revision)[0]
+                old = config_view.held_text(conn, v["prev"])[0] if v["prev"] else None
                 labels = (f"rev {v['prev']}", f"rev {revision}")
     if not out["found"] and settings.oxidized_url:
         deadline = time.monotonic() + OX_BUDGET
@@ -1422,12 +1418,12 @@ def config_diff(
                                at=iso_utc(config_view.ox_ts(row["date"])),
                                message=row["message"] or None, author=row["author"])
                     due()
-                    new = config_view.ox_version_text(client, ox_node, row, row["num"])
+                    new = config_view.ox_scrubbed_text(settings, client, ox_node, row)[0]
                     if row["prev"]:
                         prev = config_view.ox_version_row(raw, i + 1)
                         due()
-                        old = config_view.ox_version_text(client, ox_node, prev,
-                                                          prev["num"])
+                        old = config_view.ox_scrubbed_text(settings, client, ox_node,
+                                                           prev)[0]
                     labels = ((row["prev"] or "")[:10], revision[:10])
                     break
         except Exception as exc:
@@ -1443,11 +1439,11 @@ def config_diff(
     if old is None:
         out["withheld"] = "baseline"
         return ConfigDiff(**out)
-    s_old, s_new = scrub_config(old)[0], scrub_config(new)[0]
-    lines = config_view.diff_lines(s_old, s_new, *labels)
+    # both texts came through config_view.shown_text, as the page's do
+    lines = config_view.diff_lines(old, new, *labels)
     added, removed = _count(lines)
     out.update(lines_added=added, lines_removed=removed, diff_line_count=len(lines))
-    n_old, n_new = len(s_old.splitlines()), len(s_new.splitlines())
+    n_old, n_new = len(old.splitlines()), len(new.splitlines())
     if min(n_old, n_new) < DIFF_MIN_FILE_LINES:
         out["withheld"] = "small"
         return ConfigDiff(**out)
