@@ -14,7 +14,8 @@ prints them; `/ops` shows them), because a silently dropped declaration would
 
 The `/ops` page shows the **effective configuration** — what patchbay parsed,
 secrets redacted — and lets you **edit operator declarations** (the
-`PATCHBAY_*` declaration variables below) in the same syntax as the env file.
+`PATCHBAY_*` declaration variables below, except `PATCHBAY_ROUTED_ORDER`) in the
+same syntax as the env file.
 The sync model is single-ownership per key, never bidirectional:
 
 - The UI never writes the env file. Edits are stored in the database.
@@ -543,7 +544,7 @@ Facts no protocol can discover. All optional; all use the pattern
 | `PATCHBAY_VLAN_FILTER` | `dev:iface=1+24+73,…` | Trunks with a restricted VLAN list; a term can be a range such as `10-20` (1-4094), and an entry with any other term is skipped with a parse warning (defaults assume trunks carry every VLAN — allowed-lists aren't readable via SNMP) |
 | `PATCHBAY_CAPACITY` | `dev:iface=3G,…` | Real service capacity below the port speed; load math divides by it and the map shows both: "10G (3G)". `G`/`M` suffixes |
 | `PATCHBAY_EXPECT` | `dev:iface` or `dev`,… | **Ignored.** Its entries silence nothing, and patchbay warns while the variable is set. Silences replace it, on the alerts page (**Alerts > Silences**). To migrate, [import the entries as silences](#migrate-patchbay_expect-to-silences) on **Ops**, then remove the variable |
-| `PATCHBAY_ROUTED_ORDER` | `name-or-vid,…` | Routed-view rail order override (ADR-0002): named networks (VLAN id or name) pin to the left in the declared order; the rest keep the computed order |
+| `PATCHBAY_ROUTED_ORDER` | `name-or-vid,…` | Routed-view rail order override (ADR-0002): named networks (VLAN id or name) pin to the left in the declared order; the rest keep the computed order. Env file only: `/ops` can't edit it |
 | `PATCHBAY_PANELS` | `name:size=regex,…` | Patch panels. The regex's first capture group is the panel position claimed by a port description; distinct prefixes keep panels apart; size `0` = sized by the highest position seen. Empty positions are listed only up to 512, for a declared size too; ports numbered past that still appear, without gap rows |
 
 A device in `PATCHBAY_LINKS`, `PATCHBAY_UNMANAGED`, or `PATCHBAY_VLAN_FILTER`
