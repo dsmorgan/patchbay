@@ -62,6 +62,21 @@ def _same_ip(stored: str | None, want: str) -> bool:
         return False
 
 
+def split_mgmt(stored: str | None) -> tuple[str | None, str | None]:
+    """A device's stored management address as (mgmt_ip, mgmt_host) for
+    the MCP answers (#172). A firewall collector configured by hostname
+    stores the API URL's host there, and the pages show it as is; an
+    answer's `mgmt_ip` must be an address, so a name moves to `mgmt_host`.
+    DNS is never asked: the name is the configured one, not a lookup."""
+    if not stored:
+        return None, None
+    try:
+        ipaddress.ip_address(stored.split("/", 1)[0].split("%", 1)[0])
+    except ValueError:
+        return None, stored
+    return stored, None
+
+
 def iso_utc(ts: float | None) -> str | None:
     """Epoch seconds as UTC ISO 8601, or None."""
     if ts is None:
@@ -111,9 +126,10 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
         d = devices.get(name)
         if d is None or name in dev_hits:
             return
+        mgmt_ip, mgmt_host = split_mgmt(d["mgmt_ip"])
         dev_hits[name] = {
             "name": name, "role": d["role"], "status": d["status"],
-            "mgmt_ip": d["mgmt_ip"], "parent": d["parent"],
+            "mgmt_ip": mgmt_ip, "mgmt_host": mgmt_host, "parent": d["parent"],
             "vendor": d["vendor"], "model": d["model"],
             "last_seen": iso_utc(d["last_seen"]),
             "matched": matched, "interface": interface}

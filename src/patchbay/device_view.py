@@ -17,6 +17,29 @@ import sqlite3
 
 from .ports import port_kind
 
+# the roles the topology map draws as nodes
+TOPO_ROLES = ("firewall", "router", "switch", "hypervisor", "ap", "unmanaged-switch")
+
+
+def virtualized_links(conn: sqlite3.Connection,
+                      name: str | None = None) -> list[dict]:
+    """The map's non-cable edge from a VM it draws (a virtualized firewall,
+    a router VM) to its hypervisor: both ends must be map nodes. Shaped
+    like a `links` row with source "virtualized". With `name`, only the
+    edges at that device, from either end; the topology map and the device
+    page share this one rule (#172)."""
+    q = ",".join("?" * len(TOPO_ROLES))
+    sql = (f"SELECT c.name, c.parent FROM devices c JOIN devices p "
+           f"ON p.name = c.parent WHERE c.role IN ({q}) AND p.role IN ({q})")
+    args: list = [*TOPO_ROLES, *TOPO_ROLES]
+    if name is not None:
+        sql += " AND ? IN (c.name, c.parent)"
+        args.append(name)
+    return [{"a_device": r["name"], "a_interface": "vm",
+             "b_device": r["parent"], "b_interface": "",
+             "source": "virtualized"}
+            for r in conn.execute(sql + " ORDER BY c.name", args)]
+
 
 def alias_target(conn: sqlite3.Connection, name: str) -> str | None:
     """The device name an alias resolves to, the redirect the page answers
@@ -156,6 +179,8 @@ def device_page(conn: sqlite3.Connection, name: str, capacities: dict,
         "SELECT * FROM links WHERE a_device = ? OR b_device = ? "
         "ORDER BY a_device, a_interface", (name, name),
     ).fetchall()
+    # a VM the map draws hangs off its hypervisor there; list that edge too
+    links = [*links, *virtualized_links(conn, name)]
     links_by_port: dict[str, list] = {}
     for link in links:
         for d, i in ((link["a_device"], link["a_interface"]),
