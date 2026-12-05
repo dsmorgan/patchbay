@@ -51,6 +51,17 @@ SECRET_PAT = re.compile(
     # an optional notification type and version, with no keyword before it
     r"snmp-server host \S+(?: (?:traps|informs))?(?: version (?:1|2c|3 \S+))?|"
     r"snmp-server user \S+|tacacs|radius[- ]server|"
+    # SNMP elsewhere: Comware `params securityname <community>` and
+    # `usm-user ... authentication-mode sha <key> privacy-mode ...`,
+    # net-snmp `createUser NAME ...`, `trapsink HOST COMMUNITY`, and
+    # `com2sec NAME SOURCE COMMUNITY`
+    r"\bsecurityname\b|(?:authentication|privacy)-mode \S+|\bcreateUser \S+|"
+    r"\b(?:trap2?|inform)sink \S+|\bcom2sec6?(?: -Cn \S+)? \S+ \S+|"
+    # RADIUS dynamic-author `client ADDR server-key KEY`, VRRP
+    # `auth-type simple-text-auth KEY`, OSPFv3 `authentication ipsec spi N
+    # md5 KEY` and `encryption ipsec spi N esp ...`, LDAP `bindpw`
+    r"\bserver-key\b|(?:simple-text|md5)-auth\b|"
+    r"(?:authentication|encryption) ipsec spi \d+|\bbind_?pw\b|"
     # IKEv2 `authentication remote pre-share key`, DMVPN, ASA failover
     r"pre-?shared?[- ]key|nhrp authentication|failover key|"
     # FortiOS: `set <name> ENC <ciphertext>`, `set key`, `set auth-pwd`,
