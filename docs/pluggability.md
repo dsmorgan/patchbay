@@ -82,7 +82,8 @@ same object:
 | `vnic_vlans` | virtual NIC MAC → its port group VLAN, which the guest OS cannot see | hypervisor |
 | `ipam_addresses` | the IPAM address book verbatim (for drift comparison) | IPAM |
 | `gateways` | WAN/gateway state | firewall |
-| `rate_history` | per-port in/out samples (feeds the 24 h-peak load view), plus error rates for the port canaries and discard rates, which are collected but not judged | NMS (error and discard rates), wireless controller (switch ports, AP uplinks; UniFi supplies error and discard rates, by delta of `rx_errors`/`tx_errors` and `rx_dropped`/`tx_dropped`) |
+| `rate_history` | per-port in/out samples (feeds the 24 h-peak load view), plus error rates for the port canaries and discard rates, which are collected but not judged | NMS (error and discard rates), wireless controller (switch ports and AP uplinks; error and discard rates for switch ports only, by delta of `rx_errors`/`tx_errors` and `rx_dropped`/`tx_dropped`) |
+| `config_revisions` | firewall `config.xml` revisions, with secret-bearing elements replaced by keyed stamps | firewall (OPNsense) |
 | `raw_payloads` | cached raw API responses, for debugging collectors | all |
 
 Rows carry their **evidence source**, and the normalizer resolves conflicts by
