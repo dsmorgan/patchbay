@@ -18,7 +18,8 @@ import sqlite3
 from datetime import datetime, timezone
 
 from . import db
-from .normalize import ENDPOINT_TTL, canon_mac, canonical_name, residue_ports
+from .normalize import (ENDPOINT_TTL, canon_mac, canonical_name, moved_placements,
+                        residue_ports)
 
 # Each list in a result stops at this many entries; `truncated` says so.
 FIND_LIMIT = 50
@@ -261,31 +262,11 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
                         "residue": residue.get((r["device"], r["interface"]))})
     # the switch a MAC is placed on now learns it only on other ports: the
     # placement is outdated even when another source (ARP, DHCP) keeps its
-    # last_seen fresh. Placement skips a port with a cable, so a move onto
-    # one rewrites nothing until the row ages out.
-    # Only for a placement on one of the device's own interfaces: an AP
-    # client's row names its SSID there, and a gateway's bridge table would
-    # otherwise outvote every client placed on it.
-    # Not caught: the placed switch aged the MAC out of its table entirely
-    # while ARP keeps last_seen fresh. An idle host looks the same (switch
-    # tables age out in minutes, ARP entries in hours), so flagging it
-    # would mark hosts that never moved.
-    learned: dict[str, set[tuple[str, str]]] = {}
-    for f in fdb:
-        if not f["residue"]:
-            learned.setdefault(canon_mac(f["mac"]), set()).add(
-                (f["device"], f["interface"]))
-    placed = {(e["device"], e["interface"]) for e in out["endpoints"]
-              if e["device"] and e["interface"]}
-    own_ports = {(r["dev"], r["iface"]) for r in conn.execute(
-        "SELECT d.name AS dev, i.name AS iface FROM interfaces i "
-        "JOIN devices d ON d.id = i.device_id")
-        if (r["dev"], r["iface"]) in placed}
+    # last_seen fresh. The normalizer withdraws such a placement by the same
+    # rule (#164), so this marks only one written since the last pass.
+    moved = moved_placements(conn)
     for e in out["endpoints"]:
-        here = learned.get(canon_mac(e["mac"]), set())
-        if ((e["device"], e["interface"]) in own_ports
-                and any(d == e["device"] for d, _ in here)
-                and (e["device"], e["interface"]) not in here):
+        if (e["mac"], e["device"], e["interface"]) in moved:
             e["stale"] = True
     out["mac_table"] = _capped(fdb, out)
     out["devices"] = _capped(sorted(dev_hits.values(), key=lambda d: d["name"]), out)
