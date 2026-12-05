@@ -952,6 +952,31 @@ def test_drift_counts_an_up_devices_addresses_as_observed(mcp_client, demo_db):
     assert out["in_sync"] == in_sync - 3
 
 
+def test_drift_judges_a_held_address_by_its_device_not_an_old_row(
+        mcp_client, demo_db):
+    """#185: an endpoint row older than the device's last report doesn't
+    outrank the up device that holds the address, and an interface the
+    device no longer reports holds nothing."""
+    now = db.now()
+    _seed(demo_db,
+          ("INSERT INTO endpoints (mac, ip, hostname, source, last_seen) "
+           "VALUES ('02:00:5e:85:00:05', '192.0.2.10', 'old-box', 'test', ?)",
+           (now - 6 * 86400,)),
+          ("INSERT INTO interfaces (device_id, name, ip, last_seen) VALUES "
+           "((SELECT id FROM devices WHERE name = 'fw1'), 'vlan0.99', "
+           "'192.0.2.45/24', ?)", (now - 30 * 86400,)))
+    out = _call(mcp_client, "drift")
+    assert not [c for c in out["conflicts"] if c["ip"] == "192.0.2.10"]
+    unseen = {a["ip"] for a in out["unseen"]}
+    assert "192.0.2.10" not in unseen and "192.0.2.45" in unseen
+    # a fresh sighting is still compared: a new MAC on the address conflicts
+    _seed(demo_db, ("UPDATE endpoints SET last_seen = ? WHERE ip = '192.0.2.10'",
+                    (now,)))
+    out = _call(mcp_client, "drift")
+    assert [c["live"] for c in out["conflicts"] if c["ip"] == "192.0.2.10"] == [
+        "old-box"]
+
+
 def test_drift_caps_each_list(mcp_client, demo_db):
     _seed(demo_db, *[(
         "INSERT INTO endpoints (mac, ip, hostname, source, last_seen) "

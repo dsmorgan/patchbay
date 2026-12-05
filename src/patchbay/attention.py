@@ -394,13 +394,16 @@ def device_addresses(conn: sqlite3.Connection) -> set[str]:
     """Every address an up device holds, without its prefix: its
     management address and its interfaces' addresses. A device counts
     while its collector reported it within DEVICE_STALE_S and its status
-    isn't a down state, the rail's rule."""
+    isn't a down state, the rail's rule; an interface counts while the
+    device's last report still listed it, so a deleted VLAN interface
+    holds nothing."""
     cutoff = db.now() - DEVICE_STALE_S
     out = set()
     rows = conn.execute(
         "SELECT d.mgmt_ip AS ip, NULL AS ip6, d.status, d.last_seen FROM devices d "
-        "UNION ALL SELECT i.ip, i.ip6, d.status, d.last_seen FROM interfaces i "
-        "JOIN devices d ON d.id = i.device_id")
+        "UNION ALL SELECT i.ip, i.ip6, d.status, "
+        "MIN(COALESCE(d.last_seen, 0), COALESCE(i.last_seen, 0)) "
+        "FROM interfaces i JOIN devices d ON d.id = i.device_id")
     for r in rows:
         if ((r["last_seen"] or 0) < cutoff
                 or (r["status"] or "").lower() in DOWN_STATES):
@@ -475,8 +478,19 @@ def drift_report(conn: sqlite3.Connection, settings) -> dict:
             a.version == n.version and a in n for n in wan_nets))
 
     undocumented, external, conflicts, in_sync = [], [], [], 0
+    def held_by_device(ip: str) -> bool:
+        a = _addr_of(ip)
+        return a is not None and str(a) in held
+
+    stale_before = db.now() - DEVICE_STALE_S
     for ip in sorted(observed, key=ip_sort_key):
         e, doc = observed[ip], ipam.get(ip)
+        if (doc is not None and (e["last_seen"] or 0) < stale_before
+                and held_by_device(ip)):
+            # an up device holds it now; the endpoint row is a previous
+            # holder's, or an old sighting of the device itself
+            in_sync += 1
+            continue
         if doc is None:
             entry = {
                 "ip": ip, "hostname": e["hostname"], "mac": e["mac"],
@@ -512,9 +526,9 @@ def drift_report(conn: sqlite3.Connection, settings) -> dict:
     for ip in sorted(ipam, key=ip_sort_key):
         if ip in observed:
             continue
-        a = _addr_of(ip)
-        if a is not None and str(a) in held:
-            # live, and nothing on the network contradicts IPAM's record
+        if held_by_device(ip):
+            # live: an up device holds it. Its hostname and MAC aren't
+            # compared; a gateway address's IPAM name is rarely the device's.
             in_sync += 1
             continue
         if (ipam[ip]["state"] or "") == "dhcp":
