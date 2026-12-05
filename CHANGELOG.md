@@ -18,6 +18,9 @@ put.
 - The MCP `device` tool and the device page now list a virtualized firewall's edge to its hypervisor, the same `virtualized` edge the topology map draws and the `links` tool returns. The hypervisor's answer lists the edge too. Before, the firewall's `links` was empty. (#172)
 - The MCP `device` and `find` tools now give `mgmt_ip` only as an IP address. When you configure a firewall collector by hostname, such as `OPNSENSE_HOST=fw1.example.net`, patchbay stores that name as the management address, and the tools returned it in `mgmt_ip`. The name now appears in a new `mgmt_host` field, and `mgmt_ip` is null. Pages still show the name. (#172)
 
+### Security
+- Alert transports no longer send recorded error detail to receivers. The `snapshot-failed` and `transport-failing` alerts end in the error patchbay recorded, which can name a local snapshot path or quote another receiver's reply, and webhook payloads and Uptime Kuma messages carried that text unchanged. Receivers now get the text the MCP `alerts` tool returns, which ends in "(error detail on the /alerts page)". The **Alerts** page and its history keep the full text. (#165)
+
 ## [0.26.0] — 2026-12-02
 
 ### Added
