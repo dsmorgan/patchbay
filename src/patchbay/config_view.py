@@ -293,7 +293,7 @@ def oxidized_overview(settings, canon: set[str],
     The timeline reads at most OX_TIMELINE_PER_NODE versions per node
     within OX_TIMELINE_BUDGET: `problems` names the nodes whose history
     failed, and `skipped` the ones left unread when time ran out, the
-    same nodes config_changes calls unread. An unreachable Oxidized is a
+    nodes config_changes counts as unread for time. An unreachable Oxidized is a
     state, not a crash: `error` holds the exception, and the nodes read
     before it stay. A node patchbay also holds history for (`held`) links
     to its Oxidized history with ?src=oxidized."""
