@@ -28,6 +28,11 @@ log = logging.getLogger(__name__)
 # column's name, comments and all. A comma inside a comment stops the scan,
 # and SQLite 3.50 then writes the closing parenthesis into the comment
 # ("incomplete input", #159). tests/test_db_schema.py checks every table.
+# A database keeps the schema text it was created with: one created before
+# this fix still has the old comment in alert_rules (and, before #158, in
+# alerts). So a migration that drops or renames a column must rebuild the
+# table (SQLite's 12-step procedure: create the new table, copy the rows,
+# drop the old, rename), never `ALTER TABLE ... DROP COLUMN`.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS devices (
     id INTEGER PRIMARY KEY,
