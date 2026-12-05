@@ -398,3 +398,16 @@ def test_no_complete_poll_means_staleness_is_unknown(polled_db, monkeypatch):
     _cli_poll(monkeypatch, {"fresh": _Writes(), "broken": _Fails()})
     assert _started(polled_db) is None
     assert _stale(polled_db) == {FRESH_MAC: None, OLD_MAC: None}
+
+
+@pytest.mark.parametrize("stored, want", [
+    (None, (None, None)),
+    ("192.0.2.1", ("192.0.2.1", None)),
+    ("192.0.2.1/24", ("192.0.2.1", None)),          # no prefix
+    ("2001:db8::1/64", ("2001:db8::1", None)),
+    ("fe80::1%em0", ("fe80::1", None)),              # no zone
+    ("fw1.example.net", (None, "fw1.example.net")),  # a name, never resolved
+])
+def test_split_mgmt_gives_a_bare_address_or_a_hostname(stored, want):
+    """#172: mgmt_ip in an answer is always a bare IP address."""
+    assert find.split_mgmt(stored) == want

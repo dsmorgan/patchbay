@@ -180,7 +180,8 @@
     <td class="mono">{{ l.a_interface }}</td>
     <td><a href="/device/{{ l.b_device | urlencode }}">{{ l.b_device }}</a></td>
     <td class="mono">{{ l.b_interface }}</td>
-    <td class="muted">{{ l.source }}</td>
+    {# the map's label: a VM on its host is no cable #}
+    <td class="muted">{{ "VM on host" if l.source == "virtualized" else l.source }}</td>
   </tr>
   {% endfor %}
 </table>
