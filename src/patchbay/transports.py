@@ -157,13 +157,35 @@ class Router:
     (#184). The dispatcher asks only for a note that names none."""
 
     def __init__(self, transports: dict[int, dict], default: Route | None):
+        self.known = set(transports)
         self.enabled = {tid for tid, t in transports.items() if t["enabled"]}
         self.default = default
+        self._queued: dict[str, set[int]] | None = None
+        self._conn: sqlite3.Connection | None = None
 
     @classmethod
     def load(cls, conn: sqlite3.Connection) -> "Router":
-        return cls({r["id"]: {"enabled": r["enabled"]} for r in conn.execute(
+        router = cls({r["id"]: {"enabled": r["enabled"]} for r in conn.execute(
             "SELECT id, enabled FROM alert_transports")}, default_route(conn))
+        router._conn = conn
+        return router
+
+    def legacy(self, key: str, raw: str | None) -> set[int]:
+        """Who may have heard an alert raised before #184, which kept no
+        record: the transport its route names now, if it exists, and every
+        transport with a note for it still queued. Deliberately broad, with
+        no severity, enabled, or own-failure test: the severity may have
+        dropped since the raise, and a clear to a receiver that missed the
+        raise is harmless where a missing one leaves it firing."""
+        route = resolve(raw, self.default)
+        out = {route.transport_id} if route and route.transport_id in self.known else set()
+        if self._queued is None:
+            self._queued = {}
+            for e in _load_outbox(self._conn) if self._conn is not None else []:
+                note = e.get("note")
+                if isinstance(note, dict) and isinstance(e.get("t"), int):
+                    self._queued.setdefault(note.get("key"), set()).add(e["t"])
+        return out | (self._queued.get(key, set()) & self.known)
 
     def __call__(self, key: str, raw: str | None, severity: str | None) -> tuple[int, ...]:
         route = resolve(raw, self.default)

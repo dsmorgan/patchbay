@@ -463,14 +463,15 @@ def _router(conn: sqlite3.Connection):
 def _heard(row, route_to, rule: dict) -> set[int]:
     """The transports an open alert's notes went to. A row a receiver heard
     about but that has no record (raised before #184) falls back to
-    today's routing, once: the caller stores it, and from then on the
-    record, not the route, decides who hears the clear."""
+    today's route and its queued notes (`Router.legacy`), once: the caller
+    stores it, and from then on the record, not the route, decides who
+    hears the clear."""
     got = receivers_of(row["receivers"])
     if got is not None:
         return got
     if row["last_notified_at"] is None:
         return set()
-    return set(route_to(row["key"], rule["route"], row["severity"]))
+    return route_to.legacy(row["key"], rule["route"])
 
 
 def _dump(heard: set[int]) -> str:
