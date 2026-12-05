@@ -780,12 +780,21 @@ def _snapshot_failed(conn, now: float) -> list[dict]:
 # PATCHBAY_SNAPSHOT_DIR or PATCHBAY_SNAPSHOT_DELIVER_DIR, and a transport's
 # last_error quotes what its receiver answered, which may name the
 # receiver. The owner reads the detail on /alerts; text that leaves the
-# host (the MCP alerts tool, ADR-0004 Decision 4) stops before it.
+# host (the MCP alerts tool, ADR-0004 Decision 4, and every alert
+# transport's payload, #165) stops before it.
 _DETAIL_HEADS = {
     "snapshot-failed": re.compile(r"^(\w+ snapshot (?:failed|not delivered)): "),
     "transport-failing": re.compile(r"^(alert transport .*? failing \(\d+ polls\)): "),
 }
 DETAIL_ELSEWHERE = "(error detail on the /alerts page)"
+# Every other catalog rule writes its text from network facts, never from an
+# error patchbay recorded. A new rule goes in one set or the other
+# (tests/test_transports.py checks the catalog against both).
+NO_RECORDED_DETAIL = frozenset({
+    "device-down", "link-down", "gateway-degraded", "slow-link",
+    "config-changed", "ipam-drift", "expected-tunnel-missing", "stale-source",
+    "port-canary",
+})
 
 
 def text_without_detail(rule: str, text: str | None) -> str | None:

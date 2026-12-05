@@ -22,6 +22,17 @@ from . import redact
 
 log = logging.getLogger(__name__)
 
+# Keep comments out of the gap between a table's last column and the comma
+# before it: put a comment on the column before the last above that column.
+# DROP COLUMN on the last column finds that comma by scanning back from the
+# column's name, comments and all. A comma inside a comment stops the scan,
+# and SQLite 3.50 then writes the closing parenthesis into the comment
+# ("incomplete input", #159). tests/test_db_schema.py checks every table.
+# A database keeps the schema text it was created with: one created before
+# this fix still has the old comment in alert_rules (and, before #158, in
+# alerts). So a migration that drops or renames a column must rebuild the
+# table (SQLite's 12-step procedure: create the new table, copy the rows,
+# drop the old, rename), never `ALTER TABLE ... DROP COLUMN`.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS devices (
     id INTEGER PRIMARY KEY,
@@ -38,12 +49,14 @@ CREATE TABLE IF NOT EXISTS devices (
                                -- written only while up, omitted when stale)
     cpus INTEGER,              -- hardware mini-specs (#44): cores and RAM,
     mem_bytes INTEGER,         -- hypervisors only so far (vsphere reports them)
-    source TEXT NOT NULL,      -- collector that owns this record
+    -- source: the collector that owns this record
+    source TEXT NOT NULL,
     last_seen REAL
 );
 CREATE TABLE IF NOT EXISTS aliases (
     alias TEXT PRIMARY KEY,    -- name some source used (fqdn, serial, ...)
-    canonical TEXT NOT NULL,   -- devices.name it resolves to
+    -- canonical: the devices.name it resolves to
+    canonical TEXT NOT NULL,
     seeded INTEGER NOT NULL DEFAULT 0  -- 1 = from PATCHBAY_ALIASES (#126)
 );
 CREATE TABLE IF NOT EXISTS interfaces (
@@ -65,7 +78,8 @@ CREATE TABLE IF NOT EXISTS links (
     a_interface TEXT NOT NULL,
     b_device TEXT NOT NULL,
     b_interface TEXT NOT NULL,
-    source TEXT NOT NULL,      -- lldp | unifi | fdb-inference | vsphere-hint | …
+    -- source: lldp | unifi | fdb-inference | vsphere-hint | …
+    source TEXT NOT NULL,
     last_seen REAL,
     UNIQUE (a_device, a_interface, b_device, b_interface, source)
 );
@@ -75,7 +89,8 @@ CREATE TABLE IF NOT EXISTS known_cables (
     b_device TEXT NOT NULL,    -- rule (#79, known_cables.py); ends sorted
     b_interface TEXT NOT NULL, -- like links. The map never reads this.
     first_seen REAL NOT NULL,
-    last_up REAL,              -- last normalize that saw it with no end down
+    -- last_up: the last normalize that saw it with no end down
+    last_up REAL,
     retired_at REAL,           -- operator said it is gone; NULL = live
     PRIMARY KEY (a_device, a_interface, b_device, b_interface)
 );
@@ -138,9 +153,11 @@ CREATE TABLE IF NOT EXISTS ipam_addresses (
     description TEXT,
     state TEXT,                -- IPAM tag: offline | used | reserved | dhcp
     last_seen REAL,
-    ipam_id INTEGER,           -- the IPAM's own object ids, for deep links
-    ipam_subnet_id INTEGER,    -- back into its UI; null where the IPAM
-    ipam_section_id INTEGER    -- doesn't provide them (link simply absent)
+    -- the IPAM's own object ids, for deep links back into its UI; null
+    -- where the IPAM doesn't provide them (link simply absent)
+    ipam_id INTEGER,
+    ipam_subnet_id INTEGER,
+    ipam_section_id INTEGER
 );
 CREATE TABLE IF NOT EXISTS port_vlans (
     device TEXT NOT NULL,      -- per-port membership parsed from backed-up
@@ -150,28 +167,40 @@ CREATE TABLE IF NOT EXISTS port_vlans (
     source TEXT NOT NULL,
     PRIMARY KEY (device, interface, vid)
 );
+-- firewall config history pulled over the device API (#23). `text` is
+-- REDACTED before it gets here — secret-bearing elements are replaced with
+-- keyed content stamps, so a change stays diffable but no key/password is
+-- ever stored. sha covers the noise-stripped text: a save that changed
+-- nothing real is no rev.
 CREATE TABLE IF NOT EXISTS config_revisions (
-    id INTEGER PRIMARY KEY,    -- firewall config history pulled over the
-    device TEXT NOT NULL,      -- device API (#23). `text` is REDACTED before
-    fetched_at REAL NOT NULL,  -- it gets here — secret-bearing elements are
-    sha TEXT NOT NULL,         -- replaced with keyed content stamps, so a change
-    message TEXT,              -- stays diffable but no key/password is ever
-    author TEXT,               -- stored. sha covers the noise-stripped text:
-    text TEXT NOT NULL         -- a save that changed nothing real is no rev.
+    id INTEGER PRIMARY KEY,
+    device TEXT NOT NULL,
+    fetched_at REAL NOT NULL,
+    sha TEXT NOT NULL,
+    message TEXT,
+    author TEXT,
+    text TEXT NOT NULL
 );
+-- special-purpose ports parsed from configs: 'monitor-dst' (SPAN/mirror
+-- destination) and 'monitor-src'. A mirror destination carries copied
+-- traffic, so neither its MAC table nor its neighbor protocols describe
+-- what it's cabled to.
 CREATE TABLE IF NOT EXISTS port_roles (
-    device TEXT NOT NULL,      -- special-purpose ports parsed from configs:
-    interface TEXT NOT NULL,   -- 'monitor-dst' (SPAN/mirror destination) and
-    role TEXT NOT NULL,        -- 'monitor-src'. A mirror destination carries
-    detail TEXT,               -- copied traffic, so neither its MAC table nor
-    source TEXT NOT NULL,      -- its neighbor protocols describe what it's
-    PRIMARY KEY (device, interface, role)   -- cabled to.
+    device TEXT NOT NULL,
+    interface TEXT NOT NULL,
+    role TEXT NOT NULL,
+    detail TEXT,
+    source TEXT NOT NULL,
+    PRIMARY KEY (device, interface, role)
 );
+-- VM/vmkernel NIC MAC as the hypervisor reports it; vid is its port
+-- group's VLAN (4095 = the guest tags its own frames). Resolved to a
+-- (device, interface) by the normalizer.
 CREATE TABLE IF NOT EXISTS vnic_vlans (
-    mac TEXT PRIMARY KEY,      -- VM/vmkernel NIC MAC as the hypervisor reports
-    vid INTEGER NOT NULL,      -- it; vid is its port group's VLAN (4095 = the
-    portgroup TEXT,            -- guest tags its own frames). Resolved to a
-    source TEXT NOT NULL       -- (device, interface) by the normalizer.
+    mac TEXT PRIMARY KEY,
+    vid INTEGER NOT NULL,
+    portgroup TEXT,
+    source TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS rate_history (
     device TEXT NOT NULL,      -- one sample per port per poll; feeds the
@@ -179,9 +208,11 @@ CREATE TABLE IF NOT EXISTS rate_history (
     ts REAL NOT NULL,
     in_bps INTEGER,
     out_bps INTEGER,
-    in_errors REAL,            -- error and discard counters, per second, for
-    out_errors REAL,           -- the port-canary rule (ADR-0003 Decision 5);
-    in_discards REAL,          -- NULL when the source does not report them
+    -- error and discard counters, per second, for the port-canary rule
+    -- (ADR-0003 Decision 5); NULL when the source does not report them
+    in_errors REAL,
+    out_errors REAL,
+    in_discards REAL,
     out_discards REAL
 );
 CREATE INDEX IF NOT EXISTS idx_rate_hist ON rate_history (device, interface, ts);
@@ -225,9 +256,11 @@ CREATE TABLE IF NOT EXISTS tunnels (
     last_seen REAL,
     UNIQUE (device, type, name)
 );
+-- internal persisted state (e.g. the generated session-signing secret
+-- when none is configured)
 CREATE TABLE IF NOT EXISTS app_state (
-    key TEXT PRIMARY KEY,      -- internal persisted state (e.g. the generated
-    value TEXT NOT NULL        -- session-signing secret when none is configured)
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS raw_payloads (
     id INTEGER PRIMARY KEY,
@@ -246,8 +279,9 @@ CREATE TABLE IF NOT EXISTS alert_rules (
     enabled INTEGER NOT NULL DEFAULT 1,
     severity TEXT,             -- override; NULL = what the rule says per item
     params TEXT NOT NULL DEFAULT '{}',  -- JSON: `for`, `remind`, rule knobs
-    route TEXT,                -- NULL = the site's default route; 'none' =
-                               -- attention list only, never dispatched
+    -- route: NULL = the site's default route; 'none' = the attention list
+    -- only, never dispatched
+    route TEXT,
     enabled_at REAL            -- when last switched on; NULL = always on.
 );                             -- An event older than this is not replayed.
 CREATE TABLE IF NOT EXISTS alerts (
@@ -265,8 +299,7 @@ CREATE TABLE IF NOT EXISTS alerts (
     text TEXT,
     href TEXT,
     -- sample_ts: the sample the last counted poll judged, for rules whose
-    -- items carry one (port canary). No comment after its comma: SQLite
-    -- 3.50 then fails `DROP COLUMN about` ("incomplete input").
+    -- items carry one (port canary)
     sample_ts REAL,
     about TEXT                 -- JSON {devices, ports}: what the item is
 );                             -- about, so the rail badge can match silences

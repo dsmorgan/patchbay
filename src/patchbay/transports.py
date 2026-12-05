@@ -23,7 +23,9 @@ first transport, warn and above", so configuring one transport is enough.
 A transport URL is a credential (Kuma's push token is in its path). It is
 stored in the database, masked on every page, and never written to a log
 line, an error message, an event, or a snapshot: every text that leaves
-this module passes through `_redact`.
+this module passes through `_redact`. Alert text sent to a receiver stops
+before any recorded error detail (attention.text_without_detail, #165):
+that detail can name a local path or another receiver's reply.
 
 Dispatch runs after the poll transaction commits and holds no write
 transaction while a request is in flight. A failed generic delivery waits
@@ -55,7 +57,7 @@ from typing import Callable
 import httpx
 
 from . import alerting, db
-from .attention import human_age
+from .attention import human_age, text_without_detail
 
 PRESETS = {"kuma": "Uptime Kuma push monitor", "generic": "generic webhook (JSON POST)"}
 SEVERITIES = ("info", "warn", "crit")
@@ -278,12 +280,14 @@ def _firing(raised_at: float, now: float) -> str:
 
 def generic_payload(n: alerting.Notification, *, transport: str, base: str | None,
                     now: float, category: str = "") -> dict:
-    """The generic preset's body: the full alert, plus the derived fields a
-    receiver would otherwise recompute (an absolute link, seconds firing)."""
+    """The generic preset's body: the alert, plus the derived fields a
+    receiver would otherwise recompute (an absolute link, seconds firing).
+    The text stops before any recorded error detail (#165)."""
     return {
         "source": "patchbay", "event": n.kind, "transport": transport,
         "key": n.key, "rule": n.rule, "category": category, "severity": n.severity,
-        "text": n.text, "href": n.href, "url": _link(base, n.href),
+        "text": text_without_detail(n.rule, n.text), "href": n.href,
+        "url": _link(base, n.href),
         "raised_at": n.raised_at, "firing_s": round(max(0.0, now - n.raised_at)),
         "sent_at": now,
         # why, when the event alone does not say: a clear for a disabled
@@ -294,12 +298,14 @@ def generic_payload(n: alerting.Notification, *, transport: str, base: str | Non
 
 def kuma_message(alerts: list, *, base: str | None, now: float) -> str:
     """One line for Kuma's msg: the count, then the worst, oldest alert with
-    its severity, rule, text, how long it has fired, and the link."""
+    its severity, rule, text (less any recorded error detail, #165), how
+    long it has fired, and the link."""
     if not alerts:
         return "OK"
     worst = sorted(alerts, key=lambda a: (-_RANK.get(a["severity"], 1), a["raised_at"]))[0]
     head = f"{len(alerts)} alert{'' if len(alerts) == 1 else 's'}: "
-    body = (f"[{worst['severity']}] {worst['rule']}: {worst['text'] or worst['key']} "
+    text = text_without_detail(worst["rule"], worst["text"])
+    body = (f"[{worst['severity']}] {worst['rule']}: {text or worst['key']} "
             f"(for {_firing(worst['raised_at'], now)})")
     link = _link(base, worst["href"])
     msg = head + body + (f" {link}" if link else "")
