@@ -2309,9 +2309,13 @@ def ops_poll(source: str | None = None):
         complete = not source   # a full poll, until something fails
         heartbeat.enter_context(db.lease_heartbeat(settings.db_path, owner))
         for name, collector in sorted(collectors.items()):
-            started = time.monotonic()
+            started, began = time.monotonic(), db.now()
             try:
-                lines.append(f"[ok]   {name}: {collector.collect(settings, conn)}")
+                summary = collector.collect(settings, conn)
+                # with the data it vouches for (#183): freshness counts a
+                # collection only once it has landed
+                db.record_source_success(conn, name, began)
+                lines.append(f"[ok]   {name}: {summary}")
                 db.record_poll_time(conn, name, time.monotonic() - started,
                                     mode=poll_mode(collector, settings))
                 conn.commit()

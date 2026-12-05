@@ -378,6 +378,7 @@ def seed(conn: sqlite3.Connection, *, rnd: random.Random | None = None) -> str:
 
     for src in ("librenms", "oxidized", "phpipam", "unifi", "opnsense", "vsphere"):
         db.save_raw(conn, source=src, endpoint="demo", payload={"demo": True})
+        db.record_source_success(conn, src, now)
 
     # the real engine derives the rest: endpoint placement from fdb, the
     # unmanaged-switch inference, declared links, guest VLAN resolution

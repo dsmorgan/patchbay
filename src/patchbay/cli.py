@@ -137,9 +137,12 @@ def cmd_poll(args: argparse.Namespace) -> int:
                              prune_declared=settings.declarations_readable)
 
         for name, collector in sorted(collectors.items()):
-            started = time.monotonic()
+            started, began = time.monotonic(), db.now()
             try:
                 summary = collector.collect(settings, conn)
+                # in the collection's own transaction (#183): freshness
+                # counts a collection only once its data has landed
+                db.record_source_success(conn, name, began)
             except Exception as e:  # one failing source must not block the others
                 conn.rollback()  # ...and must not commit half a collection
                 # committed at once: the next collector fetches before it
