@@ -8,6 +8,9 @@ put.
 
 ## [Unreleased]
 
+### Fixed
+- The MCP `config_changes` tool now gives each Oxidized node's `last_backup` time. Oxidized writes the time a node was last backed up as `2026-12-05 02:12:00 UTC`, and patchbay couldn't parse the `UTC` suffix, so the tool returned null for every Oxidized node. The **Configs** page showed the unparsed text, so it read correctly. Dependency updates since 0.26.0: httpx 0.29.0, pyvmomi 9.1.2, and the uv build image 0.13.10.
+
 ## [0.26.0] — 2026-12-02
 
 ### Added

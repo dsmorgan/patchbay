@@ -1339,7 +1339,7 @@ def _ox_handler(request):
     if p == "/nodes.json":
         return httpx.Response(200, json=[{"name": "core9.example.net", "model": "ios",
                                           "last": {"status": "success",
-                                                   "end": "2026-11-28 10:00:00 +0000"}}])
+                                                   "end": "2026-11-28 10:00:00 UTC"}}])
     if p == "/node/version.json":
         now = datetime.fromtimestamp(db.now(), timezone.utc)
         return httpx.Response(200, json=[
@@ -1365,8 +1365,8 @@ def test_config_tools_read_oxidized_too(clean_env, demo_db, monkeypatch):
     out = mcp_server.config_changes().model_dump()
     assert out["oxidized"] == "ok"
     ox = [n for n in out["nodes"] if n["source"] == "oxidized"]
-    assert [(n["device"], n["label"], n["backup_status"]) for n in ox] == [
-        ("core9.example.net", "core9.example.net", "success")]
+    assert [(n["device"], n["label"], n["backup_status"], n["last_backup"]) for n in ox] == [
+        ("core9.example.net", "core9.example.net", "success", "2026-11-28T10:00:00+00:00")]
     change = next(c for c in out["changes"] if c["source"] == "oxidized"
                   and c["previous"])
     assert (change["revision"], change["previous"]) == ("9a9a9a9a9a9a", "8b8b8b8b8b8b")
@@ -1668,3 +1668,15 @@ def test_a_slow_oxidized_leaves_stored_history_its_answer(clean_env, demo_db, mo
     out = mcp_server.config_diff("fw1", "99")
     assert out.device_found and not out.found and out.source == "patchbay"
     assert seen == ["/nodes.json"]          # the deadline stopped the next read
+
+
+@pytest.mark.parametrize("raw,epoch", [
+    ("2026-11-28 10:00:00 UTC", 1795860000.0),      # Ruby Time#to_s: the node list
+    ("2026-11-28 10:00:00 +0000", 1795860000.0),    # a version's date
+    ("2026-11-28T10:00:00Z", 1795860000.0),
+    ("2026-11-28 10:00:00 CET", None),
+    ("", None),
+])
+def test_ox_ts_reads_oxidized_time_formats(raw, epoch):
+    from patchbay import config_view
+    assert config_view.ox_ts(raw) == epoch

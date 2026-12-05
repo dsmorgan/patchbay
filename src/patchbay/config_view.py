@@ -50,9 +50,13 @@ def ox_nodes(client: httpx.Client) -> list[dict]:
 def ox_ts(date: str | None) -> float | None:
     """Parse an Oxidized version's `date` field into a sortable epoch time.
     Normally "%Y-%m-%d %H:%M:%S %z"; some setups/versions emit ISO 8601.
-    None (missing or unparseable) so callers can push it to the end."""
+    The node list's times are Ruby's Time#to_s, which writes a UTC time
+    with a literal "UTC" where the offset goes. None (missing or
+    unparseable) so callers can push it to the end."""
     if not date:
         return None
+    if date.endswith(" UTC"):
+        date = date[:-4] + " +0000"
     try:
         return datetime.strptime(date, "%Y-%m-%d %H:%M:%S %z").timestamp()
     except ValueError:
