@@ -260,6 +260,10 @@ SECRET_LINES = [
     ("comware usm-user privacy only", "snmp-agent usm-user v3 u1 g1 privacy-mode aes128 PrivOnly40", "PrivOnly40"),
     ("ldap bindpw", "bindpw BindPw41", "BindPw41"),
     ("ldap bind_pw", "  bind_pw: BindPw42", "BindPw42"),
+    ("ldap prefixed bindpw", "ldap_bindpw = BindPw42a", "BindPw42a"),
+    ("env bind pw", "AUTH_LDAP_BIND_PW=BindPw42b", "BindPw42b"),
+    ("net-snmp trapsess", "trapsess -v 2c -c TrapSess49 192.0.2.8", "TrapSess49"),
+    ("xml license stray lt", '<license note="a<b">LIC-50-FAKE</license>', "LIC-50-FAKE"),
     ("net-snmp createUser", "createUser u1 SHA AuthPass43 AES PrivPass43", "Pass43"),
     ("net-snmp trapsink", "trapsink 192.0.2.8 TrapComm44", "TrapComm44"),
     ("net-snmp trap2sink", "trap2sink 192.0.2.8 TrapComm45", "TrapComm45"),
@@ -412,12 +416,13 @@ def test_scrub_config_block_state_follows_the_last_marker():
     (lambda k: "key = " * k, 40000),
     (lambda k: "<a " * k, 2500),
     (lambda k: "<license " * k, 2500),
+    (lambda k: '<license a="<" ' * k, 1500),
     (lambda k: "com2sec -Cn " * k, 10000),
     (lambda k: "authentication ipsec spi " * k, 4000),
     (lambda k: "createUser trapsink privacy-mode " * k, 4000),
 ], ids=["end", "begin-end", "private-key-end", "pem-begin", "dashes", "url",
         "alnum", "cipher", "secret", "token", "hash", "key-equals", "attrs",
-        "license-attrs", "com2sec", "ipsec-spi", "snmp-words"])
+        "license-attrs", "license-attr-lt", "com2sec", "ipsec-spi", "snmp-words"])
 def test_scrub_config_stays_linear_on_long_lines(assert_linear, make, k):
     """An unbounded `.*?` after each BEGIN/END word rescanned the rest of
     the line per word: a 344 KB one-line config took seconds."""

@@ -60,8 +60,10 @@ _SECRET_NAME_RE = re.compile(
 # never spans into a sibling element and hides it from the scan; nor past
 # the next opener of their own kind, so a run of unclosed openers costs one
 # pass over the text, not one pass per opener. The attribute run stops at
-# the next '<' as well as '>', for the same reason: a run of openers that
-# never close costs one pass, not one pass to the end per opener. The
+# the next opener as well as at '>', for the same reason: a run of openers
+# that never close costs one pass, not one pass to the end per opener. A
+# '<' that starts no opener (malformed, but it happens) stays part of the
+# run, so such an element is still redacted. The
 # quantifiers are possessive (no backtracking into a body that already
 # failed). Only leaves match, so a secret is redacted where it sits, never
 # its parent.
@@ -69,7 +71,7 @@ _CDATA_BODY = r"(?:(?!\]\]>|<!\[CDATA\[).)*+"
 _CDATA = r"<!\[CDATA\[" + _CDATA_BODY + r"\]\]>"
 _COMMENT = r"<!--(?:(?!-->|<!--).)*+-->"
 _ELEMENT_RE = re.compile(
-    r"<([a-z0-9_-]+)(\s[^<>]*+)?>"
+    r"<([a-z0-9_-]+)(\s(?:[^<>]|<(?![a-z0-9_-]++[\s>]))*+)?>"
     r"((?:" + _CDATA + "|" + _COMMENT + r"|[^<])++)</\1\s*>",
     re.I | re.S)
 _UNWRAP_RE = re.compile(

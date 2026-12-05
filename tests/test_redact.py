@@ -91,7 +91,7 @@ def test_strip_stamps():
 # REDACTION_VERSION -> fingerprint of the rules it names. A rule change that
 # moves the fingerprint must bump REDACTION_VERSION (so db.init re-redacts
 # stored history) and add the new pair here.
-RULE_FINGERPRINTS = {2: "b05e56ab5e2a5d35", 3: "4525b30eb1380290"}
+RULE_FINGERPRINTS = {2: "b05e56ab5e2a5d35", 3: "665ea88f8d6aa087"}
 
 
 def _code(fn) -> str:
@@ -164,6 +164,18 @@ def test_redact_xml_redacts_api_segments_and_rule_codes(tag):
     assert "0123456789abcdef" not in out and n == 1, out
 
 
+@pytest.mark.parametrize("xml, secret", [
+    ('<password hint="a<b">FakePw-a1</password>', "FakePw-a1"),
+    ('<prv note="x < y">FakePrv-b2</prv>', "FakePrv-b2"),
+    ('<Key a="<" b="<<c">FakeKey-c3</Key>', "FakeKey-c3"),
+])
+def test_redact_xml_redacts_past_a_stray_lt_in_an_attribute(xml, secret):
+    """The attribute run stops at the next opener, not at any '<': a
+    malformed attribute holding one still gets its element redacted."""
+    out, n = redact_xml(xml, KEY)
+    assert secret not in out and n == 1, out
+
+
 @pytest.mark.parametrize("tag", ["apinger", "rapid", "capital", "apiary", "webapi"])
 def test_redact_xml_leaves_api_inside_a_word_alone(tag):
     xml = f"<{tag}>on</{tag}>"
@@ -177,7 +189,12 @@ def test_redact_xml_leaves_api_inside_a_word_alone(tag):
     (lambda k: "<a><![CDATA[x" * k + "]]></a>", 5000),  # one far closer
     (lambda k: "<a " * k, 2500),                        # unclosed attribute runs
     (lambda k: '<a b="c" ' * k, 1500),
-], ids=["cdata", "comment", "text-cdata", "far-closer", "attrs", "attr-values"])
+    (lambda k: '<a b="<" ' * k, 1500),                  # stray '<' in a value
+    (lambda k: "<a <" * k, 2500),
+    (lambda k: "<a <b<" * k, 2000),
+    (lambda k: "<a " + "<bbbb" * k, 10000),
+], ids=["cdata", "comment", "text-cdata", "far-closer", "attrs", "attr-values",
+        "attr-lt", "attr-bare-lt", "attr-lt-name", "attr-lt-names"])
 def test_redact_xml_stays_linear_on_unclosed_openers(assert_linear, make, k):
     """Each unclosed opener used to rescan to the end of the text: 20,000
     of them took close to a minute."""

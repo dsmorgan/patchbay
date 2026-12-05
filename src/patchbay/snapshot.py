@@ -53,15 +53,16 @@ SECRET_PAT = re.compile(
     r"snmp-server user \S+|tacacs|radius[- ]server|"
     # SNMP elsewhere: Comware `params securityname <community>` and
     # `usm-user ... authentication-mode sha <key> privacy-mode ...`,
-    # net-snmp `createUser NAME ...`, `trapsink HOST COMMUNITY`, and
-    # `com2sec NAME SOURCE COMMUNITY`
+    # net-snmp `createUser NAME ...`, `trapsink HOST COMMUNITY`,
+    # `trapsess -c COMMUNITY ...`, and `com2sec NAME SOURCE COMMUNITY`
     r"\bsecurityname\b|(?:authentication|privacy)-mode \S+|\bcreateUser \S+|"
-    r"\b(?:trap2?|inform)sink \S+|\bcom2sec6?(?: -Cn \S+)? \S+ \S+|"
+    r"\b(?:trap2?|inform)sink \S+|\btrapsess\b|\bcom2sec6?(?: -Cn \S+)? \S+ \S+|"
     # RADIUS dynamic-author `client ADDR server-key KEY`, VRRP
     # `auth-type simple-text-auth KEY`, OSPFv3 `authentication ipsec spi N
-    # md5 KEY` and `encryption ipsec spi N esp ...`, LDAP `bindpw`
+    # md5 KEY` and `encryption ipsec spi N esp ...`, LDAP `bindpw` (also
+    # inside a longer name such as `ldap_bind_pw`)
     r"\bserver-key\b|(?:simple-text|md5)-auth\b|"
-    r"(?:authentication|encryption) ipsec spi \d+|\bbind_?pw\b|"
+    r"(?:authentication|encryption) ipsec spi \d+|bind[-_]?pw\b|"
     # IKEv2 `authentication remote pre-share key`, DMVPN, ASA failover
     r"pre-?shared?[- ]key|nhrp authentication|failover key|"
     # FortiOS: `set <name> ENC <ciphertext>`, `set key`, `set auth-pwd`,
@@ -113,9 +114,10 @@ URL_PAT = re.compile(
 _TOKENISH = re.compile(r"[A-Za-z0-9_-]{16,}")
 # elements whose whole content is a secret that redact_xml's tag words
 # (shared with the stored history, which these never change) don't name.
-# The attribute run stops at '<' too, as in redact_xml, so a run of
-# unclosed openers is scanned once.
-SCRUB_TAGS = re.compile(r"<((?:\w+[-_])?(?:subscription|licen[cs]e)\w*)(\s[^<>]*+)?>"
+# The attribute run stops at the next opener too, as in redact_xml, so a
+# run of unclosed openers is scanned once.
+SCRUB_TAGS = re.compile(r"<((?:\w+[-_])?(?:subscription|licen[cs]e)\w*)"
+                        r"(\s(?:[^<>]|<(?![\w-]++[\s>]))*+)?>"
                         r"([^<]+)</\1\s*>", re.I)
 # what may follow a keyword without being a secret: closing tags, quotes,
 # punctuation, and a placeholder or stored stamp an earlier rule already left
