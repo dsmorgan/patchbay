@@ -338,6 +338,57 @@ def test_hint_port_is_not_copied_onto_another_devices_row(conn):
     assert links(conn) == [("nas1", "?", "sw1", "1/0/1", "lldp")]
 
 
+def _host_with_pnics(conn, *nics):
+    dev(conn, "sw1", "librenms", last_seen=NOW, role="switch")
+    dev(conn, "sw2", "librenms", last_seen=NOW, role="switch")
+    hid = dev(conn, "esx1", "vsphere", last_seen=NOW, role="hypervisor")
+    for nic in nics:
+        pdb.upsert_interface(conn, device_id=hid, name=nic)
+
+
+def _hint(conn, pnic, switch, port, age=0):
+    pdb.upsert_link(conn, a_device="esx1", a_interface=pnic,
+                    b_device=switch, b_interface=port, source="vsphere-hint")
+    conn.execute("UPDATE links SET last_seen = ? WHERE source = 'vsphere-hint' "
+                 "AND a_interface = ? AND b_device = ?", (NOW - age, pnic, switch))
+
+
+def test_a_moved_pnics_old_hint_doesnt_relabel_the_lldp_cable(conn):
+    # vmnic0 moved from sw1:1/0/1 to sw2:5 hours ago; its old hint lives
+    # on for the hint TTL. It must not name sw1's cable, and the fresh
+    # hint that places vmnic0 on sw2 must survive
+    _host_with_pnics(conn, "vmnic0", "vmnic1")
+    _hint(conn, "vmnic0", "sw1", "1/0/1", age=4 * 3600)
+    pdb.upsert_link(conn, a_device="sw1", a_interface="1/0/1",
+                    b_device="esx1", b_interface="?", source="lldp")
+    _hint(conn, "vmnic0", "sw2", "5")
+    normalize(conn)
+    assert links(conn) == [("esx1", "?", "sw1", "1/0/1", "lldp"),
+                           ("esx1", "vmnic0", "sw2", "5", "vsphere-hint")]
+
+
+def test_the_freshest_hint_for_a_switch_port_names_its_pnic(conn):
+    _host_with_pnics(conn, "vmnic0", "vmnic1", "vmnic2")
+    _hint(conn, "vmnic0", "sw1", "1/0/1", age=6 * 3600)
+    pdb.upsert_link(conn, a_device="sw1", a_interface="1/0/1",
+                    b_device="esx1", b_interface="?", source="lldp")
+    _hint(conn, "vmnic1", "sw1", "1/0/1")
+    normalize(conn)
+    assert links(conn) == [("esx1", "vmnic1", "sw1", "1/0/1", "lldp")]
+
+
+def test_a_pnic_lldp_already_places_gets_no_second_cable(conn):
+    _host_with_pnics(conn, "vmnic0", "vmnic1")
+    pdb.upsert_link(conn, a_device="sw1", a_interface="1/0/1",
+                    b_device="esx1", b_interface="?", source="lldp")
+    pdb.upsert_link(conn, a_device="sw2", a_interface="5",
+                    b_device="esx1", b_interface="vmnic0", source="lldp")
+    _hint(conn, "vmnic0", "sw1", "1/0/1")
+    normalize(conn)
+    on_vmnic0 = [l for l in links(conn) if ("esx1", "vmnic0") in (l[:2], l[2:4])]
+    assert on_vmnic0 == [("esx1", "vmnic0", "sw2", "5", "lldp")]
+
+
 def test_discovered_link_end_resolves_by_canonical_name(conn):
     # LLDP can name a neighbor in a spelling no device row ever had, so no
     # alias exists for it; the end still resolves to the device (#181)

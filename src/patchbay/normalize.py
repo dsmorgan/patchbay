@@ -1170,24 +1170,41 @@ def _drop_superseded_inference(conn: sqlite3.Connection) -> None:
         A stronger row for the same switch port may not know it: LLDP
         from a host whose port id is a MAC arrives as "esx1:?". The hint
         is about to be dropped, so hand its pnic to that row's "?" end
-        first; otherwise the cable loses its host-side port."""
+        first; otherwise the cable loses its host-side port.
+
+        Hints outlive LLDP rows (SOURCE_TTL), so an old hint can describe
+        a cable that has since moved. A port has one cable, so only the
+        freshest hint for each end speaks, and a pnic that a stronger row
+        already places is never placed a second time."""
+        stronger = port_set(stronger_sources)
         marks = ",".join("?" * len(stronger_sources))
+        spoken: set[tuple[str, str]] = set()
         for h in conn.execute(
-                "SELECT * FROM links WHERE source = 'vsphere-hint'").fetchall():
-            for near, far in (("a", "b"), ("b", "a")):
-                port = (h[f"{near}_device"], h[f"{near}_interface"])
-                host, pnic = h[f"{far}_device"], h[f"{far}_interface"]
-                if "?" in (port[1], pnic):
+                "SELECT * FROM links WHERE source = 'vsphere-hint' "
+                "ORDER BY COALESCE(last_seen, 0) DESC, id DESC").fetchall():
+            ends = [(h["a_device"], h["a_interface"]),
+                    (h["b_device"], h["b_interface"])]
+            if any(e[1] == "?" for e in ends):
+                continue
+            stale = any(e in spoken for e in ends)
+            spoken.update(ends)
+            if stale:   # a fresher hint already placed one of these ends
+                continue
+            for port, (host, pnic) in ((ends[0], ends[1]), (ends[1], ends[0])):
+                if (host, pnic) in stronger:
                     continue
-                for col_dev, col_if, oth_dev, oth_if in (
-                        ("a_device", "a_interface", "b_device", "b_interface"),
-                        ("b_device", "b_interface", "a_device", "a_interface")):
-                    for r in conn.execute(
-                            f"SELECT id FROM links WHERE source IN ({marks}) "
-                            f"AND {col_dev} = ? AND {col_if} = ? "
-                            f"AND {oth_dev} = ? AND {oth_if} = '?'",
-                            (*stronger_sources, *port, host)).fetchall():
-                        _rewrite_link_field(conn, r["id"], oth_if, pnic)
+                row = conn.execute(
+                    f"SELECT id, CASE WHEN a_device = ? AND a_interface = ? "
+                    f"THEN 'b_interface' ELSE 'a_interface' END AS col "
+                    f"FROM links WHERE source IN ({marks}) AND ("
+                    f"(a_device = ? AND a_interface = ? AND b_device = ? "
+                    f"AND b_interface = '?') OR "
+                    f"(b_device = ? AND b_interface = ? AND a_device = ? "
+                    f"AND a_interface = '?')) ORDER BY id LIMIT 1",
+                    (*port, *stronger_sources, *port, host, *port, host)).fetchone()
+                if row is not None:
+                    _rewrite_link_field(conn, row["id"], row["col"], pnic)
+                    stronger.add((host, pnic))
 
     # 'unifi' is the controller relaying its own LLDP discovery — stronger
     # than a hypervisor's intermittent CDP hint, weaker than the device-level
