@@ -710,6 +710,67 @@ def test_opnsense_403_on_export_keeps_port_vlans(conn, clean_env, monkeypatch):
     assert conn.execute("SELECT COUNT(*) FROM port_vlans WHERE device='fw1'").fetchone()[0] == 1
 
 
+class _OnsClientDenied(_OnsClient):
+    """Same stub, but every endpoint answers 403 (a key with no grants)."""
+    def get(self, url, **kw):
+        r = super().get(url, **kw)
+        r.status_code = 403
+        return r
+
+
+def test_opnsense_every_403_names_a_documented_privilege(conn, clean_env, monkeypatch):
+    """With no grants, each refused read's note names a privilege from the
+    docs table, and the firmware read adds no note at all: its only
+    privilege is unrestricted, so the hint would push toward an
+    admin-equivalent grant (#188)."""
+    from patchbay.collectors.opnsense import OpnsenseCollector
+    monkeypatch.setattr(httpx, "Client", _OnsClientDenied)
+    summary = OpnsenseCollector().collect(_ons_settings(clean_env), conn)
+    notes = re.findall(r"([^\s;(]+): 403 \(grant '([^']+)'\)", summary)
+    assert notes, summary
+    assert "matching page privilege" not in summary
+    assert "firmware" not in summary
+    docs = _docs_privilege_rows()
+    assert {name for _, name in notes} <= set(docs)
+    # every fetch but the firmware read was refused and named
+    assert {path.split("?")[0] for path, _ in notes} >= {
+        "interfaces/overview/export", "routes/gateway/status",
+        "diagnostics/interface/get_routes", "dhcpv4/leases/searchLease",
+        "core/backup/download/this", "wireguard/service/show",
+        "openvpn/service/searchSessions", "ipsec/sessions/searchPhase1"}
+
+
+class _OnsClientNoFirmware(_OnsClient):
+    """Same stub, but the firmware read answers `status`."""
+    status = 404
+
+    def get(self, url, **kw):
+        r = super().get(url, **kw)
+        if "firmware" in url:
+            r.status_code = self.status
+            def fail(self_=r):
+                raise httpx.HTTPStatusError("denied", request=None, response=None)
+            r.raise_for_status = fail
+        return r
+
+
+@pytest.mark.parametrize("status", [400, 403, 404])
+def test_opnsense_firmware_read_costs_only_the_version(conn, clean_env, monkeypatch, status):
+    """A refused or missing firmware read leaves the version unknown and
+    the rest of the poll intact, with no note (#188)."""
+    from patchbay.collectors.opnsense import OpnsenseCollector
+    monkeypatch.setattr(_OnsClientNoFirmware, "status", status)
+    monkeypatch.setattr(httpx, "Client", _OnsClientNoFirmware)
+    summary = OpnsenseCollector().collect(_ons_settings(clean_env), conn)
+    assert "firmware" not in summary and "403" not in summary
+    fw = conn.execute("SELECT os FROM devices WHERE name='fw1'").fetchone()
+    assert fw is not None and fw["os"] is None
+    names = {r[0] for r in conn.execute(
+        "SELECT i.name FROM interfaces i JOIN devices d ON d.id=i.device_id "
+        "WHERE d.name='fw1'")}
+    assert "igc0" in names
+
+
 def test_opnsense_stale_tunnel_rows_purged(conn, clean_env, monkeypatch):
     """Tunnel interface rows written before the filter existed are removed."""
     from patchbay import db
