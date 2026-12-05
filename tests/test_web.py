@@ -1293,6 +1293,132 @@ def test_confignode_links_jump_to_the_result(clean_env, tmp_path, client):
 
 
 
+# --- /configs/{node} with two histories under one name (#166) ---------------
+
+OX_FW_OLD = "".join(f"line {i}\n" for i in range(30))
+OX_FW_V = {"c0ffee0000000000000000000000000000000002":
+           OX_FW_OLD.replace("line 7\n", "line 7\n ox-only-change\n"),
+           "c0ffee0000000000000000000000000000000001": OX_FW_OLD}
+OX_FW_NEW, OX_FW_FIRST = list(OX_FW_V)
+
+
+def _ox_fw_handler(lists_fw1=True, seen=None):
+    import httpx
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        p = request.url.path
+        if seen is not None:
+            seen.append(p)
+        if p == "/nodes.json":
+            names = ["fw1", "core1"] if lists_fw1 else ["core1"]
+            return httpx.Response(200, json=[{"name": n} for n in names])
+        if p == "/node/version.json":
+            if request.url.params["node_full"] != "fw1":
+                return httpx.Response(200, json=[])
+            return httpx.Response(200, json=[
+                {"oid": oid, "date": f"2026-08-2{i} 10:00:00 +0000",
+                 "message": f"ox backup {i}"}
+                for i, oid in zip((2, 1), OX_FW_V)])
+        if p == "/node/version/view.json":
+            return httpx.Response(200, json=OX_FW_V[request.url.params["oid"]])
+        if p == "/node/fetch/fw1":
+            return httpx.Response(200, text="live ox-only-running\n")
+        raise AssertionError(f"unexpected request: {request.url}")
+    return handler
+
+
+def test_confignode_links_stored_history_to_oxidized(clean_env, tmp_path,
+                                                     monkeypatch, client):
+    old_id, new_id = _seed_fw_history(str(tmp_path / "test.db"))
+    clean_env.setenv("OXIDIZED_URL", "http://ox.invalid")
+    _ox_mock(monkeypatch, _ox_fw_handler())
+    body = client.get("/configs/fw1").text
+    # the stored history opens, as before, and points at Oxidized's
+    assert f'<td class="mono">{new_id}</td>' in body
+    assert '<strong aria-current="page">stored by patchbay</strong>' in body
+    assert '<a href="/configs/fw1?src=oxidized">Oxidized backups</a>' in body
+    assert "ox backup" not in body
+
+    ox = client.get("/configs/fw1?src=oxidized").text
+    assert "ox backup 2" in ox and "ox backup 1" in ox
+    assert f'<td class="mono">{new_id}</td>' not in ox
+    assert '<a href="/configs/fw1">stored by patchbay</a>' in ox
+    assert '<strong aria-current="page">Oxidized backups</strong>' in ox
+    assert "delete all stored revisions" not in ox     # nothing here to delete
+    # every link on it stays on Oxidized's history
+    assert f'?src=oxidized&v={OX_FW_NEW}&prev={OX_FW_FIRST}#cfg">diff' in ox
+    assert '?src=oxidized&v=current#cfg">view running config' in ox
+    live = client.get("/configs/fw1?src=oxidized&v=current").text
+    assert "live ox-only-running" in live
+
+
+def test_confignode_opens_an_oxidized_revision_by_its_id(clean_env, tmp_path,
+                                                         monkeypatch, client):
+    # the (device, revision) pair config_diff takes opens the same version
+    # here, from whichever history holds it
+    import patchbay.web as web
+    from patchbay import config_view, mcp_server
+    old_id, new_id = _seed_fw_history(str(tmp_path / "test.db"))
+    clean_env.setenv("OXIDIZED_URL", "http://ox.invalid")
+    clean_env.setenv("PATCHBAY_MCP_CONFIG_DIFFS", "on")
+    _ox_mock(monkeypatch, _ox_fw_handler())
+    monkeypatch.setattr(config_view, "ox_client", web._ox_client)   # config_diff's
+    r = client.get(f"/configs/fw1?v={OX_FW_NEW}&prev={OX_FW_FIRST}")
+    assert r.status_code == 200
+    assert '<span class="dl-add">+ ox-only-change</span>' in r.text
+    assert r.text.count('<tr class="sel" aria-current="true">') == 1
+    assert '<a href="/configs/fw1">stored by patchbay</a>' in r.text
+    diff = mcp_server.config_diff("fw1", OX_FW_NEW)
+    assert diff.found and diff.source == "oxidized" and diff.previous == OX_FW_FIRST
+    # a stored revision id still opens the stored history
+    held = client.get(f"/configs/fw1?v={new_id}&prev={old_id}").text
+    assert "allow lan and dmz" in held and "ox-only-change" not in held
+    assert mcp_server.config_diff("fw1", str(new_id)).source == "patchbay"
+    # ?src=patchbay keeps an unknown revision on the stored history
+    pinned = client.get(f"/configs/fw1?src=patchbay&v={OX_FW_NEW}").text
+    assert "ox-only-change" not in pinned and f'<td class="mono">{new_id}</td>' in pinned
+
+
+def test_configs_links_oxidized_rows_of_a_stored_name(clean_env, tmp_path,
+                                                      monkeypatch, client):
+    _seed_fw_history(str(tmp_path / "test.db"))
+    clean_env.setenv("OXIDIZED_URL", "http://ox.invalid")
+    _ox_mock(monkeypatch, _ox_fw_handler())
+    body = client.get("/configs").text
+    # the timeline's stored rows open the stored history, the Oxidized
+    # ones Oxidized's; core1, in Oxidized alone, keeps its plain links
+    assert '<a href="/configs/fw1">fw1</a>' in body
+    assert '<a href="/configs/fw1?src=oxidized">fw1</a>' in body
+    assert (f'/configs/fw1?v={OX_FW_NEW}&amp;prev={OX_FW_FIRST}'
+            f'&amp;src=oxidized#cfg">diff') in body
+    assert '<a href="/configs/core1">core1</a>' in body
+
+
+def test_confignode_stored_history_without_oxidized_twin(clean_env, tmp_path,
+                                                         monkeypatch, client):
+    import httpx
+
+    _seed_fw_history(str(tmp_path / "test.db"))
+    # no OXIDIZED_URL: no switch, and no Oxidized request
+    assert "Oxidized" not in client.get("/configs/fw1").text
+    assert client.get("/configs/fw1?src=oxidized").status_code == 503
+    clean_env.setenv("OXIDIZED_URL", "http://ox.invalid")
+    seen = []
+    _ox_mock(monkeypatch, _ox_fw_handler(lists_fw1=False, seen=seen))
+    body = client.get("/configs/fw1").text
+    assert "Oxidized backups" not in body and "Couldn't check" not in body
+    assert seen == ["/nodes.json"]
+    assert client.get("/configs/fw1?src=oxidized").status_code == 404
+
+    def down(request):
+        raise httpx.ConnectError("connection refused", request=request)
+
+    _ox_mock(monkeypatch, down)
+    body = client.get("/configs/fw1").text
+    assert "allow lan" in body or "rule edited" in body
+    assert "Couldn't check whether Oxidized also backs up fw1" in body
+
+
 def test_diff_lines_classes_headers_by_position():
     # an added "++x" or removed "--x" line looks like a file header by its
     # first characters; only the diff's first two lines are headers

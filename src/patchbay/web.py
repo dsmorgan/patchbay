@@ -2613,7 +2613,9 @@ def configs(request: Request):
     if not settings.oxidized_url and not nodes:
         error = "unconfigured"
     elif settings.oxidized_url:
-        ox = config_view.oxidized_overview(settings, held["canon"], connect=_ox_client)
+        ox = config_view.oxidized_overview(
+            settings, held["canon"], connect=_ox_client,
+            held={n["name"] for n in nodes})
         nodes += ox["nodes"]
         entries += ox["entries"]
         problems, skipped = ox["problems"], ox["skipped"]
@@ -2629,18 +2631,25 @@ def configs(request: Request):
     })
 
 
-def _pager_base(node: str, want, prev) -> str:
+def _pager_base(node: str, want, prev, src=None) -> str:
     """Pager link prefix that keeps an open view/diff while paging."""
     from urllib.parse import quote, urlencode
-    q = {k: v for k, v in (("v", want), ("prev", prev)) if v}
+    q = {k: v for k, v in (("src", src), ("v", want), ("prev", prev)) if v}
     return f"/configs/{quote(node, safe='')}?" + (urlencode(q) + "&" if q else "")
 
 
 @app.get("/configs/{node}", response_class=HTMLResponse)
 def config_node(request: Request, node: str):
+    """One node's config history. A name can have two: firewall revisions
+    patchbay stores, and Oxidized backups (#166). The stored one opens by
+    default; ?src=oxidized opens Oxidized's, and ?src=patchbay pins the
+    stored one. Otherwise a ?v= revision patchbay doesn't hold resolves
+    against Oxidized, the way config_diff resolves (device, revision), so
+    one revision id opens the same version in both."""
     settings = load_settings()
     want = request.query_params.get("v")        # oid to view ("current" = live)
     prev = request.query_params.get("prev")     # older oid => show a diff
+    src = request.query_params.get("src")       # patchbay | oxidized | None
 
     # patchbay-held firewall history resolves first — it's local and cheap
     conn = _conn()
@@ -2650,28 +2659,56 @@ def config_node(request: Request, node: str):
         held = config_view.held_node(conn, node, want, prev)
     finally:
         conn.close()
-    if held is not None:
+    ox = None
+    if held is not None and settings.oxidized_url:
+        not_held = (src != "patchbay" and want not in (None, "current")
+                    and want not in {v["oid"] for v in held["versions"]})
+        if src == "oxidized" or not_held:
+            try:
+                ox = config_view.oxidized_node(settings, node, want, prev,
+                                               connect=_ox_client)
+            except config_view.UnknownNode:
+                if src == "oxidized":
+                    raise HTTPException(404, f"unknown oxidized node: {node}")
+            # a revision neither history holds stays on the stored one
+            if src != "oxidized" and ox is not None and ox["text"] is None \
+                    and ox["diff_lines"] is None:
+                ox = None
+    if held is not None and ox is None:
+        if src == "oxidized":
+            raise HTTPException(503, "OXIDIZED_URL is not configured")
+        # say whether Oxidized has this node too: its versions are a click away
+        also = (config_view.ox_lists(settings, node, connect=_ox_client)
+                if settings.oxidized_url else False)
         pager = _paginate(held["versions"], request.query_params.get("page"))
         return templates.TemplateResponse(request, "confignode.html", {
             "node": node, "label": label, "versions": pager["items"],
             "pager": pager, "pager_base": _pager_base(node, held["want"], prev),
             "text": held["text"],
             "diff_lines": held["diff_lines"], "want": held["want"], "prev": prev,
-            "error": None, "db_held": True,
+            "error": None, "db_held": True, "source": "patchbay",
+            "other_source": also, "ox_links": False,
         })
 
-    if not settings.oxidized_url:
-        raise HTTPException(503, "OXIDIZED_URL is not configured")
-    try:
-        ox = config_view.oxidized_node(settings, node, want, prev, connect=_ox_client)
-    except config_view.UnknownNode:
-        raise HTTPException(404, f"unknown oxidized node: {node}")
+    if ox is None:
+        if not settings.oxidized_url:
+            raise HTTPException(503, "OXIDIZED_URL is not configured")
+        try:
+            ox = config_view.oxidized_node(settings, node, want, prev, connect=_ox_client)
+        except config_view.UnknownNode:
+            raise HTTPException(404, f"unknown oxidized node: {node}")
+    both = held is not None
     error = None if ox["error"] is None else hide_userinfo(str(ox["error"]))
     pager = _paginate(ox["versions"], request.query_params.get("page"))
     return templates.TemplateResponse(request, "confignode.html", {
         "node": node, "label": label, "versions": pager["items"],
-        "pager": pager, "pager_base": _pager_base(node, want, prev), "text": ox["text"],
+        "pager": pager,
+        "pager_base": _pager_base(node, want, prev, "oxidized" if both else None),
+        "text": ox["text"],
         "diff_lines": ox["diff_lines"], "want": want, "prev": prev, "error": error,
+        "source": "oxidized", "other_source": both,
+        # every link on the page keeps to Oxidized's history
+        "ox_links": both,
     })
 
 
