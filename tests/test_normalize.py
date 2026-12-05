@@ -1748,3 +1748,26 @@ def test_a_host_seen_only_on_residue_ports_keeps_its_place(conn, where):
         _learn(conn, "sw1", "p14")
     normalize(conn)
     assert tuple(_moved_host(conn))[:2] == ("sw1", "p3")
+
+
+def test_a_port_two_sources_name_differently_is_not_a_move(conn):
+    # sw1 is a controller-managed switch that LibreNMS also reads: one
+    # physical port is "Desk" to the controller and "0/5" to SNMP. The
+    # controller's entry for the host aged out, LibreNMS still lists it on
+    # "0/5", and sw2 sees it on an uplink no cable claims, so placement
+    # can't re-place it. "0/5" is no other port, and the host stays.
+    _mover_switch(conn, "sw1", "Desk", "0/5", "Lamp", "0/6")
+    _mover_switch(conn, "sw2", "p1")
+    other = "02:00:00:00:16:41"
+    for iface, mac, src in [("Desk", MOVER_MAC, "unifi"), ("Lamp", other, "unifi"),
+                            ("0/5", MOVER_MAC, "librenms"), ("0/6", other, "librenms")]:
+        conn.execute("INSERT INTO fdb (device, interface, mac, source) "
+                     "VALUES ('sw1', ?, ?, ?)", (iface, mac, src))
+    pdb.upsert_endpoint(conn, mac=MOVER_MAC, source="fdb", device="sw1",
+                        interface="Desk")
+    _arp(conn)
+    conn.execute("DELETE FROM fdb WHERE source = 'unifi' AND mac = ?", (MOVER_MAC,))
+    _learn(conn, "sw2", "p1")
+    normalize(conn)
+    assert tuple(_moved_host(conn))[:2] == ("sw1", "Desk")
+
