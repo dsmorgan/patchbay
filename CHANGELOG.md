@@ -22,6 +22,9 @@ put.
 - The delete buttons on a **Configs** device page and on **Snapshots** now ask their question safely when a device name contains a quote. The question was JavaScript inside the button's form, so a quote in a name could end the string and run the rest of the name as code. The question text is unchanged. (#176)
 - A host that moves to a switch port with a cable, one that LLDP reports or that you declare in `PATCHBAY_LINKS`, no longer stays on its old port. Before, while ARP or DHCP still saw the host, the device page listed it on the old port indefinitely, and the topology map could draw an extra cable there. Now, when the switch the host was placed on learns its MAC on another port instead, patchbay withdraws the old placement and keeps the host's address and name. Entries on down and mirror ports don't count. Neither does a switch whose MAC table comes from two sources, such as LibreNMS and UniFi, which can name one port two ways. A switch that no longer lists the MAC at all keeps the old placement for up to 7 days, as before. (#164)
 
+### Security
+- Alert transports no longer send recorded error detail to receivers. The `snapshot-failed` and `transport-failing` alerts end in the error patchbay recorded, which can name a local snapshot path or quote another receiver's reply, and webhook payloads and Uptime Kuma messages carried that text unchanged. Receivers now get the text the MCP `alerts` tool returns, which ends in "(error detail on the /alerts page)". The **Alerts** page and its history keep the full text. (#165)
+
 ## [0.26.0] — 2026-12-02
 
 ### Added

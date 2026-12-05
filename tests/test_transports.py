@@ -1127,3 +1127,127 @@ def test_generic_payload_url_encodes_odd_device_names(clean_env):
                               detail="")
     p = transports.generic_payload(n, transport="t", base="https://pb.example", now=1.0)
     assert p["url"] == "https://pb.example/device/Sw%20%231%20a%3Fb%26c"
+
+
+# -- #165: recorded error detail stays on the /alerts page -----------------
+
+SNAP_PATH = "/data/snapshots/deliver/.patchbay-latest.html.part"
+REPLY = "relay-7.example.net rejected the hook: quota for team-blue spent"
+
+
+def _delivery_error():
+    """A DeliveryError the way snapshot.deliver raises one: the copy to the
+    off-host share failed, and the OSError names the local path."""
+    from patchbay.snapshot import DeliveryError
+
+    try:
+        try:
+            raise PermissionError(13, "Permission denied", SNAP_PATH)
+        except OSError as e:
+            raise DeliveryError(f"/data/snapshots/deliver: {e}") from e
+    except DeliveryError as e:
+        return e
+
+
+def _sent(rec):
+    """Everything a receiver got: each request's URL and body."""
+    return [str(r.url) + " " + r.content.decode() for r in rec.seen]
+
+
+def test_snapshot_failure_detail_never_reaches_a_receiver(clean_env, dbp):
+    # generic only: an event never holds a Kuma monitor down, so Kuma's msg
+    # never names one (the kuma_message test below covers the msg itself)
+    tid = _add(dbp, "hook", "generic", HOOK)
+    c = _c(dbp)
+    pdb.record_snapshot_failure(c, _delivery_error(), kind="undelivered",
+                                trigger="alert")
+    c.commit()
+    items, _ = attention.attention_items(c, _settings())
+    c.close()
+    [it] = [i for i in items if i["rule"] == "snapshot-failed"]
+    assert SNAP_PATH in it["text"]                  # the /alerts page has it
+
+    rec = Recorder()
+    now = pdb.now()
+    _poll(dbp, items, now, rec)
+    _poll(dbp, items, now + 300, rec)
+    c = _c(dbp)
+    transports.send_test(c, tid, transport=rec.transport)
+    c.close()
+    sent = _sent(rec)
+    assert sent and not any("/data/snapshots" in s for s in sent)
+    [body] = [json.loads(r.content) for r in rec.seen
+              if json.loads(r.content)["rule"] == "snapshot-failed"]
+    assert body["text"] == "alert snapshot not delivered " + attention.DETAIL_ELSEWHERE
+    # history keeps the full text for the owner
+    assert any(SNAP_PATH in (e["text"] or "") for e in _events(dbp))
+
+
+@pytest.mark.parametrize("kind", ["generic", "kuma"])
+def test_another_receivers_reply_never_reaches_a_receiver(clean_env, dbp, kind):
+    relay = _add(dbp, "relay", "generic", "https://relay.example.net/w/relayTok42")
+    pager = _add(dbp, "pager", kind, KUMA if kind == "kuma" else HOOK)
+    _route(dbp, "stale-source", f"{relay}:warn")
+    _route(dbp, "transport-failing", f"{pager}:warn")
+
+    seen: list[httpx.Request] = []
+
+    class Split(Recorder):
+        """The relay fails with a reply naming its own internals; the
+        pager answers."""
+
+        def __call__(self, request):
+            seen.append(request)
+            if request.url.host == "relay.example.net":
+                return httpx.Response(502, text=REPLY)
+            return httpx.Response(200, text='{"ok":true}')
+
+    split = Split()
+    stale = [_item("source:stale")]
+    now = T0
+    for _ in range(3):                              # three strikes
+        _poll(dbp, stale, now, split)
+        now += 300
+    c = _c(dbp)
+    items, _ = attention.attention_items(c, _settings())
+    c.close()
+    [it] = [i for i in items if i["rule"] == "transport-failing"]
+    assert "quota for team-blue" in it["text"]      # the /alerts page has it
+
+    _poll(dbp, stale + [it], now, split)            # raise
+    _poll(dbp, stale + [it], now + 300, split)      # held
+    _poll(dbp, stale, now + 600, split)             # clear
+    to_pager = [str(r.url) + " " + r.content.decode() for r in seen
+                if r.url.host != "relay.example.net"]
+    assert len(to_pager) >= 2
+    assert not any("team-blue" in s or "relay-7" in s for s in to_pager)
+    if kind == "generic":
+        bodies = [json.loads(r.content) for r in seen
+                  if r.url.host != "relay.example.net"]
+        assert [b["event"] for b in bodies] == ["raise", "clear"]
+        assert {b["text"] for b in bodies} == {
+            "alert transport relay failing (3 polls) " + attention.DETAIL_ELSEWHERE}
+    else:
+        assert [r.url.params["status"] for r in seen
+                if r.url.host != "relay.example.net"][-3:] == ["down", "down", "up"]
+    assert any("team-blue" in (e["text"] or "") for e in _events(dbp))
+
+
+@pytest.mark.parametrize("rule, text, head", [
+    ("snapshot-failed", f"alert snapshot not delivered: {_delivery_error()}",
+     "alert snapshot not delivered"),
+    ("transport-failing", f"alert transport relay failing (3 polls): HTTP 502 {REPLY}",
+     "alert transport relay failing (3 polls)"),
+    # a reworded rule keeps no part of its text
+    ("snapshot-failed", f"reworded: {SNAP_PATH}", "snapshot-failed"),
+], ids=["snapshot-failed", "transport-failing", "reworded"])
+def test_payload_and_kuma_msg_stop_before_the_detail(rule, text, head):
+    a = {"key": "k", "rule": rule, "severity": "warn", "text": text,
+         "href": "/alerts", "raised_at": T0}
+    msg = transports.kuma_message([a], base=None, now=T0 + 60)
+    n = alerting.Notification(kind="raise", key="k", rule=rule, severity="warn",
+                              text=text, href="/alerts", raised_at=T0, route=None)
+    body = json.dumps(transports.generic_payload(n, transport="t", base=None, now=T0))
+    for out in (msg, body):
+        assert "/data/snapshots" not in out and "team-blue" not in out
+        assert f"{head} {attention.DETAIL_ELSEWHERE}" in out
