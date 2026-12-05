@@ -2330,7 +2330,8 @@ class _VEthCard:
         self.connectable = _ns(connected=True)
 
 
-def _vs_host(name, state="connected", portgroups=()):
+def _vs_host(name, state="connected", portgroups=(), pnic=(), vnic=(), hints=()):
+    hints = list(hints)
     return _ns(
         name=name,
         runtime=_ns(connectionState=state),
@@ -2339,11 +2340,11 @@ def _vs_host(name, state="connected", portgroups=()):
         config=_ns(
             product=_ns(version="8.0.2"),
             network=_ns(
-                vnic=[], pnic=[],
+                vnic=list(vnic), pnic=list(pnic),
                 portgroup=[_ns(spec=_ns(name=pg, vlanId=vid))
                            for pg, vid in portgroups]),
         ),
-        configManager=_ns(networkSystem=_ns(QueryNetworkHint=lambda: [])),
+        configManager=_ns(networkSystem=_ns(QueryNetworkHint=lambda: hints)),
     )
 
 
@@ -2357,7 +2358,31 @@ def _vs_vm(name, host, power="poweredOn", nics=()):
     )
 
 
-def _vs_stub(monkeypatch, hosts, vms):
+def _vs_pnic(device, mac, speed_mb=None):
+    """A host physical NIC; speed_mb None is a link that's down."""
+    return _ns(device=device, mac=mac,
+               linkSpeed=_ns(speedMb=speed_mb) if speed_mb else None)
+
+
+def _vs_vmk(device, mac, ip, portgroup=None, dvpg=None):
+    """A vmkernel port on a standard port group or a dvPortgroup key."""
+    return _ns(device=device, portgroup=portgroup, spec=_ns(
+        mac=mac, ip=_ns(ipAddress=ip),
+        distributedVirtualPort=_ns(portgroupKey=dvpg) if dvpg else None))
+
+
+def _vs_cdp(pnic, switch, port):
+    return _ns(device=pnic, lldpInfo=None,
+               connectedSwitchPort=_ns(devId=switch, portId=port))
+
+
+def _vs_lldp(pnic, port, chassis, system_name=None):
+    params = [_ns(key="System Name", value=system_name)] if system_name else []
+    return _ns(device=pnic, connectedSwitchPort=None,
+               lldpInfo=_ns(chassisId=chassis, portId=port, parameter=params))
+
+
+def _vs_stub(monkeypatch, hosts, vms, dvpgs=()):
     """Install fake pyVim/pyVmomi modules serving the given inventory."""
     class _Vim:
         HostSystem = type("HostSystem", (), {})
@@ -2370,7 +2395,7 @@ def _vs_stub(monkeypatch, hosts, vms):
             return _ns(view=hosts)
         if kinds[0] is _Vim.VirtualMachine:
             return _ns(view=vms)
-        return _ns(view=[])
+        return _ns(view=list(dvpgs))
 
     content = _ns(viewManager=_ns(CreateContainerView=create_view))
     content.rootFolder = None
@@ -3518,6 +3543,111 @@ def test_vsphere_retires_hosts_vcenter_no_longer_reports(conn, clean_env, monkey
     _vs_stub(monkeypatch, [], [])                   # empty listing: no wipe
     VsphereCollector().collect(_vs_settings(clean_env), conn)
     assert "hyp1" in get_names(conn)
+
+
+# --- vCenter names vs canonical names, pnics, vmks, hints (#181) -----------
+
+def _vs_poll(monkeypatch, clean_env, conn, hosts, vms, dvpgs=()):
+    from patchbay.collectors.vsphere import VsphereCollector
+    from patchbay.normalize import normalize
+    _vs_stub(monkeypatch, hosts, vms, dvpgs)
+    VsphereCollector().collect(_vs_settings(clean_env), conn)
+    normalize(conn)
+    return {r["name"]: r["id"] for r in conn.execute("SELECT name, id FROM devices")}
+
+
+def _hints(conn):
+    return sorted(tuple(r) for r in conn.execute(
+        "SELECT a_device, a_interface, b_device, b_interface FROM links "
+        "WHERE source = 'vsphere-hint'"))
+
+
+def test_vsphere_host_pnics_and_vmks_split_identity_from_liveness(
+        conn, clean_env, monkeypatch):
+    """A connected host writes pnic speed and oper status; a notResponding
+    one keeps its identity (MACs, addresses) but has no opinion on
+    liveness, so the last good values stand. vmk0 lands with its MAC and
+    address, and its port group's VLAN is recorded for its MAC."""
+    from patchbay.collectors.vsphere import VsphereCollector
+    pnics = [_vs_pnic("vmnic0", "02:00:00:00:0a:01", 10_000),
+             _vs_pnic("vmnic1", "02:00:00:00:0a:02")]          # no link
+    vmk = _vs_vmk("vmk0", "02:00:00:00:0a:10", "192.0.2.5", portgroup="Mgmt")
+
+    def ports():
+        return {r["name"]: (r["mac"], r["ip"], r["speed_bps"], r["oper_status"])
+                for r in conn.execute(
+                    "SELECT i.* FROM interfaces i JOIN devices d "
+                    "ON d.id = i.device_id WHERE d.name = 'hyp1'")}
+
+    _vs_stub(monkeypatch, [_vs_host("hyp1", portgroups=[("Mgmt", 10)],
+                                    pnic=pnics, vnic=[vmk])], [])
+    VsphereCollector().collect(_vs_settings(clean_env), conn)
+    live = ports()
+    assert live == {
+        "vmnic0": ("02:00:00:00:0a:01", None, 10 ** 10, "up"),
+        "vmnic1": ("02:00:00:00:0a:02", None, None, "down"),
+        "vmk0": ("02:00:00:00:0a:10", "192.0.2.5", None, "up"),
+    }
+    assert conn.execute("SELECT mgmt_ip FROM devices WHERE name = 'hyp1'"
+                        ).fetchone()[0] == "192.0.2.5"
+    assert conn.execute("SELECT vid, portgroup FROM vnic_vlans WHERE mac = ?",
+                        ("02:00:00:00:0a:10",)).fetchone()[:] == (10, "Mgmt")
+
+    # the same host stops answering: vCenter still serves its cached config
+    _vs_stub(monkeypatch, [_vs_host("hyp1", state="notResponding",
+                                    portgroups=[("Mgmt", 10)],
+                                    pnic=[_vs_pnic("vmnic0", "02:00:00:00:0a:01"),
+                                          pnics[1]], vnic=[vmk])], [])
+    VsphereCollector().collect(_vs_settings(clean_env), conn)
+    assert ports() == live
+    assert conn.execute("SELECT status FROM devices WHERE name = 'hyp1'"
+                        ).fetchone()[0] == "notResponding"
+
+
+def test_vsphere_hints_name_the_switch_port_behind_each_pnic(
+        conn, clean_env, monkeypatch):
+    """CDP gives the switch's device id; LLDP gives its System Name, else
+    the chassis id. A host that isn't answering is never asked."""
+    from patchbay.collectors.vsphere import VsphereCollector
+    hints = [_vs_cdp("vmnic0", "sw1", "1/0/1"),
+             _vs_lldp("vmnic1", "1/0/2", chassis="02:00:00:00:0c:01",
+                      system_name="sw2"),
+             _vs_lldp("vmnic2", "1/0/3", chassis="02:00:00:00:0c:03"),
+             _vs_lldp("vmnic3", None, chassis="02:00:00:00:0c:04")]  # no port
+    asleep = _vs_host("hyp2", state="notResponding",
+                      hints=[_vs_cdp("vmnic0", "sw1", "1/0/9")])
+    _vs_stub(monkeypatch, [_vs_host("hyp1", hints=hints), asleep], [])
+    summary = VsphereCollector().collect(_vs_settings(clean_env), conn)
+    assert _hints(conn) == [
+        ("02:00:00:00:0c:03", "1/0/3", "hyp1", "vmnic2"),
+        ("hyp1", "vmnic0", "sw1", "1/0/1"),
+        ("hyp1", "vmnic1", "sw2", "1/0/2"),
+    ]
+    assert "3 uplink hints" in summary
+
+
+def test_vsphere_dvportgroup_vlans_tag_vmks_and_guests(conn, clean_env, monkeypatch):
+    """A distributed port group's VLAN reaches the NICs on it, and a trunk
+    range is VGT (4095), like a standard group's 4095."""
+    from patchbay.collectors.vsphere import VGT_TRUNK, _dvpg_vlan
+
+    def dvpg(key, vlan_id):
+        return _ns(key=key, config=_ns(defaultPortConfig=_ns(
+            vlan=_ns(vlanId=vlan_id))))
+
+    groups = [dvpg("dvpg-20", 20), dvpg("dvpg-trunk", [_ns(start=0, end=4094)]),
+              dvpg("dvpg-empty", [])]
+    assert [_dvpg_vlan(g) for g in groups] == [20, VGT_TRUNK, None]
+    assert _dvpg_vlan(_ns()) is None
+
+    card = _VEthCard("02:00:00:00:0f:05", None)
+    card.backing = _ns(port=_ns(portgroupKey="dvpg-trunk"))
+    hyp = _vs_host("hyp1", vnic=[_vs_vmk("vmk1", "02:00:00:00:0a:11",
+                                         "192.0.2.6", dvpg="dvpg-20")])
+    _vs_poll(monkeypatch, clean_env, conn, [hyp], [_vs_vm("vm-a", hyp, nics=[card])],
+             dvpgs=groups)
+    assert {r["mac"]: r["vid"] for r in conn.execute("SELECT * FROM vnic_vlans")} == {
+        "02:00:00:00:0a:11": 20, "02:00:00:00:0f:05": VGT_TRUNK}
 
 
 def test_oxidized_replaces_config_device_vlans_on_each_parse(conn, clean_env, monkeypatch):
