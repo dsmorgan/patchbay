@@ -11,6 +11,7 @@ put.
 ### Fixed
 - The MCP `config_changes` tool now gives each Oxidized node's `last_backup` time. Oxidized writes the time a node was last backed up as `2026-12-05 02:12:00 UTC`, and patchbay couldn't parse the `UTC` suffix, so the tool returned null for every Oxidized node. The **Configs** page showed the unparsed text, so it read correctly. Dependency updates since 0.26.0: httpx 0.29.0, pyvmomi 9.1.2, and the uv build image 0.13.10.
 - The MCP `links` tool with `slow_only` now lists slow wired hosts. The slow-link check fires on a host's port too, such as a TV on a 100M switch port, but `slow_only` returned only edges between infrastructure devices unless you also set `hosts`, so it could answer "no slow links" while `alerts` reported one. `hosts` still controls whether the full list includes wired hosts. (#170)
+- **Drift** and the MCP `drift` tool no longer list WAN-side addresses as external. The carrier's gateway, on the network your default route leaves on, and the firewall's own interface addresses, such as its WAN address, appeared there, though IPAM doesn't document them by design. The **Routed** view and the MCP `routed` tool now show the WAN network's subnet, which patchbay reads from the address and prefix on the firewall's WAN interface; before, the WAN network had no subnet. (#171)
 
 ## [0.26.0] — 2026-12-02
 

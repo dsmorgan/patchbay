@@ -789,6 +789,30 @@ def test_drift_matches_the_drift_page(mcp_client):
     assert f"({out['dhcp_quiet']} quiet DHCP-pool rows hidden" in page
 
 
+def test_drift_leaves_wan_side_addresses_off_the_external_list(mcp_client, demo_db):
+    """#171: the carrier's gateway (on the network the default route leaves
+    on) and a firewall's own interface address aren't external drift, on
+    the page or in the tool; a stray address outside every subnet still is."""
+    _seed(demo_db,
+          ("INSERT INTO endpoints (mac, ip, device, interface, source, last_seen) "
+           "VALUES ('02:00:5e:71:00:01', '100.64.10.1', 'core1', '1/0/24', 'test', ?)",
+           (db.now(),)),
+          ("INSERT INTO endpoints (mac, ip, source, last_seen) "
+           "VALUES ('02:00:5e:71:00:02', '100.64.10.2', 'opnsense', ?)", (db.now(),)),
+          ("INSERT INTO interfaces (device_id, name, ip) VALUES "
+           "((SELECT id FROM devices WHERE name = 'fw1'), 'vmx9', '198.18.71.1/24')", ()),
+          ("INSERT INTO endpoints (mac, ip, source, last_seen) "
+           "VALUES ('02:00:5e:71:00:03', '198.18.71.1', 'opnsense', ?)", (db.now(),)))
+    out = _call(mcp_client, "drift")
+    external = {e["ip"] for e in out["external"]}
+    assert "198.18.0.9" in external                       # the demo's stray
+    assert not external & {"100.64.10.1", "100.64.10.2", "198.18.71.1"}
+    page = html.unescape(mcp_client.get("/drift").text)
+    assert ">198.18.0.9</td>" in page
+    for ip in ("100.64.10.1", "100.64.10.2", "198.18.71.1"):
+        assert f">{ip}</td>" not in page
+
+
 def test_drift_caps_each_list(mcp_client, demo_db):
     _seed(demo_db, *[(
         "INSERT INTO endpoints (mac, ip, hostname, source, last_seen) "
@@ -818,6 +842,9 @@ def test_routed_matches_the_routed_view(mcp_client, demo_db):
     assert (default["router"], default["next_hop"], default["network"],
             default["gateway"]) == ("fw1", "100.64.10.1", "v199", "WAN_GW")
     assert nets["v199"]["wan"]
+    # the WAN network's subnet, read off the firewall's exit interface (#171)
+    assert nets["v199"]["subnets"] == ["100.64.10.0/30"]
+    assert nets["v199"]["routers"] == [] and not nets["v199"]["routed"]
     (tunnel,) = out["tunnels"]
     assert tunnel["router"] == "fw1" and tunnel["networks"] == ["net:172.16.44.0/24"]
     assert nets["net:172.16.44.0/24"]["via_tunnel"] == [tunnel["name"]]

@@ -743,8 +743,10 @@ class Drift(BaseModel):
     undocumented: list[Undocumented] = Field(
         description="Live inside a documented subnet, missing from IPAM")
     external: list[Undocumented] = Field(
-        description="Live outside every documented subnet: usually WAN-side "
-                    "neighbors, informational only")
+        description="Live outside every documented subnet, informational "
+                    "only. Leaves out the network the default route leaves "
+                    "on, such as the carrier's gateway, and the firewall's "
+                    "own interface addresses")
     unseen: list[Unseen] = Field(
         description="Fixed addresses IPAM documents that no source observes: "
                     "gear that is gone, or powered off")

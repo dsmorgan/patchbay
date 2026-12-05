@@ -15,7 +15,7 @@ import sqlite3
 from typing import Any
 
 from . import db
-from .attention import DEVICE_STALE_S
+from .attention import DEVICE_STALE_S, wan_networks
 from .normalize import canonical_name
 
 # rails are keyed by VLAN id where one is known ("v20"), else by the subnet
@@ -40,7 +40,9 @@ def _addr(ip: str):
 # switch carrying the VLAN (Q-BRIDGE table, running-config), the controller,
 # a hypervisor port group, IPAM documentation, a route learned through a
 # tunnel. The evidence view paints each lane by the strongest class present.
+# "wan-interface" is the WAN subnet read off a router's exit interface.
 _EVIDENCE = {"opnsense": "firewall", "pfsense": "firewall",
+             "wan-interface": "firewall",
              "librenms": "switch", "oxidized": "switch", "unifi": "controller",
              "vsphere": "hypervisor", "phpipam": "ipam", "route": "route"}
 _EVIDENCE_ORDER = ["firewall", "switch", "controller", "hypervisor", "ipam",
@@ -95,6 +97,17 @@ class _Rails:
         if cidr not in r["subnets"]:
             r["subnets"].append(cidr)
             self._nets.append((net, r["key"]))
+        r["sources"].add(source)
+
+    def attach_subnet(self, key: str, cidr: str, source: str) -> None:
+        """Add `cidr` to the existing rail `key`, whatever keys it."""
+        net = _net(cidr)
+        r = self.rails.get(key)
+        if net is None or r is None:
+            return
+        if cidr not in r["subnets"]:
+            r["subnets"].append(cidr)
+            self._nets.append((net, key))
         r["sources"].add(source)
 
     def rail_of_ip(self, ip: str, nets: list | None = None) -> str | None:
@@ -435,6 +448,19 @@ def build_routed_graph(conn: sqlite3.Connection, settings) -> dict:
             tunnels[idx]["rails"].add(key)
         for t in tunnels:
             t["rails"] = sorted(t["rails"])
+
+    # the WAN rail's own subnet (#171): IPAM leaves the carrier's network
+    # undocumented by design, but the exit interface's address carries its
+    # prefix. Added after the router legs, so the router doesn't claim the
+    # carrier's network as one it routes, and after the tunnels, so their
+    # local/remote split reads only the networks that existed before. A
+    # network another rail already holds stays where it is.
+    for w in wan_networks(conn):
+        for d in defaults:
+            if (d["rail"] and d["device"] == w["device"]
+                    and (d["interface"] or "") == w["interface"]
+                    and rails.rail_of_ip(w["ip"]) is None):
+                rails.attach_subnet(d["rail"], w["cidr"], "wan-interface")
 
     # hosts: multi-homed devices draw once; single-homed collapse to a count.
     # Routers live in the routing tier. Hypervisors and APs get spanning
