@@ -3650,6 +3650,23 @@ def test_vsphere_dvportgroup_vlans_tag_vmks_and_guests(conn, clean_env, monkeypa
         "02:00:00:00:0a:11": 20, "02:00:00:00:0f:05": VGT_TRUNK}
 
 
+def test_vsphere_failed_connect_restores_the_socket_timeout(
+        conn, clean_env, monkeypatch):
+    """The 30 s default is process-wide (the web server runs polls from
+    /ops), so a connect that fails must put the old value back."""
+    import socket
+    from patchbay.collectors.vsphere import VsphereCollector
+    _vs_stub(monkeypatch, [], [])
+
+    def refuse(**kw):
+        raise OSError("connection refused")
+    monkeypatch.setattr(sys.modules["pyVim.connect"], "SmartConnect", refuse)
+    before = socket.getdefaulttimeout()
+    with pytest.raises(OSError):
+        VsphereCollector().collect(_vs_settings(clean_env), conn)
+    assert socket.getdefaulttimeout() == before
+
+
 def test_oxidized_replaces_config_device_vlans_on_each_parse(conn, clean_env, monkeypatch):
     from patchbay.collectors.oxidized import OxidizedCollector
     monkeypatch.setattr(httpx, "Client", _OxClient)
