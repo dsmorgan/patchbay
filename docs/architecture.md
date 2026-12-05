@@ -1,6 +1,6 @@
 # patchbay — architecture
 
-*Spec v1.2 · 2026-10-22 · read-only first, break-glass always*
+*Spec v1.2 · 2026-10-22 · read-only for good, break-glass always*
 
 This is the public, site-agnostic version of the architecture spec. Deployment-specific
 details (hostnames, addresses, credentials) live in the private site-config repo.
@@ -16,12 +16,14 @@ when the network is broken.
 
 **Approach:** hybrid. Proven open-source tools do the commodity work — **LibreNMS** for
 SNMP polling and metrics; **Oxidized** for versioned config backup. A thin
-custom app (**FastAPI + HTMX + SQLite**) talks to those plus the native APIs that are far
-richer than SNMP — UniFi, OPNsense, vSphere, phpIPAM — and owns the unified visualization,
-drill-down, and snapshot generation.
+custom app (**FastAPI + Jinja2 + SQLite**, with vanilla JS and a vendored d3 in the
+browser) talks to those plus the native APIs that are far richer than SNMP — UniFi,
+OPNsense, vSphere, phpIPAM — and owns the unified visualization, drill-down, and
+snapshot generation.
 
-**Non-goals (for now):** guest/workload monitoring, log aggregation, NetFlow. Config push
-is deferred to the final phase and starts with small, guarded actions.
+**Non-goals (for now):** guest/workload monitoring, log aggregation, NetFlow.
+**Non-goal (permanent):** config push or any other write to a device; see
+[Security](#security).
 
 ## System shape
 
@@ -109,8 +111,8 @@ how much each source can actually know:
 
 ## The four views
 
-1. **Physical topology** — interactive server-rendered SVG; click through link → port →
-   device, with per-port status, VLANs, PoE, traffic sparkline, learned MACs.
+1. **Physical topology** — interactive SVG that d3 draws in the browser; click through
+   link → port → device, with per-port status, VLANs, PoE, traffic sparkline, learned MACs.
 2. **Live health dashboard** — summary-first: up/down, uplink utilization, PoE budgets,
    AP client counts, WAN state, host/VM placement. State encoded as color + shape.
 3. **Logical L3 / VLAN** — the routed view draws networks as lanes with who routes
@@ -176,8 +178,6 @@ client. [deployment.md](deployment.md#back-up-and-restore) covers scheduling and
   roles/tokens per source. patchbay never changes a device.
 - UI is LAN-only. Secrets in env files on the host, never in the repo or snapshots.
   Webhook URLs live in the database, masked in the UI and kept out of snapshots and logs.
-- Write actions (final phase) get a separate credential set, per-action confirmation,
-  and an audit log.
 - Legacy-crypto devices, such as FastIron 08.0.30 with its DH-group1-SHA1-only SSH, are handled
   with client-side legacy KEX options scoped to those hosts only — never by loosening
   defaults globally — and management access is restricted at the network level.
