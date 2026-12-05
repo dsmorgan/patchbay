@@ -3667,6 +3667,82 @@ def test_vsphere_failed_connect_restores_the_socket_timeout(
     assert socket.getdefaulttimeout() == before
 
 
+def test_vsphere_fqdn_names_keep_their_rows_across_polls(conn, clean_env, monkeypatch):
+    """normalize stores "esx1" for vCenter's "esx1.example.net" and "web-01"
+    for "Web-01". Retirement compared vCenter's spelling with the stored
+    name, so every poll deleted the host and VM rows and the host's uplink
+    hint, and re-created the rows (#181)."""
+    sw = pdb.upsert_device(conn, name="sw1", source="librenms", role="switch")
+    pdb.upsert_interface(conn, device_id=sw, name="1/0/1")
+    nic = _vs_pnic("vmnic0", "02:00:00:00:0a:01", 10_000)
+    heard = _vs_host("esx1.example.net", pnic=[nic],
+                     hints=[_vs_cdp("vmnic0", "sw1", "1/0/1")])
+    # IP-named hosts and version-named VMs must stay apart, as ever
+    by_ip = [_vs_host("192.0.2.21"), _vs_host("192.0.2.22")]
+    vms = [_vs_vm("Web-01", heard), _vs_vm("ubuntu-22.04", by_ip[0]),
+           _vs_vm("ubuntu-22.10", by_ip[1])]
+    first = _vs_poll(monkeypatch, clean_env, conn, [heard, *by_ip], vms)
+    expected = {"sw1", "esx1", "web-01", "192.0.2.21", "192.0.2.22",
+                "ubuntu-22.04", "ubuntu-22.10"}
+    assert set(first) == expected
+    assert _hints(conn) == [("esx1", "vmnic0", "sw1", "1/0/1")]
+
+    # CDP is heard for ~60 s per advertisement, so the next poll is silent
+    silent = _vs_host("esx1.example.net", pnic=[nic])
+    vms[0] = _vs_vm("Web-01", silent)
+    second = _vs_poll(monkeypatch, clean_env, conn, [silent, *by_ip], vms)
+    assert second == first                          # same rows, same ids
+    assert _hints(conn) == [("esx1", "vmnic0", "sw1", "1/0/1")]
+    row = conn.execute("SELECT parent FROM devices WHERE name = 'web-01'").fetchone()
+    assert row["parent"] == "esx1"
+    hid = first["esx1"]
+    assert conn.execute("SELECT speed_bps FROM interfaces WHERE device_id = ? "
+                        "AND name = 'vmnic0'", (hid,)).fetchone()[0] == 10 ** 10
+
+    # a host vCenter really stops reporting still leaves, hint and all
+    _vs_poll(monkeypatch, clean_env, conn, by_ip, vms[1:])
+    assert {"esx1", "web-01"}.isdisjoint(get_names(conn))
+    assert _hints(conn) == []
+
+
+def test_vsphere_leaves_another_collectors_row_to_the_merge(
+        conn, clean_env, monkeypatch):
+    """When LibreNMS owns "esx1", vCenter's "esx1.example.net" is still
+    written under vCenter's name, and normalize merges the two by source
+    priority (the collector contract): the row stays LibreNMS's."""
+    pdb.upsert_device(conn, name="esx1", source="librenms", role="hypervisor",
+                      vendor="ACME")
+    hyp = _vs_host("esx1.example.net")
+    for _ in range(2):
+        names = _vs_poll(monkeypatch, clean_env, conn, [hyp], [_vs_vm("vm-a", hyp)])
+        assert set(names) == {"esx1", "vm-a"}
+        row = conn.execute("SELECT * FROM devices WHERE name = 'esx1'").fetchone()
+        assert (row["source"], row["model"]) == ("librenms", "Rack1")
+        assert conn.execute("SELECT parent FROM devices WHERE name = 'vm-a'"
+                            ).fetchone()[0] == "esx1"
+
+
+def test_vsphere_guest_named_in_another_case_stays_its_own_collectors(
+        conn, clean_env, monkeypatch):
+    """vCenter calls the firewall VM "FW1"; its own collector calls it
+    "fw1". The guest must be recognized as that network device, so vCenter
+    never adds "Network adapter N" rows beside vmx0 (#181)."""
+    fw = pdb.upsert_device(conn, name="fw1", source="opnsense", role="firewall",
+                           status="up")
+    pdb.upsert_interface(conn, device_id=fw, name="vmx0",
+                         mac="02:00:00:00:0f:03", oper_status="up")
+    hyp = _vs_host("hyp1.example.net", portgroups=[("PG13", 13)])
+    vm = _vs_vm("FW1", hyp, nics=[_VEthCard("02:00:00:00:0f:03", "PG13")])
+    for _ in range(2):
+        _vs_poll(monkeypatch, clean_env, conn, [hyp], [vm])
+    row = conn.execute("SELECT * FROM devices WHERE name = 'fw1'").fetchone()
+    assert (row["source"], row["role"], row["parent"]) == ("opnsense", "firewall", "hyp1")
+    assert [r[0] for r in conn.execute(
+        "SELECT name FROM interfaces WHERE device_id = ?", (row["id"],))] == ["vmx0"]
+    assert conn.execute("SELECT vid FROM vnic_vlans WHERE mac = '02:00:00:00:0f:03'"
+                        ).fetchone()[0] == 13
+
+
 def test_oxidized_replaces_config_device_vlans_on_each_parse(conn, clean_env, monkeypatch):
     from patchbay.collectors.oxidized import OxidizedCollector
     monkeypatch.setattr(httpx, "Client", _OxClient)

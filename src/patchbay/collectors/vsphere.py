@@ -39,6 +39,34 @@ def _dvpg_vlan(pg: Any) -> int | None:
     return None
 
 
+def _stored_row(conn: sqlite3.Connection, name: str) -> sqlite3.Row | None:
+    """The device row a vCenter name already has, whoever owns it.
+    normalize stores each device under its canonical name ("esx1" for
+    vCenter's "esx1.example.net", "fw1" for "FW1") and keeps the other
+    spelling as an alias, so a lookup by vCenter's name alone misses the
+    row. This follows the alias table and canonical_name, the rules
+    normalize merges by, so it never finds a device normalize would keep
+    apart (an IP-named host, or "ubuntu-22.04" for "ubuntu-22.10")."""
+    from ..normalize import canonical_name
+
+    def row(n: str) -> sqlite3.Row | None:
+        return conn.execute("SELECT name, role, source FROM devices WHERE name = ?",
+                            (n,)).fetchone()
+
+    target, hops = name, set()
+    while target not in hops:   # aliases can chain (old -> mid -> new)
+        hops.add(target)
+        found = row(target)
+        if found is not None:
+            return found
+        alias = conn.execute("SELECT canonical FROM aliases WHERE alias = ?",
+                             (target,)).fetchone()
+        if alias is None:
+            break
+        target = alias[0]
+    return row(canonical_name(name))
+
+
 class VsphereCollector:
     name = NAME
 
@@ -147,13 +175,39 @@ class VsphereCollector:
             n_tags += 1
 
         live_hosts: set[str] = set()
+        stored: dict[str, str] = {}   # vCenter name -> the name it writes
+
+        def resolve(vc_name: str) -> str:
+            """The name to write a vCenter object under. A row this
+            collector owns is written in place under the name normalize
+            gave it: written under vCenter's spelling instead, it came back
+            as a duplicate every poll, and each merge re-created the row
+            under a new id. Another collector's row is left alone: as the
+            collector contract says, write your own name and let normalize
+            merge it by source priority."""
+            if vc_name not in stored:
+                found = _stored_row(conn, vc_name)
+                stored[vc_name] = (found["name"] if found is not None
+                                   and found["source"] == NAME else vc_name)
+            return stored[vc_name]
+
+        def names_of(vc_name: str) -> set[str]:
+            """Every name a retirement pass must treat as still reported:
+            vCenter's spelling, its canonical form (as the LibreNMS and
+            UniFi prunes match), and the name it was written under."""
+            from ..normalize import canonical_name
+            return {vc_name, canonical_name(vc_name), resolve(vc_name)}
+
         for host in inv["hosts"]:
-            name, config, hw = host["name"], host["config"], host["hardware"]
+            # pg_vlan and live_hosts stay keyed by vCenter's spelling: the
+            # VMs below look them up by the name vCenter gives their host
+            vc_name, config, hw = host["name"], host["config"], host["hardware"]
+            name = resolve(vc_name)
             status = "up" if host["state"] == "connected" else str(host["state"])
             vnics = (config.network.vnic or []) if config else []
             for pg in ((config.network.portgroup or []) if config else []):
                 if pg.spec:
-                    pg_vlan[(name, pg.spec.name)] = pg.spec.vlanId
+                    pg_vlan[(vc_name, pg.spec.name)] = pg.spec.vlanId
             # cores and RAM ride along as identity (#44): a card's
             # "8c · 32 GB" line, stable facts vCenter caches even for
             # a host that isn't answering
@@ -171,7 +225,7 @@ class VsphereCollector:
             n_hosts += 1
             live = host["state"] == "connected"
             if live:
-                live_hosts.add(name)
+                live_hosts.add(vc_name)
 
             # Interface IDENTITY (names, MACs, addresses) is recorded even
             # for a disconnected host: vCenter keeps its last-known config,
@@ -210,7 +264,7 @@ class VsphereCollector:
                         dvp.portgroupKey)
                 elif vnic.portgroup:
                     tag(vnic.spec.mac if vnic.spec else None,
-                        pg_vlan.get((name, vnic.portgroup)), vnic.portgroup)
+                        pg_vlan.get((vc_name, vnic.portgroup)), vnic.portgroup)
 
             for hint in host["hints"]:   # empty unless the host is live
                 neighbor = None
@@ -231,18 +285,22 @@ class VsphereCollector:
         vms = []
         network_roles = {"firewall", "switch", "router", "ap", "hypervisor"}
         for vm in inv["vms"]:
-            vm_name, config, host_name = vm["name"], vm["config"], vm["host"]
+            vc_vm, config, vc_host = vm["name"], vm["config"], vm["host"]
+            vm_name = resolve(vc_vm)
+            host_name = resolve(vc_host) if vc_host else None
             # powerState is only trustworthy while the owning host answers:
             # a notResponding host's VMs are cached values, and writing them
             # with a fresh last_seen would make the merge's freshest-status-
             # wins prefer the stale report over the device's own collector.
             # Same identity-vs-liveness split as the host pnics above.
-            host_live = host_name in live_hosts
+            host_live = vc_host in live_hosts
             status = ("up" if vm["power"] == "poweredOn" else "down") \
                 if host_live else None
-            existing = conn.execute(
-                "SELECT role FROM devices WHERE name = ?", (vm_name,)).fetchone()
+            # by any spelling: a firewall its own collector calls "fw1" is
+            # still that device when vCenter calls the VM "FW1"
+            existing = _stored_row(conn, vc_vm)
             if existing and existing["role"] in network_roles:
+                vm_name = existing["name"]
                 # a monitored network device that happens to be a VM (a
                 # virtualized firewall): contribute placement + liveness
                 # only — never claim ownership or overwrite its richer
@@ -281,7 +339,7 @@ class VsphereCollector:
                         port.portgroupKey)
                 elif getattr(d.backing, "deviceName", None):
                     tag(d.macAddress,
-                        pg_vlan.get((host_name, d.backing.deviceName)),
+                        pg_vlan.get((vc_host, d.backing.deviceName)),
                         d.backing.deviceName)
                 label = (d.deviceInfo.label if d.deviceInfo
                          else f"vnic{d.key}")
@@ -304,7 +362,7 @@ class VsphereCollector:
                         "DELETE FROM interfaces WHERE name = ? AND device_id = "
                         "(SELECT id FROM devices WHERE name = ?)",
                         (label, vm_name))
-            vms.append({"name": vm_name, "host": host_name,
+            vms.append({"name": vc_vm, "host": vc_host,
                         "power": str(vm["power"])})
             n_vms += 1
         db.save_raw(conn, source=NAME, endpoint="vms", payload=vms)
@@ -326,7 +384,9 @@ class VsphereCollector:
         # on an empty listing: a vCenter hiccup returning zero VMs must
         # not wipe the inventory (an actually-empty lab keeps its truth
         # on the first poll after a VM really existed).
-        seen = [v["name"] for v in vms]
+        # Compare every form a stored row can carry (names_of): vCenter's
+        # spelling alone deleted an FQDN-named VM's canonical row each poll.
+        seen = sorted(set().union(*(names_of(v["name"]) for v in vms)))
         if seen:
             conn.execute(
                 f"DELETE FROM devices WHERE source = ? "
@@ -335,7 +395,8 @@ class VsphereCollector:
                 (NAME, *seen))
         # retire hosts vCenter no longer reports, with their interfaces
         # (cascade) and uplink hints. Same empty-listing guard as the VMs.
-        host_names = [h["name"] for h in inv["hosts"]]
+        host_names = sorted(set().union(*(names_of(h["name"])
+                                          for h in inv["hosts"])))
         if host_names:
             marks = ",".join("?" * len(host_names))
             gone = [r["name"] for r in conn.execute(
