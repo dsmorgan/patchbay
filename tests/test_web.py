@@ -1470,8 +1470,10 @@ OX_SECRET_FORMS = [
     ("fetch https://u:FakeUrlPw20c@mirror.example.net/pub", "FakeUrlPw20c"),
     ("webhook https://hooks.example.net/services/T0/B0/FakeTokenPath21d",
      "FakeTokenPath21d"),
+    ("url https://api.example.net/x?t=FakeQuery21e", "FakeQuery21e"),
     ("-----BEGIN RSA PRIVATE KEY-----\nFakePemBody22e\n-----END RSA PRIVATE KEY-----",
      "FakePemBody22e"),
+    ("BEGIN EC PRIVATE KEY\nFakeBareKey22f\nEND EC PRIVATE KEY", "FakeBareKey22f"),
     ("<prv>FakeXmlPrv23f</prv>", "FakeXmlPrv23f"),
     ("<apikey>FakeXmlApi24a</apikey>", "FakeXmlApi24a"),
     ("<subscription>FakeSub25b</subscription>", "FakeSub25b"),
@@ -1551,7 +1553,7 @@ def test_confignode_diffs_scrubbed_oxidized_text(clean_env, monkeypatch, client)
     _assert_scrubbed(rotated)
     for secret in OX_SECRETS:
         assert secret + "X" not in rotated
-    assert "No differences between these two versions." in rotated
+    assert "No differences outside redacted values." in rotated
 
 
 def test_confignode_scrubs_oxidized_text_of_a_stored_name(clean_env, tmp_path,
@@ -1614,6 +1616,34 @@ def test_scrubbed_oxidized_text_cache_is_bounded(clean_env, monkeypatch):
     assert seen[3:] == [OX_ROTATED]
     config_view.forget_ox_texts()
     assert config_view._ox_texts == {}
+
+
+def test_scrubbed_oxidized_text_cache_keys_on_url_node_and_oid(clean_env):
+    import httpx
+
+    from patchbay import config_view
+    from patchbay.config import load_settings
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        p = request.url.params["node"]
+        seen.append((str(request.url.host), p))
+        return httpx.Response(200, json=f"hostname {request.url.host} {p}\n")
+
+    row = {"oid": OX_SECRETED, "num": 1}
+    texts = set()
+    for url in ("http://ox1.example.net", "http://ox2.example.net"):
+        clean_env.setenv("OXIDIZED_URL", url)
+        settings = load_settings()
+        client = httpx.Client(transport=httpx.MockTransport(handler), base_url=url)
+        for node in ("sw8", "sw9"):
+            texts.add(config_view.ox_scrubbed_text(settings, client, node, row)[0])
+            # the same (URL, node, oid) answers from the cache
+            config_view.ox_scrubbed_text(settings, client, node, row)
+    # one oid under two nodes and two URLs: four fetches, four texts
+    assert seen == [("ox1.example.net", "sw8"), ("ox1.example.net", "sw9"),
+                    ("ox2.example.net", "sw8"), ("ox2.example.net", "sw9")]
+    assert len(texts) == 4
 
 
 def test_confignode_stored_page_asks_oxidized_only_for_an_oxidized_id(
