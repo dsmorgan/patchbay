@@ -290,6 +290,12 @@ class OpnsenseCollector:
                                   vendor="OPNsense",
                                   os=(f"opnsense {version}" if version else None),
                                   mgmt_ip=mgmt_hostname)
+        if not version:
+            # an unread version (no "System: Firmware", by design) must not
+            # leave the last one read standing, stale after an upgrade;
+            # only clear what this collector wrote
+            conn.execute("UPDATE devices SET os = NULL WHERE id = ? "
+                         "AND os LIKE 'opnsense %'", (dev_id,))
 
         ifaces = take("ifaces")
         vlan_rows: list[tuple] = []

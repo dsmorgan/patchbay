@@ -756,9 +756,13 @@ class _OnsClientNoFirmware(_OnsClient):
 
 @pytest.mark.parametrize("status", [400, 403, 404])
 def test_opnsense_firmware_read_costs_only_the_version(conn, clean_env, monkeypatch, status):
-    """A refused or missing firmware read leaves the version unknown and
-    the rest of the poll intact, with no note (#188)."""
+    """A refused or missing firmware read leaves the version unknown, even
+    one read earlier, and the rest of the poll intact, with no note (#188)."""
     from patchbay.collectors.opnsense import OpnsenseCollector
+    # a version read before the grant was removed must not stay behind
+    monkeypatch.setattr(httpx, "Client", _OnsClient)
+    OpnsenseCollector().collect(_ons_settings(clean_env), conn)
+    assert conn.execute("SELECT os FROM devices WHERE name='fw1'").fetchone()["os"] == "opnsense 24.7"
     monkeypatch.setattr(_OnsClientNoFirmware, "status", status)
     monkeypatch.setattr(httpx, "Client", _OnsClientNoFirmware)
     summary = OpnsenseCollector().collect(_ons_settings(clean_env), conn)
