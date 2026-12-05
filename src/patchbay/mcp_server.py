@@ -158,10 +158,12 @@ class EndpointHit(BaseModel):
     source: str
     last_seen: str | None
     stale: bool | None = Field(
-        description="The placement may be outdated: the last poll didn't see "
-                    "it again, or the switch now learns the MAC only on other "
-                    "ports. Null when patchbay can't tell yet, or when it has "
-                    "no placement (device is null)")
+        description="The placement may be outdated: its source has collected "
+                    "successfully since without seeing it again, or the switch "
+                    "now learns the MAC only on other ports. Null when patchbay "
+                    "can't tell: its source is stale (see freshness) or no "
+                    "poll has recorded when it began, or it has no placement "
+                    "(device is null)")
 
 
 class MacTableHit(BaseModel):

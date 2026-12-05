@@ -243,13 +243,48 @@ def test_a_row_with_no_placement_is_never_stale(model):
 
 
 def test_staleness_is_unknown_without_a_recorded_poll_start(model):
-    # a record from a version that didn't save the start: say nothing
+    # records from a version that saved neither the poll's start nor each
+    # source's last success (#183): say nothing
     import json
 
     from patchbay import db
     conn, settings = model
     db.set_state(conn, "last_poll", json.dumps({"ts": db.now(), "lines": []}))
+    conn.execute("DELETE FROM app_state WHERE key = ?", (db.SOURCE_SUCCESS,))
     assert db.last_poll_started(conn) is None and db.last_poll_ts(conn)
+    r = find.find(conn, settings, CLIENT_MAC)
+    assert [e["stale"] for e in r["endpoints"]] == [None]
+
+
+def test_endpoint_judged_against_its_own_sources_last_success(model):
+    # #183: a source's own successful collection that began after the row
+    # was last written looked and did not see it; another source failing
+    # for days (the frozen last complete poll) no longer decides it
+    from patchbay import db
+    conn, settings = model
+    _poll_started(conn, db.now() - 3 * 86400)
+    conn.execute("UPDATE endpoints SET last_seen = ? WHERE mac = ?",
+                 (db.now() - 2 * 86400, CLIENT_MAC))
+    db.record_source_success(conn, "unifi", db.now() - 120)
+    r = find.find(conn, settings, CLIENT_MAC)
+    assert [e["stale"] for e in r["endpoints"]] == [True]
+    # seen by that collection: not stale
+    conn.execute("UPDATE endpoints SET last_seen = ? WHERE mac = ?",
+                 (db.now() - 60, CLIENT_MAC))
+    r = find.find(conn, settings, CLIENT_MAC)
+    assert [e["stale"] for e in r["endpoints"]] == [False]
+
+
+def test_endpoint_of_a_stale_source_is_unknown(model):
+    # its source has failed for days: its silence says nothing either way
+    from patchbay import db
+    conn, settings = model
+    _poll_started(conn, db.now() - 3 * 86400)
+    db.record_source_success(conn, "unifi", db.now() - 3 * 86400 - 60,
+                             db.now() - 3 * 86400)
+    conn.execute("DELETE FROM raw_payloads WHERE source = 'unifi'")
+    conn.execute("UPDATE endpoints SET last_seen = ? WHERE mac = ?",
+                 (db.now() - 2 * 86400, CLIENT_MAC))
     r = find.find(conn, settings, CLIENT_MAC)
     assert [e["stale"] for e in r["endpoints"]] == [None]
 
