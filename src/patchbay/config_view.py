@@ -131,13 +131,6 @@ def ox_history(client: httpx.Client, nodes: list[dict],
     return entries, problems, skipped
 
 
-def ox_timeline(client: httpx.Client, nodes: list[dict]) -> tuple[list[dict], list[str]]:
-    """The /configs timeline's Oxidized half: (entries, problems), at most
-    OX_TIMELINE_PER_NODE entries per node within OX_TIMELINE_BUDGET."""
-    entries, problems, _ = ox_history(client, nodes)
-    return entries, problems
-
-
 def ox_version_text(client: httpx.Client, node: str, v: dict, num: int) -> str:
     """Config text at a given version. oxidized-web's view endpoint has varied
     a little across releases, so accept any of the shapes it's known to emit."""
@@ -287,19 +280,25 @@ def ox_node_row(n: dict, canon: set[str]) -> dict:
 
 def oxidized_overview(settings, canon: set[str],
                       connect: Callable[..., httpx.Client] = ox_client) -> dict:
-    """/configs' Oxidized half: {nodes, entries, problems, error}. An
-    unreachable Oxidized is a state, not a crash: `error` holds the
-    exception, and the nodes read before it stay."""
-    out: dict = {"nodes": [], "entries": [], "problems": [], "error": None}
+    """/configs' Oxidized half: {nodes, entries, problems, skipped, error}.
+    The timeline reads at most OX_TIMELINE_PER_NODE versions per node
+    within OX_TIMELINE_BUDGET: `problems` names the nodes whose history
+    failed, and `skipped` the ones left unread when time ran out, the
+    same nodes config_changes calls unread. An unreachable Oxidized is a
+    state, not a crash: `error` holds the exception, and the nodes read
+    before it stay."""
+    out: dict = {"nodes": [], "entries": [], "problems": [], "skipped": [],
+                 "error": None}
     try:
         with connect(settings) as client:
             raw_nodes = ox_nodes(client)
             for n in raw_nodes:
                 out["nodes"].append(ox_node_row(n, canon))
-            entries, problems = ox_timeline(client, raw_nodes)
+            entries, problems, skipped = ox_history(client, raw_nodes)
             for e in entries:
                 e["label"] = canonical_label(e["node"], canon)
             out["problems"] = [canonical_label(p, canon) for p in problems]
+            out["skipped"] = [canonical_label(p, canon) for p in skipped]
             out["entries"] = entries
     except Exception as exc:
         out["error"] = exc

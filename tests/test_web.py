@@ -521,6 +521,45 @@ def test_configs_timeline_survives_one_bad_node(clean_env, monkeypatch, client):
     assert "Could not read history for: edge1" in body
 
 
+def test_configs_timeline_lists_nodes_skipped_for_time(clean_env, monkeypatch, client):
+    # #166: a node the timeline never reached before its budget ran out
+    # was missing from it with no word on the page
+    import types
+
+    import httpx
+
+    from patchbay import config_view
+
+    clean_env.setenv("OXIDIZED_URL", "http://ox.invalid")
+    clock = [0.0]
+    monkeypatch.setattr(config_view, "time",
+                        types.SimpleNamespace(monotonic=lambda: clock[0]))
+    read = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/nodes.json":
+            return httpx.Response(200, json=[{"name": "core1"}, {"name": "edge1"},
+                                             {"name": "edge2.example.net"}])
+        if request.url.path == "/node/version.json":
+            node = request.url.params["node_full"]
+            read.append(node)
+            if node == "core1":
+                clock[0] += config_view.OX_TIMELINE_BUDGET + 1   # a slow answer
+            return httpx.Response(200, json=[
+                {"oid": f"{node}-1", "date": "2026-08-20 10:00:00 +0000",
+                 "message": f"{node} change"}])
+        raise AssertionError(f"unexpected request: {request.url}")
+
+    _ox_mock(monkeypatch, handler)
+    body = client.get("/configs").text
+    assert read == ["core1"]
+    assert "core1 change" in body
+    assert "Could not read history for" not in body      # nothing failed
+    assert ("Not read in time, so their changes aren't listed: "
+            "edge1, edge2.example.net.") in body
+    assert f"after {config_view.OX_TIMELINE_BUDGET:g} seconds" in body
+
+
 def test_configs_timeline_unreachable_is_a_state_not_a_crash(clean_env, monkeypatch, client):
     import httpx
 

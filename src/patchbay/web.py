@@ -2602,7 +2602,7 @@ _db_config_devices = config_view.held_devices
 @app.get("/configs", response_class=HTMLResponse)
 def configs(request: Request):
     settings = load_settings()
-    error, problems = None, []
+    error, problems, skipped = None, [], []
     conn = _conn()
     try:
         db.init(conn)
@@ -2616,15 +2616,16 @@ def configs(request: Request):
         ox = config_view.oxidized_overview(settings, held["canon"], connect=_ox_client)
         nodes += ox["nodes"]
         entries += ox["entries"]
-        problems = ox["problems"]
+        problems, skipped = ox["problems"], ox["skipped"]
         if ox["error"] is not None:
             error = hide_userinfo(str(ox["error"]))  # httpx errors echo the full URL
     entries, truncated = config_view.merged_timeline(entries)
     return templates.TemplateResponse(request, "configs.html", {
         "nodes": nodes, "error": error,
         "oxidized_url": hide_userinfo(settings.oxidized_url),
-        "entries": entries, "problems": problems, "truncated": truncated,
-        "keep_text": _config_keep_text(settings),
+        "entries": entries, "problems": problems, "skipped": skipped,
+        "truncated": truncated, "keep_text": _config_keep_text(settings),
+        "budget": config_view.OX_TIMELINE_BUDGET,
     })
 
 
