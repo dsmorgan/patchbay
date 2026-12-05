@@ -42,29 +42,22 @@ def _dvpg_vlan(pg: Any) -> int | None:
 def _stored_row(conn: sqlite3.Connection, name: str) -> sqlite3.Row | None:
     """The device row a vCenter name already has, whoever owns it.
     normalize stores each device under its canonical name ("esx1" for
-    vCenter's "esx1.example.net", "fw1" for "FW1") and keeps the other
-    spelling as an alias, so a lookup by vCenter's name alone misses the
-    row. This follows the alias table and canonical_name, the rules
-    normalize merges by, so it never finds a device normalize would keep
-    apart (an IP-named host, or "ubuntu-22.04" for "ubuntu-22.10")."""
+    vCenter's "esx1.example.net", "fw1" for "FW1"), so a lookup by
+    vCenter's spelling alone misses the row. The lookup uses
+    canonical_name only, the rule normalize merges by, so it never finds
+    a device normalize keeps apart (an IP-named host, or "ubuntu-22.04"
+    for "ubuntu-22.10"). It doesn't follow the alias table: this runs
+    before normalize, so the table can still hold aliases a retired rule
+    wrote ("192.0.2.21" -> "192"), and every alias a merge writes points
+    at the alias's canonical name anyway."""
     from ..normalize import canonical_name
 
-    def row(n: str) -> sqlite3.Row | None:
-        return conn.execute("SELECT name, role, source FROM devices WHERE name = ?",
-                            (n,)).fetchone()
-
-    target, hops = name, set()
-    while target not in hops:   # aliases can chain (old -> mid -> new)
-        hops.add(target)
-        found = row(target)
+    for n in dict.fromkeys((name, canonical_name(name))):
+        found = conn.execute("SELECT name, role, source FROM devices WHERE name = ?",
+                             (n,)).fetchone()
         if found is not None:
             return found
-        alias = conn.execute("SELECT canonical FROM aliases WHERE alias = ?",
-                             (target,)).fetchone()
-        if alias is None:
-            break
-        target = alias[0]
-    return row(canonical_name(name))
+    return None
 
 
 class VsphereCollector:

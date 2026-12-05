@@ -3705,6 +3705,26 @@ def test_vsphere_fqdn_names_keep_their_rows_across_polls(conn, clean_env, monkey
     assert _hints(conn) == []
 
 
+def test_vsphere_ignores_aliases_the_first_dot_rule_left(conn, clean_env, monkeypatch):
+    """A database last normalized before the first-dot rule was retired
+    still holds its aliases ("192.0.2.21" -> "192") when the collector
+    runs. They must not merge IP-named hosts or version-named VMs again,
+    even for one poll."""
+    pdb.upsert_device(conn, name="192", source="vsphere", role="hypervisor")
+    pdb.upsert_device(conn, name="ubuntu-22", source="vsphere", role="vm",
+                      parent="192")
+    conn.executemany("INSERT INTO aliases (alias, canonical) VALUES (?, ?)", [
+        ("192.0.2.21", "192"), ("192.0.2.22", "192"),
+        ("ubuntu-22.04", "ubuntu-22"), ("ubuntu-22.10", "ubuntu-22")])
+    hosts = [_vs_host(ip, hints=[_vs_cdp("vmnic0", "sw1", f"1/0/{i}")])
+             for i, ip in ((1, "192.0.2.21"), (2, "192.0.2.22"))]
+    vms = [_vs_vm("ubuntu-22.04", hosts[0]), _vs_vm("ubuntu-22.10", hosts[1])]
+    names = _vs_poll(monkeypatch, clean_env, conn, hosts, vms)
+    assert set(names) == {"192.0.2.21", "192.0.2.22", "ubuntu-22.04", "ubuntu-22.10"}
+    assert _hints(conn) == [("192.0.2.21", "vmnic0", "sw1", "1/0/1"),
+                            ("192.0.2.22", "vmnic0", "sw1", "1/0/2")]
+
+
 def test_vsphere_leaves_another_collectors_row_to_the_merge(
         conn, clean_env, monkeypatch):
     """When LibreNMS owns "esx1", vCenter's "esx1.example.net" is still
