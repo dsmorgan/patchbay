@@ -50,7 +50,7 @@ def test_demo_pages_render(clean_env, tmp_path):
         assert r.status_code == 200, (p, r.status_code)
     # every drift category has a finding to show
     drift = client.get("/drift").text
-    for marker in ("esp32-a1b2c3", "lab-bench", "web-staging"):
+    for marker in ("esp32-a1b2c3", "lab-bench", "web-staging", "old-nvr"):
         assert marker in drift, marker
 
 

@@ -105,6 +105,8 @@ IPAM = [  # (ip, hostname, state) — the "documented" side of drift
     ("198.51.100.14", "web-staging", "used"),
     # drift: reserved in IPAM yet a live endpoint uses it (decommission gone wrong)
     ("192.0.2.62", "old-scanner", "reserved"),
+    # drift: a fixed asset IPAM still documents that nothing observes
+    ("192.0.2.45", "old-nvr", "used"),
     ("203.0.113.50", "thermostat", "dhcp"), ("203.0.113.51", "doorbell", "dhcp"),
 ]
 
