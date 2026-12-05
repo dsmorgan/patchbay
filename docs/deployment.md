@@ -103,7 +103,10 @@ broken.
    gear supports it.
 3. Enable LLDP (or CDP) on your switches — neighbor discovery is where the
    topology map's strongest evidence comes from.
-4. Generate an API token for patchbay at http://localhost:8000/api-access.
+4. Create a user for patchbay with the **Global Read** role. Sign in as
+   that user and generate an API token at
+   http://localhost:8000/api-access. Don't mint patchbay's token from the
+   admin account: patchbay only reads.
 
 Give LibreNMS two poll cycles (about 10 minutes) before judging the results;
 port graphs and LLDP links populate on its schedule, not patchbay's.

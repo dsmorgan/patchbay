@@ -366,6 +366,21 @@ Each collector activates when its variables are set and is skipped otherwise.
 | pfSense | `PFSENSE_HOST`, `PFSENSE_API_KEY` — requires the [pfSense REST API package](#pfsense-rest-api-package) |
 | vSphere | `VSPHERE_HOST`, `VSPHERE_USER`, `VSPHERE_PASS`, optional `VSPHERE_TLS_VERIFY` (per-source verify override) |
 
+### Least privilege per source
+
+patchbay only reads, so give each source the narrowest account that can
+read what it needs. Never reuse an admin account or token.
+
+| Source | Least-privilege account |
+|---|---|
+| LibreNMS | A user with the **Global Read** role; generate `LIBRENMS_TOKEN` for that user. It covers every read and the **/ops** rediscovery request, which LibreNMS allows any user who can view devices |
+| Oxidized | No account: its REST API has no authentication, so reach it only over a network you trust |
+| phpIPAM | An API app with **App permissions** set to **Read** and **App security** set to **SSL with App code token** |
+| UniFi Network app | A local admin with **View Only** access to the Network application |
+| OPNsense | A dedicated user with only the privileges in [OPNsense privileges](#opnsense-api-user-privileges), including **System: Deny config write** |
+| pfSense | A REST API key for a user with only the read access that [pfSense REST API package](#pfsense-rest-api-package) lists |
+| vSphere | A vCenter user with the **Read-only** role, assigned on the vCenter root object with **Propagate to children** selected. The role holds `System.Anonymous`, `System.View`, and `System.Read`; the uplink CDP/LLDP hints (`QueryNetworkHint`) need only `System.Read` |
+
 ### LibreNMS discard rates
 
 | Variable | Default | Meaning |
