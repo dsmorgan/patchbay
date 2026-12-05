@@ -1228,8 +1228,11 @@ def test_another_receivers_reply_never_reaches_a_receiver(clean_env, dbp, kind):
         assert {b["text"] for b in bodies} == {
             "alert transport relay failing (3 polls) " + attention.DETAIL_ELSEWHERE}
     else:
-        assert [r.url.params["status"] for r in seen
-                if r.url.host != "relay.example.net"][-3:] == ["down", "down", "up"]
+        pushes = [r.url.params for r in seen if r.url.host != "relay.example.net"]
+        assert [p["status"] for p in pushes][-3:] == ["down", "down", "up"]
+        for p in pushes[-3:-1]:
+            assert ("transport-failing: alert transport relay failing (3 polls) "
+                    + attention.DETAIL_ELSEWHERE) in p["msg"]
     assert any("team-blue" in (e["text"] or "") for e in _events(dbp))
 
 
@@ -1251,3 +1254,11 @@ def test_payload_and_kuma_msg_stop_before_the_detail(rule, text, head):
     for out in (msg, body):
         assert "/data/snapshots" not in out and "team-blue" not in out
         assert f"{head} {attention.DETAIL_ELSEWHERE}" in out
+
+
+def test_every_rule_decides_whether_its_text_carries_recorded_detail():
+    """A new catalog rule must be named in one of the two sets, so a rule
+    that quotes a recorded error can't reach a receiver unstripped."""
+    stripped = set(attention._DETAIL_HEADS)
+    assert not stripped & attention.NO_RECORDED_DETAIL
+    assert set(alerting.RULES) == stripped | attention.NO_RECORDED_DETAIL
