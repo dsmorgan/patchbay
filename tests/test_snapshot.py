@@ -241,6 +241,31 @@ SECRET_LINES = [
     ("xml attr key", '<peer key="AttrKey55" addr="192.0.2.1"/>', "AttrKey55"),
     ("ini pass", "pass = IniPass11", "IniPass11"),
     ("ini pwd", "pwd=PwdOnly22", "PwdOnly22"),
+    # #182
+    ("icx vrrp text auth", " ip vrrp auth-type simple-text-auth VrrpTxt31", "VrrpTxt31"),
+    ("icx vrrp md5 auth", " ip vrrp auth-type md5-auth VrrpMd532", "VrrpMd532"),
+    ("ios radius dynamic-author", " client 192.0.2.9 server-key DynAuth33", "DynAuth33"),
+    ("ios radius dynamic-author type 7", " client 192.0.2.9 server-key 7 0822455D0A34", "0822455D0A34"),
+    ("ospfv3 auth ipsec", " ipv6 ospf authentication ipsec spi 256 md5 0123456789abcdef0123456789abcd35",
+     "0123456789abcdef0123456789abcd35"),
+    ("ospfv3 auth ipsec type 7", " ospfv3 authentication ipsec spi 257 sha1 7 0822455D0A36",
+     "0822455D0A36"),
+    ("ospfv3 encryption ipsec", " ipv6 ospf encryption ipsec spi 258 esp aes-cbc 128 EncKey37 sha1 AuthKey37",
+     "Key37"),
+    ("comware securityname", "snmp-agent target-host trap address udp-domain 192.0.2.7 params securityname Comm38 v2c",
+     "Comm38"),
+    ("comware usm-user", "snmp-agent usm-user v3 u1 g1 authentication-mode sha "
+     "0123456789abcdef0123456789abcdef01234539 privacy-mode aes128 fedcba9876543210fedcba9876543210fedcba39",
+     "39"),
+    ("comware usm-user privacy only", "snmp-agent usm-user v3 u1 g1 privacy-mode aes128 PrivOnly40", "PrivOnly40"),
+    ("ldap bindpw", "bindpw BindPw41", "BindPw41"),
+    ("ldap bind_pw", "  bind_pw: BindPw42", "BindPw42"),
+    ("net-snmp createUser", "createUser u1 SHA AuthPass43 AES PrivPass43", "Pass43"),
+    ("net-snmp trapsink", "trapsink 192.0.2.8 TrapComm44", "TrapComm44"),
+    ("net-snmp trap2sink", "trap2sink 192.0.2.8 TrapComm45", "TrapComm45"),
+    ("net-snmp informsink", "informsink 192.0.2.8 InformComm46", "InformComm46"),
+    ("net-snmp com2sec", "com2sec local 192.0.2.0/24 C2sComm47", "C2sComm47"),
+    ("net-snmp com2sec context", "com2sec6 -Cn ctx local 2001:db8::/32 C2sComm48", "C2sComm48"),
 ]
 
 
@@ -340,6 +365,12 @@ HARMLESS_LINES = [
     "  cost $5",
     "alias ll $a$b",
     "export PATH=$HOME/bin:$PATH",
+    # near the #182 forms, with no secret on the line
+    "snmp-agent usm-user v3 u1 g1",
+    "trapsink 192.0.2.8",
+    " ip vrrp auth-type simple-text-auth",
+    " client 192.0.2.9",
+    " ipv6 ospf authentication null",
 ]
 
 
@@ -381,9 +412,12 @@ def test_scrub_config_block_state_follows_the_last_marker():
     (lambda k: "key = " * k, 40000),
     (lambda k: "<a " * k, 2500),
     (lambda k: "<license " * k, 2500),
+    (lambda k: "com2sec -Cn " * k, 10000),
+    (lambda k: "authentication ipsec spi " * k, 4000),
+    (lambda k: "createUser trapsink privacy-mode " * k, 4000),
 ], ids=["end", "begin-end", "private-key-end", "pem-begin", "dashes", "url",
         "alnum", "cipher", "secret", "token", "hash", "key-equals", "attrs",
-        "license-attrs"])
+        "license-attrs", "com2sec", "ipsec-spi", "snmp-words"])
 def test_scrub_config_stays_linear_on_long_lines(assert_linear, make, k):
     """An unbounded `.*?` after each BEGIN/END word rescanned the rest of
     the line per word: a 344 KB one-line config took seconds."""
