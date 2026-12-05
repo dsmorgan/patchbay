@@ -49,7 +49,7 @@ Oxidized gave no answer.</p>
     <td><a href="/configs/{{ node | urlencode }}?{% if ox_links %}src=oxidized&{% endif %}v={{ v.oid }}{{ pg }}#cfg">view</a></td>
     <td>{% if v.prev %}<a href="/configs/{{ node | urlencode }}?{% if ox_links %}src=oxidized&{% endif %}v={{ v.oid }}&prev={{ v.prev }}{{ pg }}#cfg">diff vs previous</a>{% else %}<span class="muted">first version</span>{% endif %}</td>
     {% if db_held %}<td><form method="post" action="/configs/{{ node | urlencode }}/delete"
-      onsubmit="return confirm('Delete revision {{ v.oid }}?')" style="display: inline">
+      data-confirm="Delete revision {{ v.oid }}?" style="display: inline">
       <input type="hidden" name="v" value="{{ v.oid }}">
       <button class="linkbtn">delete</button></form></td>{% endif %}
   </tr>
@@ -58,7 +58,7 @@ Oxidized gave no answer.</p>
 {% include "_pager.html" %}
 {% if db_held %}
 <form method="post" action="/configs/{{ node | urlencode }}/delete"
-  onsubmit="return confirm('Delete ALL stored revisions for {{ label or node }}? The next poll starts history fresh.')">
+  data-confirm="Delete ALL stored revisions for {{ label or node }}? The next poll starts history fresh.">
   <input type="hidden" name="v" value="all">
   <button class="linkbtn" style="font-size: 0.8rem">delete all stored revisions</button>
 </form>
