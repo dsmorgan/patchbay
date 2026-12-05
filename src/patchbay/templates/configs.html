@@ -36,6 +36,12 @@ docker-compose.</p>
 {% if problems %}
 <p class="muted">Could not read history for: {{ problems | join(", ") }}</p>
 {% endif %}
+{# the timeline stops reading Oxidized after its time budget: the nodes it
+   never reached are missing from it, though nothing failed (#166) #}
+{% if skipped %}
+<p class="muted">Not read in time, so their changes aren't listed: {{ skipped | join(", ") }}.
+The timeline stops reading Oxidized after {{ "%g" | format(budget) }} seconds; each device's page has its full history.</p>
+{% endif %}
 
 <h2>Devices and their last backup</h2>
 <div class="scroll"><table>
