@@ -9,7 +9,7 @@ import pytest
 
 from patchbay import db as pdb
 from patchbay.normalize import (EVIDENCE_TTL, _expire_stale_evidence,
-                                canonical_name, normalize)
+                                canonical_name, moved_placements, normalize)
 
 NOW = time.time()
 
@@ -1777,3 +1777,51 @@ def test_a_port_two_sources_name_differently_is_not_a_move(conn):
     normalize(conn)
     assert tuple(_moved_host(conn))[:2] == ("sw1", "Desk")
 
+
+def test_an_ap_client_and_an_unmanaged_switch_placement_are_left_alone(conn):
+    # an AP client's row names its SSID where a port would be, and a host
+    # behind an inferred dumb switch sits on its "?" port: neither is a port
+    # of the device's own, whatever its MAC table says
+    ap = dev(conn, "ap1", "unifi", last_seen=NOW, role="ap", status="up")
+    pdb.upsert_interface(conn, device_id=ap, name="eth0", oper_status="up")
+    _mover_switch(conn, "sw1", "p9", "p1", "p8")
+    pdb.upsert_link(conn, a_device="sw1", a_interface="p8",
+                    b_device="ap1", b_interface="eth0", source="lldp")
+    # the AP's bridge table learns its wireless client on its uplink
+    _learn(conn, "ap1", "eth0")
+    pdb.upsert_endpoint(conn, mac=MOVER_MAC, source="unifi", device="ap1",
+                        interface="HouseNet", ip="192.0.2.40")
+    behind = [f"02:00:00:00:16:5{i}" for i in range(3)]
+    for mac in behind:
+        _learn(conn, "sw1", "p9", mac)
+    normalize(conn)
+    assert {r["device"] for r in conn.execute(
+        "SELECT device FROM endpoints WHERE mac IN (?, ?, ?)", behind)} == {
+        "unmanaged@sw1:p9"}
+    # an inferred switch has no MAC table; were one to name a port, "?"
+    # still isn't a port of its own to contradict
+    _learn(conn, "unmanaged@sw1:p9", "p2", behind[0])
+    assert moved_placements(conn) == set()
+    normalize(conn)
+    assert tuple(_moved_host(conn))[:2] == ("ap1", "HouseNet")
+    assert conn.execute(
+        "SELECT device, interface FROM endpoints WHERE mac = ?",
+        (behind[0],)).fetchone()[:] == ("unmanaged@sw1:p9", "?")
+
+
+def test_a_mac_on_its_access_port_and_an_uplink_in_another_vlan_stays(conn):
+    # the host talks in VLAN 10 on its access port; the switch also learns
+    # it in VLAN 20 on its uplink (routed traffic hairpinned back, say).
+    # The placed port is still among the ports it learns it on.
+    _mover_switch(conn, "sw1", "p3", "p1")
+    _mover_switch(conn, "sw2", "p2")
+    pdb.upsert_link(conn, a_device="sw1", a_interface="p1",
+                    b_device="sw2", b_interface="p2", source="lldp")
+    _placed_on_p3(conn)
+    _arp(conn)
+    conn.execute("DELETE FROM fdb")
+    conn.execute("INSERT INTO fdb (device, interface, mac, vlan) "
+                 "VALUES ('sw1', 'p3', ?, 10), ('sw1', 'p1', ?, 20)",
+                 (MOVER_MAC, MOVER_MAC))
+    normalize(conn)
+    assert tuple(_moved_host(conn))[:2] == ("sw1", "p3")
