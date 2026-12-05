@@ -547,3 +547,8 @@ receivers and is routed as before.
 purge: queued retries stay, and clears for alerts the transport heard
 join them, so re-enabling it leaves no receiver firing. No new raise is
 routed to a disabled transport.
+
+**A transport never hears its own failure.** `transport-failing` for
+transport *t* is not routed to *t*, and does not hold *t*'s Kuma monitor
+down, which had kept a recovered monitor down for one more poll.
+
