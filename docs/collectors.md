@@ -19,6 +19,11 @@ class Collector(Protocol):
   after your return and **rolled back if you raise**. Raise freely on API
   failure — a half-finished collection must never land. Never call
   `conn.commit()` yourself.
+- A `collect` that returns counts as your source's successful collection:
+  the top bar, `/ops`, the MCP `freshness` tool, and the `stale-source`
+  alert measure your source's age from it. One that raises doesn't, so a
+  source that keeps failing turns stale and stays stale. Once configured,
+  your source is listed even before its first success.
 - **Fetch first, then write.** The transaction takes SQLite's write lock at
   your first write and holds it until the caller commits, so make every
   network call before your first write and keep the write phase free of

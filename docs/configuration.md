@@ -196,7 +196,7 @@ claude mcp add patchbay -e PATCHBAY_DB=/path/to/demo.db -- patchbay mcp
 
 | Tool | Answers |
 |---|---|
-| `freshness` | When the last poll finished, and each source's age |
+| `freshness` | When the last poll finished, and when each configured source last collected successfully. A source that keeps failing, or has never succeeded, is listed as stale |
 | `find(query)` | Where a MAC address (any common format), IP address, hostname, or alias is: the device, the port the normalizer placed it on, every switch port that learned the MAC, the cables at it, its IPAM record, and whether the topology and routed maps draw it. An endpoint that may be placed where the MAC no longer is carries `stale`, and a MAC-table entry on a down or mirror port carries `residue`, because neither says where the MAC is now |
 | `alerts(history, since_hours, limit)` | Open alerts with severity, first seen, and whether the engine holds them; silenced alerts apart; with `history`, the engine's events from the last `since_hours` (default 24, up to 2,160), newest first and at most `limit` (default 50, up to 200). `history_truncated` says when the window holds more |
 | `device(name, show_all, port)` | One device as its page shows it: status and last-seen time, then each port's oper and admin status, speed, rates, VLANs, the cables at it, and the endpoints on it; also its links, including a firewall VM's edge to its hypervisor, VPN tunnels, guest VMs, and wireless clients. `mgmt_ip` is always an IP address; a firewall you configure by hostname gives that name as `mgmt_host`. `name` can be an alias. Like the page, it lists idle logical ports only with `show_all`. Each port lists 10 endpoints unless you name it with `port` |
