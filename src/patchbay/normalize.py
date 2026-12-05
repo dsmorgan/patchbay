@@ -604,6 +604,60 @@ def residue_ports(conn: sqlite3.Connection) -> dict[tuple[str, str], str]:
     return ports
 
 
+def moved_placements(conn: sqlite3.Connection) -> set[tuple[str, str, str]]:
+    """Endpoint placements the placed switch's own MAC table contradicts,
+    as {(mac, device, interface)} with each row's values as stored: the
+    switch learns the MAC now, but only on other ports. The normalizer
+    withdraws these, and `find` marks them stale, so the two read one rule.
+
+    Only a placement on one of the device's own interfaces counts: an AP
+    client's row names its SSID where a port would be, and the AP learning
+    the client on its uplink says nothing about it. Entries on down and
+    mirror ports (residue_ports) are no sighting either way.
+
+    A switch that no longer lists the MAC at all contradicts nothing: an
+    idle or powered-off host ages out of a switch table in minutes, and
+    ENDPOINT_TTL deliberately keeps it on the map for a week."""
+    residue = residue_ports(conn)
+    learned: dict[tuple[str, str], set[str]] = {}   # (device, mac) -> ports
+    for r in conn.execute("SELECT DISTINCT device, interface, mac FROM fdb"):
+        if (r["device"], r["interface"]) not in residue:
+            learned.setdefault((r["device"], canon_mac(r["mac"])),
+                               set()).add(r["interface"])
+    own_ports = {(r["dev"], r["iface"]) for r in conn.execute(
+        "SELECT d.name AS dev, i.name AS iface FROM interfaces i "
+        "JOIN devices d ON d.id = i.device_id")}
+    moved = set()
+    for r in conn.execute("SELECT mac, device, interface FROM endpoints "
+                          "WHERE device IS NOT NULL AND interface IS NOT NULL"):
+        ports = learned.get((r["device"], canon_mac(r["mac"])))
+        if (ports and r["interface"] not in ports
+                and (r["device"], r["interface"]) in own_ports):
+            moved.add((r["mac"], r["device"], r["interface"]))
+    return moved
+
+
+def _withdraw_moved_placements(conn: sqlite3.Connection) -> None:
+    """Clear the port of every endpoint its switch now learns only
+    elsewhere (moved_placements), whatever its source (#164).
+
+    Placement rewrites a moved host's row only where the new evidence is
+    conclusive. A move onto a port with a cable (LLDP or declared) gives it
+    none: placement skips cabled ports. An address-book source (ARP, DHCP)
+    that still sees the host keeps refreshing last_seen and takes over
+    `source`, so the old port never aged out and the map kept drawing the
+    host, sometimes as an extra cable, where it no longer was.
+
+    The row loses its placement but keeps its address and name. It isn't
+    moved to the cable's far end: a cabled port carries everything behind
+    it, so the far end says which way the host is, not which port it's on.
+    Where a switch beyond does name the port, placement below writes it."""
+    conn.executemany(
+        "UPDATE endpoints SET device = NULL, interface = NULL "
+        "WHERE mac = ? AND device = ? AND interface = ?",
+        sorted(moved_placements(conn)))
+
+
 def _learned_behind(x: str, macs: set[str], toward_macs: set[str],
                     fdb_at: dict[tuple[str, str], set[str]],
                     clients_of: dict[str, set[str]]) -> bool:
@@ -709,6 +763,10 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
         if canon_mac(r["mac"]) in self_macs]
     if stale:
         conn.executemany("DELETE FROM endpoints WHERE id = ?", stale)
+
+    # a host whose switch now learns it only on other ports has left its
+    # placed port, even if no port below can take it in
+    _withdraw_moved_placements(conn)
 
     # MAC-table entries on a down port or a mirror port place nothing
     down_ports = set(residue_ports(conn))
