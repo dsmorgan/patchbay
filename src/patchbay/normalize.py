@@ -432,6 +432,19 @@ def _rename_refs(conn: sqlite3.Connection) -> None:
         conn.execute("UPDATE config_revisions SET device=? WHERE device=?", (canon, alias))
         conn.execute("UPDATE OR IGNORE tunnels SET device=? WHERE device=?", (canon, alias))
         conn.execute("DELETE FROM tunnels WHERE device=?", (alias,))
+    # A discovered far end can carry a spelling no device row ever had, so
+    # no alias exists for it: a switch's LLDP names its neighbor
+    # "SW2.example.net" while every collector calls that device "sw2". Such
+    # an end resolves by the same rule devices merge by, canonical_name,
+    # which keeps IP-named and version-named ends whole.
+    devices = {r[0] for r in conn.execute("SELECT name FROM devices")}
+    for col in ("a_device", "b_device"):
+        for r in conn.execute(f"SELECT id, {col} AS end_ FROM links").fetchall():
+            if r["end_"] in devices:
+                continue
+            canon = canonical_name(r["end_"])
+            if canon != r["end_"] and canon in devices:
+                _rewrite_link_field(conn, r["id"], col, canon)
     # known cables are name-keyed too: a rename that missed them would hold
     # a link-down alert on a name no port answers to, until it aged out
     known_cables.rename(conn, lambda n: alias_map.get(n, n))
