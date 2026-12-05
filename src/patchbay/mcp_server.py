@@ -666,9 +666,10 @@ def links(slow_only: bool = False, hosts: bool = False) -> Links:
     speed, current utilization, and 24-hour peak.
 
     Set `slow_only` for only the edges at or below 100M, the slow-link
-    check's threshold. Set `hosts` to include wired hosts learned from
-    switch MAC tables, which the map also hides by default. For the
-    cables at one device, call `device` instead."""
+    check's threshold, wired hosts included, as that check counts them.
+    Set `hosts` to include wired hosts learned from switch MAC tables in
+    the full list, which the map also hides by default. For the cables
+    at one device, call `device` instead."""
     from .web import build_topology_graph
 
     settings = load_settings()
@@ -677,7 +678,10 @@ def links(slow_only: bool = False, hosts: bool = False) -> Links:
     tier = {"slow": "slow", "vslow": "very slow"}
     edges = []
     for e in graph["links"]:
-        if e["evidence"] == "fdb-host" and not hosts:
+        # the slow-link check fires on a wired host's port too (a TV on a
+        # 100M port), so slow_only keeps host edges; hosts only widens the
+        # full list
+        if e["evidence"] == "fdb-host" and not (hosts or slow_only):
             continue
         slow = tier.get(attention.speed_tier(e["speed_bps"]))
         if slow_only and not slow:

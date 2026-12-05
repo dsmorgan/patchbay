@@ -753,6 +753,24 @@ def test_links_slow_only_and_wired_hosts(mcp_client, demo_db):
     assert hosts and every["total"] == _call(mcp_client, "links")["total"] + len(hosts)
 
 
+def test_links_slow_only_includes_slow_wired_hosts(mcp_client, demo_db):
+    """#170: the slow-link check fires on a wired host's port (a TV on a
+    100M port), so slow_only lists that edge without `hosts`."""
+    host = next(e for e in _call(mcp_client, "links", {"hosts": True})["links"]
+                if e["evidence"] == "fdb-host" and e["a_interface"] not in ("", "?"))
+    _seed(demo_db, ("UPDATE interfaces SET speed_bps = 100000000 WHERE name = ? "
+                    "AND device_id = (SELECT id FROM devices WHERE name = ?)",
+                    (host["a_interface"], host["a_device"])))
+    out = _call(mcp_client, "links", {"slow_only": True})
+    slow_hosts = [(e["a_device"], e["a_interface"], e["b_device"], e["slow"])
+                  for e in out["links"] if e["evidence"] == "fdb-host"]
+    assert (host["a_device"], host["a_interface"], host["b_device"], "slow") in slow_hosts
+    assert out == _call(mcp_client, "links", {"slow_only": True, "hosts": True})
+    # the full list still hides wired hosts unless asked
+    assert not any(e["evidence"] == "fdb-host"
+                   for e in _call(mcp_client, "links")["links"])
+
+
 def test_drift_matches_the_drift_page(mcp_client):
     out = _call(mcp_client, "drift")
     assert out["have_ipam"] and not out["truncated"]
