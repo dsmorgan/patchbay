@@ -399,34 +399,56 @@ impersonate vCenter.
 
 ### OPNsense API user privileges
 
-Create a dedicated read-only user (System → Access → Users → +) with a
+Create a dedicated user for patchbay (System → Access → Users → +) with a
 scrambled password and an API key. The API key authenticates all collector
-calls; the password is never used. Grant the user these privileges — a 403
-on any endpoint is logged and skipped rather than failing the whole poll, so
-partial grants degrade gracefully:
+calls; the password is never used. Grant the user only the privileges in
+this table. A 403 on any endpoint is logged and skipped rather than failing
+the whole poll, so partial grants degrade gracefully, and the poll's note
+names the privilege to grant:
 
-| Privilege | Endpoint it unlocks |
-|---|---|
-| Diagnostics: ARP Table | ARP table → endpoint MAC/IP mapping |
-| Diagnostics: Routing Tables | Route table → subnet reachability |
-| System: Gateways | Gateway health and status |
-| DHCP: Leases | DHCPv4 lease table → hostname/IP mapping |
-| VPN: Wireguard: Status | WireGuard peers → tunnel objects with handshake-based health |
-| Status: OpenVPN | OpenVPN sessions → tunnel objects |
-| Status: IPSec | IPsec phase-1 SAs → tunnel objects |
+<!-- generated from PRIVILEGES in src/patchbay/collectors/opnsense.py; a test checks that they match -->
+| Privilege | Need | What patchbay reads |
+|---|---|---|
+| Status: Interfaces | Required | Interfaces and VLAN sub-interfaces |
+| System: Gateways | Required | Gateway health and status |
+| Diagnostics: ARP Table | Required | ARP table → endpoint MAC/IP mapping |
+| Diagnostics: Routing tables | Required | Route table → subnet reachability |
+| Services: ISC DHCPv4: Leases | Optional | ISC DHCPv4 lease table → hostname/IP mapping |
+| VPN: WireGuard: Status | Optional | WireGuard peers → tunnel objects with handshake-based health |
+| Status: OpenVPN | Optional | OpenVPN sessions → tunnel objects |
+| Status: IPsec | Optional | IPsec phase-1 SAs → tunnel objects |
+| Diagnostics: Configuration History | Optional | Firewall config history on /configs |
+| System: Deny config write | Recommended | Nothing: refuses config changes made with this key |
 
-The three VPN privileges are optional: without them (or on releases whose
-API lacks the endpoints) tunnels simply stay off the maps — nothing else
-degrades. Their names are as verified on OPNsense 26.1 — upstream names
-them inconsistently (two under **Status:**, one under **VPN:**) and has
-renamed ACL pages across major releases, so if a 403 persists after a
-grant, search the privilege list for the page the logged endpoint path
-suggests.
+The names are copied exactly from OPNsense's own ACL definitions (core 26.1
+and 26.7, and the ISC DHCP plugin). Upstream has renamed ACL pages across
+major releases, so if a 403 persists after a grant, search the privilege
+list for the page the logged endpoint path suggests.
 
-The interfaces overview endpoint (`interfaces/overview/export`) does not map
-to a named privilege in current OPNsense releases; if patchbay logs a 403 for
-it, add **Interfaces: Assign network ports** as a fallback — it is the
-broadest read-only interfaces privilege available.
+- The **Required** rows build the firewall's part of the model: its
+  interfaces, gateways, routes, and the hosts it sees.
+- Without the VPN rows, tunnels stay off the maps and nothing else
+  degrades. The lease row applies only to ISC DHCP; a firewall on Dnsmasq
+  or Kea has no such endpoint. Without the config-history row, the firewall
+  stays off **/configs**.
+- **System: Deny config write** unlocks nothing. It makes OPNsense refuse
+  config changes made with this user's key, such as saving gateway settings
+  or reverting a config backup, while patchbay's reads keep working. Grant
+  it: **System: Gateways** also lets the key edit gateway settings, and
+  **Diagnostics: Configuration History** also lets it revert and delete
+  backups. The flag doesn't cover every action, such as applying a
+  service's settings, so still guard the key as you would an admin
+  password.
+
+Don't grant these privileges. Earlier patchbay docs and poll notes named
+the last two; if you granted them, remove them.
+
+- **All pages**, which OPNsense also marks unrestricted.
+- **System: Configuration: Backups**. OPNsense marks it unrestricted, and it
+  covers only the legacy backup page, not the API that config history
+  reads.
+- **Interfaces: Assign network ports**. It can reassign the firewall's
+  ports, and it doesn't unlock the interfaces overview that patchbay reads.
 
 `OPNSENSE_HOST` accepts a bare hostname (`fw1.example.net`, defaults to
 HTTPS) or a full URL with scheme (`http://fw1.example.net`) for

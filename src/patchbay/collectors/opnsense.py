@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import re
 import sqlite3
-from typing import Any
+from typing import Any, NamedTuple
 
 import httpx
 
@@ -21,7 +21,7 @@ from . import register
 
 # --- firewall config history (#23) ------------------------------------------
 # config.xml is pulled over the same API key as everything else (grant the
-# firewall's backup page privilege). It carries live private keys, so the raw
+# key 'Diagnostics: Configuration History'). It carries live private keys, so the raw
 # document is redacted BEFORE anything touches the database (redact.py: the
 # content of every secret-bearing element is replaced with a short stamp of
 # itself, keyed per install — a rotated key still shows as a change, but no
@@ -117,24 +117,65 @@ def base_and_name(host: str) -> tuple[str, str]:
     return base, host_device_name(host)
 
 
-# path prefix → the privilege page that guards it, so a 403 note names the
-# exact thing to click under System → Access instead of "the matching page
-# privilege". docs/configuration.md carries the same table. The VPN entries
-# are the names verified live on OPNsense 26.1 (the three status pages are
-# named inconsistently upstream — two live under Status:, one under VPN:);
-# re-verify after a major OPNsense upgrade, the ACL names have moved before.
-PRIV_HINT = {
-    "wireguard/": "grant 'VPN: Wireguard: Status'",
-    "openvpn/": "grant 'Status: OpenVPN'",
-    "ipsec/": "grant 'Status: IPSec'",
-    "diagnostics/interface/get_arp": "grant 'Diagnostics: ARP Table'",
-    "diagnostics/interface/getArp": "grant 'Diagnostics: ARP Table'",
-    "diagnostics/interface/get_routes": "grant 'Diagnostics: Routing Tables'",
-    "routes/gateway/": "grant 'System: Gateways'",
-    "interfaces/overview/": "grant 'Interfaces: Assign network ports'",
-    "dhcpv4/leases/": "grant 'DHCP: Leases'",
-    "core/backup/": "grant 'System: Configuration: Backups'",
-}
+class Privilege(NamedTuple):
+    name: str                 # exact <name> from OPNsense's ACL.xml
+    need: str                 # "Required", "Optional", or "Recommended"
+    paths: tuple[str, ...]    # API path prefixes it unlocks (none for a flag)
+    reads: str                # what patchbay gets from it, for the docs
+
+
+# Every privilege the API user needs, in one list: the 403 hints below and
+# the table in docs/configuration.md both come from it, and a test fails
+# when the docs table and this list disagree (render it with
+# privilege_table()). Names are copied exactly from the ACL.xml files of
+# OPNsense core 26.1 and 26.7 and of the os-isc-dhcp plugin; each prefix
+# sits under one of that privilege's URL patterns. Re-check them against
+# upstream after a major OPNsense upgrade: ACL names have moved before.
+# Never list a privilege that upstream marks <authority>unrestricted</...>,
+# such as "System: Firmware" or "System: Configuration: Backups": those
+# are admin-equivalent.
+PRIVILEGES: tuple[Privilege, ...] = (
+    Privilege("Status: Interfaces", "Required",
+              ("interfaces/overview/",),
+              "Interfaces and VLAN sub-interfaces"),
+    Privilege("System: Gateways", "Required",
+              ("routes/gateway/status",),
+              "Gateway health and status"),
+    Privilege("Diagnostics: ARP Table", "Required",
+              ("diagnostics/interface/get_arp", "diagnostics/interface/getArp"),
+              "ARP table → endpoint MAC/IP mapping"),
+    Privilege("Diagnostics: Routing tables", "Required",
+              ("diagnostics/interface/get_routes",),
+              "Route table → subnet reachability"),
+    Privilege("Services: ISC DHCPv4: Leases", "Optional",
+              ("dhcpv4/leases/",),
+              "ISC DHCPv4 lease table → hostname/IP mapping"),
+    Privilege("VPN: WireGuard: Status", "Optional",
+              ("wireguard/service/",),
+              "WireGuard peers → tunnel objects with handshake-based health"),
+    Privilege("Status: OpenVPN", "Optional",
+              ("openvpn/service/",),
+              "OpenVPN sessions → tunnel objects"),
+    Privilege("Status: IPsec", "Optional",
+              ("ipsec/sessions/",),
+              "IPsec phase-1 SAs → tunnel objects"),
+    Privilege("Diagnostics: Configuration History", "Optional",
+              ("core/backup/",),
+              "Firewall config history on /configs"),
+    Privilege("System: Deny config write", "Recommended", (),
+              "Nothing: refuses config changes made with this key"),
+)
+
+# path prefix → hint, so a 403 note names the exact thing to tick under
+# System → Access instead of "the matching page privilege"
+PRIV_HINT = {path: f"grant '{p.name}'" for p in PRIVILEGES for path in p.paths}
+
+
+def privilege_table() -> str:
+    """The privilege table for docs/configuration.md, as Markdown."""
+    rows = ["| Privilege | Need | What patchbay reads |", "|---|---|---|"]
+    rows += [f"| {p.name} | {p.need} | {p.reads} |" for p in PRIVILEGES]
+    return "\n".join(rows)
 
 
 def _forbidden_note(path: str) -> str:
@@ -413,7 +454,7 @@ class OpnsenseCollector:
         # the routing table proves reachability that addresses can't: a
         # delegated IPv6 prefix (or any downstream network) is routed via
         # a next-hop the firewall doesn't have an address in, so without
-        # this it looks isolated. Needs "Diagnostics: Routing Tables".
+        # this it looks isolated. Needs "Diagnostics: Routing tables".
         routes = take("routes")
         n_routes = 0
         if routes:
