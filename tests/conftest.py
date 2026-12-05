@@ -56,13 +56,16 @@ def assert_linear():
 def _forget_oxidized_caches():
     """Oxidized's node names and scrubbed revision texts are cached per URL
     for a minute, and tests share one fake URL: no test may answer from
-    another's node list or text."""
+    another's node list or text. Scrubbed texts are cached by content, so
+    a test that changes the scrubber's rules must not see another's."""
     from patchbay import config_view
     config_view.forget_ox_names()
     config_view.forget_ox_texts()
+    config_view.forget_shown_texts()
     yield
     config_view.forget_ox_names()
     config_view.forget_ox_texts()
+    config_view.forget_shown_texts()
 
 
 @pytest.fixture()

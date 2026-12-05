@@ -271,13 +271,23 @@ counts. `config_diff` answers that Oxidized was too slow.
 |---|---|---|
 | `PATCHBAY_CONFIG_KEEP` | `50` | Firewall config revisions kept per device; older ones are trimmed when a poll stores a new revision (`0` = keep everything). A value that is not a whole number of 0 or more falls back to `50` with a parse warning. When a poll can't read the stored value, it trims nothing that cycle. Also editable on `/ops` when the env file doesn't set it; `/configs` shows the effective value and its source |
 
-The **Configs** pages show Oxidized config text and diffs through the same
-scrubber as `config_diff`, so a secret that Oxidized's own filters miss
-shows redacted. When the scrubber redacts anything, the page says how
-many lines or elements it redacted. A diff compares the scrubbed texts: a
-secret whose value alone changed leaves no diff line, and the page reads
-"No differences outside redacted values." Firewall revisions that
-patchbay stores are redacted when the collector captures them.
+The **Configs** pages, snapshots, and `config_diff` show config text
+through the same scrubber, for the firewall revisions patchbay stores and
+for Oxidized text alike, so a secret that Oxidized's own filters or the
+collector's capture miss shows redacted everywhere. When the scrubber
+redacts anything, the page says how many lines or elements it redacted.
+A diff compares the scrubbed texts: in Oxidized text, a secret whose
+value alone changed leaves no diff line, and the page reads "No
+differences outside redacted values."
+
+Firewall revisions that patchbay stores are also redacted when the
+collector captures them: each secret-bearing XML element holds a short
+stamp of its value, keyed per install, in place of the value. The
+**Configs** pages show those stamps, so a rotated key reads as a changed
+line. Snapshots and `config_diff` show `redacted` in their place, since
+that text leaves the host. When an upgrade extends the capture rules,
+patchbay re-redacts the stored revisions once, the first time it opens
+the database.
 
 ### Snapshots
 

@@ -1506,8 +1506,10 @@ def test_no_config_tool_returns_a_seeded_secret(clean_env, demo_db, monkeypatch)
     from patchbay import web
     outputs = []
     with TestClient(web.app) as c:
-        # the page shows stored text as stored; the tool scrubs it again
-        assert "held-psk2-1d90" in c.get(f"/configs/fw9?v={held}").text
+        # the page goes through the same scrubber as the tools (#182)
+        first = _ids(demo_db, "fw9")[0]
+        pages = [html.unescape(c.get(f"/configs/fw9?v={held}").text),
+                 html.unescape(c.get(f"/configs/fw9?v={held}&prev={first}").text)]
         for name, args in (("config_changes", {}),
                            ("config_changes", {"device": "fw9", "since_hours": 1}),
                            ("config_diff", {"device": "fw9", "revision": held}),
@@ -1532,7 +1534,7 @@ def test_no_config_tool_returns_a_seeded_secret(clean_env, demo_db, monkeypatch)
     assert any(ln.startswith("+") and "<name>ops</name>" in ln and "redacted" in ln
                for ln in held_diff["diff"])
     assert (held_diff["lines_added"], held_diff["lines_removed"]) == (2, 0)
-    blob = "\n".join(outputs)
+    blob = "\n".join(outputs + pages)
     for s in hidden:
         assert s not in blob, s
 

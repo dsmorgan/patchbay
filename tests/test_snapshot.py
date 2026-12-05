@@ -433,6 +433,18 @@ def test_scrub_config_carries_no_stamps_off_host():
     assert "redacted:" not in out
 
 
+def test_scrub_config_keeps_stamps_only_when_asked():
+    """The /configs pages keep the stored history's stamps, so a stamp
+    after a keyword or under a scrubbed tag reads as already redacted,
+    not as a secret; everywhere else they become the constant."""
+    text = ("<a><Key>redacted:0123abcd</Key>\n"
+            "<password>redacted:0123abcd</password>\n"
+            "<license>redacted:0123abcd</license></a>")
+    assert scrub_config(text, keep_stamps=True) == (text, 0)
+    out, n = scrub_config(text)
+    assert "0123abcd" not in out and out.count(">redacted<") == 3 and n == 0
+
+
 def test_scrub_config_leaves_ordinary_lines_alone():
     cfg = ("hostname sw1\n"
            "interface GigabitEthernet0/1\n"
