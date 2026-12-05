@@ -10,6 +10,7 @@ put.
 
 ### Fixed
 - The MCP `config_changes` tool now gives each Oxidized node's `last_backup` time. Oxidized writes the time a node was last backed up as `2026-12-05 02:12:00 UTC`, and patchbay couldn't parse the `UTC` suffix, so the tool returned null for every Oxidized node. The **Configs** page showed the unparsed text, so it read correctly. Dependency updates since 0.26.0: httpx 0.29.0, pyvmomi 9.1.2, and the uv build image 0.13.10.
+- The MCP `links` tool with `slow_only` now lists slow wired hosts. The slow-link check fires on a host's port too, such as a TV on a 100M switch port, but `slow_only` returned only edges between infrastructure devices unless you also set `hosts`, so it could answer "no slow links" while `alerts` reported one. `hosts` still controls whether the full list includes wired hosts. (#170)
 
 ## [0.26.0] — 2026-12-02
 
