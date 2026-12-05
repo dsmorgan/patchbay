@@ -425,13 +425,14 @@ def drift_report(conn: sqlite3.Connection, settings) -> dict:
         return best[1] if best else None
 
     ipam = {r["ip"]: r for r in conn.execute("SELECT * FROM ipam_addresses")}
-    # best live record per IP (prefer one that knows a hostname)
+    # the newest sighting per IP (#185): an endpoint row lives for days
+    # after its MAC leaves the address, so an older row is a previous
+    # holder. A hostname breaks a tie only.
     observed: dict[str, sqlite3.Row] = {}
     for r in conn.execute(
-            "SELECT * FROM endpoints WHERE ip IS NOT NULL ORDER BY last_seen"):
-        cur = observed.get(r["ip"])
-        if cur is None or (not cur["hostname"] and r["hostname"]):
-            observed[r["ip"]] = r
+            "SELECT * FROM endpoints WHERE ip IS NOT NULL ORDER BY "
+            "last_seen DESC, COALESCE(hostname, '') = '', id"):
+        observed.setdefault(r["ip"], r)
 
     def short(h: str | None) -> str:
         from .normalize import canonical_name   # normalize imports us

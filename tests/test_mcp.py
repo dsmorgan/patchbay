@@ -879,6 +879,51 @@ def test_drift_leaves_wan_side_addresses_off_the_external_list(mcp_client, demo_
         assert f">{ip}</td>" not in page
 
 
+def test_drift_reads_the_newest_sighting_of_an_address(mcp_client, demo_db):
+    """#185: an address that moved to another MAC is judged by its new
+    holder. The previous holder's row lives on for days, and drift read
+    it instead, so the reassignment hid and, once IPAM caught up, drift
+    reported conflicts against the departed host."""
+    ip, now = "192.0.2.21", db.now()
+    _seed(demo_db,
+          ("UPDATE ipam_addresses SET mac = (SELECT mac FROM endpoints "
+           "WHERE ip = ?) WHERE ip = ?", (ip, ip)),
+          ("UPDATE endpoints SET last_seen = ? WHERE ip = ?", (now - 6 * 86400, ip)),
+          ("INSERT INTO endpoints (mac, ip, hostname, source, last_seen) "
+           "VALUES ('02:00:5e:85:00:01', ?, 'scanner2', 'test', ?)", (ip, now)))
+    out = _call(mcp_client, "drift")
+    assert sorted((c["field"], c["live"]) for c in out["conflicts"]
+                  if c["ip"] == ip) == [("hostname", "scanner2"),
+                                        ("mac", "02:00:5e:85:00:01")]
+    page = html.unescape(mcp_client.get("/drift").text)
+    assert ">scanner2</td>" in page
+    in_sync = out["in_sync"]
+    # IPAM catches up: the address agrees, whatever the old row says
+    _seed(demo_db, ("UPDATE ipam_addresses SET hostname = 'scanner2', "
+                    "mac = '02:00:5e:85:00:01' WHERE ip = ?", (ip,)))
+    out = _call(mcp_client, "drift")
+    assert not [c for c in out["conflicts"] if c["ip"] == ip]
+    assert out["in_sync"] == in_sync + 1
+
+
+def test_drift_breaks_a_sighting_tie_by_hostname(clean_env, demo_db):
+    """Two rows seen in the same poll: the one that knows a hostname wins."""
+    from patchbay.attention import drift_report
+    now = db.now()
+    _seed(demo_db, *[(
+        "INSERT INTO endpoints (mac, ip, hostname, source, last_seen) "
+        "VALUES (?, '192.0.2.88', ?, 'test', ?)", (mac, host, now))
+        for mac, host in (("02:00:5e:85:00:02", None),
+                          ("02:00:5e:85:00:03", "cam-porch"),
+                          ("02:00:5e:85:00:04", None))])
+    conn = sqlite3.connect(demo_db)
+    conn.row_factory = sqlite3.Row
+    report = drift_report(conn, load_settings())
+    conn.close()
+    (e,) = [u for u in report["undocumented"] if u["ip"] == "192.0.2.88"]
+    assert (e["hostname"], e["mac"]) == ("cam-porch", "02:00:5e:85:00:03")
+
+
 def test_drift_caps_each_list(mcp_client, demo_db):
     _seed(demo_db, *[(
         "INSERT INTO endpoints (mac, ip, hostname, source, last_seen) "
