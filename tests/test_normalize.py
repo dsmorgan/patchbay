@@ -1630,3 +1630,121 @@ def test_hardware_names_a_vendor_once():
     assert hardware({"vendor": "x86_64", "model": "Rack1"}) == "Rack1"
     assert hardware({"vendor": None, "model": "M4300-16X"}) == "M4300-16X"
     assert hardware({"vendor": "Ubiquiti", "model": None}) == "Ubiquiti"
+
+
+# --- a host that moves away from its placed port (#164) ------------------------
+
+MOVER_MAC = "02:00:00:00:16:40"
+
+
+def _mover_switch(conn, name, *ports):
+    sid = dev(conn, name, "librenms", last_seen=NOW, role="switch", status="up")
+    for p in ports:
+        pdb.upsert_interface(conn, device_id=sid, name=p, oper_status="up")
+
+
+def _learn(conn, device, interface, mac=MOVER_MAC):
+    conn.execute("INSERT INTO fdb (device, interface, mac) VALUES (?, ?, ?)",
+                 (device, interface, mac))
+
+
+def _arp(conn, last_seen=None):
+    """The firewall's ARP table sees the host: refreshes last_seen and
+    takes over the row's source, but names no port."""
+    pdb.upsert_endpoint(conn, mac=MOVER_MAC, source="opnsense",
+                        ip="192.0.2.40", hostname="desk1")
+    if last_seen is not None:
+        conn.execute("UPDATE endpoints SET last_seen = ? WHERE mac = ?",
+                     (last_seen, MOVER_MAC))
+
+
+def _moved_host(conn):
+    return conn.execute("SELECT device, interface, ip, hostname, source "
+                        "FROM endpoints WHERE mac = ?", (MOVER_MAC,)).fetchone()
+
+
+def _placed_on_p3(conn):
+    """sw1 learns the host on access port p3, and normalize places it."""
+    _learn(conn, "sw1", "p3")
+    normalize(conn)
+    assert tuple(_moved_host(conn))[:2] == ("sw1", "p3")
+
+
+@pytest.mark.parametrize("refreshed", [True, False], ids=["arp", "fdb-only"])
+def test_a_host_moved_onto_a_declared_cable_port_leaves_its_old_port(conn, refreshed):
+    # The host moves from p3 to p5, where a declared cable runs to a
+    # hypervisor. Placement skips the cabled port, so nothing rewrote the
+    # row, and ARP kept it fresh: the device page listed the host on p3
+    # for good, and the map drew a cable there.
+    _mover_switch(conn, "sw1", "p3", "p5")
+    dev(conn, "hyp1", "vsphere", last_seen=NOW, role="hypervisor", status="up")
+    decl = [("sw1", "p5", "hyp1", "vmnic0")]
+    _placed_on_p3(conn)
+    if refreshed:
+        _arp(conn)
+    conn.execute("DELETE FROM fdb")
+    _learn(conn, "sw1", "p5")
+    if refreshed:
+        _arp(conn)
+    normalize(conn, declared_links=decl)
+    host = _moved_host(conn)
+    assert (host["device"], host["interface"]) == (None, None)
+    if refreshed:
+        # the address book's facts stay: only the placement goes
+        assert (host["ip"], host["hostname"], host["source"]) == (
+            "192.0.2.40", "desk1", "opnsense")
+    # and it stays withdrawn: the next pass finds nothing to place
+    normalize(conn, declared_links=decl)
+    assert tuple(_moved_host(conn))[:2] == (None, None)
+
+
+def test_a_host_moved_behind_an_uplink_lands_on_the_far_access_port(conn):
+    # sw1 learns the host on its LLDP uplink now, and sw2 at the far end
+    # learns it on an access port: the host is on sw2 p7, not nowhere
+    _mover_switch(conn, "sw1", "p3", "p1")
+    _mover_switch(conn, "sw2", "p2", "p7")
+    pdb.upsert_link(conn, a_device="sw1", a_interface="p1",
+                    b_device="sw2", b_interface="p2", source="lldp")
+    _placed_on_p3(conn)
+    _arp(conn)
+    conn.execute("DELETE FROM fdb")
+    _learn(conn, "sw1", "p1")
+    _learn(conn, "sw2", "p7")
+    normalize(conn)
+    assert tuple(_moved_host(conn))[:2] == ("sw2", "p7")
+
+
+def test_a_powered_off_host_keeps_its_place(conn):
+    # The host is off: every switch has aged its MAC out, and ARP last saw
+    # it two days ago. A table that no longer lists a MAC contradicts
+    # nothing, and ENDPOINT_TTL keeps the host on the map for a week.
+    _mover_switch(conn, "sw1", "p3", "p5")
+    _placed_on_p3(conn)
+    _arp(conn, last_seen=NOW - 2 * 86400)
+    conn.execute("DELETE FROM fdb")
+    normalize(conn)
+    assert tuple(_moved_host(conn))[:2] == ("sw1", "p3")
+
+
+@pytest.mark.parametrize("where", ["own-port-down", "other-port-down", "mirror"])
+def test_a_host_seen_only_on_residue_ports_keeps_its_place(conn, where):
+    # Entries on a down or mirror port are no sighting (residue_ports), so
+    # they can't say the host left p3: its own port went down with it, a
+    # port it was briefly plugged into is down now, or a SPAN destination
+    # copies its traffic.
+    _mover_switch(conn, "sw1", "p3", "p4", "p14")
+    _placed_on_p3(conn)
+    _arp(conn)
+    conn.execute("DELETE FROM fdb")
+    if where == "own-port-down":
+        conn.execute("UPDATE interfaces SET oper_status = 'down' WHERE name = 'p3'")
+        _learn(conn, "sw1", "p3")
+    elif where == "other-port-down":
+        conn.execute("UPDATE interfaces SET oper_status = 'down' WHERE name = 'p4'")
+        _learn(conn, "sw1", "p4")
+    else:
+        conn.execute("INSERT INTO port_roles (device, interface, role, detail, source) "
+                     "VALUES ('sw1', 'p14', 'monitor-dst', 'session 1', 'oxidized')")
+        _learn(conn, "sw1", "p14")
+    normalize(conn)
+    assert tuple(_moved_host(conn))[:2] == ("sw1", "p3")
