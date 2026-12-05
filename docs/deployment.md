@@ -325,7 +325,9 @@ Every request times out after 5 seconds, and the transports together get at
 most 20 seconds per poll, so a slow receiver delays the poll's exit, never
 its data. A generic notification that fails waits for the next poll and is
 sent then. Each attempt is recorded in **History** as `notified` or
-`delivery_failed`. After three consecutive failed polls, the transport
+`delivery_failed`. A disabled transport sends nothing, but it keeps what
+is queued for it, along with the clears of alerts it heard about, and sends
+them when you enable it again. After three consecutive failed polls, the transport
 itself becomes a `sources` item on the attention list, showing its last
 error, until a delivery succeeds. That item follows the default route like
 any other rule. When the failing transport is the default, the attention
