@@ -2340,6 +2340,8 @@ def ops_poll(source: str | None = None):
         # partial or failed one carries the previous start forward
         if not complete:
             poll_started = None
+        # every configured source, as the poller records them
+        db.save_configured_sources(conn, list(available(settings)))
         # the alert lifecycle (ADR-0003), same place the poller runs it
         notes = []
         try:

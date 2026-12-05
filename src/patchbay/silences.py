@@ -12,7 +12,7 @@ one of four kinds:
 
 Items say what they are about in two optional fields: `devices` (names)
 and `ports` (`(device, interface)` pairs). An item with neither, such as
-the stale-source summary, matches only a category or key silence.
+a source's stale-source item, matches only a category or key silence.
 
 `apply()` marks items once, at the end of `attention_items()`, so every
 surface reads the same answer: the Overview hides a silenced item, the

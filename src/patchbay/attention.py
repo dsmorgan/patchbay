@@ -148,9 +148,11 @@ def source_freshness(conn: sqlite3.Connection, settings=None, *,
 
     The sources are the collectors `settings` configures, each listed
     whether or not it has ever succeeded: one that never has is stale with
-    no age. A removed source drops out at once. With nothing configured
-    (the demo, or an MCP server pointed at a copy of the database) or no
-    settings, they are the sources the database has records for.
+    no age. A removed source drops out at once. When `settings` configures
+    none, or is None (`patchbay mcp` run with only PATCHBAY_DB), they are
+    the sources the last poll configured (db.saved_configured_sources),
+    and before any poll has recorded those, the sources the database has
+    records for.
 
     The last success is the poll's record (db.record_source_success), or
     the newest raw payload when that is newer: a database from before the
@@ -162,14 +164,15 @@ def source_freshness(conn: sqlite3.Connection, settings=None, *,
         "SELECT source, MAX(fetched_at) AS at FROM raw_payloads GROUP BY source")}
     names = configured_sources(settings) if settings is not None else []
     if not names:
-        names = sorted(set(recorded) | set(raw))
+        names = db.saved_configured_sources(conn) or sorted(set(recorded) | set(raw))
     out = {}
     for name in names:
         rec = recorded.get(name, {})
         started, finished = rec.get("started"), rec.get("finished")
         if raw.get(name) is not None and (finished is None or raw[name] > finished):
             started, finished = None, raw[name]
-        age = None if finished is None else round((now - finished) / 60, 1)
+        # a record from ahead of a clock stepped back reads as just now
+        age = None if finished is None else round(max(0.0, now - finished) / 60, 1)
         out[name] = SourceFreshness(source=name, started=started, finished=finished,
                                     age_minutes=age,
                                     stale=age is None or age > STALE_MIN)
@@ -574,7 +577,6 @@ def attention_items(conn: sqlite3.Connection, settings, *,
                 "severity": "warn",
                 "text": f"stale source: {f.source} ({age})",
                 "href": "/ops",
-                "source": f.source,
             })
 
     now = db.now() if now is None else now

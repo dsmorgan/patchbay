@@ -900,6 +900,30 @@ def source_successes(conn: sqlite3.Connection) -> dict[str, dict[str, float]]:
     return out
 
 
+# The sources the last poll's settings configured (#183): freshness lists
+# them when the reading process configures none, such as `patchbay mcp`
+# run with only PATCHBAY_DB, so it agrees with the poller about which
+# sources exist, a never-succeeded one included and a removed one not.
+CONFIGURED_SOURCES = "configured_sources"
+
+
+def save_configured_sources(conn: sqlite3.Connection, names: list[str]) -> None:
+    """Record the poll's configured sources. Never commits."""
+    set_state(conn, CONFIGURED_SOURCES, json.dumps(sorted(names)))
+
+
+def saved_configured_sources(conn: sqlite3.Connection) -> list[str] | None:
+    """The sources the last poll configured, or None when no poll on a
+    version that records them has run, or the record is unreadable."""
+    try:
+        names = json.loads(get_state(conn, CONFIGURED_SOURCES) or "null")
+    except ValueError:
+        return None
+    if not isinstance(names, list):
+        return None
+    return sorted({n for n in names if isinstance(n, str)})
+
+
 def record_source_success(conn: sqlite3.Connection, source: str,
                           started: float, finished: float | None = None) -> None:
     """Record one successful collection of `source`, begun at `started`.
