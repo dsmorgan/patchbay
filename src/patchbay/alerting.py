@@ -579,8 +579,16 @@ def evaluate(conn: sqlite3.Connection, items: list[dict], *,
             (a["severity"], a["text"], a["href"], polls, state, active_at,
              notified, sample, _about(it), row["id"]))
 
+    # The pre-#183 stale-source summary stays open while a per-source
+    # alert that replaces it is still pending (a `for` above 1), so a
+    # receiver and Kuma see no gap between the two
+    pending_split = conn.execute(
+        "SELECT 1 FROM alerts WHERE rule = 'stale-source' AND key LIKE ? "
+        "AND state = 'pending'", (f"{STALE_SOURCE_KEY}:%",)).fetchone()
     for key, row in open_.items():
         if key in seen or key in held:
+            continue
+        if key == STALE_SOURCE_KEY and pending_split:
             continue
         conn.execute("UPDATE alerts SET state='cleared', cleared_at=? WHERE id=?",
                      (now, row["id"]))
@@ -591,10 +599,9 @@ def evaluate(conn: sqlite3.Connection, items: list[dict], *,
         # a receiver that heard the raise would be left firing forever. A
         # disabled rule says nothing about the condition, which may still
         # hold, so its clear says why: "rule disabled", not fixed.
-        # The pre-#183 stale-source summary closes once, on the first poll
-        # after the upgrade. Its clear says it was replaced, not fixed: a
-        # source it named that is still stale raises under its own key on
-        # this same poll, and Kuma, which follows state, never sees a gap.
+        # The pre-#183 stale-source summary closes once, after the upgrade,
+        # on the poll where every source still stale has raised under its
+        # own key. Its clear says it was replaced, not fixed.
         retired = key == STALE_SOURCE_KEY
         announced = row["last_notified_at"] is not None
         if not announced:
