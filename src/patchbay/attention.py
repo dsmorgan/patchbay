@@ -780,7 +780,8 @@ def _snapshot_failed(conn, now: float) -> list[dict]:
 # PATCHBAY_SNAPSHOT_DIR or PATCHBAY_SNAPSHOT_DELIVER_DIR, and a transport's
 # last_error quotes what its receiver answered, which may name the
 # receiver. The owner reads the detail on /alerts; text that leaves the
-# host (the MCP alerts tool, ADR-0004 Decision 4) stops before it.
+# host (the MCP alerts tool, ADR-0004 Decision 4, and every alert
+# transport's payload, #165) stops before it.
 _DETAIL_HEADS = {
     "snapshot-failed": re.compile(r"^(\w+ snapshot (?:failed|not delivered)): "),
     "transport-failing": re.compile(r"^(alert transport .*? failing \(\d+ polls\)): "),
