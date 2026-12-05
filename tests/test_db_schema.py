@@ -129,3 +129,17 @@ def test_old_schema_text_needs_a_table_rebuild_to_drop_a_column():
         "name", "enabled", "severity", "params", "route"]
     assert c.execute("SELECT name, route FROM alert_rules").fetchall() == [
         ("link-down", "none")]
+
+
+def test_an_alerts_table_from_before_receivers_gains_the_column():
+    """#184: a database created before `alerts.receivers` migrates, and its
+    open rows read as having no record (NULL), which the engine fills."""
+    c = sqlite3.connect(":memory:")
+    pdb.init(c)
+    c.execute("ALTER TABLE alerts DROP COLUMN receivers")
+    c.execute("INSERT INTO alerts (key, rule, category, severity, state, raised_at, "
+              "last_notified_at) VALUES ('k', 'device-down', 'device', 'crit', "
+              "'active', 1, 1)")
+    pdb.init(c)
+    assert "receivers" in {r[1] for r in c.execute("PRAGMA table_info(alerts)")}
+    assert c.execute("SELECT receivers FROM alerts").fetchone()[0] is None

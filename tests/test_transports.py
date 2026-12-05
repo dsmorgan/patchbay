@@ -593,6 +593,10 @@ def test_delete_clears_routes_default_and_outbox(clean_env, tmp_path, default):
     rec = Recorder()
     _poll(dbp, [_item("source:stale:librenms")], T0 + 300, rec)
     assert rec.seen == []
+    # ...and is not sent the clear of an alert the deleted one heard (#184)
+    assert _receivers(dbp, "source:stale:librenms") == []
+    _poll(dbp, [], T0 + 600, rec)
+    assert rec.seen == []
 
 
 # -- integration with #60: escalate, disabled rules, the Rules tab ----------
@@ -1262,3 +1266,157 @@ def test_every_rule_decides_whether_its_text_carries_recorded_detail():
     stripped = set(attention._DETAIL_HEADS)
     assert not stripped & attention.NO_RECORDED_DETAIL
     assert set(alerting.RULES) == stripped | attention.NO_RECORDED_DETAIL
+
+
+# -- who hears the clear (#184) ---------------------------------------------
+
+def _gw(sev):
+    return {"key": "gateway:WAN", "rule": "gateway-degraded", "category": "gateway",
+            "severity": sev, "text": f"gateway WAN {sev}", "href": "/", "devices": ["WAN"]}
+
+
+def _bodies(rec):
+    return [(json.loads(r.content)["event"], json.loads(r.content)["severity"])
+            for r in rec.seen]
+
+
+class Paths(Recorder):
+    """One recorder for several generic transports, told apart by path."""
+
+    def hits(self):
+        return [(r.url.path, json.loads(r.content)["event"]) for r in self.seen]
+
+
+def _receivers(p, key):
+    c = _c(p)
+    row = c.execute("SELECT receivers FROM alerts WHERE key = ? ORDER BY id DESC",
+                    (key,)).fetchone()
+    c.close()
+    return json.loads(row["receivers"]) if row["receivers"] is not None else None
+
+
+def test_a_clear_after_a_severity_drop_reaches_a_crit_only_receiver(dbp):
+    """A WAN recovery: down (crit), then lossy (warn), then fine. The raise
+    went to the crit-only receiver, so the clear does too, at warn."""
+    tid = _add(dbp, "pager", "generic", HOOK)
+    c = _c(dbp)
+    pdb.set_state(c, transports.DEFAULT_ROUTE_KEY, f"{tid}:crit")
+    c.commit()
+    c.close()
+    rec = Recorder()
+    _poll(dbp, [_gw("crit")], T0, rec)
+    assert _receivers(dbp, "gateway:WAN") == [tid]
+    _poll(dbp, [_gw("warn")], T0 + 300, rec)
+    _poll(dbp, [], T0 + 600, rec)
+    assert _bodies(rec) == [("raise", "crit"), ("clear", "warn")]
+
+
+def test_a_clear_nobody_heard_the_raise_of_goes_nowhere(dbp):
+    tid = _add(dbp, "pager", "generic", HOOK)
+    _route(dbp, "gateway-degraded", f"{tid}:crit")
+    rec = Recorder()
+    _poll(dbp, [_gw("warn")], T0, rec)              # below the route: unheard
+    assert _receivers(dbp, "gateway:WAN") == []
+    _route(dbp, "gateway-degraded", f"{tid}:warn")
+    _poll(dbp, [], T0 + 300, rec)
+    assert rec.seen == []
+
+
+def test_a_route_changed_while_active_clears_the_receiver_that_heard_the_raise(dbp):
+    a = _add(dbp, "A", "generic", HOOK + "/a")
+    b = _add(dbp, "B", "generic", HOOK + "/b")
+    _route(dbp, "stale-source", f"{a}:warn")
+    rec = Paths()
+    _poll(dbp, [_item("source:stale")], T0, rec)
+    _route(dbp, "stale-source", f"{b}:warn")
+    _poll(dbp, [], T0 + 300, rec)
+    assert rec.hits() == [("/w/hookSecret99/a", "raise"), ("/w/hookSecret99/a", "clear")]
+
+
+def test_a_rule_routed_nowhere_while_active_still_sends_its_clear(dbp):
+    a = _add(dbp, "A", "generic", HOOK)
+    rec = Recorder()
+    _poll(dbp, [_item("source:stale")], T0, rec)
+    _route(dbp, "stale-source", "none")
+    _poll(dbp, [], T0 + 300, rec)
+    assert [e for e, _ in _bodies(rec)] == ["raise", "clear"]
+    assert _receivers(dbp, "source:stale") == [a]
+
+
+def test_every_receiver_of_a_remind_or_escalate_hears_the_clear(dbp):
+    a = _add(dbp, "A", "generic", HOOK + "/a")
+    b = _add(dbp, "B", "generic", HOOK + "/b")
+    _route(dbp, "gateway-degraded", f"{a}:warn")
+    rec = Paths()
+    _poll(dbp, [_gw("warn")], T0, rec)               # raise to A
+    _route(dbp, "gateway-degraded", f"{b}:warn")
+    _poll(dbp, [_gw("crit")], T0 + 300, rec)         # escalate to B
+    assert _receivers(dbp, "gateway:WAN") == [a, b]
+    _poll(dbp, [], T0 + 600, rec)
+    assert sorted(rec.hits()[-2:]) == [("/w/hookSecret99/a", "clear"),
+                                       ("/w/hookSecret99/b", "clear")]
+
+
+def test_retiring_a_cable_clears_the_receiver_that_heard_the_raise(dbp):
+    a = _add(dbp, "A", "generic", HOOK + "/a")
+    b = _add(dbp, "B", "generic", HOOK + "/b")
+    _route(dbp, "link-down", f"{a}:warn")
+    rec = Paths()
+    _poll(dbp, [_item("link-down:x", rule="link-down", category="link")], T0, rec)
+    _route(dbp, "link-down", f"{b}:warn")
+    c = _c(dbp)
+    notes = alerting.clear_settled(c, "link-down:x", "cable retired", now=T0 + 60)
+    c.commit()
+    c.close()
+    alerting.dispatch(notes, transports.WebhookDispatcher(dbp, transport=rec.transport,
+                                                          now=T0 + 60))
+    assert rec.hits() == [("/w/hookSecret99/a", "raise"), ("/w/hookSecret99/a", "clear")]
+
+
+def _forget_receivers(p):
+    """An alert raised before #184: announced, no record of who heard it."""
+    c = _c(p)
+    c.execute("UPDATE alerts SET receivers = NULL")
+    c.commit()
+    c.close()
+
+
+def test_an_alert_raised_before_the_record_clears_by_todays_route(dbp):
+    a = _add(dbp, "A", "generic", HOOK + "/a")
+    b = _add(dbp, "B", "generic", HOOK + "/b")
+    _route(dbp, "stale-source", f"{a}:warn")
+    rec = Paths()
+    _poll(dbp, [_item("source:stale")], T0, rec)
+    _forget_receivers(dbp)
+    _route(dbp, "stale-source", f"{b}:warn")
+    _poll(dbp, [], T0 + 300, rec)                   # the old behavior, once
+    assert rec.hits()[-1] == ("/w/hookSecret99/b", "clear")
+
+
+def test_an_alert_raised_before_the_record_keeps_the_route_it_had_at_upgrade(dbp):
+    a = _add(dbp, "A", "generic", HOOK + "/a")
+    b = _add(dbp, "B", "generic", HOOK + "/b")
+    _route(dbp, "stale-source", f"{a}:warn")
+    rec = Paths()
+    _poll(dbp, [_item("source:stale")], T0, rec)
+    _forget_receivers(dbp)
+    _poll(dbp, [_item("source:stale")], T0 + 300, rec)   # first poll after upgrade
+    assert _receivers(dbp, "source:stale") == [a]
+    _route(dbp, "stale-source", f"{b}:warn")
+    _poll(dbp, [], T0 + 600, rec)
+    assert rec.hits() == [("/w/hookSecret99/a", "raise"), ("/w/hookSecret99/a", "clear")]
+
+
+def test_a_note_queued_before_the_record_is_routed_by_its_route(dbp):
+    tid = _add(dbp, "hook", "generic", HOOK)
+    c = _c(dbp)
+    old = transports._note_dict(_note("k"))
+    del old["to"]
+    pdb.set_state(c, transports.OUTBOX_KEY, json.dumps([{"t": tid, "note": old}]))
+    c.commit()
+    c.close()
+    rec = Recorder()
+    _poll(dbp, [], T0, rec)
+    assert [e for e, _ in _bodies(rec)] == ["raise"]
+
+

@@ -34,7 +34,9 @@ canary). Then a poll counts toward `for` only when the sample is newer than
 the last one counted: one bad sample read on two polls is one look.
 
 Every transition lands in `alert_events`, which is the History tab. What
-the engine decides to send comes back as `Notification`s; the caller hands
+the engine decides to send comes back as `Notification`s, each naming the
+transports it goes to; an alert records the ones its notes went to, and
+its clear goes to exactly those (#184). The caller hands
 them to `dispatch()` after the poll transaction commits, so an unreachable
 receiver never holds the database. `transports.WebhookDispatcher` sends
 them (#61); with no dispatcher given, they are dropped.
@@ -180,6 +182,10 @@ class Notification:
     route: str | None
     detail: str = ""           # why, when the kind alone does not say
     noted_at: float = 0.0      # the poll that decided it: delivery order
+    # the transport ids it goes to, decided with the note (#184): a clear's
+    # are every transport the alert's raise, escalates, and reminds went
+    # to. None (a note queued before #184): routed by `route` at dispatch.
+    to: tuple[int, ...] | None = None
 
 
 class Dispatcher(Protocol):
@@ -426,11 +432,49 @@ def _event(conn, alert_id, ts, event, a, detail=None):
 
 
 def _note(kind: str, a, raised_at: float, route, now: float,
-          detail: str = "") -> Notification:
+          detail: str = "", *, to) -> Notification:
     return Notification(kind=kind, key=a["key"], rule=a["rule"], severity=a["severity"],
                         text=a["text"] or "", href=a["href"] or "",
                         raised_at=raised_at, route=route, detail=detail,
-                        noted_at=now)
+                        noted_at=now, to=tuple(sorted(to)))
+
+
+def receivers_of(raw) -> set[int] | None:
+    """`alerts.receivers` as a set of transport ids; None when there is no
+    usable record (a row from before #184, or a damaged value)."""
+    if raw is None:
+        return None
+    try:
+        got = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(got, list) or not all(
+            isinstance(t, int) and not isinstance(t, bool) for t in got):
+        return None
+    return set(got)
+
+
+def _router(conn: sqlite3.Connection):
+    # transports imports this module for Notification; import it late
+    from .transports import Router
+    return Router.load(conn)
+
+
+def _heard(row, route_to, rule: dict) -> set[int]:
+    """The transports an open alert's notes went to. A row a receiver heard
+    about but that has no record (raised before #184) falls back to
+    today's routing, once: the caller stores it, and from then on the
+    record, not the route, decides who hears the clear."""
+    got = receivers_of(row["receivers"])
+    if got is not None:
+        return got
+    if row["last_notified_at"] is None:
+        return set()
+    return set(route_to(row["key"], rule["route"], row["severity"]))
+
+
+def _dump(heard: set[int]) -> str:
+    return json.dumps(sorted(heard))
 
 
 def evaluate(conn: sqlite3.Connection, items: list[dict], *,
@@ -450,6 +494,35 @@ def evaluate(conn: sqlite3.Connection, items: list[dict], *,
         "SELECT * FROM alerts WHERE state != 'cleared'")}
     seen: set[str] = set()
     held: set[str] = set()
+    route_to = _router(conn)
+    # who heard each open alert (#184). A row from before the record gets
+    # today's routing stored now, on the first poll after the upgrade.
+    heard: dict[str, set[int]] = {}
+    stored: set[str] = set()   # keys whose row holds a record
+    for key, row in open_.items():
+        heard[key] = _heard(row, route_to, _rule_for(row["rule"], catalog, config))
+        if receivers_of(row["receivers"]) is not None:
+            stored.add(key)
+        elif row["last_notified_at"] is not None:
+            conn.execute("UPDATE alerts SET receivers = ? WHERE id = ?",
+                         (_dump(heard[key]), row["id"]))
+            stored.add(key)
+
+    def tell(kind: str, a, raised_at: float, route, row_id: int | None = None) -> None:
+        """Queue one note to the transports its route reaches now, and add
+        them to the alert's receivers. A note that reaches nobody is
+        recorded too, so its clear does not fall back to the route."""
+        key = a["key"]
+        to = route_to(key, route, a["severity"])
+        notes.append(_note(kind, a, raised_at, route, now, to=to))
+        if row_id is None:
+            return
+        mine = heard.setdefault(key, set())
+        if key not in stored or not set(to) <= mine:
+            mine |= set(to)
+            stored.add(key)
+            conn.execute("UPDATE alerts SET receivers = ? WHERE id = ?",
+                         (_dump(mine), row_id))
 
     for it in items:
         key = it["key"]
@@ -507,7 +580,7 @@ def evaluate(conn: sqlite3.Connection, items: list[dict], *,
                  a["text"], a["href"], _about(it)))
             for ev in ("raised", "active", "cleared"):
                 _event(conn, cur.lastrowid, now, ev, a)
-            notes.append(_note("event", a, at, rule["route"], now))
+            tell("event", a, at, rule["route"])
             continue
 
         row = open_.get(key)
@@ -529,7 +602,7 @@ def evaluate(conn: sqlite3.Connection, items: list[dict], *,
             _event(conn, row["id"], now, "raised", a, "silence ended")
             if state == "active":
                 _event(conn, row["id"], now, "active", a)
-                notes.append(_note("raise", a, now, rule["route"], now))
+                tell("raise", a, now, rule["route"], row["id"])
             continue
         if row is None:
             raised = legacy.get(key, now)
@@ -545,7 +618,7 @@ def evaluate(conn: sqlite3.Connection, items: list[dict], *,
             _event(conn, cur.lastrowid, now, "raised", a)
             if state == "active":
                 _event(conn, cur.lastrowid, now, "active", a)
-                notes.append(_note("raise", a, raised, rule["route"], now))
+                tell("raise", a, raised, rule["route"], cur.lastrowid)
             continue
 
         # still firing: refresh what the item says now (a stale source's
@@ -560,7 +633,7 @@ def evaluate(conn: sqlite3.Connection, items: list[dict], *,
         if state == "pending" and polls >= rule["for"]:
             state, active_at, notified = "active", now, now
             _event(conn, row["id"], now, "active", a)
-            notes.append(_note("raise", a, row["raised_at"], rule["route"], now))
+            tell("raise", a, row["raised_at"], rule["route"], row["id"])
         elif (state == "active"
               and _RANK.get(a["severity"], 0) > _RANK.get(row["severity"], 0)):
             # a rise (a lossy gateway going down) is news the receiver has
@@ -568,11 +641,11 @@ def evaluate(conn: sqlite3.Connection, items: list[dict], *,
             notified = now
             _event(conn, row["id"], now, "escalated", a,
                    f"{row['severity']} -> {a['severity']}")
-            notes.append(_note("escalate", a, row["raised_at"], rule["route"], now))
+            tell("escalate", a, row["raised_at"], rule["route"], row["id"])
         elif (state == "active" and rule["remind"]
               and now - (notified or active_at or now) >= rule["remind"] * 60):
             notified = now
-            notes.append(_note("remind", a, row["raised_at"], rule["route"], now))
+            tell("remind", a, row["raised_at"], rule["route"], row["id"])
         conn.execute(
             "UPDATE alerts SET severity=?, text=?, href=?, polls=?, state=?, "
             "active_at=?, last_notified_at=?, sample_ts=?, about=? WHERE id=?",
@@ -598,7 +671,11 @@ def evaluate(conn: sqlite3.Connection, items: list[dict], *,
         # a silence, or before a pending re-raise, gets its clear: otherwise
         # a receiver that heard the raise would be left firing forever. A
         # disabled rule says nothing about the condition, which may still
-        # hold, so its clear says why: "rule disabled", not fixed.
+        # hold, so its clear says why: "rule disabled", not fixed. The clear
+        # goes to every transport that heard the alert, whatever its route
+        # and severity say now (#184): a raise at crit on a crit-only route
+        # clears from warn, and a route changed meanwhile still closes the
+        # receiver the raise reached.
         # The pre-#183 stale-source summary closes once, after the upgrade,
         # on the poll where every source still stale has raised under its
         # own key. Its clear says it was replaced, not fixed.
@@ -613,7 +690,8 @@ def evaluate(conn: sqlite3.Connection, items: list[dict], *,
         detail = (_REPLACED if retired
                   else "" if rule["enabled"] else "rule disabled")
         _event(conn, row["id"], now, "cleared", row, detail or None)
-        notes.append(_note("clear", row, row["raised_at"], rule["route"], now, detail))
+        notes.append(_note("clear", row, row["raised_at"], rule["route"], now, detail,
+                           to=heard.get(key, set())))
 
     if legacy:
         conn.execute("DELETE FROM app_state WHERE key = ?", (_LEGACY_FIRST_SEEN,))
@@ -686,7 +764,8 @@ def clear_settled(conn: sqlite3.Connection, key: str, detail: str,
     if row["last_notified_at"] is None:
         return []
     rule = _rule_for(row["rule"], catalog, _config(conn, catalog))
-    return [_note("clear", row, row["raised_at"], rule["route"], now, detail)]
+    return [_note("clear", row, row["raised_at"], rule["route"], now, detail,
+                  to=_heard(row, _router(conn), rule))]
 
 
 def _legacy_first_seen(conn: sqlite3.Connection) -> dict[str, float]:
@@ -716,10 +795,13 @@ def run(conn: sqlite3.Connection, settings, *, now: float | None = None) -> list
 
 def dispatch(notes: list[Notification], dispatcher: Dispatcher | None = None) -> None:
     """Hand the cycle's notifications to the transports. Called after the
-    poll transaction commits; route `none` never leaves the process. The
+    poll transaction commits; route `none` never leaves the process, except
+    a clear for receivers that heard the alert before its rule was routed
+    nowhere (#184). The
     dispatcher runs even when nothing is due: a Kuma transport pushes its
     state every cycle, which is what makes it a dead-man switch."""
-    (dispatcher or NullDispatcher()).send([n for n in notes if n.route != "none"])
+    (dispatcher or NullDispatcher()).send(
+        [n for n in notes if n.route != "none" or n.to])
 
 
 def open_count(conn: sqlite3.Connection, now: float | None = None) -> dict[str, int]:
