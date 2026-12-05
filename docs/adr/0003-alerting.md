@@ -540,7 +540,9 @@ Deciding receivers in the engine, in the poll transaction, rather than in
 the dispatcher after commit, keeps the record and the clear in one place:
 no clear can be decided before its raise's record is written. An alert
 open at upgrade has no record; the first poll after the upgrade stores
-today's routing for it, once. A note queued before the upgrade names no
+the transport its route names now, at any severity, plus any transport
+with a note for it still queued, once: a clear to a receiver that missed
+the raise is harmless, a missing one is not. A note queued before the upgrade names no
 receivers and is routed as before.
 
 **A disabled transport keeps its queue.** Disabling is a pause, not a

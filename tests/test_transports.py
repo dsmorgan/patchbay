@@ -1407,6 +1407,63 @@ def test_an_alert_raised_before_the_record_keeps_the_route_it_had_at_upgrade(dbp
     assert rec.hits() == [("/w/hookSecret99/a", "raise"), ("/w/hookSecret99/a", "clear")]
 
 
+
+def test_an_alert_raised_before_the_record_clears_after_a_severity_drop(dbp):
+    """The WAN recovery from #184, half of it before the upgrade: the
+    fallback takes the route's transport at any severity."""
+    tid = _add(dbp, "pager", "generic", HOOK)
+    _route(dbp, "gateway-degraded", f"{tid}:crit")
+    rec = Recorder()
+    _poll(dbp, [_gw("crit")], T0, rec)
+    _poll(dbp, [_gw("warn")], T0 + 300, rec)
+    _forget_receivers(dbp)
+    _poll(dbp, [_gw("warn")], T0 + 600, rec)          # first poll after upgrade
+    assert _receivers(dbp, "gateway:WAN") == [tid]
+    _poll(dbp, [], T0 + 900, rec)
+    assert _bodies(rec) == [("raise", "crit"), ("clear", "warn")]
+
+
+def test_an_alert_raised_before_the_record_keeps_a_disabled_receiver(dbp):
+    tid = _add(dbp, "hook", "generic", HOOK)
+    rec = Recorder()
+    _poll(dbp, [_item("source:a")], T0, rec)
+    _forget_receivers(dbp)
+    c = _c(dbp)
+    c.execute("UPDATE alert_transports SET enabled = 0")
+    c.commit()
+    c.close()
+    _poll(dbp, [_item("source:a")], T0 + 300, rec)    # upgrade, while off
+    assert _receivers(dbp, "source:a") == [tid]
+    _poll(dbp, [], T0 + 600, rec)                     # clears while off
+    c = _c(dbp)
+    c.execute("UPDATE alert_transports SET enabled = 1")
+    c.commit()
+    c.close()
+    _poll(dbp, [], T0 + 900, rec)
+    assert [e for e, _ in _bodies(rec)] == ["raise", "clear"]
+
+
+def test_an_alert_raised_before_the_record_clears_where_its_raise_is_queued(dbp):
+    """A transport's own failure, raised by an older release and queued for
+    it: the queued raise goes out when it recovers, so its clear must too."""
+    tid = _add(dbp, "hook", "generic", HOOK)
+    own = _item(f"source:transport:{tid}", rule="transport-failing")
+    c = _c(dbp)
+    alerting.evaluate(c, [own], now=T0)
+    c.execute("UPDATE alerts SET receivers = NULL")
+    note = transports._note_dict(alerting.Notification(
+        kind="raise", key=own["key"], rule="transport-failing", severity="warn",
+        text="t", href="/", raised_at=T0, route=None, noted_at=T0))
+    del note["to"]
+    pdb.set_state(c, transports.OUTBOX_KEY, json.dumps([{"t": tid, "note": note}]))
+    c.commit()
+    c.close()
+    rec = Recorder()
+    _poll(dbp, [own], T0 + 300, rec)                  # recovered: raise delivered
+    assert _receivers(dbp, own["key"]) == [tid]
+    _poll(dbp, [], T0 + 600, rec)
+    assert [e for e, _ in _bodies(rec)] == ["raise", "clear"]
+
 def test_a_note_queued_before_the_record_is_routed_by_its_route(dbp):
     tid = _add(dbp, "hook", "generic", HOOK)
     c = _c(dbp)
