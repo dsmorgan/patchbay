@@ -33,7 +33,7 @@ What exists, and what this ADR builds on:
 | state the rules can read | devices (status, last_seen, role), interfaces (oper status), links (source), gateways (status, loss, delay), tunnels (status, last_handshake), config_revisions |
 
 Two constraints shape every decision below. First, patchbay is read-only
-until phase 7 and stays site-agnostic: nothing in the repo knows a real
+(permanently since #24) and stays site-agnostic: nothing in the repo knows a real
 site. Second, LibreNMS already does threshold alerting well; patchbay's
 rules cover what a single-source NMS cannot see.
 

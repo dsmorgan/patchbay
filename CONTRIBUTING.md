@@ -14,8 +14,8 @@ MikroTik, Omada, and so on.
 - **patchbay aggregates; it does not poll.** If LibreNMS, Oxidized, or a native
   API already does something well, integrate with it instead of reimplementing
   it in core.
-- **Read-only** until the operations phase. Nothing merged before then may
-  write to a network device.
+- **Read-only**, permanently. Nothing may write to a network device; write
+  operations are out of scope (#24).
 
 ## Adding support for new gear
 

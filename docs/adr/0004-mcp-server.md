@@ -13,7 +13,7 @@ patchbay runs as web UI and poller containers sharing a SQLite database.
 The UI is LAN-only, gated by session cookies and the
 `PATCHBAY_ALLOWED_HOSTS` allowlist. Most pages build their data in
 framework-free functions; the device, alerts, and config pages build theirs
-inside the route handler. patchbay stays read-only until 1.0 (#24).
+inside the route handler. patchbay is read-only, permanently (#24).
 
 The primary user is an assistant on a laptop that reaches the web UI over
 the LAN but can't SSH to the container host.

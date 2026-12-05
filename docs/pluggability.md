@@ -224,8 +224,8 @@ truth, add `parse_ios()` to the oxidized collector and dispatch on `model == "io
 
 ## Deliberate boundaries
 
-- **Read-only.** Collectors only ever GET; write operations are a distant, separately
-  credentialed phase (see the roadmap).
+- **Read-only.** Collectors only ever read. patchbay never writes to a device, and
+  write operations are out of scope for good (#24).
 - **Config text is never persisted.** The oxidized collector parses configs in memory
   and stores only the derived VLAN facts; secrets in configs never touch the DB.
 - **No collector talks to another.** Correlation happens in the normalizer, against the

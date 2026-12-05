@@ -171,8 +171,8 @@ client. [deployment.md](deployment.md#back-up-and-restore) covers scheduling and
 
 ## Security
 
-- Read-only everywhere until the operations phase: SNMPv3 auth+priv RO users, read-only
-  API roles/tokens per source.
+- Read-only everywhere, permanently: SNMPv3 auth+priv RO users, read-only API
+  roles/tokens per source. patchbay never changes a device.
 - UI is LAN-only. Secrets in env files on the host, never in the repo or snapshots.
   Webhook URLs live in the database, masked in the UI and kept out of snapshots and logs.
 - Write actions (final phase) get a separate credential set, per-action confirmation,
@@ -185,10 +185,11 @@ client. [deployment.md](deployment.md#back-up-and-restore) covers scheduling and
 
 Planning and tracking of future work now happens in
 [GitHub issues](https://github.com/dsmorgan/patchbay/issues); this table
-records the phases and their status. The open phases are tracked as
-[#25](https://github.com/dsmorgan/patchbay/issues/25) (5 remainder),
-[#22](https://github.com/dsmorgan/patchbay/issues/22) (6), and
-[#24](https://github.com/dsmorgan/patchbay/issues/24) (7).
+records the phases and their status. The open phase is tracked as
+[#25](https://github.com/dsmorgan/patchbay/issues/25) (5 remainder). Phase 7,
+guarded write operations, was dropped
+([#24](https://github.com/dsmorgan/patchbay/issues/24)): patchbay stays
+read-only.
 
 | Phase | Scope | Done when |
 |---|---|---|
@@ -208,4 +209,4 @@ records the phases and their status. The open phases are tracked as
 | 5 🔶 | snapshot generator ✅ (`patchbay snapshot` + /ops trigger: self-contained HTML with interactive map, device/port detail, endpoints, redacted configs, linked-port graphs as data URIs, local retention), daily schedule ✅ (`PATCHBAY_SNAPSHOT_AT`, run by the poller) and off-host delivery ✅ (`PATCHBAY_SNAPSHOT_DELIVER_DIR`, atomic rename so a sync client never reads a partial file); REMAINING: wire the reference deployment's share and cloud sync | tool host powered off → still troubleshoot from last night's snapshot |
 | 5.5 ✅ | firewall config history: the opnsense collector pulls config.xml over the API (backup page privilege on the existing key), redacts secret-bearing elements to keyed content stamps (#93), strips revision-block noise, and keeps revisions in `config_revisions`; /configs merges them with the Oxidized timeline. Snapshots embed the latest revision, scrubbed a second time on the way in. Oxidized-over-SSH remains a documented fallback | a firewall rule change shows up in /configs like any switch change |
 | 6 ✅ | verified live on a reference site (unplugged AP: critical notification raised and cleared, alert snapshot written). Design: [ADR-0003](adr/0003-alerting.md); alerting rules + transport; snapshot-on-critical-alert; port-counter canaries — flag any port whose error or discard rate jumps orders of magnitude above its own baseline (an egress-discard flood on one trunk is how VLAN flooding announces itself, and today it's only found by reading per-port graphs). Shipped judging error rates only. Discard rates are collected since [#83](https://github.com/dsmorgan/patchbay/issues/83) (UniFi always; LibreNMS behind `PATCHBAY_LIBRENMS_DISCARDS`, off by default, one statistics call per infrastructure port, with per-source poll time on /ops to show the cost) but never judged: a week of live samples showed no signal to tune against ([#86](https://github.com/dsmorgan/patchbay/issues/86)) | unplugged AP → notification within one polling cycle + automatic snapshot; a port whose error rate jumps orders of magnitude surfaces without anyone opening its graph (discards: #83, #86) |
-| 7 | guarded write ops: port enable/disable, PoE cycle, AP restart/locate; audit log | a hung PoE device can be power-cycled from its port page, action audit-logged |
+| 7 ✖ | dropped ([#24](https://github.com/dsmorgan/patchbay/issues/24)): guarded write ops (port enable/disable, PoE cycle, AP restart/locate) won't be built; patchbay stays read-only, and changes belong in each device's own tools | — |
