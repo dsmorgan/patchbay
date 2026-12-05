@@ -8,6 +8,8 @@ put.
 
 ## [Unreleased]
 
+## [0.27.0] — 2026-12-05
+
 ### Changed
 - CI now stops the test job after 15 minutes instead of GitHub's 6-hour limit, and a test that runs longer than 120 seconds prints every thread's stack, in CI and in local runs, so a hung test shows where it's stuck. The `/routed` page test now checks the rails and routers in the page's graph; it passed on an empty page before. (#187)
 - The compose examples, the README, the deployment guide, and `scripts/demo.py` now publish the UI on host port 8113 instead of 8013, which another common homelab service also uses. If you copied an example, the UI stays on 8013 until you change your `ports:` line to `"8113:8080"` and recreate the container. The container still listens on 8080, and `patchbay web` still defaults to port 8080. (#174)
