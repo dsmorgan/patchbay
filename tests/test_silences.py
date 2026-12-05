@@ -53,7 +53,7 @@ def test_each_scope_kind_covers_what_it_names(conn):
     link = _item("link-down:ap1:eth0:sw1:1/0/2", "link-down", "link",
                  ports=[("ap1", "eth0"), ("sw1", "1/0/2")])
     gw = _item("gateway:WAN_GW", "gateway-degraded", "gateway", devices=["WAN_GW"])
-    stale = _item("source:stale")
+    stale = _item("source:stale:librenms")
 
     def silenced(*items):
         return [i["key"] for i in _mark(conn, list(items)) if i["silenced"]]
@@ -69,7 +69,7 @@ def test_each_scope_kind_covers_what_it_names(conn):
     silences.delete(conn, sid)
 
     sid = _silence(conn, "category", "source")
-    assert silenced(down, link, gw, stale) == ["source:stale"]
+    assert silenced(down, link, gw, stale) == ["source:stale:librenms"]
     silences.delete(conn, sid)
 
     sid = _silence(conn, "key", "gateway:WAN_GW")
@@ -81,9 +81,9 @@ def test_each_scope_kind_covers_what_it_names(conn):
 
 def test_the_longest_lasting_silence_is_the_one_shown(conn):
     _silence(conn, "category", "source", until=T0 + 3600)
-    _silence(conn, "key", "source:stale", until=None, reason="forever")
-    _silence(conn, "key", "source:stale", until=T0 + DAY)
-    [it] = _mark(conn, [_item("source:stale")])
+    _silence(conn, "key", "source:stale:librenms", until=None, reason="forever")
+    _silence(conn, "key", "source:stale:librenms", until=T0 + DAY)
+    [it] = _mark(conn, [_item("source:stale:librenms")])
     assert it["silenced"]["reason"] == "forever"
 
 
@@ -135,17 +135,17 @@ def test_expected_tunnel_and_port_canary_items_are_silenceable(conn, clean_env):
 # -- expiry ---------------------------------------------------------------
 
 def test_expired_silence_covers_nothing(conn):
-    _silence(conn, "key", "source:stale", until=T0 + 3600)
-    assert _mark(conn, [_item("source:stale")], now=T0 + 3599)[0]["silenced"]
-    assert _mark(conn, [_item("source:stale")], now=T0 + 3600)[0]["silenced"] is None
+    _silence(conn, "key", "source:stale:librenms", until=T0 + 3600)
+    assert _mark(conn, [_item("source:stale:librenms")], now=T0 + 3599)[0]["silenced"]
+    assert _mark(conn, [_item("source:stale:librenms")], now=T0 + 3600)[0]["silenced"] is None
 
 
 def test_expiry_while_the_condition_holds_is_one_raise_and_no_clear(conn):
-    it = _item("source:stale")
+    it = _item("source:stale:librenms")
     assert [n.kind for n in alerting.evaluate(conn, _mark(conn, [dict(it)]), now=T0)] == ["raise"]
 
     # silenced from the Active tab: no clear, the row stays, marked
-    _silence(conn, "key", "source:stale", until=T0 + DAY)
+    _silence(conn, "key", "source:stale:librenms", until=T0 + DAY)
     for t in (T0 + 300, T0 + 600, T0 + DAY - 1):
         assert alerting.evaluate(conn, _mark(conn, [dict(it)], now=t), now=t) == []
     [a] = _alerts(conn)
@@ -160,7 +160,7 @@ def test_expiry_while_the_condition_holds_is_one_raise_and_no_clear(conn):
     assert (a["state"], a["raised_at"], a["polls"]) == ("active", t, 1)
     assert _events(conn) == [
         ("raised", None), ("active", None),
-        ("silenced", "alert source:stale: known"),
+        ("silenced", "alert source:stale:librenms: known"),
         ("raised", "silence ended"), ("active", None)]
     assert alerting.evaluate(conn, _mark(conn, [dict(it)], now=t + 300), now=t + 300) == []
 
@@ -168,8 +168,8 @@ def test_expiry_while_the_condition_holds_is_one_raise_and_no_clear(conn):
 def test_unsilenced_alert_counts_for_again(conn):
     alerting.seed_rules(conn)
     conn.execute("UPDATE alert_rules SET params = '{\"for\": 2}' WHERE name = 'stale-source'")
-    _silence(conn, "key", "source:stale", until=T0 + 600)
-    it = _item("source:stale")
+    _silence(conn, "key", "source:stale:librenms", until=T0 + 600)
+    it = _item("source:stale:librenms")
     assert alerting.evaluate(conn, _mark(conn, [dict(it)]), now=T0) == []
     t = T0 + 900
     assert alerting.evaluate(conn, _mark(conn, [dict(it)], now=t), now=t) == []
@@ -186,19 +186,19 @@ def _cycle(conn, items, now):
 def test_announced_then_silenced_then_ended_sends_one_clear(conn):
     # the receiver heard the raise, so it must hear the clear, or it stays
     # firing forever; the silence itself still sends nothing
-    it = _item("source:stale")
+    it = _item("source:stale:librenms")
     assert [n.kind for n in _cycle(conn, [it], T0)] == ["raise"]
-    _silence(conn, "key", "source:stale")
+    _silence(conn, "key", "source:stale:librenms")
     assert _cycle(conn, [it], T0 + 300) == []
     notes = _cycle(conn, [], T0 + 600)
-    assert [(n.kind, n.key) for n in notes] == [("clear", "source:stale")]
+    assert [(n.kind, n.key) for n in notes] == [("clear", "source:stale:librenms")]
     assert _events(conn)[-1] == ("cleared", None)
     assert _cycle(conn, [], T0 + 900) == []
 
 
 def test_never_announced_silenced_alert_ends_quietly(conn):
-    _silence(conn, "key", "source:stale")
-    it = _item("source:stale")
+    _silence(conn, "key", "source:stale:librenms")
+    it = _item("source:stale:librenms")
     assert _cycle(conn, [it], T0) == []
     assert _cycle(conn, [], T0 + 300) == []
     assert _events(conn)[-1] == ("cleared", "silenced")
@@ -207,10 +207,10 @@ def test_never_announced_silenced_alert_ends_quietly(conn):
 def test_pending_then_silenced_then_ended_is_quiet(conn):
     alerting.seed_rules(conn)
     conn.execute("UPDATE alert_rules SET params = '{\"for\": 3}' WHERE name = 'stale-source'")
-    it = _item("source:stale")
+    it = _item("source:stale:librenms")
     assert _cycle(conn, [it], T0) == []
     assert _alerts(conn)[0]["state"] == "pending"
-    _silence(conn, "key", "source:stale")
+    _silence(conn, "key", "source:stale:librenms")
     assert _cycle(conn, [it], T0 + 300) == []
     assert _cycle(conn, [], T0 + 600) == []
     assert _events(conn)[-1] == ("cleared", "silenced")
@@ -219,10 +219,10 @@ def test_pending_then_silenced_then_ended_is_quiet(conn):
 def test_announced_reraised_pending_then_ended_sends_one_clear(conn):
     alerting.seed_rules(conn)
     conn.execute("UPDATE alert_rules SET params = '{\"for\": 2}' WHERE name = 'stale-source'")
-    it = _item("source:stale")
+    it = _item("source:stale:librenms")
     assert _cycle(conn, [it], T0) == []
     assert [n.kind for n in _cycle(conn, [it], T0 + 300)] == ["raise"]   # announced
-    _silence(conn, "key", "source:stale", until=T0 + 900)
+    _silence(conn, "key", "source:stale:librenms", until=T0 + 900)
     assert _cycle(conn, [it], T0 + 600) == []
     assert _cycle(conn, [it], T0 + 1200) == []        # expired: pending again
     [a] = _alerts(conn)
@@ -233,7 +233,7 @@ def test_announced_reraised_pending_then_ended_sends_one_clear(conn):
 
 def test_silenced_from_the_start_is_stored_never_sent(conn):
     _silence(conn, "category", "source")
-    it = _item("source:stale", severity="crit")
+    it = _item("source:stale:librenms", severity="crit")
     assert alerting.evaluate(conn, _mark(conn, [dict(it)]), now=T0) == []
     [a] = _alerts(conn)
     assert (a["state"], a["active_at"], a["last_notified_at"]) == ("silenced", None, None)
@@ -290,14 +290,14 @@ def test_silenced_alert_does_not_hold_kuma_down(tmp_path):
     rec = Recorder()
 
     def poll(now):
-        notes = alerting.evaluate(c, _mark(c, [_item("source:stale")], now=now), now=now)
+        notes = alerting.evaluate(c, _mark(c, [_item("source:stale:librenms")], now=now), now=now)
         c.commit()
         alerting.dispatch(notes, transports.WebhookDispatcher(p, transport=rec.transport,
                                                              now=now))
         return notes
 
     poll(T0)
-    _silence(c, "key", "source:stale", until=T0 + 3600)
+    _silence(c, "key", "source:stale:librenms", until=T0 + 3600)
     c.commit()
     assert poll(T0 + 300) == []                  # silenced: nothing sent
     poll(T0 + 3900)                              # expired, still holds
@@ -317,7 +317,7 @@ def test_queued_retry_for_a_silenced_alert_is_dropped(tmp_path):
     c.commit()
 
     def poll(now, rec):
-        notes = _cycle(c, [_item("source:stale")], now)
+        notes = _cycle(c, [_item("source:stale:librenms")], now)
         c.commit()
         alerting.dispatch(notes, transports.WebhookDispatcher(p, transport=rec.transport,
                                                              now=now))
@@ -326,7 +326,7 @@ def test_queued_retry_for_a_silenced_alert_is_dropped(tmp_path):
     poll(T0, down)                               # the raise fails and is queued
     assert len(down.seen) == 1
     assert pdb.get_state(c, transports.OUTBOX_KEY) != "[]"
-    _silence(c, "key", "source:stale")
+    _silence(c, "key", "source:stale:librenms")
     c.commit()
     up = Recorder()
     poll(T0 + 300, up)

@@ -86,8 +86,13 @@ def _read_only(settings):
 
 class SourceAge(BaseModel):
     source: str = Field(description="Collector name, such as librenms or opnsense")
-    age_minutes: float = Field(description="Minutes since its newest payload")
-    stale: bool = Field(description="Older than stale_after_minutes")
+    last_success: str | None = Field(
+        description="When its last successful collection finished (UTC, "
+                    "ISO 8601); null when it has never succeeded")
+    age_minutes: float | None = Field(
+        description="Minutes since its last successful collection; null "
+                    "when it has never succeeded")
+    stale: bool = Field(description="Older than stale_after_minutes, or never succeeded")
 
 
 class Freshness(BaseModel):
@@ -96,23 +101,28 @@ class Freshness(BaseModel):
     last_poll_age_minutes: float | None
     stale_after_minutes: int = Field(
         description="A source older than this is stale, the same threshold the top bar uses")
-    sources: list[SourceAge]
+    sources: list[SourceAge] = Field(
+        description="Every configured source, including one that is failing "
+                    "or has never succeeded")
 
 
 def freshness() -> Freshness:
-    """When patchbay last polled, and how old each source's data is. Call
-    this first: every other answer is only as current as these ages."""
+    """When patchbay last polled, and when each configured source last
+    collected successfully. Call this first: every other answer is only as
+    current as these ages, and a stale source's devices and addresses are
+    as old as its last success."""
     settings = load_settings()
     with _read_only(settings) as conn:
         ts = db.last_poll_ts(conn)
-        ages = attention.source_ages(conn)
+        fresh = attention.source_freshness(conn, settings)
     return Freshness(
         last_poll=iso_utc(ts),
         last_poll_age_minutes=(None if ts is None
                                else round((db.now() - ts) / 60, 1)),
         stale_after_minutes=attention.STALE_MIN,
-        sources=[SourceAge(source=s, age_minutes=m, stale=m > attention.STALE_MIN)
-                 for s, m in sorted(ages.items())])
+        sources=[SourceAge(source=f.source, last_success=iso_utc(f.finished),
+                           age_minutes=f.age_minutes, stale=f.stale)
+                 for f in fresh.values()])
 
 
 # --- find -------------------------------------------------------------------

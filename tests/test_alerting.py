@@ -222,10 +222,10 @@ def test_dispatch_drops_route_none_and_reaches_the_dispatcher(conn):
             sent.extend(notes)
 
     notes = alerting.evaluate(
-        conn, [_item(), _item(key="source:stale", rule="stale-source",
+        conn, [_item(), _item(key="source:stale:librenms", rule="stale-source",
                               category="source")], now=T0)
     alerting.dispatch(notes, Recorder())
-    assert [n.key for n in sent] == ["source:stale"]   # slow-link routes nowhere
+    assert [n.key for n in sent] == ["source:stale:librenms"]   # slow-link routes nowhere
     alerting.dispatch(notes)                           # the no-op default
 
 
@@ -303,7 +303,7 @@ def test_poll_raises_then_clears_into_history(clean_env, tmp_path):
 def test_duplicate_keys_in_one_cycle_raise_once(conn):
     # two links rows differing only by source give one slow-link key; the
     # second must not hit the open-alert index and abort the whole cycle
-    it = _item(key="source:stale", rule="stale-source", category="source")
+    it = _item(key="source:stale:librenms", rule="stale-source", category="source")
     notes = alerting.evaluate(conn, [it, dict(it)], now=T0)
     assert len(_alerts(conn)) == 1
     assert [e[0] for e in _events(conn)].count("raised") == 1

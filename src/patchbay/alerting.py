@@ -53,7 +53,7 @@ from . import db, silences
 from .attention import (CABLE_RETAIN_DAYS, CANARY_CLEAR, CANARY_FLOOR, CANARY_FOR,
                         CANARY_MULTIPLIER, CANARY_WARMUP_H, DEVICE_DOWN_ROLES,
                         DEVICE_STALE_S, DOWN_STATES, EVENT_WINDOW_S,
-                        GATEWAY_LOSS_PCT, attention_items)
+                        GATEWAY_LOSS_PCT, STALE_SOURCE_KEY, attention_items)
 from .silences import describe
 
 # History retention: a quarter covers "has this happened before?", and the
@@ -119,7 +119,8 @@ RULES: dict[str, Rule] = {
                 "handshake (idle) counts as down unless idle_is_down is false."),
     "stale-source": Rule(
         category="source",
-        summary="A data source has not reported for 15 minutes."),
+        summary="A configured data source has had no successful collection "
+                "for 15 minutes, or has never had one. One alert per source."),
     "snapshot-failed": Rule(
         category="source", event=True, params={},
         summary="The daily, a manual, or an alert snapshot failed, or was not "
@@ -158,6 +159,9 @@ _DEFAULT_RULE = Rule(category="")
 # stale): the device alert already says so. A port canary names its one
 # port, so a flood on a box that then dies holds, not clears.
 _INHIBITED_BY_DOWN_DEVICE = {"link-down", "expected-tunnel-missing", "port-canary"}
+
+# The clear detail for the pre-#183 stale-source summary (STALE_SOURCE_KEY)
+_REPLACED = "replaced by one alert per source"
 
 # where record_first_seen kept its timestamps before the alerts table; read
 # once so an upgrade does not reset every item's "for" to new
@@ -587,13 +591,20 @@ def evaluate(conn: sqlite3.Connection, items: list[dict], *,
         # a receiver that heard the raise would be left firing forever. A
         # disabled rule says nothing about the condition, which may still
         # hold, so its clear says why: "rule disabled", not fixed.
+        # The pre-#183 stale-source summary closes once, on the first poll
+        # after the upgrade. Its clear says it was replaced, not fixed: a
+        # source it named that is still stale raises under its own key on
+        # this same poll, and Kuma, which follows state, never sees a gap.
+        retired = key == STALE_SOURCE_KEY
         announced = row["last_notified_at"] is not None
         if not announced:
-            detail = ("rule disabled" if not rule["enabled"]
+            detail = (_REPLACED if retired
+                      else "rule disabled" if not rule["enabled"]
                       else "silenced" if row["state"] == "silenced" else "never active")
             _event(conn, row["id"], now, "cleared", row, detail)
             continue
-        detail = "" if rule["enabled"] else "rule disabled"
+        detail = (_REPLACED if retired
+                  else "" if rule["enabled"] else "rule disabled")
         _event(conn, row["id"], now, "cleared", row, detail or None)
         notes.append(_note("clear", row, row["raised_at"], rule["route"], now, detail))
 
