@@ -451,7 +451,10 @@ writable by the same uid: a custom `PATCHBAY_SNAPSHOT_DIR`, and the off-host
 snapshot share of [step 7](#7-verify-snapshot-delivery). If delivery fails
 with `Permission denied` after an upgrade, `chown` the share to that uid or
 loosen its mode. The startup check covers `/data` and the snapshot
-directory only.
+directory only. It finds a custom `PATCHBAY_SNAPSHOT_DIR` only when the
+container's environment sets it, such as through `environment:` in compose.
+A value set only in `data/.env` isn't checked at startup, so check that
+directory's owner yourself.
 
 The stack publishes Oxidized's REST port on `127.0.0.1:8888` only, for
 debugging from the host. patchbay never needs it (it uses
