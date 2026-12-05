@@ -267,6 +267,21 @@ def test_endpoint_its_switch_learns_elsewhere_is_stale(model):
     assert any("only on other ports" in n for n in r["notes"])
 
 
+def test_a_placement_the_normalizer_withdrew_is_not_stale(model):
+    # the normalizer reads the same rule and withdraws the placement
+    # (#164): afterwards there is no placement to doubt
+    from patchbay import db
+    from patchbay.normalize import normalize
+    conn, settings = model
+    _poll_started(conn, db.now() - 120)
+    _place_nas(conn, "e1/0/8")
+    assert [e["stale"] for e in find.find(conn, settings, NAS_MAC)["endpoints"]] == [True]
+    normalize(conn, declared_links=demo.DECLARED_LINKS)
+    r = find.find(conn, settings, NAS_MAC)
+    assert [(e["device"], e["stale"]) for e in r["endpoints"]] == [(None, None)]
+    assert not any("stale" in n for n in r["notes"])
+
+
 def test_the_elsewhere_rule_needs_a_real_port_of_the_device(model):
     # an AP client's row names its SSID where a port would be; the AP's own
     # bridge table learning the client on its uplink says nothing about it
