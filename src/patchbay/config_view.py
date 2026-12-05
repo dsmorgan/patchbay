@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import difflib
 import sqlite3
+import threading
 import time
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -423,6 +424,8 @@ def forget_ox_names() -> None:
 OX_TEXTS_TTL = 60.0
 OX_TEXTS_MAX = 16
 _ox_texts: dict[tuple[str, str, str], tuple[float, str, int]] = {}
+# sync routes run in a threadpool: two pages may fill or evict at once
+_ox_texts_lock = threading.Lock()
 
 
 def ox_scrubbed_text(settings, client: httpx.Client, node: str,
@@ -431,21 +434,24 @@ def ox_scrubbed_text(settings, client: httpx.Client, node: str,
     through `scrub_config`. Oxidized's own filters miss secret formats the
     scrubber knows, so no Oxidized text reaches a page without it."""
     key = (settings.oxidized_url, node, v["oid"])
-    now = time.monotonic()
-    hit = _ox_texts.get(key)
-    if hit is not None and now - hit[0] < OX_TEXTS_TTL:
+    with _ox_texts_lock:
+        hit = _ox_texts.get(key)
+    if hit is not None and time.monotonic() - hit[0] < OX_TEXTS_TTL:
         return hit[1], hit[2]
+    # fetch and scrub outside the lock: one slow node mustn't stall the rest
     text, redacted = scrub_config(ox_version_text(client, node, v, v["num"]))
-    _ox_texts.pop(key, None)            # re-insert: oldest first, for eviction
-    _ox_texts[key] = (now, text, redacted)
-    while len(_ox_texts) > OX_TEXTS_MAX:
-        del _ox_texts[next(iter(_ox_texts))]
+    with _ox_texts_lock:
+        _ox_texts.pop(key, None)        # re-insert: oldest first, for eviction
+        _ox_texts[key] = (time.monotonic(), text, redacted)
+        while len(_ox_texts) > OX_TEXTS_MAX:
+            del _ox_texts[next(iter(_ox_texts))]
     return text, redacted
 
 
 def forget_ox_texts() -> None:
     """Drop the cached revision texts, so each test starts from none."""
-    _ox_texts.clear()
+    with _ox_texts_lock:
+        _ox_texts.clear()
 
 
 def ox_lists(settings, node: str,
@@ -470,8 +476,9 @@ def oxidized_node(settings, node: str, want: str | None, prev: str | None,
     """/configs/{node} for an Oxidized node: {versions, text, diff_lines,
     redacted, redacted_prev, error, listed}. Text and diffs are scrubbed
     (`redacted` counts the redactions in the version shown, and
-    `redacted_prev` in the one a diff compares it with). Raises UnknownNode when Oxidized doesn't list it: the
-    path segment never reaches their API unvalidated. A node the cached
+    `redacted_prev` in the one a diff compares it with). Raises
+    UnknownNode when Oxidized doesn't list it: the path segment never
+    reaches their API unvalidated. A node the cached
     list names skips the node list; one it doesn't refetches it, so a node
     enrolled a moment ago opens. Any other failure is `error`, with the
     versions read before it; `listed` says whether Oxidized named the node
