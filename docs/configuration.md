@@ -203,7 +203,7 @@ claude mcp add patchbay -e PATCHBAY_DB=/path/to/demo.db -- patchbay mcp
 | `drift` | Where IPAM and the network disagree: live addresses IPAM lacks, documented fixed addresses nothing observes, and hostname or MAC conflicts. Its `external` list leaves out the firewall's own interface addresses and, with OPNsense, addresses on the WAN network, which IPAM doesn't document by design |
 | `routed` | The routed view: each network with its subnets, routers, gateways, and hosts; default routes and their gateways; VPN tunnels; multi-homed hosts; and the hypervisor and AP boxes |
 | `config_changes(device, since_hours)` | Which configs changed, when, and by how many lines, from the history `/configs` shows: the firewall revisions patchbay stores and the Oxidized history. Metadata only, never config text. Covers the last `since_hours` (default 168, up to 8,760), at most 50 changes, newest first; `device` narrows it to one device. Each change names the revision `config_diff` takes. The answer says whether `config_diff` is on, and when it's off, names `PATCHBAY_MCP_CONFIG_DIFFS` |
-| `config_diff(device, revision)` | Only with `PATCHBAY_MCP_CONFIG_DIFFS=on`. One change as a scrubbed unified diff against the revision before it. See [Config diffs](#config-diffs) |
+| `config_diff(device, revision)` | Only with `PATCHBAY_MCP_CONFIG_DIFFS=on`. One change as a scrubbed unified diff against the revision before it. The page `/configs/<device>?v=<revision>` opens the same revision. See [Config diffs](#config-diffs) |
 
 Long lists stop at a limit and the answer sets `truncated`. Counts, such
 as a port's `endpoint_count`, stay exact.

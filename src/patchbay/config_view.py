@@ -189,6 +189,13 @@ def canonical_label(name: str, canon: set[str]) -> str:
     return short if short != name and short.lower() in canon else name
 
 
+def node_page(node: str, oxidized: bool = False) -> str:
+    """A node's /configs page. `oxidized` picks its Oxidized history when
+    patchbay also holds history under the same name: without it, the page
+    opens the history patchbay holds."""
+    return f"/configs/{quote(node, safe='')}" + ("?src=oxidized" if oxidized else "")
+
+
 def utc_str(ts: float | None) -> str | None:
     """Config history renders every timestamp the same way: UTC, labeled.
     Oxidized hands out git dates (UTC) while patchbay-held revisions store
@@ -231,6 +238,7 @@ def held_timeline(conn: sqlite3.Connection,
                 href += f"&prev={v['prev']}"
             href += "#cfg"
             entries.append({"node": device, "label": device,
+                            "page": node_page(device),
                             "oid": v["oid"], "prev": v["prev"],
                             "date": v["date"], "ts": v["ts"],
                             "message": v["message"], "author": v["author"],
@@ -250,7 +258,7 @@ def held_overview(conn: sqlite3.Connection) -> dict:
         latest = conn.execute(
             "SELECT MAX(fetched_at) AS t FROM config_revisions WHERE device = ?",
             (device,)).fetchone()
-        nodes.append({"name": device, "label": device,
+        nodes.append({"name": device, "label": device, "page": node_page(device),
                       "ip": mgmt_ips.get(device),
                       "model": "config.xml", "group": "api", "status": "success",
                       "time": utc_str(latest["t"]) if latest and latest["t"] else None})
@@ -279,24 +287,32 @@ def ox_node_row(n: dict, canon: set[str]) -> dict:
 
 
 def oxidized_overview(settings, canon: set[str],
-                      connect: Callable[..., httpx.Client] = ox_client) -> dict:
+                      connect: Callable[..., httpx.Client] = ox_client,
+                      held: set[str] | frozenset[str] = frozenset()) -> dict:
     """/configs' Oxidized half: {nodes, entries, problems, skipped, error}.
     The timeline reads at most OX_TIMELINE_PER_NODE versions per node
     within OX_TIMELINE_BUDGET: `problems` names the nodes whose history
     failed, and `skipped` the ones left unread when time ran out, the
     same nodes config_changes calls unread. An unreachable Oxidized is a
     state, not a crash: `error` holds the exception, and the nodes read
-    before it stay."""
+    before it stay. A node patchbay also holds history for (`held`) links
+    to its Oxidized history with ?src=oxidized."""
     out: dict = {"nodes": [], "entries": [], "problems": [], "skipped": [],
                  "error": None}
     try:
         with connect(settings) as client:
             raw_nodes = ox_nodes(client)
             for n in raw_nodes:
-                out["nodes"].append(ox_node_row(n, canon))
+                row = ox_node_row(n, canon)
+                row["page"] = node_page(row["name"], row["name"] in held)
+                out["nodes"].append(row)
             entries, problems, skipped = ox_history(client, raw_nodes)
             for e in entries:
                 e["label"] = canonical_label(e["node"], canon)
+                both = e["node"] in held
+                e["page"] = node_page(e["node"], both)
+                if both:
+                    e["href"] = e["href"].replace("#cfg", "&src=oxidized#cfg")
             out["problems"] = [canonical_label(p, canon) for p in problems]
             out["skipped"] = [canonical_label(p, canon) for p in skipped]
             out["entries"] = entries
@@ -364,6 +380,23 @@ def ox_version_row(raw: list[dict], i: int) -> dict:
         "author": _ox_author(v),
         "prev": raw[i + 1].get("oid", "") if i + 1 < len(raw) else None,
     }
+
+
+# how long a stored-history node page waits to learn whether Oxidized also
+# backs the node up: the page itself needs nothing from Oxidized
+OX_LISTS_TIMEOUT = httpx.Timeout(5.0, connect=3.0)
+
+
+def ox_lists(settings, node: str,
+             connect: Callable[..., httpx.Client] = ox_client) -> bool | None:
+    """Whether Oxidized's node list names `node`: True, False, or None when
+    Oxidized gave no answer to tell by."""
+    try:
+        with connect(settings) as client:
+            client.timeout = OX_LISTS_TIMEOUT
+            return node in {n.get("name") for n in ox_nodes(client)}
+    except Exception:
+        return None
 
 
 def oxidized_node(settings, node: str, want: str | None, prev: str | None,
