@@ -305,6 +305,19 @@ def test_dashboard_says_what_it_counted(clean_env, tmp_path, client):
     assert "distinct MAC addresses known to any source" in body
 
 
+def test_dashboard_counts_only_placed_mac_table_rows_as_live(clean_env, tmp_path, client):
+    # a MAC-table row whose placement was withdrawn (#164) keeps its address
+    # until ENDPOINT_TTL but sits on no switch port
+    seed(str(tmp_path / "test.db"))
+    c = sqlite3.connect(tmp_path / "test.db")
+    pdb.upsert_endpoint(c, mac="02:00:00:00:16:60", source="fdb",
+                        device="sw1", interface="1/0/2")
+    pdb.upsert_endpoint(c, mac="02:00:00:00:16:61", source="fdb",
+                        ip="192.0.2.61")
+    c.commit(); c.close()
+    assert "1 live on switch ports" in client.get("/").text
+
+
 def test_first_run_tells_you_what_to_configure(client):
     # An empty DB with no sources is what every new user sees first. A page of
     # zeros with empty headings reads as broken software, and the one useful

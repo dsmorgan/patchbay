@@ -647,8 +647,8 @@ def moved_placements(conn: sqlite3.Connection) -> set[tuple[str, str, str]]:
 
 
 def _withdraw_moved_placements(conn: sqlite3.Connection) -> None:
-    """Clear the port of every endpoint its switch now learns only
-    elsewhere (moved_placements), whatever its source (#164).
+    """Withdraw every placement its switch now learns only elsewhere
+    (moved_placements), whatever the row's source (#164).
 
     Placement rewrites a moved host's row only where the new evidence is
     conclusive. A move onto a port with a cable (LLDP or declared) gives it
@@ -657,14 +657,19 @@ def _withdraw_moved_placements(conn: sqlite3.Connection) -> None:
     `source`, so the old port never aged out and the map kept drawing the
     host, sometimes as an extra cable, where it no longer was.
 
-    The row loses its placement but keeps its address and name. It isn't
-    moved to the cable's far end: a cabled port carries everything behind
-    it, so the far end says which way the host is, not which port it's on.
-    Where a switch beyond does name the port, placement below writes it."""
+    A row that holds an address or a name loses its placement and keeps
+    those. A bare MAC-table row, with neither, has nothing left to say and
+    goes, as it does when a cable claims its port. Neither is moved to the
+    cable's far end: a cabled port carries everything behind it, so the far
+    end says which way the host is, not which port it's on. Where a switch
+    beyond does name the port, placement below writes it."""
+    moved = sorted(moved_placements(conn))
+    conn.executemany(
+        "DELETE FROM endpoints WHERE mac = ? AND device = ? AND interface = ? "
+        "AND source = 'fdb' AND ip IS NULL AND hostname IS NULL", moved)
     conn.executemany(
         "UPDATE endpoints SET device = NULL, interface = NULL "
-        "WHERE mac = ? AND device = ? AND interface = ?",
-        sorted(moved_placements(conn)))
+        "WHERE mac = ? AND device = ? AND interface = ?", moved)
 
 
 def _learned_behind(x: str, macs: set[str], toward_macs: set[str],

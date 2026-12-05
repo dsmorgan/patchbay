@@ -423,8 +423,10 @@ def dashboard(request: Request):
                 per_device[r["dev"]] = per_device.get(r["dev"], 0) + 1
         ep_by_source = {r["source"]: r["n"] for r in conn.execute(
             "SELECT source, COUNT(*) AS n FROM endpoints GROUP BY source")}
+        # a MAC-table row whose placement was withdrawn (#164) is on no port
         ep_live = conn.execute(
-            "SELECT COUNT(*) FROM endpoints WHERE source = 'fdb'").fetchone()[0]
+            "SELECT COUNT(*) FROM endpoints WHERE source = 'fdb' "
+            "AND device IS NOT NULL").fetchone()[0]
         counts = {
             "ports": sum(per_device.values()),
             "endpoints": conn.execute("SELECT COUNT(*) FROM endpoints").fetchone()[0],
