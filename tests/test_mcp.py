@@ -809,6 +809,27 @@ def test_links_slow_only_includes_slow_wired_hosts(mcp_client, demo_db):
                    for e in _call(mcp_client, "links")["links"])
 
 
+def test_links_slow_only_includes_a_host_only_a_mac_table_shows(mcp_client, demo_db):
+    """#170: a wired host learned only from a switch MAC table (no links
+    row, so the slow-link alert never checks it) on a 100M port is an edge
+    the map draws as slow, and slow_only lists it."""
+    _seed(demo_db,
+          ("UPDATE interfaces SET speed_bps = 100000000, oper_status = 'up' "
+           "WHERE name = 'e1/0/9' "
+           "AND device_id = (SELECT id FROM devices WHERE name = 'edge1')", ()),
+          ("INSERT INTO endpoints (mac, ip, hostname, device, interface, source, "
+           "last_seen) VALUES ('02:00:5e:70:00:01', '198.51.100.77', 'tv-den', "
+           "'edge1', 'e1/0/9', 'test', ?)", (db.now(),)))
+    c = sqlite3.connect(demo_db)
+    assert c.execute("SELECT COUNT(*) FROM links WHERE 'e1/0/9' IN "
+                     "(a_interface, b_interface)").fetchone()[0] == 0
+    c.close()
+    out = _call(mcp_client, "links", {"slow_only": True})
+    assert [(e["a_device"], e["a_interface"], e["b_device"], e["evidence"],
+             e["slow"]) for e in out["links"] if e["b_device"] == "tv-den"] == [
+        ("edge1", "e1/0/9", "tv-den", "fdb-host", "slow")]
+
+
 def test_drift_matches_the_drift_page(mcp_client):
     out = _call(mcp_client, "drift")
     assert out["have_ipam"] and not out["truncated"]
