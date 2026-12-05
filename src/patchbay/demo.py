@@ -161,8 +161,10 @@ def seed(conn: sqlite3.Connection, *, rnd: random.Random | None = None) -> str:
     for cidr, vid_, descr in SUBNETS:
         db.upsert_subnet(conn, cidr=cidr, source="phpipam", vlan=vid_, description=descr)
 
-    # firewall interfaces: routed view of VLAN membership (one leg per subnet)
-    for iface, ip in (("vmx0", "100.64.10.2"), ("vmx1", "192.0.2.1"),
+    # firewall interfaces: routed view of VLAN membership (one leg per subnet).
+    # The WAN address keeps its prefix, as OPNsense reports it: IPAM leaves
+    # the carrier's /30 undocumented, and the routed view reads it from here
+    for iface, ip in (("vmx0", "100.64.10.2/30"), ("vmx1", "192.0.2.1"),
                       ("vmx2", "198.51.100.1"), ("vmx3", "203.0.113.1")):
         db.upsert_interface(conn, device_id=ids["fw1"], name=iface, ip=ip,
                             ip6="2001:db8:0:20::1" if iface == "vmx2" else None,

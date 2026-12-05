@@ -204,6 +204,65 @@ def ipam_link(settings, row) -> str | None:
     return None
 
 
+def wan_networks(conn: sqlite3.Connection) -> list[dict]:
+    """The networks the default routes leave on (#171), from the address
+    and prefix on each exit interface: {device, interface, ip, cidr}. IPAM
+    leaves the carrier's network undocumented by design, so the router's
+    own interface config is the only record of it. A host prefix (/32,
+    /128) or a link-local address names no network, and an address
+    stored without its prefix gives none. The routed view draws these
+    subnets on the WAN rail; drift leaves addresses in them off its
+    external list. Discard and reject defaults are skipped, as the routed
+    view skips them."""
+    exits = set()
+    for r in conn.execute(
+            "SELECT device, interface, flags FROM routes WHERE "
+            "destination IN ('0.0.0.0/0', '::/0') AND interface IS NOT NULL"):
+        if not any(f in (r["flags"] or "") for f in ("B", "R")):
+            exits.add((r["device"], r["interface"]))
+    out = []
+    for r in conn.execute(
+            "SELECT d.name AS dev, i.name AS iface, i.ip, i.ip6 FROM interfaces i "
+            "JOIN devices d ON d.id = i.device_id ORDER BY d.name, i.name"):
+        if (r["dev"], r["iface"]) not in exits:
+            continue
+        for addr in (r["ip"], r["ip6"]):
+            if not addr or "/" not in addr:
+                continue
+            try:
+                ifc = ipaddress.ip_interface(addr)
+            except ValueError:
+                continue
+            if (ifc.network.prefixlen == ifc.max_prefixlen
+                    or ifc.ip.is_link_local):
+                continue
+            out.append({"device": r["dev"], "interface": r["iface"],
+                        "ip": str(ifc.ip), "cidr": str(ifc.network)})
+    return out
+
+
+def router_addresses(conn: sqlite3.Connection) -> set[str]:
+    """Every address on a firewall's or router's own interfaces, without
+    its prefix: the WAN address, each VLAN gateway, a tunnel's inner end."""
+    out = set()
+    for r in conn.execute(
+            "SELECT i.ip, i.ip6 FROM interfaces i JOIN devices d "
+            "ON d.id = i.device_id WHERE d.role IN ('firewall', 'router')"):
+        for addr in (r["ip"], r["ip6"]):
+            a = _addr_of(addr)
+            if a is not None:
+                out.add(str(a))
+    return out
+
+
+def _addr_of(value: str | None):
+    """An address from `192.0.2.1` or `192.0.2.1/24`; None when it isn't one."""
+    try:
+        return ipaddress.ip_address((value or "").split("/")[0])
+    except ValueError:
+        return None
+
+
 def drift_report(conn: sqlite3.Connection, settings) -> dict:
     """Shared by /drift and the IPAM check, so "is IPAM in sync?" is one
     query. /drift renders this dict unchanged (plus its own `ages`); the
@@ -241,6 +300,16 @@ def drift_report(conn: sqlite3.Connection, settings) -> dict:
         from .normalize import canonical_name   # normalize imports us
         return canonical_name(h or "")
 
+    # the carrier's network and the routers' own addresses (#171): IPAM
+    # leaves them out by design, so they are neither drift nor external
+    wan_nets = [ipaddress.ip_network(w["cidr"]) for w in wan_networks(conn)]
+    own = router_addresses(conn)
+
+    def wan_side(ip: str) -> bool:
+        a = _addr_of(ip)
+        return a is not None and (str(a) in own or any(
+            a.version == n.version and a in n for n in wan_nets))
+
     undocumented, external, conflicts, in_sync = [], [], [], 0
     for ip in sorted(observed, key=ip_sort_key):
         e, doc = observed[ip], ipam.get(ip)
@@ -253,7 +322,10 @@ def drift_report(conn: sqlite3.Connection, settings) -> dict:
             }
             # outside every documented subnet = WAN-side neighbors (dynamic
             # carrier addresses) — report as info, not as drift
-            (undocumented if entry["subnet"] else external).append(entry)
+            if entry["subnet"]:
+                undocumented.append(entry)
+            elif not wan_side(ip):
+                external.append(entry)
             continue
         clean = True
         ipam_h, live_h = short(doc["hostname"]), short(e["hostname"])

@@ -48,8 +48,8 @@
 {% if external %}
 <details style="margin-top: 1rem">
   <summary class="muted" style="cursor: pointer">
-    {{ external | length }} external addresses seen (outside every documented subnet —
-    WAN-side neighbors, typically the carrier's dynamic addressing; informational only)</summary>
+    {{ external | length }} external addresses seen (outside every documented subnet,
+    leaving out the WAN network and the firewall's own addresses; informational only)</summary>
   <div class="scroll"><table>
     <tr><th>ip</th><th>hostname</th><th>mac</th><th>seen at</th></tr>
     {% for e in external %}

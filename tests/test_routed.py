@@ -183,6 +183,51 @@ def test_wan_rail_from_default_route_exit_vlan(conn):
     assert not by["v1"]["wan"]
 
 
+def _wan_site(c, wan_ip, wan_ip6=None):
+    seed_site(c)
+    vlan(c, 299, "xternal")
+    fw = c.execute("SELECT id FROM devices WHERE name = 'fw1'").fetchone()[0]
+    iface(c, fw, "wan0", ip=wan_ip, ip6=wan_ip6, mac="02:00:00:00:29:01")
+    c.execute("INSERT INTO routes (device, destination, gateway, interface, "
+              "proto, flags, source) VALUES "
+              "('fw1', '0.0.0.0/0', '100.64.0.1', 'wan0', 'ipv4', 'UGS', 'test')")
+    c.execute("INSERT INTO port_vlans (device, interface, vid, tagged, source) "
+              "VALUES ('fw1', 'wan0', 299, 0, 'test')")
+
+
+def test_wan_rail_takes_its_subnet_from_the_exit_interface(conn):
+    """#171: IPAM leaves the carrier's network undocumented, so the WAN
+    rail's subnet comes from the address and prefix on the default route's
+    exit interface. The firewall doesn't route that network, so it claims
+    no leg on it; the carrier's gateway counts as a host there."""
+    _wan_site(conn, "100.64.12.250/20", "2001:db8:ff::1/128")
+    pdb.upsert_endpoint(conn, mac="02:00:00:00:29:02", source="test", ip="100.64.0.1")
+    g = build_routed_graph(conn, _S())
+    by = {r["key"]: r for r in g["rails"]}
+    wan = by["v299"]
+    assert wan["wan"] and wan["subnets"] == ["100.64.0.0/20"]   # no /128 network
+    assert wan["families"] == [4] and "firewall" in wan["evidence"]
+    assert not wan["routed"] and wan["routers"] == [] and wan["gateway"] is None
+    assert "v299" not in g["routers"][0]["rails"]
+    assert wan["host_names"] == ["100.64.0.1"]
+
+
+def test_wan_subnet_needs_a_prefix_and_a_free_network(conn):
+    # an address stored without its prefix names no network
+    _wan_site(conn, "100.64.12.250")
+    by = {r["key"]: r for r in build_routed_graph(conn, _S())["rails"]}
+    assert by["v299"]["subnets"] == []
+
+
+def test_wan_subnet_another_rail_holds_stays_there(conn):
+    _wan_site(conn, "100.64.12.250/20")
+    subnet(conn, "100.64.0.0/16", descr="carrier, documented")
+    g = build_routed_graph(conn, _S())
+    rails = [r for r in g["rails"] if "100.64.0.0/20" in r["subnets"]]
+    assert rails == []
+    assert {r["key"]: r for r in g["rails"]}["v299"]["subnets"] == []
+
+
 def test_wan_rail_falls_back_to_gateway_address(conn):
     # no VLAN membership on the exit interface, but the next hop lives in a
     # known rail's subnet — good enough to name the way out
