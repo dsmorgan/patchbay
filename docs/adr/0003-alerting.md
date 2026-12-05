@@ -542,3 +542,8 @@ no clear can be decided before its raise's record is written. An alert
 open at upgrade has no record; the first poll after the upgrade stores
 today's routing for it, once. A note queued before the upgrade names no
 receivers and is routed as before.
+
+**A disabled transport keeps its queue.** Disabling is a pause, not a
+purge: queued retries stay, and clears for alerts the transport heard
+join them, so re-enabling it leaves no receiver firing. No new raise is
+routed to a disabled transport.

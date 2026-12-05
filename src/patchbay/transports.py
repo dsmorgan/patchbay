@@ -31,7 +31,8 @@ that detail can name a local path or another receiver's reply.
 
 Dispatch runs after the poll transaction commits and holds no write
 transaction while a request is in flight. A failed generic delivery waits
-in an outbox and is retried next cycle; three consecutive failed cycles
+in an outbox and is retried next cycle, kept while its transport is
+disabled; three consecutive failed cycles
 raise a `source` item (attention.py). Every request has a wall-clock
 limit, and the whole cycle has a time budget, so a slow receiver delays
 the poll's exit by a bounded amount and never its data.
@@ -732,7 +733,7 @@ class WebhookDispatcher:
             "SELECT * FROM alert_transports ORDER BY id")}
         mine = [_entry(tid, n) for tid, n in
                 self._routed(notes, transports, default_route(conn))
-                if transports[tid]["kind"] == "generic" and transports[tid]["enabled"]]
+                if transports[tid]["kind"] == "generic"]
         cause = ("another dispatch is still running" if why == "held"
                  else "the database is busy")
         self.lines.append(f"[warn] notify: {cause}; "
@@ -824,7 +825,14 @@ class WebhookDispatcher:
             for tid, t in transports.items():
                 mine = queued.get(tid, [])
                 if not t["enabled"]:
-                    continue   # a disabled transport neither sends nor queues
+                    # a disabled transport sends nothing but keeps its queue
+                    # (#184): its retries, and the clears of alerts it heard
+                    # about. The Router routes no new raise to it, a queued
+                    # raise drops once its alert clears, and OUTBOX_MAX caps
+                    # the rest, so re-enabling it leaves no receiver firing.
+                    if t["kind"] == "generic":
+                        new_outbox += [_entry(tid, n) for n in mine]
+                    continue
                 if spent():
                     self.lines.append(f"[warn] notify {t['name']}: deferred, "
                                       f"the cycle's time budget is spent")

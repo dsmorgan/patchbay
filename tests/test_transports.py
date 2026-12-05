@@ -1420,3 +1420,49 @@ def test_a_note_queued_before_the_record_is_routed_by_its_route(dbp):
     assert [e for e, _ in _bodies(rec)] == ["raise"]
 
 
+def test_a_disabled_transport_keeps_its_queue_until_reenabled(dbp):
+    tid = _add(dbp, "hook", "generic", HOOK)
+    item = _item("device:sw1", rule="device-down", category="device", severity="crit")
+    _poll(dbp, [item], T0, Recorder())               # raise delivered
+    _poll(dbp, [], T0 + 300, Recorder(status=500))   # clear fails, queued
+    c = _c(dbp)
+    c.execute("UPDATE alert_transports SET enabled = 0")
+    c.commit()
+    c.close()
+    off = Recorder()
+    _poll(dbp, [], T0 + 600, off)
+    assert off.seen == []
+    c = _c(dbp)
+    assert [e["note"]["kind"] for e in json.loads(pdb.get_state(
+        c, transports.OUTBOX_KEY))] == ["clear"]
+    c.execute("UPDATE alert_transports SET enabled = 1")
+    c.commit()
+    c.close()
+    rec = Recorder()
+    _poll(dbp, [], T0 + 900, rec)
+    assert [e for e, _ in _bodies(rec)] == ["clear"]
+    assert tid == 1
+
+
+def test_a_disabled_transport_gets_the_clear_of_a_raise_it_heard(dbp):
+    """Disabled between the raise and the clear: the clear waits for it,
+    and a raise decided while it is off is never queued for it."""
+    _add(dbp, "hook", "generic", HOOK)
+    rec = Recorder()
+    _poll(dbp, [_item("source:a")], T0, rec)
+    c = _c(dbp)
+    c.execute("UPDATE alert_transports SET enabled = 0")
+    c.commit()
+    c.close()
+    _poll(dbp, [_item("source:b")], T0 + 300, rec)   # a clears, b raises
+    c = _c(dbp)
+    queued = json.loads(pdb.get_state(c, transports.OUTBOX_KEY))
+    assert [(e["note"]["kind"], e["note"]["key"]) for e in queued] == [("clear", "source:a")]
+    c.execute("UPDATE alert_transports SET enabled = 1")
+    c.commit()
+    c.close()
+    _poll(dbp, [_item("source:b")], T0 + 600, rec)
+    assert [(json.loads(r.content)["event"], json.loads(r.content)["key"])
+            for r in rec.seen] == [("raise", "source:a"), ("clear", "source:a")]
+
+
