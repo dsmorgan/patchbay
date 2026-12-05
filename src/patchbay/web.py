@@ -720,6 +720,8 @@ def transport_delete(tid: int):
         # so the next transport could take this id: its queued retries go
         # now, in the same transaction, or that transport would inherit them
         transports.drop_outbox(conn, tid)
+        # ...nor be sent the clears of alerts this one heard about (#184)
+        transports.forget_receiver(conn, tid)
         conn.commit()
     finally:
         conn.close()

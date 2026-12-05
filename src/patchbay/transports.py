@@ -19,6 +19,8 @@ one per rule in this format:
 
 The default route is stored in app_state; until a site sets one it is "the
 first transport, warn and above", so configuring one transport is enough.
+A route decides who hears a raise, escalate, remind, or event; a clear
+goes to every transport the alert's notes went to (`Router`, #184).
 
 A transport URL is a credential (Kuma's push token is in its path). It is
 stored in the database, masked on every page, and never written to a log
@@ -135,6 +137,31 @@ def resolve(raw: str | None, default: Route | None) -> Route | None:
 def meets(severity: str | None, route: Route) -> bool:
     # an unknown severity counts as warn, the engine's everyday level
     return _RANK.get(severity or "", 1) >= _RANK[route.min_severity]
+
+
+class Router:
+    """Which transports a note goes to: its route resolved against the
+    default, if the transport is enabled and the severity meets the route.
+    The engine asks when it decides the note and records the answer on the
+    alert, so the clear reaches exactly the transports its raise, escalate,
+    and reminds went to, whatever the route or severity says by then
+    (#184). The dispatcher asks only for a note that names none."""
+
+    def __init__(self, transports: dict[int, dict], default: Route | None):
+        self.enabled = {tid for tid, t in transports.items() if t["enabled"]}
+        self.default = default
+
+    @classmethod
+    def load(cls, conn: sqlite3.Connection) -> "Router":
+        return cls({r["id"]: {"enabled": r["enabled"]} for r in conn.execute(
+            "SELECT id, enabled FROM alert_transports")}, default_route(conn))
+
+    def __call__(self, key: str, raw: str | None, severity: str | None) -> tuple[int, ...]:
+        route = resolve(raw, self.default)
+        if (route is None or route.transport_id not in self.enabled
+                or not meets(severity, route)):
+            return ()
+        return (route.transport_id,)
 
 
 def rule_routes(conn: sqlite3.Connection) -> dict[str, str | None]:
@@ -421,14 +448,35 @@ def drop_outbox(conn: sqlite3.Connection, tid: int) -> None:
     db.set_state(conn, OUTBOX_KEY, json.dumps(kept))
 
 
+def forget_receiver(conn: sqlite3.Connection, tid: int) -> None:
+    """Strike a deleted transport from the open alerts' receivers, so a
+    transport that later takes its id is not sent their clears. The
+    caller commits."""
+    for r in conn.execute("SELECT id, receivers FROM alerts "
+                          "WHERE state != 'cleared' AND receivers IS NOT NULL").fetchall():
+        heard = alerting.receivers_of(r["receivers"])
+        if heard is not None and tid in heard:
+            conn.execute("UPDATE alerts SET receivers = ? WHERE id = ?",
+                         (json.dumps(sorted(heard - {tid})), r["id"]))
+
+
 def _note_dict(n: alerting.Notification) -> dict:
-    return dataclasses.asdict(n)
+    d = dataclasses.asdict(n)
+    if d.get("to") is not None:
+        d["to"] = list(d["to"])   # as JSON stores it, so stored entries compare equal
+    return d
 
 
 def _note_from(d: dict) -> alerting.Notification | None:
     names = {f.name for f in dataclasses.fields(alerting.Notification)}
+    fields = {k: v for k, v in d.items() if k in names}
+    # receivers the engine named (#184); a note queued before then, or a
+    # damaged list, names none and is routed by its route instead
+    to = fields.get("to")
+    fields["to"] = (tuple(to) if isinstance(to, list) and all(
+        isinstance(t, int) and not isinstance(t, bool) for t in to) else None)
     try:
-        return alerting.Notification(**{k: v for k, v in d.items() if k in names})
+        return alerting.Notification(**fields)
     except TypeError:
         return None
 
@@ -665,12 +713,13 @@ class WebhookDispatcher:
 
     @staticmethod
     def _routed(notes, transports, default) -> list[tuple[int, alerting.Notification]]:
-        """This cycle's notes, each with the transport its route names."""
+        """This cycle's notes, each with every transport it goes to: the
+        receivers the engine named, else the one its route names now."""
+        router = Router(transports, default)
         out = []
         for n in notes:
-            route = resolve(n.route, default)
-            if route and route.transport_id in transports and meets(n.severity, route):
-                out.append((route.transport_id, n))
+            tids = n.to if n.to is not None else router(n.key, n.route, n.severity)
+            out += [(tid, n) for tid in tids if tid in transports]
         return out
 
     def _defer(self, conn: sqlite3.Connection, notes: list[alerting.Notification],

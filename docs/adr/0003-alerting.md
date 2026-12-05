@@ -522,3 +522,23 @@ upgrade notes tell operators to import right after upgrading. Stage 2 shipped
 as written: entries no longer silence
 anything, so the legacy row and its drop-out rule are gone, and the import
 stays available on /ops while the variable is set.
+
+## Amendment (2026-12-05): who hears a clear, issue #184
+
+**A clear goes to the receivers that heard the alert.** Routing a clear
+like a raise, by the alert's severity and the rule's route at clear time,
+broke the promise that a receiver is never left firing: a gateway that
+went from down (crit) to lossy (warn) cleared below a crit-only route, and
+a route changed mid-alert sent the raise to one transport and the clear to
+another. The engine now resolves each note's transports when it decides
+the note, and records the union on the alert (`alerts.receivers`). The
+clear goes to exactly that set, with no severity check, even if the rule
+now routes nowhere. Kuma is unchanged: it follows the current route,
+because it is pushed state, not events.
+
+Deciding receivers in the engine, in the poll transaction, rather than in
+the dispatcher after commit, keeps the record and the clear in one place:
+no clear can be decided before its raise's record is written. An alert
+open at upgrade has no record; the first poll after the upgrade stores
+today's routing for it, once. A note queued before the upgrade names no
+receivers and is routed as before.

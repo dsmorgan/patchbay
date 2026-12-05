@@ -253,7 +253,7 @@ to edit it. Two presets ship:
 
 | Preset | What patchbay sends | Use it for |
 |---|---|---|
-| `kuma` | `GET` to an Uptime Kuma push URL every poll: `status=down` while any active alert routed to it meets the route's minimum severity, `status=up` otherwise | Paging. Kuma owns the notification providers (email, chat, phone push), and the monitor also goes down if the poller stops running. |
+| `kuma` | `GET` to an Uptime Kuma push URL every poll: `status=down` while any active alert routed to it meets the route's minimum severity, `status=up` otherwise. | Paging. Kuma owns the notification providers (email, chat, phone push), and the monitor also goes down if the poller stops running. |
 | `generic` | A JSON `POST` when an alert raises, reminds, or clears, and for each one-shot event | n8n, Home Assistant, or a script of your own |
 
 A *route* is a transport plus a minimum severity. The first transport you
@@ -261,6 +261,11 @@ add becomes the default route for warnings and above, so one transport is
 enough to start. You can pick another default or route an individual rule
 elsewhere under **Routes** on the same tab. `slow-link` routes nowhere by
 default: it stays on the attention list without paging anyone.
+
+A route decides who hears an alert when it raises, escalates, or reminds.
+The clear goes to every transport that got one of those, whatever the
+alert's severity or the rule's route is by then, so a receiver never stays
+firing after you change a route.
 
 A transport URL is a credential: Kuma's push token is part of the path.
 patchbay stores the URL in its database, shows only the scheme and host
