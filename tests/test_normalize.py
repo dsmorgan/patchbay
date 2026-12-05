@@ -338,6 +338,33 @@ def test_hint_port_is_not_copied_onto_another_devices_row(conn):
     assert links(conn) == [("nas1", "?", "sw1", "1/0/1", "lldp")]
 
 
+def test_discovered_link_end_resolves_by_canonical_name(conn):
+    # LLDP can name a neighbor in a spelling no device row ever had, so no
+    # alias exists for it; the end still resolves to the device (#181)
+    dev(conn, "sw1", "librenms", last_seen=NOW, role="switch")
+    dev(conn, "rtr1", "librenms", last_seen=NOW, role="router")
+    pdb.upsert_link(conn, a_device="rtr1", a_interface="ge0",
+                    b_device="SW1.example.net", b_interface="1/0/1", source="lldp")
+    normalize(conn)
+    assert links(conn) == [("rtr1", "ge0", "sw1", "1/0/1", "lldp")]
+
+
+def test_link_ends_by_address_or_version_stay_whole(conn):
+    # canonical_name keeps an IP and "ubuntu-22.04" whole, so neither end
+    # is folded onto a device named after its first label
+    dev(conn, "sw1", "librenms", last_seen=NOW, role="switch")
+    dev(conn, "192", "librenms", last_seen=NOW, role="server")
+    dev(conn, "ubuntu-22", "vsphere", last_seen=NOW, role="vm")
+    pdb.upsert_link(conn, a_device="sw1", a_interface="1/0/1",
+                    b_device="192.0.2.21", b_interface="eth0", source="lldp")
+    pdb.upsert_link(conn, a_device="sw1", a_interface="1/0/2",
+                    b_device="ubuntu-22.04", b_interface="eth0", source="lldp")
+    normalize(conn)
+    ends = {b for _, _, b, _, _ in links(conn)} | {a for a, _, _, _, _ in links(conn)}
+    assert {"192.0.2.21", "ubuntu-22.04"} <= ends
+    assert not {"192", "ubuntu-22"} & ends
+
+
 def test_declared_unmanaged_survives_real_link_on_port(conn):
     # an operator-DECLARED unmanaged switch is authoritative — a real link on
     # the port must not retire it
