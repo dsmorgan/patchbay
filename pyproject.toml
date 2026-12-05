@@ -22,6 +22,10 @@ dev = ["pytest>=9.2.0"]
 testpaths = ["tests"]
 pythonpath = ["."]
 filterwarnings = ["ignore::DeprecationWarning"]
+# a test still running after this many seconds dumps every thread's stack,
+# so a hang shows where it's stuck; the slowest test takes about 6 s.
+# It only reports: CI's job timeout is what stops the run
+faulthandler_timeout = 120
 
 [project.scripts]
 patchbay = "patchbay.cli:main"
