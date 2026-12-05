@@ -924,6 +924,34 @@ def test_drift_breaks_a_sighting_tie_by_hostname(clean_env, demo_db):
     assert (e["hostname"], e["mac"]) == ("cam-porch", "02:00:5e:85:00:03")
 
 
+def test_drift_counts_an_up_devices_addresses_as_observed(mcp_client, demo_db):
+    """#185: no ARP table lists the firewall's own addresses, and a
+    switch's management address may be in none, yet the device reporting
+    in holds them. fw1's management and interface addresses and hyp1's
+    vmk addresses are live, not unseen; a stale or down device's are."""
+    _seed(demo_db,
+          ("INSERT INTO ipam_addresses (ip, hostname, state) VALUES "
+           "('203.0.113.1', 'gw-iot', 'used'), "
+           "('2001:DB8:0:103::10', 'hyp1-iscsi', 'used')", ()))
+    out = _call(mcp_client, "drift")
+    unseen = {a["ip"] for a in out["unseen"]}
+    assert not unseen & {"192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.10",
+                         "192.0.2.11", "203.0.113.1", "2001:DB8:0:103::10"}
+    assert "192.0.2.45" in unseen                     # the demo's retired gear
+    page = html.unescape(mcp_client.get("/drift").text)
+    assert ">192.0.2.1</" not in page and ">192.0.2.45</" in page
+    in_sync = out["in_sync"]
+    # hyp1 stops reporting and hyp2 goes down: their addresses are quiet
+    _seed(demo_db,
+          ("UPDATE devices SET last_seen = ? WHERE name = 'hyp1'",
+           (db.now() - 3 * 3600,)),
+          ("UPDATE devices SET status = 'down' WHERE name = 'hyp2'", ()))
+    out = _call(mcp_client, "drift")
+    unseen = {a["ip"] for a in out["unseen"]}
+    assert {"192.0.2.10", "2001:DB8:0:103::10", "192.0.2.11"} <= unseen
+    assert out["in_sync"] == in_sync - 3
+
+
 def test_drift_caps_each_list(mcp_client, demo_db):
     _seed(demo_db, *[(
         "INSERT INTO endpoints (mac, ip, hostname, source, last_seen) "

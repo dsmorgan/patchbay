@@ -773,7 +773,8 @@ class DriftCounts(BaseModel):
 class Drift(BaseModel):
     have_ipam: bool = Field(description="False until an IPAM poll stored "
                             "addresses; every list is then empty")
-    in_sync: int = Field(description="Live addresses whose IPAM record agrees")
+    in_sync: int = Field(description="Live addresses whose IPAM record "
+                         "agrees, including addresses an up device holds")
     counts: DriftCounts = Field(description="Each list's full length")
     conflicts: list[Conflict] = Field(
         description="IPAM and the network disagree about an address's "
@@ -786,8 +787,9 @@ class Drift(BaseModel):
                     "and, with OPNsense, the network the default route "
                     "leaves on, such as the carrier's gateway")
     unseen: list[Unseen] = Field(
-        description="Fixed addresses IPAM documents that no source observes: "
-                    "gear that is gone, or powered off")
+        description="Fixed addresses IPAM documents that no source observes "
+                    "and no up device holds as its management or interface "
+                    "address: gear that is gone, or powered off")
     dhcp_quiet: int = Field(description="Quiet DHCP-pool records, left out "
                             "because pool churn isn't drift")
     truncated: bool = Field(description=f"A list stopped at {find_mod.FIND_LIMIT} entries")

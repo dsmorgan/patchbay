@@ -390,6 +390,28 @@ def router_addresses(conn: sqlite3.Connection) -> set[str]:
     return out
 
 
+def device_addresses(conn: sqlite3.Connection) -> set[str]:
+    """Every address an up device holds, without its prefix: its
+    management address and its interfaces' addresses. A device counts
+    while its collector reported it within DEVICE_STALE_S and its status
+    isn't a down state, the rail's rule."""
+    cutoff = db.now() - DEVICE_STALE_S
+    out = set()
+    rows = conn.execute(
+        "SELECT d.mgmt_ip AS ip, NULL AS ip6, d.status, d.last_seen FROM devices d "
+        "UNION ALL SELECT i.ip, i.ip6, d.status, d.last_seen FROM interfaces i "
+        "JOIN devices d ON d.id = i.device_id")
+    for r in rows:
+        if ((r["last_seen"] or 0) < cutoff
+                or (r["status"] or "").lower() in DOWN_STATES):
+            continue
+        for addr in (r["ip"], r["ip6"]):
+            a = _addr_of(addr)
+            if a is not None:
+                out.add(str(a))
+    return out
+
+
 def _addr_of(value: str | None):
     """An address from `192.0.2.1`, `192.0.2.1/24`, or `fe80::1%em0`;
     None when it isn't one."""
@@ -433,6 +455,10 @@ def drift_report(conn: sqlite3.Connection, settings) -> dict:
             "SELECT * FROM endpoints WHERE ip IS NOT NULL ORDER BY "
             "last_seen DESC, COALESCE(hostname, '') = '', id"):
         observed.setdefault(r["ip"], r)
+    # addresses an up device holds itself (#185): its management address
+    # and its interfaces'. A firewall never sees its own addresses in ARP,
+    # so without these a documented gateway address always reads unseen.
+    held = device_addresses(conn)
 
     def short(h: str | None) -> str:
         from .normalize import canonical_name   # normalize imports us
@@ -485,6 +511,11 @@ def drift_report(conn: sqlite3.Connection, settings) -> dict:
     unseen, n_dhcp_quiet = [], 0
     for ip in sorted(ipam, key=ip_sort_key):
         if ip in observed:
+            continue
+        a = _addr_of(ip)
+        if a is not None and str(a) in held:
+            # live, and nothing on the network contradicts IPAM's record
+            in_sync += 1
             continue
         if (ipam[ip]["state"] or "") == "dhcp":
             n_dhcp_quiet += 1
