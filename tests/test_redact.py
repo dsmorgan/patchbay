@@ -91,7 +91,7 @@ def test_strip_stamps():
 # REDACTION_VERSION -> fingerprint of the rules it names. A rule change that
 # moves the fingerprint must bump REDACTION_VERSION (so db.init re-redacts
 # stored history) and add the new pair here.
-RULE_FINGERPRINTS = {2: "b05e56ab5e2a5d35"}
+RULE_FINGERPRINTS = {2: "b05e56ab5e2a5d35", 3: "4525b30eb1380290"}
 
 
 def _code(fn) -> str:
@@ -151,19 +151,37 @@ def test_pfsense_notification_tokens_under_api_are_redacted():
     assert "<chatid>12345</chatid>" in out and "<alarm>none</alarm>" in out
 
 
-@pytest.mark.parametrize("text", [
-    "<a><![CDATA[" * 20000,                    # unclosed CDATA openers
-    "<a><!--" * 30000,                         # unclosed comment openers
-    ("<a>" + "x" * 50 + "<![CDATA[") * 10000,
-    "<a><![CDATA[x" * 20000 + "]]></a>",       # one far closer
+@pytest.mark.parametrize("tag", [
+    "api", "dns_example_api", "API-Key", "api_user", "my-api",
+    "oinkcode", "oinkmastercode", "etprocode",
 ])
-def test_redact_xml_stays_linear_on_unclosed_openers(text):
+def test_redact_xml_redacts_api_segments_and_rule_codes(tag):
+    """`api` counts as a whole segment of a name, so a plugin's
+    `<provider_api>` key is redacted; a short hex key passes the blob
+    rule, so the name must catch it."""
+    xml = f"<{tag}>0123456789abcdef0123456789abcdef</{tag}>"
+    out, n = redact_xml(xml, KEY)
+    assert "0123456789abcdef" not in out and n == 1, out
+
+
+@pytest.mark.parametrize("tag", ["apinger", "rapid", "capital", "apiary", "webapi"])
+def test_redact_xml_leaves_api_inside_a_word_alone(tag):
+    xml = f"<{tag}>on</{tag}>"
+    assert redact_xml(xml, KEY) == (xml, 0)
+
+
+@pytest.mark.parametrize("make, k", [
+    (lambda k: "<a><![CDATA[" * k, 5000),               # unclosed CDATA openers
+    (lambda k: "<a><!--" * k, 7500),                    # unclosed comment openers
+    (lambda k: ("<a>" + "x" * 50 + "<![CDATA[") * k, 2500),
+    (lambda k: "<a><![CDATA[x" * k + "]]></a>", 5000),  # one far closer
+    (lambda k: "<a " * k, 2500),                        # unclosed attribute runs
+    (lambda k: '<a b="c" ' * k, 1500),
+], ids=["cdata", "comment", "text-cdata", "far-closer", "attrs", "attr-values"])
+def test_redact_xml_stays_linear_on_unclosed_openers(assert_linear, make, k):
     """Each unclosed opener used to rescan to the end of the text: 20,000
     of them took close to a minute."""
-    import time
-    t = time.perf_counter()
-    redact_xml(text, KEY)
-    assert time.perf_counter() - t < 1.0
+    assert_linear(lambda text: redact_xml(text, KEY), make, k)
 
 
 def test_hide_userinfo_stays_linear():

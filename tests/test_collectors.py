@@ -2099,6 +2099,30 @@ def test_init_reredacts_stored_revisions_once(conn):
         == "<Key>FAKE-later</Key>"
 
 
+def test_init_reredacts_history_stored_under_the_previous_rules(conn):
+    """A database recorded at version 2 holds keyed stamps and secrets the
+    version 2 rules missed. db.init redacts those under the current rules,
+    leaves the keyed stamps as they are (rekeying twice would make every
+    secret look rotated next poll), and the next poll of the same config
+    adds no revision."""
+    from patchbay import redact
+    from patchbay.collectors.opnsense import save_config_revision
+    raw = ("<opnsense><Key>FAKE-psk</Key>"
+           "<dns_example_api>0123456789abcdef0123456789abcdef</dns_example_api>"
+           "</opnsense>")
+    save_config_revision(conn, "fw1", raw)
+    stamped = redact.stamp("FAKE-psk", pdb.redaction_key(conn))
+    v2 = f"<opnsense><Key>{stamped}</Key>" + raw[len("<opnsense><Key>FAKE-psk</Key>"):]
+    conn.execute("UPDATE config_revisions SET text = ?, sha = 'v2'", (v2,))
+    pdb.set_state(conn, pdb.REDACTION_STATE, "2")
+
+    pdb.init(conn)
+    text = conn.execute("SELECT text FROM config_revisions").fetchone()[0]
+    assert "0123456789abcdef" not in text and f"<Key>{stamped}</Key>" in text
+    assert pdb.get_state(conn, pdb.REDACTION_STATE) == str(redact.REDACTION_VERSION)
+    assert save_config_revision(conn, "fw1", raw) is False
+
+
 def test_reredacted_history_matches_the_next_poll(conn):
     """The re-redacted latest revision must equal what the next poll of the
     same config stores, or every upgrade would add a spurious revision; and

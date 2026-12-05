@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import time
 
 import pytest
 
@@ -21,6 +22,34 @@ def conn():
     pdb.init(c)
     yield c
     c.close()
+
+
+@pytest.fixture()
+def assert_linear():
+    """check(fn, make, k): fail when fn(make(4 * k)) takes much more than 4
+    times fn(make(k)). A budget relative to the same call on a quarter of
+    the input holds on a loaded machine, where an absolute one doesn't: a
+    linear scan grows about 4 times, a quadratic one 16. The best of three
+    runs filters scheduling noise, and the small floor covers calls too
+    fast to time. Size k so the small input of a quadratic scan takes a
+    few hundredths of a second at least, or the floor hides it."""
+    def best(fn, text, runs: int = 3, under: float | None = None) -> float:
+        times = []
+        for _ in range(runs):
+            t = time.perf_counter()
+            fn(text)
+            times.append(time.perf_counter() - t)
+            if under is not None and times[-1] < under:
+                break               # within budget: no need to run again
+        return min(times)
+
+    def check(fn, make, k: int) -> None:
+        small = best(fn, make(k))
+        budget = 8 * small + 0.05
+        big = best(fn, make(4 * k), under=budget)
+        assert big < budget, (
+            f"{big:.3f}s at 4x the input against {small:.3f}s: not linear")
+    return check
 
 
 @pytest.fixture(autouse=True)
