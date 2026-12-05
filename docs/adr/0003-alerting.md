@@ -560,5 +560,6 @@ Two rows of the v1 catalog describe behavior the code doesn't have.
 **Stale source** has no `minutes` parameter: its window is fixed at 15
 minutes, the same as the top bar's. **Gateway degraded** fires critical
 only when the firewall reports a gateway `down` or `offline`. Any other
-status, such as unknown or pending, raises nothing; the loss threshold
-and the stale-source rule cover a gateway with no data.
+status, such as unknown or pending, raises no critical alert. It can
+still warn when loss exceeds the threshold, and the stale-source rule
+covers a gateway that stops reporting.
