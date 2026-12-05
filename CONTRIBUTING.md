@@ -29,7 +29,8 @@ This usually means one of three things:
    OS-to-role mapping, an Oxidized config-dialect parser. These are small PRs
    and very welcome.
 3. **An IPAM or NMS integration.** Deep links and graph proxying follow the
-   patterns in `web.py` (`_ipam_link`, `/graph`). Keep tokens server-side.
+   patterns in `attention.ipam_link` and the `/graph` route in `web.py`. Keep
+   tokens server-side.
 
 ## Development
 
