@@ -1152,11 +1152,36 @@ def _drop_superseded_inference(conn: sqlite3.Connection) -> None:
                     (r["b_device"], r["b_interface"]) in stronger):
                 conn.execute("DELETE FROM links WHERE id=?", (r["id"],))
 
+    def keep_hint_port(stronger_sources: tuple[str, ...]) -> None:
+        """A hypervisor hint names the pnic ("esx1:vmnic0 <-> sw1:1/0/1").
+        A stronger row for the same switch port may not know it: LLDP
+        from a host whose port id is a MAC arrives as "esx1:?". The hint
+        is about to be dropped, so hand its pnic to that row's "?" end
+        first; otherwise the cable loses its host-side port."""
+        marks = ",".join("?" * len(stronger_sources))
+        for h in conn.execute(
+                "SELECT * FROM links WHERE source = 'vsphere-hint'").fetchall():
+            for near, far in (("a", "b"), ("b", "a")):
+                port = (h[f"{near}_device"], h[f"{near}_interface"])
+                host, pnic = h[f"{far}_device"], h[f"{far}_interface"]
+                if "?" in (port[1], pnic):
+                    continue
+                for col_dev, col_if, oth_dev, oth_if in (
+                        ("a_device", "a_interface", "b_device", "b_interface"),
+                        ("b_device", "b_interface", "a_device", "a_interface")):
+                    for r in conn.execute(
+                            f"SELECT id FROM links WHERE source IN ({marks}) "
+                            f"AND {col_dev} = ? AND {col_if} = ? "
+                            f"AND {oth_dev} = ? AND {oth_if} = '?'",
+                            (*stronger_sources, *port, host)).fetchall():
+                        _rewrite_link_field(conn, r["id"], oth_if, pnic)
+
     # 'unifi' is the controller relaying its own LLDP discovery — stronger
     # than a hypervisor's intermittent CDP hint, weaker than the device-level
     # protocol (when LibreNMS hears the same cable over LLDP, one cable wins)
     drop_where("unifi", port_set(("lldp",)))
 
+    keep_hint_port(("lldp", "unifi"))
     drop_where("vsphere-hint", port_set(("lldp", "unifi")))
     drop_where("fdb-uplink", port_set(("lldp", "unifi", "vsphere-hint", "declared")))
 

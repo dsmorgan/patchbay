@@ -305,6 +305,39 @@ def test_inferred_switch_retired_when_port_gains_real_link(conn):
     assert ("core1", "1/0/3", "vmhost1", "vmnic6", "vsphere-hint") in links(conn)
 
 
+def test_lldp_with_unknown_host_port_keeps_the_hints_pnic(conn):
+    # a hypervisor whose LLDP port id is a MAC reaches the switch's row as
+    # "?"; the hint for the same switch port names the pnic. LLDP wins the
+    # port, but the pnic must survive on the LLDP row, not vanish with the
+    # hint (#181)
+    dev(conn, "sw1", "librenms", last_seen=NOW, role="switch")
+    hid = dev(conn, "esx1", "vsphere", last_seen=NOW, role="hypervisor")
+    for nic in ("vmnic0", "vmnic1"):     # two pnics: no single-port fill
+        pdb.upsert_interface(conn, device_id=hid, name=nic)
+    pdb.upsert_link(conn, a_device="sw1", a_interface="1/0/1",
+                    b_device="esx1", b_interface="?", source="lldp")
+    pdb.upsert_link(conn, a_device="esx1", a_interface="vmnic1",
+                    b_device="sw1", b_interface="1/0/1", source="vsphere-hint")
+    normalize(conn)
+    assert links(conn) == [("esx1", "vmnic1", "sw1", "1/0/1", "lldp")]
+
+
+def test_hint_port_is_not_copied_onto_another_devices_row(conn):
+    # the LLDP row's "?" end is a different device: the hint is still
+    # superseded, but its pnic says nothing about that device's port
+    dev(conn, "sw1", "librenms", last_seen=NOW, role="switch")
+    dev(conn, "nas1", "librenms", last_seen=NOW, role="server")
+    hid = dev(conn, "esx1", "vsphere", last_seen=NOW, role="hypervisor")
+    for nic in ("vmnic0", "vmnic1"):
+        pdb.upsert_interface(conn, device_id=hid, name=nic)
+    pdb.upsert_link(conn, a_device="sw1", a_interface="1/0/1",
+                    b_device="nas1", b_interface="?", source="lldp")
+    pdb.upsert_link(conn, a_device="esx1", a_interface="vmnic1",
+                    b_device="sw1", b_interface="1/0/1", source="vsphere-hint")
+    normalize(conn)
+    assert links(conn) == [("nas1", "?", "sw1", "1/0/1", "lldp")]
+
+
 def test_declared_unmanaged_survives_real_link_on_port(conn):
     # an operator-DECLARED unmanaged switch is authoritative — a real link on
     # the port must not retire it
