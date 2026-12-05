@@ -180,6 +180,67 @@ def test_the_pre_183_summary_alert_clears_once_as_replaced(conn, sources):
     assert _notes(conn, t0 + 600) == []
 
 
+def _open_legacy_summary(conn, at):
+    """The aggregate alert an older version left open and announced."""
+    conn.execute(
+        "INSERT INTO alerts (key, rule, category, severity, state, polls, raised_at, "
+        "active_at, last_notified_at, text, href) VALUES ('source:stale', "
+        "'stale-source', 'source', 'warn', 'active', 3, ?, ?, ?, "
+        "'stale source: vsphere (50 min)', '/ops')", (at, at, at))
+
+
+def test_the_pre_183_summary_stays_open_until_its_replacement_is_active(
+        conn, sources):
+    # with `for` 3 the per-source alert is pending for two polls; the old
+    # one holds Kuma down meanwhile and clears on the poll the new one raises
+    sources(_Source("librenms"), _Source("vsphere"))
+    conn.execute("INSERT INTO alert_rules (name, params) VALUES "
+                 "('stale-source', '{\"for\": 3}')")
+    t0 = db.now()
+    _succeeded(conn, "vsphere", t0 - 3600)
+    _open_legacy_summary(conn, t0 - 900)
+    for i in range(2):
+        _succeeded(conn, "librenms", t0 + i * 300 - 60)
+        assert _notes(conn, t0 + i * 300) == []
+        assert {r[0] for r in conn.execute(
+            "SELECT key FROM alerts WHERE state = 'active'")} == {"source:stale"}
+    _succeeded(conn, "librenms", t0 + 540)
+    assert _notes(conn, t0 + 600) == [("raise", "source:stale:vsphere"),
+                                      ("clear", "source:stale")]
+
+
+def test_the_pre_183_summary_clears_once_when_nothing_is_stale(conn, sources):
+    sources(_Source("librenms"))
+    t0 = db.now()
+    _succeeded(conn, "librenms", t0 - 60)
+    _open_legacy_summary(conn, t0 - 900)
+    assert _notes(conn, t0) == [("clear", "source:stale")]
+    assert _notes(conn, t0 + 300) == []
+
+
+def test_a_process_configuring_nothing_lists_what_the_poll_configured(
+        conn, sources):
+    # `patchbay mcp` with only PATCHBAY_DB: the poller's list, a source
+    # that never succeeded included and a removed one left out
+    sources(_Source("librenms", configured=False))
+    now = db.now()
+    _succeeded(conn, "librenms", now - 60)
+    _succeeded(conn, "phpipam", now - 9 * DAY)      # removed since
+    db.save_configured_sources(conn, ["librenms", "oxidized"])
+    fresh = attention.source_freshness(conn, SETTINGS, now=now)
+    assert list(fresh) == ["librenms", "oxidized"]
+    assert fresh["oxidized"].stale and fresh["oxidized"].age_minutes is None
+    assert db.saved_configured_sources(conn) == ["librenms", "oxidized"]
+
+
+def test_a_record_ahead_of_the_clock_reads_as_just_now(conn, sources):
+    sources(_Source("librenms"))
+    now = db.now()
+    _succeeded(conn, "librenms", now + 7200)
+    f = attention.source_freshness(conn, SETTINGS, now=now)["librenms"]
+    assert f.age_minutes == 0.0 and not f.stale
+
+
 def test_the_poll_records_success_only_for_a_collection_that_landed(
         clean_env, sources, tmp_path):
     from patchbay import cli
@@ -190,6 +251,8 @@ def test_the_poll_records_success_only_for_a_collection_that_landed(
         rec = db.source_successes(c)
         fresh = attention.source_freshness(c, SETTINGS)
     assert set(rec) == {"b-up"}
+    with db.connect(str(tmp_path / "test.db")) as c:
+        assert db.saved_configured_sources(c) == ["a-down", "b-up"]
     assert before <= rec["b-up"]["started"] <= rec["b-up"]["finished"] <= db.now()
     # the failing source's rolled-back payload doesn't vouch for it either
     assert fresh["a-down"].age_minutes is None and fresh["a-down"].stale
@@ -203,6 +266,7 @@ def test_ops_poll_records_success_too(clean_env, sources, tmp_path):
     assert r.status_code == 200, r.text
     with db.connect(str(tmp_path / "test.db")) as c:
         assert set(db.source_successes(c)) == {"b-up"}
+        assert db.saved_configured_sources(c) == ["a-down", "b-up"]
 
 
 def test_the_header_names_a_source_that_never_collected(clean_env, sources, tmp_path):

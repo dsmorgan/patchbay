@@ -180,6 +180,9 @@ def cmd_poll(args: argparse.Namespace) -> int:
             conn.rollback()
             say(f"[fail] normalize: {e}", err=True)
             rc = 1
+        # every configured source, whichever ran: freshness lists them in
+        # a process that configures none (db.CONFIGURED_SOURCES)
+        db.save_configured_sources(conn, list(available(settings)))
         # the alert lifecycle (ADR-0003): the poll is when patchbay notices,
         # so the poll is what raises, clears, and timestamps
         try:
