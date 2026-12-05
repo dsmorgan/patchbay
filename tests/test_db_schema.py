@@ -101,18 +101,19 @@ def test_old_schema_text_needs_a_table_rebuild_to_drop_a_column():
     migration that drops a column must rebuild the table (db.py, above
     SCHEMA). DROP COLUMN on the old alert_rules text fails with SQLite
     3.50.4 and works with older releases; the rebuild works with both."""
+    scratch = sqlite3.connect(":memory:")
+    scratch.execute(OLD_ALERT_RULES)
+    try:
+        scratch.execute("ALTER TABLE alert_rules DROP COLUMN enabled_at")
+    except sqlite3.OperationalError as e:
+        assert "incomplete input" in str(e)
+    scratch.close()
+
     c = sqlite3.connect(":memory:")
     c.execute(OLD_ALERT_RULES)
     c.execute("INSERT INTO alert_rules (name, route, enabled_at) "
               "VALUES ('link-down', 'none', 1.0)")
-    copy = sqlite3.connect(":memory:")
-    c.backup(copy)
-    try:
-        copy.execute("ALTER TABLE alert_rules DROP COLUMN enabled_at")
-    except sqlite3.OperationalError as e:
-        assert "incomplete input" in str(e)
-    copy.close()
-
+    c.commit()
     c.executescript("""
         BEGIN;
         CREATE TABLE alert_rules_new (name TEXT PRIMARY KEY,
