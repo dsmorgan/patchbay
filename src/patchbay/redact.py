@@ -31,8 +31,9 @@ import re
 # stored config revision once per version (#93). tests/test_redact.py pins a
 # fingerprint of the rules to this number, so a rule change without a bump
 # fails there. 2: case-insensitive names, pw/otp/tls, attributes, CDATA and
-# comments, PEM by shape, keyed stamps.
-REDACTION_VERSION = 2
+# comments, PEM by shape, keyed stamps. 3: more secret names, attributes
+# scanned in one pass (#182).
+REDACTION_VERSION = 3
 
 # matched as substrings of the tag NAME, without regard to case, not exact
 # tags: plugins invent names like <rocommunity>, <sharedsecret>,
@@ -41,27 +42,34 @@ REDACTION_VERSION = 2
 # diffs as a change (the stamp moves), so err toward matching.
 SECRET_TAG_WORDS = ("prv", "crt", "cert", "pass", "pw", "secret", "psk",
                     "shared", "private", "key", "seed", "otp", "community",
-                    "auth", "token", "hash", "credential", "tls")
-# names too short or common to match as substrings, matched whole: pfSense
-# keeps its Telegram and Slack notification tokens in <api>
-# (notifications/telegram/api, notifications/slack/api)
+                    "auth", "token", "hash", "credential", "tls",
+                    # IDS rule-download codes: a subscriber's personal key
+                    "oinkcode", "oinkmastercode", "etprocode")
+# names too short or common to match as substrings, matched as a whole
+# segment of the name between '-' or '_' (or its ends): pfSense keeps its
+# Telegram and Slack notification tokens in <api>, and DNS-provider plugins
+# name an API key <provider_api>. <apinger> and <rapid> stay text.
 SECRET_TAG_NAMES = ("api",)
 
 _SECRET_NAME_RE = re.compile(
-    "|".join(SECRET_TAG_WORDS) + "|^(?:" + "|".join(SECRET_TAG_NAMES) + ")$", re.I)
+    "|".join(SECRET_TAG_WORDS)
+    + "|(?:^|[-_])(?:" + "|".join(SECRET_TAG_NAMES) + ")(?:$|[-_])", re.I)
 # a leaf element: optional attributes (kept), and content that is any mix of
 # text, whitespace, CDATA sections, and comments (either may hold '<'). Their
 # bodies are tempered: they cannot run past their own terminator, so a match
 # never spans into a sibling element and hides it from the scan; nor past
 # the next opener of their own kind, so a run of unclosed openers costs one
-# pass over the text, not one pass per opener. The quantifiers are
-# possessive (no backtracking into a body that already failed). Only leaves
-# match, so a secret is redacted where it sits, never its parent.
+# pass over the text, not one pass per opener. The attribute run stops at
+# the next '<' as well as '>', for the same reason: a run of openers that
+# never close costs one pass, not one pass to the end per opener. The
+# quantifiers are possessive (no backtracking into a body that already
+# failed). Only leaves match, so a secret is redacted where it sits, never
+# its parent.
 _CDATA_BODY = r"(?:(?!\]\]>|<!\[CDATA\[).)*+"
 _CDATA = r"<!\[CDATA\[" + _CDATA_BODY + r"\]\]>"
 _COMMENT = r"<!--(?:(?!-->|<!--).)*+-->"
 _ELEMENT_RE = re.compile(
-    r"<([a-z0-9_-]+)(\s[^>]*)?>"
+    r"<([a-z0-9_-]+)(\s[^<>]*+)?>"
     r"((?:" + _CDATA + "|" + _COMMENT + r"|[^<])++)</\1\s*>",
     re.I | re.S)
 _UNWRAP_RE = re.compile(

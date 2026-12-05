@@ -101,8 +101,10 @@ URL_PAT = re.compile(
 # in the path (hooks.slack.com/services/T../B../<token>)
 _TOKENISH = re.compile(r"[A-Za-z0-9_-]{16,}")
 # elements whose whole content is a secret that redact_xml's tag words
-# (shared with the stored history, which these never change) don't name
-SCRUB_TAGS = re.compile(r"<((?:\w+[-_])?(?:subscription|licen[cs]e)\w*)(\s[^>]*)?>"
+# (shared with the stored history, which these never change) don't name.
+# The attribute run stops at '<' too, as in redact_xml, so a run of
+# unclosed openers is scanned once.
+SCRUB_TAGS = re.compile(r"<((?:\w+[-_])?(?:subscription|licen[cs]e)\w*)(\s[^<>]*+)?>"
                         r"([^<]+)</\1\s*>", re.I)
 # what may follow a keyword without being a secret: closing tags, quotes,
 # punctuation, and a placeholder an earlier rule already left

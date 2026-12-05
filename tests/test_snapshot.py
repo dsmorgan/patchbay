@@ -366,27 +366,28 @@ def test_scrub_config_block_state_follows_the_last_marker():
     assert out.endswith("hostname sw1")
 
 
-@pytest.mark.parametrize("line", [
-    "interface x end " * 21500,          # the word END, ~344 KB on one line
-    "BEGIN end " * 34000,
-    "PRIVATE KEY " + "end " * 80000,
-    "-----BEGIN " * 30000,
-    "-" * 300000,
-    "http://" + "a" * 300000,
-    "a1" * 150000,
-    "%^%#" * 75000,
-    "secret" * 50000,
-    "x" + "Token" * 60000,
-    "$abcdef$" * 120000,
-    "key = " * 160000,
-])
-def test_scrub_config_stays_linear_on_long_lines(line):
+@pytest.mark.parametrize("make, k", [
+    (lambda k: "interface x end " * k, 5375),     # the word END, ~344 KB at 4k
+    (lambda k: "BEGIN end " * k, 8500),
+    (lambda k: "PRIVATE KEY " + "end " * k, 20000),
+    (lambda k: "-----BEGIN " * k, 7500),
+    (lambda k: "-" * k, 75000),
+    (lambda k: "http://" + "a" * k, 75000),
+    (lambda k: "a1" * k, 37500),
+    (lambda k: "%^%#" * k, 18750),
+    (lambda k: "secret" * k, 12500),
+    (lambda k: "x" + "Token" * k, 15000),
+    (lambda k: "$abcdef$" * k, 30000),
+    (lambda k: "key = " * k, 40000),
+    (lambda k: "<a " * k, 2500),
+    (lambda k: "<license " * k, 2500),
+], ids=["end", "begin-end", "private-key-end", "pem-begin", "dashes", "url",
+        "alnum", "cipher", "secret", "token", "hash", "key-equals", "attrs",
+        "license-attrs"])
+def test_scrub_config_stays_linear_on_long_lines(assert_linear, make, k):
     """An unbounded `.*?` after each BEGIN/END word rescanned the rest of
     the line per word: a 344 KB one-line config took seconds."""
-    import time
-    t = time.perf_counter()
-    scrub_config(line)
-    assert time.perf_counter() - t < 1.0
+    assert_linear(scrub_config, make, k)
 
 
 def test_scrub_config_carries_no_stamps_off_host():
