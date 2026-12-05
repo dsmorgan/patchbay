@@ -185,17 +185,16 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
         if r["hostname"]:
             hn = canonical_name(r["hostname"])
             names.add(alias_map.get(hn, hn))
-    # a placement no source has refreshed since the last complete poll may
-    # be outdated: the row stays until ENDPOINT_TTL, whatever the switches
-    # learn meanwhile. Unknown (None) until such a poll records its start,
-    # and for a row with no placement to doubt.
-    started = db.last_poll_started(conn)
+    # a placement may be outdated once its source has collected since
+    # without seeing the MAC again: the row stays until ENDPOINT_TTL,
+    # whatever the switches learn meanwhile.
+    stale_of = _stale_judge(conn, settings)
     out["endpoints"] = _capped([
         {"mac": r["mac"], "ip": r["ip"], "hostname": r["hostname"],
          "device": r["device"], "interface": r["interface"], "vlan": r["vlan"],
          "source": r["source"], "last_seen": iso_utc(r["last_seen"]),
-         "stale": (None if started is None or r["device"] is None
-                   else (r["last_seen"] or 0) < started)}
+         "stale": (None if r["device"] is None
+                   else stale_of(r["source"], r["last_seen"]))}
         for r in ep_rows], out)
 
     # a device found by name brings its own MACs, so the MAC table can say
@@ -281,6 +280,31 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
     out["maps"] = _drawn(conn, settings, labels)
     out["notes"] = _notes(out)
     return out
+
+
+def _stale_judge(conn: sqlite3.Connection, settings):
+    """`stale(source, last_seen)` for an endpoint row: True when the row's
+    source has finished a successful collection (#183) that began after
+    `last_seen`, so it looked and did not see the MAC again; False when it
+    has not. None when that can't be judged: the source is itself stale
+    (failing), so silence from it says nothing. A source with no recorded
+    start (a database from before #183) falls back to the start of the
+    last complete poll (db.last_poll_started), None until one has run."""
+    from .attention import source_freshness
+
+    fresh = source_freshness(conn, settings)
+    poll_started = db.last_poll_started(conn)
+
+    def stale(source: str | None, last_seen: float | None) -> bool | None:
+        f = fresh.get(source or "")
+        if f is not None and f.stale:
+            return None
+        started = f.started if f is not None and f.started is not None else poll_started
+        if started is None:
+            return None
+        return (last_seen or 0) < started
+
+    return stale
 
 
 def _drawn(conn: sqlite3.Connection, settings, labels: set[str]) -> dict:
