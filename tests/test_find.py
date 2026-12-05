@@ -289,6 +289,28 @@ def test_endpoint_of_a_stale_source_is_unknown(model):
     assert [e["stale"] for e in r["endpoints"]] == [None]
 
 
+def test_mac_table_placement_judged_against_the_collectors_feeding_it(model):
+    # a placement the normalizer made from the MAC tables (source fdb) is
+    # judged against the collectors that fill them, not the frozen start
+    # of the last complete poll
+    from patchbay import db
+    conn, settings = model
+    _poll_started(conn, db.now() - 3 * 86400)
+    conn.execute("UPDATE fdb SET source = 'librenms'")
+    conn.execute("UPDATE endpoints SET source = 'fdb', last_seen = ? WHERE mac = ?",
+                 (db.now() - 2 * 86400, NAS_MAC))
+    _place_nas(conn, "e1/0/10")
+    db.record_source_success(conn, "librenms", db.now() - 120)
+    r = find.find(conn, settings, NAS_MAC)
+    assert [e["stale"] for e in r["endpoints"]] == [True]
+    # LibreNMS failing for days: its leftover MAC table proves nothing
+    db.record_source_success(conn, "librenms", db.now() - 2 * 86400 - 60,
+                             db.now() - 2 * 86400)
+    conn.execute("DELETE FROM raw_payloads WHERE source = 'librenms'")
+    r = find.find(conn, settings, NAS_MAC)
+    assert [e["stale"] for e in r["endpoints"]] == [None]
+
+
 def test_endpoint_its_switch_learns_elsewhere_is_stale(model):
     # an ARP source keeps the row's last_seen fresh, but edge1 now learns
     # the MAC only on another port: the placement is outdated all the same

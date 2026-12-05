@@ -100,8 +100,9 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
     """Look `query` up across the model. Returns a dict with `query`,
     `kind` (mac, ip, or name), `found`, and lists: `devices` (devices the
     query names or whose interface it matches), `endpoints` (where the
-    normalizer placed each matching MAC, and `stale` when the last poll
-    didn't see it again or its switch now learns it only elsewhere),
+    normalizer placed each matching MAC, and `stale` when its source has
+    collected since without seeing it again or its switch now learns it
+    only elsewhere),
     `mac_table` (every switch port that learned one, with the device at
     the far end when the port carries a cable, which makes it a transit
     port rather than the host's own, and `residue` naming why an entry on
@@ -286,20 +287,33 @@ def _stale_judge(conn: sqlite3.Connection, settings):
     """`stale(source, last_seen)` for an endpoint row: True when the row's
     source has finished a successful collection (#183) that began after
     `last_seen`, so it looked and did not see the MAC again; False when it
-    has not. None when that can't be judged: the source is itself stale
-    (failing), so silence from it says nothing. A source with no recorded
-    start (a database from before #183) falls back to the start of the
-    last complete poll (db.last_poll_started), None until one has run."""
+    has not. A placement the normalizer made from the MAC tables (source
+    `fdb`) is judged against every collector that feeds them, since the
+    normalizer stamps it whenever any of their rows still lists the MAC.
+
+    None when that can't be judged: a source it rests on is itself stale
+    (failing), so its silence, or its leftover MAC-table rows, say nothing.
+    A source with no recorded start (a database from before #183) falls
+    back to the start of the last complete poll (db.last_poll_started),
+    None until one has run."""
     from .attention import source_freshness
 
     fresh = source_freshness(conn, settings)
     poll_started = db.last_poll_started(conn)
+    fdb_feeders = [fresh[r["source"]] for r in conn.execute(
+        "SELECT DISTINCT source FROM fdb") if r["source"] in fresh]
 
     def stale(source: str | None, last_seen: float | None) -> bool | None:
-        f = fresh.get(source or "")
-        if f is not None and f.stale:
+        if source == "fdb":
+            judges = fdb_feeders
+        else:
+            judges = [fresh[source]] if source in fresh else []
+        if any(f.stale for f in judges):
             return None
-        started = f.started if f is not None and f.started is not None else poll_started
+        starts = [f.started for f in judges if f.started is not None]
+        # each one has looked since: the oldest of their starts
+        started = (min(starts) if judges and len(starts) == len(judges)
+                   else poll_started)
         if started is None:
             return None
         return (last_seen or 0) < started
