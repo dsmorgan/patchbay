@@ -870,6 +870,49 @@ def _record_poll_time(conn: sqlite3.Connection, source: str, seconds: float,
     set_state(conn, POLL_TIMES, json.dumps(data))
 
 
+# Each source's last successful collection (#183): when it started and when
+# it finished. Freshness (attention.source_freshness) reads this, not the
+# raw payloads, which housekeeping prunes after 7 days: a source that keeps
+# failing must stay stale, not drop out of the list as if it never existed.
+# One app_state row with one entry per source that has ever succeeded.
+SOURCE_SUCCESS = "source_success"
+
+
+def source_successes(conn: sqlite3.Connection) -> dict[str, dict[str, float]]:
+    """{source: {"started", "finished"}} for each source with a recorded
+    successful collection; {} when absent or unreadable. An entry with no
+    usable `finished` is dropped; `started` may be missing."""
+    try:
+        data = json.loads(get_state(conn, SOURCE_SUCCESS) or "{}")
+    except ValueError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    out: dict[str, dict[str, float]] = {}
+    for source, entry in data.items():
+        if not isinstance(entry, dict):
+            continue
+        times = {k: v for k in ("started", "finished")
+                 if isinstance(v := entry.get(k), (int, float))
+                 and not isinstance(v, bool)}
+        if "finished" in times:
+            out[source] = times
+    return out
+
+
+def record_source_success(conn: sqlite3.Connection, source: str,
+                          started: float, finished: float | None = None) -> None:
+    """Record one successful collection of `source`, begun at `started`.
+    Call it in the collection's own transaction, before its commit, so the
+    record and the data it vouches for land together or not at all. Never
+    commits. Unlike record_poll_time, a write error propagates: freshness
+    that silently stopped advancing would raise a false stale alert."""
+    data = source_successes(conn)
+    data[source] = {"started": started,
+                    "finished": now() if finished is None else finished}
+    set_state(conn, SOURCE_SUCCESS, json.dumps(data))
+
+
 # Snapshot failures, newest last, for the snapshot-failed rule. A snapshot
 # runs after the poll commits, so the rule reads this record on the next
 # poll. The cap only bounds the list: the rule reads the last day.
