@@ -160,7 +160,7 @@ r = httpx.get(f'{s.librenms_url}/api/v0/devices',
 print(s.librenms_url, '->', r.status_code)"
 ```
 
-Open http://localhost:8013 — the dashboard lists every device, and the
+Open http://localhost:8113 — the dashboard lists every device, and the
 topology map draws what the first poll saw. Declare what no protocol can
 discover (cables to dumb devices, patch panels, WAN ports) in `data/.env` as
 you go; the [README](../README.md#operator-declarations) lists the
@@ -352,7 +352,7 @@ To monitor it from Uptime Kuma:
 1. Click **Add New Monitor** and set **Monitor Type** to **HTTP(s)**. To
    match the body instead of the status code, choose **HTTP(s) - Keyword**
    and set **Keyword** to `ok`.
-2. Set **URL** to `http://<patchbay host>:8013/healthz`, or the address you
+2. Set **URL** to `http://<patchbay host>:8113/healthz`, or the address you
    give your browser, behind a reverse proxy.
 3. Set **Heartbeat Interval** to 60 seconds, attach your notification
    providers, and save. Kuma treats a `503` as down.

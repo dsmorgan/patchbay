@@ -27,7 +27,7 @@ docker compose -f docker-compose.example.yml up -d
 The file is private to the container's user, so edit it with
 `sudoedit data/.env`.
 
-The UI is on http://localhost:8013 — the compose file maps host port 8013
+The UI is on http://localhost:8113 — the compose file maps host port 8113
 onto the app's own 8080, so it won't collide with whatever else already
 claimed 8080; edit the `ports:` line to taste. `patchbay.db` is created in
 `./data` on first run. To build from source instead, comment the `image:`
@@ -84,7 +84,7 @@ written to disk:
 ```
 
 It pulls the published image, runs `patchbay demo` inside it, waits for the UI
-on http://127.0.0.1:8013, and opens it. `--build` runs this checkout's code
+on http://127.0.0.1:8113, and opens it. `--build` runs this checkout's code
 instead of the published image; `-d` leaves it running, and `--stop` removes it.
 
 For zero installation at all, **[open the live demo](https://dsmorgan.github.io/patchbay/demo-snapshot.html)** —

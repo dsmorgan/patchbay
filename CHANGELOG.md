@@ -8,6 +8,9 @@ put.
 
 ## [Unreleased]
 
+### Changed
+- The compose examples, the README, the deployment guide, and `scripts/demo.py` now publish the UI on host port 8113 instead of 8013, which another common homelab service also uses. If you copied an example, the UI stays on 8013 until you change your `ports:` line to `"8113:8080"` and recreate the container. The container still listens on 8080, and `patchbay web` still defaults to port 8080. (#174)
+
 ### Fixed
 - The MCP `config_changes` tool now gives each Oxidized node's `last_backup` time. Oxidized writes the time a node was last backed up as `2026-12-05 02:12:00 UTC`, and patchbay couldn't parse the `UTC` suffix, so the tool returned null for every Oxidized node. The **Configs** page showed the unparsed text, so it read correctly. Dependency updates since 0.26.0: httpx 0.29.0, pyvmomi 9.1.2, and the uv build image 0.13.10.
 - The MCP `links` tool with `slow_only` now returns every edge the map draws as slow, wired hosts included, such as a TV on a 100M switch port. Before, it returned only edges between infrastructure devices unless you also set `hosts`. `hosts` still controls whether the full list includes wired hosts. The slow-link alert is unchanged: it checks cables only, so a wired host that only a switch MAC table shows can appear in `slow_only` without an alert. (#170)

@@ -12,7 +12,7 @@
 #
 # Then walk through docs/deployment.md: create the LibreNMS admin, onboard
 # your devices, generate an API token, and point data/.env at the
-# containers. patchbay's UI is on http://localhost:8013, LibreNMS on :8000.
+# containers. patchbay's UI is on http://localhost:8113, LibreNMS on :8000.
 #
 # Two env files, two audiences: ./.env (beside this file) is read by docker
 # compose itself and holds TZ and MYSQL_PASSWORD; ./data/.env is patchbay's
@@ -108,7 +108,7 @@ services:
   patchbay:
     image: ghcr.io/dsmorgan/patchbay:latest   # or build: { context: . } from a checkout
     ports:
-      - "8013:8080"
+      - "8113:8080"
     environment:
       # Not cosmetic: PATCHBAY_SNAPSHOT_AT is compared against the
       # container's local time, so without TZ a nightly "03:30" fires at

@@ -6,7 +6,7 @@ checkout with --build), seeds the fictional demo network inside the
 container, waits for the UI to answer, and opens it. Ctrl-C stops and
 removes the container; nothing is written to the host.
 
-    ./scripts/demo.py                 # published image, on http://127.0.0.1:8013
+    ./scripts/demo.py                 # published image, on http://127.0.0.1:8113
     ./scripts/demo.py --build         # the code in this checkout instead
     ./scripts/demo.py -d              # leave it running; --stop removes it
 
@@ -30,7 +30,7 @@ from pathlib import Path
 IMAGE = "ghcr.io/dsmorgan/patchbay:latest"
 LOCAL_TAG = "patchbay:local"
 NAME = "patchbay-demo"
-PORT = 8013           # the compose example's port, so the URL is the familiar one
+PORT = 8113           # the compose example's port, so the URL is the familiar one
 
 # The container seeds its own data on start: the image ships `patchbay demo`,
 # /data is an anonymous volume (the Dockerfile's VOLUME) removed with the

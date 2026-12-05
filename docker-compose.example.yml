@@ -5,7 +5,7 @@
 #   (edit it afterward with: sudoedit data/.env)
 #   docker compose -f docker-compose.example.yml up -d
 #
-# The UI is then on http://localhost:8013. With an empty data/.env everything
+# The UI is then on http://localhost:8113. With an empty data/.env everything
 # still starts and every page renders; the dashboard tells you what to
 # configure. patchbay.db is created in ./data on first run.
 #
@@ -32,7 +32,7 @@ services:
 
     # Default: bridge networking with an explicit port mapping.
     ports:
-      - "8013:8080"
+      - "8113:8080"
 
     # Alternative (Linux only): host networking. Use when patchbay needs to
     # reach devices on your LAN that the Docker bridge cannot route to (e.g.
@@ -41,7 +41,7 @@ services:
     # the host. Override the listen port via the command below if 8080 conflicts.
     #
     # network_mode: host
-    # command: patchbay web --host 0.0.0.0 --port 8013
+    # command: patchbay web --host 0.0.0.0 --port 8113
     environment:
       # Not cosmetic: PATCHBAY_SNAPSHOT_AT is compared against the container's
       # local time, so without this a nightly "03:30" fires at 03:30 UTC.
