@@ -217,6 +217,41 @@ def test_an_extra_address_is_judged_by_its_own_sighting(model):
         ("192.0.2.21", False), ("198.51.100.40", True)]
 
 
+def test_a_bridge_takes_no_address_behind_it(model):
+    # a Wi-Fi bridge's MAC answers ARP for the speaker behind it; the
+    # speaker's lease holds that address, as drift judges (#198)
+    from patchbay import db
+    conn, settings = model
+    bridge, speaker = "02:d3:00:00:0b:01", "02:d3:00:00:0b:02"
+    db.upsert_endpoint(conn, mac=speaker, source="opnsense", ip="192.0.2.220",
+                       hostname="speaker")
+    db.upsert_endpoint(conn, mac=bridge, source="opnsense", ip="192.0.2.210",
+                       hostname="bridge")
+    db.save_sightings(conn, source="opnsense", kind="arp",
+                      rows=[(bridge, "192.0.2.210"), (bridge, "192.0.2.220")])
+    db.save_sightings(conn, source="opnsense", kind="lease", rows=[
+        (bridge, "192.0.2.210", "bridge"), (speaker, "192.0.2.220", "speaker")])
+    r = find.find(conn, settings, "192.0.2.220")
+    assert [(e["mac"], e["hostname"]) for e in r["endpoints"]] == [(speaker, "speaker")]
+    r = find.find(conn, settings, bridge)
+    assert [e["ip"] for e in r["endpoints"]] == ["192.0.2.210"]
+
+
+def test_a_previous_holders_sighting_is_not_listed(model):
+    # the address moved to another MAC: the old sighting waits out its
+    # TTL, but the address is the new holder's
+    from patchbay import db
+    conn, settings = model
+    old, new = "02:d3:00:00:0c:01", "02:d3:00:00:0c:02"
+    db.upsert_endpoint(conn, mac=old, source="opnsense", ip="192.0.2.230")
+    db.save_sightings(conn, source="opnsense", kind="arp",
+                      rows=[(old, "192.0.2.230"), (old, "192.0.2.231")])
+    conn.execute("UPDATE address_sightings SET last_seen = last_seen - 86400")
+    db.save_sightings(conn, source="opnsense", kind="arp", rows=[(new, "192.0.2.231")])
+    r = find.find(conn, settings, old)
+    assert [e["ip"] for e in r["endpoints"]] == ["192.0.2.230"]
+
+
 def test_a_mac_only_sighted_has_no_placement(model):
     from patchbay import db
     conn, settings = model
