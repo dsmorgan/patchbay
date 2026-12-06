@@ -67,6 +67,12 @@ services:
       timeout: 10s
       retries: 3
       start_period: 30s
+    # Defense in depth: patchbay needs no Linux capabilities and never
+    # gains privileges (it runs as uid 10001). Keep both on the poller too.
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     restart: unless-stopped
 
   patchbay-poller:
@@ -88,4 +94,8 @@ services:
       - PATCHBAY_POLL_INTERVAL=${PATCHBAY_POLL_INTERVAL:-}   # empty = 300
     volumes:
       - ./data:/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     restart: unless-stopped
