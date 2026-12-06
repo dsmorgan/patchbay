@@ -16,7 +16,7 @@ import secrets
 import sqlite3
 import time
 from contextlib import contextmanager
-from typing import Any, Iterator
+from typing import Any, Iterable, Iterator
 
 from . import redact
 
@@ -104,6 +104,18 @@ CREATE TABLE IF NOT EXISTS endpoints (
     vlan INTEGER,
     source TEXT NOT NULL,
     last_seen REAL
+);
+-- every address a source saw each MAC at, and how (#198). endpoints keeps
+-- one address per MAC, whichever source wrote last; drift needs them all:
+-- a Wi-Fi bridge's MAC answers ARP for the devices behind it while holding
+-- its own lease. Each writer keeps its own rows (save_sightings).
+CREATE TABLE IF NOT EXISTS address_sightings (
+    mac TEXT NOT NULL,
+    ip TEXT NOT NULL,
+    kind TEXT NOT NULL,        -- lease | static | arp | client
+    source TEXT NOT NULL,
+    last_seen REAL NOT NULL,
+    PRIMARY KEY (mac, ip, kind, source)
 );
 CREATE TABLE IF NOT EXISTS subnets (
     id INTEGER PRIMARY KEY,
@@ -1055,6 +1067,43 @@ def upsert_endpoint(conn: sqlite3.Connection, *, mac: str, source: str, **fields
         f"ON CONFLICT(mac) DO UPDATE SET {updates}",
         vals,
     )
+
+
+# address_sightings kinds, strongest claim first (#198): a DHCP lease is
+# the device's own; a static mapping is the DHCP server's reservation; an
+# ARP entry can carry a translating bridge's MAC; a wireless controller's
+# client address is snooped and can flip between the addresses behind one.
+SIGHTING_KINDS = ("lease", "static", "arp", "client")
+
+
+def save_sightings(conn: sqlite3.Connection, *, source: str, kind: str,
+                   rows: Iterable[tuple[str, str | None]]) -> int:
+    """Record this poll's (mac, ip) sightings of one kind from one source,
+    alongside the endpoint rows the same listing upserts (#198). A MAC may
+    appear at several addresses. For each MAC listed, the source's earlier
+    sightings of that kind at addresses no longer listed are deleted; a
+    MAC not listed keeps its sightings, as it keeps its endpoint row, until
+    normalize ages them out with the endpoints. Rows without a MAC or an
+    address are skipped. Returns the number recorded. Never commits."""
+    if kind not in SIGHTING_KINDS:
+        raise ValueError(f"unknown sighting kind {kind!r}")
+    by_mac: dict[str, set[str]] = {}
+    for mac, ip in rows:
+        mac, ip = (mac or "").strip().lower(), (ip or "").strip()
+        if mac and ip:
+            by_mac.setdefault(mac, set()).add(ip)
+    t = now()
+    conn.executemany(
+        "INSERT INTO address_sightings (mac, ip, kind, source, last_seen) "
+        "VALUES (?, ?, ?, ?, ?) ON CONFLICT(mac, ip, kind, source) "
+        "DO UPDATE SET last_seen = excluded.last_seen",
+        [(mac, ip, kind, source, t) for mac, ips in by_mac.items() for ip in ips])
+    for mac, ips in by_mac.items():
+        conn.execute(
+            "DELETE FROM address_sightings WHERE source = ? AND kind = ? "
+            f"AND mac = ? AND ip NOT IN ({','.join('?' * len(ips))})",
+            (source, kind, mac, *sorted(ips)))
+    return sum(len(ips) for ips in by_mac.values())
 
 
 def save_tunnels(conn: sqlite3.Connection, *, device: str, source: str,

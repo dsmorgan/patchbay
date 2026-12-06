@@ -347,6 +347,7 @@ class UnifiCollector:
 
         db.save_raw(conn, source=NAME, endpoint="stat/sta", payload=clients)
         fdb_rows: list[tuple[str, str, str]] = []
+        sightings: list[tuple[str, str | None]] = []
         for c in clients:
             mac = (c.get("mac") or "").lower()
             if not mac:
@@ -361,6 +362,7 @@ class UnifiCollector:
                 vlan=c.get("vlan"),
             )
             n_clients += 1
+            sightings.append((mac, c.get("ip")))
             # wired clients carry sw_mac + sw_port — write into fdb so
             # normalize's fdb-uplink inference can place them on switch ports
             if c.get("is_wired"):
@@ -371,6 +373,9 @@ class UnifiCollector:
                     port_name = sw_port_names.get(sw_name or "", {}).get(sw_port_idx)
                     if sw_name and port_name:
                         fdb_rows.append((sw_name, port_name, mac))
+        # the controller's address for a client is snooped: drift ranks it
+        # below the firewall's lease and ARP rows for the address (#198)
+        db.save_sightings(conn, source=NAME, kind="client", rows=sightings)
         if clients:  # same empty-response guard as librenms fdb
             conn.execute("DELETE FROM fdb WHERE source = 'unifi'")
             conn.executemany(

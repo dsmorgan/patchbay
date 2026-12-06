@@ -1,0 +1,286 @@
+"""Drift's choice of who holds an address (#198): per-source address
+sightings, ranked lease > static > arp > client among current ones, so a
+Wi-Fi bridge that translates MACs neither steals the addresses behind it
+nor loses its own."""
+
+from __future__ import annotations
+
+import httpx
+import pytest
+
+from patchbay import db
+from patchbay.attention import drift_report
+from patchbay.normalize import ENDPOINT_TTL, normalize
+
+SETTINGS = type("S", (), {"ipam_url": None})()
+
+BRIDGE = "02:00:5e:98:00:0a"          # a Wi-Fi client bridging a speaker mesh
+PLAYERS = {"192.0.2.36": "02:00:5e:98:00:0b",
+           "192.0.2.37": "02:00:5e:98:00:0c",
+           "192.0.2.38": "02:00:5e:98:00:0d"}
+BRIDGE_IP = "192.0.2.23"              # the bridge's own lease
+
+
+class _Clock:
+    """db.now() under the test's control: one poll is a few seconds."""
+    def __init__(self, t: float = 1_700_000_000.0):
+        self.t = t
+
+    def __call__(self) -> float:
+        return self.t
+
+
+@pytest.fixture()
+def clock(monkeypatch):
+    c = _Clock()
+    monkeypatch.setattr(db, "now", c)
+    return c
+
+
+class _Resp:
+    status_code = 200
+    text = ""
+
+    def __init__(self, data):
+        self._data = data
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return self._data
+
+
+def _ons_client(arp: list[dict], leases: list[dict]):
+    class C:
+        def __init__(self, *a, **k): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+        def get(self, url, **kw):
+            if "get_arp" in url:
+                return _Resp(arp)
+            if "searchLease" in url:
+                return _Resp({"rows": leases})
+            if "overview" in url:
+                return _Resp([])
+            if "gateway" in url:
+                return _Resp({"items": []})
+            if "get_routes" in url:
+                return _Resp([])
+            return _Resp(None)
+    return C
+
+
+def _unifi_client(clients: list[dict]):
+    class C:
+        def __init__(self, *a, **k): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+        def post(self, url, **kw):
+            return _Resp({"data": [], "meta": {"rc": "ok"}})
+
+        def get(self, url, **kw):
+            if "stat/sta" in url:
+                return _Resp({"data": clients})
+            return _Resp({"data": []})
+    return C
+
+
+def _poll(conn, clean_env, monkeypatch, clock, *, arp, leases, clients):
+    """One poll: the firewall's ARP and leases, then, a second later, the
+    wireless controller, as cmd_poll runs them."""
+    from patchbay.collectors.opnsense import OpnsenseCollector
+    from patchbay.collectors.unifi import UnifiCollector
+    from patchbay.config import load_settings
+    clean_env.setenv("OPNSENSE_HOST", "https://fw1.example.net")
+    clean_env.setenv("OPNSENSE_API_KEY", "k")
+    clean_env.setenv("OPNSENSE_API_SECRET", "s")
+    clean_env.setenv("UNIFI_URL", "https://unifi.example.net:8443")
+    clean_env.setenv("UNIFI_USER", "viewer")
+    clean_env.setenv("UNIFI_PASS", "secret")
+    settings = load_settings()
+    monkeypatch.setattr(httpx, "Client", _ons_client(arp, leases))
+    OpnsenseCollector().collect(settings, conn)
+    clock.t += 1
+    monkeypatch.setattr(httpx, "Client", _unifi_client(clients))
+    UnifiCollector().collect(settings, conn)
+
+
+def _bridge_poll(snooped: str):
+    """The bridged mesh: ARP shows the bridge's MAC for its own address and
+    every player's; each lease carries the holder's own MAC; the controller
+    reports the bridge at whichever player address it snooped last."""
+    arp = [{"mac": BRIDGE, "ip": ip} for ip in (BRIDGE_IP, *PLAYERS)]
+    leases = [{"mac": BRIDGE, "address": BRIDGE_IP, "hostname": "bridge"}] + [
+        {"mac": mac, "address": ip, "hostname": f"player-{ip.rsplit('.', 1)[1]}"}
+        for ip, mac in PLAYERS.items()]
+    clients = [{"mac": BRIDGE, "ip": snooped, "hostname": "bridge"}]
+    return {"arp": arp, "leases": leases, "clients": clients}
+
+
+def _document_the_mesh(conn):
+    rows = [(BRIDGE_IP, "bridge", BRIDGE)] + [
+        (ip, f"player-{ip.rsplit('.', 1)[1]}", mac) for ip, mac in PLAYERS.items()]
+    conn.executemany(
+        "INSERT INTO ipam_addresses (ip, hostname, mac, state) "
+        "VALUES (?, ?, ?, 'used')", rows)
+
+
+def test_a_lease_outranks_a_bridges_snooped_client_address(
+        conn, clean_env, monkeypatch, clock):
+    """#198, symptom 1: the controller reports the bridge at a player's
+    address a second after the player's own lease was read. The lease
+    holder is the address's holder; drift reports no MAC conflict there."""
+    _document_the_mesh(conn)
+    _poll(conn, clean_env, monkeypatch, clock, **_bridge_poll("192.0.2.37"))
+    report = drift_report(conn, SETTINGS)
+    assert report["conflicts"] == []
+    assert report["in_sync"] == 4
+
+
+def test_a_bridges_own_leased_address_stays_observed(
+        conn, clean_env, monkeypatch, clock):
+    """#198, symptom 2: the bridge's one endpoint row follows the snooped
+    address, but its own lease still places it at its address, so drift
+    doesn't list that address as documented but unseen."""
+    _document_the_mesh(conn)
+    _poll(conn, clean_env, monkeypatch, clock, **_bridge_poll("192.0.2.36"))
+    report = drift_report(conn, SETTINGS)
+    assert BRIDGE_IP not in {a["ip"] for a in report["unseen"]}
+    # the controller's next snoop moves the bridge's row again; same answer
+    clock.t += 300
+    _poll(conn, clean_env, monkeypatch, clock, **_bridge_poll("192.0.2.38"))
+    report = drift_report(conn, SETTINGS)
+    assert report["conflicts"] == [] and report["unseen"] == []
+    assert report["in_sync"] == 4
+
+
+def _see(conn, clock, kind, mac, ip, *, source="test", at=None):
+    t, clock.t = clock.t, (clock.t if at is None else at)
+    db.save_sightings(conn, source=source, kind=kind, rows=[(mac, ip)])
+    clock.t = t
+
+
+def test_sightings_rank_lease_then_arp_then_client(conn, clock):
+    """Among current sightings of one address the kind decides, not which
+    source wrote a second later: a lease, then an ARP entry, then a
+    wireless controller's client address."""
+    ip = "192.0.2.50"
+    conn.execute("INSERT INTO ipam_addresses (ip, mac, state) "
+                 "VALUES (?, '02:00:5e:98:01:01', 'used')", (ip,))
+    t = clock.t
+    _see(conn, clock, "lease", "02:00:5e:98:01:01", ip, at=t)
+    _see(conn, clock, "arp", "02:00:5e:98:01:02", ip, at=t + 30)
+    _see(conn, clock, "client", "02:00:5e:98:01:03", ip, at=t + 60)
+
+    def live_mac():
+        conflicts = [c for c in drift_report(conn, SETTINGS)["conflicts"]
+                     if c["kind"] == "mac"]
+        return conflicts[0]["live"] if conflicts else "02:00:5e:98:01:01"
+
+    assert live_mac() == "02:00:5e:98:01:01"
+    conn.execute("DELETE FROM address_sightings WHERE kind = 'lease'")
+    assert live_mac() == "02:00:5e:98:01:02"
+    conn.execute("DELETE FROM address_sightings WHERE kind = 'arp'")
+    assert live_mac() == "02:00:5e:98:01:03"
+
+
+def test_a_previous_holders_sighting_loses_whatever_its_kind(conn, clock):
+    """#185 still holds: a sighting older than the current ones by more
+    than a few polls is a previous holder's, even a lease."""
+    ip = "192.0.2.51"
+    old, new = "02:00:5e:98:02:01", "02:00:5e:98:02:02"
+    conn.execute("INSERT INTO ipam_addresses (ip, mac, state) "
+                 "VALUES (?, ?, 'used')", (ip, new))
+    _see(conn, clock, "lease", old, ip, at=clock.t - 2 * 86400)
+    _see(conn, clock, "client", new, ip)
+    report = drift_report(conn, SETTINGS)
+    assert report["conflicts"] == [] and report["in_sync"] == 1
+    # a stale endpoint row of the old holder doesn't count either
+    db.upsert_endpoint(conn, mac=old, source="test", ip=ip)
+    conn.execute("UPDATE endpoints SET last_seen = ? WHERE mac = ?",
+                 (clock.t - 2 * 86400, old))
+    assert drift_report(conn, SETTINGS)["conflicts"] == []
+
+
+def test_a_mac_holds_every_address_it_is_sighted_at(conn, clock):
+    """A bridge's MAC in ARP at several addresses is observed at each."""
+    for ip in ("192.0.2.60", "192.0.2.61"):
+        conn.execute("INSERT INTO ipam_addresses (ip, state) VALUES (?, 'used')", (ip,))
+    db.save_sightings(conn, source="test", kind="arp",
+                      rows=[(BRIDGE, "192.0.2.60"), (BRIDGE, "192.0.2.61")])
+    report = drift_report(conn, SETTINGS)
+    assert report["unseen"] == [] and report["in_sync"] == 2
+
+
+def test_an_endpoint_row_without_sightings_still_counts(conn, clock):
+    """Drift falls back to endpoint rows a source wrote without sightings
+    (another collector, or rows from before the upgrade); a current
+    sighting outranks one."""
+    ip = "192.0.2.70"
+    conn.execute("INSERT INTO ipam_addresses (ip, mac, state) "
+                 "VALUES (?, '02:00:5e:98:03:01', 'used')", (ip,))
+    db.upsert_endpoint(conn, mac="02:00:5e:98:03:02", source="other", ip=ip)
+    assert [c["live"] for c in drift_report(conn, SETTINGS)["conflicts"]] == [
+        "02:00:5e:98:03:02"]
+    clock.t -= 10       # a lease read a few seconds before the other row
+    _see(conn, clock, "lease", "02:00:5e:98:03:01", ip)
+    assert drift_report(conn, SETTINGS)["conflicts"] == []
+
+
+def test_save_sightings_drops_a_macs_old_addresses_for_its_own_rows(conn, clock):
+    """A MAC a source lists again drops that source's sightings of it, of
+    that kind, at addresses it no longer lists; a MAC it doesn't list keeps
+    its sightings, like its endpoint row, until they age out."""
+    a, b = "02:00:5e:98:04:01", "02:00:5e:98:04:02"
+    db.save_sightings(conn, source="fw", kind="arp",
+                      rows=[(a, "192.0.2.80"), (a, "192.0.2.81"), (b, "192.0.2.82")])
+    db.save_sightings(conn, source="fw", kind="lease", rows=[(a, "192.0.2.80")])
+    db.save_sightings(conn, source="wifi", kind="client", rows=[(a, "192.0.2.81")])
+    clock.t += 300
+    db.save_sightings(conn, source="fw", kind="arp", rows=[(a, "192.0.2.83")])
+    rows = {(r["source"], r["kind"], r["mac"], r["ip"]) for r in conn.execute(
+        "SELECT * FROM address_sightings")}
+    assert rows == {("fw", "arp", a, "192.0.2.83"), ("fw", "arp", b, "192.0.2.82"),
+                    ("fw", "lease", a, "192.0.2.80"),
+                    ("wifi", "client", a, "192.0.2.81")}
+
+
+def test_the_controller_flipping_a_clients_address_keeps_one_sighting(
+        conn, clean_env, monkeypatch, clock):
+    """The UniFi collector prunes its own client sightings: the bridge's
+    snooped address moves, and the old one is gone."""
+    _poll(conn, clean_env, monkeypatch, clock, **_bridge_poll("192.0.2.36"))
+    clock.t += 300
+    _poll(conn, clean_env, monkeypatch, clock, **_bridge_poll("192.0.2.37"))
+    assert [(r["ip"], r["source"]) for r in conn.execute(
+        "SELECT ip, source FROM address_sightings WHERE kind = 'client'")] == [
+        ("192.0.2.37", "unifi")]
+    assert {r["ip"] for r in conn.execute(
+        "SELECT ip FROM address_sightings WHERE kind = 'arp' AND mac = ?",
+        (BRIDGE,))} == {BRIDGE_IP, *PLAYERS}
+
+
+def test_sightings_age_out_with_endpoints(conn, clock):
+    db.save_sightings(conn, source="fw", kind="lease",
+                      rows=[("02:00:5e:98:05:01", "192.0.2.90")])
+    clock.t += ENDPOINT_TTL + 60
+    db.save_sightings(conn, source="fw", kind="lease",
+                      rows=[("02:00:5e:98:05:02", "192.0.2.91")])
+    normalize(conn)
+    assert [r["ip"] for r in conn.execute("SELECT ip FROM address_sightings")] == [
+        "192.0.2.91"]
+
+
+def test_an_upgraded_database_gains_the_sightings_table(tmp_path):
+    import sqlite3
+    path = tmp_path / "old.db"
+    c = sqlite3.connect(path)
+    db.init(c)
+    c.execute("DROP TABLE address_sightings")      # as a 0.27 database
+    c.commit()
+    db.init(c)
+    assert c.execute("SELECT COUNT(*) FROM address_sightings").fetchone()[0] == 0
+    c.close()
