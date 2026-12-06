@@ -75,7 +75,7 @@ Use the `db` helpers — they upsert by natural key so repeated polls converge:
 | `db.upsert_endpoint(conn, mac=…, source=…, **fields)` | mac | MAC lowercased |
 | `db.save_sightings(conn, source=…, kind=…, rows=[(mac, ip, hostname), …])` | (mac, ip, kind, source) | one call per listing; `hostname` is optional; see [Address sightings](#address-sightings) |
 | `db.upsert_subnet(conn, cidr=…, source=…, **fields)` | cidr | |
-| `db.save_raw(conn, source=…, endpoint=…, payload=…)` | — | raw API payload for debugging; auto-expires after 7 days |
+| `db.save_raw(conn, source=…, endpoint=…, payload=…)` | — | raw API payload for debugging; kept for an hour, and the newest of each `(source, endpoint)` until a newer one replaces it |
 | `db.record_rates(conn, device, iface, in_bps=…, out_bps=…, in_errors=…, …)` | appends one sample | a port's rates for the load view and the port canaries; see [Reporting port rates](#reporting-port-rates) |
 
 Link `source` values carry meaning in the UI (color = who reported, dash =

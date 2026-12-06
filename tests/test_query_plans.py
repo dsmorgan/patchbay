@@ -73,3 +73,43 @@ def test_init_drops_the_index_the_covering_one_replaced():
     names = {r[0] for r in c.execute(
         "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'rate_history'")}
     assert names == {"idx_rate_port", "idx_rate_hist_ts"}
+    c.execute("CREATE INDEX idx_raw_source_time ON raw_payloads (source, fetched_at)")
+    c.commit()
+    pdb.init(c)
+    assert {r[0] for r in c.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'index' "
+        "AND tbl_name = 'raw_payloads'")} == {"idx_raw_endpoint_time"}
+
+
+def _raw(conn, source: str, endpoint: str, at: float) -> None:
+    conn.execute("INSERT INTO raw_payloads (source, endpoint, fetched_at, payload) "
+                 "VALUES (?, ?, ?, '[]')", (source, endpoint, at))
+
+
+def test_raw_payloads_keep_an_hour_and_each_listings_newest(conn):
+    now = 1_000_000.0
+    for k in range(4):                         # every 5 minutes, then quiet
+        _raw(conn, "librenms", "devices", now - 2 * 3600 - k * 300)
+    _raw(conn, "librenms", "ports", now - 600)
+    _raw(conn, "librenms", "ports", now - 3000)
+    _raw(conn, "librenms", "ports", now - 4000)       # past the hour
+    _raw(conn, "unifi", "stat/device", now - 9 * 86400)   # a source long gone
+    assert pdb.prune_raw_payloads(conn, now) == 4
+    assert sorted(tuple(r) for r in conn.execute(
+        "SELECT source, endpoint, fetched_at FROM raw_payloads")) == [
+        ("librenms", "devices", now - 2 * 3600),
+        ("librenms", "ports", now - 3000),
+        ("librenms", "ports", now - 600),
+        ("unifi", "stat/device", now - 9 * 86400)]
+
+
+def test_raw_payload_prune_and_lookup_seek_the_listing_index(conn):
+    plan = _plan(conn, "SELECT payload FROM raw_payloads WHERE source = 'librenms' "
+                       "AND endpoint = 'devices' ORDER BY fetched_at DESC LIMIT 1")
+    assert "USING INDEX idx_raw_endpoint_time" in plan
+    seen: list[str] = []
+    conn.set_trace_callback(seen.append)
+    pdb.prune_raw_payloads(conn, 0.0)
+    conn.set_trace_callback(None)
+    (sql,) = [s for s in seen if s.startswith("DELETE")]
+    assert "INDEX idx_raw_endpoint_time" in _plan(conn, sql)

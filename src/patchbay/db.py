@@ -2,7 +2,7 @@
 
 Collectors upsert by natural keys (device name, interface name, MAC, CIDR)
 so repeated polls converge instead of duplicating. Raw API payloads are kept
-in raw_payloads for debugging and for the snapshot generator.
+in raw_payloads for debugging, for an hour (prune_raw_payloads).
 """
 
 from __future__ import annotations
@@ -292,7 +292,10 @@ CREATE TABLE IF NOT EXISTS raw_payloads (
     fetched_at REAL NOT NULL,
     payload TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_raw_source_time ON raw_payloads (source, fetched_at);
+-- each listing's newest payload, which prune_raw_payloads keeps and the
+-- LibreNMS graph lookup reads (#208); it replaces idx_raw_source_time
+CREATE INDEX IF NOT EXISTS idx_raw_endpoint_time ON raw_payloads
+    (source, endpoint, fetched_at);
 -- Alerting (ADR-0003). Configuration is database rows edited on /alerts,
 -- never env: alert_rules is seeded from alerting.RULES on first run, and
 -- alert_transports / alert_silences exist now so later parts add no
@@ -573,8 +576,9 @@ def init(conn: sqlite3.Connection) -> None:
 
 
 # indexes a later one covers (#208): idx_rate_port leads with the same
-# columns as idx_rate_hist, so the old one only costs writes and disk
-_REPLACED_INDEXES = ("idx_rate_hist",)
+# columns as idx_rate_hist, and idx_raw_endpoint_time with the source that
+# idx_raw_source_time led with, so the old ones only cost writes and disk
+_REPLACED_INDEXES = ("idx_rate_hist", "idx_raw_source_time")
 
 
 def _drop_replaced_indexes(conn: sqlite3.Connection) -> None:
@@ -1268,3 +1272,23 @@ def save_raw(conn: sqlite3.Connection, *, source: str, endpoint: str, payload: A
         "INSERT INTO raw_payloads (source, endpoint, fetched_at, payload) VALUES (?, ?, ?, ?)",
         (source, endpoint, now(), json.dumps(_scrub_payload(payload))),
     )
+
+
+# how long raw_payloads keeps a listing's older payloads (#208). It kept a
+# week, nearly all of a database's size, though nothing reads past each
+# listing's newest: the LibreNMS device list for graph lookups, and the
+# newest per source as freshness for a database from before #183.
+RAW_KEEP_S = 3600
+
+
+def prune_raw_payloads(conn: sqlite3.Connection, at: float | None = None) -> int:
+    """Delete raw payloads older than RAW_KEEP_S, except each (source,
+    endpoint)'s newest, which stays however old: a source that stops
+    answering keeps its last word. Returns the number deleted. Never
+    commits."""
+    cutoff = (now() if at is None else at) - RAW_KEEP_S
+    return conn.execute(
+        "DELETE FROM raw_payloads WHERE fetched_at < ? AND fetched_at < ("
+        "  SELECT MAX(n.fetched_at) FROM raw_payloads n "
+        "  WHERE n.source = raw_payloads.source "
+        "  AND n.endpoint = raw_payloads.endpoint)", (cutoff,)).rowcount

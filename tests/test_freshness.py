@@ -70,12 +70,14 @@ def test_a_source_down_for_eight_days_stays_stale_and_alerting(conn, sources):
     now = db.now()
     _succeeded(conn, "librenms", now - 60)
     _succeeded(conn, "opnsense", now - 8 * DAY)
-    # its last payload, older than the 7 days housekeeping keeps
-    conn.execute("INSERT INTO raw_payloads (source, endpoint, fetched_at, payload) "
-                 "VALUES ('opnsense', 'x', ?, '[]')", (now - 8 * DAY,))
+    # its last payloads, older than the hour housekeeping keeps (#208)
+    conn.executemany("INSERT INTO raw_payloads (source, endpoint, fetched_at, payload) "
+                     "VALUES ('opnsense', 'x', ?, '[]')",
+                     [(now - 8 * DAY - 300,), (now - 8 * DAY,)])
     assert _notes(conn, now - 60) == [("raise", "source:stale:opnsense")]
-    normalize(conn)    # housekeeping prunes the payload
-    assert conn.execute("SELECT COUNT(*) FROM raw_payloads").fetchone()[0] == 0
+    normalize(conn)    # housekeeping prunes all but the newest payload
+    assert [r[0] for r in conn.execute("SELECT fetched_at FROM raw_payloads")] == [
+        now - 8 * DAY]
 
     fresh = attention.source_freshness(conn, SETTINGS, now=now)
     assert list(fresh) == ["librenms", "opnsense"]
