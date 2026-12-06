@@ -23,7 +23,7 @@ DECLARATION_VARS = (
     "PATCHBAY_ALIASES", "PATCHBAY_UNMANAGED", "PATCHBAY_LINKS",
     "PATCHBAY_RELATED", "PATCHBAY_VLAN_FILTER", "PATCHBAY_CAPACITY",
     "PATCHBAY_PANELS", "PATCHBAY_WAN_NAME", "PATCHBAY_WAN_PORT",
-    "PATCHBAY_EXPECT", "PATCHBAY_SNAPSHOT_AT", "PATCHBAY_SNAPSHOT_KEEP",
+    "PATCHBAY_SNAPSHOT_AT", "PATCHBAY_SNAPSHOT_KEEP",
     "PATCHBAY_CONFIG_KEEP", "PATCHBAY_ALERT_SNAPSHOT",
     "PATCHBAY_ALERT_SNAPSHOT_COOLDOWN", "PATCHBAY_ALERT_SNAPSHOT_KEEP",
     "PATCHBAY_LIBRENMS_DISCARDS",
@@ -143,16 +143,6 @@ DECLARATION_HELP = {
         "syntax": "device:interface, comma-separated",
         "example": "core1:1/0/16",
     },
-    "PATCHBAY_EXPECT": {
-        "what": "Ignored (#69): its entries silence nothing. Click import "
-                "as silences to turn each entry into a permanent silence, "
-                "then remove this variable. The import stays here only "
-                "while the variable is set. Silences have an expiry and a "
-                "reason and live on the Silences tab of the Alerts page "
-                "(/alerts?tab=silences).",
-        "syntax": "device:interface or device, comma-separated",
-        "example": "core1:1/0/16,hyp1",
-    },
     "PATCHBAY_SNAPSHOT_AT": {
         "what": "Local time for the daily break-glass snapshot; the poller "
                 "checks it each cycle. Empty means on-demand only, from the "
@@ -252,11 +242,6 @@ class Settings:
     # Site-provided identity aliases, e.g. a chassis serial no source maps:
     # PATCHBAY_ALIASES="ABC123456=core1,oldname=newname"
     aliases: dict[str, str]
-    # Ignored since #69: it only feeds the import on /ops (silences.py),
-    # which turns each entry into a permanent silence. "dev:iface" is a
-    # port, a bare "dev" a device.
-    # PATCHBAY_EXPECT="core1:1/0/16,hyp1"
-    expected: set[str]
     # Declared unmanaged switches (ports the operator knows feed one), shown
     # even when too few MACs are live to infer them:
     # PATCHBAY_UNMANAGED="core1:1/0/12,edge1:ethernet1/1/5"
@@ -516,17 +501,6 @@ def load_settings(*, read_db: bool = True) -> Settings:
             aliases[alias] = canonical
         elif pair.strip():
             warn("PATCHBAY_ALIASES", pair)
-    expected = set()
-    for spec in (env("PATCHBAY_EXPECT") or "").split(","):
-        s = spec.strip()
-        if s:
-            expected.add(":".join(part.strip() for part in s.split(":", 1)))
-    if expected:
-        warnings.append(
-            "PATCHBAY_EXPECT: ignored, so its entries silence nothing on "
-            "their own. Import any that are not yet silences with the "
-            "import action on /ops, then remove the variable. Silences are "
-            "on the alerts page (/alerts?tab=silences)")
     unmanaged = []
     for spec in (env("PATCHBAY_UNMANAGED") or "").split(","):
         spec = spec.strip()
@@ -732,7 +706,6 @@ def load_settings(*, read_db: bool = True) -> Settings:
         db_path=env("PATCHBAY_DB", "patchbay.db"),
         tls_verify=tls_verify,
         aliases=aliases,
-        expected=expected,
         unmanaged=unmanaged,
         links=links,
         wan_names=usable,
