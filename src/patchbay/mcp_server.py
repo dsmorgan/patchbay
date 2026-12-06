@@ -257,7 +257,9 @@ def find(query: str) -> FindResult:
     it names, where the normalizer placed it, every switch port that
     learned its MAC, the cables at it, its IPAM record, and which maps
     draw it. A MAC that holds several addresses has one endpoints entry
-    per address. An endpoint with stale set may be placed where the MAC no
+    per address, each placed where the MAC is; on an entry for an address
+    other than the MAC's first, stale also says whether its source still
+    sees the MAC at that address. An endpoint with stale set may be placed where the MAC no
     longer is, and a MAC-table row with residue set is on a down or mirror
     port: neither says where the MAC is now."""
     # a bad argument is an error, as the SDK answers a limit out of range;

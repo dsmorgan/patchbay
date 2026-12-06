@@ -303,31 +303,58 @@ def _address_rows(conn: sqlite3.Connection) -> list[dict]:
     MAC was sighted at (#208). The endpoints table keeps one address per
     MAC, whichever source wrote last, while address_sightings keeps every
     address each source saw the MAC at (#198): a host with two addresses,
-    or a bridge that answers ARP for the devices behind it. An extra row
-    carries the MAC's placement and hostname from its endpoint row, and the
-    sighting's own source and last_seen, so `stale` judges whether that
-    address was seen again. Where several sightings name one address, the
-    newest wins, then the stronger kind (db.SIGHTING_KINDS). A MAC sighted
-    but never written to endpoints gets rows with no placement. Rows come
-    in MAC order, each MAC's endpoint row first."""
+    or a Wi-Fi bridge with its own lease. An extra address is listed only
+    where the MAC holds it as drift judges (attention.address_holders): a
+    bridge's MAC that ARP shows at the addresses behind it doesn't take
+    them from their leases, and a previous holder's sighting doesn't
+    outlast the new one. An extra row carries the MAC's placement and
+    hostname from its endpoint row, and the sighting's own source and
+    last_seen, so `stale` judges whether that address was seen again.
+    Where several sightings name one address, the newest wins, then the
+    stronger kind (db.SIGHTING_KINDS). A MAC sighted but never written to
+    endpoints gets rows with no placement. Rows come in MAC order, each
+    MAC's endpoint row first."""
+    from .attention import address_holders
+
+    bare: dict[str | None, str | None] = {}
+
+    def bare_ip(stored: str | None) -> str | None:
+        if stored not in bare:
+            bare[stored] = _bare_ip(stored)
+        return bare[stored]
+
+    macs: dict[str, str] = {}
+
+    def cmac(stored: str) -> str:
+        if stored not in macs:
+            macs[stored] = canon_mac(stored)
+        return macs[stored]
+
     cols = "mac, ip, hostname, device, interface, vlan, source, last_seen"
     rows = [dict(r) for r in conn.execute(f"SELECT {cols} FROM endpoints")]
     eps: dict[str, dict] = {}
     for r in rows:
-        eps.setdefault(canon_mac(r["mac"]), r)
+        eps.setdefault(cmac(r["mac"]), r)
     rank = {k: i for i, k in enumerate(db.SIGHTING_KINDS)}
     best: dict[tuple[str, str], sqlite3.Row] = {}
     for s in conn.execute(
             "SELECT mac, ip, kind, source, last_seen, hostname FROM address_sightings"):
-        m, ip = canon_mac(s["mac"]), _bare_ip(s["ip"])
+        m = cmac(s["mac"])
         e = eps.get(m)
-        if not m or ip is None or (e is not None and _bare_ip(e["ip"]) == ip):
+        if e is not None and s["ip"] == e["ip"]:
+            continue          # most sightings: the endpoint row's own address
+        ip = bare_ip(s["ip"])
+        if not m or ip is None or (e is not None and bare_ip(e["ip"]) == ip):
             continue
         b = best.get((m, ip))
         if b is None or ((s["last_seen"], -rank.get(s["kind"], len(rank)))
                          > (b["last_seen"], -rank.get(b["kind"], len(rank)))):
             best[(m, ip)] = s
-    keyed = [((canon_mac(r["mac"]), 0, (0, 0)), r) for r in rows]
+    if best:
+        holder = {bare_ip(ip): canon_mac(h["mac"])
+                  for ip, h in address_holders(conn).items()}
+        best = {k: s for k, s in best.items() if holder.get(k[1]) == k[0]}
+    keyed = [((cmac(r["mac"]), 0, (0, 0)), r) for r in rows]
     for (m, ip), s in best.items():
         e = eps.get(m) or {}
         a = ipaddress.ip_address(ip)
