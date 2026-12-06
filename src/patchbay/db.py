@@ -532,8 +532,9 @@ def init(conn: sqlite3.Connection) -> None:
 def _drop_removed_expect(conn: sqlite3.Connection) -> None:
     """Delete the value /ops stored for PATCHBAY_EXPECT, which is no longer
     a declaration (#199). Nothing reads it (load_settings takes only current
-    declarations), so this is tidying: under a lock it waits for the next
-    init. It looks before it deletes, so the usual init takes no write lock.
+    declarations), so this is tidying: under a lock it gives up after the
+    busy timeout, logs, and tries again at the next init. It looks before
+    it deletes, so the usual init takes no write lock.
     Silences imported from PATCHBAY_EXPECT stay: they are ordinary
     silences."""
     key = "cfg:PATCHBAY_EXPECT"
