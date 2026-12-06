@@ -156,7 +156,7 @@ If you manage patchbay's settings from files, run the import after each change
 to the file, for example at the end of your deploy script. The command exits
 with a nonzero status and imports nothing when the file has a mistake.
 
-For each source in the file, the import takes the credential from the variables in
+For each source that the file lists, the import takes the credential from the variables in
 [Data sources](#data-sources), from the command's environment or the env file. So a
 job that rotates a password can run it:
 
@@ -166,6 +166,7 @@ docker compose exec -T -e LIBRENMS_TOKEN patchbay patchbay settings import
 ```
 
 - If the variables aren't set, the saved credential stays.
+- If the file doesn't list a source, the import ignores its variables and says so.
 - If the file changes a source's address or its certificate check, set the
   credential's variables too, or the command imports nothing.
 - If the source's address variable, such as `LIBRENMS_URL`, is also set and names
@@ -175,7 +176,8 @@ docker compose exec -T -e LIBRENMS_TOKEN patchbay patchbay settings import
   lines, unless you manage the credentials there.
 
 The command works while sign-in is off too, after the database has taken over the
-sources. Until then, it says that it ignores the sources in the file.
+sources. Until then, it imports the rest and says that it ignores the sources in the file.
+If something else keeps the sources in the env file, it also exits with a nonzero status.
 
 `patchbay settings export` prints the settings in the same format, notes
 included, and `patchbay settings export PATH` writes them to a file. An export
@@ -593,7 +595,9 @@ the address that the source finally answers at.
 | `PATCHBAY_AUTH` is `none` (the default) | Read-only on **Settings** |
 | `PATCHBAY_AUTH` is `none`, and `PATCHBAY_OPEN_SOURCE_EDITING` is `on` | Anyone who can open patchbay can edit them, and **Settings** says so. Use this only if you trust everyone on the network, or if a proxy in front of patchbay handles sign-in |
 
-Restart both services after you change either variable.
+Restart both services after you change either variable. With the override, also set
+[`PATCHBAY_ALLOWED_HOSTS`](#allowed-hosts). Without it, a web page you visit can edit the
+sources through your browser.
 
 **Until you first turn on sign-in or the override, the env file owns your sources.**
 Set them with the variables in this table. A poll uses a change to the file from its
@@ -619,11 +623,19 @@ You don't need to do anything, and polling continues. From then on:
   settings import` takes credentials from them. **Settings** and the startup log list
   them. Delete them, so the credentials don't stay in a text file.
 
-If a service doesn't have all the variables of the sources that the last poll used, it
-doesn't move the sources, and **Settings** and the log say which ones are missing. This
-protects an install that gives the variables only to the poller, such as with
-`environment:` in compose: the poller moves them when it starts, if it has the sign-in
-variable or the override too.
+If the env file has no sources, the database takes over when you add the first one on
+**Settings**.
+
+patchbay moves your sources only if it can move every one it has polled. Otherwise they
+all stay in the env file and work as before, and **Settings** and the log say why:
+
+- **The service doesn't have a source's variables,** as when compose gives them only to the
+  poller with `environment:`. Give both services the same variables, or give the poller the
+  sign-in variable or the override too, and it moves the sources when it starts.
+- **A value can't be moved,** such as an address with a `?` in it. Fix the line in the env
+  file.
+
+If you don't need the source anymore, select **Go on without it** on **Settings**.
 
 Collectors that you installed yourself keep their own environment variables, as their
 documentation says. They aren't on **Settings**.
@@ -696,7 +708,7 @@ By default, each source uses the check that `PATCHBAY_TLS_VERIFY` sets. To give 
 its own, change **Certificate check** when you edit it. For a server whose certificate comes
 from your own CA, choose **on, with a CA file**, and enter the path of a PEM file where
 patchbay runs. In a container, put the file in `./data` and enter `/data/<name>`. Both
-services read it.
+services read it. It must be a regular file of at most 5 MB.
 
 A stock vCenter serves a self-signed VMCA certificate that nothing trusts. Turn the check
 off only until you fix that, and prefer either of the real fixes: install a certificate from
