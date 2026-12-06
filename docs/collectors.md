@@ -33,6 +33,13 @@ class Collector(Protocol):
   collector that interleaves requests and writes still works, but it locks
   the UI out for the length of its collection. The built-in collectors each
   fetch into memory, then write.
+- **Read only.** patchbay never changes a network device, so a collector
+  sends reads and nothing else: GET, or your SDK's equivalent query calls. A
+  login that opens a session, like the UniFi collector's, is the one
+  exception. If an API offers a read as either GET or POST, as OPNsense's
+  `search*` endpoints do, use GET. For a built-in collector,
+  `tests/test_read_only.py` lists every path it may request and fails on
+  any other method, so a new endpoint goes on that list in the same change.
 - Return a one-line human summary (`"5 devices, 209 ports"`); it shows on
   `/ops` and in poll logs.
 - Timeouts on every network call. A hung collector stops the whole poll.
