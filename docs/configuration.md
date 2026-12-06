@@ -307,7 +307,7 @@ the database.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `PATCHBAY_SNAPSHOT_DIR` | `snapshots/` beside the DB | Where `patchbay snapshot` and the `/snapshots` page write the self-contained HTML files (timestamped + a stable `patchbay-latest.html`) |
+| `PATCHBAY_SNAPSHOT_DIR` | `snapshots/` beside the DB | Where `patchbay snapshot` and the `/snapshots` page write the self-contained HTML files: each timestamped one in a folder for its year, and a stable `patchbay-latest.html` at the top. See [Snapshot layout](deployment.md#snapshot-layout) |
 | `PATCHBAY_SNAPSHOT_KEEP` | `30,12m,3y,first` | Retention tiers for timestamped snapshots; see [Snapshot retention](#snapshot-retention). Also editable on `/ops` when the env file doesn't set it |
 | `PATCHBAY_SNAPSHOT_AT` | — | `HH:MM` local time to write one snapshot a day (the poller does it). Unset = on-demand only. Also editable on `/ops` when the env file doesn't set it |
 | `PATCHBAY_ALERT_SNAPSHOT` | off | Take a snapshot when a critical alert is raised or escalated (`on`/`off`; also `true`/`false`, `yes`/`no`, `1`/`0`). An unreadable value warns and stays off. Also editable on `/ops` when the env file doesn't set it |

@@ -210,9 +210,10 @@ share or the sync.
    snapshot exists either way.
 
 3. Look at the share from another machine, not from inside the container.
-   Expect `patchbay-latest.html` and a timestamped copy, and no `.part`
-   file: each copy lands under a temporary name and is renamed, so a
-   lingering `.part` is an interrupted copy.
+   Expect `patchbay-latest.html` at the top and a timestamped copy in the
+   folder for this year, as in [Snapshot layout](#snapshot-layout), and no
+   `.part` file: each copy lands under a temporary name and is renamed, so
+   a lingering `.part` is an interrupted copy.
 
 4. If a sync client carries the share onward, wait for it to report the
    file and confirm the cloud copy too. Sync is the step this check exists
@@ -227,6 +228,38 @@ share or the sync.
 Repeat step 3 the morning after the first scheduled run. The nightly path
 is the poller's, with its own mount and its own `TZ`, so a working
 on-demand snapshot doesn't prove it.
+
+### Snapshot layout
+
+The snapshot directory and the delivery directory share one layout. Each
+timestamped snapshot, nightly, on-demand, or alert, sits in a folder named
+for the year in its file name. `patchbay-latest.html` stays at the top, so
+anything that points at it keeps working:
+
+```
+snapshots/
+  patchbay-latest.html
+  2026/
+    patchbay-20261206-033000.html
+    patchbay-20261206-141502-alert.html
+  2027/
+    patchbay-20270101-033000.html
+```
+
+The year comes from the file name, which is in local time (`TZ`), so the
+snapshot from 23:59 on 31 December goes in that year's folder. Pruning
+judges every year folder as one set, and removes a folder it leaves empty.
+`/snapshots` lists all of them and keeps its links as
+`/snapshots/<file name>`.
+
+Earlier releases wrote every snapshot at the top level. The first
+snapshot after you upgrade moves those files into their year folders, in
+both directories, by renaming them, so the move is instant and keeps every
+file. A file whose year folder already holds that name, and any file that
+isn't a timestamped snapshot, stays where it is. A sync client that mirrors
+deletions sees the move as each file deleted and added again. A sync target
+set never to delete keeps its old top-level copies until you remove them by
+hand.
 
 ### Size the share for retention
 
@@ -406,12 +439,12 @@ by the container.
 
 **File modes.** patchbay creates everything it writes readable by its own
 user alone: the database and its `-wal` and `-shm` files are mode 600, and
-the snapshot directory is 700 with its snapshots 600. The database holds the
-session secret, the key that redacts config history, and alert webhook
-URLs, and a snapshot describes your network. The copies in
-`PATCHBAY_SNAPSHOT_DELIVER_DIR` are 644, because a sync client often runs as
-another user, so point a host-side job that reads snapshots at that
-directory. A `./data` from an earlier release keeps the modes its files
+the snapshot directory and its year folders are 700, with the snapshots
+600. The database holds the session secret, the key that redacts config
+history, and alert webhook URLs, and a snapshot describes your network.
+The copies in `PATCHBAY_SNAPSHOT_DELIVER_DIR` are 644, in folders patchbay
+creates at 755, because a sync client often runs as another user, so point
+a host-side job that reads snapshots at that directory. A `./data` from an earlier release keeps the modes its files
 already have. Tighten them once, from the folder that holds your data
 directory; the stack can keep running:
 
