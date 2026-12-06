@@ -100,9 +100,9 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
     """Look `query` up across the model. Returns a dict with `query`,
     `kind` (mac, ip, or name), `found`, and lists: `devices` (devices the
     query names or whose interface it matches), `endpoints` (where the
-    normalizer placed each matching MAC, and `stale` when its source has
-    collected since without seeing it again or its switch now learns it
-    only elsewhere),
+    normalizer placed each matching MAC, one entry per address it holds,
+    and `stale` when its source has collected since without seeing it
+    again or its switch now learns it only elsewhere),
     `mac_table` (every switch port that learned one, with the device at
     the far end when the port carries a cable, which makes it a transit
     port rather than the host's own, and `residue` naming why an entry on
@@ -168,17 +168,22 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
             if r["mac"]:
                 macs.add(canon_mac(r["mac"]))
 
-    # endpoints: where the normalizer placed a MAC
+    # endpoints: where the normalizer placed a MAC, once per address it
+    # holds (#208)
     ep_rows = []
-    for r in conn.execute(
-            "SELECT mac, ip, hostname, device, interface, vlan, source, last_seen "
-            "FROM endpoints ORDER BY mac"):
+    every = _address_rows(conn)
+    for r in every:
         hn = canonical_name(r["hostname"] or "")
         hn = alias_map.get(hn, hn)
         if ((kind == "mac" and canon_mac(r["mac"]) in macs)
                 or (kind == "ip" and _same_ip(r["ip"], q))
                 or (kind == "name" and hn and hn in names)):
             ep_rows.append(r)
+    if kind == "name":
+        # a host found by name brings every address its MAC holds, whatever
+        # name a source gave the address
+        hit = {canon_mac(r["mac"]) for r in ep_rows}
+        ep_rows = [r for r in every if canon_mac(r["mac"]) in hit]
     for r in ep_rows:
         macs.add(canon_mac(r["mac"]))
         if r["ip"]:
@@ -281,6 +286,58 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
     out["maps"] = _drawn(conn, settings, labels)
     out["notes"] = _notes(out)
     return out
+
+
+def _bare_ip(stored: str | None) -> str | None:
+    """A stored address in its compressed form, without a `/prefix` or an
+    IPv6 `%zone`; None when it doesn't parse."""
+    try:
+        return str(ipaddress.ip_address(
+            (stored or "").split("/", 1)[0].split("%", 1)[0]))
+    except ValueError:
+        return None
+
+
+def _address_rows(conn: sqlite3.Connection) -> list[dict]:
+    """Every endpoint row, and one more row for each further address its
+    MAC was sighted at (#208). The endpoints table keeps one address per
+    MAC, whichever source wrote last, while address_sightings keeps every
+    address each source saw the MAC at (#198): a host with two addresses,
+    or a bridge that answers ARP for the devices behind it. An extra row
+    carries the MAC's placement and hostname from its endpoint row, and the
+    sighting's own source and last_seen, so `stale` judges whether that
+    address was seen again. Where several sightings name one address, the
+    newest wins, then the stronger kind (db.SIGHTING_KINDS). A MAC sighted
+    but never written to endpoints gets rows with no placement. Rows come
+    in MAC order, each MAC's endpoint row first."""
+    cols = "mac, ip, hostname, device, interface, vlan, source, last_seen"
+    rows = [dict(r) for r in conn.execute(f"SELECT {cols} FROM endpoints")]
+    eps: dict[str, dict] = {}
+    for r in rows:
+        eps.setdefault(canon_mac(r["mac"]), r)
+    rank = {k: i for i, k in enumerate(db.SIGHTING_KINDS)}
+    best: dict[tuple[str, str], sqlite3.Row] = {}
+    for s in conn.execute(
+            "SELECT mac, ip, kind, source, last_seen, hostname FROM address_sightings"):
+        m, ip = canon_mac(s["mac"]), _bare_ip(s["ip"])
+        e = eps.get(m)
+        if not m or ip is None or (e is not None and _bare_ip(e["ip"]) == ip):
+            continue
+        b = best.get((m, ip))
+        if b is None or ((s["last_seen"], -rank.get(s["kind"], len(rank)))
+                         > (b["last_seen"], -rank.get(b["kind"], len(rank)))):
+            best[(m, ip)] = s
+    keyed = [((canon_mac(r["mac"]), 0, (0, 0)), r) for r in rows]
+    for (m, ip), s in best.items():
+        e = eps.get(m) or {}
+        a = ipaddress.ip_address(ip)
+        keyed.append(((m, 1, (a.version, int(a))), {
+            "mac": e.get("mac") or s["mac"], "ip": s["ip"],
+            "hostname": e.get("hostname") or s["hostname"],
+            "device": e.get("device"), "interface": e.get("interface"),
+            "vlan": e.get("vlan"), "source": s["source"],
+            "last_seen": s["last_seen"]}))
+    return [r for _, r in sorted(keyed, key=lambda kr: kr[0])]
 
 
 def stale_judge(conn: sqlite3.Connection, settings):
