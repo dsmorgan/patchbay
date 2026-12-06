@@ -1,0 +1,216 @@
+"""patchbay is permanently read-only (CONTRIBUTING.md, AGENTS.md): nothing it
+runs may change a network device. These tests hold the built-in collectors
+to that.
+
+- Each HTTP collector polls a recording `httpx.MockTransport`: every request
+  must be a GET to a path on that collector's list, except UniFi's session
+  login, the one POST a source needs before it answers a read. OPNsense's
+  `search*` endpoints also accept POST, but patchbay sends them GET.
+- A source scan finds every call of a write verb anywhere in the package,
+  so a request on a branch the fakes don't reach can't slip past either.
+- The vSphere collector talks SOAP through pyVmomi, not httpx: its calls of
+  vCenter methods must stay on a list of reads.
+
+A new endpoint means a new list entry here, in the same change, where a
+reviewer sees it.
+"""
+
+from __future__ import annotations
+
+import ast
+import re
+from collections import Counter
+from pathlib import Path
+
+import httpx
+import pytest
+
+from patchbay import db as pdb
+from patchbay.config import load_settings
+
+SRC = Path(__file__).resolve().parents[1] / "src" / "patchbay"
+
+# --- what each collector sends ----------------------------------------------
+
+# every path each collector may request, matched whole
+PATHS = {
+    "opnsense": r"/api/(core/firmware/info|interfaces/overview/export"
+                r"|routes/gateway/status|wireguard/service/show"
+                r"|openvpn/service/searchSessions|ipsec/sessions/searchPhase1"
+                r"|diagnostics/interface/(get_arp|getArp|get_routes)"
+                r"|dhcpv4/leases/searchLease|core/backup/download/this)",
+    "pfsense": r"/api/v2/(status/(system|interfaces|gateways|openvpn|ipsec)"
+               r"|interfaces|services/dhcp_servers)",
+    "unifi": r"/api/(login|s/default/stat/(device|sta))",
+    "librenms": r"/api/v0/(devices|devices/\d+/ports|ports/\d+"
+                r"|resources/(links|vlans|fdb))",
+    "phpipam": r"/api/app/(vlan/|subnets/|subnets/\d+/addresses/)",
+    "oxidized": r"/(nodes\.json|node/fetch/[^/]+)",
+}
+
+# the only request that isn't a GET: a session login changes nothing on
+# the controller, and the reads after it need its cookie
+NOT_GET = {("unifi", "POST", "/api/login")}
+
+ENV = {
+    "opnsense": {"OPNSENSE_HOST": "https://fw1.example.net",
+                 "OPNSENSE_API_KEY": "k", "OPNSENSE_API_SECRET": "s"},
+    "pfsense": {"PFSENSE_HOST": "https://fw2.example.net", "PFSENSE_API_KEY": "k"},
+    "unifi": {"UNIFI_URL": "https://unifi.example.net:8443",
+              "UNIFI_USER": "u", "UNIFI_PASS": "p"},
+    "librenms": {"LIBRENMS_URL": "http://librenms.example.net",
+                 "LIBRENMS_TOKEN": "t", "PATCHBAY_LIBRENMS_DISCARDS": "1"},
+    "phpipam": {"IPAM_URL": "https://ipam.example.net/api",
+                "IPAM_APP_ID": "app", "IPAM_TOKEN": "t"},
+    "oxidized": {"OXIDIZED_URL": "http://oxidized.example.net:8888"},
+}
+
+_LEASE = {"mac": "02:00:00:00:05:{:02x}", "address": "192.0.2.{}",
+          "type": "dynamic", "state": "active"}
+
+
+def _answer(name: str, request: httpx.Request) -> httpx.Response:
+    """A small answer in the shape each source gives, deep enough that every
+    fetch the collector makes runs: lease paging, the LibreNMS statistics
+    call, Oxidized's per-node fetch."""
+    path, query = request.url.path, request.url.params
+    if name == "opnsense":
+        if path.endswith("searchLease"):
+            n = 500 if query.get("current") == "1" else 1
+            return httpx.Response(200, json={"rows": [
+                {k: v.format(i % 250) for k, v in _LEASE.items()}
+                for i in range(n)]})
+        if path.endswith("download/this"):
+            return httpx.Response(200, text="<opnsense><version>1</version></opnsense>")
+        if path.endswith("overview/export"):
+            return httpx.Response(200, json=[
+                {"device": "igc0", "status": "up", "enabled": True}])
+        if path.endswith("get_arp"):
+            return httpx.Response(200, json=[
+                {"mac": "02:00:00:00:06:01", "ip": "192.0.2.60"}])
+        return httpx.Response(200, json={"rows": [], "items": []})
+    if name == "unifi":
+        return httpx.Response(200, json={"meta": {"rc": "ok"}, "data": []})
+    if name == "librenms":
+        if path.endswith("/devices"):
+            return httpx.Response(200, json={"devices": [
+                {"device_id": 1, "sysName": "sw1", "status": 1}]})
+        if path.endswith("/ports"):
+            return httpx.Response(200, json={"ports": [
+                {"port_id": 7, "ifName": "eth0", "poll_time": 1000}]})
+        if "/ports/" in path:
+            return httpx.Response(200, json={"port": [{}]})
+        return httpx.Response(200, json={})
+    if name == "phpipam":
+        data = ([{"id": "3", "subnet": "192.0.2.0", "mask": "24"}]
+                if path.endswith("/app/subnets/") else [])
+        return httpx.Response(200, json={"success": True, "data": data})
+    if name == "oxidized":
+        if path.endswith("nodes.json"):
+            return httpx.Response(200, json=[
+                {"name": "sw1.example.net", "full_name": "sw1.example.net",
+                 "model": "ironware", "last": {"status": "success"}}])
+        return httpx.Response(200, text="hostname sw1\n")
+    return httpx.Response(200, json={"data": []})       # pfsense
+
+
+# the deepest fetch each fake must drive (paged, per-port, per-node), so a
+# fake that stops short can't pass for one that covers the collector
+DEEPEST = {
+    "opnsense": "GET /api/dhcpv4/leases/searchLease?current=2&rowCount=500",
+    "pfsense": "GET /api/v2/services/dhcp_servers?",
+    "unifi": "GET /api/s/default/stat/sta?",
+    "librenms": "GET /api/v0/ports/7?with=statistics",
+    "phpipam": "GET /api/app/subnets/3/addresses/?",
+    "oxidized": "GET /node/fetch/sw1.example.net?",
+}
+
+
+@pytest.mark.parametrize("name", sorted(PATHS))
+def test_collectors_send_only_reads(conn, clean_env, monkeypatch, name):
+    from patchbay.collectors import all_collectors
+
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return _answer(name, request)
+
+    real = httpx.Client
+
+    class Recording(real):
+        def __init__(self, *a, **k):
+            k["transport"] = httpx.MockTransport(handler)
+            super().__init__(*a, **k)
+
+    monkeypatch.setattr(httpx, "Client", Recording)
+    for k, v in ENV[name].items():
+        clean_env.setenv(k, v)
+    # a stated cable to a switch: the LibreNMS discard poll reads its port
+    pdb.upsert_device(conn, name="sw2", source="lldp", role="switch")
+    conn.execute("INSERT INTO links (a_device, a_interface, b_device, "
+                 "b_interface, source, last_seen) "
+                 "VALUES ('sw1', 'eth0', 'sw2', 'eth1', 'lldp', 0)")
+    all_collectors()[name].collect(load_settings(), conn)
+
+    sent = [f"{r.method} {r.url.path}?{r.url.query.decode()}" for r in seen]
+    assert DEEPEST[name] in sent, sent
+    for r in seen:
+        method, path = r.method, r.url.path
+        assert method == "GET" or (name, method, path) in NOT_GET, (
+            f"{name} sent {method} {path}: patchbay is read-only")
+        assert re.fullmatch(PATHS[name], path), (
+            f"{name} requested {path}, which isn't on its list in "
+            f"tests/test_read_only.py: confirm it is a read, then add it")
+
+
+# --- what the source could send ---------------------------------------------
+
+WRITE_VERBS = {"post", "put", "patch", "delete", "request", "stream", "send"}
+
+# every call of a write verb in src/patchbay, and why it is allowed. None
+# reaches a network device but UniFi's login, which changes nothing there.
+ALLOWED_WRITE_CALLS = Counter({
+    ("collectors/unifi.py", "client.post"): 1,   # UniFi session login
+    ("auth.py", "client.post"): 1,               # OIDC code exchange, at the identity provider
+    ("transports.py", "client.send"): 1,         # alert webhooks, to the operator's endpoints
+    ("alerting.py", "(dispatcher or NullDispatcher()).send"): 1,  # in-process
+    ("web.py", "silences.delete"): 1,            # patchbay's own database
+})
+
+
+def test_no_code_path_sends_a_write():
+    """Route decorators (`app.post`, `router.post`) declare patchbay's own
+    endpoints and are skipped; every other call of a write verb must be on
+    the list, so a request to a device that the fakes above never reach
+    still fails here."""
+    found: Counter = Counter()
+    for f in sorted(SRC.rglob("*.py")):
+        rel = f.relative_to(SRC).as_posix()
+        for node in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr in WRITE_VERBS):
+                continue
+            owner = node.func.value
+            if isinstance(owner, ast.Name) and owner.id in ("app", "router"):
+                continue
+            found[(rel, ast.unparse(node.func))] += 1
+    assert found == ALLOWED_WRITE_CALLS, (
+        "a write verb was added or removed. A request that changes a network "
+        "device breaks the read-only rule; one that goes elsewhere (an alert "
+        "endpoint, the identity provider) belongs in ALLOWED_WRITE_CALLS "
+        "with its reason")
+
+
+# pyVmomi methods are CamelCase: every one the vSphere collector calls reads
+VSPHERE_READS = {"RetrieveContent", "CreateContainerView", "QueryNetworkHint"}
+
+
+def test_vsphere_calls_only_read_methods():
+    """`CreateContainerView` makes a view object in this session only; it
+    changes nothing in the inventory and ends with the session."""
+    tree = ast.parse((SRC / "collectors" / "vsphere.py").read_text(encoding="utf-8"))
+    called = {n.func.attr for n in ast.walk(tree)
+              if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+              and n.func.attr[:1].isupper()}
+    assert called == VSPHERE_READS
