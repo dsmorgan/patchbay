@@ -72,10 +72,12 @@ locally administered MACs (`02:...`), as `demo.py` does.
 
 ## Code map
 
-A poll (`cli.cmd_poll`) runs each configured collector and then
-`normalize()`, committing each source on its own; a closing normalize pass,
-the alert engine, and the poll record follow. Notifications and snapshots
-go out after the commit. Pages write only on a POST (/ops, /alerts, map
+A poll (`poll.run_cycle`, which both `cli.cmd_poll` and the /ops Poll
+button call) runs each configured collector and then `normalize()`,
+committing each source on its own; a closing normalize pass, the alert
+engine, and the poll record follow. Notifications and snapshots go out
+after the commit (`poll.deliver`). Change the cycle there, never in a
+caller. Pages write only on a POST (/ops, /alerts, map
 positions); the MCP tools and `/healthz` open the database read-only.
 
 - `collectors/` — one module per source (librenms, opnsense, pfsense, unifi,

@@ -2281,8 +2281,10 @@ _ops_lock = threading.Lock()
 
 @app.post("/ops/poll")
 def ops_poll(source: str | None = None):
-    from .collectors import available, poll_mode
-    from .normalize import normalize
+    from contextlib import ExitStack
+
+    from . import poll
+    from .collectors import available
 
     settings = load_settings()
     collectors = available(settings)
@@ -2292,9 +2294,7 @@ def ops_poll(source: str | None = None):
             raise HTTPException(404, f"unknown or unconfigured source: {source}")
     if not _ops_lock.acquire(blocking=False):
         raise HTTPException(409, "an ops action is already running — wait for it")
-    lines = [f"[warn] {w}" for w in settings.parse_warnings]
-    from contextlib import ExitStack
-
+    report = poll.Report([f"[warn] {w}" for w in settings.parse_warnings])
     owner = db.lease_owner("web")
     heartbeat = ExitStack()
     claimed = False
@@ -2310,50 +2310,11 @@ def ops_poll(source: str | None = None):
         if answer == db.LEASE_BUSY:
             raise HTTPException(503, BUSY_TEXT, headers={"Retry-After": "5"})
         claimed = True
-        poll_started = db.now()   # see db.last_poll_started
-        complete = not source   # a full poll, until something fails
         heartbeat.enter_context(db.lease_heartbeat(settings.db_path, owner))
-        for name, collector in sorted(collectors.items()):
-            started, began = time.monotonic(), db.now()
-            try:
-                summary = collector.collect(settings, conn)
-                # with the data it vouches for (#183): freshness counts a
-                # collection only once it has landed
-                db.record_source_success(conn, name, began)
-                lines.append(f"[ok]   {name}: {summary}")
-                db.record_poll_time(conn, name, time.monotonic() - started,
-                                    mode=poll_mode(collector, settings))
-                conn.commit()
-            except Exception as e:  # one failing source must not block the others
-                conn.rollback()
-                # committed at once, as the poller does: the next collector
-                # must not fetch holding this write's lock (#109)
-                db.record_poll_time(conn, name, time.monotonic() - started,
-                                    ok=False, mode=poll_mode(collector, settings))
-                conn.commit()
-                lines.append(f"[fail] {name}: {hide_userinfo(str(e))}")
-                complete = False
-        try:
-            lines.append(f"[ok]   normalize: {normalize(conn, settings.aliases, settings.unmanaged, settings.links, settings.vlan_filters, prune_declared=settings.declarations_readable)}")
-            conn.commit()
-        except Exception as e:
-            conn.rollback()
-            lines.append(f"[fail] normalize: {e}")
-            complete = False
-        # only a complete, failure-free poll moves the recorded start; a
-        # partial or failed one carries the previous start forward
-        if not complete:
-            poll_started = None
-        # every configured source, as the poller records them
-        db.save_configured_sources(conn, list(available(settings)))
-        # the alert lifecycle (ADR-0003), same place the poller runs it
-        notes = []
-        try:
-            notes = alerting.run(conn, settings)
-        except Exception as e:
-            lines.append(f"[warn] alerting: {e}")
-        db.save_last_poll(conn, lines, poll_started)
-        conn.commit()
+        # the same cycle `patchbay poll` runs (#206)
+        cycle = poll.run_cycle(conn, settings, collectors, report,
+                               configured=list(available(settings)),
+                               full=not source)
     finally:
         try:
             heartbeat.close()
@@ -2362,19 +2323,10 @@ def ops_poll(source: str | None = None):
         finally:
             conn.close()
             _ops_lock.release()
-    try:  # after commit: a receiver never holds the database or the lock
-        dispatcher = transports.WebhookDispatcher(settings.db_path)
-        alerting.dispatch(notes, dispatcher)
-        lines += dispatcher.lines   # never carries a URL (transports._redact)
-    except Exception as e:
-        lines.append(f"[warn] alert dispatch: {type(e).__name__}")
-    # snapshot on critical (#66), as the poller runs it: after dispatch, and
-    # a failure is a recorded event and a line, never a failed poll
-    from .snapshot import take_alert_snapshot
-
-    lines += take_alert_snapshot(settings, notes)
-    _save_last_poll(lines, poll_started)   # now with the dispatch and snapshot lines
-    return {"lines": lines}
+    # after commit: a receiver never holds the database or the lock
+    poll.deliver(settings, cycle.notes, report)
+    _save_last_poll(report.lines, cycle.started)   # now with the dispatch and snapshot lines
+    return {"lines": report.lines}
 
 
 def _save_last_poll(lines: list[str], started: float | None = None) -> None:
