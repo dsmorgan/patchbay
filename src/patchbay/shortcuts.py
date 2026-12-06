@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import ipaddress
 import sqlite3
+from operator import eq
 from typing import Any, Mapping
 from urllib.parse import urlencode
 
@@ -94,20 +95,28 @@ class Shortcuts:
         self._providers = {e["provider"]: rid for rid, e in each("internet")}
         self._components = {(own(e["component"]), own(e["part_of"])): rid
                             for rid, e in each("components")}
+        # by either name, the other name first: the maps follow one alias, not two
+        self._aliases = {canonical_name(e[f]): rid for f in ("device", "name")
+                         for rid, e in each("aliases")}
         self._order = {e["network"].strip().lower(): rid for rid, e in each("routed_order")}
 
     # --- one thing at a time ---
 
     def cable(self, a: Port, b: Port) -> Link | None:
         """The entry that a cable on a page comes from."""
-        rid = next((rid for rid, x, y in self._cables
-                    if (_same(x, a) and _same(y, b)) or (_same(x, b) and _same(y, a))), None)
+        rid = next((rid for same in (eq, _same) for rid, x, y in self._cables
+                    if (same(x, a) and same(y, b)) or (same(x, b) and same(y, a))), None)
         return _entry("Change the cable", "cables", rid) if rid else None
 
     def same_device(self, name: str) -> Link | None:
         """For a name that is no device: sources report it, and patchbay can't
-        tell whose it is."""
-        return None if name in self._roles else _new(SAME_DEVICE, "aliases", name=name)
+        tell whose it is. If an entry already has it, as the other name or as
+        a device that isn't there, that entry is the one to fix."""
+        if name in self._roles:
+            return None
+        if rid := self._aliases.get(canonical_name(name)):
+            return _entry("Change on Settings", "aliases", rid)
+        return _new(SAME_DEVICE, "aliases", name=name)
 
     def unmanaged_switch(self, name: str) -> Link | None:
         feed = self._feeds.get(name)
@@ -155,8 +164,14 @@ class Shortcuts:
         cables = [((x["a_device"], x["a_interface"]), (x["b_device"], x["b_interface"]))
                   for x in page["links"]]
         found = {p: {x["source"] for x in links} for p, links in page["links_by_port"].items()}
+        # a link can also name a port by its description, as LLDP does
+        for ends, x in zip(cables, page["links"]):
+            for device, port in ends:
+                if device == name:
+                    found.setdefault(port, set()).add(x["source"])
         ports = {p["name"]: self._port((name, p["name"]), p["speed_bps"],
-                                       found.get(p["name"], set()),
+                                       found.get(p["name"], set())
+                                       | found.get(p["description"] or p["name"], set()),
                                        # a VM's NIC ends on a virtual switch
                                        cabled=not d["parent"])
                  for p in page["ports"] if port_kind(p["name"]) in ("physical", "lag")}

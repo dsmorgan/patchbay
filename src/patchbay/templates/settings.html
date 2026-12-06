@@ -1108,6 +1108,13 @@ and HTTPS stay in your env file.</p>
       section.scrollIntoView();
       return;
     }
+    // the page of the switch that this entry names moves if you rename it; the
+    // address that has its port doesn't
+    const now = JSON.parse(row.dataset.inputs), at = now["port.device"];
+    if (setting === "unmanaged_switches" && back?.name === now.name && known.devices.some(d => d.v === at)) {
+      back.href = `/device/${encodeURIComponent(`unmanaged@${at}:${now["port.port"]}`)}`;
+      history.replaceState({setting, back}, "", location.pathname);
+    }
     point(row);
     $("[data-do=edit]", row).focus({preventScroll: true});
     row.scrollIntoView({block: "center"});

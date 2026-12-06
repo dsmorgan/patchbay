@@ -6,7 +6,7 @@
 {% block purpose %}{{ d.role or '?' }} · {{ d | hw or '?' }}{% endblock %}
 {% block controls %}
 <a href="/topology?focus={{ d.name | urlencode }}">show on map</a>
-{% if shortcuts and shortcuts.own %}<a href="{{ shortcuts.own.href }}" class="muted">{{ shortcuts.own.text | lower }}</a>{% endif %}
+{% if shortcuts and shortcuts.own %}<a href="{{ shortcuts.own.href }}" class="muted">{{ shortcuts.own.text[0] | lower }}{{ shortcuts.own.text[1:] }}</a>{% endif %}
 {% if hidden %}<a href="?all=1">show all</a>
 {% elif show_all %}<a href="?">hide idle logical ports</a>{% endif %}
 {% endblock %}
@@ -177,8 +177,8 @@
 <table>
   <tr><th>A</th><th>Port</th><th>B</th><th>Port</th><th>Source</th></tr>
   {# a far end that is no device has no page: it may be another name for one #}
-  {% macro end(name) %}{% if shortcuts and shortcuts.unknown[name] %}{{ name }}
-    <a class="short" href="{{ shortcuts.unknown[name].href }}">{{ shortcuts.unknown[name].text }}</a>
+  {% macro end(name) %}{% set own = shortcuts.unknown.get(name) if shortcuts else none %}{% if own %}{{ name }}
+    <a class="short" href="{{ own.href }}">{{ own.text }}</a>
     {%- else %}<a href="/device/{{ name | urlencode }}">{{ name }}</a>{% endif %}{% endmacro %}
   {% for l in links %}
   {% set entry = shortcuts.links[loop.index0] if shortcuts else none %}
