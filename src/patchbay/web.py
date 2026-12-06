@@ -1515,6 +1515,11 @@ def api_freshness():
 # polled this long (three poll intervals) before it calls the poller dead.
 _STARTED = time.time()
 
+# The last poll time /healthz read, per database path (#206). A read that
+# meets a busy database (a poll committing) answers from this instead of
+# from _STARTED, which reads as stale once the app has run three intervals.
+_HEALTHZ_SEEN: dict[str, float] = {}
+
 
 @app.api_route("/healthz", methods=["GET", "HEAD"], response_class=PlainTextResponse)
 def healthz():
@@ -1522,10 +1527,16 @@ def healthz():
     poll intervals, otherwise 503 "stale" (#111). Unauthenticated so a monitor
     needs no credentials, so it says nothing else: no version, counts, or
     timestamps. Read-only on its own connection, and a plain `def` so it runs
-    in the thread pool rather than on the event loop."""
-    settings = load_settings()
+    in the thread pool rather than on the event loop.
+
+    A busy database is not a dead poller: a read that times out behind a
+    write answers from the last time it read, or "ok" if it never has, since
+    a held write lock means a writer is running (#206). Only a missing
+    database or poll record falls back to the startup grace period."""
+    # env-only fields: stored declarations would wait 10 s on that same lock
+    settings = load_settings(read_db=False)
     limit = 3 * settings.poll_interval
-    ts = None
+    ts, busy = None, False
     try:
         conn = sqlite3.connect(f"file:{settings.db_path}?mode=ro", uri=True,
                                timeout=1)
@@ -1535,9 +1546,15 @@ def healthz():
         finally:
             conn.close()
         ts = json.loads(row[0]).get("ts") if row else None
+    except sqlite3.OperationalError as e:
+        busy = _is_busy(e)  # otherwise no database yet: nothing polled
     except (sqlite3.Error, ValueError, AttributeError, TypeError):
-        ts = None  # no database yet, or an unreadable record: nothing polled
-    if not isinstance(ts, (int, float)):
+        pass  # an unreadable record: nothing polled
+    if busy:
+        ts = _HEALTHZ_SEEN.get(settings.db_path, time.time())
+    elif isinstance(ts, (int, float)):
+        _HEALTHZ_SEEN[settings.db_path] = ts
+    else:
         ts = _STARTED  # never polled: the grace period runs from startup
     fresh = time.time() - ts <= limit
     return PlainTextResponse("ok" if fresh else "stale",

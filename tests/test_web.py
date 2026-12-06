@@ -2930,6 +2930,36 @@ def test_healthz_survives_an_unreadable_record(client, tmp_path, monkeypatch):
     assert client.get("/healthz").status_code == 200   # counts as never polled
 
 
+def test_healthz_answers_a_busy_database_from_its_last_read(client, tmp_path,
+                                                           monkeypatch):
+    """A poll committing holds the database past /healthz's 1 s read. That
+    used to count as never polled: 503 once the app had run three intervals
+    (#206). A held write lock means a writer is alive."""
+    import time
+
+    import patchbay.web as web
+
+    monkeypatch.setattr(web, "_STARTED", time.time() - 3600)  # up an hour
+    monkeypatch.setattr(web, "_HEALTHZ_SEEN", {})
+    db_path = str(tmp_path / "test.db")
+    _set_last_poll(db_path, 60)
+    holder = sqlite3.connect(db_path, isolation_level=None)
+    holder.execute("BEGIN EXCLUSIVE")         # never read yet: a writer is alive
+    try:
+        assert client.get("/healthz").status_code == 200
+    finally:
+        holder.rollback()
+    assert client.get("/healthz").status_code == 200         # remembers 60 s ago
+    _set_last_poll(db_path, 910)
+    assert client.get("/healthz").status_code == 503         # remembers stale
+    holder.execute("BEGIN EXCLUSIVE")
+    try:
+        assert client.get("/healthz").status_code == 503     # and answers it busy
+    finally:
+        holder.rollback()
+        holder.close()
+
+
 def test_healthz_does_not_create_or_write_the_database(client, tmp_path):
     client.get("/healthz")
     assert not (tmp_path / "test.db").exists()
