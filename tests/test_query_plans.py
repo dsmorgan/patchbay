@@ -93,14 +93,15 @@ def test_raw_payloads_keep_an_hour_and_each_listings_newest(conn):
     _raw(conn, "librenms", "ports", now - 600)
     _raw(conn, "librenms", "ports", now - 3000)
     _raw(conn, "librenms", "ports", now - 4000)       # past the hour
-    _raw(conn, "unifi", "stat/device", now - 9 * 86400)   # a source long gone
-    assert pdb.prune_raw_payloads(conn, now) == 4
+    _raw(conn, "unifi", "stat/device", now - 6 * 86400)   # a source failing
+    _raw(conn, "pfsense", "status", now - 9 * 86400)      # a source long gone
+    assert pdb.prune_raw_payloads(conn, now) == 5
     assert sorted(tuple(r) for r in conn.execute(
         "SELECT source, endpoint, fetched_at FROM raw_payloads")) == [
         ("librenms", "devices", now - 2 * 3600),
         ("librenms", "ports", now - 3000),
         ("librenms", "ports", now - 600),
-        ("unifi", "stat/device", now - 9 * 86400)]
+        ("unifi", "stat/device", now - 6 * 86400)]
 
 
 def test_raw_payload_prune_and_lookup_seek_the_listing_index(conn):

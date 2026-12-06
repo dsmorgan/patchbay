@@ -1275,20 +1275,24 @@ def save_raw(conn: sqlite3.Connection, *, source: str, endpoint: str, payload: A
 
 
 # how long raw_payloads keeps a listing's older payloads (#208). It kept a
-# week, nearly all of a database's size, though nothing reads past each
-# listing's newest: the LibreNMS device list for graph lookups, and the
-# newest per source as freshness for a database from before #183.
+# week of every payload, nearly all of a database's size, though nothing
+# reads past each listing's newest: the LibreNMS device list for graph
+# lookups, and the newest per source as freshness for a database from
+# before #183. The newest stays up to RAW_NEWEST_KEEP_S, the week every
+# payload was kept before, so a removed source's leaves.
 RAW_KEEP_S = 3600
+RAW_NEWEST_KEEP_S = 7 * 86400
 
 
 def prune_raw_payloads(conn: sqlite3.Connection, at: float | None = None) -> int:
     """Delete raw payloads older than RAW_KEEP_S, except each (source,
-    endpoint)'s newest, which stays however old: a source that stops
-    answering keeps its last word. Returns the number deleted. Never
-    commits."""
-    cutoff = (now() if at is None else at) - RAW_KEEP_S
+    endpoint)'s newest, which stays up to RAW_NEWEST_KEEP_S: a source
+    that stops answering keeps its last word for a week. Returns the number
+    deleted. Never commits."""
+    t = now() if at is None else at
     return conn.execute(
-        "DELETE FROM raw_payloads WHERE fetched_at < ? AND fetched_at < ("
-        "  SELECT MAX(n.fetched_at) FROM raw_payloads n "
-        "  WHERE n.source = raw_payloads.source "
-        "  AND n.endpoint = raw_payloads.endpoint)", (cutoff,)).rowcount
+        "DELETE FROM raw_payloads WHERE fetched_at < ? AND (fetched_at < ? "
+        "  OR fetched_at < (SELECT MAX(n.fetched_at) FROM raw_payloads n "
+        "    WHERE n.source = raw_payloads.source "
+        "    AND n.endpoint = raw_payloads.endpoint))",
+        (t - RAW_KEEP_S, t - RAW_NEWEST_KEEP_S)).rowcount
