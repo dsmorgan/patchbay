@@ -105,6 +105,9 @@ CREATE TABLE IF NOT EXISTS endpoints (
     source TEXT NOT NULL,
     last_seen REAL
 );
+-- a port's endpoints: normalize's per-port retraction, and the counts per
+-- device on /topology and /ports (#208)
+CREATE INDEX IF NOT EXISTS idx_endpoints_port ON endpoints (device, interface);
 -- every address a source saw each MAC at, and how (#198). endpoints keeps
 -- one address per MAC, whichever source wrote last; drift needs them all:
 -- a Wi-Fi bridge's MAC answers ARP for the devices behind it while holding
