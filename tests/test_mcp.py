@@ -691,6 +691,9 @@ def test_device_reads_a_name_the_way_find_does(mcp_client, demo_db, query):
     assert out["device"]["name"] == "fw1" and out["ports"]
     r = mcp_client.get(f"/device/{query}")
     assert r.status_code == 307 and r.headers["location"] == "/device/fw1"
+    # the redirect keeps the page's own query
+    r = mcp_client.get(f"/device/{query}?all=1")
+    assert r.headers["location"] == "/device/fw1?all=1"
 
 
 @pytest.mark.parametrize("status, age_h", [("down", 72), ("up", 3)])
@@ -731,6 +734,12 @@ def test_device_folds_case_only_onto_one_device(clean_env, demo_db):
               ("unmanaged@edge1:GI1/0/8", "unmanaged-switch", "inference"))
     # two stored spellings: the query names neither one for sure
     assert device_view.alias_target(c, "unmanaged@edge1:gi1/0/8") is None
+    # likewise two aliases that differ only in case, for different devices
+    c.executemany("INSERT INTO aliases (alias, canonical) VALUES (?, ?)",
+                  [("Lab", "core1"), ("LAB", "edge1"), ("Spare", "hyp1")])
+    assert device_view.alias_target(c, "lab") is None
+    assert device_view.alias_target(c, "Lab") == "core1"       # exact still wins
+    assert device_view.alias_target(c, "SPARE") == "hyp1"
     assert device_view.alias_target(c, "   ") is None
     c.close()
 
@@ -877,6 +886,19 @@ def test_links_match_the_topology_map(mcp_client, demo_db):
     assert page.count('"alab"', start) == len(graph["links"])
     for fact in web.EDGE_FACTS:
         assert f'"{fact}": ' not in page, fact     # never a key in the map's JSON
+    # two tunnels with one name, one named like a device: each says its type
+    tun = tunnels[0]
+    _seed(demo_db, ("INSERT INTO tunnels (device, type, name, interface, status, "
+                    "source, last_seen) VALUES ('fw1', 'openvpn', ?, 'ovpnc1', 'up', "
+                    "'test', ?)",
+                    (tun["b_device"], db.now())),
+          ("INSERT INTO tunnels (device, type, name, interface, status, source, "
+           "last_seen) VALUES ('fw1', 'ipsec', 'edge1', NULL, 'up', 'test', ?)",
+           (db.now(),)))
+    names = sorted(e["b_device"] for e in _call(mcp_client, "links")["links"]
+                   if e["evidence"] == "tunnel")
+    assert names == sorted([f"{tun['b_device']} (WireGuard)",
+                            f"{tun['b_device']} (OpenVPN)", "edge1 (IPsec)"])
 
 
 def test_links_carry_each_ends_state_and_no_rate_from_a_down_device(

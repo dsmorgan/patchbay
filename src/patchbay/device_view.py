@@ -78,11 +78,12 @@ def alias_target(conn: sqlite3.Connection, name: str) -> str | None:
         return stripped
     if q in devices:
         return q
-    aliases = {a.lower(): c for a, c in conn.execute(
-        "SELECT alias, canonical FROM aliases")}
-    target = aliases.get(stripped.lower()) or aliases.get(q)
-    if target in devices:
-        return target
+    # aliases that differ only in case may name different devices: a
+    # folded alias answers only when every match agrees
+    targets = {c for a, c in conn.execute("SELECT alias, canonical FROM aliases")
+               if a.lower() in (stripped.lower(), q) and c in devices}
+    if len(targets) == 1:
+        return targets.pop()
     # a stored name with capitals (an inferred switch keeps its port's
     # spelling) still answers a lowercase query, when only one matches
     folded = [d for d in devices if d.lower() in (stripped.lower(), q)]

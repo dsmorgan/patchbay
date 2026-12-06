@@ -2856,7 +2856,10 @@ def device(request: Request, name: str):
             canonical = device_view.alias_target(conn, name)
             if canonical:
                 from fastapi.responses import RedirectResponse
-                return RedirectResponse(f"/device/{quote(canonical, safe='')}")
+                # keep ?all=1: any spelling of the name now redirects
+                query = request.url.query
+                return RedirectResponse(f"/device/{quote(canonical, safe='')}"
+                                        + (f"?{query}" if query else ""))
             raise HTTPException(404, f"unknown device: {name}")
         return templates.TemplateResponse(request, "device.html", {
             **page, "tunnel_labels": TUNNEL_TYPE_LABEL, "now": db.now(),
