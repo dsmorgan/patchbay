@@ -430,11 +430,12 @@ const legCls = ips => [...new Set((ips || []).filter(Boolean)
   .map(a => a.includes(":") ? " l6" : " l4"))].join("");
 
 // the routing tier: every router draws, in the columns the builder
-// assigned (overlapping lane spans stack toward the internet, a default
-// route's holder last); each default route gets its own cloud
+// assigned (overlapping or adjacent spans stack toward the internet, a
+// default route's holder last); each default route gets its own cloud
 const routers = rg.routers || [];
 const defaults = rg.defaults || (rg.default ? [rg.default] : []);
-// taps draw first so they pass underneath rails and boxes
+// taps and default-route drops draw first so they pass underneath rails
+// and boxes
 let tapLayer = null;
 // the load view's heat segments, painted by applyRouted (see draw)
 let loadSegs = [];
@@ -621,10 +622,13 @@ function draw() {
   // rails that is the box's top, where its name row needs headroom
   if (routerInside) u += HZ ? 14 : 40;
   const routerEnd = u;
-  // each router spans every lane it routes, with headroom for its label;
-  // rV0/rV1 is the whole tier's extent (the virt box and clouds use it)
+  // each router spans every lane it meets, with headroom for its label:
+  // the ones it routes and, apart from those, its internet uplink's (#227).
+  // rV0/rV1 is the whole tier's extent (the virt box uses it)
+  const meets = rt => [...new Set([...rt.rails, ...(rt.uplink ? [rt.uplink.rail] : [])])]
+    .filter(k => k in pos);
   const rSpan = rt => {
-    const ls = rt.rails.filter(k => k in pos).map(k => pos[k]);
+    const ls = meets(rt).map(k => pos[k]);
     let v0 = ls.length
       ? laneV(Math.min(...ls)) - (HZ ? 52 + (showParent(rt) ? 12 : 0) : 24) : across0;
     let v1 = ls.length ? laneV(Math.max(...ls)) + (HZ ? 30 : 24) : across0 + nR * pitch;
@@ -647,10 +651,9 @@ function draw() {
     const ev = r.evidence || [];
     const cls = "rail" + (r.routed ? "" : " unrouted") + (r.wan ? " wan" : "")
               + (ev.length ? " ev-" + ev[0] : "") + famCls(r);
-    // the lane reaches the furthest router that claims it — or, for a
-    // WAN lane nobody holds an address on, the default route's holder
-    const reach = routers.filter(rt => (r.routers || []).includes(rt.name)
-      || defaults.some(d => d.rail === r.key && d.device === rt.name));
+    // the lane reaches the furthest router that meets it; one no router
+    // meets stops short of the tier, even where a box spans past it
+    const reach = routers.filter(rt => meets(rt).includes(r.key));
     const endU = reach.length ? Math.max(...reach.map(rt => colU[rt.col || 0]))
                : routerU - 18;
     const line = lineEl(root, laneStartU, v, endU, v, { class: cls });
@@ -864,19 +867,22 @@ function draw() {
     title(rgrp, `${rt.name} · routes ${rt.rails.length} networks`
                 + (rt.default ? "\nholds the default route" : "")
                 + (rt.parent ? `\nruns as a VM on ${rt.parent}` : ""));
-    rt.rails.forEach(k => {
-      if (!(k in pos)) return;
+    const keys = meets(rt);
+    keys.forEach(k => {
       const c = P(ru, laneV(pos[k]));
       const r = rails[pos[k]];
       const gw = (rt.gateways || {})[k] || {};
+      const up = rt.uplink && rt.uplink.rail === k ? rt.uplink : null;
       const d = el("circle", { cx: c.x, cy: c.y, r: 4.2,
-                               class: "rim" + legCls([gw.ip, gw.ip6]) }, rgrp);
-      title(d, [gw.ip ? `gateway ${gw.ip}` : "", gw.ip6 ? `gateway ${gw.ip6}` : ""]
+                               class: "rim" + legCls([gw.ip, gw.ip6, ...(up ? up.ips : [])]) },
+                   rgrp);
+      title(d, [gw.ip ? `gateway ${gw.ip}` : "", gw.ip6 ? `gateway ${gw.ip6}` : "",
+                up && up.iface ? `internet uplink on ${up.iface}` : ""]
                .filter(Boolean).join("\n") || (r.name || k));
       track(d, [k]);
     });
-    track(rgrp, rt.rails); wireHover(rgrp, rt.rails);
-    act(rgrp, rt.name, rt.rails, devUrl(rt.name));
+    track(rgrp, keys); wireHover(rgrp, keys);
+    act(rgrp, rt.name, keys, devUrl(rt.name));
     // load view: a heat segment where each lane meets the router, tinted by
     // that interface's utilization, the number beside it (applyRouted paints)
     rt.rails.forEach(k => {
@@ -895,7 +901,9 @@ function draw() {
   });
 
   // one cloud per default route, hung off the router that holds it; a
-  // second cloud on the same lane stacks beside the first
+  // second cloud on the same lane, or too near the first, stacks beside it,
+  // and its drop turns there once it's past the routing tier. Drops pass
+  // under the boxes' name rows, as lanes do
   const clouds = [];
   defaults.forEach((d, di) => {
     const holder = routers.find(rt => rt.name === d.device);
@@ -905,14 +913,18 @@ function draw() {
     let cloudV = wanRail ? laneV(pos[wanRail.key]) : (hv0 + hv1) / 2;
     const gap = HZ ? cloudRy * 2 + 12 : cloudRx * 2 + 16;
     while (clouds.some(c => Math.abs(c.v - cloudV) < gap)) cloudV += gap;
+    const dropV = wanRail ? laneV(pos[wanRail.key]) : cloudV;
     const hu = farEdge(holder);
     const C = P(cloudU, cloudV);
     const cloud = el("g", {});
-    const drop = lineEl(root, hu, cloudV, cloudU - cloudEdge - 4, cloudV,
-                        { class: "defroute" });
+    const drop = el("polyline", { class: "defroute", points:
+      [[hu, dropV], [routerEnd + 6, dropV], [routerEnd + 6, cloudV],
+       [cloudU - cloudEdge - 4, cloudV]]
+        .map(([pu, pv]) => P(pu, pv)).map(p => `${p.x},${p.y}`).join(" ") }, tapLayer);
     if (wanRail) track(drop, [wanRail.key]);
-    // the drop takes the WAN interface's load: the way out, measured
-    const m = P((hu + cloudU - cloudEdge) / 2, cloudV);
+    // the drop takes the WAN interface's load: the way out, measured. Its
+    // labels sit between the tier and the cloud, clear of every box
+    const m = P((routerEnd + cloudU - cloudEdge) / 2, cloudV);
     const lab = el("text", HZ ? { x: m.x, y: m.y + 14, "text-anchor": "middle" }
                              : { x: m.x + 9, y: m.y + 18 }, root);   // under the "via" label
     lab.setAttribute("class", "legload");
@@ -924,7 +936,7 @@ function draw() {
     if (gw) el("text", { x: C.x, y: C.y + 12, "text-anchor": "middle",
                          class: "gwlabel" }, cloud, `${gw.name} ${gw.status || ""}`.trim());
     if (wanRail) {
-      el("text", HZ ? { x: hu + 12, y: m.y - 8 } : { x: m.x + 8, y: m.y + 4 },
+      el("text", HZ ? { x: routerEnd + 12, y: m.y - 8 } : { x: m.x + 8, y: m.y + 4 },
          cloud, wanRail.vid != null ? `via VLAN ${wanRail.vid}` : `via ${wanRail.name}`)
         .setAttribute("class", "gwlabel");
       track(cloud, [wanRail.key]); wireHover(cloud, [wanRail.key]);

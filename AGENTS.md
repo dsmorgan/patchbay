@@ -249,12 +249,14 @@ positions); the MCP tools and `/healthz` open the database read-only.
   internet at the top — never two drawings. Its data (`routed.py`) is pure and
   unit-tested: one wireless box, one virtualization box named after the vSphere
   server (a guest router draws inside it), every router in a routing tier
-  (columns from overlapping lane spans, default-route holders last, a cloud
+  (columns from lane spans, uplink included, default-route holders last, a cloud
   per default route), single-homed hosts as ×N chips, and
   the host-placement evidence order in docs/architecture.md — observation
   places, IPAM only names and fills, powered-off VMs and down devices don't
   count. Every placement rule has a scenario test in tests/test_routed.py; add
-  one when changing how hosts, addresses, VLANs, or MACs are captured.
+  one when changing how hosts, addresses, VLANs, or MACs are captured. What
+  the renderer draws is tested too: tests/test_routed_drawing.py runs the
+  page's script in Node with a stub DOM (skipped without Node).
 - **The frontend stays frameworkless**: Jinja templates + vanilla JS + one
   vendored d3, no build step, no npm; a graph framework would break the
   snapshot-reuses-the-live-template guarantee. Color = reporter on edges stays authoritative — new visual
