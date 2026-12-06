@@ -253,7 +253,8 @@ class AlertItem(BaseModel):
     firing_for: str = Field(description="How long it has fired, as the page shows it")
     state: str | None = Field(description="pending or active in the alert engine")
     held: str | None = Field(
-        description="Why the engine holds it back: a device it depends on is down")
+        description="Why the engine holds it back: a device it depends on is "
+                    "down, or its source is stale")
     leaves_in: str | None = Field(
         description="For a one-shot event, how long until it leaves the active list")
 
@@ -317,7 +318,7 @@ def alerts(
         ] = HISTORY_LIMIT) -> Alerts:
     """Open alerts, as the /alerts page's Active tab lists them: severity,
     first seen, how long each has fired, and whether the engine holds it
-    while a device is down. Silenced items are listed apart. Set history
+    while a device is down or its source is stale. Silenced items are listed apart. Set history
     to also get the engine's events (raised, cleared, notified) from the
     last since_hours (default 24), newest first and at most limit (default
     50). history_truncated says when the window held more: narrow

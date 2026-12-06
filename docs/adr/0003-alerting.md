@@ -78,7 +78,9 @@ A failed delivery is retried next cycle; three consecutive failures raise a
 suppressed, so an unplugged switch reports once, not once per cable.
 Likewise, while a device's own source is stale, its device-down item for
 not being reported is held, so a collector outage reports once, as the
-stale-source item, not once per device it reports (#202). These are fixed
+stale-source item, not once per device it reports (#202). That item takes
+the worst severity it holds and names the devices, and the hold applies
+only while it can page: enabled, unsilenced, and routed. These are fixed
 rules, not configuration.
 
 ## Decision 2 — configuration lives in the UI, backed by the database

@@ -452,7 +452,7 @@ def test_a_device_its_stale_source_holds_is_tagged_and_not_counted(net, monkeypa
     assert "held: librenms is stale" in net.client.get("/").text
     assert _active_rows(net.client) == 2
     assert _count(net, monkeypatch) == 1
-    assert _rail(net, monkeypatch) == ("warn", 1)    # stale-source, not the crit
+    assert _rail(net, monkeypatch) == ("crit", 1)    # stale-source, carrying sw1
 
 
 def test_an_unsilenced_device_a_stale_source_holds_stays_off_the_badge(net, monkeypatch):
