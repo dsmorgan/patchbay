@@ -16,6 +16,7 @@ from typing import Any
 
 from . import db
 from .attention import DEVICE_STALE_S, default_routes, wan_networks
+from .device_view import device_liveness
 from .normalize import canonical_name
 
 # rails are keyed by VLAN id where one is known ("v20"), else by the subnet
@@ -310,14 +311,16 @@ def build_routed_graph(conn: sqlite3.Connection, settings) -> dict:
     caps = getattr(settings, "capacities", None) or {}
     cap_of: dict[tuple[str, str], int] = {}
     util_of: dict[tuple[str, str], float] = {}
+    # a down or stale router's stored rates are history, not load now
     for r in conn.execute(
-            "SELECT d.name AS dev, i.name AS iface, i.speed_bps, i.in_bps, i.out_bps "
+            "SELECT d.name AS dev, d.status, d.last_seen, i.name AS iface, "
+            "i.speed_bps, i.in_bps, i.out_bps "
             "FROM interfaces i JOIN devices d ON d.id = i.device_id "
             "WHERE i.speed_bps > 0"):
         key = (r["dev"], r["iface"])
         cap_of[key] = caps.get(key) or r["speed_bps"]
         vals = [v for v in (r["in_bps"], r["out_bps"]) if v is not None]
-        if vals:
+        if vals and device_liveness(r)["live"]:
             util_of[key] = round(max(vals) / cap_of[key] * 100, 1)
     peak_of: dict[tuple[str, str], float] = {}
     for r in conn.execute(
