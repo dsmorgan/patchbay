@@ -5,6 +5,7 @@ shrink features, never 500."""
 import sqlite3
 from contextlib import closing
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -3086,3 +3087,47 @@ def test_ops_renders_every_source_after_one_with_per_mode_times(
     assert r.status_code == 200
     assert "discards off: 3.0 s (2 polls)" in r.text
     assert "unifi" in r.text and "1.5 s" in r.text
+
+
+# --- /ops/rediscover: a LibreNMS failure is a clear 502, not a bare 500 (#207)
+
+def _rediscover(clean_env, monkeypatch, handler):
+    import patchbay.web as web
+    clean_env.setenv("LIBRENMS_URL", "http://librenms.example.net")
+    clean_env.setenv("LIBRENMS_TOKEN", "testtoken")
+    real = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **kw: real(
+        transport=httpx.MockTransport(handler), **kw))
+    return TestClient(web.app, raise_server_exceptions=False).post("/ops/rediscover")
+
+
+@pytest.mark.parametrize("handler, says", [
+    (lambda req: (_ for _ in ()).throw(httpx.ConnectError("refused", request=req)),
+     "ConnectError"),
+    (lambda req: httpx.Response(401, json={"message": "Unauthenticated."}), "401"),
+    (lambda req: httpx.Response(200, text="<html>login</html>"), "non-JSON"),
+    (lambda req: httpx.Response(200, json=["sw1"]), "devices"),
+    (lambda req: httpx.Response(200, json={"status": "ok", "devices": "none"}),
+     "devices"),
+], ids=["down", "token", "html", "list", "shape"])
+def test_ops_rediscover_reports_a_librenms_failure(clean_env, monkeypatch,
+                                                   handler, says):
+    r = _rediscover(clean_env, monkeypatch, handler)
+    assert r.status_code == 502
+    assert says in r.json()["detail"]
+    assert "testtoken" not in r.text
+
+
+def test_ops_rediscover_queues_every_device(clean_env, monkeypatch):
+    def handler(req):
+        if req.url.path.endswith("/devices"):
+            return httpx.Response(200, json={"status": "ok", "devices": [
+                {"hostname": "sw1.example.net"}, {"hostname": "sw2.example.net"},
+                "junk", {"hostname": None}]})
+        if "sw2" in req.url.path:
+            raise httpx.ReadTimeout("timed out", request=req)
+        return httpx.Response(200, json={"status": "ok"})
+    r = _rediscover(clean_env, monkeypatch, handler)
+    assert r.status_code == 200
+    assert r.json()["lines"][0] == "[ok] sw1.example.net: rediscovery queued"
+    assert r.json()["lines"][1].startswith("[fail] sw2.example.net:")
