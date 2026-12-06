@@ -214,6 +214,45 @@ def test_the_far_end_that_is_no_device(client, net):
     assert "SN12345" not in body
 
 
+def test_a_name_that_an_entry_has_opens_the_entry(client, net):
+    """The maps follow one alias, so a second one on its target does nothing,
+    and one on the same name is refused."""
+    put(net, {"aliases": [{"name": "TV", "device": "hpy1"}]})       # meant hyp1
+    rid = shown(client, "aliases")[0]["id"]
+    assert filled(topology(client, net)[0]["tv"]) == ("aliases", rid)      # before the poll
+    with pdb.connect(net) as c:
+        normalize(c, seed_aliases={"tv": "hpy1"})
+        c.commit()
+    assert filled(topology(client, net)[0]["hpy1"]) == ("aliases", rid)
+
+
+def test_a_cable_reported_by_port_description_counts(client, net):
+    with pdb.connect(net) as c:
+        c.execute("UPDATE interfaces SET description = 'uplink to edge2' WHERE name = '1/0/3'")
+        link(c, "core1", "uplink to edge2", "edge2", "e1")
+        c.commit()
+    assert "1/0/3" not in on_device(client, "core1")[1]
+
+
+def test_the_cable_with_both_ports_known_wins(net):
+    put(net, {"cables": [{"from": "core1:1/0/3", "to": "edge1"}, {"from": "edge1:e5", "to": "core1"},
+                         {"from": "core1:1/0/4", "to": "edge1:e6"}]})
+    s = made(net)
+    ids = view.row_ids("cables", stored(net).doc["cables"])
+    for a, b, rid in ((("core1", "?"), ("edge1", "e5"), ids[1]),
+                      (("core1", "1/0/3"), ("edge1", "?"), ids[0]),
+                      (("core1", "1/0/4"), ("edge1", "e6"), ids[2])):
+        assert filled(s.cable(a, b)) == filled(s.cable(b, a)) == ("cables", rid)
+
+
+def test_a_neighbor_named_like_a_method_keeps_its_link(client, net):
+    with pdb.connect(net) as c:
+        pdb.upsert_device(c, name="update", source="test", role="switch", status="up")
+        link(c, "core1", "1/0/3", "update", "1")
+        c.commit()
+    assert '<a href="/device/update">update</a>' in on_device(client, "core1")[0]
+
+
 def test_a_declared_cable_links_to_its_entry(client, net):
     put(net, {"cables": [{"from": "core1:1/0/3", "to": "nas1"}]})
     with pdb.connect(net) as c:
