@@ -1,0 +1,849 @@
+{% extends "base.html" %}
+{% block title %}settings — patchbay{% endblock %}
+{# The Settings page (ADR-0005, build step 2). The server draws everything
+   that is stored; the script only opens an editor, posts it, and swaps the
+   fresh [data-live] regions in. Names come from the network, so the script
+   writes text with textContent and .value, never as HTML. #}
+
+{% macro box(heading, id="", color="--warn") %}
+<div class="note-box" {% if id %}id="{{ id }}"{% endif %} style="border-color: var({{ color }})">
+  <div class="head" {% if color == "--warn" %}style="color: var(--warn)"{% endif %}>{{ heading }}</div>
+  {{ caller() }}
+</div>
+{% endmacro %}
+
+{# one text input. `list` names what it offers: the script opens it as a
+   combobox, and a name that isn't on the list is as good as one that is. #}
+{% macro entry(scope, name, label, list="", cls="", mode="", own=false, quiet=false, placeholder="") %}
+{% set id = "i-" ~ scope ~ "-" ~ name %}
+<div class="in {{ cls }}"><label for="{{ id }}">{{ label }}</label>
+  <span class="pick"><input id="{{ id }}" data-f="{{ name }}" autocomplete="off" spellcheck="false"
+    {%- if mode %} inputmode="{{ mode }}"{% endif %}{% if placeholder %} placeholder="{{ placeholder }}"{% endif %}
+    {%- if list %} data-list="{{ list }}" role="combobox" aria-expanded="false"
+    aria-autocomplete="list"{% endif %}{% if own %} data-own{% endif %}{% if quiet %} data-quiet{% endif %}
+    aria-describedby="{{ id }}-e {{ id }}-h"></span>
+  <span class="err" id="{{ id }}-e" data-err="{{ name }}"></span>
+  <span class="seen" id="{{ id }}-h" data-seen="{{ name }}"></span></div>
+{% endmacro %}
+
+{% macro field(scope, name, f, own_name) %}
+{% set kind = f.input.__class__.__name__ %}
+<fieldset class="f">
+  <legend>{{ f.label }}</legend>
+  <div class="ins">
+  {% if kind in ("Port", "FarEnd") %}
+    {{ entry(scope, name ~ ".device", "Device or name", "names", own=own_name) if kind == "FarEnd"
+       else entry(scope, name ~ ".device", "Device", "devices", own=own_name) }}
+    {{ entry(scope, name ~ ".port", "Port", "ports") }}
+  {% elif kind in ("Device", "OtherName") %}
+    {{ entry(scope, name, "Name", "names", quiet=kind == "OtherName") }}
+  {% elif kind == "Network" %}{{ entry(scope, name, "VLAN or name", "networks") }}
+  {% elif kind == "Vlans" %}{{ entry(scope, name, "Numbers", "vlans") }}
+  {% elif kind == "Capacity" %}
+    {{ entry(scope, name ~ ".number", "Speed", cls="short", mode="decimal") }}
+    <label class="in short">Unit <select data-f="{{ name }}.unit">
+      <option value="G">Gbit/s</option><option value="M">Mbit/s</option></select></label>
+  {% elif kind == "Pattern" %}
+    {{ entry(scope, name ~ ".text", "What to look for") }}
+    <label class="in">Written as <select data-f="{{ name }}.how">
+      <option value="text">text, with # for the number</option>
+      <option value="regex">a regular expression</option></select></label>
+  {% elif kind == "Size" %}{{ entry(scope, name, "Number", cls="short", mode="numeric", placeholder="automatic") }}
+  {% else %}{{ entry(scope, name, "Name", cls="solo" if f.label.startswith("Name") else "") }}{% endif %}
+  </div>
+  {% if f.hint %}<p class="hint">{{ f.hint }}</p>{% endif %}
+</fieldset>
+{% endmacro %}
+
+{% macro value_inputs(v) %}
+{% set label = v.single.title %}
+{% if v.kind == "flag" %}
+  <label class="check"><input type="checkbox" data-f="value" {{ "checked" if v.inputs[""] }}> On</label>
+{% elif v.kind == "clock" %}
+  <input type="time" data-f="value" value="{{ v.inputs[''] }}" aria-labelledby="l-{{ v.name }}">
+{% elif v.kind == "keep" %}
+  <div class="keep">
+    <div class="tiers">
+    {% for tier, word in (("daily", "days"), ("weekly", "weeks"), ("monthly", "months"), ("yearly", "years")) %}
+      <label><input data-f="value.{{ tier }}" inputmode="numeric" autocomplete="off" value="{{ v.inputs[tier] }}"> {{ word }}</label>
+    {% endfor %}
+      <label class="check"><input type="checkbox" data-f="value.first" {{ "checked" if v.inputs["first"] }}> the first one ever</label>
+    </div>
+    <label class="check"><input type="checkbox" data-f="value.all" {{ "checked" if v.inputs["all"] }}> Keep every snapshot instead</label>
+  </div>
+{% else %}
+  <input class="num" data-f="value" inputmode="decimal" autocomplete="off" value="{{ v.inputs[''] }}"
+         placeholder="{{ v.single.default }}" aria-labelledby="l-{{ v.name }}"> {{ v.single.unit }}
+{% endif %}
+{% endmacro %}
+
+{% block main %}
+<div class="settings">
+{% if not readable %}
+{% call box("⚠ Could not read the settings") %}
+  <p>The database is locked or damaged. Your settings aren't lost, but patchbay can't show
+  or save them, and it doesn't poll until it can read them. Reload this page to try again. If
+  this lasts longer than a poll, restore a backup.</p>
+{% endcall %}
+<p class="muted">Export unavailable: patchbay could not read the settings.</p>
+{% else %}
+
+<p class="muted lead">A change applies from the next poll, with no restart. patchbay keeps these
+settings in its database, so <a href="#export">export them</a> or back up the database. Each
+source's address and password, and sign-in, stay in your env file.</p>
+
+{% if blocked %}
+{% call box("⚠ patchbay can't use the settings file", "fileblocked") %}
+  <p>Fix <span class="mono">{{ file.path }}</span>. Until then, patchbay doesn't import its
+  settings or poll, and you can't change anything here. The settings below are incomplete.</p>
+  {% for e in file.errors %}<div class="mono">{{ e }}</div>{% endfor %}
+{% endcall %}
+{% endif %}
+
+<div id="live-leftout" data-live>
+{% if left_out %}
+{% call box("⚠ Values that patchbay couldn't import", "leftout") %}
+  <p>These came from your env file or the old Ops page. Add each one below if you still need
+  it, and then dismiss it here.</p>
+  <ul>{% for l in left_out %}
+    <li><a href="#{{ l.anchor }}">{{ l.title }}</a>
+      <span class="mono">{{ l.line }}</span>
+      {% if editable %}<button type="button" class="lk" data-do="dismiss" data-line="{{ l.line }}"
+        aria-label="Dismiss {{ l.line }}">Dismiss</button>{% endif %}</li>
+  {% endfor %}</ul>
+{% endcall %}
+{% endif %}
+</div>
+
+<div id="live-nav" data-live>
+<nav class="filters" aria-label="Settings on this page">
+  {% for t in tables %}<a class="fchip" href="#{{ t.name }}">{{ t.table.title }}{% if t.rows %} <b>{{ t.rows | length }}</b>{% endif %}</a>
+  {% endfor %}{% for g in groups %}<a class="fchip" href="#{{ g.anchor }}">{{ g.title }}</a>
+  {% endfor %}<a class="fchip" href="#file">Settings file</a>
+  <a class="fchip" href="#changes">Recent changes</a>
+</nav>
+</div>
+
+<h2>Your network</h2>
+{% for t in tables %}
+{% set T = t.table %}
+<section class="set" id="{{ t.name }}" data-setting="{{ t.name }}" aria-labelledby="h-{{ t.name }}">
+  <h3 id="h-{{ t.name }}">{{ T.title }}</h3>
+  <p class="help">{{ T.help }}</p>
+  {% if t.name == "cables" %}
+  <div id="live-conflicts" data-live>
+  {% if conflicts %}
+  {% call box("⚠ Cables that disagree with the network", "conflicts") %}
+    <ul>{% for c in conflicts %}<li>{{ c }}</li>{% endfor %}</ul>
+    <p>A port carries one cable. If a device reports a different cable on the port, patchbay
+    shows that one instead of yours. If only a port description disagrees, patchbay keeps your
+    cable, because a description goes out of date as easily as an entry here.</p>
+  {% endcall %}
+  {% endif %}
+  </div>
+  {% endif %}
+  <div id="live-{{ t.name }}" data-live>
+  {% if t.rows %}
+    {% if t.rows | length > 15 %}
+    <p class="find"><input type="search" data-find placeholder="Filter {{ t.rows | length }} entries"
+      aria-label="Filter {{ T.title }}" autocomplete="off">
+      <button type="button" class="lk" data-do="all">Show all {{ t.rows | length }}</button>
+      <span class="muted" data-found role="status"></span></p>
+    {% endif %}
+    <table class="rows">
+      <thead><tr>{% for f in T.fields.values() %}<th scope="col">{{ f.label | replace(" (optional)", "") }}</th>{% endfor %}
+        <th scope="col">Note</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
+      <tbody>
+      {% for r in t.rows %}
+      <tr class="row{{ ' over' if loop.index > 15 }}" id="row-{{ r.id }}" data-id="{{ r.id }}"
+          data-text="{{ r.text }}" data-inputs='{{ r.inputs | tojson }}'>
+        {% for c in r.cells %}
+        <td><span{% if c.mono %} class="mono"{% endif %}>{{ c.text }}</span>
+          {%- if c.port %} <span class="port mono">{{ c.port }}</span>{% endif %}
+          {%- if c.more %} <span class="muted">{{ c.more }}</span>{% endif %}
+          {%- if c.tag %} <span class="tag{{ ' warn' if c.warn }}" {% if not c.warn %}title="No source reports this. That's fine for something patchbay can't discover. Otherwise, check the spelling."{% endif %}>{{ c.tag }}</span>{% endif %}</td>
+        {% endfor %}
+        <td class="note muted">{{ r.note }}</td>
+        <td class="acts">{% if editable %}
+          {% if t.ordered and t.rows | length > 1 %}
+          <button type="button" class="mv" data-do="up" aria-label="Move {{ r.text }} up" title="Move up" {{ "disabled" if loop.first }}>↑</button>
+          <button type="button" class="mv" data-do="down" aria-label="Move {{ r.text }} down" title="Move down" {{ "disabled" if loop.last }}>↓</button>
+          {% endif %}
+          <button type="button" class="lk" data-do="edit" aria-label="Edit {{ r.text }}">Edit</button>
+          <button type="button" class="lk del" data-do="delete" aria-label="Delete {{ r.text }}">Delete</button>
+          {% endif %}</td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    {% if T.order and t.rows | length > 1 %}<p class="hint">{{ T.order }}</p>{% endif %}
+  {% else %}
+    <p class="none">None yet.</p>
+  {% endif %}
+  </div>
+  {% if editable %}
+  <div class="slot"></div>
+  <p class="foot"><button type="button" class="go" data-do="add">{{ T.add }}</button>
+    <span class="said" role="status"></span></p>
+  <template data-blank='{{ t.blank | tojson }}'>
+    <form class="ed" autocomplete="off" novalidate>
+      {% for name, f in T.fields.items() %}{{ field(t.name, name, f, T.own_name) }}{% endfor %}
+      <fieldset class="f wide"><legend>Note (optional)</legend>
+        <textarea data-f="note" rows="2" aria-label="Note" aria-describedby="i-{{ t.name }}-note-e"
+          placeholder="Anything worth remembering, such as why or since when"></textarea>
+        <span class="err" id="i-{{ t.name }}-note-e" data-err="note"></span></fieldset>
+      <p class="msg" role="alert"></p>
+      <p class="foot"><button class="go">Save</button>
+        <button type="button" class="lk" data-do="cancel">Cancel</button></p>
+    </form>
+  </template>
+  {% endif %}
+</section>
+{% endfor %}
+
+<h2>How patchbay behaves</h2>
+{% for g in groups %}
+<section class="set" id="{{ g.anchor }}" aria-labelledby="h-{{ g.anchor }}">
+  <h3 id="h-{{ g.anchor }}">{{ g.title }}</h3>
+  {% for v in g["items"] %}
+  <div id="live-{{ v.name }}" data-live>
+  <form class="val" data-setting="{{ v.name }}" data-id="{{ v.id }}" autocomplete="off" novalidate>
+    <fieldset {{ "disabled" if not editable }}>
+    <legend id="l-{{ v.name }}">{{ v.single.title }}</legend>
+    <div class="line">{{ value_inputs(v) }}
+      <span class="when-dirty"><button class="go">Save</button>
+        <button type="button" class="lk" data-do="undo">Cancel</button></span>
+      {% if v.set %}<button type="button" class="lk when-clean" data-do="default">Use the default{% if v.kind != "keep" %} ({{ v.default }}){% endif %}</button>{% endif %}
+      <span class="said" role="status"></span></div>
+    {% for part in v.single.input.parts %}<span class="err" data-err="{{ 'value.' ~ part if part else 'value' }}"></span>{% endfor %}
+    <p class="msg" role="alert"></p>
+    <p class="hint">{{ v.single.help }}</p>
+    </fieldset>
+  </form>
+  </div>
+  {% endfor %}
+</section>
+{% endfor %}
+
+<h2>Files and history</h2>
+<section class="set" id="file">
+  <h3>Settings file</h3>
+  <div id="live-file" data-live>
+  <div id="settingsfile">
+  {% if file.errors %}
+  <p class="warn">⚠ patchbay can't use <span class="mono">{{ file.path }}</span>:</p>
+  {% for e in file.errors %}<div class="mono warn">{{ e }}</div>{% endfor %}
+  {% elif not file.found %}
+  <p class="help">There's no file at <span class="mono">{{ file.path }}</span>. You don't need one.
+    To import settings from a file, put it there and reload this page.</p>
+  {% elif not file.changes %}
+  <p class="help"><span class="mono">{{ file.path }}</span> matches these settings.</p>
+  {% else %}
+  <p class="help"><span class="mono">{{ file.path }}</span> differs from these settings. Editing
+    the file changes nothing by itself: select what to import. Removals start unselected, because
+    removing a cable's entry removes the cable from the maps.</p>
+  <div class="scroll"><table>
+    <tr><th></th><th>setting</th><th>now</th><th>in the file</th></tr>
+    {% for c in file.changes %}
+    {% set new, old = value_text(c.setting, c.new), value_text(c.setting, c.old) %}
+    <tr><td><input type="checkbox" class="import" value="{{ c.id }}"
+                   aria-label="{{ 'Remove' if c.kind == 'remove' else 'Import' }} {{ title_of(c.setting) }}: {{ old if c.kind == 'remove' else new }}"
+                   {% if c.kind != "remove" %}checked{% endif %}></td>
+      <td>{{ title_of(c.setting) }}{% if c.kind == "order" %} (order){% endif %}</td>
+      <td class="any">{{ old or "—" }}</td>
+      <td class="any">{% if c.kind == "remove" %}<span class="warn">not in the file: importing {{ "goes back to the default" if c.setting in singles else "removes it" }}</span>{% else %}{{ new }}{% endif %}</td></tr>
+    {% endfor %}
+  </table></div>
+  <p class="foot"><button type="button" class="go" data-do="import">Import selected</button>
+    <span class="msg" role="alert"></span></p>
+  {% endif %}
+  </div>
+  </div>
+  <div id="live-export" data-live>
+  {% if export is not none %}
+  <details id="export"><summary>Export these settings as a settings file</summary>
+    <pre class="mono">{{ export }}</pre></details>
+  {% else %}
+  <p class="muted" id="export">Export unavailable: fix the settings file first.</p>
+  {% endif %}
+  </div>
+</section>
+
+<section class="set" id="changes">
+  <h3>Recent changes</h3>
+  <div id="live-changes" data-live>
+  {% if changes %}
+  <div class="scroll"><table>
+    <tr><th>when</th><th>who</th><th>setting</th><th>before</th><th>after</th></tr>
+    {% for c in changes %}
+    <tr><td class="mono nowrap">{{ c.when }}</td><td>{{ c.who }}</td>
+      <td>{{ title_of(c.setting) }}</td>
+      <td class="any">{{ c.old or "—" }}</td>
+      <td class="any">{{ c.new or "removed" }}</td></tr>
+    {% endfor %}
+  </table></div>
+  {% else %}<p class="none">None yet.</p>{% endif %}
+  </div>
+</section>
+
+{% if unused %}
+<section class="set" id="unusedlines">
+  <h3>Lines that no longer do anything</h3>
+  <p class="help">patchbay reads these only on its first start. Change the settings above
+    instead, and delete these lines when you're ready.</p>
+  {% for where, label in (("env file", "In the env file, " ~ env_file),
+                          ("environment", "In this service's environment, such as environment: in a compose file")) %}
+  {% set names = unused | selectattr(1, "equalto", where) | map(attribute=0) | list %}
+  {% if names %}<p class="help">{{ label }}: <span class="mono">{{ names | join(", ") }}</span></p>{% endif %}
+  {% endfor %}
+</section>
+{% endif %}
+
+<script type="application/json" id="known">{{ {"devices": devices, "networks": networks} | tojson }}</script>
+{% endif %}
+</div>
+
+<style>
+  .settings { max-width: 940px; }
+  .settings .lead, .settings .help { max-width: 70ch; margin: 0.2rem 0 0.7rem; font-size: 0.85rem; }
+  .settings .help, .settings .hint { color: var(--muted); }
+  .settings .hint { max-width: 70ch; margin: 0.3rem 0 0; font-size: 0.78rem; }
+  .settings .none { color: var(--muted); margin: 0.3rem 0; font-size: 0.85rem; }
+  .settings h3 { margin: 0; font-size: 0.98rem; font-weight: 600; color: var(--ink); }
+  .settings .warn { color: var(--warn); }
+  .settings .any { overflow-wrap: anywhere; min-width: 8rem; white-space: pre-line; }
+  .settings .nowrap { white-space: nowrap; }
+  .fchip b { color: var(--ink2); font-weight: 600; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .set { background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+         padding: 0.9rem 1.1rem; margin: 0 0 0.9rem; scroll-margin-top: 0.8rem; }
+  .set pre { background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
+             padding: 0.7rem 1rem; font-size: 0.78rem; white-space: pre-wrap; }
+  .set summary { cursor: pointer; color: var(--accent); font-size: 0.85rem; }
+  .note-box { border: 1px solid; border-radius: 8px; padding: 0.6rem 1rem; margin: 0 0 0.9rem;
+              font-size: 0.82rem; }
+  .note-box .head { font-weight: 600; font-size: 0.85rem; }
+  .note-box p { color: var(--muted); margin: 0.3rem 0; max-width: 74ch; }
+  .note-box ul { margin: 0.3rem 0; padding-left: 1.1rem; }
+  .note-box li { margin: 0.2rem 0; overflow-wrap: anywhere; }
+  /* entries */
+  .rows td { vertical-align: top; overflow-wrap: anywhere; }
+  .rows .port { color: var(--ink2); }
+  .rows .note { font-size: 0.8rem; white-space: pre-line; }
+  .rows .acts { white-space: nowrap; text-align: right; padding-right: 0; width: 1%; }
+  .rows:not(.all) .over { display: none; }
+  .rows tr.editing { display: none; }
+  .rows .edrow > td { padding: 0.5rem 0; }
+  .tag { font-size: 0.72rem; color: var(--muted); border: 1px solid var(--line);
+         border-radius: 999px; padding: 0 0.45rem; white-space: nowrap; }
+  .tag.warn { border-color: var(--warn); white-space: normal; }
+  .row.fresh td { background: var(--selected); }
+  .find { display: flex; flex-wrap: wrap; gap: 0.4rem 0.9rem; align-items: center; margin: 0 0 0.4rem;
+          font-size: 0.82rem; }
+  /* buttons */
+  .settings .go { background: var(--bg); color: var(--ink); border: 1px solid var(--accent);
+                  border-radius: 999px; padding: 0.3rem 0.9rem; font-size: 0.83rem; cursor: pointer; }
+  .settings .go:hover { background: var(--hover); }
+  .settings .go:disabled { opacity: 0.5; cursor: wait; }
+  .settings .lk { background: none; border: 0; padding: 0.15rem 0.3rem; font: inherit; font-size: 0.82rem;
+                  color: var(--accent); cursor: pointer; }
+  .settings .lk:hover { text-decoration: underline; }
+  .settings .lk.del { color: var(--crit); }
+  .settings .mv { background: none; border: 1px solid var(--line); border-radius: 5px; color: var(--ink2);
+                  min-width: 1.6rem; padding: 0.05rem 0.3rem; cursor: pointer; }
+  .settings .mv:disabled { opacity: 0.3; cursor: default; }
+  .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.8rem; margin: 0.6rem 0 0; }
+  .said { color: var(--ok); font-size: 0.82rem; }
+  .said.no { color: var(--warn); }
+  /* inputs */
+  .settings input:not([type=checkbox]), .settings select, .settings textarea {
+    background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 6px;
+    padding: 0.35rem 0.5rem; font-size: 0.85rem; color-scheme: dark; }
+  .settings [aria-invalid="true"] { border-color: var(--crit) !important; }
+  .settings input[type=checkbox] { accent-color: var(--accent); margin: 0 0.3rem 0 0; }
+  .settings fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+  .solo label { opacity: 0; }   /* the legend says it; the line keeps inputs level */
+  .set details { margin-top: 0.7rem; }
+  .settings legend { padding: 0; font-size: 0.85rem; font-weight: 600; color: var(--ink2); }
+  .ed { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+        gap: 0.8rem 1.4rem; background: var(--bg); border: 1px solid var(--accent); border-radius: 8px;
+        padding: 0.8rem 1rem; margin: 0.3rem 0; }
+  .ed input:not([type=checkbox]), .ed select, .ed textarea { width: 100%; background: var(--card); }
+  .ed .wide, .ed > .msg, .ed > .foot { grid-column: 1 / -1; margin-top: 0; margin-bottom: 0; }
+  .ins { display: flex; flex-wrap: wrap; gap: 0.5rem 0.6rem; margin-top: 0.2rem; }
+  .in { flex: 1 1 8rem; min-width: 0; font-size: 0.75rem; color: var(--muted); }
+  .in.short { flex: 0 1 7rem; }
+  .pick { position: relative; display: block; }
+  .pick:has([data-list])::after { content: ""; position: absolute; right: 0.6rem; top: calc(50% - 4px);
+    width: 5px; height: 5px; border: solid var(--muted); border-width: 0 1.5px 1.5px 0;
+    transform: rotate(45deg); pointer-events: none; }
+  .settings .pick input[data-list] { padding-right: 1.5rem; }
+  .set:has(> .slot > form) > .foot [data-do=add] { display: none; }
+  .err, .seen { display: block; font-size: 0.78rem; overflow-wrap: anywhere; }
+  .err { color: var(--crit); }
+  .seen { color: var(--warn); }
+  .settings .msg { color: var(--warn); font-size: 0.82rem; overflow-wrap: anywhere; }
+  .settings .msg:empty { display: none; }
+  .choices { position: absolute; z-index: 5; top: calc(100% + 2px); left: 0; min-width: 100%;
+             width: max-content; max-width: min(26rem, 78vw); max-height: 16rem; overflow-y: auto;
+             margin: 0; padding: 0.25rem; list-style: none; background: var(--card); color: var(--ink);
+             border: 1px solid var(--accent); border-radius: 6px; font-size: 0.83rem;
+             box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5); }
+  .choices li { padding: 0.25rem 0.5rem; border-radius: 4px; cursor: pointer; overflow-wrap: anywhere; }
+  .choices li span { color: var(--muted); font-size: 0.76rem; margin-left: 0.5rem; }
+  .choices li[role=option]:hover { background: var(--hover); }
+  .choices li[aria-selected="true"] { background: var(--selected); box-shadow: inset 2px 0 var(--accent); }
+  .choices .info { color: var(--muted); cursor: default; }
+  /* settings with one value */
+  .val { border-top: 1px solid var(--grid); padding: 0.7rem 0; margin-top: 0.6rem; }
+  .val .line { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.8rem; margin-top: 0.3rem;
+               font-size: 0.85rem; }
+  .val .num { width: 7rem; }
+  .val .when-dirty { display: none; }
+  .val.dirty .when-dirty { display: inline-flex; gap: 0.4rem; }
+  .val.dirty .when-clean { display: none; }
+  .keep .tiers { display: flex; flex-wrap: wrap; gap: 0.4rem 1rem; align-items: center; margin-bottom: 0.4rem; }
+  .keep .tiers input:not([type=checkbox]) { width: 3.6rem; }
+  .keep:has([data-f="value.all"]:checked) .tiers { opacity: 0.45; }
+  @media (max-width: 760px) {
+    .set { padding: 0.8rem; }
+    .settings .nowrap { white-space: normal; }
+    .settings .any { min-width: 5rem; }
+    .solo label { display: block; height: 0; overflow: hidden; }
+    .rows, .rows tbody { display: block; }
+    .rows thead { display: none; }
+    .rows .row { display: flex; flex-wrap: wrap; gap: 0 1rem; padding: 0.4rem 0;
+                 border-bottom: 1px solid var(--grid); }
+    .rows .edrow, .rows .edrow > td { display: block; }
+    .rows td { border: 0; padding: 0.1rem 0; }
+    .rows .note { flex-basis: 100%; order: 2; }
+    .rows .note:empty { display: none; }
+    .rows .acts { margin-left: auto; width: auto; }
+    .rows:not(.all) .over, .rows tr.editing, .rows .row[hidden] { display: none; }
+  }
+</style>
+
+{% if readable %}
+<script>
+(() => {
+  const $ = (sel, at = document) => at.querySelector(sel);
+  const $$ = (sel, at = document) => [...at.querySelectorAll(sel)];
+  const make = (tag, cls, text = "") => {
+    const e = document.createElement(tag);
+    e.className = cls;
+    e.textContent = text;
+    return e;
+  };
+  const known = JSON.parse($("#known").textContent);
+  const lists = {names: known.devices, devices: known.devices.filter(d => !d.host),
+                 networks: known.networks, vlans: known.networks.filter(n => n.vlan)};
+
+  // --- talking to the server ---
+  // Resolves to {ok, ...} or to what went wrong, never throws: the typed text
+  // stays on the page whatever happened.
+  async function post(url, body) {
+    let r;
+    try {
+      r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"},
+                            body: JSON.stringify(body)});
+    } catch (e) { return {message: "Nothing was saved: patchbay didn't answer. Try again."}; }
+    if (r.status === 401) return {message:
+      "Nothing was saved: your session ended. Sign in again in another tab, and then save."};
+    try {
+      const answer = await r.json();
+      if (r.ok) return answer;
+      return typeof answer.detail === "string" ? {message: answer.detail} : answer.detail;
+    } catch (e) { return {message: `Nothing was saved: patchbay answered ${r.status}.`}; }
+  }
+  const asked = new Map();
+  function lookup(name) {
+    if (!asked.has(name)) asked.set(name,
+      fetch(`/settings/device?name=${encodeURIComponent(name)}`)
+        .then(r => r.ok && !r.redirected ? r.json() : Promise.reject())
+        .catch(() => { asked.delete(name); return null; }));
+    return asked.get(name);
+  }
+
+  // --- forms ---
+  const inputs = form => $$("[data-f]", form);
+  const changed = i => i.type === "checkbox" ? i.checked !== i.defaultChecked
+    : i.tagName === "SELECT" ? ![...i.options].find(o => o.selected).defaultSelected
+    : i.value !== i.defaultValue;
+  const dirty = form => inputs(form).some(changed);
+  const typed = form => Object.fromEntries(inputs(form).map(
+    i => [i.dataset.f, i.type === "checkbox" ? (i.checked ? "on" : "") : i.value]));
+  const fill = (form, values) => inputs(form).forEach(i => {
+    const v = values[i.dataset.f] ?? "";
+    if (i.tagName === "SELECT") for (const o of i.options) o.defaultSelected = o.selected = o.value === v;
+    else i.value = i.defaultValue = v;
+  });
+  function say(at, text, no = false) {
+    const s = $(".said", at.matches(".set") ? $(":scope > .foot", at) : at);
+    s.classList.toggle("no", no);
+    s.textContent = text;
+  }
+  // what to fix, beside each field; what happened, above the buttons
+  function problem(form, p) {
+    let first = null;
+    for (const slot of $$("[data-err]", form)) {
+      const why = p?.errors?.[slot.dataset.err] ?? "";
+      slot.textContent = why;
+      const i = inputs(form).find(x => x.dataset.f === slot.dataset.err);
+      if (i) i.setAttribute("aria-invalid", String(!!why));
+      if (why && !first) first = i;
+    }
+    let text = p?.message ?? "";
+    if (p?.stale) {
+      const entry = form.matches(".ed");
+      text += p.now ? ` It's now: ${p.now.text}. To replace that with what you typed, save again. To keep it, cancel.`
+        : " To add what you typed as a new entry, save again.";
+      form.dataset.id = p.now ? p.now.id : "";
+      form.dataset.stale = "1";
+      $(".go", form).textContent = p.now || !entry ? "Replace it" : "Add it";
+    }
+    $(".msg", form).textContent = text;
+    first?.focus();
+  }
+  async function send(form, url, body) {
+    const go = $(".go", form);
+    if (go.disabled) return null;
+    problem(form, null);
+    go.disabled = true;
+    const r = await post(url, body);
+    go.disabled = false;
+    if (r.ok) return r;
+    problem(form, r);
+    return null;
+  }
+
+  // --- fresh regions ---
+  // After a change, draw what is stored now. A region with an edit in it
+  // stays as it is, and its save is refused if what it edits has changed.
+  const busy = at => !!$("form.ed", at) || $$("form.val", at).some(dirty)
+    || $$(".import", at).some(changed);
+  async function refresh(...force) {
+    let page;
+    try {
+      const r = await fetch(location.pathname, {cache: "no-store"});
+      if (!r.ok || r.redirected) return;
+      page = new DOMParser().parseFromString(await r.text(), "text/html");
+    } catch (e) { return; }
+    for (const old of $$("[data-live]")) {
+      const fresh = page.getElementById(old.id);
+      if (!fresh || (busy(old) && !force.includes(old.id))) continue;
+      const find = $("[data-find]", old)?.value, all = $(".rows.all", old);
+      const open = $("details", old)?.open;
+      old.replaceWith(fresh);
+      if (open && $("details", fresh)) $("details", fresh).open = true;
+      if (all) $(".rows", fresh)?.classList.add("all");
+      if (find && $("[data-find]", fresh)) {
+        $("[data-find]", fresh).value = find;
+        filter(fresh);
+      }
+    }
+  }
+
+  // --- a list's filter ---
+  function filter(region) {
+    const words = $("[data-find]", region).value.toLowerCase().split(/\s+/).filter(Boolean);
+    const rows = $$(".row", region);
+    rows.forEach(r => r.hidden = !words.every(w => `${r.dataset.text} ${$(".note", r).textContent}`
+      .toLowerCase().includes(w)));
+    $(".rows", region).classList.toggle("all", !!words.length);
+    $("[data-do=all]", region).hidden = !!words.length;
+    $("[data-found]", region).textContent = words.length
+      ? `${rows.filter(r => !r.hidden).length} of ${rows.length}` : "";
+  }
+
+  // --- editing an entry ---
+  function close(form) {
+    const row = form.closest(".edrow");
+    if (row) { row.previousElementSibling.classList.remove("editing"); row.remove(); }
+    else form.remove();
+  }
+  // One editor at a time in a list. An untouched one gives way.
+  function free(section) {
+    const form = $("form.ed", section);
+    if (form && dirty(form)) {
+      say(section, "First save or cancel the entry you're editing.", true);
+      inputs(form)[0].focus();
+      return false;
+    }
+    if (form) close(form);
+    say(section, "");
+    return true;
+  }
+  function edit(section, row) {
+    if (!free(section)) return;
+    const template = $("template", section);
+    const form = document.importNode(template.content, true).firstElementChild;
+    fill(form, JSON.parse(row ? row.dataset.inputs : template.dataset.blank));
+    form.dataset.id = row ? row.dataset.id : "";
+    if (row) {
+      const at = make("tr", "edrow"), cell = make("td", "");
+      cell.colSpan = row.cells.length;
+      cell.append(form);
+      at.append(cell);
+      row.after(at);
+      row.classList.add("editing");
+    } else $(".slot", section).append(form);
+    $$("[data-list]", form).forEach(check);
+    inputs(form)[0].focus();
+    form.scrollIntoView({block: "nearest"});
+  }
+  async function saveEntry(form) {
+    const section = form.closest(".set");
+    const r = await send(form, "/settings/entry",
+      {setting: section.dataset.setting, id: form.dataset.id || null, inputs: typed(form)});
+    if (!r) return;
+    close(form);
+    await refresh();
+    say(section, "Saved. It applies from the next poll.");
+    const row = document.getElementById(`row-${r.id}`);
+    if (!row) { $("[data-do=add]", section).focus(); return; }
+    row.hidden = false;
+    row.classList.remove("over");
+    row.classList.add("fresh");
+    setTimeout(() => row.classList.remove("fresh"), 2500);
+    $("[data-do=edit]", row).focus({preventScroll: true});
+    row.scrollIntoView({block: "nearest"});
+  }
+  async function remove(section, row) {
+    if (!free(section) || !confirm(`Delete this entry?\n\n${row.dataset.text}`)) return;
+    const r = await post("/settings/entry/delete",
+                         {setting: section.dataset.setting, id: row.dataset.id});
+    await refresh();
+    say(section, r.ok ? "Deleted. It applies from the next poll."
+      : r.stale ? `${r.message} Nothing was deleted, and the list is now up to date.` : r.message, !r.ok);
+    $("[data-do=add]", section).focus();
+  }
+  async function move(section, row, way) {
+    if (!free(section)) return;
+    if ($("[data-find]", section)?.value) { say(section, "To change the order, clear the filter.", true); return; }
+    const other = way === "up" ? row.previousElementSibling : row.nextElementSibling;
+    const [first, second] = way === "up" ? [other, row] : [row, other];
+    const r = await post("/settings/entry/swap", {setting: section.dataset.setting,
+      first: first.dataset.id, second: second.dataset.id});
+    await refresh();
+    say(section, r.ok ? "Moved. The new order applies from the next poll." : r.message, !r.ok);
+    // stay on the entry, so the same key moves it again
+    const now = document.getElementById(row.id);
+    if (now) ($(`[data-do=${way}]:not(:disabled)`, now) ?? $(".mv:not(:disabled)", now))?.focus();
+  }
+
+  // --- settings with one value ---
+  async function saveValue(form, values) {
+    const name = form.dataset.setting;
+    if (!await send(form, "/settings/value", {setting: name, id: form.dataset.id, inputs: values})) return;
+    await refresh(`live-${name}`);
+    const now = $(`form.val[data-setting="${name}"]`);
+    say(now, "Saved. It applies from the next poll.");
+    inputs(now)[0].focus();
+  }
+
+  // --- names patchbay knows: the combobox, and what it says about a name ---
+  const deviceOf = port => inputs(port.form).find(
+    i => i.dataset.f === port.dataset.f.replace(/\.port$/, ".device"));
+  const portOf = device => inputs(device.form).find(
+    i => i.dataset.list === "ports" && deviceOf(i) === device);
+  const seen = (input, text) => { $$("[data-seen]", input.form).find(
+    s => s.dataset.seen === input.dataset.f).textContent = text; };
+
+  async function check(input) {
+    const list = input.dataset.list, name = input.value.trim();
+    if (list === "networks") {
+      const n = name.toLowerCase();
+      seen(input, !n || lists.networks.some(x => x.v.toLowerCase() === n
+        || (x.vlan && x.d.toLowerCase() === n)) ? ""
+        : "patchbay hasn't discovered this network. You can still save it.");
+    } else if (list === "names" || list === "devices") {
+      const found = name ? await lookup(name) : null;
+      if (input.value.trim() !== name) return;      // typed on since
+      seen(input, !found ? ""
+        : !found.name ? "patchbay hasn't discovered this name. You can still save it."
+        : found.name !== name && !("quiet" in input.dataset) && ("own" in input.dataset || found.host)
+        ? `patchbay calls this ${found.name}. Use that name here.` : "");
+      const port = portOf(input);
+      if (port) check(port);
+    } else if (list === "ports") {
+      const device = deviceOf(input).value.trim(), found = device && name ? await lookup(device) : null;
+      if (input.value.trim() !== name || deviceOf(input).value.trim() !== device) return;
+      seen(input, found?.all_ports.length && !found.all_ports.includes(name)
+        ? `patchbay hasn't discovered this port on ${device}. You can still save it.` : "");
+    }
+  }
+
+  const SHOWN = 60;
+  const box = make("ul", "choices");
+  box.id = "choices";
+  box.setAttribute("role", "listbox");
+  let openFor = null, at = -1, turn = 0;
+  // in a list of VLANs, the number being typed is the last one
+  const lastTerm = input => input.dataset.list === "vlans"
+    ? input.value.slice(input.value.lastIndexOf(",") + 1) : input.value;
+
+  function hide() {
+    turn++;
+    if (!openFor) return;
+    openFor.setAttribute("aria-expanded", "false");
+    openFor.removeAttribute("aria-activedescendant");
+    openFor.removeAttribute("aria-controls");
+    box.remove();
+    openFor = null;
+  }
+  async function show(input, everything) {
+    const mine = ++turn;
+    let choices = lists[input.dataset.list], none = "Nothing matches. You can use what you typed.";
+    if (input.dataset.list === "ports") {
+      const device = deviceOf(input).value.trim();
+      const found = device ? await lookup(device) : null;
+      if (mine !== turn || document.activeElement !== input) return;
+      choices = found?.ports ?? [];
+      if (!choices.length) none = device ? "patchbay knows no ports here. Type the port's name."
+                                         : "Choose the device first, or type the port's name.";
+    } else if (!choices.length) none = "patchbay hasn't discovered any yet. Type a name.";
+    const words = everything ? [] : lastTerm(input).toLowerCase().split(/\s+/).filter(Boolean);
+    const has = (text, w) => text.toLowerCase().includes(w);
+    const hits = choices.filter(c => words.every(w => has(`${c.v} ${c.d}`, w)));
+    if (words.length) hits.sort((a, b) => has(b.v, words[0]) - has(a.v, words[0]));
+    box.replaceChildren(...hits.slice(0, SHOWN).map((c, i) => {
+      const li = make("li", "", c.v);
+      li.id = `choice-${i}`;
+      li.dataset.v = c.v;
+      li.setAttribute("role", "option");
+      li.setAttribute("aria-selected", "false");
+      if (c.d) li.append(make("span", "", c.d));
+      return li;
+    }));
+    if (!hits.length || hits.length > SHOWN) {
+      const li = make("li", "info", hits.length
+        ? `${hits.length - SHOWN} more. Type to narrow the list.` : none);
+      li.setAttribute("role", "presentation");
+      box.append(li);
+    }
+    if (openFor !== input) {
+      if (openFor) openFor.setAttribute("aria-expanded", "false");
+      input.after(box);
+    }
+    openFor = input;
+    at = -1;
+    input.setAttribute("aria-expanded", "true");
+    input.setAttribute("aria-controls", "choices");
+    input.removeAttribute("aria-activedescendant");
+    const current = everything ? $$("[role=option]", box).findIndex(o => o.dataset.v === input.value) : -1;
+    if (current >= 0) mark(current);
+    else box.scrollTop = 0;
+  }
+  function mark(i) {
+    const options = $$("[role=option]", box);
+    if (!options.length) return;
+    options[at]?.setAttribute("aria-selected", "false");
+    at = (i + options.length) % options.length;
+    options[at].setAttribute("aria-selected", "true");
+    openFor.setAttribute("aria-activedescendant", options[at].id);
+    // within the list only: the page must not jump
+    const o = options[at];
+    if (o.offsetTop < box.scrollTop) box.scrollTop = o.offsetTop;
+    else if (o.offsetTop + o.offsetHeight > box.scrollTop + box.clientHeight)
+      box.scrollTop = o.offsetTop + o.offsetHeight - box.clientHeight;
+  }
+  function choose(option) {
+    const input = openFor;
+    if (input.dataset.list === "vlans") {
+      const before = input.value.slice(0, input.value.lastIndexOf(",") + 1);
+      input.value = (before ? `${before} ` : "") + option.dataset.v;
+    } else input.value = option.dataset.v;
+    hide();
+    check(input);
+    const port = portOf(input);
+    if (port && !port.value) { port.focus(); show(port, true); }
+  }
+
+  // --- events, delegated so that fresh regions work too ---
+  document.addEventListener("input", e => {
+    const t = e.target;
+    if (t.matches("[data-find]")) filter(t.closest("[data-live]"));
+    if (t.matches("[data-list]")) { seen(t, ""); show(t, false); }
+    const val = t.closest("form.val");
+    if (val) { val.classList.toggle("dirty", dirty(val)); say(val, ""); }
+  });
+  document.addEventListener("focusout", e => {
+    if (e.target.matches("[data-list]")) { if (openFor === e.target) hide(); check(e.target); }
+  });
+  document.addEventListener("keydown", e => {
+    const t = e.target;
+    if (!t.matches("[data-list]") || e.isComposing) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (openFor !== t) show(t, true);
+      else mark(e.key === "ArrowDown" ? at + 1 : at < 0 ? -1 : at - 1);
+    } else if (e.key === "Enter" && openFor === t && at >= 0) {
+      e.preventDefault();
+      choose($$("[role=option]", box)[at]);
+    } else if (e.key === "Escape" && openFor === t) { e.preventDefault(); hide(); }
+  });
+  // keep the focus in the input while the list is clicked or scrolled
+  box.addEventListener("mousedown", e => e.preventDefault());
+  box.addEventListener("click", e => {
+    const option = e.target.closest("[role=option]");
+    if (option) choose(option);
+  });
+  document.addEventListener("submit", e => {
+    if (!e.target.matches("form.ed, form.val")) return;
+    e.preventDefault();
+    hide();
+    if (e.target.matches("form.ed")) saveEntry(e.target);
+    else saveValue(e.target, typed(e.target));
+  });
+  document.addEventListener("click", async e => {
+    const t = e.target;
+    if (t.matches("input[data-list]") && openFor !== t) { show(t, true); return; }
+    const b = t.closest("button[data-do]");
+    if (!b) return;
+    const section = b.closest(".set"), row = b.closest(".row"), form = b.closest("form");
+    switch (b.dataset.do) {
+      case "add": edit(section, null); break;
+      case "edit": edit(section, row); break;
+      case "delete": remove(section, row); break;
+      case "up": case "down": move(section, row, b.dataset.do); break;
+      case "all": $(".rows", section).classList.add("all"); b.hidden = true; break;
+      case "cancel": {
+        const was = form.closest(".edrow")?.previousElementSibling, stale = form.dataset.stale;
+        close(form);
+        say(section, "");
+        if (stale) await refresh();
+        (was?.isConnected ? $("[data-do=edit]", was) : $("[data-do=add]", section)).focus();
+        break;
+      }
+      case "undo":
+        form.reset();
+        form.classList.remove("dirty");
+        problem(form, null);
+        if (form.dataset.stale) await refresh();
+        break;
+      case "default": saveValue(form, null); break;
+      case "dismiss": {
+        const r = await post("/settings/dismiss", {line: b.dataset.line});
+        if (r.ok) refresh(); else alert(r.message);
+        break;
+      }
+      case "import": {
+        const picks = $$(".import:checked").map(i => i.value), msg = $(".msg", b.parentElement);
+        if (!picks.length) { msg.textContent = "Select at least one entry to import."; break; }
+        const r = await post("/settings/import", {picks});
+        if (r.ok) refresh("live-file"); else msg.textContent = r.message;
+      }
+    }
+  });
+
+  // a reload would lose an open editor, a change that isn't saved, or a filter
+  window.patchbayHold = () => busy(document) || $$("[data-find]").some(i => i.value);
+
+  // a link to the export opens it
+  const opened = () => { if (location.hash === "#export" && $("details#export")) $("details#export").open = true; };
+  window.addEventListener("hashchange", opened);
+  opened();
+})();
+</script>
+{% endif %}
+{% endblock %}

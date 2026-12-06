@@ -50,6 +50,15 @@ class DeclarationReadError(Exception):
     refuse to act on a false empty: an undeclared link gets deleted."""
 
 
+class BadField(ValueError):
+    """One field of an entry that was refused. `why` is the rest of a
+    sentence that starts with the field's name."""
+
+    def __init__(self, field: str, why: str) -> None:
+        super().__init__(f"{field} {why}")
+        self.field, self.why = field, why
+
+
 class BadSettings(ValueError):
     """Settings that were refused whole. `errors` has one line per problem;
     for a file, none of them repeats a value, so they are safe to log."""
@@ -189,8 +198,8 @@ def _onoff(text: str) -> bool:
 
 @dataclass(frozen=True)
 class Value:
-    """A setting with one value. `read` takes the text typed on Ops (or in
-    an old env file), `show` writes it back."""
+    """A setting with one value. `read` takes its text in an old env file;
+    `show` is the value as history and differences give it."""
     var: str
     check: Callable[[Any], Any]
     read: Callable[[str], Any] = str
@@ -205,7 +214,8 @@ class Value:
 class Rows:
     """A setting with entries. `key` names the fields that identify one, so
     a different value under the same key is a change, not another entry.
-    `read` splits one entry's text into fields; `show` writes it back."""
+    `read` splits one entry's text in an old env file into fields; `show` is
+    the entry in words, for history and differences."""
     vars: tuple[str, ...]
     fields: dict[str, Callable[[Any], Any]]
     key: Callable[[dict], tuple]
@@ -259,33 +269,35 @@ SETTINGS: dict[str, Value | Rows] = {
                                lambda v: "on" if v else "off"),
     "aliases": Rows(
         ("PATCHBAY_ALIASES",), {"name": _text, "device": _text}, _by("name"),
-        lambda e: f"{e['name']}={e['device']}",
+        lambda e: f"{e['name']} is {e['device']}",
         lambda t: _pair(t, "name", "device", "must be reported=canonical"), unique=True),
     "cables": Rows(
         ("PATCHBAY_LINKS",), {"from": _port, "to": _far_end}, _by("from", "to"),
-        lambda e: f"{e['from']}={e['to']}",
+        lambda e: f"{e['from']} to {e['to']}",
         lambda t: _pair(t, "from", "to", "must be device:interface=device:interface "
                                          "or device:interface=name")),
     "unmanaged_switches": Rows(
         ("PATCHBAY_UNMANAGED",), {"port": _port, "name": _text}, _by("port"),
-        lambda e: f"{e['name']}={e['port']}" if "name" in e else e["port"],
+        lambda e: f"{e['name']} on {e['port']}" if "name" in e else e["port"],
         _read_unmanaged, optional=("name",)),
     "components": Rows(
         ("PATCHBAY_RELATED",), {"component": _text, "part_of": _text},
-        _by("component", "part_of"), lambda e: f"{e['component']}={e['part_of']}",
+        _by("component", "part_of"), lambda e: f"{e['component']} is part of {e['part_of']}",
         lambda t: _pair(t, "component", "part_of", "must be bmc=server")),
     "vlan_filters": Rows(
         ("PATCHBAY_VLAN_FILTER",), {"port": _port, "vlans": _vlans}, _by("port"),
-        lambda e: f"{e['port']}={'+'.join(map(str, e['vlans']))}", _read_vlans, unique=True),
+        lambda e: f"{e['port']} carries {', '.join(map(str, e['vlans']))}",
+        _read_vlans, unique=True),
     "capacities": Rows(
         ("PATCHBAY_CAPACITY",), {"port": _port, "capacity": _capacity}, _by("port"),
-        lambda e: f"{e['port']}={e['capacity']}",
+        lambda e: f"{e['port']} carries {e['capacity']}",
         lambda t: _pair(t, "port", "capacity", "must be device:interface=capacity"),
         unique=True),
     "patch_panels": Rows(
         ("PATCHBAY_PANELS",), {"name": _text, "size": _whole, "pattern": _pattern},
-        _by("name"), lambda e: f"{e['name']}:{e['size']}={e['pattern']}", _read_panel,
-        ordered=True,
+        _by("name"),
+        lambda e: f"{e['name']}, size {e['size'] or 'automatic'}, matches {e['pattern']}",
+        _read_panel, ordered=True,
         # only a comma that starts a new name:size= entry: the regex itself
         # may hold commas (\d{1,2})
         separator=re.compile(r",(?=[^=,]+:\d+=)")),
@@ -293,7 +305,7 @@ SETTINGS: dict[str, Value | Rows] = {
     "internet": Rows(
         ("PATCHBAY_WAN_NAME", "PATCHBAY_WAN_PORT"), {"provider": _text, "port": _port},
         lambda e: ("port", e["port"]) if "port" in e else ("provider", e["provider"]),
-        lambda e: e["provider"] + (f" @ {e['port']}" if "port" in e else ""),
+        lambda e: e["provider"] + (f" on {e['port']}" if "port" in e else ""),
         optional=("port",), ordered=True),
     "routed_order": Rows(
         ("PATCHBAY_ROUTED_ORDER",), {"network": _network}, _by("network"),
@@ -319,7 +331,7 @@ def _check_entry(spec: Rows, raw: Any) -> dict:
         try:
             out[f] = check(raw[f])
         except ValueError as e:
-            raise ValueError(f"{f} {e}") from None
+            raise BadField(f, str(e)) from None
     if spec is SETTINGS["aliases"] and out["name"] == out["device"]:
         # an identity alias would hand a device's data to itself and drop it
         raise ValueError("names the same device twice")
@@ -328,71 +340,7 @@ def _check_entry(spec: Rows, raw: Any) -> dict:
     return out
 
 
-def _landed_first(entries: list[dict]) -> list[dict]:
-    """A provider with no port sorts after the circuits, so positions in the
-    two text fields on Ops always pair up."""
-    return sorted(entries, key=lambda e: "port" not in e)
-
-
-# --- text: the fields on Ops, and an old env file ----------------------------
-
-def texts(doc: Mapping[str, Any]) -> dict[str, str]:
-    """Each variable's text, as Ops shows it. Absent when unset."""
-    out = {}
-    for name, value in doc.items():
-        spec = SETTINGS[name]
-        if isinstance(spec, Value):
-            out[spec.var] = spec.show(value)
-        elif name == "internet":
-            names = [e["provider"] for e in value]
-            ports = [e["port"] for e in value if "port" in e]
-            # ports past the last provider named are that provider's
-            while len(ports) == len(value) and len(names) > 1 and names[-1] == names[-2]:
-                names.pop()
-            out |= {"PATCHBAY_WAN_NAME": ",".join(names)}
-            out |= {"PATCHBAY_WAN_PORT": ",".join(ports)} if ports else {}
-        else:
-            out[spec.vars[0]] = ",".join(map(spec.show, value))
-    return out
-
-
-def _split(text: str, separator: re.Pattern, known: Iterable[str]) -> list[str]:
-    """The entries in a text field. The settings file can hold values this
-    syntax can't (a name with a comma in it), so `known`, the texts of the
-    stored entries, are matched whole first, wherever an entry can start."""
-    known = sorted(set(known), key=len, reverse=True)
-
-    def blanks(at: int) -> int:
-        while at < len(text) and text[at].isspace():
-            at += 1
-        return at
-
-    def ends(at: int) -> int | None:
-        """Where the next entry starts, if an entry can end at `at`."""
-        at = blanks(at)
-        if at == len(text):
-            return at
-        if m := separator.match(text, at):
-            return m.end()
-        after = blanks(at + 1)
-        return after if text[at] == "," and any(
-            text.startswith(t, after) for t in known) else None
-
-    out, at = [], 0
-    while at < len(text):
-        start = blanks(at)
-        for t in known:
-            if text.startswith(t, start) and (after := ends(start + len(t))) is not None:
-                out.append(t)
-                at = after
-                break
-        else:
-            end = next((i for i in range(at, len(text))
-                        if text[i] == "," and ends(i) is not None), len(text))
-            out.append(text[at:end])
-            at = ends(end) or len(text)
-    return [t for t in out if t.strip()]
-
+# --- text: an old env file, and what 0.29's Ops stored ------------------------
 
 @dataclass(frozen=True)
 class Problem:
@@ -402,32 +350,11 @@ class Problem:
     why: str
 
 
-def _edited(var: str, pieces: Iterable[str], known: Iterable[str],
-            plain: Callable[[str], bool]) -> list[Problem]:
-    """Refuse an edit to a stored entry that the text syntax can't spell:
-    its pieces would pass for other entries. Keeping or removing one is fine,
-    so it's a problem only when it is gone and something new is there."""
-    pieces, texts = {p.strip() for p in pieces}, {t.strip(): t for t in known}
-    new, gone = pieces - texts.keys(), sorted(texts.keys() - pieces)
-    if not new:
-        return []
-    return [Problem(var, t, "has a comma or an equals sign that this field can't tell "
-                            "from its own. Change this entry in the settings file, or "
-                            "remove it here and save before you add anything else")
-            for t in gone if not plain(texts[t])
-            ] + [Problem(var, p[len(t):].lstrip(" ,"), "would become part of the entry before "
-                         "it. If its name has a comma, add it in the settings file")
-                 for t in gone for p in sorted(new) if p[len(t):].lstrip().startswith(",")
-                 and p.startswith(t)]
-
-
-def read_texts(name: str, typed: Mapping[str, str], old: Iterable[dict] = (), *,
-               last_wins: bool = False) -> tuple[Any, list[Problem]]:
+def read_texts(name: str, typed: Mapping[str, str]) -> tuple[Any, list[Problem]]:
     """One setting from the text of its variables, and the entries refused.
-    An entry of `old` whose text is still there is kept as stored, note and
-    all; one whose key is still there passes its note on. A second entry for
-    one key is refused, or with `last_wins` replaces the first, which is what
-    the env file's parser did."""
+    A second entry for one key replaces the first where a key is unique,
+    which is what the env file's parser did. Only the first start reads
+    these."""
     spec, problems = SETTINGS[name], []
     if isinstance(spec, Value):
         text = typed.get(spec.var, "").strip()
@@ -436,62 +363,28 @@ def read_texts(name: str, typed: Mapping[str, str], old: Iterable[dict] = (), *,
         except ValueError as e:
             return None, [Problem(spec.var, text, str(e))]
 
-    old = list(old)
-    entries: list[dict] = []
-    if name == "internet":
-        name_var, port_var = spec.vars
-        found: dict[str, list[str]] = {}
-        for var, f in ((name_var, "provider"), (port_var, "port")):
-            found[var] = []
-            known = [e[f] for e in old if f in e]
-            pieces = _split(typed.get(var, ""), re.compile(","), known)
-            problems += _edited(var, pieces, known, lambda t: "," not in t)
-            for piece in pieces:
+    def each(var: str, read: Callable[[str], Any]) -> list:
+        out = []
+        for piece in spec.separator.split(typed.get(var, "")):
+            if piece.strip():
                 try:
-                    found[var].append(spec.fields[f](piece))
+                    out.append(read(piece))
                 except ValueError as e:
                     problems.append(Problem(var, piece.strip(), str(e)))
-        names, ports = found[name_var], found[port_var]
+        return out
+
+    if name == "internet":
+        names, ports = (each(var, spec.fields[f])
+                        for var, f in zip(spec.vars, ("provider", "port")))
         if ports and not names:
             names = ["internet"]
         # paired by position; ports past the last name are that provider's
-        entries = [{"provider": names[min(i, len(names) - 1)], "port": p}
-                   for i, p in enumerate(ports)]
-        entries += [{"provider": n} for n in names[len(ports):]]
-    else:
-        var = spec.vars[0]
-        stored: dict[str, list[dict]] = {}
-        for e in old:
-            stored.setdefault(spec.show(e), []).append(e)
-
-        def plain(text: str) -> bool:
-            e = stored[text][0]
-            return (_split(f"{text},{text}", spec.separator, ()) == [text, text]
-                    and read_texts(name, {var: text})[0] == [
-                        {f: v for f, v in e.items() if f != "note"}])
-
-        pieces = _split(typed.get(var, ""), spec.separator, stored)
-        problems += _edited(var, pieces, stored, plain)
-        for piece in pieces:
-            same = stored.get(piece.lstrip()) or stored.get(piece.strip())
-            try:
-                entry = same.pop(0) if same else _check_entry(spec, spec.read(piece))
-            except ValueError as e:
-                problems.append(Problem(var, piece.strip(), str(e)))
-                continue
-            twin = next((i for i, e in enumerate(entries)
-                         if spec.unique and spec.key(e) == spec.key(entry)), None)
-            if twin is None:
-                entries.append(entry)
-            elif last_wins:
-                entries[twin] = entry
-            else:
-                problems.append(Problem(var, piece.strip(), "is a second entry for "
-                                        + " ".join(spec.key(entry))))
-        old = [e for left in stored.values() for e in left]
-    notes = {spec.key(e): e["note"] for e in old if "note" in e}
-    entries = [e if "note" in e or spec.key(e) not in notes
-               else {**e, "note": notes.pop(spec.key(e))} for e in entries]
+        return ([{"provider": names[min(i, len(names) - 1)], "port": p}
+                 for i, p in enumerate(ports)]
+                + [{"provider": n} for n in names[len(ports):]]), problems
+    entries = each(spec.vars[0], lambda piece: _check_entry(spec, spec.read(piece)))
+    if spec.unique:
+        entries = list({spec.key(e): e for e in entries}.values())
     return entries, problems
 
 
@@ -567,8 +460,6 @@ def from_toml(text: str) -> dict[str, Any]:
                     errors.append(f"{name}, entry {n}: {e}")
     if errors:
         raise BadSettings(errors)
-    if "internet" in doc:
-        doc["internet"] = _landed_first(doc["internet"])
     return doc
 
 
@@ -633,7 +524,7 @@ def describe(name: str, value: Any) -> str:
     if value is None:
         return ""
     if isinstance(value, list):     # an order
-        return ", ".join(value)
+        return "; ".join(value)
     if isinstance(spec, Value):
         return spec.show(value)
     if spec is None or not isinstance(value, dict):
@@ -706,9 +597,8 @@ def merge(old: Mapping[str, Any], new: Mapping[str, Any],
 
 @dataclass(frozen=True)
 class Stored:
-    """What the database holds. `cfg` is what the previous release stored
-    from Ops, in env syntax: seeding reads it, and nothing changes it, so
-    going back to that release brings its settings back."""
+    """What the database holds. `cfg` is what 0.29 stored from Ops, in env
+    syntax. Only seeding reads it."""
     seeded: bool = False
     doc: dict[str, Any] = field(default_factory=dict)
     cfg: dict[str, str] = field(default_factory=dict)
@@ -754,7 +644,7 @@ def _initial(cfg: Mapping[str, str], env: Mapping[str, str],
         if name in doc:
             continue
         typed = {v: env[v] if v in env else cfg.get(v, "") for v in spec.vars}
-        value, problems = read_texts(name, typed, last_wins=True)
+        value, problems = read_texts(name, typed)
         if problems and name == "poll_interval" and (
                 isinstance(n := _number(problems[0].text), (int, float))
                 and n > POLL_INTERVAL_MAX and n != float("inf")):
@@ -778,10 +668,7 @@ def _initial(cfg: Mapping[str, str], env: Mapping[str, str],
 
 def _tidy(doc: Mapping[str, Any]) -> dict[str, Any]:
     """Without unset settings, and in the order `read` returns."""
-    doc = {n: doc[n] for n in sorted(doc) if doc[n] is not None and doc[n] != []}
-    if "internet" in doc:
-        doc["internet"] = _landed_first(doc["internet"])
-    return doc
+    return {n: doc[n] for n in sorted(doc) if doc[n] is not None and doc[n] != []}
 
 
 def effective(stored: Stored, env: Mapping[str, str]) -> tuple[dict[str, Any], list[str]]:
@@ -827,6 +714,23 @@ def _record(conn: sqlite3.Connection, who: str, rows: Iterable[tuple[str, Any, A
                  "(SELECT MAX(id) FROM settings_history) - ?", (HISTORY_KEEP,))
 
 
+def _lines(old: Mapping[str, Any], new: Mapping[str, Any],
+           changes: list[Change]) -> list[tuple[str, Any, Any]]:
+    """History's lines for a change. Moving a cable to another port gives its
+    entry another key, so `diff` sees one added and one removed. If that is
+    all that happened to the list, it is one entry that changed."""
+    out = []
+    for name in dict.fromkeys(c.setting for c in changes):
+        lines = [(name, c.old, c.new) for c in changes if c.setting == name]
+        if isinstance(SETTINGS[name], Rows):
+            a, b = old.get(name, []), new.get(name, [])
+            apart = [(name, x, y) for x, y in zip(a, b) if x != y]
+            if len(a) == len(b) and len(apart) == 1:
+                lines = apart
+        out += lines
+    return out
+
+
 def _mark(conn: sqlite3.Connection, skipped: list[str]) -> None:
     conn.execute("INSERT INTO app_state (key, value) VALUES (?, ?) "
                  "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -840,8 +744,10 @@ def change(conn: sqlite3.Connection, env: Mapping[str, str], who: str,
     what. The read, the edit, and the write share one transaction under the
     write lock, so two writers can't lose each other's changes. The first
     call on a database seeds it in that same transaction (`ensure`).
-    `settles` names settings whose value someone confirmed, changed or not:
-    what the first start left out of them needs no more mention.
+    What the first start left out of a setting stays listed until someone
+    deals with it: by giving a one-value setting its value, or through
+    `settles`, which names whole settings, or single lines of that list.
+    Adding one cable doesn't deal with another one that was left out.
     Commits any open transaction first; on an error, nothing is written.
     The caller has run db.init."""
     if conn.in_transaction:
@@ -862,16 +768,22 @@ def change(conn: sqlite3.Connection, env: Mapping[str, str], who: str,
         changes = diff(doc, new)
         _store(conn, doc, new)
         if changes:
-            _record(conn, who, [(c.setting, c.old, c.new) for c in changes])
-        settled = tuple(f"{v}:" for name in {*settles, *(c.setting for c in changes)}
-                        for v in SETTINGS[name].vars)
-        if any(s.startswith(settled) for s in skipped):
-            _mark(conn, [s for s in skipped if not s.startswith(settled)])
+            _record(conn, who, _lines(doc, new, changes))
+        settles = {*settles, *(c.setting for c in changes
+                               if isinstance(SETTINGS[c.setting], Value))}
+        left = [s for s in skipped if not settles & {s, left_out_of(s)}]
+        if left != skipped:
+            _mark(conn, left)
         conn.commit()
         return changes
     except BaseException:
         conn.rollback()
         raise
+
+
+def left_out_of(line: str) -> str | None:
+    """The setting that a line of `Stored.skipped` is about."""
+    return VARS.get(line.partition(":")[0])
 
 
 def ensure(conn: sqlite3.Connection, env: Mapping[str, str]) -> None:
@@ -883,7 +795,8 @@ def ensure(conn: sqlite3.Connection, env: Mapping[str, str]) -> None:
         change(conn, env, FIRST_START, lambda doc: doc)
 
 
-def history(conn: sqlite3.Connection, limit: int) -> list[dict[str, Any]]:
+def history(conn: sqlite3.Connection, limit: int,
+            describe: Callable[[str, Any], str] = describe) -> list[dict[str, Any]]:
     """The newest changes, described."""
     out = []
     for ts, who, name, old, new in conn.execute(
@@ -899,7 +812,7 @@ def history(conn: sqlite3.Connection, limit: int) -> list[dict[str, Any]]:
             else:
                 old, new = describe(name, old), describe(name, new)
         except (ValueError, TypeError, KeyError, AttributeError, OverflowError, OSError):
-            old, new = "", "can't read this change"     # Ops must still open
+            old, new = "", "can't read this change"     # Settings must still open
         out.append({"when": when, "who": who, "setting": name, "old": old or "", "new": new})
     return out
 

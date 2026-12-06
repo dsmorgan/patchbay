@@ -926,7 +926,7 @@ def _link_down(conn, settings, checked: list[str]) -> list[dict]:
                     + ", ".join(f"{d} {i}" for d, i in down) + " reports down)",
             "href": f"/topology?focus={quote(down[0][0], safe='')}",
             "ports": list(ends),
-            # a declaration is retired by undeclaring it, on /ops
+            # a declared cable is retired by deleting it on /settings
             "retirable": not declared,
         })
     return out

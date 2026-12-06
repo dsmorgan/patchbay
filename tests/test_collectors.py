@@ -1771,20 +1771,18 @@ def test_librenms_discards_setting_parses_like_a_flag(clean_env):
                for w in s.parse_warnings)
 
 
-def test_librenms_discards_setting_is_editable_on_ops(clean_env):
-    """Managed like the other toggles: what Ops saves counts, whatever the
-    env file says."""
+def test_librenms_discards_setting_is_editable_on_settings(clean_env):
+    """What Settings saves counts, whatever the env file says."""
     from fastapi.testclient import TestClient
     import patchbay.web as web
     from patchbay.config import load_settings
+    from tests.test_settings import set_value
 
     client = TestClient(web.app)
-    r = client.post("/ops/config", json={"var": "PATCHBAY_LIBRENMS_DISCARDS",
-                                         "value": "on"})
-    assert r.status_code == 200 and r.json()["warnings"] == []
+    assert set_value(client, "librenms_discards", "on").status_code == 200
     s = load_settings()
     assert s.librenms_discards is True
-    assert s.declaration_sources["PATCHBAY_LIBRENMS_DISCARDS"] == "db"
+    assert "librenms_discards" in s.configured
     clean_env.setenv("PATCHBAY_LIBRENMS_DISCARDS", "off")
     assert load_settings().librenms_discards is True
 
@@ -1901,14 +1899,14 @@ def test_config_keep_default_and_first_start_env_over_ops(clean_env):
     import sqlite3
     from patchbay.config import load_settings
     assert load_settings().config_keep == 50
-    assert "PATCHBAY_CONFIG_KEEP" not in load_settings().declaration_sources
+    assert "config_keep" not in load_settings().configured
     c = sqlite3.connect(os.environ["PATCHBAY_DB"])
     c.execute("CREATE TABLE app_state (key TEXT PRIMARY KEY, value TEXT)")
     c.execute("INSERT INTO app_state VALUES ('cfg:PATCHBAY_CONFIG_KEEP', '200')")
     c.commit()
     c.close()
     s = load_settings()
-    assert (s.config_keep, s.declaration_sources["PATCHBAY_CONFIG_KEEP"]) == (200, "db")
+    assert s.config_keep == 200 and "config_keep" in s.configured
     clean_env.setenv("PATCHBAY_CONFIG_KEEP", "75")
     assert load_settings().config_keep == 75
 
@@ -3395,7 +3393,7 @@ def test_snapshot_keep_bad_stored_spec_warns_and_prunes_nothing(clean_env):
               "'30,12months')")
     c.commit()
     s = load_settings()
-    assert s.declaration_sources["PATCHBAY_SNAPSHOT_KEEP"] == "db"
+    assert "snapshot_keep" in s.configured
     assert s.snapshot_keep.everything
     assert any(w.startswith("PATCHBAY_SNAPSHOT_KEEP:") for w in s.parse_warnings)
     # a good stored spec parses like the env one

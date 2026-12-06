@@ -21,19 +21,6 @@ from . import settings_store
 from .retention import DEFAULT_SPEC, KeepSpec, parse_keep_spec
 from .settings_store import DeclarationReadError
 
-# The settings the database owns, as the fields on /ops: each keeps the name
-# and the text syntax it had in the env file.
-DECLARATION_VARS = (
-    "PATCHBAY_ALIASES", "PATCHBAY_UNMANAGED", "PATCHBAY_LINKS",
-    "PATCHBAY_RELATED", "PATCHBAY_VLAN_FILTER", "PATCHBAY_CAPACITY",
-    "PATCHBAY_PANELS", "PATCHBAY_WAN_NAME", "PATCHBAY_WAN_PORT",
-    "PATCHBAY_SNAPSHOT_AT", "PATCHBAY_SNAPSHOT_KEEP",
-    "PATCHBAY_CONFIG_KEEP", "PATCHBAY_ALERT_SNAPSHOT",
-    "PATCHBAY_ALERT_SNAPSHOT_COOLDOWN", "PATCHBAY_ALERT_SNAPSHOT_KEEP",
-    "PATCHBAY_LIBRENMS_DISCARDS", "PATCHBAY_ROUTED_ORDER",
-    "PATCHBAY_POLL_INTERVAL",
-)
-
 # Seconds between polls when no interval is set.
 POLL_INTERVAL_DEFAULT = 300.0
 
@@ -65,146 +52,6 @@ CONFIG_KEEP_DEFAULT = 50
 # cooldown (minutes), and its own newest-n count beside the tiers.
 ALERT_SNAPSHOT_COOLDOWN_DEFAULT = 60
 ALERT_SNAPSHOT_KEEP_DEFAULT = 10
-
-# Inline help for /ops (issue #20): what each declaration does, its syntax,
-# and one realistic example — the single source of truth for in-product help.
-# docs/configuration.md stays the deep reference; this is the sentence that
-# saves the context switch. Examples use the documentation network's names
-# and RFC 5737 addresses only. Keys must match DECLARATION_VARS (tested).
-DECLARATION_HELP = {
-    "PATCHBAY_ALIASES": {
-        "what": "Maps a chassis serial or an FQDN some source reports onto "
-                "the canonical device name, so one box stops appearing as two.",
-        "syntax": "reported=canonical, comma-separated",
-        "example": "ABC123456=core1,core1.example.internal=core1",
-    },
-    "PATCHBAY_UNMANAGED": {
-        "what": "Ports you know feed an unmanaged switch, shown even when "
-                "too few MACs are live for patchbay to infer one.",
-        "syntax": "device:interface, comma-separated; optional custom "
-                  "label as label=device:interface",
-        "example": "core1:1/0/8,k8s-switch=sw1:e1/1/5",
-    },
-    "PATCHBAY_LINKS": {
-        "what": "Cabling nothing can discover: a port to a dumb device, a "
-                "quiet bond member, or a mirror destination. The far side "
-                "may be a bare name when its own port is unknowable. "
-                "Removing an entry removes the link.",
-        "syntax": "device:interface=device:interface (or =name), "
-                  "comma-separated",
-        "example": "core1:1/0/3=hyp1:vmnic6,sw1:e1/1/24=basement-tv",
-    },
-    "PATCHBAY_RELATED": {
-        "what": "Out-of-band ties — a BMC/iDRAC/CIMC and the server it "
-                "manages.",
-        "syntax": "bmc=server, comma-separated",
-        "example": "bmc1=hyp1",
-    },
-    "PATCHBAY_VLAN_FILTER": {
-        "what": "Trunks with a restricted VLAN list. Trunks are otherwise "
-                "assumed to carry every VLAN, since allowed-lists aren't "
-                "readable over SNMP.",
-        "syntax": "device:interface=vid+vid+lo-hi, comma-separated",
-        "example": "core1:1/0/11=1+24+73",
-    },
-    "PATCHBAY_CAPACITY": {
-        "what": "Real service capacity where it is below the port speed — a "
-                "10G port carrying a 3G circuit. Load math divides by this; "
-                "the map shows \"10G (3G)\".",
-        "syntax": "device:interface=capacity, comma-separated",
-        "example": "core1:1/0/16=3G",
-    },
-    "PATCHBAY_PANELS": {
-        "what": "Patch panels. The regex's first capture group is the panel "
-                "position a port description claims. Size 0 sizes the panel "
-                "by the highest position seen.",
-        "syntax": "name:size=regex, comma-separated",
-        "example": "Basement:12=\\[(\\d+)\\]",
-    },
-    "PATCHBAY_WAN_NAME": {
-        "what": "Internet providers, paired by position with "
-                "PATCHBAY_WAN_PORT. One name with several ports is "
-                "redundant circuits to one provider.",
-        "syntax": "provider name, comma-separated",
-        "example": "Example Fiber",
-    },
-    "PATCHBAY_WAN_PORT": {
-        "what": "Where each internet provider physically lands.",
-        "syntax": "device:interface, comma-separated",
-        "example": "core1:1/0/16",
-    },
-    "PATCHBAY_SNAPSHOT_AT": {
-        "what": "Local time for the daily break-glass snapshot; the poller "
-                "checks it each cycle. Empty means on-demand only, from the "
-                "Snapshots page.",
-        "syntax": "HH:MM, 24-hour local time",
-        "example": "03:30",
-    },
-    "PATCHBAY_CONFIG_KEEP": {
-        "what": "How many firewall config revisions to keep per device; "
-                "older ones are trimmed on the poll that stores a new "
-                "revision. 0 keeps everything.",
-        "syntax": "whole number, default 50",
-        "example": "200",
-    },
-    "PATCHBAY_ALERT_SNAPSHOT": {
-        "what": "Take a break-glass snapshot when a critical alert is raised "
-                "or escalated, after the poll that notices it. Off by "
-                "default. Alert snapshots are named …-alert.html and kept "
-                "apart from the tiers.",
-        "syntax": "on or off (also true/false, yes/no, 1/0)",
-        "example": "on",
-    },
-    "PATCHBAY_ALERT_SNAPSHOT_COOLDOWN": {
-        "what": "At most one alert snapshot per this many minutes, whatever "
-                "raised it. 0 means no cooldown.",
-        "syntax": "whole number of minutes, default 60",
-        "example": "120",
-    },
-    "PATCHBAY_ALERT_SNAPSHOT_KEEP": {
-        "what": "How many alert snapshots to keep, newest first, in the "
-                "snapshot and delivery directories. 0 keeps all of them. "
-                "The retention tiers never touch these files.",
-        "syntax": "whole number, default 10",
-        "example": "20",
-    },
-    "PATCHBAY_LIBRENMS_DISCARDS": {
-        "what": "Collect discard rates from LibreNMS for ports on a stated "
-                "cable (LLDP, UniFi, or declared) to a switch, AP, "
-                "firewall, or hypervisor. Costs one extra API call per such "
-                "port per poll; Poll time on this page shows the cost. "
-                "Off by default. Samples are only stored in the database: "
-                "no page or alert reads them (#86).",
-        "syntax": "on or off (also true/false, yes/no, 1/0)",
-        "example": "on",
-    },
-    "PATCHBAY_ROUTED_ORDER": {
-        "what": "Pins networks to the left of the Routed map, in this order. "
-                "The rest keep the order patchbay works out.",
-        "syntax": "VLAN id or network name, comma-separated",
-        "example": "mgmt,20,servers",
-    },
-    "PATCHBAY_POLL_INTERVAL": {
-        "what": "How long the poller waits between polls. /healthz reports "
-                "the poller stale after three intervals.",
-        "syntax": f"seconds, 1 to {settings_store.POLL_INTERVAL_MAX}, default 300",
-        "example": "600",
-    },
-}
-
-# Help for PATCHBAY_SNAPSHOT_KEEP, kept as its own constant beside the tier
-# parser's default so /ops and docs/configuration.md describe one syntax.
-SNAPSHOT_KEEP_HELP = {
-    "what": "Which break-glass snapshots to keep, by tier: the first of "
-            "each recent day, week, month, and year, plus the first ever "
-            "and always the newest. A spec that fails to parse prunes "
-            "nothing.",
-    "syntax": "comma-separated terms: N or Nd (daily), Nw (weekly), Nm "
-              "(monthly), Ny (yearly), first; 0 in a tier = unlimited; a "
-              "bare 0 = keep everything",
-    "example": DEFAULT_SPEC,
-}
-DECLARATION_HELP["PATCHBAY_SNAPSHOT_KEEP"] = SNAPSHOT_KEEP_HELP
 
 
 def stored_settings(db_path: str, timeout: float = 10) -> settings_store.Stored:
@@ -247,16 +94,11 @@ class Settings:
     # name) pin to the left in the declared order; the rest keep the computed
     # order. PATCHBAY_ROUTED_ORDER="mgmt,20,servers"
     routed_order: tuple[str, ...]
-    # Internet cloud nodes and where they physically land. Both accept a
-    # comma-separated list, paired by position:
-    #   one name, several ports  -> redundant links to one provider (one cloud
-    #                               node, one edge per port)
-    #   several names and ports  -> paired in order; leftover ports join the
-    #                               last provider named
-    #   more names than ports    -> the extra names have nowhere to attach and
-    #                               are dropped with a parse warning
-    # A single provider with a single port is the common case and needs no
-    # list syntax: PATCHBAY_WAN_NAME="Fiber", PATCHBAY_WAN_PORT="sw1:1/0/16".
+    # Internet cloud nodes and where they physically land, from the stored
+    # entries, one per circuit. Entries that share a provider are redundant
+    # links to it: one cloud node, one edge per port. A provider with no port
+    # has nowhere to attach once another has one, so it is left out with a
+    # warning.
     wan_names: tuple[str, ...]
     wan_ports: tuple[tuple[str, str], ...]
     # Which cloud node each port lands on: index into wan_names, per wan_ports
@@ -344,11 +186,11 @@ class Settings:
     oidc_allowed: frozenset[str]
     # Entries the parsers skipped as malformed. Silent drops are dangerous for
     # declarations (an undeclared link gets *deleted*), so poll prints these
-    # and /ops shows them.
+    # and Settings or Ops shows them.
     parse_warnings: tuple[str, ...]
-    # 'db' for each variable in DECLARATION_VARS whose setting is set;
-    # absent when patchbay uses the default.
-    declaration_sources: dict[str, str]
+    # the settings_store.SETTINGS names that have a stored value; patchbay
+    # uses the default for the rest
+    configured: frozenset[str]
     # False when the stored settings couldn't be read (locked/corrupt). Every
     # declaration below is then missing, not removed: no poll may run on it,
     # because a false empty would delete real cabling.
@@ -367,7 +209,7 @@ class Settings:
     # means on-demand only.
     snapshot_at: str | None
     # Config revisions kept per device (0 = unlimited). Where the value came
-    # from is declaration_sources["PATCHBAY_CONFIG_KEEP"], absent = default.
+    # from is "config_keep" in `configured`; absent = default.
     # None = the stored value couldn't be read this cycle: trim nothing.
     config_keep: int | None
     # Snapshot on critical (#66): the flag, the cooldown in minutes (0 =
@@ -489,9 +331,8 @@ def load_settings(*, read_db: bool = True) -> Settings:
     unplaced = dict.fromkeys(e["provider"] for e in doc.get("internet", [])
                              if e["provider"] not in declared["wan_names"])
     if unplaced:
-        warnings.append(f"PATCHBAY_WAN_NAME: {', '.join(unplaced)} has no "
-                        "matching PATCHBAY_WAN_PORT entry and is not shown — name one "
-                        "port per provider")
+        warnings.append(f"internet connections: {', '.join(unplaced)} has no port, so "
+                        "the map doesn't show it — add the port on Settings")
 
     def parse_verify(raw: str) -> bool | str:
         if raw in ("1", "true", "yes"):
@@ -578,7 +419,7 @@ def load_settings(*, read_db: bool = True) -> Settings:
             s.strip().lower() for s in (env("PATCHBAY_OIDC_ALLOWED") or "").split(",")
             if s.strip()),
         parse_warnings=tuple(warnings),
-        declaration_sources=dict.fromkeys(settings_store.texts(doc), "db"),
+        configured=frozenset(doc),
         declarations_readable=readable,
         snapshot_dir=(env("PATCHBAY_SNAPSHOT_DIR")
                       or os.path.join(os.path.dirname(env("PATCHBAY_DB", "patchbay.db"))

@@ -24,13 +24,12 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from fastapi.templating import Jinja2Templates
 
 from . import alert_view, alerting, db, expected_tunnels, known_cables, silences, transports
-from . import config_view, device_view, routed, settings_store
+from . import config_view, device_view, routed, settings_store, settings_view
 from .attention import (CATEGORIES, DEVICE_STALE_S, EVENT_WINDOW_S, STALE_MIN,
                         device_totals, drift_report,
                         gateway_state, human_age, human_speed, ip_sort_key, ipam_link,
                         source_ages, speed_tier)
-from .config import (DECLARATION_HELP, DECLARATION_VARS, POLL_INTERVAL_DEFAULT,
-                     UNREADABLE, environment, load_settings, stored_settings)
+from .config import POLL_INTERVAL_DEFAULT, UNREADABLE, environment, load_settings
 from .normalize import canonical_name, resolve_declarations, unmanaged_feeds
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
@@ -232,8 +231,8 @@ templates.env.globals["ICONS"] = ICONS
 # ADR-017: "Network" is what's out there and how it's wired; "Records" is
 # what the documentation says and whether the network agrees. A new page
 # lands in the group whose question it answers; one that fits neither is the
-# signal for a third heading, not a longer list. Ops — how patchbay itself
-# is fed and configured — is a utility, and sits in the rail's foot beside
+# signal for a third heading, not a longer list. How patchbay itself is set
+# up and fed is a utility (NAV_FOOT), and sits in the rail's foot beside
 # sign-out rather than among the views. Which entry is lit comes from the
 # request path, so drill-downs keep their section lit.
 NAV = [
@@ -260,12 +259,19 @@ NAV = [
          "Break-glass copies of the whole picture: what is kept, and where it is delivered"),
     ]),
 ]
+NAV_FOOT = [
+    ("/settings", "Settings", "settings",
+     "What patchbay can't discover about your network, and how patchbay behaves"),
+    ("/ops", "Ops", "ops",
+     "Collect now, and the configuration patchbay is running on"),
+]
 templates.env.globals["NAV"] = NAV
+templates.env.globals["NAV_FOOT"] = NAV_FOOT
 
 # rail glyphs on the same 18x18 stroke grid as the role icons, so the two
 # sets sit together; each is chosen for the question its page answers
 # (a wired graph for topology, a tag for VLANs, a panel of ports, two arrows
-# exchanged for drift, a file for configs, sliders for ops)
+# exchanged for drift, a file for configs, a gear for settings, sliders for ops)
 NAV_ICONS = {
     "overview": "M2 2h5.5v5.5H2z M10.5 2H16v5.5h-5.5z M2 10.5h5.5V16H2z M10.5 10.5H16V16h-5.5z",
     "topology": "M7.2 3.5a1.8 1.8 0 103.6 0 1.8 1.8 0 10-3.6 0 "
@@ -282,6 +288,10 @@ NAV_ICONS = {
     "configs": "M4 1.5h7l4 4v11H4z M11 1.5v4h4 M6.5 9h5 M6.5 12h5",
     "snapshots": "M2 4.5h14v3H2z M3.5 7.5h11V15h-11z M7 10.5h4",
     "ops": "M2.5 4.5h13 M2.5 9h13 M2.5 13.5h13 M6 2.5v4 M12 7v4 M8 11.5v4",
+    "settings": "M6.8 9a2.2 2.2 0 104.4 0 2.2 2.2 0 10-4.4 0 "
+                "M4.2 9a4.8 4.8 0 109.6 0 4.8 4.8 0 10-9.6 0 "
+                "M9 1.8v2.4 M9 13.8v2.4 M1.8 9h2.4 M13.8 9h2.4 M3.9 3.9l1.7 1.7 "
+                "M12.4 12.4l1.7 1.7 M3.9 14.1l1.7-1.7 M12.4 5.6l1.7-1.7",
     "signout": "M7 2.5H3.5v13H7 M11 12.5 14.5 9 11 5.5 M6.5 9H14",
     "collapse": "M2 3h14v12H2z M7 3v12 M13 7l-2 2 2 2",
     "expand": "M2 3h14v12H2z M7 3v12 M10.5 7l2 2-2 2",
@@ -831,7 +841,7 @@ def cable_retire(f: dict[str, str] = Depends(_form)):
     tombstoned, so the rule stops evaluating it, and its open alert clears
     with History detail "cable retired": a clear is sent only if the raise
     was, the same rule as a silence. A declared cable is
-    refused: undeclaring it on /ops is how a declaration is retired."""
+    refused: deleting it on Settings is how a declaration is retired."""
     from fastapi.responses import RedirectResponse
 
     vals = [f.get(k, "") for k in CABLE_FIELDS]
@@ -844,8 +854,8 @@ def cable_retire(f: dict[str, str] = Depends(_form)):
     try:
         db.init(conn)
         if "declared" in known_cables.stated(conn).get(ends, ()):
-            raise HTTPException(400, "a declared cable is retired by removing it "
-                                     "from PATCHBAY_LINKS on /ops")
+            raise HTTPException(400, "you added this cable on Settings: to retire it, "
+                                     "delete it there")
         now = db.now()
         if not known_cables.retire(conn, ends, now):
             raise HTTPException(404, "no such cable")
@@ -1846,11 +1856,11 @@ def _config_keep_text(s) -> str:
     if s.config_keep is None:
         return "everything this cycle (stored setting unreadable)"
     value = "unlimited" if s.config_keep == 0 else str(s.config_keep)
-    return f"{value} per device" + _or_default(s, "PATCHBAY_CONFIG_KEEP")
+    return f"{value} per device" + _or_default(s, "config_keep")
 
 
-def _or_default(s, var: str) -> str:
-    return "" if var in s.declaration_sources else " · default"
+def _or_default(s, name: str) -> str:
+    return "" if name in s.configured else " · default"
 
 
 def _alert_snapshot_view(s) -> dict:
@@ -1867,15 +1877,19 @@ def _alert_snapshot_view(s) -> dict:
 
 def _effective_config(s) -> list[tuple[str, list[tuple[str, str]]]]:
     """The running config as patchbay understood it — values redacted where
-    secret, declarations shown parsed (what the code will act on, not what
-    someone typed)."""
+    secret, settings shown parsed (what the code will act on, not the stored
+    entries, which are on Settings)."""
     def onoff(v) -> str:
         return "set" if v else "—"
 
-    def port(t: tuple) -> str:
-        label, dev, iface = t if len(t) == 3 else (None, t[0], t[1])
-        prefix = f"{label}=" if label else ""
-        return f"{prefix}{dev}:{iface}"
+    def port(t: tuple[str, str]) -> str:
+        return f"{t[0]}:{t[1]}"
+
+    def setting(name: str, text: str) -> tuple[str, str]:
+        # settings that can't be read aren't empty, or at their defaults
+        if not s.declarations_readable and "unreadable" not in text:
+            text = "unknown (stored settings unreadable)"
+        return settings_view.title(name), text
 
     # Oxidized has no credential setting of its own: a reverse proxy's
     # basic auth rides in the URL's userinfo, which is masked for display
@@ -1905,41 +1919,44 @@ def _effective_config(s) -> list[tuple[str, list[tuple[str, str]]]]:
              + (" · credentials " + onoff(cred) if url else ""))
             for name, url, cred in src
         ]),
-        ("declarations", [
-            ("PATCHBAY_ALIASES", ", ".join(f"{a}={c}" for a, c in s.aliases.items()) or "—"),
-            ("PATCHBAY_UNMANAGED", ", ".join(port(u) for u in s.unmanaged) or "—"),
-            ("PATCHBAY_LINKS", ", ".join(
-                f"{a}:{ai}={b}" + (f":{bi}" if bi != "?" else "")
+        ("settings", [setting(name, text) for name, text in (
+            ("aliases", ", ".join(f"{a} is {c}" for a, c in s.aliases.items()) or "—"),
+            ("unmanaged_switches", ", ".join(
+                (f"{label} on " if label else "") + f"{d}:{i}"
+                for label, d, i in s.unmanaged) or "—"),
+            ("cables", ", ".join(
+                f"{a}:{ai} to {b}" + (f":{bi}" if bi != "?" else "")
                 for a, ai, b, bi in s.links) or "—"),
-            ("PATCHBAY_RELATED", ", ".join(f"{a}={b}" for a, b in s.related) or "—"),
-            ("PATCHBAY_WAN_NAME / _PORT", ", ".join(
-                name + (" @ " + " + ".join(
+            ("components", ", ".join(f"{a} is part of {b}" for a, b in s.related) or "—"),
+            ("internet", ", ".join(
+                name + (" on " + " + ".join(
                     port(s.wan_ports[i]) for i, n in enumerate(s.wan_pairing) if n == ni)
-                    if ni in s.wan_pairing else " @ firewall")
+                    if ni in s.wan_pairing else " on the firewall")
                 for ni, name in enumerate(s.wan_names))),
-            ("PATCHBAY_VLAN_FILTER", ", ".join(
-                f"{port(p)}={'+'.join(str(v) for v in sorted(vs))}"
+            ("vlan_filters", ", ".join(
+                f"{port(p)} carries {' + '.join(str(v) for v in sorted(vs))}"
                 for p, vs in s.vlan_filters.items()) or "—"),
-            ("PATCHBAY_CAPACITY", ", ".join(
-                f"{port(p)}={human_speed(c)}" for p, c in s.capacities.items()) or "—"),
-            ("PATCHBAY_PANELS", ", ".join(
-                f"{n} (size {sz or 'auto'}, /{rx}/)" for n, sz, rx in s.panels) or "—"),
-            ("PATCHBAY_ROUTED_ORDER", ", ".join(s.routed_order) or "—"),
-            ("PATCHBAY_CONFIG_KEEP", _config_keep_text(s)),
-            ("PATCHBAY_POLL_INTERVAL", f"{s.poll_interval:g} s"
-             + _or_default(s, "PATCHBAY_POLL_INTERVAL")),
-        ]),
+            ("capacities", ", ".join(
+                f"{port(p)} carries {human_speed(c)}" for p, c in s.capacities.items()) or "—"),
+            ("patch_panels", ", ".join(
+                f"{n} (size {sz or 'automatic'}, /{rx}/)" for n, sz, rx in s.panels) or "—"),
+            ("routed_order", ", ".join(s.routed_order) or "—"),
+            ("config_keep", _config_keep_text(s)),
+            ("poll_interval", f"{s.poll_interval:g} s" + _or_default(s, "poll_interval")),
+            ("librenms_discards", ("on" if s.librenms_discards else "off")
+             + _or_default(s, "librenms_discards")),
+        )]),
         ("snapshots", [
             ("PATCHBAY_SNAPSHOT_DIR", s.snapshot_dir),
             ("PATCHBAY_SNAPSHOT_DELIVER_DIR", s.snapshot_deliver_dir or "—"),
+            setting("snapshot_at", s.snapshot_at or "no daily snapshot"),
             # the tiers as parsed, not as typed: with no spec in effect this
             # reads "pruning off" and names why; the warnings say more
-            ("PATCHBAY_SNAPSHOT_KEEP",
-             f"{s.snapshot_keep} · keeps {s.snapshot_keep.describe()}"
-             if s.snapshot_keep else
-             "unknown (stored settings unreadable) · pruning off"),
-            ("PATCHBAY_ALERT_SNAPSHOT (+ _COOLDOWN, _KEEP)",
-             _alert_snapshot_view(s)["text"] + _or_default(s, "PATCHBAY_ALERT_SNAPSHOT")),
+            setting("snapshot_keep",
+                    s.snapshot_keep.describe() + _or_default(s, "snapshot_keep")
+                    if s.snapshot_keep else
+                    "unknown (stored settings unreadable) · pruning off"),
+            setting("alert_snapshot", _alert_snapshot_view(s)["text"] + _or_default(s, "alert_snapshot")),
         ]),
     ]
 
@@ -1961,77 +1978,86 @@ def _settings_file_view(doc: dict, env) -> dict:
 SETTINGS_HISTORY_SHOWN = 20
 
 
+def _read_settings_page(view: dict) -> None:
+    """Fill the Settings page's context from the database. Raises when it
+    can't all be read: half the settings would pass for all of them."""
+    env = environment()
+    conn = _conn()
+    try:
+        db.init(conn)
+        stored = settings_store.read(conn)
+        doc, notes = settings_store.effective(stored, env)
+        known = settings_view.Known(conn)
+        file = _settings_file_view(doc, env)
+        # a first start that can't use its file imports nothing, so these
+        # settings are incomplete, and no save can succeed until it's fixed
+        blocked = not stored.seeded and bool(file["errors"])
+        view.update(
+            readable=True, blocked=blocked, editable=not blocked,
+            tables=settings_view.tables(doc, known), groups=settings_view.groups(doc),
+            devices=known.device_choices(), networks=known.network_choices(),
+            left_out=settings_view.left_out(stored.skipped if stored.seeded else notes),
+            conflicts=_json_state(conn, "declaration_conflicts") or [],
+            unused=settings_store.unused_lines(env) if stored.seeded else [],
+            env_file=env.get("PATCHBAY_ENV", ".env"),
+            file=file, export=None if blocked else settings_store.to_toml(doc),
+            changes=settings_store.history(conn, SETTINGS_HISTORY_SHOWN,
+                                           settings_view.value_text),
+            ages=source_ages(conn, load_settings()))
+    finally:
+        conn.close()
+
+
+@app.get("/settings", response_class=HTMLResponse)
+def settings_page(request: Request):
+    view: dict = {"readable": False, "editable": False, "title_of": settings_view.title,
+                  "value_text": settings_view.value_text, "singles": settings_view.SINGLES}
+    # corrupt, or locked past the timeout: say so, and show no settings
+    # rather than none
+    with contextlib.suppress(sqlite3.Error, settings_store.DeclarationReadError):
+        _read_settings_page(view)
+    return templates.TemplateResponse(request, "settings.html", view)
+
+
 @app.get("/ops", response_class=HTMLResponse)
 def ops(request: Request):
     from .collectors import available
 
     settings = load_settings()
     readable = settings.declarations_readable
-    env = environment()
-    doc: dict = {}
-    stored = settings_store.Stored()
-    changes: list = []
-    import json as _json
-    import sqlite3
-
     last_poll = None
     ages: dict = {}
-    conflicts: list = []
     poll_cost: list = []
     conn = None
     try:
         conn = _conn()
         db.init(conn)
-        stored = settings_store.read(conn)
-        doc = settings_store.effective(stored, env)[0]
-        changes = settings_store.history(conn, SETTINGS_HISTORY_SHOWN)
-        raw_lp = db.get_state(conn, "last_poll")
-        if raw_lp:
+        last_poll = _json_state(conn, "last_poll")
+        if last_poll:
             try:
-                last_poll = _json.loads(raw_lp)
                 last_poll["ago"] = round((db.now() - last_poll["ts"]) / 60)
                 last_poll["failed"] = any(l.startswith(("[fail]", "[warn]"))
                                           for l in last_poll["lines"])
             except (ValueError, KeyError, TypeError, AttributeError):
                 last_poll = None
         ages = source_ages(conn, settings)
-        conflicts = _json_state(conn, "declaration_conflicts") or []
         poll_cost = _poll_cost(conn, sorted(available(settings)))
-    except (sqlite3.Error, settings_store.DeclarationReadError):
-        # corrupt or locked past the timeout: still render, read-only
+    except sqlite3.Error:
+        # corrupt or locked past the timeout: still render
         readable = False
-        last_poll, ages, conflicts, poll_cost = None, {}, [], []
+        last_poll, ages, poll_cost = None, {}, []
     finally:
         if conn is not None:
             conn.close()
-    # a field's own warnings render beside the field, where the syntax help
-    # is; only warnings that name no declaration stay in the top box
-    values = settings_store.texts(doc)
-    decls = [{"var": var, "value": values.get(var, ""), "help": DECLARATION_HELP[var],
-              "name": settings_store.VARS[var],
-              "warnings": [w for w in (*settings.parse_warnings, *(
-                  f"{s}. To dismiss this, save the field" for s in stored.skipped))
-                           if w.startswith(f"{var}:")]}
-             for var in DECLARATION_VARS]
-    fielded = {w for d in decls for w in d["warnings"]}
-    file = _settings_file_view(doc, env) if readable else None
     return templates.TemplateResponse(request, "ops.html", {
         "sources": sorted(available(settings)), "ages": ages,
         "config": _effective_config(settings),
+        # Settings lists the values that the first start couldn't import
         "warnings": [w for w in settings.parse_warnings
-                     if w not in fielded and w != UNREADABLE],
+                     if w != UNREADABLE and not settings_store.left_out_of(w)],
         "unreadable": not readable,
-        "decls": decls,
-        "unused": settings_store.unused_lines(env) if stored.seeded else [],
-        "env_file": env.get("PATCHBAY_ENV", ".env"),
-        "file": file,
-        "changes": changes,
-        # before the first start, a file that can't be used leaves them incomplete
-        "export": (settings_store.to_toml(doc)
-                   if file and (stored.seeded or not file["errors"]) else None),
         "last_poll": last_poll,
         "poll_cost": poll_cost,
-        "conflicts": conflicts,
         # open UI + any Host accepted: a web page the operator visits can
         # rebind its own name to this address and drive the UI
         "host_exposed": settings.auth_mode == "none" and settings.allowed_hosts is None,
@@ -2272,10 +2298,6 @@ def config_revision_delete(node: str, body: str = Depends(_body_text)):
     return RedirectResponse(dest, status_code=303)
 
 
-async def _json_body(request: Request):
-    return await request.json()
-
-
 def _change_settings(request: Request, edit, settles=()) -> list[settings_store.Change]:
     """settings_store.change for a request, recorded under who signed in.
     Nothing is ever written over settings that couldn't be read."""
@@ -2297,52 +2319,107 @@ def _change_settings(request: Request, edit, settles=()) -> list[settings_store.
         conn.close()
 
 
-@app.post("/ops/config")
-def ops_config(request: Request, body=Depends(_json_body)):
-    """Save one field on Ops, in the syntax its variable had in the env
-    file. An entry that doesn't parse refuses the whole save. `was` is the
-    text the page showed: when someone else has changed it since, saving
-    would undo their change, so that is refused too. Applies from the next
-    poll."""
-    var, value, was = body.get("var"), body.get("value", ""), body.get("was")
-    if var not in DECLARATION_VARS:
-        raise HTTPException(400, "not an editable setting")
-    if not isinstance(value, str) or len(value) > 1_000_000:
-        raise HTTPException(400, "bad value")
-    name = settings_store.VARS[var]
+async def _settings_body(request: Request) -> dict:
+    """What the Settings page posts: a JSON object."""
+    try:
+        body = await request.json()
+    except (ValueError, RecursionError):
+        body = None
+    if not isinstance(body, dict):
+        raise HTTPException(400, "Nothing was saved: the request isn't one this page sends.")
+    return body
+
+
+def _edited_setting(body: dict, kinds: dict) -> str:
+    name = body.get("setting")
+    if not isinstance(name, str) or name not in kinds:
+        raise HTTPException(400, "Nothing was saved: that isn't a setting you can change here.")
+    return name
+
+
+def _edit_settings(request: Request, edit, settles=()) -> list[settings_store.Change]:
+    """_change_settings for one of settings_view's edits: a refusal becomes
+    an answer the page shows beside the field, and nothing is written."""
+    try:
+        return _change_settings(request, edit, settles)
+    except settings_view.Refused as e:
+        raise HTTPException(409 if e.stale else 400, e.detail)
+
+
+# The Settings page's edits. An entry is named by its id on the page, which
+# holds its content: one that changed since is refused, never overwritten.
+
+@app.post("/settings/entry")
+def settings_entry(request: Request, body: dict = Depends(_settings_body)):
+    """Add an entry, or with an `id`, change it."""
+    name, saved = _edited_setting(body, settings_view.TABLES), []
 
     def edit(doc: dict) -> dict:
-        now = settings_store.texts(doc)
-        if was is not None and was != now.get(var, ""):
-            raise HTTPException(409, f"{var} changed since you opened this page. "
-                                     "Reload it, and then make your change again.")
-        if value == now.get(var, ""):
-            return doc
-        old = doc.get(name)
-        new, problems = settings_store.read_texts(
-            name, {**now, var: value}, old if isinstance(old, list) else ())
-        if problems:
-            raise HTTPException(400, "Nothing saved. " + " ".join(
-                f"{p.text!r}: {p.why}." for p in problems))
-        return {**doc, name: new}
+        doc, rid = settings_view.save_row(doc, name, str(body.get("id") or "") or None,
+                                          body.get("inputs"))
+        saved.append(rid)
+        return doc
 
-    _change_settings(request, edit, settles=[name])
-    fresh = load_settings()
-    now = settings_store.texts(settings_store.effective(
-        stored_settings(fresh.db_path), environment())[0])
-    return {"ok": True,
-            "values": {v: now.get(v, "") for v in settings_store.SETTINGS[name].vars},
-            "warnings": [w for w in fresh.parse_warnings if w.startswith(f"{var}:")]}
+    _edit_settings(request, edit)
+    return {"ok": True, "id": saved[0]}
 
 
-@app.post("/ops/settings/import")
-def ops_settings_import(request: Request, body=Depends(_json_body)):
+@app.post("/settings/entry/delete")
+def settings_entry_delete(request: Request, body: dict = Depends(_settings_body)):
+    name = _edited_setting(body, settings_view.TABLES)
+    _edit_settings(request, lambda doc: settings_view.delete_row(
+        doc, name, str(body.get("id"))))
+    return {"ok": True}
+
+
+@app.post("/settings/entry/swap")
+def settings_entry_swap(request: Request, body: dict = Depends(_settings_body)):
+    """Move an entry past its neighbor, where the order means something."""
+    name = _edited_setting(body, {n: t for n, t in settings_view.TABLES.items()
+                                  if settings_store.SETTINGS[n].ordered})
+    _edit_settings(request, lambda doc: settings_view.swap_rows(
+        doc, name, str(body.get("first")), str(body.get("second"))))
+    return {"ok": True}
+
+
+@app.post("/settings/value")
+def settings_value(request: Request, body: dict = Depends(_settings_body)):
+    """Change a setting with one value. Without `inputs`, use the default."""
+    name = _edited_setting(body, settings_view.SINGLES)
+    _edit_settings(request, lambda doc: settings_view.save_value(
+        doc, name, str(body.get("id")), body.get("inputs")))
+    return {"ok": True}
+
+
+@app.post("/settings/dismiss")
+def settings_dismiss(request: Request, body: dict = Depends(_settings_body)):
+    """Take one value that the first start couldn't import off the list."""
+    line = body.get("line")
+    if not isinstance(line, str) or not settings_store.left_out_of(line):
+        raise HTTPException(400, "That isn't on the list.")
+    _change_settings(request, lambda doc: doc, settles=[line])
+    return {"ok": True}
+
+
+@app.get("/settings/device")
+def settings_device(name: str = ""):
+    """What the page's editor says about a device name, and its ports."""
+    conn = _conn()
+    try:
+        db.init(conn)
+        return settings_view.lookup(conn, name)
+    finally:
+        conn.close()
+
+
+@app.post("/settings/import")
+def settings_import(request: Request, body: dict = Depends(_settings_body)):
     """Import the picked differences between the settings file and the
     database (ADR-0005 rule 1). Each pick names one exact difference, so a
     file or a setting that changed since the page was drawn is refused."""
     picks = body.get("picks")
     if not isinstance(picks, list) or not picks or not all(isinstance(p, str) for p in picks):
-        raise HTTPException(400, "pick at least one entry to import")
+        raise HTTPException(400, "Select at least one entry to import.")
     env = environment()
 
     def edit(doc: dict) -> dict:
@@ -2350,7 +2427,7 @@ def ops_settings_import(request: Request, body=Depends(_json_body)):
         offered = {c.id: c for c in settings_store.diff(doc, file or {})}
         if file is None or any(p not in offered for p in picks):
             raise HTTPException(409, "The file or the settings changed since you opened "
-                                     "this page. Reload it, and then pick again.")
+                                     "this page. Reload it, and then select again.")
         return settings_store.merge(doc, file, [offered[p] for p in picks])
 
     return {"ok": True, "imported": len(_change_settings(request, edit))}

@@ -1553,7 +1553,7 @@ def _apply_declared_links(conn: sqlite3.Connection,
 def _check_declarations(conn: sqlite3.Connection,
                         declared: list[tuple[str, str, str, str]]) -> list[str]:
     """Declarations are documentation, and documentation goes stale. Two ways
-    to catch it, both reported on /ops:
+    to catch it, both reported on /settings:
 
     1. A port a declaration claims is reported by live discovery as going
        somewhere else. A port has one cable, so the observation wins and the
@@ -1584,7 +1584,7 @@ def _check_declarations(conn: sqlite3.Connection,
                 notes.append(
                     f"{near[0]}:{near[1]} is declared to {far[0]}, but is "
                     f"reported connected to {seen[0]}:{seen[1]} — the "
-                    f"observation wins; update PATCHBAY_LINKS")
+                    f"observation wins; change or delete the cable on Settings")
                 conn.execute(
                     "DELETE FROM links WHERE source = 'declared' AND "
                     "((a_device=? AND a_interface=?) OR (b_device=? AND b_interface=?))",

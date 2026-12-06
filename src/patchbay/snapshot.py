@@ -811,7 +811,7 @@ def take_alert_snapshot(settings: Settings, notes, *, now: float | None = None) 
     if not triggers:
         return []
     if not settings.alert_snapshot:
-        return ["[ok]   alert snapshot: off (PATCHBAY_ALERT_SNAPSHOT)"]
+        return ["[ok]   alert snapshot: off"]
     now = db.now() if now is None else now
     try:
         with db.connect(settings.db_path) as conn:

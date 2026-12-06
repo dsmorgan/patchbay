@@ -264,7 +264,7 @@ def test_off_by_default_takes_nothing(env, clean_env):
     assert s.alert_snapshot is False
     # a crit says why nothing was written (#118); anything less says nothing
     assert snapshot.take_alert_snapshot(s, [_note()], now=T0) == [
-        "[ok]   alert snapshot: off (PATCHBAY_ALERT_SNAPSHOT)"]
+        "[ok]   alert snapshot: off"]
     assert snapshot.take_alert_snapshot(s, [_note(severity="warn")], now=T0) == []
     assert snapshot.take_alert_snapshot(s, [], now=T0) == []
     assert _alert_files(env / "snaps") == []
@@ -279,7 +279,7 @@ def test_first_start_reads_the_flag_from_env_over_ops(env, clean_env):
         pdb.set_state(c, "cfg:PATCHBAY_ALERT_SNAPSHOT_KEEP", "3")
     s = load_settings()
     assert (s.alert_snapshot, s.alert_snapshot_cooldown, s.alert_snapshot_keep) == (True, 15, 3)
-    assert s.declaration_sources["PATCHBAY_ALERT_SNAPSHOT"] == "db"
+    assert "alert_snapshot" in s.configured
     clean_env.setenv("PATCHBAY_ALERT_SNAPSHOT", "off")
     clean_env.setenv("PATCHBAY_ALERT_SNAPSHOT_KEEP", "0")
     s = load_settings()
@@ -420,28 +420,20 @@ def test_ops_poll_last_poll_keeps_dispatch_lines(env, monkeypatch):
     _assert_start_recorded(env)
 
 
-def test_the_flag_shows_only_its_own_warnings(env, clean_env):
-    # #110: PATCHBAY_ALERT_SNAPSHOT is a prefix of its two parameters, so a
-    # bare prefix match put _COOLDOWN's warning under the flag's field
+def test_the_flag_settles_only_its_own_left_out_value(env, clean_env):
+    # #110: PATCHBAY_ALERT_SNAPSHOT is a prefix of its two parameters
     import patchbay.web as web
+    from tests.test_settings import set_value
 
     clean_env.setenv("PATCHBAY_ALERT_SNAPSHOT_COOLDOWN", "soon")
     client = TestClient(web.app)
+    left = "PATCHBAY_ALERT_SNAPSHOT_COOLDOWN: &#39;soon&#39;"
+    assert left in client.get("/settings").text
+    assert set_value(client, "alert_snapshot", "").status_code == 200
+    assert left in client.get("/settings").text         # still not imported
+    assert set_value(client, "alert_snapshot_cooldown", "5").status_code == 200
+    assert left not in client.get("/settings").text
 
-    def warned(var):
-        block = client.get("/ops").text.split(f'class="dclwarn" data-var="{var}"', 1)[1]
-        return "hidden" not in block.split(">", 1)[0]
-
-    assert warned("PATCHBAY_ALERT_SNAPSHOT_COOLDOWN")
-    assert not warned("PATCHBAY_ALERT_SNAPSHOT")
-    r = client.post("/ops/config", json={"var": "PATCHBAY_ALERT_SNAPSHOT", "value": "on"})
-    assert r.json()["warnings"] == []
-    assert warned("PATCHBAY_ALERT_SNAPSHOT_COOLDOWN")     # still not imported
-    client.post("/ops/config", json={"var": "PATCHBAY_ALERT_SNAPSHOT_COOLDOWN", "value": "5"})
-    assert not warned("PATCHBAY_ALERT_SNAPSHOT_COOLDOWN")   # settled
-
-
-# -- the UI ------------------------------------------------------------------
 
 def test_pages_state_the_flag(env, clean_env):
     import patchbay.web as web
@@ -449,11 +441,12 @@ def test_pages_state_the_flag(env, clean_env):
     client = TestClient(web.app)
     assert "at most one per 60 min" in client.get("/alerts?tab=rules").text
     assert "Snapshot on critical:\non · at most one per 60 min" in client.get("/snapshots").text
-    assert "PATCHBAY_ALERT_SNAPSHOT (+ _COOLDOWN, _KEEP)" in client.get("/ops").text
+    assert "Take a snapshot on a critical alert" in client.get("/ops").text
+    assert 'href="/settings#alert-snapshots"' in client.get("/snapshots").text
     assert client.post("/alerts/snapshot", data={"cooldown": "1"}).status_code in (404, 405)
     clean_env.delenv("PATCHBAY_ALERT_SNAPSHOT")
     page = client.get("/alerts?tab=rules").text
-    assert 'id="alert-snapshot"' in page and "Off: turn it on" in page
+    assert 'id="alert-snapshot"' in page and "To turn it on, go to" in page
     assert "Snapshot on critical:\noff" in client.get("/snapshots").text
 
 

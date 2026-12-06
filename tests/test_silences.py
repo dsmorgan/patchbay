@@ -343,7 +343,7 @@ def test_expect_entries_silence_nothing(clean_env, conn):
     clean_env.setenv("PATCHBAY_EXPECT", "sw1:1/0/2, hyp1")
     settings = load_settings()
     assert not hasattr(settings, "expected")
-    assert "PATCHBAY_EXPECT" not in settings.declaration_sources
+    assert not any("expect" in name for name in settings.configured)
     assert not [w for w in settings.parse_warnings if "PATCHBAY_EXPECT" in w]
     assert silences.all_silences(conn) == []
     link = _item("link-down:hyp1:vmnic0:sw1:1/0/2", "link-down", "link",
@@ -432,8 +432,8 @@ def test_poll_output_never_mentions_expect(clean_env, tmp_path):
 
 def test_ops_shows_no_expect_and_refuses_it(clean_env, tmp_path):
     dbp, client = _web(clean_env, tmp_path, PATCHBAY_EXPECT="sw1:1/0/1,hyp1")
-    assert "PATCHBAY_EXPECT" not in client.get("/ops").text
-    r = client.post("/ops/config", json={"var": "PATCHBAY_EXPECT", "value": "hyp1"})
+    assert "PATCHBAY_EXPECT" not in client.get("/ops").text + client.get("/settings").text
+    r = client.post("/settings/entry", json={"setting": "expect", "inputs": {"name": "hyp1"}})
     assert r.status_code == 400
     assert client.post("/ops/expect/import").status_code in (404, 405)
     c = sqlite3.connect(dbp)
@@ -456,7 +456,7 @@ def test_a_stored_expect_is_deleted_and_imported_silences_stay(clean_env, tmp_pa
     # read before any init: the row is there and ignored
     settings = load_settings()
     assert settings.declarations_readable
-    assert "PATCHBAY_EXPECT" not in settings.declaration_sources
+    assert not any("expect" in name for name in settings.configured)
     assert "PATCHBAY_EXPECT" not in client.get("/ops").text   # runs db.init
     assert c.execute("SELECT COUNT(*) FROM app_state "
                      "WHERE key = 'cfg:PATCHBAY_EXPECT'").fetchone()[0] == 0

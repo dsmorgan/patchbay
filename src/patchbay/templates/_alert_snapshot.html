@@ -1,14 +1,11 @@
 {# Snapshot on critical (#66, ADR-0003 Decision 7): read-only here. The
-   flag, cooldown, and keep count are PATCHBAY_ALERT_SNAPSHOT* declarations,
-   set on /ops like the other snapshot settings. #}
+   flag, wait, and keep count are set on /settings. #}
 <section id="alert-snapshot" class="rule" style="max-width: 900px; margin-top: 0.6rem">
   <div class="rule-head"><strong>snapshot on critical</strong>
     <span class="muted">{{ alert_snapshot.text }}</span></div>
   <p class="rule-sum muted">{% if alert_snapshot.on %}A critical alert that is
   raised, or escalated to critical, writes a <span class="mono">-alert</span>
   snapshot after the poll, routed or not; a silenced one never does. They are
-  listed on <a href="/snapshots">Snapshots</a>. Change it with
-  {% else %}Off: turn it on with {% endif %}<span class="mono">PATCHBAY_ALERT_SNAPSHOT</span>
-  (and <span class="mono">_COOLDOWN</span>, <span class="mono">_KEEP</span>) on
-  <a href="/ops">Ops</a>.</p>
+  listed on <a href="/snapshots">Snapshots</a>. Change it on
+  {% else %}To turn it on, go to {% endif %}<a href="/settings#alert-snapshots">Settings</a>.</p>
 </section>

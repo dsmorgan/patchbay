@@ -59,7 +59,7 @@ class KeepSpec:
         return ",".join(terms + (["first"] if self.first else []))
 
     def describe(self) -> str:
-        """The spec as a sentence fragment for /snapshots and /ops."""
+        """The spec as a sentence fragment for /snapshots, /settings, and /ops."""
         if self.everything:
             return "every timestamped snapshot"
         parts = ["the newest"]

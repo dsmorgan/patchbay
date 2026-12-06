@@ -42,9 +42,8 @@ these snapshots are safe to share.</p>
 </table></div>
 {% include "_pager.html" %}
 {% else %}
-<p class="muted">No snapshot yet — take one, or set
-<span class="mono">PATCHBAY_SNAPSHOT_AT</span> on <a href="/ops">Ops</a>
-for one a day.</p>
+<p class="muted">No snapshot yet. Take one now, or set a time for a
+daily one on <a href="/settings#snapshots">Settings</a>.</p>
 {% endif %}
 </div>
 
@@ -75,7 +74,7 @@ after the poll that raises it.{% endif %}</p>
 {% endif %}
 <p class="muted" style="font-size: 0.82rem">Snapshot on critical:
 {{ alert_cfg.text }}{% if alert_cfg.on %}, apart from the tiers above{% endif %} ·
-set <span class="mono">PATCHBAY_ALERT_SNAPSHOT</span> on <a href="/ops">Ops</a>.</p>
+change this on <a href="/settings#alert-snapshots">Settings</a>.</p>
 </div>
 
 <h2>Where they go</h2>
@@ -84,13 +83,11 @@ set <span class="mono">PATCHBAY_ALERT_SNAPSHOT</span> on <a href="/ops">Ops</a>.
 Written to <span class="mono">{{ settings_view.dir }}</span>{% if settings_view.deliver_dir
 %}, delivered to <span class="mono">{{ settings_view.deliver_dir }}</span>{% endif %}
 · {% if settings_view.at %}one written automatically at {{ settings_view.at }} daily
-{% else %}on-demand only — set <span class="mono">PATCHBAY_SNAPSHOT_AT</span> on
-<a href="/ops">Ops</a> for a daily one{% endif %} ·
-{% if settings_view.keep %}keeping {{ settings_view.keep.describe() }}
-(<span class="mono">PATCHBAY_SNAPSHOT_KEEP={{ settings_view.keep }}</span>).
-{% else %}pruning nothing this run: the
-<span class="mono">PATCHBAY_SNAPSHOT_KEEP</span> saved on Ops can't be read from
-the database.{% endif %}</p>
+{% else %}on-demand only{% endif %} ·
+{% if settings_view.keep %}keeping {{ settings_view.keep.describe() }}.
+{% else %}pruning nothing this run, because patchbay can't read how many to keep
+from the database.{% endif %}
+Change the time and how many to keep on <a href="/settings#snapshots">Settings</a>.</p>
 {% for w in settings_view.keep_warnings %}
 <p class="muted" style="font-size: 0.82rem">⚠ {{ w }}</p>
 {% endfor %}

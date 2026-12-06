@@ -10,7 +10,7 @@ from patchbay import db as pdb
 from patchbay import demo
 
 PAGES = ["/", "/topology", "/vlans", "/configs", "/drift", "/patchpanel",
-         "/ops", "/device/fw1", "/device/core1", "/device/hyp1"]
+         "/settings", "/ops", "/device/fw1", "/device/core1", "/device/hyp1"]
 
 
 def _seed(path):

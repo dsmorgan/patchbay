@@ -1,0 +1,466 @@
+"""The Settings page (ADR-0005, build step 2): adding, changing, deleting, and
+reordering entries without typing syntax, what it says about names patchbay
+doesn't know, and what it refuses."""
+
+import html
+import json
+import re
+import sqlite3
+
+import pytest
+from fastapi.testclient import TestClient
+
+from patchbay import db as pdb, settings_store as store, settings_view as view
+from patchbay.config import load_settings
+from tests.test_settings import (AWKWARD, add, add_cable, client, history,  # noqa: F401
+                                 path, put, rows, set_value, stored)
+
+HOSTILE = "\"><img src=x onerror=alert(1)>'</script>"
+
+
+def network(path):
+    """A switch, a server, a firewall, a VLAN, and a host that isn't a device."""
+    with pdb.connect(path) as c:
+        pdb.init(c)
+        for name, role, ports in (("core1", "switch", ("1/0/1", "1/0/2", "1/0/10", "Vlan20")),
+                                  ("hyp1", "hypervisor", ("vmnic0",)), ("fw1", "firewall", ())):
+            did = pdb.upsert_device(c, name=name, source="test", role=role, status="up",
+                                    mgmt_ip="192.0.2.9")
+            for p in ports:
+                pdb.upsert_interface(c, device_id=did, name=p, oper_status="up")
+        c.execute("INSERT INTO aliases (alias, canonical) VALUES ('ABC123', 'core1')")
+        pdb.upsert_endpoint(c, mac="02:00:00:00:00:01", source="test", ip="192.0.2.50",
+                            hostname="tv.example.net")
+        c.execute("INSERT INTO vlans (vid, name, source) VALUES (20, 'servers', 'test')")
+        c.commit()
+
+
+def shown(client, name):
+    """The entries of one setting as the page draws them: id, text, inputs."""
+    part = client.get("/settings").text.split(f'<section class="set" id="{name}"')[1]
+    return [{"id": m[1], "text": html.unescape(m[2]), "inputs": json.loads(m[3]), "row": m[4]}
+            for m in re.finditer(r'<tr class="row[^"]*" id="row-[^"]*" data-id="([^"]*)"\s+'
+                                 r'data-text="([^"]*)" data-inputs=\'([^\']*)\'>(.*?)</tr>',
+                                 part.split("</section>")[0], re.S)]
+
+
+def save(client, setting, row, /, **inputs):
+    """Change an entry as the page does: every input, some of them retyped."""
+    return client.post("/settings/entry", json={
+        "setting": setting, "id": row["id"],
+        "inputs": {**row["inputs"], **{k.replace("__", "."): v for k, v in inputs.items()}}})
+
+
+def tags(client, name):
+    return [re.findall(r'<span class="tag[^>]*>([^<]*)<', r["row"]) for r in shown(client, name)]
+
+
+# --- the words and inputs cover the settings -------------------------------------
+
+def test_every_setting_has_its_words_and_inputs(client):
+    assert set(view.TABLES) | set(view.SINGLES) == set(store.SETTINGS)
+    assert {n for _, _, names in view.GROUPS for n in names} == set(view.SINGLES)
+    for name, t in view.TABLES.items():
+        assert list(t.fields) and set(t.fields) == set(store.SETTINGS[name].fields), name
+        assert bool(t.order) == store.SETTINGS[name].ordered, name
+    body = client.get("/settings").text
+    for name in store.SETTINGS:
+        assert view.title(name) in html.unescape(body)
+        assert f'id="{view.anchor(name)}"' in body
+    # nobody has to know a variable or a field's stored form
+    main = body.split('<div class="settings">')[1].split("<style>")[0]
+    assert "PATCHBAY_" not in main and "device:interface" not in main
+
+
+@pytest.mark.parametrize("doc", [AWKWARD, {
+    "patch_panels": [{"name": "p", "size": 0, "pattern": p} for p in (
+        r"\[(\d+)\]", r"r(\d+) ", r"#(\d+)", r"(\d+)#", r"\#(\d+)", r"(\d+)(\d+)", r"\d(\d+)",
+        r"a\-(\d+)", r"(\d+)|x", r"^PP-(\d+)$", r"(\d+) é")],
+    "snapshot_keep": "0d,first", "snapshot_at": "3:05", "poll_interval": 0.5 + 1,
+    "capacities": [{"port": "a:b:c", "capacity": "500M"}],
+    "cables": [{"from": "a:1:2", "to": "b: 3"}]}])
+def test_saving_everything_as_shown_changes_nothing(path, client, doc):
+    if "poll_interval" in doc:
+        doc = store.from_toml(store.to_toml(doc))
+    put(path, doc)
+    before = stored(path).doc
+    for name in view.TABLES:
+        for row in shown(client, name):
+            r = save(client, name, row)
+            assert r.status_code == 200 and r.json()["id"] == row["id"], (row, r.text)
+    for name, single in view.SINGLES.items():
+        if name in before:
+            r = client.post("/settings/value", json={
+                "setting": name, "id": view.value_id(name, before), "inputs": {
+                    view.input_name("value", p): t
+                    for p, t in single.input.fill(before[name]).items()}})
+            assert r.status_code == 200, r.text
+    after = stored(path).doc
+    # the same time and tiers, however they were written
+    assert after.pop("snapshot_at", "").zfill(5) == before.pop("snapshot_at", "").zfill(5)
+    keep = view.parse_keep_spec
+    assert keep(after.pop("snapshot_keep")) == keep(before.pop("snapshot_keep"))
+    assert after == before
+
+
+# --- adding, changing, deleting ----------------------------------------------------
+
+def test_add_change_and_delete_a_cable(path, client):
+    network(path)
+    r = add(client, "cables", from__device=" core1 ", from__port="1/0/2", to__device="hyp1",
+            to__port="vmnic0", note="Behind the rack")
+    assert r.status_code == 200
+    assert stored(path).doc == {"cables": [
+        {"from": "core1:1/0/2", "to": "hyp1:vmnic0", "note": "Behind the rack"}]}
+    row, = shown(client, "cables")
+    assert row["id"] == r.json()["id"] and "Behind the rack" in row["row"]
+    assert load_settings().links == [("core1", "1/0/2", "hyp1", "vmnic0")]
+    # a far end whose port nobody knows, and a note that goes
+    assert save(client, "cables", row, to__port="", note=" ").status_code == 200
+    assert stored(path).doc == {"cables": [{"from": "core1:1/0/2", "to": "hyp1"}]}
+    row, = shown(client, "cables")
+    r = client.post("/settings/entry/delete", json={"setting": "cables", "id": row["id"]})
+    assert r.status_code == 200 and stored(path).doc == {}
+    assert [(h["old"], h["new"]) for h in history(path)] == [
+        ("core1:1/0/2 to hyp1", ""),
+        ("core1:1/0/2 to hyp1:vmnic0 (note: Behind the rack)", "core1:1/0/2 to hyp1"),
+        ("", "core1:1/0/2 to hyp1:vmnic0 (note: Behind the rack)")]
+
+
+@pytest.mark.parametrize("name, inputs, entry", [
+    ("aliases", {"name": "ABC", "device": "core1"}, {"name": "ABC", "device": "core1"}),
+    ("unmanaged_switches", {"port.device": "core1", "port.port": "1"}, {"port": "core1:1"}),
+    ("components", {"component": "bmc1", "part_of": "hyp1"},
+     {"component": "bmc1", "part_of": "hyp1"}),
+    ("internet", {"provider": "LTE"}, {"provider": "LTE"}),
+    ("capacities", {"port.device": "a", "port.port": "1", "capacity.number": "2.5",
+                    "capacity.unit": "G"}, {"port": "a:1", "capacity": "2.5G"}),
+    ("vlan_filters", {"port.device": "a", "port.port": "1", "vlans": "1, 10–20 30,"},
+     {"port": "a:1", "vlans": [1, "10-20", 30]}),
+    ("patch_panels", {"name": "Rack", "pattern.how": "text", "pattern.text": "PP.#"},
+     {"name": "Rack", "size": 0, "pattern": r"PP\.(\d+)"}),
+    ("patch_panels", {"name": "Rack", "size": "24", "pattern.how": "regex",
+                      "pattern.text": r"r(\d+)"},
+     {"name": "Rack", "size": 24, "pattern": r"r(\d+)"}),
+    ("routed_order", {"network": "20"}, {"network": "20"}),
+])
+def test_what_each_form_saves(path, client, name, inputs, entry):
+    r = client.post("/settings/entry", json={"setting": name, "inputs": inputs})
+    assert r.status_code == 200, r.text
+    assert stored(path).doc == {name: [entry]}
+
+
+@pytest.mark.parametrize("name, inputs, errors", [
+    ("cables", {}, {"from.device": "Fill this in", "to.device": "Fill this in"}),
+    ("cables", {"from.device": "a", "to.port": "2"},
+     {"from.port": "Enter the port", "to.device": "Enter the device"}),
+    ("cables", {"from.device": "a:b", "from.port": "1", "to.device": "c"},
+     {"from.device": "colon"}),
+    ("cables", {"from.device": "a", "from.port": "1", "to.device": "b", "note": "\ud800"},
+     {"note": "isn't valid text"}),
+    ("cables", {"from.device": "a\x07", "from.port": "1", "to.device": "b" * 10_001},
+     {"from.device": "control character", "to.device": "longer than"}),
+    ("aliases", {"name": "a", "device": "a"}, {"device": "same device twice"}),
+    ("internet", {"provider": "A", "port.device": "core1"}, {"port.port": "Enter the port"}),
+    ("capacities", {"port.device": "a", "port.port": "1", "capacity.number": "fast",
+                    "capacity.unit": "G"}, {"capacity.number": "Enter a number"}),
+    ("capacities", {"port.device": "a", "port.port": "1", "capacity.number": "3",
+                    "capacity.unit": "X"}, {"capacity.number": "Enter a number"}),
+    ("vlan_filters", {"port.device": "a", "port.port": "1", "vlans": "1, 5000"},
+     {"vlans": "1 to 4094"}),
+    ("patch_panels", {"name": "p", "size": "-1", "pattern.how": "text", "pattern.text": "x"},
+     {"size": "whole number", "pattern.text": "Put one #"}),
+    ("patch_panels", {"name": "p", "pattern.how": "regex", "pattern.text": "("},
+     {"pattern.text": "regular expression"}),
+    ("patch_panels", {"name": "p", "pattern.how": "regex", "pattern.text": r"\d+"},
+     {"pattern.text": "in parentheses"}),
+])
+def test_a_refused_entry_names_each_input_and_saves_nothing(path, client, name, inputs, errors):
+    put(path, AWKWARD)
+    before = stored(path)
+    r = client.post("/settings/entry", content=json.dumps({"setting": name, "inputs": inputs}))
+    detail = r.json()["detail"]
+    assert r.status_code == 400 and "Nothing was saved" in detail["message"]
+    assert set(detail["errors"]) == set(errors)
+    for at, says in errors.items():
+        assert says in detail["errors"][at]
+    # each one has a place on the page, beside its input
+    body = client.get("/settings").text.split(f'<section class="set" id="{name}"')[1]
+    for at in errors:
+        assert f'data-err="{at}"' in body.split("</section>")[0]
+    assert stored(path) == before
+
+
+def test_one_entry_for_one_thing(path, client):
+    put(path, {"capacities": [{"port": "a:1", "capacity": "1G"}, {"port": "a:2", "capacity": "1G"}],
+               "cables": [{"from": "a:1", "to": "b"}]})
+    before = stored(path)
+    r = add(client, "capacities", port__device="a", port__port="1", capacity__number="2",
+            capacity__unit="G")
+    assert "already an entry for this: a:1 carries 1G" in r.json()["detail"]["errors"]["port.device"]
+    second = shown(client, "capacities")[1]
+    assert save(client, "capacities", second, port__port="1").status_code == 400
+    assert add_cable(client, "a:1", "b").status_code == 400
+    assert stored(path) == before
+    # a provider with two lines is two entries
+    for port in ("1", "2"):
+        assert add(client, "internet", provider="A", port__device="c",
+                   port__port=port).status_code == 200
+    s = load_settings()
+    assert s.wan_names == ("A",) and s.wan_pairing == (0, 0)
+
+
+def test_a_field_from_a_newer_release_survives_an_edit(path, client):
+    put(path, {"cables": [{"from": "a:1", "to": "b"}]})
+    with sqlite3.connect(path) as c:
+        c.execute("UPDATE settings SET entry = ?",
+                  ('{"from": "a:1", "to": "b", "color": "blue"}',))
+    row, = shown(client, "cables")
+    assert save(client, "cables", row, note="hi").status_code == 200
+    assert json.loads(rows(path, "SELECT entry FROM settings")[0][0]) == {
+        "from": "a:1", "to": "b", "color": "blue"}
+
+
+# --- one value -------------------------------------------------------------------
+
+def test_one_value_settings_save_and_go_back_to_the_default(path, client):
+    for name, typed, value in (("poll_interval", "90", 90), ("snapshot_at", "03:30", "03:30"),
+                               ("alert_snapshot", "on", True), ("config_keep", "0", 0),
+                               ("librenms_discards", "", False)):
+        assert set_value(client, name, typed).status_code == 200
+        assert stored(path).doc[name] == value
+    assert 'value="90"' in client.get("/settings").text
+    for name in list(stored(path).doc):
+        assert set_value(client, name, None).status_code == 200
+    assert stored(path).doc == {}
+    assert load_settings().poll_interval == 300
+
+
+def test_snapshots_to_keep_reads_as_numbers(path, client):
+    def keep(**t):
+        return client.post("/settings/value", json={
+            "setting": "snapshot_keep", "id": view.value_id("snapshot_keep", stored(path).doc),
+            "inputs": {f"value.{k}": v for k, v in t.items()}})
+
+    put(path, {})
+    assert keep(daily="30", monthly="12", first="on").status_code == 200
+    assert stored(path).doc["snapshot_keep"] == "30,12m,first"
+    assert keep(daily="0", yearly="3").status_code == 200       # every day, not everything
+    assert not load_settings().snapshot_keep.everything
+    r = keep(daily="lots")
+    assert r.status_code == 400 and "whole number" in r.json()["detail"]["errors"]["value.daily"]
+    assert keep().status_code == 400        # nothing at all isn't "keep nothing"
+    assert keep(all="on", daily="5").status_code == 200
+    assert load_settings().snapshot_keep.everything
+
+
+@pytest.mark.parametrize("name, typed, says", [
+    ("poll_interval", "0", "from 1 to 86400"), ("poll_interval", "nan", "from 1 to 86400"),
+    ("config_keep", "-1", "whole number"), ("config_keep", "1.5", "whole number"),
+    ("snapshot_at", "noon", "Enter a time")])
+def test_a_refused_value_says_why_and_saves_nothing(path, client, name, typed, says):
+    put(path, {"poll_interval": 60})
+    r = set_value(client, name, typed)
+    assert r.status_code == 400 and says in r.json()["detail"]["errors"]["value"]
+    assert stored(path).doc == {"poll_interval": 60}
+
+
+# --- order -------------------------------------------------------------------------
+
+def test_moving_an_entry(path, client):
+    put(path, {"routed_order": [{"network": n} for n in "abc"]})
+    a, b, c = (r["id"] for r in shown(client, "routed_order"))
+
+    def swap(first, second, name="routed_order"):
+        return client.post("/settings/entry/swap",
+                           json={"setting": name, "first": first, "second": second}).status_code
+
+    assert swap(b, c) == 200
+    assert [e["network"] for e in stored(path).doc["routed_order"]] == ["a", "c", "b"]
+    assert history(path)[0]["new"] == "a; c; b"
+    assert swap(b, c) == swap(a, b) == swap(b, "gone") == 409     # no longer neighbors
+    assert swap("x", "y", "cables") == 400                        # no order there
+    assert [e["network"] for e in stored(path).doc["routed_order"]] == ["a", "c", "b"]
+
+
+def test_a_list_without_an_order_is_sorted_by_name(path, client):
+    put(path, {"cables": [{"from": f"sw1:1/0/{n}", "to": "x"} for n in (10, 9, 1)]})
+    assert [r["inputs"]["from.port"] for r in shown(client, "cables")] == ["1/0/1", "1/0/9", "1/0/10"]
+    assert 'data-do="up"' not in client.get("/settings").text
+
+
+# --- a page that's out of date -------------------------------------------------------
+
+def test_a_stale_edit_is_refused_and_can_then_replace(path, client):
+    put(path, {"cables": [{"from": "a:1", "to": "b", "note": "old"}]})
+    row, = shown(client, "cables")
+    put(path, {"cables": [{"from": "a:1", "to": "b", "note": "theirs"}]})
+    r = save(client, "cables", row, note="mine")
+    detail = r.json()["detail"]
+    assert r.status_code == 409 and detail["stale"]
+    assert detail["now"]["text"] == "a:1 to b (note: theirs)"
+    assert client.post("/settings/entry/delete",
+                       json={"setting": "cables", "id": row["id"]}).status_code == 409
+    assert stored(path).doc["cables"][0]["note"] == "theirs"
+    assert save(client, "cables", {**row, "id": detail["now"]["id"]}, note="mine").status_code == 200
+    assert stored(path).doc["cables"][0]["note"] == "mine"
+
+
+def test_a_deleted_entry_isnt_brought_back(path, client):
+    put(path, {"cables": [{"from": "a:1", "to": "b"}]})
+    row, = shown(client, "cables")
+    put(path, {})
+    r = save(client, "cables", row, note="mine")
+    assert r.status_code == 409 and r.json()["detail"]["now"] is None
+    assert stored(path).doc == {}
+
+
+def test_other_peoples_changes_dont_get_in_the_way(path, client):
+    put(path, {"cables": [{"from": "a:1", "to": "b"}, {"from": "a:2", "to": "c"}]})
+    first, _ = shown(client, "cables")
+    put(path, {"cables": [{"from": "a:0", "to": "new"}, {"from": "a:1", "to": "b"}]})
+    assert save(client, "cables", first, note="mine").status_code == 200
+    assert stored(path).doc["cables"] == [{"from": "a:0", "to": "new"},
+                                          {"from": "a:1", "to": "b", "note": "mine"}]
+
+
+def test_a_stale_value_is_refused(path, client):
+    put(path, {"poll_interval": 60})
+    was = view.value_id("poll_interval", stored(path).doc)
+    put(path, {})
+    r = client.post("/settings/value", json={"setting": "poll_interval", "id": was,
+                                             "inputs": {"value": "90"}})
+    assert r.status_code == 409
+    assert r.json()["detail"]["now"]["text"] == "the default, 300 seconds"
+    assert stored(path).doc == {}
+
+
+# --- names -----------------------------------------------------------------------
+
+def test_unknown_names_save_and_are_marked(path, client):
+    network(path)
+    for at, to in (("core1:1/0/1", "hyp1"), ("core1:99", "basement-tv"), ("ghost:1", "ABC123"),
+                   ("core1:1/0/2", "tv.example.net")):
+        assert add_cable(client, at, to).status_code == 200
+    assert dict(zip((r["text"] for r in shown(client, "cables")), tags(client, "cables"))) == {
+        "core1:1/0/1 to hyp1": [],
+        "core1:99 to basement-tv": ["port not discovered", "not discovered"],
+        "ghost:1 to ABC123": ["not discovered"],
+        "core1:1/0/2 to tv.example.net": ["patchbay calls it tv"]}
+    # a setting that needs the device's own name says so
+    add(client, "capacities", port__device="ABC123", port__port="1/0/1", capacity__number="3",
+        capacity__unit="G")
+    assert tags(client, "capacities") == [["patchbay calls it core1"]]
+    for n in ("20", "Servers", "attic"):
+        add(client, "routed_order", network=n)
+    assert tags(client, "routed_order") == [[], [], ["not discovered"]]
+    # an alias is for a name nothing else explains, so it's no surprise there
+    add(client, "aliases", name="serial-1", device="core1")
+    assert tags(client, "aliases") == [[]]
+
+
+def test_a_provider_that_isnt_on_the_map_says_so(path, client):
+    put(path, {"internet": [{"provider": "A"}]})
+    assert tags(client, "internet") == [[]]         # the map attaches it to the firewall
+    put(path, {"internet": [{"provider": "A", "port": "x:1"}, {"provider": "B"}]})
+    assert tags(client, "internet")[1] == ["not on the map: add its port"]
+
+
+def test_the_pickers_offer_what_patchbay_knows(path, client):
+    network(path)
+    known = json.loads(client.get("/settings").text.split('id="known">')[1].split("</script>")[0])
+    assert [d["v"] for d in known["devices"]] == ["core1", "fw1", "hyp1", "tv"]
+    assert known["networks"] == [{"v": "20", "d": "servers", "vlan": True}]
+    d = client.get("/settings/device", params={"name": "ABC123"}).json()
+    assert d["name"] == "core1" and [p["v"] for p in d["ports"]] == ["1/0/1", "1/0/2", "1/0/10"]
+    assert "Vlan20" in d["all_ports"]           # known, though no cable ends there
+    for name in ("", "ghost"):
+        assert client.get("/settings/device", params={"name": name}).json() == {
+            "name": None, "host": False, "ports": [], "all_ports": []}
+
+
+def test_names_from_the_network_are_text(path, client):
+    with pdb.connect(path) as c:
+        pdb.init(c)
+        did = pdb.upsert_device(c, name=HOSTILE, source="test", role="switch", model=HOSTILE)
+        pdb.upsert_interface(c, device_id=did, name=HOSTILE, description=HOSTILE)
+        c.execute("INSERT INTO vlans (vid, name, source) VALUES (20, ?, 'test')", (HOSTILE,))
+        pdb.set_state(c, "declaration_conflicts", json.dumps([HOSTILE]))
+        c.commit()
+    put(path, {"cables": [{"from": f"{HOSTILE}:{HOSTILE}", "to": HOSTILE, "note": HOSTILE}],
+               "aliases": [{"name": HOSTILE, "device": "x"}],
+               "patch_panels": [{"name": HOSTILE, "size": 1, "pattern": "(a)" + re.escape(HOSTILE)}],
+               "routed_order": [{"network": HOSTILE}, {"network": "20"}]}, who=HOSTILE)
+    body = client.get("/settings").text
+    assert "<img" not in body.split("</nav>", 1)[1] and body.count("onerror") >= 5
+    row, = shown(client, "cables")
+    assert row["inputs"]["note"] == HOSTILE
+    known = json.loads(body.split('id="known">')[1].split("</script>")[0])
+    assert known["devices"][0]["v"] == HOSTILE
+    # the script builds its lists from text, never from markup
+    script = "".join(re.findall(r"<script>(.*?)</script>", client.get("/settings").text, re.S))
+    assert "insertAdjacentHTML" not in script and "outerHTML" not in script
+
+
+# --- protections -----------------------------------------------------------------
+
+POSTS = ("/settings/entry", "/settings/entry/delete", "/settings/entry/swap", "/settings/value",
+         "/settings/dismiss", "/settings/import")
+
+
+@pytest.mark.parametrize("url", POSTS)
+@pytest.mark.parametrize("body", [
+    "", "{", "[]", "null", "7", '"x"', "{}", "[" * 100_000, '{"setting": "LIBRENMS_TOKEN"}',
+    '{"setting": ["cables"]}', '{"setting": "cables"}', '{"setting": "cables", "inputs": []}',
+    '{"setting": "cables", "inputs": {"from.device": 5}}', '{"setting": "cables", "id": {}}',
+    '{"setting": "poll_interval", "inputs": {"value": {}}}', '{"line": 5}', '{"picks": [5]}'])
+def test_a_request_the_page_doesnt_send_changes_nothing(path, client, url, body):
+    put(path, {"cables": [{"from": "a:1", "to": "b"}]})
+    before = stored(path)
+    r = client.post(url, content=body)
+    assert r.status_code in (400, 409) and r.json()["detail"]
+    assert stored(path) == before
+
+
+def test_every_route_keeps_the_gates(path, clean_env):
+    import patchbay.web as web
+
+    put(path, {"cables": [{"from": "a:1", "to": "b"}]})
+    cable = {"setting": "cables", "inputs": {"from.device": "a", "from.port": "2",
+                                             "to.device": "c"}}
+    clean_env.setenv("PATCHBAY_ALLOWED_HOSTS", "patchbay.example.net")
+    at = TestClient(web.app, base_url="http://patchbay.example.net", follow_redirects=False)
+    for url in POSTS:
+        assert at.post(url, json=cable,
+                       headers={"Origin": "https://evil.example.com"}).status_code == 403
+        assert TestClient(web.app, base_url="http://rebound.example.com").post(
+            url, json=cable).status_code == 400
+    clean_env.setenv("PATCHBAY_AUTH", "password")
+    clean_env.setenv("PATCHBAY_PASSWORD", "test-password")
+    for url in POSTS:
+        assert at.post(url, json=cable).status_code == 401
+    for url in ("/settings", "/settings/device?name=a"):
+        assert at.get(url).status_code in (302, 303, 307)
+    assert len(stored(path).doc["cables"]) == 1
+
+
+def test_opening_the_page_writes_nothing(path, client, clean_env):
+    with pdb.connect(path) as c:
+        pdb.init(c)
+    clean_env.setenv("PATCHBAY_LINKS", "a:1=b,nope")
+    body = client.get("/settings").text
+    assert "a:1 to b" in body and "nope" in body       # what the first start will import
+    assert not stored(path).seeded
+
+
+# --- refresh ---------------------------------------------------------------------
+
+def test_the_open_editor_is_outside_what_a_refresh_replaces(client):
+    """The page swaps its [data-live] regions by id after a save, and holds
+    the timed reload while an edit is open."""
+    body = client.get("/settings").text
+    for name in view.TABLES:
+        section = body.split(f'<section class="set" id="{name}"')[1].split("</section>")[0]
+        live = section.split(f'id="live-{name}" data-live')[1]
+        assert '<div class="slot"></div>' in live and "<template" in live
+    assert "window.patchbayHold = " in body
