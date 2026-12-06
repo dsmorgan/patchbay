@@ -3197,7 +3197,7 @@ def test_phpipam_lends_names_by_address_before_mac(conn, clean_env, monkeypatch)
     """One MAC can carry several documented addresses (a trunked storage
     box with an interface per VLAN). The exact address is the stronger
     match and goes first; MAC only fills what is left — and a name an
-    earlier MAC-only lend got wrong is corrected."""
+    earlier MAC-only lend got wrong is lent afresh by address."""
     from patchbay.collectors.phpipam import PhpIpamCollector
     from patchbay.config import load_settings
 
@@ -3211,9 +3211,9 @@ def test_phpipam_lends_names_by_address_before_mac(conn, clean_env, monkeypatch)
     # address IPAM doesn't document at all
     pdb.upsert_endpoint(conn, mac="00:00:5e:00:53:40", source="opnsense",
                         ip="198.51.100.40")
-    conn.execute("INSERT INTO endpoints (mac, ip, hostname, source, last_seen) "
-                 "VALUES ('00:00:5e:00:53:50', '192.0.2.50', 'nas2ten.lan', "
-                 "'opnsense', ?)", (pdb.now(),))
+    conn.execute("INSERT INTO endpoints (mac, ip, hostname, hostname_lent, "
+                 "source, last_seen) VALUES ('00:00:5e:00:53:50', '192.0.2.50', "
+                 "'nas2ten.lan', 1, 'opnsense', ?)", (pdb.now(),))
     pdb.upsert_endpoint(conn, mac="00:00:5e:00:53:60", source="fdb",
                         ip="203.0.113.9")
     PhpIpamCollector().collect(load_settings(), conn)
@@ -3222,6 +3222,133 @@ def test_phpipam_lends_names_by_address_before_mac(conn, clean_env, monkeypatch)
     assert got["40"] == "nas1ten.lan"   # exact address wins over the MAC's first row
     assert got["50"] == "nas2.lan"      # wrong MAC-lend healed
     assert got["60"] == "nas3.lan"      # MAC fallback still fills the rest
+
+
+class _IpamRenames(ShrinkingClient):
+    """One documented address whose IPAM name the test changes."""
+
+    names = {"192.0.2.40": "nas-old.lan", "192.0.2.41": "cam-old.lan"}
+
+    def get(self, url, **kw):
+        if url.endswith("/1/addresses/"):
+            return FakeResponse([
+                {"ip": ip, "hostname": name, "id": i,
+                 "mac": f"00:00:5e:00:53:{ip[-2:]}"}
+                for i, (ip, name) in enumerate(self.names.items())])
+        return super().get(url, **kw)
+
+
+def _ep_names(conn):
+    return {r["mac"][-2:]: r["hostname"] for r in conn.execute(
+        "SELECT mac, hostname FROM endpoints")}
+
+
+def test_phpipam_refreshes_the_names_it_lent(conn, clean_env, monkeypatch):
+    """A name IPAM lent follows IPAM (#215): renamed there, the endpoint
+    takes the new name at the next IPAM poll; with no name there, the lent
+    one goes. Pages and find read the endpoint's name, so they kept the old
+    one for good."""
+    from patchbay.collectors.phpipam import PhpIpamCollector
+
+    settings = _ipam_settings(clean_env)
+    monkeypatch.setattr(_IpamRenames, "names", dict(_IpamRenames.names))
+    monkeypatch.setattr(httpx, "Client", _IpamRenames)
+    # nas: seen with an address IPAM documents; cam: seen by MAC only
+    pdb.upsert_endpoint(conn, mac="00:00:5e:00:53:40", source="opnsense",
+                        ip="192.0.2.40")
+    pdb.upsert_endpoint(conn, mac="00:00:5e:00:53:41", source="fdb")
+    PhpIpamCollector().collect(settings, conn)
+    assert _ep_names(conn) == {"40": "nas-old.lan", "41": "cam-old.lan"}
+    _IpamRenames.names.update({"192.0.2.40": "nas-new.lan",
+                               "192.0.2.41": "cam-new.lan"})
+    PhpIpamCollector().collect(settings, conn)
+    assert _ep_names(conn) == {"40": "nas-new.lan", "41": "cam-new.lan"}
+    # find reads the endpoint's name: the old one no longer finds it
+    from patchbay import find
+    assert find.find(conn, settings, "nas-old.lan")["endpoints"] == []
+    assert [e["mac"] for e in find.find(conn, settings, "nas-new.lan")[
+        "endpoints"]] == ["00:00:5e:00:53:40"]
+    _IpamRenames.names.update({"192.0.2.40": "", "192.0.2.41": ""})
+    PhpIpamCollector().collect(settings, conn)
+    assert _ep_names(conn) == {"40": None, "41": None}
+
+
+def test_phpipam_never_replaces_a_name_an_observer_reported(conn, clean_env,
+                                                            monkeypatch):
+    """IPAM refreshes only the names it lent. A name an observer reports
+    stays through IPAM polls, and one reported over a lent name takes the
+    row back from IPAM; an observer row with no name keeps the lent one."""
+    from patchbay.collectors.phpipam import PhpIpamCollector
+
+    settings = _ipam_settings(clean_env)
+    monkeypatch.setattr(_IpamRenames, "names", dict(_IpamRenames.names))
+    monkeypatch.setattr(httpx, "Client", _IpamRenames)
+    pdb.upsert_endpoint(conn, mac="00:00:5e:00:53:40", source="opnsense",
+                        ip="192.0.2.40", hostname="nas-dhcp")
+    pdb.upsert_endpoint(conn, mac="00:00:5e:00:53:41", source="fdb")
+    PhpIpamCollector().collect(settings, conn)
+    assert _ep_names(conn) == {"40": "nas-dhcp", "41": "cam-old.lan"}
+    # a poll that names no host leaves the lent name lent...
+    pdb.upsert_endpoint(conn, mac="00:00:5e:00:53:41", source="unifi",
+                        ip="192.0.2.41")
+    _IpamRenames.names["192.0.2.41"] = "cam-new.lan"
+    PhpIpamCollector().collect(settings, conn)
+    assert _ep_names(conn) == {"40": "nas-dhcp", "41": "cam-new.lan"}
+    # ...and one that names it makes the name the observer's
+    pdb.upsert_endpoint(conn, mac="00:00:5e:00:53:41", source="unifi",
+                        hostname="Garden camera")
+    _IpamRenames.names.update({"192.0.2.40": "nas-x.lan",
+                               "192.0.2.41": "cam-x.lan"})
+    PhpIpamCollector().collect(settings, conn)
+    assert _ep_names(conn) == {"40": "nas-dhcp", "41": "Garden camera"}
+
+
+def test_phpipam_kept_data_keeps_the_lent_names(conn, clean_env, monkeypatch):
+    """An IPAM answer with no subnets keeps the last good address book, and
+    the names lent from it with it."""
+    from patchbay.collectors.phpipam import PhpIpamCollector
+
+    settings = _ipam_settings(clean_env)
+    monkeypatch.setattr(httpx, "Client", _IpamRenames)
+    pdb.upsert_endpoint(conn, mac="00:00:5e:00:53:40", source="opnsense",
+                        ip="192.0.2.40")
+    PhpIpamCollector().collect(settings, conn)
+    monkeypatch.setattr(_IpamRenames, "subnets", [])
+    assert "kept previous data" in PhpIpamCollector().collect(settings, conn)
+    assert _ep_names(conn) == {"40": "nas-old.lan"}
+
+
+def test_endpoint_names_from_before_the_lent_flag_get_it(tmp_path):
+    """A database from before endpoints marked lent names (#215) can't tell
+    which names IPAM lent. Every name on a row IPAM documents by address or
+    MAC is marked lent once, so the next IPAM poll refreshes it; an observer
+    that reports the row's name takes it back at its next poll."""
+    import sqlite3 as s3
+    c = s3.connect(str(tmp_path / "old.db"))
+    c.execute("CREATE TABLE endpoints (id INTEGER PRIMARY KEY, "
+              "mac TEXT NOT NULL UNIQUE, ip TEXT, hostname TEXT, device TEXT, "
+              "interface TEXT, vlan INTEGER, source TEXT NOT NULL, last_seen REAL)")
+    c.execute("CREATE TABLE ipam_addresses (ip TEXT PRIMARY KEY, hostname TEXT, "
+              "mac TEXT, subnet_cidr TEXT, description TEXT, last_seen REAL)")
+    c.executemany("INSERT INTO ipam_addresses (ip, hostname, mac) VALUES (?, ?, ?)", [
+        ("192.0.2.40", "nas-new.lan", None),
+        ("192.0.2.50", "cam.lan", "00:00:5e:00:53:41"),
+        ("192.0.2.60", None, "00:00:5e:00:53:43")])
+    c.executemany("INSERT INTO endpoints (mac, ip, hostname, source) "
+                  "VALUES (?, ?, ?, 'opnsense')", [
+        ("00:00:5e:00:53:40", "192.0.2.40", "nas-old.lan"),  # by address
+        ("00:00:5e:00:53:41", "203.0.113.5", "cam-old.lan"),  # by MAC
+        ("00:00:5e:00:53:42", "203.0.113.6", "laptop"),  # undocumented
+        ("00:00:5e:00:53:43", "192.0.2.60", "printer"),  # IPAM has no name
+        ("00:00:5e:00:53:44", "192.0.2.40", None)])  # no name to mark
+    c.commit()
+    pdb.init(c)
+    lent = dict(c.execute("SELECT substr(mac, -2), hostname_lent FROM endpoints"))
+    assert lent == {"40": 1, "41": 1, "42": 0, "43": 0, "44": 0}
+    pdb.init(c)  # idempotent: a later init marks nothing new
+    c.execute("UPDATE endpoints SET hostname_lent = 0")
+    pdb.init(c)
+    assert {r[0] for r in c.execute("SELECT hostname_lent FROM endpoints")} == {0}
 
 
 def test_unifi_clears_stale_ap_attribution(conn, clean_env, monkeypatch):
