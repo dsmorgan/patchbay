@@ -1148,10 +1148,12 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
         landings = {0: [(fw["name"], "WAN")]}
     for name_i, ports in sorted(landings.items()):
         wan_name = settings.wan_names[name_i]
-        # gateways pair with providers in order; a single-gateway firewall
-        # lends its status to the first provider only, and the rest report
-        # what patchbay actually knows, which is nothing
-        gw = gws[name_i] if name_i < len(gws) else None
+        # gateways pair with circuits in order, and a provider shows its first
+        # circuit's; a single-gateway firewall lends its status to the first
+        # provider only, and the rest report what patchbay actually knows,
+        # which is nothing
+        gw_i = settings.wan_pairing.index(name_i) if settings.wan_pairing else 0
+        gw = gws[gw_i] if gw_i < len(gws) else None
         sub = f"{gw['name']} {gw['status']}" if gw else "no gateway reported"
         nodes.append({
             "name": wan_name, "role": "cloud", "rank": -1,
@@ -2007,10 +2009,12 @@ def ops(request: Request):
     values = settings_store.texts(doc)
     decls = [{"var": var, "value": values.get(var, ""), "help": DECLARATION_HELP[var],
               "name": settings_store.VARS[var],
-              "warnings": [w for w in (*settings.parse_warnings, *stored.skipped)
+              "warnings": [w for w in (*settings.parse_warnings, *(
+                  f"{s}. To dismiss this, save the field" for s in stored.skipped))
                            if w.startswith(f"{var}:")]}
              for var in DECLARATION_VARS]
     fielded = {w for d in decls for w in d["warnings"]}
+    file = _settings_file_view(doc, env) if readable else None
     return templates.TemplateResponse(request, "ops.html", {
         "sources": sorted(available(settings)), "ages": ages,
         "config": _effective_config(settings),
@@ -2020,9 +2024,11 @@ def ops(request: Request):
         "decls": decls,
         "unused": settings_store.unused_lines(env) if stored.seeded else [],
         "env_file": env.get("PATCHBAY_ENV", ".env"),
-        "file": _settings_file_view(doc, env) if readable else None,
+        "file": file,
         "changes": changes,
-        "export": settings_store.to_toml(doc) if readable else None,
+        # before the first start, a file that can't be used leaves them incomplete
+        "export": (settings_store.to_toml(doc)
+                   if file and (stored.seeded or not file["errors"]) else None),
         "last_poll": last_poll,
         "poll_cost": poll_cost,
         "conflicts": conflicts,
@@ -2270,7 +2276,7 @@ async def _json_body(request: Request):
     return await request.json()
 
 
-def _change_settings(request: Request, edit) -> list[settings_store.Change]:
+def _change_settings(request: Request, edit, settles=()) -> list[settings_store.Change]:
     """settings_store.change for a request, recorded under who signed in.
     Nothing is ever written over settings that couldn't be read."""
     env = environment()
@@ -2278,7 +2284,7 @@ def _change_settings(request: Request, edit) -> list[settings_store.Change]:
     try:
         db.init(conn)
         return settings_store.change(
-            conn, env, _author(request, load_settings(read_db=False)), edit)
+            conn, env, _author(request, load_settings(read_db=False)), edit, settles)
     except settings_store.BadSettings as e:
         raise HTTPException(409, f"Fix {settings_store.settings_file(env)} first. "
                                  + ". ".join(e.errors))
@@ -2320,7 +2326,7 @@ def ops_config(request: Request, body=Depends(_json_body)):
                 f"{p.text!r}: {p.why}." for p in problems))
         return {**doc, name: new}
 
-    _change_settings(request, edit)
+    _change_settings(request, edit, settles=[name])
     fresh = load_settings()
     now = settings_store.texts(settings_store.effective(
         stored_settings(fresh.db_path), environment())[0])

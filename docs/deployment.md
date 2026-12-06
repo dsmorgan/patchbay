@@ -612,6 +612,12 @@ from the replaced database can corrupt the restored file. If you run
 as your own user instead of 10001, use that uid in the `chown`
 ([Container user](#container-user-and-upgrading)).
 
+If the backup is from a release before 0.30.0, patchbay imports the settings
+again when it starts: from a settings file if there is one, the env file, and what
+the backup has from **Ops**. If you've deleted the old lines from the env file,
+first save your current settings with
+`patchbay settings export /data/settings.toml`, before you stop the services.
+
 Open `/ops`. The next poll refreshes the device model, so the restored
 database is only as old as its backup for the state that polling can't
 rebuild.

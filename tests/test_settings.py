@@ -192,15 +192,21 @@ def test_deleting_everything_is_not_a_first_start(path, client, clean_env):
 
 
 @pytest.mark.parametrize("bad", ["config_keep = 5\ncabels = 1\n", "cables = [", ""])
-def test_a_malformed_file_seeds_nothing_until_it_is_fixed(path, client, clean_env, bad, capsys):
+def test_a_malformed_file_seeds_nothing_until_it_is_fixed(path, client, clean_env, source, bad,
+                                                          capsys):
+    put_link(path)
     clean_env.setenv("PATCHBAY_LINKS", "sw1:1=x")
     f = settings_toml(path, bad)
     cli._start_settings()
     assert str(f) in capsys.readouterr().err
     assert not stored(path).seeded
     assert rows(path, "SELECT * FROM settings") == rows(path, "SELECT * FROM settings_history") == []
-    s = load_settings()     # the env file's settings still apply, as before the upgrade
-    assert s.links == [("sw1", "1", "x", "?")] and s.config_keep == 50
+    s = load_settings()     # pages show the env file's settings, and nothing is pruned
+    assert s.links == [("sw1", "1", "x", "?")]
+    assert (str(s.snapshot_keep), s.config_keep, s.alert_snapshot_keep) == ("0", 0, 0)
+    # no poll: it would delete the cables that only the file declares
+    assert cli.main(["poll"]) == 1 and client.post("/ops/poll").status_code == 200
+    assert not source.seen and declared(path)
     assert any(str(f) in w for w in s.parse_warnings)
     r = client.post("/ops/config", json={"var": "PATCHBAY_CONFIG_KEEP", "value": "9"})
     assert r.status_code == 409 and str(f) in r.json()["detail"]
@@ -244,6 +250,62 @@ def test_services_that_start_together_seed_once(path, tmp_path):
     winner = doc["config_keep"]       # one process's settings, whole
     assert [c["from"] for c in doc["cables"]] == [f"sw1:{winner}", f"sw2:{winner}"]
     assert rows(path, "SELECT setting FROM settings_history") == [("*",)]
+
+
+def test_the_second_service_finds_the_seeding_done(path, clean_env):
+    """Deterministic: the second one starts while the first holds the lock."""
+    with pdb.connect(path) as c:
+        pdb.init(c)
+    first = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+    reading = threading.Event()
+
+    def edit(doc):      # the first service, inside its transaction
+        t.start()
+        assert reading.wait(10)
+        time.sleep(0.3)     # the second is now past its first look, or at the lock
+        return doc
+
+    def second():
+        with pdb.connect(path) as c:
+            c.set_trace_callback(lambda sql: sql.startswith("BEGIN") and reading.set())
+            store.ensure(c, {"PATCHBAY_DB": path, "PATCHBAY_LINKS": "second:1=x"})
+
+    t = threading.Thread(target=second)
+    store.change(first, {"PATCHBAY_DB": path, "PATCHBAY_LINKS": "first:1=x"}, "x", edit)
+    t.join(20)
+    first.close()
+    assert stored(path).doc == {"cables": [{"from": "first:1", "to": "x"}]}
+    assert rows(path, "SELECT setting FROM settings_history") == [("*",)]
+
+
+def test_seeding_takes_the_write_lock_before_it_reads(path):
+    with pdb.connect(path) as c:
+        pdb.init(c)
+        ran = []
+        c.set_trace_callback(ran.append)
+        store.change(c, {"PATCHBAY_DB": path}, "x", lambda doc: doc)
+    assert ran[0] == "BEGIN IMMEDIATE"
+
+
+@pytest.mark.parametrize("command", ["web", "poller"])
+def test_both_services_seed_before_they_serve_or_poll(path, clean_env, monkeypatch, command):
+    import signal
+
+    import uvicorn
+
+    class Started(Exception):
+        pass
+
+    def started(*a, **k):
+        raise Started
+
+    clean_env.setenv("PATCHBAY_LINKS", "sw1:1=x")
+    monkeypatch.setattr(signal, "signal", lambda *a: None)
+    monkeypatch.setattr(uvicorn, "run", started)
+    monkeypatch.setattr(cli, "_wait_for", started)
+    with pytest.raises(Started):
+        cli.main([command])
+    assert stored(path).doc == {"cables": [{"from": "sw1:1", "to": "x"}]}
 
 
 def test_a_change_before_the_first_start_seeds_in_the_same_transaction(path, client, clean_env):
@@ -379,6 +441,12 @@ def test_what_the_upgrade_left_out_is_listed_until_settled(path, client, clean_e
     client.post("/ops/config", json={"var": "PATCHBAY_LINKS", "value": "sw1:1=x,sw1:2=y"})
     body = client.get("/ops").text
     assert "nope" not in body and "30,12q" in body
+    # confirming the imported value settles it too, without a change to record
+    n = len(rows(path, "SELECT id FROM settings_history"))
+    assert "To dismiss this, save the field" in body
+    client.post("/ops/config", json={"var": "PATCHBAY_SNAPSHOT_KEEP", "value": "0"})
+    assert "30,12q" not in client.get("/ops").text and not stored(path).skipped
+    assert len(rows(path, "SELECT id FROM settings_history")) == n
 
 
 def test_unused_lines_are_named_once_and_never_their_values(path, client, clean_env, tmp_path,
@@ -428,6 +496,15 @@ def source(monkeypatch):
     monkeypatch.setattr(cli, "available", lambda s: {"test": src})
     monkeypatch.setattr("patchbay.collectors.available", lambda s: {"test": src})
     return src
+
+
+def put_link(path):
+    """A cable on the map from before the upgrade."""
+    with pdb.connect(path) as c:
+        pdb.init(c)
+        pdb.upsert_link(c, a_device="sw1", a_interface="p1", b_device="nas",
+                        b_interface="lan1", source="declared")
+        c.commit()
 
 
 def declared(path):
@@ -534,9 +611,38 @@ def test_healthz_and_the_gate_dont_wait_for_the_settings(path, client, clean_env
 
 # --- an unreadable database is never an empty one ----------------------------
 
-def damage(path):
+def damage(path, entry="{"):
     with sqlite3.connect(path) as c:
-        c.execute("UPDATE settings SET entry = '{' WHERE rowid = 1")
+        c.execute("UPDATE settings SET entry = ? WHERE rowid = 1", (entry,))
+
+
+@pytest.mark.parametrize("entry", ['{"from": 5, "to": "x"}', '{"from": "a:1"}', "[]", "7", "null",
+                                   '"text"', '{"from": "a", "to": "x"}'])
+def test_a_damaged_entry_makes_the_settings_unreadable(path, client, entry):
+    put(path, {"cables": [{"from": "sw1:p1", "to": "nas"}]})
+    damage(path, entry)
+    with pytest.raises(store.DeclarationReadError):
+        stored(path)
+    assert "Could not read the settings" in client.get("/ops").text
+
+
+def test_a_damaged_history_row_doesnt_close_ops(path, client):
+    put(path, {"cables": [{"from": "sw1:p1", "to": "nas"}]})
+    with sqlite3.connect(path) as c:
+        for bad in ("{", "7", '{"from": 1}'):
+            c.execute("INSERT INTO settings_history (ts, who, setting, new) "
+                      "VALUES (1, 'x', 'cables', ?), (1, 'x', '*', ?)", (bad, bad))
+    r = client.get("/ops")
+    assert r.status_code == 200 and "can&#39;t read this change" in r.text
+
+
+def test_a_database_behind_a_closed_folder_is_not_a_missing_one(path, monkeypatch):
+    def denied(*a, **k):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(config.os, "stat", denied)
+    with pytest.raises(store.DeclarationReadError):
+        config.stored_settings(path)
 
 
 def test_no_seeding_over_a_database_that_cant_be_read(path, clean_env, capsys):
@@ -645,6 +751,31 @@ def test_saving_a_field_keeps_the_notes_of_what_didnt_change(path, client):
     save(client, "CAPACITY", "core1:1/0/16=5G")
     assert stored(path).doc["capacities"] == [
         {"port": "core1:1/0/16", "capacity": "5G", "note": "ISP says 3"}]
+
+
+def test_editing_one_entry_never_mangles_one_the_field_cant_spell(path, client):
+    """A settings file can hold names with the field's own separators."""
+    odd = {"name": "Attic, north", "size": 16, "pattern": r"r(\d+)", "note": "up there"}
+    plain = {"name": "Basement", "size": 12, "pattern": r"\[(\d{1,2})\]"}
+    for name in ("Attic, north", "a=b", "a=b, c"):
+        odd = {**odd, "name": name}
+        put(path, {"patch_panels": [plain, odd]})
+        r = save(client, "PANELS", rf"Basement:24=\[(\d{{1,2}})\],{name}:16=r(\d+)")
+        assert r.status_code == 200, r.text
+        assert stored(path).doc["patch_panels"] == [{**plain, "size": 24}, odd]
+    # an edit of the odd one itself can't be told from new entries: refused
+    for setting, var, doc, text in (
+            ("patch_panels", "PANELS", [plain, {**odd, "name": "Attic, north"}],
+             r"Basement:12=\[(\d{1,2})\],Attic, north:20=r(\d+)"),
+            ("aliases", "ALIASES", [{"name": "x=y", "device": "z"}], "x=y=w"),
+            ("internet", "WAN_NAME", [{"provider": "Fiber, Inc"}], "Fiber, Inc.")):
+        put(path, {setting: doc})
+        r = save(client, var, text)
+        assert r.status_code == 400 and "settings file" in r.json()["detail"], setting
+        assert stored(path).doc[setting] == doc
+        # removing it is fine
+        assert save(client, var, "").status_code == 200
+        assert setting not in stored(path).doc
 
 
 def test_a_malformed_entry_refuses_the_whole_save(path, client):
@@ -785,6 +916,21 @@ def test_import_command_applies_the_whole_file(path, capsys):
     f.unlink()
     assert cli.main(["settings", "import"]) == 1                  # a missing file isn't empty
     assert stored(path).doc["config_keep"] == 8
+
+
+def test_import_names_the_file_or_database_at_fault(path, tmp_path, capsys):
+    good = tmp_path / "good.toml"
+    good.write_text("config_keep = 5\n")
+    for args in ([], ["--dry-run"]):
+        assert cli.main(["settings", "import", *args, str(good)]) == 1     # a wrong path
+        assert f"no database at {path}" in capsys.readouterr().err and not os.path.exists(path)
+    with pdb.connect(path) as c:
+        pdb.init(c)
+    bad = settings_toml(path, "cabels = 1\n")        # what the first start would read
+    for args in ([], ["--dry-run"]):
+        assert cli.main(["settings", "import", *args, str(good)]) == 1
+        err = capsys.readouterr().err
+        assert str(bad) in err and str(good) not in err
 
 
 def test_an_export_seeds_a_new_install_with_the_same_settings(path, clean_env, tmp_path, capsys):

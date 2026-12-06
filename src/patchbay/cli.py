@@ -219,7 +219,7 @@ def _start_settings() -> None:
     except settings_store.BadSettings as e:
         for line in e.errors:
             print(f"[warn] {settings_store.settings_file(env)}: {line}", file=sys.stderr)
-        print("[warn] patchbay imports no settings until you fix the file",
+        print("[warn] patchbay doesn't import its settings or poll until you fix the file",
               file=sys.stderr, flush=True)
         return
     except (sqlite3.Error, settings_store.DeclarationReadError) as e:
@@ -547,17 +547,24 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
     env = environment()
     path = args.path or settings_store.settings_file(env)
     db_path = env.get("PATCHBAY_DB", "patchbay.db")
+    if not os.path.exists(db_path):     # the first start reads the file by itself
+        print(f"no database at {db_path}\nnothing imported", file=sys.stderr)
+        return 1
     try:
         doc = settings_store.read_file(path)
+        path = settings_store.settings_file(env)    # what the first start reads
         if args.dry_run:        # reads only, even before the first start
-            now = settings_store.effective(stored_settings(db_path), env)[0]
-            changes = settings_store.diff(now, doc)
+            stored = stored_settings(db_path)
+            if not stored.seeded:
+                settings_store.site_file(env)
+            changes = settings_store.diff(settings_store.effective(stored, env)[0], doc)
         else:
             with db.connect(db_path) as conn:
                 conn.execute("PRAGMA busy_timeout = 30000")   # a poll may be writing
                 db.init(conn)
                 changes = settings_store.change(
-                    conn, env, settings_store.COMMAND_LINE, lambda _: doc)
+                    conn, env, settings_store.COMMAND_LINE, lambda _: doc,
+                    settles=settings_store.SETTINGS)
     except settings_store.BadSettings as e:
         print("\n".join(f"{path}: {line}" for line in e.errors) + "\nnothing imported",
               file=sys.stderr)

@@ -43,7 +43,9 @@ name and the syntax its variable had in the env file before 0.30.0:
 the sections after them say what each one does.
 
 When you save a field with a malformed entry, patchbay saves nothing and says
-which entry to fix. To go back to a default, save the field empty. **Recent
+which entry to fix. A settings file can hold a name with a comma or an equals
+sign in it. A field can keep or remove such an entry, but you edit it in the
+file. To go back to a default, save the field empty. **Recent
 changes** on **Ops** lists who changed what and when, with the old and new
 values; patchbay keeps the last 1,000 changes.
 
@@ -92,9 +94,9 @@ unless you export to it.
 setting the file doesn't contain, it uses the matching variable, such as
 `PATCHBAY_LINKS`, from the env file or the process environment. If patchbay
 can't use the file, because of a mistake in it or because the file that
-`PATCHBAY_SETTINGS_FILE` names is missing, it imports nothing and says why on
-**Ops** and in the log. It polls with the settings from the variables until
-you fix the file.
+`PATCHBAY_SETTINGS_FILE` names is missing, it imports nothing, and it doesn't
+poll until you fix the file: a poll without your settings would remove your
+cables from the maps. **Ops** and the log say what's wrong.
 
 **After the first start**, editing the file or those variables changes nothing
 by itself:
@@ -115,6 +117,9 @@ patchbay settings import --dry-run
 patchbay settings import
 ```
 
+Both read the file beside the database, or the one that
+`PATCHBAY_SETTINGS_FILE` names. To import another file, add its path.
+
 If you manage patchbay's settings from files, run the import after each change
 to the file, for example at the end of your deploy script. The command exits
 with a nonzero status and imports nothing when the file has a mistake.
@@ -125,12 +130,17 @@ never contains data source addresses, credentials, or anything else from the
 env file. It does describe your network. Comments in a file don't survive an
 import and export, but notes do.
 
-With docker compose, run the commands in the `patchbay` container:
+With docker compose, run the commands in the `patchbay` container, where your
+`./data` folder is `/data`. To start a settings file, edit it, and import it:
 
 ```sh
+docker compose exec patchbay patchbay settings export /data/settings.toml
+sudoedit data/settings.toml
 docker compose exec patchbay patchbay settings import --dry-run
-docker compose exec -T patchbay patchbay settings export > settings.toml
+docker compose exec patchbay patchbay settings import
 ```
+
+To replace an exported file with a newer export, add `--force`.
 
 ## Core
 
@@ -699,8 +709,8 @@ repeat the provider's name for its second circuit.
 Ports past the last provider named join that provider. Providers past the last
 port have nowhere to land, so patchbay doesn't draw them and says so on the ops
 page.
-Gateways pair with providers in the order the firewall reports them; a
-provider with no matching gateway shows "no gateway reported" rather than
+Gateways pair with circuits in the order the firewall reports them, and a
+provider shows its first circuit's gateway. A provider with no matching gateway shows "no gateway reported" rather than
 borrowing another one's status.
 
 To describe several providers *and* several circuits each, declare the ports

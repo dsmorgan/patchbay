@@ -113,7 +113,7 @@ def _vlans(v: Any) -> list[int | str]:
 
 def _capacity(v: Any) -> str:
     v = _text(v).upper()
-    if not re.fullmatch(r"\d+(\.\d+)?[GM]", v):
+    if not re.fullmatch(r"\d{1,9}(\.\d{1,9})?[GM]", v):
         raise ValueError("must be a number with G or M, such as 3G or 500M")
     return v
 
@@ -123,8 +123,8 @@ def capacity_bps(v: str) -> int:
 
 
 def _whole(v: Any) -> int:
-    if isinstance(v, bool) or not isinstance(v, int) or v < 0:
-        raise ValueError("must be a whole number, 0 or more")
+    if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= 10**9:
+        raise ValueError("must be a whole number from 0 to a billion")
     return v
 
 
@@ -384,9 +384,10 @@ def _split(text: str, separator: re.Pattern, known: Iterable[str]) -> list[str]:
                 at = after
                 break
         else:
-            m = separator.search(text, at)
-            out.append(text[at:m.start() if m else None])
-            at = m.end() if m else len(text)
+            end = next((i for i in range(at, len(text))
+                        if text[i] == "," and ends(i) is not None), len(text))
+            out.append(text[at:end])
+            at = ends(end) or len(text)
     return [t for t in out if t.strip()]
 
 
@@ -396,6 +397,20 @@ class Problem:
     var: str
     text: str
     why: str
+
+
+def _edited(var: str, pieces: Iterable[str], known: Iterable[str],
+            plain: Callable[[str], bool]) -> list[Problem]:
+    """Refuse an edit to a stored entry that the text syntax can't spell:
+    its pieces would pass for other entries. Keeping or removing one is fine,
+    so it's a problem only when it is gone and something new is there."""
+    pieces, known = {p.strip() for p in pieces}, {t.strip() for t in known}
+    if pieces <= known:
+        return []
+    return [Problem(var, t, "has a comma or an equals sign that this field can't tell "
+                            "from its own. Change this entry in the settings file, or "
+                            "remove it here and save before you add anything else")
+            for t in sorted(known - pieces) if not plain(t)]
 
 
 def read_texts(name: str, typed: Mapping[str, str], old: Iterable[dict] = (), *,
@@ -420,8 +435,10 @@ def read_texts(name: str, typed: Mapping[str, str], old: Iterable[dict] = (), *,
         found: dict[str, list[str]] = {}
         for var, f in ((name_var, "provider"), (port_var, "port")):
             found[var] = []
-            for piece in _split(typed.get(var, ""), re.compile(","),
-                                [e[f] for e in old if f in e]):
+            known = [e[f] for e in old if f in e]
+            pieces = _split(typed.get(var, ""), re.compile(","), known)
+            problems += _edited(var, pieces, known, lambda t: "," not in t)
+            for piece in pieces:
                 try:
                     found[var].append(spec.fields[f](piece))
                 except ValueError as e:
@@ -438,7 +455,16 @@ def read_texts(name: str, typed: Mapping[str, str], old: Iterable[dict] = (), *,
         stored: dict[str, list[dict]] = {}
         for e in old:
             stored.setdefault(spec.show(e), []).append(e)
-        for piece in _split(typed.get(var, ""), spec.separator, stored):
+
+        def plain(text: str) -> bool:
+            e = next(e for t, es in stored.items() if t.strip() == text for e in es)
+            return (_split(f"{text},{text}", spec.separator, ()) == [text, text]
+                    and read_texts(name, {var: text})[0] == [
+                        {f: v for f, v in e.items() if f != "note"}])
+
+        pieces = _split(typed.get(var, ""), spec.separator, stored)
+        problems += _edited(var, pieces, stored, plain)
+        for piece in pieces:
             same = stored.get(piece.lstrip()) or stored.get(piece.strip())
             try:
                 entry = same.pop(0) if same else _check_entry(spec, spec.read(piece))
@@ -505,7 +531,7 @@ def from_toml(text: str) -> dict[str, Any]:
         raise BadSettings(["the file is empty"])
     try:
         raw = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as e:
+    except (ValueError, RecursionError) as e:   # past Python's own limits, too
         raise BadSettings([f"not valid TOML: {e}"]) from None
     doc, errors = {}, []
     for name, value in raw.items():
@@ -700,8 +726,8 @@ def read(conn: sqlite3.Connection) -> Stored:
             if isinstance(spec, Value):
                 doc[name] = spec.check(value)
             elif spec:      # a newer release's setting is left where it is
-                if any(f not in value for f in spec.fields if f not in spec.optional):
-                    raise ValueError("an entry has a field missing")
+                # a field that a newer release added is left there too
+                _check_entry(spec, {f: value[f] for f in value if f in spec.fields})
                 doc.setdefault(name, []).append({**value, **({"note": note} if note else {})})
         skipped = json.loads(mark[0])["skipped"] if mark else []
     except (ValueError, TypeError, KeyError) as e:
@@ -753,15 +779,18 @@ def _tidy(doc: Mapping[str, Any]) -> dict[str, Any]:
 def effective(stored: Stored, env: Mapping[str, str]) -> tuple[dict[str, Any], list[str]]:
     """The settings in force, with warnings. Before the first start has
     seeded the database, that is what seeding would store, so a reader that
-    never writes (/healthz, the MCP server) sees the same settings."""
+    never writes (/healthz, the MCP server) sees the same settings. With a
+    file that can't be used, they are the rest: good enough to show, but no
+    poll runs on them (poll.current_settings), and nothing is pruned."""
     if stored.seeded:
         return stored.doc, []
     file, warnings = None, []
     try:
         file = site_file(env)
     except BadSettings as e:
-        warnings = [f"{settings_file(env)}: {line}. patchbay imports nothing until "
-                    "you fix the file" for line in e.errors]
+        warnings = [f"{settings_file(env)}: {line}. patchbay doesn't import its settings "
+                    "or poll until you fix the file" for line in e.errors]
+        file = {"snapshot_keep": "0", "alert_snapshot_keep": 0, "config_keep": 0}
     doc, skipped = _initial(stored.cfg, env, file)
     return doc, warnings + skipped
 
@@ -798,11 +827,14 @@ def _mark(conn: sqlite3.Connection, skipped: list[str]) -> None:
 
 
 def change(conn: sqlite3.Connection, env: Mapping[str, str], who: str,
-           edit: Callable[[dict[str, Any]], Mapping[str, Any]]) -> list[Change]:
+           edit: Callable[[dict[str, Any]], Mapping[str, Any]],
+           settles: Iterable[str] = ()) -> list[Change]:
     """Replace the settings with edit(settings), and record who changed
     what. The read, the edit, and the write share one transaction under the
     write lock, so two writers can't lose each other's changes. The first
     call on a database seeds it in that same transaction (`ensure`).
+    `settles` names settings whose value someone confirmed, changed or not:
+    what the first start left out of them needs no more mention.
     Commits any open transaction first; on an error, nothing is written.
     The caller has run db.init."""
     if conn.in_transaction:
@@ -824,10 +856,10 @@ def change(conn: sqlite3.Connection, env: Mapping[str, str], who: str,
         _store(conn, doc, new)
         if changes:
             _record(conn, who, [(c.setting, c.old, c.new) for c in changes])
-            # what the first start left out is settled once its setting changes
-            settled = tuple(f"{v}:" for c in changes for v in SETTINGS[c.setting].vars)
-            if any(s.startswith(settled) for s in skipped):
-                _mark(conn, [s for s in skipped if not s.startswith(settled)])
+        settled = tuple(f"{v}:" for name in {*settles, *(c.setting for c in changes)}
+                        for v in SETTINGS[name].vars)
+        if any(s.startswith(settled) for s in skipped):
+            _mark(conn, [s for s in skipped if not s.startswith(settled)])
         conn.commit()
         return changes
     except BaseException:
@@ -850,12 +882,15 @@ def history(conn: sqlite3.Connection, limit: int) -> list[dict[str, Any]]:
     for ts, who, name, old, new in conn.execute(
             "SELECT ts, who, setting, old, new FROM settings_history "
             "ORDER BY id DESC LIMIT ?", (limit,)):
-        old, new = (None if v is None else json.loads(v) for v in (old, new))
-        if name == "*":
-            n = sum(len(v) if isinstance(v, list) else 1 for v in new.values())
-            name, new = "every setting", f"imported {n} {'entry' if n == 1 else 'entries'}"
-        else:
-            old, new = describe(name, old), describe(name, new)
+        try:
+            old, new = (None if v is None else json.loads(v) for v in (old, new))
+            if name == "*":
+                n = sum(len(v) if isinstance(v, list) else 1 for v in new.values())
+                name, new = "every setting", f"imported {n} {'entry' if n == 1 else 'entries'}"
+            else:
+                old, new = describe(name, old), describe(name, new)
+        except (ValueError, TypeError, KeyError, AttributeError):
+            old, new = "", "can't read this change"     # Ops must still open
         out.append({"when": time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)), "who": who,
                     "setting": name, "old": old or "", "new": new})
     return out
