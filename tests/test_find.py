@@ -132,6 +132,19 @@ def test_lists_stop_at_the_limit(model, monkeypatch):
     assert r["truncated"] and len(r["links"]) == 1
 
 
+def test_find_never_reads_the_load_peak(model, monkeypatch):
+    # #208: which names each map draws doesn't depend on the 24 h peak,
+    # the costliest query behind either map
+    conn, settings = model
+    from patchbay import db
+
+    def no_peaks(*a, **k):
+        raise AssertionError("find read the load peak")
+    monkeypatch.setattr(db, "port_peaks", no_peaks)
+    r = find.find(conn, settings, NAS_MAC)
+    assert r["maps"] == {"topology": ["nas1"], "routed": ["nas1"]}
+
+
 def test_routed_drawn_names_covers_every_box():
     graph = {"routers": [{"name": "fw1"}], "hosts": [{"name": "nas1"}],
              "rails": [{"host_names": ["printer", "192.0.2.99"]}],

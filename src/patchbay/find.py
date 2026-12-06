@@ -333,8 +333,10 @@ def _drawn(conn: sqlite3.Connection, settings, labels: set[str]) -> dict:
     from . import routed
     from .web import build_topology_graph
 
-    topo = {n["name"] for n in build_topology_graph(conn, settings)["nodes"]}
-    routed_names = routed.drawn_names(routed.build_routed_graph(conn, settings))
+    # names only: neither map's 24 h peak changes what it draws (#208)
+    topo = {n["name"] for n in build_topology_graph(conn, settings, peaks=False)["nodes"]}
+    routed_names = routed.drawn_names(
+        routed.build_routed_graph(conn, settings, peaks=False))
     return {"topology": sorted(n for n in topo if n.lower() in labels),
             "routed": sorted(n for n in routed_names if n.lower() in labels)}
 
