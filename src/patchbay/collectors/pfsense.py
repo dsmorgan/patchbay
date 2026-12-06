@@ -14,7 +14,7 @@ import httpx
 
 from ..config import Settings
 from .. import db
-from . import listing, register
+from . import listing, register, type_listing
 
 NAME = "pfsense"
 
@@ -299,15 +299,17 @@ class PfsenseCollector:
             )
 
         # VPN tunnels (#42): each type's rows land only when its own
-        # signal actually answered — a 403/404 (get() returns None)
-        # keeps last good data. Tunnel *interfaces* stay excluded above.
+        # signal actually answered — a 403/404 (get() returns None), or
+        # an answer that isn't a list (#220), keeps last good data.
+        # Tunnel *interfaces* stay excluded above.
         if gw_status:
             db.save_tunnels(conn, device=dev_name, source=NAME,
                             type_="wireguard", rows=wg_rows)
 
+        ovpn = type_listing(ovpn, "api/v2/status/openvpn", notes)
         if ovpn is not None:
             rows = []
-            for i, s in enumerate(ovpn if isinstance(ovpn, list) else []):
+            for i, s in enumerate(ovpn):
                 nm = s.get("name") or f"openvpn {i}"
                 conns = s.get("conns") or []
                 raw = str(s.get("status") or "").lower()
@@ -324,9 +326,10 @@ class PfsenseCollector:
             db.save_tunnels(conn, device=dev_name, source=NAME,
                             type_="openvpn", rows=rows)
 
+        ipsec = type_listing(ipsec, "api/v2/status/ipsec", notes)
         if ipsec is not None:
             rows = []
-            for i, sa in enumerate(ipsec if isinstance(ipsec, list) else []):
+            for i, sa in enumerate(ipsec):
                 nm = (sa.get("con_id") or sa.get("con-id")
                       or sa.get("name") or f"ipsec {i}")
                 state = str(sa.get("state") or "").lower()

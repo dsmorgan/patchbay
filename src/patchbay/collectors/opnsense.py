@@ -17,7 +17,7 @@ import httpx
 from ..config import CONFIG_KEEP_DEFAULT, Settings
 from .. import db
 from ..redact import redact_xml
-from . import listing, register
+from . import listing, register, type_listing
 
 # --- firewall config history (#23) ------------------------------------------
 # config.xml is pulled over the same API key as everything else (grant the
@@ -385,12 +385,14 @@ class OpnsenseCollector:
         # export above keeps skipping tun/ovpn/wg/ipsec). Each type's
         # endpoint is guarded independently — a 403 on one must not
         # wipe another's rows, and an answered-but-empty listing is the
-        # truth ("no tunnels of this type"). No key material is stored,
-        # not even public keys.
+        # truth ("no tunnels of this type"): each listing answers
+        # {"rows": []} while its service is off. An answer without a list
+        # of rows keeps that type's rows (#220). No key material is
+        # stored, not even public keys.
         n_tunnels = 0
-        wg = take("wg")
-        if wg is not None:
-            rows = wg.get("rows", []) if isinstance(wg, dict) else []
+        rows = type_listing(take("wg"), "wireguard/service/show", notes,
+                            key="rows")
+        if rows is not None:
             peers = []
             iface_name: dict[str, str] = {}   # wg device -> instance name
             for r in rows:
@@ -422,9 +424,9 @@ class OpnsenseCollector:
                          type_="wireguard", rows=peers)
             n_tunnels += len(peers)
 
-        ovpn = take("ovpn")
-        if ovpn is not None:
-            rows = ovpn.get("rows", []) if isinstance(ovpn, dict) else []
+        rows = type_listing(take("ovpn"), "openvpn/service/searchSessions",
+                            notes, key="rows")
+        if rows is not None:
             # a server instance lists one row per connected client; fold
             # to one tunnel per instance with a client count
             by_name: dict[str, dict] = {}
@@ -446,9 +448,9 @@ class OpnsenseCollector:
                          type_="openvpn", rows=list(by_name.values()))
             n_tunnels += len(by_name)
 
-        ipsec = take("ipsec")
-        if ipsec is not None:
-            rows = ipsec.get("rows", []) if isinstance(ipsec, dict) else []
+        rows = type_listing(take("ipsec"), "ipsec/sessions/searchPhase1",
+                            notes, key="rows")
+        if rows is not None:
             sas = []
             for r in rows:
                 nm = r.get("phase1desc") or r.get("name") \

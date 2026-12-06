@@ -4365,3 +4365,109 @@ def test_pfsense_non_list_answer_keeps_gateways_and_port_vlans(conn, clean_env,
     assert conn.execute("SELECT COUNT(*) FROM tunnels WHERE type='wireguard'"
                         ).fetchone()[0] == 1
     assert "not a list" in summary
+
+
+# --- firewall VPN tunnel listings: a wrong-shape answer keeps them (#220) ---
+
+def _tunnel_rows(conn, device):
+    return {(r["type"], r["name"]) for r in conn.execute(
+        "SELECT type, name FROM tunnels WHERE device = ?", (device,))}
+
+
+@pytest.mark.parametrize("path, what", [
+    ("wireguard/service/show", "wireguard"),
+    ("searchSessions", "openvpn"),
+    ("searchPhase1", "ipsec"),
+])
+@pytest.mark.parametrize("shape", [
+    {"result": "failed"},            # a 200 error envelope, no rows
+    {"rows": "none"},                # rows of another shape
+    {"rows": {"0": {}}},
+    [],                              # not a search answer at all
+    "error",
+    {},
+])
+def test_opnsense_wrong_shape_tunnel_listing_keeps_rows(conn, clean_env,
+                                                        monkeypatch, path,
+                                                        what, shape):
+    """A VPN listing that answers without a list of rows keeps that type's
+    last good tunnels and names the listing; the other types still refresh.
+    OPNsense answers {"rows": []} for a service that is off, so only that
+    prunes (test_opnsense_empty_tunnel_listing_prunes_own_rows)."""
+    from patchbay.collectors.opnsense import OpnsenseCollector
+    monkeypatch.setattr(_OnsClientVpn, "wg_rows", [
+        {"if": "wg1", "type": "peer", "name": "site-b",
+         "public-key": "FAKEPUBKEYBBB", "latest-handshake": 0}])
+    monkeypatch.setattr(httpx, "Client", _OnsClientVpn)
+    OpnsenseCollector().collect(_ons_settings(clean_env), conn)
+    before = _tunnel_rows(conn, "fw1")
+    assert {t for t, _ in before} == {"wireguard", "openvpn", "ipsec"}
+    # the other types answer empty this poll, so they prune
+    conn.execute("UPDATE tunnels SET name = name || ' (old)'")
+
+    class Shaped(_OnsClientVpn):
+        def get(self, url, **kw):
+            r = super().get(url, **kw)
+            if path in url:
+                r.json = lambda: shape
+            elif any(s in url for s in ("wireguard/service/show",
+                                        "searchSessions", "searchPhase1")):
+                r.json = lambda: {"rows": [], "total": 0, "rowCount": 0,
+                                  "current": 1}
+            return r
+    monkeypatch.setattr(httpx, "Client", Shaped)
+    summary = OpnsenseCollector().collect(_ons_settings(clean_env), conn)
+    after = _tunnel_rows(conn, "fw1")
+    assert after == {(t, n + " (old)") for t, n in before if t == what}
+    assert f"{path}: not a list, kept the last good rows" in summary
+
+
+@pytest.mark.parametrize("path, what", [
+    ("status/openvpn", "openvpn"),
+    ("status/ipsec", "ipsec"),
+])
+@pytest.mark.parametrize("shape", [{"items": []}, "error", {}])
+def test_pfsense_wrong_shape_tunnel_listing_keeps_rows(conn, clean_env,
+                                                       monkeypatch, path,
+                                                       what, shape):
+    """pfSense's OpenVPN and IPsec status listings: an answer that isn't a
+    list keeps that type's tunnels and names the listing, while an empty
+    list still prunes the other type."""
+    from patchbay.collectors.pfsense import PfsenseCollector
+    monkeypatch.setattr(httpx, "Client", _PfClientVpn)
+    s = _pf_settings(clean_env)
+    PfsenseCollector().collect(s, conn)
+    assert {("openvpn", "site-a"), ("ipsec", "con1")} <= _tunnel_rows(conn, "fw2")
+
+    real_get = _PfClientVpn.get
+
+    def get(self, url, **kw):
+        if url.endswith(path):
+            return PfResponse(shape)
+        if url.endswith(("status/openvpn", "status/ipsec")):
+            return PfResponse([])
+        return real_get(self, url, **kw)
+    monkeypatch.setattr(_PfClientVpn, "get", get)
+    summary = PfsenseCollector().collect(s, conn)
+    kept = {r for r in _tunnel_rows(conn, "fw2") if r[0] != "wireguard"}
+    assert kept == {("openvpn", "site-a") if what == "openvpn"
+                    else ("ipsec", "con1")}
+    assert f"api/v2/{path}: not a list, kept the last good rows" in summary
+
+
+def test_type_listing_keeps_on_none_and_wrong_shape_only():
+    from patchbay.collectors import type_listing
+    notes: list[str] = []
+    assert type_listing([], "a", notes) == []          # empty is an answer
+    assert type_listing([{"x": 1}], "a", notes) == [{"x": 1}]
+    assert type_listing({"rows": []}, "a", notes, key="rows") == []
+    assert notes == []
+    assert type_listing(None, "a", notes) is None      # refused: noted elsewhere
+    assert type_listing(None, "a", notes, key="rows") is None
+    assert notes == []
+    for body, key in (({}, None), ("", None), ({"rows": []}, None),
+                      ({}, "rows"), ({"rows": None}, "rows"),
+                      ([], "rows"), ({"rows": {}}, "rows")):
+        notes.clear()
+        assert type_listing(body, "a", notes, key=key) is None
+        assert notes == ["a: not a list, kept the last good rows"]

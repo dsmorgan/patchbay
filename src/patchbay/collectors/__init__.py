@@ -104,5 +104,29 @@ def listing(body: object, what: str, notes: list[str]) -> list:
     if isinstance(body, list):
         return body
     if body:
-        notes.append(f"{what}: not a list, kept the last good rows")
+        _kept_note(what, notes)
     return []
+
+
+def type_listing(body: object, what: str, notes: list[str],
+                 key: str | None = None) -> list | None:
+    """The rows that replace one type's rows, such as one VPN tunnel type,
+    or None to keep that type's last good rows (#220). Unlike listing()'s
+    whole-table refresh, an empty list here is an answer, "no tunnels of
+    this type", and prunes. None, a refused or absent endpoint the caller
+    has reported already, keeps the rows quietly. Any other answer, empty
+    or not, keeps them with listing()'s note. With `key`, the list is
+    `body[key]`, and a body that isn't a dict holding a list there keeps
+    the rows the same way."""
+    if body is None:
+        return None
+    if key is not None:
+        body = body.get(key) if isinstance(body, dict) else None
+    if isinstance(body, list):
+        return body
+    _kept_note(what, notes)
+    return None
+
+
+def _kept_note(what: str, notes: list[str]) -> None:
+    notes.append(f"{what}: not a list, kept the last good rows")
