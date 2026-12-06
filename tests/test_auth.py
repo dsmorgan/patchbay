@@ -542,3 +542,22 @@ def test_plain_password_with_non_ascii_character(clean_env):
     assert r.headers["location"] == "/vlans"
     r = c.post("/login", data={"password": "passwörd", "next": "/"})
     assert "error" in r.headers["location"]
+
+
+def test_malformed_session_cookie_is_refused_not_an_error(clean_env):
+    # a cookie is whatever the client sends: a signature that isn't ASCII
+    # reads as no session, on every page and on the login page itself
+    c = _client(clean_env, PATCHBAY_AUTH="password", PATCHBAY_PASSWORD="pw")
+    bad = {"cookie": f"{auth.SESSION_COOKIE}=abc.".encode() + b"\xe9"}
+    r = c.get("/topology", headers=bad)
+    assert r.status_code == 303 and "/login" in r.headers["location"]
+    assert c.get("/login", headers=bad).status_code == 200
+    assert c.post("/ops/poll", headers=bad).status_code == 401
+    assert auth.read_token(b"k" * 32, "abc.\xe9") is None
+
+
+def test_login_body_that_is_not_utf8_is_a_wrong_password(clean_env):
+    c = _client(clean_env, PATCHBAY_AUTH="password", PATCHBAY_PASSWORD="pw")
+    r = c.post("/login", content=b"password=\xff\xfe&next=/",
+               headers={"content-type": "application/x-www-form-urlencoded"})
+    assert r.status_code == 303 and "error=password" in r.headers["location"]
