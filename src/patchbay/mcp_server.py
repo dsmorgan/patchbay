@@ -704,7 +704,8 @@ LINKS_LIMIT = 100
 
 class TopologyLink(BaseModel):
     a_device: str = Field(description="A device, a wired host, an internet "
-                          "provider, or a VPN tunnel's name")
+                          "provider, or a VPN tunnel's name, followed by its "
+                          "type in parentheses when two ends share the name")
     a_interface: str = Field(description="Empty or ? when the end has no port")
     a_status: str = Field(
         description="The end's status as the map draws it: up, down, "
@@ -712,7 +713,9 @@ class TopologyLink(BaseModel):
                     "still sees it on an up port of a live switch")
     a_seen_minutes: int | None = Field(
         description="Minutes since a source last reported the end; null for "
-                    "an internet provider or a tunnel. A device unreported "
+                    "an internet provider, a tunnel, or an end no source "
+                    "has reported, such as a host only a declared cable "
+                    "shows. A device unreported "
                     f"for {attention.DEVICE_STALE_S // 60} minutes is stale "
                     "whatever its status")
     b_device: str
@@ -777,12 +780,21 @@ def links(slow_only: bool = False, hosts: bool = False) -> Links:
         graph = build_topology_graph(conn, settings)
     tier = {"slow": "slow", "vslow": "very slow"}
     nodes = {n["name"]: n for n in graph["nodes"]}
+    # a tunnel's node id is internal (vpn:<type>:<name>): the map labels
+    # it with the tunnel's name, and so does the answer, with its type
+    # (the map's subtitle) when that name alone would name two ends
+    tunnel_names = [n["label"] for n in graph["nodes"] if n["role"] == "tunnel"]
+    plain = {n["name"] for n in graph["nodes"] if n["role"] != "tunnel"}
+
+    def tunnel_name(n: dict) -> str:
+        label = n["label"]
+        if tunnel_names.count(label) > 1 or label in plain:
+            return f"{label} ({n['sub']})"
+        return label
 
     def end(name: str) -> dict:
         n = nodes.get(name, {})
-        # a tunnel's node id is internal (vpn:<type>:<name>): the map
-        # labels it with the tunnel's name, and so does the answer
-        return {"name": n.get("label", name) if n.get("role") == "tunnel" else name,
+        return {"name": tunnel_name(n) if n.get("role") == "tunnel" else name,
                 "status": n.get("status") or "unknown", "seen": n.get("seen"),
                 "host": n.get("role") == "host"}
 
