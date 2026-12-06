@@ -390,6 +390,9 @@ def cmd_web(args: argparse.Namespace) -> int:
     for w in settings.parse_warnings:
         if w.startswith("PATCHBAY_ALLOWED_HOSTS:"):
             print(f"[warn] {w}", file=sys.stderr)
+    if (os.environ.get("PATCHBAY_EXPECT") or "").strip():   # removed in #199
+        print("[warn] PATCHBAY_EXPECT is no longer supported and is ignored: "
+              "silences replaced it in 0.24.0", file=sys.stderr)
 
     if settings.tls_mode == "off":
         uvicorn.run("patchbay.web:app", host=args.host, port=args.port)

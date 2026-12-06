@@ -525,7 +525,28 @@ def init(conn: sqlite3.Connection) -> None:
             "  SELECT device, interface, mac, source FROM fdb;"
             "DROP TABLE fdb;"
             "ALTER TABLE fdb_migrate RENAME TO fdb;")
+    _drop_removed_expect(conn)
     _reredact_config_revisions(conn)
+
+
+def _drop_removed_expect(conn: sqlite3.Connection) -> None:
+    """Delete the value /ops stored for PATCHBAY_EXPECT, which is no longer
+    a declaration (#199). Nothing reads it (load_settings takes only current
+    declarations), so this is tidying: under a lock it waits for the next
+    init. It looks before it deletes, so the usual init takes no write lock.
+    Silences imported from PATCHBAY_EXPECT stay: they are ordinary
+    silences."""
+    key = "cfg:PATCHBAY_EXPECT"
+    if not conn.execute("SELECT 1 FROM app_state WHERE key = ?", (key,)).fetchone():
+        return
+    if conn.in_transaction:   # as executescript would: never nest
+        conn.commit()
+    try:
+        conn.execute("DELETE FROM app_state WHERE key = ?", (key,))
+        conn.commit()
+    except sqlite3.OperationalError as e:
+        conn.rollback()
+        log.warning("stored PATCHBAY_EXPECT not yet deleted: %s", e)
 
 
 # the redact.REDACTION_VERSION the stored config history was last redacted

@@ -352,6 +352,29 @@ def test_expect_entries_silence_nothing(clean_env, conn):
     assert [i["silenced"] for i in _mark(conn, [link, down])] == [None, None]
 
 
+def test_web_startup_says_once_that_expect_is_gone(clean_env, monkeypatch, capsys):
+    import argparse
+    import sys
+    import types
+
+    from patchbay import cli
+
+    monkeypatch.setitem(sys.modules, "uvicorn",
+                        types.SimpleNamespace(run=lambda *a, **k: None))
+
+    def startup_lines():
+        assert cli.cmd_web(argparse.Namespace(host="127.0.0.1", port=8080)) == 0
+        return [l for l in capsys.readouterr().err.splitlines() if "PATCHBAY_EXPECT" in l]
+
+    assert startup_lines() == []
+    clean_env.setenv("PATCHBAY_EXPECT", " ")
+    assert startup_lines() == []
+    clean_env.setenv("PATCHBAY_EXPECT", "sw1:1/0/2, hyp1")
+    [line] = startup_lines()
+    assert line.startswith("[warn] PATCHBAY_EXPECT is no longer supported")
+    assert "silences replaced it in 0.24.0" in line
+
+
 def test_an_address_named_device_can_be_silenced_as_a_device(conn):
     # #110: a UniFi device with no name is stored as its MAC, and the
     # Active row offers it as a device scope; that scope must parse
@@ -415,7 +438,54 @@ def test_ops_shows_no_expect_and_refuses_it(clean_env, tmp_path):
     assert client.post("/ops/expect/import").status_code in (404, 405)
     c = sqlite3.connect(dbp)
     assert c.execute("SELECT COUNT(*) FROM alert_silences").fetchone()[0] == 0
+    assert c.execute("SELECT COUNT(*) FROM app_state "
+                     "WHERE key = 'cfg:PATCHBAY_EXPECT'").fetchone()[0] == 0
     c.close()
+
+
+def test_a_stored_expect_is_deleted_and_imported_silences_stay(clean_env, tmp_path):
+    """An install that saved PATCHBAY_EXPECT on /ops before #199 keeps a
+    cfg row. Startup must not trip on it, /ops must not show it, and the
+    next db.init deletes it. Silences imported from it stay."""
+    dbp, client = _web(clean_env, tmp_path)
+    c = sqlite3.connect(dbp)
+    c.row_factory = sqlite3.Row
+    c.execute("INSERT INTO app_state (key, value) VALUES ('cfg:PATCHBAY_EXPECT', 'hyp1')")
+    _silence(c, "device", "hyp1", reason="imported from PATCHBAY_EXPECT")
+    c.commit()
+    # read before any init: the row is there and ignored
+    settings = load_settings()
+    assert settings.declarations_readable
+    assert "PATCHBAY_EXPECT" not in settings.declaration_sources
+    assert "PATCHBAY_EXPECT" not in client.get("/ops").text   # runs db.init
+    assert c.execute("SELECT COUNT(*) FROM app_state "
+                     "WHERE key = 'cfg:PATCHBAY_EXPECT'").fetchone()[0] == 0
+    assert [(r["kind"], r["scope"], r["reason"]) for r in silences.all_silences(c)] == [
+        ("device", "hyp1", "imported from PATCHBAY_EXPECT")]
+    c.close()
+
+
+def test_a_locked_database_defers_the_stored_expect_delete(clean_env, tmp_path):
+    dbp = str(tmp_path / "x.db")
+    with pdb.connect(dbp) as c:
+        pdb.init(c)
+        c.execute("INSERT INTO app_state (key, value) VALUES ('cfg:PATCHBAY_EXPECT', 'hyp1')")
+    holder = sqlite3.connect(dbp)
+    holder.execute("BEGIN IMMEDIATE")
+    try:
+        c = sqlite3.connect(dbp, timeout=0.1)
+        pdb.init(c)                               # logs, never raises
+        assert not c.in_transaction
+        c.close()
+    finally:
+        holder.rollback()
+        holder.close()
+    with pdb.connect(dbp) as c:
+        assert c.execute("SELECT COUNT(*) FROM app_state "
+                         "WHERE key = 'cfg:PATCHBAY_EXPECT'").fetchone()[0] == 1
+        pdb.init(c)
+        assert c.execute("SELECT COUNT(*) FROM app_state "
+                         "WHERE key = 'cfg:PATCHBAY_EXPECT'").fetchone()[0] == 0
 
 
 # -- the tabs and the forms -----------------------------------------------
