@@ -623,8 +623,8 @@ You don't need to do anything, and polling continues. From then on:
   settings import` takes credentials from them. **Settings** and the startup log list
   them. Delete them, so the credentials don't stay in a text file.
 
-If the env file has no sources, the database takes over when you add the first one on
-**Settings**.
+If the env file has no sources, the database takes over when you add or import the first
+one.
 
 patchbay moves your sources only if it can move every one it has polled. Otherwise they
 all stay in the env file and work as before, and **Settings** and the log say why:
@@ -635,7 +635,8 @@ all stay in the env file and work as before, and **Settings** and the log say wh
 - **A value can't be moved,** such as an address with a `?` in it. Fix the line in the env
   file.
 
-If you don't need the source anymore, select **Go on without it** on **Settings**.
+If you don't need the sources that **Settings** names anymore, select the **Go on without**
+button there.
 
 Collectors that you installed yourself keep their own environment variables, as their
 documentation says. They aren't on **Settings**.

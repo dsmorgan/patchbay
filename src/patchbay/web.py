@@ -1987,9 +1987,11 @@ def _effective_config(s) -> list[tuple[str, list[tuple[str, str]]]]:
     ]
 
 
-def _settings_file_view(doc: dict, env) -> dict:
+def _settings_file_view(conn: sqlite3.Connection, doc: dict, env) -> dict:
     """The settings file beside the stored settings (ADR-0005 rule 1): what
     importing it would change. Reading it never changes anything."""
+    if "sources" not in doc and settings_store.starts_empty(conn, env):
+        doc = {**doc, "sources": []}        # an import can add the first ones
     view = {"path": settings_store.settings_file(env), "found": False,
             "errors": [], "changes": []}
     try:
@@ -2019,7 +2021,7 @@ def _read_settings_page(view: dict) -> None:
         stored = settings_store.read(conn)
         doc, notes = settings_store.effective(stored, env)
         known = settings_view.Known(conn)
-        file = _settings_file_view(doc, env)
+        file = _settings_file_view(conn, doc, env)
         # a first start that can't use its file imports nothing, so these
         # settings are incomplete, and no save can succeed until it's fixed
         blocked = not stored.seeded and bool(file["errors"])
@@ -2338,16 +2340,24 @@ def _change_settings(request: Request, edit, settles=(),
                      change=settings_store.change) -> list[settings_store.Change]:
     """settings_store.change for a request, recorded under who signed in.
     Nothing is ever written over settings that couldn't be read."""
+    with _saving_settings() as (conn, env):
+        return change(conn, env, _author(request, load_settings(read_db=False)), edit, settles)
+
+
+@contextlib.contextmanager
+def _saving_settings():
+    """The database and the environment to change settings with, and the
+    answers to what can go wrong."""
     env = environment()
     conn = _conn()
     try:
         db.init(conn)
-        return change(conn, env, _author(request, load_settings(read_db=False)), edit, settles)
+        yield conn, env
     except settings_store.SourcesLocked as e:
         raise HTTPException(403, f"Nothing was saved. {e}")
     except KeyProblem as e:
-        raise HTTPException(409, f"Nothing was saved, because patchbay can't encrypt the "
-                                 f"credential. {e}")
+        raise HTTPException(409, f"Nothing was saved, because patchbay can't encrypt credentials "
+                                 f"yet. {e}")
     except settings_store.BadSettings as e:
         raise HTTPException(409, f"Fix {settings_store.settings_file(env)} first. "
                                  + ". ".join(e.errors))
@@ -2480,10 +2490,17 @@ def settings_source_delete(request: Request, sent: tuple = Depends(_source_body)
 
 
 @app.post("/settings/source/start")
-def settings_source_start(request: Request, _: None = Depends(_source_editor)):
+def settings_source_start(request: Request, _: None = Depends(_source_editor),
+                          body: dict = Depends(_settings_body)):
     """Move the sources to the database without the ones this service can't
-    find or move (settings_store.Held.choice): someone decided to."""
-    _edit_settings(request, lambda doc: doc, change=settings_store.start_without)
+    find or move: someone decided to, about the ones that the page named."""
+    names = body.get("without")
+    if not isinstance(names, list) or not names \
+            or not all(isinstance(n, str) and n in sources.SOURCES for n in names):
+        raise HTTPException(400, "Nothing was saved: the request isn't one this page sends.")
+    with _saving_settings() as (conn, env):
+        settings_store.start_without(conn, env, _author(request, load_settings(read_db=False)),
+                                     names)
     return {"ok": True}
 
 
@@ -2762,7 +2779,7 @@ def _add_zero_line(svg: str) -> str:
     nums = re.findall(r"[-\d.]+", area.group(1))
     y0 = max(float(v) for v in nums[1::2])
     # the x-extent comes from the horizontal frame line (the one whose xs differ)
-    for m in re.finditer(r'stroke="#2b383c"[^/]*?d="M ([\d.]+) [\d.]+ L ([\d.]+) [\d.]+', svg):
+    for m in re.finditer(r'stroke="#2b383c"[^/]{0,300}?d="M ([\d.]+) [\d.]+ L ([\d.]+) [\d.]+', svg):
         x1, x2 = sorted(float(v) for v in m.groups())
         if x1 != x2:
             line = (f'<path fill="none" stroke-width="1" stroke="#6c7f85" '

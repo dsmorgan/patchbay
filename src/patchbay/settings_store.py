@@ -832,10 +832,10 @@ def _mark(conn: sqlite3.Connection, skipped: list[str]) -> None:
 
 @dataclass(frozen=True)
 class Held:
-    """Why the sources are still in the env file. With `choice`, someone can
-    decide to go on without the ones that are missing (`start_without`)."""
+    """Why the sources are still in the env file, and the ones in use that
+    can't move. Someone can decide to go on without those (`start_without`)."""
     why: str
-    choice: bool = False
+    without: tuple[str, ...] = ()
 
     def __str__(self) -> str:
         return self.why
@@ -861,20 +861,42 @@ def why_not_moved(conn: sqlite3.Connection, env: Mapping[str, str]) -> Held | No
     environment too, and one that lacks a source that patchbay polled must not
     declare it gone. Nor does one in use go because it can't be moved."""
     fields, problems = src.env_fields(env), src.from_env(env)[2]
-    stuck = [why for name, why in problems.items() if src.complete(name, fields)]
-    if stuck:
-        return Held(f"{'. '.join(stuck)}. Fix that line, or go on without the source.", True)
-    gone = [SOURCES[n].title for n in _polled(conn)
-            if n in SOURCES and not src.complete(n, fields)]
-    if gone:
-        return Held(f"patchbay has polled {', '.join(gone)}, but this service has no address or "
-                    "credential for it. Give both services the same environment. If you removed "
-                    "it on purpose, go on without it.", True)
+    stuck = {n: why for n, why in problems.items() if src.complete(n, fields)}
+    gone = [n for n in _polled(conn) if n in SOURCES and not src.complete(n, fields)]
+    if (stuck or gone) and not _file_decides(conn, env):
+        why = []
+        if stuck:
+            why.append(f"{'. '.join(stuck.values())}. Fix that in your env file.")
+        if gone:
+            why.append(f"patchbay has polled {', '.join(SOURCES[n].title for n in gone)}, but this "
+                       "service has no address or credential for it. Give both services the same "
+                       "environment.")
+        without = tuple(sorted({*stuck, *gone}))
+        return Held(f"{' '.join(why)} If you don't need "
+                    f"{' and '.join(SOURCES[n].title for n in without)} anymore, go on without "
+                    f"{'it' if len(without) == 1 else 'them'}.",
+                    without)
     try:
         Vault(env).check(creatable=not holds_sealed(conn))
     except KeyProblem as e:
         return Held(str(e))
     return None
+
+
+def _file_decides(conn: sqlite3.Connection, env: Mapping[str, str]) -> bool:
+    """Whether the first start is still to come, and takes the sources from the
+    settings file. Then the env file's don't matter, only the key does."""
+    try:
+        return not read(conn).seeded and "sources" in (site_file(env) or {})
+    except BadSettings:
+        return False
+
+
+def starts_empty(conn: sqlite3.Connection, env: Mapping[str, str]) -> bool:
+    """Whether nobody has the sources yet, and someone may add the first. Until
+    they do, the database doesn't own them: on a new install, the other service
+    may be the one whose environment has them."""
+    return src.editable(env) and not src.from_env(env)[0] and not why_not_moved(conn, env)
 
 
 def _take_over(conn: sqlite3.Connection, env: Mapping[str, str],
@@ -1030,15 +1052,15 @@ def change_sources(conn: sqlite3.Connection, env: Mapping[str, str], who: str,
 
 
 def start_without(conn: sqlite3.Connection, env: Mapping[str, str], who: str,
-                  edit: Callable[[dict[str, Any]], Mapping[str, Any]] = lambda doc: doc,
-                  settles: Iterable[str] = ()) -> list[Change]:
-    """Take the sources over without the ones that Held.choice is about,
-    because someone who may edit sources said so. Raises KeyProblem."""
-    return _change(conn, env, who, lambda doc, saved: (edit(doc), {}), settles, False, True)
+                  names: Iterable[str]) -> None:
+    """Take the sources over without `names`, because someone who may edit
+    sources said so. Raises SourcesLocked if those aren't, or are no longer,
+    the ones that can't move (Held.without), and KeyProblem."""
+    _change(conn, env, who, lambda doc, saved: (doc, {}), (), False, tuple(sorted(names)))
 
 
 def _change(conn, env, who, edit, settles, may_change_sources: bool,
-            start: bool = False) -> list[Change]:
+            without: tuple[str, ...] = ()) -> list[Change]:
     if conn.in_transaction:
         conn.commit()
     conn.execute("BEGIN IMMEDIATE")
@@ -1048,19 +1070,26 @@ def _change(conn, env, who, edit, settles, may_change_sources: bool,
         if not stored.seeded:
             doc, skipped = _initial(stored.cfg, env, site_file(env))
             file = doc.pop("sources", None)
-        moved = None
-        # an env file without sources is taken over only when someone acts: on
-        # a new install, the other service may be the one that has them
-        if "sources" not in doc and src.editable(env) and (
-                file is not None or start or not why_not_moved(conn, env)
-                and (may_change_sources or src.from_env(env)[0])):
+        moved, empty = None, False
+        if "sources" not in doc and src.editable(env):
+            held = None if file is not None else why_not_moved(conn, env)
+            if without and (file is not None or not held or held.without != without):
+                raise SourcesLocked("What can't move changed since you opened this page. "
+                                    "Reload it, and then decide again.")
+            empty = file is None and may_change_sources and starts_empty(conn, env)
+            move = file is not None or without or not held and src.from_env(env)[0]
+        elif without:
+            raise SourcesLocked("The sources have already moved. Reload this page.")
+        else:
+            move = False
+        if move:
             try:
                 moved, left = _take_over(conn, env, file)
                 doc, skipped = {**doc, "sources": moved}, skipped + left
             except KeyProblem:
                 # why_not_moved says so. But the file counts only on the first
                 # start, so with its sources waiting, this isn't it yet
-                if file is not None or start:
+                if file is not None or without:
                     raise
         if not stored.seeded:
             _store(conn, {}, doc)
@@ -1074,8 +1103,15 @@ def _change(conn, env, who, edit, settles, may_change_sources: bool,
             _mark(conn, skipped)
             _record(conn, ENV_FILE, [("sources", None, e) for e in moved])
         saved, vault = read(conn).credentials, Vault(env)
+        if empty:
+            doc = {**doc, "sources": []}
         new, entered = edit(doc, saved)
         new = _tidy(new)
+        if empty and new.get("sources"):
+            skipped = skipped + _take_over(conn, env, None)[1]
+            _mark(conn, skipped)
+        elif empty:             # nobody added one, so nobody owns them yet
+            doc, new = ({n: v for n, v in d.items() if n != "sources"} for d in (doc, new))
         changes = diff(doc, new)
         merged, again = merge_credentials(vault, saved, doc.get("sources", ()),
                                           new.get("sources", ()), entered)

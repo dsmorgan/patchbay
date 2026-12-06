@@ -48,7 +48,7 @@ locally administered MACs (`02:...`), as `demo.py` does.
   demo DB (`patchbay demo --db <path>`) or a copy made with `patchbay backup`,
   never the live file: handlers run `db.init`, which migrates on connect.
 - `pytest` (after `uv sync --locked --all-extras`; the web extra carries
-  FastAPI and the MCP SDK): 2441 tests, no network, hermetic env via the
+  FastAPI and the MCP SDK): 2461 tests, no network, hermetic env via the
   `clean_env` fixture. Every normalizer bug family has a regression test —
   add one when fixing anything there. The `scrub_config`, `redact_xml`, and
   `hide_userinfo` linearity tests time each call against the same call on a
@@ -182,7 +182,7 @@ map positions); the MCP tools and `/healthz` open the database read-only.
   start, poll, or settings change with sign-in or `PATCHBAY_OPEN_SOURCE_EDITING` on moves every
   built-in source into the database (`settings_store._take_over`), for good.
   It waits while a source in use can't move (`why_not_moved`), and an env file without
-  sources is taken over only when someone adds one.
+  sources is taken over only when someone adds or imports one.
   A stored doc has a `sources` key only then. Afterward `sources.editable`
   decides only whether the UI may edit them, and the server checks it on
   every route.

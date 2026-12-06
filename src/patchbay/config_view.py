@@ -31,6 +31,7 @@ from urllib.parse import quote
 import httpx
 
 from .snapshot import scrub_config
+from .sources import BadCA
 
 # cross-device "what changed" timeline: entries across every node, per node,
 # and a wall-clock budget so one slow oxidized instance can't hang the page
@@ -213,6 +214,8 @@ def ox_version_text(client: httpx.Client, node: str, v: dict, num: int) -> str:
 def ox_problem(exc: BaseException) -> str:
     """Why Oxidized gave no answer, in words that carry no setting: an
     httpx error names the URL it tried, OXIDIZED_URL's value."""
+    if isinstance(exc, BadCA):
+        return "patchbay can't use the CA file that Oxidized is set up with"
     if isinstance(exc, httpx.HTTPError):
         return "Oxidized was unreachable"
     if isinstance(exc, ValueError):

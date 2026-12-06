@@ -166,7 +166,7 @@ and HTTPS stay in your env file.</p>
   {% endcall %}
   {% elif sources.held %}
   {% call box("These sources are still in your env file", "sourcesheld") %}<p>{{ sources.held }}</p>
-    {% if sources.held.choice %}<p><button type="button" class="go" data-do="start">Go on without it</button>
+    {% if sources.without %}<p><button type="button" class="go" data-do="start" data-without='{{ sources.held.without|tojson }}'>Go on without {{ sources.without|join(" and ") }}</button>
     <span class="msg" role="alert"></span></p>{% endif %}{% endcall %}
   {% endif %}
   {% if sources.rows %}
@@ -1053,7 +1053,8 @@ and HTTPS stay in your env file.</p>
         break;
       }
       case "start": {     // the editors aren't on this page yet, so load it again
-        const r = await hold(b.closest("[data-live]"), () => post("/settings/source/start", {}));
+        const r = await hold(b.closest("[data-live]"), () => post("/settings/source/start",
+          {without: JSON.parse(b.dataset.without)}));
         if (r.ok) location.reload(); else $(".msg", b.parentElement).textContent = r.message;
         break;
       }
