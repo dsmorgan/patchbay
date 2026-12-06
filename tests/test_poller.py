@@ -183,7 +183,7 @@ def test_a_stop_while_waiting_on_the_lease_exits_at_once(tmp_path):
         started = time.monotonic()
         assert p.wait(timeout=15) == 0
         assert time.monotonic() - started < 5
-        out, err = p.communicate()
+        out, err = p.communicate(timeout=10)
         assert "another poll is running; waiting" in err
         assert "stopped while waiting" in out and "poller: stopped" in out
     finally:

@@ -101,9 +101,10 @@ def test_demo_never_overwrites_a_polled_database_without_force(clean_env, tmp_pa
 
 def test_demo_guards_a_file_that_is_not_a_database(clean_env, tmp_path, capsys):
     path = tmp_path / "notes.db"
-    path.write_text("precious, and not SQLite\n" * 100)
+    precious = "precious, and not SQLite\n" * 100
+    path.write_text(precious)
     assert cli.main(["demo", "--db", str(path)]) == 2
-    assert path.read_text().startswith("precious")
+    assert path.read_text() == precious
 
 
 def test_demo_rewrites_its_own_database(clean_env, tmp_path, capsys):
