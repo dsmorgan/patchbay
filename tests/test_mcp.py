@@ -825,7 +825,8 @@ def test_links_match_the_topology_map(mcp_client, demo_db):
     conn.row_factory = sqlite3.Row
     graph = web.build_topology_graph(conn, load_settings())
     conn.close()
-    drawn = [e for e in graph["links"] if e["evidence"] != "fdb-host"]
+    hosts = {n["name"] for n in graph["nodes"] if n["role"] == "host"}
+    drawn = [e for e in graph["links"] if e["target"] not in hosts]
     assert out["total"] == len(drawn) == len(out["links"]) and not out["truncated"]
     assert out["peak_ready"] is graph["peak_ready"] is True
     edge = next(e for e in out["links"] if e["b_device"] == "hyp1")
@@ -835,6 +836,12 @@ def test_links_match_the_topology_map(mcp_client, demo_db):
     assert edge["peak_24h_percent"] is not None and edge["a_mode"] == "trunk"
     assert {"lldp", "vsphere-hint", "fdb-inference", "virtualized", "wan",
             "tunnel"} <= {e["evidence"] for e in out["links"]}
+    # a tunnel end is named as the map labels it, never by its node id
+    tunnels = [e for e in out["links"] if e["evidence"] == "tunnel"]
+    labels = {n["label"] for n in graph["nodes"] if n["role"] == "tunnel"}
+    assert tunnels and {e["b_device"] for e in tunnels} == labels
+    assert not any(e["b_device"].startswith("vpn:") for e in out["links"])
+    assert all(e["b_status"] in ("up", "down", "idle", "unknown") for e in tunnels)
     # the map draws the same edges, without the facts only the tool reads
     page = mcp_client.get("/topology").text
     start = page.index('"links": [')
@@ -932,25 +939,31 @@ def test_links_slow_only_and_wired_hosts(mcp_client, demo_db):
     assert [(e["a_device"], e["b_device"], e["speed"], e["slow"]) for e in out["links"]] \
         == [("ap-attic", "edge1", "100M", "slow")]
     every = _call(mcp_client, "links", {"hosts": True})
-    hosts = [e for e in every["links"] if e["evidence"] == "fdb-host"]
-    assert hosts and every["total"] == _call(mcp_client, "links")["total"] + len(hosts)
+    base = _call(mcp_client, "links")["links"]
+    hosts = [e for e in every["links"] if e not in base]
+    assert every["total"] == len(base) + len(hosts)
+    # a MAC-table host, and a declared cable to one, which says declared
+    assert {e["evidence"] for e in hosts} == {"fdb-host", "declared"}
+    assert [(e["a_device"], e["a_interface"], e["b_device"], e["b_interface"])
+            for e in hosts if e["evidence"] == "declared"] == [
+        ("edge1", "e1/0/10", "nas1", "lan1")]
 
 
 def test_links_slow_only_includes_slow_wired_hosts(mcp_client, demo_db):
     """#170: the slow-link check fires on a wired host's port (a TV on a
     100M port), so slow_only lists that edge without `hosts`."""
     host = next(e for e in _call(mcp_client, "links", {"hosts": True})["links"]
-                if e["evidence"] == "fdb-host" and e["a_interface"] not in ("", "?"))
+                if e["b_device"] == "nas1" and e["a_interface"] not in ("", "?"))
     _seed(demo_db, ("UPDATE interfaces SET speed_bps = 100000000 WHERE name = ? "
                     "AND device_id = (SELECT id FROM devices WHERE name = ?)",
                     (host["a_interface"], host["a_device"])))
     out = _call(mcp_client, "links", {"slow_only": True})
     slow_hosts = [(e["a_device"], e["a_interface"], e["b_device"], e["slow"])
-                  for e in out["links"] if e["evidence"] == "fdb-host"]
+                  for e in out["links"] if e["b_device"] == "nas1"]
     assert (host["a_device"], host["a_interface"], host["b_device"], "slow") in slow_hosts
     assert out == _call(mcp_client, "links", {"slow_only": True, "hosts": True})
     # the full list still hides wired hosts unless asked
-    assert not any(e["evidence"] == "fdb-host"
+    assert not any(e["evidence"] == "fdb-host" or e["b_device"] == "nas1"
                    for e in _call(mcp_client, "links")["links"])
 
 

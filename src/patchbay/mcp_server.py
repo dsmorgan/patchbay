@@ -690,8 +690,9 @@ class TopologyLink(BaseModel):
     evidence: str = Field(
         description="Who reported the edge: lldp, unifi, declared, fdb-uplink, "
                     "vsphere-hint, or fdb-inference for a cable; fdb-host for "
-                    "a wired host learned from a MAC table; virtualized for a "
-                    "VM on its hypervisor; wan, tunnel, or oob")
+                    "a wired host learned from a MAC table (declared when the "
+                    "operator declared that cable); virtualized for a VM on "
+                    "its hypervisor; wan, tunnel, or oob")
     speed: str = Field(description="The map's label: the a end's port speed, "
                        "else the b end's, with a declared capacity in "
                        "parentheses; empty when neither end reports one")
@@ -733,8 +734,9 @@ def links(slow_only: bool = False, hosts: bool = False) -> Links:
     below 100M, wired hosts included. The slow-link alert uses the same
     threshold but checks cables only, so a wired host that only a switch
     MAC table shows can be slow here without an alert. Set `hosts` to
-    include wired hosts learned from switch MAC tables in the full list,
-    which the map also hides by default. For the cables at one device,
+    include wired hosts in the full list, whether a switch MAC table
+    shows them or the operator declared the cable; the map also hides
+    them by default. For the cables at one device,
     call `device` instead."""
     from .web import build_topology_graph
 
@@ -746,23 +748,28 @@ def links(slow_only: bool = False, hosts: bool = False) -> Links:
 
     def end(name: str) -> dict:
         n = nodes.get(name, {})
-        return {"status": n.get("status") or "unknown", "seen": n.get("seen")}
+        # a tunnel's node id is internal (vpn:<type>:<name>): the map
+        # labels it with the tunnel's name, and so does the answer
+        return {"name": n.get("label", name) if n.get("role") == "tunnel" else name,
+                "status": n.get("status") or "unknown", "seen": n.get("seen"),
+                "host": n.get("role") == "host"}
 
     edges = []
     for e in graph["links"]:
+        a, b = end(e["source"]), end(e["target"])
         # a wired host on a slow port (a TV on a 100M port) is an edge the
         # map draws as slow, so slow_only keeps host edges; hosts only
-        # widens the full list
-        if e["evidence"] == "fdb-host" and not (hosts or slow_only):
+        # widens the full list. A host edge is one to a host node, learned
+        # from a MAC table or declared
+        if (a["host"] or b["host"]) and not (hosts or slow_only):
             continue
         slow = tier.get(attention.speed_tier(e["speed_bps"]))
         if slow_only and not slow:
             continue
-        a, b = end(e["source"]), end(e["target"])
         edges.append(TopologyLink(
-            a_device=e["source"], a_interface=e["a_interface"],
+            a_device=a["name"], a_interface=e["a_interface"],
             a_status=a["status"], a_seen_minutes=a["seen"],
-            b_device=e["target"], b_interface=e["b_interface"],
+            b_device=b["name"], b_interface=e["b_interface"],
             b_status=b["status"], b_seen_minutes=b["seen"],
             evidence=e["evidence"], speed=e["speed"], speed_bps=e["speed_bps"],
             slow=slow, utilization_percent=e["util"], peak_24h_percent=e["putil"],
