@@ -1,5 +1,5 @@
 """The settings the database owns (ADR-0005, build step 1): the first start,
-the upgrade and the way back, the settings file, import and export, history,
+the upgrade, the settings file, import and export, history,
 and the rule that an unreadable database is never an empty one."""
 
 import io
@@ -341,7 +341,7 @@ def test_readers_never_seed(path, client, clean_env, capsys):
     assert Path(path).read_bytes() == before
 
 
-# --- the upgrade, and the way back -------------------------------------------
+# --- the upgrade -------------------------------------------------------------
 
 UPGRADE_ENV = {
     "PATCHBAY_ALIASES": "ABC123=core1, core1.example.net = core1,x=x,junk,ABC123=core2",
@@ -390,10 +390,9 @@ def in_effect(src, setup=""):
     return r.stdout
 
 
-def test_upgrade_changes_nothing_and_v029_still_works_after_it(path, v029, clean_env, tmp_path):
+def test_the_upgrade_from_v029_changes_nothing(path, v029, clean_env, tmp_path):
     env_file = tmp_path / ".env"
     env_file.write_text("".join(f"{k}='{v}'\n" for k, v in UPGRADE_ENV.items()))
-    text = env_file.read_text()
     clean_env.setenv("PATCHBAY_ENV", str(env_file))
     save = "".join(f"db.set_state(c, 'cfg:PATCHBAY_{k}', {v!r})\n" for k, v in UPGRADE_OPS.items())
     before = in_effect(v029, "assert __version__ == '0.29.0'\nimport sqlite3\n"
@@ -405,34 +404,6 @@ def test_upgrade_changes_nothing_and_v029_still_works_after_it(path, v029, clean
     start(path)
     assert in_effect(ROOT / "src") == before          # and after it
     assert rows(path, "SELECT who, setting FROM settings_history") == [("upgrade", "*")]
-
-    # change a setting, then go back: 0.29.0 starts, polls, and saves on its
-    # Ops, with the settings from before the upgrade
-    put(path, {"config_keep": 1})
-    assert env_file.read_text() == text
-    assert in_effect(v029) == before
-    back = ("from patchbay import cli\n"
-            "class Empty:\n"
-            "    def configured(self, s): return True\n"
-            "    def collect(self, s, conn): return 'nothing'\n"
-            "cli.available = lambda s: {'empty': Empty()}\n"
-            "assert cli.main(['poll']) == 0\n"
-            "from fastapi.testclient import TestClient\n"
-            "from patchbay.web import app\n"
-            "client = TestClient(app)\n"
-            "assert client.get('/ops').status_code == 200\n"
-            "r = client.post('/ops/config', json={'var': 'PATCHBAY_RELATED', 'value': 'a=b'})\n"
-            "assert r.status_code == 200, r.text\n"
-            "assert config.load_settings().related == [('a', 'b')]\n"
-            "assert ('core1', '1/0/3') in {(l[0], l[1]) for l in config.load_settings().links}\n"
-            "import sqlite3\n"
-            "c = sqlite3.connect(config.load_settings().db_path)\n"
-            "assert c.execute(\"SELECT COUNT(*) FROM links WHERE source = 'declared'\")"
-            ".fetchone()[0] == 2\n")
-    in_effect(v029, back)
-    # upgrading again keeps this release's settings
-    start(path)
-    assert stored(path).doc == {"config_keep": 1}
 
 
 def test_what_the_upgrade_left_out_is_listed_until_settled(path, client, clean_env):

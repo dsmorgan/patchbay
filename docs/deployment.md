@@ -645,15 +645,10 @@ rebuild.
    ```
 
 1. Open `/ops`: the header shows the running version, and every source
-   should report `[ok]` after the first poll. If something is wrong, roll back
-   by pinning the previous image tag and [restoring](#restore) the backup.
+   should report `[ok]` after the first poll.
 
-If you go back from 0.30.0 or later to an earlier release without restoring a
-backup, that release uses the settings from before the upgrade: the ones in your
-env file, so keep those lines until you're sure, and the ones it had saved from
-**Ops**. If you upgrade again, patchbay
-continues with the newer release's settings, not with changes you made in
-between.
+patchbay doesn't support running an earlier release on an upgraded database. To go
+back, pin the previous image tag and [restore](#restore) the backup from step 1.
 
 ## Where the state lives
 
