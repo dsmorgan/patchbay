@@ -2,6 +2,7 @@
 router's box, and the line to the cloud connect. The renderer is the page's
 own script, run in Node with a stub DOM (routed_dom.js), so these tests read
 the drawn geometry; they skip where Node isn't installed."""
+import itertools
 import json
 import re
 import shutil
@@ -132,15 +133,29 @@ class Drawing:
                 for e in self.els if "defroute" in e["cls"]]
 
 
-def _joined(d, box, drop, lane):
-    """The lane ends at the box with a dot there, and the drop leaves the
-    box's far edge on the same lane."""
+    @property
+    def clouds(self):
+        """{router: (its cloud's v, the u its near edge is at)}."""
+        out = {}
+        for e in self.els:
+            if "cloud" in e["cls"]:
+                u, v = self._uv(e["attrs"]["cx"], e["attrs"]["cy"])
+                out[e["group"].split(":")[0]] = (
+                    v, u - float(e["attrs"]["ry" if self.vertical else "rx"]))
+        return out
+
+
+def _joined(d, router, box, drop, lane):
+    """The lane ends at the box with a dot there, and the drop runs from the
+    box's far edge on the same lane to that router's cloud."""
     v, end = d.lane(lane)
     near, far, v0, v1 = box
     assert v0 < v < v1
     assert "internet uplink on igb0" in d.dots[(near, v)]
     assert end >= near                  # a shared lane runs on to the next router
     assert drop[0] == (far, v)
+    cloud_v, cloud_near = d.clouds[router]
+    assert drop[-1] == (cloud_near - 4, cloud_v)
 
 
 @pytest.mark.parametrize("axis", ["lanes", "v"])
@@ -148,7 +163,7 @@ def _joined(d, box, drop, lane):
 def test_uplink_lane_router_and_cloud_connect(draw, axis, guest):
     d = draw(lambda c: _site(c, guest), axis)
     [box], [drop] = d.routers, d.drops
-    _joined(d, box, drop, "uplink")
+    _joined(d, "fw1", box, drop, "uplink")
     assert d.lane("uplink")[1] == box[0]
     # the storage lane the box now passes stops short of it, with no dot
     v, end = d.lane("storage")
@@ -162,7 +177,7 @@ def test_uplink_lane_router_and_cloud_connect(draw, axis, guest):
 
 def test_uplink_connects_in_the_snapshot(draw):
     d = draw(_site, snapshot=True)
-    _joined(d, d.routers[0], d.drops[0], "uplink")
+    _joined(d, "fw1", d.routers[0], d.drops[0], "uplink")
 
 
 @pytest.mark.parametrize("axis", ["lanes", "v"])
@@ -178,10 +193,38 @@ def test_two_routers_each_connect_to_their_uplink(draw, axis, wan2):
         _router(c, "fw2", (60, 70), wan2, gw="100.64.0.1" if wan2 == 199 else "100.65.0.1")
     d = draw(seed, axis)
     (a, b), (da, db_) = d.routers, d.drops
-    _joined(d, a, da, "uplink")
-    _joined(d, b, db_, "uplink" if wan2 == 199 else "second")
+    _joined(d, "fw1", a, da, "uplink")
+    _joined(d, "fw2", b, db_, "uplink" if wan2 == 199 else "second")
     assert da[-1] != db_[-1]            # a cloud each
     assert a[1] < b[0]                  # overlapping spans, so a column each
+
+
+def _shared(a, b):
+    """Whether two lines of straight runs along u or v overlap anywhere but
+    at a point."""
+    for p, q in zip(a, a[1:]):
+        for r, s in zip(b, b[1:]):
+            for i in (0, 1):            # both runs at one u, or both at one v
+                if p[i] == q[i] == r[i] == s[i]:
+                    j = 1 - i
+                    if (min(max(p[j], q[j]), max(r[j], s[j]))
+                            > max(min(p[j], q[j]), min(r[j], s[j]))):
+                        return True
+    return False
+
+
+@pytest.mark.parametrize("axis", ["lanes", "v"])
+@pytest.mark.parametrize("wans", [(201, 202, 203, 204), (204, 202, 203, 201)])
+def test_lines_from_neighboring_uplinks_never_run_together(draw, axis, wans):
+    def seed(c):
+        for i, wan in enumerate(wans, 1):
+            _net(c, i * 10, f"lan{i}", f"198.18.{i * 10}.0/24")
+            _net(c, wan, f"up{wan}")
+            _router(c, f"fw{i}", (i * 10,), wan, gw=f"100.{64 + i}.0.1")
+    d = draw(seed, axis)
+    for i, wan in enumerate(wans):
+        _joined(d, f"fw{i + 1}", d.routers[i], d.drops[i], f"up{wan}")
+    assert not any(_shared(a, b) for a, b in itertools.combinations(d.drops, 2))
 
 
 @pytest.mark.parametrize("axis", ["lanes", "v"])

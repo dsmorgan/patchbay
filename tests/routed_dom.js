@@ -1,7 +1,8 @@
 // Runs _routedmap.html's renderer outside a browser, for
 // test_routed_drawing.py: a DOM with just what the script calls. Reads the
 // script on stdin, takes the page's query string as an argument, and prints
-// every drawn SVG element as {tag, cls, attrs, title}, in paint order.
+// every drawn SVG element, in paint order, with its own tooltip (title) and
+// its group's class and tooltip (parent, group).
 const made = {};
 function element(tag) {
   const e = {
@@ -33,12 +34,13 @@ Object.defineProperty(globalThis, "localStorage",
 
 (0, eval)(require("fs").readFileSync(0, "utf8"));
 
+const tip = e => (e.children.find(x => x.tag === "title") || {}).text || "";
 const out = [];
 (function walk(e) {
   for (const c of e.children) {
     if (c.tag !== "title")
       out.push({ tag: c.tag, cls: (c.attrs.class || "").split(" "), attrs: c.attrs,
-                 title: (c.children.find(x => x.tag === "title") || {}).text || "",
+                 title: tip(c), group: tip(e),
                  parent: (e.attrs.class || "").split(" ")[0] });
     walk(c);
   }
