@@ -201,8 +201,7 @@ def test_redact_xml_stays_linear_on_unclosed_openers(assert_linear, make, k):
     assert_linear(lambda text: redact_xml(text, KEY), make, k)
 
 
-def test_hide_userinfo_stays_linear():
-    import time
-    t = time.perf_counter()
-    hide_userinfo("a." * 200000 + "b+" * 100000)
-    assert time.perf_counter() - t < 1.0
+def test_hide_userinfo_stays_linear(assert_linear):
+    """A run of scheme characters was rescanned from each position: the
+    budget is relative, so a slow runner can't fail it (#209)."""
+    assert_linear(hide_userinfo, lambda k: "a." * k + "b+" * (k // 2), 5000)

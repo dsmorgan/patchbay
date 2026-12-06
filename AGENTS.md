@@ -47,10 +47,10 @@ locally administered MACs (`02:...`), as `demo.py` does.
 - `pytest` (after `uv sync --locked --all-extras`; the web extra carries
   FastAPI and the MCP SDK): 1711 tests, no network, hermetic env via the
   `clean_env` fixture. Every normalizer bug family has a regression test —
-  add one when fixing anything there. The `scrub_config` and `redact_xml`
-  linearity tests time each call against the same call on a quarter of the
-  input (the `assert_linear` fixture); heavy load can still fail one, so
-  rerun it alone.
+  add one when fixing anything there. The `scrub_config`, `redact_xml`, and
+  `hide_userinfo` linearity tests time each call against the same call on a
+  quarter of the input (the `assert_linear` fixture); heavy load can still
+  fail one, so rerun it alone.
   A test still running after 120 s dumps every thread's stack
   (`faulthandler_timeout` in `pyproject.toml`); read the dump to find a hang.
   CI stops the job at 15 minutes.
