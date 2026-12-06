@@ -175,7 +175,7 @@ def test_actions_refresh_their_live_regions(clean_env, client):
     # empty, so the first snapshot / first poll has an element to land in.
     ops = client.get("/ops").text
     assert "patchbayRefreshLive" in ops
-    for rid in ("lastpoll", "dclconflicts", "dclexport", "effconfig"):
+    for rid in ("lastpoll", "dclconflicts", "settingsexport", "settingschanges", "effconfig"):
         assert f'id="{rid}" data-live' in ops, rid
     snaps = client.get("/snapshots").text
     assert "patchbayRefreshLive" in snaps
@@ -190,11 +190,12 @@ def test_ops_declaration_editing(clean_env, client):
                                          "value": "sw1:1/0/16=3G"})
     assert r.status_code == 200 and r.json()["warnings"] == []
     assert "sw1:1/0/16=3G" in client.get("/ops").text
-    # env-owned variables are refused
+    # a line in the env file doesn't stop anyone
     clean_env.setenv("PATCHBAY_LINKS", "a:1=b:2")
-    r = client.post("/ops/config", json={"var": "PATCHBAY_LINKS", "value": "x"})
-    assert r.status_code == 409
-    # non-declarations are refused
+    r = client.post("/ops/config", json={"var": "PATCHBAY_LINKS", "value": "a:1=c:3"})
+    assert r.status_code == 200
+    assert 'value="a:1=c:3"' in client.get("/ops").text
+    # anything else is refused
     r = client.post("/ops/config", json={"var": "LIBRENMS_TOKEN", "value": "x"})
     assert r.status_code == 400
 
@@ -223,7 +224,7 @@ def test_declaration_warning_sits_beside_its_field(clean_env, client):
     assert "hidden" not in head
     assert "skipped malformed entry" in warn_block.split("</div>\n", 1)[0]
     # ...and the top box is gone once every warning has a field to live on
-    assert "Skipped configuration entries" not in body
+    assert "Configuration that needs a fix" not in body
 
 
 def _graph(client, tmp_path):
@@ -634,8 +635,8 @@ def test_ops_no_longer_offers_snapshot_buttons(client):
     assert "snapshot now" not in body
     assert "download the latest snapshot" not in body
     assert 'data-url="/ops/snapshot"' not in body
-    # Declarations now comes before the effective-configuration table
-    i_decl = body.index("Declarations — what only you can tell patchbay")
+    # the settings come before the effective-configuration table
+    i_decl = body.index("<h2>Settings</h2>")
     i_conf = body.index("What patchbay is running on")
     assert i_decl < i_conf
 # --- map-url-modes ---
@@ -2463,9 +2464,9 @@ def test_config_keep_text_shows_value_and_source(clean_env):
     clean_env.setenv("PATCHBAY_CONFIG_KEEP", "200")
     from patchbay.web import _config_keep_text
     from patchbay.config import load_settings
-    assert _config_keep_text(load_settings()) == "200 per device · env"
+    assert _config_keep_text(load_settings()) == "200 per device"
     clean_env.setenv("PATCHBAY_CONFIG_KEEP", "0")
-    assert _config_keep_text(load_settings()) == "unlimited per device · env"
+    assert _config_keep_text(load_settings()) == "unlimited per device"
     clean_env.delenv("PATCHBAY_CONFIG_KEEP")
     assert _config_keep_text(load_settings()) == "50 per device · default"
 
@@ -2582,57 +2583,25 @@ def test_confignode_row_links_keep_page(clean_env, tmp_path, client):
     assert "page=" not in client.get("/configs/fw1").text.split("Versions")[1].split("</table>")[0]
 
 
-def _unreadable(monkeypatch):
-    from patchbay import config as cfg
-
-    def boom(_):
-        raise cfg.DeclarationReadError("database is locked")
-
-    monkeypatch.setattr(cfg, "_db_declarations", boom)
-
-
-def test_ops_renders_when_declarations_unreadable(clean_env, client, monkeypatch):
-    # issue #74: a locked/corrupt DB must not 500 the page an operator needs
-    r0 = client.post("/ops/config", json={"var": "PATCHBAY_CAPACITY", "value": "sw1:1/0/16=3G"})
-    assert r0.status_code == 200
-    _unreadable(monkeypatch)
-    r = client.get("/ops")
-    assert r.status_code == 200
-    assert "Could not read stored declarations" in r.text
-    assert 'class="dcl mono"' not in r.text and 'class="dclsave"' not in r.text
-    assert "Export unavailable — stored declarations could not be read." in r.text
-
-
-def test_ops_save_refused_when_declarations_unreadable(clean_env, client, monkeypatch):
-    client.post("/ops/config", json={"var": "PATCHBAY_CAPACITY", "value": "sw1:1/0/16=3G"})
-    _unreadable(monkeypatch)
-    r = client.post("/ops/config", json={"var": "PATCHBAY_CAPACITY", "value": "x=1G"})
-    assert r.status_code == 409 and "could not read stored declarations" in r.json()["detail"]
-    r = client.post("/ops/config", json={"var": "PATCHBAY_CAPACITY", "value": ""})
-    assert r.status_code == 409
-    import sqlite3
-    from patchbay import config as cfg
-    conn = sqlite3.connect(cfg.load_settings().db_path)
-    row = conn.execute("SELECT value FROM app_state WHERE key = 'cfg:PATCHBAY_CAPACITY'").fetchone()
-    conn.close()
-    assert row == ("sw1:1/0/16=3G",)  # stored value untouched
+def _corrupt(clean_env):
+    import os
+    with open(os.environ["PATCHBAY_DB"], "r+b") as f:
+        f.write(b"garbage" * 200)
 
 
 def test_ops_survives_really_corrupt_db(clean_env, client):
-    # issue #74: a real broken file, no monkeypatching
-    from patchbay import config as cfg
+    # issue #74: a broken file must not 500 the page an operator needs
     assert client.post("/ops/config", json={"var": "PATCHBAY_CAPACITY",
                                             "value": "sw1:1/0/16=3G"}).status_code == 200
-    clean_env.setenv("PATCHBAY_LINKS", "sw1:p1=nas:lan1")
-    path = cfg.load_settings().db_path
-    with open(path, "r+b") as f:
-        f.write(b"garbage" * 200)
+    _corrupt(clean_env)
     r = client.get("/ops")
     assert r.status_code == 200
-    assert "Could not read stored declarations" in r.text
-    assert "sw1:p1=nas:lan1" in r.text and "env file" in r.text
-    r = client.post("/ops/config", json={"var": "PATCHBAY_CAPACITY", "value": "x=1G"})
-    assert r.status_code == 409
+    assert "Could not read the settings" in r.text
+    assert 'class="dcl mono"' not in r.text and 'class="dclsave"' not in r.text
+    assert "Export unavailable" in r.text
+    for value in ("x:1=1G", ""):
+        r = client.post("/ops/config", json={"var": "PATCHBAY_CAPACITY", "value": value})
+        assert r.status_code == 409 and "could not read" in r.json()["detail"]
 
 
 def test_graph_proxy_answers_502_when_librenms_is_down(clean_env, monkeypatch, tmp_path, client):

@@ -14,9 +14,10 @@ import time
 from contextlib import contextmanager
 from typing import Iterator
 
-from . import __version__, db, poll
+from . import __version__, db, poll, settings_store
 from .collectors import all_collectors, available
-from .config import load_settings, read_poll_interval
+from .config import (POLL_INTERVAL_DEFAULT, environment, load_settings,
+                     read_poll_interval, stored_settings)
 
 
 # How long a poll waits for another one to finish (#109). A dead holder's
@@ -107,8 +108,6 @@ def cmd_poll(args: argparse.Namespace) -> int:
         return 1
     report = poll.Report(echo=poll.print_line)
     say = report.say
-    for w in settings.parse_warnings:
-        say(f"[warn] {w}", err=True)
     owner = db.lease_owner("cli")
     with db.connect(settings.db_path) as conn, _poll_lease(conn, settings.db_path, owner) as leased:
         if leased == "stopped":
@@ -118,10 +117,13 @@ def cmd_poll(args: argparse.Namespace) -> int:
             print(f"[fail] poll: another poll held the lease for over "
                   f"{POLL_LEASE_WAIT:.0f}s; skipped this cycle", file=sys.stderr)
             return 1
+        settings = poll.current_settings(conn, report)
         # one cycle, shared with the web app's Poll button (#206)
         cycle = poll.run_cycle(conn, settings, collectors, report,
                                configured=list(available(settings)),
                                full=not args.source)
+        if not cycle.ran:
+            return 1
         rc = 0 if cycle.ok else 1
         complete_start = cycle.started
         try:
@@ -202,9 +204,65 @@ def _wait_for(targets: list[str], stop: threading.Event) -> None:
                   " — polling without it", flush=True)
 
 
+def _start_settings() -> None:
+    """What both services do before they serve or poll: seed the settings on
+    the first start (ADR-0005), then say once which variables no longer do
+    anything. Names only, never values. Never fatal: until the database is
+    seeded, every reader works out the same settings, and the next poll
+    tries again."""
+    env = environment()
+    try:
+        with db.connect(env.get("PATCHBAY_DB", "patchbay.db")) as conn:
+            db.init(conn)
+            settings_store.ensure(conn, env)
+            skipped = settings_store.read(conn).skipped
+    except settings_store.BadSettings as e:
+        for line in e.errors:
+            print(f"[warn] {settings_store.settings_file(env)}: {line}", file=sys.stderr)
+        print("[warn] patchbay imports no settings until you fix the file",
+              file=sys.stderr, flush=True)
+        return
+    except (sqlite3.Error, settings_store.DeclarationReadError) as e:
+        print(f"[warn] settings: {e}", file=sys.stderr, flush=True)
+        return
+    for where, source in (("env file", f"the env file ({env.get('PATCHBAY_ENV', '.env')})"),
+                          ("environment", "this service's environment, such as "
+                                          "environment: in a compose file")):
+        names = [var for var, at in settings_store.unused_lines(env) if at == where]
+        if names:
+            print(f"[warn] these lines in {source} no longer do anything, because "
+                  f"you change these settings on Ops: {', '.join(names)}",
+                  file=sys.stderr, flush=True)
+    if skipped:
+        print(f"[warn] {len(skipped)} malformed values were not imported; Ops lists them",
+              file=sys.stderr, flush=True)
+
+
+# How often the sleeping poller looks for a changed interval
+INTERVAL_CHECK = 15.0
+
+
+def _sleep_interval(stop: threading.Event, interval: float) -> float:
+    """Sleep until the next poll is due, or `stop`. The interval is read
+    again as it sleeps: /healthz uses a shorter one at once, and the old
+    sleep could last a day. While the database can't be read, the last
+    interval stands. Returns the interval it slept."""
+    started, env = time.monotonic(), environment()
+    while not stop.is_set():
+        try:
+            interval = read_poll_interval(env)
+        except settings_store.DeclarationReadError:
+            pass
+        left = started + interval - time.monotonic()
+        if left <= 0:
+            break
+        stop.wait(min(left, INTERVAL_CHECK))
+    return interval
+
+
 def cmd_poller(args: argparse.Namespace) -> int:
-    """Poll forever: one `patchbay poll` per cycle, then sleep
-    PATCHBAY_POLL_INTERVAL. Stops promptly on SIGTERM or SIGINT (#111).
+    """Poll forever: one `patchbay poll` per cycle, then sleep the poll
+    interval. Stops promptly on SIGTERM or SIGINT (#111).
 
     This process is what a container runs as PID 1, where a signal with no
     handler is ignored: the old `sh -c 'while true; ...'` loop never saw
@@ -243,8 +301,9 @@ def cmd_poller(args: argparse.Namespace) -> int:
 
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
+    _start_settings()
     _wait_for(args.wait or [], stop)
-    warned: str | None = None
+    interval = POLL_INTERVAL_DEFAULT
     while not stop.is_set():
         try:
             child = subprocess.Popen(
@@ -254,11 +313,7 @@ def cmd_poller(args: argparse.Namespace) -> int:
         except OSError as e:
             print(f"[fail] poller: could not start a poll: {e}", file=sys.stderr,
                   flush=True)
-        interval, warning = read_poll_interval()
-        if warning and warning != warned:
-            print(f"[warn] {warning}", file=sys.stderr, flush=True)
-            warned = warning
-        stop.wait(interval)
+        interval = _sleep_interval(stop, interval)
     if seen > 1:
         print("[warn] poller: stopped, and the last poll was cut short",
               file=sys.stderr, flush=True)
@@ -311,6 +366,7 @@ def cmd_web(args: argparse.Namespace) -> int:
     if (os.environ.get("PATCHBAY_EXPECT") or "").strip():   # removed in #199
         print("[warn] PATCHBAY_EXPECT is no longer supported and is ignored: "
               "silences replaced it in 0.24.0", file=sys.stderr)
+    _start_settings()
 
     if settings.tls_mode == "off":
         uvicorn.run("patchbay.web:app", host=args.host, port=args.port)
@@ -455,6 +511,69 @@ def cmd_backup(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_settings_export(args: argparse.Namespace) -> int:
+    env = environment()
+    db_path = env.get("PATCHBAY_DB", "patchbay.db")
+    if not os.path.exists(db_path):     # a wrong path is not an empty site
+        print(f"no database at {db_path}", file=sys.stderr)
+        return 1
+    try:
+        stored = stored_settings(db_path)
+        if not stored.seeded:
+            settings_store.site_file(env)   # don't export around a bad file
+        text = settings_store.to_toml(settings_store.effective(stored, env)[0])
+        if not args.path:
+            sys.stdout.write(text)
+            return 0
+        with open(args.path, "w" if args.force else "x", encoding="utf-8") as f:
+            f.write(text)
+    except settings_store.DeclarationReadError as e:
+        print(f"could not read the settings: {e}", file=sys.stderr)
+    except settings_store.BadSettings as e:
+        print("\n".join(f"{settings_store.settings_file(env)}: {line}" for line in e.errors),
+              file=sys.stderr)
+    except FileExistsError:
+        print(f"{args.path} exists — use --force to overwrite it", file=sys.stderr)
+    except OSError as e:
+        print(f"export failed: {e}", file=sys.stderr)
+    else:
+        print(f"settings written: {args.path}")
+        return 0
+    return 1
+
+
+def cmd_settings_import(args: argparse.Namespace) -> int:
+    """Make the database's settings what the file says, removals included."""
+    env = environment()
+    path = args.path or settings_store.settings_file(env)
+    db_path = env.get("PATCHBAY_DB", "patchbay.db")
+    try:
+        doc = settings_store.read_file(path)
+        if args.dry_run:        # reads only, even before the first start
+            now = settings_store.effective(stored_settings(db_path), env)[0]
+            changes = settings_store.diff(now, doc)
+        else:
+            with db.connect(db_path) as conn:
+                conn.execute("PRAGMA busy_timeout = 30000")   # a poll may be writing
+                db.init(conn)
+                changes = settings_store.change(
+                    conn, env, settings_store.COMMAND_LINE, lambda _: doc)
+    except settings_store.BadSettings as e:
+        print("\n".join(f"{path}: {line}" for line in e.errors) + "\nnothing imported",
+              file=sys.stderr)
+        return 1
+    except (sqlite3.Error, settings_store.DeclarationReadError) as e:
+        print(f"could not read or write the settings: {e}\nnothing imported", file=sys.stderr)
+        return 1
+    for c in changes:
+        print(c)
+    n = f"{len(changes)} {'change' if len(changes) == 1 else 'changes'}"
+    print((f"{n} to import; nothing written" if args.dry_run else
+           f"{n} imported; the next poll uses them") if changes
+          else "the settings already match the file", file=sys.stderr)
+    return 0
+
+
 def cmd_show(args: argparse.Namespace) -> int:
     settings = load_settings()
     queries = {
@@ -484,7 +603,7 @@ def main(argv: list[str] | None = None) -> int:
     p_poll.set_defaults(func=cmd_poll)
 
     p_poller = sub.add_parser(
-        "poller", help="poll on a loop (PATCHBAY_POLL_INTERVAL), stopping "
+        "poller", help="poll on a loop, stopping "
         "promptly on SIGTERM; what the compose files run")
     p_poller.add_argument("--wait", action="append", metavar="HOST:PORT",
                           help="before the first poll, wait up to 5 minutes "
@@ -517,6 +636,20 @@ def main(argv: list[str] | None = None) -> int:
     p_backup.add_argument("--force", action="store_true",
                           help="overwrite PATH if it exists")
     p_backup.set_defaults(func=cmd_backup)
+
+    p_settings = sub.add_parser("settings", help="import or export the settings file")
+    which = p_settings.add_subparsers(dest="action", required=True)
+    p_import = which.add_parser("import", help="make the settings match the file: adds, "
+                                "changes, and removes")
+    p_import.add_argument("path", nargs="?", help="the file to import (default: "
+                          "PATCHBAY_SETTINGS_FILE, or settings.toml beside the database)")
+    p_import.add_argument("--dry-run", action="store_true",
+                          help="print the differences and change nothing")
+    p_import.set_defaults(func=cmd_settings_import)
+    p_export = which.add_parser("export", help="write the settings as a settings file")
+    p_export.add_argument("path", nargs="?", help="the file to write (default: print it)")
+    p_export.add_argument("--force", action="store_true", help="overwrite PATH if it exists")
+    p_export.set_defaults(func=cmd_settings_export)
 
     p_demo = sub.add_parser("demo", help="write a fictional demo network "
                             "(no credentials or real site needed)")

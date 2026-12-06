@@ -271,7 +271,7 @@ def test_off_by_default_takes_nothing(env, clean_env):
     assert _state(env, snapshot.ALERT_LAST_KEY) is None   # no cooldown claim
 
 
-def test_flag_from_env_or_db_and_env_wins(env, clean_env):
+def test_first_start_reads_the_flag_from_env_over_ops(env, clean_env):
     clean_env.delenv("PATCHBAY_ALERT_SNAPSHOT")
     with pdb.connect(str(env / "test.db")) as c:
         pdb.set_state(c, "cfg:PATCHBAY_ALERT_SNAPSHOT", "yes")
@@ -284,7 +284,6 @@ def test_flag_from_env_or_db_and_env_wins(env, clean_env):
     clean_env.setenv("PATCHBAY_ALERT_SNAPSHOT_KEEP", "0")
     s = load_settings()
     assert (s.alert_snapshot, s.alert_snapshot_keep) == (False, 0)
-    assert s.declaration_sources["PATCHBAY_ALERT_SNAPSHOT"] == "env"
     for word in ("true", "ON", "1", "yes"):
         clean_env.setenv("PATCHBAY_ALERT_SNAPSHOT", word)
         assert load_settings().alert_snapshot is True
@@ -421,19 +420,25 @@ def test_ops_poll_last_poll_keeps_dispatch_lines(env, monkeypatch):
     _assert_start_recorded(env)
 
 
-def test_saving_the_flag_shows_only_its_own_warnings(env, clean_env):
+def test_the_flag_shows_only_its_own_warnings(env, clean_env):
     # #110: PATCHBAY_ALERT_SNAPSHOT is a prefix of its two parameters, so a
     # bare prefix match put _COOLDOWN's warning under the flag's field
     import patchbay.web as web
 
-    clean_env.delenv("PATCHBAY_ALERT_SNAPSHOT")
+    clean_env.setenv("PATCHBAY_ALERT_SNAPSHOT_COOLDOWN", "soon")
     client = TestClient(web.app)
-    r = client.post("/ops/config", json={"var": "PATCHBAY_ALERT_SNAPSHOT_COOLDOWN",
-                                         "value": "soon"})
-    assert [w.split(":")[0] for w in r.json()["warnings"]] == [
-        "PATCHBAY_ALERT_SNAPSHOT_COOLDOWN"]
+
+    def warned(var):
+        block = client.get("/ops").text.split(f'class="dclwarn" data-var="{var}"', 1)[1]
+        return "hidden" not in block.split(">", 1)[0]
+
+    assert warned("PATCHBAY_ALERT_SNAPSHOT_COOLDOWN")
+    assert not warned("PATCHBAY_ALERT_SNAPSHOT")
     r = client.post("/ops/config", json={"var": "PATCHBAY_ALERT_SNAPSHOT", "value": "on"})
     assert r.json()["warnings"] == []
+    assert warned("PATCHBAY_ALERT_SNAPSHOT_COOLDOWN")     # still not imported
+    client.post("/ops/config", json={"var": "PATCHBAY_ALERT_SNAPSHOT_COOLDOWN", "value": "5"})
+    assert not warned("PATCHBAY_ALERT_SNAPSHOT_COOLDOWN")   # settled
 
 
 # -- the UI ------------------------------------------------------------------
@@ -520,10 +525,8 @@ def test_done_when_unplugged_aps_on_the_demo(clean_env, tmp_path, monkeypatch):
 def test_alert_snapshot_keep_none_when_declarations_unreadable(clean_env, monkeypatch):
     from patchbay import config as cfg
 
-    def boom(_):
+    def boom(*a, **k):
         raise cfg.DeclarationReadError("database is locked")
 
-    monkeypatch.setattr(cfg, "_db_declarations", boom)
+    monkeypatch.setattr(cfg, "stored_settings", boom)
     assert cfg.load_settings().alert_snapshot_keep is None
-    clean_env.setenv("PATCHBAY_ALERT_SNAPSHOT_KEEP", "4")
-    assert cfg.load_settings().alert_snapshot_keep == 4

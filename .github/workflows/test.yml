@@ -29,5 +29,10 @@ jobs:
       - name: Install
         run: uv sync --locked --extra web --extra dev
 
+      # test_settings.py runs this release's code against a database this
+      # checkout upgraded (ADR-0005). A fork may not have the tag: it skips
+      - name: Fetch v0.29.0
+        run: git fetch --depth 1 origin tag v0.29.0 || true
+
       - name: Test
         run: uv run --no-sync pytest -q

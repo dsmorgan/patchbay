@@ -888,7 +888,7 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
     #   declared node  whose port left declared_set (or whose label changed)
     #     → no longer authoritative — but only when the declarations were
     #     actually readable this run (prune_declared), or one bad poll with
-    #     an unreadable .env would wipe every declared node
+    #     unreadable settings would wipe every declared node
     #   inference node whose port joined declared_set → declared entry wins
     for r in conn.execute(
             "SELECT l.id AS lid, d.source AS dsrc, "
@@ -1238,7 +1238,7 @@ def _drop_superseded_inference(conn: sqlite3.Connection) -> None:
     # lldp/hint/declared/uplink claims the port (e.g. a hypervisor came up and
     # its VM MACs, briefly ownerless, had spawned a ghost switch), retire the
     # inferred device and its link. Operator-declared unmanaged switches are
-    # exempt — the .env is their authority.
+    # exempt — the settings are their authority.
     real = port_set(("lldp", "unifi", "vsphere-hint", "declared", "fdb-uplink"))
     for r in conn.execute(
             "SELECT * FROM links WHERE source = 'fdb-inference'").fetchall():
@@ -1491,7 +1491,7 @@ def _apply_declared_links(conn: sqlite3.Connection,
     quiet = _quiet_devices(conn)
     declared = [_fill_unknown_port(conn, d, quiet) for d in declared]
     # undeclaring must actually undeclare: retire rows whose declaration
-    # has been removed from the site .env — but only when we're sure we have
+    # has been removed from the settings — but only when we're sure we have
     # the full declaration set (prune=False when the DB read failed, so a
     # false empty can't delete real cabling)
     if prune:

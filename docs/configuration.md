@@ -1,30 +1,136 @@
 # patchbay — configuration reference
 
-All configuration is environment variables, typically loaded from a site `.env`
-file named by `PATCHBAY_ENV` (default `./.env`). Real values never live in this
-repo. Every variable is optional unless its section says otherwise; a feature
-whose variables are unset stays off, and the UI degrades gracefully.
+patchbay's configuration lives in two places:
 
-Parsing is forgiving by design: a malformed entry in any list-valued variable
-is skipped, not fatal — but skipped entries are reported (`patchbay poll`
-prints them; `/ops` shows them), because a silently dropped declaration would
-*remove* the fact it declared on the next poll.
+- **The env file** holds what patchbay needs to start and to reach your tools:
+  paths, sign-in, HTTPS, the MCP token, and each data source's address and
+  credentials. It's a file of environment variables named by `PATCHBAY_ENV`
+  (default `./.env`). After you edit it, restart the web UI.
+- **The database** holds the settings that describe your network or how
+  patchbay behaves: aliases, cables, snapshot times, the poll interval, and the
+  others in [Settings](#settings). You change them on the **Ops** page, and
+  patchbay uses the change from the next poll, with no restart.
 
-## Config in the UI: env wins, DB fills silence
+Real values never live in this repo. Everything is optional unless its section
+says otherwise; a feature you don't configure stays off.
 
-The `/ops` page shows the **effective configuration** — what patchbay parsed,
-secrets redacted — and lets you **edit operator declarations** (the
-`PATCHBAY_*` declaration variables below, except `PATCHBAY_ROUTED_ORDER`) in the
-same syntax as the env file.
-The sync model is single-ownership per key, never bidirectional:
+## Settings
 
-- The UI never writes the env file. Edits are stored in the database.
-- Per variable, an env-file value wins and renders read-only in the UI.
-- Bootstrap, credentials, TLS, and auth are env-file-only, forever.
-- The `/ops` export block renders DB-stored declarations as ready-to-paste
-  `.env` lines, so a value can be promoted back to file ownership anytime.
+**Ops > Settings** has one field for each of these settings. A field keeps the
+name and the syntax its variable had in the env file before 0.30.0:
 
-UI edits take effect on the next poll (declarations act during normalize).
+| Field on **Ops** | Name in the settings file | Fields of an entry |
+|---|---|---|
+| `PATCHBAY_ALIASES` | `[[aliases]]` | `name`, `device` |
+| `PATCHBAY_UNMANAGED` | `[[unmanaged_switches]]` | `port`, optional `name` |
+| `PATCHBAY_LINKS` | `[[cables]]` | `from`, `to` |
+| `PATCHBAY_RELATED` | `[[components]]` | `component`, `part_of` |
+| `PATCHBAY_VLAN_FILTER` | `[[vlan_filters]]` | `port`, `vlans` (a list, such as `[1, 24, "30-39"]`) |
+| `PATCHBAY_CAPACITY` | `[[capacities]]` | `port`, `capacity` |
+| `PATCHBAY_PANELS` | `[[patch_panels]]` | `name`, `size`, `pattern` |
+| `PATCHBAY_WAN_NAME`, `PATCHBAY_WAN_PORT` | `[[internet]]`, one entry for each circuit | `provider`, optional `port` |
+| `PATCHBAY_ROUTED_ORDER` | `[[routed_order]]` | `network` |
+| `PATCHBAY_POLL_INTERVAL` | `poll_interval` | a number of seconds |
+| `PATCHBAY_SNAPSHOT_AT` | `snapshot_at` | `"03:30"` |
+| `PATCHBAY_SNAPSHOT_KEEP` | `snapshot_keep` | `"30,12m,3y,first"` |
+| `PATCHBAY_ALERT_SNAPSHOT` | `alert_snapshot` | `true` or `false` |
+| `PATCHBAY_ALERT_SNAPSHOT_COOLDOWN` | `alert_snapshot_cooldown` | a number of minutes |
+| `PATCHBAY_ALERT_SNAPSHOT_KEEP` | `alert_snapshot_keep` | a whole number |
+| `PATCHBAY_CONFIG_KEEP` | `config_keep` | a whole number |
+| `PATCHBAY_LIBRENMS_DISCARDS` | `librenms_discards` | `true` or `false` |
+
+[Operator declarations](#operator-declarations), [Snapshots](#snapshots), and
+the sections after them say what each one does.
+
+When you save a field with a malformed entry, patchbay saves nothing and says
+which entry to fix. To go back to a default, save the field empty. **Recent
+changes** on **Ops** lists who changed what and when, with the old and new
+values; patchbay keeps the last 1,000 changes.
+
+The database is the only copy of these settings unless you export them, so
+[back it up](deployment.md#back-up-and-restore).
+
+### The settings file
+
+You don't need a settings file. Use one to set up a new install, to keep your
+settings in version control, or to change many entries at once. It's a
+[TOML](https://toml.io) file. Each entry can have a note, which patchbay keeps
+with the entry:
+
+```toml
+poll_interval = 600
+snapshot_at = "03:30"
+
+[[aliases]]
+name = "ABC123456"
+device = "core1"
+
+[[cables]]
+from = "core1:1/0/3"
+to = "hyp1:vmnic6"
+note = "Moved from 1/0/5 when the old card failed"
+
+[[cables]]
+from = "sw1:e1/1/24"
+to = "basement-tv"
+
+[[patch_panels]]
+name = "Basement"
+size = 12
+pattern = '\[(\d+)\]'
+
+[[internet]]
+provider = "Example Fiber"
+port = "core1:1/0/16"
+```
+
+patchbay looks for `settings.toml` beside the database. To use another path,
+set `PATCHBAY_SETTINGS_FILE` in the env file. patchbay never writes to the file
+unless you export to it.
+
+**On the first start**, patchbay fills its database from this file. For a
+setting the file doesn't contain, it uses the matching variable, such as
+`PATCHBAY_LINKS`, from the env file or the process environment. If patchbay
+can't use the file, because of a mistake in it or because the file that
+`PATCHBAY_SETTINGS_FILE` names is missing, it imports nothing and says why on
+**Ops** and in the log. It polls with the settings from the variables until
+you fix the file.
+
+**After the first start**, editing the file or those variables changes nothing
+by itself:
+
+- **Ops > Settings file** shows how the file differs from the settings in use.
+  Select the entries to import. Removals start unselected, because removing a
+  cable's entry removes the cable from the maps.
+- **Ops** and the startup log list the variables that no longer do anything.
+
+### Import and export from the command line
+
+`patchbay settings import` makes the settings match the whole file. That
+includes removals: patchbay removes every entry and resets every setting that
+the file doesn't contain. To see what would change first, add `--dry-run`:
+
+```sh
+patchbay settings import --dry-run
+patchbay settings import
+```
+
+If you manage patchbay's settings from files, run the import after each change
+to the file, for example at the end of your deploy script. The command exits
+with a nonzero status and imports nothing when the file has a mistake.
+
+`patchbay settings export` prints the settings in the same format, notes
+included, and `patchbay settings export PATH` writes them to a file. An export
+never contains data source addresses, credentials, or anything else from the
+env file. It does describe your network. Comments in a file don't survive an
+import and export, but notes do.
+
+With docker compose, run the commands in the `patchbay` container:
+
+```sh
+docker compose exec patchbay patchbay settings import --dry-run
+docker compose exec -T patchbay patchbay settings export > settings.toml
+```
 
 ## Core
 
@@ -32,9 +138,15 @@ UI edits take effect on the next poll (declarations act during normalize).
 |---|---|---|
 | `PATCHBAY_ENV` | `./.env` | Path to the env file to load (set in the process environment, not in the file itself) |
 | `PATCHBAY_DB` | `patchbay.db` | SQLite database path |
-| `PATCHBAY_POLL_INTERVAL` | `300` | Seconds between polls for `patchbay poller`, which reads it again every cycle. `/healthz` reports the poller stale after three intervals, so set the same value for the UI and the poller. The process environment wins over the env file, and an empty value counts as unset. A value under 1 or not a number falls back to 300, and one over a day is capped at 86400; either way `/ops` shows a warning. With docker compose, see [deployment.md](deployment.md#detect-a-stopped-poller) |
+| `PATCHBAY_SETTINGS_FILE` | `settings.toml` beside the DB | Path to [the settings file](#the-settings-file) |
 | `PATCHBAY_TLS_VERIFY` | `1` | Verification for *outbound* API calls: `1`, `0`, or a CA bundle path |
 | `PATCHBAY_BUILD` | — | Build identity shown in the page header, so "is this the version I think it is?" has an answer. The Dockerfile sets it from the `GIT_SHA` build argument; set it yourself only if you package patchbay some other way |
+
+### Poll interval
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `PATCHBAY_POLL_INTERVAL` | `300` | Seconds between polls for `patchbay poller`, from 1 to 86400 (a day). A sleeping poller notices a change within 15 seconds. `/healthz` reports the poller stale after three intervals |
 
 ## Serving the UI
 
@@ -283,7 +395,7 @@ counts. `config_diff` answers that Oxidized was too slow.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `PATCHBAY_CONFIG_KEEP` | `50` | Firewall config revisions kept per device; older ones are trimmed when a poll stores a new revision (`0` = keep everything). A value that is not a whole number of 0 or more falls back to `50` with a parse warning. When a poll can't read the stored value, it trims nothing that cycle. Also editable on `/ops` when the env file doesn't set it; `/configs` shows the effective value and its source |
+| `PATCHBAY_CONFIG_KEEP` | `50` | Firewall config revisions kept per device; older ones are trimmed when a poll stores a new revision (`0` = keep everything). Set it on **Ops**; `/configs` shows the value in effect |
 
 The **Configs** pages, snapshots, and `config_diff` show config text
 through the same scrubber, for the firewall revisions patchbay stores and
@@ -308,11 +420,11 @@ the database.
 | Variable | Default | Meaning |
 |---|---|---|
 | `PATCHBAY_SNAPSHOT_DIR` | `snapshots/` beside the DB | Where `patchbay snapshot` and the `/snapshots` page write the self-contained HTML files: each timestamped one in a folder for its year, and a stable `patchbay-latest.html` at the top. See [Snapshot layout](deployment.md#snapshot-layout) |
-| `PATCHBAY_SNAPSHOT_KEEP` | `30,12m,3y,first` | Retention tiers for timestamped snapshots; see [Snapshot retention](#snapshot-retention). Also editable on `/ops` when the env file doesn't set it |
-| `PATCHBAY_SNAPSHOT_AT` | — | `HH:MM` local time to write one snapshot a day (the poller does it). Unset = on-demand only. Also editable on `/ops` when the env file doesn't set it |
-| `PATCHBAY_ALERT_SNAPSHOT` | off | Take a snapshot when a critical alert is raised or escalated (`on`/`off`; also `true`/`false`, `yes`/`no`, `1`/`0`). An unreadable value warns and stays off. Also editable on `/ops` when the env file doesn't set it |
-| `PATCHBAY_ALERT_SNAPSHOT_COOLDOWN` | `60` | Minutes between alert snapshots, whatever raised them (`0` = no cooldown). A value that is not a whole number of 0 or more falls back to `60` with a parse warning. Also editable on `/ops` |
-| `PATCHBAY_ALERT_SNAPSHOT_KEEP` | `10` | Alert snapshots kept per directory, newest first (`0` = all). Falls back to `10` with a parse warning. Also editable on `/ops` |
+| `PATCHBAY_SNAPSHOT_KEEP` | `30,12m,3y,first` | Retention tiers for timestamped snapshots; see [Snapshot retention](#snapshot-retention). Set it on **Ops** |
+| `PATCHBAY_SNAPSHOT_AT` | — | `HH:MM` local time to write one snapshot a day (the poller does it). Unset = on-demand only. Set it on **Ops** |
+| `PATCHBAY_ALERT_SNAPSHOT` | off | Take a snapshot when a critical alert is raised or escalated (`on`/`off`; also `true`/`false`, `yes`/`no`, `1`/`0`). Set it on **Ops** |
+| `PATCHBAY_ALERT_SNAPSHOT_COOLDOWN` | `60` | Minutes between alert snapshots, whatever raised them (`0` = no cooldown). Set it on **Ops** |
+| `PATCHBAY_ALERT_SNAPSHOT_KEEP` | `10` | Alert snapshots kept per directory, newest first (`0` = all). Set it on **Ops** |
 | `PATCHBAY_SNAPSHOT_DELIVER_DIR` | — | Second destination each finished snapshot is copied to (a mounted off-site share). Kept separate from the local directory so a delivery failure never costs you the snapshot; copies land under a temporary name and are renamed, so a sync client never picks up a half-written file |
 
 A snapshot is one fully self-contained HTML file — interactive topology map,
@@ -373,9 +485,8 @@ alert snapshots in each directory. The keep count never touches tiered
 files, and the tiers never touch alert files. `/snapshots` lists alert
 snapshots separately, with the alerts that took each one.
 
-If the spec fails to parse, patchbay prunes nothing until you fix it, and
-`/ops` and `/snapshots` show the parse warning. A typo in a retention
-setting never deletes history. `/snapshots` lists the tier that keeps each
+**Ops** refuses a spec it can't parse, and patchbay prunes nothing while it
+can't read its settings, so a typo never deletes history. `/snapshots` lists the tier that keeps each
 file; a file that no tier claims (after you tighten the spec) goes with the
 next snapshot.
 
@@ -412,7 +523,7 @@ read what it needs. Never reuse an admin account or token.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `PATCHBAY_LIBRENMS_DISCARDS` | off | Collect per-port discard rates from LibreNMS (`on`/`off`; also `true`/`false`, `yes`/`no`, `1`/`0`). An unreadable value warns and stays off. Also editable on `/ops` when the env file doesn't set it |
+| `PATCHBAY_LIBRENMS_DISCARDS` | off | Collect per-port discard rates from LibreNMS (`on`/`off`; also `true`/`false`, `yes`/`no`, `1`/`0`). Set it on **Ops** |
 
 LibreNMS keeps discard rates in its per-port statistics, which its ports
 listing can't return, so each port costs one extra API call
@@ -537,26 +648,28 @@ the poll, so partial privilege grants degrade gracefully.
 ## Operator declarations
 
 Facts no protocol can discover. All optional; all use the pattern
-`device:interface` for port references. Malformed entries are skipped.
+`device:interface` for port references. Set them on **Ops**, or import them from
+[a settings file](#the-settings-file).
 
-| Variable | Format | Meaning |
+| Setting | Format | Meaning |
 |---|---|---|
-| `PATCHBAY_ALIASES` | `alias=canonical,…` | Identity aliases — map a chassis serial or an FQDN some source uses onto the canonical device name. The routed view fuses hostnames through them too: an IPAM or ARP name like `nas1ten24` aliased to `nas1` becomes another leg of nas1 instead of a host of its own. An entry whose alias equals its canonical name is skipped with a parse warning |
+| `PATCHBAY_ALIASES` | `alias=canonical,…` | Identity aliases — map a chassis serial or an FQDN some source uses onto the canonical device name. The routed view fuses hostnames through them too: an IPAM or ARP name like `nas1ten24` aliased to `nas1` becomes another leg of nas1 instead of a host of its own. An alias can't equal its canonical name |
 | `PATCHBAY_UNMANAGED` | `dev:iface,…` | Ports the operator knows feed an unmanaged switch, shown even when too few MACs are live to infer one. A named form gives the box a label: `k8s-switch=dev:iface` |
-| `PATCHBAY_LINKS` | `dev:iface=dev:iface,…` | Declared cabling. The far side may be a bare name (`sw:e1/1/24=basement-tv`) when its port is unknowable. Removing an entry removes the link — the env is the source of truth, not a one-way import |
+| `PATCHBAY_LINKS` | `dev:iface=dev:iface,…` | Declared cabling. The far side may be a bare name (`sw:e1/1/24=basement-tv`) when its port is unknowable. Removing an entry removes the link |
 | `PATCHBAY_WAN_NAME` | `name,…` | Provider names, one cloud node each (default `internet`) |
 | `PATCHBAY_WAN_PORT` | `dev:iface,…` | Where each provider physically lands. With none declared the cloud hangs off the firewall |
 | `PATCHBAY_RELATED` | `component=owner,…` | Out-of-band component ties (a BMC/CIMC/iDRAC and the server it manages) |
-| `PATCHBAY_VLAN_FILTER` | `dev:iface=1+24+73,…` | Trunks with a restricted VLAN list; a term can be a range such as `10-20` (1-4094), and an entry with any other term is skipped with a parse warning (defaults assume trunks carry every VLAN — allowed-lists aren't readable via SNMP) |
+| `PATCHBAY_VLAN_FILTER` | `dev:iface=1+24+73,…` | Trunks with a restricted VLAN list; a term can be a range such as `10-20` (1-4094), and patchbay refuses any other term (defaults assume trunks carry every VLAN — allowed-lists aren't readable via SNMP) |
 | `PATCHBAY_CAPACITY` | `dev:iface=3G,…` | Real service capacity below the port speed; load math divides by it and the map shows both: "10G (3G)". `G`/`M` suffixes |
-| `PATCHBAY_ROUTED_ORDER` | `name-or-vid,…` | Routed-view rail order override (ADR-0002): named networks (VLAN id or name) pin to the left in the declared order; the rest keep the computed order. Env file only: `/ops` can't edit it |
+| `PATCHBAY_ROUTED_ORDER` | `name-or-vid,…` | Routed-view rail order override (ADR-0002): named networks (VLAN id or name) pin to the left in the declared order; the rest keep the computed order |
 | `PATCHBAY_PANELS` | `name:size=regex,…` | Patch panels. The regex's first capture group is the panel position claimed by a port description; distinct prefixes keep panels apart; size `0` = sized by the highest position seen. Empty positions are listed only up to 512, for a declared size too; ports numbered past that still appear, without gap rows |
 
 A device in `PATCHBAY_LINKS`, `PATCHBAY_UNMANAGED`, or `PATCHBAY_VLAN_FILTER`
 resolves the way discovered names do: through `PATCHBAY_ALIASES` and the
 merge aliases, then by its canonical name, so `core1.example.internal` and
 `Core1` both reach `core1`. A name that matches no device stays as written.
-Two `PATCHBAY_VLAN_FILTER` entries for one port pass the VLANs of both.
+Two `PATCHBAY_VLAN_FILTER` entries whose names resolve to one port pass the
+VLANs of both.
 
 When you remove a `PATCHBAY_ALIASES` entry, the next poll removes its alias,
 and the old name stops resolving to the old target. An entry removed before
@@ -575,18 +688,17 @@ discovery reported. The cable keeps one link-down alert throughout.
 `PATCHBAY_WAN_NAME` and `PATCHBAY_WAN_PORT` both take lists, paired by
 position:
 
-```sh
-# one provider, two circuits: one cloud node with two cables to it
-PATCHBAY_WAN_NAME="Example Fiber"
-PATCHBAY_WAN_PORT="core1:1/0/16,core1:1/0/17"
+| You have | `PATCHBAY_WAN_NAME` | `PATCHBAY_WAN_PORT` |
+|---|---|---|
+| One provider, two circuits: one cloud node with two cables to it | `Example Fiber` | `core1:1/0/16,core1:1/0/17` |
+| Two providers, one port each | `Example Fiber,Example Cable` | `core1:1/0/16,core1:1/0/17` |
 
-# two providers, one port each
-PATCHBAY_WAN_NAME="Example Fiber,Example Cable"
-PATCHBAY_WAN_PORT="core1:1/0/16,core1:1/0/17"
-```
+In the settings file, write one `[[internet]]` entry for each circuit, and
+repeat the provider's name for its second circuit.
 
 Ports past the last provider named join that provider. Providers past the last
-port have nowhere to land, so patchbay drops them and says so on the ops page.
+port have nowhere to land, so patchbay doesn't draw them and says so on the ops
+page.
 Gateways pair with providers in the order the firewall reports them; a
 provider with no matching gateway shows "no gateway reported" rather than
 borrowing another one's status.

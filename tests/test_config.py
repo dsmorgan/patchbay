@@ -1,5 +1,6 @@
-"""Config parsing: malformed entries are skipped with warnings, never fatal;
-DB-stored declarations fill in where the env file is silent."""
+"""Config parsing: malformed entries are skipped with warnings, never fatal.
+The settings the database owns are in test_settings.py; here they come from
+the environment, as on a first start."""
 
 from patchbay.config import load_settings
 
@@ -29,7 +30,8 @@ def test_malformed_entries_warn_not_crash(clean_env):
     assert any("PATCHBAY_VLAN_FILTER" in w for w in s.parse_warnings)
 
 
-def test_db_declarations_fill_env_silence(clean_env, tmp_path):
+def test_before_the_first_start_ops_values_fill_env_silence(clean_env, tmp_path):
+    # what 0.29 and earlier stored from Ops, under what the env file sets
     import sqlite3
 
     from patchbay import db as pdb
@@ -46,8 +48,7 @@ def test_db_declarations_fill_env_silence(clean_env, tmp_path):
     s = load_settings()
     assert s.capacities == {("sw1", "1/0/16"): 2_500_000_000}
     assert s.wan_name == "internet"
-    assert s.declaration_sources == {"PATCHBAY_CAPACITY": "db",
-                                     "PATCHBAY_WAN_NAME": "env"}
+    assert set(s.declaration_sources) == {"PATCHBAY_CAPACITY", "PATCHBAY_WAN_NAME"}
 
 
 def test_auth_and_tls_defaults(clean_env):
@@ -56,21 +57,19 @@ def test_auth_and_tls_defaults(clean_env):
     assert s.session_hours == 12
 
 
-def test_unreadable_db_declarations_dont_prune(clean_env, tmp_path, monkeypatch):
-    # a locked/corrupt DB must not present as "no declarations" — that would
-    # let the poll delete declared cabling. Env declarations still load; the
-    # readable flag goes false and a warning is raised.
+def test_an_unreadable_database_is_not_an_empty_one(clean_env, monkeypatch):
     from patchbay import config as cfg
 
-    def boom(_):
+    def boom(*a, **k):
         raise cfg.DeclarationReadError("database is locked")
 
-    monkeypatch.setattr(cfg, "_db_declarations", boom)
+    monkeypatch.setattr(cfg, "stored_settings", boom)
     clean_env.setenv("PATCHBAY_LINKS", "sw1:p1=nas:lan1")
     s = cfg.load_settings()
-    assert s.links == [("sw1", "p1", "nas", "lan1")]  # env declarations intact
     assert s.declarations_readable is False
-    assert any("could not read stored declarations" in w for w in s.parse_warnings)
+    assert s.links == []        # the env line may be one nothing has used for years
+    assert (s.snapshot_keep, s.config_keep, s.alert_snapshot_keep) == (None, None, None)
+    assert cfg.UNREADABLE in s.parse_warnings
 
 
 def test_single_wan_needs_no_list_syntax(clean_env):
@@ -155,12 +154,10 @@ def test_snapshot_at_validates_hhmm(clean_env):
     assert any("PATCHBAY_SNAPSHOT_AT" in w for w in s.parse_warnings)
 
 
-def test_poll_interval(clean_env, tmp_path):
-    from patchbay.config import POLL_INTERVAL_DEFAULT, load_settings, read_poll_interval
+def test_poll_interval(clean_env):
+    from patchbay.config import POLL_INTERVAL_DEFAULT, load_settings
 
     assert load_settings().poll_interval == POLL_INTERVAL_DEFAULT == 300
-    clean_env.setenv("PATCHBAY_POLL_INTERVAL", "")          # compose passes unset as empty
-    assert read_poll_interval() == (300, None)
     clean_env.setenv("PATCHBAY_POLL_INTERVAL", "45")
     assert load_settings().poll_interval == 45
     for bad in ("soon", "0", "-5", "nan", "inf"):
@@ -173,27 +170,27 @@ def test_poll_interval(clean_env, tmp_path):
 def test_poll_interval_reads_the_env_file_without_loading_it(clean_env, tmp_path):
     import os
 
-    from patchbay.config import read_poll_interval
+    from patchbay.config import environment, read_poll_interval
 
     env_file = tmp_path / ".env"
-    env_file.write_text("PATCHBAY_POLL_INTERVAL=90\n")
+    env_file.write_text("PATCHBAY_POLL_INTERVAL=90\nLIBRENMS_TOKEN=t0ken\n")
     clean_env.setenv("PATCHBAY_ENV", str(env_file))
-    assert read_poll_interval() == (90, None)
-    assert "PATCHBAY_POLL_INTERVAL" not in os.environ   # a child poll re-reads the file
+    assert read_poll_interval(environment()) == 90
+    assert "LIBRENMS_TOKEN" not in os.environ           # a child poll re-reads the file
+    clean_env.setenv("PATCHBAY_POLL_INTERVAL", "")      # compose passes unset as empty
+    assert read_poll_interval(environment()) == 90
     clean_env.setenv("PATCHBAY_POLL_INTERVAL", "120")   # the environment wins
-    assert read_poll_interval() == (120, None)
+    assert read_poll_interval(environment()) == 120
 
 
 def test_poll_interval_is_capped_at_a_day(clean_env):
-    from patchbay.config import POLL_INTERVAL_MAX, load_settings
-
     clean_env.setenv("PATCHBAY_POLL_INTERVAL", "86400")
     s = load_settings()
     assert s.poll_interval == 86400 and not s.parse_warnings
     for huge in ("86401", "1e30"):
         clean_env.setenv("PATCHBAY_POLL_INTERVAL", huge)
         s = load_settings()
-        assert s.poll_interval == POLL_INTERVAL_MAX
+        assert s.poll_interval == 86400
         assert any("over a day" in w for w in s.parse_warnings)
 
 
@@ -210,15 +207,3 @@ def test_identity_alias_is_rejected(clean_env):
     s = load_settings()
     assert s.aliases == {"bmc1": "hyp1"}
     assert any("PATCHBAY_ALIASES" in w and "fw1=fw1" in w for w in s.parse_warnings)
-
-
-def test_config_keep_none_when_declarations_unreadable(clean_env, monkeypatch):
-    from patchbay import config as cfg
-
-    def boom(_):
-        raise cfg.DeclarationReadError("database is locked")
-
-    monkeypatch.setattr(cfg, "_db_declarations", boom)
-    assert cfg.load_settings().config_keep is None
-    clean_env.setenv("PATCHBAY_CONFIG_KEEP", "7")
-    assert cfg.load_settings().config_keep == 7

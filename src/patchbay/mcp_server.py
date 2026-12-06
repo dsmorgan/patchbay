@@ -87,10 +87,9 @@ def _read_only(settings):
     migrate (db.init), or create the file.
 
     Every tool passes the settings it loaded, so this is also where a busy
-    read of the declarations stored on /ops is caught: load_settings
-    waits out a poll's write lock, then falls back to env-only
-    declarations, and an answer built on those would quietly drop declared
-    links, capacities, and VLAN filters. The assistant gets "busy" instead."""
+    read of the stored settings is caught: load_settings waits out a
+    poll's write lock, then goes on without them, and an answer built on
+    that would quietly drop declared links, capacities, and VLAN filters. The assistant gets "busy" instead."""
     path = Path(settings.db_path)
     if not path.is_file():
         raise ToolError("patchbay has no database yet: start the poller "

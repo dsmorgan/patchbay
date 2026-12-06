@@ -13,8 +13,9 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Mapping
 
-from . import alerting, db
+from . import alerting, db, settings_store
 from .collectors import poll_mode
+from .config import UNREADABLE, Settings, environment, load_settings
 from .redact import hide_userinfo
 
 
@@ -55,10 +56,29 @@ class Cycle:
     commit, or the closing normalize failed. `started` is the start to record
     as the last complete poll (db.last_poll_started), or None for a partial
     or failed one, which keeps the previous start. `notes` are the alert
-    notifications to deliver after the lease is released."""
+    notifications to deliver after the lease is released. `ran` is False when
+    the cycle refused to start: it must not be recorded as a poll, or
+    /healthz would call a poller that collects nothing alive."""
     ok: bool
     started: float | None
     notes: list[alerting.Notification] = field(default_factory=list)
+    ran: bool = True
+
+
+def current_settings(conn: sqlite3.Connection, report: Report) -> Settings:
+    """The settings for a cycle, read once the caller holds the lease: a
+    poll can wait minutes for it, and a change saved meanwhile counts. The
+    first poll on a database seeds its settings (ADR-0005)."""
+    try:
+        settings_store.ensure(conn, environment())
+    except settings_store.BadSettings:
+        pass        # load_settings warns about the file below
+    except (sqlite3.Error, settings_store.DeclarationReadError) as e:
+        report.say(f"[warn] settings: {e}", err=True)
+    settings = load_settings()
+    for w in settings.parse_warnings:
+        report.say(f"[warn] {w}", err=True)
+    return settings
 
 
 def _rollback(conn: sqlite3.Connection) -> None:
@@ -86,8 +106,14 @@ def run_cycle(conn: sqlite3.Connection, settings, collectors: Mapping[str, objec
     source, whichever ran (db.CONFIGURED_SOURCES). `full` is a poll of every
     configured source; only a full, failure-free cycle records its start.
     Commits its own work and raises only on a non-database error outside a
-    collector, as before."""
+    collector, as before. Runs nothing when the settings couldn't be read:
+    normalizing without them would retire aliases and draw a map without
+    the declared cables."""
     from .normalize import normalize
+
+    if not settings.declarations_readable:
+        report.say(f"[fail] poll: {UNREADABLE}", err=True)
+        return Cycle(ok=False, started=None, ran=False)
 
     prior = conn.execute("PRAGMA busy_timeout").fetchone()[0]
     conn.execute(f"PRAGMA busy_timeout = {int(POLL_BUSY_TIMEOUT * 1000)}")

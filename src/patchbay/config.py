@@ -1,24 +1,28 @@
-"""Environment-driven configuration.
+"""What patchbay runs on, as one `Settings`.
 
-All credentials and site specifics come from environment variables, typically
-loaded from a site .env file (see the private site-config repo). The env file
-path comes from PATCHBAY_ENV, defaulting to ./.env.
+Paths, sign-in, HTTPS, and the sources with their credentials come from
+environment variables, typically loaded from a site .env file. Its path comes
+from PATCHBAY_ENV, defaulting to ./.env. The settings that describe the
+network or how patchbay behaves come from the database (settings_store.py,
+ADR-0005); their variables count only on the first start, which imports them.
 """
 
 from __future__ import annotations
 
 import os
-import re
+import sqlite3
+from collections import ChainMap
 from dataclasses import dataclass
+from typing import Any
 
-from dotenv import dotenv_values, load_dotenv
+from dotenv.main import DotEnv
 
+from . import settings_store
 from .retention import DEFAULT_SPEC, KeepSpec, parse_keep_spec
+from .settings_store import DeclarationReadError
 
-# Declarations editable from the /ops page. Stored in the DB (app_state,
-# key 'cfg:<VAR>') in the exact .env syntax; per key, an env value wins and
-# renders the UI field read-only. Everything else (credentials, serving,
-# source URLs) is env-file-only, forever.
+# The settings the database owns, as the fields on /ops: each keeps the name
+# and the text syntax it had in the env file.
 DECLARATION_VARS = (
     "PATCHBAY_ALIASES", "PATCHBAY_UNMANAGED", "PATCHBAY_LINKS",
     "PATCHBAY_RELATED", "PATCHBAY_VLAN_FILTER", "PATCHBAY_CAPACITY",
@@ -26,44 +30,32 @@ DECLARATION_VARS = (
     "PATCHBAY_SNAPSHOT_AT", "PATCHBAY_SNAPSHOT_KEEP",
     "PATCHBAY_CONFIG_KEEP", "PATCHBAY_ALERT_SNAPSHOT",
     "PATCHBAY_ALERT_SNAPSHOT_COOLDOWN", "PATCHBAY_ALERT_SNAPSHOT_KEEP",
-    "PATCHBAY_LIBRENMS_DISCARDS",
+    "PATCHBAY_LIBRENMS_DISCARDS", "PATCHBAY_ROUTED_ORDER",
+    "PATCHBAY_POLL_INTERVAL",
 )
 
-# Seconds between polls when PATCHBAY_POLL_INTERVAL is unset.
+# Seconds between polls when no interval is set.
 POLL_INTERVAL_DEFAULT = 300.0
-# The longest interval honored: a larger one would overflow the timers that
-# sleep it, and no poller meant to run is quieter than a day.
-POLL_INTERVAL_MAX = 86400.0
 
 
-def read_poll_interval() -> tuple[float, str | None]:
-    """(seconds, warning or None) from PATCHBAY_POLL_INTERVAL.
+def environment() -> ChainMap:
+    """The process environment over the env file, which is read afresh and
+    not loaded: the poller's supervisor must not hand its child polls an old
+    copy. `maps` keeps the two apart."""
+    process = dict(os.environ)
+    if not (process.get("PATCHBAY_POLL_INTERVAL") or "").strip():
+        process.pop("PATCHBAY_POLL_INTERVAL", None)   # compose passes unset as empty
+    file = DotEnv(process.get("PATCHBAY_ENV", ".env"), encoding="utf-8",
+                  override=False).dict()
+    return ChainMap(process, {k: v for k, v in file.items() if v is not None})
 
-    The compose files pass the variable to both services, but it also works in
-    the env file, so this looks there too. It reads the file without loading
-    it into os.environ: the poller supervisor calls this every cycle, and its
-    child polls must still read the env file fresh themselves. An empty value
-    counts as unset, because compose passes an unset variable as empty.
-    """
-    var = "PATCHBAY_POLL_INTERVAL"
-    raw = (os.environ.get(var) or "").strip()
-    if not raw:
-        raw = (dotenv_values(os.environ.get("PATCHBAY_ENV", ".env")).get(var)
-               or "").strip()
-    if not raw:
-        return POLL_INTERVAL_DEFAULT, None
-    try:
-        seconds = float(raw)
-        if not 1 <= seconds < float("inf"):
-            raise ValueError(raw)
-    except ValueError:
-        return POLL_INTERVAL_DEFAULT, (
-            f"{var}: {raw!r} is not a number of seconds, 1 or more — using "
-            f"{POLL_INTERVAL_DEFAULT:.0f}")
-    if seconds > POLL_INTERVAL_MAX:
-        return POLL_INTERVAL_MAX, (
-            f"{var}: {raw!r} is over a day — using {POLL_INTERVAL_MAX:.0f}")
-    return seconds, None
+
+def read_poll_interval(env: ChainMap) -> float:
+    """Seconds between polls, for the poller's loop, which can't use
+    load_settings (see `environment`). Raises DeclarationReadError."""
+    stored = stored_settings(env.get("PATCHBAY_DB", "patchbay.db"), timeout=1)
+    return settings_store.effective(stored, env)[0].get(
+        "poll_interval", POLL_INTERVAL_DEFAULT)
 
 
 # Firewall config revisions kept per device when PATCHBAY_CONFIG_KEEP is unset.
@@ -73,8 +65,6 @@ CONFIG_KEEP_DEFAULT = 50
 # cooldown (minutes), and its own newest-n count beside the tiers.
 ALERT_SNAPSHOT_COOLDOWN_DEFAULT = 60
 ALERT_SNAPSHOT_KEEP_DEFAULT = 10
-_TRUE = ("1", "true", "on", "yes")
-_FALSE = ("0", "false", "off", "no")
 
 # Inline help for /ops (issue #20): what each declaration does, its syntax,
 # and one realistic example — the single source of truth for in-product help.
@@ -188,6 +178,18 @@ DECLARATION_HELP = {
         "syntax": "on or off (also true/false, yes/no, 1/0)",
         "example": "on",
     },
+    "PATCHBAY_ROUTED_ORDER": {
+        "what": "Pins networks to the left of the Routed map, in this order. "
+                "The rest keep the order patchbay works out.",
+        "syntax": "VLAN id or network name, comma-separated",
+        "example": "mgmt,20,servers",
+    },
+    "PATCHBAY_POLL_INTERVAL": {
+        "what": "How long the poller waits between polls. /healthz reports "
+                "the poller stale after three intervals.",
+        "syntax": f"seconds, 1 to {settings_store.POLL_INTERVAL_MAX}, default 300",
+        "example": "600",
+    },
 }
 
 # Help for PATCHBAY_SNAPSHOT_KEEP, kept as its own constant beside the tier
@@ -205,30 +207,21 @@ SNAPSHOT_KEEP_HELP = {
 DECLARATION_HELP["PATCHBAY_SNAPSHOT_KEEP"] = SNAPSHOT_KEEP_HELP
 
 
-class DeclarationReadError(Exception):
-    """The DB exists but its declarations couldn't be read (locked, corrupt).
-    Distinct from 'no declarations' so callers that prune on absence can
-    refuse to act on a false empty — an undeclared link gets deleted."""
-
-
-def _db_declarations(db_path: str) -> dict[str, str]:
-    """UI-stored declaration strings. {} genuinely means none stored; a read
-    failure (locked/corrupt DB) raises rather than masquerading as empty."""
-    if not os.path.exists(db_path):
-        return {}
-    import sqlite3
-
+def stored_settings(db_path: str, timeout: float = 10) -> settings_store.Stored:
+    """The database's settings. An absent database has none; one that
+    can't be read (locked, corrupt) raises rather than pass for empty."""
     try:
-        conn = sqlite3.connect(db_path, timeout=10)
+        os.stat(db_path)
+    except FileNotFoundError:
+        return settings_store.Stored()
+    except OSError as e:
+        raise DeclarationReadError(str(e)) from e
+    try:
+        conn = sqlite3.connect(db_path, timeout=timeout)
         try:
-            names = {r[1] for r in conn.execute("PRAGMA table_info(app_state)")}
-            if "key" not in names:
-                return {}  # table not created yet — legitimately empty
-            rows = conn.execute(
-                "SELECT key, value FROM app_state WHERE key LIKE 'cfg:%'").fetchall()
+            return settings_store.read(conn)
         finally:
             conn.close()
-        return {k[4:]: v for k, v in rows}
     except sqlite3.Error as e:
         raise DeclarationReadError(str(e)) from e
 
@@ -353,17 +346,17 @@ class Settings:
     # declarations (an undeclared link gets *deleted*), so poll prints these
     # and /ops shows them.
     parse_warnings: tuple[str, ...]
-    # Where each declaration came from: 'env' (read-only in the UI), 'db'
-    # (editable on /ops), or absent when unset everywhere.
+    # 'db' for each variable in DECLARATION_VARS whose setting is set;
+    # absent when patchbay uses the default.
     declaration_sources: dict[str, str]
-    # False when DB-stored declarations couldn't be read (locked/corrupt): the
-    # env-only view is still usable for rendering, but the poll must NOT prune
-    # undeclared links on it — a false empty would delete real cabling.
+    # False when the stored settings couldn't be read (locked/corrupt). Every
+    # declaration below is then missing, not removed: no poll may run on it,
+    # because a false empty would delete real cabling.
     declarations_readable: bool
     # Break-glass snapshots: output directory (default: snapshots/ beside the
-    # DB) and the retention tiers (retention.py). None means the spec didn't
-    # parse: nothing is pruned until it does, because a typo in a retention
-    # setting must not delete history.
+    # DB) and the retention tiers (retention.py). None means the stored spec
+    # couldn't be read: nothing is pruned until it can, because the default
+    # in its place could delete history it keeps.
     snapshot_dir: str
     snapshot_keep: KeepSpec | None
     # Optional second destination the finished snapshot is copied to — a
@@ -404,14 +397,6 @@ class Settings:
     mcp_config_diffs: bool = False
 
     @property
-    def snapshot_keep_unknown(self) -> bool:
-        """True when pruning is off because a spec stored on /ops couldn't
-        be read, not because the spec is bad: the two need different fixes,
-        so the pages that say "pruning off" must tell them apart."""
-        return (not self.declarations_readable
-                and self.declaration_sources.get("PATCHBAY_SNAPSHOT_KEEP") != "env")
-
-    @property
     def wan_name(self) -> str:
         """The first provider — the whole answer for a single-WAN site."""
         return self.wan_names[0] if self.wan_names else "internet"
@@ -421,51 +406,92 @@ class Settings:
         return self.wan_ports[0] if self.wan_ports else None
 
 
-def _parse_vlan_terms(text: str) -> set[int] | None:
-    """VLAN ids from "1+24+73" or ranges like "10-20" (1-4094). None when
-    any term is not one, so a typo can't turn into an empty or partial set."""
-    vids: set[int] = set()
-    for term in text.split("+"):
-        m = re.fullmatch(r"(\d+)(?:-(\d+))?", term.strip())
-        if not m:
-            return None
-        lo, hi = int(m.group(1)), int(m.group(2) or m.group(1))
-        if not 1 <= lo <= hi <= 4094:
-            return None
-        vids.update(range(lo, hi + 1))
-    return vids
+def _declared(doc: dict[str, Any]) -> dict[str, Any]:
+    """The fields of Settings that come from the database, in the shapes
+    collectors and the normalizer read."""
+    def port(text: str) -> tuple[str, str]:
+        device, _, iface = text.partition(":")
+        return device, iface
+
+    rows = {name: doc.get(name, []) for name in (
+        "aliases", "cables", "unmanaged_switches", "components", "vlan_filters",
+        "capacities", "patch_panels", "internet", "routed_order")}
+    landed = [e for e in rows["internet"] if "port" in e]
+    # a provider needs somewhere to land; with no ports declared the cloud
+    # hangs off the firewall, and only one of them can
+    providers = list(dict.fromkeys(
+        e["provider"] for e in landed or rows["internet"][:1])) or ["internet"]
+    return dict(
+        aliases={e["name"]: e["device"] for e in rows["aliases"]},
+        unmanaged=[(e.get("name"), *port(e["port"])) for e in rows["unmanaged_switches"]],
+        # the far side may be just a name: a host whose own port is
+        # unknowable or uninteresting
+        links=[(*port(e["from"]), *(port(e["to"]) if ":" in e["to"] else (e["to"], "?")))
+               for e in rows["cables"]],
+        related=[(e["component"], e["part_of"]) for e in rows["components"]],
+        routed_order=tuple(e["network"] for e in rows["routed_order"]),
+        vlan_filters={port(e["port"]): {v for t in e["vlans"]
+                                        for v in settings_store.vlan_range(t) or ()}
+                      for e in rows["vlan_filters"]},
+        capacities={port(e["port"]): settings_store.capacity_bps(e["capacity"])
+                    for e in rows["capacities"]},
+        panels=[(e["name"], e["size"], e["pattern"]) for e in rows["patch_panels"]],
+        wan_names=tuple(providers),
+        wan_ports=tuple(port(e["port"]) for e in landed),
+        wan_pairing=tuple(providers.index(e["provider"]) for e in landed),
+        snapshot_at=doc.get("snapshot_at"),
+        snapshot_keep=parse_keep_spec(doc.get("snapshot_keep", DEFAULT_SPEC)),
+        config_keep=doc.get("config_keep", CONFIG_KEEP_DEFAULT),
+        alert_snapshot=doc.get("alert_snapshot", False),
+        alert_snapshot_cooldown=doc.get("alert_snapshot_cooldown",
+                                        ALERT_SNAPSHOT_COOLDOWN_DEFAULT),
+        alert_snapshot_keep=doc.get("alert_snapshot_keep", ALERT_SNAPSHOT_KEEP_DEFAULT),
+        librenms_discards=doc.get("librenms_discards", False),
+        poll_interval=float(doc.get("poll_interval", POLL_INTERVAL_DEFAULT)),
+    )
+
+
+UNREADABLE = ("could not read the settings from the database (locked or "
+              "corrupt), so none of them apply, and no poll runs until it can")
 
 
 def load_settings(*, read_db: bool = True) -> Settings:
-    """Settings from the environment (the env file fills what is unset)
-    plus the declarations stored on /ops.
+    """Settings from the environment (the env file fills what is unset) and
+    from the database.
 
     read_db=False skips the database: for callers that use only env-only
     fields, like the auth gate on every request (#109), which must not wait
     on SQLite. Such a Settings has no stored declarations and says they are
-    unreadable, so it can never drive a pruning poll."""
-    load_dotenv(os.environ.get("PATCHBAY_ENV", ".env"))
-    _env = os.environ.get
-    declarations_readable = True
-    stored: dict[str, str] = {}
+    unreadable, so it can never drive a poll."""
+    environ = environment()
+    for var, value in environ.maps[1].items():
+        if var not in settings_store.VARS:   # third-party collectors read os.environ
+            os.environ.setdefault(var, value)
+    env = environ.get
+    # malformed entries are skipped, never fatal — but recorded, because a
+    # silently dropped value can matter
+    warnings: list[str] = []
+    doc: dict[str, Any] = {}
+    readable = False
     if read_db:
         try:
-            stored = _db_declarations(_env("PATCHBAY_DB", "patchbay.db"))
+            doc, notes = settings_store.effective(
+                stored_settings(env("PATCHBAY_DB", "patchbay.db")), environ)
+            readable = True
+            warnings += notes
         except DeclarationReadError:
-            declarations_readable = False
-    else:
-        declarations_readable = False
-    declaration_sources: dict[str, str] = {}
-
-    def env(var: str, default: str | None = None) -> str | None:
-        v = _env(var)
-        if var in DECLARATION_VARS:
-            if v is not None:
-                declaration_sources[var] = "env"
-            elif var in stored:
-                declaration_sources[var] = "db"
-                v = stored[var]
-        return v if v is not None else default
+            warnings.append(UNREADABLE)
+    declared = _declared(doc)
+    if not readable:
+        # the stored value may keep more than the default does, so prune and
+        # trim nothing until it can be read
+        declared |= dict(snapshot_keep=None, config_keep=None, alert_snapshot_keep=None)
+    unplaced = dict.fromkeys(e["provider"] for e in doc.get("internet", [])
+                             if e["provider"] not in declared["wan_names"])
+    if unplaced:
+        warnings.append(f"PATCHBAY_WAN_NAME: {', '.join(unplaced)} has no "
+                        "matching PATCHBAY_WAN_PORT entry and is not shown — name one "
+                        "port per provider")
 
     def parse_verify(raw: str) -> bool | str:
         if raw in ("1", "true", "yes"):
@@ -475,197 +501,12 @@ def load_settings(*, read_db: bool = True) -> Settings:
         return raw  # CA bundle path (e.g. the homelab CA)
 
     tls_verify = parse_verify(env("PATCHBAY_TLS_VERIFY", "1"))
-    # malformed entries are skipped, never fatal — but recorded, because a
-    # silently dropped declaration can *delete* data (an undeclared link is
-    # pruned on the next poll)
-    warnings: list[str] = []
-
-    def warn(var: str, spec: str) -> None:
-        warnings.append(f"{var}: skipped malformed entry {spec.strip()!r}")
-
-    if not declarations_readable and read_db:
-        warnings.append("could not read stored declarations from the database "
-                        "(locked or corrupt) — using env-file declarations only; "
-                        "the poll will not prune links this cycle")
-
-    aliases = {}
-    for pair in (env("PATCHBAY_ALIASES") or "").split(","):
-        if "=" in pair:
-            alias, canonical = pair.split("=", 1)
-            alias, canonical = alias.strip(), canonical.strip()
-            if not alias or not canonical or alias == canonical:
-                # an identity alias would hand a device's data to itself and
-                # drop it on the next normalize
-                warn("PATCHBAY_ALIASES", pair)
-                continue
-            aliases[alias] = canonical
-        elif pair.strip():
-            warn("PATCHBAY_ALIASES", pair)
-    unmanaged = []
-    for spec in (env("PATCHBAY_UNMANAGED") or "").split(","):
-        spec = spec.strip()
-        if not spec:
-            continue
-        label, _, port = spec.partition("=")
-        if port:
-            # "k8s-switch=core1:1/0/12" form
-            if ":" in port:
-                dev, iface = port.split(":", 1)
-                unmanaged.append((label.strip(), dev.strip(), iface.strip()))
-            else:
-                warn("PATCHBAY_UNMANAGED", spec)
-        elif ":" in label:
-            # legacy "dev:iface" form
-            dev, iface = label.split(":", 1)
-            unmanaged.append((None, dev.strip(), iface.strip()))
-        else:
-            warn("PATCHBAY_UNMANAGED", spec)
-    links = []
-    for spec in (env("PATCHBAY_LINKS") or "").split(","):
-        a, _, b = spec.partition("=")
-        if b and ":" in a:
-            ad, ai = a.strip().split(":", 1)
-            # far side may be just a name — a host whose own port is
-            # unknowable or uninteresting ("edge1:e1/1/24=basement-tv")
-            bd, bi = (b.strip().split(":", 1) if ":" in b else (b.strip(), "?"))
-            links.append((ad, ai, bd, bi))
-        elif spec.strip():
-            warn("PATCHBAY_LINKS", spec)
-    related = []
-    for spec in (env("PATCHBAY_RELATED") or "").split(","):
-        if "=" in spec:
-            comp, owner = spec.split("=", 1)
-            related.append((comp.strip(), owner.strip()))
-        elif spec.strip():
-            warn("PATCHBAY_RELATED", spec)
-    routed_order = tuple(
-        x.strip() for x in (env("PATCHBAY_ROUTED_ORDER") or "").split(",")
-        if x.strip())
-    vlan_filters = {}
-    for spec in (env("PATCHBAY_VLAN_FILTER") or "").split(","):
-        port, _, vids = spec.partition("=")
-        if vids and ":" in port:  # the colon must be in the port half
-            dev, iface = port.strip().split(":", 1)
-            vids_set = _parse_vlan_terms(vids)
-            if vids_set is None:  # a bad term would block VLANs it didn't mean to
-                warn("PATCHBAY_VLAN_FILTER", spec)
-                continue
-            vlan_filters[(dev.strip(), iface.strip())] = vids_set
-        elif spec.strip():
-            warn("PATCHBAY_VLAN_FILTER", spec)
-    capacities = {}
-    for spec in (env("PATCHBAY_CAPACITY") or "").split(","):
-        port, _, cap = spec.partition("=")
-        m = re.fullmatch(r"(\d+(?:\.\d+)?)([GgMm])", cap.strip())
-        if m and ":" in port:
-            dev, iface = port.strip().split(":", 1)
-            capacities[(dev, iface)] = int(
-                float(m.group(1)) * (1e9 if m.group(2) in "Gg" else 1e6))
-        elif spec.strip():
-            warn("PATCHBAY_CAPACITY", spec)
-    wan_names = tuple(
-        n.strip() for n in (env("PATCHBAY_WAN_NAME", "internet") or "").split(",")
-        if n.strip()) or ("internet",)
-    wan_ports: list[tuple[str, str]] = []
-    for spec in (env("PATCHBAY_WAN_PORT") or "").split(","):
-        if ":" in spec:
-            dev, iface = spec.split(":", 1)
-            wan_ports.append((dev.strip(), iface.strip()))
-        elif spec.strip():
-            warn("PATCHBAY_WAN_PORT", spec)
-    # a provider needs somewhere to land; with no ports declared the cloud
-    # hangs off the firewall, and only one of them can
-    usable = wan_names[:max(len(wan_ports), 1)]
-    if len(wan_names) > len(usable):
-        warnings.append(
-            f"PATCHBAY_WAN_NAME: {', '.join(wan_names[len(usable):])} has no "
-            f"matching PATCHBAY_WAN_PORT entry and is not shown — name one "
-            f"port per provider")
-    # extra ports past the last named provider are redundant links to it
-    wan_pairing = tuple(min(i, len(usable) - 1) for i in range(len(wan_ports)))
-
-    panels = []
-    # split only at commas that start a new name:size= entry — the regex
-    # itself may contain commas (e.g. \d{1,2}); names may contain spaces
-    for spec in re.split(r",(?=[^=,]+:\d+=)", env("PATCHBAY_PANELS") or ""):
-        head, _, pattern = spec.partition("=")
-        if pattern and ":" in head:
-            pname, size = head.rsplit(":", 1)
-            try:
-                re.compile(pattern)
-                panels.append((pname.strip(), int(size), pattern))
-                continue
-            except (re.error, ValueError):
-                pass
-        if spec.strip():
-            warn("PATCHBAY_PANELS", spec)
-
-    snapshot_at = (env("PATCHBAY_SNAPSHOT_AT") or "").strip() or None
-    if snapshot_at and not re.fullmatch(r"(?:[01]?\d|2[0-3]):[0-5]\d", snapshot_at):
-        warnings.append(f"PATCHBAY_SNAPSHOT_AT: {snapshot_at!r} is not HH:MM — "
-                        "the daily snapshot is off until it is")
-        snapshot_at = None
-    raw_spec = (env("PATCHBAY_SNAPSHOT_KEEP") or "").strip() or DEFAULT_SPEC
-    snapshot_keep: KeepSpec | None
-    try:
-        snapshot_keep = parse_keep_spec(raw_spec)
-    except ValueError as e:
-        warnings.append(f"PATCHBAY_SNAPSHOT_KEEP: {raw_spec!r} is not a tier "
-                        f"spec ({e}) — no snapshot is pruned until it is")
-        snapshot_keep = None
-    if not declarations_readable and _env("PATCHBAY_SNAPSHOT_KEEP") is None:
-        # a spec stored on /ops may be unreadable right now; the default in
-        # its place could prune what the stored one keeps. Skipping one
-        # prune costs nothing, and the unreadable-declarations warning
-        # already says why.
-        snapshot_keep = None
-    config_keep = CONFIG_KEEP_DEFAULT
-    raw_keep = (env("PATCHBAY_CONFIG_KEEP") or "").strip()
-    if raw_keep:
-        try:
-            config_keep = int(raw_keep)
-            if config_keep < 0:
-                raise ValueError(raw_keep)
-        except ValueError:
-            config_keep = CONFIG_KEEP_DEFAULT
-            warnings.append(f"PATCHBAY_CONFIG_KEEP: {raw_keep!r} is not a "
-                            "whole number of 0 or more — using "
-                            f"{CONFIG_KEEP_DEFAULT}")
-    if not declarations_readable and _env("PATCHBAY_CONFIG_KEEP") is None:
-        # same reasoning as snapshot_keep: the stored value may keep more
-        # than the default, so trim nothing until it can be read
-        config_keep = None
-    raw_flag = (env("PATCHBAY_ALERT_SNAPSHOT") or "").strip().lower()
-    alert_snapshot = raw_flag in _TRUE
-    if raw_flag and raw_flag not in _TRUE + _FALSE:
-        warnings.append(f"PATCHBAY_ALERT_SNAPSHOT: {raw_flag!r} is not on or off "
-                        "— alert snapshots are off")
-
-    raw_discards = (env("PATCHBAY_LIBRENMS_DISCARDS") or "").strip().lower()
-    librenms_discards = raw_discards in _TRUE
-    if raw_discards and raw_discards not in _TRUE + _FALSE:
-        warnings.append(f"PATCHBAY_LIBRENMS_DISCARDS: {raw_discards!r} is not on "
-                        "or off — discard collection is off")
 
     raw_diffs = (env("PATCHBAY_MCP_CONFIG_DIFFS") or "").strip().lower()
-    mcp_config_diffs = raw_diffs in _TRUE
-    if raw_diffs and raw_diffs not in _TRUE + _FALSE:
+    mcp_config_diffs = raw_diffs in settings_store.TRUE
+    if raw_diffs and raw_diffs not in settings_store.TRUE + settings_store.FALSE:
         warnings.append(f"PATCHBAY_MCP_CONFIG_DIFFS: {raw_diffs!r} is not on "
                         "or off — config_diff stays off")
-
-    def whole(var: str, default: int) -> int:
-        raw = (env(var) or "").strip()
-        if not raw:
-            return default
-        try:
-            n = int(raw)
-            if n < 0:
-                raise ValueError(raw)
-            return n
-        except ValueError:
-            warnings.append(f"{var}: {raw!r} is not a whole number of 0 or "
-                            f"more — using {default}")
-            return default
 
     # Host allowlist entries are names, but a URL is an easy thing to paste:
     # read "https://name:port/path" as "name:port" and say so, rather than
@@ -678,7 +519,8 @@ def load_settings(*, read_db: bool = True) -> Settings:
         entry = raw.strip().lower()
         name = entry.split("://", 1)[-1].split("/", 1)[0].rpartition("@")[2]
         if not name.lstrip("[").split(":", 1)[0]:
-            warn("PATCHBAY_ALLOWED_HOSTS", raw)
+            warnings.append("PATCHBAY_ALLOWED_HOSTS: skipped malformed entry "
+                            f"{raw.strip()!r}")
             continue
         if name != entry:
             warnings.append(f"PATCHBAY_ALLOWED_HOSTS: read {raw.strip()!r} as "
@@ -691,31 +533,10 @@ def load_settings(*, read_db: bool = True) -> Settings:
         warnings.append("PATCHBAY_ALLOWED_HOSTS: no usable entry — only "
                         "localhost and loopback addresses are allowed")
 
-    poll_interval, interval_warning = read_poll_interval()
-    if interval_warning:
-        warnings.append(interval_warning)
-
-    alert_snapshot_cooldown = whole("PATCHBAY_ALERT_SNAPSHOT_COOLDOWN",
-                                    ALERT_SNAPSHOT_COOLDOWN_DEFAULT)
-    alert_snapshot_keep = whole("PATCHBAY_ALERT_SNAPSHOT_KEEP",
-                                ALERT_SNAPSHOT_KEEP_DEFAULT)
-    if not declarations_readable and _env("PATCHBAY_ALERT_SNAPSHOT_KEEP") is None:
-        # as for config_keep: the stored count may keep more than the default
-        alert_snapshot_keep = None
     return Settings(
+        **declared,
         db_path=env("PATCHBAY_DB", "patchbay.db"),
         tls_verify=tls_verify,
-        aliases=aliases,
-        unmanaged=unmanaged,
-        links=links,
-        wan_names=usable,
-        wan_ports=tuple(wan_ports),
-        wan_pairing=wan_pairing,
-        related=related,
-        vlan_filters=vlan_filters,
-        routed_order=routed_order,
-        capacities=capacities,
-        panels=panels,
         librenms_url=env("LIBRENMS_URL"),
         librenms_token=env("LIBRENMS_TOKEN"),
         oxidized_url=env("OXIDIZED_URL"),
@@ -757,21 +578,13 @@ def load_settings(*, read_db: bool = True) -> Settings:
             s.strip().lower() for s in (env("PATCHBAY_OIDC_ALLOWED") or "").split(",")
             if s.strip()),
         parse_warnings=tuple(warnings),
-        declaration_sources=declaration_sources,
-        declarations_readable=declarations_readable,
+        declaration_sources=dict.fromkeys(settings_store.texts(doc), "db"),
+        declarations_readable=readable,
         snapshot_dir=(env("PATCHBAY_SNAPSHOT_DIR")
                       or os.path.join(os.path.dirname(env("PATCHBAY_DB", "patchbay.db"))
                                       or ".", "snapshots")),
-        snapshot_keep=snapshot_keep,
         snapshot_deliver_dir=env("PATCHBAY_SNAPSHOT_DELIVER_DIR") or None,
-        snapshot_at=snapshot_at,
-        config_keep=config_keep,
-        alert_snapshot=alert_snapshot,
-        alert_snapshot_cooldown=alert_snapshot_cooldown,
-        alert_snapshot_keep=alert_snapshot_keep,
-        librenms_discards=librenms_discards,
         allowed_hosts=allowed_hosts,
-        poll_interval=poll_interval,
         mcp_token=(env("PATCHBAY_MCP_TOKEN") or "").strip() or None,
         mcp_config_diffs=mcp_config_diffs,
     )
