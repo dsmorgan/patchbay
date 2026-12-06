@@ -733,6 +733,20 @@ def _hung_behind(conn: sqlite3.Connection, ghost: str) -> set[str]:
         (ghost, ghost, ghost))}
 
 
+def unmanaged_feeds(conn: sqlite3.Connection) -> dict[str, tuple[str, str]]:
+    """Each unmanaged switch's feeding port, (device, interface), read from
+    its fdb-inference link, whose '?' end is the unmanaged switch. Read it
+    here, not from an `unmanaged@dev:port` name: a switch stored under its
+    MAC puts colons on both sides of the port."""
+    return {r["node"]: (r["dev"], r["iface"]) for r in conn.execute(
+        "SELECT "
+        "  CASE WHEN a_interface='?' THEN a_device ELSE b_device END AS node, "
+        "  CASE WHEN a_interface='?' THEN b_device ELSE a_device END AS dev, "
+        "  CASE WHEN a_interface='?' THEN b_interface ELSE a_interface END AS iface "
+        "FROM links WHERE source = 'fdb-inference' "
+        "AND (a_interface = '?') != (b_interface = '?')")}
+
+
 def _retract_uplinks(conn: sqlite3.Connection, dev: str, iface: str,
                      keep: str | None) -> None:
     """Withdraw fdb-uplink rows on one switch port that lead anywhere but
@@ -1314,6 +1328,7 @@ def _expire_stale_evidence(conn: sqlite3.Connection) -> int:
     replaces the evidence anyway."""
     cutoff = db.now() - EVIDENCE_TTL
     quiet = _quiet_devices(conn)
+    feeds = unmanaged_feeds(conn)
     dropped = 0
     for r in conn.execute(
             "SELECT id, a_device, b_device, source, last_seen FROM links "
@@ -1328,7 +1343,7 @@ def _expire_stale_evidence(conn: sqlite3.Connection) -> int:
     for r in conn.execute(
             "SELECT name FROM devices WHERE source = 'inference' "
             "AND COALESCE(last_seen, 0) < ?", (cutoff,)).fetchall():
-        feeder = r["name"].split("@", 1)[-1].split(":", 1)[0]
+        feeder = feeds.get(r["name"], (None, None))[0]
         if feeder in quiet:
             continue
         conn.execute("DELETE FROM devices WHERE name = ?", (r["name"],))

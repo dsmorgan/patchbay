@@ -1241,6 +1241,47 @@ def test_labeled_unmanaged_node_gets_vlans_from_endpoint_ips(clean_env, tmp_path
     assert 24 in node["vlans"]
 
 
+def test_unmanaged_node_behind_a_mac_named_switch_reads_its_port(
+        clean_env, tmp_path, client):
+    # an unnamed controller switch is stored under its MAC, so the inferred
+    # switch's name has colons on both sides of the feeding port; the VLAN
+    # chips and the LED of a host behind it read the port from the link
+    import json
+    db_path = str(tmp_path / "test.db")
+    seed(db_path)
+    c = sqlite3.connect(db_path)
+    c.row_factory = sqlite3.Row
+    feeder, ghost = "02:00:00:00:00:a1", "unmanaged@02:00:00:00:00:a1:p9"
+    fid = pdb.upsert_device(c, name=feeder, source="unifi", role="switch",
+                            status="up")
+    pdb.upsert_interface(c, device_id=fid, name="p9", oper_status="up")
+    pdb.upsert_device(c, name=ghost, source="inference",
+                      role="unmanaged-switch", status="up")
+    pdb.upsert_link(c, a_device=feeder, a_interface="p9", b_device=ghost,
+                    b_interface="?", source="fdb-inference")
+    c.execute("INSERT INTO port_vlans (device, interface, vid, tagged, source) "
+              "VALUES (?, 'p9', 24, 1, 'unifi')", (feeder,))
+    pdb.upsert_endpoint(c, mac="02:00:00:00:08:02", source="fdb", device=ghost,
+                        interface="?", hostname="printer1")
+    # a complete poll that began before the host was seen vouches for it
+    pdb.set_state(c, "last_poll", json.dumps(
+        {"ts": pdb.now(), "started": pdb.now() - 60, "complete": True}))
+    c.commit(); c.close()
+    g = _graph(client, tmp_path)
+    node = next(n for n in g["nodes"] if n["name"] == ghost)
+    assert 24 in node["vlans"]
+    host = next(n for n in g["nodes"] if n["name"] == "printer1")
+    assert host["status"] == "up"
+    # the feeding port goes down: the host goes by that port, not by the
+    # unmanaged switch's own row, which still reads up
+    c = sqlite3.connect(db_path)
+    c.execute("UPDATE interfaces SET oper_status = 'down' WHERE name = 'p9'")
+    c.commit(); c.close()
+    host = next(n for n in _graph(client, tmp_path)["nodes"]
+                if n["name"] == "printer1")
+    assert host["status"] == "unknown"
+
+
 # --- /configs: patchbay-held firewall history (#23) --------------------------
 
 def _seed_fw_history(db_path):
