@@ -671,7 +671,7 @@ def attention_items(conn: sqlite3.Connection, settings, *,
             })
 
     now = db.now() if now is None else now
-    items += _device_down(conn, settings, now, checked)
+    items += _device_down(conn, settings, now, checked, fresh)
     items += _link_down(conn, settings, checked)
     items += _gateway_degraded(conn, settings, now, checked)
     items += _config_changed(conn, settings, now)
@@ -730,18 +730,26 @@ def _apply_rule_settings(conn, items: list[dict]) -> list[dict]:
     return out
 
 
-def _device_down(conn, settings, now: float, checked: list[str]) -> list[dict]:
+def _device_down(conn, settings, now: float, checked: list[str],
+                 fresh: dict[str, SourceFreshness] | None = None) -> list[dict]:
     """device-down: a device in a watched role reports a down state or has
     not been reported for DEVICE_STALE_S, the same definition the rail's
     totals and the alert engine's inhibition use. The all-clear claims it
     (#118) once the Overview lists device items, and only when a device in
-    a watched role exists to have been checked."""
+    a watched role exists to have been checked.
+
+    A device not reported because its own source is stale (`fresh`, the
+    stale-source rule's answer) names that source in `stale_source` (#202):
+    the outage is the source's, and the alert engine holds the item while
+    the stale-source item carries it. A device whose source reports it down
+    is never held."""
+    fresh = fresh or {}
     roles = _roles(rule_params(conn, "device-down",
                                {"roles": DEVICE_DOWN_ROLES})["roles"])
     cutoff = now - DEVICE_STALE_S
     out = []
     watched = 0
-    for r in conn.execute("SELECT name, role, status, last_seen FROM devices "
+    for r in conn.execute("SELECT name, role, status, source, last_seen FROM devices "
                           "ORDER BY name"):
         if (r["role"] or "").lower() not in roles:
             continue
@@ -751,20 +759,27 @@ def _device_down(conn, settings, now: float, checked: list[str]) -> list[dict]:
         # in DOWN_STATES, so the engine still inhibits its cables.
         if status == "disabled":
             continue
+        stale_source = None
         if (r["last_seen"] or 0) < cutoff:
             what = (f"has not been reported for "
                     f"{human_age((now - (r['last_seen'] or 0)) / 60)}"
                     if r["last_seen"] else "has never been reported")
+            f = fresh.get(r["source"])
+            if f is not None and f.stale:
+                stale_source = r["source"]
         elif status in DOWN_STATES:
             what = f"is {status}"
         else:
             continue
-        out.append({
+        item = {
             "rule": "device-down", "key": f"device:{r['name']}",
             "category": "device", "severity": "crit",
             "text": f"{r['role']} {r['name']} {what}",
             "href": f"/device/{quote(r['name'], safe='')}", "devices": [r["name"]],
-        })
+        }
+        if stale_source:
+            item["stale_source"] = stale_source
+        out.append(item)
     if watched:
         checked.append("every watched device reporting")
     return out
