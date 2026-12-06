@@ -311,13 +311,12 @@ def _rail(net, monkeypatch):
     builds no attention list, with every route to the engine and the
     attention rules made to fail for that request: the number is the
     badge's own read, and nothing can have polled to produce it."""
-    import patchbay.web as web
-    from patchbay import attention
+    from patchbay import alert_view, attention
 
     def boom(*a, **k):
         raise AssertionError("the badge ran the engine")
     with monkeypatch.context() as m:
-        for mod in (alerting, attention, web):
+        for mod in (alerting, attention, alert_view):
             m.setattr(mod, "attention_items", boom)
         for name in ("evaluate", "run"):
             m.setattr(alerting, name, boom)
