@@ -460,11 +460,15 @@ class OpnsenseCollector:
         if arp is not None:
             db.save_raw(conn, source=NAME, endpoint="get_arp", payload=arp)
             rows = arp if isinstance(arp, list) else arp.get("rows", [])
+            seen = []
             for e in rows:
                 mac = (e.get("mac") or "").lower()
                 if mac and mac != "(incomplete)":
                     db.upsert_endpoint(conn, mac=mac, source=NAME,
                                        ip=e.get("ip"), hostname=(e.get("hostname") or None))
+                    seen.append((mac, e.get("ip")))
+            # every address per MAC, not only the endpoint row's one (#198)
+            db.save_sightings(conn, source=NAME, kind="arp", rows=seen)
 
         # the routing table proves reachability that addresses can't: a
         # delegated IPv6 prefix (or any downstream network) is routed via
@@ -503,6 +507,8 @@ class OpnsenseCollector:
                 if mac:
                     db.upsert_endpoint(conn, mac=mac, source=NAME,
                                        ip=l.get("address"), hostname=(l.get("hostname") or None))
+            db.save_sightings(conn, source=NAME, kind="lease",
+                              rows=[(l.get("mac"), l.get("address")) for l in all_rows])
 
         # firewall config history (#23): the raw XML is redacted and
         # noise-stripped by save_config_revision before storage; the raw

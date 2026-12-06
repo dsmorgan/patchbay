@@ -425,6 +425,58 @@ def _addr_of(value: str | None):
         return None
 
 
+# how far apart two sightings of one address can be and still count as the
+# same poll's word on it (#198): the stale-source threshold, so a source
+# that missed a poll is still current while a previous holder's sighting,
+# kept for days, is not
+SIGHTING_CURRENT_S = STALE_MIN * 60
+
+
+def address_holders(conn: sqlite3.Connection) -> dict[str, dict]:
+    """Who holds each observed address, as drift judges it: ip -> {mac,
+    hostname, last_seen, device, interface, source}.
+
+    The candidates for an address are its address_sightings plus every
+    endpoint row at it (rows a source wrote without sightings: another
+    collector's, or older than the upgrade). Only current candidates
+    count, those within SIGHTING_CURRENT_S of the newest (#185: an older
+    one is a previous holder, whatever its kind). Among those the kind
+    decides (#198), in db.SIGHTING_KINDS order, then a bare endpoint row;
+    then the newest, then one whose MAC has a hostname. So a bridge's MAC
+    that ARP or the wireless controller places at the addresses behind it
+    loses each to that address's lease, and still holds the address of
+    its own lease. The hostname and placement are the MAC's endpoint row's,
+    as before."""
+    ranks = {k: i for i, k in enumerate(db.SIGHTING_KINDS)}
+    bare = len(ranks)
+    eps = {r["mac"]: r for r in conn.execute("SELECT * FROM endpoints")}
+    cands: dict[str, list[tuple]] = {}
+    for r in conn.execute("SELECT * FROM address_sightings"):
+        cands.setdefault(r["ip"], []).append(
+            (ranks.get(r["kind"], bare), r["last_seen"] or 0, r["mac"], r["source"], 0))
+    for r in eps.values():
+        if r["ip"]:
+            cands.setdefault(r["ip"], []).append(
+                (bare, r["last_seen"] or 0, r["mac"], r["source"], r["id"]))
+
+    def order(c: tuple) -> tuple:
+        rank, seen, mac, _, eid = c
+        e = eps.get(mac)
+        return (rank, -seen, not (e is not None and e["hostname"]), eid, mac)
+
+    out: dict[str, dict] = {}
+    for ip, cs in cands.items():
+        newest = max(c[1] for c in cs)
+        _, seen, mac, source, _ = min(
+            (c for c in cs if c[1] >= newest - SIGHTING_CURRENT_S), key=order)
+        e = eps.get(mac)
+        out[ip] = {"mac": mac, "last_seen": seen, "source": source,
+                   "hostname": e["hostname"] if e is not None else None,
+                   "device": e["device"] if e is not None else None,
+                   "interface": e["interface"] if e is not None else None}
+    return out
+
+
 def drift_report(conn: sqlite3.Connection, settings) -> dict:
     """Shared by /drift and the IPAM check, so "is IPAM in sync?" is one
     query. /drift renders this dict unchanged (plus its own `ages`); the
@@ -450,14 +502,7 @@ def drift_report(conn: sqlite3.Connection, settings) -> dict:
         return best[1] if best else None
 
     ipam = {r["ip"]: r for r in conn.execute("SELECT * FROM ipam_addresses")}
-    # the newest sighting per IP (#185): an endpoint row lives for days
-    # after its MAC leaves the address, so an older row is a previous
-    # holder. A hostname breaks a tie only.
-    observed: dict[str, sqlite3.Row] = {}
-    for r in conn.execute(
-            "SELECT * FROM endpoints WHERE ip IS NOT NULL ORDER BY "
-            "last_seen DESC, COALESCE(hostname, '') = '', id"):
-        observed.setdefault(r["ip"], r)
+    observed = address_holders(conn)
     # addresses an up device holds itself (#185): its management address
     # and its interfaces'. A firewall never sees its own addresses in ARP,
     # so without these a documented gateway address always reads unseen.

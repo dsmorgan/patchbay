@@ -337,6 +337,7 @@ class PfsenseCollector:
 
         # DHCP static mappings as endpoints (hostname + IP + MAC)
         n_endpoints = 0
+        statics = []
         for srv in (dhcp_servers if isinstance(dhcp_servers, list) else []):
             for sm in (srv.get("staticmap") or []):
                 mac = (sm.get("mac") or "").lower()
@@ -346,7 +347,9 @@ class PfsenseCollector:
                         ip=sm.get("ipaddr") or None,
                         hostname=sm.get("hostname") or None,
                     )
+                    statics.append((mac, sm.get("ipaddr")))
                     n_endpoints += 1
+        db.save_sightings(conn, source=NAME, kind="static", rows=statics)
 
         parts = [f"{n_ifaces} interfaces", "gateways"]
         if n_endpoints:

@@ -1655,6 +1655,10 @@ def normalize(conn: sqlite3.Connection, seed_aliases: dict[str, str] | None = No
     # ones are re-upserted every poll by whichever source still sees them
     conn.execute("DELETE FROM endpoints WHERE COALESCE(last_seen, 0) < ?",
                  (db.now() - ENDPOINT_TTL,))
+    # ...and so do address sightings (#198), on the same clock: each source
+    # refreshes the ones it still sees and drops a MAC's old addresses
+    conn.execute("DELETE FROM address_sightings WHERE last_seen < ?",
+                 (db.now() - ENDPOINT_TTL,))
     # Interfaces are keyed by device *id*, so retiring a device (a deleted VM,
     # a merged duplicate) leaves its ports behind with nothing to join to.
     # They are invisible on every page and harmless until something counts
