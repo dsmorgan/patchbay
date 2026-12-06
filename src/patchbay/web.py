@@ -1222,7 +1222,10 @@ def build_topology_graph(conn: sqlite3.Connection, settings) -> dict:
                                      "live": False, "seen": None})
         if dev in switch_names:
             h["direct"] = True  # vs. only reachable via an unmanaged switch
-        return h["ports"].setdefault((dev, iface), {"blab": "", "ips": []})
+        # who reported the cable: a MAC table, unless the operator
+        # declared it (the declared pass below upgrades it)
+        return h["ports"].setdefault((dev, iface), {"blab": "", "ips": [],
+                                                    "source": "fdb-host"})
 
     # a wired host stays placed for ENDPOINT_TTL, but its LED is up only
     # while some evidence is current: a placement its source still sees
@@ -1276,6 +1279,7 @@ def build_topology_graph(conn: sqlite3.Connection, settings) -> dict:
                 if short in dev_names:
                     continue
                 port = host_port(short, dv, di)
+                port["source"] = "declared"
                 if hi and hi != "?":
                     port["blab"] = hi
                 if dv in live_devs and port_oper.get((dv, di)) == "up":
@@ -1308,7 +1312,7 @@ def build_topology_graph(conn: sqlite3.Connection, settings) -> dict:
         for (hdev, hiface), p in sorted(h["ports"].items()):
             raw_edges.append({"a_device": hdev, "a_interface": hiface,
                               "b_device": short, "b_interface": p["blab"],
-                              "source": "fdb-host",
+                              "source": p["source"], "host": True,
                               "vlans": sorted(port_vlans[(hdev, hiface)]) or None})
 
     # declared component pairs (BMC <-> server) become dotted oob edges;
@@ -1356,8 +1360,10 @@ def build_topology_graph(conn: sqlite3.Connection, settings) -> dict:
             "alab": lab(e["a_device"], e["a_interface"]),
             "blab": lab(e["b_device"], e["b_interface"]),
             "amode": port_mode(a_key), "bmode": port_mode(b_key),
+            # the first class is the reporter (the legend's color); a
+            # wired host's edge, by MAC table or declared, also reads host
             "cls": e["source"].replace("-", "") + (f" {slowtier}" if slowtier else "")
-                   + (" monitor" if mon else ""),
+                   + (" monitor" if mon else "") + (" host" if e.get("host") else ""),
             "sw": sw, "speed": slabel, "util": util, "putil": putil,
             "vlans": evlans,
             "note": f"port mirror · {mon}" if mon else None,
