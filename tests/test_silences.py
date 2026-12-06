@@ -465,11 +465,7 @@ def test_a_stored_expect_is_deleted_and_imported_silences_stay(clean_env, tmp_pa
     c.close()
 
 
-def test_a_locked_database_defers_the_stored_expect_delete(clean_env, tmp_path):
-    dbp = str(tmp_path / "x.db")
-    with pdb.connect(dbp) as c:
-        pdb.init(c)
-        c.execute("INSERT INTO app_state (key, value) VALUES ('cfg:PATCHBAY_EXPECT', 'hyp1')")
+def _init_under_a_lock(dbp):
     holder = sqlite3.connect(dbp)
     holder.execute("BEGIN IMMEDIATE")
     try:
@@ -480,6 +476,23 @@ def test_a_locked_database_defers_the_stored_expect_delete(clean_env, tmp_path):
     finally:
         holder.rollback()
         holder.close()
+
+
+def test_without_a_stored_expect_init_takes_no_write_lock(clean_env, tmp_path, caplog):
+    dbp = str(tmp_path / "x.db")
+    with pdb.connect(dbp) as c:
+        pdb.init(c)
+    _init_under_a_lock(dbp)
+    assert "PATCHBAY_EXPECT" not in caplog.text
+
+
+def test_a_locked_database_defers_the_stored_expect_delete(clean_env, tmp_path, caplog):
+    dbp = str(tmp_path / "x.db")
+    with pdb.connect(dbp) as c:
+        pdb.init(c)
+        c.execute("INSERT INTO app_state (key, value) VALUES ('cfg:PATCHBAY_EXPECT', 'hyp1')")
+    _init_under_a_lock(dbp)
+    assert "stored PATCHBAY_EXPECT not yet deleted" in caplog.text
     with pdb.connect(dbp) as c:
         assert c.execute("SELECT COUNT(*) FROM app_state "
                          "WHERE key = 'cfg:PATCHBAY_EXPECT'").fetchone()[0] == 1
