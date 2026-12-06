@@ -679,7 +679,7 @@ import them from [a settings file](#the-settings-file).
 | On **Settings** | Meaning |
 |---|---|
 | Cables | A cable from a port to another device's port. If you don't know the port at the far end, leave it empty. If you delete the entry, the cable leaves the maps with the next poll |
-| Same device, different name | Maps a chassis serial or a full DNS name that some source uses onto the device's own name. The routed view fuses hostnames through these too: if an IPAM or ARP name such as `nas1ten24` is another name for `nas1`, it becomes another leg of nas1 instead of a host of its own |
+| Same device, different name | Maps a chassis serial or a full DNS name that some source uses onto the device's own name. The routed view fuses hostnames through these too: if an IPAM or ARP name such as `nas1ten24` is another name for `nas1`, it becomes another leg of nas1 instead of a host of its own. It doesn't merge two devices that your sources both report |
 | Unmanaged switches | Ports you know lead to an unmanaged switch, which patchbay shows even when too few MACs are live to infer one. A name labels the switch |
 | Management controllers | A BMC, CIMC, or iDRAC, and the server it manages |
 | Internet connections | Your providers, and the port where each line arrives. See [More than one internet connection](#more-than-one-internet-connection) |
@@ -693,8 +693,8 @@ device's name resolves the way discovered names do: through the names in **Same
 device, different name** and the merge aliases, then by its canonical name, so
 `core1.example.internal` and `Core1` both reach `core1`. A name that matches no
 device stays as written. Two trunk entries whose names resolve to one port pass the
-VLANs of both. **Internet connections** and **Lines slower than their port** need
-the device's own name, and the page says so when an entry uses another one.
+VLANs of both. The other settings need the device's own name, and the page says so
+when an entry uses another one.
 
 When you delete an entry from **Same device, different name**, the next poll removes
 its alias, and the old name stops resolving to the device. An entry that was removed

@@ -108,7 +108,7 @@ def _network(v: Any) -> str:   # a VLAN id may be written as a number
 def vlan_range(term: int | str) -> range | None:
     """The VLAN ids of one term, `24` or `"10-20"`. None when it isn't one,
     so a typo can't turn into an empty or partial filter."""
-    m = re.fullmatch(r"(\d+)(?:-(\d+))?", str(term).strip())
+    m = re.fullmatch(r"(\d{1,9})(?:-(\d{1,9}))?", str(term).strip())
     if not m:
         return None
     lo, hi = int(m.group(1)), int(m.group(2) or m.group(1))
@@ -716,17 +716,22 @@ def _record(conn: sqlite3.Connection, who: str, rows: Iterable[tuple[str, Any, A
 
 def _lines(old: Mapping[str, Any], new: Mapping[str, Any],
            changes: list[Change]) -> list[tuple[str, Any, Any]]:
-    """History's lines for a change. Moving a cable to another port gives its
-    entry another key, so `diff` sees one added and one removed. If that is
-    all that happened to the list, it is one entry that changed."""
+    """History's lines for a change. `diff` pairs entries by key, which says
+    too much when one entry changed its key, as a cable does that moves to
+    another port, or when one of two entries with the same key is deleted. So
+    if a single entry accounts for the whole difference, that is the line."""
     out = []
     for name in dict.fromkeys(c.setting for c in changes):
         lines = [(name, c.old, c.new) for c in changes if c.setting == name]
         if isinstance(SETTINGS[name], Rows):
             a, b = old.get(name, []), new.get(name, [])
-            apart = [(name, x, y) for x, y in zip(a, b) if x != y]
-            if len(a) == len(b) and len(apart) == 1:
-                lines = apart
+            i = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+            if a[:i] + a[i + 1:] == b:
+                lines = [(name, a[i], None)]
+            elif b[:i] + b[i + 1:] == a:
+                lines = [(name, None, b[i])]
+            elif a[i + 1:] == b[i + 1:]:
+                lines = [(name, a[i], b[i])]
         out += lines
     return out
 

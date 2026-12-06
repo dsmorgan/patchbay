@@ -236,8 +236,8 @@ class Field:
 
 @dataclass(frozen=True)
 class Table:
-    """A setting with entries. `own_name` marks one that only finds a device
-    by its own name, where the others also take an alias or a full DNS name."""
+    """A setting with entries. `own_name` marks one that needs a device's own
+    name, where the others also take an alias or a full DNS name."""
     title: str
     add: str
     help: str
@@ -265,10 +265,12 @@ TABLES: dict[str, Table] = {
          "to": Field("To", FarEnd(), "If you don't know the port at this end, leave it empty.")}),
     "aliases": Table(
         "Same device, different name", "Add a name",
-        "A source can report a device under another name, such as its serial number or a "
-        "second hostname, and then it appears twice. Say which device the other name belongs "
-        "to, and patchbay shows it once.",
-        {"name": Field("Other name", OtherName()), "device": Field("Device", Device())}),
+        "A source can call a device by another name, such as its serial number or a second "
+        "hostname. Say which device that is, and patchbay uses the device's own name wherever "
+        "a cable, a neighbor, or an address has the other one. This doesn't merge two devices "
+        "that your sources both report.",
+        {"name": Field("Other name", OtherName()), "device": Field("Device", Device())},
+        own_name=True),
     "unmanaged_switches": Table(
         "Unmanaged switches", "Add a switch",
         "Ports that lead to a switch that can't report itself. patchbay shows the switch even "
@@ -277,7 +279,8 @@ TABLES: dict[str, Table] = {
     "components": Table(
         "Management controllers", "Add a controller",
         "A BMC, iDRAC, or CIMC, and the server it manages. Topology ties the two together.",
-        {"component": Field("Controller", Device()), "part_of": Field("Server", Device())}),
+        {"component": Field("Controller", Device()), "part_of": Field("Server", Device())},
+        own_name=True),
     "internet": Table(
         "Internet connections", "Add a connection",
         "Your internet providers, and the port where each line arrives. For a provider with "
@@ -545,7 +548,9 @@ def save_value(doc: Mapping[str, Any], name: str, was: str,
 
 def natural(text: str) -> list:
     """A sort key that puts 1/0/9 before 1/0/10."""
-    return [int(t) if i % 2 else t.lower() for i, t in enumerate(re.split(r"(\d+)", text))]
+    # a number by its length and digits: int() refuses a very long one
+    return [(len(t.lstrip("0")), t.lstrip("0")) if i % 2 else t.lower()
+            for i, t in enumerate(re.split(r"(\d+)", text))]
 
 
 # which devices a picker offers first: those that have ports to name
@@ -651,7 +656,10 @@ def _cell(kind: Text, value: Any, known: Known, networks: dict[str, str],
             return {**cell, "tag": "port not discovered"}
         return cell
     if isinstance(kind, Device) and not isinstance(kind, OtherName):
-        return {"text": value, **({} if known.own_name(value) else {"tag": "not discovered"})}
+        own = known.own_name(value)
+        if own and own != value and own_name:
+            return {"text": value, "tag": f"patchbay calls it {own}", "warn": True}
+        return {"text": value, **({} if own else {"tag": "not discovered"})}
     if isinstance(kind, Network):
         if value.lower() not in networks:
             return {"text": value, "tag": "not discovered"}

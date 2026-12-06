@@ -13,7 +13,7 @@ put.
 
   **Upgrade notes:**
 
-  - **Back up the database first.** To go back to 0.29.0, restore that backup with the 0.29.0 image. 0.29.0 doesn't support a database that 0.30.0 has upgraded.
+  - **Back up the database and the env file first.** To go back to 0.29.0, restore both with the 0.29.0 image. 0.29.0 doesn't support a database that 0.30.0 has upgraded.
   - **The first start imports your settings.** patchbay copies the values in effect from the env file and **Ops** into the database once, so your maps don't change. It skips malformed entries, as before. **Settings** lists them until you dismiss them.
   - **Editing these variables in the env file no longer does anything.** Change the settings on **Settings** instead. After the first start has imported them, you can delete the lines. patchbay never edits the env file; **Settings** and the startup log list the lines that no longer do anything.
   - **If a script edits these variables, change it.** Run `patchbay settings export /data/settings.toml` once in the `patchbay` container to get a settings file, which is `data/settings.toml` on the host. Have your script edit that file, and run `patchbay settings import` in the container after each edit. Outside a container, export to `settings.toml` in the folder that holds the database. The import makes the settings match the whole file, removals included; `--dry-run` shows the differences first. See "The settings file" in `docs/configuration.md`.
