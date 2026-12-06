@@ -95,7 +95,11 @@ map positions); the MCP tools and `/healthz` open the database read-only.
 - `settings_store.py` — the settings the database owns (ADR-0005): their
   table (`SETTINGS`), the first start's seeding, the TOML file, and history.
   `settings_view.py` — the /settings page: each setting's words and inputs
-  (`TABLES`, `SINGLES`), and its edits, which `change` runs.
+  (`TABLES`, `SINGLES`), and its edits, which `change` runs. `shortcuts.py` —
+  the links to it from the device page, the maps, and /alerts: offer one only
+  where the setting changes that page. Anyone can craft such a link, so it
+  fills only the inputs in `settings_view.LINKED`, never a source's, and a
+  snapshot has none.
 - `sources.py` — the built-in data sources: each one's fields and variables, who
   may edit them, and what may not move without the credential. `source_view.py` —
   their part of /settings. `source_check.py` — **Test connection**. `vault.py` —

@@ -169,7 +169,8 @@ and renders one navigable picture:
 - **Patch panels** — panels you add on the Settings page, mapped from port
   descriptions, so the wall plate and the switch port agree on record.
 - **Settings page** — add the cables, names, and other facts that nothing can
-  discover, by picking from the devices and ports patchbay knows. Each entry can
+  discover, by picking from the devices and ports patchbay knows. Links on the
+  maps and device pages open it with the port or name filled in. Each entry can
   have a note, and the page lists who changed what.
 - **Ops page** — the effective configuration with secrets redacted, and buttons to
   poll a collector or trigger LibreNMS rediscovery after you recable something.
