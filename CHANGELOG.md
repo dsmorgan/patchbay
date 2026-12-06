@@ -9,7 +9,7 @@ put.
 ## [Unreleased]
 
 ### Removed
-- `PATCHBAY_EXPECT` and its import on **Ops**. patchbay has ignored the variable since 0.24.0, when silences replaced it (#69), but **Ops** still listed it under **Declarations**, which suggested it still worked. **Ops** no longer shows it, and the **import as silences** action is gone. Silences you imported from it stay as ordinary silences on **Alerts > Silences**. **Upgrade notes:** if you never imported its entries, import them on **Ops** before you upgrade, or add them afterward as silences on **Alerts > Silences**. If your env file still sets the variable, `patchbay web` logs one line at startup saying it's no longer supported, and otherwise ignores it; delete the line. A value you saved on **Ops** is deleted from the database. (#199)
+- `PATCHBAY_EXPECT` and its import on **Ops**. patchbay has ignored the variable since 0.24.0, when silences replaced it (#69), but **Ops** still listed it under **Declarations**, which suggested it still worked. **Ops** no longer shows it, and the **import as silences** action is gone. Silences you imported from it stay as ordinary silences on **Alerts > Silences**. **Upgrade notes:** if you never imported its entries, import them on **Ops** before you upgrade, or add them afterward as silences on **Alerts > Silences**. If you still set the variable, in your env file or the container's environment, `patchbay web` logs one line at startup saying it's no longer supported, and otherwise ignores it; remove it. A value you saved on **Ops** is deleted from the database. (#199)
 
 ## [0.27.1] — 2026-12-06
 
