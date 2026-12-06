@@ -231,10 +231,10 @@ def _start_settings() -> None:
         names = [var for var, at in settings_store.unused_lines(env) if at == where]
         if names:
             print(f"[warn] these lines in {source} no longer do anything, because "
-                  f"you change these settings on Ops: {', '.join(names)}",
+                  f"you change them on the Settings page: {', '.join(names)}",
                   file=sys.stderr, flush=True)
     if skipped:
-        print(f"[warn] {len(skipped)} malformed values were not imported; Ops lists them",
+        print(f"[warn] {len(skipped)} malformed values were not imported; Settings lists them",
               file=sys.stderr, flush=True)
 
 

@@ -89,11 +89,12 @@
       </span>
     </a>
     {% endif %}
-    <a class="rail-tab{{ ' on' if path.startswith('/ops') }}" href="/ops"
-       title="Collect now, the effective configuration, and operator declarations"
-       data-name="Ops" data-desc="Collect now, the effective configuration, and operator declarations"
-       {% if path.startswith('/ops') %}aria-current="page"{% endif %}>
-      {{ ui.nicon("ops") }}<span class="rail-label">Ops</span></a>
+    {% for href, name, icon, desc in NAV_FOOT %}
+    {% set on = path == href or path.startswith(href ~ "/") %}
+    <a class="rail-tab{{ ' on' if on }}" href="{{ href }}" title="{{ desc }}"
+       data-name="{{ name }}" data-desc="{{ desc }}"{% if on %} aria-current="page"{% endif %}>
+      {{ ui.nicon(icon) }}<span class="rail-label">{{ name }}</span></a>
+    {% endfor %}
     {% if signed_in %}
     <a class="rail-tab" href="/logout" title="Signed in as {{ request.state.auth }} — sign out"
        data-name="Sign out" data-desc="Signed in as {{ request.state.auth }} — sign out">
@@ -120,8 +121,9 @@
     {% set nav.title = name %}{% set nav.desc = desc %}
   {% endif %}
 {% endfor %}{% endfor %}
-{% if path.startswith("/ops") %}{% set nav.title = "Ops" %}
-  {% set nav.desc = "Collect now, the effective configuration, and operator declarations" %}{% endif %}
+{% for href, name, icon, desc in NAV_FOOT if path == href or path.startswith(href ~ "/") %}
+  {% set nav.title = name %}{% set nav.desc = desc %}
+{% endfor %}
 <header class="page">
   {% block breadcrumb %}{% endblock %}
   <h1>{% block page_title %}{{ nav.title }}{% endblock %}</h1>

@@ -40,7 +40,7 @@ SRC = ROOT / "src"
 sys.path.insert(0, str(SRC))
 
 DEFAULT_PAGES = ["/", "/topology", "/vlans", "/patchpanel", "/drift", "/configs",
-                 "/ops", "/device/core1"]
+                 "/settings", "/ops", "/device/core1"]
 CHROME_CANDIDATES = {
     "Windows": [r"C:\Program Files\Google\Chrome\Application\chrome.exe",
                 r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",

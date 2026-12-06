@@ -230,7 +230,7 @@ def test_retire_refuses_declared_and_unknown_cables(clean_env, tmp_path):
     form = {"a_device": "sw1", "a_interface": "1/0/2",
             "b_device": "sw2", "b_interface": "0/1"}
     r = client.post("/alerts/cables/retire", data=form)
-    assert r.status_code == 400 and "PATCHBAY_LINKS" in r.text
+    assert r.status_code == 400 and "delete it there" in r.text
     assert client.post("/alerts/cables/retire",
                        data={**form, "b_interface": "0/9"}).status_code == 404
     c = sqlite3.connect(dbp)

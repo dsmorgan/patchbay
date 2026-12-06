@@ -12,7 +12,8 @@ from fastapi.testclient import TestClient
 from patchbay import db as pdb
 
 PAGES = ["/", "/alerts", "/ports", "/clients", "/guests", "/topology",
-         "/vlans", "/drift", "/patchpanel", "/ops", "/snapshots"]
+         "/vlans", "/drift", "/patchpanel", "/ops", "/snapshots",
+         "/settings"]
 
 
 @pytest.fixture()
@@ -75,7 +76,7 @@ def test_pages_carry_a_header(clean_env, tmp_path, client):
         "/vlans": "VLANs",
         "/drift": "Drift",
         "/patchpanel": "Patch panels",
-        "/ops": "Ops",
+        "/ops": "Ops", "/settings": "Settings",
         "/snapshots": "Snapshots",
         "/device/sw1": "sw1",
     }
@@ -175,7 +176,7 @@ def test_actions_refresh_their_live_regions(clean_env, client):
     # empty, so the first snapshot / first poll has an element to land in.
     ops = client.get("/ops").text
     assert "patchbayRefreshLive" in ops
-    for rid in ("lastpoll", "dclconflicts", "settingsexport", "settingschanges", "effconfig"):
+    for rid in ("lastpoll", "effconfig"):
         assert f'id="{rid}" data-live' in ops, rid
     snaps = client.get("/snapshots").text
     assert "patchbayRefreshLive" in snaps
@@ -185,46 +186,10 @@ def test_actions_refresh_their_live_regions(clean_env, client):
     assert 'data-live' not in snaps.split('<button class="act"')[1].split(">")[0]
 
 
-def test_ops_declaration_editing(clean_env, client):
-    r = client.post("/ops/config", json={"var": "PATCHBAY_CAPACITY",
-                                         "value": "sw1:1/0/16=3G"})
-    assert r.status_code == 200 and r.json()["warnings"] == []
-    assert "sw1:1/0/16=3G" in client.get("/ops").text
-    # a line in the env file doesn't stop anyone
-    clean_env.setenv("PATCHBAY_LINKS", "a:1=b:2")
-    r = client.post("/ops/config", json={"var": "PATCHBAY_LINKS", "value": "a:1=c:3"})
-    assert r.status_code == 200
-    assert 'value="a:1=c:3"' in client.get("/ops").text
-    # anything else is refused
-    r = client.post("/ops/config", json={"var": "LIBRENMS_TOKEN", "value": "x"})
-    assert r.status_code == 400
-
-
-def test_declaration_help_covers_every_var(clean_env, client):
-    # issue #20: DECLARATION_HELP in config.py is the single source of truth
-    # and must not drift from DECLARATION_VARS; /ops renders all of it
-    from patchbay.config import DECLARATION_HELP, DECLARATION_VARS
-
-    assert set(DECLARATION_HELP) == set(DECLARATION_VARS)
-    for var, h in DECLARATION_HELP.items():
-        assert h["what"] and h["syntax"] and h["example"], var
+def test_ops_holds_no_settings_to_edit(client):
     body = client.get("/ops").text
-    for var in DECLARATION_VARS:
-        assert f'id="help-{var}"' in body, var
-        assert f'class="dclq" data-var="{var}"' in body, var
-
-
-def test_declaration_warning_sits_beside_its_field(clean_env, client):
-    # issue #20: a malformed entry's warning renders in the field's own
-    # warning block, not (only) in the page-top box
-    clean_env.setenv("PATCHBAY_LINKS", "notapair")
-    body = client.get("/ops").text
-    field = body.split('class="dclwarn" data-var="PATCHBAY_LINKS"', 1)[1]
-    head, warn_block = field.split(">", 1)
-    assert "hidden" not in head
-    assert "skipped malformed entry" in warn_block.split("</div>\n", 1)[0]
-    # ...and the top box is gone once every warning has a field to live on
-    assert "Configuration that needs a fix" not in body
+    assert 'href="/settings"' in body and "Recent changes" not in body
+    assert client.post("/ops/config", json={}).status_code in (404, 405)
 
 
 def _graph(client, tmp_path):
@@ -643,7 +608,7 @@ def test_snapshots_page_empty_state(client):
     r = client.get("/snapshots")
     assert r.status_code == 200
     assert "No snapshot yet" in r.text
-    assert "PATCHBAY_SNAPSHOT_AT" in r.text
+    assert 'href="/settings#snapshots"' in r.text
 
 
 def test_ops_no_longer_offers_snapshot_buttons(client):
@@ -651,10 +616,6 @@ def test_ops_no_longer_offers_snapshot_buttons(client):
     assert "snapshot now" not in body
     assert "download the latest snapshot" not in body
     assert 'data-url="/ops/snapshot"' not in body
-    # the settings come before the effective-configuration table
-    i_decl = body.index("<h2>Settings</h2>")
-    i_conf = body.index("What patchbay is running on")
-    assert i_decl < i_conf
 # --- map-url-modes ---
 
 
@@ -1103,7 +1064,7 @@ def test_fragile_pages_hold_the_refresh(client, tmp_path):
     a browser on 16-hour-old data; the header's auto-refresh toggle is the
     explicit hold now."""
     seed(str(tmp_path / "test.db"))
-    for page in ("/ops", "/snapshots"):
+    for page in ("/ops", "/settings", "/snapshots"):
         assert "patchbayHold" in client.get(page).text, page
     assert "_topoTouched" not in client.get("/topology").text
     body = client.get("/").text
@@ -2490,8 +2451,8 @@ def test_config_keep_text_shows_value_and_source(clean_env):
 def test_ops_lists_config_keep(clean_env, client):
     clean_env.setenv("PATCHBAY_CONFIG_KEEP", "200")
     body = client.get("/ops").text
-    assert "PATCHBAY_CONFIG_KEEP" in body and "200 per device" in body
-    assert "PATCHBAY_SNAPSHOT_KEEP" in body
+    assert "Firewall config versions to keep" in body and "200 per device" in body
+    assert "Snapshots to keep" in body
 
 
 def test_configs_keep_line_shows_when_oxidized_unreachable(clean_env, client):
@@ -2607,17 +2568,20 @@ def _corrupt(clean_env):
 
 def test_ops_survives_really_corrupt_db(clean_env, client):
     # issue #74: a broken file must not 500 the page an operator needs
-    assert client.post("/ops/config", json={"var": "PATCHBAY_CAPACITY",
-                                            "value": "sw1:1/0/16=3G"}).status_code == 200
+    cable = {"setting": "cables", "inputs": {"from.device": "sw1", "from.port": "1/0/16",
+                                             "to.device": "nas"}}
+    assert client.post("/settings/entry", json=cable).status_code == 200
     _corrupt(clean_env)
     r = client.get("/ops")
     assert r.status_code == 200
     assert "Could not read the settings" in r.text
-    assert 'class="dcl mono"' not in r.text and 'class="dclsave"' not in r.text
+    assert r.text.split("What patchbay is running on")[1].count("settings unreadable)") == 12 + 2
+    r = client.get("/settings")
+    assert r.status_code == 200 and "Could not read the settings" in r.text
     assert "Export unavailable" in r.text
-    for value in ("x:1=1G", ""):
-        r = client.post("/ops/config", json={"var": "PATCHBAY_CAPACITY", "value": value})
-        assert r.status_code == 409 and "could not read" in r.json()["detail"]
+    assert "<form" not in r.text.split("<main")[1] and "None yet" not in r.text
+    r = client.post("/settings/entry", json=cable)
+    assert r.status_code == 409 and "could not read" in r.json()["detail"]
 
 
 def test_graph_proxy_answers_502_when_librenms_is_down(clean_env, monkeypatch, tmp_path, client):

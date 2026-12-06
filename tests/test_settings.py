@@ -1,6 +1,7 @@
-"""The settings the database owns (ADR-0005, build step 1): the first start,
-the upgrade, the settings file, import and export, history,
-and the rule that an unreadable database is never an empty one."""
+"""The settings the database owns (ADR-0005): the first start, the upgrade,
+the settings file, import and export, history, and the rule that an unreadable
+database is never an empty one. tests/test_settings_page.py has the page's own
+tests."""
 
 import io
 import json
@@ -16,7 +17,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from patchbay import cli, config, settings_store as store
+from patchbay import cli, config, settings_store as store, settings_view as view
 from patchbay import db as pdb
 from patchbay.config import environment, load_settings
 
@@ -95,6 +96,28 @@ def start(path):
 def rows(path, sql):
     with sqlite3.connect(path) as c:
         return c.execute(sql).fetchall()
+
+
+def add(client, setting, /, **inputs):
+    """Add an entry as the Settings page does. `from__device` is `from.device`."""
+    return client.post("/settings/entry", json={
+        "setting": setting, "inputs": {k.replace("__", "."): v for k, v in inputs.items()}})
+
+
+def add_cable(client, at, to):
+    device, port = at.split(":")
+    return add(client, "cables", from__device=device, from__port=port, to__device=to)
+
+
+def set_value(client, name, text):
+    """Save a setting with one value as the page does. None: the default."""
+    return client.post("/settings/value", json={
+        "setting": name, "id": view.value_id(name, load_settings_doc()),
+        "inputs": None if text is None else {"value": text}})
+
+
+def load_settings_doc():
+    return store.effective(stored(os.environ["PATCHBAY_DB"]), environment())[0]
 
 
 def settings_toml(path, text):
@@ -207,14 +230,15 @@ def test_a_malformed_file_seeds_nothing_until_it_is_fixed(path, client, clean_en
     # no poll: it would delete the cables that only the file declares
     assert cli.main(["poll"]) == 1 and client.post("/ops/poll").status_code == 200
     assert not source.seen and declared(path)
-    assert "Export unavailable" in client.get("/ops").text      # it would be incomplete
+    body = client.get("/settings").text
+    assert "Export unavailable" in body and str(f) in body      # it would be incomplete
+    assert "data-do=\"add\"" not in body and "fieldset disabled" in body
     with monkeypatch.context() as m:        # nor when a lock kept ensure from the file
         m.setattr(store, "ensure", raises(sqlite3.OperationalError("database is locked")))
         assert cli.main(["poll"]) == 1 and not source.seen
     assert any(str(f) in w for w in s.parse_warnings)
-    r = client.post("/ops/config", json={"var": "PATCHBAY_CONFIG_KEEP", "value": "9"})
+    r = set_value(client, "config_keep", "9")
     assert r.status_code == 409 and str(f) in r.json()["detail"]
-    assert str(f) in client.get("/ops").text
     f.write_text("config_keep = 5\n")
     start(path)
     assert set(stored(path).doc) == {"cables", "config_keep"}
@@ -314,13 +338,11 @@ def test_both_services_seed_before_they_serve_or_poll(path, clean_env, monkeypat
 
 def test_a_change_before_the_first_start_seeds_in_the_same_transaction(path, client, clean_env):
     clean_env.setenv("PATCHBAY_LINKS", "sw1:1=x")
-    assert client.post("/ops/config", json={"var": "PATCHBAY_CONFIG_KEEP",
-                                            "value": "9"}).status_code == 200
+    assert set_value(client, "config_keep", "9").status_code == 200
     assert stored(path).doc == {"cables": [{"from": "sw1:1", "to": "x"}], "config_keep": 9}
     # a refused change leaves no half of it
     os.remove(path)
-    assert client.post("/ops/config", json={"var": "PATCHBAY_CONFIG_KEEP",
-                                            "value": "nine"}).status_code == 400
+    assert set_value(client, "config_keep", "nine").status_code == 400
     assert not stored(path).seeded
 
 
@@ -411,17 +433,23 @@ def test_what_the_upgrade_left_out_is_listed_until_settled(path, client, clean_e
     clean_env.setenv("PATCHBAY_SNAPSHOT_KEEP", "30,12q")
     start(path)
     assert stored(path).doc["snapshot_keep"] == "0"     # it pruned nothing; nor may this
-    body = client.get("/ops").text
+    put(path, {**stored(path).doc, "librenms_discards": True})
+    body = client.get("/settings").text
     assert "skipped malformed entry &#39;nope&#39;" in body and "30,12q" in body
-    client.post("/ops/config", json={"var": "PATCHBAY_LINKS", "value": "sw1:1=x,sw1:2=y"})
-    body = client.get("/ops").text
-    assert "nope" not in body and "30,12q" in body
-    # confirming the imported value settles it too, without a change to record
+    # adding a cable doesn't say what became of the other one
+    assert add_cable(client, "sw1:2", "y").status_code == 200
+    nope = next(line for line in stored(path).skipped if "nope" in line)
     n = len(rows(path, "SELECT id FROM settings_history"))
-    assert "To dismiss this, save the field" in body
-    client.post("/ops/config", json={"var": "PATCHBAY_SNAPSHOT_KEEP", "value": "0"})
-    assert "30,12q" not in client.get("/ops").text and not stored(path).skipped
-    assert len(rows(path, "SELECT id FROM settings_history")) == n
+    assert client.post("/settings/dismiss", json={"line": nope}).status_code == 200
+    assert client.post("/settings/dismiss", json={"line": nope}).status_code == 200    # twice
+    assert client.post("/settings/dismiss", json={"line": "cables"}).status_code == 400
+    body = client.get("/settings").text
+    assert "nope" not in body and "30,12q" in body
+    assert len(rows(path, "SELECT id FROM settings_history")) == n      # no change to record
+    # giving the setting a value does settle it
+    assert set_value(client, "snapshot_keep", None).status_code == 200
+    assert "12q" not in client.get("/settings").text.split("Recent changes")[0]
+    assert not stored(path).skipped
 
 
 def test_unused_lines_are_named_once_and_never_their_values(path, client, clean_env, tmp_path,
@@ -438,12 +466,12 @@ def test_unused_lines_are_named_once_and_never_their_values(path, client, clean_
         assert out.count(var) == 1
     assert "POLL_INTERVAL" not in out and "LIBRENMS" not in out
     assert "secret" not in out and "71717" not in out
-    box = client.get("/ops").text.split('id="unusedlines"')[1].split("{% endif %}")[0][:1500]
+    box = client.get("/settings").text.split('id="unusedlines"')[1].split("</section>")[0]
     assert "PATCHBAY_LINKS, PATCHBAY_CAPACITY" in box and "PATCHBAY_CONFIG_KEEP" in box
     # deleting the lines clears the list, without a restart
     env_file.write_text("")
     clean_env.delenv("PATCHBAY_CONFIG_KEEP")
-    assert 'id="unusedlines"' not in client.get("/ops").text
+    assert 'id="unusedlines"' not in client.get("/settings").text
     assert load_settings().links == [("secret-sw", "1", "x", "?")]
 
 
@@ -498,9 +526,10 @@ def test_a_change_applies_to_the_next_poll_of_either_service(path, client, sourc
     clean_env.setenv("PATCHBAY_LINKS", "sw1:p1=nas:lan1")
     assert cli.main(["poll"]) == 0
     assert declared(path) == {("nas:lan1", "sw1:p1")}
-    client.post("/ops/config", json={"var": "PATCHBAY_LINKS", "value": "sw1:p2=nas:lan1"})
+    put(path, {})
+    assert add_cable(client, "sw1:p2", "nas").status_code == 200
     assert client.post("/ops/poll").status_code == 200          # the Poll button
-    assert declared(path) == {("nas:lan1", "sw1:p2")}
+    assert declared(path) == {("nas:?", "sw1:p2")}
     put(path, {"cables": [{"from": "sw1:p3", "to": "nas:lan1"}], "librenms_discards": True})
     assert cli.main(["poll"]) == 0                               # the poller
     assert declared(path) == {("nas:lan1", "sw1:p3")}
@@ -604,10 +633,10 @@ def test_a_damaged_entry_makes_the_settings_unreadable(path, client, entry):
     damage(path, entry)
     with pytest.raises(store.DeclarationReadError):
         stored(path)
-    assert "Could not read the settings" in client.get("/ops").text
+    assert "Could not read the settings" in client.get("/settings").text
 
 
-def test_a_damaged_history_row_doesnt_close_ops(path, client):
+def test_a_damaged_history_row_doesnt_close_the_page(path, client):
     put(path, {"cables": [{"from": "sw1:p1", "to": "nas"}]})
     with sqlite3.connect(path) as c:
         for bad in ("{", "7", '{"from": 1}'):
@@ -615,7 +644,7 @@ def test_a_damaged_history_row_doesnt_close_ops(path, client):
                       "VALUES (1, 'x', 'cables', ?), (1, 'x', '*', ?)", (bad, bad))
         c.execute("INSERT INTO settings_history (ts, who, setting) "
                   "VALUES ('then', 'x', 'cables'), (1e300, 'x', 'cables')")
-    r = client.get("/ops")
+    r = client.get("/settings")
     assert r.status_code == 200 and "can&#39;t read this change" in r.text
 
 
@@ -683,92 +712,16 @@ def test_no_poll_runs_without_its_settings(path, client, source, capsys):
 def test_no_import_over_a_database_that_cant_be_read(path, client, capsys):
     put(path, {"cables": [{"from": "sw1:p1", "to": "nas"}]})
     f = settings_toml(path, "config_keep = 5\n")
-    pick = client.get("/ops").text.split('class="pick" value="')[1].split('"')[0]
+    pick = picks(client.get("/settings").text)["Import Firewall config versions to keep: 5 versions"][0]
     damage(path)
     bad = Path(path).read_bytes()
     for args in (["import", str(f)], ["import", "--dry-run", str(f)], ["export"]):
         assert cli.main(["settings", *args]) == 1
         out, err = capsys.readouterr()
         assert not out and "could not read" in err
-    assert client.post("/ops/settings/import", json={"picks": [pick]}).status_code == 409
-    assert client.post("/ops/config", json={"var": "PATCHBAY_LINKS", "value": ""}).status_code == 409
+    assert client.post("/settings/import", json={"picks": [pick]}).status_code == 409
+    assert add_cable(client, "sw1:p2", "tv").status_code == 409
     assert Path(path).read_bytes() == bad
-
-
-# --- the fields on Ops -------------------------------------------------------
-
-def save(client, var, value, **more):
-    return client.post("/ops/config", json={"var": f"PATCHBAY_{var}", "value": value, **more})
-
-
-def test_every_field_saves_whatever_the_env_file_says(path, client, clean_env):
-    for var, help_ in config.DECLARATION_HELP.items():
-        clean_env.setenv(var, "1")
-    start(path)
-    for var, help_ in config.DECLARATION_HELP.items():
-        r = client.post("/ops/config", json={"var": var, "value": help_["example"]})
-        assert r.status_code == 200, (var, r.text)
-        assert r.json()["values"][var] == help_["example"]
-    assert set(config.DECLARATION_VARS) == set(store.VARS)
-    assert set(stored(path).doc) == set(store.SETTINGS)
-
-
-def test_saving_a_field_keeps_the_notes_of_what_didnt_change(path, client):
-    put(path, AWKWARD)
-    texts = store.texts(AWKWARD)
-    # every field saved as shown changes nothing, even values its syntax can't spell
-    for var in config.DECLARATION_VARS:
-        r = client.post("/ops/config", json={"var": var, "value": texts[var], "was": texts[var]})
-        assert r.status_code == 200, (var, r.text)
-        assert stored(path).doc == AWKWARD, var
-    commas = [{"network": ",", "note": "odd"}, {"network": "=,"}]
-    put(path, {**AWKWARD, "routed_order": commas})
-    save(client, "ROUTED_ORDER", ",,=,")
-    assert stored(path).doc["routed_order"] == commas
-    # add one, drop one, and reorder: the rest stay as they were, note and all
-    a = AWKWARD["aliases"]
-    shown = store.SETTINGS["aliases"].show
-    save(client, "ALIASES", f"new=sw9, {shown(a[3])},{shown(a[1])} ,{shown(a[2])}")
-    assert stored(path).doc["aliases"] == [{"name": "new", "device": "sw9"}, a[3], a[1], a[2]]
-    # the same port with a new value is the same entry, so its note stays too
-    save(client, "CAPACITY", "core1:1/0/16=5G")
-    assert stored(path).doc["capacities"] == [
-        {"port": "core1:1/0/16", "capacity": "5G", "note": "ISP says 3"}]
-
-
-def test_editing_one_entry_never_mangles_one_the_field_cant_spell(path, client):
-    """A settings file can hold names with the field's own separators."""
-    odd = {"name": "Attic, north", "size": 16, "pattern": r"r(\d+)", "note": "up there"}
-    plain = {"name": "Basement", "size": 12, "pattern": r"\[(\d{1,2})\]"}
-    for name in ("Attic, north", "a=b", "a=b, c"):
-        odd = {**odd, "name": name}
-        put(path, {"patch_panels": [plain, odd]})
-        r = save(client, "PANELS", rf"Basement:24=\[(\d{{1,2}})\],{name}:16=r(\d+)")
-        assert r.status_code == 200, r.text
-        assert stored(path).doc["patch_panels"] == [{**plain, "size": 24}, odd]
-    # an edit of the odd one itself can't be told from new entries: refused
-    for setting, var, doc, text in (
-            ("patch_panels", "PANELS", [plain, {**odd, "name": "Attic, north"}],
-             r"Basement:12=\[(\d{1,2})\],Attic, north:20=r(\d+)"),
-            ("aliases", "ALIASES", [{"name": "x=y", "device": "z"}], "x=y=w"),
-            ("internet", "WAN_NAME", [{"provider": "Fiber, Inc"}], "Fiber, Inc.")):
-        put(path, {setting: doc})
-        r = save(client, var, text)
-        assert r.status_code == 400 and "settings file" in r.json()["detail"], setting
-        assert stored(path).doc[setting] == doc
-        # removing it is fine
-        assert save(client, var, "").status_code == 200
-        assert setting not in stored(path).doc
-
-
-def test_a_new_panel_never_joins_the_one_before_it(path, client):
-    save(client, "PANELS", r"Basement:12=\[(\d+)\] ,Rack:8=r(\d+)")
-    doc = stored(path).doc
-    assert doc["patch_panels"][0]["pattern"] == r"\[(\d+)\] "      # a space can be meant
-    r = save(client, "PANELS", r"Basement:12=\[(\d+)\] ,Rack:8=r(\d+),Attic, north:16=a(\d+)")
-    assert r.status_code == 400 and "'Attic'" in r.json()["detail"] and stored(path).doc == doc
-    assert save(client, "PANELS", r"Basement:24=\[(\d+)\] ,Rack:8=r(\d+)").status_code == 200
-    assert [p["size"] for p in stored(path).doc["patch_panels"]] == [24, 8]
 
 
 def test_huge_values_keep_everything_and_break_nothing(path, client, clean_env):
@@ -780,47 +733,11 @@ def test_huge_values_keep_everything_and_break_nothing(path, client, clean_env):
     s = load_settings()
     assert s.config_keep == s.alert_snapshot_keep == 10**9 and len(s.capacities) == 2
     assert not stored(path).skipped
-    assert save(client, "CAPACITY", "sw1:1=" + "9" * 400 + "G").status_code == 400
+    assert add(client, "capacities", port__device="sw1", port__port="3",
+               capacity__number="9" * 400, capacity__unit="G").status_code == 400
     for text in ("config_keep = " + "9" * 5000, "aliases = " + "[" * 100_000):
         with pytest.raises(store.BadSettings):
             store.from_toml(text)
-
-
-def test_a_malformed_entry_refuses_the_whole_save(path, client):
-    save(client, "LINKS", "sw1:1=a,sw1:2=b")
-    before = stored(path)
-    for var, value, says in (
-            ("LINKS", "sw1:1=a,nope,sw1:2=b", "'nope'"),
-            ("CAPACITY", "sw1:1=3G,sw1:2=3", "'sw1:2=3'"),
-            ("CAPACITY", "sw1:1=3G,sw1:1=4G", "second entry for sw1:1"),
-            ("VLAN_FILTER", "sw1:1=1+5000", "4094"),
-            ("PANELS", "P:1=(", "regular expression"),
-            ("SNAPSHOT_AT", "noon", "24-hour"), ("SNAPSHOT_KEEP", "30,12q", "tiers"),
-            ("POLL_INTERVAL", "0", "seconds"), ("CONFIG_KEEP", "-1", "whole number"),
-            ("ALERT_SNAPSHOT", "maybe", "on or off"), ("WAN_PORT", "core1", "device:interface")):
-        r = save(client, var, value)
-        assert r.status_code == 400 and says in r.json()["detail"], (var, r.text)
-        assert stored(path) == before, var
-
-
-def test_a_stale_page_cant_undo_someone_elses_change(path, client):
-    put(path, {"cables": [{"from": "sw1:1", "to": "a"}]})
-    put(path, {"cables": [{"from": "sw1:1", "to": "a"}, {"from": "sw1:2", "to": "b"}]})
-    r = save(client, "LINKS", "sw1:1=a,sw1:3=c", was="sw1:1=a")
-    assert r.status_code == 409 and "Reload" in r.json()["detail"]
-    assert len(stored(path).doc["cables"]) == 2
-
-
-def test_the_two_internet_fields_are_one_setting(path, client):
-    assert save(client, "WAN_PORT", "c:1,c:2").json()["values"] == {
-        "PATCHBAY_WAN_NAME": "internet", "PATCHBAY_WAN_PORT": "c:1,c:2"}
-    save(client, "WAN_NAME", "Fiber,Cable")
-    assert stored(path).doc["internet"] == [{"provider": "Fiber", "port": "c:1"},
-                                            {"provider": "Cable", "port": "c:2"}]
-    r = save(client, "WAN_NAME", "Fiber,Cable,LTE")
-    assert "LTE has no" in r.json()["warnings"][0]
-    s = load_settings()
-    assert (s.wan_names, s.wan_pairing) == (("Fiber", "Cable"), (0, 1))
 
 
 def test_a_file_can_give_the_first_of_two_providers_two_circuits(path):
@@ -837,20 +754,20 @@ def test_the_file_changes_nothing_by_itself_after_the_first_start(path, client, 
     settings_toml(path, '[[cables]]\nfrom = "sw1:p9"\nto = "nas:lan9"\n')
     start(path)
     cli.main(["poll"])
-    client.get("/ops")
+    client.get("/settings")
     assert stored(path).doc == {"cables": [{"from": "sw1:p1", "to": "nas:lan1"}]}
 
 
 def picks(body):
     """{setting and text in the row: (id, selected)} for each offered difference."""
     out = {}
-    for row in body.split('class="pick" value="')[1:]:
-        out[row.split('aria-label="Import ')[1].split('"')[0]] = (
+    for row in body.split('class="import" value="')[1:]:
+        out[row.split('aria-label="')[1].split('"')[0]] = (
             row.split('"')[0], "checked" in row.split(">")[0])
     return out
 
 
-def test_ops_imports_only_what_you_pick_and_removals_start_unselected(path, client):
+def test_the_page_imports_only_what_you_pick_and_removals_start_unselected(path, client):
     put(path, {"cables": [{"from": "sw1:p1", "to": "nas"}, {"from": "sw1:p2", "to": "tv"}],
                "capacities": [{"port": "sw1:p1", "capacity": "1G", "note": "mine"}],
                "config_keep": 7})
@@ -866,12 +783,14 @@ note = "from the file"
 port = "sw1:p1"
 capacity = "2G"
 ''')
-    offered = picks(client.get("/ops").text)
+    offered = picks(client.get("/settings").text)
     assert {k: on for k, (_, on) in offered.items()} == {
-        "cables sw1:p3=printer (note: from the file)": True,
-        "cables sw1:p2=tv": False, "capacities sw1:p1=2G": True, "config_keep 7": False}
-    r = client.post("/ops/settings/import", json={
-        "picks": [offered["cables sw1:p3=printer (note: from the file)"][0]]})
+        "Import Cables: sw1:p3 to printer (note: from the file)": True,
+        "Remove Cables: sw1:p2 to tv": False,
+        "Import Lines slower than their port: sw1:p1 carries 2G": True,
+        "Remove Firewall config versions to keep: 7 versions": False}
+    printer = offered["Import Cables: sw1:p3 to printer (note: from the file)"][0]
+    r = client.post("/settings/import", json={"picks": [printer]})
     assert r.json()["imported"] == 1
     assert stored(path).doc == {
         "cables": [{"from": "sw1:p1", "to": "nas"},
@@ -879,13 +798,13 @@ capacity = "2G"
                    {"from": "sw1:p2", "to": "tv"}],
         "capacities": [{"port": "sw1:p1", "capacity": "1G", "note": "mine"}], "config_keep": 7}
     # a pick names one exact difference: not again, and not after an edit
-    stale = offered["capacities sw1:p1=2G"][0]
-    save(client, "CAPACITY", "sw1:p1=9G")
-    for pick in (stale, offered["cables sw1:p3=printer (note: from the file)"][0], "x"):
-        assert client.post("/ops/settings/import", json={"picks": [pick]}).status_code == 409
-    client.post("/ops/settings/import", json={
-        "picks": [i for i, _ in picks(client.get("/ops").text).values()]})
-    assert "matches these settings" in client.get("/ops").text
+    stale = offered["Import Lines slower than their port: sw1:p1 carries 2G"][0]
+    put(path, {**stored(path).doc, "capacities": [{"port": "sw1:p1", "capacity": "9G"}]})
+    for pick in (stale, printer, "x"):
+        assert client.post("/settings/import", json={"picks": [pick]}).status_code == 409
+    client.post("/settings/import", json={
+        "picks": [i for i, _ in picks(client.get("/settings").text).values()]})
+    assert "matches these settings" in client.get("/settings").text
 
 
 def test_picking_everything_gives_the_file_and_nothing_gives_back_the_database():
@@ -909,7 +828,7 @@ def test_import_command_applies_the_whole_file(path, capsys):
     f = settings_toml(path, 'config_keep = 8\n[[cables]]\nfrom = "sw1:p1"\nto = "nas"\n')
     before = stored(path)
     assert cli.main(["settings", "import", "--dry-run"]) == 0     # the default path
-    assert capsys.readouterr().out == "~ config_keep: 7 -> 8\n- cables: sw1:p2=tv\n"
+    assert capsys.readouterr().out == "~ config_keep: 7 -> 8\n- cables: sw1:p2 to tv\n"
     assert stored(path) == before
     assert cli.main(["settings", "import", str(f)]) == 0
     assert stored(path).doc == {"cables": [{"from": "sw1:p1", "to": "nas"}], "config_keep": 8}
@@ -997,17 +916,20 @@ def history(path):
 
 
 def test_history_says_who_changed_what(path, client, clean_env):
-    put(path, {"capacities": [{"port": "sw1:1", "capacity": "1G"}]}, who="command line")
-    save(client, "CAPACITY", "sw1:1=2G,sw1:2=3G")
-    save(client, "CAPACITY", "sw1:2=3G")
-    save(client, "CAPACITY", "sw1:2=3G")           # no change, no line
+    one, two = ({"port": "sw1:1", "capacity": c} for c in ("1G", "2G"))
+    put(path, {"capacities": [one]}, who="command line")
+    put(path, {"capacities": [two], "config_keep": 9}, who="alice@example.net")
+    put(path, {"capacities": [two], "config_keep": 9})      # no change, no line
+    put(path, {})
     assert [(h["who"], h["setting"], h["old"], h["new"]) for h in history(path)] == [
-        ("operator", "capacities", "sw1:1=2G", ""),
-        ("operator", "capacities", "", "sw1:2=3G"),
-        ("operator", "capacities", "sw1:1=1G", "sw1:1=2G"),
-        ("command line", "capacities", "", "sw1:1=1G")]
-    body = client.get("/ops").text.split("Recent changes")[1]
-    assert "command line" in body and "sw1:1=1G" in body
+        ("test", "capacities", "sw1:1 carries 2G", ""),
+        ("test", "config_keep", "9", ""),
+        ("alice@example.net", "capacities", "sw1:1 carries 1G", "sw1:1 carries 2G"),
+        ("alice@example.net", "config_keep", "", "9"),
+        ("command line", "capacities", "", "sw1:1 carries 1G")]
+    body = client.get("/settings").text.split("<h3>Recent changes</h3>")[1]
+    assert "command line" in body and "sw1:1 carries 1G" in body
+    assert "9 versions" in body and "the default, 50 versions" in body
 
 
 def test_history_records_the_oidc_identity(path, clean_env):
@@ -1023,10 +945,10 @@ def test_history_records_the_oidc_identity(path, clean_env):
     client = TestClient(web.app)
     client.cookies.set(auth.SESSION_COOKIE,
                        auth.session_token(load_settings(), "alice@example.net"))
-    assert save(client, "CONFIG_KEEP", "9").status_code == 200
+    assert set_value(client, "config_keep", "9").status_code == 200
     settings_toml(path, "config_keep = 10\n")
-    (pick, _), = picks(client.get("/ops").text).values()
-    client.post("/ops/settings/import", json={"picks": [pick]})
+    (pick, _), = picks(client.get("/settings").text).values()
+    client.post("/settings/import", json={"picks": [pick]})
     assert [h["who"] for h in history(path)] == ["alice@example.net"] * 2
 
 

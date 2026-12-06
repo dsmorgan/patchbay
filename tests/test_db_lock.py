@@ -312,8 +312,8 @@ def test_a_save_that_outwaits_the_busy_timeout_is_a_503(clean_env, tmp_path, mon
 
 
 def test_a_busy_503_to_a_script_is_json(clean_env, tmp_path, monkeypatch):
-    """ops.html reads /ops/config's answer with r.json() and alerts its
-    detail: a plain-text 503 alerted a SyntaxError instead."""
+    """The Settings page reads each answer with r.json() and shows its
+    detail: a plain-text 503 would show a SyntaxError instead."""
     import patchbay.web as web
 
     path = _db(tmp_path)
@@ -321,7 +321,8 @@ def test_a_busy_503_to_a_script_is_json(clean_env, tmp_path, monkeypatch):
     holder = _hold(path)
     try:
         r = TestClient(web.app, raise_server_exceptions=False).post(
-            "/ops/config", json={"var": "PATCHBAY_ALIASES", "value": "a=b"})
+            "/settings/entry", json={"setting": "aliases",
+                                     "inputs": {"name": "a", "device": "b"}})
         assert r.status_code == 503
         assert r.json() == {"detail": web.BUSY_TEXT}
         assert r.headers["retry-after"] == "5"

@@ -1,0 +1,724 @@
+"""The Settings page (ADR-0005, build step 2): what each setting is called, the
+inputs that edit it, and the edits themselves.
+
+settings_store.py owns the stored shapes. This module puts words and inputs
+on them, so nobody has to type `device:interface=device:interface`. An input
+holds text. `fill` gives the text for a stored value and `read` turns it back,
+so saving an entry without a change stores what was there.
+
+Each edit (`save_row`, `delete_row`, `swap_rows`, `save_value`) is a function
+of the stored doc for `settings_store.change` to run under its write lock. It
+raises `Refused` and changes nothing, or returns the new doc.
+
+Entries have no id of their own. `row_id` names one by its key and its whole
+content, so an entry that changed since the page opened is no longer found.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import sqlite3
+from collections import Counter
+from dataclasses import asdict, dataclass
+from typing import Any, Mapping
+
+from . import settings_store as store
+from .attention import human_speed
+from .config import (ALERT_SNAPSHOT_COOLDOWN_DEFAULT, ALERT_SNAPSHOT_KEEP_DEFAULT,
+                     CONFIG_KEEP_DEFAULT, POLL_INTERVAL_DEFAULT)
+from .normalize import canonical_name, declared_name_resolver
+from .ports import port_kind
+from .retention import DEFAULT_SPEC, parse_keep_spec
+
+TEXT_MAX = 10_000       # characters in one input
+
+
+class Refused(Exception):
+    """An edit that wasn't made. `errors` says what to fix in each input. With
+    `stale`, the entry or value changed since the page opened, and `now` is
+    what is there instead: its id and text, or None when it is gone."""
+
+    def __init__(self, message: str, errors: Mapping[str, str] | None = None, *,
+                 stale: bool = False, now: dict | None = None) -> None:
+        super().__init__(message)
+        self.stale = stale
+        self.detail = {"message": message, "errors": dict(errors or {}),
+                       "stale": stale, "now": now}
+
+
+class BadInput(ValueError):
+    """One input's problem, as a sentence to show beside it."""
+
+    def __init__(self, part: str, why: str) -> None:
+        super().__init__(why)
+        self.part, self.why = part, why
+
+
+# --- the kinds of input --------------------------------------------------------
+# `fill` gives the text of each part of an input for a stored value (None: not
+# set). `read` gives the value for typed parts, None for "not set", or raises
+# BadInput. What a value may hold is settings_store's to check.
+
+class Text:
+    parts: tuple[str, ...] = ("",)
+
+    def fill(self, v: Any) -> dict[str, str]:
+        return {"": "" if v is None else str(v)}
+
+    def read(self, t: Mapping[str, str]) -> Any:
+        return t[""].strip() or None
+
+
+class Device(Text):
+    """A device's name, picked or typed."""
+
+
+class OtherName(Device):
+    """A name that stands for a device, so it needn't be a device's own."""
+
+
+class Network(Text):
+    """A VLAN id or a network's name."""
+
+
+class Port(Text):
+    """`device:interface` as two inputs."""
+    parts = ("device", "port")
+    port_needed = True
+
+    def fill(self, v):
+        device, _, port = (v or "").partition(":")
+        return {"device": device, "port": port}
+
+    def read(self, t):
+        device, port = t["device"].strip(), t["port"].strip()
+        if ":" in device:
+            raise BadInput("device", "A name here can't contain a colon.")
+        if port and not device:
+            raise BadInput("device", "Enter the device that has this port.")
+        if device and not port and self.port_needed:
+            raise BadInput("port", "Enter the port.")
+        return (f"{device}:{port}" if port else device) or None
+
+
+class FarEnd(Port):
+    """The other end of a cable, whose port may be unknown."""
+    port_needed = False
+
+
+class Vlans(Text):
+    def fill(self, v):
+        return {"": ", ".join(map(str, v or ()))}
+
+    def read(self, t):
+        return re.split(r"[,\s]+", t[""].replace("–", "-").strip(", \t\n")) \
+            if t[""].strip(", \t\n") else None
+
+
+class Capacity(Text):
+    parts = ("number", "unit")
+
+    def fill(self, v):
+        return {"number": (v or "")[:-1], "unit": (v or "G")[-1]}
+
+    def read(self, t):
+        number = t["number"].strip()
+        if not number:
+            return None
+        try:
+            return store.SETTINGS["capacities"].fields["capacity"](number + t["unit"])
+        except ValueError:
+            raise BadInput("number", "Enter a number, such as 3 or 2.5.") from None
+
+
+class Whole(Text):
+    def read(self, t):
+        return store._number(t[""].strip()) if t[""].strip() else None
+
+
+class Size(Whole):
+    """A panel's size. Empty means patchbay works it out, stored as 0."""
+
+    def fill(self, v):
+        return {"": str(v or "")}
+
+    def read(self, t):
+        return super().read(t) or 0
+
+
+class Pattern(Text):
+    """How a port description gives a panel position: text with # where the
+    number goes, or a regular expression for what that can't say."""
+    parts = ("how", "text")
+    NUMBER = r"(\d+)"
+
+    def _regex(self, text: str) -> str:
+        return self.NUMBER.join(re.sub(r"([\\.^$*+?{}\[\]|()])", r"\\\1", t)
+                                for t in text.split("#"))
+
+    def fill(self, v):
+        if v is None:
+            return {"how": "text", "text": "[#]"}
+        text = re.sub(r"\\(.)", r"\1", v.replace(self.NUMBER, "#"))
+        simple = text.count("#") == 1 and self._regex(text) == v
+        return {"how": "text", "text": text} if simple else {"how": "regex", "text": v}
+
+    def read(self, t):
+        text = t["text"]
+        if not text.strip():
+            return None
+        if t["how"] != "regex":
+            if text.count("#") != 1:
+                raise BadInput("text", "Put one # where the position number goes, such as [#].")
+            return self._regex(text)
+        try:
+            store.SETTINGS["patch_panels"].fields["pattern"](text)
+        except ValueError as e:
+            raise BadInput("text", f"This {e}.") from None
+        if not re.compile(text).groups:
+            raise BadInput("text", r"Put the position number in parentheses, such as (\d+).")
+        return text
+
+
+class Flag(Text):
+    def fill(self, v):
+        return {"": "on" if v else ""}
+
+    def read(self, t):
+        return t[""] == "on"
+
+
+class Clock(Text):
+    def fill(self, v):
+        return {"": (v or "").zfill(5) if v else ""}      # "3:30" is a valid setting
+
+    def read(self, t):
+        return t[""].strip() or None
+
+
+class Keep(Text):
+    """Snapshot retention: how many days, weeks, months, and years."""
+    TIERS = {"daily": "d", "weekly": "w", "monthly": "m", "yearly": "y"}
+    parts = ("all", *TIERS, "first")
+
+    def fill(self, v):
+        spec = parse_keep_spec(v or DEFAULT_SPEC)
+        return {"all": "on" if spec.everything else "", "first": "on" if spec.first else "",
+                **{t: "" if n is None else str(n)
+                   for t, n in asdict(spec).items() if t in self.TIERS}}
+
+    def read(self, t):
+        if t["all"] == "on":
+            return "0"
+        terms = []
+        for tier, unit in self.TIERS.items():
+            n = t[tier].strip()
+            if n and not re.fullmatch(r"\d{1,9}", n, re.ASCII):
+                raise BadInput(tier, "Enter a whole number, or leave this empty.")
+            if n:       # a bare 0 means every snapshot, so days say their unit there
+                terms.append(n if unit == "d" and int(n) else n + unit)
+        terms += ["first"] if t["first"] == "on" else []
+        if not terms:
+            raise BadInput("daily", "Enter at least one number, or keep every snapshot.")
+        return ",".join(terms)
+
+
+# --- the settings, in words ----------------------------------------------------
+
+@dataclass(frozen=True)
+class Field:
+    label: str
+    input: Text
+    hint: str = ""
+
+
+@dataclass(frozen=True)
+class Table:
+    """A setting with entries. `own_name` marks one that only finds a device
+    by its own name, where the others also take an alias or a full DNS name."""
+    title: str
+    add: str
+    help: str
+    fields: dict[str, Field]
+    order: str = ""
+    own_name: bool = False
+
+
+@dataclass(frozen=True)
+class Single:
+    title: str
+    help: str
+    input: Text
+    default: str            # in words, for the button that goes back to it
+    unit: str = ""
+
+
+TABLES: dict[str, Table] = {
+    "cables": Table(
+        "Cables", "Add a cable",
+        "Cables that nothing can discover, such as one to a device that reports nothing, a "
+        "quiet member of a bond, or a mirror port. If you delete a cable here, it leaves the "
+        "maps with the next poll.",
+        {"from": Field("From", Port()),
+         "to": Field("To", FarEnd(), "If you don't know the port at this end, leave it empty.")}),
+    "aliases": Table(
+        "Same device, different name", "Add a name",
+        "A source can report a device under another name, such as its serial number or a "
+        "second hostname, and then it appears twice. Say which device the other name belongs "
+        "to, and patchbay shows it once.",
+        {"name": Field("Other name", OtherName()), "device": Field("Device", Device())}),
+    "unmanaged_switches": Table(
+        "Unmanaged switches", "Add a switch",
+        "Ports that lead to a switch that can't report itself. patchbay shows the switch even "
+        "when it sees too few devices there to work it out.",
+        {"port": Field("Plugged into", Port()), "name": Field("Name (optional)", Text())}),
+    "components": Table(
+        "Management controllers", "Add a controller",
+        "A BMC, iDRAC, or CIMC, and the server it manages. Topology ties the two together.",
+        {"component": Field("Controller", Device()), "part_of": Field("Server", Device())}),
+    "internet": Table(
+        "Internet connections", "Add a connection",
+        "Your internet providers, and the port where each line arrives. For a provider with "
+        "two lines, add it twice, once for each port. With no port at all, the map attaches "
+        "the internet to your firewall.",
+        {"provider": Field("Provider", Text()),
+         "port": Field("Arrives at", Port())},
+        order="patchbay matches the lines, in this order, to the gateways your firewall reports.",
+        own_name=True),
+    "capacities": Table(
+        "Lines slower than their port", "Add a line",
+        "Ports whose real service is slower than the port, such as a 3 Gbit/s internet line on "
+        "a 10 Gbit/s port. patchbay measures load against the real speed, and the map shows "
+        "both.",
+        {"port": Field("Port", Port()), "capacity": Field("Real speed", Capacity())},
+        own_name=True),
+    "vlan_filters": Table(
+        "Trunks that carry only some VLANs", "Add a trunk",
+        "patchbay can't read which VLANs a trunk allows, so it assumes every one. If a trunk "
+        "carries fewer, list them here.",
+        {"port": Field("Trunk port", Port()),
+         "vlans": Field("VLANs", Vlans(), "Separate them with commas. A range works too: "
+                                          "1, 24, 30-39.")}),
+    "patch_panels": Table(
+        "Patch panels", "Add a panel",
+        "patchbay reads panel positions from your switches' port descriptions. Say what a "
+        "position looks like there. With no panel here, patchbay looks for a number in square "
+        "brackets, such as [12].",
+        {"name": Field("Name", Text()),
+         "size": Field("Positions", Size(), "If you leave this empty, the panel ends at the "
+                                            "highest position in use."),
+         "pattern": Field("In port descriptions", Pattern(),
+                          "Put # where the position number goes. For example, [#] finds 12 in "
+                          "“nas1 lan1 [12]”.")},
+        order="Patch panels opens with the first one."),
+    "routed_order": Table(
+        "Order on the Routed map", "Add a network",
+        "These networks come first on the Routed map, in this order. The rest follow in the "
+        "order patchbay works out.",
+        {"network": Field("Network", Network(), "A VLAN number or a network's name.")},
+        order="The first one is leftmost, or at the top, depending on the layout."),
+}
+
+SINGLES: dict[str, Single] = {
+    "poll_interval": Single(
+        "Time between polls",
+        "How long the poller waits after a poll before the next one starts. From 1 second to a "
+        "day (86400). patchbay's health check reports a problem after three of these without a "
+        "poll.", Whole(), f"{POLL_INTERVAL_DEFAULT:g}", "seconds"),
+    "librenms_discards": Single(
+        "Collect discard rates from LibreNMS",
+        "Costs one more LibreNMS request in each poll for every port on a known cable to a "
+        "switch, access point, firewall, or hypervisor. Ops shows the cost under Poll time per "
+        "source. patchbay only stores the rates: no page or alert uses them yet.",
+        Flag(), "off"),
+    "snapshot_at": Single(
+        "Daily snapshot at",
+        "Local time where patchbay runs. If you leave it empty, patchbay takes no daily "
+        "snapshot, and you can still take one on Snapshots.", Clock(), "no daily snapshot"),
+    "snapshot_keep": Single(
+        "Snapshots to keep",
+        "patchbay keeps the first snapshot of each day, week, month, and year you count here, "
+        "and always the newest one. 0 keeps every day, week, month, or year. To skip one, leave "
+        "it empty.", Keep(), DEFAULT_SPEC),
+    "alert_snapshot": Single(
+        "Take a snapshot on a critical alert",
+        "After the poll that raises a critical alert, or that makes an alert critical.",
+        Flag(), "off"),
+    "alert_snapshot_cooldown": Single(
+        "Wait between alert snapshots",
+        "At most one alert snapshot in this time, whatever raised it. 0 means no wait.",
+        Whole(), f"{ALERT_SNAPSHOT_COOLDOWN_DEFAULT}", "minutes"),
+    "alert_snapshot_keep": Single(
+        "Alert snapshots to keep",
+        "patchbay keeps the newest ones, apart from your other snapshots. 0 keeps all of them.",
+        Whole(), f"{ALERT_SNAPSHOT_KEEP_DEFAULT}", "snapshots"),
+    "config_keep": Single(
+        "Firewall config versions to keep",
+        "For each firewall. The poll that stores a new version removes the oldest ones past "
+        "this number. 0 keeps all of them.", Whole(), f"{CONFIG_KEEP_DEFAULT}", "versions"),
+}
+
+# the anchor and heading of each block of one-value settings
+GROUPS = (
+    ("polling", "Polling", ("poll_interval", "librenms_discards")),
+    ("snapshots", "Snapshots", ("snapshot_at", "snapshot_keep")),
+    ("alert-snapshots", "Alert snapshots",
+     ("alert_snapshot", "alert_snapshot_cooldown", "alert_snapshot_keep")),
+    ("config-history", "Config history", ("config_keep",)),
+)
+
+
+def title(name: str) -> str:
+    """A setting's name on the page; anything else as it is."""
+    known = TABLES.get(name) or SINGLES.get(name)
+    return known.title if known else name
+
+
+def anchor(name: str) -> str:
+    return next((a for a, _, names in GROUPS if name in names), name)
+
+
+def value_text(name: str, value: Any) -> str:
+    """A setting's value or entry in a line, for history and differences."""
+    if value is None and name in SINGLES:
+        return f"the default, {default_text(name)}"
+    text = store.describe(name, value)
+    if name == "snapshot_keep" and text:
+        return parse_keep_spec(text).describe()
+    unit = SINGLES[name].unit if name in SINGLES else ""
+    return f"{text} {unit}" if text and unit else text
+
+
+# --- which entry ----------------------------------------------------------------
+
+def _hash(*parts: Any) -> str:
+    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:16]
+
+
+def row_ids(name: str, entries: list[dict]) -> list[str]:
+    """An id for each entry: its key, then its content. Identical entries,
+    which a settings file can hold, are told apart by their count."""
+    seen: Counter = Counter()
+    out = []
+    for e in entries:
+        content = _hash(name, sorted(e.items()))
+        seen[content] += 1
+        out.append(f"{_hash(name, store.SETTINGS[name].key(e))}-{content}-{seen[content]}")
+    return out
+
+
+def value_id(name: str, doc: Mapping[str, Any]) -> str:
+    return _hash(name, doc.get(name))
+
+
+def _find(doc: Mapping[str, Any], name: str, rid: str) -> tuple[list[dict], int]:
+    """The setting's entries and the index of one, or Refused as stale."""
+    entries = list(doc.get(name, ()))
+    ids = row_ids(name, entries)
+    if rid in ids:
+        return entries, ids.index(rid)
+    # an entry with the same key is this one, changed; with several, who knows
+    same = [i for i, other in enumerate(ids) if other.partition("-")[0] == rid.partition("-")[0]]
+    if len(same) != 1:
+        raise Refused("This entry was changed or deleted after you opened the page.", stale=True)
+    raise Refused("This entry changed after you opened the page.", stale=True,
+                  now={"id": ids[same[0]], "text": value_text(name, entries[same[0]])})
+
+
+# --- the edits -------------------------------------------------------------------
+
+def _typed(typed: Any, prefix: str, kind: Text) -> dict[str, str]:
+    out = {}
+    for part in kind.parts:
+        text = typed.get(input_name(prefix, part), "") if isinstance(typed, dict) else None
+        if not isinstance(text, str):
+            raise Refused("Nothing was saved: the request isn't one this page sends.")
+        if len(text) > TEXT_MAX:
+            raise BadInput(part, f"This is longer than {TEXT_MAX} characters.")
+        out[part] = text
+    return out
+
+
+def input_name(field: str, part: str) -> str:
+    return f"{field}.{part}" if part else field
+
+
+FIX = "Nothing was saved. Fix what's marked, and save again."
+
+
+def read_entry(name: str, typed: Mapping[str, str]) -> dict:
+    """The entry that the typed inputs spell, or Refused naming each input to
+    fix."""
+    spec, errors, raw = store.SETTINGS[name], {}, {}
+    for f, field in {**TABLES[name].fields, "note": Field("Note", Text())}.items():
+        kind = field.input
+        try:
+            value = kind.read(_typed(typed, f, kind))
+            if value is not None:
+                raw[f] = spec.fields[f](value) if f in spec.fields else value
+            elif f in spec.fields and f not in spec.optional:
+                raise BadInput(kind.parts[0] if f != "pattern" else "text", "Fill this in.")
+        except BadInput as e:
+            errors[input_name(f, e.part)] = e.why
+        except ValueError as e:     # settings_store's own check
+            errors[input_name(f, kind.parts[0])] = f"This {e}."
+    if not errors:
+        try:
+            return store._check_entry(spec, raw)
+        except ValueError as e:
+            f = e.field if isinstance(e, store.BadField) else list(spec.fields)[-1]
+            why = e.why if isinstance(e, store.BadField) else str(e)
+            part = (TABLES[name].fields[f].input if f in TABLES[name].fields else Text()).parts[0]
+            errors[input_name(f, part)] = f"This {why}."
+    raise Refused(FIX, errors)
+
+
+def save_row(doc: Mapping[str, Any], name: str, rid: str | None,
+             typed: Mapping[str, str]) -> tuple[dict[str, Any], str]:
+    """The doc with one entry added (no `rid`) or replaced, and its new id."""
+    spec = store.SETTINGS[name]
+    new = read_entry(name, typed)
+    entries, at = _find(doc, name, rid) if rid else (list(doc.get(name, ())), None)
+
+    def same(a: dict, b: dict) -> bool:
+        return (spec.key(a) == spec.key(b) if spec.unique
+                else all(a.get(f) == b.get(f) for f in spec.fields))
+
+    if at is None or not same(entries[at], new):
+        for i, e in enumerate(entries):
+            if i != at and same(e, new):
+                f, field = next(iter(TABLES[name].fields.items()))
+                raise Refused(FIX, {input_name(f, field.input.parts[0]):
+                                    f"There's already an entry for this: {value_text(name, e)}."})
+    if at is None:
+        at = len(entries)
+        entries.append(new)
+    else:
+        # a field that a newer release added isn't on this page: keep it
+        extra = {f: v for f, v in entries[at].items() if f not in spec.fields and f != "note"}
+        entries[at] = {**extra, **new}
+    return {**doc, name: entries}, row_ids(name, entries)[at]
+
+
+def delete_row(doc: Mapping[str, Any], name: str, rid: str) -> dict[str, Any]:
+    entries, at = _find(doc, name, rid)
+    del entries[at]
+    return {**doc, name: entries}
+
+
+def swap_rows(doc: Mapping[str, Any], name: str, first: str, second: str) -> dict[str, Any]:
+    """Two neighbors in the other order. The page names both, so a list that
+    changed since it opened isn't reordered by someone who hasn't seen it."""
+    entries = list(doc.get(name, ()))
+    ids = row_ids(name, entries)
+    if first not in ids or ids[ids.index(first) + 1:][:1] != [second]:
+        raise Refused("The list changed after you opened the page, so nothing moved.", stale=True)
+    i = ids.index(first)
+    entries[i], entries[i + 1] = entries[i + 1], entries[i]
+    return {**doc, name: entries}
+
+
+def save_value(doc: Mapping[str, Any], name: str, was: str,
+               typed: Mapping[str, str] | None) -> dict[str, Any]:
+    """The doc with a one-value setting changed, or without it (`typed` is
+    None, or an empty input): the default."""
+    if was != value_id(name, doc):
+        raise Refused("This setting changed after you opened the page.", stale=True, now={
+            "id": value_id(name, doc),
+            "text": value_text(name, doc.get(name))})
+    if typed is None:
+        return {**doc, name: None}
+    kind = SINGLES[name].input
+    try:
+        value = kind.read(_typed(typed, "value", kind))
+        return {**doc, name: None if value is None else store.SETTINGS[name].check(value)}
+    except BadInput as e:
+        raise Refused(FIX, {input_name("value", e.part): e.why}) from None
+    except ValueError as e:
+        why = "Enter a time, such as 03:30." if isinstance(kind, Clock) else f"This {e}."
+        raise Refused(FIX, {"value": why}) from None
+
+
+# --- what patchbay knows -----------------------------------------------------------
+
+def natural(text: str) -> list:
+    """A sort key that puts 1/0/9 before 1/0/10."""
+    return [int(t) if i % 2 else t.lower() for i, t in enumerate(re.split(r"(\d+)", text))]
+
+
+# which devices a picker offers first: those that have ports to name
+ROLE_ORDER = ("switch", "router", "firewall", "hypervisor", "ap", "host")
+ROLE_NAME = {"ap": "access point", "vm": "virtual machine"}
+
+
+class Known:
+    """The devices, ports, and networks that patchbay has discovered: what
+    the pickers offer, and what an entry's names are checked against."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+        self._resolve = declared_name_resolver(conn)
+        self._ids = {r[0]: r[1] for r in conn.execute("SELECT name, id FROM devices")}
+        self._hosts: dict[str, str] = {}
+        for name, ip in conn.execute("SELECT hostname, ip FROM endpoints "
+                                     "WHERE hostname IS NOT NULL AND hostname != ''"):
+            self._hosts.setdefault(canonical_name(name), ip or "")
+        self._ports: dict[str, set[str]] = {}
+
+    def own_name(self, name: str) -> str | None:
+        """The name patchbay has for what someone calls `name`, or None."""
+        own = self._resolve(name)
+        if own in self._ids:
+            return own
+        return next((n for n in (own, canonical_name(own)) if n in self._hosts), None)
+
+    def ports(self, device: str) -> set[str]:
+        """Every port of a device, by its own name."""
+        if device not in self._ports:
+            self._ports[device] = {r[0] for r in self._conn.execute(
+                "SELECT name FROM interfaces WHERE device_id = ?", (self._ids.get(device),))}
+        return self._ports[device]
+
+    def is_host(self, name: str) -> bool:
+        return name not in self._ids
+
+    def device_choices(self) -> list[dict[str, Any]]:
+        out = []
+        for r in self._conn.execute(
+                "SELECT name, role, model, mgmt_ip FROM devices WHERE source != 'inference'"):
+            rank = ROLE_ORDER.index(r[1]) if r[1] in ROLE_ORDER else len(ROLE_ORDER)
+            out.append((rank, natural(r[0]), {
+                "v": r[0], "d": " · ".join(x for x in (ROLE_NAME.get(r[1], r[1]), r[2] or r[3]) if x)}))
+        out += [(len(ROLE_ORDER) + 1, natural(n), {
+            "v": n, "d": " · ".join(x for x in ("seen on the network", ip) if x), "host": True})
+            for n, ip in self._hosts.items() if n not in self._ids]
+        return [c for *_, c in sorted(out, key=lambda o: o[:2])]
+
+    def port_choices(self, device: str) -> list[dict[str, str]]:
+        """The ports a cable can end on, and trunk bundles."""
+        rows = [r for r in self._conn.execute(
+            "SELECT name, oper_status, speed_bps, description FROM interfaces "
+            "WHERE device_id = ?", (self._ids.get(device),))
+            if r[0] != "?" and port_kind(r[0]) in ("physical", "lag")]
+        return [{"v": name, "d": " · ".join(x for x in (
+            status, human_speed(speed) if speed and status == "up" else "", description) if x)}
+            for name, status, speed, description in sorted(rows, key=lambda r: natural(r[0]))]
+
+    def network_choices(self) -> list[dict[str, Any]]:
+        vlans: dict[int, str] = {}
+        others = []
+        for vid, name in self._conn.execute("SELECT vid, name FROM vlans"):
+            vlans[vid] = name or ""
+        for cidr, vid, name in self._conn.execute(
+                "SELECT cidr, vlan, description FROM subnets ORDER BY cidr"):
+            if vid is not None:
+                vlans[vid] = vlans.get(vid) or name or ""
+            else:
+                others.append({"v": name or cidr, "d": cidr if name else ""})
+        return [{"v": str(v), "d": n, "vlan": True} for v, n in sorted(vlans.items())] + others
+
+
+def lookup(conn: sqlite3.Connection, name: str) -> dict[str, Any]:
+    """What the editor says about a typed device name, and its ports."""
+    known = Known(conn)
+    own = known.own_name(name.strip()) if name.strip() else None
+    return {"name": own, "host": bool(own) and known.is_host(own),
+            "ports": known.port_choices(own) if own else [],
+            "all_ports": sorted(known.ports(own)) if own else []}
+
+
+# --- the page ------------------------------------------------------------------------
+
+def _cell(kind: Text, value: Any, known: Known, networks: dict[str, str],
+          own_name: bool) -> dict[str, Any]:
+    """One field of an entry: its text, and a note on a name that patchbay
+    doesn't know. That is no mistake by itself: people declare what patchbay
+    can't discover."""
+    if value is None:
+        return {"text": ""}
+    if isinstance(kind, Port):
+        t = kind.fill(value)
+        cell = {"text": t["device"], "port": t["port"]}
+        own = known.own_name(t["device"])
+        if own is None:
+            return {**cell, "tag": "not discovered"}
+        # a host goes by its own name on the maps, whatever the setting
+        if own != t["device"] and (own_name or known.is_host(own)):
+            return {**cell, "tag": f"patchbay calls it {own}", "warn": True}
+        if t["port"] and known.ports(own) and t["port"] not in known.ports(own):
+            return {**cell, "tag": "port not discovered"}
+        return cell
+    if isinstance(kind, Device) and not isinstance(kind, OtherName):
+        return {"text": value, **({} if known.own_name(value) else {"tag": "not discovered"})}
+    if isinstance(kind, Network):
+        if value.lower() not in networks:
+            return {"text": value, "tag": "not discovered"}
+        return {"text": value, "more": networks[value.lower()]}
+    if isinstance(kind, Capacity):
+        return {"text": f"{value[:-1]} {value[-1]}bit/s"}
+    if isinstance(kind, Size):
+        return {"text": str(value) if value else "automatic"}
+    if isinstance(kind, Pattern):
+        t = kind.fill(value)
+        return {"text": t["text"], "mono": True,
+                **({"more": "regular expression"} if t["how"] == "regex" else {})}
+    return {"text": kind.fill(value)[""]}
+
+
+def default_text(name: str) -> str:
+    s = SINGLES[name]
+    if name == "snapshot_keep":
+        return parse_keep_spec(s.default).describe()
+    return f"{s.default} {s.unit}".strip()
+
+
+def tables(doc: Mapping[str, Any], known: Known) -> list[dict[str, Any]]:
+    """Each setting with entries, ready to draw."""
+    networks: dict[str, str] = {}       # each name a network goes by, and what to add to it
+    for c in known.network_choices():
+        networks.setdefault(c["v"].lower(), c["d"])
+        if c.get("vlan") and c["d"]:
+            networks.setdefault(c["d"].lower(), "")
+    landed = any("port" in e for e in doc.get("internet", ()))
+    out = []
+    for name, t in TABLES.items():
+        ordered, entries = store.SETTINGS[name].ordered, doc.get(name, [])
+        rows = []
+        for rid, e in zip(row_ids(name, entries), entries):
+            cells = [_cell(f.input, e.get(k), known, networks, t.own_name)
+                     for k, f in t.fields.items()]
+            if name == "internet" and "port" not in e and (landed or e is not entries[0]):
+                cells[1] = {"text": "", "tag": "not on the map: add its port", "warn": True}
+            inputs = {input_name(k, p): text for k, f in t.fields.items()
+                      for p, text in f.input.fill(e.get(k)).items()}
+            rows.append({"id": rid, "cells": cells, "note": e.get("note", ""),
+                         "text": value_text(name, {k: v for k, v in e.items() if k != "note"}),
+                         "inputs": {**inputs, "note": e.get("note", "")}})
+        if not ordered:
+            rows.sort(key=lambda r: [natural(f"{c['text']} {c.get('port', '')}")
+                                     for c in r["cells"]])
+        blank = {input_name(k, p): text for k, f in t.fields.items()
+                 for p, text in f.input.fill(None).items()}
+        out.append({"name": name, "table": t, "ordered": ordered, "rows": rows, "blank": blank})
+    return out
+
+
+def groups(doc: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The settings with one value, ready to draw."""
+    return [{"anchor": a, "title": heading, "items": [
+        {"name": n, "single": SINGLES[n], "kind": type(SINGLES[n].input).__name__.lower(),
+         "id": value_id(n, doc), "set": n in doc, "default": default_text(n),
+         "inputs": SINGLES[n].input.fill(doc.get(n))} for n in names]}
+        for a, heading, names in GROUPS]
+
+
+def left_out(skipped: list[str]) -> list[dict[str, str]]:
+    """What the first start couldn't import, each with the setting it is for."""
+    out = []
+    for line in skipped:
+        name = store.left_out_of(line)
+        if name:
+            out.append({"line": line, "title": title(name), "anchor": anchor(name)})
+    return out

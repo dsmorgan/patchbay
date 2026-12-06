@@ -48,7 +48,7 @@ def test_before_the_first_start_ops_values_fill_env_silence(clean_env, tmp_path)
     s = load_settings()
     assert s.capacities == {("sw1", "1/0/16"): 2_500_000_000}
     assert s.wan_name == "internet"
-    assert set(s.declaration_sources) == {"PATCHBAY_CAPACITY", "PATCHBAY_WAN_NAME"}
+    assert s.configured == {"capacities", "internet"}
 
 
 def test_auth_and_tls_defaults(clean_env):

@@ -290,7 +290,7 @@ def test_snapshots_page_shows_tiers_and_spec(clean_env, tmp_path):
               "patchbay-20250103-033000.html", "patchbay-20250102-091500-alert.html"):
         (d / n).write_text("x")
     body = TestClient(app).get("/snapshots").text
-    assert "PATCHBAY_SNAPSHOT_KEEP=1,12m,first" in body
+    assert 'href="/settings#snapshots"' in body
     assert "the first of each of the last 12 months" in body
     row = body[body.index("patchbay-20250101-033000.html"):]
     assert row.index("monthly, first") < row.index("</tr>")
@@ -315,16 +315,14 @@ def test_ops_shows_parsed_tiers_and_warning(clean_env, tmp_path):
     from patchbay.web import app
 
     body = TestClient(app).get("/ops").text
-    assert "30,12m,3y,first · keeps the newest, the first of each of the last 30 days" in body
+    assert "the newest, the first of each of the last 30 days" in body and "· default" in body
     clean_env.setenv("PATCHBAY_SNAPSHOT_KEEP", "30,12q")
     body = TestClient(app).get("/ops").text
-    assert "0 · keeps every timestamped snapshot" in body
-    # the warning renders in the field's own block, not the page-top box
-    field = body.split('class="dclwarn" data-var="PATCHBAY_SNAPSHOT_KEEP"', 1)[1]
-    head, warn_block = field.split(">", 1)
-    assert "hidden" not in head
-    assert "keeping every snapshot" in warn_block.split("</div>\n", 1)[0]
-    assert "Configuration that needs a fix" not in body
+    assert "every timestamped snapshot" in body
+    # Settings lists what wasn't imported, and Ops doesn't repeat it
+    assert "Configuration that needs a fix" not in body and "12q" not in body
+    left = TestClient(app).get("/settings").text.split('id="leftout"')[1].split("</ul>")[0]
+    assert "12q" in left and "keeping every snapshot" in left
 
 
 # --- unreadable stored declarations ------------------------------------------
@@ -375,9 +373,9 @@ def test_pages_name_unreadable_declarations_as_the_reason(clean_env, tmp_path,
     _stale_dir(tmp_path)
     _unreadable(monkeypatch)
     body = TestClient(app).get("/snapshots").text
-    assert "can't be read from" in body
+    assert "can't read how many to keep" in body
     assert "could not read the settings" in body
 
     keep = dict(dict(_effective_config(load_settings()))["snapshots"])
-    assert keep["PATCHBAY_SNAPSHOT_KEEP"] == (
+    assert keep["Snapshots to keep"] == (
         "unknown (stored settings unreadable) · pruning off")
