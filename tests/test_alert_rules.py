@@ -854,3 +854,13 @@ def test_overview_and_alerts_links_for_an_odd_name_resolve(clean_env, tmp_path):
     assert f'href="/device/{ODD_Q}"' in body
     assert client.get(f"/device/{ODD_Q}").status_code == 200
     assert f'href="/device/{ODD_Q}"' in client.get("/alerts").text
+
+
+def test_rules_tab_body_that_is_not_utf8_is_a_bad_value(clean_env, tmp_path):
+    import patchbay.web as web
+
+    client = TestClient(web.app)
+    _seed(tmp_path)
+    r = client.post("/alerts/rules/device-down", content=b"enabled=1&param_for=\xff",
+                    headers={"content-type": "application/x-www-form-urlencoded"})
+    assert r.status_code == 400

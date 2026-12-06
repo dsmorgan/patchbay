@@ -159,7 +159,9 @@ def read_token(secret: bytes, token: str | None,
         return None
     payload, _, sig = token.rpartition(".")
     expect = hmac.new(secret, payload.encode(), hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(sig, expect):
+    # bytes, not str: compare_digest raises TypeError on a non-ASCII str,
+    # and a cookie is whatever the client sent
+    if not hmac.compare_digest(sig.encode(), expect.encode()):
         return None
     try:
         claims = json.loads(_unb64(payload))
@@ -494,7 +496,8 @@ def build_router(templates, get_settings) -> APIRouter:
             return Response("password login not enabled", status_code=403)
         # one tiny urlencoded form — parse it directly rather than pulling in
         # python-multipart for starlette's form() machinery
-        body = parse_qs((await request.body()).decode())
+        # a body that isn't UTF-8 is a wrong password, not a server error
+        body = parse_qs((await request.body()).decode("utf-8", "replace"))
         form = {k: v[0] for k, v in body.items()}
         nxt = quote(safe_next(form.get("next") or "/"))
         if not await _login_slot():

@@ -538,7 +538,7 @@ async def _rule_form(request: Request) -> dict[str, str]:
     from urllib.parse import parse_qs
 
     return {k: v[-1] for k, v in parse_qs(
-        (await request.body()).decode(), keep_blank_values=True).items()}
+        (await request.body()).decode("utf-8", "replace"), keep_blank_values=True).items()}
 
 
 # Routes that touch SQLite are plain `def`, so FastAPI runs them in its
