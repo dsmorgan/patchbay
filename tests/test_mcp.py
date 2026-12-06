@@ -960,6 +960,23 @@ def test_a_wired_host_is_up_only_while_a_source_still_sees_it(mcp_client, demo_d
     assert '"status": "unknown"' in node and f'"seen": {6 * 1440}' in node
 
 
+def test_a_wired_host_on_a_down_switch_is_not_up(mcp_client, demo_db):
+    """#203: a down switch's MAC table rows can keep arriving and its
+    ports keep their last status, so neither vouches for a host on it,
+    directly or behind an unmanaged switch it feeds."""
+    def hosts():
+        return {e["b_device"]: e["b_status"] for e in _call(
+            mcp_client, "links", {"hosts": True})["links"]
+            if e["b_device"] in ("console", "printer", "nas1")}
+
+    assert hosts() == {"console": "up", "printer": "up", "nas1": "up"}
+    _seed(demo_db, ("UPDATE devices SET status = 'down', last_seen = ? "
+                    "WHERE name = 'edge1'", (db.now() - 3 * 86400,)),
+          ("UPDATE endpoints SET last_seen = ? WHERE device LIKE 'unmanaged@edge1%'",
+           (db.now(),)))
+    assert hosts() == {"console": "unknown", "printer": "unknown", "nas1": "unknown"}
+
+
 def test_links_slow_only_and_wired_hosts(mcp_client, demo_db):
     assert _call(mcp_client, "links", {"slow_only": True})["total"] == 0
     _seed(demo_db, ("UPDATE interfaces SET speed_bps = 100000000 WHERE name = 'eth0' "
