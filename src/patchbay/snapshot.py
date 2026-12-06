@@ -30,6 +30,7 @@ from .config import Settings
 from .redact import redact_xml, strip_stamps
 from .retention import alert_prunable, classify, year_of
 from .ports import port_kind
+from .sources import BadCA
 
 log = logging.getLogger(__name__)
 
@@ -368,13 +369,8 @@ def generate(settings: Settings) -> str:
                     configs.append({"name": node.get("name") or full, "text": text,
                                     "redacted": redacted,
                                     "lines": text.count("\n") + 1})
-        except httpx.HTTPError:
-            configs_error = "Oxidized was unreachable"
-        except (TypeError, AttributeError):
-            configs_error = "Oxidized answered with an unexpected shape"
-        except ValueError:
-            # 200 with a body that is not JSON: a proxy or SSO login page
-            configs_error = "Oxidized did not answer with JSON"
+        except (httpx.HTTPError, BadCA, TypeError, AttributeError, ValueError) as e:
+            configs_error = config_view.ox_problem(e)
 
     for d in devices:
         d["ports"] = ports_by_dev.get(d["name"], [])

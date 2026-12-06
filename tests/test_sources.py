@@ -227,12 +227,82 @@ def test_the_first_source_can_be_added_on_the_page(opened, client, stub):
     assert load_settings().librenms_token == TOKEN
 
 
+def test_an_import_of_something_else_decides_nothing_either(opened, client, clean_env, capsys):
+    """A deploy script may run one before the poller has polled."""
+    cli._start_settings()
+    f = settings_toml(opened, "config_keep = 5\n")
+    assert cli.main(["settings", "import", str(f)]) in (0, None)
+    settings_toml(opened, "config_keep = 6\n")
+    pick = re.search(r'class="import"[^>]*value="([^"]*)"', client.get("/settings").text)[1]
+    assert client.post("/settings/import", json={"picks": [html.unescape(pick)]}).status_code == 200
+    assert stored(opened).doc["config_keep"] == 6 and "sources" not in stored(opened).doc
+    env(clean_env, LIBRENMS)
+    cli._start_settings()               # the poller
+    assert load_settings().librenms_token == TOKEN and "sources" in stored(opened).doc
+
+
+def test_the_first_source_can_come_from_the_file(opened, client):
+    cli._start_settings()
+    settings_toml(opened, FILE.format("https://librenms.example.net"))
+    body = client.get("/settings").text
+    assert "still in your" not in body
+    pick = re.search(r'class="import"[^>]*value="([^"]*)"', body)[1]
+    assert client.post("/settings/import", json={"picks": [html.unescape(pick)]}).status_code == 200
+    assert [e["source"] for e in stored(opened).doc["sources"]] == ["librenms"]
+
+
+def test_a_bad_ca_file_costs_a_snapshot_only_those_configs(opened, client, tmp_path, stub):
+    from patchbay import config_view
+
+    start(opened)
+    stub.body = []
+    assert post(client, "oxidized", address=stub.url, verify="file",
+                ca_file=str(tmp_path / "gone.pem")).status_code == 200
+    out = tmp_path / "s.html"
+    assert cli.main(["snapshot", "--out", str(out)]) in (0, None)
+    assert config_view.ox_problem(sources.BadCA()) in html.unescape(out.read_text())
+    assert not stub.seen
+
+
+def test_a_graph_is_redrawn_in_linear_time(assert_linear):
+    from patchbay.web import _add_zero_line
+
+    area = '<path fill="#58b9c3" fill-opacity="1" d="M 1 2 L 3 4"'
+    assert_linear(_add_zero_line, lambda k: area + ' stroke="#2b383c"' * k, 4000)
+    frame = '<path stroke="#2b383c" stroke-opacity="1" d="M 1 2 L 3 2"'
+    assert 'd="M 1.0 4.0 L 3.0 4.0"/></svg>' in _add_zero_line(area + "/>" + frame + "/></svg>")
+
+
+def go_on(client, *names):
+    return client.post("/settings/source/start", json={"without": names})
+
+
+def test_going_on_leaves_only_what_the_page_named(opened, client, clean_env):
+    """One source can't move, and this service doesn't have another."""
+    env(clean_env, {**LIBRENMS, "OXIDIZED_URL": "http://ox.example.net/?a"})
+    with pdb.connect(opened) as c:
+        pdb.init(c)
+        pdb.save_configured_sources(c, ["librenms", "oxidized", "unifi"])
+    cli._start_settings()
+    body = client.get("/settings").text
+    assert "OXIDIZED_URL: not imported" in body and "has polled UniFi" in body
+    assert "Go on without Oxidized and UniFi" in body
+    for names in (["oxidized"], ["unifi"], ["oxidized", "unifi", "librenms"]):
+        assert "Reload" in go_on(client, *names).text
+    for bad in ({}, {"without": []}, {"without": [7]}, {"without": ["x"]}):
+        assert client.post("/settings/source/start", json=bad).status_code == 400
+    assert "sources" not in stored(opened).doc
+    assert go_on(client, "unifi", "oxidized").status_code == 200
+    assert [e["source"] for e in stored(opened).doc["sources"]] == ["librenms"]
+    assert "already moved" in go_on(client, "unifi", "oxidized").text
+
+
 def test_someone_who_deleted_the_lines_can_start_over(opened, client):
     with pdb.connect(opened) as c:
         pdb.init(c)
         pdb.save_configured_sources(c, ["librenms"])
     assert 'data-do="start"' in client.get("/settings").text
-    assert client.post("/settings/source/start").status_code == 200
+    assert go_on(client, "librenms").status_code == 200
     assert stored(opened).doc["sources"] == []
     assert post(client, "pfsense", address="fw.example.net", key="k").status_code == 200
 
@@ -259,7 +329,11 @@ def test_a_files_sources_wait_for_the_key(opened, client, clean_env, tmp_path, c
         assert (s.librenms_token, s.config_keep, s.declarations_readable) == (TOKEN, 5, True)
         r = client.post("/settings/value", json={"setting": "config_keep", "id": "", "inputs": {}})
         assert r.status_code == 409 and "key file" in r.text
-        assert client.get("/settings").status_code == 200
+        with pdb.connect(opened) as c:      # and a poll doesn't change the reason
+            pdb.save_configured_sources(c, ["librenms"])
+            c.commit()
+        body = client.get("/settings").text
+        assert "can&#39;t create the key file" in body and 'data-do="start"' not in body
     (tmp_path / "absent").mkdir()
     cli._start_settings()
     assert credential(opened, "librenms") == {"token": TOKEN} and stored(opened).doc["config_keep"] == 5
@@ -292,7 +366,7 @@ def test_a_source_in_use_that_cant_move_holds_the_rest_until_someone_decides(
     body = client.get("/settings").text
     assert f"{var}: not imported" in body and TOKEN not in body
     assert 'data-do="start"' in body and '<select data-kinds' not in body
-    assert client.post("/settings/source/start").status_code == 200
+    assert go_on(client, sources.VARS[var]).status_code == 200
     assert len(stored(opened).doc["sources"]) == 6
     body = client.get("/settings").text
     assert f"{var}: not imported" in body and TOKEN not in body and "<select data-kinds" in body
@@ -301,7 +375,7 @@ def test_a_source_in_use_that_cant_move_holds_the_rest_until_someone_decides(
 def test_only_who_may_edit_can_decide_that(path, client, clean_env):
     env(clean_env, LIBRENMS)
     start(path)
-    assert client.post("/settings/source/start").status_code == 403
+    assert go_on(client, "librenms").status_code == 403
     assert "sources" not in stored(path).doc
 
 
