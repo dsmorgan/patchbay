@@ -219,7 +219,7 @@ def _start_settings() -> None:
     except settings_store.BadSettings as e:
         for line in e.errors:
             print(f"[warn] {settings_store.settings_file(env)}: {line}", file=sys.stderr)
-        print("[warn] patchbay doesn't import its settings or poll until you fix the file",
+        print(f"[warn] {settings_store.BLOCKED}",
               file=sys.stderr, flush=True)
         return
     except (sqlite3.Error, settings_store.DeclarationReadError) as e:

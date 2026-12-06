@@ -37,6 +37,9 @@ HISTORY_KEEP = 1000             # changes kept, newest first
 POLL_INTERVAL_MAX = 86400       # a longer one would overflow the poller's timers
 TRUE, FALSE = ("1", "true", "on", "yes"), ("0", "false", "off", "no")
 
+# how a warning ends when the first start's settings file can't be used
+BLOCKED = "patchbay doesn't import its settings or poll until you fix the file"
+
 # history's `who` when no person is signed in
 OPERATOR, COMMAND_LINE, FIRST_START = "operator", "command line", "first start"
 
@@ -113,7 +116,7 @@ def _vlans(v: Any) -> list[int | str]:
 
 def _capacity(v: Any) -> str:
     v = _text(v).upper()
-    if not re.fullmatch(r"\d{1,9}(\.\d{1,9})?[GM]", v):
+    if not re.fullmatch(r"\d{1,99}(\.\d{1,99})?[GM]", v):
         raise ValueError("must be a number with G or M, such as 3G or 500M")
     return v
 
@@ -123,9 +126,9 @@ def capacity_bps(v: str) -> int:
 
 
 def _whole(v: Any) -> int:
-    if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= 10**9:
-        raise ValueError("must be a whole number from 0 to a billion")
-    return v
+    if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+        raise ValueError("must be a whole number, 0 or more")
+    return min(v, 10**9)     # 9999999999 means "all of them", and SQLite has a limit
 
 
 def _pattern(v: Any) -> str:
@@ -404,13 +407,18 @@ def _edited(var: str, pieces: Iterable[str], known: Iterable[str],
     """Refuse an edit to a stored entry that the text syntax can't spell:
     its pieces would pass for other entries. Keeping or removing one is fine,
     so it's a problem only when it is gone and something new is there."""
-    pieces, known = {p.strip() for p in pieces}, {t.strip() for t in known}
-    if pieces <= known:
+    pieces, texts = {p.strip() for p in pieces}, {t.strip(): t for t in known}
+    new, gone = pieces - texts.keys(), sorted(texts.keys() - pieces)
+    if not new:
         return []
     return [Problem(var, t, "has a comma or an equals sign that this field can't tell "
                             "from its own. Change this entry in the settings file, or "
                             "remove it here and save before you add anything else")
-            for t in sorted(known - pieces) if not plain(t)]
+            for t in gone if not plain(texts[t])
+            ] + [Problem(var, p[len(t):].lstrip(" ,"), "would become part of the entry before "
+                         "it. If its name has a comma, add it in the settings file")
+                 for t in gone for p in sorted(new) if p[len(t):].lstrip().startswith(",")
+                 and p.startswith(t)]
 
 
 def read_texts(name: str, typed: Mapping[str, str], old: Iterable[dict] = (), *,
@@ -457,7 +465,7 @@ def read_texts(name: str, typed: Mapping[str, str], old: Iterable[dict] = (), *,
             stored.setdefault(spec.show(e), []).append(e)
 
         def plain(text: str) -> bool:
-            e = next(e for t, es in stored.items() if t.strip() == text for e in es)
+            e = stored[text][0]
             return (_split(f"{text},{text}", spec.separator, ()) == [text, text]
                     and read_texts(name, {var: text})[0] == [
                         {f: v for f, v in e.items() if f != "note"}])
@@ -788,8 +796,7 @@ def effective(stored: Stored, env: Mapping[str, str]) -> tuple[dict[str, Any], l
     try:
         file = site_file(env)
     except BadSettings as e:
-        warnings = [f"{settings_file(env)}: {line}. patchbay doesn't import its settings "
-                    "or poll until you fix the file" for line in e.errors]
+        warnings = [f"{settings_file(env)}: {line}. {BLOCKED}" for line in e.errors]
         file = {"snapshot_keep": "0", "alert_snapshot_keep": 0, "config_keep": 0}
     doc, skipped = _initial(stored.cfg, env, file)
     return doc, warnings + skipped
@@ -882,17 +889,18 @@ def history(conn: sqlite3.Connection, limit: int) -> list[dict[str, Any]]:
     for ts, who, name, old, new in conn.execute(
             "SELECT ts, who, setting, old, new FROM settings_history "
             "ORDER BY id DESC LIMIT ?", (limit,)):
+        when = ""
         try:
+            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
             old, new = (None if v is None else json.loads(v) for v in (old, new))
             if name == "*":
                 n = sum(len(v) if isinstance(v, list) else 1 for v in new.values())
                 name, new = "every setting", f"imported {n} {'entry' if n == 1 else 'entries'}"
             else:
                 old, new = describe(name, old), describe(name, new)
-        except (ValueError, TypeError, KeyError, AttributeError):
+        except (ValueError, TypeError, KeyError, AttributeError, OverflowError, OSError):
             old, new = "", "can't read this change"     # Ops must still open
-        out.append({"when": time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)), "who": who,
-                    "setting": name, "old": old or "", "new": new})
+        out.append({"when": when, "who": who, "setting": name, "old": old or "", "new": new})
     return out
 
 
