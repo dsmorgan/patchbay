@@ -317,8 +317,10 @@ A snapshot is one fully self-contained HTML file — interactive topology map,
 every device and port, links, VLANs, subnets, endpoints, gateways, 24h
 traffic graphs for linked ports, and the latest device configs with secrets
 redacted. It needs no network to open. Point your off-host sync at the
-snapshot directory; `patchbay-latest.html` is the stable name to serve or
-ship. Configs are scrubbed, but the file still describes a real network —
+snapshot directory, or at `PATCHBAY_SNAPSHOT_DELIVER_DIR` when the sync
+client runs as another user: patchbay writes the local snapshots readable by
+its own user alone (mode 600) and the delivered copies readable by everyone
+(644). `patchbay-latest.html` is the stable name to serve or ship. Configs are scrubbed, but the file still describes a real network —
 treat it as sensitive.
 
 #### Snapshot retention

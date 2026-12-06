@@ -22,7 +22,7 @@ curl -O https://raw.githubusercontent.com/dsmorgan/patchbay/main/docker-compose.
 curl -O https://raw.githubusercontent.com/dsmorgan/patchbay/main/.env.example
 mkdir -p data oxidized
 cp .env.example data/.env
-sudo chown -R 10001:10001 data && sudo chmod 600 data/.env   # patchbay runs as uid 10001, not root
+sudo chown -R 10001:10001 data && sudo chmod 700 data && sudo chmod 600 data/.env   # patchbay runs as uid 10001, not root
 printf 'TZ=UTC\nMYSQL_PASSWORD=%s\n' "$(openssl rand -hex 16)" > .env
 ```
 
@@ -400,6 +400,25 @@ every collector credential, so it stays mode 600 and owned by 10001; edit it
 with `sudoedit data/.env`. patchbay only reads that file: the declarations
 you save on /ops go to the database, so the file never needs to be writable
 by the container.
+
+**File modes.** patchbay creates everything it writes readable by its own
+user alone: the database and its `-wal` and `-shm` files are mode 600, and
+the snapshot directory is 700 with its snapshots 600. The database holds the
+session secret, the key that redacts config history, and alert webhook
+URLs, and a snapshot describes your network. The copies in
+`PATCHBAY_SNAPSHOT_DELIVER_DIR` are 644, because a sync client often runs as
+another user, so point a host-side job that reads snapshots at that
+directory. A `./data` from an earlier release keeps the modes its files
+already have. Tighten them once, from the folder that holds your data
+directory; the stack can keep running:
+
+```sh
+sudo find data -type d -exec chmod 700 {} \;
+sudo find data -type f -exec chmod 600 {} \;
+```
+
+If you keep `PATCHBAY_SNAPSHOT_DELIVER_DIR` inside `data`, run
+`sudo chmod -R a+rX` on it afterward, so its sync client can still read it.
 
 **Alternative: run as your own user.** To keep `./data` owned by you, set
 `user:` on both patchbay services (web and poller) to your uid:gid, and

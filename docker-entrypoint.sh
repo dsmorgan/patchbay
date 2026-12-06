@@ -4,7 +4,8 @@
 # failure of a data directory the container's uid cannot use (a new
 # `mkdir data`, root-owned data from an earlier release, or a host ACL:
 # "unable to open database file", a silent empty config) into one
-# actionable message.
+# actionable message. It also makes everything the command creates
+# owner-only (`patchbay` sets the same umask itself).
 set -eu
 
 env_file=${PATCHBAY_ENV:-/data/.env}
@@ -60,4 +61,6 @@ See "Container user and upgrading" in docs/deployment.md.
 MSG
     exit 1
 fi
+# the database holds secrets and snapshots describe the network
+umask 077
 exec "$@"

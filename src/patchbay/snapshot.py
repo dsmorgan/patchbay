@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import re
 import shutil
 import time
@@ -419,11 +420,11 @@ def write_snapshot(settings: Settings, out: str | None = None, *,
         path.write_text(html, encoding="utf-8", newline="\n")
         return path
     d = Path(settings.snapshot_dir)
-    d.mkdir(parents=True, exist_ok=True)
+    d.mkdir(mode=0o700, parents=True, exist_ok=True)
     name = "patchbay-%Y%m%d-%H%M%S" + ("-alert" if alert_keep is not None else "") + ".html"
     path = d / time.strftime(name, time.localtime(stamp))
-    path.write_text(html, encoding="utf-8", newline="\n")
-    (d / "patchbay-latest.html").write_text(html, encoding="utf-8", newline="\n")
+    _write_private(path, html)
+    _write_private(d / "patchbay-latest.html", html)
     prune(settings, d, alert_keep)
     if settings.snapshot_deliver_dir:
         try:
@@ -434,16 +435,34 @@ def write_snapshot(settings: Settings, out: str | None = None, *,
     return path
 
 
+def _write_private(path: Path, text: str) -> None:
+    """Write a snapshot readable by its owner alone (#204): it describes the
+    network. A temporary name, then a rename, so the file is never half
+    written and a file already there, such as a patchbay-latest.html from
+    an earlier release, doesn't keep its old mode."""
+    tmp = path.with_name(f".{path.name}.part")
+    tmp.unlink(missing_ok=True)   # a crashed earlier run; our own leftover
+    # O_EXCL: never write through a file planted at the temporary name
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+    tmp.replace(path)
+
+
 def deliver(settings: Settings, path: Path, alert_keep: int | None = None) -> None:
     """Copy a finished snapshot to the off-box destination. Writes to a
     temporary name first and renames, so a half-copied 4 MB file is never
-    what a sync client picks up."""
+    what a sync client picks up. Unlike the local files, the copies are
+    readable by other users (0644): a sync client often runs as one."""
     dest = Path(settings.snapshot_deliver_dir or "")
     try:
-        dest.mkdir(parents=True, exist_ok=True)
+        if not dest.is_dir():
+            dest.mkdir(parents=True, exist_ok=True)
+            dest.chmod(0o755)   # the process umask is 077
         for name in (path.name, "patchbay-latest.html"):
             tmp = dest / f".{name}.part"
             shutil.copyfile(path, tmp)
+            tmp.chmod(0o644)
             tmp.replace(dest / name)
         prune(settings, dest, alert_keep)
     except OSError as e:

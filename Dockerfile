@@ -36,7 +36,7 @@ ENV PATH="/app/.venv/bin:$PATH"
 RUN groupadd --gid 10001 patchbay \
  && useradd --uid 10001 --gid patchbay --no-create-home \
     --shell /usr/sbin/nologin patchbay \
- && mkdir /data \
+ && mkdir -m 700 /data \
  && chown patchbay:patchbay /data
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 

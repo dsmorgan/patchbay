@@ -616,7 +616,16 @@ def main(argv: list[str] | None = None) -> int:
     p_hash.set_defaults(func=cmd_hash_password)
 
     args = parser.parse_args(argv)
-    return args.func(args)
+    # The database holds the session secret, the redaction key, and alert
+    # transport URLs, and SQLite gives its -wal and -shm files the database's
+    # mode; snapshots describe the network. Everything patchbay creates is
+    # owner-only (#204). Snapshot delivery sets its own, readable mode.
+    # Restored after, so a test that calls main() doesn't keep it.
+    umask = os.umask(0o077)
+    try:
+        return args.func(args)
+    finally:
+        os.umask(umask)
 
 
 if __name__ == "__main__":
