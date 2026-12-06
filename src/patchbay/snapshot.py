@@ -11,10 +11,12 @@ scrubbed on the way in, and the whole file is still treated as leakable.
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import os
 import re
 import shutil
+import tempfile
 import time
 from pathlib import Path
 
@@ -439,14 +441,28 @@ def _write_private(path: Path, text: str) -> None:
     """Write a snapshot readable by its owner alone (#204): it describes the
     network. A temporary name, then a rename, so the file is never half
     written and a file already there, such as a patchbay-latest.html from
-    an earlier release, doesn't keep its old mode."""
-    tmp = path.with_name(f".{path.name}.part")
-    tmp.unlink(missing_ok=True)   # a crashed earlier run; our own leftover
-    # O_EXCL: never write through a file planted at the temporary name
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
-        f.write(text)
-    tmp.replace(path)
+    an earlier release, doesn't keep its old mode. The temporary name is
+    unique, because the web process and the poller can both be writing."""
+    # mkstemp: mode 600, O_EXCL, a name no other writer holds
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".part")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def _make_readable_dir(d: Path) -> None:
+    """Create d and any missing parents readable by other users: under the
+    process umask (077) they would be 700, and a sync client often runs as
+    another user. Directories that already exist keep their modes."""
+    missing = [p for p in (d, *d.parents) if not p.exists()]
+    d.mkdir(parents=True, exist_ok=True)
+    for p in missing:
+        with contextlib.suppress(OSError):   # best effort, like the copies
+            p.chmod(0o755)
 
 
 def deliver(settings: Settings, path: Path, alert_keep: int | None = None) -> None:
@@ -457,12 +473,15 @@ def deliver(settings: Settings, path: Path, alert_keep: int | None = None) -> No
     dest = Path(settings.snapshot_deliver_dir or "")
     try:
         if not dest.is_dir():
-            dest.mkdir(parents=True, exist_ok=True)
-            dest.chmod(0o755)   # the process umask is 077
+            _make_readable_dir(dest)
         for name in (path.name, "patchbay-latest.html"):
             tmp = dest / f".{name}.part"
             shutil.copyfile(path, tmp)
-            tmp.chmod(0o644)
+            # best effort: on a share whose mount options set the owner
+            # (CIFS uid=, NFS all_squash), only the mount decides the mode,
+            # and chmod fails without making the copy unusable
+            with contextlib.suppress(OSError):
+                tmp.chmod(0o644)
             tmp.replace(dest / name)
         prune(settings, dest, alert_keep)
     except OSError as e:
