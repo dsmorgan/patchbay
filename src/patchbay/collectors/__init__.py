@@ -113,8 +113,9 @@ def type_listing(body: object, what: str, notes: list[str],
     """The rows that replace one type's rows, such as one VPN tunnel type,
     or None to keep that type's last good rows (#220). Unlike listing()'s
     whole-table refresh, an empty list here is an answer, "no tunnels of
-    this type", and prunes. None, a refused or absent endpoint the caller
-    has reported already, keeps the rows quietly. Any other answer, empty
+    this type", and prunes. None, a refused endpoint the caller has
+    reported already or an optional one that is absent, keeps the rows
+    quietly. Any other answer, empty
     or not, keeps them with listing()'s note. With `key`, the list is
     `body[key]`, and a body that isn't a dict holding a list there keeps
     the rows the same way."""
