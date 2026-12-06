@@ -20,9 +20,12 @@ from .redact import hide_userinfo
 
 # How long the poll's own connection waits on another connection's lock.
 # SQLite's 5 s default made a commit that met a long reader (a backup on
-# slow storage) fail the whole cycle; the poll is a background job and can
-# wait. run_cycle restores the connection's own value when it returns.
-POLL_BUSY_TIMEOUT = 30.0
+# slow storage) fail its source. Waiting longer has a cost: a commit that
+# waits holds SQLite's PENDING lock, which turns away every new reader, so
+# pages answer "busy" for as long as it waits. A failed commit now costs
+# only that source until the next poll, so this stays short. run_cycle
+# restores the connection's own value when it returns.
+POLL_BUSY_TIMEOUT = 15.0
 
 
 class Report:
@@ -106,6 +109,14 @@ def _run(conn, settings, collectors, report, configured, full, normalize) -> Cyc
                          settings.links, settings.vlan_filters,
                          prune_declared=settings.declarations_readable)
 
+    def record_failure(name: str, collector, started: float) -> None:
+        # committed at once: the next collector fetches before it writes,
+        # and must not fetch holding this write's lock (#109). Never raises
+        # (db.record_poll_time logs its own database errors).
+        db.record_poll_time(conn, name, time.monotonic() - started,
+                            ok=False, mode=poll_mode(collector, settings))
+        _commit(conn, report, name)
+
     for name, collector in sorted(collectors.items()):
         started, began = time.monotonic(), db.now()
         try:
@@ -120,16 +131,7 @@ def _run(conn, settings, collectors, report, configured, full, normalize) -> Cyc
             # error text can echo a source URL with its credentials
             report.say(f"[fail] {name}: {hide_userinfo(str(e))}", err=True)
             ok = False
-            try:
-                # committed at once: the next collector fetches before it
-                # writes, and must not fetch holding this write's lock (#109)
-                db.record_poll_time(conn, name, time.monotonic() - started,
-                                    ok=False, mode=poll_mode(collector, settings))
-            except sqlite3.Error as e:
-                _rollback(conn)
-                report.say(f"[fail] {name}: commit: {e}", err=True)
-                continue
-            _commit(conn, report, name)
+            record_failure(name, collector, started)
             continue
         # normalize inside the SAME transaction as the source (#38): pages
         # read whatever is committed, and a collector's raw writes briefly
@@ -140,21 +142,32 @@ def _run(conn, settings, collectors, report, configured, full, normalize) -> Cyc
         # the next healthy pass.
         try:
             conn.execute("SAVEPOINT pre_normalize")
-            try:
-                run_normalize()
-                conn.execute("RELEASE pre_normalize")
-            except Exception as e:
-                conn.execute("ROLLBACK TO pre_normalize")
-                conn.execute("RELEASE pre_normalize")
-                report.say(f"[warn] normalize after {name}: {e}", err=True)
-        except sqlite3.Error as e:   # the savepoint itself: nothing to keep
+        except sqlite3.Error as e:
             _rollback(conn)
             report.say(f"[fail] {name}: {e}", err=True)
             ok = False
+            record_failure(name, collector, started)
             continue
+        try:
+            run_normalize()
+            conn.execute("RELEASE pre_normalize")
+        except Exception as e:
+            try:
+                conn.execute("ROLLBACK TO pre_normalize")
+                conn.execute("RELEASE pre_normalize")
+            except sqlite3.Error:
+                # some errors (a full disk, an I/O error) end the whole
+                # transaction themselves: the collection is gone with it
+                _rollback(conn)
+                report.say(f"[fail] {name}: normalize: {e}", err=True)
+                ok = False
+                record_failure(name, collector, started)
+                continue
+            report.say(f"[warn] normalize after {name}: {e}", err=True)
         if _commit(conn, report, name):   # each source lands atomically
             report.say(f"[ok]   {name}: {summary}")
         else:
+            # no failed-run record: its commit would wait out the same lock
             ok = False
 
     try:  # the closing pass is the one whose summary the cycle reports
