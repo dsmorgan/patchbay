@@ -24,9 +24,9 @@ from fastapi.templating import Jinja2Templates
 from . import alert_view, alerting, db, expected_tunnels, known_cables, silences, transports
 from . import config_view, device_view, routed
 from .attention import (CATEGORIES, DEVICE_STALE_S, EVENT_WINDOW_S, STALE_MIN,
-                        attention_items, device_totals, drift_report,
+                        device_totals, drift_report,
                         gateway_state, human_age, human_speed, ip_sort_key, ipam_link,
-                        source_ages, speed_tier, stamp_first_seen)
+                        source_ages, speed_tier)
 from .config import load_settings
 from .normalize import canonical_name, resolve_declarations, unmanaged_feeds
 
@@ -377,15 +377,10 @@ def dashboard(request: Request):
     try:
         db.init(conn)
         settings = load_settings()
-        exceptions, checked = attention_items(conn, settings)
         # Device items are listed too (#118): the cards below show state, but
         # a crit device item is the most urgent line the box can carry. A
         # silenced item is known and fine; /alerts lists it on its own tab.
-        exceptions = [i for i in exceptions if not i["silenced"]]
-        stamp_first_seen(conn, exceptions)
-        _mark_held(conn, exceptions)
-        for it in exceptions:
-            it["since"] = _since(it["first_seen"])
+        exceptions, _, checked = alert_view.alert_lists(conn, settings)
         attn_summary = _attention_summary(exceptions)
         gateways = conn.execute(
             "SELECT * FROM gateways WHERE last_seen >= ? ORDER BY name",
