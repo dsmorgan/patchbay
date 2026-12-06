@@ -8,6 +8,12 @@ put.
 
 ## [Unreleased]
 
+### Changed
+- On **Topology**, switching the view, or choosing a VLAN or the 24-hour peak, keeps your zoom and pan. It used to re-fit the map. Resizing the window or the side rail keeps them too; a map you haven't zoomed or panned still re-fits. (#231)
+
+### Fixed
+- **Topology** and **Routed** now fit the window: the map takes the height that the header, toolbar, and legend leave. The map always took 72% of the window's height, so the end of the legend on **Topology**, or the bottom of the map on **Routed**, could fall below the window's edge. The map keeps its size when you switch views, although each view has its own legend. The legends are also more compact. In a window too short for a usable map, the page scrolls. Pinned devices stay where you put them. (#231)
+
 ## [0.29.0] — 2026-12-06
 
 ### Changed

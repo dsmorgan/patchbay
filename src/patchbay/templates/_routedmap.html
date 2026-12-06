@@ -6,17 +6,19 @@
    fit only. #}
 <style>
   #routedwrap { border: 1px solid var(--grid); border-radius: 10px;
-                background: var(--card); height: 72vh; overflow: hidden;
-                cursor: grab; position: relative; }
+                background: var(--card); overflow: hidden; cursor: grab; }
   #routedwrap:active { cursor: grabbing; }
-  #routed { width: 100%; height: 100%; display: block; }
+  /* out of the flow: the frame (.mapwrap in _style.html) sizes the map */
+  #routed { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
   .rlegend { display: flex; flex-wrap: wrap; align-items: center;
-             gap: 0.35rem 1.1rem; color: var(--muted); font-size: 0.78rem;
-             margin: 0 0 0.55rem 0.15rem; }
+             align-content: flex-start; gap: 0.25rem 1.1rem; color: var(--muted);
+             font-size: 0.76rem; line-height: 1.4; margin: 0 0 0.55rem 0.15rem; }
   .rlegend .item { display: inline-flex; align-items: center; gap: 0.4rem;
                    white-space: nowrap; }
+  .rlegend .note { white-space: normal; }   /* a sentence, not a key */
   .rlegend svg { flex: none; display: block; }
   .rtool { display: flex; align-items: center; gap: 0.4rem 1rem;
+           align-content: flex-start;
            flex-wrap: wrap; margin-bottom: 0.55rem; font-size: 0.8rem; }
   .rtool .fitbtn { margin-left: auto; }
   /* one control height across the row: the segmented group, the filter
@@ -196,7 +198,7 @@
   #routed .gwlabel { font: 10px var(--font-mono); fill: var(--muted); }
 </style>
 
-<div class="rtool">
+<div class="rtool" id="rtool">
   <span class="grp modes" role="radiogroup" aria-label="View">
     <input type="radio" name="rview" id="rview-routes" value="routes" checked>
     <label for="rview-routes">Routes</label>
@@ -239,7 +241,7 @@
   <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-hypervisor)" stroke-width="2"/></svg> hypervisor port group</span>
   <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-ipam)" stroke-width="2" stroke-dasharray="4 3"/></svg> IPAM only (documented, nothing carries it)</span>
   <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-route)" stroke-width="2" stroke-dasharray="4 3"/></svg> learned through a tunnel</span>
-  <span class="item" data-modes="evidence" style="color: var(--muted)">lane = strongest reporter · tag badges = every reporter, in that order</span>
+  <span class="item note" data-modes="evidence">lane = strongest reporter · tag badges = every reporter, in that order</span>
   <span class="item" data-modes="load">router legs:
     <span class="swatch" style="display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: var(--line)"></span>no data
     <span class="swatch" style="display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: #5b84a8"></span>idle
@@ -249,12 +251,12 @@
     <span class="swatch" style="display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: var(--warn)"></span>&lt;60%
     <span class="swatch" style="display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: var(--crit)"></span>60%+
     <span id="rleg-peak">· pk = 24h peak</span></span>
-  <span class="item" data-modes="load" style="color: var(--muted)">each leg = the router's interface on that network, busier direction over capacity · lanes carry no counters</span>
+  <span class="item note" data-modes="load">each leg = the router's interface on that network, busier direction over capacity · lanes carry no counters</span>
   <span class="item" data-modes="protocol"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--p4)" stroke-width="2"/></svg> IPv4 network</span>
   <span class="item" data-modes="protocol"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--p6)" stroke-width="2"/></svg> IPv6 network</span>
   <span class="item" data-modes="protocol"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--p4)" stroke-width="2.6"/><line x1="5" y1="0" x2="5" y2="16" stroke="var(--p6)" stroke-width="2" stroke-dasharray="3 3"/></svg> dual-stack</span>
   <span class="item" data-modes="protocol"><svg width="40" height="14"><circle cx="7" cy="7" r="3.5" fill="var(--p4)"/><circle cx="20" cy="7" r="3.5" fill="var(--p6)"/><circle cx="33" cy="7" r="3.5" fill="var(--p4)" stroke="var(--p6)" stroke-width="2"/></svg> attachment: v4 · v6 · both</span>
-  <span class="item" data-modes="protocol" style="color: var(--muted)">choose one family and whatever lacks it dims · grey = no subnet known</span>
+  <span class="item note" data-modes="protocol">choose one family and whatever lacks it dims · grey = no subnet known</span>
   <span class="item"><svg width="26" height="14"><ellipse cx="13" cy="7" rx="12" ry="6" fill="none" stroke="var(--r-firewall)" stroke-width="1.2" stroke-dasharray="4 3"/></svg> VPN tunnel</span>
   <span class="item"><svg width="26" height="12"><rect x="0" y="0" width="26" height="12" fill="var(--hover)" stroke="var(--line)"/></svg> VLAN label</span>
   <span class="item"><svg width="14" height="14"><circle cx="7" cy="7" r="3.5" fill="var(--accent)" stroke="var(--card)" stroke-width="1.5"/></svg> attached at the rim</span>
@@ -263,10 +265,10 @@
   <span class="item"><svg width="26" height="14"><rect x="1" y="1" width="24" height="12" fill="var(--card)" stroke="var(--ink)" stroke-width="1.2" rx="4"/></svg> multi-homed host</span>
   <span class="item"><svg width="26" height="14"><rect x="1" y="1" width="24" height="12" fill="none" stroke="var(--r-hyp)" stroke-width="1.3" rx="4"/></svg> virtualization (VMs inside)</span>
   <span class="item"><svg width="26" height="14"><rect x="1" y="1" width="24" height="12" fill="none" stroke="var(--r-ap)" stroke-width="1.3" rx="4"/></svg> AP (clients inside)</span>
-  <span class="item" style="color: var(--muted)">hover for subnets, gateway &amp; sources · click to focus, again or on the background to clear · double-click opens its page (⌘/Ctrl-click: new tab) · scroll zooms · drag pans</span>
+  <span class="item note">hover for subnets, gateway &amp; sources · click to focus, again or on the background to clear · double-click opens its page (⌘/Ctrl-click: new tab) · scroll zooms · drag pans</span>
 </div>
 
-<div id="routedwrap"><svg id="routed"></svg></div>
+<div id="routedwrap" class="mapwrap"><svg id="routed"></svg></div>
 
 <script>
 // the whole renderer lives in one function scope: the snapshot puts this
@@ -1038,6 +1040,19 @@ function redraw() {
 }
 
 // --- chips, focus, zoom/pan/fit --------------------------------------------
+{% include "_hold_heights.html" %}
+// the controls and legend items that belong to one view
+function showView(v) {
+  document.getElementById("rloadgrp").hidden = v !== "load";
+  document.getElementById("rprotogrp").hidden = v !== "protocol";
+  // legend items name the modes they belong to
+  document.querySelectorAll("#rlegend > .item[data-modes]").forEach(e =>
+    e.style.display = e.dataset.modes.split(" ").includes(v) ? "" : "none");
+}
+function applyChrome() {
+  holdHeights([document.getElementById("rtool"), document.getElementById("rlegend")],
+              R_VIEWS, rstate.view, showView);
+}
 function applyRouted() {
   document.querySelectorAll('[data-kind="host"]').forEach(e =>
     e.style.display = rstate.hosts ? "" : "none");
@@ -1057,7 +1072,6 @@ function applyRouted() {
   svg.classList.toggle("protocol", rstate.view === "protocol");
   const loadMode = rstate.view === "load";
   svg.classList.toggle("load", loadMode);
-  document.getElementById("rloadgrp").hidden = !loadMode;
   document.getElementById("rload").value = rstate.load;
   if (!rg.peak_ready) document.getElementById("rload-peak").textContent = "24h peak — no samples";
   document.getElementById("rleg-peak").style.display = rstate.load === "peak" ? "" : "none";
@@ -1067,13 +1081,10 @@ function applyRouted() {
     lab.textContent = u == null ? "–" : `${u}%${rstate.load === "peak" ? " pk" : ""}`;
   });
   svg.dataset.proto = rstate.proto;
-  document.getElementById("rprotogrp").hidden = rstate.view !== "protocol";
   document.getElementById("rproto").value = rstate.proto;
   const radio = document.getElementById(`rview-${rstate.view}`);
   if (radio) radio.checked = true;
-  // legend items name the modes they belong to
-  document.querySelectorAll("#rlegend > .item[data-modes]").forEach(e =>
-    e.style.display = e.dataset.modes.split(" ").includes(rstate.view) ? "" : "none");
+  applyChrome();
   // a focus naming nothing drawn (filtered documentation-only VLAN, a
   // renamed host) is ignored — dimming everything would leave a dead map
   if (rstate.focus && !focusSets[rstate.focus]) { rstate.focus = null; rwrite(); }
@@ -1104,6 +1115,13 @@ rwrite();      // sanitize the URL and remember it, as the topology does on arri
 redraw();
 applyRouted();
 const wrap = document.getElementById("routedwrap");
+// the viewBox scales the drawing, zoom and pan included, to whatever size the
+// frame has; a new width only wraps the toolbar and the legend anew
+let resizeTimer = null;
+new ResizeObserver(() => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(applyChrome, 150);
+}).observe(wrap);
 wrap.addEventListener("wheel", ev => {
   ev.preventDefault();
   const k = Math.min(6, Math.max(0.3, view.k * (ev.deltaY < 0 ? 1.12 : 0.89)));

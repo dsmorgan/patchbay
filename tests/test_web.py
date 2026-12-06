@@ -139,10 +139,11 @@ def test_positions_api_pin_then_unpin(clean_env, tmp_path, client):
 def test_topology_click_is_not_a_drag_and_selection_keeps_the_view(client):
     # the map script is browser-verified (#97); these pin the two guards so a
     # refactor can't silently drop them: a drag needs real movement before
-    # it pins, and selection repaints without the re-fit in applyFilters
+    # it pins, and selection repaints without the re-fit in applyFilters, as
+    # do the view and its load and VLAN choices (#231)
     t = client.get("/topology").text
     assert "dragPrev.moved" in t and "CLICK_SLOP" in t
-    assert 'REPAINT_ONLY = new Set(["sel", "ports", "chips"])' in t
+    assert 'REPAINT_ONLY = new Set(["sel", "ports", "chips", "view", "load", "vlan"])' in t
     # d3 reports active >= 1 during "drag", so the reheat must key off the
     # value captured at start, and a settle re-fits only when asked
     assert "dragPrev.active0" in t and "fitOnSettle" in t

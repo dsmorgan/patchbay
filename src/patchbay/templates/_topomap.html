@@ -9,7 +9,9 @@
    paints. #}
 <style>
   main { max-width: none; }  /* the map earns the whole viewport */
-  #topo { width: 100%; height: 72vh; min-height: 500px; background: var(--bg);
+  /* out of the flow, so the frame (.mapwrap in _style.html) sizes the map and
+     the map never sizes the frame */
+  #topo { position: absolute; inset: 0; width: 100%; height: 100%; background: var(--bg);
           border: 1px solid var(--line); border-radius: 8px; cursor: grab; }
   #topo:active { cursor: grabbing; }
   /* edge color = who reported the link (teal switch · blue hypervisor ·
@@ -84,7 +86,6 @@
                 stroke-width: 1.5; stroke-dasharray: 4 3; pointer-events: none; }
   /* the detail panel floats over the map's right edge rather than beside
      it, so opening it never resizes (and re-fits) the map */
-  .mapwrap { position: relative; }
   #npanel { position: absolute; top: 10px; right: 10px; bottom: 10px; width: 290px;
             overflow: auto; background: var(--card); border: 1px solid var(--line);
             border-radius: 8px; padding: 0.75rem 0.9rem 0.9rem; font-size: 0.8rem;
@@ -133,7 +134,10 @@
   .legend svg.licon { width: 16px; height: 16px; vertical-align: -3px; }
   .sdot.up { fill: var(--ok); } .sdot.down { fill: var(--crit); }
   .sdot.unknown, .sdot.notResponding, .sdot.disabled, .sdot.idle { fill: var(--warn); }
-  .toolbar { display: flex; align-items: center; gap: 0.4rem 1rem; flex-wrap: wrap;
+  /* align-content: holdHeights() can make the toolbar and the legend taller
+     than what they show, and their rows stay at the top */
+  .toolbar { display: flex; align-items: center; gap: 0.4rem 0.7rem; flex-wrap: wrap;
+             align-content: flex-start;
              margin-bottom: 0.55rem; font-size: 0.8rem; }
   .toolbar label { display: inline-flex; align-items: center; gap: 0.35rem;
                    cursor: pointer; user-select: none; color: var(--ink); }
@@ -178,14 +182,17 @@
     outline: 2px solid var(--accent); outline-offset: 2px;
   }
   .toolbar .chips { display: inline-flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
+  .toolbar .chips:empty { display: none; }   /* or its gap still counts */
   .toolbar .chip { display: inline-flex; align-items: center; gap: 0.3rem;
                     padding: 0.16rem 0.5rem 0.16rem 0.65rem; border-radius: 999px;
                     background: var(--selected); color: var(--ink); font-size: 0.74rem; }
   .toolbar .chip-x { background: none; border: 0; color: var(--muted); font-size: 0.85rem;
                       line-height: 1; cursor: pointer; padding: 0 0.15rem; }
   .toolbar .chip-x:hover { color: var(--ink); }
-  .legend { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem 1.1rem;
-            margin-top: 0.6rem; color: var(--muted); font-size: 0.76rem; }
+  .legend { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 1.1rem;
+            align-content: flex-start; margin: 0.6rem 0 0; color: var(--muted);
+            font-size: 0.76rem; line-height: 1.4; }
+  .legend .mono { font-size: inherit; }
   .legend .item { display: inline-flex; align-items: center; gap: 0.4rem; white-space: nowrap; }
   .legend .item svg { flex: none; display: block; }
   .legend .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
@@ -214,7 +221,7 @@
   .toolbar .fitbtn:hover { color: var(--accent); }
 </style>
 
-<div class="toolbar">
+<div class="toolbar" id="toolbar">
   <span class="grp modes" role="radiogroup" aria-label="View">
     <input type="radio" name="view" id="view-wiring" value="wiring">
     <label for="view-wiring">Wiring</label>
@@ -297,7 +304,7 @@
     <span class="swatch" style="background: var(--crit)"></span>60%+
     <span id="leg-peak">· pk = 24h peak</span></span>
   <span class="item" id="leg-vlan" data-modes="wiring load vlan evidence" style="color: var(--ink)"></span>
-  <span class="hint">drag pins a node{% if not snapshot %} (persists) · shift-click unpins · reset layout clears all pins · shift+drag background selects a group · drag any selected node to move them together · Ctrl/Cmd+Z undoes last move (up to 10) · Escape clears selection{% endif %} · scroll zooms · background pans · hover an edge for its port names, speed, load &amp; VLANs, a device for the names on every link · click a device for its detail panel, double-click opens its page (⌘/Ctrl-click: new tab)</span>
+  <span class="hint">drag pins a node{% if not snapshot %} (persists) · shift-click unpins · reset layout clears all pins · shift+drag selects a group to move · ⌘/Ctrl+Z undoes a move (up to 10) · Esc clears the selection{% endif %} · scroll zooms · background pans · hover an edge for its ports, speed, load &amp; VLANs, a device for its port names · click a device for details, double-click for its page (⌘/Ctrl-click: new tab)</span>
 </p>
 
 {% if snapshot %}<script>{{ d3_js | safe }}</script>
@@ -309,10 +316,13 @@ const graph = {{ graph_json | safe }};
 const svg = d3.select("#topo");
 let W, H;
 ({ width: W, height: H } = svg.node().getBoundingClientRect());
-// four labelled swimlanes, contiguous fractions of #topo's height — ADR-0001
-// Decision 2. bandCenter() always derives from the *current* height, so a
-// resize (see the ResizeObserver below) just recomputes it — no separate
-// rankY table to keep in sync.
+// four labelled swimlanes, contiguous fractions of the layout height —
+// ADR-0001 Decision 2. That is #topo's height, but never under 500: in a
+// short window the map zooms out rather than squeezing the lanes together.
+// bandCenter() always derives from the *current* height, so a resize (see
+// measure() below) just recomputes it — no separate rankY table to keep in
+// sync.
+const layoutH = () => Math.max(H, 500);
 const BANDS = [
   { rank: -1, name: "Internet", y0: 0.00, y1: 0.16,
     tip: "what the site connects out through" },
@@ -325,7 +335,7 @@ const BANDS = [
 ];
 function bandCenter(rank) {
   const b = BANDS.find(b => b.rank === rank);
-  return (b.y0 + b.y1) / 2 * H;
+  return (b.y0 + b.y1) / 2 * layoutH();
 }
 // Remembered view options (issue #16): a bare /topology — no query, no
 // state-carrying hash — restores the last-used state from localStorage by
@@ -383,7 +393,13 @@ const g = svg.append("g");
 const gBands = g.append("g").attr("class", "bands");     // drawn first: behind gContent
 const gZones = g.append("g").attr("class", "zones");     // derived hulls (#47), under the content
 const gContent = g.append("g").attr("class", "content"); // links, labels, nodes — fit() measures this
-const zoom = d3.zoom().scaleExtent([0.2, 3]).on("zoom", e => g.attr("transform", e.transform));
+// true once the user zooms or pans (only a gesture has a sourceEvent), until
+// the next fit: a resize re-fits a fitted map but keeps a view someone chose
+let ownView = false;
+const zoom = d3.zoom().scaleExtent([0.2, 3]).on("zoom", e => {
+  if (e.sourceEvent) ownView = true;
+  g.attr("transform", e.transform);
+});
 svg.call(zoom);
 // Shift+drag on background is reserved for lasso — exclude it from zoom/pan
 zoom.filter(e => (!e.ctrlKey || e.type === "wheel") && !e.button
@@ -635,7 +651,7 @@ function updateBands() {
     const xs = byRank[b.rank].map(n => n.x);
     const left = Math.min(...xs) - 400, right = Math.max(...xs) + 400;
     return Object.assign({}, b, {
-      left, right, top: b.y0 * H, bottom: b.y1 * H,
+      left, right, top: b.y0 * layoutH(), bottom: b.y1 * layoutH(),
       labelX: (cb.width ? Math.max(left, cb.x) : left) + 10,
     });
   });
@@ -660,6 +676,7 @@ function updateBands() {
 function fit(animate) {
   const b = gContent.node().getBBox();
   if (!b.width) return;
+  ownView = false;
   const k = Math.min(3, Math.max(0.2, Math.min((W - 56) / b.width, (H - 56) / b.height)));
   const t = d3.zoomIdentity.translate((W - k * (2 * b.x + b.width)) / 2,
                                        (H - k * (2 * b.y + b.height)) / 2).scale(k);
@@ -671,6 +688,7 @@ function fit(animate) {
 function focusNode(name) {
   const d = byName[name];
   if (!d || d.x == null) return;
+  ownView = false;
   const k = Math.max(d3.zoomTransform(svg.node()).k, 0.9);
   const t = d3.zoomIdentity.translate(W / 2 - k * d.x, H / 2 - k * d.y).scale(k);
   svg.transition().duration(400).call(zoom.transform, t);
@@ -818,10 +836,11 @@ function writeState() {
   } catch (e) {}
 }
 
-// keys that only repaint: selection and the two label toggles change no node's
-// visibility or position, so they skip applyFilters — which restarts the
-// simulation and re-fits, throwing away the user's zoom and pan (#97)
-const REPAINT_ONLY = new Set(["sel", "ports", "chips"]);
+// keys that only repaint: selection, the two label toggles, and the view with
+// its load and VLAN choices (#231) change no node's visibility or position, so
+// they skip applyFilters — which restarts the simulation and re-fits, throwing
+// away the user's zoom and pan (#97)
+const REPAINT_ONLY = new Set(["sel", "ports", "chips", "view", "load", "vlan"]);
 function set(patch) {
   Object.assign(state, patch);
   writeState();
@@ -1153,19 +1172,38 @@ document.addEventListener("keydown", e => {
   }
 });
 
+{% include "_hold_heights.html" %}
+// the toolbar and the legend, each as tall as its tallest view needs
+function applyChrome() {
+  holdHeights([document.getElementById("toolbar"), document.getElementById("legend")],
+              VIEWS, state.view, v => {
+    state.view = v;
+    applyControls();
+    applyLegend();
+  });
+}
+// read #topo's size after anything that may have changed it; under tiers a
+// new height moves every lane, and the nodes with them
+function measure() {
+  ({ width: W, height: H } = svg.node().getBoundingClientRect());
+  if (TIERS) graph.nodes.forEach(n => { n.fy = n.y = bandCenter(n.rank); });
+}
+
 function render() {
-  applyControls();
+  applyChrome();
+  measure();
   applyFilters();
   applyPaint();
   applyVlan();
-  applyLegend();
   applyPanel();
 }
 
-// selection and label toggles: no re-layout, no re-fit
+// the REPAINT_ONLY keys: no re-layout, no re-fit
 function renderLight() {
-  applyControls();
+  applyChrome();
   applySelection();
+  applyPaint();
+  applyVlan();
   applyPanel();
 }
 
@@ -1197,17 +1235,24 @@ document.getElementById("tierbox").addEventListener("click", () => {
   location.reload();
 });
 
-// a resize (not just a filter change) moves the map: recompute band centres
-// and every node's Y, then re-fit — debounced so a window drag-resize doesn't
-// thrash the simulation
+// a resize (the window, the rail, a toolbar that wrapped) moves the map:
+// recompute band centres and every node's Y, then re-fit, or, if the user has
+// zoomed or panned, keep the scale and what is at the centre — debounced so a
+// window drag-resize doesn't thrash the simulation
 let resizeTimer = null;
 new ResizeObserver(() => {
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(() => {
-    ({ width: W, height: H } = svg.node().getBoundingClientRect());
-    if (TIERS) graph.nodes.forEach(n => { n.fy = n.y = bandCenter(n.rank); });
+    const t = d3.zoomTransform(svg.node()), [cx, cy] = t.invert([W / 2, H / 2]);
+    const was = layoutH();
+    applyChrome();     // a new width wraps the toolbar and the legend anew
+    measure();
     ticked();
-    afterSettle(false);
+    if (!ownView) { afterSettle(false); return; }
+    updateBands();
+    const y = TIERS ? cy * layoutH() / was : cy;   // the lanes moved by this much
+    svg.call(zoom.transform, d3.zoomIdentity
+        .translate(W / 2 - t.k * cx, H / 2 - t.k * y).scale(t.k));
   }, 150);
 }).observe(document.getElementById("topo"));
 
