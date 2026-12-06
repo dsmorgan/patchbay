@@ -215,7 +215,7 @@ def test_test_connection_sends_only_reads(clean_env, monkeypatch, name, status):
         *a, **{**k, "transport": httpx.MockTransport(handler)}))
     for k, v in ENV[name].items():
         clean_env.setenv(k, v)
-    ok, _ = source_check.run(name, load_settings())
+    ok, _ = source_check.check(name, load_settings())
     assert seen and ok == (status == 200)
     _assert_reads(name, seen)
 
@@ -269,6 +269,7 @@ RAW_MODULES = {"socket", "subprocess", "urllib.request", "http.client",
 ALLOWED_RAW_IMPORTS = {
     ("cli.py", "socket"),                 # poller --wait: a TCP connect, no data sent
     ("cli.py", "subprocess"),             # poller: runs `patchbay poll`
+    ("source_check.py", "subprocess"),    # runs itself, to end a connection test in time
     ("web.py", "subprocess"),             # git rev-parse for the build label
     ("collectors/vsphere.py", "socket"),  # the default timeout for pyVmomi
 }
@@ -326,4 +327,6 @@ def test_the_vsphere_connection_test_only_signs_in_and_out():
     tree = ast.parse((SRC / "source_check.py").read_text(encoding="utf-8"))
     func = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_vsphere")
     assert {ast.unparse(n.func) for n in ast.walk(func) if isinstance(n, ast.Call)} == {
-        "SmartConnect", "Disconnect", "_bound_tls", "vsphere.tls_context", "s.verify_for"}
+        "SmartStubAdapter", "_bound_tls", "vsphere.tls_context", "s.verify_for",
+        "vim.ServiceInstance('ServiceInstance', stub).RetrieveContent", "vim.ServiceInstance",
+        "sessions.Login", "sessions.Logout"}

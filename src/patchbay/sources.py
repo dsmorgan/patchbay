@@ -161,9 +161,11 @@ def ca_context(path: str) -> ssl.SSLContext:
             data = f.read(CA_MAX + 1)
         if len(data) > CA_MAX:
             raise BadCA
+        # only base64 in between: `.*?` would read the rest of the file again
+        # for each BEGIN without an END, and hold up every thread meanwhile
         return ssl.create_default_context(cadata="\n".join(re.findall(
-            "-----BEGIN (?:TRUSTED |X509 )?CERTIFICATE-----.*?-----END (?:TRUSTED |X509 )?"
-            "CERTIFICATE-----", data.decode("latin-1"), re.S)) or "none")
+            "-----BEGIN (?:TRUSTED |X509 )?CERTIFICATE-----[A-Za-z0-9+/=\\s]*+"
+            "-----END (?:TRUSTED |X509 )?CERTIFICATE-----", data.decode("latin-1"))) or "none")
     except (OSError, ValueError):
         raise BadCA from None
 
@@ -244,7 +246,10 @@ def from_env(env: Mapping[str, str]) -> tuple[list[dict], dict[str, dict], dict[
                 var, what = VERIFY_VARS[name], "it"
                 check_verify(verify)
         except ValueError as e:
-            why = "has a character that patchbay can't use" if isinstance(e, UnicodeError) else e
+            # the checks' own words for these two are about a settings file
+            why = ("has a character that patchbay can't use" if isinstance(e, UnicodeError) else
+                   "is blank, or has a character that patchbay can't use"
+                   if var in ("IPAM_APP_ID", VERIFY_VARS.get(name)) else e)
             problems[name] = f"{var}: not imported, because {what} {why}"
             continue
         entries.append(entry)

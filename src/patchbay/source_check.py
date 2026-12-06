@@ -6,20 +6,26 @@ permission, and like the collectors it only reads. Its answer is one of this
 module's own sentences: never the response, never the text of an exception,
 which can quote the credential.
 
-`LIMIT_S` bounds the whole test, and `BODY_MAX` each answer. httpx limits each
-step, not their sum, so the test runs in a thread that the caller stops waiting
-for, and the thread ends on its own soon after. Both limits count what arrives
-from the network, so a compressed answer, which could grow a thousandfold, is
-refused. pyVmomi accepts one whatever we ask for, and looks up the server's
-version with no timeout at all: for vSphere, the limits are in the TLS socket,
-and `VSPHERE_MAX` is small enough that nothing it can grow to does harm.
+Each test runs in its own process, which `run` kills after `LIMIT_S`. The
+libraries limit each step, not their sum, and a server that someone else
+chose can stretch the steps: a header that never ends, a name with a hundred
+dead addresses. Nothing in it can hold up the web server, and its memory goes
+back when it ends. An answer can't be large either (`BODY_MAX`, and
+`VSPHERE_MAX`, because pyVmomi uses about 65 times what it reads), nor
+compressed, because a small one could then grow a thousandfold.
 """
 
 from __future__ import annotations
 
+import dataclasses
+import io
+import json
+import resource
+import signal
 import ssl
+import subprocess
+import sys
 import threading
-import time
 from typing import Any, Callable, Iterator
 
 import httpx
@@ -29,8 +35,9 @@ from .config import Settings
 from .sources import SOURCES, BadCA
 
 LIMIT_S = 15.0
-BODY_MAX = 20_000_000       # a large LibreNMS device list is a few megabytes
+BODY_MAX = 10_000_000       # a large LibreNMS device list is a few megabytes
 VSPHERE_MAX = 100_000       # signing in to vCenter takes about a tenth of it
+MEMORY_MAX = 1_000_000_000  # address space, so more than it ever uses. Linux only
 _running = threading.BoundedSemaphore(4)
 
 
@@ -42,23 +49,19 @@ class _Wrong(Exception):
     """An answer that isn't the source's. The text is for the operator."""
 
 
-class _Late(Exception):
-    pass
-
-
 TOO_MUCH = "The server answered with far more data than expected."
+COMPRESSED = ("The server compressed its answer, which patchbay asked it not to do. "
+              "patchbay can't test this one, but can still poll it.")
 
 
 class _Bounded(httpx.SyncByteStream):
-    def __init__(self, stream: Any, deadline: float) -> None:
-        self.stream, self.deadline = stream, deadline
+    def __init__(self, stream: Any) -> None:
+        self.stream = stream
 
     def __iter__(self) -> Iterator[bytes]:
         size = 0
         for chunk in self.stream:
             size += len(chunk)
-            if time.monotonic() > self.deadline:
-                raise _Late
             if size > BODY_MAX:
                 raise _Wrong(TOO_MUCH)
             yield chunk
@@ -129,55 +132,60 @@ PROBES: dict[str, Callable[[httpx.Client, Settings], None]] = {
 }
 
 
-def _bound_tls(context: ssl.SSLContext, deadline: float) -> ssl.SSLContext:
-    """`context`, whose connections together end at the deadline and read at
-    most VSPHERE_MAX."""
+class _Headers(io.BufferedReader):
+    """http.client reads a response's headers, and nothing of its body, with
+    readline."""
+
+    def readline(self, *args: Any) -> bytes:
+        line = super().readline(*args)
+        if b"content-encoding" in line.lower() \
+                and line.lower().split() != [b"content-encoding:", b"identity"]:
+            raise _Wrong(COMPRESSED)
+        return line
+
+
+def _bound_tls(context: ssl.SSLContext) -> ssl.SSLContext:
+    """`context`, whose connections together read at most VSPHERE_MAX, and
+    refuse a compressed answer: pyVmomi has no limit, and would expand it."""
     size = 0
 
     class Socket(ssl.SSLSocket):
-        def _wait(self) -> None:
-            left = deadline - time.monotonic()
-            if left <= 0:
-                raise _Late
-            self.settimeout(left)
-
-        def do_handshake(self, *args: Any) -> None:
-            self._wait()
-            super().do_handshake(*args)
-
         def read(self, *args: Any) -> Any:
             nonlocal size
-            self._wait()
             got = super().read(*args)
             size += got if isinstance(got, int) else len(got)
             if size > VSPHERE_MAX:
                 raise _Wrong(TOO_MUCH)
             return got
 
+        def makefile(self, *args: Any, **kwargs: Any) -> Any:
+            return _Headers(super().makefile(*args, **kwargs).detach())
+
     context.sslsocket_class = Socket
     return context
 
 
-def _vsphere(s: Settings, deadline: float) -> None:
-    from pyVim.connect import Disconnect, SmartConnect
+def _vsphere(s: Settings) -> None:
+    from pyVim.connect import SmartStubAdapter
+    from pyVmomi import vim
 
-    # its own timeout, not the process-wide one that the collector sets: this
-    # runs in the web server
-    si = SmartConnect(host=s.vsphere_host, user=s.vsphere_user, pwd=s.vsphere_pass,
-                      sslContext=_bound_tls(vsphere.tls_context(s.verify_for("vsphere")), deadline),
-                      httpConnectionTimeout=LIMIT_S)
-    Disconnect(si)
+    # what SmartConnect does, which can't be told not to ask for compression
+    stub = SmartStubAdapter(
+        host=s.vsphere_host, sslContext=_bound_tls(vsphere.tls_context(s.verify_for("vsphere"))),
+        acceptCompressedResponses=False)
+    sessions = vim.ServiceInstance("ServiceInstance", stub).RetrieveContent().sessionManager
+    sessions.Login(s.vsphere_user, s.vsphere_pass, None)
+    sessions.Logout()
 
 
-def _probe(name: str, settings: Settings, deadline: float) -> None:
+def _probe(name: str, settings: Settings) -> None:
     if name == "vsphere":
-        return _vsphere(settings, deadline)
+        return _vsphere(settings)
 
     def bound(r: httpx.Response) -> None:
         if r.headers.get("content-encoding", "identity").strip().lower() != "identity":
-            raise _Wrong("The server compressed its answer, which patchbay asked it not to do. "
-                         "patchbay can't test this one, but can still poll it.")
-        r.stream = _Bounded(r.stream, deadline)
+            raise _Wrong(COMPRESSED)
+        r.stream = _Bounded(r.stream)
 
     with httpx.Client(verify=settings.verify_for(name), timeout=LIMIT_S,
                       headers={"Accept-Encoding": "identity"},
@@ -187,6 +195,10 @@ def _probe(name: str, settings: Settings, deadline: float) -> None:
 
 # --- what happened, in words ---------------------------------------------------------
 
+def _late() -> str:
+    return f"No complete answer within {LIMIT_S:g} seconds."
+
+
 def _causes(e: BaseException | None) -> Iterator[BaseException]:
     while e is not None:
         yield e
@@ -195,12 +207,15 @@ def _causes(e: BaseException | None) -> Iterator[BaseException]:
 
 def explain(name: str, e: Exception) -> str:
     title, chain = SOURCES[name].title, list(_causes(e))
-    kinds = {k.__name__ for c in chain for k in type(c).__mro__}
-    ours = next((c for c in chain if isinstance(c, (_Wrong, _Late, BadCA))), None)
+    # pyVmomi's are called vim.fault.InvalidLogin and so on
+    kinds = {k.__name__.rpartition(".")[2] for c in chain for k in type(c).__mro__}
+    ours = next((c for c in chain if isinstance(c, (_Wrong, BadCA))), None)
     if isinstance(ours, _Wrong):
         return str(ours)
     if isinstance(ours, BadCA):
         return "patchbay can't use that CA file."
+    if "MemoryError" in kinds:
+        return TOO_MUCH
     if isinstance(e, httpx.HTTPStatusError):
         code = e.response.status_code
         if code in (401, 403) or name == "unifi" and code == 400:
@@ -220,34 +235,60 @@ def explain(name: str, e: Exception) -> str:
                 "or the name that's in the certificate.")
     if "SSLError" in kinds or any("[SSL" in str(c) for c in chain):
         return "The server doesn't answer with HTTPS there. Check the port, and http or https."
-    if "TimeoutException" in kinds or "TimeoutError" in kinds or ours:
-        return f"No complete answer within {LIMIT_S:g} seconds."
+    if "TimeoutException" in kinds or "TimeoutError" in kinds:
+        return _late()
     if "gaierror" in kinds or any("Name or service" in str(c) or "nodename" in str(c)
                                   for c in chain):
         return "patchbay can't find a server with that name."
     if "ConnectError" in kinds or "ConnectionRefusedError" in kinds:
         return "patchbay can't connect. Check the address and the port."
-    if isinstance(e, ValueError):       # not JSON, or not the source's
+    # not JSON, or not the source's. pyVmomi raises a plain Exception for that
+    if isinstance(e, ValueError) or type(e) is Exception:
         return f"A server answered, but not the way {title} does. Check the address."
     return f"The test failed ({type(e).__name__})."
 
 
+def check(name: str, settings: Settings) -> tuple[bool, str]:
+    """Whether the source answers, and a sentence about it. No limit on time."""
+    try:
+        _probe(name, settings)
+    except Exception as e:      # every failure is an answer, none is a crash
+        return False, explain(name, e)
+    return True, f"Connected. {SOURCES[name].title} answered."
+
+
+# --- its own process --------------------------------------------------------------------
+
 def run(name: str, settings: Settings) -> tuple[bool, str]:
-    """Whether the source answers, and a sentence about it."""
+    """`check` in a process that gets this one source, through a pipe: other
+    users of the host can see a command line."""
     if not _running.acquire(blocking=False):
         raise Busy
-    out: list[tuple[bool, str]] = []
+    try:
+        ask = {f: vars(settings)[f] for f in SOURCES[name].vars}
+        ask["tls_verify"] = settings.tls_verify
+        ask["source_verify"] = {k: v for k, v in settings.source_verify.items() if k == name}
+        done = subprocess.run([sys.executable, "-m", "patchbay.source_check"],
+                              input=json.dumps([name, ask]).encode(), stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, timeout=LIMIT_S)
+        ok, text = json.loads(done.stdout)
+        return ok, text
+    except subprocess.TimeoutExpired:       # and run has killed it
+        return False, _late()
+    except (OSError, ValueError):
+        return False, "patchbay couldn't run the test. Try again."
+    finally:
+        _running.release()
 
-    def work() -> None:
-        try:
-            _probe(name, settings, time.monotonic() + LIMIT_S)
-            out.append((True, f"Connected. {SOURCES[name].title} answered."))
-        except Exception as e:      # every failure is an answer, none is a crash
-            out.append((False, explain(name, e)))
-        finally:
-            _running.release()
 
-    worker = threading.Thread(target=work, name="patchbay-source-check", daemon=True)
-    worker.start()
-    worker.join(LIMIT_S + 1)
-    return out[0] if out else (False, f"No complete answer within {LIMIT_S:g} seconds.")
+def main() -> None:
+    signal.alarm(int(LIMIT_S) + 5)      # in case the web server is gone by then
+    if sys.platform == "linux":
+        resource.setrlimit(resource.RLIMIT_AS, (MEMORY_MAX, MEMORY_MAX))
+    name, ask = json.load(sys.stdin)
+    blank = dict.fromkeys(f.name for f in dataclasses.fields(Settings))
+    print(json.dumps(check(name, Settings(**{**blank, **ask}))))
+
+
+if __name__ == "__main__":
+    main()
