@@ -292,7 +292,7 @@ def seed(conn: sqlite3.Connection, *, rnd: random.Random | None = None) -> str:
     db.upsert_endpoint(conn, mac=mk_mac("stray"), source="opnsense",
                        ip="198.18.0.9", hostname="lab-bench")
     # ...and the same listings as address sightings, with the hostname each
-    # device reported over DHCP, which drift compares with IPAM's (#205)
+    # device has over DHCP, which drift compares with IPAM's (#205)
     db.save_sightings(conn, source="opnsense", kind="lease", rows=[
         *((mk_mac(host), ip, host) for host, ip in BASEMENT),
         (mk_mac("nas1"), "192.0.2.21", "nas1"),
