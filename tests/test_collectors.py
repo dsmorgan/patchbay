@@ -3846,3 +3846,112 @@ def test_config_keep_none_trims_nothing(conn):
         ons.save_config_revision(
             conn, "fw1", _CFG_XML.replace("allow lan", f"rule {i}"), keep=None)
     assert conn.execute("SELECT COUNT(*) FROM config_revisions").fetchone()[0] == 60
+
+
+# --- LibreNMS: LLDP ingestion, failure handling, and listing shapes (#207) ----
+
+# LibreNMS answers an empty listing (resources/links, vlans, fdb; a device's
+# ports) with 404 and its api_error() envelope, not 200 with an empty list
+def _lnms_empty(message="Links do not exist"):
+    return 404, {"status": "error", "message": message}
+
+
+class _LnmsFake:
+    """LibreNMS API stub answering real httpx.Responses. `routes` maps a
+    path under /api/v0/ (query dropped) to (status, body) or to an
+    exception to raise; a path not listed answers LibreNMS's own 404."""
+    routes: dict = {}
+
+    def __init__(self, *a, **k): pass
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+
+    def get(self, url, **kw):
+        path = url.split("/api/v0/", 1)[1].split("?", 1)[0]
+        ans = type(self).routes.get(
+            path, _lnms_empty("This API route doesn't exist."))
+        if isinstance(ans, Exception):
+            raise ans
+        status, body = ans
+        req = httpx.Request("GET", url)
+        if isinstance(body, str):
+            return httpx.Response(status, text=body, request=req)
+        return httpx.Response(status, json=body, request=req)
+
+
+def _lnms_dev(device_id, name):
+    return {"device_id": device_id, "sysName": name, "os": "netgear",
+            "status": 1, "disabled": 0}
+
+
+def _lnms_port(port_id, ifname, oper="up"):
+    return {"port_id": port_id, "ifName": ifname, "ifOperStatus": oper,
+            "ifAdminStatus": "up"}
+
+
+def _lnms_routes(devices, ports, *, links=(), vlans=(), fdb=()):
+    """routes for _LnmsFake: devices [(id, name)], ports {id: [port]}; an
+    empty resource answers the way LibreNMS does, 404 with its envelope."""
+    routes = {"devices": (200, {"status": "ok", "devices": [
+        _lnms_dev(i, n) for i, n in devices]})}
+    for i, p in ports.items():
+        routes[f"devices/{i}/ports"] = ((200, {"status": "ok", "ports": p})
+                                        if p else _lnms_empty("No ports found"))
+    for key, path, rows in (("links", "resources/links", links),
+                            ("vlans", "resources/vlans", vlans),
+                            ("ports_fdb", "resources/fdb", fdb)):
+        routes[path] = ((200, {"status": "ok", key: list(rows)}) if rows
+                        else _lnms_empty())
+    return routes
+
+
+def _lnms_collect(conn, clean_env, monkeypatch, routes):
+    from patchbay.collectors.librenms import LibreNmsCollector
+    monkeypatch.setattr(_LnmsFake, "routes", routes)
+    monkeypatch.setattr(httpx, "Client", _LnmsFake)
+    return LibreNmsCollector().collect(_lnms_settings(clean_env), conn)
+
+
+def _lldp_rows(conn):
+    return {(r["a_device"], r["a_interface"], r["b_device"], r["b_interface"])
+            for r in conn.execute("SELECT * FROM links WHERE source = 'lldp'")}
+
+
+def test_librenms_lldp_links_are_ingested(conn, clean_env, monkeypatch):
+    """Each LLDP row becomes a links row: the local port resolved through
+    the ports listing (its id when the listing lacks it), the remote named
+    by hostname or by LibreNMS device id, a MAC-address port id read as
+    unknown, and a device's LLDP echo of itself dropped."""
+    routes = _lnms_routes(
+        [(1, "sw1"), (2, "sw2")],
+        {1: [_lnms_port(11, "1/0/1"), _lnms_port(12, "1/0/2")],
+         2: [_lnms_port(21, "ethernet1/1/1")]},
+        links=[
+            # a normal row: remote named by hostname and port name
+            {"local_device_id": 1, "local_port_id": 11,
+             "remote_hostname": "sw2", "remote_port": "ethernet1/1/2"},
+            # the port-id TLV carries a MAC address: the port is unknown
+            {"local_device_id": 1, "local_port_id": 12,
+             "remote_hostname": "ap1.example.net",
+             "remote_port": "02:00:00:00:00:aa"},
+            # no hostname: the remote is the LibreNMS device it names
+            {"local_device_id": 2, "local_port_id": 21,
+             "remote_hostname": None, "remote_device_id": 1,
+             "remote_port": "1/0/3"},
+            # a port the ports listing doesn't carry: named by its id
+            {"local_device_id": 2, "local_port_id": 99,
+             "remote_hostname": "srv1", "remote_port": "eth0"},
+            # a device's LLDP echo of its own port
+            {"local_device_id": 1, "local_port_id": 11,
+             "remote_hostname": "sw1", "remote_port": "1/0/1"},
+        ])
+    summary = _lnms_collect(conn, clean_env, monkeypatch, routes)
+    assert "4 lldp links" in summary
+    assert _lldp_rows(conn) == {
+        ("sw1", "1/0/1", "sw2", "ethernet1/1/2"),
+        ("ap1.example.net", "?", "sw1", "1/0/2"),
+        ("sw1", "1/0/3", "sw2", "ethernet1/1/1"),
+        ("srv1", "eth0", "sw2", "99"),
+    }
+
+
