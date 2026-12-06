@@ -843,6 +843,52 @@ def test_links_match_the_topology_map(mcp_client, demo_db):
         assert f'"{fact}": ' not in page, fact     # never a key in the map's JSON
 
 
+def test_links_carry_each_ends_state_and_no_rate_from_a_down_device(
+        mcp_client, demo_db):
+    """#203: a cable at a device down for days says so, and its current
+    utilization comes only from an end still reporting, on the map too."""
+    from patchbay import web
+
+    def core1_edges():
+        return {(e["a_interface"], e["b_device"]): e
+                for e in _call(mcp_client, "links")["links"]
+                if e["a_device"] == "core1"}
+
+    before = core1_edges()
+    edge = before[("1/0/1", "hyp1")]
+    assert (edge["a_status"], edge["b_status"]) == ("up", "up")
+    assert edge["a_seen_minutes"] < 60 and edge["utilization_percent"] is not None
+    _seed(demo_db, ("UPDATE devices SET status = 'down', last_seen = ? "
+                    "WHERE name = 'core1'", (db.now() - 3 * 86400,)))
+    after = core1_edges()
+    assert after.keys() == before.keys()
+    edge = after[("1/0/1", "hyp1")]
+    assert edge["a_status"] == "down" and edge["a_seen_minutes"] >= 3 * 1440
+    assert edge["b_status"] == "up"
+    # the hypervisor's own end still reads its port: the busier live end
+    c = sqlite3.connect(demo_db)
+    c.row_factory = sqlite3.Row
+    graph = web.build_topology_graph(c, load_settings())
+    hyp_rate = c.execute(
+        "SELECT i.in_bps, i.out_bps, i.speed_bps FROM interfaces i JOIN devices d "
+        "ON d.id = i.device_id WHERE d.name = 'hyp1' AND i.name = 'vmnic0'").fetchone()
+    c.close()
+    want = (None if hyp_rate["in_bps"] is None and hyp_rate["out_bps"] is None
+            else round(max(v for v in (hyp_rate["in_bps"], hyp_rate["out_bps"])
+                           if v is not None) / hyp_rate["speed_bps"] * 100, 1))
+    assert want is not None and edge["utilization_percent"] == want
+    drawn = next(e for e in graph["links"]
+                 if (e["source"], e["target"]) == ("core1", "hyp1"))
+    assert drawn["util"] == want
+    # the 24-hour peak is history and stays
+    assert edge["peak_24h_percent"] == before[("1/0/1", "hyp1")]["peak_24h_percent"]
+    # with no reading at the live end, the cable has no current one at all
+    _seed(demo_db, ("UPDATE interfaces SET in_bps = NULL, out_bps = NULL "
+                    "WHERE name = 'vmnic0' AND device_id = "
+                    "(SELECT id FROM devices WHERE name = 'hyp1')", ()))
+    assert core1_edges()[("1/0/1", "hyp1")]["utilization_percent"] is None
+
+
 def test_links_slow_only_and_wired_hosts(mcp_client, demo_db):
     assert _call(mcp_client, "links", {"slow_only": True})["total"] == 0
     _seed(demo_db, ("UPDATE interfaces SET speed_bps = 100000000 WHERE name = 'eth0' "
@@ -1091,6 +1137,21 @@ def test_routed_matches_the_routed_view(mcp_client, demo_db):
     page = mcp_client.get("/routed").text
     drawn, _ = json.JSONDecoder().raw_decode(page, page.index("const rg = ") + 11)
     assert [r["key"] for r in drawn["rails"]] == list(nets)
+
+
+def test_routed_gives_no_current_load_for_a_stale_router(mcp_client, demo_db):
+    """#203: a router no source has refreshed for hours has no load now;
+    its 24-hour peaks stay."""
+    before = _call(mcp_client, "routed")
+    legs = before["routers"][0]["legs"]
+    assert any(leg["utilization_percent"] is not None for leg in legs)
+    _seed(demo_db, ("UPDATE devices SET last_seen = ? WHERE name = ?",
+                    (db.now() - 3 * 3600, before["routers"][0]["name"])))
+    after = _call(mcp_client, "routed")
+    assert all(leg["utilization_percent"] is None for leg in after["routers"][0]["legs"])
+    assert [leg["peak_24h_percent"] for leg in after["routers"][0]["legs"]] == [
+        leg["peak_24h_percent"] for leg in legs]
+    assert all(d["utilization_percent"] is None for d in after["default_routes"])
 
 
 def test_routed_caps_the_names_on_a_network(mcp_client, demo_db):

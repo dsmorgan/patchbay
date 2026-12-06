@@ -971,16 +971,19 @@ def build_topology_graph(conn: sqlite3.Connection, settings) -> dict:
     def cap_of(key: tuple[str, str], spd: int) -> int:
         return settings.capacities.get(key) or spd
 
+    # a down or stale device's stored rates are its last good readings:
+    # its ports give no current utilization (device_view.device_liveness)
     speed_of: dict[tuple[str, str], int] = {}
     util_of: dict[tuple[str, str], float] = {}
     for r in conn.execute(
-            "SELECT d.name AS dev, i.name AS iface, i.speed_bps, i.in_bps, i.out_bps "
+            "SELECT d.name AS dev, d.status, d.last_seen, i.name AS iface, "
+            "i.speed_bps, i.in_bps, i.out_bps "
             "FROM interfaces i JOIN devices d ON d.id = i.device_id "
             "WHERE i.speed_bps > 0"):
         key = (r["dev"], r["iface"])
         speed_of[key] = r["speed_bps"]
         rates = [v for v in (r["in_bps"], r["out_bps"]) if v is not None]
-        if rates:
+        if rates and device_view.device_liveness(r)["live"]:
             util_of[key] = round(max(rates) / cap_of(key, r["speed_bps"]) * 100, 1)
     # peak over the last 24h of poll samples (only as good as poll cadence)
     peak_of: dict[tuple[str, str], float] = {}

@@ -671,10 +671,22 @@ LINKS_LIMIT = 100
 
 
 class TopologyLink(BaseModel):
-    a_device: str
+    a_device: str = Field(description="A device, a wired host, an internet "
+                          "provider, or a VPN tunnel's name")
     a_interface: str = Field(description="Empty or ? when the end has no port")
+    a_status: str = Field(
+        description="The end's status as the map draws it: up, down, "
+                    "unknown, ...; for a wired host, up only while a source "
+                    "still sees it on an up port")
+    a_seen_minutes: int | None = Field(
+        description="Minutes since a source last reported the end; null for "
+                    "an internet provider or a tunnel. A device unreported "
+                    f"for {attention.DEVICE_STALE_S // 60} minutes is stale "
+                    "whatever its status")
     b_device: str
     b_interface: str
+    b_status: str
+    b_seen_minutes: int | None
     evidence: str = Field(
         description="Who reported the edge: lldp, unifi, declared, fdb-uplink, "
                     "vsphere-hint, or fdb-inference for a cable; fdb-host for "
@@ -688,7 +700,9 @@ class TopologyLink(BaseModel):
         description="At or below 100M (slow) or 10M (very slow), the slow-link "
                     "check's threshold")
     utilization_percent: float | None = Field(
-        description="The busier end's busier direction over its capacity, now")
+        description="The busier end's busier direction over its capacity, "
+                    "now. An end on a down or stale device gives no reading, "
+                    "so null when neither end has a current one")
     peak_24h_percent: float | None = Field(
         description="The same over the last 24 hours of poll samples")
     vlans: list[int] | None = Field(description="VLANs the edge carries, as the "
@@ -710,8 +724,10 @@ class Links(BaseModel):
 def links(slow_only: bool = False, hosts: bool = False) -> Links:
     """The topology map's edges: every cable between switches, the
     firewall, hypervisors, and APs, plus VMs on their hypervisor, the WAN,
-    and VPN tunnels. Each edge gives both ends, who reported it, its
-    speed, current utilization, and 24-hour peak.
+    and VPN tunnels. Each edge gives both ends with their status and
+    how long ago they were seen, who reported it, its speed, current
+    utilization, and 24-hour peak. A down or stale end gives no current
+    utilization: its rates are as old as the end.
 
     Set `slow_only` for only the edges the map draws as slow, at or
     below 100M, wired hosts included. The slow-link alert uses the same
@@ -726,6 +742,12 @@ def links(slow_only: bool = False, hosts: bool = False) -> Links:
     with _read_only(settings) as conn:
         graph = build_topology_graph(conn, settings)
     tier = {"slow": "slow", "vslow": "very slow"}
+    nodes = {n["name"]: n for n in graph["nodes"]}
+
+    def end(name: str) -> dict:
+        n = nodes.get(name, {})
+        return {"status": n.get("status") or "unknown", "seen": n.get("seen")}
+
     edges = []
     for e in graph["links"]:
         # a wired host on a slow port (a TV on a 100M port) is an edge the
@@ -736,9 +758,12 @@ def links(slow_only: bool = False, hosts: bool = False) -> Links:
         slow = tier.get(attention.speed_tier(e["speed_bps"]))
         if slow_only and not slow:
             continue
+        a, b = end(e["source"]), end(e["target"])
         edges.append(TopologyLink(
             a_device=e["source"], a_interface=e["a_interface"],
+            a_status=a["status"], a_seen_minutes=a["seen"],
             b_device=e["target"], b_interface=e["b_interface"],
+            b_status=b["status"], b_seen_minutes=b["seen"],
             evidence=e["evidence"], speed=e["speed"], speed_bps=e["speed_bps"],
             slow=slow, utilization_percent=e["util"], peak_24h_percent=e["putil"],
             vlans=e["vlans"], a_mode=e["amode"], b_mode=e["bmode"], note=e["note"]))
@@ -876,7 +901,9 @@ class RouterLeg(BaseModel):
     interface: str | None
     gateway: str | None
     gateway6: str | None
-    utilization_percent: float | None
+    utilization_percent: float | None = Field(
+        description="The busier direction over capacity, now; null while "
+                    "the router is down or stale")
     peak_24h_percent: float | None
 
 
