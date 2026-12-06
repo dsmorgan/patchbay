@@ -164,7 +164,7 @@ positions); the MCP tools and `/healthz` open the database read-only.
 - **The database owns the settings** (`settings_store.py`, ADR-0005): every
   variable in `DECLARATION_VARS` counts only on the first start, which `ensure`
   runs once under the write lock. Every later write goes through `change`,
-  which records history. Settings that can't be read are never empty ones: no
+  which records history. Settings, or a first start's settings file, that can't be read are never empty: no
   poll, seeding, or import runs on them. Read-only callers (`/healthz`, the MCP
   server) use `effective`, never `ensure`. patchbay never writes the env file,
   and sources and sign-in stay in it.

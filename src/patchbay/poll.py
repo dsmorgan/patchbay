@@ -7,6 +7,7 @@ normalize (#38) and handled a failed commit differently."""
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import sqlite3
 import sys
 import time
@@ -15,7 +16,7 @@ from typing import Callable, Mapping
 
 from . import alerting, db, settings_store
 from .collectors import poll_mode
-from .config import UNREADABLE, Settings, environment, load_settings
+from .config import Settings, environment, load_settings
 from .redact import hide_userinfo
 
 
@@ -68,17 +69,20 @@ class Cycle:
 def current_settings(conn: sqlite3.Connection, report: Report) -> Settings:
     """The settings for a cycle, read once the caller holds the lease: a
     poll can wait minutes for it, and a change saved meanwhile counts. The
-    first poll on a database seeds its settings (ADR-0005)."""
+    first poll on a database seeds its settings (ADR-0005). A settings file
+    that can't be used is no more an empty one than the database is: what it
+    declares would be deleted, so run_cycle refuses these settings."""
+    usable = True
     try:
         settings_store.ensure(conn, environment())
     except settings_store.BadSettings:
-        pass        # load_settings warns about the file below
+        usable = False      # load_settings warns about the file below
     except (sqlite3.Error, settings_store.DeclarationReadError) as e:
         report.say(f"[warn] settings: {e}", err=True)
     settings = load_settings()
     for w in settings.parse_warnings:
         report.say(f"[warn] {w}", err=True)
-    return settings
+    return settings if usable else dataclasses.replace(settings, declarations_readable=False)
 
 
 def _rollback(conn: sqlite3.Connection) -> None:
@@ -112,7 +116,8 @@ def run_cycle(conn: sqlite3.Connection, settings, collectors: Mapping[str, objec
     from .normalize import normalize
 
     if not settings.declarations_readable:
-        report.say(f"[fail] poll: {UNREADABLE}", err=True)
+        report.say("[fail] poll: patchbay can't read its settings, so it didn't poll",
+                   err=True)
         return Cycle(ok=False, started=None, ran=False)
 
     prior = conn.execute("PRAGMA busy_timeout").fetchone()[0]

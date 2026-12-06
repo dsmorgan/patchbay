@@ -276,6 +276,22 @@ def test_two_providers_get_their_own_clouds(clean_env, tmp_path, client):
     assert cable["sub"] == "no gateway reported" and cable["status"] == "unknown"
 
 
+def test_a_second_circuit_keeps_its_own_gateway(clean_env, tmp_path, client):
+    # Fiber has two circuits, so Cable is the third, and so is its gateway
+    seed(str(tmp_path / "test.db"))
+    c = sqlite3.connect(str(tmp_path / "test.db"))
+    for i, status in enumerate(("Online", "Offline", "Online"), 1):
+        c.execute("INSERT INTO gateways (name, address, status, source, last_seen) "
+                  "VALUES (?, ?, ?, 'opnsense', ?)",
+                  (f"WAN{i}_GW", f"192.0.2.{250 + i}", status, pdb.now()))
+    c.commit(); c.close()
+    clean_env.setenv("PATCHBAY_WAN_NAME", "Fiber,Fiber,Cable")
+    clean_env.setenv("PATCHBAY_WAN_PORT", "sw1:1/0/16,sw1:1/0/17,sw1:1/0/18")
+    g = _graph(client, tmp_path)
+    assert {n["name"]: n["sub"] for n in g["nodes"] if n["role"] == "cloud"} == {
+        "Fiber": "WAN1_GW Online", "Cable": "WAN3_GW Online"}
+
+
 def test_no_wan_evidence_draws_no_cloud(clean_env, tmp_path, client):
     # no declared landing port and no WAN gateway: patchbay has no evidence
     # the internet is reachable, so it doesn't draw it
