@@ -8,6 +8,8 @@ put.
 
 ## [Unreleased]
 
+## [0.29.0] — 2026-12-06
+
 ### Changed
 - patchbay now stores each timestamped snapshot, nightly, on-demand, or alert, in a folder named for the year in its file name, in both `PATCHBAY_SNAPSHOT_DIR` and `PATCHBAY_SNAPSHOT_DELIVER_DIR`, for example `2026/patchbay-20261206-033000.html`. A sync target that keeps every snapshot no longer piles thousands of files into one folder. `patchbay-latest.html` stays at the top level, so anything that points at it doesn't change. Pruning judges every year folder as one set, so the tiers and the alert count keep the same files as before, and a year folder that pruning empties is removed. `/snapshots` lists, serves, and deletes files in every year folder at the same `/snapshots/<file name>` URLs. Local year folders are owner-only (700); delivered ones are readable by other users (755). [deployment.md](docs/deployment.md#snapshot-layout) describes the layout. **Upgrade notes:** the first snapshot after you upgrade moves the existing timestamped snapshots at the top level of both directories into their year folders. The move is a rename, so it is instant and keeps every file. A file whose year folder already holds that name stays where it is, as do `patchbay-latest.html` and any file that isn't a timestamped snapshot. A file that can't be moved logs a warning and is tried again at the next snapshot. A sync client that mirrors deletions sees the move as each file deleted and added again. A sync target set never to delete, such as a cloud folder that only adds, keeps its old top-level copies until you remove them by hand. (#222)
 
