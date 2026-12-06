@@ -794,6 +794,69 @@ def test_opnsense_stale_tunnel_rows_purged(conn, clean_env, monkeypatch):
     assert "igc0" in names
 
 
+class _OnsClientArpLeases(_OnsClient):
+    """Base stub, plus an ARP table with one unresolved row and a lease
+    listing one row longer than a page, so it takes a second page."""
+    urls: list = []
+
+    def get(self, url, **kw):
+        _OnsClientArpLeases.urls.append(url)
+        r = super().get(url, **kw)
+        if "get_arp" in url:
+            rows = [{"mac": "02:00:00:00:0A:01", "ip": "192.0.2.61",
+                     "hostname": "printer.example.net", "intf": "igc0"},
+                    {"mac": "(incomplete)", "ip": "192.0.2.62", "hostname": ""}]
+            r.json = lambda: rows
+        elif "searchLease" in url:
+            page = int(re.search(r"current=(\d+)", url).group(1))
+            # 500 a page, as the collector asks; the 501st lease is on page 2
+            ids = range(500) if page == 1 else [500] if page == 2 else []
+            rows = [{"mac": f"02:00:00:01:{i // 256:02x}:{i % 256:02x}",
+                     "address": f"198.51.100.{i % 250}", "hostname": f"host{i}",
+                     "type": "static" if i == 0 else "dynamic",
+                     "state": "expired" if i == 1 else "active"} for i in ids]
+            r.json = lambda: {"rows": rows, "rowCount": len(rows), "current": page}
+        return r
+
+
+def test_opnsense_arp_rows_become_endpoints_and_sightings(conn, clean_env, monkeypatch):
+    """An ARP row gives an endpoint and an `arp` sighting; an unresolved
+    `(incomplete)` row gives neither (#209)."""
+    from patchbay.collectors.opnsense import OpnsenseCollector
+    _OnsClientArpLeases.urls = []
+    monkeypatch.setattr(httpx, "Client", _OnsClientArpLeases)
+    OpnsenseCollector().collect(_ons_settings(clean_env), conn)
+    ep = conn.execute("SELECT ip, hostname, source FROM endpoints "
+                      "WHERE mac = '02:00:00:00:0a:01'").fetchone()
+    assert tuple(ep) == ("192.0.2.61", "printer.example.net", "opnsense")
+    assert conn.execute("SELECT COUNT(*) FROM endpoints WHERE ip = '192.0.2.62' "
+                        "OR mac LIKE '%incomplete%'").fetchone()[0] == 0
+    arp = conn.execute("SELECT mac, ip, hostname FROM address_sightings "
+                       "WHERE kind = 'arp'").fetchall()
+    assert [tuple(r) for r in arp] == [("02:00:00:00:0a:01", "192.0.2.61", None)]
+
+
+def test_opnsense_reads_every_lease_page(conn, clean_env, monkeypatch):
+    """searchLease pages at 500 rows: a full page asks for the next, a short
+    one ends the walk. Two pages here, so lease 501 lands too (#209)."""
+    from patchbay.collectors.opnsense import OpnsenseCollector
+    _OnsClientArpLeases.urls = []
+    monkeypatch.setattr(httpx, "Client", _OnsClientArpLeases)
+    OpnsenseCollector().collect(_ons_settings(clean_env), conn)
+    pages = [u.split("?", 1)[1] for u in _OnsClientArpLeases.urls if "searchLease" in u]
+    assert pages == ["current=1&rowCount=500", "current=2&rowCount=500"]
+    leased = conn.execute("SELECT COUNT(*) FROM endpoints "
+                          "WHERE mac LIKE '02:00:00:01:%'").fetchone()[0]
+    assert leased == 501
+    last = conn.execute("SELECT ip, hostname FROM endpoints "
+                        "WHERE mac = '02:00:00:01:01:f4'").fetchone()
+    assert tuple(last) == ("198.51.100.0", "host500")
+    kinds = dict(conn.execute("SELECT kind, COUNT(*) FROM address_sightings "
+                              "WHERE mac LIKE '02:00:00:01:%' GROUP BY kind"))
+    # lease 0 is a static mapping; lease 1 expired, so it claims nothing
+    assert kinds == {"static": 1, "lease": 499}
+
+
 # --- UniFi: USW collection, uplink links, wired-client FDB -------------------
 
 _USW = {
