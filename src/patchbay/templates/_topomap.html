@@ -306,7 +306,7 @@
     <span class="swatch" style="background: var(--crit)"></span>60%+
     <span id="leg-peak">· pk = 24h peak</span></span>
   <span class="item" id="leg-vlan" data-modes="wiring load vlan evidence" style="color: var(--ink)"></span>
-  <span class="hint">drag pins a node{% if not snapshot %} (persists) · shift-click unpins · reset layout clears all pins · shift+drag selects a group to move · ⌘/Ctrl+Z undoes a move (up to 10) · Esc clears the selection{% endif %} · scroll zooms · background pans · hover an edge for its ports, speed, load &amp; VLANs, a device for its port names · click a device for details, double-click for its page (⌘/Ctrl-click: new tab)</span>
+  <span class="hint">drag pins a node{% if not snapshot %} · shift-click unpins · reset layout clears all pins · shift+drag selects a group to move · ⌘/Ctrl+Z undoes a move (up to 10) · Esc clears the selection{% endif %} · scroll zooms · background pans · hover an edge for its ports, speed, load &amp; VLANs, a device for its port names · click a device for details, double-click for its page (⌘/Ctrl-click: new tab)</span>
 </p>
 
 {% if snapshot %}<script>{{ d3_js | safe }}</script>
