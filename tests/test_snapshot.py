@@ -839,6 +839,61 @@ def test_delivery_dir_patchbay_creates_is_readable(clean_env, tmp_path):
         os.umask(old)
     assert _mode(tmp_path / "offsite") == 0o755
     assert _mode(tmp_path / "offsite" / path.name) == 0o644
+    # parents patchbay creates too, so another user can reach the copies
+    clean_env.setenv("PATCHBAY_SNAPSHOT_DELIVER_DIR", str(tmp_path / "share" / "a" / "b"))
+    os.umask(0o077)
+    try:
+        write_snapshot(load_settings())
+    finally:
+        os.umask(old)
+    assert {_mode(tmp_path / "share"), _mode(tmp_path / "share" / "a"),
+            _mode(tmp_path / "share" / "a" / "b")} == {0o755}
+
+
+def test_delivery_to_a_share_that_refuses_chmod_still_delivers(clean_env, tmp_path,
+                                                                monkeypatch):
+    # a CIFS or all_squash NFS mount: the copy isn't ours to chmod
+    from pathlib import Path
+
+    from tests.test_web import seed
+
+    seed(str(tmp_path / "test.db"))
+    from patchbay.config import load_settings
+    from patchbay.snapshot import write_snapshot
+
+    clean_env.setenv("PATCHBAY_SNAPSHOT_DIR", str(tmp_path / "snaps"))
+    clean_env.setenv("PATCHBAY_SNAPSHOT_DELIVER_DIR", str(tmp_path / "offsite"))
+
+    def refuse(self, mode, **kw):
+        raise PermissionError(1, "Operation not permitted", str(self))
+
+    monkeypatch.setattr(Path, "chmod", refuse)
+    path = write_snapshot(load_settings())
+    assert (tmp_path / "offsite" / path.name).exists()
+    assert (tmp_path / "offsite" / "patchbay-latest.html").exists()
+    assert not list((tmp_path / "offsite").glob(".*.part"))
+
+
+def test_failed_snapshot_write_leaves_no_temporary(clean_env, tmp_path, monkeypatch):
+    import pytest as _pytest
+
+    from patchbay import snapshot as snap
+
+    d = tmp_path / "snaps"
+    d.mkdir()
+    (d / "patchbay-latest.html").write_text("previous")
+    # another writer's temporary, mid-write: neither touches the other's
+    (d / ".patchbay-latest.html.other.part").write_text("theirs")
+
+    def full(src, dst):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(snap.os, "replace", full)
+    with _pytest.raises(OSError):
+        snap._write_private(d / "patchbay-latest.html", "new")
+    assert sorted(p.name for p in d.iterdir()) == [
+        ".patchbay-latest.html.other.part", "patchbay-latest.html"]
+    assert (d / "patchbay-latest.html").read_text() == "previous"
 
 
 def test_cli_creates_database_and_snapshots_owner_only(clean_env, tmp_path):
