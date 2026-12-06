@@ -320,8 +320,9 @@ redacted. It needs no network to open. Point your off-host sync at the
 snapshot directory, or at `PATCHBAY_SNAPSHOT_DELIVER_DIR` when the sync
 client runs as another user: patchbay writes the local snapshots readable by
 its own user alone (mode 600) and the delivered copies readable by everyone
-(644). `patchbay-latest.html` is the stable name to serve or ship. Configs are scrubbed, but the file still describes a real network —
-treat it as sensitive.
+(644). `patchbay-latest.html` is the stable name to serve or ship. Configs
+are scrubbed, but the file still describes a real network — treat it as
+sensitive.
 
 #### Snapshot retention
 

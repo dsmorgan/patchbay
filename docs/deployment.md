@@ -380,7 +380,7 @@ arrive.
 The image runs as an unprivileged user, uid/gid `10001`, and never changes
 file ownership. A fresh named volume works as is. A bind-mounted `./data`
 must be writable by the container's uid: the quickstart's
-`sudo chown -R 10001:10001 data && sudo chmod 600 data/.env` does that
+`sudo chown -R 10001:10001 data && sudo chmod 700 data && sudo chmod 600 data/.env` does that
 for a new install, and a `./data`
 from an earlier release (which ran as root, so `patchbay.db` and
 `snapshots/` are root-owned) needs the same treatment. Without it the
@@ -391,6 +391,7 @@ container refuses to start and prints the fix.
 ```sh
 docker compose down
 sudo chown -R 10001:10001 data
+sudo chmod 700 data
 sudo chmod 600 data/.env
 docker compose pull && docker compose up -d
 ```
@@ -417,8 +418,9 @@ sudo find data -type d -exec chmod 700 {} \;
 sudo find data -type f -exec chmod 600 {} \;
 ```
 
-If you keep `PATCHBAY_SNAPSHOT_DELIVER_DIR` inside `data`, run
-`sudo chmod -R a+rX` on it afterward, so its sync client can still read it.
+Keep `PATCHBAY_SNAPSHOT_DELIVER_DIR` outside `data`, on its own mount as in
+[step 7](#7-verify-snapshot-delivery): with `data` at 700, a sync
+client that runs as another user can't reach a directory inside it.
 
 **Alternative: run as your own user.** To keep `./data` owned by you, set
 `user:` on both patchbay services (web and poller) to your uid:gid, and
@@ -427,6 +429,7 @@ re-own the files the old image created as root:
 ```sh
 docker compose down
 sudo chown -R "$(id -u):$(id -g)" data
+chmod 700 data
 chmod 600 data/.env
 ```
 

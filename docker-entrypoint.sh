@@ -48,12 +48,14 @@ as. Fix it with the stack stopped, either by giving the data to the image's
 user:
 
     sudo chown -R 10001:10001 DATA
+    sudo chmod 700 DATA
     sudo chmod 600 DATA/.env
 
 or by running the patchbay services as your own user: re-own the data, then
 set user: on both patchbay services in compose:
 
     sudo chown -R "\$(id -u):\$(id -g)" DATA
+    chmod 700 DATA
     chmod 600 DATA/.env
     user: "UID:GID"          # the output of: id -u; id -g
 
