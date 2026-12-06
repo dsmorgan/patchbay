@@ -1131,7 +1131,7 @@ def test_version_text_never_doubles_newlines(clean_env, monkeypatch):
     each element; joining with '\n' doubled every blank line. CRLF string
     bodies doubled the same way in <pre>."""
     import httpx
-    import patchbay.web as web
+    from patchbay import config_view
 
     shapes = [
         ["line one\n", "line two\n", "\n", "line three\n"],   # list w/ newlines
@@ -1144,7 +1144,7 @@ def test_version_text_never_doubles_newlines(clean_env, monkeypatch):
             return httpx.Response(200, json=s)
         client = httpx.Client(transport=httpx.MockTransport(handler),
                               base_url="http://ox.invalid")
-        text = web._ox_version_text(client, "core1", {"oid": "x"}, 0)
+        text = config_view.ox_version_text(client, "core1", {"oid": "x"}, 0)
         assert "\n\n\n" not in text, shape       # a blank line stays one blank line
         assert "\r" not in text
         assert text.count("line three") == 1
@@ -2146,12 +2146,12 @@ def test_routed_remembers_view_options(clean_env, tmp_path, client):
 # --- /configs canonical display names ---------------------------------------
 
 def test_canonical_label_shortens_known_fqdn_only():
-    from patchbay.web import _canonical_label
+    from patchbay.config_view import canonical_label
     canon = {"core1", "fw1"}
-    assert _canonical_label("core1.example.internal", canon) == "core1"
-    assert _canonical_label("core1", canon) == "core1"
+    assert canonical_label("core1.example.internal", canon) == "core1"
+    assert canonical_label("core1", canon) == "core1"
     # an FQDN whose first label is not a known device stays whole
-    assert _canonical_label("mystery.example.internal", canon) == "mystery.example.internal"
+    assert canonical_label("mystery.example.internal", canon) == "mystery.example.internal"
 
 
 def test_routed_graph_json_is_script_safe(clean_env, tmp_path, client):
