@@ -1530,8 +1530,9 @@ def healthz():
     in the thread pool rather than on the event loop.
 
     A busy database is not a dead poller: a read that times out behind a
-    write answers from the last time it read, or "ok" if it never has, since
-    a held write lock means a writer is running (#206). Only a missing
+    write answers from the last time it read. If it never has, a held write
+    lock means a writer is running, so the first busy read starts the clock
+    instead (#206). Only a missing
     database or poll record falls back to the startup grace period."""
     # env-only fields: stored declarations would wait 10 s on that same lock
     settings = load_settings(read_db=False)
@@ -1551,7 +1552,9 @@ def healthz():
     except (sqlite3.Error, ValueError, AttributeError, TypeError):
         pass  # an unreadable record: nothing polled
     if busy:
-        ts = _HEALTHZ_SEEN.get(settings.db_path, time.time())
+        # never read yet: a held lock means a writer is running, so the clock
+        # starts now, and a lock that never clears still turns stale
+        ts = _HEALTHZ_SEEN.setdefault(settings.db_path, time.time())
     elif isinstance(ts, (int, float)):
         _HEALTHZ_SEEN[settings.db_path] = ts
     else:
