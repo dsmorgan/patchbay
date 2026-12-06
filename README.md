@@ -20,7 +20,7 @@ layer included, follow [docs/deployment.md](docs/deployment.md) instead.
 curl -O https://raw.githubusercontent.com/dsmorgan/patchbay/main/docker-compose.example.yml
 curl -O https://raw.githubusercontent.com/dsmorgan/patchbay/main/.env.example
 mkdir -p data && cp .env.example data/.env    # fill in the tools you already run
-sudo chown -R 10001:10001 data && sudo chmod 600 data/.env   # container runs as uid 10001; keep .env private
+sudo chown -R 10001:10001 data && sudo chmod 700 data && sudo chmod 600 data/.env   # container runs as uid 10001; keep data private
 docker compose -f docker-compose.example.yml up -d
 ```
 

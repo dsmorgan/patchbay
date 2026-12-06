@@ -782,3 +782,81 @@ def test_snapshot_omits_stale_gateways(clean_env, tmp_path):
     clean_env.setenv("PATCHBAY_SNAPSHOT_DIR", str(tmp_path / "snaps"))
     t = write_snapshot(load_settings()).read_text()
     assert "GW_FRESH_ONE" in t and "GW_STALE_ONE" not in t
+
+
+def _mode(p) -> int:
+    import stat
+
+    return stat.S_IMODE(p.stat().st_mode)
+
+
+def test_snapshot_files_are_owner_only_and_delivered_copies_readable(clean_env, tmp_path):
+    # explicit modes, whatever the umask: a sync client under another uid
+    # reads the delivered copies, nobody else reads the local ones (#204)
+    import os
+
+    from tests.test_web import seed
+
+    seed(str(tmp_path / "test.db"))
+    from patchbay.config import load_settings
+    from patchbay.snapshot import write_snapshot
+
+    snaps, off = tmp_path / "snaps", tmp_path / "offsite"
+    clean_env.setenv("PATCHBAY_SNAPSHOT_DIR", str(snaps))
+    clean_env.setenv("PATCHBAY_SNAPSHOT_DELIVER_DIR", str(off))
+    old = os.umask(0o022)
+    try:
+        path = write_snapshot(load_settings())
+        assert _mode(snaps) == 0o700
+        assert _mode(path) == _mode(snaps / "patchbay-latest.html") == 0o600
+        # a latest from an earlier release is replaced, not rewritten in place
+        (snaps / "patchbay-latest.html").chmod(0o644)
+        write_snapshot(load_settings())
+        assert _mode(snaps / "patchbay-latest.html") == 0o600
+        assert not list(snaps.glob(".*.part"))
+        os.umask(0o077)                                 # as patchbay runs
+        path = write_snapshot(load_settings())
+    finally:
+        os.umask(old)
+    assert _mode(off / path.name) == _mode(off / "patchbay-latest.html") == 0o644
+
+
+def test_delivery_dir_patchbay_creates_is_readable(clean_env, tmp_path):
+    import os
+
+    from tests.test_web import seed
+
+    seed(str(tmp_path / "test.db"))
+    from patchbay.config import load_settings
+    from patchbay.snapshot import write_snapshot
+
+    clean_env.setenv("PATCHBAY_SNAPSHOT_DIR", str(tmp_path / "snaps"))
+    clean_env.setenv("PATCHBAY_SNAPSHOT_DELIVER_DIR", str(tmp_path / "offsite"))
+    old = os.umask(0o077)
+    try:
+        path = write_snapshot(load_settings())
+    finally:
+        os.umask(old)
+    assert _mode(tmp_path / "offsite") == 0o755
+    assert _mode(tmp_path / "offsite" / path.name) == 0o644
+
+
+def test_cli_creates_database_and_snapshots_owner_only(clean_env, tmp_path):
+    import os
+
+    from patchbay import cli
+
+    db_path = tmp_path / "data" / "patchbay.db"
+    db_path.parent.mkdir()
+    clean_env.setenv("PATCHBAY_DB", str(db_path))
+    clean_env.setenv("PATCHBAY_SNAPSHOT_DIR", str(tmp_path / "data" / "snapshots"))
+    old = os.umask(0o022)
+    try:
+        assert cli.main(["demo", "--db", str(db_path)]) in (0, None)
+        assert os.umask(0o022) == 0o022                # main() restores it
+        out = tmp_path / "data" / "export.html"
+        assert cli.main(["snapshot", "--out", str(out)]) in (0, None)
+    finally:
+        os.umask(old)
+    assert _mode(db_path) == 0o600
+    assert _mode(out) == 0o600
