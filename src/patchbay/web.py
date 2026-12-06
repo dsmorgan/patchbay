@@ -2406,7 +2406,7 @@ def ops_rediscover():
                     lines.append(f"[{'ok' if ok else 'fail'}] {h}: "
                                  f"{'rediscovery queued' if ok else r.text[:80]}")
                 except httpx.HTTPError as e:  # one device must not abort the rest
-                    lines.append(f"[fail] {h}: {e}")
+                    lines.append(f"[fail] {h}: {type(e).__name__}")
     finally:
         _ops_lock.release()
     return {"lines": lines}
