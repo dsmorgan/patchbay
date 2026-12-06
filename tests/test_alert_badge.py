@@ -432,6 +432,43 @@ def test_an_unsilenced_alert_a_down_device_holds_stays_off_the_badge(net, monkey
     assert _count(net, monkeypatch) == 1
 
 
+def _librenms_quiet(net):
+    """LibreNMS last answered, and last reported sw1, three hours ago."""
+    then = pdb.now() - 3 * 3600
+    c = sqlite3.connect(net.db)
+    c.row_factory = sqlite3.Row
+    pdb.record_source_success(c, "librenms", then - 60, then)
+    c.execute("UPDATE devices SET last_seen = ? WHERE name = 'sw1'", (then,))
+    c.commit(); c.close()
+
+
+def test_a_device_its_stale_source_holds_is_tagged_and_not_counted(net, monkeypatch):
+    # #202: the stale source is the page; sw1's own item is listed, held
+    _librenms_quiet(net)
+    net.poll()
+    page = net.client.get("/alerts").text
+    assert "switch sw1 has not been reported for 3 h" in page
+    assert page.count("held: librenms is stale") == 1
+    assert "held: librenms is stale" in net.client.get("/").text
+    assert _active_rows(net.client) == 2
+    assert _count(net, monkeypatch) == 1
+    assert _rail(net, monkeypatch) == ("warn", 1)    # stale-source, not the crit
+
+
+def test_an_unsilenced_device_a_stale_source_holds_stays_off_the_badge(net, monkeypatch):
+    _librenms_quiet(net)
+    _silence(net, "sw1")
+    net.poll()
+    c = sqlite3.connect(net.db)
+    [(about,)] = c.execute("SELECT about FROM alerts WHERE key = 'device:sw1'")
+    c.close()
+    assert json.loads(about)["stale_source"] == "librenms"
+    net.sql("DELETE FROM alert_silences")
+    assert _count(net, monkeypatch) == _active_rows(net.client) - 1 == 1
+    net.poll()                                       # the engine agrees
+    assert _count(net, monkeypatch) == 1
+
+
 # Upgrade path: rows stored before `about` existed. Each test strips `about`,
 # polls once, and checks that a device or port silence then moves the badge
 # at once. Without the poll's write, a row with no `about` keeps the last

@@ -75,8 +75,11 @@ A failed delivery is retried next cycle; three consecutive failures raise a
 `source`-category item about the transport itself.
 
 **Inhibition.** When a device is down, every link-down item at its ports is
-suppressed, so an unplugged switch reports once, not once per cable. This
-is a fixed rule, not configuration.
+suppressed, so an unplugged switch reports once, not once per cable.
+Likewise, while a device's own source is stale, its device-down item for
+not being reported is held, so a collector outage reports once, as the
+stale-source item, not once per device it reports (#202). These are fixed
+rules, not configuration.
 
 ## Decision 2 — configuration lives in the UI, backed by the database
 

@@ -134,6 +134,75 @@ def test_disabled_device_is_a_decision_not_an_alert(conn, settings):
     assert conn.execute("SELECT COUNT(*) FROM alerts").fetchone()[0] == 0
 
 
+def _outage(conn, source, names, at):
+    """`source` last succeeded at `at`, and last reported `names` then."""
+    pdb.record_source_success(conn, source, at - 60, at)
+    for n in names:
+        conn.execute("UPDATE devices SET last_seen = ? WHERE name = ?", (at, n))
+
+
+def _notes(notes):
+    return sorted((n.kind, n.severity, n.key) for n in notes)
+
+
+def test_source_outage_is_one_page_not_one_per_device(conn, settings):
+    # #202: LibreNMS stops answering. Every device it alone reports goes
+    # unreported; the stale source is the one page, its devices are held.
+    for n in ("rtr1", "sw-core", "sw-lab"):
+        _dev(conn, n, "router" if n == "rtr1" else "switch")
+    _dev(conn, "sw-gone", "switch", "down")       # down before the outage
+    pdb.upsert_device(conn, name="ap1", source="unifi", role="ap", status="up")
+    pdb.upsert_device(conn, name="ap-gone", source="unifi", role="ap", status="up")
+    now = pdb.now()
+    pdb.record_source_success(conn, "librenms", now - 60, now)
+    pdb.record_source_success(conn, "unifi", now - 60, now)
+    alerting.evaluate(conn, attention.attention_items(conn, settings, now=now)[0],
+                      now=now)
+    assert [a["key"] for a in conn.execute("SELECT key FROM alerts")] == [
+        "device:sw-gone"]
+
+    later = now + 2.5 * 3600
+    _outage(conn, "librenms", ("rtr1", "sw-core", "sw-lab", "sw-gone"), now)
+    # UniFi keeps answering, but stopped listing one AP: that is the AP's
+    _outage(conn, "unifi", ("ap1",), later - 60)
+    conn.execute("UPDATE devices SET last_seen = ? WHERE name = 'ap-gone'", (now,))
+    items = attention.attention_items(conn, settings, now=later)[0]
+    down = {i["key"]: i for i in items if i["rule"] == "device-down"}
+    assert set(down) == {"device:rtr1", "device:sw-core", "device:sw-lab",
+                         "device:sw-gone", "device:ap-gone"}
+    assert down["device:sw-core"]["stale_source"] == "librenms"
+    assert "stale_source" not in down["device:ap-gone"]
+    assert alerting.held_text(down["device:sw-core"], set()) == "held: librenms is stale"
+    assert _notes(alerting.evaluate(conn, items, now=later)) == [
+        ("raise", "crit", "device:ap-gone"),
+        ("raise", "warn", "source:stale:librenms")]
+    # the alert already open when its source went quiet is kept as it was
+    rows = {r["key"]: r for r in conn.execute("SELECT * FROM alerts")}
+    assert rows["device:sw-gone"]["state"] == "active"
+    assert "device:sw-core" not in rows
+
+    # LibreNMS answers again, except for sw-lab: now that one is sw-lab's
+    back = later + 300
+    _outage(conn, "librenms", ("rtr1", "sw-core", "sw-gone"), back)
+    _outage(conn, "unifi", ("ap1",), back)
+    conn.execute("UPDATE devices SET status = 'up' WHERE name = 'sw-gone'")
+    items = attention.attention_items(conn, settings, now=back)[0]
+    assert not [i for i in items if i.get("stale_source")]
+    assert _notes(alerting.evaluate(conn, items, now=back)) == [
+        ("clear", "crit", "device:sw-gone"),
+        ("clear", "warn", "source:stale:librenms"),
+        ("raise", "crit", "device:sw-lab")]
+
+
+def test_a_device_its_fresh_source_reports_down_is_not_held(conn, settings):
+    # the hold is for silence, not for a source's own word that a box is down
+    _dev(conn, "sw1", "switch", "down")
+    pdb.record_source_success(conn, "librenms", pdb.now() - 60)
+    [it] = _items(conn, settings, "device-down")
+    assert "stale_source" not in it
+    assert [n.key for n in alerting.evaluate(conn, [it])] == ["device:sw1"]
+
+
 # --- link down ---------------------------------------------------------------
 
 def test_link_down_one_item_per_stated_cable(conn, settings):

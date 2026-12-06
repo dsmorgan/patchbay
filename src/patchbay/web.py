@@ -344,8 +344,9 @@ def _conn() -> sqlite3.Connection:
 
 
 templates.env.globals["HELD_WHY"] = (
-    "The alert engine holds this while the device is down: the device being "
-    "down explains it, and the Alerts count on the rail does not include it.")
+    "The alert engine holds this while the device is down or its source is "
+    "stale: that explains it, and the Alerts count on the rail does not "
+    "include it.")
 templates.env.globals["STALE_MIN"] = STALE_MIN   # the top bar uses the same threshold
 templates.env.globals["EVENT_WINDOW_H"] = EVENT_WINDOW_S // 3600
 

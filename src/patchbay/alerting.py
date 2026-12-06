@@ -84,7 +84,8 @@ RULES: dict[str, Rule] = {
     "device-down": Rule(
         category="device", params={"for": 1, "remind": 0, "roles": list(DEVICE_DOWN_ROLES)},
         summary="A device in a watched role reports a down state, or has not "
-                "been reported for two hours."),
+                "been reported for two hours. Held while the device's own "
+                "source is stale: the stale-source alert reports that outage."),
     # a pulled cable keeps alerting after its link row expires (#79): the
     # known_cables record holds it until the port is up, the cable is
     # retired, or retain_days pass without it being seen up
@@ -161,6 +162,13 @@ _DEFAULT_RULE = Rule(category="")
 # stale): the device alert already says so. A port canary names its one
 # port, so a flood on a box that then dies holds, not clears.
 _INHIBITED_BY_DOWN_DEVICE = {"link-down", "expected-tunnel-missing", "port-canary"}
+
+# Rules whose items a stale source would multiply (#202): when a collector
+# stops answering, every device it alone reports goes unreported, and one
+# outage would page once per device, each blaming the device. The item
+# names the stale source (attention._device_down), and the stale-source
+# item is the one page. A device its source reports down is not held.
+_INHIBITED_BY_STALE_SOURCE = {"device-down"}
 
 # The clear detail for the pre-#183 stale-source summary (STALE_SOURCE_KEY)
 _REPLACED = "replaced by one alert per source"
@@ -392,16 +400,31 @@ def held_by(item: dict, down: set[str]) -> list[str]:
     return sorted({dev for dev, _ in item.get("ports") or () if dev in down})
 
 
+def held_by_source(item: dict) -> str | None:
+    """The stale source that holds `item` back (#202), or None: set only on
+    a device-down item whose device went unreported while its own source
+    was stale. Items name it as `stale_source`."""
+    if item.get("rule") not in _INHIBITED_BY_STALE_SOURCE:
+        return None
+    return item.get("stale_source") or None
+
+
 def inhibited(item: dict, down: set[str]) -> bool:
-    """Fixed rule: a link-down item at a port of a down device says nothing
-    the device's own alert does not."""
-    return bool(held_by(item, down))
+    """Fixed rules: a link-down item at a port of a down device says nothing
+    the device's own alert does not, and a device-down item for a device
+    its stale source stopped reporting says nothing the stale-source alert
+    does not."""
+    return bool(held_by(item, down)) or held_by_source(item) is not None
 
 
 def held_text(item: dict, down: set[str]) -> str:
-    """"held: sw1 is down" for an item the engine holds, else "": the tag the
-    Active tab and Overview show, so the gap between their count and the
-    rail badge (the engine's count) reads as a rule, not a mismatch."""
+    """"held: sw1 is down" or "held: librenms is stale" for an item the
+    engine holds, else "": the tag the Active tab and Overview show, so the
+    gap between their count and the rail badge (the engine's count) reads
+    as a rule, not a mismatch."""
+    source = held_by_source(item)
+    if source is not None:
+        return f"held: {source} is stale"
     devs = held_by(item, down)
     if not devs:
         return ""
@@ -411,9 +434,15 @@ def held_text(item: dict, down: set[str]) -> str:
 def _about(item: dict) -> str:
     """What an item is about, as stored in `alerts.about`: the `devices` and
     `ports` a silence matches on (silences.covers). The row keeps them so
-    the rail badge can apply a silence saved between polls (#153)."""
-    return json.dumps({"devices": sorted(set(item.get("devices") or ())),
-                       "ports": [list(p) for p in item.get("ports") or ()]})
+    the rail badge can apply a silence saved between polls (#153). It keeps
+    the stale source that holds a device-down item too (#202), so the badge
+    holds it as the engine does: only a poll can find a source fresh again,
+    and that poll rewrites `about`."""
+    about = {"devices": sorted(set(item.get("devices") or ())),
+             "ports": [list(p) for p in item.get("ports") or ()]}
+    if held_by_source(item) is not None:
+        about["stale_source"] = item["stale_source"]
+    return json.dumps(about)
 
 
 def _keep_about(conn, row_id: int, about: str) -> None:
@@ -543,9 +572,9 @@ def evaluate(conn: sqlite3.Connection, items: list[dict], *,
             _silenced(conn, it, name, rule, open_.get(key), silence, now)
             continue
         if inhibited(it, down):
-            # neither raised nor cleared: when the device returns, a port
-            # that is still down picks up where it was. Its open row still
-            # learns what it is about, for the badge's silence match.
+            # neither raised nor cleared: when the device or source returns,
+            # a condition that still holds picks up where it was. Its open
+            # row still learns what it is about, for the badge's match.
             held.add(key)
             if key in open_:
                 _keep_about(conn, open_[key]["id"], _about(it))
@@ -826,17 +855,18 @@ def open_count(conn: sqlite3.Connection, now: float | None = None) -> dict[str, 
       and the devices and ports the poll stored in `about`. A silence you
       add, delete, or that expires counts at once, for open alerts and
       events alike. A silenced row that no silence covers any more counts
-      again unless a down device holds it, because that is what the next
-      poll does with it (`evaluate` re-raises it, or holds it);
+      again unless a down device or a stale source holds it, because that
+      is what the next poll does with it (`evaluate` re-raises it, or holds
+      it);
     - a rule switched off leaves the count at once;
     - the severity override applies, as on the tab.
 
     What remains different, by design or by timing:
 
-    - an item the engine holds while its device is down (`held_by`) is on
-      the tab, tagged "held", and not in the count. An alert that was
-      already open when its device went down is in both, because the
-      engine keeps it as it was;
+    - an item the engine holds while its device is down (`held_by`) or
+      its source is stale (`held_by_source`) is on the tab, tagged "held",
+      and not in the count. An alert that was already open when the hold
+      began is in both, because the engine keeps it as it was;
     - anything only the attention rules can decide waits for the next
       poll: a new item, a condition that ends, a rule switched on, and a
       rule parameter changed show on the tab first;
@@ -884,7 +914,7 @@ def open_count(conn: sqlite3.Connection, now: float | None = None) -> dict[str, 
         elif r["state"] == "silenced":
             if down is None:
                 down = down_devices(conn, now)
-            counts = not held_by(it, down)
+            counts = not inhibited(it, down)
         else:
             counts = True
         if counts:
@@ -894,16 +924,18 @@ def open_count(conn: sqlite3.Connection, now: float | None = None) -> dict[str, 
 
 def _badge_item(row) -> dict:
     """An alert row as the item fields a silence matches on (silences.covers)
-    and inhibition reads (held_by)."""
+    and inhibition reads (held_by, held_by_source)."""
     try:
         about = json.loads(row["about"]) if row["about"] else None
     except ValueError:
         about = None
     if not isinstance(about, dict):
         about = None
+    source = (about or {}).get("stale_source")
     return {"key": row["key"], "rule": row["rule"], "category": row["category"],
             "about": about,
             "devices": (about or {}).get("devices") or [],
+            "stale_source": source if isinstance(source, str) else None,
             "ports": [p for p in (about or {}).get("ports") or ()
                       if isinstance(p, list) and len(p) == 2]}
 
