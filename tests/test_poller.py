@@ -13,10 +13,16 @@ import pytest
 from patchbay import cli
 
 
+timers: list = []
+
+
 @pytest.fixture()
 def handlers():
     saved = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT)}
+    timers.clear()
     yield
+    for t in timers:    # a late SIGTERM must still find the poller's handler, or it ends pytest
+        t.join()
     for s, h in saved.items():
         signal.signal(s, h)
 
@@ -25,12 +31,15 @@ class FakePoll:
     """A stand-in for the `patchbay poll` child: runs until released."""
 
     instances: list = []
+    began = threading.Event()
 
     def __init__(self, *a, **kw):
         self.released = threading.Event()
         self.terminated = False
         self.signals: list = []
+        self.at = time.monotonic()
         FakePoll.instances.append(self)
+        FakePoll.began.set()
 
     def wait(self):
         self.released.wait(10)
@@ -49,15 +58,23 @@ class FakePoll:
 @pytest.fixture()
 def fake_polls(monkeypatch, clean_env, handlers):
     FakePoll.instances = []
+    FakePoll.began = threading.Event()
     monkeypatch.setattr(cli.subprocess, "Popen", FakePoll)
     clean_env.setenv("PATCHBAY_POLL_INTERVAL", "3600")
     return FakePoll
 
 
-def after(delay, fn):
-    t = threading.Timer(delay, fn)
-    t.start()
-    return t
+def after(delay, fn, began=None):
+    """fn, `delay` after the first poll began. The poller sets up its settings
+    first, and on a busy machine that takes longer than any delay here."""
+    began = began or FakePoll.began
+
+    def run():
+        if began.wait(60):
+            time.sleep(delay)
+            fn()
+    timers.append(threading.Thread(target=run, daemon=True))
+    timers[-1].start()
 
 
 def term():
@@ -65,9 +82,9 @@ def term():
 
 
 def run_poller(args=None):
-    started = time.monotonic()
+    """Its exit code, and the time since the first poll began."""
     rc = cli.main(["poller", *(args or [])])
-    return rc, time.monotonic() - started
+    return rc, time.monotonic() - FakePoll.instances[0].at if FakePoll.instances else None
 
 
 def test_stop_during_sleep_exits_at_once(fake_polls):
@@ -104,13 +121,18 @@ def test_second_signal_aborts_the_poll(fake_polls, capsys):
 
 
 def test_wait_stops_with_the_signal(fake_polls, monkeypatch):
+    tried = threading.Event()
+
+    def down(*a, **k):
+        tried.set()
+        raise OSError("down")
     monkeypatch.setattr(cli, "WAIT_STEP", 30)
-    monkeypatch.setattr(cli.socket, "create_connection",
-                        lambda *a, **k: (_ for _ in ()).throw(OSError("down")))
-    after(0.3, term)
-    rc, took = run_poller(["--wait", "librenms.example:8000"])
+    monkeypatch.setattr(cli.socket, "create_connection", down)
+    stopped = []
+    after(0.3, lambda: (stopped.append(time.monotonic()), term()), tried)
+    rc, _ = run_poller(["--wait", "librenms.example:8000"])
     assert rc == 0
-    assert took < 3
+    assert time.monotonic() - stopped[0] < 3
     assert fake_polls.instances == []   # stopped before the first poll
 
 
