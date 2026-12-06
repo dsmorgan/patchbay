@@ -1,6 +1,6 @@
 # ADR-0006 — Upgrades and going back
 
-*Status: proposed (2026-12-06)*
+*Status: accepted (2026-12-06)*
 
 ## Context
 
@@ -25,19 +25,21 @@ the schema also changes too often for going back to be worth its cost.
 - **The only way back is your backup**: the old image with the database you
   backed up before the upgrade. You lose what changed since.
 
-### From 1.0: one minor release at a time, in either direction
+### From 1.0: forward to any later minor, back one
 
 | Move | Example | Supported |
 |---|---|---|
 | Between patch releases of one minor | 1.4.0 ↔ 1.4.3 | yes |
-| To the next minor | 1.4 → 1.5 | yes |
-| Back to the previous minor, same database | 1.5 → 1.4 | yes |
-| Across two or more minors, either way | 1.3 → 1.5 | one minor at a time |
+| To any later minor | 1.3 → 1.6 | yes |
+| Back to the previous minor, same database | 1.6 → 1.5 | yes |
+| Back two or more minors | 1.6 → 1.4 | restore the backup |
 | To the next major | last 1.x → 2.0 | yes, from the last minor only |
 | Back across a major | 2.0 → 1.x | restore the backup |
 
-Going back keeps your data and settings. The older release ignores what only
-the newer one understands, and leaves it in place for when you upgrade again.
+You can go back one minor even if the upgrade skipped some: after 1.3 → 1.6,
+that's 1.5, not 1.3. Going back keeps your data and settings. The older
+release ignores what only the newer one understands, and leaves it in place
+for when you upgrade again.
 
 ## Rules from 1.0
 
@@ -50,9 +52,12 @@ the newer one understands, and leaves it in place for when you upgrade again.
 4. **The database records which release last migrated it.** patchbay refuses
    to start on a database outside the moves in the table, changes nothing,
    and names the release to install instead.
-5. **CI tests both directions.** Each change runs against the previous
+5. **Every migration stays until the next major**, so an upgrade can skip
+   minors.
+6. **CI tests the supported moves.** Each change runs against the previous
    minor's real code: upgrade its database, change something, go back, and
-   upgrade again.
+   upgrade again. CI also upgrades a database from each earlier minor of the
+   same major.
 
 The same rules cover everything patchbay keeps beside the database, such as
 the settings file and the key file from ADR-0005.
@@ -63,9 +68,9 @@ the settings file and the key file from ADR-0005.
   unless it already knows how to check.
 - The CI test must run against the last 0.x release for the upgrade, and
   in both directions from 1.1.
-- The example compose files use the `latest` tag, which can skip minors and
-  cross a major. They must use a minor tag, such as `1.4`, which follows
-  patch releases only.
+- The example compose files use the `latest` tag, which can cross a major.
+  They must use a major tag, such as `1`, which the image build doesn't
+  publish yet.
 - The upgrade section in `docs/deployment.md` must describe these moves.
 
 ## Consequences
@@ -74,13 +79,16 @@ the settings file and the key file from ADR-0005.
   upgrade matters.
 - **After 1.0, a cleanup takes two releases**, and old columns stay a little
   longer.
-- **If you fall several minors behind, you upgrade in steps.** Each step
-  needs only one start of each service.
+- **Migration code and upgrade tests grow until the next major**, which can
+  drop them.
 
 ## Rejected
 
 - **Reverse migrations.** Each one is code that runs rarely, on a database
   that already has a problem, and it deletes what the newer release added.
+- **Upgrading one minor at a time.** It would save some migration code and
+  tests, but anyone who updates rarely would have to install each minor in
+  turn.
 - **Going back any number of releases.** Nothing could ever be removed, and
   the number of paths to test would grow with every release.
 - **Forward only after 1.0, too.** A bad release would leave you waiting for
