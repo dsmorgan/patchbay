@@ -256,10 +256,19 @@ Earlier releases wrote every snapshot at the top level. The first
 snapshot after you upgrade moves those files into their year folders, in
 both directories, by renaming them, so the move is instant and keeps every
 file. A file whose year folder already holds that name, and any file that
-isn't a timestamped snapshot, stays where it is. A sync client that mirrors
-deletions sees the move as each file deleted and added again. A sync target
-set never to delete keeps its old top-level copies until you remove them by
-hand.
+isn't a timestamped snapshot, stays where it is. A file that can't be moved,
+such as one the share holds open, also stays, logs a warning, and is tried
+again at the next snapshot; until then `/snapshots` and pruning still count
+it.
+
+A sync client that mirrors deletions sees the move as each file deleted and
+added again. A sync target set never to delete keeps its old top-level
+copies until you remove them by hand.
+
+Let patchbay create the year folders. One that you create, or that a
+`patchbay snapshot` run as root creates, must be writable by the uid the
+services run as, or that year's snapshots fail. A year folder can't be a
+symlink.
 
 ### Size the share for retention
 
@@ -444,9 +453,9 @@ the snapshot directory and its year folders are 700, with the snapshots
 history, and alert webhook URLs, and a snapshot describes your network.
 The copies in `PATCHBAY_SNAPSHOT_DELIVER_DIR` are 644, in folders patchbay
 creates at 755, because a sync client often runs as another user, so point
-a host-side job that reads snapshots at that directory. A `./data` from an earlier release keeps the modes its files
-already have. Tighten them once, from the folder that holds your data
-directory; the stack can keep running:
+a host-side job that reads snapshots at that directory. A `./data` from an
+earlier release keeps the modes its files already have. Tighten them once,
+from the folder that holds your data directory; the stack can keep running:
 
 ```sh
 sudo find data -type d -exec chmod 700 {} \;

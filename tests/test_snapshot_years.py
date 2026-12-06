@@ -332,3 +332,134 @@ def test_ops_snapshot_reports_the_year_folder_file_when_delivery_fails(env, clea
     year = time.strftime("%Y")
     assert f"{env / 'snaps' / year}{os.sep}patchbay-" in lines[0]
     assert any("delivery failed" in x for x in lines)
+
+
+# -- a year folder patchbay can't use, and the other process mid-move ---------
+
+def _refuse(monkeypatch, func, needle):
+    """os.<func> fails with EACCES for a path holding `needle`. Not a chmod:
+    root, which CI containers may run as, ignores modes."""
+    real = getattr(os, func)
+
+    def guarded(path, *a, **kw):
+        if needle in str(path):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path, *a, **kw)
+
+    monkeypatch.setattr(os, func, guarded)
+
+
+@pytest.mark.parametrize("where", ["snaps", "offsite"])
+def test_an_old_file_that_cannot_move_does_not_stop_new_snapshots(
+        env, clean_env, monkeypatch, caplog, where):
+    clean_env.setenv("PATCHBAY_SNAPSHOT_KEEP", "0")
+    stuck, fine = "patchbay-20240101-000000.html", "patchbay-20250101-000000.html"
+    (env / where).mkdir()
+    for n in (stuck, fine):
+        (env / where / n).write_text(n)
+    _refuse(monkeypatch, "rename", f"{where}/{stuck}")
+    path = snapshot.write_snapshot(load_settings(), stamp=_local(2026, 12, 6))
+    for d in (env / "snaps", env / "offsite"):
+        assert (d / "2026" / path.name).exists()
+        assert (d / "patchbay-latest.html").exists()
+    assert (env / where / stuck).read_text() == stuck       # still there
+    assert stuck in snapshot.snapshot_files(env / where)    # and still counted
+    assert (env / where / "2025" / fine).exists()
+    assert not (env / where / "2024").exists()              # no empty leftover
+    assert stuck in caplog.text
+
+
+def test_an_old_file_that_cannot_be_pruned_does_not_stop_delivery(
+        env, clean_env, monkeypatch, caplog):
+    clean_env.setenv("PATCHBAY_SNAPSHOT_KEEP", "1")
+    stuck, doomed = "patchbay-20240101-000000.html", "patchbay-20240102-000000.html"
+    (env / "snaps" / "2024").mkdir(parents=True)
+    for n in (stuck, doomed):
+        (env / "snaps" / "2024" / n).write_text(n)
+    _refuse(monkeypatch, "unlink", f"2024/{stuck}")
+    path = snapshot.write_snapshot(load_settings(), stamp=_local(2026, 12, 6))
+    assert _tree(env / "snaps") == [f"2024/{stuck}", "2026/" + path.name,
+                                    "patchbay-latest.html"]
+    assert (env / "offsite" / "2026" / path.name).exists()
+    assert stuck in caplog.text
+
+
+def test_an_unreadable_year_folder_is_skipped(env, client, monkeypatch):
+    (env / "snaps" / "2024").mkdir(parents=True)
+    real = Path.iterdir
+
+    def iterdir(self):
+        if self.name == "2024":
+            raise PermissionError(13, "Permission denied", str(self))
+        return real(self)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    path = snapshot.write_snapshot(load_settings(), stamp=_local(2026, 12, 6))
+    assert (env / "offsite" / "2026" / path.name).exists()
+    r = client.get("/snapshots")
+    assert r.status_code == 200 and path.name in r.text
+
+
+def test_a_symlinked_year_folder_is_never_written_through(env, clean_env):
+    """Readers refuse one, so a file written through it would vanish from
+    /snapshots and from pruning."""
+    clean_env.setenv("PATCHBAY_SNAPSHOT_KEEP", "0")
+    d, elsewhere = env / "snaps", env / "elsewhere"
+    d.mkdir()
+    elsewhere.mkdir()
+    old = "patchbay-20240101-000000.html"
+    (d / old).write_text(old)
+    (d / "2024").symlink_to(elsewhere)
+    snapshot.write_snapshot(load_settings(), stamp=_local(2026, 12, 6))
+    assert (d / old).exists() and old in snapshot.snapshot_files(d)
+    with pytest.raises(OSError, match="symlink"):
+        snapshot.write_snapshot(load_settings(), stamp=_local(2024, 12, 6))
+    assert list(elsewhere.iterdir()) == []
+
+
+def test_prune_removes_a_symlink_but_not_what_it_points_at(env, clean_env):
+    clean_env.setenv("PATCHBAY_SNAPSHOT_KEEP", "1")
+    d, target = env / "snaps", env / "kept.html"
+    d.mkdir()
+    target.write_text("mine")
+    link = d / "patchbay-20240101-000000.html"
+    link.symlink_to(target)
+    snapshot.write_snapshot(load_settings(), stamp=_local(2026, 12, 6))
+    assert not link.is_symlink() and target.read_text() == "mine"
+
+
+def test_snapshots_page_survives_the_move_between_listing_and_stat(
+        env, client, monkeypatch):
+    d = env / "snaps"
+    d.mkdir()
+    names = ["patchbay-20240101-000000.html", "patchbay-20240102-000000-alert.html"]
+    for n in names:
+        (d / n).write_text(n)
+    real = snapshot.snapshot_files
+
+    def then_moved(path):
+        files = real(path)
+        snapshot.move_into_year_folders(path)
+        return files
+
+    monkeypatch.setattr(snapshot, "snapshot_files", then_moved)
+    r = client.get("/snapshots")
+    assert r.status_code == 200
+    assert all(f'/snapshots/{n}"' in r.text for n in names)
+
+
+def test_serve_survives_the_move_between_lookup_and_read(env, client, monkeypatch):
+    d = env / "snaps"
+    d.mkdir()
+    name = "patchbay-20240101-000000.html"
+    (d / name).write_text("old")
+    real = snapshot.snapshot_copies
+
+    def then_moved(path, n):
+        copies = real(path, n)
+        snapshot.move_into_year_folders(path)
+        return copies
+
+    monkeypatch.setattr(snapshot, "snapshot_copies", then_moved)
+    r = client.get(f"/snapshots/{name}")
+    assert r.status_code == 200 and r.text == "old"

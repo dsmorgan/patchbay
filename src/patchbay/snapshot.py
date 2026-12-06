@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -29,6 +30,8 @@ from .config import Settings
 from .redact import redact_xml, strip_stamps
 from .retention import alert_prunable, classify, year_of
 from .ports import port_kind
+
+log = logging.getLogger(__name__)
 
 # a line whose remainder follows one of these introduces a secret — keep the
 # context up to the keyword, redact the rest. Overzealous by design: this
@@ -424,13 +427,13 @@ def write_snapshot(settings: Settings, out: str | None = None, *,
         return path
     d = Path(settings.snapshot_dir)
     d.mkdir(mode=0o700, parents=True, exist_ok=True)
-    move_into_year_folders(d)
     name = time.strftime("patchbay-%Y%m%d-%H%M%S"
                          + ("-alert" if alert_keep is not None else "") + ".html",
                          time.localtime(stamp))
     path = d / str(year_of(name)) / name
     _write_in_year_folder(path.parent, False, lambda: _write_private(path, html))
     _write_private(d / "patchbay-latest.html", html)
+    move_into_year_folders(d)       # once the new snapshot is safe
     prune(settings, d, alert_keep)
     if settings.snapshot_deliver_dir:
         try:
@@ -480,11 +483,11 @@ def deliver(settings: Settings, path: Path, alert_keep: int | None = None) -> No
     try:
         if not dest.is_dir():
             _make_readable_dir(dest)
-        move_into_year_folders(dest, readable=True)
         folder = dest / str(year_of(path.name))
         _write_in_year_folder(folder, True,
                               lambda: _deliver_copy(path, folder / path.name))
         _deliver_copy(path, dest / "patchbay-latest.html")
+        move_into_year_folders(dest, readable=True)
         prune(settings, dest, alert_keep)
     except OSError as e:
         raise DeliveryError(f"{dest}: {e}") from e
@@ -508,15 +511,23 @@ def prune(settings: Settings, d: Path, alert_keep: int | None = None) -> list[st
     first-of-month. An unparsed spec prunes nothing. With `alert_keep`, the
     alert snapshots beyond that count go too, judged on their own. Every
     year folder counts as one set (#222), so the tiers keep exactly the files
-    a flat directory would, and a year folder pruning empties goes too."""
+    a flat directory would, and a year folder pruning empties goes too. A
+    file that can't be deleted, such as one in a year folder another user
+    owns, is logged and left: it must not stop the delivery that follows."""
     names = list(snapshot_files(d))
     doomed = (classify(names, settings.snapshot_keep)[1]
               if settings.snapshot_keep is not None else [])
     if alert_keep is not None:
         doomed = doomed + alert_prunable(names, alert_keep)
+    removed = []
     for name in doomed:
-        remove_snapshot(d, name)
-    return doomed
+        try:
+            remove_snapshot(d, name)
+        except OSError as e:
+            log.warning("snapshot not pruned: %s", e)
+            continue
+        removed.append(name)
+    return removed
 
 
 # -- one folder per year (#222) ------------------------------------------------
@@ -535,7 +546,10 @@ def snapshot_files(d: Path) -> dict[str, Path]:
     counts too, so no snapshot drops out of the tiers or off /snapshots
     before the move; a name in both places resolves to its year folder. A
     file in another year's folder doesn't count, nor does a folder that is
-    a symlink: neither is where the name says the file is."""
+    a symlink: neither is where the name says the file is. A year folder
+    that can't be read is logged and skipped, which is safe for pruning:
+    the tiers never keep fewer of the files they see because others are
+    missing."""
     found: dict[str, Path] = {}
     if not d.is_dir():
         return found
@@ -550,6 +564,9 @@ def snapshot_files(d: Path) -> dict[str, Path]:
             entries = list(folder.iterdir())
         except FileNotFoundError:       # the other process pruned it away
             continue
+        except OSError as e:
+            log.warning("year folder not read: %s", e)
+            continue
         found.update((p.name, p) for p in entries if year_of(p.name) == folder.name)
     return found
 
@@ -557,58 +574,104 @@ def snapshot_files(d: Path) -> dict[str, Path]:
 def snapshot_copies(d: Path, name: str) -> list[Path]:
     """The copies of the snapshot called `name` in d: in its year folder,
     then at the top level (patchbay-latest.html, or a file not yet moved).
-    The folder comes from the name alone, which admits no separators, and a
-    path whose symlinks lead out of that folder doesn't count."""
+    The folder comes from the name alone; callers that take a name from a
+    URL match it against an allowlist first. A path whose symlinks lead out
+    of its folder doesn't count."""
     base = d.resolve()
     year = year_of(name)
     copies = []
-    for folder in ([year] if year else []) + [""]:
+    # the top level first: a file the other process moves between the two
+    # checks is then seen at least once
+    for folder in ["", *([year] if year else [])]:
         p = d / folder / name
         if p.exists() and p.resolve().parent == base / folder:
-            copies.append(p)
+            copies.insert(0, p)
     return copies
+
+
+def read_snapshot(d: Path, name: str) -> bytes | None:
+    """One snapshot's content, or None when d doesn't hold it."""
+    for _ in range(2):      # again if the other process moved it just now
+        for p in snapshot_copies(d, name):
+            with contextlib.suppress(FileNotFoundError):
+                return p.read_bytes()
+    return None
+
+
+def snapshot_size(d: Path, p: Path) -> int | None:
+    """The size of a file snapshot_files(d) listed, or None when it is gone.
+    The other process can move it into its year folder after the listing."""
+    for q in (p, d / str(year_of(p.name)) / p.name):
+        with contextlib.suppress(FileNotFoundError):
+            return q.stat().st_size
+    return None
 
 
 def remove_snapshot(d: Path, name: str) -> None:
     """Delete every copy of one snapshot in d, then its year folder if that
-    left the folder empty. A copy the other process removed first is fine."""
-    for p in snapshot_copies(d, name):
-        p.unlink(missing_ok=True)
-    if year := year_of(name):
-        with contextlib.suppress(OSError):  # not empty, or already gone
-            (d / year).rmdir()
+    left the folder empty. A copy the other process removed first is fine.
+    A symlink goes, never what it points at, and a year folder that is a
+    symlink is left alone."""
+    # the top level first, so a file the other process is moving is caught
+    # in one place or the other
+    (d / name).unlink(missing_ok=True)
+    year = year_of(name)
+    if year and (d / year).is_dir() and not (d / year).is_symlink():
+        (d / year / name).unlink(missing_ok=True)
+        _drop_if_empty(d / year)
+
+
+def _drop_if_empty(folder: Path) -> None:
+    with contextlib.suppress(OSError):      # not empty, or already gone
+        folder.rmdir()
 
 
 def move_into_year_folders(d: Path, readable: bool = False) -> list[str]:
     """The move on upgrade: rename each timestamped snapshot at the top
     level of d into its year folder, and return the names moved. A rename
-    within one directory tree is atomic, so a sync client or the other
-    process never sees a half-moved file. A file whose target already
-    exists stays where it is, and so does everything else at the top level:
-    patchbay-latest.html, another writer's .part file, any name that isn't
-    a snapshot's. Safe to run on every write and from both processes at
-    once: a file the other process moved first is skipped. `readable` makes
-    new folders readable by other users, as in the delivery directory."""
+    is atomic, so no reader sees a half-moved file. A file whose target
+    already exists stays where it is, and so does everything else at the
+    top level: patchbay-latest.html, another writer's .part file, any name
+    that isn't a snapshot's. `readable` makes new folders readable by other
+    users, as in the delivery directory.
+
+    Safe to run on every write and from both processes at once: only one
+    rename of a file succeeds. A file that can't move, such as one a share
+    holds open, is logged and stays at the top level, where snapshot_files()
+    still counts it; it must not cost the snapshot being written.
+
+    The target check and the rename are two steps, and a rename replaces its
+    target: a writer creating the same name, to the second, between the two
+    would lose its file to the older one."""
     moved = []
     for p in list(d.iterdir()):
         year = year_of(p.name)
         if not year or p.is_symlink() or not p.is_file():
             continue
         target = d / year / p.name
-        if os.path.lexists(target):
-            continue
         try:
+            if os.path.lexists(target):
+                continue
             _make_year_folder(target.parent, readable)
             os.rename(p, target)
-        except FileNotFoundError:
-            # the other process moved it first, or pruned the folder away
-            # just now; a file still here moves on the next write
+        except OSError as e:
+            # FileNotFoundError: the other process moved it first, or pruned
+            # the folder away just now; a file still here moves next time
+            if not isinstance(e, FileNotFoundError):
+                log.warning("snapshot not moved into its year folder: %s: %s", p, e)
+            if not target.parent.is_symlink():
+                _drop_if_empty(target.parent)
             continue
         moved.append(p.name)
     return moved
 
 
 def _make_year_folder(folder: Path, readable: bool) -> None:
+    if folder.is_symlink():
+        # readers refuse one, so a file written through it would disappear
+        # from /snapshots and from pruning
+        raise NotADirectoryError(f"{folder} is a symlink; a year folder must be "
+                                 "a real directory")
     if readable:
         _make_readable_dir(folder)
     else:
