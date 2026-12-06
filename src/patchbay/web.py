@@ -2377,14 +2377,27 @@ def ops_rediscover():
         with httpx.Client(verify=settings.tls_verify, timeout=30,
                           headers={"X-Auth-Token": settings.librenms_token}) as client:
             base = settings.librenms_url.rstrip("/")
-            r = client.get(f"{base}/api/v0/devices")
-            r.raise_for_status()
+            # LibreNMS down, or refusing the token, is a clear 502 for the
+            # Ops pane, not a bare 500 it can't parse (#207)
             try:
-                devs = r.json().get("devices", [])
+                r = client.get(f"{base}/api/v0/devices")
+                r.raise_for_status()
+            except httpx.HTTPStatusError as e:
+                raise HTTPException(
+                    502, f"librenms answered HTTP {e.response.status_code} "
+                         "to the device listing — check the URL and token")
+            except httpx.HTTPError as e:
+                raise HTTPException(
+                    502, f"librenms unreachable: {type(e).__name__}")
+            try:
+                body = r.json()
             except ValueError:
                 raise HTTPException(502, "librenms answered with non-JSON — proxy or auth issue?")
+            devs = body.get("devices") if isinstance(body, dict) else None
+            if not isinstance(devs, list):
+                raise HTTPException(502, "librenms answered without a devices list")
             for d in devs:
-                h = d.get("hostname")
+                h = d.get("hostname") if isinstance(d, dict) else None
                 if not h:
                     continue
                 try:
