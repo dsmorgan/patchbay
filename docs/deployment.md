@@ -348,7 +348,9 @@ patchbay's web service answers `/healthz` for this case:
 The body is only `ok` or `stale`, so the endpoint reveals nothing about your
 network and needs no sign-in, whatever `PATCHBAY_AUTH` says. It still obeys
 `PATCHBAY_ALLOWED_HOSTS`: a monitor must send a Host header on the
-allowlist. The check reads the database and takes no write lock.
+allowlist. The check reads the database and takes no write lock. A poll
+that is writing doesn't make it fail: when the database is busy, it answers
+from the last poll time it read.
 
 A poll counts when it finishes, whether or not its sources answered, so
 `/healthz` reports the poller's liveness and not your network's health. The
