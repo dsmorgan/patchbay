@@ -5,7 +5,8 @@ convention. Read `docs/architecture.md` (spec + roadmap) and
 `docs/pluggability.md` (component model) first. The rest of `docs/`:
 `collectors.md` (the collector contract), `configuration.md` (every
 variable), `deployment.md` (compose stack, upgrades, backups), and `adr/`
-(decisions: 0001 page shell, 0002 routed view, 0003 alerting, 0004 MCP).
+(decisions: 0001 page shell, 0002 routed view, 0003 alerting, 0004 MCP,
+0005 settings).
 
 Personal notes belong in `CLAUDE.md` or `CLAUDE.local.md`, both gitignored,
 never here.
@@ -31,7 +32,7 @@ locally administered MACs (`02:...`), as `demo.py` does.
   (from a worktree, see the worktree note below).
 - Polling: `patchbay poll` runs one cycle (`--source NAME`, repeatable, limits
   it to those collectors);
-  `patchbay poller` repeats it every `PATCHBAY_POLL_INTERVAL` (default 300 s)
+  `patchbay poller` repeats it every poll interval (a setting, default 300 s)
   and stops cleanly on SIGTERM. The deployment's `patchbay-poller` container
   runs `patchbay poller`; nothing on a dev machine polls unless you run it.
 - Demo data, no site needed: `patchbay demo` writes `./demo.db` (`--db PATH`
@@ -40,12 +41,13 @@ locally administered MACs (`02:...`), as `demo.py` does.
   `mcp`). `scripts/demo.py` runs the demo in a container on port 8113: the
   published image by default, this checkout with `--build`.
 - Templates hot-reload; **Python changes need a server restart**. dotenv only fills
-  *missing* env vars, so changed `.env` values also need a process cycle.
+  *missing* env vars, so changed `.env` values also need a process cycle. Settings
+  in the database don't.
 - Quick verification without the server: FastAPI `TestClient` against the
   demo DB (`patchbay demo --db <path>`) or a copy made with `patchbay backup`,
   never the live file: handlers run `db.init`, which migrates on connect.
 - `pytest` (after `uv sync --locked --all-extras`; the web extra carries
-  FastAPI and the MCP SDK): 1942 tests, no network, hermetic env via the
+  FastAPI and the MCP SDK): 2006 tests, no network, hermetic env via the
   `clean_env` fixture. Every normalizer bug family has a regression test —
   add one when fixing anything there. The `scrub_config`, `redact_xml`, and
   `hide_userinfo` linearity tests time each call against the same call on a
@@ -87,8 +89,10 @@ positions); the MCP tools and `/healthz` open the database read-only.
   half-links, applies declarations, places endpoints, infers unmanaged
   switches, and expires stale evidence.
 - `db.py` — schema and migrations (`db.init`), upserts, the poll lease,
-  `app_state`. `config.py` — `load_settings()`: env vars, with declarations
-  stored from /ops filling what env leaves unset.
+  `app_state`. `config.py` — `load_settings()`: the `Settings` that collectors
+  and the normalizer read, from env vars and the stored settings.
+- `settings_store.py` — the settings the database owns (ADR-0005): their
+  table (`SETTINGS`), the first start's seeding, the TOML file, and history.
 - `attention.py` — the check rules. `alerting.py`, `transports.py`,
   `silences.py`, `expected_tunnels.py`, `known_cables.py` — the alert engine
   around them (ADR-0003).
@@ -134,7 +138,7 @@ positions); the MCP tools and `/healthz` open the database read-only.
   `EVIDENCE_TTL` (2h; `SOURCE_TTL` gives the intermittent `vsphere-hint`
   24h) without a refresh, except a link touching a down or notresponding
   device, whose silence explains it (`normalize._outlived`); live evidence is re-upserted every
-  poll/normalize. Declared rows live and die by the .env/DB declaration only.
+  poll/normalize. Declared rows live and die by the stored declaration only.
   The link-down rule remembers stated cables past the TTL in `known_cables`
   (#79), so a pulled cable keeps alerting without the map drawing it; that
   table is the alert's memory, never the map's.
@@ -156,9 +160,14 @@ positions); the MCP tools and `/healthz` open the database read-only.
   every mode, `/mcp` included even with a valid token; then `/mcp` gets its
   own gate, `PATCHBAY_MCP_TOKEN` as a bearer token: 404 while unset, 401 for
   a missing or wrong token. The cookie never opens `/mcp` and the token opens
-  nothing else. `/healthz` needs no sign-in and says only ok or stale. Declarations
-  are editable on /ops with env-wins-else-DB precedence (`DECLARATION_VARS`
-  in config.py) — the UI never writes the env file.
+  nothing else. `/healthz` needs no sign-in and says only ok or stale.
+- **The database owns the settings** (`settings_store.py`, ADR-0005): every
+  variable in `DECLARATION_VARS` counts only on the first start, which `ensure`
+  runs once under the write lock. Every later write goes through `change`,
+  which records history. Settings that can't be read are never empty ones: no
+  poll, seeding, or import runs on them. Read-only callers (`/healthz`, the MCP
+  server) use `effective`, never `ensure`. patchbay never writes the env file,
+  and sources and sign-in stay in it.
 - **The MCP server answers from the pages' builders** (`mcp_server.py`,
   ADR-0004): one tool set, served over Streamable HTTP at `/mcp` and over
   stdio by `patchbay mcp`. Each tool calls the function its page uses —

@@ -42,7 +42,8 @@ flowchart LR
     ui["web UI<br/>topology · vlans · configs · drift · patch panel"]
   end
 
-  env["site .env<br/>credentials + operator declarations"]
+  env["site .env<br/>addresses + credentials"]
+  ops["Ops page<br/>operator declarations"]
 
   sw & ap --> nms
   sw --> oxi
@@ -51,7 +52,7 @@ flowchart LR
   coll --> model --> norm --> model
   model --> ui
   env --> coll
-  env --> norm
+  ops --> model
 ```
 
 The two boundaries that make this swappable:
@@ -180,7 +181,7 @@ lease). patchbay resolves this with a strict precedence, most-trusted first:
 
 ```mermaid
 flowchart TD
-  a["1 · operator declarations<br/><i>site .env — links, VLAN filters, aliases, unmanaged switches</i>"]
+  a["1 · operator declarations<br/><i>set on Ops — links, VLAN filters, aliases, unmanaged switches</i>"]
   b["2 · parsed running-config<br/><i>what the switch is configured to do</i>"]
   c["3 · live protocol evidence<br/><i>LLDP links, FDB placement, API state</i>"]
   d["4 · inference<br/><i>many MACs + no LLDP neighbor ⇒ unmanaged switch;<br/>trunks flood all VLANs unless filtered;<br/>IP-subnet ⇒ VLAN derivation</i>"]
@@ -188,9 +189,10 @@ flowchart TD
 ```
 
 The declarations are deliberately the top tier — the operator knows things no protocol
-can learn. They live in the site `.env` (never in this repo) as plain strings:
+can learn. You set them on **Ops**, and the database stores one entry for each cable,
+alias, and so on ([ADR-0005](adr/0005-settings.md)):
 
-| Variable | Declares |
+| Setting | Declares |
 |---|---|
 | `PATCHBAY_ALIASES` | identity merges — a chassis serial or per-source name → canonical name |
 | `PATCHBAY_LINKS` | cabling no protocol reveals (`sw1:port=host:nic`, or bare `sw1:port=name` for a host whose own port is unknowable) |
@@ -232,8 +234,8 @@ truth, add `parse_ios()` to the oxidized collector and dispatch on `model == "io
   memory and stores only the derived VLAN facts. Firewall config history is the
   exception: the opnsense collector stores each `config.xml` revision in
   `config_revisions`, with secret-bearing elements replaced by keyed stamps. Treat
-  `patchbay.db` like the env file, because it also holds webhook URLs and the key
-  behind those stamps.
+  `patchbay.db` like the env file, because it also holds your settings, webhook URLs,
+  and the key behind those stamps.
 - **No collector talks to another.** Correlation happens in the normalizer, against the
   shared model — so collectors stay independent, and one source being down never breaks
   the others.

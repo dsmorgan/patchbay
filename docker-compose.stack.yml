@@ -114,10 +114,8 @@ services:
       # container's local time, so without TZ a nightly "03:30" fires at
       # 03:30 UTC.
       - TZ=${TZ:-UTC}
-      # how stale /healthz tolerates the poller being: three of these
-      - PATCHBAY_POLL_INTERVAL=${PATCHBAY_POLL_INTERVAL:-}
     volumes:
-      - ./data:/data                          # .env + patchbay.db live here
+      - ./data:/data                          # .env, patchbay.db, and settings.toml if you use one
     # Reports, never restarts: compose leaves an unhealthy container running.
     # /healthz answers 503 when the poller has not finished a poll in three
     # poll intervals, so `docker ps` shows (unhealthy) when polling stops.
@@ -156,14 +154,13 @@ services:
     # one outage becoming a blackout. The bound is the point: wait for the
     # common case, never depend on it. `--wait` is that bound: it checks
     # librenms:8000 every 5 seconds for up to 5 minutes, then polls anyway.
-    # `patchbay poller` polls, sleeps PATCHBAY_POLL_INTERVAL, and repeats, and
+    # `patchbay poller` polls, sleeps the interval set on Ops, and repeats, and
     # exits within a second of SIGTERM between polls. A stop during a poll lets
     # it finish, so stop_grace_period covers a long one; a second signal aborts.
     command: ["patchbay", "poller", "--wait", "librenms:8000"]
     stop_grace_period: 1m
     environment:
       - TZ=${TZ:-UTC}
-      - PATCHBAY_POLL_INTERVAL=${PATCHBAY_POLL_INTERVAL:-}   # empty = 300
     volumes:
       - ./data:/data
     security_opt:

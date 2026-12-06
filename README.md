@@ -98,7 +98,8 @@ Nothing in [.env.example](.env.example) is required. Each collector activates
 only when its variables are set, so start with the one or two tools you already
 run — LibreNMS alone gets you most of the topology — and add the rest later.
 With nothing configured, every page still renders and the dashboard lists what
-to set. [docs/configuration.md](docs/configuration.md) documents every variable.
+to set. [docs/configuration.md](docs/configuration.md) documents every variable
+and setting.
 
 ## What it does
 
@@ -157,15 +158,14 @@ and renders one navigable picture:
   set how often an active alert repeats, silence an alert with an expiry and
   a reason, and let a critical alert take a snapshot of the network as it
   was. You edit rules, transports, and silences on the Alerts page, and turn
-  on snapshot on critical with `PATCHBAY_ALERT_SNAPSHOT` in the env file or
-  on the Ops page; see [Notifications](docs/deployment.md#8-notifications).
+  on snapshot on critical with `PATCHBAY_ALERT_SNAPSHOT` on the Ops page; see [Notifications](docs/deployment.md#8-notifications).
 - **Config history** — one timeline of config diffs across every device, so you
   can answer "what changed since it last worked". Rendered from Oxidized's git
   repository and from the firewall's stored config revisions.
 - **Patch panels** — panels you declare in `PATCHBAY_PANELS`, mapped from port
   descriptions, so the wall plate and the switch port agree on record.
-- **Ops page** — the effective configuration with secrets redacted, editable
-  declarations, and buttons to poll a collector or trigger LibreNMS
+- **Ops page** — the effective configuration with secrets redacted, settings you
+  edit in place with a history of changes, and buttons to poll a collector or trigger LibreNMS
   rediscovery after you recable something.
 - **Break-glass snapshots** — `patchbay snapshot`, or the Snapshots page under
   Records (which also lists what is kept and where it is delivered), writes one
@@ -228,9 +228,10 @@ want to add support for your own hardware.
 
 ## Operator declarations
 
-Declare facts no protocol can discover in your site `.env`. All are optional:
+Declare facts no protocol can discover under **Settings** on the **Ops** page. All
+are optional:
 
-| Variable | Declares |
+| Setting | Declares |
 |---|---|
 | `PATCHBAY_LINKS` | cables to devices that report nothing |
 | `PATCHBAY_UNMANAGED` | ports that feed an unmanaged switch |
@@ -241,12 +242,16 @@ Declare facts no protocol can discover in your site `.env`. All are optional:
 | `PATCHBAY_RELATED` | out-of-band ties, such as a BMC and its server |
 | `PATCHBAY_WAN_NAME` / `_PORT` | your providers and where each lands |
 
-Both WAN variables take lists, so redundant circuits and a second ISP both fit.
-Declared links are pruned when you remove them: the `.env` is the source of
-truth, not a one-way import. For the exact syntax of each variable, see
-[docs/configuration.md](docs/configuration.md#operator-declarations). You can
-also edit any of these on the ops page, where the env file still wins whenever
-it sets a value.
+Both WAN settings take lists, so redundant circuits and a second ISP both fit.
+When you remove a declared link, the next poll removes it from the maps. For the
+exact syntax of each setting, see
+[docs/configuration.md](docs/configuration.md#operator-declarations).
+
+patchbay keeps these settings in its database, so
+[back it up](docs/deployment.md#back-up-and-restore). To load them from a file or
+keep them in version control, use `patchbay settings import` and
+`patchbay settings export`; see
+[The settings file](docs/configuration.md#the-settings-file).
 
 patchbay checks your declarations against the network on every poll. When
 discovery contradicts one, the observation wins and the ops page reports the
@@ -262,8 +267,8 @@ the map. Only a declaration can say where such a port leads.
 
 All deployment-specific data — hostnames, IPs, credentials, SNMP communities,
 device serials, collected configs, snapshots, and fixtures captured from real
-networks — lives outside this repository, in env files and a private
-site-config repo. The `.gitignore` guards the common paths, but the rule is
+networks — lives outside this repository, in env files, settings files,
+databases, and a private site-config repo. The `.gitignore` guards the common paths, but the rule is
 absolute: **if it describes a real network, it doesn't get committed here.**
 
 ## License
