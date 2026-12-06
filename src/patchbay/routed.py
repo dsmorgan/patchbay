@@ -323,17 +323,9 @@ def build_routed_graph(conn: sqlite3.Connection, settings) -> dict:
         if vals and device_liveness(r)["live"]:
             util_of[key] = round(max(vals) / cap_of[key] * 100, 1)
     peak_of: dict[tuple[str, str], float] = {}
-    for r in conn.execute(
-            "SELECT device, interface, "
-            "MAX(MAX(COALESCE(in_bps, 0), COALESCE(out_bps, 0))) AS pk "
-            "FROM rate_history WHERE ts > ? "
-            # a sample with no bit rate (counters only) is not a 0 peak
-            "AND (in_bps IS NOT NULL OR out_bps IS NOT NULL) "
-            "GROUP BY device, interface",
-            (db.now() - 86400,)):
-        key = (r["device"], r["interface"])
+    for key, pk in db.port_peaks(conn, db.now() - 86400).items():
         if key in cap_of:
-            peak_of[key] = round(r["pk"] / cap_of[key] * 100, 1)
+            peak_of[key] = round(pk / cap_of[key] * 100, 1)
     for rt in routers:
         rt["load"] = {}
         for leg in legs.get(rt["name"], {}).values():
