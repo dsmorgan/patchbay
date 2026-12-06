@@ -499,7 +499,9 @@ class DeviceDetail(BaseModel):
     query: str
     found: bool
     alias_of: str | None = Field(
-        description="The device name the query resolved to, when it was an alias")
+        description="The device name the query resolved to, when it wasn't "
+                    "that name exactly: an alias, or the name in another "
+                    "case, with spaces around it, or with a DNS domain")
     device: DeviceInfo | None
     show_all: bool = Field(description="Whether idle logical ports are listed: "
                            "as asked, and always when the call names a port")
@@ -550,7 +552,8 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
     endpoints tied to no port (wireless clients by SSID).
 
     `name` is a device name or an alias, resolved as the page resolves
-    it; an unknown name answers found: false. Call `find` first when you
+    it: case, surrounding spaces, and a DNS domain don't matter. An
+    unknown name answers found: false. Call `find` first when you
     have a MAC, an IP address, or a hostname that may not be a device.
     Like the page, the answer lists physical and kernel ports always and
     other logical ports (LAGs, VLAN interfaces) only while up; set

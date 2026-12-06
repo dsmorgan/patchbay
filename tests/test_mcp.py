@@ -649,6 +649,37 @@ def test_device_resolves_an_alias_the_way_the_page_does(mcp_client, demo_db):
     assert out["ports"] == [] and out["links"] == []
 
 
+@pytest.mark.parametrize("query", ["FW1", "fw1 ", " fw1.example.net", "Firewall",
+                                   "FIREWALL.example.net"])
+def test_device_reads_a_name_the_way_find_does(mcp_client, demo_db, query):
+    """#203: a name that differs only in case, spacing, or domain, or an
+    alias in another case, reaches the device, on the page and the tool."""
+    _seed(demo_db, ("INSERT INTO aliases (alias, canonical) VALUES (?, ?)",
+                    ("firewall", "fw1")))
+    assert _call(mcp_client, "find", {"query": query})["found"]
+    out = _call(mcp_client, "device", {"name": query})
+    assert out["found"] and out["alias_of"] == "fw1"
+    assert out["device"]["name"] == "fw1" and out["ports"]
+    r = mcp_client.get(f"/device/{query}")
+    assert r.status_code == 307 and r.headers["location"] == "/device/fw1"
+
+
+def test_device_folds_case_only_onto_one_device(clean_env, demo_db):
+    from patchbay import device_view
+    _seed(demo_db, ("INSERT INTO devices (name, role, source) VALUES (?, ?, ?)",
+                    ("unmanaged@edge1:Gi1/0/8", "unmanaged-switch", "inference")))
+    c = sqlite3.connect(demo_db)
+    c.row_factory = sqlite3.Row
+    assert device_view.alias_target(c, "unmanaged@edge1:gi1/0/8") \
+        == "unmanaged@edge1:Gi1/0/8"
+    c.execute("INSERT INTO devices (name, role, source) VALUES (?, ?, ?)",
+              ("unmanaged@edge1:GI1/0/8", "unmanaged-switch", "inference"))
+    # two stored spellings: the query names neither one for sure
+    assert device_view.alias_target(c, "unmanaged@edge1:gi1/0/8") is None
+    assert device_view.alias_target(c, "   ") is None
+    c.close()
+
+
 def test_device_ports_match_the_page_and_cap_endpoints(mcp_client, demo_db):
     _seed(demo_db, *[(
         "INSERT INTO endpoints (mac, ip, hostname, device, interface, vlan, source, "

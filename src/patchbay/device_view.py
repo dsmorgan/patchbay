@@ -42,11 +42,38 @@ def virtualized_links(conn: sqlite3.Connection,
 
 
 def alias_target(conn: sqlite3.Connection, name: str) -> str | None:
-    """The device name an alias resolves to, the redirect the page answers
-    an alias with; None when `name` is no alias."""
+    """The device name `name` stands for when it isn't one exactly, the
+    redirect the page answers it with; None when it names no device.
+
+    An alias resolves as stored. Then, as `find` reads a name, a query
+    that differs only in case, surrounding whitespace, or a DNS domain
+    reaches its device: the name itself, or an alias, compared after
+    `canonical_name` and lowercasing ("FW1", "fw1 ", "fw1.example.net",
+    and "Firewall" for the alias "firewall")."""
+    from .normalize import canonical_name
+
     row = conn.execute("SELECT canonical FROM aliases WHERE alias = ?",
                        (name,)).fetchone()
-    return row["canonical"] if row else None
+    if row:
+        return row["canonical"]
+    q = canonical_name(name)
+    if not q:
+        return None
+    devices = {r["name"] for r in conn.execute("SELECT name FROM devices")}
+    stripped = name.strip()
+    if stripped in devices:
+        return stripped
+    if q in devices:
+        return q
+    aliases = {a.lower(): c for a, c in conn.execute(
+        "SELECT alias, canonical FROM aliases")}
+    target = aliases.get(stripped.lower()) or aliases.get(q)
+    if target in devices:
+        return target
+    # a stored name with capitals (an inferred switch keeps its port's
+    # spelling) still answers a lowercase query, when only one matches
+    folded = [d for d in devices if d.lower() in (stripped.lower(), q)]
+    return folded[0] if len(folded) == 1 else None
 
 
 def port_vlan_views(conn: sqlite3.Connection, dev_name: str,
