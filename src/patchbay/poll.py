@@ -1,0 +1,216 @@
+"""One poll cycle, shared by `patchbay poll` and the web app's Poll button
+(#206). Each caller takes the poll lease, runs `run_cycle` on its own
+connection, releases the lease, and then calls `deliver`. Keeping one copy
+means the two can't drift: the button once skipped the per-source
+normalize (#38) and handled a failed commit differently."""
+
+from __future__ import annotations
+
+import contextlib
+import sqlite3
+import sys
+import time
+from dataclasses import dataclass, field
+from typing import Callable, Mapping
+
+from . import alerting, db
+from .collectors import poll_mode
+from .redact import hide_userinfo
+
+
+# How long the poll's own connection waits on another connection's lock.
+# SQLite's 5 s default made a commit that met a long reader (a backup on
+# slow storage) fail the whole cycle; the poll is a background job and can
+# wait. run_cycle restores the connection's own value when it returns.
+POLL_BUSY_TIMEOUT = 30.0
+
+
+class Report:
+    """The cycle's lines, as /ops shows them. `echo` sees each line as it is
+    said, with whether it is an error: the CLI prints it, the web app
+    doesn't."""
+
+    def __init__(self, lines: list[str] | None = None,
+                 echo: Callable[[str, bool], None] | None = None) -> None:
+        self.lines: list[str] = list(lines or [])
+        self._echo = echo
+
+    def say(self, line: str, err: bool = False) -> None:
+        self.lines.append(line)
+        if self._echo:
+            self._echo(line, err)
+
+
+def print_line(line: str, err: bool) -> None:
+    """The CLI's echo: errors to stderr, the rest to stdout."""
+    print(line, file=sys.stderr if err else sys.stdout, flush=True)
+
+
+@dataclass
+class Cycle:
+    """What a cycle leaves for its caller. `ok` is False once any collector,
+    commit, or the closing normalize failed. `started` is the start to record
+    as the last complete poll (db.last_poll_started), or None for a partial
+    or failed one, which keeps the previous start. `notes` are the alert
+    notifications to deliver after the lease is released."""
+    ok: bool
+    started: float | None
+    notes: list[alerting.Notification] = field(default_factory=list)
+
+
+def _rollback(conn: sqlite3.Connection) -> None:
+    with contextlib.suppress(sqlite3.Error):   # nothing left to undo
+        conn.rollback()
+
+
+def _commit(conn: sqlite3.Connection, report: Report, what: str) -> bool:
+    """Commit, or roll back and say why. A commit that outwaits the busy
+    timeout used to raise out of the cycle and skip every later collector,
+    alerting, and the poll record (#206)."""
+    try:
+        conn.commit()
+        return True
+    except sqlite3.Error as e:
+        _rollback(conn)
+        report.say(f"[fail] {what}: commit: {e}", err=True)
+        return False
+
+
+def run_cycle(conn: sqlite3.Connection, settings, collectors: Mapping[str, object],
+              report: Report, *, configured: list[str], full: bool) -> Cycle:
+    """Collect from each of `collectors`, normalize, and run alerting, all on
+    `conn`, which the caller has leased. `configured` names every configured
+    source, whichever ran (db.CONFIGURED_SOURCES). `full` is a poll of every
+    configured source; only a full, failure-free cycle records its start.
+    Commits its own work and raises only on a non-database error outside a
+    collector, as before."""
+    from .normalize import normalize
+
+    prior = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+    conn.execute(f"PRAGMA busy_timeout = {int(POLL_BUSY_TIMEOUT * 1000)}")
+    try:
+        return _run(conn, settings, collectors, report, configured, full, normalize)
+    finally:
+        with contextlib.suppress(sqlite3.Error):
+            conn.execute(f"PRAGMA busy_timeout = {int(prior)}")
+
+
+def _run(conn, settings, collectors, report, configured, full, normalize) -> Cycle:
+    ok = True
+    # every row this poll refreshes has a last_seen at or after this, so a
+    # reader can tell what the poll didn't see again
+    poll_started = db.now()
+
+    def run_normalize() -> str:
+        return normalize(conn, settings.aliases, settings.unmanaged,
+                         settings.links, settings.vlan_filters,
+                         prune_declared=settings.declarations_readable)
+
+    for name, collector in sorted(collectors.items()):
+        started, began = time.monotonic(), db.now()
+        try:
+            summary = collector.collect(settings, conn)
+            # in the collection's own transaction (#183): freshness counts a
+            # collection only once its data has landed
+            db.record_source_success(conn, name, began)
+            db.record_poll_time(conn, name, time.monotonic() - started,
+                                mode=poll_mode(collector, settings))
+        except Exception as e:  # one failing source must not block the others
+            _rollback(conn)  # ...and must not commit half a collection
+            # error text can echo a source URL with its credentials
+            report.say(f"[fail] {name}: {hide_userinfo(str(e))}", err=True)
+            ok = False
+            try:
+                # committed at once: the next collector fetches before it
+                # writes, and must not fetch holding this write's lock (#109)
+                db.record_poll_time(conn, name, time.monotonic() - started,
+                                    ok=False, mode=poll_mode(collector, settings))
+            except sqlite3.Error as e:
+                _rollback(conn)
+                report.say(f"[fail] {name}: commit: {e}", err=True)
+                continue
+            _commit(conn, report, name)
+            continue
+        # normalize inside the SAME transaction as the source (#38): pages
+        # read whatever is committed, and a collector's raw writes briefly
+        # held alias-named duplicate links until an end-of-cycle normalize
+        # landed, visible as two parallel cables mid-poll. A normalize bug
+        # must not discard the source's data, so it gets a savepoint: on
+        # failure the collection still commits, merely unnormalized until
+        # the next healthy pass.
+        try:
+            conn.execute("SAVEPOINT pre_normalize")
+            try:
+                run_normalize()
+                conn.execute("RELEASE pre_normalize")
+            except Exception as e:
+                conn.execute("ROLLBACK TO pre_normalize")
+                conn.execute("RELEASE pre_normalize")
+                report.say(f"[warn] normalize after {name}: {e}", err=True)
+        except sqlite3.Error as e:   # the savepoint itself: nothing to keep
+            _rollback(conn)
+            report.say(f"[fail] {name}: {e}", err=True)
+            ok = False
+            continue
+        if _commit(conn, report, name):   # each source lands atomically
+            report.say(f"[ok]   {name}: {summary}")
+        else:
+            ok = False
+
+    try:  # the closing pass is the one whose summary the cycle reports
+        summary = run_normalize()
+        if _commit(conn, report, "normalize"):
+            report.say(f"[ok]   normalize: {summary}")
+        else:
+            ok = False
+    except Exception as e:  # a normalize bug must not discard the cycle
+        _rollback(conn)
+        report.say(f"[fail] normalize: {e}", err=True)
+        ok = False
+
+    notes: list[alerting.Notification] = []
+    try:
+        db.save_configured_sources(conn, configured)
+        # the alert lifecycle (ADR-0003): the poll is when patchbay notices,
+        # so the poll is what raises, clears, and timestamps
+        try:
+            notes = alerting.run(conn, settings)
+        except Exception as e:
+            report.say(f"[warn] alerting: {e}", err=True)
+        # only a full poll in which every collector and the closing pass
+        # succeeded vouches for every source's rows: a partial or failed one
+        # keeps the previous start (db.last_poll_started)
+        db.save_last_poll(conn, report.lines, poll_started if full and ok else None)
+        conn.commit()
+    except sqlite3.Error as e:
+        # alerting's state rolled back with it: its notifications must not
+        # leave, or the next cycle raises and sends them again
+        _rollback(conn)
+        report.say(f"[fail] poll record: commit: {e}", err=True)
+        ok, notes = False, []
+    return Cycle(ok=ok, started=poll_started if full and ok else None, notes=notes)
+
+
+def deliver(settings, notes: list[alerting.Notification], report: Report) -> None:
+    """Send the cycle's notifications, then take the snapshot on critical
+    (#66). Runs after the poll's transaction has committed and its lease is
+    released, so a slow or unreachable receiver never holds the database.
+    Neither step fails the poll."""
+    try:
+        from .transports import WebhookDispatcher
+
+        dispatcher = WebhookDispatcher(settings.db_path)
+        alerting.dispatch(notes, dispatcher)
+        for line in dispatcher.lines:  # never carries a URL (transports._redact)
+            report.say(line, err=line.startswith("[warn]"))
+    except Exception as e:
+        report.say(f"[warn] alert dispatch: {type(e).__name__}", err=True)
+    # after dispatch, so a notification never waits on the renderer; a
+    # failure is recorded, never the poll's. Every crit counts, routed or
+    # not; a silenced one produced no note.
+    try:
+        from .snapshot import take_alert_snapshot
+    except ImportError:  # no web extra installed: snapshots unavailable
+        return
+    for line in take_alert_snapshot(settings, notes):
+        report.say(line, err=line.startswith("[warn]"))

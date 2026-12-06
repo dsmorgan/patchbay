@@ -14,10 +14,9 @@ import time
 from contextlib import contextmanager
 from typing import Iterator
 
-from . import __version__, alerting, db
-from .collectors import all_collectors, available, poll_mode
+from . import __version__, db, poll
+from .collectors import all_collectors, available
 from .config import load_settings, read_poll_interval
-from .redact import hide_userinfo
 
 
 # How long a poll waits for another one to finish (#109). A dead holder's
@@ -106,14 +105,8 @@ def cmd_poll(args: argparse.Namespace) -> int:
     if not collectors:
         print("no collectors configured — set credentials in the env file", file=sys.stderr)
         return 1
-    rc = 0
-    lines: list[str] = []
-    notes: list[alerting.Notification] = []
-
-    def say(line: str, err: bool = False) -> None:
-        lines.append(line)
-        print(line, file=sys.stderr if err else sys.stdout)
-
+    report = poll.Report(echo=poll.print_line)
+    say = report.say
     for w in settings.parse_warnings:
         say(f"[warn] {w}", err=True)
     owner = db.lease_owner("cli")
@@ -125,102 +118,24 @@ def cmd_poll(args: argparse.Namespace) -> int:
             print(f"[fail] poll: another poll held the lease for over "
                   f"{POLL_LEASE_WAIT:.0f}s; skipped this cycle", file=sys.stderr)
             return 1
-        from .normalize import normalize
-
-        # every row this poll refreshes has a last_seen at or after this,
-        # so a reader can tell what the poll didn't see again
-        poll_started = db.now()
-
-        def run_normalize() -> str:
-            return normalize(conn, settings.aliases, settings.unmanaged,
-                             settings.links, settings.vlan_filters,
-                             prune_declared=settings.declarations_readable)
-
-        for name, collector in sorted(collectors.items()):
-            started, began = time.monotonic(), db.now()
-            try:
-                summary = collector.collect(settings, conn)
-                # in the collection's own transaction (#183): freshness
-                # counts a collection only once its data has landed
-                db.record_source_success(conn, name, began)
-            except Exception as e:  # one failing source must not block the others
-                conn.rollback()  # ...and must not commit half a collection
-                # committed at once: the next collector fetches before it
-                # writes, and must not fetch holding this write's lock (#109)
-                db.record_poll_time(conn, name, time.monotonic() - started,
-                                    ok=False, mode=poll_mode(collector, settings))
-                conn.commit()
-                # error text can echo a source URL with its credentials
-                say(f"[fail] {name}: {hide_userinfo(str(e))}", err=True)
-                rc = 1
-                continue
-            db.record_poll_time(conn, name, time.monotonic() - started,
-                                mode=poll_mode(collector, settings))
-            # normalize inside the SAME transaction as the source (#38): the
-            # web UI reads whatever is committed, and a collector's raw writes
-            # briefly held alias-named duplicate links until the old
-            # end-of-cycle normalize landed — visible as two parallel cables
-            # mid-poll. A normalize bug must not discard the source's data,
-            # so it gets a savepoint: on failure the collection still commits,
-            # merely unnormalized until the next healthy pass.
-            conn.execute("SAVEPOINT pre_normalize")
-            try:
-                run_normalize()
-                conn.execute("RELEASE pre_normalize")
-            except Exception as e:
-                conn.execute("ROLLBACK TO pre_normalize")
-                conn.execute("RELEASE pre_normalize")
-                say(f"[warn] normalize after {name}: {e}", err=True)
-            conn.commit()  # each source lands atomically
-            say(f"[ok]   {name}: {summary}")
-
-        try:  # the closing pass is the one whose summary the cycle reports
-            say(f"[ok]   normalize: {run_normalize()}")
-        except Exception as e:  # a normalize bug must not discard the cycle
-            conn.rollback()
-            say(f"[fail] normalize: {e}", err=True)
-            rc = 1
-        # every configured source, whichever ran: freshness lists them in
-        # a process that configures none (db.CONFIGURED_SOURCES)
-        db.save_configured_sources(conn, list(available(settings)))
-        # the alert lifecycle (ADR-0003): the poll is when patchbay notices,
-        # so the poll is what raises, clears, and timestamps
-        try:
-            notes = alerting.run(conn, settings)
-        except Exception as e:
-            say(f"[warn] alerting: {e}", err=True)
-        # only a full poll in which every collector and the closing pass
-        # succeeded vouches for every source's rows: a partial or failed one
-        # keeps the previous start (db.last_poll_started)
-        complete_start = poll_started if not args.source and rc == 0 else None
-        db.save_last_poll(conn, lines, complete_start)
+        # one cycle, shared with the web app's Poll button (#206)
+        cycle = poll.run_cycle(conn, settings, collectors, report,
+                               configured=list(available(settings)),
+                               full=not args.source)
+        rc = 0 if cycle.ok else 1
+        complete_start = cycle.started
         try:
             from . import snapshot as snap
 
             due = snap.due_today(conn, settings)
         except ImportError:  # no web extra installed — snapshots unavailable
             due = False
+        except sqlite3.Error as e:   # busy: the next cycle checks again
+            say(f"[warn] snapshot check: {e}", err=True)
+            due = False
     # notifications leave after the poll transaction commits, so a slow or
     # unreachable receiver never holds the database
-    try:
-        from .transports import WebhookDispatcher
-
-        dispatcher = WebhookDispatcher(settings.db_path)
-        alerting.dispatch(notes, dispatcher)
-        for line in dispatcher.lines:  # never carries a URL (transports._redact)
-            say(line, err=line.startswith("[warn]"))
-    except Exception as e:
-        say(f"[warn] alert dispatch: {type(e).__name__}", err=True)
-    # snapshot on critical (#66): after dispatch, so a notification never
-    # waits on the renderer; its failure is recorded, never the poll's rc.
-    # Every crit counts, routed or not; a silenced one produced no note.
-    try:
-        from . import snapshot as snap
-
-        for line in snap.take_alert_snapshot(settings, notes):
-            say(line, err=line.startswith("[warn]"))
-    except ImportError:  # no web extra installed — snapshots unavailable
-        pass
+    poll.deliver(settings, cycle.notes, report)
     # the daily snapshot runs after the poll transaction commits: it opens its
     # own connection and would otherwise contend with this one
     if due:
@@ -247,7 +162,7 @@ def cmd_poll(args: argparse.Namespace) -> int:
     # /ops shows it so a headless deployment's failures are visible
     try:
         with db.connect(settings.db_path) as conn:
-            db.save_last_poll(conn, lines, complete_start)
+            db.save_last_poll(conn, report.lines, complete_start)
     except sqlite3.Error as e:
         print(f"[warn] last poll record not saved: {e}", file=sys.stderr)
     return rc

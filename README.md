@@ -60,7 +60,8 @@ while another poll runs waits for it to finish, and the ops page's Poll
 button answers "a poll is already running" instead of starting a second
 one. A lease in the database enforces this. A running poll renews it every
 minute, so a poller that dies holding it, even killed outright, frees it
-within three minutes.
+within three minutes. The Poll button and `patchbay poll` run the same
+cycle.
 
 ### Try it without a network
 
