@@ -223,7 +223,9 @@ as a port's `endpoint_count`, stay exact.
 
 Hostnames and descriptions come from the network itself, such as DHCP and
 LLDP, so a hostile device can name itself with text aimed at the assistant.
-The tools can't change anything, but tell your assistant to treat those
+IPAM notes, alert text, config commit messages, and config diff lines are
+free text too. The tools can't change anything, and no one text value in an
+answer runs past 1,000 characters, but tell your assistant to treat those
 fields as data.
 
 The `alerts` tool leaves out the error a failed snapshot or alert transport
