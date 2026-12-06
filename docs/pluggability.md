@@ -42,8 +42,7 @@ flowchart LR
     ui["web UI<br/>topology · vlans · configs · drift · patch panel"]
   end
 
-  env["site .env<br/>addresses + credentials"]
-  set["Settings page<br/>operator declarations"]
+  set["Settings page<br/>data sources · operator declarations"]
 
   sw & ap --> nms
   sw --> oxi
@@ -51,7 +50,7 @@ flowchart LR
   nms & oxi & ipam & fw & hv & wifi --> coll
   coll --> model --> norm --> model
   model --> ui
-  env --> coll
+  set --> coll
   set --> model
 ```
 
@@ -104,7 +103,8 @@ class Collector(Protocol):
         """Run one poll cycle; returns a short human-readable summary."""
 ```
 
-`available()` returns only collectors whose settings are present in the site `.env` —
+`available()` returns only collectors whose source is set up, on the Settings page or in
+the env file —
 **a deployment configures only the sources it has**. No source is mandatory; each page
 degrades to whatever evidence exists (no IPAM → no drift report; no config backup → VLAN
 membership falls back to SNMP + operator declarations).
@@ -116,8 +116,9 @@ authoring guide):
   collector through the `patchbay.collectors` entry-point group; it is
   discovered at startup. Your env vars are your own, read via `os.environ`.
 - **In-tree**: new module in `src/patchbay/collectors/` with `name`,
-  `configured()`, `collect()`; add its env vars to `config.py` /
-  `.env.example`; add the module to the lazy-import list in
+  `configured()`, `collect()`; add its address,
+  credential, and env vars to `SOURCES` in `sources.py`, its inputs to `source_view.py`,
+  its read to `source_check.py`, and its env vars to `.env.example`; add the module to the lazy-import list in
   `collectors/__init__.py`.
 
 Either way, mapping the source's API into the shared-model tables *is* the
@@ -234,8 +235,8 @@ truth, add `parse_ios()` to the oxidized collector and dispatch on `model == "io
   memory and stores only the derived VLAN facts. Firewall config history is the
   exception: the opnsense collector stores each `config.xml` revision in
   `config_revisions`, with secret-bearing elements replaced by keyed stamps. Treat
-  `patchbay.db` like the env file, because it also holds your settings, webhook URLs,
-  and the key behind those stamps.
+  `patchbay.db` like the env file, because it also holds your settings and the key
+  behind those stamps. Its webhook URLs and source credentials are encrypted.
 - **No collector talks to another.** Correlation happens in the normalizer, against the
   shared model — so collectors stay independent, and one source being down never breaks
   the others.

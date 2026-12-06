@@ -42,12 +42,13 @@ locally administered MACs (`02:...`), as `demo.py` does.
   published image by default, this checkout with `--build`.
 - Templates hot-reload; **Python changes need a server restart**. dotenv only fills
   *missing* env vars, so changed `.env` values also need a process cycle. Settings
-  in the database don't.
+  in the database don't, nor do built-in sources in the env file, which every
+  `load_settings()` reads afresh.
 - Quick verification without the server: FastAPI `TestClient` against the
   demo DB (`patchbay demo --db <path>`) or a copy made with `patchbay backup`,
   never the live file: handlers run `db.init`, which migrates on connect.
 - `pytest` (after `uv sync --locked --all-extras`; the web extra carries
-  FastAPI and the MCP SDK): 2171 tests, no network, hermetic env via the
+  FastAPI and the MCP SDK): 2394 tests, no network, hermetic env via the
   `clean_env` fixture. Every normalizer bug family has a regression test —
   add one when fixing anything there. The `scrub_config`, `redact_xml`, and
   `hide_userinfo` linearity tests time each call against the same call on a
@@ -95,6 +96,10 @@ map positions); the MCP tools and `/healthz` open the database read-only.
   table (`SETTINGS`), the first start's seeding, the TOML file, and history.
   `settings_view.py` — the /settings page: each setting's words and inputs
   (`TABLES`, `SINGLES`), and its edits, which `change` runs.
+- `sources.py` — the built-in data sources: each one's fields and variables, who
+  may edit them, and what may not move without the credential. `source_view.py` —
+  their part of /settings. `source_check.py` — **Test connection**. `vault.py` —
+  the key file, and encryption of credentials and webhook URLs.
 - `attention.py` — the check rules. `alerting.py`, `transports.py`,
   `silences.py`, `expected_tunnels.py`, `known_cables.py` — the alert engine
   around them (ADR-0003).
@@ -171,8 +176,22 @@ map positions); the MCP tools and `/healthz` open the database read-only.
   entry that changed since is refused, never merged. Settings, or a first start's settings file,
   that can't be read are never empty: no poll, seeding, or import runs on
   them. Read-only callers (`/healthz`, the MCP server) use `effective`, never
-  `ensure`. patchbay never writes the env file, and sources and sign-in stay
-  in it.
+  `ensure`. patchbay never writes the env file, and sign-in, HTTPS, and paths
+  stay in it.
+- **A source has one owner** (ADR-0005 rule 4): the env file, until the first
+  start, poll, or settings change with sign-in or `PATCHBAY_OPEN_SOURCE_EDITING` on moves every
+  built-in source into the database (`settings_store._take_over`), for good.
+  A stored doc has a `sources` key only then. Afterward `sources.editable`
+  decides only whether the UI may edit them, and the server checks it on
+  every route.
+- **A saved credential goes only where it was saved for** (ADR-0005 rule 5):
+  `settings_store.merge_credentials` enforces this for every way to change a
+  source, and **Test connection** goes through it too. The ciphertext names its
+  address. Never put a credential, a mask, or a hash of one in a page, an id, history, an
+  export, a log, or an error (`sources.hide`). A credential that can't be decrypted
+  isn't empty, and its source isn't gone: it stays configured, and its poll fails
+  without a request (`collectors.Unusable`). Pass `settings.verify_for(name)` to
+  every client, and never follow redirects.
 - **The MCP server answers from the pages' builders** (`mcp_server.py`,
   ADR-0004): one tool set, served over Streamable HTTP at `/mcp` and over
   stdio by `patchbay mcp`. Each tool calls the function its page uses —

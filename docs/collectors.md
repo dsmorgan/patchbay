@@ -238,10 +238,17 @@ only drops the label.
 
 ## Configuration
 
-Core settings arrive as the `settings` dataclass. A third-party collector's
-own knobs are plain environment variables — read them via `os.environ` in
+Core settings arrive as the `settings` dataclass, which has each built-in source's
+address and credential, whether they're in the database or the env file. A
+third-party collector's own knobs are plain environment variables — read them via `os.environ` in
 `configured()`/`collect()` and document them in your package's README. Keep
-the naming convention: `<SOURCE>_URL`, `<SOURCE>_TOKEN`, ….
+the naming convention: `<SOURCE>_URL`, `<SOURCE>_TOKEN`, …. patchbay copies the env
+file's variables into `os.environ`, except those of the built-in sources, so read
+those from `settings`.
+
+A built-in collector passes `verify=settings.verify_for("<name>")` to every client
+it opens, because each source can have its own certificate check. Don't
+follow redirects: they can carry the credential to another server.
 
 ## Packaging (out-of-tree)
 

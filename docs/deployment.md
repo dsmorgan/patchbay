@@ -31,7 +31,8 @@ LibreNMS's graphs both use the container's local time.
 
 Two files are named `.env` and they never share keys: `./.env` configures
 docker compose itself (`TZ`, `MYSQL_PASSWORD`); `./data/.env` holds patchbay's
-credentials and startup configuration, read inside the container.
+startup configuration, read inside the container, and its data sources while
+sign-in is off.
 
 ## 2. Configure Oxidized
 
@@ -113,6 +114,14 @@ port graphs and LLDP links populate on its schedule, not patchbay's.
 
 ## 5. Point patchbay at the containers
 
+patchbay needs an address for each source, and a credential for most. Where you enter
+them depends on whether people sign in to patchbay:
+
+- **With sign-in on,** add LibreNMS and Oxidized under **Data sources** on **Settings**,
+  with the addresses below, and use **Test connection**. To turn sign-in on first, see
+  [Authentication](configuration.md#authentication).
+- **With sign-in off,** which is the default, set them in `data/.env`.
+
 In `data/.env` (`sudoedit data/.env`; the file is private to uid 10001), find the three lines (they ship commented out), uncomment
 them, and set — edit in place rather than adding new lines, because on a
 duplicate key the *last* occurrence silently wins:
@@ -131,16 +140,12 @@ poll later.
 
 Add whichever platform APIs you run — UniFi, OPNsense, vSphere, phpIPAM — the
 same way; those are real hosts on your LAN, so they keep their real names.
-Every variable is documented in [configuration.md](configuration.md), and
-nothing is required: each collector activates only when its variables are
-set.
+[configuration.md](configuration.md#data-sources) has every source's variables, and
+nothing is required: patchbay polls only the sources you set up. It uses the new
+values from the next poll.
 
-Then restart so the web UI rereads the file (the poller picks it up on its
-next cycle by itself):
-
-```sh
-docker compose -f docker-compose.stack.yml restart patchbay
-```
+If you turn on sign-in later, patchbay moves these sources to its database, and you
+edit them on **Settings** from then on.
 
 ## 6. Verify
 
@@ -150,8 +155,8 @@ docker compose -f docker-compose.stack.yml logs -f patchbay-poller
 
 Every configured source should report `[ok]`. If LibreNMS reports `401`, the
 token is wrong; `Connection refused` means a URL still points at the host
-instead of the service name. The same check works from inside the container's
-own view:
+instead of the service name. If sign-in is on, **Test connection** on **Settings**
+checks one source at a time. Or run the same check from inside the container:
 
 ```sh
 docker compose -f docker-compose.stack.yml exec patchbay-poller python -c "
@@ -310,7 +315,8 @@ alert's severity or the rule's route is by then, so a receiver never stays
 firing after you change a route.
 
 A transport URL is a credential: Kuma's push token is part of the path.
-patchbay stores the URL in its database, shows only the scheme and host
+patchbay encrypts the URL in its database with [the key
+file](configuration.md#the-key-file), shows only the scheme and host
 after you save it, and keeps it out of logs, poll output, alert history,
 and snapshots. To change a URL, paste a new one in the transport's edit
 form; leaving the field empty keeps the stored URL.
@@ -439,17 +445,18 @@ sudo chmod 600 data/.env
 docker compose pull && docker compose up -d
 ```
 
-Use your compose file's `-f` flag where you need it. `data/.env` holds
-every collector credential, so it stays mode 600 and owned by 10001; edit it
+Use your compose file's `-f` flag where you need it. `data/.env` can hold
+credentials, so it stays mode 600 and owned by 10001; edit it
 with `sudoedit data/.env`. patchbay only reads that file: the settings
 you save on **Settings** go to the database, so the file never needs to be writable
 by the container.
 
 **File modes.** patchbay creates everything it writes readable by its own
-user alone: the database and its `-wal` and `-shm` files are mode 600, and
+user alone: the key file, the database, and its `-wal` and `-shm` files are mode 600, and
 the snapshot directory and its year folders are 700, with the snapshots
 600. The database holds the session secret, the key that redacts config
-history, and alert webhook URLs, and a snapshot describes your network.
+history, and, encrypted, the credentials of your data sources and alert webhook
+URLs. The key file decrypts them. A snapshot describes your network.
 The copies in `PATCHBAY_SNAPSHOT_DELIVER_DIR` are 644, in folders patchbay
 creates at 755, because a sync client often runs as another user, so point
 a host-side job that reads snapshots at that directory. A `./data` from an
@@ -535,13 +542,16 @@ to the host.
 ## Back up and restore
 
 `./data/patchbay.db` holds state that nothing can regenerate: your settings,
-such as aliases and cables, notification webhook URLs, silences, alert rules, the key that redacts config
+such as data sources, aliases, and cables, notification webhook URLs, silences, alert rules, the key that redacts config
 history, and the history itself. The next poll rebuilds the device model, but
 not these. Back the file up with `patchbay backup`, not with `cp`: while the
 poller writes, a plain copy can capture a half-finished transaction, but
 `backup` uses SQLite's backup API and always produces a consistent database.
 
-**The backup file contains secrets.** Treat it like `data/.env`. `patchbay
+**The backup file contains secrets,** such as the key that signs sessions. The
+credentials of your data sources and the webhook URLs in it are encrypted, and the key
+for them is in another file, which you [back up separately](#back-up-the-key-file). Treat
+the backup like `data/.env`. `patchbay
 backup` creates it with mode 600 and refuses to write inside
 `PATCHBAY_SNAPSHOT_DELIVER_DIR`, because the off-host share is meant to be
 read by a sync client. Encrypt a backup before it leaves your control.
@@ -573,7 +583,8 @@ To keep a readable copy of the settings alone, use
 [`patchbay settings export`](configuration.md#import-and-export-from-the-command-line).
 
 A backup of `patchbay.db` doesn't cover everything. Also back up
-`data/.env` (collector credentials) and `oxidized/repo/` (device config
+[the key file](#back-up-the-key-file), `data/.env` (sign-in, and your data sources while
+sign-in is off), and `oxidized/repo/` (device config
 history), per [Where the state lives](#where-the-state-lives).
 
 To schedule backups, run `exec` from the host's cron or a systemd timer and
@@ -591,6 +602,26 @@ if needed. Use `-T` because cron has no terminal.
 If you use `docker-compose.example.yml` (patchbay alone), drop the `-f ...`
 flag from the commands in this section; run them from the directory that holds
 the compose file.
+
+### Back up the key file
+
+`data/patchbay.key` decrypts the credentials and webhook URLs in the database.
+`patchbay backup` doesn't copy it. Copy it once, after the first start:
+
+```sh
+sudo install -m 600 -o "$USER" data/patchbay.key /another/safe/place/
+```
+
+Keep the copy away from the database backups, for example in a password manager: someone
+who has both can read every credential. A job that copies the whole `data` folder copies
+both, so leave the key file out of it. patchbay never changes the file. If you lose it and
+patchbay creates a new one, copy the new one.
+
+Without the key file, a backup still restores everything else, and you enter the
+credentials and webhook URLs again.
+
+Backups, disk snapshots, and copies of `data` from before 0.30.0 hold the webhook URLs as
+plain text. Delete them when you no longer need them, or replace the URLs.
 
 ### Restore
 
@@ -611,11 +642,23 @@ from the replaced database can corrupt the restored file. If you run
 as your own user instead of 10001, use that uid in the `chown`
 ([Container user](#container-user-and-upgrading)).
 
+If `data/patchbay.key` isn't the file that patchbay used when you made the backup, as on a
+new host, restore your copy of it before you start the services:
+
+```sh
+sudo install -m 600 -o 10001 -g 10001 /another/safe/place/patchbay.key data/patchbay.key
+```
+
+After the start, **Settings** lists any credential or webhook URL that patchbay can't
+read. See [The key file](configuration.md#the-key-file).
+
 If the backup is from a release before 0.30.0, patchbay imports the settings
 again when it starts: from a settings file if there is one, the env file, and what
 you had saved on **Ops** when you made the backup. If you've deleted the old lines
 from the env file, first save your current settings with
-`patchbay settings export /data/settings.toml`, before you stop the services.
+`patchbay settings export /data/settings.toml`, before you stop the services. That file has
+no credentials: set their variables in the env file for the first start, or enter them
+on **Settings** afterward.
 
 Open `/ops`. The next poll refreshes the device model, so the restored
 database is only as old as its backup for the state that polling can't
@@ -657,8 +700,9 @@ file that you backed up in step 1.
 |---|---|---|
 | LibreNMS database + RRD graphs | named volumes `dbdata`, `lnms_data` | yes — destroyed only by `down -v` |
 | Device config history (git) | `./oxidized/repo/` | yes — and nothing can regenerate it; back it up |
-| patchbay settings, model, silences, rules, webhooks + snapshots | `./data/` | yes — `patchbay.db` can't be regenerated; [back it up](#back-up-and-restore) |
-| LibreNMS API token | inside `dbdata` | destroyed by `down -v` — regenerate and update `data/.env` after |
+| patchbay data sources, settings, model, silences, rules, webhooks + snapshots | `./data/` | yes — `patchbay.db` can't be regenerated; [back it up](#back-up-and-restore) |
+| The key to patchbay's saved credentials | `./data/patchbay.key` | yes — [back it up](#back-up-the-key-file), apart from the database |
+| LibreNMS API token | inside `dbdata` | destroyed by `down -v` — regenerate it, and save the new one on **Settings** or in `data/.env` |
 
 ## Tearing down
 
@@ -673,7 +717,7 @@ press the interrupt key again.
 `docker compose -f docker-compose.stack.yml down` stops everything and keeps
 all data — `up -d` resumes with history intact. Adding `-v` destroys the
 LibreNMS database and graph history, **including the API token** (regenerate
-it and update `data/.env` on the next install). `./data/` and `./oxidized/`
+it on the next install, and give patchbay the new one). `./data/` and `./oxidized/`
 are plain directories that no compose command touches; delete them yourself,
 remembering what the table above says about `oxidized/repo/`.
 
