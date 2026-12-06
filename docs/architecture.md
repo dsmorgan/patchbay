@@ -92,7 +92,10 @@ how much each source can actually know:
   ask. A MAC counts on the VLAN the switch learned it in (LibreNMS reports that per
   entry; platforms that don't fall back to the port's access VLAN, and trunks stay
   ambiguous there). A MAC that resolves to no hostname or address anywhere is a bond
-  member or kernel port of something already drawn: counted, never listed.
+  member or kernel port of something already drawn: counted, never listed. A MAC
+  that never fuses (a randomized one, or one with no hostname) and that an address
+  already counts as single-homed is the same host on another VLAN's port, not a
+  second one: it counts once, where its address places it.
 - **IPAM is identity, never liveness**: it lends names, and adds legs on networks
   nothing can observe for a host some observer already saw — but never draws a host
   by itself, and a documented gateway address is the router, not a host.

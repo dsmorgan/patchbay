@@ -650,6 +650,32 @@ def test_fdb_access_port_sighting_counts_on_the_vlan(conn):
     assert "00:00:5e:00:53:74" not in by["v103"]["host_names"]
 
 
+def test_an_unfused_mac_is_one_single_homed_host(conn):
+    """#203: a randomized MAC holds an address on one network, and the
+    switch learns it on an access port of another VLAN. It never fuses
+    by hostname, so it has no second leg to add: the sighting is the same
+    host, counted once, on the network its address places it."""
+    seed_site(conn)
+    conn.execute("INSERT INTO port_vlans (device, interface, vid, tagged, "
+                 "source) VALUES ('sw9', '1/0/7', 1, 0, 'test')")
+    conn.execute("INSERT INTO fdb (device, interface, mac, source) VALUES "
+                 "('sw9', '1/0/7', '02:00:00:00:09:77', 'test')")
+    pdb.upsert_endpoint(conn, mac="02:00:00:00:09:77", ip="198.51.100.77",
+                        hostname="printer", source="test")
+    g = build_routed_graph(conn, _S())
+    by = {r["key"]: r for r in g["rails"]}
+    assert "printer" in by["v20"]["host_names"]
+    assert "printer" not in by["v1"]["host_names"]
+    assert all(h["name"] != "printer" for h in g["hosts"])
+    # a randomized MAC only the MAC table shows still counts there
+    conn.execute("INSERT INTO fdb (device, interface, mac, source) VALUES "
+                 "('sw9', '1/0/7', '02:00:00:00:09:78', 'test')")
+    pdb.upsert_endpoint(conn, mac="02:00:00:00:09:78", hostname="scanner",
+                        source="test")
+    by = {r["key"]: r for r in build_routed_graph(conn, _S())["rails"]}
+    assert "scanner" in by["v1"]["host_names"]
+
+
 def test_fdb_sighting_without_identity_is_counted_not_drawn(conn):
     """A bare MAC is not a host: with no hostname or address anywhere it
     is usually a bond member or kernel port of a host already on the
