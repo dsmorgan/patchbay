@@ -11,6 +11,9 @@ put.
 ### Removed
 - `PATCHBAY_EXPECT` and its import on **Ops**. patchbay has ignored the variable since 0.24.0, when silences replaced it (#69), but **Ops** still listed it under **Declarations**, which suggested it still worked. **Ops** no longer shows it, and the **import as silences** action is gone. Silences you imported from it stay as ordinary silences on **Alerts > Silences**. **Upgrade notes:** if you never imported its entries, import them on **Ops** before you upgrade, or add them afterward as silences on **Alerts > Silences**. If you still set the variable, in your env file or the container's environment, `patchbay web` logs one line at startup saying it's no longer supported, and otherwise ignores it; remove it. A value you saved on **Ops** is deleted from the database. (#199)
 
+### Fixed
+- **Drift**, the MCP `drift` tool, and the `ipam-drift` alert no longer blame a Wi-Fi bridge for the addresses of the devices behind it. Such a bridge, a speaker mesh for example, translates MACs: the firewall's ARP table shows the bridge's MAC at every address behind it, the DHCP leases carry each device's own MAC, and the wireless controller reports the bridge at whichever of those addresses it snooped last. patchbay kept one address per MAC from whichever source wrote last, so drift reported a MAC conflict at a correctly documented address and listed the bridge's own address as documented but quiet. patchbay now records every address each source sees a MAC at, and drift judges each address by its current holder: a DHCP lease or static mapping outranks an ARP entry, which outranks the wireless controller's client address. A sighting older than the address's newest one by more than 15 minutes still counts as a previous holder. Drift compares the same hostnames as before. Until the first poll after you upgrade, drift reads the stored endpoints as before. (#198)
+
 ## [0.27.1] — 2026-12-06
 
 ### Fixed

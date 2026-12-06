@@ -120,7 +120,9 @@ how much each source can actually know:
    where the default route and VPN tunnels leave (each internet cloud is labeled
    with the gateway whose address is its route's next hop); the VLAN overlay
    highlights a VLAN/subnet across the fabric, with an IPAM drift report (live
-   ARP/leases vs. IPAM records).
+   ARP/leases vs. IPAM records). Drift judges each address by its current
+   holder: a DHCP lease outranks an ARP entry, which outranks a wireless
+   controller's client address, and an older sighting is a previous holder.
 4. **Config & change history** — one cross-device timeline with in-app diffs, from two
    sources: the Oxidized git log for the devices Oxidized backs up, and patchbay's own
    revisions of an OPNsense firewall's `config.xml` (secret-bearing elements replaced by
