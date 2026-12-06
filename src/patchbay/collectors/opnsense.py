@@ -79,6 +79,12 @@ NAME = "opnsense"
 
 _TUNNEL_PREFIXES = ("tun", "ovpn", "gif", "gre", "ipsec", "wg")
 
+# interfaces/overview/export gives "up" or "down" from the interface flags,
+# but passes ifconfig's own status word through whenever it isn't active or
+# running: a NIC with no link reads "no carrier", even one that is admin
+# down. Other words (a wireless "associated") are kept as given.
+_OPER_STATUS = {"no carrier": "down"}
+
 # WireGuard has no session state: liveness is inferred from the latest
 # handshake. Under traffic (or persistent keepalive) a healthy peer
 # re-handshakes at least every ~2–3 minutes; older than this the tunnel is
@@ -325,7 +331,7 @@ class OpnsenseCollector:
                         pass
                 db.upsert_interface(
                     conn, device_id=dev_id, name=name,
-                    oper_status="up" if i.get("status") == "up" else i.get("status"),
+                    oper_status=_OPER_STATUS.get(i.get("status"), i.get("status")),
                     admin_status=admin_status,
                     mac=(i.get("macaddr") or None),
                     description=i.get("description"),
