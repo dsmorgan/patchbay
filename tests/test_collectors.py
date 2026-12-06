@@ -557,7 +557,8 @@ def test_parse_line_rate():
 
 
 class _OnsClient:
-    """OPNsense API stub: one physical iface, one VLAN sub, two tunnel ifaces."""
+    """OPNsense API stub: two physical ifaces (one with no cable), one VLAN
+    sub, two tunnel ifaces."""
     def __init__(self, *a, **k): pass
     def __enter__(self): return self
     def __exit__(self, *a): return False
@@ -577,6 +578,18 @@ class _OnsClient:
                          "statistics": {"line rate": "1000000000 bit/s"}},
                         {"device": "igc0.20", "status": "up", "enabled": True,
                          "vlan_tag": "20", "statistics": {}},
+                        # a NIC with no cable, as interfaces/overview/export
+                        # gives it: `status` is ifconfig's own word whenever
+                        # that isn't active or running (OverviewController's
+                        # parseIfInfo, opnsense/core)
+                        {"device": "igc1", "identifier": "opt2",
+                         "description": "SPARE", "enabled": True,
+                         "status": "no carrier",
+                         "flags": ["up", "broadcast", "simplex", "multicast"],
+                         "macaddr": "02:00:00:00:01:02",
+                         "media": "Ethernet autoselect",
+                         "link_type": "none", "addr4": "", "addr6": "",
+                         "vlan_tag": None, "statistics": {}},
                         {"device": "tun0",   "status": "up", "enabled": True},
                         {"device": "ovpnc1", "status": "up", "enabled": True},
                     ]
@@ -665,6 +678,21 @@ def test_opnsense_admin_status_and_speed(conn, clean_env, monkeypatch):
         "WHERE d.name='fw1' AND i.name='igc0'").fetchone()
     assert iface["admin_status"] == "up"
     assert iface["speed_bps"] == 1_000_000_000
+
+
+def test_opnsense_nic_with_no_carrier_reads_down(conn, clean_env, monkeypatch):
+    """OPNsense reports a NIC with no link as "no carrier", not "down" (#209).
+    Stored as given, it was neither up nor down: the link-down rule and
+    known cables never saw the pulled cable. pfSense maps it the same way."""
+    from patchbay.attention import PORT_DOWN_STATES
+    from patchbay.collectors.opnsense import OpnsenseCollector
+    monkeypatch.setattr(httpx, "Client", _OnsClient)
+    OpnsenseCollector().collect(_ons_settings(clean_env), conn)
+    rows = dict(conn.execute(
+        "SELECT i.name, i.oper_status FROM interfaces i "
+        "JOIN devices d ON d.id = i.device_id WHERE d.name = 'fw1'"))
+    assert rows["igc1"] == "down" and rows["igc1"] in PORT_DOWN_STATES
+    assert rows["igc0"] == "up"
 
 
 def test_opnsense_default_route_normalized(conn, clean_env, monkeypatch):
