@@ -23,7 +23,12 @@ def client(clean_env):
 
 def test_only_the_map_pages_fit_the_window(client):
     for page in ("/topology", "/routed"):
-        assert '<main class="onemap">' in client.get(page).text, page
+        t = client.get(page).text
+        assert '<main class="onemap">' in t, page
+        # the frame grows into what the rest leaves, and has a minimum
+        assert re.search(r"main\.onemap \{ display: flex; flex-direction: column", t)
+        assert re.search(r"main\.onemap > \.mapwrap \{ flex: 1 [^}]*height: auto; "
+                         r"min-height: \d+px", t)
     for page in ("/", "/vlans", "/ops"):
         assert "<main>" in client.get(page).text, page
 
@@ -45,16 +50,20 @@ def test_both_maps_sit_in_the_shared_frame(client, tmp_path):
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs Node to run the script")
 def test_every_view_gets_the_tallest_views_height():
     """Each element keeps its own tallest view's height, measured without the
-    height an earlier call gave it, and the current view is left showing."""
+    height an earlier call gave it, the current view is left showing, and the
+    page is where it was scrolled to: without the held heights it can be too
+    short to scroll, and the browser then jumps to the top."""
     script = HOLD.read_text() + """
     const heights = { a: [34, 97], b: [74, 60], c: [34, 118.5] };
     let shown = null;
+    globalThis.window = { scrollX: 0, scrollY: 20, scrollTo(x, y) { this.scrollY = y; } };
     const el = i => ({ style: { minHeight: "900px" }, getBoundingClientRect() {
+      window.scrollY = 0;
       return { height: Math.max(heights[shown][i], parseFloat(this.style.minHeight) || 0) }; } });
     const els = [el(0), el(1)];
     holdHeights(els, ["a", "b", "c"], "a", v => shown = v);
-    console.log(JSON.stringify([shown, ...els.map(e => e.style.minHeight)]));
+    console.log(JSON.stringify([shown, window.scrollY, ...els.map(e => e.style.minHeight)]));
     """
     out = subprocess.run(["node", "-"], input=script, capture_output=True, text=True,
                          timeout=60, check=True).stdout
-    assert json.loads(out) == ["a", "74px", "118.5px"]
+    assert json.loads(out) == ["a", 20, "74px", "118.5px"]
