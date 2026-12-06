@@ -440,7 +440,10 @@ owner of the `data` you just created.
 `user: "0:0"` keeps the old behavior of running as root, so nothing needs
 re-owning. It also drops the hardening: a code-execution bug in the web UI
 then runs as root in the container, and `docker compose exec` creates
-root-owned files. Use it as a stopgap, not a destination.
+root-owned files. Use it as a stopgap, not a destination. The compose
+examples drop every Linux capability (`cap_drop: [ALL]`), so root in the
+container can write only files root owns; with `user: "0:0"`, keep `./data`
+root-owned, as an install from a root-run release already is.
 
 **Rootless Docker and Podman.** The container's root maps to your host
 user, so `user: "0:0"` is the right setting there: files in `./data` stay
