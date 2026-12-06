@@ -41,6 +41,19 @@ def virtualized_links(conn: sqlite3.Connection,
             for r in conn.execute(sql + " ORDER BY c.name", args)]
 
 
+def device_liveness(dev) -> dict:
+    """{"stale", "live"} for a devices row. `stale`: no source has
+    refreshed it for DEVICE_STALE_S, as the overview counts it, whatever
+    its status. `live`: up and not stale, so its liveness readings (port
+    rates, temperature) are current. Otherwise the stored values are the
+    last good ones, from when it was last seen, and read as history."""
+    from . import db
+    from .attention import DEVICE_STALE_S
+
+    stale = (dev["last_seen"] or 0) < db.now() - DEVICE_STALE_S
+    return {"stale": stale, "live": dev["status"] == "up" and not stale}
+
+
 def alias_target(conn: sqlite3.Connection, name: str) -> str | None:
     """The device name `name` stands for when it isn't one exactly, the
     redirect the page answers it with; None when it names no device.
@@ -155,7 +168,8 @@ def device_page(conn: sqlite3.Connection, name: str, capacities: dict,
     `kernel_ports`. Endpoints fold onto the port they were learned on
     (`endpoints_by_port`); AP clients (interface = SSID) and MAC-only rows
     land in `endpoints_other`. `links_by_port` does the same for the
-    cables at the device. `capacities` is `settings.capacities`."""
+    cables at the device. `stale` and `live` are `device_liveness`.
+    `capacities` is `settings.capacities`."""
     dev = conn.execute("SELECT * FROM devices WHERE name = ?", (name,)).fetchone()
     if dev is None:
         return None
@@ -228,5 +242,5 @@ def device_page(conn: sqlite3.Connection, name: str, capacities: dict,
         "port_vlans": port_vlans, "caps": caps, "port_roles": port_roles,
         "endpoints_by_port": endpoints_by_port, "endpoints_other": endpoints_other,
         "links": links, "links_by_port": links_by_port, "children": children,
-        "tunnels": tunnels,
+        "tunnels": tunnels, **device_liveness(dev),
     }
