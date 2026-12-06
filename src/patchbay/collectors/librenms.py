@@ -271,10 +271,27 @@ def _empty_envelope(r: httpx.Response) -> bool:
     return isinstance(body, dict) and body.get("status") == "error"
 
 
+class ListingShapeError(ValueError):
+    """A listing's answer had no list under its key (#207)."""
+
+
+# A ports request failing this way means LibreNMS itself is unreachable,
+# not one device: the poll fails at once rather than waiting out every
+# other device's timeout (#207)
+UNREACHABLE = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+# ...and this many ports requests failing in a row, with no success
+# between, means LibreNMS stopped answering mid-poll
+PORTS_FAILURES_IN_A_ROW = 3
+
+
 def _error_name(e: Exception) -> str:
     """A failed request, short enough for the poll summary, with no URL."""
     if isinstance(e, httpx.HTTPStatusError):
         return f"HTTP {e.response.status_code}"
+    if isinstance(e, ListingShapeError):
+        return "malformed answer"
+    if isinstance(e, ValueError):
+        return "non-JSON answer"
     return type(e).__name__
 
 
@@ -306,7 +323,7 @@ class LibreNmsCollector:
 
     def _get(self, client: httpx.Client, settings: Settings, path: str,
              *, empty_404: bool = True) -> Any:
-        """One API answer's JSON, or {} for LibreNMS's own empty answer: it
+        """One API answer's JSON, or None for LibreNMS's own empty answer: it
         reports an empty listing (no links, no ports on a ping-only device)
         as a 404 carrying its error envelope. A 404 without the envelope (a
         reverse proxy's page, a wrong URL) raises, so it can't read as an
@@ -315,7 +332,7 @@ class LibreNmsCollector:
         url = f"{settings.librenms_url.rstrip('/')}/api/v0/{path.lstrip('/')}"
         r = client.get(url, headers={"X-Auth-Token": settings.librenms_token})
         if r.status_code == 404 and empty_404 and _empty_envelope(r):
-            return {}
+            return None
         r.raise_for_status()
         return r.json()
 
@@ -326,12 +343,12 @@ class LibreNmsCollector:
         so a replace-all refresh never runs on it (#207); a row that isn't
         an object is dropped."""
         body = self._get(client, settings, path, empty_404=empty_404)
-        if body == {}:
+        if body is None:  # LibreNMS's own empty answer
             return []
         rows = body.get(key) if isinstance(body, dict) else None
         if not isinstance(rows, list):
-            raise ValueError(f"{path.split('?', 1)[0]}: the answer has no "
-                             f"{key!r} list")
+            raise ListingShapeError(f"{path.split('?', 1)[0]}: the answer has "
+                                    f"no {key!r} list")
         return [row for row in rows if isinstance(row, dict)]
 
     def _ports(self, client: httpx.Client, settings: Settings,
@@ -389,18 +406,25 @@ class LibreNmsCollector:
             # device timing out or refused must not fail the collection
             failed: dict[Any, str] = {}
             last_error: Exception | None = None
+            in_a_row = 0
             with_poll_time = True
             for d in devices:
                 if d.get("sysName") or d.get("hostname"):
                     try:
                         ports[d["device_id"]], with_poll_time = self._ports(
                             client, settings, d["device_id"], with_poll_time)
+                        in_a_row = 0
                     except (httpx.HTTPError, ValueError) as e:
+                        in_a_row += 1
+                        if (isinstance(e, UNREACHABLE)
+                                or in_a_row >= PORTS_FAILURES_IN_A_ROW):
+                            raise
                         failed[d["device_id"]] = _error_name(e)
                         last_error = e
-            # every device failing is LibreNMS failing, not one device:
-            # the poll fails, so the source goes stale
-            if failed and not ports and last_error is not None:
+            # no device with ports answering is LibreNMS failing, not one
+            # device: the poll fails, so the source goes stale. A ping-only
+            # device's empty answer doesn't count as one answering.
+            if failed and not any(ports.values()) and last_error is not None:
                 raise last_error
             discards: dict[int, dict] = {}
             calls, stats_error = 0, None
@@ -632,15 +656,15 @@ class LibreNmsCollector:
             n_fdb += 1
         summary = (f"{n_devices} devices, {n_ports} ports, {n_links} lldp links, "
                    f"{n_vlans} vlan memberships, {n_fdb} fdb")
-        if failed_names:
-            summary += ("; ports request failed on "
-                        + ", ".join(f"{n} ({err})" for n, err in failed_names.items())
-                        + ", kept from the last good poll")
         if settings.librenms_discards:
             summary += f", {fetched['statistics_calls']} statistics calls"
             if fetched["statistics_error"]:
                 summary += (f" (stopped after {fetched['statistics_error']}; "
                             "discards skipped for the rest)")
+        if failed_names:
+            summary += ("; ports request failed on "
+                        + ", ".join(f"{n} ({err})" for n, err in failed_names.items())
+                        + ", kept from the last good poll")
         return summary
 
 

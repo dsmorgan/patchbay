@@ -4012,6 +4012,118 @@ def test_librenms_every_device_failing_fails_the_poll(conn, clean_env, monkeypat
         _lnms_collect(conn, clean_env, monkeypatch, routes)
 
 
+def test_librenms_failing_device_summary_names_each_error(conn, clean_env,
+                                                          monkeypatch):
+    """A refused or malformed ports answer skips that device like a timeout,
+    and the summary says which, with no URL."""
+    routes = _lnms_routes(
+        [(1, "sw1"), (2, "sw2"), (3, "sw3")],
+        {1: [_lnms_port(11, "1/0/1")], 2: [_lnms_port(21, "1/0/1")],
+         3: [_lnms_port(31, "1/0/1")]})
+    routes["devices/1/ports"] = (500, {"status": "error", "message": "boom"})
+    routes["devices/3/ports"] = (200, {"status": "ok", "ports": "none"})
+    summary = _lnms_collect(conn, clean_env, monkeypatch, routes)
+    assert summary.startswith("3 devices, 1 ports")
+    assert "sw1 (HTTP 500), sw3 (malformed answer)" in summary
+    assert "librenms.example.net" not in summary
+
+
+def _counting(monkeypatch):
+    """Count _LnmsFake's requests."""
+    calls = []
+    real = _LnmsFake.get
+
+    def get(self, url, **kw):
+        calls.append(url)
+        return real(self, url, **kw)
+    monkeypatch.setattr(_LnmsFake, "get", get)
+    return calls
+
+
+def _lnms_switches(n):
+    return _lnms_routes([(i, f"sw{i}") for i in range(1, n + 1)],
+                        {i: [_lnms_port(i * 10, "1/0/1")] for i in range(1, n + 1)})
+
+
+@pytest.mark.parametrize("error", [httpx.ConnectError("refused"),
+                                   httpx.ConnectTimeout("timed out"),
+                                   httpx.PoolTimeout("no connection")])
+def test_librenms_unreachable_fails_at_once(conn, clean_env, monkeypatch, error):
+    """LibreNMS unreachable after answering the device listing fails the
+    poll on the first ports request, not after every device's timeout."""
+    routes = _lnms_switches(20)
+    for i in range(1, 21):
+        routes[f"devices/{i}/ports"] = error
+    calls = _counting(monkeypatch)
+    with pytest.raises(type(error)):
+        _lnms_collect(conn, clean_env, monkeypatch, routes)
+    assert len(calls) == 2
+
+
+def test_librenms_failures_in_a_row_fail_the_poll(conn, clean_env, monkeypatch):
+    """Three ports requests failing in a row means LibreNMS stopped
+    answering: the poll fails after the third, not after all twenty."""
+    from patchbay.collectors.librenms import PORTS_FAILURES_IN_A_ROW
+    routes = _lnms_switches(20)
+    for i in range(2, 21):
+        routes[f"devices/{i}/ports"] = httpx.ReadTimeout("timed out")
+    calls = _counting(monkeypatch)
+    with pytest.raises(httpx.ReadTimeout):
+        _lnms_collect(conn, clean_env, monkeypatch, routes)
+    assert len(calls) == 2 + PORTS_FAILURES_IN_A_ROW
+
+
+def test_librenms_failures_apart_are_skipped(conn, clean_env, monkeypatch):
+    """Failures with a success between them are separate devices failing."""
+    routes = _lnms_switches(7)
+    for i in (1, 2, 4, 5, 7):
+        routes[f"devices/{i}/ports"] = httpx.ReadTimeout("timed out")
+    summary = _lnms_collect(conn, clean_env, monkeypatch, routes)
+    assert summary.startswith("7 devices, 2 ports")
+    assert "sw1 (ReadTimeout), sw2 (ReadTimeout), sw4" in summary
+
+
+def test_librenms_ping_only_devices_dont_hide_a_failed_poll(conn, clean_env,
+                                                            monkeypatch):
+    """With every device that has ports failing, the poll fails even when
+    ping-only devices answered LibreNMS's empty 404."""
+    routes = _lnms_routes([(1, "sw1"), (2, "printer1"), (3, "cam1")],
+                          {1: [], 2: [], 3: []})
+    routes["devices/1/ports"] = httpx.ReadTimeout("timed out")
+    with pytest.raises(httpx.ReadTimeout):
+        _lnms_collect(conn, clean_env, monkeypatch, routes)
+
+
+def test_librenms_failed_poll_keeps_poll_time_dedup(conn, clean_env, monkeypatch):
+    """A device that fails one poll and answers the next with the same
+    poll_time stores no second rate sample: its last poll_time survives
+    the failed poll."""
+    port = {**_lnms_port(21, "1/0/9"), "ifInOctets_rate": 100,
+            "ifOutOctets_rate": 200, "poll_time": 1_800_000_000}
+    good = _lnms_switches(3)
+    good["devices/2/ports"] = (200, {"status": "ok", "ports": [port]})
+    _lnms_collect(conn, clean_env, monkeypatch, good)
+    failing = dict(good, **{"devices/2/ports": httpx.ReadTimeout("timed out")})
+    _lnms_collect(conn, clean_env, monkeypatch, failing)
+    _lnms_collect(conn, clean_env, monkeypatch, good)
+    assert conn.execute("SELECT COUNT(*) FROM rate_history "
+                        "WHERE interface = '1/0/9'").fetchone()[0] == 1
+
+
+def test_librenms_failed_device_keeps_fdb_under_its_stored_name(conn, clean_env,
+                                                                monkeypatch):
+    """normalize stores a merged device's FDB rows under its canonical
+    name: a failed poll of that device keeps them there too."""
+    good = (200, {"status": "ok", "ports": [_lnms_port(21, "1/0/1")]})
+    _lnms_collect(conn, clean_env, monkeypatch, _lnms_three_switches(good))
+    # what normalize leaves after sw2 merges under core2
+    conn.execute("INSERT INTO aliases (alias, canonical) VALUES ('sw2', 'core2')")
+    conn.execute("UPDATE fdb SET device = 'core2' WHERE device = 'sw2'")
+    routes = _lnms_three_switches(httpx.ReadTimeout("timed out"))
+    _lnms_collect(conn, clean_env, monkeypatch, routes)
+    assert _fdb_devices(conn) == ["core2", "sw1", "sw3"]
+
+
 def _fdb_devices(conn):
     return sorted(r[0] for r in conn.execute(
         "SELECT device FROM fdb WHERE source = 'librenms'"))
@@ -4076,6 +4188,8 @@ def test_librenms_bare_404_on_a_resource_fails_the_poll(conn, clean_env, monkeyp
     ("resources/vlans", {"status": "ok", "vlans": {"20": {"vlan_vlan": 20}}}),
     ("resources/fdb", {"status": "ok", "ports_fdb": "x"}),
     ("resources/fdb", {"status": "ok"}),
+    ("devices", {}),                       # a 200 of {} is no empty answer
+    ("resources/links", {}),
 ])
 def test_librenms_malformed_listing_fails_the_poll(conn, clean_env, monkeypatch,
                                                    path, body):
