@@ -14,7 +14,7 @@
 # compose before the container starts, so it reads them from your shell or
 # from a .env beside this file — never from data/.env:
 #
-#   TZ       container local time (see PATCHBAY_SNAPSHOT_AT on Ops)
+#   TZ       container local time (for the daily snapshot set on Settings)
 #   GIT_SHA  build stamp shown in the UI header
 #
 # Deployment principle: run this on a host OUTSIDE the failure domain
@@ -42,7 +42,7 @@ services:
     # network_mode: host
     # command: patchbay web --host 0.0.0.0 --port 8113
     environment:
-      # Not cosmetic: PATCHBAY_SNAPSHOT_AT is compared against the container's
+      # Not cosmetic: the daily snapshot goes by the container's
       # local time, so without this a nightly "03:30" fires at 03:30 UTC.
       - TZ=${TZ:-UTC}
     volumes:
@@ -78,7 +78,7 @@ services:
     #   context: .
     #   args:
     #     GIT_SHA: "${GIT_SHA:-dev}"
-    # `patchbay poller` polls, sleeps the interval set on Ops, and repeats, and
+    # `patchbay poller` polls, sleeps the interval set on Settings, and repeats, and
     # exits within a second of SIGTERM between polls. A stop during a poll lets
     # it finish, so stop_grace_period covers a long one; a second signal aborts.
     command: ["patchbay", "poller"]
