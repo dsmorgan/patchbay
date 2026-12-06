@@ -715,6 +715,33 @@ def tables(doc: Mapping[str, Any], known: Known) -> list[dict[str, Any]]:
     return out
 
 
+# What a link from another page can fill in (shortcuts.py makes them). Anyone
+# can make one and get you to open it, so it names what you were looking at,
+# and no more: never a data source, a single value, or a note.
+LINKED: dict[str, tuple[str, ...]] = {
+    "cables": ("from.device", "from.port"),
+    "aliases": ("name", "device"),
+    "unmanaged_switches": ("port.device", "port.port"),
+    "internet": (),
+    "capacities": ("port.device", "port.port"),
+    "vlan_filters": ("port.device", "port.port"),
+    "routed_order": ("network",),
+}
+LINKED_MAX = 300        # characters in one value
+
+
+def asked(query: Mapping[str, str]) -> dict[str, Any] | None:
+    """What a link to Settings asks for: `add` opens the editor for a new entry
+    with some inputs filled in, and `show` points at one entry. The page saves
+    nothing until someone presses Save. None: an ordinary visit."""
+    if (name := query.get("add")) in LINKED:
+        return {"setting": name, "inputs": {f: query[f][:LINKED_MAX] for f in LINKED[name]
+                                            if f in query}}
+    if (name := query.get("show")) in TABLES:
+        return {"setting": name, "entry": query.get("entry", "")[:LINKED_MAX]}
+    return None
+
+
 def groups(doc: Mapping[str, Any]) -> list[dict[str, Any]]:
     """The settings with one value, ready to draw."""
     return [{"anchor": a, "title": heading, "items": [

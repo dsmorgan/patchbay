@@ -448,7 +448,7 @@ and HTTPS stay in your env file.</p>
 </section>
 {% endif %}
 
-<script type="application/json" id="known">{{ {"devices": devices, "networks": networks} | tojson }}</script>
+<script type="application/json" id="known">{{ {"devices": devices, "networks": networks, "asked": asked if editable else none} | tojson }}</script>
 {% endif %}
 </div>
 
@@ -505,6 +505,8 @@ and HTTPS stay in your env file.</p>
   .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.8rem; margin: 0.6rem 0 0; }
   .said { color: var(--ok); font-size: 0.82rem; }
   .said.no { color: var(--warn); }
+  .back { font-size: 0.82rem; }
+  .set:has(form.ed) .back { display: none; }
   /* inputs */
   .settings input:not([type=checkbox]), .settings select, .settings textarea {
     background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 6px;
@@ -746,7 +748,9 @@ and HTTPS stay in your env file.</p>
     say(section, "");
     return true;
   }
-  function edit(section, row) {
+  // `link` is what a link from another page fills in. Those inputs count as
+  // typed, so nothing replaces them without asking.
+  function edit(section, row, link = null) {
     if (!free(section)) return;
     const source = section.id === "sources";
     const kind = source && (row ? row.dataset.kind : $("[data-kinds]", section)?.value);
@@ -767,9 +771,20 @@ and HTTPS stay in your env file.</p>
       row.after(at);
       row.classList.add("editing");
     } else $(".slot", section).append(form);
+    if (link) for (const i of inputs(form)) i.value = link.inputs[i.dataset.f] ?? i.value;
     $$("[data-list]", form).forEach(check);
-    inputs(form)[0].focus();
-    form.scrollIntoView({block: "nearest"});
+    if (link && !link.ours) {       // not focused: a stray Enter would save it
+      $(".msg", form).textContent = "A link filled this in. Check it before you save.";
+    } else {
+      (link && inputs(form).find(i => !i.value && i.dataset.f !== "note") || inputs(form)[0]).focus();
+    }
+    form.scrollIntoView({block: link ? "center" : "nearest"});
+  }
+  function point(row) {
+    row.hidden = false;
+    row.classList.remove("over");
+    row.classList.add("fresh");
+    setTimeout(() => row.classList.remove("fresh"), 2500);
   }
   async function saveEntry(form) {
     const section = form.closest(".set");
@@ -784,10 +799,7 @@ and HTTPS stay in your env file.</p>
     say(section, "Saved. It applies from the next poll.");
     const row = document.getElementById(`row-${kind ?? r.id}`), stay = !idle();
     if (!row) { if (!stay) $("[data-do=add]", section).focus(); return; }
-    row.hidden = false;
-    row.classList.remove("over");
-    row.classList.add("fresh");
-    setTimeout(() => row.classList.remove("fresh"), 2500);
+    point(row);
     if (stay) return;
     $("[data-do=edit]", row).focus({preventScroll: true});
     row.scrollIntoView({block: "nearest"});
@@ -1073,6 +1085,40 @@ and HTTPS stay in your env file.</p>
 
   // a reload would lose an open editor, a change that isn't saved, or a filter
   window.patchbayHold = () => busy(document) || $$("[data-find]").some(i => i.value);
+
+  // --- arriving from another page ---
+  // A link (settings_view.asked) opens an editor or points at an entry, once:
+  // it leaves the address bar, so a reload doesn't open the editor again. The
+  // way back stays, because the reload after a poll is when you want it.
+  const PAGES = {"/topology": "Topology", "/routed": "Routed", "/alerts": "Alerts"};
+  function cameFrom() {
+    try {
+      const from = new URL(document.referrer), device = from.pathname.match(/^\/device\/(.+)$/);
+      const name = device ? decodeURIComponent(device[1]) : PAGES[from.pathname];
+      return from.origin === location.origin && name ? {name, href: from.pathname + from.search} : null;
+    } catch (e) { return null; }        // no referrer
+  }
+  function arrive({setting, inputs: values, entry}, back) {
+    const section = document.getElementById(setting);
+    history.replaceState({setting, back}, "", location.pathname);
+    if (values) { edit(section, null, {inputs: values, ours: !!back}); return; }
+    const row = $$(".row", section).find(r => r.dataset.id === entry);
+    if (!row) {
+      say(section, "That entry changed or is gone. This is what's there now.", true);
+      section.scrollIntoView();
+      return;
+    }
+    point(row);
+    $("[data-do=edit]", row).focus({preventScroll: true});
+    row.scrollIntoView({block: "center"});
+  }
+  function wayBack({setting, back}) {
+    const a = make("a", "back", `Back to ${back.name}`);
+    a.href = back.href;
+    $(":scope > .foot", document.getElementById(setting))?.append(a);
+  }
+  if (known.asked) arrive(known.asked, cameFrom());
+  if (history.state?.back) wayBack(history.state);
 
   // a link to the export opens it
   const opened = () => { if (location.hash === "#export" && $("details#export")) $("details#export").open = true; };

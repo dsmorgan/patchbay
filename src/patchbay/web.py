@@ -2048,6 +2048,7 @@ def _read_settings_page(view: dict) -> None:
 @app.get("/settings", response_class=HTMLResponse)
 def settings_page(request: Request):
     view: dict = {"readable": False, "editable": False, "title_of": settings_view.title,
+                  "asked": settings_view.asked(request.query_params),
                   "value_text": settings_view.value_text, "singles": settings_view.SINGLES}
     # corrupt, or locked past the timeout: say so, and show no settings
     # rather than none
