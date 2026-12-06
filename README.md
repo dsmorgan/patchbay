@@ -236,7 +236,7 @@ Add the facts no protocol can discover on the **Settings** page. All are optiona
 | On **Settings** | What you add |
 |---|---|
 | Cables | cables to devices that report nothing |
-| Same device, different name | other names for a device, so one box stops appearing as two |
+| Same device, different name | other names that sources use for a device, such as its serial number |
 | Unmanaged switches | ports that lead to an unmanaged switch |
 | Management controllers | a BMC, iDRAC, or CIMC, and its server |
 | Internet connections | your providers, and the port where each line arrives |

@@ -194,7 +194,7 @@ alias, and so on ([ADR-0005](adr/0005-settings.md)):
 
 | On **Settings** | Declares |
 |---|---|
-| Same device, different name | identity merges — a chassis serial or per-source name → canonical name |
+| Same device, different name | a chassis serial or per-source name → the device's own name |
 | Cables | cabling no protocol reveals; the far port can stay empty for a host whose own port is unknowable |
 | Unmanaged switches | ports known to feed a dumb switch, shown even when quiet |
 | Trunks that carry only some VLANs | trunk ports restricted to a VLAN list (overrides the flood assumption) |

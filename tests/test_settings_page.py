@@ -6,13 +6,14 @@ import html
 import json
 import re
 import sqlite3
+from html.parser import HTMLParser
 
 import pytest
 from fastapi.testclient import TestClient
 
 from patchbay import db as pdb, settings_store as store, settings_view as view
 from patchbay.config import load_settings
-from tests.test_settings import (AWKWARD, add, add_cable, client, history,  # noqa: F401
+from tests.test_settings import (AWKWARD, ROOT, add, add_cable, client, history,  # noqa: F401
                                  path, put, rows, set_value, stored)
 
 HOSTILE = "\"><img src=x onerror=alert(1)>'</script>"
@@ -210,6 +211,24 @@ def test_one_entry_for_one_thing(path, client):
     assert s.wan_names == ("A",) and s.wan_pairing == (0, 0)
 
 
+def test_a_very_long_number_doesnt_close_the_page(path, client):
+    for n in ("9" * 5000, "9" * 5001):
+        assert add_cable(client, f"sw{n}:1", "x").status_code == 200
+    assert len(shown(client, "cables")) == 2
+    r = add(client, "vlan_filters", port__device="a", port__port="1", vlans="9" * 5000)
+    assert r.status_code == 400 and "4094" in r.json()["detail"]["errors"]["vlans"]
+
+
+def test_history_says_what_happened_to_one_entry(path, client):
+    garage, attic = ({"port": "a:1", "name": n} for n in ("garage", "attic"))
+    put(path, {"unmanaged_switches": [garage, attic]})      # a file can repeat a port
+    put(path, {"unmanaged_switches": [attic]})
+    put(path, {"unmanaged_switches": [garage, attic]})
+    put(path, {"unmanaged_switches": [garage, {**attic, "port": "a:2"}]})
+    assert [(h["old"], h["new"]) for h in history(path)][:3] == [
+        ("attic on a:1", "attic on a:2"), ("", "garage on a:1"), ("garage on a:1", "")]
+
+
 def test_a_field_from_a_newer_release_survives_an_edit(path, client):
     put(path, {"cables": [{"from": "a:1", "to": "b"}]})
     with sqlite3.connect(path) as c:
@@ -354,9 +373,12 @@ def test_unknown_names_save_and_are_marked(path, client):
     for n in ("20", "Servers", "attic"):
         add(client, "routed_order", network=n)
     assert tags(client, "routed_order") == [[], [], ["not discovered"]]
+    add(client, "components", component="CORE1", part_of="hyp1")
+    assert tags(client, "components") == [["patchbay calls it core1"]]
     # an alias is for a name nothing else explains, so it's no surprise there
     add(client, "aliases", name="serial-1", device="core1")
-    assert tags(client, "aliases") == [[]]
+    add(client, "aliases", name="serial-2", device="core1.example.net")
+    assert tags(client, "aliases") == [[], ["patchbay calls it core1"]]
 
 
 def test_a_provider_that_isnt_on_the_map_says_so(path, client):
@@ -397,9 +419,10 @@ def test_names_from_the_network_are_text(path, client):
     assert row["inputs"]["note"] == HOSTILE
     known = json.loads(body.split('id="known">')[1].split("</script>")[0])
     assert known["devices"][0]["v"] == HOSTILE
-    # the script builds its lists from text, never from markup
-    script = "".join(re.findall(r"<script>(.*?)</script>", client.get("/settings").text, re.S))
-    assert "insertAdjacentHTML" not in script and "outerHTML" not in script
+    # the page's script builds its lists from text, never from markup
+    source = (ROOT / "src/patchbay/templates/settings.html").read_text(encoding="utf-8")
+    for markup in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "| safe"):
+        assert markup not in source
 
 
 # --- protections -----------------------------------------------------------------
@@ -459,8 +482,19 @@ def test_the_open_editor_is_outside_what_a_refresh_replaces(client):
     """The page swaps its [data-live] regions by id after a save, and holds
     the timed reload while an edit is open."""
     body = client.get("/settings").text
-    for name in view.TABLES:
-        section = body.split(f'<section class="set" id="{name}"')[1].split("</section>")[0]
-        live = section.split(f'id="live-{name}" data-live')[1]
-        assert '<div class="slot"></div>' in live and "<template" in live
+    slots, open_divs = [], []
+
+    class Page(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            if tag == "div":
+                open_divs.append(dict(attrs))
+                if dict(attrs).get("class") == "slot":
+                    slots.append(any("data-live" in d for d in open_divs))
+
+        def handle_endtag(self, tag):
+            if tag == "div":
+                open_divs.pop()
+
+    Page().feed(body)
+    assert slots == [False] * len(view.TABLES) and not open_divs
     assert "window.patchbayHold = " in body

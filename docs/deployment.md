@@ -623,7 +623,8 @@ rebuild.
 
 ## Upgrade
 
-1. Back up, as in [Back up](#back-up). If the running image predates
+1. Back up the database, as in [Back up](#back-up), and keep a copy of `data/.env`
+   with it. If the running image predates
    `patchbay backup` (0.22.0 and earlier), stop both services and copy the
    file instead, keeping its mode:
 
@@ -647,7 +648,8 @@ rebuild.
    should report `[ok]` after the first poll.
 
 patchbay doesn't support running an earlier release on an upgraded database. To go
-back, pin the previous image tag and [restore](#restore) the backup from step 1.
+back, pin the previous image tag, and [restore](#restore) the database and the env
+file that you backed up in step 1.
 
 ## Where the state lives
 
