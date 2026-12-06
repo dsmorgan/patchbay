@@ -293,13 +293,17 @@ def stale_judge(conn: sqlite3.Connection, settings):
 
     None when that can't be judged: a source it rests on is itself stale
     (failing), so its silence, or its leftover MAC-table rows, say nothing.
-    A source with no recorded start (a database from before #183) falls
-    back to the start of the last complete poll (db.last_poll_started),
-    None until one has run."""
+    A source with no recorded start (a database from before #183), or MAC
+    table rows from no configured source, fall back to the start of the
+    last complete poll (db.last_poll_started), None until one has run.
+    When a partial or failed poll followed it, that start is carried
+    forward and may be days old: a row older than it is still stale, but
+    a newer one may have gone missing since, so it is None, not False."""
     from .attention import source_freshness
 
     fresh = source_freshness(conn, settings)
     poll_started = db.last_poll_started(conn)
+    poll_current = db.last_poll_was_complete(conn)
     fdb_feeders = [fresh[r["source"]] for r in conn.execute(
         "SELECT DISTINCT source FROM fdb") if r["source"] in fresh]
 
@@ -312,11 +316,13 @@ def stale_judge(conn: sqlite3.Connection, settings):
             return None
         starts = [f.started for f in judges if f.started is not None]
         # each one has looked since: the oldest of their starts
-        started = (min(starts) if judges and len(starts) == len(judges)
-                   else poll_started)
-        if started is None:
+        if judges and len(starts) == len(judges):
+            return (last_seen or 0) < min(starts)
+        if poll_started is None:
             return None
-        return (last_seen or 0) < started
+        if (last_seen or 0) < poll_started:
+            return True
+        return False if poll_current else None
 
     return stale
 
