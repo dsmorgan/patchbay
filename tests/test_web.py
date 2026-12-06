@@ -3130,4 +3130,4 @@ def test_ops_rediscover_queues_every_device(clean_env, monkeypatch):
     r = _rediscover(clean_env, monkeypatch, handler)
     assert r.status_code == 200
     assert r.json()["lines"][0] == "[ok] sw1.example.net: rediscovery queued"
-    assert r.json()["lines"][1].startswith("[fail] sw2.example.net:")
+    assert r.json()["lines"][1] == "[fail] sw2.example.net: ReadTimeout"
