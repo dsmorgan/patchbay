@@ -149,7 +149,9 @@ how much each source can actually know:
     escalates one to critical. The file is `patchbay-YYYYMMDD-HHMMSS-alert.html`, at most
     one per `PATCHBAY_ALERT_SNAPSHOT_COOLDOWN` (60 minutes by default). A silenced alert
     never takes one. `/snapshots` lists each alert snapshot with the alerts that took it.
-- Written to `PATCHBAY_SNAPSHOT_DIR`, then copied to `PATCHBAY_SNAPSHOT_DELIVER_DIR`:
+- Written to `PATCHBAY_SNAPSHOT_DIR`, each timestamped file in a folder for the year its
+  name carries, with `patchbay-latest.html` at the top, then copied to
+  `PATCHBAY_SNAPSHOT_DELIVER_DIR` in the same layout:
   a path the host can reach on a different device, such as a mounted share that a cloud
   sync client watches. The copy lands under a temporary name and is renamed, so a sync
   client never reads a partial file. A failed delivery never costs you the local file and
