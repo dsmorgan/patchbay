@@ -901,13 +901,17 @@ def _busier(*readings: float | None) -> float | None:
 EDGE_FACTS = ("evidence", "a_interface", "b_interface", "speed_bps")
 
 
-def build_topology_graph(conn: sqlite3.Connection, settings) -> dict:
+def build_topology_graph(conn: sqlite3.Connection, settings, *,
+                         peaks: bool = True) -> dict:
     """Build the topology graph: `nodes`, `links` (edges), `vlans`,
     `zones`, and `peak_ready` (whether any 24h peak samples exist).
     Shared by /topology, the snapshot generator, and the MCP `links` and
     `find` tools; the pages embed it through `topology_json`. Each edge
     also carries the EDGE_FACTS: who reported it (`evidence`), the raw
-    interface names behind its labels, and the port speed in bit/s."""
+    interface names behind its labels, and the port speed in bit/s.
+    peaks=False skips the 24 h peak read, the costliest query here, for a
+    caller that needs only what is drawn (`find`, #208): every edge's peak
+    is then None and `peak_ready` False."""
     # declared unmanaged and VLAN-filter ports, under the names normalize
     # resolved them to (an FQDN or alias reaches its device, #126)
     unmanaged, _, vlan_filters = resolve_declarations(
@@ -990,7 +994,7 @@ def build_topology_graph(conn: sqlite3.Connection, settings) -> dict:
             util_of[key] = round(max(rates) / cap_of(key, r["speed_bps"]) * 100, 1)
     # peak over the last 24h of poll samples (only as good as poll cadence)
     peak_of: dict[tuple[str, str], float] = {}
-    for key, pk in db.port_peaks(conn, db.now() - 86400).items():
+    for key, pk in (db.port_peaks(conn, db.now() - 86400) if peaks else {}).items():
         spd = speed_of.get(key)
         if spd:
             peak_of[key] = round(pk / cap_of(key, spd) * 100, 1)

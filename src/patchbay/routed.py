@@ -136,7 +136,13 @@ def virt_label(settings) -> str | None:
     return host if _addr(host) else host.split(".")[0]
 
 
-def build_routed_graph(conn: sqlite3.Connection, settings) -> dict:
+def build_routed_graph(conn: sqlite3.Connection, settings, *,
+                       peaks: bool = True) -> dict:
+    """The routed view's model: rails, routers, defaults, hosts, and the
+    rest `drawn_names` reads. peaks=False skips the 24 h peak read, as
+    web.build_topology_graph does, for a caller that needs only what is
+    drawn (`find`, #208): each leg's and default's peak is then None and
+    `peak_ready` False."""
     rails = _Rails()
     for r in conn.execute("SELECT vid, name, source FROM vlans"):
         rl = rails.rail_for_vid(r["vid"], r["name"])
@@ -323,7 +329,7 @@ def build_routed_graph(conn: sqlite3.Connection, settings) -> dict:
         if vals and device_liveness(r)["live"]:
             util_of[key] = round(max(vals) / cap_of[key] * 100, 1)
     peak_of: dict[tuple[str, str], float] = {}
-    for key, pk in db.port_peaks(conn, db.now() - 86400).items():
+    for key, pk in (db.port_peaks(conn, db.now() - 86400) if peaks else {}).items():
         if key in cap_of:
             peak_of[key] = round(pk / cap_of[key] * 100, 1)
     for rt in routers:
