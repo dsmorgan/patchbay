@@ -164,7 +164,7 @@ def _run(conn, settings, collectors, report, configured, full, normalize) -> Cyc
         except Exception as e:  # one failing source must not block the others
             _rollback(conn)  # ...and must not commit half a collection
             # error text can echo a source URL with its credentials
-            report.say(f"[fail] {name}: {hide(str(e), settings)}", err=True)
+            report.say(f"[fail] {name}: {hide(str(e), settings, name)}", err=True)
             ok = False
             record_failure(name, collector, started)
             continue
@@ -200,7 +200,7 @@ def _run(conn, settings, collectors, report, configured, full, normalize) -> Cyc
                 continue
             report.say(f"[warn] normalize after {name}: {e}", err=True)
         if _commit(conn, report, name):   # each source lands atomically
-            report.say(f"[ok]   {name}: {hide(str(summary), settings)}")
+            report.say(f"[ok]   {name}: {hide(str(summary), settings, name)}")
         else:
             # no failed-run record: its commit would wait out the same lock
             ok = False

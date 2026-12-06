@@ -60,7 +60,9 @@ def _stored_row(conn: sqlite3.Connection, name: str) -> sqlite3.Row | None:
     return None
 
 
-def tls_context(verify: bool | str) -> ssl.SSLContext:
+def tls_context(verify: bool | str | ssl.SSLContext) -> ssl.SSLContext:
+    if isinstance(verify, ssl.SSLContext):
+        return verify
     if verify is True:
         return ssl.create_default_context()
     if verify is False:

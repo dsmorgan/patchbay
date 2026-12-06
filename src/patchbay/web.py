@@ -37,7 +37,6 @@ from .normalize import canonical_name, resolve_declarations, unmanaged_feeds
 TEMPLATES_DIR = Path(__file__).parent / "templates"
 
 from .ports import port_kind
-from .redact import hide_userinfo
 from .vault import WEBHOOK, KeyProblem, Vault, key_file
 
 from . import mcp_server
@@ -1999,9 +1998,12 @@ def _settings_file_view(doc: dict, env) -> dict:
         return {**view, "errors": e.errors}
     if file is None:
         return view
-    return {**view, "found": True, "changes": settings_store.diff(
-        doc, settings_store.with_file(doc, file)),
-        "sources_ignored": "sources" in file and "sources" not in doc}
+    changes = settings_store.diff(doc, settings_store.with_file(doc, file))
+    locked = not sources.editable(env)      # offered with the rest, one would refuse them all
+    return {**view, "found": True,
+            "changes": [c for c in changes if not (locked and c.setting == "sources")],
+            "sources_ignored": "sources" in file and "sources" not in doc,
+            "sources_locked": locked and any(c.setting == "sources" for c in changes)}
 
 
 SETTINGS_HISTORY_SHOWN = 20
@@ -2477,6 +2479,14 @@ def settings_source_delete(request: Request, sent: tuple = Depends(_source_body)
     return {"ok": True}
 
 
+@app.post("/settings/source/start")
+def settings_source_start(request: Request, _: None = Depends(_source_editor)):
+    """Move the sources to the database without the ones this service can't
+    find or move (settings_store.Held.choice): someone decided to."""
+    _edit_settings(request, lambda doc: doc, change=settings_store.start_without)
+    return {"ok": True}
+
+
 @app.post("/settings/source/test")
 def settings_source_test(sent: tuple = Depends(_source_body)):
     """**Test connection**: one read with what is typed. Saves nothing."""
@@ -2677,9 +2687,12 @@ def ops_rediscover():
                     r = client.get(f"{base}/api/v0/devices/{quote(str(h), safe='')}/discover")
                     ok = r.status_code == 200
                     lines.append(f"[{'ok' if ok else 'fail'}] {h}: " + (
-                        "rediscovery queued" if ok else sources.hide(r.text, settings)[:80]))
+                        "rediscovery queued" if ok
+                        else sources.hide(r.text, settings, "librenms")[:80]))
                 except httpx.HTTPError as e:  # one device must not abort the rest
                     lines.append(f"[fail] {h}: {type(e).__name__}")
+    except sources.BadCA as e:
+        raise HTTPException(502, str(e))
     finally:
         _ops_lock.release()
     return {"lines": lines}
@@ -2688,6 +2701,7 @@ def ops_rediscover():
 # --- LibreNMS graph proxy (phase 4.5): the token stays server-side, so ------
 # --- LibreNMS itself never needs to be visited or exposed --------------------
 
+GRAPH_IMAGES = {"image/svg+xml", "image/png", "image/gif", "image/jpeg", "image/webp"}
 GRAPH_TYPES = {"port_bits", "port_upkts", "port_errors"}
 DEVICE_GRAPH_TYPES = {"device_processor", "device_mempool",
                       "device_storage", "device_temperature"}
@@ -2773,7 +2787,7 @@ def fetch_graph_image(settings, device: str, iface: str | None, gtype: str,
     Shared by the /graph proxy and the snapshot generator."""
     try:
         return _fetch_graph_image(settings, device, iface, gtype, hours, w, timeout)
-    except httpx.RequestError as e:   # connect/read/timeout, decoding, redirect loops
+    except (httpx.RequestError, sources.BadCA) as e:    # connect/read/timeout, decoding, redirects
         raise GraphSourceError(type(e).__name__) from e
 
 
@@ -2831,12 +2845,12 @@ def _fetch_graph_image(settings, device, iface, gtype, hours, w, timeout):
                         "mgrid": "8fa0a580",
                         "shadea": "1a2326ff", "shadeb": "1a2326ff"},
                 headers={"X-Auth-Token": settings.librenms_token})
-            if (r.status_code == 200
-                    and r.headers.get("content-type", "").startswith("image")):
+            ctype = r.headers.get("content-type", "").partition(";")[0].strip().lower()
+            if r.status_code == 200 and ctype in GRAPH_IMAGES:
                 body: bytes | str = r.content
-                if "svg" in r.headers["content-type"]:
+                if ctype == "image/svg+xml":
                     body = _add_zero_line(_recolor_svg(r.text))
-                return body, r.headers["content-type"]
+                return body, ctype
     return None
 
 
@@ -2856,7 +2870,12 @@ def graph(device: str, iface: str | None = None, gtype: str = "port_bits",
     if got is None:
         raise HTTPException(404, "no graph for this port")
     body, ctype = got
-    return Response(body, media_type=ctype, headers={"Cache-Control": "max-age=120"})
+    # an SVG can carry a script. An <img> never runs it, but someone can open
+    # this URL, and patchbay's own pages take credentials
+    return Response(body, media_type=ctype, headers={
+        "Cache-Control": "max-age=120", "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'; "
+                                   "frame-ancestors 'none'"})
 
 
 # --- config history: built in config_view, shared with the MCP config
@@ -2902,11 +2921,11 @@ def configs(request: Request):
         entries += ox["entries"]
         problems, skipped = ox["problems"], ox["skipped"]
         if ox["error"] is not None:
-            error = sources.hide(str(ox["error"]), settings)  # httpx errors echo the full URL
+            error = sources.hide(str(ox["error"]), settings, "oxidized")  # httpx errors echo the full URL
     entries, truncated = config_view.merged_timeline(entries)
     return templates.TemplateResponse(request, "configs.html", {
         "nodes": nodes, "error": error,
-        "oxidized_url": hide_userinfo(settings.oxidized_url),
+        "oxidized_url": sources.split_login(settings.oxidized_url or "")[0],
         "entries": entries, "problems": problems, "skipped": skipped,
         "truncated": truncated, "keep_text": _config_keep_text(settings),
         "budget": config_view.OX_TIMELINE_BUDGET,
@@ -2998,7 +3017,7 @@ def config_node(request: Request, node: str):
         except config_view.UnknownNode:
             raise HTTPException(404, f"unknown oxidized node: {node}")
     both = held is not None
-    error = None if ox["error"] is None else sources.hide(str(ox["error"]), settings)
+    error = None if ox["error"] is None else sources.hide(str(ox["error"]), settings, "oxidized")
     pager = _paginate(ox["versions"], request.query_params.get("page"))
     return templates.TemplateResponse(request, "confignode.html", {
         "node": node, "label": label, "versions": pager["items"],

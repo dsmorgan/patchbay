@@ -46,10 +46,12 @@ def is_sealed(stored: Any) -> bool:
 
 
 def holds_sealed(conn: sqlite3.Connection) -> bool:
-    """Whether anything in the database needs the key it was saved with."""
-    return bool(conn.execute(
-        "SELECT EXISTS (SELECT 1 FROM source_credentials) OR EXISTS "
-        "(SELECT 1 FROM alert_transports WHERE url LIKE ?)", (SEALED + "%",)).fetchone()[0])
+    """Whether anything in the database needs the key it was saved with. The
+    tables may be missing: a dry run doesn't upgrade the database."""
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    return any(table in tables and conn.execute(query).fetchone() for table, query in (
+        ("source_credentials", "SELECT 1 FROM source_credentials"),
+        ("alert_transports", f"SELECT 1 FROM alert_transports WHERE url LIKE '{SEALED}%'")))
 
 
 class Vault:
@@ -131,6 +133,17 @@ class Vault:
         if was_for != purpose:
             raise KeyProblem("The saved credential is for another address.")
         return value
+
+
+class Scratch(Vault):
+    """A vault with a key of its own that is never saved, to work out what a
+    change would do."""
+
+    def __init__(self) -> None:
+        self.path, self._key = "", Fernet(Fernet.generate_key())
+
+    def _fernet(self) -> Fernet:
+        return self._key
 
 
 # --- webhook URLs ---------------------------------------------------------------

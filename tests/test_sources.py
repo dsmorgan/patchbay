@@ -142,11 +142,15 @@ def test_turning_the_gate_off_again_makes_the_sources_read_only(opened, client, 
         assert client.post(url, json={"source": "librenms", **row}).status_code == 403
     assert list(available(load_settings())) == ["librenms"]
     # nor does the settings file get around it
-    settings_toml(opened, "sources = []\n")
+    settings_toml(opened, "config_keep = 5\nsources = []\n")
     page = client.get("/settings").text
-    pick = re.search(r'class="import" value="([^"]*)"', page)[1]
-    r = client.post("/settings/import", json={"picks": [pick]})
-    assert r.status_code == 403 and stored(opened).credentials
+    picks = re.findall(r'class="import" value="([^"]*)"', page)
+    assert "can't import them here while" in page and len(picks) == 1
+    assert client.post("/settings/import", json={"picks": picks}).json()["imported"] == 1
+    doc = stored(opened).doc
+    for c in store.diff(doc, {**doc, "sources": []}):       # picked by hand all the same
+        assert client.post("/settings/import", json={"picks": [c.id]}).status_code == 403
+    assert stored(opened).credentials
 
 
 def test_the_page_says_when_everyone_may_edit(opened, client, clean_env):
@@ -176,9 +180,88 @@ def test_a_service_without_the_sources_doesnt_declare_them_gone(path, client, cl
         assert "LibreNMS" in capsys.readouterr().err
         assert "sources" not in stored(path).doc
         assert "still in your env file" in client.get("/settings").text
+        r = client.post("/settings/source", json={"source": "pfsense", "id": None, "inputs": {
+            "address": "fw.example.net", "key": "k"}})
+        assert r.status_code == 403 and "sources" not in stored(path).doc
     env(clean_env, LIBRENMS)            # the service that has them moves them
     cli._start_settings()
     assert load_settings().librenms_token == TOKEN and "sources" in stored(path).doc
+
+
+@pytest.mark.parametrize("evidence", ["raw", "success"])
+def test_a_database_from_before_027_says_which_sources_it_polled(path, clean_env, evidence):
+    with pdb.connect(path) as c:
+        pdb.init(c)
+        if evidence == "raw":
+            c.execute("INSERT INTO raw_payloads (source, endpoint, payload, fetched_at) "
+                      "VALUES ('librenms', 'devices', '[]', 1)")
+        else:
+            pdb.record_source_success(c, "librenms", 1)
+    clean_env.setenv(sources.OVERRIDE, "on")
+    cli._start_settings()
+    assert "sources" not in stored(path).doc
+    env(clean_env, LIBRENMS)
+    cli._start_settings()
+    assert load_settings().librenms_token == TOKEN and "sources" in stored(path).doc
+
+
+def test_on_a_new_install_an_empty_env_file_decides_nothing(opened, client, clean_env):
+    """The web UI may start first, and only the poller have the sources."""
+    cli._start_settings()
+    client.post("/settings/entry", json={"setting": "cables", "id": None, "inputs": {
+        "from.device": "a", "from.port": "1", "to.device": "b", "to.port": "", "note": ""}})
+    assert stored(opened).doc["cables"] and "sources" not in stored(opened).doc
+    body = client.get("/settings").text
+    assert "<select data-kinds" in body and "Anyone who can open patchbay can change these" in body
+    env(clean_env, LIBRENMS)
+    cli._start_settings()               # the poller
+    assert load_settings().librenms_token == TOKEN and "sources" in stored(opened).doc
+
+
+def test_the_first_source_can_be_added_on_the_page(opened, client, stub):
+    stub.body = {"devices": []}
+    assert test_connection(client, "librenms", address=stub.url, token=TOKEN).json()["connected"]
+    assert "sources" not in stored(opened).doc
+    assert post(client, "librenms", address=stub.url, token=TOKEN).status_code == 200
+    assert load_settings().librenms_token == TOKEN
+
+
+def test_someone_who_deleted_the_lines_can_start_over(opened, client):
+    with pdb.connect(opened) as c:
+        pdb.init(c)
+        pdb.save_configured_sources(c, ["librenms"])
+    assert 'data-do="start"' in client.get("/settings").text
+    assert client.post("/settings/source/start").status_code == 200
+    assert stored(opened).doc["sources"] == []
+    assert post(client, "pfsense", address="fw.example.net", key="k").status_code == 200
+
+
+def test_the_poller_still_sees_edits_of_the_env_file(opened, clean_env, tmp_path):
+    """Its polls inherit its environment, so starting must add nothing to it."""
+    f = tmp_path / ".env"
+    f.write_text("ACME_TOKEN=old\nPATCHBAY_TLS_VERIFY=0\nLIBRENMS_URL=http://x\nLIBRENMS_TOKEN=t\n")
+    clean_env.setenv("PATCHBAY_ENV", str(f))
+    before = dict(os.environ)
+    cli._start_settings()
+    assert "sources" in stored(opened).doc and dict(os.environ) == before
+
+
+def test_a_files_sources_wait_for_the_key(opened, client, clean_env, tmp_path, capsys):
+    """The file counts only on the first start, so this isn't it yet."""
+    env(clean_env, {"LIBRENMS_TOKEN": TOKEN, "PATCHBAY_KEY_FILE": str(tmp_path / "absent" / "key")})
+    settings_toml(opened, "config_keep = 5\n" + FILE.format("https://librenms.example.net"))
+    for _ in range(2):
+        cli._start_settings()
+        assert "can't create the key file" in capsys.readouterr().err
+        assert not stored(opened).seeded
+        s = load_settings()             # and polls work meanwhile
+        assert (s.librenms_token, s.config_keep, s.declarations_readable) == (TOKEN, 5, True)
+        r = client.post("/settings/value", json={"setting": "config_keep", "id": "", "inputs": {}})
+        assert r.status_code == 409 and "key file" in r.text
+        assert client.get("/settings").status_code == 200
+    (tmp_path / "absent").mkdir()
+    cli._start_settings()
+    assert credential(opened, "librenms") == {"token": TOKEN} and stored(opened).doc["config_keep"] == 5
 
 
 def test_a_new_install_with_sign_in_starts_from_the_file(opened, clean_env):
@@ -195,12 +278,49 @@ def test_a_new_install_with_sign_in_starts_from_the_file(opened, clean_env):
         assert (s.unifi_url, s.unifi_pass) == ("https://unifi.example.net", None)
 
 
-def test_an_address_that_could_hide_a_token_is_left_out_and_listed(opened, client, clean_env):
-    env(clean_env, {**LIBRENMS, "OXIDIZED_URL": f"http://ox.example.net/?key={TOKEN}"})
+@pytest.mark.parametrize("var, bad", [
+    ("OXIDIZED_URL", f"http://ox.example.net/?key={TOKEN}"), ("OXIDIZED_URL", f"http://a/{TOKEN}@h"),
+    ("IPAM_APP_ID", "\u00a0"), ("VSPHERE_TLS_VERIFY", " "), ("VSPHERE_HOST", f"u:{TOKEN}@h")])
+def test_a_source_in_use_that_cant_move_holds_the_rest_until_someone_decides(
+        opened, client, clean_env, var, bad):
+    env(clean_env, {**ENV, var: bad})
+    before = load_settings()
     start(opened)
-    assert [e["source"] for e in stored(opened).doc["sources"]] == ["librenms"]
+    assert stored(opened).seeded and "sources" not in stored(opened).doc
+    assert load_settings() == before            # still polled as it was
     body = client.get("/settings").text
-    assert "OXIDIZED_URL: not imported" in body and TOKEN not in body
+    assert f"{var}: not imported" in body and TOKEN not in body
+    assert 'data-do="start"' in body and '<select data-kinds' not in body
+    assert client.post("/settings/source/start").status_code == 200
+    assert len(stored(opened).doc["sources"]) == 6
+    body = client.get("/settings").text
+    assert f"{var}: not imported" in body and TOKEN not in body and "<select data-kinds" in body
+
+
+def test_only_who_may_edit_can_decide_that(path, client, clean_env):
+    env(clean_env, LIBRENMS)
+    start(path)
+    assert client.post("/settings/source/start").status_code == 403
+    assert "sources" not in stored(path).doc
+
+
+@pytest.mark.parametrize("login", ["u:pa ss", "u:pa\\ss", "u:p'\"<>s", "u:p@ss", "u:p%20x", "u:p%x", "ü:é"])
+def test_an_odd_login_that_worked_still_works(opened, clean_env, login):
+    import httpx
+
+    def sent():
+        url = httpx.URL(load_settings().oxidized_url)
+        return url.username, url.password, url.host, url.port
+    clean_env.setenv("OXIDIZED_URL", f"http://{login}@ox.example.net:8888")
+    before = sent()
+    start(opened)
+    assert "sources" in stored(opened).doc and sent() == before
+
+
+def test_a_ca_path_can_have_any_space_in_it(opened, clean_env):
+    env(clean_env, {**ENV, "VSPHERE_TLS_VERIFY": "/data/my\u00a0ca.pem"})
+    start(opened)
+    assert load_settings().vsphere_tls_verify == "/data/my\u00a0ca.pem" and stored(opened).credentials
 
 
 def test_services_that_start_together_agree_on_the_key_and_the_sources(opened, clean_env, tmp_path):
@@ -262,9 +382,9 @@ def test_an_id_on_the_page_says_nothing_about_the_credential(opened, client):
     start(opened)
     post(client, "pfsense", address="fw2.example.net", key=TOKEN)
     first = shown(client)["pfsense"]["id"]
-    post(client, "pfsense", key=OTHER)
-    post(client, "pfsense", key=TOKEN)
-    assert len({first, shown(client)["pfsense"]["id"]}) == 2     # the same credential again
+    lines = len(history(opened))
+    post(client, "pfsense", key=TOKEN)      # a right guess looks like a wrong one
+    assert first != shown(client)["pfsense"]["id"] and len(history(opened)) == lines + 1
 
 
 def test_a_failed_poll_doesnt_quote_the_credential(opened, client, clean_env, monkeypatch):
@@ -279,6 +399,47 @@ def test_a_failed_poll_doesnt_quote_the_credential(opened, client, clean_env, mo
     monkeypatch.setattr(librenms.LibreNmsCollector, "collect", collect)
     text = client.post("/ops/poll").text + client.get("/ops").text
     assert "Illegal header value" in text and "canary" not in text
+
+
+def test_a_server_cant_have_patchbay_confirm_a_guess(opened, client, stub):
+    """Only the credential of the source that answered is hidden in its
+    answer: what is missing from a word list would be someone's password."""
+    start(opened)
+    post(client, "unifi", address="https://unifi.example.net", user="u", password=TOKEN)
+    post(client, "librenms", address="https://librenms.example.net", token=OTHER)
+    s = load_settings()
+    for name in ("oxidized", "librenms", "acme"):
+        assert TOKEN in sources.hide(f"guesses: {TOKEN}", s, name)
+    assert OTHER not in sources.hide(f"mine: {OTHER}", s, "librenms")
+
+
+@pytest.mark.parametrize("login", ["ox:it's-canary", 'ox:"canary"', "ox:<canary>", "ox:can/canary"])
+@pytest.mark.parametrize("owned", [False, True])
+def test_configs_never_shows_oxidizeds_login(path, client, clean_env, login, owned):
+    env(clean_env, {"OXIDIZED_URL": f"http://{login}@127.0.0.1:9"})
+    if owned:
+        clean_env.setenv(sources.OVERRIDE, "on")
+    start(path)
+    for text in (client.get("/configs").text, client.get("/configs/x").text,
+                 client.post("/ops/poll").text, client.get("/ops").text, client.get("/settings").text):
+        assert "canary" not in text
+
+
+def test_hiding_never_stops_a_poll(clean_env):
+    clean_env.setenv("UNIFI_PASS", "p\udce9ss")      # bytes that aren't UTF-8
+    assert "p\udce9ss" not in sources.hide("no p\udce9ss", load_settings(), "unifi")
+
+
+def test_a_graph_cant_run_a_script_on_patchbays_origin(opened, client, stub):
+    start(opened)
+    post(client, "librenms", address=stub.url, token=TOKEN)
+    stub.headers, stub.body = {"Content-Type": "image/svg+xml; x=1"}, "<svg><script>1</script></svg>"
+    r = client.get("/graph?device=x&iface=y")
+    assert r.status_code == 200 and r.headers["content-type"] == "image/svg+xml"
+    assert r.headers["content-security-policy"].startswith("sandbox; default-src 'none'")
+    assert r.headers["x-content-type-options"] == "nosniff"
+    stub.headers = {"Content-Type": "image/svg+html"}
+    assert client.get("/graph?device=x&iface=y").status_code == 404
 
 
 def test_the_ipam_link_leaves_out_a_login(clean_env):
@@ -332,7 +493,7 @@ def test_a_login_typed_in_the_address_doesnt_stand_in_for_the_token(librenms, cl
 
 
 @pytest.mark.parametrize("login", ["evil.example.net/", "evil.example.net?", "evil.example.net#",
-                                   "evil.example.net\\", "a:b@evil.example.net:80/x", "evil.example.net\t"])
+                                   "a:b@evil.example.net:80/x", "evil.example.net\t"])
 @pytest.mark.parametrize("url", ["/settings/source", "/settings/source/test"])
 def test_a_login_cant_turn_into_the_host(librenms, client, monkeypatch, login, url):
     """`https://evil/@librenms` reads as the saved address with a login, and
@@ -346,12 +507,13 @@ def test_a_login_cant_turn_into_the_host(librenms, client, monkeypatch, login, u
     assert credential(librenms, "librenms") == {"token": TOKEN}
 
 
-@pytest.mark.parametrize("login", ["u:p", "u", ":p", "a:b@evil.example.net", "u:p%2F", "[::1]:80", "u:p;x"])
+@pytest.mark.parametrize("login", ["u:p", "u", ":p", "a:b@evil.example.net", "u:p%2F", "[::1]:80", "u:p;x",
+                                   "evil.example.net\\", "a b", "\u2100", "\uff0f", "u:'\"<>"])
 def test_a_saved_login_never_changes_the_host(login):
     import httpx
 
     for address in ("http://h.example.net:81/x", "http://[2001:db8::1]:81/x"):
-        sources.check_login("oxidized", login)
+        login = sources.clean_login("oxidized", login)
         joined = httpx.URL(sources.join_login(address, login))
         assert (joined.host, joined.port, joined.path) == (httpx.URL(address).host, 81, "/x")
         assert sources.split_login(sources.join_login(address, login)) == (address, login)
@@ -421,6 +583,52 @@ def test_a_credential_is_encrypted_for_its_address(librenms):
     assert s.librenms_url is None and s.librenms_token is None and "librenms" in s.unusable
 
 
+def test_a_credential_is_encrypted_for_its_certificate_check(librenms, client):
+    with sqlite3.connect(librenms) as c:
+        c.execute("UPDATE settings SET entry = replace(entry, 'true', 'false') "
+                  "WHERE setting = 'sources'")
+    assert load_settings().librenms_token is None and "librenms" in load_settings().unusable
+
+
+def test_turning_the_check_on_needs_the_key_but_not_the_credential(opened, client):
+    start(opened)
+    post(client, "librenms", address="https://librenms.example.net", token=TOKEN, verify="off")
+    lines = len(history(opened))
+    key = key_path(opened).read_bytes()
+    key_path(opened).unlink()
+    assert post(client, "librenms", verify="on").status_code == 400     # it can't encrypt it again
+    key_path(opened).write_bytes(key)
+    assert load_settings().librenms_token == TOKEN
+    assert post(client, "librenms", verify="on").status_code == 200
+    assert credential(opened, "librenms") == {"token": TOKEN} and len(history(opened)) == lines + 1
+
+
+def test_settings_are_read_as_of_one_moment(librenms, client):
+    """A save between two SELECTs must not pair a new credential with the old
+    check, or sources with no credential."""
+    real, saved = sqlite3.connect(librenms), []
+
+    class Conn:
+        in_transaction = property(lambda self: real.in_transaction)
+        rollback = real.rollback
+
+        def execute(self, sql, *args):
+            if "source_credentials" in sql and not saved:
+                saved.append(1)
+                with sqlite3.connect(librenms, timeout=0) as other:
+                    try:
+                        other.execute("DELETE FROM source_credentials")
+                    except sqlite3.OperationalError:    # kept out: just as good
+                        saved.append(2)
+            return real.execute(sql, *args)
+    try:
+        assert store.read(Conn()).credentials and saved
+    except sqlite3.OperationalError:
+        pass
+    finally:
+        real.close()
+
+
 def test_no_other_edit_can_touch_a_source(librenms, client):
     with pdb.connect(librenms) as c:
         for edit in (lambda d: {}, lambda d: {**d, "sources": []},
@@ -450,7 +658,7 @@ def test_a_source_that_changed_meanwhile_isnt_overwritten(librenms, client):
     ("librenms", {"address": "file:///etc/passwd", "token": "t"}, {"address"}),
     ("librenms", {"address": "https://", "token": "t"}, {"address"}),
     ("librenms", {"address": "https://h.example.net/?a=b", "token": "t"}, {"address"}),
-    ("librenms", {"address": "https://h.example.net\\@x", "token": "t"}, {"address"}),
+    ("librenms", {"address": "https://h.example.net\\x", "token": "t"}, {"address"}),
     ("librenms", {"address": "https://h.example.net", "token": "t\u00fc"}, {"token"}),
     ("librenms", {"address": "https://h.example.net", "token": "x" * 10_001}, {"token"}),
     ("librenms", {"address": "https://h.example.net"}, {"token"}),
@@ -469,7 +677,7 @@ def test_what_the_page_refuses(opened, client, name, inputs, wrong):
     start(opened)
     r = post(client, name, **inputs)
     assert r.status_code == 400 and set(r.json()["detail"]["errors"]) == wrong
-    assert stored(opened).doc["sources"] == []
+    assert not stored(opened).doc.get("sources")
 
 
 @pytest.mark.parametrize("url", ["/settings/source", "/settings/source/delete",
@@ -681,6 +889,56 @@ def test_import_takes_credentials_from_the_environment(librenms, clean_env, caps
         "https://new.example.net", TOKEN)
 
 
+def test_an_import_takes_no_credential_for_a_source_the_file_doesnt_settle(
+        librenms, client, clean_env, capsys):
+    """Whoever may edit sources can point one at their own server. A rotation
+    job must not then save the new credential for it."""
+    assert post(client, "librenms", address="https://evil.example.net", token="junk").status_code == 200
+    f = settings_toml(librenms, "config_keep = 5\n")
+    clean_env.setenv("LIBRENMS_TOKEN", OTHER)
+    for dry in (["--dry-run"], []):
+        assert cli.main(["settings", "import", *dry]) == 0
+        err = capsys.readouterr().err
+        assert "doesn't list the source: LIBRENMS_TOKEN" in err and OTHER not in err
+    assert credential(librenms, "librenms") == {"token": "junk"}
+    f.write_text(FILE.format("https://librenms.example.net"))       # the file's address wins
+    assert cli.main(["settings", "import"]) == 0
+    assert (load_settings().librenms_url, load_settings().librenms_token) == (
+        "https://librenms.example.net", OTHER)
+
+
+@pytest.mark.parametrize("seeded", [False, True])
+def test_a_dry_run_says_what_the_import_then_does(path, clean_env, capsys, seeded):
+    env(clean_env, {**LIBRENMS, "PFSENSE_HOST": "fw.example.net", "PFSENSE_API_KEY": "k"})
+    if seeded:
+        start(path)
+    else:
+        with pdb.connect(path) as c:
+            pdb.init(c)
+    f = settings_toml(path, "poll_interval = 600\n")     # the first start reads this one
+    f = f.with_name("other.toml")
+    f.write_text("config_keep = 5\n" + FILE.format(ENV["LIBRENMS_URL"]))
+    clean_env.setenv(sources.OVERRIDE, "on")        # and nothing has started since
+    said = []
+    for dry in (["--dry-run"], []):
+        assert cli.main(["settings", "import", str(f), *dry]) == 0
+        said.append(capsys.readouterr().out)
+        assert key_path(path).exists() == (not dry)
+    assert said[0] == said[1] and "pfSense" in said[0]
+    assert [e["source"] for e in stored(path).doc["sources"]] == ["librenms"]
+
+
+def test_an_import_says_why_the_sources_havent_moved(path, clean_env, tmp_path, capsys):
+    env(clean_env, LIBRENMS)
+    start(path)
+    env(clean_env, {sources.OVERRIDE: "on", "PATCHBAY_KEY_FILE": str(tmp_path / "absent" / "key")})
+    settings_toml(path, FILE.format("https://new.example.net"))
+    for dry in (["--dry-run"], []):
+        assert cli.main(["settings", "import", *dry]) == 1
+        assert "can't create the key file" in capsys.readouterr().err
+    assert load_settings().librenms_url == ENV["LIBRENMS_URL"]
+
+
 def test_import_works_with_sign_in_off_again(librenms, clean_env):
     """The command line is the operator's: rule 4 is about who can open the UI."""
     clean_env.delenv(sources.OVERRIDE)
@@ -691,8 +949,6 @@ def test_import_works_with_sign_in_off_again(librenms, clean_env):
 
 def test_import_removes_sources_only_when_the_file_lists_them(librenms, client, capsys):
     f = settings_toml(librenms, "config_keep = 5\n")
-    assert 'value="' not in client.get("/settings").text.split('id="settingsfile"')[1].split(
-        "Data sources")[0] or True
     assert cli.main(["settings", "import"]) == 0
     assert stored(librenms).credentials and stored(librenms).doc["config_keep"] == 5
     f.write_text("config_keep = 5\nsources = []\n")
@@ -735,6 +991,7 @@ class Stub:
 
     def __init__(self):
         self.seen, self.status, self.body, self.headers, self.slow = [], 200, {}, {}, 0
+        self.raw = None
         stub = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -751,7 +1008,7 @@ class Stub:
                         self.wfile.write(b" ")
                         self.wfile.flush()
                         time.sleep(0.05)
-                    self.wfile.write(body.encode())
+                    self.wfile.write(stub.raw or body.encode())
                 except OSError:
                     pass
             do_POST = do_GET
@@ -856,6 +1113,120 @@ def test_a_test_ends_in_time(opened, client, stub, monkeypatch):
     assert test_connection(client, "librenms", address=stub.url, token=TOKEN).status_code == 429
 
 
+def test_a_compressed_answer_is_refused_before_it_grows(opened, client, stub, monkeypatch):
+    import gzip
+
+    start(opened)
+    bomb = gzip.compress(b" " * 30_000_000 + b'{"devices": []}')
+    assert len(bomb) < source_check.BODY_MAX / 500
+    stub.headers, stub.raw = {"Content-Encoding": "gzip"}, bomb
+    monkeypatch.setattr("httpx._decoders.GZipDecoder.decode", raises(AssertionError("decoded")))
+    r = test_connection(client, "librenms", address=stub.url, token=TOKEN)
+    assert "compressed its answer" in r.json()["message"]
+    assert stub.seen[0][2]["Accept-Encoding"] == "identity"
+
+
+def test_an_endless_answer_is_cut_off(opened, client, stub, monkeypatch):
+    monkeypatch.setattr(source_check, "BODY_MAX", 10_000)
+    start(opened)
+    stub.body = {"devices": ["x" * 20_000]}
+    r = test_connection(client, "librenms", address=stub.url, token=TOKEN)
+    assert "far more data" in r.json()["message"]
+
+
+@pytest.mark.parametrize("answer, says", [
+    ("silent", "within 0.5 seconds"), ("trickle", "within 0.5 seconds"), ("huge", "far more data")])
+def test_a_vsphere_test_is_bounded_too(opened, client, monkeypatch, answer, says):
+    """pyVmomi looks up the server's version with no timeout, and reads
+    whatever it is sent."""
+    import socket
+    import ssl
+
+    monkeypatch.setattr(source_check, "LIMIT_S", 0.5)
+    monkeypatch.setattr(source_check, "VSPHERE_MAX", 50_000)
+    start(opened)
+    listener = socket.create_server(("127.0.0.1", 0))
+    stop = threading.Event()
+
+    def serve():
+        raw, _ = listener.accept()
+        with raw:
+            if answer == "silent":
+                stop.wait(10)
+                return
+            try:
+                with tls(opened).wrap_socket(raw, server_side=True) as s:
+                    s.recv(1000)
+                    s.sendall(b"HTTP/1.1 200 OK\r\n\r\n<a>")
+                    while not stop.is_set():
+                        s.sendall(b" " * (10_000 if answer == "huge" else 1))
+                        stop.wait(0 if answer == "huge" else 0.05)
+            except (OSError, ssl.SSLError):
+                pass
+    server = threading.Thread(target=serve, daemon=True)
+    server.start()
+    r = test_connection(client, "vsphere", address=f"127.0.0.1:{listener.getsockname()[1]}",
+                        user="u", password=TOKEN, verify="off")
+    assert says in r.json()["message"], r.text
+    ended = time.monotonic() + 3
+    while any(t.name == "patchbay-source-check" for t in threading.enumerate()):
+        assert time.monotonic() < ended, "the test's thread is still running"
+        time.sleep(0.02)
+    stop.set()
+    server.join(5)
+    listener.close()
+
+
+def certificate(folder):
+    """A self-signed certificate for 127.0.0.1, and its key."""
+    import datetime
+    import ipaddress
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization as ser
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    cert, key = Path(folder) / "cert.pem", Path(folder) / "cert-key.pem"
+    if not cert.exists():
+        k, now = ec.generate_private_key(ec.SECP256R1()), datetime.datetime.now(datetime.UTC)
+        name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "stub")])
+        c = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+             .public_key(k.public_key()).serial_number(1)
+             .not_valid_before(now - datetime.timedelta(1)).not_valid_after(now + datetime.timedelta(1))
+             .add_extension(x509.BasicConstraints(True, None), True)
+             .add_extension(x509.KeyUsage(True, False, False, False, False, True, True, False, False), True)
+             .add_extension(x509.SubjectKeyIdentifier.from_public_key(k.public_key()), False)
+             .add_extension(x509.SubjectAlternativeName([x509.IPAddress(
+                 ipaddress.ip_address("127.0.0.1"))]), False).sign(k, hashes.SHA256()))
+        cert.write_bytes(c.public_bytes(ser.Encoding.PEM))
+        key.write_bytes(k.private_bytes(ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.NoEncryption()))
+    return cert, key
+
+
+def tls(db_path):
+    import ssl
+
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(*certificate(Path(db_path).parent))
+    return context
+
+
+def test_a_ca_file_is_what_the_server_is_checked_against(opened, client, stub):
+    stub.server.socket = tls(opened).wrap_socket(stub.server.socket, server_side=True)
+    start(opened)
+    stub.body, cert = {"devices": []}, certificate(Path(opened).parent)[0]
+    cert.write_text("# our CA, für alle\n" + cert.read_text(), encoding="utf-8")
+    address = stub.url.replace("http:", "https:")
+
+    def message(**inputs):
+        return test_connection(client, "librenms", address=address, token=TOKEN, **inputs
+                               ).json()["message"]
+    assert "doesn't trust the server's certificate" in message(verify="on")
+    assert not stub.seen
+    assert "Connected" in message(verify="file", ca_file=str(cert))
+    assert "Connected" in message(verify="off")
+
+
 @pytest.mark.parametrize("name, address, says", [
     ("librenms", "http://127.0.0.1:9", "can't connect"),
     ("vsphere", "127.0.0.1:9", "can't connect"),
@@ -871,10 +1242,22 @@ def test_a_server_that_isnt_there(opened, client, stub, name, address, says):
 def test_a_ca_file_that_cant_be_used_says_only_that(opened, client, tmp_path):
     start(opened)
     (tmp_path / "x").write_text("not a certificate")
-    answers = {test_connection(client, "librenms", address="https://127.0.0.1:9", token=TOKEN,
-                               verify="file", ca_file=str(f)).json()["message"]
-               for f in (tmp_path / "x", tmp_path / "absent", tmp_path)}
+    os.mkfifo(tmp_path / "fifo")            # opening it would wait for a writer
+    with open(tmp_path / "big", "wb") as f:
+        f.truncate(sources.CA_MAX * 1000)
+    files = [tmp_path / n for n in ("x", "absent", "fifo", "big", "")] + ["/dev/zero", "/dev/tty"]
+    answers, polls = set(), set()
+    for f in files:
+        inputs = dict(address="https://127.0.0.1:9", token=TOKEN, verify="file", ca_file=str(f))
+        answers.add(test_connection(client, "librenms", **inputs).json()["message"])
+        assert post(client, "librenms", **inputs).status_code == 200
+        polls.add(client.post("/ops/poll?source=librenms").json()["lines"][0])
+        assert client.post("/ops/rediscover").status_code == 502
+        assert client.get("/graph?device=x&iface=y").status_code == 502
     assert answers == {"patchbay can't use that CA file."}     # no telling which files exist
+    assert polls == {"[fail] librenms: patchbay can't use the CA file of this source"}
+    post(client, "oxidized", address="https://127.0.0.1:9", verify="file", ca_file=str(files[2]))
+    assert "can't use the CA file" in html.unescape(client.get("/configs").text)
 
 
 # --- each source's own certificate check ------------------------------------------------
