@@ -404,7 +404,7 @@ def _decode_jwt_claims(token: str) -> dict:
 # The back-channel (token and userinfo) uses PATCHBAY_TLS_VERIFY like every
 # other outbound call; with it off, the provider's answers are unchecked
 OIDC_TLS_WARNING = (
-    "PATCHBAY_AUTH=oidc with PATCHBAY_TLS_VERIFY=0: sign-in trusts the "
+    "PATCHBAY_AUTH=oidc with PATCHBAY_TLS_VERIFY off: sign-in trusts the "
     "identity provider's answers without checking its certificate. Set "
     "PATCHBAY_TLS_VERIFY to 1 or to a CA bundle path.")
 
