@@ -795,17 +795,29 @@ def lease_heartbeat(path: str, owner: str, *,
 
     def beat() -> None:
         conn = sqlite3.connect(path)
+        renewed, warned = time.monotonic(), False
         try:
             wait = every
             while not stop.wait(wait):
                 try:
                     answer = claim_poll_lease(conn, owner)
                 except sqlite3.Error as e:
-                    log.warning("poll lease renewal failed: %s", e)
+                    if not warned:
+                        log.warning("poll lease renewal failed: %s", e)
+                        warned = True
                     answer = LEASE_BUSY
+                if answer == LEASE_BUSY:
+                    # one line per streak, once a whole beat has gone unrenewed
+                    if not warned and time.monotonic() - renewed > 2 * every:
+                        log.warning("poll lease not renewed for %.0fs: "
+                                    "the database is busy",
+                                    time.monotonic() - renewed)
+                        warned = True
+                    wait = min(retry, every)
+                    continue
                 if answer == LEASE_HELD:
                     log.warning("poll lease lost: another poll holds it now")
-                wait = min(retry, every) if answer == LEASE_BUSY else every
+                renewed, warned, wait = time.monotonic(), False, every
         finally:
             conn.close()
 
