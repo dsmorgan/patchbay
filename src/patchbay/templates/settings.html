@@ -36,7 +36,7 @@
        else entry(scope, name ~ ".device", "Device", "devices", own=own_name) }}
     {{ entry(scope, name ~ ".port", "Port", "ports") }}
   {% elif kind in ("Device", "OtherName") %}
-    {{ entry(scope, name, "Name", "names", quiet=kind == "OtherName") }}
+    {{ entry(scope, name, "Name", "names", own=own_name, quiet=kind == "OtherName") }}
   {% elif kind == "Network" %}{{ entry(scope, name, "VLAN or name", "networks") }}
   {% elif kind == "Vlans" %}{{ entry(scope, name, "Numbers", "vlans") }}
   {% elif kind == "Capacity" %}
@@ -58,14 +58,14 @@
 {% macro value_inputs(v) %}
 {% set label = v.single.title %}
 {% if v.kind == "flag" %}
-  <label class="check"><input type="checkbox" data-f="value" {{ "checked" if v.inputs[""] }}> On</label>
+  <label class="check"><input type="checkbox" data-f="value" aria-describedby="e-{{ v.name }}-" {{ "checked" if v.inputs[""] }}> On</label>
 {% elif v.kind == "clock" %}
-  <input type="time" data-f="value" value="{{ v.inputs[''] }}" aria-labelledby="l-{{ v.name }}">
+  <input type="time" data-f="value" value="{{ v.inputs[''] }}" aria-labelledby="l-{{ v.name }}" aria-describedby="e-{{ v.name }}-">
 {% elif v.kind == "keep" %}
   <div class="keep">
     <div class="tiers">
     {% for tier, word in (("daily", "days"), ("weekly", "weeks"), ("monthly", "months"), ("yearly", "years")) %}
-      <label><input data-f="value.{{ tier }}" inputmode="numeric" autocomplete="off" value="{{ v.inputs[tier] }}"> {{ word }}</label>
+      <label><input data-f="value.{{ tier }}" aria-describedby="e-{{ v.name }}-{{ tier }}" inputmode="numeric" autocomplete="off" value="{{ v.inputs[tier] }}"> {{ word }}</label>
     {% endfor %}
       <label class="check"><input type="checkbox" data-f="value.first" {{ "checked" if v.inputs["first"] }}> the first one ever</label>
     </div>
@@ -73,7 +73,7 @@
   </div>
 {% else %}
   <input class="num" data-f="value" inputmode="decimal" autocomplete="off" value="{{ v.inputs[''] }}"
-         placeholder="{{ v.single.default }}" aria-labelledby="l-{{ v.name }}"> {{ v.single.unit }}
+         placeholder="{{ v.single.default }}" aria-labelledby="l-{{ v.name }}" aria-describedby="e-{{ v.name }}-"> {{ v.single.unit }}
 {% endif %}
 {% endmacro %}
 
@@ -215,7 +215,7 @@ source's address and password, and sign-in, stay in your env file.</p>
         <button type="button" class="lk" data-do="undo">Cancel</button></span>
       {% if v.set %}<button type="button" class="lk when-clean" data-do="default">Use the default{% if v.kind != "keep" %} ({{ v.default }}){% endif %}</button>{% endif %}
       <span class="said" role="status"></span></div>
-    {% for part in v.single.input.parts %}<span class="err" data-err="{{ 'value.' ~ part if part else 'value' }}"></span>{% endfor %}
+    {% for part in v.single.input.parts %}<span class="err" id="e-{{ v.name }}-{{ part }}" data-err="{{ 'value.' ~ part if part else 'value' }}"></span>{% endfor %}
     <p class="msg" role="alert"></p>
     <p class="hint">{{ v.single.help }}</p>
     </fieldset>
@@ -326,6 +326,7 @@ source's address and password, and sign-in, stay in your env file.</p>
   .note-box p { color: var(--muted); margin: 0.3rem 0; max-width: 74ch; }
   .note-box ul { margin: 0.3rem 0; padding-left: 1.1rem; }
   .note-box li { margin: 0.2rem 0; overflow-wrap: anywhere; }
+  .settings [inert] { opacity: 0.6; }
   /* entries */
   .rows td { vertical-align: top; overflow-wrap: anywhere; }
   .rows .port { color: var(--ink2); }
@@ -441,19 +442,20 @@ source's address and password, and sign-in, stay in your env file.</p>
   // --- talking to the server ---
   // Resolves to {ok, ...} or to what went wrong, never throws: the typed text
   // stays on the page whatever happened.
+  const LOST = "patchbay didn't answer, so this might not be saved. Try again: patchbay tells you if it was.";
   async function post(url, body) {
     let r;
     try {
       r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"},
                             body: JSON.stringify(body)});
-    } catch (e) { return {message: "Nothing was saved: patchbay didn't answer. Try again."}; }
+    } catch (e) { return {message: LOST}; }
     if (r.status === 401) return {message:
       "Nothing was saved: your session ended. Sign in again in another tab, and then save."};
     try {
       const answer = await r.json();
       if (r.ok) return answer;
       return typeof answer.detail === "string" ? {message: answer.detail} : answer.detail;
-    } catch (e) { return {message: `Nothing was saved: patchbay answered ${r.status}.`}; }
+    } catch (e) { return {message: LOST}; }       // not patchbay's answer: a proxy's
   }
   const asked = new Map();
   function lookup(name) {
@@ -466,9 +468,11 @@ source's address and password, and sign-in, stay in your env file.</p>
 
   // --- forms ---
   const inputs = form => $$("[data-f]", form);
-  const changed = i => i.type === "checkbox" ? i.checked !== i.defaultChecked
+  // a time with a part missing reads as empty, which would mean "no time"
+  const partial = i => !!i.validity?.badInput;
+  const changed = i => partial(i) || (i.type === "checkbox" ? i.checked !== i.defaultChecked
     : i.tagName === "SELECT" ? ![...i.options].find(o => o.selected).defaultSelected
-    : i.value !== i.defaultValue;
+    : i.value !== i.defaultValue);
   const dirty = form => inputs(form).some(changed);
   const typed = form => Object.fromEntries(inputs(form).map(
     i => [i.dataset.f, i.type === "checkbox" ? (i.checked ? "on" : "") : i.value]));
@@ -502,26 +506,37 @@ source's address and password, and sign-in, stay in your env file.</p>
       $(".go", form).textContent = p.now || !entry ? "Replace it" : "Add it";
     }
     $(".msg", form).textContent = text;
-    first?.focus();
+    // whoever went on to another field stays there
+    if (p && idle()) (first ?? $(".go", form)).focus();
+    if (p && idle()) inputs(form)[0].focus();
   }
+  const idle = () => !document.activeElement || document.activeElement === document.body;
+  // What is being saved can't be edited, canceled, or saved again meanwhile: a
+  // save can wait for a poll. After a success, the caller ends that.
   async function send(form, url, body) {
-    const go = $(".go", form);
-    if (go.disabled) return null;
+    if (form.inert) return null;
     problem(form, null);
-    go.disabled = true;
+    form.inert = true;
     const r = await post(url, body);
-    go.disabled = false;
     if (r.ok) return r;
+    form.inert = false;
     problem(form, r);
     return null;
+  }
+  async function hold(region, work) {
+    region.inert = true;
+    try { return await work(); } finally { region.inert = false; }
   }
 
   // --- fresh regions ---
   // After a change, draw what is stored now. A region with an edit in it
   // stays as it is, and its save is refused if what it edits has changed.
-  const busy = at => !!$("form.ed", at) || $$("form.val", at).some(dirty)
+  const busy = at => !!$("form.ed", at) || $$("form.val", at).some(f => f.inert || dirty(f))
     || $$(".import", at).some(changed);
-  async function refresh(...force) {
+  // One at a time, so an older answer never replaces a newer one.
+  let drawn = Promise.resolve();
+  const refresh = (...force) => drawn = drawn.then(() => draw(force));
+  async function draw(force) {
     let page;
     try {
       const r = await fetch(location.pathname, {cache: "no-store"});
@@ -564,6 +579,7 @@ source's address and password, and sign-in, stay in your env file.</p>
   // One editor at a time in a list. An untouched one gives way.
   function free(section) {
     const form = $("form.ed", section);
+    if (form?.inert) return false;
     if (form && dirty(form)) {
       say(section, "First save or cancel the entry you're editing.", true);
       inputs(form)[0].focus();
@@ -599,46 +615,60 @@ source's address and password, and sign-in, stay in your env file.</p>
     close(form);
     await refresh();
     say(section, "Saved. It applies from the next poll.");
-    const row = document.getElementById(`row-${r.id}`);
-    if (!row) { $("[data-do=add]", section).focus(); return; }
+    const row = document.getElementById(`row-${r.id}`), stay = !idle();
+    if (!row) { if (!stay) $("[data-do=add]", section).focus(); return; }
     row.hidden = false;
     row.classList.remove("over");
     row.classList.add("fresh");
     setTimeout(() => row.classList.remove("fresh"), 2500);
+    if (stay) return;
     $("[data-do=edit]", row).focus({preventScroll: true});
     row.scrollIntoView({block: "nearest"});
   }
   async function remove(section, row) {
     if (!free(section) || !confirm(`Delete this entry?\n\n${row.dataset.text}`)) return;
-    const r = await post("/settings/entry/delete",
-                         {setting: section.dataset.setting, id: row.dataset.id});
-    await refresh();
+    const r = await hold(row.closest("[data-live]"), async () => {
+      const answer = await post("/settings/entry/delete",
+                                {setting: section.dataset.setting, id: row.dataset.id});
+      await refresh();
+      return answer;
+    });
     say(section, r.ok ? "Deleted. It applies from the next poll."
       : r.stale ? `${r.message} Nothing was deleted, and the list is now up to date.` : r.message, !r.ok);
-    $("[data-do=add]", section).focus();
+    if (idle()) $("[data-do=add]", section).focus();
   }
   async function move(section, row, way) {
     if (!free(section)) return;
     if ($("[data-find]", section)?.value) { say(section, "To change the order, clear the filter.", true); return; }
     const other = way === "up" ? row.previousElementSibling : row.nextElementSibling;
     const [first, second] = way === "up" ? [other, row] : [row, other];
-    const r = await post("/settings/entry/swap", {setting: section.dataset.setting,
-      first: first.dataset.id, second: second.dataset.id});
-    await refresh();
+    const r = await hold(row.closest("[data-live]"), async () => {
+      const answer = await post("/settings/entry/swap", {setting: section.dataset.setting,
+        first: first.dataset.id, second: second.dataset.id});
+      await refresh();
+      return answer;
+    });
     say(section, r.ok ? "Moved. The new order applies from the next poll." : r.message, !r.ok);
     // stay on the entry, so the same key moves it again
     const now = document.getElementById(row.id);
-    if (now) ($(`[data-do=${way}]:not(:disabled)`, now) ?? $(".mv:not(:disabled)", now))?.focus();
+    if (now && idle()) ($(`[data-do=${way}]:not(:disabled)`, now) ?? $(".mv:not(:disabled)", now))?.focus();
   }
 
   // --- settings with one value ---
   async function saveValue(form, values) {
-    const name = form.dataset.setting;
+    const name = form.dataset.setting, gap = inputs(form).find(partial);
+    if (gap && values) {
+      problem(form, {message: "Nothing was saved. Fix what's marked, and save again.",
+        errors: {[gap.dataset.f]: "Enter the whole time, such as 03:30. To have none, clear every part."}});
+      gap.focus();
+      return;
+    }
     if (!await send(form, "/settings/value", {setting: name, id: form.dataset.id, inputs: values})) return;
     await refresh(`live-${name}`);
+    form.inert = false;         // still there if the fresh page didn't come
     const now = $(`form.val[data-setting="${name}"]`);
     say(now, "Saved. It applies from the next poll.");
-    inputs(now)[0].focus();
+    if (idle()) inputs(now)[0].focus();
   }
 
   // --- names patchbay knows: the combobox, and what it says about a name ---
@@ -767,6 +797,10 @@ source's address and password, and sign-in, stay in your env file.</p>
     const val = t.closest("form.val");
     if (val) { val.classList.toggle("dirty", dirty(val)); say(val, ""); }
   });
+  // half a time raises no input event
+  document.addEventListener("keyup", e => {
+    if (e.target.matches("[type=time]")) e.target.form.classList.toggle("dirty", dirty(e.target.form));
+  });
   document.addEventListener("focusout", e => {
     if (e.target.matches("[data-list]")) { if (openFor === e.target) hide(); check(e.target); }
   });
@@ -799,7 +833,7 @@ source's address and password, and sign-in, stay in your env file.</p>
     const t = e.target;
     if (t.matches("input[data-list]") && openFor !== t) { show(t, true); return; }
     const b = t.closest("button[data-do]");
-    if (!b) return;
+    if (!b || b.closest("[inert]")) return;
     const section = b.closest(".set"), row = b.closest(".row"), form = b.closest("form");
     switch (b.dataset.do) {
       case "add": edit(section, null); break;
@@ -823,15 +857,19 @@ source's address and password, and sign-in, stay in your env file.</p>
         break;
       case "default": saveValue(form, null); break;
       case "dismiss": {
-        const r = await post("/settings/dismiss", {line: b.dataset.line});
+        const r = await hold(b.closest("[data-live]"), () => post("/settings/dismiss", {line: b.dataset.line}));
         if (r.ok) refresh(); else alert(r.message);
         break;
       }
       case "import": {
         const picks = $$(".import:checked").map(i => i.value), msg = $(".msg", b.parentElement);
         if (!picks.length) { msg.textContent = "Select at least one entry to import."; break; }
-        const r = await post("/settings/import", {picks});
-        if (r.ok) refresh("live-file"); else msg.textContent = r.message;
+        const r = await hold(b.closest("[data-live]"), async () => {
+          const answer = await post("/settings/import", {picks});
+          if (answer.ok) await refresh("live-file");
+          return answer;
+        });
+        if (!r.ok) msg.textContent = r.message;
       }
     }
   });
