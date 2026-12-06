@@ -250,6 +250,18 @@ def _prev_poll_times(conn: sqlite3.Connection) -> dict:
     return prev if isinstance(prev, dict) else {}
 
 
+def _empty_envelope(r: httpx.Response) -> bool:
+    """Whether a 404 is LibreNMS's own empty answer: its api_error()
+    envelope, a JSON object whose "status" is "error". A listing with no
+    rows (resources/links, vlans, fdb; a device's ports) answers this way.
+    A reverse proxy's or web server's 404 page doesn't carry it."""
+    try:
+        body = r.json()
+    except ValueError:
+        return False
+    return isinstance(body, dict) and body.get("status") == "error"
+
+
 def _speed(raw: int | None) -> int | None:
     return WRAPPED_SPEED.get(raw, raw) if raw is not None else None
 
@@ -276,13 +288,35 @@ class LibreNmsCollector:
         poll time per mode, so #86 reads it with and without discards."""
         return "discards on" if settings.librenms_discards else "discards off"
 
-    def _get(self, client: httpx.Client, settings: Settings, path: str) -> Any:
+    def _get(self, client: httpx.Client, settings: Settings, path: str,
+             *, empty_404: bool = True) -> Any:
+        """One API answer's JSON, or {} for LibreNMS's own empty answer: it
+        reports an empty listing (no links, no ports on a ping-only device)
+        as a 404 carrying its error envelope. A 404 without the envelope (a
+        reverse proxy's page, a wrong URL) raises, so it can't read as an
+        empty network (#207). `empty_404=False` raises on any 404, for a
+        listing LibreNMS never answers that way."""
         url = f"{settings.librenms_url.rstrip('/')}/api/v0/{path.lstrip('/')}"
         r = client.get(url, headers={"X-Auth-Token": settings.librenms_token})
-        if r.status_code == 404:  # e.g. ports on a ping-only device
+        if r.status_code == 404 and empty_404 and _empty_envelope(r):
             return {}
         r.raise_for_status()
         return r.json()
+
+    def _list(self, client: httpx.Client, settings: Settings, path: str,
+              key: str, *, empty_404: bool = True) -> list[dict]:
+        """The rows under `key` in a listing's answer. An answer with no list
+        there (an API shape change, a 200 error envelope) raises ValueError,
+        so a replace-all refresh never runs on it (#207); a row that isn't
+        an object is dropped."""
+        body = self._get(client, settings, path, empty_404=empty_404)
+        if body == {}:
+            return []
+        rows = body.get(key) if isinstance(body, dict) else None
+        if not isinstance(rows, list):
+            raise ValueError(f"{path.split('?', 1)[0]}: the answer has no "
+                             f"{key!r} list")
+        return [row for row in rows if isinstance(row, dict)]
 
     def _ports(self, client: httpx.Client, settings: Settings,
                device_id: int, with_poll_time: bool) -> tuple[list, bool]:
@@ -293,12 +327,12 @@ class LibreNmsCollector:
         path = f"devices/{device_id}/ports?columns={PORTS_COLUMNS}"
         if with_poll_time:
             try:
-                return self._get(client, settings,
-                                 f"{path},{POLL_TIME_COLUMN}").get("ports", []), True
+                return self._list(client, settings, f"{path},{POLL_TIME_COLUMN}",
+                                  "ports"), True
             except httpx.HTTPStatusError as e:
                 if e.response.status_code not in (400, 422):
                     raise
-        return self._get(client, settings, path).get("ports", []), False
+        return self._list(client, settings, path, "ports"), False
 
     def _statistics(self, client: httpx.Client, settings: Settings,
                     targets: list[int]) -> tuple[dict[int, dict], int, str | None]:
@@ -330,7 +364,10 @@ class LibreNmsCollector:
         the UI out for the whole collection (#109). `conn` is read, never
         written, to pick the ports worth a statistics call."""
         with httpx.Client(verify=settings.tls_verify, timeout=30) as client:
-            devices = self._get(client, settings, "devices").get("devices", [])
+            # LibreNMS answers an empty device listing with 200 and [], so a
+            # 404 here is never an empty network: a proxy, or a wrong URL
+            devices = self._list(client, settings, "devices", "devices",
+                                 empty_404=False)
             ports = {}
             with_poll_time = True
             for d in devices:
@@ -348,9 +385,9 @@ class LibreNmsCollector:
                 "devices": devices, "ports": ports,
                 "discards": discards, "statistics_calls": calls,
                 "statistics_error": stats_error,
-                "links": self._get(client, settings, "resources/links").get("links", []),
-                "vlans": self._get(client, settings, "resources/vlans").get("vlans", []),
-                "fdb": self._get(client, settings, "resources/fdb").get("ports_fdb", []),
+                "links": self._list(client, settings, "resources/links", "links"),
+                "vlans": self._list(client, settings, "resources/vlans", "vlans"),
+                "fdb": self._list(client, settings, "resources/fdb", "ports_fdb"),
             }
 
     def collect(self, settings: Settings, conn: sqlite3.Connection) -> str:
