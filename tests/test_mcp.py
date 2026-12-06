@@ -1791,6 +1791,28 @@ def test_config_tools_read_oxidized_too(clean_env, demo_db, monkeypatch):
         == "baseline"
 
 
+def test_a_malformed_oxidized_version_leaves_counts_null_and_logs(
+        clean_env, demo_db, monkeypatch, caplog):
+    """#203: the line-count pass tolerates any bad Oxidized answer, as
+    ox_problem does, but says so in the debug log."""
+    import httpx
+    clean_env.setenv("OXIDIZED_URL", "https://oxidized.example.net")
+
+    def handler(request):
+        if request.url.path == "/node/version/view.json":
+            return httpx.Response(200, json={"not": "a list of lines"})
+        return _ox_handler(request)
+
+    _ox_mock(monkeypatch, handler)
+    with caplog.at_level(logging.DEBUG, logger="patchbay.mcp_server"):
+        out = mcp_server.config_changes()
+    counted = [c for c in out.changes if c.source == "oxidized" and c.previous]
+    assert counted and all(c.lines_added is None for c in counted)
+    assert out.oxidized == "ok"
+    assert any("line counts stopped" in r.getMessage() and r.exc_info
+               for r in caplog.records)
+
+
 def test_no_config_tool_returns_a_seeded_secret(clean_env, demo_db, monkeypatch):
     clean_env.setenv("PATCHBAY_MCP_TOKEN", TOKEN)
     clean_env.setenv("PATCHBAY_MCP_CONFIG_DIFFS", "on")

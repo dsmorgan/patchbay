@@ -13,6 +13,7 @@ can return a secret, a setting's value, or a raw payload.
 from __future__ import annotations
 
 import contextlib
+import logging
 import sqlite3
 import time
 from collections.abc import AsyncIterator
@@ -32,6 +33,8 @@ from . import find as find_mod
 from . import routed as routed_mod
 from .config import load_settings
 from .find import iso_utc
+
+log = logging.getLogger(__name__)
 
 INSTRUCTIONS = (
     "patchbay models a homelab network from its switches, firewall, "
@@ -1370,8 +1373,13 @@ def config_changes(
                 for e in ox_shown:
                     old, new = text(e, e["index"] + 1), text(e, e["index"])
                     counts[id(e)] = _count(config_view.diff_lines(old, new, "", ""))
+        except _OutOfTime:
+            pass   # out of time: the rest keep null counts
         except Exception:
-            pass   # out of time or out of reach: the rest keep null counts
+            # out of reach, or a payload Oxidized got wrong: the rest keep
+            # null counts, as ox_problem tolerates any malformed answer.
+            # Logged, so a bug here isn't silent too
+            log.debug("config_changes: Oxidized line counts stopped", exc_info=True)
 
     return ConfigChanges(
         since=iso_utc(since), device=device,
