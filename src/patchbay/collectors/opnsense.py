@@ -17,7 +17,7 @@ import httpx
 from ..config import CONFIG_KEEP_DEFAULT, Settings
 from .. import db
 from ..redact import redact_xml
-from . import register
+from . import listing, register
 
 # --- firewall config history (#23) ------------------------------------------
 # config.xml is pulled over the same API key as everything else (grant the
@@ -298,15 +298,16 @@ class OpnsenseCollector:
             conn.execute("UPDATE devices SET os = NULL WHERE id = ? "
                          "AND os LIKE 'opnsense %'", (dev_id,))
 
-        ifaces = take("ifaces")
+        ifaces = listing(take("ifaces"), "interfaces/overview/export", notes)
         vlan_rows: list[tuple] = []
         n_ifaces = 0
-        # truthiness, not `is not None`: a 200 with an empty body must
-        # not run the delete-then-insert or the tunnel purge below —
-        # same empty-response stance as the librenms/unifi fdb paths
+        # a non-empty list, not `is not None`: a 200 with an empty body,
+        # or one that isn't a list, must not run the delete-then-insert or
+        # the tunnel purge below — same empty-response stance as the
+        # librenms/unifi fdb paths
         if ifaces:
             db.save_raw(conn, source=NAME, endpoint="interfaces/overview/export", payload=ifaces)
-            for i in ifaces if isinstance(ifaces, list) else []:
+            for i in ifaces:
                 name = i.get("device") or i.get("identifier")
                 if not name:
                     continue
@@ -474,13 +475,13 @@ class OpnsenseCollector:
         # delegated IPv6 prefix (or any downstream network) is routed via
         # a next-hop the firewall doesn't have an address in, so without
         # this it looks isolated. Needs "Diagnostics: Routing tables".
-        routes = take("routes")
+        routes = listing(take("routes"), "diagnostics/interface/get_routes", notes)
         n_routes = 0
         if routes:
             db.save_raw(conn, source=NAME, endpoint="routes", payload=routes)
             fw_name = short_name
             conn.execute("DELETE FROM routes WHERE source = ?", (NAME,))
-            for rt in routes if isinstance(routes, list) else []:
+            for rt in routes:
                 dest, proto = rt.get("destination"), rt.get("proto")
                 if not dest or not proto:
                     continue

@@ -14,7 +14,7 @@ import httpx
 
 from ..config import Settings
 from .. import db
-from . import register
+from . import listing, register
 
 NAME = "pfsense"
 
@@ -106,6 +106,10 @@ class PfsenseCollector:
             ovpn = get("api/v2/status/openvpn", optional=True)
             ipsec = get("api/v2/status/ipsec", optional=True)
             dhcp_servers = get("api/v2/services/dhcp_servers") or []
+        # the two listings a replace-all refresh below trusts: a truthy
+        # answer that isn't a list must not reach those deletes (#207)
+        iface_cfg = listing(iface_cfg, "api/v2/interfaces", notes)
+        gw_status = listing(gw_status, "api/v2/status/gateways", notes)
 
         # the write phase: no network I/O from here on
         from ..normalize import host_device_name
@@ -148,7 +152,7 @@ class PfsenseCollector:
         vlan_rows: list[tuple] = []
 
         n_ifaces = 0
-        for iface in (iface_cfg if isinstance(iface_cfg, list) else []):
+        for iface in iface_cfg:
             iface_id = iface.get("if") or iface.get("id")
             if not iface_id:
                 continue
@@ -243,7 +247,7 @@ class PfsenseCollector:
         # signal; OpenVPN/IPsec have real status endpoints below, so
         # their gateways are just skipped (no duplicate tunnel rows).
         wg_rows: list[dict] = []
-        for gw in (gw_status if isinstance(gw_status, list) else []):
+        for gw in gw_status:
             gw_name = gw.get("name")
             if not gw_name:
                 continue

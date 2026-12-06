@@ -44,9 +44,12 @@ class Collector(Protocol):
 2. **Prune what your source stops reporting**, but never on an empty or failed
    response. An upsert-only store rots: no row lies, rows just never leave.
    Copy the pattern from the vsphere collector's VM retirement — prune only
-   after a successful, non-empty listing, scoped to your source. Link evidence
-   also ages out on its own (a 2-hour TTL in the normalizer), but same-poll
-   pruning is more precise.
+   after a successful, non-empty listing, scoped to your source. A listing
+   is non-empty only when it is a list with rows: a truthy answer of another
+   shape, such as a 200 error envelope, must not prune.
+   `patchbay.collectors.listing()` returns the list, or `[]` and a note for
+   your summary. Link evidence also ages out on its own (a 2-hour TTL in the
+   normalizer), but same-poll pruning is more precise.
 3. **Retract what a better source supersedes.** Rule 2 covers your source
    changing its mind. This rule covers a row that was right when you wrote it
    and became wrong once another collector arrived — for example, generic

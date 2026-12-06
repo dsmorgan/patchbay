@@ -4095,3 +4095,59 @@ def test_librenms_malformed_listing_fails_the_poll(conn, clean_env, monkeypatch,
     assert [r[0] for r in conn.execute("SELECT mac FROM fdb")] == ["02:00:00:00:00:01"]
 
 
+# --- firewall collectors: a listing that isn't a list prunes nothing (#207) ---
+
+class _OnsClientShapes(_OnsClient):
+    """_OnsClient whose interfaces export and routes answer `shape`."""
+    shape: object = {"rows": []}
+
+    def get(self, url, **kw):
+        r = super().get(url, **kw)
+        if "overview" in url or "get_routes" in url:
+            body = type(self).shape
+            r.json = lambda: body
+        return r
+
+
+@pytest.mark.parametrize("shape", [{"rows": [{"device": "igc0"}]}, "error"])
+def test_opnsense_non_list_answer_keeps_routes_and_port_vlans(conn, clean_env,
+                                                              monkeypatch, shape):
+    from patchbay.collectors.opnsense import OpnsenseCollector
+    monkeypatch.setattr(httpx, "Client", _OnsClient)
+    OpnsenseCollector().collect(_ons_settings(clean_env), conn)
+    assert conn.execute("SELECT COUNT(*) FROM routes").fetchone()[0] == 2
+    assert conn.execute("SELECT COUNT(*) FROM port_vlans").fetchone()[0] == 1
+    monkeypatch.setattr(_OnsClientShapes, "shape", shape)
+    monkeypatch.setattr(httpx, "Client", _OnsClientShapes)
+    summary = OpnsenseCollector().collect(_ons_settings(clean_env), conn)
+    assert conn.execute("SELECT COUNT(*) FROM routes").fetchone()[0] == 2
+    assert conn.execute("SELECT COUNT(*) FROM port_vlans").fetchone()[0] == 1
+    assert "not a list" in summary
+
+
+@pytest.mark.parametrize("shape", [{"items": []}, "error"])
+def test_pfsense_non_list_answer_keeps_gateways_and_port_vlans(conn, clean_env,
+                                                               monkeypatch, shape):
+    from patchbay.collectors.pfsense import PfsenseCollector
+    monkeypatch.setattr(httpx, "Client", PfClient)
+    s = _pf_settings(clean_env)
+    PfsenseCollector().collect(s, conn)
+    pdb.save_tunnels(conn, device="fw2", source="pfsense", type_="wireguard",
+                     rows=[{"name": "wg0", "status": "up"}])
+
+    real_get = PfClient.get
+
+    def get(self, url, **kw):
+        if url.endswith("/interfaces") and "status" not in url \
+                or url.endswith("status/gateways"):
+            return PfResponse(shape)
+        return real_get(self, url, **kw)
+    monkeypatch.setattr(PfClient, "get", get)
+    summary = PfsenseCollector().collect(s, conn)
+    assert conn.execute("SELECT COUNT(*) FROM gateways WHERE source='pfsense'"
+                        ).fetchone()[0] == 2
+    assert conn.execute("SELECT COUNT(*) FROM port_vlans WHERE device='fw2'"
+                        ).fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM tunnels WHERE type='wireguard'"
+                        ).fetchone()[0] == 1
+    assert "not a list" in summary

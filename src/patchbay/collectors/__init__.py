@@ -91,3 +91,18 @@ def poll_mode(collector: Collector, settings: Settings) -> str | None:
     except Exception:
         return None
     return mode[:40] if isinstance(mode, str) and mode else None
+
+
+def listing(body: object, what: str, notes: list[str]) -> list:
+    """`body` when it is a list, else []: the guard a replace-all refresh
+    needs before it deletes this source's rows (#207). A truthy answer of
+    another shape (an API shape change, a 200 error envelope) would pass a
+    plain truthiness check, delete, then add nothing back. It adds a note
+    to `notes` instead, so the summary says the rows were kept. None and
+    other empty answers return [] with no note: the caller has reported a
+    refused or empty answer already."""
+    if isinstance(body, list):
+        return body
+    if body:
+        notes.append(f"{what}: not a list, kept the last good rows")
+    return []
