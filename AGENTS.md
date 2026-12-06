@@ -188,7 +188,8 @@ positions); the MCP tools and `/healthz` open the database read-only.
   keys); tunnel interfaces (`wg*`, `ovpn*`, `ipsec*`, `tun_wg*`) stay out of
   the port model. Each type refreshes-by-replace only when its endpoint
   answered — `None` (403/404, missing plugin) keeps the last good rows, and
-  so does an answer that isn't a list (`collectors.type_listing`, #220);
+  so does an answer without a list of rows (`collectors.type_listing`,
+  #220);
   answered-empty is truth and prunes. WireGuard status derives from handshake
   age (fresh / idle / down). On the routed view a subnet reachable through a
   tunnel rails off the tunnel node; that reachability *is* its participation.
