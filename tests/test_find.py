@@ -256,6 +256,40 @@ def test_staleness_is_unknown_without_a_recorded_poll_start(model):
     assert [e["stale"] for e in r["endpoints"]] == [None]
 
 
+def test_a_carried_forward_poll_start_judges_nothing(model):
+    # #203: with no per-source start to judge by, the fallback is the last
+    # complete poll's start. While one collector keeps failing, every poll
+    # since is partial and that start stays days old: a row seen after it
+    # may have gone missing in any poll since, so the flag says nothing
+    from patchbay import db
+    conn, settings = model
+    # a database from before #183: no source's own start on record
+    conn.execute("DELETE FROM app_state WHERE key IN (?, ?)",
+                 (db.SOURCE_SUCCESS, db.CONFIGURED_SOURCES))
+    conn.execute("DELETE FROM raw_payloads")
+    _poll_started(conn, db.now() - 3 * 86400)
+    conn.execute("UPDATE endpoints SET last_seen = ? WHERE mac = ?",
+                 (db.now() - 2 * 86400, CLIENT_MAC))
+    assert [e["stale"] for e in find.find(conn, settings, CLIENT_MAC)["endpoints"]] \
+        == [False]
+    db.save_last_poll(conn, ["[fail] unifi: timed out"])      # a failed poll
+    assert db.last_poll_started(conn) == pytest.approx(db.now() - 3 * 86400, abs=5)
+    assert not db.last_poll_was_complete(conn)
+    assert [e["stale"] for e in find.find(conn, settings, CLIENT_MAC)["endpoints"]] \
+        == [None]
+    # a row older than that start is stale still: that poll looked
+    conn.execute("UPDATE endpoints SET last_seen = ? WHERE mac = ?",
+                 (db.now() - 4 * 86400, CLIENT_MAC))
+    assert [e["stale"] for e in find.find(conn, settings, CLIENT_MAC)["endpoints"]] \
+        == [True]
+    conn.execute("UPDATE endpoints SET last_seen = ? WHERE mac = ?",
+                 (db.now() - 2 * 86400, CLIENT_MAC))
+    # the next complete poll judges again
+    _poll_started(conn, db.now() - 60)
+    assert [e["stale"] for e in find.find(conn, settings, CLIENT_MAC)["endpoints"]] \
+        == [True]
+
+
 def test_endpoint_judged_against_its_own_sources_last_success(model):
     # #183: a source's own successful collection that began after the row
     # was last written looked and did not see it; another source failing
@@ -463,7 +497,9 @@ def test_a_poll_with_a_failed_source_keeps_the_previous_start(polled_db, monkeyp
     first = _started(polled_db)
     poll(monkeypatch, {"fresh": _Writes(), "broken": _Fails()})
     assert _started(polled_db) == first
-    assert _stale(polled_db) == {FRESH_MAC: False, OLD_MAC: True}
+    # #203: older than that start is still stale; newer, nobody can say
+    # from a poll that didn't look everywhere
+    assert _stale(polled_db) == {FRESH_MAC: None, OLD_MAC: True}
 
 
 def test_no_complete_poll_means_staleness_is_unknown(polled_db, monkeypatch):

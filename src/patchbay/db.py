@@ -814,7 +814,10 @@ def save_last_poll(conn: sqlite3.Connection, lines: list[str],
     source still reports has a last_seen at or after it. Any other poll
     passes None and the previous record's start carries forward (see
     last_poll_started)."""
-    record: dict[str, Any] = {"ts": now(), "lines": lines}
+    # whether `started` is this poll's own start, or one carried forward
+    # (last_poll_was_complete)
+    record: dict[str, Any] = {"ts": now(), "lines": lines,
+                              "complete": started is not None}
     if started is None:
         started = _last_poll_field(conn, "started")
     if started is not None:
@@ -851,6 +854,20 @@ def last_poll_started(conn: sqlite3.Connection) -> float | None:
     finish time can't answer this either: a poll takes time, so rows it
     refreshed early are older than its finish."""
     return _last_poll_field(conn, "started")
+
+
+def last_poll_was_complete(conn: sqlite3.Connection) -> bool:
+    """Whether the most recent poll was itself complete, so that
+    last_poll_started is its own start. False after a partial or failed
+    poll, whose record carries an earlier start forward: that start can
+    be days old while one collector keeps failing, and a row seen after it
+    may have gone missing in any poll since. False too for a record from a
+    version that didn't say."""
+    raw = get_state(conn, "last_poll")
+    try:
+        return bool(raw) and json.loads(raw).get("complete") is True
+    except (ValueError, AttributeError):
+        return False
 
 
 # Seconds each collector's collect() took (#83), per source: the last
