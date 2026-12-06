@@ -99,6 +99,9 @@ CREATE TABLE IF NOT EXISTS endpoints (
     mac TEXT NOT NULL UNIQUE,
     ip TEXT,
     hostname TEXT,
+    -- 1 = hostname is the name IPAM lent to a row no observer named; the
+    -- phpIPAM collector refreshes these every poll (#215)
+    hostname_lent INTEGER NOT NULL DEFAULT 0,
     device TEXT,               -- switch it was learned on
     interface TEXT,            -- port it was learned on
     vlan INTEGER,
@@ -540,6 +543,20 @@ def init(conn: sqlite3.Connection) -> None:
     scols = {r[1] for r in conn.execute("PRAGMA table_info(address_sightings)")}
     if "hostname" not in scols:  # #205: drift compares the DHCP-reported name
         conn.execute("ALTER TABLE address_sightings ADD COLUMN hostname TEXT")
+    ecols = {r[1] for r in conn.execute("PRAGMA table_info(endpoints)")}
+    if "hostname_lent" not in ecols:
+        # #215: names were lent unmarked, so which ones IPAM lent is lost.
+        # Mark every name on a row IPAM documents with a name, by address
+        # or MAC: the next phpIPAM poll lends IPAM's current name to each,
+        # and an observer that reports the row's own name takes it back at
+        # its next poll (upsert_endpoint clears the mark).
+        conn.execute("ALTER TABLE endpoints ADD COLUMN "
+                     "hostname_lent INTEGER NOT NULL DEFAULT 0")
+        conn.execute(
+            "UPDATE endpoints SET hostname_lent = 1 "
+            "WHERE hostname IS NOT NULL AND EXISTS ("
+            "  SELECT 1 FROM ipam_addresses a WHERE a.hostname IS NOT NULL "
+            "  AND (a.ip = endpoints.ip OR a.mac = endpoints.mac))")
     fdbpk = {r[1]: r[5] for r in conn.execute("PRAGMA table_info(fdb)")}
     if fdbpk and "source" not in fdbpk:
         conn.execute("ALTER TABLE fdb ADD COLUMN source TEXT NOT NULL DEFAULT 'librenms'")
@@ -1164,7 +1181,13 @@ def upsert_subnet(conn: sqlite3.Connection, *, cidr: str, source: str, **fields:
 
 
 def upsert_endpoint(conn: sqlite3.Connection, *, mac: str, source: str, **fields: Any) -> None:
+    """Insert or update the endpoint row for `mac` with what `source`
+    observed. A field passed as None leaves the stored value alone. A
+    hostname passed makes the row's name the observer's: the phpIPAM
+    collector stops refreshing a name it lent there (#215)."""
     fields = {k: v for k, v in fields.items() if v is not None}
+    if "hostname" in fields:
+        fields["hostname_lent"] = 0
     cols = ["mac", "source", "last_seen", *fields]
     vals = [mac.lower(), source, now(), *fields.values()]
     updates = ", ".join(f"{c}=excluded.{c}" for c in cols if c != "mac")
