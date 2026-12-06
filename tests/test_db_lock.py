@@ -425,11 +425,11 @@ def test_a_renewal_that_meets_a_write_lock_retries_before_the_next_beat(
     real = sqlite3.connect
     monkeypatch.setattr(sqlite3, "connect", functools.partial(real, timeout=0.1))
     holder = _hold(path)                      # the poll, mid-write
-    with pdb.lease_heartbeat(path, "long", every=1.0, retry=0.1):
-        time.sleep(1.3)                       # the beat at 1.0 s meets the lock
+    with pdb.lease_heartbeat(path, "long", every=2.0, retry=0.1):
+        time.sleep(2.3)                       # the beat at 2 s meets the lock
         holder.rollback()
         holder.close()
-        time.sleep(0.5)                       # well before the next beat, at 2 s
+        time.sleep(1.0)                       # well before the next beat, at 4 s
         with pdb.connect(path) as c:
             until = pdb._lease_holder(c)["until"]
     assert until - time.time() > pdb.POLL_LEASE_TTL - 5
@@ -444,3 +444,22 @@ def test_a_renewal_that_finds_the_lease_taken_says_so(tmp_path, caplog):
         with pdb.lease_heartbeat(path, "lapsed", every=0.05):
             time.sleep(0.2)
     assert "poll lease lost" in caplog.text
+
+
+def test_a_long_busy_streak_is_logged_once(tmp_path, monkeypatch, caplog):
+    import functools
+
+    path = _db(tmp_path)
+    with pdb.connect(path) as c:
+        assert pdb.claim_poll_lease(c, "long") == pdb.LEASE_CLAIMED
+    real = sqlite3.connect
+    monkeypatch.setattr(sqlite3, "connect", functools.partial(real, timeout=0.05))
+    holder = _hold(path)
+    try:
+        with caplog.at_level("WARNING", logger="patchbay.db"):
+            with pdb.lease_heartbeat(path, "long", every=0.1, retry=0.02):
+                time.sleep(0.8)               # many busy renewals
+    finally:
+        holder.rollback()
+        holder.close()
+    assert caplog.text.count("poll lease not renewed") == 1
