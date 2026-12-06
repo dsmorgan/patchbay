@@ -928,11 +928,14 @@ def build_topology_graph(conn: sqlite3.Connection, settings) -> dict:
 
     # subtitles / badges
     subs: dict[str, str] = {}
+    # one count for every AP, not a query per AP (#208)
+    clients = {r[0]: r[1] for r in conn.execute(
+        "SELECT device, COUNT(*) FROM endpoints WHERE device IS NOT NULL "
+        "GROUP BY device")}
     for d in devs:
         n = d["name"]
         if d["role"] == "ap":
-            c = conn.execute("SELECT COUNT(*) FROM endpoints WHERE device=?", (n,)).fetchone()[0]
-            subs[n] = f"{c} clients"
+            subs[n] = f"{clients.get(n, 0)} clients"
         elif d["role"] == "hypervisor":
             up, tot = conn.execute(
                 "SELECT SUM(status='up'), COUNT(*) FROM devices WHERE parent=?", (n,)).fetchone()
