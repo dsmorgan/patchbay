@@ -11,8 +11,8 @@
 #   docker compose -f docker-compose.stack.yml up -d
 #
 # Then walk through docs/deployment.md: create the LibreNMS admin, onboard
-# your devices, generate an API token, and point data/.env at the
-# containers. patchbay's UI is on http://localhost:8113, LibreNMS on :8000.
+# your devices, generate an API token, and point patchbay at the
+# containers, in data/.env or, with sign-in on, on its Settings page. patchbay's UI is on http://localhost:8113, LibreNMS on :8000.
 #
 # Two env files, two audiences: ./.env (beside this file) is read by docker
 # compose itself and holds TZ and MYSQL_PASSWORD; ./data/.env is patchbay's
@@ -115,7 +115,7 @@ services:
       # 03:30 UTC.
       - TZ=${TZ:-UTC}
     volumes:
-      - ./data:/data                          # .env, patchbay.db, and settings.toml if you use one
+      - ./data:/data                          # .env, patchbay.db, patchbay.key, and settings.toml if you use one
     # Reports, never restarts: compose leaves an unhealthy container running.
     # /healthz answers 503 when the poller has not finished a poll in three
     # poll intervals, so `docker ps` shows (unhealthy) when polling stops.

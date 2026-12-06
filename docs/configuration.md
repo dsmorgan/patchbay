@@ -2,14 +2,18 @@
 
 patchbay's configuration lives in two places:
 
-- **The env file** holds what patchbay needs to start and to reach your tools:
-  paths, sign-in, HTTPS, the MCP token, and each data source's address and
-  credentials. It's a file of environment variables named by `PATCHBAY_ENV`
-  (default `./.env`). After you edit it, restart the web UI.
-- **The database** holds the settings that describe your network or how
-  patchbay behaves: aliases, cables, snapshot times, the poll interval, and the
-  others in [Settings](#settings). You change them on the **Settings** page, and
-  patchbay uses the change from the next poll, with no restart.
+- **The env file** holds what patchbay needs to start: paths, sign-in, HTTPS,
+  and the MCP token. It's a file of environment variables named by
+  `PATCHBAY_ENV` (default `./.env`). After you edit it, restart both services.
+- **The database** holds your [data sources](#data-sources) and the settings that
+  describe your network or how patchbay behaves: aliases, cables, snapshot times,
+  the poll interval, and the others in [Settings](#settings). You change them on
+  the **Settings** page, and patchbay uses the change from the next poll, with no
+  restart.
+
+While sign-in is off, your data sources stay in the env file instead, because
+anyone who can open patchbay could change them. See
+[Who can edit data sources](#who-can-edit-data-sources).
 
 Real values never live in this repo. Everything is optional unless its section
 says otherwise; a feature you don't configure stays off.
@@ -30,10 +34,11 @@ patchbay keeps the last 1,000 changes.
 
 Before 0.30.0, these settings were variables in the env file. The table gives each
 setting's name on the page, in [the settings file](#the-settings-file), and as a
-variable:
+variable. [Data sources](#data-sources) has the variables of each source:
 
 | On **Settings** | In the settings file | Fields of an entry | Variable before 0.30.0 |
 |---|---|---|---|
+| Data sources | `[[sources]]` | `source`, `address`, `app_id` (phpIPAM only), optional `verify_certificate` (`true`, `false`, or the path of a CA file) | See [Data sources](#data-sources) |
 | Cables | `[[cables]]` | `from`, `to` | `PATCHBAY_LINKS` |
 | Same device, different name | `[[aliases]]` | `name`, `device` | `PATCHBAY_ALIASES` |
 | Unmanaged switches | `[[unmanaged_switches]]` | `port`, optional `name` | `PATCHBAY_UNMANAGED` |
@@ -57,7 +62,8 @@ In the settings file, a port is `device:interface`, such as `core1:1/0/3`.
 the sections after them say what each setting does.
 
 The database is the only copy of these settings unless you export them, so
-[back it up](deployment.md#back-up-and-restore).
+[back it up](deployment.md#back-up-and-restore). An export never has credentials
+in it.
 
 ### The settings file
 
@@ -69,6 +75,15 @@ with the entry:
 ```toml
 poll_interval = 600
 snapshot_at = "03:30"
+
+[[sources]]
+source = "librenms"
+address = "https://librenms.example.net"
+
+[[sources]]
+source = "vsphere"
+address = "vcenter.example.net"
+verify_certificate = "/data/vmca.pem"
 
 [[aliases]]
 name = "ABC123456"
@@ -97,6 +112,11 @@ patchbay looks for `settings.toml` beside the database. To use another path,
 set `PATCHBAY_SETTINGS_FILE` in the env file. patchbay never writes to the file
 unless you export to it.
 
+The names in `source` are `librenms`, `oxidized`, `phpipam`, `unifi`, `opnsense`,
+`pfsense`, and `vsphere`. The file can't hold a credential: patchbay refuses a user
+name or password in an address. A file that doesn't mention `sources` leaves your
+data sources alone; `sources = []` removes them all.
+
 **On the first start**, patchbay fills its database from this file. For a
 setting the file doesn't contain, it uses the matching variable, such as
 `PATCHBAY_LINKS`, from the env file or the process environment. **Settings** lists
@@ -111,7 +131,9 @@ by itself:
 
 - **Settings file**, near the end of **Settings**, shows how the file differs from the settings in use.
   Select the entries to import. Removals start unselected, because removing a
-  cable's entry removes the cable from the maps.
+  cable's entry removes the cable from the maps. An import here never brings a
+  credential, so it can't change the address of a source that has one: make that
+  change under **Data sources**.
 - **Settings** and the startup log list the variables that no longer do anything.
   You can delete them from the env file.
 
@@ -119,7 +141,8 @@ by itself:
 
 `patchbay settings import` makes the settings match the whole file. That
 includes removals: patchbay removes every entry and resets every setting that
-the file doesn't contain. To see what would change first, add `--dry-run`:
+the file doesn't contain. Only data sources stay when the file doesn't mention
+them. To see what would change first, add `--dry-run`:
 
 ```sh
 patchbay settings import --dry-run
@@ -133,10 +156,32 @@ If you manage patchbay's settings from files, run the import after each change
 to the file, for example at the end of your deploy script. The command exits
 with a nonzero status and imports nothing when the file has a mistake.
 
+For each source in the file, the import takes the credential from the variables in
+[Data sources](#data-sources), from the command's environment or the env file. So a
+job that rotates a password can run it:
+
+```sh
+export LIBRENMS_TOKEN="$NEW_TOKEN"
+docker compose exec -T -e LIBRENMS_TOKEN patchbay patchbay settings import
+```
+
+- If the variables aren't set, the saved credential stays.
+- If the file changes a source's address or its certificate check, set the
+  credential's variables too, or the command imports nothing.
+- If the source's address variable, such as `LIBRENMS_URL`, is also set and names
+  another server than the file does, the import doesn't use the credential.
+- If old source lines are still in the env file, the import uses the credentials in
+  them again, even if you've since saved a newer one on **Settings**. Delete the
+  lines, unless you manage the credentials there.
+
+The command works while sign-in is off too, after the database has taken over the
+sources. Until then, it says that it ignores the sources in the file.
+
 `patchbay settings export` prints the settings in the same format, notes
 included, and `patchbay settings export PATH` writes them to a file. An export
-never contains data source addresses, credentials, or anything else from the
-env file. It does describe your network. Comments in a file don't survive an
+never contains credentials, webhook URLs, or anything from the env file. It
+does describe your network, and it has the addresses of your data sources if the
+database owns them. Comments in a file don't survive an
 import and export, but notes do.
 
 With docker compose, run the commands in the `patchbay` container, where your
@@ -158,7 +203,9 @@ To replace an exported file with a newer export, add `--force`.
 | `PATCHBAY_ENV` | `./.env` | Path to the env file to load (set in the process environment, not in the file itself) |
 | `PATCHBAY_DB` | `patchbay.db` | SQLite database path |
 | `PATCHBAY_SETTINGS_FILE` | `settings.toml` beside the DB | Path to [the settings file](#the-settings-file) |
-| `PATCHBAY_TLS_VERIFY` | `1` | Verification for *outbound* API calls: `1`, `0`, or a CA bundle path |
+| `PATCHBAY_KEY_FILE` | `patchbay.key` beside the DB | Path to [the key file](#the-key-file). Both services need the same file |
+| `PATCHBAY_TLS_VERIFY` | `1` | The default certificate check for *outbound* connections: `1`, `0`, or a CA bundle path. Each data source can have its own |
+| `PATCHBAY_OPEN_SOURCE_EDITING` | `off` | `on` lets everyone who can open patchbay edit the data sources while sign-in is off. See [Who can edit data sources](#who-can-edit-data-sources) |
 | `PATCHBAY_BUILD` | — | Build identity shown in the page header, so "is this the version I think it is?" has an answer. The Dockerfile sets it from the `GIT_SHA` build argument; set it yourself only if you package patchbay some other way |
 
 ### Poll interval
@@ -217,7 +264,8 @@ This setting lives in the env file only; `/ops` shows its value under
 
 patchbay is read-only, so authentication is a gate, not an identity system:
 no user accounts, no roles. What it protects is visibility — configs, drift,
-and topology describe your real network — plus the `/ops` action triggers.
+and topology describe your real network — plus the `/ops` action triggers and the **Settings** page. While sign-in is off,
+the [data sources](#who-can-edit-data-sources) are read-only there.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -519,9 +567,39 @@ goes with the next snapshot.
 
 ## Data sources
 
-Each collector activates when its variables are set and is skipped otherwise.
+Under **Data sources** on **Settings**, choose a source, select **Add this source**,
+and enter its address and credential. patchbay polls the sources you add, starting
+with the next poll, and none is required.
 
-| Source | Variables |
+**Test connection** tries what you typed without saving it. It signs in and makes one
+read, as a poll does, and says what went wrong within about 15 seconds.
+
+patchbay never shows a saved credential again, not even masked, and no page, log,
+export, snapshot, or MCP answer contains one. To keep it, leave its inputs empty when
+you edit the source. Enter the credential again when you:
+
+- Change the source's address in any way, or phpIPAM's app ID.
+- Change the certificate check, unless you turn it on or it was off.
+
+Otherwise, someone who can edit the sources could have patchbay send the credential to
+a server of their own. patchbay doesn't follow redirects for the same reason, so enter
+the address that the source finally answers at.
+
+### Who can edit data sources
+
+| In the env file | Data sources |
+|---|---|
+| `PATCHBAY_AUTH` is `password` or `oidc` | Anyone who signs in can edit them |
+| `PATCHBAY_AUTH` is `none` (the default) | Read-only on **Settings** |
+| `PATCHBAY_AUTH` is `none`, and `PATCHBAY_OPEN_SOURCE_EDITING` is `on` | Anyone who can open patchbay can edit them, and **Settings** says so. Use this only if you trust everyone on the network, or if a proxy in front of patchbay handles sign-in |
+
+Restart both services after you change either variable.
+
+**Until you first turn on sign-in or the override, the env file owns your sources.**
+Set them with the variables in this table. A poll uses a change to the file from its
+next run.
+
+| Source | Variables in the env file |
 |---|---|
 | LibreNMS | `LIBRENMS_URL`, `LIBRENMS_TOKEN` |
 | Oxidized | `OXIDIZED_URL` (its REST API, such as `http://host:8888`) |
@@ -529,7 +607,51 @@ Each collector activates when its variables are set and is skipped otherwise.
 | UniFi Network app | `UNIFI_URL`, `UNIFI_USER`, `UNIFI_PASS` |
 | OPNsense | `OPNSENSE_HOST`, `OPNSENSE_API_KEY`, `OPNSENSE_API_SECRET` — see [OPNsense privileges](#opnsense-api-user-privileges) |
 | pfSense | `PFSENSE_HOST`, `PFSENSE_API_KEY` — requires the [pfSense REST API package](#pfsense-rest-api-package) |
-| vSphere | `VSPHERE_HOST`, `VSPHERE_USER`, `VSPHERE_PASS`, optional `VSPHERE_TLS_VERIFY` (per-source verify override) |
+| vSphere | `VSPHERE_HOST`, `VSPHERE_USER`, `VSPHERE_PASS`, optional `VSPHERE_TLS_VERIFY` (its own certificate check: `1`, `0`, or a CA bundle path) |
+
+**The first start with sign-in or the override on moves them to the database, once.**
+You don't need to do anything, and polling continues. From then on:
+
+- The database owns the sources for good. If you turn sign-in and the override off
+  again, patchbay keeps polling the sources in the database, and **Settings** shows
+  them read-only.
+- The source lines in the env file no longer do anything, except that `patchbay
+  settings import` takes credentials from them. **Settings** and the startup log list
+  them. Delete them, so the credentials don't stay in a text file.
+
+If a service doesn't have all the variables of the sources that the last poll used, it
+doesn't move the sources, and **Settings** and the log say which ones are missing. This
+protects an install that gives the variables only to the poller, such as with
+`environment:` in compose: the poller moves them when it starts, if it has the sign-in
+variable or the override too.
+
+Collectors that you installed yourself keep their own environment variables, as their
+documentation says. They aren't on **Settings**.
+
+### The key file
+
+patchbay encrypts saved credentials and [webhook
+URLs](deployment.md#8-notifications) in the database with a key in its own file:
+`patchbay.key` beside the database, or the path in `PATCHBAY_KEY_FILE`. The first start
+creates it, readable only by the user patchbay runs as. If you already have another file
+with that name, such as the private key for HTTPS, patchbay leaves it alone and asks you to
+set `PATCHBAY_KEY_FILE`. A copy of the database alone, such
+as a backup, then doesn't give away your credentials. Someone who can read both files can
+decrypt them.
+
+`patchbay backup` doesn't copy the key file. Keep a copy of it yourself, [apart from the
+database backups](deployment.md#back-up-the-key-file).
+
+If the key file is missing, damaged, or the wrong one, **Settings** and the startup log
+list the sources and webhooks that patchbay can't read. patchbay doesn't connect to those,
+their polls fail, and it keeps the data it already has. Everything else works. Do one of
+these:
+
+- **If you have a copy of the key file,** put it back. The next poll uses it.
+- **If the key is gone,** enter each credential on **Settings** and each URL on
+  **Alerts > Transports** again. If the file is missing, patchbay creates a new one when
+  you save the first. If it's damaged or unreadable, move it away first: patchbay never
+  replaces an existing file.
 
 ### Least privilege per source
 
@@ -538,8 +660,8 @@ read what it needs. Never reuse an admin account or token.
 
 | Source | Least-privilege account |
 |---|---|
-| LibreNMS | A user with the **Global Read** role; generate `LIBRENMS_TOKEN` for that user. It covers every read and the **/ops** rediscovery request, which LibreNMS allows any user who can view devices |
-| Oxidized | No account: its REST API has no authentication, so reach it only over a network you trust |
+| LibreNMS | A user with the **Global Read** role; generate the API token for that user. It covers every read and the **/ops** rediscovery request, which LibreNMS allows any user who can view devices |
+| Oxidized | No account: its REST API has no authentication, so reach it only over a network you trust. If a proxy in front of it asks for a user name and password, enter them on **Settings**, or write them in the variable as `http://user:password@host:8888` |
 | phpIPAM | An API app with **App permissions** set to **Read** and **App security** set to **SSL with App code token** |
 | UniFi Network app | A local admin with **View Only** access to the Network application |
 | OPNsense | A dedicated user with only the privileges in [OPNsense privileges](#opnsense-api-user-privileges), including **System: Deny config write** |
@@ -568,13 +690,19 @@ statistics calls the last poll made and the median poll time with discards
 on and with them off, kept separately, so you can compare the cost of the
 setting directly.
 
-`VSPHERE_TLS_VERIFY` exists because a stock vCenter serves a self-signed VMCA
-certificate that nothing trusts. Set it to `0` only until you fix that, and
-prefer either of the real fixes: install a certificate from a CA you trust, or
-point the variable at the VMCA root bundle
-(`https://<vcenter>/certs/download.zip`) so verification passes on the real
-certificate. Leaving verification off means anything on the path can
-impersonate vCenter.
+### Certificate checks
+
+By default, each source uses the check that `PATCHBAY_TLS_VERIFY` sets. To give a source
+its own, change **Certificate check** when you edit it. For a server whose certificate comes
+from your own CA, choose **on, with a CA file**, and enter the path of a PEM file where
+patchbay runs. In a container, put the file in `./data` and enter `/data/<name>`. Both
+services read it.
+
+A stock vCenter serves a self-signed VMCA certificate that nothing trusts. Turn the check
+off only until you fix that, and prefer either of the real fixes: install a certificate from
+a CA you trust, or use the VMCA root certificate (`https://<vcenter>/certs/download.zip`) as
+the CA file. With the check off, anything on the path can impersonate the server and receive
+the credential.
 
 ### OPNsense API user privileges
 
@@ -642,8 +770,8 @@ the last two; if you granted them, remove them.
 - **Interfaces: Assign network ports**. It can reassign the firewall's
   ports, and it doesn't unlock the interfaces overview that patchbay reads.
 
-`OPNSENSE_HOST` accepts a bare hostname (`fw1.example.net`, defaults to
-HTTPS) or a full URL with scheme (`http://fw1.example.net`) for
+The address can be a bare hostname (`fw1.example.net`, defaults to
+HTTPS) or a full URL with a scheme (`http://fw1.example.net`) for
 installations that do not terminate TLS on the management interface. Over
 plain HTTP the API key and secret travel in cleartext on every poll, so
 use it only on a management network you trust end to end.
@@ -658,12 +786,12 @@ matching your pfSense version — the
 version matrix — then restart the web GUI.
 
 Navigate to **System > API**, enable the API, and create a key under
-**API Keys**. It goes in `PFSENSE_API_KEY`; the collector sends it as the
-`x-api-key` request header on every call. (`PFSENSE_API_SECRET` from this
-collector's first round is still read as a fallback.)
+**API Keys**. The collector sends it as the `x-api-key` request header on every
+call. (In the env file it's `PFSENSE_API_KEY`; `PFSENSE_API_SECRET`, from this
+collector's first round, is still read as a fallback.)
 
-`PFSENSE_HOST` must include the scheme (`https://firewall.example.internal`).
-A bare hostname defaults to HTTPS.
+The address can be a URL (`https://firewall.example.internal`) or a bare hostname,
+which defaults to HTTPS.
 
 The API user needs read access to interfaces, gateways, and DHCP services —
 plus OpenVPN and IPsec status for VPN tunnel objects (WireGuard tunnel

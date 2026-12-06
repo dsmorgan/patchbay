@@ -25,12 +25,15 @@ docker compose -f docker-compose.example.yml up -d
 ```
 
 The file is private to the container's user, so edit it with
-`sudoedit data/.env`.
+`sudoedit data/.env`. If you turn on
+[sign-in](docs/configuration.md#authentication), you can add the tools on the
+**Settings** page instead.
 
 The UI is on http://localhost:8113 — the compose file maps host port 8113
 onto the app's own 8080, so it won't collide with whatever else already
-claimed 8080; edit the `ports:` line to taste. `patchbay.db` is created in
-`./data` on first run. To build from source instead, comment the `image:`
+claimed 8080; edit the `ports:` line to taste. patchbay creates `patchbay.db` and
+`patchbay.key`, the key to the credentials in it, in `./data` on first run.
+[Back up both](docs/deployment.md#back-up-and-restore), in different places. To build from source instead, comment the `image:`
 lines in the compose file and uncomment the `build:` blocks, then run with a
 checkout present.
 
@@ -94,8 +97,8 @@ map, the routed view, every device and port, VLANs, and endpoints, in one
 self-contained HTML file that works entirely offline. A real deployment's nightly snapshot looks
 exactly like this, built from your own network.
 
-Nothing in [.env.example](.env.example) is required. Each collector activates
-only when its variables are set, so start with the one or two tools you already
+Nothing in [.env.example](.env.example) is required. patchbay polls only the
+data sources you set up, so start with the one or two tools you already
 run — LibreNMS alone gets you most of the topology — and add the rest later.
 With nothing configured, every page still renders and the dashboard lists what
 to set. [docs/configuration.md](docs/configuration.md) documents every variable

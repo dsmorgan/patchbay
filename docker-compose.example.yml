@@ -7,7 +7,12 @@
 #
 # The UI is then on http://localhost:8113. With an empty data/.env everything
 # still starts and every page renders; the dashboard tells you what to
-# configure. patchbay.db is created in ./data on first run.
+# configure. patchbay creates patchbay.db in ./data on first run, and
+# patchbay.key, which decrypts the credentials in it. Back up both, in
+# different places (docs/deployment.md).
+#
+# The data sources in data/.env are for when sign-in is off, the default. With
+# sign-in on, you add them on the Settings page.
 #
 # Two env files, two audiences: data/.env configures patchbay itself and is
 # read inside the container. The ${...} values below are substituted by docker
@@ -46,7 +51,7 @@ services:
       # local time, so without this a nightly "03:30" fires at 03:30 UTC.
       - TZ=${TZ:-UTC}
     volumes:
-      - ./data:/data  # .env, patchbay.db, and settings.toml if you use one
+      - ./data:/data  # .env, patchbay.db, patchbay.key, and settings.toml if you use one
     # Reports, never restarts: compose leaves an unhealthy container running.
     # /healthz answers 503 when the poller has not finished a poll in three
     # poll intervals, so `docker ps` shows (unhealthy) when polling stops.
@@ -89,7 +94,7 @@ services:
     environment:
       - TZ=${TZ:-UTC}
     volumes:
-      - ./data:/data
+      - ./data:/data  # the same folder: both services need the database and its key
     security_opt:
       - no-new-privileges:true
     cap_drop:

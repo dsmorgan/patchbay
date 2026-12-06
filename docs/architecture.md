@@ -174,7 +174,9 @@ how much each source can actually know:
 
 `patchbay.db` holds what polling cannot rebuild: webhook URLs, silences, alert rules and
 history, declared tunnels, the firewall's config history, and the per-install key behind
-its redaction stamps. The snapshot job does not copy it.
+its redaction stamps. The snapshot job does not copy it. The webhook URLs and the saved
+credentials of data sources are encrypted with the key in `patchbay.key`, which neither
+the snapshot job nor `patchbay backup` copies.
 
 `patchbay backup PATH` writes a consistent copy with SQLite's backup API, which is safe
 while the poller runs. The file is mode 600 and contains secrets. The command refuses to
@@ -185,8 +187,13 @@ client. [deployment.md](deployment.md#back-up-and-restore) covers scheduling and
 
 - Read-only everywhere, permanently: SNMPv3 auth+priv RO users, read-only API
   roles/tokens per source. patchbay never changes a device.
-- UI is LAN-only. Secrets in env files on the host, never in the repo or snapshots.
-  Webhook URLs live in the database, masked in the UI and kept out of snapshots and logs.
+- UI is LAN-only. Secrets stay on the host, never in the repo or snapshots. Source
+  credentials and webhook URLs live in the database, encrypted with a key in a separate
+  file, and are kept out of the UI, snapshots, and logs. While sign-in is off, source
+  credentials stay in the env file ([ADR-0005](adr/0005-settings.md)).
+- A saved credential goes only to the address it was saved for: changing the address, or
+  weakening the certificate check, needs the credential again, and patchbay follows no
+  redirects.
 - Legacy-crypto devices, such as FastIron 08.0.30 with its DH-group1-SHA1-only SSH, are handled
   with client-side legacy KEX options scoped to those hosts only — never by loosening
   defaults globally — and management access is restricted at the network level.
