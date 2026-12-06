@@ -351,13 +351,6 @@ templates.env.globals["STALE_MIN"] = STALE_MIN   # the top bar uses the same thr
 templates.env.globals["EVENT_WINDOW_H"] = EVENT_WINDOW_S // 3600
 
 
-
-
-# the attention lists' durations and annotations live in alert_view, shared
-# with the MCP alerts tool; the short names stay for the handlers here
-_span, _since, _mark_held = alert_view.span, alert_view.since, alert_view.mark_held
-
-
 def _attention_summary(items: list[dict]) -> list[dict]:
     """Per-category counts for the strip, severity = the worst in the
     category, in CATEGORIES order so the strip is stable across polls."""
@@ -2591,8 +2584,6 @@ def graph(device: str, iface: str | None = None, gtype: str = "port_bits",
 
 _ox_client = config_view.ox_client
 _ox_nodes = config_view.ox_nodes
-_ox_version_text = config_view.ox_version_text
-_canonical_label = config_view.canonical_label
 _db_config_devices = config_view.held_devices
 
 

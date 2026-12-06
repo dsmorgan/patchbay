@@ -493,9 +493,9 @@ def test_event_row_says_when_it_leaves_the_active_tab(clean_env, tmp_path, monke
     (47.4 * 60, "47h"), (47.6 * 60, "2d"), (3 * 1440, "3d")])
 def test_span_rounds_before_it_picks_the_unit(mins, text):
     # #154 review: 59.6 minutes is 1h, not 60m; 47.6 hours is 2d, not 48h
-    from patchbay.web import _span
+    from patchbay.alert_view import span
 
-    assert _span(mins) == text
+    assert span(mins) == text
 
 
 def test_event_rule_summaries_name_the_window(clean_env):

@@ -47,16 +47,11 @@
 
   #routed .band { fill: var(--muted); font: 600 10px var(--font-mono);
                   letter-spacing: 0.14em; opacity: 0.55; }
-  #routed .bandline { stroke: var(--grid); stroke-dasharray: 2 6; }
   #routed .rail { stroke: var(--accent); stroke-width: 2; }
   #routed .rail.unrouted { stroke: var(--muted); opacity: 0.75; }
   #routed .rail.wan { stroke: var(--ok); opacity: 1; }
-  #routed .raildot.wan { fill: var(--ok); }
-  #routed .fan { stroke: var(--accent); stroke-width: 1.6; fill: none; }
   #routed .defroute { stroke: var(--ok); stroke-width: 1.6;
                       stroke-dasharray: 6 4; fill: none; }
-  #routed .raildot { fill: var(--accent); }
-  #routed .raildot.unrouted { fill: var(--muted); }
   #routed .cloud { fill: var(--card); stroke: var(--line); }
   /* VPN tunnels: dashed, firewall-purple — an egress that is not the
      provider cloud, even though the encrypted transport rides it */

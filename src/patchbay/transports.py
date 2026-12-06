@@ -114,10 +114,6 @@ def parse_route(raw: str | None) -> Route | None | str:
     return Route(int(tid), sev) if sev in _RANK else None
 
 
-def format_route(route: Route | None) -> str:
-    return "none" if route is None else f"{route.transport_id}:{route.min_severity}"
-
-
 def default_route(conn: sqlite3.Connection) -> Route | None:
     """The site's default route: what it set, else the first transport by
     id at warn and above. Disabling that transport silences the default
