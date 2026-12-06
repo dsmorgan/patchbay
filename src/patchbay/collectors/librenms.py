@@ -190,18 +190,12 @@ def _discard_rates(body: Any) -> dict[str, float]:
     return out
 
 
-def _discard_targets(conn: sqlite3.Connection, devices: list, ports: dict,
-                     prev_times: dict) -> list[int]:
-    """port_ids worth a statistics call: a port that is one end of a stated
-    links row whose other end is a switch, AP, firewall, or hypervisor, and
-    whose LibreNMS poll_time has moved since the last stored sample (an
-    unmoved one stores no sample, so its call would be wasted). Reads only:
-    it runs in the fetch phase, before the first write. The stored links
-    and devices carry the normalized name, which for a device merged under
-    another one (a declared alias, a serial, an identity merge with another
-    source) is not its sysName, so every name resolves through the aliases
-    table, chains collapsed as normalize does, before it compares."""
-    from ..attention import STATED_LINK_SOURCES
+def _name_resolver(conn: sqlite3.Connection):
+    """A function from a LibreNMS device name to the name normalize stores
+    it under: through the aliases table, chains collapsed as normalize
+    does, then canonicalized. A device merged under another one (a declared
+    alias, a serial, an identity merge with another source) is stored
+    under a name that is not its sysName."""
     from ..normalize import canonical_name
 
     alias_map = dict(conn.execute("SELECT alias, canonical FROM aliases"))
@@ -216,6 +210,21 @@ def _discard_targets(conn: sqlite3.Connection, devices: list, ports: dict,
                 return canonical_name(n)
         return canonical_name(name)
 
+    return resolve
+
+
+def _discard_targets(conn: sqlite3.Connection, devices: list, ports: dict,
+                     prev_times: dict) -> list[int]:
+    """port_ids worth a statistics call: a port that is one end of a stated
+    links row whose other end is a switch, AP, firewall, or hypervisor, and
+    whose LibreNMS poll_time has moved since the last stored sample (an
+    unmoved one stores no sample, so its call would be wasted). Reads only:
+    it runs in the fetch phase, before the first write. The stored links
+    and devices carry the normalized name, so every name resolves through
+    _name_resolver before it compares."""
+    from ..attention import STATED_LINK_SOURCES
+
+    resolve = _name_resolver(conn)
     role = {resolve(r["name"]): (r["role"] or "").lower()
             for r in conn.execute("SELECT name, role FROM devices")}
     ends: set[tuple[str, str]] = set()
@@ -260,6 +269,13 @@ def _empty_envelope(r: httpx.Response) -> bool:
     except ValueError:
         return False
     return isinstance(body, dict) and body.get("status") == "error"
+
+
+def _error_name(e: Exception) -> str:
+    """A failed request, short enough for the poll summary, with no URL."""
+    if isinstance(e, httpx.HTTPStatusError):
+        return f"HTTP {e.response.status_code}"
+    return type(e).__name__
 
 
 def _speed(raw: int | None) -> int | None:
@@ -368,12 +384,24 @@ class LibreNmsCollector:
             # 404 here is never an empty network: a proxy, or a wrong URL
             devices = self._list(client, settings, "devices", "devices",
                                  empty_404=False)
-            ports = {}
+            ports: dict[Any, list] = {}
+            # device_id -> the error its ports request ended in (#207): one
+            # device timing out or refused must not fail the collection
+            failed: dict[Any, str] = {}
+            last_error: Exception | None = None
             with_poll_time = True
             for d in devices:
                 if d.get("sysName") or d.get("hostname"):
-                    ports[d["device_id"]], with_poll_time = self._ports(
-                        client, settings, d["device_id"], with_poll_time)
+                    try:
+                        ports[d["device_id"]], with_poll_time = self._ports(
+                            client, settings, d["device_id"], with_poll_time)
+                    except (httpx.HTTPError, ValueError) as e:
+                        failed[d["device_id"]] = _error_name(e)
+                        last_error = e
+            # every device failing is LibreNMS failing, not one device:
+            # the poll fails, so the source goes stale
+            if failed and not ports and last_error is not None:
+                raise last_error
             discards: dict[int, dict] = {}
             calls, stats_error = 0, None
             if settings.librenms_discards and conn is not None:
@@ -384,7 +412,7 @@ class LibreNmsCollector:
             return {
                 "devices": devices, "ports": ports,
                 "discards": discards, "statistics_calls": calls,
-                "statistics_error": stats_error,
+                "statistics_error": stats_error, "failed": failed,
                 "links": self._list(client, settings, "resources/links", "links"),
                 "vlans": self._list(client, settings, "resources/vlans", "vlans"),
                 "fdb": self._list(client, settings, "resources/fdb", "ports_fdb"),
@@ -396,7 +424,14 @@ class LibreNmsCollector:
         # name: names are renamed by canonicalization and aliases. Rebuilt
         # from the ports seen this poll, so it stays bounded.
         prev_times = _prev_poll_times(conn)
-        seen_times: dict[str, float] = {}
+        failed = fetched["failed"]
+        # a device whose ports request failed reported no poll_times: keep
+        # the last ones seen, so its next good poll isn't stored twice. The
+        # next poll with no failure prunes them to the ports seen again.
+        seen_times: dict[str, float] = (
+            {k: v for k, v in prev_times.items() if isinstance(v, (int, float))}
+            if failed else {})
+        failed_names: dict[str, str] = {}  # device name -> its error
         discards = fetched["discards"]
         n_devices = n_ports = n_links = 0
         # the write phase: no network I/O from here on
@@ -423,6 +458,11 @@ class LibreNmsCollector:
             )
             id_to_name[d["device_id"]] = name
             n_devices += 1
+            if d["device_id"] in failed:
+                # its interfaces, rates and FDB rows stay as the last good
+                # poll left them (#207)
+                failed_names[name] = failed[d["device_id"]]
+                continue
 
             for p in fetched["ports"][d["device_id"]]:
                 if not p.get("ifName"):
@@ -490,6 +530,10 @@ class LibreNmsCollector:
         links = fetched["links"]
         db.save_raw(conn, source=NAME, endpoint="resources/links", payload=links)
         for l in links:
+            if l.get("local_device_id") in failed:
+                # without its ports listing the local port has only its id
+                # for a name; the row from the last good poll stands
+                continue
             local_dev = id_to_name.get(l.get("local_device_id"))
             remote = l.get("remote_hostname") or l.get("remote_device_id")
             if isinstance(remote, int):
@@ -551,7 +595,22 @@ class LibreNmsCollector:
 
         fdb = fetched["fdb"]
         if fdb:  # same empty-response guard as device_vlans above
-            conn.execute("DELETE FROM fdb WHERE source = 'librenms'")
+            # replace-all, except a device whose ports request failed: its
+            # rows resolve through port_map, which lacks its ports this poll,
+            # so they stay until it answers again (#207)
+            keep: set[str] = set()
+            if failed_names:
+                from ..normalize import canonical_name
+                resolve = _name_resolver(conn)
+                for n in failed_names:
+                    keep |= {n, canonical_name(n), resolve(n)}
+            if keep:
+                conn.execute(
+                    "DELETE FROM fdb WHERE source = 'librenms' "
+                    f"AND device NOT IN ({','.join('?' * len(keep))})",
+                    tuple(sorted(keep)))
+            else:
+                conn.execute("DELETE FROM fdb WHERE source = 'librenms'")
         # each MAC-table entry names the VLAN it was learned in by
         # LibreNMS's internal vlan id; the vlans listing maps that to the
         # VLAN number. Not every platform reports it (0 = unknown) — on
@@ -573,6 +632,10 @@ class LibreNmsCollector:
             n_fdb += 1
         summary = (f"{n_devices} devices, {n_ports} ports, {n_links} lldp links, "
                    f"{n_vlans} vlan memberships, {n_fdb} fdb")
+        if failed_names:
+            summary += ("; ports request failed on "
+                        + ", ".join(f"{n} ({err})" for n, err in failed_names.items())
+                        + ", kept from the last good poll")
         if settings.librenms_discards:
             summary += f", {fetched['statistics_calls']} statistics calls"
             if fetched["statistics_error"]:

@@ -3955,6 +3955,62 @@ def test_librenms_lldp_links_are_ingested(conn, clean_env, monkeypatch):
     }
 
 
+def _lnms_three_switches(sw2_ports):
+    """sw1, sw2 and sw3, one port and one FDB entry each, with an LLDP row
+    from sw2; sw2's ports request answers `sw2_ports`."""
+    routes = _lnms_routes(
+        [(1, "sw1"), (2, "sw2"), (3, "sw3")],
+        {1: [_lnms_port(11, "1/0/1")], 3: [_lnms_port(31, "1/0/1")]},
+        links=[{"local_device_id": 2, "local_port_id": 21,
+                "remote_hostname": "sw1", "remote_port": "1/0/1"}],
+        fdb=[{"port_id": p, "mac_address": f"02000000000{p % 10}"}
+             for p in (11, 21, 31)])
+    routes["devices/2/ports"] = sw2_ports
+    return routes
+
+
+def _iface_status(conn):
+    return {(r["device"], r["name"]): r["oper_status"] for r in conn.execute(
+        "SELECT d.name AS device, i.name, i.oper_status FROM interfaces i "
+        "JOIN devices d ON d.id = i.device_id")}
+
+
+def test_librenms_one_failing_device_keeps_the_rest(conn, clean_env, monkeypatch):
+    """One device's ports request failing skips that device, not the whole
+    collection: the others refresh, the failed one keeps its interfaces and
+    FDB rows from the last good poll, and the summary names it."""
+    good = (200, {"status": "ok", "ports": [_lnms_port(21, "1/0/1")]})
+    _lnms_collect(conn, clean_env, monkeypatch, _lnms_three_switches(good))
+    assert _fdb_devices(conn) == ["sw1", "sw2", "sw3"]
+    assert ("sw1", "1/0/1", "sw2", "1/0/1") in _lldp_rows(conn)
+
+    routes = _lnms_three_switches(httpx.ReadTimeout("timed out"))
+    routes["devices/1/ports"] = (200, {"status": "ok", "ports": [
+        _lnms_port(11, "1/0/1", oper="down")]})
+    routes["resources/fdb"] = (200, {"status": "ok", "ports_fdb": [
+        {"port_id": 31, "mac_address": "020000000001"}]})
+    conn.execute("DELETE FROM links")
+    summary = _lnms_collect(conn, clean_env, monkeypatch, routes)
+
+    assert "sw2" in summary and "ReadTimeout" in summary
+    assert _iface_status(conn) == {("sw1", "1/0/1"): "down",
+                                   ("sw2", "1/0/1"): "up",
+                                   ("sw3", "1/0/1"): "up"}
+    # sw1's and sw3's FDB rows are replaced; sw2's stand until it answers
+    assert _fdb_devices(conn) == ["sw2", "sw3"]
+    # an LLDP row from sw2 can't name its port without the listing: no
+    # row under the port's numeric id
+    assert _lldp_rows(conn) == set()
+
+
+def test_librenms_every_device_failing_fails_the_poll(conn, clean_env, monkeypatch):
+    routes = _lnms_three_switches(httpx.ReadTimeout("timed out"))
+    for i in (1, 3):
+        routes[f"devices/{i}/ports"] = httpx.ConnectError("refused")
+    with pytest.raises(httpx.HTTPError):
+        _lnms_collect(conn, clean_env, monkeypatch, routes)
+
+
 def _fdb_devices(conn):
     return sorted(r[0] for r in conn.execute(
         "SELECT device FROM fdb WHERE source = 'librenms'"))
