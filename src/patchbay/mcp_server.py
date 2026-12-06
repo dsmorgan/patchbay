@@ -1375,11 +1375,14 @@ def config_changes(
                     counts[id(e)] = _count(config_view.diff_lines(old, new, "", ""))
         except _OutOfTime:
             pass   # out of time: the rest keep null counts
-        except Exception:
+        except Exception as exc:
             # out of reach, or a payload Oxidized got wrong: the rest keep
             # null counts, as ox_problem tolerates any malformed answer.
-            # Logged, so a bug here isn't silent too
-            log.debug("config_changes: Oxidized line counts stopped", exc_info=True)
+            # Logged, so a bug here isn't silent too, but by type and
+            # ox_problem only: an httpx error's message and traceback name
+            # the URL it tried, and OXIDIZED_URL can carry credentials
+            log.debug("config_changes: Oxidized line counts stopped: %s (%s)",
+                      config_view.ox_problem(exc), type(exc).__name__)
 
     return ConfigChanges(
         since=iso_utc(since), device=device,
