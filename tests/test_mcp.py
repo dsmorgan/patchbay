@@ -1809,8 +1809,36 @@ def test_a_malformed_oxidized_version_leaves_counts_null_and_logs(
     counted = [c for c in out.changes if c.source == "oxidized" and c.previous]
     assert counted and all(c.lines_added is None for c in counted)
     assert out.oxidized == "ok"
-    assert any("line counts stopped" in r.getMessage() and r.exc_info
-               for r in caplog.records)
+    assert any("line counts stopped" in r.getMessage() for r in caplog.records)
+
+
+def test_the_line_count_log_never_names_the_oxidized_url(
+        clean_env, demo_db, monkeypatch, caplog):
+    """#203: an httpx error names the URL it tried, and OXIDIZED_URL can
+    carry credentials: the debug line gives only its type and kind."""
+    import httpx
+    base = "https://ox-user:ox-pass-1f7a@oxidized.example.net"
+    clean_env.setenv("OXIDIZED_URL", base)
+
+    def handler(request):
+        if request.url.path == "/node/version/view.json":
+            raise httpx.ConnectError(f"connection refused: {base}/node/version/"
+                                     "view.json", request=request)
+        return _ox_handler(request)
+
+    _ox_mock(monkeypatch, handler, base=base)
+    with caplog.at_level(logging.DEBUG):
+        out = mcp_server.config_changes()
+    assert all(c.lines_added is None for c in out.changes
+               if c.source == "oxidized" and c.previous)
+    line = next(r for r in caplog.records if "line counts stopped" in r.getMessage())
+    assert "ConnectError" in line.getMessage() and line.exc_info is None
+    # patchbay's own records (httpx's request log is the SDK's WARNING
+    # level's to silence, build_server)
+    mine = [r for r in caplog.records if r.name.startswith("patchbay")]
+    logged = "".join(r.getMessage() + str(r.exc_info) for r in mine)
+    for secret in ("ox-pass-1f7a", "ox-user", "oxidized.example.net"):
+        assert secret not in logged, secret
 
 
 def test_no_config_tool_returns_a_seeded_secret(clean_env, demo_db, monkeypatch):
