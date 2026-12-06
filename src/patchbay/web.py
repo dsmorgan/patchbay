@@ -1241,6 +1241,22 @@ def build_topology_graph(conn: sqlite3.Connection, settings) -> dict:
         "FROM interfaces i JOIN devices d ON d.id = i.device_id")}
 
     unmanaged_names = {d["name"] for d in devs if d["role"] == "unmanaged-switch"}
+
+    def host_port_live(dev: str, iface: str | None) -> bool:
+        """Whether the port a host sits on can vouch for it now: a live
+        switch's port that isn't down. Behind an unmanaged switch, the
+        managed port feeding it stands in; with no known feed, the
+        unmanaged switch's own row. A down switch's MAC table rows can
+        keep arriving, and its ports keep their last status."""
+        if iface is None:
+            feed = unm_feed.get(dev) or (
+                tuple(dev.split("@", 1)[1].split(":", 1)) if "@" in dev else None)
+            if feed is None or len(feed) != 2:
+                return dev in live_devs
+            dev, iface = feed
+        oper = port_oper.get((dev, iface))
+        return dev in live_devs and (oper is None or oper == "up")
+
     for r in conn.execute(
             "SELECT hostname, ip, device, interface, source, last_seen FROM endpoints "
             "WHERE hostname IS NOT NULL ORDER BY hostname"):
@@ -1259,9 +1275,8 @@ def build_topology_graph(conn: sqlite3.Connection, settings) -> dict:
         h = hosts[short]
         if r["last_seen"] is not None:
             h["seen"] = max(h["seen"] or 0, r["last_seen"])
-        oper = port_oper.get((r["device"], r["interface"])) if on_switch else None
         if placement_stale(r["source"], r["last_seen"]) is False \
-                and (oper is None or oper == "up"):
+                and host_port_live(r["device"], r["interface"] if on_switch else None):
             h["live"] = True
         if r["ip"]:
             if r["ip"] not in hosts[short]["ips"]:

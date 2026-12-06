@@ -709,7 +709,7 @@ class TopologyLink(BaseModel):
     a_status: str = Field(
         description="The end's status as the map draws it: up, down, "
                     "unknown, ...; for a wired host, up only while a source "
-                    "still sees it on an up port")
+                    "still sees it on an up port of a live switch")
     a_seen_minutes: int | None = Field(
         description="Minutes since a source last reported the end; null for "
                     "an internet provider or a tunnel. A device unreported "
