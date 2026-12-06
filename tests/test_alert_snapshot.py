@@ -36,7 +36,7 @@ def env(clean_env, tmp_path, monkeypatch):
 
 
 def _alert_files(d):
-    return sorted(p.name for p in d.glob("*-alert.html")) if d.exists() else []
+    return sorted(p.name for p in d.rglob("*-alert.html")) if d.exists() else []
 
 
 def _state(tmp_path, key):
@@ -82,7 +82,7 @@ def test_tiers_and_alert_count_never_touch_each_other(env, clean_env):
     path = snapshot.write_snapshot(s)
     for d in (env / "snaps", env / "offsite"):
         assert _alert_files(d) == alerts
-        assert sorted(p.name for p in d.glob("patchbay-2*.html")
+        assert sorted(p.name for p in d.rglob("patchbay-2*.html")
                       if retention.stamp_of(p.name)) == [path.name]
 
     # put the tiered files back, then an alert snapshot with keep 1: only
@@ -95,7 +95,7 @@ def test_tiers_and_alert_count_never_touch_each_other(env, clean_env):
     assert apath.name.endswith("-alert.html")
     for d in (env / "snaps", env / "offsite"):
         assert _alert_files(d) == [apath.name]
-        assert set(tiered) <= {p.name for p in d.iterdir()}
+        assert set(tiered) <= {p.name for p in d.rglob("*")}
         assert (d / "patchbay-latest.html").exists()
 
 
@@ -104,7 +104,7 @@ def test_tiers_and_alert_count_never_touch_each_other(env, clean_env):
 def test_crit_raise_takes_a_named_snapshot(env):
     lines = snapshot.take_alert_snapshot(load_settings(), [_note()], now=T0)
     [name] = _alert_files(env / "snaps")
-    assert lines == [f"[ok]   alert snapshot: {env / 'snaps' / name}"]
+    assert lines == [f"[ok]   alert snapshot: {env / 'snaps' / name[9:13] / name}"]
     assert retention.alert_stamp_of(name) is not None
     log = json.loads(_state(env, snapshot.ALERT_LOG_KEY))
     assert log[0]["name"] == name

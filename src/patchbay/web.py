@@ -9,6 +9,7 @@ from __future__ import annotations
 import dataclasses
 import ipaddress
 import json
+import re
 import sqlite3
 import time
 from importlib import resources
@@ -2019,10 +2020,7 @@ def ops_snapshot():
         except DeliveryError as e:
             _record_snapshot_failure(settings, e, kind="undelivered")
             delivered = f"[warn] written locally, delivery failed: {e}"
-            from .retention import stamp_of
-
-            path = max((p for p in Path(settings.snapshot_dir).iterdir()
-                        if stamp_of(p.name)), key=lambda p: p.stat().st_mtime)
+            path = e.path    # write_snapshot sets it: the local file is safe
         lines = [f"[ok]   snapshot: {path} "
                  f"({path.stat().st_size / 1e6:.1f} MB in {db.now() - t0:.0f}s)"]
         if delivered:
@@ -2086,29 +2084,30 @@ def snapshots(request: Request):
     just lists and serves what that leaves behind."""
     from . import demo
     from .retention import alert_stamp_of, classify, stamp_of
+    from .snapshot import snapshot_files
 
     settings = load_settings()
     spec = settings.snapshot_keep
     d = Path(settings.snapshot_dir)
     found = []
-    if d.is_dir():
-        files = {p.name: p for p in d.iterdir()}
-        # the same selection pruning runs, so the tier shown is the reason a
-        # file survives; on an unparsed spec nothing is pruned, so no tier
-        # is claimed either
-        kept, _ = classify(files, spec) if spec else ({}, [])
-        for name, p in files.items():
-            ts = stamp_of(name)  # None for latest, alert copies, strays
-            if ts is None:
-                continue
-            found.append({
-                "name": name,
-                "when": ts.strftime("%Y-%m-%d %H:%M:%S"),
-                "ts": ts,
-                "tiers": kept.get(name, ()),
-                "size_mb": round(p.stat().st_size / 1e6, 1),
-                "href": f"/snapshots/{name}",
-            })
+    # every year folder (#222), plus any file an upgrade hasn't moved yet
+    files = snapshot_files(d)
+    # the same selection pruning runs, so the tier shown is the reason a
+    # file survives; on an unparsed spec nothing is pruned, so no tier is
+    # claimed either
+    kept, _ = classify(files, spec) if spec else ({}, [])
+    for name, p in files.items():
+        ts = stamp_of(name)  # None for alert copies
+        if ts is None:
+            continue
+        found.append({
+            "name": name,
+            "when": ts.strftime("%Y-%m-%d %H:%M:%S"),
+            "ts": ts,
+            "tiers": kept.get(name, ()),
+            "size_mb": round(p.stat().st_size / 1e6, 1),
+            "href": f"/snapshots/{name}",
+        })
     found.sort(key=lambda s: s["ts"], reverse=True)
     conn = _conn()
     try:
@@ -2123,18 +2122,18 @@ def snapshots(request: Request):
     finally:
         conn.close()
     alert_found = []
-    if d.is_dir():
-        for p in d.iterdir():
-            ts = alert_stamp_of(p.name)
-            if ts is None:
-                continue
-            entry = log.get(p.name) or {}
-            alert_found.append({
-                "name": p.name, "when": ts.strftime("%Y-%m-%d %H:%M:%S"), "ts": ts,
-                "alerts": entry.get("alerts") or [], "more": entry.get("more") or 0,
-                "size_mb": round(p.stat().st_size / 1e6, 1),
-                "href": f"/snapshots/{p.name}",
-            })
+    for name, p in files.items():
+        ts = alert_stamp_of(name)
+        if ts is None:
+            continue
+        # the sidecar is keyed by file name, which the year folder leaves alone
+        entry = log.get(name) or {}
+        alert_found.append({
+            "name": name, "when": ts.strftime("%Y-%m-%d %H:%M:%S"), "ts": ts,
+            "alerts": entry.get("alerts") or [], "more": entry.get("more") or 0,
+            "size_mb": round(p.stat().st_size / 1e6, 1),
+            "href": f"/snapshots/{name}",
+        })
     alert_found.sort(key=lambda s: s["ts"], reverse=True)
     pager = _paginate(found, request.query_params.get("page"))
     return templates.TemplateResponse(request, "snapshots.html", {
@@ -2158,46 +2157,46 @@ def snapshots(request: Request):
     })
 
 
+_SNAPSHOT_FILE = re.compile(r"patchbay-(?:\d{8}-\d{6}(?:-alert)?|latest)\.html")
+
+
 @app.get("/snapshots/{name}")
 def snapshot_file(name: str):
     """Serve one kept snapshot as a download. The filename allowlist admits
-    no separators, so a %2F-smuggled '../' cannot match it; the resolved-
-    parent check is defense in depth against the same class of mistake."""
-    import re
+    no separators, so a %2F-smuggled '../' or year folder cannot match it:
+    the year folder comes from the name (#222). snapshot_copies() refuses a
+    path whose symlinks lead out of its folder, defense in depth against
+    the same class of mistake."""
+    from .snapshot import snapshot_copies
 
     settings = load_settings()
-    d = Path(settings.snapshot_dir)
-    p = d / name
-    if (not re.fullmatch(r"patchbay-(?:\d{8}-\d{6}(?:-alert)?|latest)\.html", name)
-            or p.resolve().parent != d.resolve() or not p.exists()):
+    copies = (snapshot_copies(Path(settings.snapshot_dir), name)
+              if _SNAPSHOT_FILE.fullmatch(name) else [])
+    if not copies:
         raise HTTPException(404, "no such snapshot")
-    return Response(p.read_bytes(), media_type="text/html", headers={
+    return Response(copies[0].read_bytes(), media_type="text/html", headers={
         "Content-Disposition": f'attachment; filename="{name}"'})
 
 
 @app.post("/snapshots/{name}/delete")
 def snapshot_delete(name: str):
     """Targeted removal of one kept snapshot — the file here and its
-    delivered twin. Same filename allowlist as serving; deleting
-    patchbay-latest.html is allowed (the next snapshot recreates it)."""
-    import re
-
+    delivered twin, each in its year folder, plus any copy an upgrade left
+    at the top level, and a year folder this empties. Same filename
+    allowlist as serving; deleting patchbay-latest.html is allowed (the
+    next snapshot recreates it)."""
     from fastapi.responses import RedirectResponse
 
+    from .snapshot import remove_snapshot
+
     settings = load_settings()
-    d = Path(settings.snapshot_dir)
-    p = d / name
-    if (not re.fullmatch(r"patchbay-(?:\d{8}-\d{6}(?:-alert)?|latest)\.html", name)
-            or p.resolve().parent != d.resolve()):
+    if not _SNAPSHOT_FILE.fullmatch(name):
         raise HTTPException(404, "no such snapshot")
-    if p.exists():
-        p.unlink()
+    remove_snapshot(Path(settings.snapshot_dir), name)
     if settings.snapshot_deliver_dir:
         # best effort: an unreachable share must not fail the local delete
         try:
-            twin = Path(settings.snapshot_deliver_dir) / name
-            if twin.exists():
-                twin.unlink()
+            remove_snapshot(Path(settings.snapshot_deliver_dir), name)
         except OSError:
             pass
     return RedirectResponse("/snapshots", status_code=303)

@@ -248,7 +248,7 @@ def test_bad_spec_prunes_nothing_local_or_delivered(clean_env, tmp_path):
             (d / n).write_text("old")
     path = write_snapshot(load_settings())
     for d in (local, off):
-        assert {p.name for p in d.iterdir()} >= set(old) | {path.name}
+        assert {p.name for p in d.rglob("*") if p.is_file()} >= set(old) | {path.name}
 
 
 def test_tiered_prune_applies_to_both_directories(clean_env, tmp_path):
@@ -270,7 +270,7 @@ def test_tiered_prune_applies_to_both_directories(clean_env, tmp_path):
             (d / n).write_text("old")
     path = write_snapshot(load_settings())
     for d in (local, off):
-        assert {p.name for p in d.iterdir()} == {
+        assert {p.name for p in d.rglob("*") if p.is_file()} == {
             old[0], path.name, alert, "patchbay-latest.html"}
 
 

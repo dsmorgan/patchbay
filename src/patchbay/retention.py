@@ -2,7 +2,9 @@
 
 Pure and filesystem-free: the spec parser and the keeper selection take
 strings and datetimes, so the local directory, the delivery directory, and
-the /snapshots page all run the same rule and tests need no files.
+the /snapshots page all run the same rule and tests need no files. The rule
+judges file names alone, so it is the same whichever year folder (#222)
+each file sits in.
 
 A snapshot survives if any tier claims it. Every periodic tier keeps the
 EARLIEST snapshot of each day, week, month, or year: that keeper is known
@@ -187,6 +189,14 @@ def alert_stamp_of(name: str) -> datetime | None:
         return datetime.strptime(m.group(1), "%Y%m%d-%H%M%S")
     except ValueError:
         return None
+
+
+def year_of(name: str) -> str | None:
+    """The year folder a timestamped snapshot, tiered or alert, belongs in
+    (#222): the year of the timestamp its name carries, in local time as the
+    name was written, never the file's mtime. None for any other name."""
+    ts = stamp_of(name) or alert_stamp_of(name)
+    return f"{ts.year:04d}" if ts else None
 
 
 def alert_prunable(names: Iterable[str], keep: int) -> list[str]:
