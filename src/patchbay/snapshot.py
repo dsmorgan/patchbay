@@ -322,6 +322,9 @@ def generate(settings: Settings) -> str:
                 linked_ports.add((dev, iface))
     graphs_by_dev: dict[str, list[dict]] = {}
     graphs_error: str | None = None
+    unreadable = "patchbay can't read its saved credential"
+    if "librenms" in settings.unusable:
+        graphs_error = unreadable
     if settings.librenms_url and settings.librenms_token:
         for dev, iface in sorted(linked_ports):
             try:
@@ -345,7 +348,7 @@ def generate(settings: Settings) -> str:
         text, redacted = config_view.shown_text(fw["text"])
         configs.append({"name": fw["device"], "text": text,
                         "redacted": redacted, "lines": text.count("\n") + 1})
-    configs_error = None
+    configs_error = f"Oxidized: {unreadable}" if "oxidized" in settings.unusable else None
     if settings.oxidized_url:
         try:
             with web._ox_client(settings) as client:

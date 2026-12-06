@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from patchbay import cli, config, settings_store as store, settings_view as view
+from patchbay import cli, config, settings_store as store, settings_view as view, sources
 from patchbay import db as pdb
 from patchbay.config import environment, load_settings
 
@@ -379,6 +379,16 @@ UPGRADE_ENV = {
     "PATCHBAY_ALERT_SNAPSHOT": "yes",
     "PATCHBAY_ALERT_SNAPSHOT_KEEP": "lots",
 }
+# every source, spelled the awkward ways that worked
+UPGRADE_SOURCES = {
+    "LIBRENMS_URL": "https://proxy:p%40ss@librenms.example.net/", "LIBRENMS_TOKEN": "fake-token ü",
+    "OXIDIZED_URL": "http://ox:p@ss:w0rd@198.51.100.4:8888", "IPAM_URL": "https://ipam.example.net/api/",
+    "IPAM_APP_ID": "patch bay", "IPAM_TOKEN": "fake-ipam", "UNIFI_URL": "unifi.example.net:8443",
+    "UNIFI_USER": "only-a-user", "OPNSENSE_HOST": "[2001:db8::1]:8443", "OPNSENSE_API_KEY": "k",
+    "OPNSENSE_API_SECRET": "s", "PFSENSE_HOST": "fw2.example.net", "PFSENSE_API_SECRET": "old-name",
+    "VSPHERE_HOST": "vcenter.example.net", "VSPHERE_USER": "ro@vsphere.local",
+    "VSPHERE_PASS": " sp ace# ", "VSPHERE_TLS_VERIFY": "0", "PATCHBAY_TLS_VERIFY": "/etc/ca.pem",
+}
 UPGRADE_OPS = {
     "LINKS": "hidden:1=by-the-env-file", "RELATED": "bmc1=hyp1,bmc2=hyp2",
     "WAN_PORT": "core1:1/0/16,core1:1/0/17,core1:1/0/18", "CONFIG_KEEP": "200",
@@ -386,7 +396,8 @@ UPGRADE_OPS = {
 }
 FIELDS = ("aliases unmanaged links routed_order wan_names wan_ports wan_pairing related "
           "vlan_filters capacities panels snapshot_keep snapshot_at config_keep alert_snapshot "
-          "alert_snapshot_cooldown alert_snapshot_keep librenms_discards poll_interval").split()
+          "alert_snapshot_cooldown alert_snapshot_keep librenms_discards poll_interval "
+          "tls_verify").split() + list(sources.FIELDS)
 
 
 @pytest.fixture(scope="module")
@@ -405,27 +416,37 @@ def v029(tmp_path_factory):
 def in_effect(src, setup=""):
     """The settings one release's own code has in effect, as text."""
     code = ("from patchbay import __version__, config, db\n" + setup +
-            f"\ns = config.load_settings()\nprint([getattr(s, f) for f in {FIELDS!r}])")
+            f"\ns = config.load_settings()\nprint([getattr(s, f) for f in {FIELDS!r}],"
+            "s.verify_for('vsphere') if hasattr(s, 'verify_for') else s.vsphere_tls_verify,"
+            "s.verify_for('unifi') if hasattr(s, 'verify_for') else s.tls_verify)")
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                        env={**os.environ, "PYTHONPATH": str(src)})
     assert r.returncode == 0, r.stderr
     return r.stdout
 
 
-def test_the_upgrade_from_v029_changes_nothing(path, v029, clean_env, tmp_path):
+@pytest.mark.parametrize("gate", [{}, {"PATCHBAY_AUTH": "password"},
+                                  {"PATCHBAY_OPEN_SOURCE_EDITING": "on"}])
+def test_the_upgrade_from_v029_changes_nothing(path, v029, clean_env, tmp_path, gate):
     env_file = tmp_path / ".env"
-    env_file.write_text("".join(f"{k}='{v}'\n" for k, v in UPGRADE_ENV.items()))
+    env_file.write_text("".join(f"{k}='{v}'\n" for k, v in {
+        **UPGRADE_ENV, **UPGRADE_SOURCES, **gate}.items()))
     clean_env.setenv("PATCHBAY_ENV", str(env_file))
     save = "".join(f"db.set_state(c, 'cfg:PATCHBAY_{k}', {v!r})\n" for k, v in UPGRADE_OPS.items())
     before = in_effect(v029, "assert __version__ == '0.29.0'\nimport sqlite3\n"
                              "c = sqlite3.connect(config.load_settings().db_path)\n"
                              f"db.init(c)\n{save}c.commit()")
     assert "core1.example.net" in before and "bmc2" in before and "hidden" not in before
+    assert "p@ss:w0rd" in before and "old-name" in before and "False" in before
 
     assert in_effect(ROOT / "src") == before          # before the first start
     start(path)
     assert in_effect(ROOT / "src") == before          # and after it
     assert rows(path, "SELECT who, setting FROM settings_history") == [("upgrade", "*")]
+    assert ("sources" in stored(path).doc) == bool(gate)
+    if gate:        # from the database now: the file's lines do nothing
+        env_file.write_text("PATCHBAY_TLS_VERIFY=/etc/ca.pem\n")
+        assert in_effect(ROOT / "src") == before
 
 
 def test_what_the_upgrade_left_out_is_listed_until_settled(path, client, clean_env):

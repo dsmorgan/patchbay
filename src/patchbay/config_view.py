@@ -90,7 +90,7 @@ def forget_shown_texts() -> None:
 
 def ox_client(settings) -> httpx.Client:
     return httpx.Client(base_url=settings.oxidized_url.rstrip("/"),
-                        verify=settings.tls_verify, timeout=15)
+                        verify=settings.verify_for("oxidized"), timeout=15)
 
 
 def ox_nodes(client: httpx.Client) -> list[dict]:

@@ -2074,10 +2074,10 @@ def test_config_diff_gives_up_at_its_budget(clean_env, demo_db, monkeypatch):
 
 def test_tool_reads_of_oxidized_use_a_short_timeout(clean_env):
     clean_env.setenv("OXIDIZED_URL", "https://oxidized.example.net")
-    with mcp_server._ox(load_settings(read_db=False)) as client:
+    with mcp_server._ox(load_settings()) as client:
         assert client.timeout.read == 5.0 and client.timeout.connect == 3.0
     from patchbay import config_view
-    with config_view.ox_client(load_settings(read_db=False)) as client:
+    with config_view.ox_client(load_settings()) as client:
         assert client.timeout.read == 15.0      # the page keeps its own
 
 

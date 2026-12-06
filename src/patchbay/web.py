@@ -15,7 +15,7 @@ import sqlite3
 import time
 from importlib import resources
 from pathlib import Path
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
 import httpx
 
@@ -25,17 +25,20 @@ from fastapi.templating import Jinja2Templates
 
 from . import alert_view, alerting, db, expected_tunnels, known_cables, silences, transports
 from . import config_view, device_view, routed, settings_store, settings_view
+from . import source_check, source_view, sources
 from .attention import (CATEGORIES, DEVICE_STALE_S, EVENT_WINDOW_S, STALE_MIN,
                         device_totals, drift_report,
                         gateway_state, human_age, human_speed, ip_sort_key, ipam_link,
                         source_ages, speed_tier)
-from .config import POLL_INTERVAL_DEFAULT, UNREADABLE, environment, load_settings
+from .config import (POLL_INTERVAL_DEFAULT, UNREADABLE, environment, load_settings,
+                     stored_settings)
 from .normalize import canonical_name, resolve_declarations, unmanaged_feeds
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
 
 from .ports import port_kind
 from .redact import hide_userinfo
+from .vault import WEBHOOK, KeyProblem, Vault, key_file
 
 from . import mcp_server
 from contextlib import asynccontextmanager
@@ -464,6 +467,7 @@ def dashboard(request: Request):
             onboarding = {
                 "configured": configured,
                 "env_path": os.environ.get("PATCHBAY_ENV", ".env"),
+                "editable": sources.editable(environment()),
                 "polled": bool(db.get_state(conn, "last_poll")),
             }
         return templates.TemplateResponse(request, "dashboard.html", {
@@ -632,15 +636,30 @@ def _transport_fields(f: dict[str, str], *, url_required: bool) -> tuple[str, st
     return name, kind, url
 
 
+def _seal_webhook(conn: sqlite3.Connection, url: str) -> str:
+    """A webhook URL as the database stores it. Takes the write lock first:
+    the first secret someone enters after the key file was lost makes a new
+    one, and two of those must agree on it."""
+    vault = Vault(environment())
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        vault.create()
+        return vault.seal(WEBHOOK, url)
+    except KeyProblem as e:
+        raise HTTPException(409, f"Nothing was saved, because patchbay can't encrypt the URL. {e}")
+
+
 @app.post("/alerts/transports")
 def transport_add(f: dict[str, str] = Depends(_form)):
     name, kind, url = _transport_fields(f, url_required=True)
     conn = _conn()
     try:
         db.init(conn)
+        conn.commit()
+        sealed = _seal_webhook(conn, url)
         try:
             conn.execute("INSERT INTO alert_transports (name, kind, url) VALUES (?, ?, ?)",
-                         (name, kind, url))
+                         (name, kind, sealed))
         except sqlite3.IntegrityError:
             raise HTTPException(409, f"a transport named {name} already exists")
         conn.commit()
@@ -658,15 +677,17 @@ def transport_edit(tid: int, f: dict[str, str] = Depends(_form)):
         db.init(conn)
         if not conn.execute("SELECT 1 FROM alert_transports WHERE id = ?", (tid,)).fetchone():
             raise HTTPException(404, "no such transport")
+        conn.commit()
+        sealed = _seal_webhook(conn, url) if url else None
         try:
             conn.execute("UPDATE alert_transports SET name = ?, kind = ? WHERE id = ?",
                          (name, kind, tid))
         except sqlite3.IntegrityError:
             raise HTTPException(409, f"a transport named {name} already exists")
-        if url:
+        if sealed:
             # a new receiver starts with a clean record
             conn.execute("UPDATE alert_transports SET url = ?, failures = 0, "
-                         "last_error = NULL, last_result = NULL WHERE id = ?", (url, tid))
+                         "last_error = NULL, last_result = NULL WHERE id = ?", (sealed, tid))
         conn.commit()
     finally:
         conn.close()
@@ -1891,22 +1912,32 @@ def _effective_config(s) -> list[tuple[str, list[tuple[str, str]]]]:
             text = "unknown (stored settings unreadable)"
         return settings_view.title(name), text
 
-    # Oxidized has no credential setting of its own: a reverse proxy's
-    # basic auth rides in the URL's userinfo, which is masked for display
-    src = [("LibreNMS", s.librenms_url, s.librenms_token),
-           ("Oxidized", s.oxidized_url, "@" in urlsplit(s.oxidized_url or "").netloc),
-           ("phpIPAM", s.ipam_url, s.ipam_token),
-           ("UniFi", s.unifi_url, s.unifi_pass),
-           ("OPNsense", s.opnsense_host, s.opnsense_api_secret),
-           ("vSphere", s.vsphere_host, s.vsphere_pass)]
+    def source(name: str) -> tuple[str, str]:
+        spec, have = sources.SOURCES[name], vars(s)
+        if not s.declarations_readable:
+            return spec.title, "unknown (stored settings unreadable)"
+        if name in s.unusable:
+            return spec.title, "saved credential unreadable"
+        if not have[spec.address]:
+            return spec.title, "—"
+        address, login = sources.split_login(have[spec.address])
+        # only Oxidized does without one
+        credential = login if not spec.parts else sources.complete(name, have)
+        return spec.title, (f"{address} · credentials {onoff(credential)} · certificate check "
+                            + source_view.check_text(s.source_verify.get(name), s.tls_verify))
+
     return [
         ("serving", [
             ("PATCHBAY_DB", s.db_path),
+            ("PATCHBAY_KEY_FILE", key_file(environment())),
             ("PATCHBAY_TLS_VERIFY (outbound)", str(s.tls_verify)),
             ("PATCHBAY_TLS", s.tls_mode +
              (f" · cert {s.tls_cert} · key {s.tls_key}" if s.tls_mode == "direct" else "")),
             ("PATCHBAY_AUTH", s.auth_mode +
              (f" · session {s.session_hours:g}h" if s.auth_mode != "none" else "")),
+            (sources.OVERRIDE, "on · anyone who can open patchbay can edit sources"
+             if sources.open_to_all(environment())
+             else "no effect · sign-in is on" if sources.signed_in(environment()) else "off"),
             ("PATCHBAY_ALLOWED_HOSTS", "any host" if s.allowed_hosts is None
              else ", ".join(s.allowed_hosts) or "loopback only (no usable entry)"),
             # whether the endpoint is on, never the token
@@ -1914,11 +1945,7 @@ def _effective_config(s) -> list[tuple[str, list[tuple[str, str]]]]:
             ("PATCHBAY_MCP_CONFIG_DIFFS", "on · config_diff returns scrubbed diffs"
              if s.mcp_config_diffs else "off · no config text leaves"),
         ]),
-        ("sources", [
-            (name, (hide_userinfo(url) or "—")
-             + (" · credentials " + onoff(cred) if url else ""))
-            for name, url, cred in src
-        ]),
+        ("sources", [source(name) for name in sources.SOURCES]),
         ("settings", [setting(name, text) for name, text in (
             ("aliases", ", ".join(f"{a} is {c}" for a, c in s.aliases.items()) or "—"),
             ("unmanaged_switches", ", ".join(
@@ -1972,7 +1999,9 @@ def _settings_file_view(doc: dict, env) -> dict:
         return {**view, "errors": e.errors}
     if file is None:
         return view
-    return {**view, "found": True, "changes": settings_store.diff(doc, file)}
+    return {**view, "found": True, "changes": settings_store.diff(
+        doc, settings_store.with_file(doc, file)),
+        "sources_ignored": "sources" in file and "sources" not in doc}
 
 
 SETTINGS_HISTORY_SHOWN = 20
@@ -1992,18 +2021,22 @@ def _read_settings_page(view: dict) -> None:
         # a first start that can't use its file imports nothing, so these
         # settings are incomplete, and no save can succeed until it's fixed
         blocked = not stored.seeded and bool(file["errors"])
+        settings = load_settings()
         view.update(
             readable=True, blocked=blocked, editable=not blocked,
             tables=settings_view.tables(doc, known), groups=settings_view.groups(doc),
             devices=known.device_choices(), networks=known.network_choices(),
             left_out=settings_view.left_out(stored.skipped if stored.seeded else notes),
             conflicts=_json_state(conn, "declaration_conflicts") or [],
+            sources=source_view.page(conn, stored, doc, env, settings, blocked),
             unused=settings_store.unused_lines(env) if stored.seeded else [],
+            unused_sources=settings_store.unused_lines(env, sources.VARS)
+            if "sources" in stored.doc else [],
             env_file=env.get("PATCHBAY_ENV", ".env"),
             file=file, export=None if blocked else settings_store.to_toml(doc),
             changes=settings_store.history(conn, SETTINGS_HISTORY_SHOWN,
                                            settings_view.value_text),
-            ages=source_ages(conn, load_settings()))
+            ages=source_ages(conn, settings))
     finally:
         conn.close()
 
@@ -2050,6 +2083,7 @@ def ops(request: Request):
         if conn is not None:
             conn.close()
     return templates.TemplateResponse(request, "ops.html", {
+        "sources_here": sources.editable(environment()) or "sources" in settings.configured,
         "sources": sorted(available(settings)), "ages": ages,
         "config": _effective_config(settings),
         # Settings lists the values that the first start couldn't import
@@ -2298,15 +2332,20 @@ def config_revision_delete(node: str, body: str = Depends(_body_text)):
     return RedirectResponse(dest, status_code=303)
 
 
-def _change_settings(request: Request, edit, settles=()) -> list[settings_store.Change]:
+def _change_settings(request: Request, edit, settles=(),
+                     change=settings_store.change) -> list[settings_store.Change]:
     """settings_store.change for a request, recorded under who signed in.
     Nothing is ever written over settings that couldn't be read."""
     env = environment()
     conn = _conn()
     try:
         db.init(conn)
-        return settings_store.change(
-            conn, env, _author(request, load_settings(read_db=False)), edit, settles)
+        return change(conn, env, _author(request, load_settings(read_db=False)), edit, settles)
+    except settings_store.SourcesLocked as e:
+        raise HTTPException(403, f"Nothing was saved. {e}")
+    except KeyProblem as e:
+        raise HTTPException(409, f"Nothing was saved, because patchbay can't encrypt the "
+                                 f"credential. {e}")
     except settings_store.BadSettings as e:
         raise HTTPException(409, f"Fix {settings_store.settings_file(env)} first. "
                                  + ". ".join(e.errors))
@@ -2337,11 +2376,12 @@ def _edited_setting(body: dict, kinds: dict) -> str:
     return name
 
 
-def _edit_settings(request: Request, edit, settles=()) -> list[settings_store.Change]:
+def _edit_settings(request: Request, edit, settles=(),
+                   change=settings_store.change) -> list[settings_store.Change]:
     """_change_settings for one of settings_view's edits: a refusal becomes
     an answer the page shows beside the field, and nothing is written."""
     try:
-        return _change_settings(request, edit, settles)
+        return _change_settings(request, edit, settles, change)
     except settings_view.Refused as e:
         raise HTTPException(409 if e.stale else 400, e.detail)
 
@@ -2391,6 +2431,78 @@ def settings_value(request: Request, body: dict = Depends(_settings_body)):
     return {"ok": True}
 
 
+# The data sources. Every route here asks _source_editor first: hiding the
+# buttons is no protection (ADR-0005 rule 4).
+
+def _source_editor() -> None:
+    """Refuse a request that would edit a source, or connect to one with what
+    someone typed, unless they signed in or the operator opted out."""
+    if not sources.editable(environment()):
+        raise HTTPException(403, "Data sources are read-only while sign-in is off.")
+
+
+def _source_body(_: None = Depends(_source_editor),
+                 body: dict = Depends(_settings_body)) -> tuple:
+    name = body.get("source")
+    if not isinstance(name, str) or name not in sources.SOURCES:
+        raise HTTPException(400, "Nothing was saved: that isn't a data source.")
+    return name, str(body.get("id") or ""), body.get("inputs")
+
+
+@contextlib.contextmanager
+def _rule_5(name: str):
+    """Answer rule 5's refusal beside the inputs to fill in again."""
+    try:
+        yield
+    except settings_store.NeedsCredential:
+        raise HTTPException(400, source_view.needs_again(name).detail) from None
+
+
+@app.post("/settings/source")
+def settings_source(request: Request, sent: tuple = Depends(_source_body)):
+    """Add a source, or with an `id`, change it. An empty credential input
+    keeps the saved one, where rule 5 allows that."""
+    name, rid, typed = sent
+    with _rule_5(name):
+        _edit_settings(request, lambda doc, saved: source_view.save(doc, saved, name, rid, typed),
+                       change=settings_store.change_sources)
+    return {"ok": True}
+
+
+@app.post("/settings/source/delete")
+def settings_source_delete(request: Request, sent: tuple = Depends(_source_body)):
+    name, rid, _ = sent
+    _edit_settings(request, lambda doc, saved: source_view.remove(doc, saved, name, rid),
+                   change=settings_store.change_sources)
+    return {"ok": True}
+
+
+@app.post("/settings/source/test")
+def settings_source_test(sent: tuple = Depends(_source_body)):
+    """**Test connection**: one read with what is typed. Saves nothing."""
+    name, rid, typed = sent
+    settings, env = load_settings(), environment()
+    if not settings.declarations_readable:
+        raise HTTPException(409, "patchbay can't read its settings. Try again.")
+    try:
+        with _rule_5(name):
+            stored = stored_settings(settings.db_path)
+            fields = source_view.candidate(stored, env, name, rid, typed, settings)
+        ok, text = source_check.run(name, dataclasses.replace(settings, **fields))
+    except settings_view.Refused as e:
+        # the page's words for a save don't fit a test
+        raise HTTPException(409 if e.stale else 400, {
+            **e.detail, "message": e.detail["message"].replace(
+                settings_view.FIX, "Nothing was tested. Fix what's marked, and test again.")})
+    except settings_store.SourcesLocked as e:
+        raise HTTPException(403, str(e))
+    except settings_store.DeclarationReadError:
+        raise HTTPException(409, "patchbay can't read its settings. Try again.")
+    except source_check.Busy:
+        raise HTTPException(429, "Other tests are still running. Try again in a few seconds.")
+    return {"ok": True, "connected": ok, "message": text}
+
+
 @app.post("/settings/dismiss")
 def settings_dismiss(request: Request, body: dict = Depends(_settings_body)):
     """Take one value that the first start couldn't import off the list."""
@@ -2424,13 +2536,25 @@ def settings_import(request: Request, body: dict = Depends(_settings_body)):
 
     def edit(doc: dict) -> dict:
         file = settings_store.site_file(env)
-        offered = {c.id: c for c in settings_store.diff(doc, file or {})}
+        want = settings_store.with_file(doc, file or {})
+        offered = {c.id: c for c in settings_store.diff(doc, want)}
         if file is None or any(p not in offered for p in picks):
             raise HTTPException(409, "The file or the settings changed since you opened "
                                      "this page. Reload it, and then select again.")
-        return settings_store.merge(doc, file, [offered[p] for p in picks])
+        return settings_store.merge(doc, want, [offered[p] for p in picks])
 
-    return {"ok": True, "imported": len(_change_settings(request, edit))}
+    try:
+        # someone who may edit sources may import them, under the same rules:
+        # no credential comes with the file
+        changes = (_change_settings(request, lambda doc, saved: (edit(doc), {}),
+                                    change=settings_store.change_sources)
+                   if sources.editable(env) else _change_settings(request, edit))
+    except settings_store.NeedsCredential as e:
+        raise HTTPException(409, f"Nothing was imported. The file changes where patchbay sends "
+                                 f"the saved credential for {sources.SOURCES[e.source].title}, or "
+                                 "how it checks the server. Make that change under Data sources, "
+                                 "and enter the credential there.")
+    return {"ok": True, "imported": len(changes)}
 
 
 # one operator action at a time: repeated clicks (or a scripted hammering)
@@ -2473,6 +2597,8 @@ def ops_poll(source: str | None = None):
         claimed = True
         heartbeat.enter_context(db.lease_heartbeat(settings.db_path, owner))
         settings = poll.current_settings(conn, report)
+        # a source changed since the request came in
+        collectors = {n: c for n, c in available(settings).items() if not source or n == source}
         # the same cycle `patchbay poll` runs (#206)
         cycle = poll.run_cycle(conn, settings, collectors, report,
                                configured=list(available(settings)),
@@ -2512,13 +2638,16 @@ def ops_rediscover():
     from urllib.parse import quote
 
     settings = load_settings()
+    if "librenms" in settings.unusable:
+        raise HTTPException(409, "patchbay can't read the saved credential for LibreNMS: "
+                                 "enter it again on Settings")
     if not (settings.librenms_url and settings.librenms_token):
         raise HTTPException(404, "librenms not configured")
     if not _ops_lock.acquire(blocking=False):
         raise HTTPException(409, "an ops action is already running — wait for it")
     lines = []
     try:
-        with httpx.Client(verify=settings.tls_verify, timeout=30,
+        with httpx.Client(verify=settings.verify_for("librenms"), timeout=30,
                           headers={"X-Auth-Token": settings.librenms_token}) as client:
             base = settings.librenms_url.rstrip("/")
             # LibreNMS down, or refusing the token, is a clear 502 for the
@@ -2547,8 +2676,8 @@ def ops_rediscover():
                 try:
                     r = client.get(f"{base}/api/v0/devices/{quote(str(h), safe='')}/discover")
                     ok = r.status_code == 200
-                    lines.append(f"[{'ok' if ok else 'fail'}] {h}: "
-                                 f"{'rediscovery queued' if ok else r.text[:80]}")
+                    lines.append(f"[{'ok' if ok else 'fail'}] {h}: " + (
+                        "rediscovery queued" if ok else sources.hide(r.text, settings)[:80]))
                 except httpx.HTTPError as e:  # one device must not abort the rest
                     lines.append(f"[fail] {h}: {type(e).__name__}")
     finally:
@@ -2672,7 +2801,7 @@ def _fetch_graph_image(settings, device, iface, gtype, hours, w, timeout):
     finally:
         conn.close()
     from urllib.parse import quote
-    with httpx.Client(verify=settings.tls_verify, timeout=timeout) as client:
+    with httpx.Client(verify=settings.verify_for("librenms"), timeout=timeout) as client:
         for cand in cands:
             if iface is None:
                 # only render health graphs backed by actual sensors — the
@@ -2739,6 +2868,15 @@ _ox_nodes = config_view.ox_nodes
 _db_config_devices = config_view.held_devices
 
 
+OXIDIZED_LOCKED = ("patchbay can't read the saved credential for Oxidized. Enter it again on "
+                   "Settings, or put the right key file back.")
+
+
+def _no_oxidized(settings) -> str:
+    return (OXIDIZED_LOCKED if "oxidized" in settings.unusable
+            else "Oxidized isn't set up as a data source")
+
+
 @app.get("/configs", response_class=HTMLResponse)
 def configs(request: Request):
     settings = load_settings()
@@ -2750,7 +2888,11 @@ def configs(request: Request):
     finally:
         conn.close()
     nodes, entries = held["nodes"], held["entries"]
-    if not settings.oxidized_url and not nodes:
+    if not settings.declarations_readable:
+        error = "patchbay can't read its settings. Reload this page to try again."
+    elif "oxidized" in settings.unusable:
+        error = OXIDIZED_LOCKED
+    elif not settings.oxidized_url and not nodes:
         error = "unconfigured"
     elif settings.oxidized_url:
         ox = config_view.oxidized_overview(
@@ -2760,7 +2902,7 @@ def configs(request: Request):
         entries += ox["entries"]
         problems, skipped = ox["problems"], ox["skipped"]
         if ox["error"] is not None:
-            error = hide_userinfo(str(ox["error"]))  # httpx errors echo the full URL
+            error = sources.hide(str(ox["error"]), settings)  # httpx errors echo the full URL
     entries, truncated = config_view.merged_timeline(entries)
     return templates.TemplateResponse(request, "configs.html", {
         "nodes": nodes, "error": error,
@@ -2826,7 +2968,7 @@ def config_node(request: Request, node: str):
                 ox = None
     if held is not None and ox is None:
         if src == "oxidized":
-            raise HTTPException(503, "OXIDIZED_URL is not configured")
+            raise HTTPException(503, _no_oxidized(settings))
         # say whether Oxidized has this node too: its versions are a click away
         if settings.oxidized_url and not asked:
             also = config_view.ox_lists(settings, node, connect=_ox_client)
@@ -2850,13 +2992,13 @@ def config_node(request: Request, node: str):
 
     if ox is None:
         if not settings.oxidized_url:
-            raise HTTPException(503, "OXIDIZED_URL is not configured")
+            raise HTTPException(503, _no_oxidized(settings))
         try:
             ox = config_view.oxidized_node(settings, node, want, prev, connect=_ox_client)
         except config_view.UnknownNode:
             raise HTTPException(404, f"unknown oxidized node: {node}")
     both = held is not None
-    error = None if ox["error"] is None else hide_userinfo(str(ox["error"]))
+    error = None if ox["error"] is None else sources.hide(str(ox["error"]), settings)
     pager = _paginate(ox["versions"], request.query_params.get("page"))
     return templates.TemplateResponse(request, "confignode.html", {
         "node": node, "label": label, "versions": pager["items"],

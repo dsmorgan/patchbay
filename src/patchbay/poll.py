@@ -17,7 +17,8 @@ from typing import Callable, Mapping
 from . import alerting, db, settings_store
 from .collectors import poll_mode
 from .config import Settings, environment, load_settings
-from .redact import hide_userinfo
+from .sources import hide
+from .vault import KeyProblem, protect_webhooks
 
 
 # How long the poll's own connection waits on another connection's lock.
@@ -78,6 +79,8 @@ def current_settings(conn: sqlite3.Connection, report: Report) -> Settings:
         pass        # load_settings warns about the file below
     except (sqlite3.Error, settings_store.DeclarationReadError) as e:
         report.say(f"[warn] settings: {e}", err=True)
+    with contextlib.suppress(sqlite3.Error, KeyProblem):    # each start says why it can't
+        protect_webhooks(conn, environment())
     settings = load_settings()
     for w in settings.parse_warnings:
         report.say(f"[warn] {w}", err=True)
@@ -161,7 +164,7 @@ def _run(conn, settings, collectors, report, configured, full, normalize) -> Cyc
         except Exception as e:  # one failing source must not block the others
             _rollback(conn)  # ...and must not commit half a collection
             # error text can echo a source URL with its credentials
-            report.say(f"[fail] {name}: {hide_userinfo(str(e))}", err=True)
+            report.say(f"[fail] {name}: {hide(str(e), settings)}", err=True)
             ok = False
             record_failure(name, collector, started)
             continue
@@ -197,7 +200,7 @@ def _run(conn, settings, collectors, report, configured, full, normalize) -> Cyc
                 continue
             report.say(f"[warn] normalize after {name}: {e}", err=True)
         if _commit(conn, report, name):   # each source lands atomically
-            report.say(f"[ok]   {name}: {summary}")
+            report.say(f"[ok]   {name}: {hide(str(summary), settings)}")
         else:
             # no failed-run record: its commit would wait out the same lock
             ok = False

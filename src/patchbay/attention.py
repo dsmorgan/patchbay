@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from urllib.parse import quote
 
 from . import db, silences
+from .sources import split_login
 
 STALE_MIN = 15  # same rule the top bar uses
 
@@ -136,7 +137,8 @@ def configured_sources(settings) -> list[str]:
                 out.append(name)
         except Exception:
             continue
-    return sorted(out)
+    # one whose credential can't be read is failing, not removed
+    return sorted({*out, *getattr(settings, "unusable", ())})
 
 
 def source_freshness(conn: sqlite3.Connection, settings=None, *,
@@ -281,7 +283,8 @@ def ipam_link(settings, row) -> str | None:
     phpIPAM address pages want three internal ids; an IPAM that doesn't
     populate them (or a future NetBox collector) simply gets no link.
     """
-    base = (settings.ipam_url or "").rstrip("/")
+    # a link in a page: never with a login that the address can carry
+    base = split_login(settings.ipam_url or "")[0].rstrip("/")
     base = base.removesuffix("/api")
     if base and row["ipam_id"] and row["ipam_subnet_id"] and row["ipam_section_id"]:
         return (f"{base}/index.php?page=subnets&section={row['ipam_section_id']}"

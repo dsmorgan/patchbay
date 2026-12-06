@@ -59,7 +59,8 @@ def tags(client, name):
 # --- the words and inputs cover the settings -------------------------------------
 
 def test_every_setting_has_its_words_and_inputs(client):
-    assert set(view.TABLES) | set(view.SINGLES) == set(store.SETTINGS)
+    # tests/test_sources.py has the sources' own
+    assert {*view.TABLES, *view.SINGLES, "sources"} == set(store.SETTINGS)
     assert {n for _, _, names in view.GROUPS for n in names} == set(view.SINGLES)
     for name, t in view.TABLES.items():
         assert list(t.fields) and set(t.fields) == set(store.SETTINGS[name].fields), name
@@ -70,6 +71,8 @@ def test_every_setting_has_its_words_and_inputs(client):
         assert f'id="{view.anchor(name)}"' in body
     # nobody has to know a variable or a field's stored form
     main = body.split('<div class="settings">')[1].split("<style>")[0]
+    # ... except to open the sources to everyone, which only the env file can do
+    main = main.replace("PATCHBAY_OPEN_SOURCE_EDITING=on", "")
     assert "PATCHBAY_" not in main and "device:interface" not in main
 
 
@@ -429,6 +432,7 @@ def test_names_from_the_network_are_text(path, client):
 
 POSTS = ("/settings/entry", "/settings/entry/delete", "/settings/entry/swap", "/settings/value",
          "/settings/dismiss", "/settings/import")
+SOURCE_POSTS = ("/settings/source", "/settings/source/delete", "/settings/source/test")
 
 
 @pytest.mark.parametrize("url", POSTS)
@@ -453,14 +457,14 @@ def test_every_route_keeps_the_gates(path, clean_env):
                                              "to.device": "c"}}
     clean_env.setenv("PATCHBAY_ALLOWED_HOSTS", "patchbay.example.net")
     at = TestClient(web.app, base_url="http://patchbay.example.net", follow_redirects=False)
-    for url in POSTS:
+    for url in POSTS + SOURCE_POSTS:
         assert at.post(url, json=cable,
                        headers={"Origin": "https://evil.example.com"}).status_code == 403
         assert TestClient(web.app, base_url="http://rebound.example.com").post(
             url, json=cable).status_code == 400
     clean_env.setenv("PATCHBAY_AUTH", "password")
     clean_env.setenv("PATCHBAY_PASSWORD", "test-password")
-    for url in POSTS:
+    for url in POSTS + SOURCE_POSTS:
         assert at.post(url, json=cable).status_code == 401
     for url in ("/settings", "/settings/device?name=a"):
         assert at.get(url).status_code in (302, 303, 307)

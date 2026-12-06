@@ -13,6 +13,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from patchbay import alerting, attention, transports
+from patchbay.config import environment
+from patchbay.vault import webhook_url
 from patchbay import db as pdb
 
 T0 = 1_800_000_000.0
@@ -410,7 +412,8 @@ def test_transports_tab_add_edit_toggle_test_delete(clean_env, tmp_path, monkeyp
     assert post("/alerts/transports/1", name="kuma-main", kind="kuma", url="").status_code == 303
     dbp = str(tmp_path / "test.db")
     t = _transport(dbp, 1)
-    assert (t["name"], t["url"]) == ("kuma-main", KUMA)
+    assert t["name"] == "kuma-main" and "s3cr3t" not in t["url"]
+    assert webhook_url(environment(), t["url"]) == KUMA
 
     # the test button sends one sample and records the result
     assert post("/alerts/transports/1/test").status_code == 303

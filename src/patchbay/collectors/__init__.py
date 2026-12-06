@@ -72,8 +72,25 @@ def all_collectors() -> dict[str, Collector]:
     return dict(_REGISTRY)
 
 
+class Unusable:
+    """Stands in for a source whose saved credential can't be read
+    (Settings.unusable). It fails its poll, with no request sent, so the
+    source goes stale. Leaving it out would say that someone removed it."""
+
+    def __init__(self, name: str, why: str) -> None:
+        self.name, self.why = name, why
+
+    def configured(self, settings: Settings) -> bool:
+        return True
+
+    def collect(self, settings: Settings, conn: sqlite3.Connection) -> str:
+        raise RuntimeError(f"can't read its saved credential. {self.why} Put the right key "
+                           "file back, or enter the credential again on Settings.")
+
+
 def available(settings: Settings) -> dict[str, Collector]:
-    return {n: c for n, c in all_collectors().items() if c.configured(settings)}
+    found = {n: c for n, c in all_collectors().items() if c.configured(settings)}
+    return found | {n: Unusable(n, why) for n, why in settings.unusable.items()}
 
 
 def poll_mode(collector: Collector, settings: Settings) -> str | None:

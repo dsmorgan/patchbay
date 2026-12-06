@@ -98,7 +98,7 @@ class PfsenseCollector:
         # every request before the first write, in the order the notes
         # read: the caller's transaction holds SQLite's write lock from the
         # first write until it commits (#109)
-        with httpx.Client(verify=settings.tls_verify, timeout=20) as client:
+        with httpx.Client(verify=settings.verify_for(NAME), timeout=20) as client:
             sysinfo = get("api/v2/status/system") or {}
             iface_status_raw = get("api/v2/status/interfaces") or []
             iface_cfg = get("api/v2/interfaces") or []

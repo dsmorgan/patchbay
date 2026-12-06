@@ -9,12 +9,20 @@
   {% if not onboarding.configured %}
   <p style="margin-top: 0.2rem">patchbay has no data sources configured, so it
   has nothing to draw. It reads from tools you probably already run — LibreNMS,
-  Oxidized, phpIPAM, UniFi, OPNsense, and vSphere — and correlates them into one
+  Oxidized, phpIPAM, UniFi, OPNsense, pfSense, and vSphere — and correlates them into one
   picture. Configure whichever you have; each one you add fills in more.</p>
-  <p>Copy <code class="mono">.env.example</code> to
-  <code class="mono">{{ onboarding.env_path }}</code>, fill in the credentials
-  for the tools you run, and restart. Every variable is documented in
-  <a href="https://github.com/dsmorgan/patchbay/blob/main/docs/configuration.md">docs/configuration.md</a>.</p>
+  {% if onboarding.editable %}
+  <p>Add them on <a href="/settings#sources">Settings</a>. The next poll uses them.</p>
+  {% else %}
+  <p>Sign-in is off, so your data sources are in the env file: copy
+  <code class="mono">.env.example</code> to
+  <code class="mono">{{ onboarding.env_path }}</code>, fill in the tools you
+  run, and restart. Every
+  variable is documented in
+  <a href="https://github.com/dsmorgan/patchbay/blob/main/docs/configuration.md">docs/configuration.md</a>.
+  To add sources on <a href="/settings#sources">Settings</a> instead, turn on
+  sign-in.</p>
+  {% endif %}
   {% else %}
   <p style="margin-top: 0.2rem">These sources are configured:
     <strong>{{ onboarding.configured | join(", ") }}</strong>.
