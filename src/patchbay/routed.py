@@ -527,6 +527,10 @@ def build_routed_graph(conn: sqlite3.Connection, settings) -> dict:
     ap_clients: dict[str, dict[str, list[str]]] = {n: {} for n in ap_names}
     fused: dict[str, dict[str, dict]] = {}
     seen_mac_rails: set[tuple[str, str]] = set()
+    # MACs an address already counted as a single-homed host: a switch
+    # MAC table sighting of one on another VLAN is the same host, not a
+    # second single-homed one (an unfused MAC has no other leg to add)
+    single_macs: set[str] = set()
     # what a MAC is called, from any endpoint row at all — including rows
     # whose address maps to no rail (a WAN-side neighbor, say): the fdb
     # pass below still needs a label for them
@@ -560,6 +564,8 @@ def build_routed_graph(conn: sqlite3.Connection, settings) -> dict:
             _add_leg(fused.setdefault(hn, {}), key, "?", r["ip"])
         else:
             single[key].append(label)
+            if mac:
+                single_macs.add(mac)
 
     # the switch MAC table sees hosts ARP can't — an isolated VLAN has no
     # router to ask. A MAC learned on a pure access port is a sighting on
@@ -619,6 +625,8 @@ def build_routed_graph(conn: sqlite3.Connection, settings) -> dict:
         ip = next((i for i in ips if rails.rail_of_ip(i) == key), None)
         if hn and not _local_admin(mac):
             _add_leg(fused.setdefault(hn, {}), key, "fdb", ip)
+        elif mac in single_macs:
+            continue
         elif raw_hn or ips:
             single[key].append(raw_hn or ip or ips[0])
         else:
