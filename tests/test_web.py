@@ -963,6 +963,27 @@ def test_vlans_row_links_to_the_map(clean_env, tmp_path, client):
     assert "hideoff=" not in body
 
 
+def test_vlans_counts_every_address_a_mac_holds(clean_env, tmp_path, client):
+    # #208: one MAC at two addresses in the subnet; the endpoints row keeps
+    # one, the sightings keep both (#198)
+    path = str(tmp_path / "test.db")
+    seed(path)
+    c = sqlite3.connect(path)
+    pdb.upsert_endpoint(c, mac="02:00:00:00:0a:01", source="opnsense", ip="192.0.2.50")
+    pdb.upsert_endpoint(c, mac="02:00:00:00:0a:02", source="opnsense", ip="192.0.2.60")
+    pdb.save_sightings(c, source="opnsense", kind="arp", rows=[
+        ("02:00:00:00:0a:01", "192.0.2.50"), ("02:00:00:00:0a:01", "192.0.2.51"),
+        ("02:00:00:00:0a:02", "192.0.2.60")])
+    c.commit(); c.close()
+    import re
+    body = client.get("/vlans").text
+    row = body[body.index("192.0.2.0/24</td>"):]
+    row = row[:row.index("</tr>")]
+    # after the subnet: description, routed, live, documented
+    cells = re.findall(r"<td[^>]*>(.*?)</td>", row, re.S)
+    assert cells[2] == "3"
+
+
 def test_patchpanel_rows_are_anchored(clean_env, tmp_path, client):
     # seed()'s sw1 port carries description "uplink [3]" -> populated
     # position 3; /patchpanel?panel=<name>#p3 must have somewhere to land

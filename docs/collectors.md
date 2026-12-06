@@ -117,6 +117,8 @@ addresses. For each MAC in `rows`, the call deletes your earlier sightings
 of that kind at addresses no longer listed; a MAC you don't list keeps its
 sightings until they age out with the endpoints, after 7 days. A source that
 writes endpoints without sightings still counts, ranked after every kind.
+The MCP `find` tool and the **VLANs** page's live counts also read every
+sighted address, so a MAC at two addresses shows at both.
 
 `hostname` is the device's DHCP name: the hostname a lease or a wireless
 controller's DHCP hostname field reports, or the one a static mapping sets.

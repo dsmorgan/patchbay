@@ -145,6 +145,88 @@ def test_find_never_reads_the_load_peak(model, monkeypatch):
     assert r["maps"] == {"topology": ["nas1"], "routed": ["nas1"]}
 
 
+def _second_address(conn, ip="198.51.100.40"):
+    """The NAS answers at a second address as well as its lease's, and
+    the endpoints row keeps only one of them (#198, #208)."""
+    from patchbay import db
+    db.save_sightings(conn, source="opnsense", kind="arp",
+                      rows=[(NAS_MAC, "192.0.2.21"), (NAS_MAC, ip)])
+
+
+def test_a_mac_shows_every_address_it_holds(model):
+    conn, settings = model
+    _second_address(conn)
+    _place_nas(conn, "e1/0/10")
+    r = find.find(conn, settings, NAS_MAC)
+    # one entry per address, the endpoint row's first, each placed where
+    # the MAC is
+    assert [(e["ip"], e["hostname"], e["device"], e["interface"], e["source"])
+            for e in r["endpoints"]] == [
+        ("192.0.2.21", "nas1", "edge1", "e1/0/10", "opnsense"),
+        ("198.51.100.40", "nas1", "edge1", "e1/0/10", "opnsense")]
+
+
+def test_the_second_address_finds_its_host(model):
+    # before, find said only IPAM records it: the endpoints row kept the
+    # other address
+    conn, settings = model
+    _second_address(conn)
+    r = find.find(conn, settings, "198.51.100.40")
+    assert r["found"]
+    assert [(e["mac"], e["ip"], e["hostname"]) for e in r["endpoints"]] == [
+        (NAS_MAC, "198.51.100.40", "nas1")]
+    assert [f["device"] for f in r["mac_table"]] == ["edge1"]
+    assert "nas1" in r["maps"]["topology"]
+    assert not any("Only IPAM records it" in n for n in r["notes"])
+
+
+def test_a_name_shows_every_address_its_mac_holds(model):
+    conn, settings = model
+    _second_address(conn)
+    r = find.find(conn, settings, "nas1")
+    assert [e["ip"] for e in r["endpoints"]] == ["192.0.2.21", "198.51.100.40"]
+
+
+def test_one_address_seen_several_ways_is_one_entry(model):
+    # a lease and an ARP entry for one address: the newest sighting speaks
+    from patchbay import db
+    conn, settings = model
+    _second_address(conn)
+    db.save_sightings(conn, source="unifi", kind="client",
+                      rows=[(NAS_MAC, "198.51.100.40")])
+    conn.execute("UPDATE address_sightings SET last_seen = last_seen - 600 "
+                 "WHERE source = 'opnsense'")
+    r = find.find(conn, settings, NAS_MAC)
+    assert [(e["ip"], e["source"]) for e in r["endpoints"]] == [
+        ("192.0.2.21", "opnsense"), ("198.51.100.40", "unifi")]
+
+
+def test_an_extra_address_is_judged_by_its_own_sighting(model):
+    # the switch still learns the MAC, but the firewall's last collection
+    # no longer saw it at the second address: that address may be outdated
+    from patchbay import db
+    conn, settings = model
+    _second_address(conn)
+    _place_nas(conn, "e1/0/10")
+    _poll_started(conn, db.now() - 120)
+    db.record_source_success(conn, "opnsense", db.now() - 120)
+    conn.execute("UPDATE address_sightings SET last_seen = ? WHERE ip = '198.51.100.40'",
+                 (db.now() - 86400,))
+    r = find.find(conn, settings, NAS_MAC)
+    assert [(e["ip"], e["stale"]) for e in r["endpoints"]] == [
+        ("192.0.2.21", False), ("198.51.100.40", True)]
+
+
+def test_a_mac_only_sighted_has_no_placement(model):
+    from patchbay import db
+    conn, settings = model
+    db.save_sightings(conn, source="opnsense", kind="arp",
+                      rows=[("02:d3:00:00:0e:01", "192.0.2.240")])
+    r = find.find(conn, settings, "192.0.2.240")
+    assert [(e["mac"], e["device"], e["stale"]) for e in r["endpoints"]] == [
+        ("02:d3:00:00:0e:01", None, None)]
+
+
 def test_routed_drawn_names_covers_every_box():
     graph = {"routers": [{"name": "fw1"}], "hosts": [{"name": "nas1"}],
              "rails": [{"host_names": ["printer", "192.0.2.99"]}],

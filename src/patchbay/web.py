@@ -1637,8 +1637,11 @@ def vlans(request: Request):
                     pass
             return out
 
-        live_ips = parsed(r["ip"] for r in conn.execute(
-            "SELECT DISTINCT ip FROM endpoints WHERE ip IS NOT NULL"))
+        # every address a MAC holds, not only the one its endpoint row
+        # keeps (#208): address_sightings has the rest (#198)
+        live_ips = list(set(parsed(r["ip"] for r in conn.execute(
+            "SELECT ip FROM endpoints WHERE ip IS NOT NULL "
+            "UNION SELECT ip FROM address_sightings"))))
         ipam_ips = parsed(r["ip"] for r in conn.execute("SELECT ip FROM ipam_addresses"))
 
         def in_net(cidr: str, ips: list) -> int:
