@@ -2084,7 +2084,7 @@ def snapshots(request: Request):
     just lists and serves what that leaves behind."""
     from . import demo
     from .retention import alert_stamp_of, classify, stamp_of
-    from .snapshot import snapshot_files
+    from .snapshot import snapshot_files, snapshot_size
 
     settings = load_settings()
     spec = settings.snapshot_keep
@@ -2098,14 +2098,14 @@ def snapshots(request: Request):
     kept, _ = classify(files, spec) if spec else ({}, [])
     for name, p in files.items():
         ts = stamp_of(name)  # None for alert copies
-        if ts is None:
+        if ts is None or (size := snapshot_size(d, p)) is None:
             continue
         found.append({
             "name": name,
             "when": ts.strftime("%Y-%m-%d %H:%M:%S"),
             "ts": ts,
             "tiers": kept.get(name, ()),
-            "size_mb": round(p.stat().st_size / 1e6, 1),
+            "size_mb": round(size / 1e6, 1),
             "href": f"/snapshots/{name}",
         })
     found.sort(key=lambda s: s["ts"], reverse=True)
@@ -2124,14 +2124,14 @@ def snapshots(request: Request):
     alert_found = []
     for name, p in files.items():
         ts = alert_stamp_of(name)
-        if ts is None:
+        if ts is None or (size := snapshot_size(d, p)) is None:
             continue
         # the sidecar is keyed by file name, which the year folder leaves alone
         entry = log.get(name) or {}
         alert_found.append({
             "name": name, "when": ts.strftime("%Y-%m-%d %H:%M:%S"), "ts": ts,
             "alerts": entry.get("alerts") or [], "more": entry.get("more") or 0,
-            "size_mb": round(p.stat().st_size / 1e6, 1),
+            "size_mb": round(size / 1e6, 1),
             "href": f"/snapshots/{name}",
         })
     alert_found.sort(key=lambda s: s["ts"], reverse=True)
@@ -2164,17 +2164,17 @@ _SNAPSHOT_FILE = re.compile(r"patchbay-(?:\d{8}-\d{6}(?:-alert)?|latest)\.html")
 def snapshot_file(name: str):
     """Serve one kept snapshot as a download. The filename allowlist admits
     no separators, so a %2F-smuggled '../' or year folder cannot match it:
-    the year folder comes from the name (#222). snapshot_copies() refuses a
+    the year folder comes from the name (#222). read_snapshot() refuses a
     path whose symlinks lead out of its folder, defense in depth against
     the same class of mistake."""
-    from .snapshot import snapshot_copies
+    from .snapshot import read_snapshot
 
     settings = load_settings()
-    copies = (snapshot_copies(Path(settings.snapshot_dir), name)
-              if _SNAPSHOT_FILE.fullmatch(name) else [])
-    if not copies:
+    body = (read_snapshot(Path(settings.snapshot_dir), name)
+            if _SNAPSHOT_FILE.fullmatch(name) else None)
+    if body is None:
         raise HTTPException(404, "no such snapshot")
-    return Response(copies[0].read_bytes(), media_type="text/html", headers={
+    return Response(body, media_type="text/html", headers={
         "Content-Disposition": f'attachment; filename="{name}"'})
 
 
