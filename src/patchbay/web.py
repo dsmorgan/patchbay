@@ -1218,14 +1218,28 @@ def build_topology_graph(conn: sqlite3.Connection, settings) -> dict:
     hosts: dict[str, dict] = {}
 
     def host_port(short: str, dev: str, iface: str) -> dict:
-        h = hosts.setdefault(short, {"ips": [], "ports": {}, "direct": False})
+        h = hosts.setdefault(short, {"ips": [], "ports": {}, "direct": False,
+                                     "live": False, "seen": None})
         if dev in switch_names:
             h["direct"] = True  # vs. only reachable via an unmanaged switch
         return h["ports"].setdefault((dev, iface), {"blab": "", "ips": []})
 
+    # a wired host stays placed for ENDPOINT_TTL, but its LED is up only
+    # while some evidence is current: a placement its source still sees
+    # (find's stale flag reads False) on a port that isn't down, or a
+    # declared cable on a port a live switch reports up. Otherwise it is
+    # unknown, not down: a quiet host and a gone one look alike
+    from .find import stale_judge
+
+    placement_stale = stale_judge(conn, settings)
+    live_devs = {d["name"] for d in devs if device_view.device_liveness(d)["live"]}
+    port_oper = {(r["dev"], r["iface"]): r["oper_status"] for r in conn.execute(
+        "SELECT d.name AS dev, i.name AS iface, i.oper_status "
+        "FROM interfaces i JOIN devices d ON d.id = i.device_id")}
+
     unmanaged_names = {d["name"] for d in devs if d["role"] == "unmanaged-switch"}
     for r in conn.execute(
-            "SELECT hostname, ip, device, interface FROM endpoints "
+            "SELECT hostname, ip, device, interface, source, last_seen FROM endpoints "
             "WHERE hostname IS NOT NULL ORDER BY hostname"):
         on_switch = (r["device"] in switch_names
                      and r["interface"] and r["interface"] != "?")
@@ -1239,6 +1253,13 @@ def build_topology_graph(conn: sqlite3.Connection, settings) -> dict:
         if short in dev_names:
             continue  # already a first-class device on the map
         port = host_port(short, r["device"], r["interface"] if on_switch else "?")
+        h = hosts[short]
+        if r["last_seen"] is not None:
+            h["seen"] = max(h["seen"] or 0, r["last_seen"])
+        oper = port_oper.get((r["device"], r["interface"])) if on_switch else None
+        if placement_stale(r["source"], r["last_seen"]) is False \
+                and (oper is None or oper == "up"):
+            h["live"] = True
         if r["ip"]:
             if r["ip"] not in hosts[short]["ips"]:
                 hosts[short]["ips"].append(r["ip"])
@@ -1257,6 +1278,8 @@ def build_topology_graph(conn: sqlite3.Connection, settings) -> dict:
                 port = host_port(short, dv, di)
                 if hi and hi != "?":
                     port["blab"] = hi
+                if dv in live_devs and port_oper.get((dv, di)) == "up":
+                    hosts[short]["live"] = True
     for short, h in sorted(hosts.items()):
         # per-port VLAN reach: a declared filter is the answer; otherwise
         # the subnets of the IPs actually seen on that port
@@ -1275,7 +1298,10 @@ def build_topology_graph(conn: sqlite3.Connection, settings) -> dict:
             "name": short, "role": "host", "rank": 2,
             "viaUn": not h["direct"],
             "w": max(len(short) * 7.6 + 26, len(sub) * 6.6) + 48,
-            "sub": sub, "status": "up", "vlans": sorted(vl),
+            "sub": sub, "status": "up" if h["live"] else "unknown",
+            "seen": (None if h["seen"] is None
+                     else round((db.now() - h["seen"]) / 60)),
+            "vlans": sorted(vl),
             "px": saved.get(short, (None, None))[0],
             "py": saved.get(short, (None, None))[1],
         })

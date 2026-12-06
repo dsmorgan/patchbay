@@ -189,7 +189,7 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
     # a placement may be outdated once its source has collected since
     # without seeing the MAC again: the row stays until ENDPOINT_TTL,
     # whatever the switches learn meanwhile.
-    stale_of = _stale_judge(conn, settings)
+    stale_of = stale_judge(conn, settings)
     out["endpoints"] = _capped([
         {"mac": r["mac"], "ip": r["ip"], "hostname": r["hostname"],
          "device": r["device"], "interface": r["interface"], "vlan": r["vlan"],
@@ -283,7 +283,7 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
     return out
 
 
-def _stale_judge(conn: sqlite3.Connection, settings):
+def stale_judge(conn: sqlite3.Connection, settings):
     """`stale(source, last_seen)` for an endpoint row: True when the row's
     source has finished a successful collection (#183) that began after
     `last_seen`, so it looked and did not see the MAC again; False when it

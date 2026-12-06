@@ -889,6 +889,41 @@ def test_links_carry_each_ends_state_and_no_rate_from_a_down_device(
     assert core1_edges()[("1/0/1", "hyp1")]["utilization_percent"] is None
 
 
+def test_a_wired_host_is_up_only_while_a_source_still_sees_it(mcp_client, demo_db):
+    """#203: a wired host keeps its place on the map for days, but its
+    status is up only while current evidence says so, and it has an age."""
+    def tv():
+        return {e["a_interface"]: e for e in _call(mcp_client, "links",
+                                                   {"hosts": True})["links"]
+                if e["b_device"] == "tv-den"}
+
+    _seed(demo_db,
+          ("UPDATE interfaces SET oper_status = 'up' WHERE name = 'e1/0/9' "
+           "AND device_id = (SELECT id FROM devices WHERE name = 'edge1')", ()),
+          ("INSERT INTO endpoints (mac, ip, hostname, device, interface, source, "
+           "last_seen) VALUES ('02:00:5e:70:00:01', '198.51.100.77', 'tv-den', "
+           "'edge1', 'e1/0/9', 'test', ?)", (db.now(),)))
+    edge = tv()["e1/0/9"]
+    assert edge["b_status"] == "up" and edge["b_seen_minutes"] == 0
+    # its port went down: the row stays for days, the host isn't up
+    _seed(demo_db, ("UPDATE interfaces SET oper_status = 'down' WHERE name = 'e1/0/9' "
+                    "AND device_id = (SELECT id FROM devices WHERE name = 'edge1')", ()))
+    assert tv()["e1/0/9"]["b_status"] == "unknown"
+    # its port is up, but every poll since has looked and not seen it
+    _seed(demo_db,
+          ("UPDATE interfaces SET oper_status = 'up' WHERE name = 'e1/0/9' "
+           "AND device_id = (SELECT id FROM devices WHERE name = 'edge1')", ()),
+          ("UPDATE endpoints SET last_seen = ? WHERE hostname = 'tv-den'",
+           (db.now() - 6 * 86400,)))
+    edge = tv()["e1/0/9"]
+    assert edge["b_status"] == "unknown" and edge["b_seen_minutes"] == 6 * 1440
+    # the map's node says the same
+    page = mcp_client.get("/topology?hosts=1").text
+    node = page[page.index('"name": "tv-den"'):]
+    node = node[:node.index("}")]
+    assert '"status": "unknown"' in node and f'"seen": {6 * 1440}' in node
+
+
 def test_links_slow_only_and_wired_hosts(mcp_client, demo_db):
     assert _call(mcp_client, "links", {"slow_only": True})["total"] == 0
     _seed(demo_db, ("UPDATE interfaces SET speed_bps = 100000000 WHERE name = 'eth0' "
