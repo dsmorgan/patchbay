@@ -17,6 +17,9 @@ put.
 - **Drift**, the MCP `drift` tool, and the `ipam-drift` alert now compare IPAM's hostname with the device's DHCP hostname: the one its active lease reports, then the one its static mapping sets, then the wireless controller's DHCP hostname field. Drift compared the hostname on the device's endpoint row, which can be the wireless controller's alias for the device, a reverse-DNS name from the firewall's ARP table, or a name IPAM itself lent to the endpoint earlier. So a device whose MAC matched IPAM's read as a hostname conflict when IPAM held the name the device sends, such as a thermostat that sends its room name, while the controller showed an alias you set; and after you renamed a record in IPAM, drift reported the old name it had lent as the live one. An address whose holder has no DHCP hostname gets no hostname comparison. A hostname conflict's `live` value is now the DHCP hostname. Pages and the MCP `find` tool still show the alias as the device's name. Until the first poll after you upgrade, no address has a reported hostname, so drift shows no hostname conflicts. (#205)
 - A malformed session cookie, such as one whose signature isn't ASCII, now reads as no session, so the page sends you to sign in. Before, every page, the sign-in page included, returned a server error until you cleared the cookie. A sign-in form or an alert rule form whose body isn't UTF-8 now reads as a wrong password or a bad value instead of a server error. (#204)
 
+### Security
+- With `PATCHBAY_AUTH=oidc` and `PATCHBAY_TLS_VERIFY=0`, `patchbay web` now logs a warning at startup and **Ops** shows one at the top. The sign-in exchange with the identity provider uses `PATCHBAY_TLS_VERIFY` like every other outbound call, and the configuration guide warned against the combination, but nothing at runtime did. Set `PATCHBAY_TLS_VERIFY` to `1` or to a CA bundle path. (#204)
+
 ## [0.27.1] — 2026-12-06
 
 ### Fixed

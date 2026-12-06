@@ -1935,6 +1935,7 @@ def ops(request: Request):
         # open UI + any Host accepted: a web page the operator visits can
         # rebind its own name to this address and drive the UI
         "host_exposed": settings.auth_mode == "none" and settings.allowed_hosts is None,
+        "oidc_tls_unverified": auth.oidc_tls_unverified(settings),
     })
 
 

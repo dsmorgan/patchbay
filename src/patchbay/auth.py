@@ -401,6 +401,18 @@ def _decode_jwt_claims(token: str) -> dict:
         return {}
 
 
+# The back-channel (token and userinfo) uses PATCHBAY_TLS_VERIFY like every
+# other outbound call; with it off, the provider's answers are unchecked
+OIDC_TLS_WARNING = (
+    "PATCHBAY_AUTH=oidc with PATCHBAY_TLS_VERIFY=0: sign-in trusts the "
+    "identity provider's answers without checking its certificate. Set "
+    "PATCHBAY_TLS_VERIFY to 1 or to a CA bundle path.")
+
+
+def oidc_tls_unverified(settings: Settings) -> bool:
+    return settings.auth_mode == "oidc" and settings.tls_verify is False
+
+
 class OIDCRejected(Exception):
     """The provider answered, but its answer can't sign anyone in. code is
     a LOGIN_ERRORS key."""

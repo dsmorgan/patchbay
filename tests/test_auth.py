@@ -561,3 +561,35 @@ def test_login_body_that_is_not_utf8_is_a_wrong_password(clean_env):
     r = c.post("/login", content=b"password=\xff\xfe&next=/",
                headers={"content-type": "application/x-www-form-urlencoded"})
     assert r.status_code == 303 and "error=password" in r.headers["location"]
+
+
+def test_oidc_without_tls_verify_warns_on_ops(clean_env, monkeypatch):
+    c, r = _oidc_callback(clean_env, monkeypatch,
+                          {"email": "alice@example.com", "email_verified": True},
+                          PATCHBAY_TLS_VERIFY="0")
+    assert r.headers["location"] == "/"
+    assert 'id="oidctlswarn"' in c.get("/ops").text
+    clean_env.setenv("PATCHBAY_TLS_VERIFY", "/etc/ssl/homelab-ca.pem")
+    page = c.get("/ops")
+    assert page.status_code == 200 and 'id="oidctlswarn"' not in page.text
+
+
+def test_oidc_without_tls_verify_warns_at_web_startup(clean_env, monkeypatch, capsys):
+    import argparse
+    import sys as _sys
+    import types
+
+    from patchbay import cli
+    for k, v in {**OIDC_ENV, "PATCHBAY_TLS_VERIFY": "0"}.items():
+        clean_env.setenv(k, v)
+    monkeypatch.setitem(_sys.modules, "uvicorn",
+                        types.SimpleNamespace(run=lambda *a, **k: None))
+    assert cli.cmd_web(argparse.Namespace(host="127.0.0.1", port=8080)) == 0
+    assert f"[warn] {auth.OIDC_TLS_WARNING}" in capsys.readouterr().err
+    clean_env.setenv("PATCHBAY_TLS_VERIFY", "1")
+    assert cli.cmd_web(argparse.Namespace(host="127.0.0.1", port=8080)) == 0
+    assert "PATCHBAY_TLS_VERIFY" not in capsys.readouterr().err
+    clean_env.setenv("PATCHBAY_TLS_VERIFY", "0")
+    clean_env.setenv("PATCHBAY_AUTH", "none")
+    assert cli.cmd_web(argparse.Namespace(host="127.0.0.1", port=8080)) == 0
+    assert "PATCHBAY_TLS_VERIFY" not in capsys.readouterr().err

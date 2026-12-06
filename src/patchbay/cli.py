@@ -390,6 +390,9 @@ def cmd_web(args: argparse.Namespace) -> int:
     for w in settings.parse_warnings:
         if w.startswith("PATCHBAY_ALLOWED_HOSTS:"):
             print(f"[warn] {w}", file=sys.stderr)
+    from .auth import OIDC_TLS_WARNING, oidc_tls_unverified
+    if oidc_tls_unverified(settings):
+        print(f"[warn] {OIDC_TLS_WARNING}", file=sys.stderr)
     if (os.environ.get("PATCHBAY_EXPECT") or "").strip():   # removed in #199
         print("[warn] PATCHBAY_EXPECT is no longer supported and is ignored: "
               "silences replaced it in 0.24.0", file=sys.stderr)
