@@ -115,8 +115,8 @@ of that kind at addresses no longer listed; a MAC you don't list keeps its
 sightings until they age out with the endpoints, after 7 days. A source that
 writes endpoints without sightings still counts, ranked after every kind.
 
-`hostname` is the name the device reported over DHCP: a lease's hostname, a
-static mapping's hostname, or a wireless controller's DHCP hostname field.
+`hostname` is the device's DHCP name: the hostname a lease or a wireless
+controller's DHCP hostname field reports, or the one a static mapping sets.
 Leave it out when the source has no such name. Never pass a controller's
 client alias, a reverse-DNS name, or a name IPAM supplied; `save_sightings`
 ignores any hostname on an `arp` sighting. Drift compares IPAM's hostname

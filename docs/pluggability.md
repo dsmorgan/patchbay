@@ -76,7 +76,7 @@ same object:
 | `interfaces` | per-port oper/admin status, speed, MAC, description, IP | NMS, firewall, hypervisor |
 | `links` | A-side ↔ B-side port pairs, each with an evidence `source`: `lldp`, `unifi`, `vsphere-hint`, `fdb-uplink`, `fdb-inference`, or `declared` | NMS, wireless controller, normalizer, operator |
 | `endpoints` | MAC-keyed things *on* the network: IP, hostname, port or SSID, VLAN | wireless, IPAM, firewall |
-| `address_sightings` | every address a source saw each MAC at, and how: `lease`, `static`, `arp`, or `client`, with the hostname the device reported over DHCP; drift picks each address's holder, and the hostname it compares with IPAM's, from these | firewall, wireless |
+| `address_sightings` | every address a source saw each MAC at, and how: `lease`, `static`, `arp`, or `client`, with the device's DHCP hostname; drift picks each address's holder, and the hostname it compares with IPAM's, from these | firewall, wireless |
 | `fdb` | raw MAC→port learning table, keyed with the VLAN each MAC was learned in (0 when the platform doesn't say) | NMS |
 | `subnets`, `vlans`, `device_vlans`, `port_vlans` | L3/L2 definitions and per-device / per-port VLAN membership (tagged/untagged), each row tagged with its evidence source | IPAM, NMS, config parser, normalizer |
 | `port_roles` | ports whose job changes how their evidence reads — currently `monitor-dst` / `monitor-src` (mirror ports) | config parser |

@@ -449,11 +449,11 @@ def address_holders(conn: sqlite3.Connection) -> dict[str, dict]:
     as before: a display name, which can be a controller's alias, a
     reverse-DNS name, or a name IPAM lent.
 
-    reported_hostname is the name the holder reported over DHCP with its
+    reported_hostname is the holder's DHCP hostname from its
     current sightings of the address (#205), which drift compares with
     IPAM's: an active lease's, then a static mapping's, then the wireless
     controller's DHCP hostname field (db.save_sightings records no other);
-    None when it reported none."""
+    None when it has none."""
     ranks = {k: i for i, k in enumerate(db.SIGHTING_KINDS)}
     bare = len(ranks)
     eps = {r["mac"]: r for r in conn.execute("SELECT * FROM endpoints")}
@@ -562,9 +562,9 @@ def drift_report(conn: sqlite3.Connection, settings) -> dict:
                 external.append(entry)
             continue
         clean = True
-        # the name the device reported over DHCP, never the endpoint row's
+        # the device's DHCP hostname, never the endpoint row's
         # display name (#205): that can be the controller's alias, a
-        # reverse-DNS name, or a name IPAM itself lent. No reported name,
+        # reverse-DNS name, or a name IPAM itself lent. No DHCP hostname,
         # no comparison.
         ipam_h, live_h = short(doc["hostname"]), short(e["reported_hostname"])
         # prefix match = same name truncated somewhere (DHCP option 12 is

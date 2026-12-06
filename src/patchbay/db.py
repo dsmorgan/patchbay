@@ -109,8 +109,9 @@ CREATE TABLE IF NOT EXISTS endpoints (
 -- one address per MAC, whichever source wrote last; drift needs them all:
 -- a Wi-Fi bridge's MAC answers ARP for the devices behind it while holding
 -- its own lease. Each writer keeps its own rows (save_sightings).
--- hostname is the name the device reported over DHCP with this sighting
--- (#205), never an alias, a reverse-DNS name, or a name IPAM lent.
+-- hostname is the device's DHCP name with this sighting (#205): what it
+-- reported, or what its static mapping sets; never an alias, a reverse-DNS
+-- name, or a name IPAM lent.
 CREATE TABLE IF NOT EXISTS address_sightings (
     mac TEXT NOT NULL,
     ip TEXT NOT NULL,
@@ -1086,10 +1087,10 @@ def save_sightings(conn: sqlite3.Connection, *, source: str, kind: str,
                    rows: Iterable[tuple]) -> int:
     """Record this poll's (mac, ip) or (mac, ip, hostname) sightings of
     one kind from one source, alongside the endpoint rows the same listing
-    upserts (#198). hostname is the name the device reported over DHCP
-    with this sighting (#205): a lease's or static mapping's hostname, or
-    a wireless controller's DHCP hostname field, never the controller's
-    alias. An `arp` sighting records none: a name beside an ARP entry is
+    upserts (#198). hostname is the device's DHCP name with this sighting
+    (#205): the one a lease or the wireless controller's DHCP hostname
+    field reports, or the one a static mapping sets, never the
+    controller's alias. An `arp` sighting records none: a name beside an ARP entry is
     a reverse-DNS lookup. Drift compares IPAM's hostname with this one.
     A MAC may appear at several addresses. For each MAC listed, the
     source's earlier sightings of that kind at addresses no longer listed
