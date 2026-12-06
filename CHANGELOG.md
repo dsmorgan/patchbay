@@ -8,6 +8,8 @@ put.
 
 ## [Unreleased]
 
+## [0.28.0] — 2026-12-06
+
 ### Changed
 - **Topology** and **Routed** render faster. Their 24-hour peak read every retained sample, a week of them, to answer a question about one day; it now reads each port's last day from an index that holds the rates. On a synthetic site of 40 switches with a week of samples, **Topology** renders in about a quarter of the time it took, and **Routed** in about half. **Upgrade notes:** the first start after you upgrade builds the new index and drops the one it replaces. On a large site, with millions of samples, that takes several seconds, during which pages and the MCP tools may answer that the database is busy. (#208)
 - The MCP `find` tool answers about three times faster when it finds something. To say which maps draw the subject, it built both maps in full, including their 24-hour peaks, which don't change what either map draws; it now skips the peaks. (#208)
