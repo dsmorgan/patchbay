@@ -543,7 +543,6 @@ Facts no protocol can discover. All optional; all use the pattern
 | `PATCHBAY_RELATED` | `component=owner,…` | Out-of-band component ties (a BMC/CIMC/iDRAC and the server it manages) |
 | `PATCHBAY_VLAN_FILTER` | `dev:iface=1+24+73,…` | Trunks with a restricted VLAN list; a term can be a range such as `10-20` (1-4094), and an entry with any other term is skipped with a parse warning (defaults assume trunks carry every VLAN — allowed-lists aren't readable via SNMP) |
 | `PATCHBAY_CAPACITY` | `dev:iface=3G,…` | Real service capacity below the port speed; load math divides by it and the map shows both: "10G (3G)". `G`/`M` suffixes |
-| `PATCHBAY_EXPECT` | `dev:iface` or `dev`,… | **Ignored.** Its entries silence nothing, and patchbay warns while the variable is set. Silences replace it, on the alerts page (**Alerts > Silences**). To migrate, [import the entries as silences](#migrate-patchbay_expect-to-silences) on **Ops**, then remove the variable |
 | `PATCHBAY_ROUTED_ORDER` | `name-or-vid,…` | Routed-view rail order override (ADR-0002): named networks (VLAN id or name) pin to the left in the declared order; the rest keep the computed order. Env file only: `/ops` can't edit it |
 | `PATCHBAY_PANELS` | `name:size=regex,…` | Patch panels. The regex's first capture group is the panel position claimed by a port description; distinct prefixes keep panels apart; size `0` = sized by the highest position seen. Empty positions are listed only up to 512, for a declared size too; ports numbered past that still appear, without gap rows |
 
@@ -564,41 +563,6 @@ declaration (`sw:e1/1/24=basement-tv`) and an LLDP or UniFi report from
 that port to the same device are one cable: the live report is drawn, and
 the declaration returns when discovery goes quiet, with the far port
 discovery reported. The cable keeps one link-down alert throughout.
-
-### Migrate PATCHBAY_EXPECT to silences
-
-patchbay ignores `PATCHBAY_EXPECT`: its entries silence nothing, and a
-warning names the alerts page while the variable is set. Silences replace
-it: a silence can expire and carry a reason, and you manage it on the
-**Alerts > Silences** tab instead of in the env file. If you upgraded from a
-release that still honored the variable, the alerts it silenced are active
-again until you import its entries.
-
-1. Open **Ops**. While `PATCHBAY_EXPECT` is set, a notice appears under it.
-1. Click **import as silences**. patchbay creates one permanent silence for
-   each entry, with the reason "imported from PATCHBAY_EXPECT". A bare name,
-   a MAC address, or an IP address becomes a device silence, and
-   `device:interface` becomes a port silence, so each silence covers what
-   the entry used to cover.
-1. Check **Alerts > Silences**. Each imported entry shows as an ordinary
-   silence. Importing again creates no duplicates: patchbay skips an entry
-   that a permanent silence of the same kind and scope already covers, and
-   says which. A silence that expires does not count, because the entry
-   would go unsilenced when it ended.
-1. Remove the variable. If your env file sets it, delete the
-   `PATCHBAY_EXPECT` line and restart patchbay: patchbay never edits the
-   env file. If you set it on **Ops**, clear the field and click **save**.
-
-If **Ops** lists an entry it cannot import, with the reason (an entry
-such as `sw1:` that no silence scope can express), nothing silences it.
-Fix the entry and import again, or add the silence by hand on the alerts
-page.
-
-Coverage holds after the import and after you remove the variable: an alert
-that an imported silence covers stays silenced. To stop silencing an entry,
-end its silence on the **Silences** tab; the entry is then no longer
-silenced, because the variable does nothing on its own. If you upgrade
-before you import, the entries silence nothing until you import them.
 
 ### More than one internet connection
 

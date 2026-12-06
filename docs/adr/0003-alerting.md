@@ -563,3 +563,12 @@ only when the firewall reports a gateway `down` or `offline`. Any other
 status, such as unknown or pending, raises no critical alert. It can
 still warn when loss exceeds the threshold, and the stale-source rule
 covers a gateway that stops reporting.
+
+## Amendment (2026-12-05): `PATCHBAY_EXPECT` removed, issue #199
+
+Option C's last step. The variable had done nothing since 0.24.0, but
+/ops still listed it under Declarations, which read as if it worked. It
+is no longer a declaration, and the import action is gone. Silences
+imported from it stay as ordinary silences, and a value stored on /ops is
+deleted. `patchbay web` logs one line at startup while the variable is
+set, and otherwise ignores it.
