@@ -30,7 +30,6 @@ from .config import Settings
 from .redact import redact_xml, strip_stamps
 from .retention import alert_prunable, classify, year_of
 from .ports import port_kind
-from .sources import BadCA
 
 log = logging.getLogger(__name__)
 
@@ -369,7 +368,7 @@ def generate(settings: Settings) -> str:
                     configs.append({"name": node.get("name") or full, "text": text,
                                     "redacted": redacted,
                                     "lines": text.count("\n") + 1})
-        except (httpx.HTTPError, BadCA, TypeError, AttributeError, ValueError) as e:
+        except (httpx.HTTPError, OSError, TypeError, AttributeError, ValueError) as e:
             configs_error = config_view.ox_problem(e)
 
     for d in devices:

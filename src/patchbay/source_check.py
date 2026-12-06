@@ -20,7 +20,8 @@ from __future__ import annotations
 import dataclasses
 import io
 import json
-import resource
+import logging
+import os
 import signal
 import ssl
 import subprocess
@@ -37,8 +38,9 @@ from .sources import SOURCES, BadCA
 LIMIT_S = 15.0
 BODY_MAX = 10_000_000       # a large LibreNMS device list is a few megabytes
 VSPHERE_MAX = 100_000       # signing in to vCenter takes about a tenth of it
-MEMORY_MAX = 1_000_000_000  # address space, so more than it ever uses. Linux only
-_running = threading.BoundedSemaphore(4)
+MEMORY_MAX = 500_000_000    # for what grows anyway, such as XML entities. Linux only
+_running = threading.BoundedSemaphore(2)
+_log = logging.getLogger(__name__)
 
 
 class Busy(Exception):
@@ -52,6 +54,9 @@ class _Wrong(Exception):
 TOO_MUCH = "The server answered with far more data than expected."
 COMPRESSED = ("The server compressed its answer, which patchbay asked it not to do. "
               "patchbay can't test this one, but can still poll it.")
+
+
+BROKEN = "patchbay couldn't run the test. Its log says more."
 
 
 class _Bounded(httpx.SyncByteStream):
@@ -214,6 +219,8 @@ def explain(name: str, e: Exception) -> str:
         return str(ours)
     if isinstance(ours, BadCA):
         return "patchbay can't use that CA file."
+    if "FileNotFoundError" in kinds:
+        return "patchbay can't find the CA file in PATCHBAY_TLS_VERIFY."
     if "MemoryError" in kinds:
         return TOO_MUCH
     if isinstance(e, httpx.HTTPStatusError):
@@ -268,22 +275,32 @@ def run(name: str, settings: Settings) -> tuple[bool, str]:
         ask = {f: vars(settings)[f] for f in SOURCES[name].vars}
         ask["tls_verify"] = settings.tls_verify
         ask["source_verify"] = {k: v for k, v in settings.source_verify.items() if k == name}
-        done = subprocess.run([sys.executable, "-m", "patchbay.source_check"],
+        # this process's own path and -P: without them, Python would import what
+        # it finds in the working directory first
+        done = subprocess.run([sys.executable, "-P", "-m", "patchbay.source_check"],
+                              env={**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, sys.path))},
                               input=json.dumps([name, ask]).encode(), stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, timeout=LIMIT_S)
+        if done.returncode:
+            _log.warning("a connection test ended with exit code %d", done.returncode)
+            return False, BROKEN
         ok, text = json.loads(done.stdout)
         return ok, text
     except subprocess.TimeoutExpired:       # and run has killed it
         return False, _late()
-    except (OSError, ValueError):
-        return False, "patchbay couldn't run the test. Try again."
+    except (OSError, ValueError) as e:
+        _log.warning("could not run a connection test: %s", type(e).__name__)
+        return False, BROKEN
     finally:
         _running.release()
 
 
 def main() -> None:
-    signal.alarm(int(LIMIT_S) + 5)      # in case the web server is gone by then
+    if hasattr(signal, "alarm"):        # in case the web server is gone by then
+        signal.alarm(int(LIMIT_S) + 5)
     if sys.platform == "linux":
+        import resource
+
         resource.setrlimit(resource.RLIMIT_AS, (MEMORY_MAX, MEMORY_MAX))
     name, ask = json.load(sys.stdin)
     blank = dict.fromkeys(f.name for f in dataclasses.fields(Settings))
