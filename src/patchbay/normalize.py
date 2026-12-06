@@ -1641,8 +1641,7 @@ def normalize(conn: sqlite3.Connection, seed_aliases: dict[str, str] | None = No
     tagged = _apply_vnic_vlans(conn)
     _propagate_vlans(conn, vlan_filters)
     # housekeeping: raw payloads are a debugging window, not an archive
-    conn.execute("DELETE FROM raw_payloads WHERE fetched_at < ?",
-                 (db.now() - 7 * 86400,))
+    db.prune_raw_payloads(conn)
     # ...and rate samples keep a week (the load view's peak reads a day).
     # This is the cycle's housekeeping, not one source's: the prune lived
     # in the librenms collector until UniFi became a second rate writer
