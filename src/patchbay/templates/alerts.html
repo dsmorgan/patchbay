@@ -91,7 +91,9 @@ clears; history is kept for 90 days.</p>
         <input type="hidden" name="{{ side }}_device" value="{{ d }}">
         <input type="hidden" name="{{ side }}_interface" value="{{ i }}">{% endfor %}
         <button class="retire-go">retire cable</button>
-      </form>{% endif %}</td>
+      </form>{% elif it.key in shortcuts %}{# your own cable goes by deleting its entry #}
+      <div class="retire-form"><a style="font-size: 0.82rem" href="{{ shortcuts[it.key].href }}"
+        title="you added this cable: if it was removed on purpose, delete its entry">cable on Settings</a></div>{% endif %}</td>
   </tr>
   {% endfor %}
 </table>

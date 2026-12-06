@@ -880,6 +880,17 @@ def _home_rail(legs: list[dict], rails: dict[str, dict]) -> str:
     return min(enumerate(legs), key=score)[1]["rail"]
 
 
+def rail_names(rails: dict[str, dict]) -> dict[str, str]:
+    """What an entry of the declared order can call each rail: its VLAN id or
+    its name, lowercase."""
+    by_name = {}
+    for k, r in rails.items():
+        by_name[str(r.get("vid"))] = k
+        if r.get("name"):
+            by_name[r["name"].lower()] = k
+    return by_name
+
+
 def order_rails(rails: dict[str, dict], hosts: list[dict],
                 declared: tuple[str, ...] = ()) -> list[str]:
     """Left-to-right rail order: VLAN-number order by default, then a greedy
@@ -911,11 +922,7 @@ def order_rails(rails: dict[str, dict], hosts: list[dict],
                 improved = True
 
     if declared:
-        by_name = {}
-        for k, r in rails.items():
-            by_name[str(r.get("vid"))] = k
-            if r.get("name"):
-                by_name[r["name"].lower()] = k
+        by_name = rail_names(rails)
         pinned = [by_name[d.strip().lower()] for d in declared
                   if d.strip().lower() in by_name]
         rest = [k for k in order if k not in pinned]

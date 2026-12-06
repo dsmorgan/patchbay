@@ -112,6 +112,8 @@
   #npanel li .via { color: var(--muted); font-size: 0.74rem; }
   #npanel .pfoot { margin-top: 0.8rem; }
   #npanel .pfoot a { font-weight: 600; }
+  #npanel .pfoot .short { font-weight: 400; }
+  #npanel li > .short { font-size: 0.74rem; }
   .node rect.ichip { fill: var(--hover); stroke: var(--line); stroke-width: 1; }
   .node text.nm { font: 600 12.5px var(--font-ui); fill: var(--ink); }
   .node text.sub { font: 10.5px var(--font-ui); fill: var(--muted); }
@@ -1076,6 +1078,9 @@ function h(tag, attrs, ...kids) {
   for (const k of kids) if (k != null) e.append(k);
   return e;
 }
+// shortcuts to Settings (shortcuts.py), in graph.links' order; none offline
+const SHORTCUTS = {{ shortcuts_json | safe if shortcuts_json and not snapshot else "null" }};
+const shortcut = (s, text) => s ? h("a", { class: "short", href: s.href }, text ?? s.text) : null;
 function applyPanel() {
   const panel = document.getElementById("npanel");
   const d = state.sel ? byName[state.sel] : null;
@@ -1128,21 +1133,25 @@ function applyPanel() {
       const peer = here ? (l.target.name ?? l.target) : src;
       const myPort = here ? l.alab : l.blab, theirPort = here ? l.blab : l.alab;
       const peerNode = byName[peer];
-      const facts = [l.speed, l.util != null ? `${l.util}%` : null,
-                     SOURCE_LABEL[edgeSourceCls(l)] || edgeSourceCls(l)].filter(Boolean);
+      const facts = [l.speed, l.util != null ? `${l.util}%` : null].filter(Boolean);
+      const by = SOURCE_LABEL[edgeSourceCls(l)] || edgeSourceCls(l);
+      const short = SHORTCUTS?.links[graph.links.indexOf(l)];
       ul.append(h("li", {},
         myPort ? h("span", { class: "mono" }, myPort + " ") : null,
         "→ ",
         h("span", { class: "peer", onclick: () => set({ sel: peer }) },
           peerNode ? (peerNode.label ?? peer) : peer),
         theirPort ? h("span", { class: "mono" }, " " + theirPort) : null,
-        h("div", { class: "via" }, facts.join(" · "))));
+        h("div", { class: "via" }, facts.map(f => `${f} · `).join(""), shortcut(short?.from, by) ?? by),
+        shortcut(short?.[state.view])));
     });
     panel.append(ul);
   }
   if (hasPage(d))
     panel.append(h("div", { class: "pfoot" },
       h("a", { href: pageUrl(d) }, SNAPSHOT ? "Jump to its section ↓" : "Open device page →")));
+  if (SHORTCUTS && Object.hasOwn(SHORTCUTS.nodes, d.name))
+    panel.append(h("div", { class: "pfoot" }, shortcut(SHORTCUTS.nodes[d.name])));
   panel.hidden = false;
 }
 document.addEventListener("keydown", e => {

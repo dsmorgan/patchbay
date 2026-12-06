@@ -12,7 +12,7 @@ docker-compose.</p>
 {# an Oxidized outage must not hide the firewall history patchbay stores itself #}
 {% if error %}
 <p><span class="dot down"></span>{% if oxidized_url %}Oxidized unreachable at
-<span class="mono">{{ oxidized_url }}</span>: {% endif %}<span class="muted">{{ error }}</span></p>
+<span class="mono">{{ oxidized_url }}</span>: {% endif %}<span class="muted">{{ error | settings_link("sources") }}</span></p>
 {% endif %}
 <h2>What changed</h2>
 {% if entries %}

@@ -49,6 +49,7 @@
   {% endfor %}
 </table>
 </div>
-{% if not rows %}<p class="muted">No switch port descriptions match this panel's tag pattern yet.</p>{% endif %}
+{% if not rows %}<p class="muted">No switch port descriptions match this panel's tag pattern yet.
+Change the pattern on <a href="/settings#patch_panels">Settings</a>.</p>{% endif %}
 
 {% endblock %}

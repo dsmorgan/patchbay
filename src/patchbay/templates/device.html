@@ -6,6 +6,7 @@
 {% block purpose %}{{ d.role or '?' }} · {{ d | hw or '?' }}{% endblock %}
 {% block controls %}
 <a href="/topology?focus={{ d.name | urlencode }}">show on map</a>
+{% if shortcuts and shortcuts.own %}<a href="{{ shortcuts.own.href }}" class="muted">{{ shortcuts.own.text | lower }}</a>{% endif %}
 {% if hidden %}<a href="?all=1">show all</a>
 {% elif show_all %}<a href="?">hide idle logical ports</a>{% endif %}
 {% endblock %}
@@ -80,7 +81,7 @@
 
 {% if ports or hidden %}
 <h2>Ports — {{ ports | length }}{% if hidden %} shown{% endif %}
-  <span style="text-transform: none; letter-spacing: 0; font-weight: 400">; click one for its traffic graph</span></h2>
+  <span style="text-transform: none; letter-spacing: 0; font-weight: 400">; click one for its traffic graph{{ ' and settings' if shortcuts and shortcuts.ports }}</span></h2>
 {% if hidden %}
 <p class="muted" style="font-size: 0.8rem; margin: 0 0 0.5rem">
   hidden (idle logical):
@@ -95,7 +96,8 @@
   {% set pr = port_roles.get(p.name.removeprefix("ethernet")) or port_roles.get(p.name) %}
   {% set eps = endpoints_by_port.get(p.name) %}
   <tr id="port-{{ p.name }}">
-    <td class="mono"><a href="#" class="pg" data-if="{{ p.name }}" title="toggle 24h traffic graph">{{ p.name }}</a></td>
+    <td class="mono"><a href="#" class="pg" data-if="{{ p.name }}"
+      {%- if shortcuts and p.name in shortcuts.ports %} data-shortcuts='{{ shortcuts.ports[p.name] | tojson }}'{% endif %} title="toggle 24h traffic graph">{{ p.name }}</a></td>
     {{ ui.port_cells(p, vp, pr, caps.get(p.name)) }}
     <td class="mono">{% if eps %}<a href="#" class="ep" data-if="{{ p.name }}" title="toggle endpoints seen on this port">{{ eps | length }}</a>{% else %}<span class="muted">·</span>{% endif %}</td>
   </tr>
@@ -174,14 +176,20 @@
 <div class="scroll">
 <table>
   <tr><th>A</th><th>Port</th><th>B</th><th>Port</th><th>Source</th></tr>
+  {# a far end that is no device has no page: it may be another name for one #}
+  {% macro end(name) %}{% if shortcuts and shortcuts.unknown[name] %}{{ name }}
+    <a class="short" href="{{ shortcuts.unknown[name].href }}">{{ shortcuts.unknown[name].text }}</a>
+    {%- else %}<a href="/device/{{ name | urlencode }}">{{ name }}</a>{% endif %}{% endmacro %}
   {% for l in links %}
+  {% set entry = shortcuts.links[loop.index0] if shortcuts else none %}
   <tr>
-    <td><a href="/device/{{ l.a_device | urlencode }}">{{ l.a_device }}</a></td>
+    <td>{{ end(l.a_device) }}</td>
     <td class="mono">{{ l.a_interface }}</td>
-    <td><a href="/device/{{ l.b_device | urlencode }}">{{ l.b_device }}</a></td>
+    <td>{{ end(l.b_device) }}</td>
     <td class="mono">{{ l.b_interface }}</td>
     {# the map's label: a VM on its host is no cable #}
-    <td class="muted">{{ "VM on host" if l.source == "virtualized" else l.source }}</td>
+    <td class="muted">{% if entry %}<a href="{{ entry.href }}" title="{{ entry.text }}">{{ l.source }}</a>
+      {%- else %}{{ "VM on host" if l.source == "virtualized" else l.source }}{% endif %}</td>
   </tr>
   {% endfor %}
 </table>
@@ -218,6 +226,7 @@
 </div>
 {% endif %}
 
+<style>.short { font-size: 0.78rem; white-space: nowrap; }</style>
 <script>
 // port name click -> toggle a row with the LibreNMS graphs (traffic wide,
 // errors narrow beside it), proxied by /graph. Long windows come from
@@ -290,11 +299,27 @@ document.querySelectorAll("a.pg").forEach(a => a.addEventListener("click", e => 
     [["#ff3300", "Errors In"], ["#ff6633", "Errors Out"],
      ["#805080", "Discards In"], ["#c0a060", "Discards Out"]],
     "packets/s — m = milli (thousandths), k = thousand"));
-  traffic.onerror = () => { td.textContent = "no graph in LibreNMS for this port"; td.className = "muted"; };
+  traffic.onerror = () => {
+    bar.remove();
+    flex.replaceChildren("no graph in LibreNMS for this port");
+    flex.className = "muted";
+  };
   errors.onerror = () => { errors.dataset.dead = "1"; errorsCol.remove(); };
   load(24);
   flex.appendChild(trafficCol); flex.appendChild(errorsCol);
-  td.appendChild(bar); td.appendChild(flex); row.appendChild(td); tr.after(row);
+  td.appendChild(bar); td.appendChild(flex);
+  // shortcuts to Settings for this port (shortcuts.py)
+  if (a.dataset.shortcuts) {
+    const p = document.createElement("p");
+    p.style.cssText = "margin: .5rem 0 .2rem; display: flex; flex-wrap: wrap; gap: .2rem 1rem";
+    for (const { text, href } of JSON.parse(a.dataset.shortcuts)) {
+      const s = document.createElement("a");
+      s.className = "short"; s.href = href; s.textContent = text;
+      p.appendChild(s);
+    }
+    td.appendChild(p);
+  }
+  row.appendChild(td); tr.after(row);
 }));
 
 // endpoints-column click -> toggle a row of what's been seen on this port,
