@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import ssl
 from collections import ChainMap
 from dataclasses import dataclass, field
 from typing import Any, Mapping
@@ -250,9 +251,20 @@ class Settings:
     # treated as removed.
     unusable: Mapping[str, str] = field(default_factory=dict)
 
-    def verify_for(self, source: str) -> bool | str:
-        """How to check a source's certificate: True, False, or a CA file."""
+    def check_for(self, source: str) -> bool | str:
+        """A source's certificate check, to show: True, False, or a CA file."""
         return self.source_verify.get(source, self.tls_verify)
+
+    def verify_for(self, source: str) -> bool | str | ssl.SSLContext:
+        """The same, to connect with: httpx's `verify`. A CA file that someone
+        entered for this source is read here (sources.BadCA), not by httpx."""
+        own = self.source_verify.get(source)
+        return sources.ca_context(own) if isinstance(own, str) else self.check_for(source)
+
+    @property
+    def vsphere_tls_verify(self) -> bool | str:
+        """What this was called before every source had its own."""
+        return self.check_for("vsphere")
 
     @property
     def wan_name(self) -> str:
@@ -307,6 +319,12 @@ def _declared(doc: dict[str, Any]) -> dict[str, Any]:
         librenms_discards=doc.get("librenms_discards", False),
         poll_interval=float(doc.get("poll_interval", POLL_INTERVAL_DEFAULT)),
     )
+
+
+def unusable_sources(stored: settings_store.Stored, env: Mapping[str, str]) -> Mapping[str, str]:
+    """Settings.unusable, for a caller that mustn't run load_settings: that
+    copies the env file into os.environ, where it would hide later edits."""
+    return _source_fields(stored, settings_store.effective(stored, env)[0], env).get("unusable", {})
 
 
 def _source_fields(stored: settings_store.Stored, doc: Mapping[str, Any],

@@ -42,7 +42,7 @@ from typing import Any, Callable, Iterable, Mapping
 from . import db, sources as src
 from .retention import parse_keep_spec
 from .sources import FALSE, SOURCES, TRUE
-from .vault import KeyProblem, Vault, holds_sealed
+from .vault import KeyProblem, Scratch, Vault, holds_sealed
 
 SEEDED = "settings_seeded"      # the app_state row that says seeding happened
 SOURCES_MOVED = "sources_moved"     # ... that the database owns the sources
@@ -672,7 +672,19 @@ class Stored:
 
 def read(conn: sqlite3.Connection) -> Stored:
     """The stored settings. Raises sqlite3.Error or DeclarationReadError
-    rather than leave out what it can't read. Never writes."""
+    rather than leave out what it can't read. Never writes. All of it comes
+    from one moment: a save in between could pair a new credential with the
+    old certificate check."""
+    if conn.in_transaction:
+        return _read(conn)
+    conn.execute("BEGIN")
+    try:
+        return _read(conn)
+    finally:
+        conn.rollback()
+
+
+def _read(conn: sqlite3.Connection) -> Stored:
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     if "app_state" not in tables:
         return Stored()             # a database nothing has used yet
@@ -818,22 +830,50 @@ def _mark(conn: sqlite3.Connection, skipped: list[str]) -> None:
 
 # --- sources ------------------------------------------------------------------
 
-def why_not_moved(conn: sqlite3.Connection, env: Mapping[str, str]) -> str | None:
+@dataclass(frozen=True)
+class Held:
+    """Why the sources are still in the env file. With `choice`, someone can
+    decide to go on without the ones that are missing (`start_without`)."""
+    why: str
+    choice: bool = False
+
+    def __str__(self) -> str:
+        return self.why
+
+
+def _polled(conn: sqlite3.Connection) -> Iterable[str]:
+    """The sources the last poll used, or from before 0.27, which didn't
+    record them, the ones with data."""
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if "app_state" not in tables:
+        return []
+    names = db.saved_configured_sources(conn)
+    if names is not None:
+        return names
+    raw = {r[0] for r in conn.execute("SELECT DISTINCT source FROM raw_payloads")} \
+        if "raw_payloads" in tables else set()
+    return sorted(raw | set(db.source_successes(conn)))
+
+
+def why_not_moved(conn: sqlite3.Connection, env: Mapping[str, str]) -> Held | None:
     """Why the sources must stay in the env file for now, although someone
-    may edit them, or None. Both services read the env file, but each has its
-    own environment too, and one that lacks a source the last poll used must
-    not declare it gone."""
-    fields = src.env_fields(env)
-    gone = [SOURCES[n].title for n in db.saved_configured_sources(conn) or ()
+    may edit them. Both services read the env file, but each has its own
+    environment too, and one that lacks a source that patchbay polled must not
+    declare it gone. Nor does one in use go because it can't be moved."""
+    fields, problems = src.env_fields(env), src.from_env(env)[2]
+    stuck = [why for name, why in problems.items() if src.complete(name, fields)]
+    if stuck:
+        return Held(f"{'. '.join(stuck)}. Fix that line, or go on without the source.", True)
+    gone = [SOURCES[n].title for n in _polled(conn)
             if n in SOURCES and not src.complete(n, fields)]
     if gone:
-        return (f"The last poll used {', '.join(gone)}, which this service has no address or "
-                "credential for. Give both services the same environment, or wait for the next "
-                "poll if you removed it.")
+        return Held(f"patchbay has polled {', '.join(gone)}, but this service has no address or "
+                    "credential for it. Give both services the same environment. If you removed "
+                    "it on purpose, go on without it.", True)
     try:
         Vault(env).check(creatable=not holds_sealed(conn))
     except KeyProblem as e:
-        return str(e)
+        return Held(str(e))
     return None
 
 
@@ -849,12 +889,34 @@ def _take_over(conn: sqlite3.Connection, env: Mapping[str, str],
     vault.check()
     entries, credentials, problems = src.from_env(env)
     if file is not None:
-        entries, credentials, problems = file, src.credentials_for(env, file), []
+        entries, credentials, problems = file, src.credentials_for(env, file), {}
     for e in entries:
         if credentials.get(e["source"]):
             _save_credential(conn, vault, e, credentials[e["source"]])
     db.set_state(conn, SOURCES_MOVED, "1")
-    return entries, problems
+    return entries, list(problems.values())
+
+
+def preview(conn: sqlite3.Connection, env: Mapping[str, str],
+            ) -> tuple[dict[str, Any], Mapping[str, tuple[str, str]], Vault]:
+    """What an edit would start from right now: the settings, Stored.credentials,
+    and the vault that opens them. If the edit would first take the sources over,
+    they are in it, under a key that is never saved. Writes nothing."""
+    stored = read(conn)
+    doc = effective(stored, env)[0]
+    if "sources" in stored.doc or not src.editable(env):
+        return doc, stored.credentials, Vault(env)
+    if "sources" in doc:            # the first start's settings file
+        Vault(env).check(creatable=not holds_sealed(conn))
+        credentials = src.credentials_for(env, doc["sources"])
+    elif why_not_moved(conn, env):
+        return doc, {}, Vault(env)
+    else:
+        entries, credentials, _ = src.from_env(env)
+        doc = {**doc, "sources": entries}
+    vault = Scratch()
+    return doc, {e["source"]: (vault.seal(src.target(e), credentials[e["source"]]), "")
+                 for e in doc["sources"] if credentials.get(e["source"])}, vault
 
 
 def _save_credential(conn: sqlite3.Connection, vault: Vault, entry: Mapping[str, Any],
@@ -867,40 +929,64 @@ def _save_credential(conn: sqlite3.Connection, vault: Vault, entry: Mapping[str,
 def merge_credentials(vault: Vault, saved: Mapping[str, tuple[str, str]],
                       old: Iterable[dict], new: Iterable[dict],
                       entered: Mapping[str, Mapping[str, str] | None],
-                      ) -> dict[str, dict[str, str] | None]:
+                      ) -> tuple[dict[str, dict[str, str] | None], dict[str, dict[str, str]]]:
     """The credentials that going from `old` to `new` sources changes, None
-    for one to delete. `entered` has the parts someone entered with the
-    change, and None to delete a saved one. Parts left out keep their saved
+    for one to delete, and those that only need encrypting again, because the
+    certificate check became stricter. `entered` has the parts someone entered
+    with the change, and None to delete a saved one. Parts left out keep their saved
     value, but only where the saved credential already goes: ADR-0005 rule 5
-    is enforced here, for every way to change a source, or NeedsCredential."""
+    is enforced here, for every way to change a source, or NeedsCredential.
+    What someone enters always counts as a change, even if it was the same:
+    otherwise the page would tell them that they guessed right."""
     was, now = ({e["source"]: e for e in entries} for entries in (old, new))
     out: dict[str, dict[str, str] | None] = {n: None for n in saved if n in was and n not in now}
+    again: dict[str, dict[str, str]] = {}
     for name, entry in now.items():
         given = entered.get(name, {})
         if given is None:
             out |= {name: None} if name in saved else {}
             continue
-        try:
-            src.check_login(name, given.get(src.LOGIN))
-        except ValueError:
-            raise NeedsCredential(name) from None
+        if src.LOGIN in given:
+            try:
+                given = {**given, src.LOGIN: src.clean_login(name, given[src.LOGIN])}
+            except ValueError:
+                raise NeedsCredential(name) from None
+        if name not in saved:
+            if given:
+                out[name] = dict(given)
+            continue
+        # a credential whose source is gone can't be checked against it
+        whole = name not in was or src.exposes(was[name], entry)
+        if not given and not whole and src.target(was[name]) == src.target(entry):
+            continue
         have: dict[str, str] = {}
-        if name in saved:
-            # a credential whose source is gone can't be checked against it
-            whole = name not in was or src.exposes(was[name], entry)
-            if not given:
-                if whole:
-                    raise NeedsCredential(name)
-                continue
-            if not whole:
-                try:
-                    have = vault.open(src.target(entry), saved[name][0])
-                except KeyProblem:
-                    whole = True
-            if whole and src.missing_parts(name, given):
-                raise NeedsCredential(name)
-        if given and {**have, **given} != have:
+        if not whole:
+            try:
+                have = vault.open(src.target(was[name]), saved[name][0])
+            except KeyProblem:
+                whole = True
+        if whole and (not given or src.missing_parts(name, given)):
+            raise NeedsCredential(name)
+        if given:
             out[name] = {**have, **given}
+        else:
+            again[name] = have
+    return out, again
+
+
+def new_credentials(vault: Vault, saved: Mapping[str, tuple[str, str]], old: Iterable[dict],
+                    new: Iterable[dict], found: Mapping[str, Mapping[str, str]],
+                    ) -> dict[str, Mapping[str, str]]:
+    """The ones in `found` that aren't saved already, for the command line:
+    an import that a job repeats changes nothing the second time."""
+    was, now = ({e["source"]: e for e in entries} for entries in (old, new))
+    out = dict(found)
+    for name in found:
+        if name in saved and name in was and not src.exposes(was[name], now[name]):
+            with contextlib.suppress(KeyProblem):
+                have = vault.open(src.target(was[name]), saved[name][0])
+                if {**have, **found[name]} == have:
+                    del out[name]
     return out
 
 
@@ -943,7 +1029,16 @@ def change_sources(conn: sqlite3.Connection, env: Mapping[str, str], who: str,
     return _change(conn, env, who, edit, settles, True)
 
 
-def _change(conn, env, who, edit, settles, may_change_sources: bool) -> list[Change]:
+def start_without(conn: sqlite3.Connection, env: Mapping[str, str], who: str,
+                  edit: Callable[[dict[str, Any]], Mapping[str, Any]] = lambda doc: doc,
+                  settles: Iterable[str] = ()) -> list[Change]:
+    """Take the sources over without the ones that Held.choice is about,
+    because someone who may edit sources said so. Raises KeyProblem."""
+    return _change(conn, env, who, lambda doc, saved: (edit(doc), {}), settles, False, True)
+
+
+def _change(conn, env, who, edit, settles, may_change_sources: bool,
+            start: bool = False) -> list[Change]:
     if conn.in_transaction:
         conn.commit()
     conn.execute("BEGIN IMMEDIATE")
@@ -954,11 +1049,19 @@ def _change(conn, env, who, edit, settles, may_change_sources: bool) -> list[Cha
             doc, skipped = _initial(stored.cfg, env, site_file(env))
             file = doc.pop("sources", None)
         moved = None
+        # an env file without sources is taken over only when someone acts: on
+        # a new install, the other service may be the one that has them
         if "sources" not in doc and src.editable(env) and (
-                file is not None or not why_not_moved(conn, env)):
-            with contextlib.suppress(KeyProblem):       # why_not_moved says so
+                file is not None or start or not why_not_moved(conn, env)
+                and (may_change_sources or src.from_env(env)[0])):
+            try:
                 moved, left = _take_over(conn, env, file)
                 doc, skipped = {**doc, "sources": moved}, skipped + left
+            except KeyProblem:
+                # why_not_moved says so. But the file counts only on the first
+                # start, so with its sources waiting, this isn't it yet
+                if file is not None or start:
+                    raise
         if not stored.seeded:
             _store(conn, {}, doc)
             _mark(conn, skipped)    # so an emptied database isn't seeded again
@@ -974,8 +1077,8 @@ def _change(conn, env, who, edit, settles, may_change_sources: bool) -> list[Cha
         new, entered = edit(doc, saved)
         new = _tidy(new)
         changes = diff(doc, new)
-        merged = merge_credentials(vault, saved, doc.get("sources", ()),
-                                   new.get("sources", ()), entered)
+        merged, again = merge_credentials(vault, saved, doc.get("sources", ()),
+                                          new.get("sources", ()), entered)
         if (entered or merged or ("sources" in new) != ("sources" in doc)
                 or any(c.setting == "sources" for c in changes)):
             if not may_change_sources:
@@ -987,6 +1090,8 @@ def _change(conn, env, who, edit, settles, may_change_sources: bool) -> list[Cha
             if merged.get(entry["source"]):
                 vault.create()      # someone is entering a credential: they need one
                 _save_credential(conn, vault, entry, merged[entry["source"]])
+            elif entry["source"] in again:
+                _save_credential(conn, vault, entry, again[entry["source"]])
         conn.executemany("DELETE FROM source_credentials WHERE source = ?",
                          [(n,) for n, c in merged.items() if c is None])
         secret = credential_changes(merged, new.get("sources", ()))
@@ -1016,11 +1121,14 @@ def ensure(conn: sqlite3.Connection, env: Mapping[str, str]) -> None:
     once someone may edit them. The web UI and the poller start together: the
     second to get the write lock finds it done. Raises BadSettings on a
     malformed settings file and seeds nothing, so the file still counts once
-    it is fixed. Never call it from a read-only caller."""
+    it is fixed. The same goes for a file with sources while the key file
+    can't be used, but that raises nothing: until then, every reader works out
+    the same settings. Never call it from a read-only caller."""
     stored = read(conn)
     if not stored.seeded or ("sources" not in stored.doc and src.editable(env)
-                             and not why_not_moved(conn, env)):
-        change(conn, env, FIRST_START, lambda doc: doc)
+                             and src.from_env(env)[0] and not why_not_moved(conn, env)):
+        with contextlib.suppress(KeyProblem):
+            change(conn, env, FIRST_START, lambda doc: doc)
 
 
 def history(conn: sqlite3.Connection, limit: int,

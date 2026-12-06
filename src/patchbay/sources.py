@@ -14,7 +14,10 @@ third-party collector reads its own environment variables, as before.
 
 from __future__ import annotations
 
+import os
 import re
+import ssl
+import stat
 from dataclasses import dataclass
 from typing import Any, Mapping
 from urllib.parse import quote, unquote
@@ -113,12 +116,13 @@ def check_address(v: Any) -> str:
     return v
 
 
-def check_login(name: str, login: str | None) -> None:
-    """A login goes back in front of the address to connect, so it must end
-    where split_login says: the host of `http://a/@b` is a, not b."""
-    if login is not None and (name == "vsphere" or not login.isprintable()
-                              or re.search(r"[/?#\\\s]", login)):
+def clean_login(name: str, login: str) -> str:
+    """A login as a URL spells it, or ValueError. It goes back in front of the
+    address to connect, so it must end where split_login says: the host of
+    `http://a/@b` is a, not b. The rest is escaped the way httpx would."""
+    if name == "vsphere" or re.search(r"[/?#\x00-\x1f\x7f]", login):
         raise ValueError("can't have that before the @")
+    return quote(login, safe=":@%!$&()*+,;=~")       # UnicodeError is a ValueError
 
 
 def check_app_id(v: Any) -> str:
@@ -128,9 +132,40 @@ def check_app_id(v: Any) -> str:
 
 
 def check_verify(v: Any) -> bool | str:
-    if isinstance(v, bool) or isinstance(v, str) and v.strip() and v.isprintable():
+    if isinstance(v, bool) or (isinstance(v, str) and v.strip()
+                               and not re.search(r"[\x00-\x1f\x7f]", v)):
         return v
     raise ValueError("must be true, false, or the path of a CA file in quotes")
+
+
+class BadCA(OSError):
+    """A source's CA file can't be used. Always the same words: whoever may
+    edit a source must not learn which files the host has."""
+
+    def __init__(self) -> None:
+        super().__init__("patchbay can't use the CA file of this source")
+
+
+CA_MAX = 5_000_000      # a bundle of every public CA is a few hundred kilobytes
+
+
+def ca_context(path: str) -> ssl.SSLContext:
+    """A check against the CA file that someone entered for a source. Only a
+    regular file of a sane size: opening a FIFO or a device could block."""
+    try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            raise BadCA
+        with open(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                raise BadCA
+            data = f.read(CA_MAX + 1)
+        if len(data) > CA_MAX:
+            raise BadCA
+        return ssl.create_default_context(cadata="\n".join(re.findall(
+            "-----BEGIN (?:TRUSTED |X509 )?CERTIFICATE-----.*?-----END (?:TRUSTED |X509 )?"
+            "CERTIFICATE-----", data.decode("latin-1"), re.S)) or "none")
+    except (OSError, ValueError):
+        raise BadCA from None
 
 
 # --- the env file -------------------------------------------------------------------
@@ -173,18 +208,21 @@ def join_login(address: str, login: str | None) -> str:
 
 
 def env_credential(env: Mapping[str, str], name: str) -> dict[str, str]:
-    """The parts of a source's credential that the environment has."""
+    """The parts of a source's credential that the environment has, or
+    ValueError if its address has a login that can't be one."""
     s, fields = SOURCES[name], env_fields(env)
     out = {part: fields[f] for part, f in s.parts.items() if fields[f]}
     login = split_login(fields[s.address] or "")[1]
-    return {**out, LOGIN: login} if login is not None else out
+    return {**out, LOGIN: clean_login(name, login)} if login is not None else out
 
 
-def from_env(env: Mapping[str, str]) -> tuple[list[dict], dict[str, dict], list[str]]:
+def from_env(env: Mapping[str, str]) -> tuple[list[dict], dict[str, dict], dict[str, str]]:
     """The sources the env file sets: the entries, the credential of each, and
-    what can't become an entry. A source without an address was never in
-    use. No line repeats a value."""
-    entries, credentials, problems = [], {}, []
+    for each source that can't become an entry, why. A source without an
+    address was never in use. No line repeats a value."""
+    entries: list[dict] = []
+    credentials: dict[str, dict] = {}
+    problems: dict[str, str] = {}
     for name, s in SOURCES.items():
         raw = env_fields(env)[s.address]
         if not raw:
@@ -195,14 +233,22 @@ def from_env(env: Mapping[str, str]) -> tuple[list[dict], dict[str, dict], list[
             entry["app_id"] = app_id
         if verify is not None:
             entry["verify_certificate"] = verify
+        var, what = s.vars[s.address][0], "an address"
         try:
             check_address(entry["address"])
-            check_login(name, split_login(raw)[1])
+            credential = env_credential(env, name)
+            if "app_id" in entry:
+                var, what = s.vars["ipam_app_id"][0], "it"
+                check_app_id(entry["app_id"])
+            if verify is not None:
+                var, what = VERIFY_VARS[name], "it"
+                check_verify(verify)
         except ValueError as e:
-            problems.append(f"{s.vars[s.address][0]}: not imported, because an address {e}")
+            why = "has a character that patchbay can't use" if isinstance(e, UnicodeError) else e
+            problems[name] = f"{var}: not imported, because {what} {why}"
             continue
         entries.append(entry)
-        credentials[name] = env_credential(env, name)
+        credentials[name] = credential
     return entries, credentials, problems
 
 
@@ -214,7 +260,10 @@ def credentials_for(env: Mapping[str, str], entries: list[dict]) -> dict[str, di
     for e in entries:
         s = SOURCES[e["source"]]
         theirs = split_login(env_fields(env)[s.address] or "")[0]
-        found = env_credential(env, e["source"])
+        try:
+            found = env_credential(env, e["source"])
+        except ValueError:      # not a login, so the address isn't this one either
+            continue
         if found and (not theirs or theirs.rstrip("/") == e["address"].rstrip("/")):
             out[e["source"]] = found
     return out
@@ -222,9 +271,15 @@ def credentials_for(env: Mapping[str, str], entries: list[dict]) -> dict[str, di
 
 # --- an entry and its credential ------------------------------------------------------
 
-def target(entry: Mapping[str, Any]) -> list[str | None]:
-    """Where a source's credential goes: what it is encrypted for."""
+def place(entry: Mapping[str, Any]) -> list[str | None]:
+    """Where a source's credential goes."""
     return [entry["source"], entry["address"], entry.get("app_id")]
+
+
+def target(entry: Mapping[str, Any]) -> list[Any]:
+    """What a source's credential is encrypted for: where it goes, and how
+    patchbay checks that it's the right server."""
+    return [*place(entry), entry.get("verify_certificate")]
 
 
 def exposes(old: Mapping[str, Any], new: Mapping[str, Any]) -> bool:
@@ -234,7 +289,7 @@ def exposes(old: Mapping[str, Any], new: Mapping[str, Any]) -> bool:
     changing it when it was off. Only the stored values matter here: what the
     default is can differ between the two services."""
     was, now = old.get("verify_certificate"), new.get("verify_certificate")
-    return target(old) != target(new) or (was != now and now is not True and was is not False)
+    return place(old) != place(new) or (was != now and now is not True and was is not False)
 
 
 def missing_parts(name: str, credential: Mapping[str, str] | None) -> list[str]:
@@ -254,18 +309,22 @@ def fields(entry: Mapping[str, Any], credential: Mapping[str, str]) -> dict[str,
     return {**out, "ipam_app_id": entry.get("app_id")} if "ipam_app_id" in s.vars else out
 
 
-def hide(text: str, settings: Any) -> str:
-    """`text` without any source's credential, for an error or a summary: a
-    request that fails can quote the header or the address it was sent with.
+def hide(text: str, settings: Any, name: str) -> str:
+    """`text`, from a source called `name` or about it, without its
+    credential: a request that fails can quote the header or the address it
+    was sent with. Only that source's: the server can choose the text, and
+    masking another one's password in it would confirm a guess. Never raises.
     `settings` is a config.Settings."""
-    have, secrets = vars(settings), set()
-    for s in SOURCES.values():
+    s, have = SOURCES.get(name), vars(settings)
+    if s:
         login = split_login(have.get(s.address) or "")[1] or ""
-        secrets |= {login, login.partition(":")[2],
-                    *(have.get(f) or "" for part, f in s.parts.items() if part != "user")}
-    # as they are, as a URL spells them, and as Python quotes them in an error
-    forms = {f for v in secrets for f in (
-        v, v.strip(), unquote(v), quote(v, safe=""), repr(v)[1:-1], repr(v.encode())[2:-1])}
-    for f in sorted((f for f in forms if len(f) > 2), key=len, reverse=True):
-        text = text.replace(f, "•••")
+        password = login.partition(":")[2]
+        secrets = {login, password, *re.split("[/?#@:]", password),     # of a bad address
+                   *(have.get(f) or "" for part, f in s.parts.items() if part != "user")}
+        # as they are, as a URL spells them, and as Python quotes them in an error
+        forms = {f for v in secrets for f in (
+            v, v.strip(), unquote(v), quote(v, safe="", errors="surrogateescape"),
+            repr(v)[1:-1], repr(v.encode(errors="surrogateescape"))[2:-1])}
+        for f in sorted((f for f in forms if len(f) > 2), key=len, reverse=True):
+            text = text.replace(f, "•••")
     return hide_userinfo(text) or ""

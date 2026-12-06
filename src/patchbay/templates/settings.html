@@ -131,10 +131,12 @@ and HTTPS stay in your env file.</p>
   <p class="help">The tools patchbay reads from. It never changes anything in them. Collectors that
     you installed yourself keep their own environment variables and aren't listed here.</p>
   <div id="live-sources" data-live>
-  {% if sources.open and sources.owned %}
+  {% if sources.open and (sources.owned or sources.editable) %}
   {% call box("⚠ Anyone who can open patchbay can change these", "opensources") %}
     <p>Sign-in is off, and <span class="mono">{{ sources.override }}</span> is on. They still can't
-    see a saved credential, or send it to another address. To limit who can edit, turn on sign-in or
+    see a saved credential, or send it to another address.
+    {% if sources.any_host %}Any web page you visit can do the same through your browser, until you
+    set <span class="mono">PATCHBAY_ALLOWED_HOSTS</span>.{% endif %} To limit who can edit, turn on sign-in or
     remove that line from your env file.</p>
   {% endcall %}
   {% endif %}
@@ -163,7 +165,9 @@ and HTTPS stay in your env file.</p>
     in your env file to let everyone edit them. Then restart patchbay.</p>
   {% endcall %}
   {% elif sources.held %}
-  {% call box("These sources are still in your env file", "sourcesheld") %}<p>{{ sources.held }}</p>{% endcall %}
+  {% call box("These sources are still in your env file", "sourcesheld") %}<p>{{ sources.held }}</p>
+    {% if sources.held.choice %}<p><button type="button" class="go" data-do="start">Go on without it</button>
+    <span class="msg" role="alert"></span></p>{% endif %}{% endcall %}
   {% endif %}
   {% if sources.rows %}
     <table class="rows">
@@ -363,7 +367,7 @@ and HTTPS stay in your env file.</p>
   <p class="help">There's no file at <span class="mono">{{ file.path }}</span>. You don't need one.
     To import settings from a file, put it there and reload this page.</p>
   {% elif not file.changes %}
-  <p class="help"><span class="mono">{{ file.path }}</span> matches these settings{{ ", apart from its data sources" if file.sources_ignored }}.</p>
+  <p class="help"><span class="mono">{{ file.path }}</span> matches these settings{{ ", apart from its data sources" if file.sources_ignored or file.sources_locked }}.</p>
   {% else %}
   <p class="help"><span class="mono">{{ file.path }}</span> differs from these settings. Editing
     the file changes nothing by itself: select what to import. Removals start unselected, because
@@ -386,6 +390,9 @@ and HTTPS stay in your env file.</p>
   {% if file.sources_ignored %}
   <p class="help">patchbay doesn't use the data sources in this file, because they're still in your
     env file.</p>
+  {% elif file.sources_locked %}
+  <p class="help">The data sources in this file differ too, but you can't import them here while
+    sign-in is off.</p>
   {% endif %}
   </div>
   </div>
@@ -1043,6 +1050,11 @@ and HTTPS stay in your env file.</p>
       case "dismiss": {
         const r = await hold(b.closest("[data-live]"), () => post("/settings/dismiss", {line: b.dataset.line}));
         if (r.ok) refresh(); else alert(r.message);
+        break;
+      }
+      case "start": {     // the editors aren't on this page yet, so load it again
+        const r = await hold(b.closest("[data-live]"), () => post("/settings/source/start", {}));
+        if (r.ok) location.reload(); else $(".msg", b.parentElement).textContent = r.message;
         break;
       }
       case "import": {

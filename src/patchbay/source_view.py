@@ -134,10 +134,11 @@ def read_source(name: str, typed: Any, old: Mapping[str, Any] | None,
             address = _address(name, address)
         except ValueError as e:
             errors.setdefault("address", str(e))
-    try:
-        src.check_login(name, login)
-    except ValueError as e:
-        errors.setdefault("address", f"An address {e}.")
+    if login is not None:
+        try:
+            src.clean_login(name, login)
+        except ValueError:
+            errors.setdefault("address", "An address can't have that before the @.")
     entry: dict[str, Any] = {"source": name, "address": address}
     if name == "phpipam":
         entry["app_id"] = text.get("app_id", "").strip()
@@ -222,14 +223,15 @@ def candidate(stored: store.Stored, env: Mapping[str, str], name: str, rid: str,
     """The fields of Settings for a test of what is typed, saved or not. It
     goes through the same checks as a save, so a test can't send a saved
     credential anywhere that a poll doesn't. Writes nothing."""
-    if "sources" not in stored.doc:
+    if "sources" not in stored.doc and src.from_env(env)[0]:
         raise store.SourcesLocked("Data sources are in your env file.")
-    new, entered = save(stored.doc, stored.credentials, name, rid, typed)
+    old = {"sources": [], **stored.doc}
+    new, entered = save(old, stored.credentials, name, rid, typed)
     vault, entry = Vault(env), _find(new, name)
-    merged = store.merge_credentials(vault, stored.credentials, stored.doc["sources"],
-                                     new["sources"], entered)
-    if name in merged:
-        credential = merged[name] or {}
+    merged, again = store.merge_credentials(vault, stored.credentials, old["sources"],
+                                            new["sources"], entered)
+    if name in merged or name in again:
+        credential = merged.get(name) or again.get(name) or {}
     elif name in stored.credentials:
         try:
             credential = vault.open(src.target(entry), stored.credentials[name][0])
@@ -263,7 +265,8 @@ def _inputs(entry: Mapping[str, Any]) -> dict[str, str]:
 def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
          env: Mapping[str, str], settings: Settings, blocked: bool) -> dict[str, Any]:
     """The Data sources section. `held` says why the sources are still in the
-    env file although someone may edit them."""
+    env file although someone may edit them. With none there to move, adding
+    the first one here makes them the database's."""
     owned = "sources" in stored.doc
     entries = stored.doc["sources"] if owned else doc.get("sources", src.from_env(env)[0])
     in_env = {} if owned else src.credentials_for(env, entries)
@@ -277,18 +280,20 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
         rows.append({"name": name, "title": SOURCES[name].title, "id": source_id(
             e, stored.credentials), "address": e["address"], "app_id": e.get("app_id"),
             "state": state, "check": check_text(e.get("verify_certificate"), settings.tls_verify),
-            "unchecked": settings.verify_for(name) is False,
+            "unchecked": settings.check_for(name) is False,
             "note": e.get("note", ""), "text": store.describe(
                 "sources", {k: v for k, v in e.items() if k != "note"}),
             "saved": name in stored.credentials, "inputs": _inputs(e)})
     rows.sort(key=lambda r: r["title"].lower())
-    editable = src.editable(env) and owned and not blocked
+    allowed = src.editable(env) and not blocked
+    held = None if owned or not allowed else store.why_not_moved(conn, env) or (
+        store.Held("They move with the next poll.") if entries else None)
+    editable = allowed and not held
     here = {r["name"] for r in rows}
     return {
         "rows": rows, "owned": owned, "editable": editable, "open": src.open_to_all(env),
         "allowed": src.editable(env), "override": src.OVERRIDE,
-        "held": None if owned or not src.editable(env) or blocked else (
-            store.why_not_moved(conn, env) or "They move with the next poll."),
+        "held": held, "any_host": settings.allowed_hosts is None,
         "kinds": [{"name": n, "title": s.title, "parts": PARTS[n], "example": EXAMPLES[n],
                    "hint": HINTS[n], "here": n in here} for n, s in SOURCES.items()],
         "default_check": check_text(settings.tls_verify, True),

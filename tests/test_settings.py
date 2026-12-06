@@ -417,8 +417,8 @@ def in_effect(src, setup=""):
     """The settings one release's own code has in effect, as text."""
     code = ("from patchbay import __version__, config, db\n" + setup +
             f"\ns = config.load_settings()\nprint([getattr(s, f) for f in {FIELDS!r}],"
-            "s.verify_for('vsphere') if hasattr(s, 'verify_for') else s.vsphere_tls_verify,"
-            "s.verify_for('unifi') if hasattr(s, 'verify_for') else s.tls_verify)")
+            "s.vsphere_tls_verify,"
+            "s.check_for('unifi') if hasattr(s, 'check_for') else s.tls_verify)")
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                        env={**os.environ, "PYTHONPATH": str(src)})
     assert r.returncode == 0, r.stderr

@@ -326,4 +326,4 @@ def test_the_vsphere_connection_test_only_signs_in_and_out():
     tree = ast.parse((SRC / "source_check.py").read_text(encoding="utf-8"))
     func = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_vsphere")
     assert {ast.unparse(n.func) for n in ast.walk(func) if isinstance(n, ast.Call)} == {
-        "SmartConnect", "Disconnect", "vsphere.tls_context", "s.verify_for"}
+        "SmartConnect", "Disconnect", "_bound_tls", "vsphere.tls_context", "s.verify_for"}

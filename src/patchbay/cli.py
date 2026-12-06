@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import signal
 import socket
@@ -18,7 +19,7 @@ from . import __version__, db, poll, settings_store
 from .collectors import all_collectors, available
 from . import sources
 from .config import (POLL_INTERVAL_DEFAULT, environment, load_settings,
-                     read_poll_interval, stored_settings)
+                     read_poll_interval, stored_settings, unusable_sources)
 from .vault import KeyProblem, Vault, clean_up, key_file, locked_webhooks, protect_webhooks
 
 
@@ -231,13 +232,15 @@ def _start_settings() -> None:
                 protect_webhooks(conn, env)
                 clean_up(conn)
             except KeyProblem as e:
-                print(f"[warn] webhook URLs stay unencrypted for now. {e}",
-                      file=sys.stderr, flush=True)
+                if conn.execute("SELECT 1 FROM alert_transports").fetchone():
+                    print(f"[warn] webhook URLs stay unencrypted for now. {e}",
+                          file=sys.stderr, flush=True)
             except sqlite3.Error as e:
                 print(f"[warn] an old copy of a webhook URL may still be in the database "
                       f"file, and the next start tries again to remove it: {e}",
                       file=sys.stderr, flush=True)
-            locked, webhooks = load_settings().unusable, locked_webhooks(conn, env)
+            # not load_settings: the poller's polls must see later edits of the env file
+            locked, webhooks = unusable_sources(stored, env), locked_webhooks(conn, env)
     except settings_store.BadSettings as e:
         for line in e.errors:
             print(f"[warn] {settings_store.settings_file(env)}: {line}", file=sys.stderr)
@@ -584,15 +587,23 @@ def cmd_settings_export(args: argparse.Namespace) -> int:
 
 def cmd_settings_import(args: argparse.Namespace) -> int:
     """Make the database's settings what the file says, removals included.
-    The credentials of the sources in it come from the environment."""
+    The credentials of the sources in it come from the environment, and only
+    of those in it: anyone who may edit sources can change the address of one
+    that the file doesn't settle."""
     env = environment()
-    ignored = False
+    owned = ignored = False
+    held = None
 
-    def apply(old: dict, saved: object) -> tuple[dict, dict]:
-        nonlocal ignored
+    def apply(old: dict, saved: dict, vault: Vault) -> tuple[dict, dict]:
+        nonlocal owned, ignored
         new = settings_store.with_file(old, doc)
-        ignored = "sources" in doc and "sources" not in old
-        return new, sources.credentials_for(env, new.get("sources", []))
+        owned = "sources" in old
+        ignored = "sources" in doc and not owned
+        if not owned or "sources" not in doc:
+            return new, {}
+        return new, settings_store.new_credentials(
+            vault, saved, old["sources"], new["sources"],
+            sources.credentials_for(env, new["sources"]))
 
     path = args.path or settings_store.settings_file(env)
     db_path = env.get("PATCHBAY_DB", "patchbay.db")
@@ -603,22 +614,28 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
         doc = settings_store.read_file(path)
         path = settings_store.settings_file(env)    # what the first start reads
         if args.dry_run:        # reads only, even before the first start
-            stored = stored_settings(db_path)
-            if not stored.seeded:
-                settings_store.site_file(env)
-            old = settings_store.effective(stored, env)[0]
-            new, entered = apply(old, None)
-            changes = settings_store.diff(old, new)
-            changes += settings_store.credential_changes(settings_store.merge_credentials(
-                Vault(env), stored.credentials, old.get("sources", []),
-                new.get("sources", []), entered), new.get("sources", []))
+            with contextlib.closing(sqlite3.connect(db_path, timeout=30)) as conn:
+                conn.row_factory = sqlite3.Row
+                if not settings_store.read(conn).seeded:
+                    settings_store.site_file(env)
+                old, saved, vault = settings_store.preview(conn, env)
+                new, entered = apply(old, saved, vault)
+                changes = settings_store.diff(old, new)
+                changes += settings_store.credential_changes(settings_store.merge_credentials(
+                    vault, saved, old.get("sources", []), new.get("sources", []),
+                    entered)[0], new.get("sources", []))
+                if ignored and sources.editable(env):
+                    held = settings_store.why_not_moved(conn, env)
         else:
             with db.connect(db_path) as conn:
                 conn.execute("PRAGMA busy_timeout = 30000")   # a poll may be writing
                 db.init(conn)
                 changes = settings_store.change_sources(
-                    conn, env, settings_store.COMMAND_LINE, apply,
+                    conn, env, settings_store.COMMAND_LINE,
+                    lambda old, saved: apply(old, saved, Vault(env)),
                     settles=settings_store.SETTINGS)
+                if ignored and sources.editable(env):
+                    held = settings_store.why_not_moved(conn, env)
     except settings_store.BadSettings as e:
         print("\n".join(f"{path}: {line}" for line in e.errors) + "\nnothing imported",
               file=sys.stderr)
@@ -638,16 +655,25 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
     except KeyProblem as e:
         print(f"could not encrypt a credential. {e}\nnothing imported", file=sys.stderr)
         return 1
-    if ignored:
+    if held:
+        print(f"the sources in the file were not imported, because they are still in the env "
+              f"file. {held}", file=sys.stderr)
+    elif ignored:
         print("the sources in the file were not imported: they stay in the env file while "
               f"sign-in is off and {sources.OVERRIDE} isn't on", file=sys.stderr)
+    listed = {e["source"] for e in doc.get("sources", [])}
+    unread = sorted({var for var, name in sources.VARS.items()
+                     if env.get(var) and name not in listed}) if owned else []
+    if unread:
+        print(f"not imported, because the file doesn't list the source: {', '.join(unread)}",
+              file=sys.stderr)
     for c in changes:
         print(c)
     n = f"{len(changes)} {'change' if len(changes) == 1 else 'changes'}"
     print((f"{n} to import; nothing written" if args.dry_run else
            f"{n} imported; the next poll uses them") if changes
           else "the settings already match the file", file=sys.stderr)
-    return 0
+    return 1 if held else 0
 
 
 def cmd_show(args: argparse.Namespace) -> int:

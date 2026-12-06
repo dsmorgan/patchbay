@@ -6,10 +6,13 @@ permission, and like the collectors it only reads. Its answer is one of this
 module's own sentences: never the response, never the text of an exception,
 which can quote the credential.
 
-`LIMIT_S` bounds the whole test. httpx limits each step, not their sum, and
-pyVmomi each read, so the test runs in a thread that the caller stops waiting
-for. The thread then ends on its own: an answer is cut off at the limit or at
-`BODY_MAX`.
+`LIMIT_S` bounds the whole test, and `BODY_MAX` each answer. httpx limits each
+step, not their sum, so the test runs in a thread that the caller stops waiting
+for, and the thread ends on its own soon after. Both limits count what arrives
+from the network, so a compressed answer, which could grow a thousandfold, is
+refused. pyVmomi accepts one whatever we ask for, and looks up the server's
+version with no timeout at all: for vSphere, the limits are in the TLS socket,
+and `VSPHERE_MAX` is small enough that nothing it can grow to does harm.
 """
 
 from __future__ import annotations
@@ -23,10 +26,11 @@ import httpx
 
 from .collectors import opnsense, unifi, vsphere
 from .config import Settings
-from .sources import SOURCES
+from .sources import SOURCES, BadCA
 
 LIMIT_S = 15.0
 BODY_MAX = 20_000_000       # a large LibreNMS device list is a few megabytes
+VSPHERE_MAX = 100_000       # signing in to vCenter takes about a tenth of it
 _running = threading.BoundedSemaphore(4)
 
 
@@ -42,6 +46,9 @@ class _Late(Exception):
     pass
 
 
+TOO_MUCH = "The server answered with far more data than expected."
+
+
 class _Bounded(httpx.SyncByteStream):
     def __init__(self, stream: Any, deadline: float) -> None:
         self.stream, self.deadline = stream, deadline
@@ -53,7 +60,7 @@ class _Bounded(httpx.SyncByteStream):
             if time.monotonic() > self.deadline:
                 raise _Late
             if size > BODY_MAX:
-                raise _Wrong("The server answered with far more data than expected.")
+                raise _Wrong(TOO_MUCH)
             yield chunk
 
     def close(self) -> None:
@@ -122,25 +129,58 @@ PROBES: dict[str, Callable[[httpx.Client, Settings], None]] = {
 }
 
 
-def _vsphere(s: Settings) -> None:
+def _bound_tls(context: ssl.SSLContext, deadline: float) -> ssl.SSLContext:
+    """`context`, whose connections together end at the deadline and read at
+    most VSPHERE_MAX."""
+    size = 0
+
+    class Socket(ssl.SSLSocket):
+        def _wait(self) -> None:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise _Late
+            self.settimeout(left)
+
+        def do_handshake(self, *args: Any) -> None:
+            self._wait()
+            super().do_handshake(*args)
+
+        def read(self, *args: Any) -> Any:
+            nonlocal size
+            self._wait()
+            got = super().read(*args)
+            size += got if isinstance(got, int) else len(got)
+            if size > VSPHERE_MAX:
+                raise _Wrong(TOO_MUCH)
+            return got
+
+    context.sslsocket_class = Socket
+    return context
+
+
+def _vsphere(s: Settings, deadline: float) -> None:
     from pyVim.connect import Disconnect, SmartConnect
 
     # its own timeout, not the process-wide one that the collector sets: this
     # runs in the web server
     si = SmartConnect(host=s.vsphere_host, user=s.vsphere_user, pwd=s.vsphere_pass,
-                      sslContext=vsphere.tls_context(s.verify_for("vsphere")),
+                      sslContext=_bound_tls(vsphere.tls_context(s.verify_for("vsphere")), deadline),
                       httpConnectionTimeout=LIMIT_S)
     Disconnect(si)
 
 
 def _probe(name: str, settings: Settings, deadline: float) -> None:
     if name == "vsphere":
-        return _vsphere(settings)
+        return _vsphere(settings, deadline)
 
     def bound(r: httpx.Response) -> None:
+        if r.headers.get("content-encoding", "identity").strip().lower() != "identity":
+            raise _Wrong("The server compressed its answer, which patchbay asked it not to do. "
+                         "patchbay can't test this one, but can still poll it.")
         r.stream = _Bounded(r.stream, deadline)
 
     with httpx.Client(verify=settings.verify_for(name), timeout=LIMIT_S,
+                      headers={"Accept-Encoding": "identity"},
                       follow_redirects=False, event_hooks={"response": [bound]}) as client:
         PROBES[name](client, settings)
 
@@ -156,8 +196,11 @@ def _causes(e: BaseException | None) -> Iterator[BaseException]:
 def explain(name: str, e: Exception) -> str:
     title, chain = SOURCES[name].title, list(_causes(e))
     kinds = {k.__name__ for c in chain for k in type(c).__mro__}
-    if isinstance(e, _Wrong):
-        return str(e)
+    ours = next((c for c in chain if isinstance(c, (_Wrong, _Late, BadCA))), None)
+    if isinstance(ours, _Wrong):
+        return str(ours)
+    if isinstance(ours, BadCA):
+        return "patchbay can't use that CA file."
     if isinstance(e, httpx.HTTPStatusError):
         code = e.response.status_code
         if code in (401, 403) or name == "unifi" and code == 400:
@@ -177,7 +220,7 @@ def explain(name: str, e: Exception) -> str:
                 "or the name that's in the certificate.")
     if "SSLError" in kinds or any("[SSL" in str(c) for c in chain):
         return "The server doesn't answer with HTTPS there. Check the port, and http or https."
-    if "TimeoutException" in kinds or "TimeoutError" in kinds or isinstance(e, _Late):
+    if "TimeoutException" in kinds or "TimeoutError" in kinds or ours:
         return f"No complete answer within {LIMIT_S:g} seconds."
     if "gaierror" in kinds or any("Name or service" in str(c) or "nodename" in str(c)
                                   for c in chain):
@@ -191,12 +234,6 @@ def explain(name: str, e: Exception) -> str:
 
 def run(name: str, settings: Settings) -> tuple[bool, str]:
     """Whether the source answers, and a sentence about it."""
-    try:
-        verify = settings.verify_for(name)
-        if isinstance(verify, str):
-            ssl.create_default_context(cafile=verify)
-    except (OSError, ValueError):
-        return False, "patchbay can't use that CA file."
     if not _running.acquire(blocking=False):
         raise Busy
     out: list[tuple[bool, str]] = []
