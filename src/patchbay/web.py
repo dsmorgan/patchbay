@@ -990,18 +990,10 @@ def build_topology_graph(conn: sqlite3.Connection, settings) -> dict:
             util_of[key] = round(max(rates) / cap_of(key, r["speed_bps"]) * 100, 1)
     # peak over the last 24h of poll samples (only as good as poll cadence)
     peak_of: dict[tuple[str, str], float] = {}
-    for r in conn.execute(
-            "SELECT device, interface, "
-            "MAX(MAX(COALESCE(in_bps, 0), COALESCE(out_bps, 0))) AS pk "
-            "FROM rate_history WHERE ts > ? "
-            # a sample with no bit rate (counters only) is not a 0 peak
-            "AND (in_bps IS NOT NULL OR out_bps IS NOT NULL) "
-            "GROUP BY device, interface",
-            (db.now() - 86400,)):
-        key = (r["device"], r["interface"])
+    for key, pk in db.port_peaks(conn, db.now() - 86400).items():
         spd = speed_of.get(key)
         if spd:
-            peak_of[key] = round(r["pk"] / cap_of(key, spd) * 100, 1)
+            peak_of[key] = round(pk / cap_of(key, spd) * 100, 1)
 
     import math
 

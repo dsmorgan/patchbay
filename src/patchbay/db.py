@@ -234,9 +234,13 @@ CREATE TABLE IF NOT EXISTS rate_history (
     in_discards REAL,
     out_discards REAL
 );
-CREATE INDEX IF NOT EXISTS idx_rate_hist ON rate_history (device, interface, ts);
+-- one port's samples in time order, covering the bit rates so a port's
+-- 24 h peak (port_peaks) reads only the index (#208). It replaces
+-- idx_rate_hist, which had no rate columns; init drops that one.
+CREATE INDEX IF NOT EXISTS idx_rate_port ON rate_history
+    (device, interface, ts, in_bps, out_bps);
 -- the newest samples across every port (the port canary's last 15 minutes,
--- retention) without reading the whole week through idx_rate_hist
+-- retention) without reading the whole week through idx_rate_port
 CREATE INDEX IF NOT EXISTS idx_rate_hist_ts ON rate_history (ts);
 CREATE TABLE IF NOT EXISTS gateways (
     id INTEGER PRIMARY KEY,
@@ -466,6 +470,22 @@ def record_rates(conn: sqlite3.Connection, device: str, iface: str, *,
     return True
 
 
+def port_peaks(conn: sqlite3.Connection, since: float) -> dict[tuple[str, str], int]:
+    """Each port's peak bit rate in rate_history after `since`, the busier
+    direction of its busiest sample: (device, interface) -> bit/s. Only
+    ports with a known speed (the load views' denominator), and only those
+    with a sample that has a bit rate: one with counters only is no 0 peak.
+    It seeks each port's run of idx_rate_port, which covers the rates, so
+    it reads the window asked for, not the whole retained week (#208)."""
+    return {(r[0], r[1]): r[2] for r in conn.execute(
+        "SELECT d.name, i.name, ("
+        "  SELECT MAX(MAX(COALESCE(r.in_bps, 0), COALESCE(r.out_bps, 0))) "
+        "  FROM rate_history r WHERE r.device = d.name AND r.interface = i.name "
+        "  AND r.ts > ? AND (r.in_bps IS NOT NULL OR r.out_bps IS NOT NULL)) "
+        "FROM interfaces i JOIN devices d ON d.id = i.device_id "
+        "WHERE i.speed_bps > 0", (since,)) if r[2] is not None}
+
+
 def init(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
     # lightweight migration: add columns that predate an existing db file
@@ -548,7 +568,36 @@ def init(conn: sqlite3.Connection) -> None:
             "DROP TABLE fdb;"
             "ALTER TABLE fdb_migrate RENAME TO fdb;")
     _drop_removed_expect(conn)
+    _drop_replaced_indexes(conn)
     _reredact_config_revisions(conn)
+
+
+# indexes a later one covers (#208): idx_rate_port leads with the same
+# columns as idx_rate_hist, so the old one only costs writes and disk
+_REPLACED_INDEXES = ("idx_rate_hist",)
+
+
+def _drop_replaced_indexes(conn: sqlite3.Connection) -> None:
+    """Drop the indexes in _REPLACED_INDEXES from a database created
+    before their replacements. Like _drop_removed_expect, it looks first, so
+    the usual init takes no write lock, and under a lock it logs and tries
+    again at the next init: the replacement already exists, so the old
+    index costs only writes until then."""
+    marks = ",".join("?" * len(_REPLACED_INDEXES))
+    found = [r[0] for r in conn.execute(
+        f"SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ({marks})",
+        _REPLACED_INDEXES)]
+    if not found:
+        return
+    if conn.in_transaction:   # as executescript would: never nest
+        conn.commit()
+    try:
+        for name in found:
+            conn.execute(f'DROP INDEX IF EXISTS "{name}"')
+        conn.commit()
+    except sqlite3.OperationalError as e:
+        conn.rollback()
+        log.warning("replaced index not yet dropped: %s", e)
 
 
 def _drop_removed_expect(conn: sqlite3.Connection) -> None:
