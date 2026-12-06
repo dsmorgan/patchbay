@@ -140,6 +140,13 @@ def _temperature(d: dict) -> float | None:
         return None
 
 
+def sign_in(client: httpx.Client, settings: Settings) -> None:
+    """Open a session: the one POST a source needs before it answers reads."""
+    r = client.post(f"{settings.unifi_url.rstrip('/')}/api/login",
+                    json={"username": settings.unifi_user, "password": settings.unifi_pass})
+    r.raise_for_status()
+
+
 class UnifiCollector:
     name = NAME
 
@@ -152,11 +159,8 @@ class UnifiCollector:
         n_aps = n_clients = 0
         # every request first, then the writes: the caller's transaction
         # holds SQLite's write lock from the first write on (#109)
-        with httpx.Client(verify=settings.tls_verify, timeout=20) as client:
-            r = client.post(f"{base}/api/login",
-                            json={"username": settings.unifi_user, "password": settings.unifi_pass})
-            r.raise_for_status()
-
+        with httpx.Client(verify=settings.verify_for(NAME), timeout=20) as client:
+            sign_in(client, settings)
             # raise_for_status: a controller error envelope (LoginRequired…)
             # must fail loudly, not read as "0 APs"
             dr = client.get(f"{base}/api/s/{site}/stat/device")

@@ -23,9 +23,10 @@ A route decides who hears a raise, escalate, remind, or event; a clear
 goes to every transport the alert's notes went to (`Router`, #184).
 
 A transport URL is a credential (Kuma's push token is in its path). It is
-stored in the database, masked on every page, and never written to a log
-line, an error message, an event, or a snapshot: every text that leaves
-this module passes through `_redact`. Alert text sent to a receiver stops
+encrypted in the database (vault.py), masked on every page, and never
+written to a log line, an error message, an event, or a snapshot: every text
+that leaves this module passes through `_redact`. One that can't be decrypted
+is a failed delivery, so its notes wait in the outbox like any others. Alert text sent to a receiver stops
 before any recorded error detail (attention.text_without_detail, #165):
 that detail can name a local path or another receiver's reply.
 
@@ -61,6 +62,8 @@ import httpx
 
 from . import alerting, db
 from .attention import human_age, text_without_detail
+from .config import environment
+from .vault import KeyProblem, webhook_url
 
 PRESETS = {"kuma": "Uptime Kuma push monitor", "generic": "generic webhook (JSON POST)"}
 SEVERITIES = ("info", "warn", "crit")
@@ -320,6 +323,18 @@ def validate_url(url: str) -> str | None:
     return None
 
 
+def _open(row) -> dict:
+    """A transport with its URL as text, or None when it can't be decrypted:
+    then `locked` says why."""
+    t = {**dict(row), "locked": None}
+    try:
+        t["url"] = webhook_url(environment(), t["url"])
+    except KeyProblem as e:
+        t |= {"url": None, "locked": f"can't read the saved URL. {e} Put the right key file "
+                                     "back, or enter the URL again."}
+    return t
+
+
 # -- messages -------------------------------------------------------------
 
 def _link(base: str | None, href: str | None) -> str:
@@ -437,6 +452,8 @@ def _request(client: httpx.Client, t, *, status: str | None = None, msg: str = "
     end on its own phase timeouts (the request may still land; the retry
     makes delivery at-least-once). The body read also stops at the
     deadline and after BODY_MAX bytes."""
+    if t["url"] is None:
+        return False, t["locked"]
     max_s = max(0.1, min(REQUEST_S, max_s))
     deadline = time.monotonic() + max_s
     out: list[tuple[bool, str]] = []
@@ -772,7 +789,7 @@ class WebhookDispatcher:
 
     def _cycle(self, conn: sqlite3.Connection, notes: list[alerting.Notification]) -> None:
         now = db.now() if self.now is None else self.now
-        transports = {r["id"]: dict(r) for r in conn.execute(
+        transports = {r["id"]: _open(r) for r in conn.execute(
             "SELECT * FROM alert_transports ORDER BY id")}
         default = default_route(conn)
         base = db.get_state(conn, LINK_BASE_KEY)
@@ -1012,6 +1029,7 @@ def send_test(conn: sqlite3.Connection, tid: int, *,
     t = conn.execute("SELECT * FROM alert_transports WHERE id = ?", (tid,)).fetchone()
     if t is None:
         return False, "no such transport"
+    t = _open(t)
     now = db.now()
     base = db.get_state(conn, LINK_BASE_KEY)
     with _client(transport) as client:
@@ -1043,10 +1061,10 @@ def page_context(conn: sqlite3.Connection) -> dict:
 
     transports = [{
         "id": r["id"], "name": r["name"], "kind": r["kind"], "enabled": bool(r["enabled"]),
-        "masked": mask_url(r["url"]), "last_sent": when(r["last_sent_at"]),
+        "masked": mask_url(r["url"] or ""), "locked": r["locked"], "last_sent": when(r["last_sent_at"]),
         "last_result": r["last_result"], "last_error": r["last_error"],
         "failures": r["failures"],
-    } for r in conn.execute("SELECT * FROM alert_transports ORDER BY id")]
+    } for r in map(_open, conn.execute("SELECT * FROM alert_transports ORDER BY id"))]
     choices = [("none", "nowhere")] + [
         (f"{t['id']}:{s}", f"{t['name']}, {s}+") for t in transports for s in SEVERITIES]
     routes = rule_routes(conn)

@@ -1,10 +1,11 @@
 """What patchbay runs on, as one `Settings`.
 
-Paths, sign-in, HTTPS, and the sources with their credentials come from
-environment variables, typically loaded from a site .env file. Its path comes
-from PATCHBAY_ENV, defaulting to ./.env. The settings that describe the
-network or how patchbay behaves come from the database (settings_store.py,
-ADR-0005); their variables count only on the first start, which imports them.
+Paths, sign-in, and HTTPS come from environment variables, typically loaded
+from a site .env file. Its path comes from PATCHBAY_ENV, defaulting to ./.env.
+The settings that describe the network or how patchbay behaves come from the
+database (settings_store.py, ADR-0005); their variables count only on the
+first start, which imports them. The data sources come from the env file until
+the database takes them over, and from the database after that (sources.py).
 """
 
 from __future__ import annotations
@@ -12,14 +13,15 @@ from __future__ import annotations
 import os
 import sqlite3
 from collections import ChainMap
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, field
+from typing import Any, Mapping
 
 from dotenv.main import DotEnv
 
-from . import settings_store
+from . import settings_store, sources
 from .retention import DEFAULT_SPEC, KeepSpec, parse_keep_spec
 from .settings_store import DeclarationReadError
+from .vault import KeyProblem, Vault
 
 # Seconds between polls when no interval is set.
 POLL_INTERVAL_DEFAULT = 300.0
@@ -78,6 +80,7 @@ class Settings:
     db_path: str
     # TLS verification for API calls: True, False, or a CA bundle path.
     # PATCHBAY_TLS_VERIFY=1 (default) | 0 | /path/to/ca.pem
+    # The default for a source: use verify_for(source) to connect to one.
     tls_verify: bool | str
     # Site-provided identity aliases, e.g. a chassis serial no source maps:
     # PATCHBAY_ALIASES="ABC123456=core1,oldname=newname"
@@ -123,6 +126,9 @@ class Settings:
     # operator's job. Names may contain spaces; size 0 = size by the highest
     # position seen. Unset = one implicit panel matching [n], unsized.
     panels: list[tuple[str, int, str]]
+    # The data sources (sources.py). Every field of one that isn't set up, or
+    # whose saved credential can't be read (`unusable`), is None, so nothing
+    # can connect to it.
     # LibreNMS
     librenms_url: str | None
     librenms_token: str | None
@@ -147,9 +153,6 @@ class Settings:
     vsphere_host: str | None
     vsphere_user: str | None
     vsphere_pass: str | None
-    # Per-source verify override (VSPHERE_TLS_VERIFY): vCenter often serves a
-    # VMCA self-signed cert, so it can relax alone without weakening the rest.
-    vsphere_tls_verify: bool | str
     # --- serving the UI itself ---
     # PATCHBAY_TLS=off (default) | direct. "direct" serves HTTPS from
     # PATCHBAY_TLS_CERT / PATCHBAY_TLS_KEY (PEM paths) and picks up renewed
@@ -237,6 +240,19 @@ class Settings:
     # returns config text (PATCHBAY_MCP_CONFIG_DIFFS, ADR-0004 Decision 4).
     # Env-only: config content leaving the host is the owner's call.
     mcp_config_diffs: bool = False
+    # Each source's own certificate check, where it has one: vCenter often
+    # serves a self-signed cert, so it can relax alone without weakening the
+    # rest.
+    source_verify: Mapping[str, bool | str] = field(default_factory=dict)
+    # The sources that are set up but whose saved credential can't be
+    # decrypted, each with why. They still count as configured
+    # (collectors.available): a poll of one fails, and nothing of it is
+    # treated as removed.
+    unusable: Mapping[str, str] = field(default_factory=dict)
+
+    def verify_for(self, source: str) -> bool | str:
+        """How to check a source's certificate: True, False, or a CA file."""
+        return self.source_verify.get(source, self.tls_verify)
 
     @property
     def wan_name(self) -> str:
@@ -293,6 +309,31 @@ def _declared(doc: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def _source_fields(stored: settings_store.Stored, doc: Mapping[str, Any],
+                   env: Mapping[str, str]) -> dict[str, Any]:
+    """The fields of Settings that the sources fill: from the database once
+    it owns them, or will with the first start, and else from the env file."""
+    if "sources" not in doc:
+        checks = {name: sources.env_verify(env, name) for name in sources.VERIFY_VARS}
+        return {**sources.env_fields(env),
+                "source_verify": {n: v for n, v in checks.items() if v is not None}}
+    out: dict[str, Any] = dict.fromkeys(sources.FIELDS)
+    checks, unusable, vault = {}, {}, Vault(env)
+    pending = {} if stored.seeded else sources.credentials_for(env, doc["sources"])
+    for e in doc["sources"]:
+        name = e["source"]
+        if "verify_certificate" in e:
+            checks[name] = e["verify_certificate"]
+        try:
+            credential = (vault.open(sources.target(e), stored.credentials[name][0])
+                          if name in stored.credentials else pending.get(name, {}))
+        except KeyProblem as problem:
+            unusable[name] = str(problem)
+        else:
+            out |= sources.fields(e, credential)
+    return {**out, "source_verify": checks, "unusable": unusable}
+
+
 UNREADABLE = ("could not read the settings from the database (locked or "
               "corrupt), so none of them apply, and no poll runs until it can")
 
@@ -307,7 +348,8 @@ def load_settings(*, read_db: bool = True) -> Settings:
     unreadable, so it can never drive a poll."""
     environ = environment()
     for var, value in environ.maps[1].items():
-        if var not in settings_store.VARS:   # third-party collectors read os.environ
+        # third-party collectors read their own variables from os.environ
+        if var not in settings_store.VARS and var not in sources.VARS:
             os.environ.setdefault(var, value)
     env = environ.get
     # malformed entries are skipped, never fatal — but recorded, because a
@@ -315,10 +357,13 @@ def load_settings(*, read_db: bool = True) -> Settings:
     warnings: list[str] = []
     doc: dict[str, Any] = {}
     readable = False
+    # unknown until the database says who owns the sources
+    connections: dict[str, Any] = dict.fromkeys(sources.FIELDS)
     if read_db:
         try:
-            doc, notes = settings_store.effective(
-                stored_settings(env("PATCHBAY_DB", "patchbay.db")), environ)
+            stored = stored_settings(env("PATCHBAY_DB", "patchbay.db"))
+            doc, notes = settings_store.effective(stored, environ)
+            connections = _source_fields(stored, doc, environ)
             readable = True
             warnings += notes
         except DeclarationReadError:
@@ -334,14 +379,11 @@ def load_settings(*, read_db: bool = True) -> Settings:
         warnings.append(f"internet connections: {', '.join(unplaced)} has no port, so "
                         "the map doesn't show it — add the port on Settings")
 
-    def parse_verify(raw: str) -> bool | str:
-        if raw in ("1", "true", "yes"):
-            return True
-        if raw in ("0", "false", "no"):
-            return False
-        return raw  # CA bundle path (e.g. the homelab CA)
+    tls_verify = sources.parse_verify(env("PATCHBAY_TLS_VERIFY", "1"))
 
-    tls_verify = parse_verify(env("PATCHBAY_TLS_VERIFY", "1"))
+    raw_open = (env(sources.OVERRIDE) or "").strip().lower()
+    if raw_open and raw_open not in settings_store.TRUE + settings_store.FALSE:
+        warnings.append(f"{sources.OVERRIDE}: {raw_open!r} is not on or off — it stays off")
 
     raw_diffs = (env("PATCHBAY_MCP_CONFIG_DIFFS") or "").strip().lower()
     mcp_config_diffs = raw_diffs in settings_store.TRUE
@@ -378,27 +420,7 @@ def load_settings(*, read_db: bool = True) -> Settings:
         **declared,
         db_path=env("PATCHBAY_DB", "patchbay.db"),
         tls_verify=tls_verify,
-        librenms_url=env("LIBRENMS_URL"),
-        librenms_token=env("LIBRENMS_TOKEN"),
-        oxidized_url=env("OXIDIZED_URL"),
-        ipam_url=env("IPAM_URL"),
-        ipam_app_id=env("IPAM_APP_ID"),
-        ipam_token=env("IPAM_TOKEN"),
-        unifi_url=env("UNIFI_URL"),
-        unifi_user=env("UNIFI_USER"),
-        unifi_pass=env("UNIFI_PASS"),
-        opnsense_host=env("OPNSENSE_HOST"),
-        opnsense_api_key=env("OPNSENSE_API_KEY"),
-        opnsense_api_secret=env("OPNSENSE_API_SECRET"),
-        pfsense_host=env("PFSENSE_HOST"),
-        # accept the older name from the PR's first round so a working env
-        # doesn't break on upgrade; PFSENSE_API_KEY is the documented one
-        pfsense_api_key=env("PFSENSE_API_KEY") or env("PFSENSE_API_SECRET"),
-        vsphere_host=env("VSPHERE_HOST"),
-        vsphere_user=env("VSPHERE_USER"),
-        vsphere_pass=env("VSPHERE_PASS"),
-        vsphere_tls_verify=(parse_verify(env("VSPHERE_TLS_VERIFY", ""))
-                            if env("VSPHERE_TLS_VERIFY") else tls_verify),
+        **connections,
         tls_mode=(env("PATCHBAY_TLS", "off") or "off").strip().lower(),
         tls_cert=env("PATCHBAY_TLS_CERT"),
         tls_key=env("PATCHBAY_TLS_KEY"),

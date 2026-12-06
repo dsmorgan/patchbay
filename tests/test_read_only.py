@@ -198,6 +198,28 @@ def test_collectors_send_only_reads_when_refused(conn, clean_env, monkeypatch,
     _assert_reads(name, seen)
 
 
+@pytest.mark.parametrize("status", [200, 403, 404])
+@pytest.mark.parametrize("name", sorted(PATHS))
+def test_test_connection_sends_only_reads(clean_env, monkeypatch, name, status):
+    """**Test connection** on Settings: the same reads as the collector."""
+    from patchbay import source_check
+
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return _answer(name, request) if status == 200 else httpx.Response(status, json={})
+
+    real = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda *a, **k: real(
+        *a, **{**k, "transport": httpx.MockTransport(handler)}))
+    for k, v in ENV[name].items():
+        clean_env.setenv(k, v)
+    ok, _ = source_check.run(name, load_settings())
+    assert seen and ok == (status == 200)
+    _assert_reads(name, seen)
+
+
 # --- what the source could send ---------------------------------------------
 
 WRITE_VERBS = {"post", "put", "patch", "delete", "request", "stream", "send"}
@@ -298,3 +320,10 @@ def test_vsphere_calls_only_read_methods():
               if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
               and n.func.attr[:1].isupper()}
     assert called == VSPHERE_READS
+
+
+def test_the_vsphere_connection_test_only_signs_in_and_out():
+    tree = ast.parse((SRC / "source_check.py").read_text(encoding="utf-8"))
+    func = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_vsphere")
+    assert {ast.unparse(n.func) for n in ast.walk(func) if isinstance(n, ast.Call)} == {
+        "SmartConnect", "Disconnect", "vsphere.tls_context", "s.verify_for"}

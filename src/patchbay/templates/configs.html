@@ -3,16 +3,16 @@
 {% block main %}
 
 {% if error == "unconfigured" %}
-<p class="muted">Set <span class="mono">OXIDIZED_URL</span> (e.g.
-<span class="mono">http://oxidized:8888</span>) in the site .env to enable this page.
+<p class="muted">To see config history here, add Oxidized under
+<a href="/settings#sources">Data sources</a>.
 The Oxidized container must also publish its REST API: bind
 <span class="mono">rest: 0.0.0.0:8888</span> in its config and map the port in
 docker-compose.</p>
 {% else %}
 {# an Oxidized outage must not hide the firewall history patchbay stores itself #}
 {% if error %}
-<p><span class="dot down"></span>Oxidized unreachable at
-<span class="mono">{{ oxidized_url }}</span>: <span class="muted">{{ error }}</span></p>
+<p><span class="dot down"></span>{% if oxidized_url %}Oxidized unreachable at
+<span class="mono">{{ oxidized_url }}</span>: {% endif %}<span class="muted">{{ error }}</span></p>
 {% endif %}
 <h2>What changed</h2>
 {% if entries %}

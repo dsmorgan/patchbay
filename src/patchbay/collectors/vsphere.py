@@ -60,6 +60,14 @@ def _stored_row(conn: sqlite3.Connection, name: str) -> sqlite3.Row | None:
     return None
 
 
+def tls_context(verify: bool | str) -> ssl.SSLContext:
+    if verify is True:
+        return ssl.create_default_context()
+    if verify is False:
+        return ssl._create_unverified_context()
+    return ssl.create_default_context(cafile=verify)
+
+
 class VsphereCollector:
     name = NAME
 
@@ -76,13 +84,7 @@ class VsphereCollector:
         from pyVim.connect import Disconnect, SmartConnect
         from pyVmomi import vim
 
-        verify = settings.vsphere_tls_verify
-        if verify is True:
-            ctx = ssl.create_default_context()
-        elif verify is False:
-            ctx = ssl._create_unverified_context()
-        else:
-            ctx = ssl.create_default_context(cafile=verify)
+        ctx = tls_context(settings.verify_for(NAME))
 
         # pyVmomi has no timeout parameter and http.client defaults to none —
         # a wedged vCenter would otherwise hang the poll (and launchd won't

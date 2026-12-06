@@ -1,0 +1,297 @@
+"""The data sources on the Settings page: what each one's inputs are called,
+what may be typed in them, and the edits (ADR-0005 rules 4 and 5).
+
+A saved credential never reaches the page. Its inputs start empty, and an
+empty one keeps what is saved. settings_store decides when that isn't enough
+(`merge_credentials`); this module puts the refusal beside the right inputs.
+"""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+from typing import Any, Mapping
+from urllib.parse import quote
+
+import httpx
+
+from . import settings_store as store, sources as src
+from .config import Settings
+from .settings_view import FIX, TEXT_MAX, Refused, _hash
+from .sources import LOGIN, SOURCES
+from .vault import KeyProblem, Vault, locked_webhooks
+
+# each part of a credential: its label, and whether to hide what is typed
+PARTS: dict[str, dict[str, tuple[str, bool]]] = {
+    "librenms": {"token": ("API token", True)},
+    "oxidized": {"user": ("User name (optional)", False), "password": ("Password (optional)", True)},
+    "phpipam": {"token": ("API token, or app code", True)},
+    "unifi": {"user": ("User name", False), "password": ("Password", True)},
+    "opnsense": {"key": ("API key", True), "secret": ("API secret", True)},
+    "pfsense": {"key": ("API key", True)},
+    "vsphere": {"user": ("User name", False), "password": ("Password", True)},
+}
+EXAMPLES = {
+    "librenms": "https://librenms.example.net", "oxidized": "http://oxidized.example.net:8888",
+    "phpipam": "https://ipam.example.net/api", "unifi": "https://unifi.example.net:8443",
+    "opnsense": "firewall.example.net", "pfsense": "firewall.example.net",
+    "vsphere": "vcenter.example.net",
+}
+HINTS = {
+    "librenms": "Create a read-only token in LibreNMS, under API settings.",
+    "oxidized": "Oxidized has no sign-in of its own. If a proxy in front of it asks for one, "
+                "enter it here.",
+    "phpipam": "The address ends in /api. The app needs only read permission.",
+    "unifi": "A local account on a self-hosted controller. A read-only one is enough.",
+    "opnsense": "Use the key of a user with only the privileges that patchbay reads with.",
+    "pfsense": "Needs the pfSense REST API package.",
+    "vsphere": "A vCenter or an ESXi host. A read-only account is enough.",
+}
+URLS = ("librenms", "oxidized", "phpipam", "unifi")     # the rest take a bare name
+AGAIN = "Enter this again. patchbay doesn't send a saved one to a new address, or without " \
+        "the certificate check it was saved with."
+
+
+def source_id(entry: Mapping[str, Any] | None,
+              saved: Mapping[str, tuple[str, str]]) -> str:
+    """Names a source as the page showed it. The credential's part in it is
+    the random revision, so the id says nothing about the credential."""
+    if entry is None:
+        return ""
+    return _hash("sources", sorted(entry.items()), saved.get(entry["source"], ("", ""))[1])
+
+
+def _find(doc: Mapping[str, Any], name: str) -> dict | None:
+    return next((e for e in doc.get("sources", ()) if e["source"] == name), None)
+
+
+def _check_id(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
+              name: str, rid: str) -> dict | None:
+    """The source's entry, or Refused if it isn't the one the page showed."""
+    entry = _find(doc, name)
+    if source_id(entry, saved) == rid:
+        return entry
+    title = SOURCES[name].title
+    if entry is None:
+        raise Refused(f"{title} was removed after you opened the page.", stale=True)
+    raise Refused(f"{title} was changed after you opened the page.", stale=True, now={
+        "id": source_id(entry, saved), "text": store.describe("sources", entry)})
+
+
+# --- what someone typed -------------------------------------------------------------
+
+def _address(name: str, text: str) -> str:
+    """A typed address, checked, or ValueError with a sentence."""
+    example = f"such as {EXAMPLES[name]}"
+    url = text
+    if name in URLS and not re.match("https?://", text):
+        raise ValueError(f"Start with http:// or https://, {example}.")
+    if "://" not in text:
+        url = f"https://{text}"
+    elif name == "vsphere":
+        raise ValueError(f"Enter only the name, {example}.")
+    try:
+        parsed = httpx.URL(url)
+        src.check_address(text)
+    except httpx.InvalidURL:
+        raise ValueError(f"Enter an address, {example}.") from None
+    except ValueError as e:
+        raise ValueError(f"This {e}.") from None
+    if parsed.scheme not in ("http", "https") or not parsed.host or re.search(r"[\s\\]", text):
+        raise ValueError(f"Enter an address, {example}.")
+    if "://" not in text and parsed.path not in ("", "/"):
+        raise ValueError(f"Enter only the name, {example}.")
+    return text
+
+
+def _secret(name: str, part: str, text: str) -> str:
+    """One typed part of a credential, or ValueError with a sentence."""
+    if part in ("token", "key"):
+        text = text.strip()     # sent in a header, where a pasted space or é can't go
+        if not text.isascii():
+            raise ValueError("This has a character that can't be part of it.")
+    if not text.isprintable():
+        raise ValueError("This has a control character in it.")
+    return text
+
+
+def read_source(name: str, typed: Any, old: Mapping[str, Any] | None,
+                has_saved: bool) -> tuple[dict, dict[str, str] | None]:
+    """The entry and the credential that the typed inputs spell, or Refused
+    naming each input to fix. None for the credential deletes a saved one."""
+    if not isinstance(typed, dict) or not all(isinstance(v, str) for v in typed.values()):
+        raise Refused("Nothing was saved: the request isn't one this page sends.")
+    text = {k: v if len(v) <= TEXT_MAX else "" for k, v in typed.items()}
+    errors = {k: f"This is longer than {TEXT_MAX} characters." for k in typed
+              if len(typed[k]) > TEXT_MAX}
+    entered: dict[str, str] = {}
+    # a login typed in the address is a credential like any other
+    address, login = src.split_login(text.get("address", "").strip())
+    if not address:
+        errors.setdefault("address", "Fill this in.")
+    elif old is None or address != old["address"]:
+        try:
+            address = _address(name, address)
+        except ValueError as e:
+            errors.setdefault("address", str(e))
+    try:
+        src.check_login(name, login)
+    except ValueError as e:
+        errors.setdefault("address", f"An address {e}.")
+    entry: dict[str, Any] = {"source": name, "address": address}
+    if name == "phpipam":
+        entry["app_id"] = text.get("app_id", "").strip()
+        if not re.fullmatch(r"[\w.-]+", entry["app_id"]) and (
+                old is None or entry["app_id"] != old.get("app_id")):
+            errors.setdefault("app_id", "Enter the app ID, such as patchbay."
+                              if entry["app_id"] else "Fill this in.")
+    verify = text.get("verify", "")
+    if verify in ("on", "off"):
+        entry["verify_certificate"] = verify == "on"
+    elif verify == "file":
+        path = text.get("ca_file", "").strip()
+        if not path.startswith("/") and (old or {}).get("verify_certificate") != path or not path:
+            errors.setdefault("ca_file", "Enter the file's full path where patchbay runs, "
+                                         "such as /data/ca.pem.")
+        entry["verify_certificate"] = path
+    if text.get("note", "").strip():
+        entry["note"] = text["note"]
+    for part in PARTS[name]:
+        if text.get(part, ""):
+            try:
+                value = _secret(name, part, text[part])
+                if value:
+                    entered[part] = value
+            except ValueError as e:
+                errors.setdefault(part, str(e))
+    if name == "oxidized":
+        if "password" in entered and "user" not in entered:
+            errors.setdefault("user", "Fill this in.")
+        elif entered:
+            login = ":".join(quote(entered.get(p, ""), safe="") for p in ("user", "password"))
+        entered = {}
+    if login is not None:
+        entered[LOGIN] = login
+    if text.get("no_login") == "on" and name == "oxidized":
+        if entered:
+            errors.setdefault("user", "Either enter these, or select to remove the saved ones.")
+        entered = None
+    elif not has_saved:
+        errors |= {p: "Fill this in." for p in src.missing_parts(name, entered) if p not in errors}
+    if not errors:
+        try:
+            return store._check_entry(store.SETTINGS["sources"], entry), entered
+        except store.BadField as e:
+            field = "ca_file" if e.field == "verify_certificate" else e.field
+            errors = {field: f"This {e.why}."}
+    raise Refused(FIX, errors)
+
+
+def needs_again(name: str) -> Refused:
+    """Rule 5's refusal, beside each part to enter."""
+    return Refused(
+        "Enter the credential again. You changed where patchbay sends it or how it checks the "
+        "server, or patchbay can't read the saved one.",
+        {p: AGAIN for p in PARTS[name]})
+
+
+# --- the edits ------------------------------------------------------------------------
+
+def save(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]], name: str, rid: str,
+         typed: Any) -> tuple[dict[str, Any], dict[str, dict | None]]:
+    """For settings_store.change_sources: add or change a source."""
+    old = _check_id(doc, saved, name, rid)
+    entry, entered = read_source(name, typed, old, name in saved)
+    entries = [e for e in doc.get("sources", ()) if e["source"] != name]
+    at = doc["sources"].index(old) if old else len(entries)
+    entries.insert(at, entry)
+    # {} is "nothing typed"; a source without a credential to keep needs none
+    return {**doc, "sources": entries}, {} if entered == {} else {name: entered}
+
+
+def remove(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]], name: str,
+           rid: str) -> tuple[dict[str, Any], dict]:
+    """For settings_store.change_sources: remove a source and its credential."""
+    if _check_id(doc, saved, name, rid) is None:
+        raise Refused(f"{SOURCES[name].title} is already removed.", stale=True)
+    return {**doc, "sources": [e for e in doc["sources"] if e["source"] != name]}, {}
+
+
+def candidate(stored: store.Stored, env: Mapping[str, str], name: str, rid: str, typed: Any,
+              settings: Settings) -> dict[str, Any]:
+    """The fields of Settings for a test of what is typed, saved or not. It
+    goes through the same checks as a save, so a test can't send a saved
+    credential anywhere that a poll doesn't. Writes nothing."""
+    if "sources" not in stored.doc:
+        raise store.SourcesLocked("Data sources are in your env file.")
+    new, entered = save(stored.doc, stored.credentials, name, rid, typed)
+    vault, entry = Vault(env), _find(new, name)
+    merged = store.merge_credentials(vault, stored.credentials, stored.doc["sources"],
+                                     new["sources"], entered)
+    if name in merged:
+        credential = merged[name] or {}
+    elif name in stored.credentials:
+        try:
+            credential = vault.open(src.target(entry), stored.credentials[name][0])
+        except KeyProblem:
+            raise store.NeedsCredential(name) from None
+    else:
+        credential = {}
+    verify = {k: v for k, v in settings.source_verify.items() if k != name}
+    if "verify_certificate" in entry:
+        verify[name] = entry["verify_certificate"]
+    return {**src.fields(entry, credential), "source_verify": verify}
+
+
+# --- the page ---------------------------------------------------------------------------
+
+def check_text(verify: bool | str | None, default: bool | str) -> str:
+    what = default if verify is None else verify
+    text = "on" if what is True else "off" if what is False else f"with {what}"
+    return f"{text} (default)" if verify is None else text
+
+
+def _inputs(entry: Mapping[str, Any]) -> dict[str, str]:
+    """What an editor starts with. Never any part of a credential."""
+    verify = entry.get("verify_certificate")
+    return {"address": entry["address"], "app_id": entry.get("app_id", ""),
+            "verify": "" if verify is None else "on" if verify is True
+            else "off" if verify is False else "file",
+            "ca_file": verify if isinstance(verify, str) else "", "note": entry.get("note", "")}
+
+
+def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
+         env: Mapping[str, str], settings: Settings, blocked: bool) -> dict[str, Any]:
+    """The Data sources section. `held` says why the sources are still in the
+    env file although someone may edit them."""
+    owned = "sources" in stored.doc
+    entries = stored.doc["sources"] if owned else doc.get("sources", src.from_env(env)[0])
+    in_env = {} if owned else src.credentials_for(env, entries)
+    rows = []
+    for e in entries:
+        name = e["source"]
+        ready = src.complete(name, vars(settings))
+        state = ("unreadable" if name in settings.unusable else
+                 "missing" if not ready else
+                 "saved" if name in stored.credentials or in_env.get(name) else "none")
+        rows.append({"name": name, "title": SOURCES[name].title, "id": source_id(
+            e, stored.credentials), "address": e["address"], "app_id": e.get("app_id"),
+            "state": state, "check": check_text(e.get("verify_certificate"), settings.tls_verify),
+            "unchecked": settings.verify_for(name) is False,
+            "note": e.get("note", ""), "text": store.describe(
+                "sources", {k: v for k, v in e.items() if k != "note"}),
+            "saved": name in stored.credentials, "inputs": _inputs(e)})
+    rows.sort(key=lambda r: r["title"].lower())
+    editable = src.editable(env) and owned and not blocked
+    here = {r["name"] for r in rows}
+    return {
+        "rows": rows, "owned": owned, "editable": editable, "open": src.open_to_all(env),
+        "allowed": src.editable(env), "override": src.OVERRIDE,
+        "held": None if owned or not src.editable(env) or blocked else (
+            store.why_not_moved(conn, env) or "They move with the next poll."),
+        "kinds": [{"name": n, "title": s.title, "parts": PARTS[n], "example": EXAMPLES[n],
+                   "hint": HINTS[n], "here": n in here} for n, s in SOURCES.items()],
+        "default_check": check_text(settings.tls_verify, True),
+        "locked": {SOURCES[n].title: why for n, why in settings.unusable.items()},
+        "locked_webhooks": locked_webhooks(conn, env),
+    }

@@ -102,10 +102,11 @@ poll.</p>
 {% endif %}
 <h2>What patchbay is running on</h2>
 <p class="muted" style="max-width: 62ch; margin-top: 0.2rem">The values patchbay is
-acting on, with secrets redacted. Change the ones listed by name on
-<a href="/settings">Settings</a>. To change the ones listed as
-<span class="mono">PATCHBAY_</span> variables, or a source, edit your env file and
-restart. patchbay never writes to that file.</p>
+acting on, without credentials. To change the ones listed as
+<span class="mono">PATCHBAY_</span> variables, edit your env file and restart.
+patchbay never writes to that file. Change the rest on
+<a href="/settings">Settings</a>{% if not sources_here %}, except for the
+sources, which are in your env file while sign-in is off{% endif %}.</p>
 <div class="scroll" id="effconfig" data-live style="max-width: 900px">
 {% for section, rows in config %}
 <table style="margin-bottom: 1rem">

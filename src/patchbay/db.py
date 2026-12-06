@@ -357,8 +357,8 @@ CREATE TABLE IF NOT EXISTS alert_events (
 CREATE INDEX IF NOT EXISTS idx_alert_events_ts ON alert_events (ts);
 CREATE TABLE IF NOT EXISTS alert_transports (
     id INTEGER PRIMARY KEY,    -- transports.py (#61). url is a credential:
-    name TEXT NOT NULL UNIQUE, -- masked on the page, never logged, never
-    kind TEXT NOT NULL,        -- in a snapshot. kind = webhook preset.
+    name TEXT NOT NULL UNIQUE, -- encrypted (vault.py), never shown or logged.
+    kind TEXT NOT NULL,        -- kind = webhook preset.
     url TEXT NOT NULL,
     extra TEXT NOT NULL DEFAULT '{}',   -- JSON, preset-specific fields
     enabled INTEGER NOT NULL DEFAULT 1,
@@ -395,6 +395,15 @@ CREATE TABLE IF NOT EXISTS settings_history (
     -- old, new: JSON; NULL = wasn't set, and removed
     old TEXT,
     new TEXT
+);
+-- Each data source's credential, encrypted (vault.py). Its address and the
+-- rest are an entry in settings. Only settings_store writes this table. The
+-- revision is random and new with each credential, so the page can tell that
+-- one changed without anything derived from it.
+CREATE TABLE IF NOT EXISTS source_credentials (
+    source TEXT PRIMARY KEY,
+    sealed TEXT NOT NULL,
+    revision TEXT NOT NULL
 );
 """
 

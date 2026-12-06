@@ -16,8 +16,10 @@ from typing import Iterator
 
 from . import __version__, db, poll, settings_store
 from .collectors import all_collectors, available
+from . import sources
 from .config import (POLL_INTERVAL_DEFAULT, environment, load_settings,
                      read_poll_interval, stored_settings)
+from .vault import KeyProblem, Vault, clean_up, key_file, locked_webhooks, protect_webhooks
 
 
 # How long a poll waits for another one to finish (#109). A dead holder's
@@ -95,7 +97,7 @@ def _poll_lease(conn: sqlite3.Connection, path: str, owner: str) -> Iterator[str
 def cmd_poll(args: argparse.Namespace) -> int:
     settings = load_settings()
     collectors = available(settings)
-    if args.source:
+    if args.source and settings.declarations_readable:
         missing = set(args.source) - set(collectors)
         if missing:
             unconfigured = set(args.source) & set(all_collectors())
@@ -103,8 +105,9 @@ def cmd_poll(args: argparse.Namespace) -> int:
                   f"(configured: {', '.join(sorted(collectors)) or 'none'})", file=sys.stderr)
             return 2 if missing - unconfigured else 1
         collectors = {n: c for n, c in collectors.items() if n in args.source}
-    if not collectors:
-        print("no collectors configured — set credentials in the env file", file=sys.stderr)
+    if not collectors and settings.declarations_readable:
+        print("no data sources — add one on the Settings page, or in the env file if "
+              "sign-in is off", file=sys.stderr)
         return 1
     report = poll.Report(echo=poll.print_line)
     say = report.say
@@ -118,6 +121,9 @@ def cmd_poll(args: argparse.Namespace) -> int:
                   f"{POLL_LEASE_WAIT:.0f}s; skipped this cycle", file=sys.stderr)
             return 1
         settings = poll.current_settings(conn, report)
+        # a source added, changed, or removed during the wait
+        collectors = {n: c for n, c in available(settings).items()
+                      if not args.source or n in args.source}
         # one cycle, shared with the web app's Poll button (#206)
         cycle = poll.run_cycle(conn, settings, collectors, report,
                                configured=list(available(settings)),
@@ -206,16 +212,32 @@ def _wait_for(targets: list[str], stop: threading.Event) -> None:
 
 def _start_settings() -> None:
     """What both services do before they serve or poll: seed the settings on
-    the first start (ADR-0005), then say once which variables no longer do
-    anything. Names only, never values. Never fatal: until the database is
-    seeded, every reader works out the same settings, and the next poll
+    the first start (ADR-0005), make the key file, encrypt what an earlier
+    release stored as text, and say once what no longer does anything or
+    can't be read. Names only, never values. Never fatal: until the database
+    is seeded, every reader works out the same settings, and the next poll
     tries again."""
     env = environment()
+    held, locked, webhooks = None, {}, {}
     try:
         with db.connect(env.get("PATCHBAY_DB", "patchbay.db")) as conn:
             db.init(conn)
             settings_store.ensure(conn, env)
-            skipped = settings_store.read(conn).skipped
+            stored = settings_store.read(conn)
+            skipped, owned = stored.skipped, "sources" in stored.doc
+            if not owned and sources.editable(env):
+                held = settings_store.why_not_moved(conn, env)
+            try:
+                protect_webhooks(conn, env)
+                clean_up(conn)
+            except KeyProblem as e:
+                print(f"[warn] webhook URLs stay unencrypted for now. {e}",
+                      file=sys.stderr, flush=True)
+            except sqlite3.Error as e:
+                print(f"[warn] an old copy of a webhook URL may still be in the database "
+                      f"file, and the next start tries again to remove it: {e}",
+                      file=sys.stderr, flush=True)
+            locked, webhooks = load_settings().unusable, locked_webhooks(conn, env)
     except settings_store.BadSettings as e:
         for line in e.errors:
             print(f"[warn] {settings_store.settings_file(env)}: {line}", file=sys.stderr)
@@ -233,6 +255,22 @@ def _start_settings() -> None:
             print(f"[warn] these lines in {source} no longer do anything, because "
                   f"you change them on the Settings page: {', '.join(names)}",
                   file=sys.stderr, flush=True)
+        names = [var for var, at in settings_store.unused_lines(env, sources.VARS)
+                 if at == where and owned]
+        if names:
+            print(f"[warn] patchbay keeps its data sources in the database now, so only "
+                  f"`patchbay settings import` reads these lines in {source}: "
+                  f"{', '.join(names)}", file=sys.stderr, flush=True)
+    if held:
+        print(f"[warn] the data sources stay in the env file for now. {held}",
+              file=sys.stderr, flush=True)
+    if locked or webhooks:
+        why = next(iter({**locked, **webhooks}.values()))
+        names = [*(sources.SOURCES[n].title for n in locked),
+                 *(f"the webhook {n}" for n in webhooks)]
+        print(f"[warn] patchbay can't read what it saved for {', '.join(names)}. {why} Put the "
+              "right key file back, or enter each of them again: credentials on Settings, "
+              "webhook URLs on Alerts", file=sys.stderr, flush=True)
     if skipped:
         print(f"[warn] {len(skipped)} malformed values were not imported; Settings lists them",
               file=sys.stderr, flush=True)
@@ -508,6 +546,8 @@ def cmd_backup(args: argparse.Namespace) -> int:
         print(f"backup failed: {e}", file=sys.stderr)
         return 1
     print(f"backup written: {dest} ({size:,} bytes, mode 600; contains secrets)")
+    print(f"the key file isn't in it: keep a copy of {key_file(environment())} "
+          "somewhere else", file=sys.stderr)
     return 0
 
 
@@ -543,8 +583,17 @@ def cmd_settings_export(args: argparse.Namespace) -> int:
 
 
 def cmd_settings_import(args: argparse.Namespace) -> int:
-    """Make the database's settings what the file says, removals included."""
+    """Make the database's settings what the file says, removals included.
+    The credentials of the sources in it come from the environment."""
     env = environment()
+    ignored = False
+
+    def apply(old: dict, saved: object) -> tuple[dict, dict]:
+        nonlocal ignored
+        new = settings_store.with_file(old, doc)
+        ignored = "sources" in doc and "sources" not in old
+        return new, sources.credentials_for(env, new.get("sources", []))
+
     path = args.path or settings_store.settings_file(env)
     db_path = env.get("PATCHBAY_DB", "patchbay.db")
     if not os.path.exists(db_path):     # the first start reads the file by itself
@@ -557,13 +606,18 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
             stored = stored_settings(db_path)
             if not stored.seeded:
                 settings_store.site_file(env)
-            changes = settings_store.diff(settings_store.effective(stored, env)[0], doc)
+            old = settings_store.effective(stored, env)[0]
+            new, entered = apply(old, None)
+            changes = settings_store.diff(old, new)
+            changes += settings_store.credential_changes(settings_store.merge_credentials(
+                Vault(env), stored.credentials, old.get("sources", []),
+                new.get("sources", []), entered), new.get("sources", []))
         else:
             with db.connect(db_path) as conn:
                 conn.execute("PRAGMA busy_timeout = 30000")   # a poll may be writing
                 db.init(conn)
-                changes = settings_store.change(
-                    conn, env, settings_store.COMMAND_LINE, lambda _: doc,
+                changes = settings_store.change_sources(
+                    conn, env, settings_store.COMMAND_LINE, apply,
                     settles=settings_store.SETTINGS)
     except settings_store.BadSettings as e:
         print("\n".join(f"{path}: {line}" for line in e.errors) + "\nnothing imported",
@@ -572,6 +626,21 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
     except (sqlite3.Error, settings_store.DeclarationReadError) as e:
         print(f"could not read or write the settings: {e}\nnothing imported", file=sys.stderr)
         return 1
+    except settings_store.NeedsCredential as e:
+        s = sources.SOURCES[e.source]
+        names = [v for f in (s.parts.values() or [s.address]) for v in s.vars[f][:1]]
+        print(f"{path}: the address or the certificate check of {s.title} changes, or its saved "
+              f"credential can't be read, so set {' and '.join(names)} in the environment. If "
+              f"{s.vars[s.address][0]} is set too, it must be the file's address"
+              + ("" if s.parts else ", with the user name and password in it")
+              + "\nnothing imported", file=sys.stderr)
+        return 1
+    except KeyProblem as e:
+        print(f"could not encrypt a credential. {e}\nnothing imported", file=sys.stderr)
+        return 1
+    if ignored:
+        print("the sources in the file were not imported: they stay in the env file while "
+              f"sign-in is off and {sources.OVERRIDE} isn't on", file=sys.stderr)
     for c in changes:
         print(c)
     n = f"{len(changes)} {'change' if len(changes) == 1 else 'changes'}"

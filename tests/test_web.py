@@ -2575,7 +2575,7 @@ def test_ops_survives_really_corrupt_db(clean_env, client):
     r = client.get("/ops")
     assert r.status_code == 200
     assert "Could not read the settings" in r.text
-    assert r.text.split("What patchbay is running on")[1].count("settings unreadable)") == 12 + 2
+    assert r.text.split("What patchbay is running on")[1].count("settings unreadable)") == 12 + 2 + 7
     r = client.get("/settings")
     assert r.status_code == 200 and "Could not read the settings" in r.text
     assert "Export unavailable" in r.text
@@ -2664,7 +2664,7 @@ def test_ops_masks_oxidized_userinfo(clean_env, client):
     clean_env.setenv("OXIDIZED_URL", _OX_CRED_URL)
     t = client.get("/ops").text
     assert "FAKEoxpw" not in t
-    assert "http://***@ox.invalid:8888 · credentials set" in t
+    assert "http://ox.invalid:8888 · credentials set" in t
 
 
 def test_ops_shows_oxidized_without_userinfo_as_no_credentials(clean_env, client):

@@ -41,7 +41,7 @@ class PhpIpamCollector:
         # fetch everything before the first write: the caller's transaction
         # holds SQLite's write lock from then until it commits (#109), and
         # a timeout on subnet 40 of 50 must not leave a gutted address book
-        with httpx.Client(verify=settings.tls_verify, timeout=15) as client:
+        with httpx.Client(verify=settings.verify_for(NAME), timeout=15) as client:
             vlans = self._get(client, settings, "vlan/")
             subnets = self._get(client, settings, "subnets/")
             fetched: list[tuple[dict, list]] = []

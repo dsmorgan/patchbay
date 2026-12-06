@@ -261,7 +261,7 @@ class OpnsenseCollector:
         # holds SQLite's write lock from then until it commits, and a
         # dozen API round trips inside it locked the UI out (#109).
         got: dict[str, Any] = {}
-        with httpx.Client(verify=settings.tls_verify, timeout=20) as client:
+        with httpx.Client(verify=settings.verify_for(NAME), timeout=20) as client:
             for key, fetch in (
                 ("fw", lambda: get(FIRMWARE_PATH, optional=True,
                                    quiet_403=True)),

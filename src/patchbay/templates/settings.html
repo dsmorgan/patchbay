@@ -89,8 +89,8 @@
 {% else %}
 
 <p class="muted lead">A change applies from the next poll, with no restart. patchbay keeps these
-settings in its database, so <a href="#export">export them</a> or back up the database. Each
-source's address and password, and sign-in, stay in your env file.</p>
+settings in its database, so <a href="#export">export them</a> or back up the database. Sign-in
+and HTTPS stay in your env file.</p>
 
 {% if blocked %}
 {% call box("⚠ patchbay can't use the settings file", "fileblocked") %}
@@ -117,12 +117,138 @@ source's address and password, and sign-in, stay in your env file.</p>
 
 <div id="live-nav" data-live>
 <nav class="filters" aria-label="Settings on this page">
+  <a class="fchip" href="#sources">Data sources{% if sources.rows %} <b>{{ sources.rows | length }}</b>{% endif %}</a>
   {% for t in tables %}<a class="fchip" href="#{{ t.name }}">{{ t.table.title }}{% if t.rows %} <b>{{ t.rows | length }}</b>{% endif %}</a>
   {% endfor %}{% for g in groups %}<a class="fchip" href="#{{ g.anchor }}">{{ g.title }}</a>
   {% endfor %}<a class="fchip" href="#file">Settings file</a>
   <a class="fchip" href="#changes">Recent changes</a>
 </nav>
 </div>
+
+<h2>Where patchbay gets its data</h2>
+<section class="set" id="sources" data-setting="sources" aria-labelledby="h-sources">
+  <h3 id="h-sources">Data sources</h3>
+  <p class="help">The tools patchbay reads from. It never changes anything in them. Collectors that
+    you installed yourself keep their own environment variables and aren't listed here.</p>
+  <div id="live-sources" data-live>
+  {% if sources.open and sources.owned %}
+  {% call box("⚠ Anyone who can open patchbay can change these", "opensources") %}
+    <p>Sign-in is off, and <span class="mono">{{ sources.override }}</span> is on. They still can't
+    see a saved credential, or send it to another address. To limit who can edit, turn on sign-in or
+    remove that line from your env file.</p>
+  {% endcall %}
+  {% endif %}
+  {% if sources.locked or sources.locked_webhooks %}
+  {% call box("⚠ patchbay can't read some saved credentials", "locked") %}
+    {% for why in (sources.locked.values() | list + sources.locked_webhooks.values() | list) | unique %}
+    <p>{{ why }} So these can't be read:</p>
+    <ul>
+    {% for name, w in sources.locked.items() if w == why %}<li>{{ name }}</li>{% endfor %}
+    {% for name, w in sources.locked_webhooks.items() if w == why %}<li>The webhook URL of
+      <a href="/alerts?tab=transports">{{ name }}</a></li>{% endfor %}
+    </ul>
+    {% endfor %}
+    <p>If you have a copy of the key file, put it back, and everything works again. If not, enter
+    each of these again. Don't do both: what you enter now is encrypted with the key that's there
+    now. Until then, patchbay doesn't connect to them, and keeps what it already collected.</p>
+  {% endcall %}
+  {% endif %}
+  {% if not sources.allowed %}
+  {% call box("Read-only while sign-in is off", "sourceslocked", "--line") %}
+    <p>Without sign-in, anyone who can open patchbay could change what it connects to.
+    {% if sources.owned %}patchbay still polls these sources from its database, whatever your env
+    file says about them.{% else %}So these sources stay in your env file,
+    <span class="mono">{{ env_file }}</span>.{% endif %}</p>
+    <p>To edit them here, turn on sign-in, or set <span class="mono">{{ sources.override }}=on</span>
+    in your env file to let everyone edit them. Then restart patchbay.</p>
+  {% endcall %}
+  {% elif sources.held %}
+  {% call box("These sources are still in your env file", "sourcesheld") %}<p>{{ sources.held }}</p>{% endcall %}
+  {% endif %}
+  {% if sources.rows %}
+    <table class="rows">
+      <thead><tr><th scope="col">Source</th><th scope="col">Address</th><th scope="col">Credential</th>
+        <th scope="col">Certificate check</th><th scope="col">Note</th>
+        <th scope="col"><span class="sr">Actions</span></th></tr></thead>
+      <tbody>
+      {% for r in sources.rows %}
+      <tr class="row" id="row-{{ r.name }}" data-kind="{{ r.name }}" data-id="{{ r.id }}"
+          data-text="{{ r.text }}" data-title="{{ r.title }}" {% if r.saved %}data-saved{% endif %}
+          {% if sources.editable %}data-inputs='{{ r.inputs | tojson }}'{% endif %}>
+        <td>{{ r.title }}</td>
+        <td><span class="mono">{{ r.address }}</span>{% if r.app_id %} <span class="muted">app {{ r.app_id }}</span>{% endif %}</td>
+        <td>{% if r.state == "saved" %}{{ "saved" if sources.owned else "in your env file" }}{% elif r.state == "none" %}<span class="muted">none</span>
+          {%- elif r.state == "missing" %}<span class="tag warn">incomplete: patchbay doesn't poll it</span>
+          {%- else %}<span class="tag warn">can't be read: enter it again</span>{% endif %}</td>
+        <td>{% if r.unchecked %}<span class="warn">{{ r.check }}</span>{% else %}{{ r.check }}{% endif %}</td>
+        <td class="note muted">{{ r.note }}</td>
+        <td class="acts">{% if sources.editable %}
+          <button type="button" class="lk" data-do="edit" aria-label="Edit {{ r.title }}">Edit</button>
+          <button type="button" class="lk del" data-do="delete" aria-label="Remove {{ r.title }}">Remove</button>
+          {% endif %}</td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p class="none">None yet.</p>
+  {% endif %}
+  </div>
+  {% if sources.editable %}
+  <div class="slot"></div>
+  <div class="foot"><span id="live-kinds" data-live>
+    {% if sources.kinds | rejectattr("here") | list %}
+    <select data-kinds aria-label="Source to add">{% for k in sources.kinds if not k.here %}
+      <option value="{{ k.name }}">{{ k.title }}</option>{% endfor %}</select>
+    {% else %}<span class="muted allset">Every source that patchbay knows is set up.</span>{% endif %}
+    </span>
+    <button type="button" class="go" data-do="add">Add this source</button>
+    <span class="said" role="status"></span></div>
+  {% for k in sources.kinds %}
+  {% set scope = "src-" ~ k.name %}
+  <template data-kind="{{ k.name }}" data-blank='{{ {"verify": ""} | tojson }}'>
+    <form class="ed source" autocomplete="off" novalidate data-kind="{{ k.name }}">
+      <p class="wide hint"><b>{{ k.title }}.</b> {{ k.hint }}</p>
+      <fieldset class="f"><legend>Connection</legend><div class="ins">
+        {{ entry(scope, "address", "Address", placeholder=k.example) }}
+        {% if k.name == "phpipam" %}{{ entry(scope, "app_id", "App ID", cls="short") }}{% endif %}
+      </div></fieldset>
+      <fieldset class="f"><legend>Credential</legend><div class="ins">
+        {% for part, (label, hidden) in k.parts.items() %}
+        {% set id = "i-" ~ scope ~ "-" ~ part %}
+        <div class="in"><label for="{{ id }}">{{ label }}</label>
+          <input id="{{ id }}" data-f="{{ part }}" data-secret spellcheck="false"
+            {% if hidden %}type="password" autocomplete="new-password"{% else %}autocomplete="off"{% endif %}
+            aria-describedby="{{ id }}-e">
+          <span class="err" id="{{ id }}-e" data-err="{{ part }}"></span></div>
+        {% endfor %}
+      </div>
+      {% if k.name == "oxidized" %}<label class="check only-saved"><input type="checkbox" data-f="no_login">
+        Remove the saved user name and password</label>{% endif %}
+      <p class="hint only-saved">A saved credential is never shown. Leave this empty to keep it. If you
+        change the address or the certificate check, enter it again.</p>
+      </fieldset>
+      <fieldset class="f"><legend>Certificate check</legend><div class="ins">
+        <label class="in">For https addresses <select data-f="verify">
+          <option value="">use the default: {{ sources.default_check }}</option>
+          <option value="on">on</option>
+          <option value="file">on, with a CA file</option>
+          <option value="off">off: accept any certificate</option></select></label>
+        {{ entry(scope, "ca_file", "CA file where patchbay runs", cls="ca", placeholder="/data/ca.pem") }}
+      </div></fieldset>
+      <fieldset class="f"><legend>Note (optional)</legend>
+        <textarea data-f="note" rows="2" aria-label="Note" aria-describedby="i-{{ scope }}-note-e"></textarea>
+        <span class="err" id="i-{{ scope }}-note-e" data-err="note"></span></fieldset>
+      <p class="msg" role="alert"></p>
+      <p class="foot"><button class="go">Save</button>
+        <button type="button" class="go" data-do="test">Test connection</button>
+        <button type="button" class="lk" data-do="cancel">Cancel</button>
+        <span class="tested" role="status"></span></p>
+    </form>
+  </template>
+  {% endfor %}
+  {% endif %}
+</section>
 
 <h2>Your network</h2>
 {% for t in tables %}
@@ -237,7 +363,7 @@ source's address and password, and sign-in, stay in your env file.</p>
   <p class="help">There's no file at <span class="mono">{{ file.path }}</span>. You don't need one.
     To import settings from a file, put it there and reload this page.</p>
   {% elif not file.changes %}
-  <p class="help"><span class="mono">{{ file.path }}</span> matches these settings.</p>
+  <p class="help"><span class="mono">{{ file.path }}</span> matches these settings{{ ", apart from its data sources" if file.sources_ignored }}.</p>
   {% else %}
   <p class="help"><span class="mono">{{ file.path }}</span> differs from these settings. Editing
     the file changes nothing by itself: select what to import. Removals start unselected, because
@@ -257,11 +383,16 @@ source's address and password, and sign-in, stay in your env file.</p>
   <p class="foot"><button type="button" class="go" data-do="import">Import selected</button>
     <span class="msg" role="alert"></span></p>
   {% endif %}
+  {% if file.sources_ignored %}
+  <p class="help">patchbay doesn't use the data sources in this file, because they're still in your
+    env file.</p>
+  {% endif %}
   </div>
   </div>
   <div id="live-export" data-live>
   {% if export is not none %}
   <details id="export"><summary>Export these settings as a settings file</summary>
+    <p class="hint">Credentials and webhook URLs aren't in it.</p>
     <pre class="mono">{{ export }}</pre></details>
   {% else %}
   <p class="muted" id="export">Export unavailable: fix the settings file first.</p>
@@ -286,16 +417,27 @@ source's address and password, and sign-in, stay in your env file.</p>
   </div>
 </section>
 
-{% if unused %}
-<section class="set" id="unusedlines">
-  <h3>Lines that no longer do anything</h3>
-  <p class="help">patchbay reads these only on its first start. Change the settings above
-    instead, and delete these lines when you're ready.</p>
+{% macro lines(found) %}
   {% for where, label in (("env file", "In the env file, " ~ env_file),
                           ("environment", "In this service's environment, such as environment: in a compose file")) %}
-  {% set names = unused | selectattr(1, "equalto", where) | map(attribute=0) | list %}
+  {% set names = found | selectattr(1, "equalto", where) | map(attribute=0) | list %}
   {% if names %}<p class="help">{{ label }}: <span class="mono">{{ names | join(", ") }}</span></p>{% endif %}
   {% endfor %}
+{% endmacro %}
+{% if unused or unused_sources %}
+<section class="set" id="unusedlines">
+  <h3>Lines that no longer do anything</h3>
+  {% if unused %}
+  <p class="help">patchbay reads these only on its first start. Change the settings above
+    instead, and delete these lines when you're ready.</p>
+  {{ lines(unused) }}
+  {% endif %}
+  {% if unused_sources %}
+  <p class="help">These set your data sources before patchbay moved them into its database. Only
+    <span class="mono">patchbay settings import</span> still reads them, for the credentials. If you
+    don't use that command, delete them, so the credentials aren't lying around in a text file.</p>
+  {{ lines(unused_sources) }}
+  {% endif %}
 </section>
 {% endif %}
 
@@ -379,7 +521,15 @@ source's address and password, and sign-in, stay in your env file.</p>
     width: 5px; height: 5px; border: solid var(--muted); border-width: 0 1.5px 1.5px 0;
     transform: rotate(45deg); pointer-events: none; }
   .settings .pick input[data-list] { padding-right: 1.5rem; }
-  .set:has(> .slot > form) > .foot [data-do=add] { display: none; }
+  .set:has(> .slot > form) > .foot :is([data-do=add], [data-kinds]),
+  .foot:has(.allset) [data-do=add] { display: none; }
+  /* data sources */
+  .ed.source .hint { margin: 0.3rem 0 0; }
+  .ed.source:not([data-saved]) .only-saved { display: none; }
+  .ed.source:not(:has([data-f=verify] option[value=file]:checked)) .ca { display: none; }
+  .ed.source .check { display: block; font-size: 0.82rem; margin-top: 0.4rem; }
+  .tested { font-size: 0.82rem; color: var(--ok); }
+  .tested.no { color: var(--warn); }
   .err, .seen { display: block; font-size: 0.78rem; overflow-wrap: anywhere; }
   .err { color: var(--crit); }
   .seen { color: var(--warn); }
@@ -443,19 +593,19 @@ source's address and password, and sign-in, stay in your env file.</p>
   // Resolves to {ok, ...} or to what went wrong, never throws: the typed text
   // stays on the page whatever happened.
   const LOST = "patchbay didn't answer, so this might not be saved. Try again: patchbay tells you if it was.";
-  async function post(url, body) {
+  async function post(url, body, lost = LOST) {
     let r;
     try {
       r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"},
                             body: JSON.stringify(body)});
-    } catch (e) { return {message: LOST}; }
+    } catch (e) { return {message: lost}; }
     if (r.status === 401) return {message:
       "Nothing was saved: your session ended. Sign in again in another tab, and then save."};
     try {
       const answer = await r.json();
       if (r.ok) return answer;
       return typeof answer.detail === "string" ? {message: answer.detail} : answer.detail;
-    } catch (e) { return {message: LOST}; }       // not patchbay's answer: a proxy's
+    } catch (e) { return {message: lost}; }       // not patchbay's answer: a proxy's
   }
   const asked = new Map();
   function lookup(name) {
@@ -591,8 +741,15 @@ source's address and password, and sign-in, stay in your env file.</p>
   }
   function edit(section, row) {
     if (!free(section)) return;
-    const template = $("template", section);
+    const source = section.id === "sources";
+    const kind = source && (row ? row.dataset.kind : $("[data-kinds]", section)?.value);
+    const template = $(source ? `template[data-kind="${kind}"]` : "template", section);
+    if (!template) return;
     const form = document.importNode(template.content, true).firstElementChild;
+    if (row && "saved" in row.dataset) {
+      form.dataset.saved = "";
+      $$("[data-secret]", form).forEach(i => i.placeholder = "saved");
+    }
     fill(form, JSON.parse(row ? row.dataset.inputs : template.dataset.blank));
     form.dataset.id = row ? row.dataset.id : "";
     if (row) {
@@ -609,13 +766,16 @@ source's address and password, and sign-in, stay in your env file.</p>
   }
   async function saveEntry(form) {
     const section = form.closest(".set");
-    const r = await send(form, "/settings/entry",
-      {setting: section.dataset.setting, id: form.dataset.id || null, inputs: typed(form)});
+    const kind = form.dataset.kind;
+    const r = kind ? await send(form, "/settings/source",
+        {source: kind, id: form.dataset.id || null, inputs: typed(form)})
+      : await send(form, "/settings/entry",
+        {setting: section.dataset.setting, id: form.dataset.id || null, inputs: typed(form)});
     if (!r) return;
     close(form);
     await refresh();
     say(section, "Saved. It applies from the next poll.");
-    const row = document.getElementById(`row-${r.id}`), stay = !idle();
+    const row = document.getElementById(`row-${kind ?? r.id}`), stay = !idle();
     if (!row) { if (!stay) $("[data-do=add]", section).focus(); return; }
     row.hidden = false;
     row.classList.remove("over");
@@ -625,11 +785,32 @@ source's address and password, and sign-in, stay in your env file.</p>
     $("[data-do=edit]", row).focus({preventScroll: true});
     row.scrollIntoView({block: "nearest"});
   }
+  // Connects with what is typed, and saves nothing.
+  async function test(form) {
+    if (form.inert) return;
+    const said = $(".tested", form);
+    problem(form, null);
+    said.classList.remove("no");
+    said.textContent = "Testing…";
+    form.inert = true;
+    const r = await post("/settings/source/test",
+      {source: form.dataset.kind, id: form.dataset.id || null, inputs: typed(form)},
+      "patchbay didn't answer. Nothing was saved. Try the test again.");
+    form.inert = false;
+    said.textContent = r.ok ? r.message : "";
+    said.classList.toggle("no", !r.connected);
+    if (!r.ok) problem(form, r);
+    else if (idle()) $("[data-do=test]", form).focus();
+  }
   async function remove(section, row) {
-    if (!free(section) || !confirm(`Delete this entry?\n\n${row.dataset.text}`)) return;
+    const kind = row.dataset.kind;
+    if (!free(section) || !confirm(kind
+      ? `Remove ${row.dataset.title}?\n\npatchbay stops polling it and deletes its saved credential.`
+      : `Delete this entry?\n\n${row.dataset.text}`)) return;
     const r = await hold(row.closest("[data-live]"), async () => {
-      const answer = await post("/settings/entry/delete",
-                                {setting: section.dataset.setting, id: row.dataset.id});
+      const answer = kind
+        ? await post("/settings/source/delete", {source: kind, id: row.dataset.id})
+        : await post("/settings/entry/delete", {setting: section.dataset.setting, id: row.dataset.id});
       await refresh();
       return answer;
     });
@@ -794,6 +975,8 @@ source's address and password, and sign-in, stay in your env file.</p>
     const t = e.target;
     if (t.matches("[data-find]")) filter(t.closest("[data-live]"));
     if (t.matches("[data-list]")) { seen(t, ""); show(t, false); }
+    const tested = t.closest("form.source")?.querySelector(".tested");
+    if (tested) tested.textContent = "";        // it was about what was typed before
     const val = t.closest("form.val");
     if (val) { val.classList.toggle("dirty", dirty(val)); say(val, ""); }
   });
@@ -839,6 +1022,7 @@ source's address and password, and sign-in, stay in your env file.</p>
       case "add": edit(section, null); break;
       case "edit": edit(section, row); break;
       case "delete": remove(section, row); break;
+      case "test": test(form); break;
       case "up": case "down": move(section, row, b.dataset.do); break;
       case "all": $(".rows", section).classList.add("all"); b.hidden = true; break;
       case "cancel": {

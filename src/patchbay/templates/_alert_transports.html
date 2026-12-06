@@ -14,7 +14,7 @@
   <tr class="{{ '' if t.enabled else 'tp-off' }}">
     <td>{{ t.name }}{% if not t.enabled %} <span class="muted">(off)</span>{% endif %}</td>
     <td class="muted">{{ t.kind }}</td>
-    <td class="mono muted" title="stored; shown masked">{{ t.masked }}</td>
+    <td>{% if t.locked %}<span class="tp-err">{{ t.locked }}</span>{% else %}<span class="mono muted" title="stored; shown masked">{{ t.masked }}</span>{% endif %}</td>
     <td class="mono muted">{{ t.last_sent or 'never' }}</td>
     <td>{% if t.last_error %}<span class="tp-err">{{ t.last_error }}</span>{% if t.failures %}
         <span class="muted">· {{ t.failures }} failed poll{{ '' if t.failures == 1 else 's' }}</span>{% endif %}
@@ -58,8 +58,8 @@ route for warnings and above.</p>
          placeholder="https://kuma.example.com/api/push/…"></label>
   <button class="tp-go">add</button>
 </form>
-<p class="muted tp-note">The URL is a credential. patchbay stores it in its
-database, shows only the scheme and host after you save it, and never logs
+<p class="muted tp-note">The URL is a credential. patchbay encrypts it in
+its database, shows only the scheme and host after you save it, and never logs
 it or writes it to a snapshot.</p>
 </details>
 </section>

@@ -1185,6 +1185,8 @@ CONFIG_NODES_LIMIT = 100
 # config_diff answers that Oxidized was too slow.
 OX_BUDGET = config_view.OX_TIMELINE_BUDGET
 OX_TIMEOUT = httpx.Timeout(5.0, connect=3.0)
+OX_LOCKED = ("patchbay can't read its saved credential for Oxidized: its operator has to "
+             "enter it again on Settings")
 OX_LATE = (f"Oxidized didn't answer within {OX_BUDGET:g} seconds; try again, "
            "or call config_changes for the metadata")
 
@@ -1322,6 +1324,8 @@ def config_changes(
                       "backup_status": "success"})
 
     ox_state, ox_problem, unread = "off", None, []
+    if "oxidized" in settings.unusable:
+        ox_state, ox_problem = "error", OX_LOCKED
     if settings.oxidized_url:
         ox_state = "ok"
         deadline = time.monotonic() + OX_BUDGET
@@ -1491,6 +1495,8 @@ def config_diff(
                 new = config_view.held_text(conn, revision)[0]
                 old = config_view.held_text(conn, v["prev"])[0] if v["prev"] else None
                 labels = (f"rev {v['prev']}", f"rev {revision}")
+    if node is None and "oxidized" in settings.unusable:
+        raise ToolError(OX_LOCKED)
     if not out["found"] and settings.oxidized_url:
         deadline = time.monotonic() + OX_BUDGET
 

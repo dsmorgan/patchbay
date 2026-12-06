@@ -218,7 +218,7 @@ class OxidizedCollector:
         # every config is fetched before the first write: the caller's
         # transaction holds SQLite's write lock from then on (#109)
         configs: dict[str, str] = {}
-        with httpx.Client(verify=settings.tls_verify, timeout=20) as client:
+        with httpx.Client(verify=settings.verify_for(NAME), timeout=20) as client:
             r = client.get(f"{base}/nodes.json")
             r.raise_for_status()
             nodes = r.json()
