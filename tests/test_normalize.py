@@ -1973,3 +1973,19 @@ def test_a_mac_on_its_access_port_and_an_uplink_in_another_vlan_stays(conn):
                  (MOVER_MAC, MOVER_MAC))
     normalize(conn)
     assert tuple(_moved_host(conn))[:2] == ("sw1", "p3")
+
+
+def test_inferred_switch_behind_a_quiet_mac_named_feeder_is_kept(conn):
+    # an unnamed controller switch is stored under its MAC, so the inferred
+    # switch's own name carries colons on both sides of the feeding port:
+    # the feeder comes from its fdb-inference link, not from the name
+    feeder, ghost = "02:00:00:00:00:a1", "unmanaged@02:00:00:00:00:a1:p9"
+    dev(conn, feeder, "unifi", last_seen=NOW, role="switch", status="down")
+    stale = NOW - EVIDENCE_TTL - 60
+    dev(conn, ghost, "inference", last_seen=stale, role="unmanaged-switch")
+    conn.execute("INSERT INTO links (a_device, a_interface, b_device, b_interface, "
+                 "source, last_seen) VALUES (?, 'p9', ?, '?', 'fdb-inference', ?)",
+                 (feeder, ghost, stale))
+    _expire_stale_evidence(conn)
+    assert get_dev(conn, ghost) is not None
+    assert len(links(conn)) == 1

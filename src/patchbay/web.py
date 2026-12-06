@@ -28,7 +28,7 @@ from .attention import (CATEGORIES, DEVICE_STALE_S, EVENT_WINDOW_S, STALE_MIN,
                         gateway_state, human_age, human_speed, ip_sort_key, ipam_link,
                         source_ages, speed_tier, stamp_first_seen)
 from .config import load_settings
-from .normalize import canonical_name, resolve_declarations
+from .normalize import canonical_name, resolve_declarations, unmanaged_feeds
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
 
@@ -1088,11 +1088,12 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
 
     saved = {r["name"]: (r["x"], r["y"])
              for r in conn.execute("SELECT * FROM positions").fetchall()}
-    # custom-labeled unmanaged declarations: node name -> feeding port, so a
-    # named node keeps the auto-named form's VLAN chips (its name no longer
-    # encodes the port)
-    unm_feed = {label: (dev, iface)
-                for label, dev, iface in settings.unmanaged if label}
+    # unmanaged switch -> feeding port, from its link; a custom-labeled
+    # declaration names the port itself, so a named node keeps the
+    # auto-named form's VLAN chips
+    unm_feed = {**unmanaged_feeds(conn),
+                **{label: (dev, iface)
+                   for label, dev, iface in settings.unmanaged if label}}
     def mk_node(d) -> dict:
         # unmanaged switches get a compact label; full identity in tooltip.
         # Custom-named nodes (no "@") show their actual name.
@@ -1102,8 +1103,7 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
                 ("@" in d["name"] or d["name"] in unm_feed):
             # a switch behind this port sees everything the port passes,
             # tagged included (e.g. a closet switch fed native 1 + tagged 22)
-            feed = (unm_feed.get(d["name"])
-                    or tuple(d["name"].split("@", 1)[1].split(":", 1)))
+            feed = unm_feed.get(d["name"])
             vl = (settings.vlan_filters.get(feed) or pv_all.get(feed)
                   or unm_vlans.get(d["name"], set()))
         else:
@@ -1248,9 +1248,8 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
         unmanaged switch's own row. A down switch's MAC table rows can
         keep arriving, and its ports keep their last status."""
         if iface is None:
-            feed = unm_feed.get(dev) or (
-                tuple(dev.split("@", 1)[1].split(":", 1)) if "@" in dev else None)
-            if feed is None or len(feed) != 2:
+            feed = unm_feed.get(dev)
+            if feed is None:
                 return dev in live_devs
             dev, iface = feed
         oper = port_oper.get((dev, iface))
