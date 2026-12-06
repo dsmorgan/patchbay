@@ -1,8 +1,8 @@
-"""Silences (issue #62, ADR-0003 Decision 6): each scope kind, expiry, the
-PATCHBAY_EXPECT import (the variable itself is ignored, #69), the engine's silenced state (no clear when an
-alert is silenced, one raise when the silence ends), Kuma released by a
-silence, and the Silences and Silenced tabs agreeing with the Overview.
-Every model here is synthetic."""
+"""Silences (issue #62, ADR-0003 Decision 6): each scope kind, expiry,
+PATCHBAY_EXPECT ignored and gone (#69, #199), the engine's silenced state
+(no clear when an alert is silenced, one raise when the silence ends), Kuma
+released by a silence, and the Silences and Silenced tabs agreeing with the
+Overview. Every model here is synthetic."""
 
 from __future__ import annotations
 
@@ -337,26 +337,19 @@ def test_queued_retry_for_a_silenced_alert_is_dropped(tmp_path):
     c.close()
 
 
-# -- PATCHBAY_EXPECT is ignored (#69) -------------------------------------
+# -- PATCHBAY_EXPECT is removed (#69, #199) ------------------------------
 
 def test_expect_entries_silence_nothing(clean_env, conn):
     clean_env.setenv("PATCHBAY_EXPECT", "sw1:1/0/2, hyp1")
     settings = load_settings()
-    assert settings.expected == {"sw1:1/0/2", "hyp1"}   # kept for the import
+    assert not hasattr(settings, "expected")
+    assert "PATCHBAY_EXPECT" not in settings.declaration_sources
+    assert not [w for w in settings.parse_warnings if "PATCHBAY_EXPECT" in w]
     assert silences.all_silences(conn) == []
     link = _item("link-down:hyp1:vmnic0:sw1:1/0/2", "link-down", "link",
                  ports=[("hyp1", "vmnic0"), ("sw1", "1/0/2")])
     down = _item("device:hyp1", "device-down", "device", devices=["hyp1"])
     assert [i["silenced"] for i in _mark(conn, [link, down])] == [None, None]
-
-
-def test_expect_warns_and_names_the_alerts_page(clean_env):
-    assert not [w for w in load_settings().parse_warnings if "PATCHBAY_EXPECT" in w]
-    clean_env.setenv("PATCHBAY_EXPECT", "hyp1")
-    [w] = [w for w in load_settings().parse_warnings if w.startswith("PATCHBAY_EXPECT:")]
-    assert "ignored" in w and "/alerts?tab=silences" in w and "import" in w
-    clean_env.setenv("PATCHBAY_EXPECT", " , ")
-    assert not [w for w in load_settings().parse_warnings if "PATCHBAY_EXPECT" in w]
 
 
 def test_an_address_named_device_can_be_silenced_as_a_device(conn):
@@ -399,7 +392,7 @@ def test_expect_leaves_the_item_active_everywhere(clean_env, tmp_path):
     assert "runs at 10M" in client.get("/alerts").text
     assert "runs at 10M" not in client.get("/alerts?tab=silenced").text
     page = client.get("/alerts?tab=silences").text
-    assert "sw1:1/0/1" not in page and "import on Ops" not in page
+    assert "sw1:1/0/1" not in page
 
     # a poll raises it: nothing is silenced
     assert client.post("/ops/poll").status_code == 200
@@ -408,16 +401,21 @@ def test_expect_leaves_the_item_active_everywhere(clean_env, tmp_path):
     c.close()
 
 
-def test_poll_output_carries_the_expect_warning(clean_env, tmp_path):
+def test_poll_output_never_mentions_expect(clean_env, tmp_path):
     _, client = _web(clean_env, tmp_path, PATCHBAY_EXPECT="hyp1")
     lines = client.post("/ops/poll").json()["lines"]
-    assert any(l.startswith("[warn] PATCHBAY_EXPECT: ignored")
-               and "/alerts?tab=silences" in l for l in lines)
+    assert not [l for l in lines if "PATCHBAY_EXPECT" in l]
 
 
-def test_ops_help_points_expect_at_the_alerts_page(clean_env, tmp_path):
-    _, client = _web(clean_env, tmp_path)
-    assert "/alerts?tab=silences" in client.get("/ops").text
+def test_ops_shows_no_expect_and_refuses_it(clean_env, tmp_path):
+    dbp, client = _web(clean_env, tmp_path, PATCHBAY_EXPECT="sw1:1/0/1,hyp1")
+    assert "PATCHBAY_EXPECT" not in client.get("/ops").text
+    r = client.post("/ops/config", json={"var": "PATCHBAY_EXPECT", "value": "hyp1"})
+    assert r.status_code == 400
+    assert client.post("/ops/expect/import").status_code in (404, 405)
+    c = sqlite3.connect(dbp)
+    assert c.execute("SELECT COUNT(*) FROM alert_silences").fetchone()[0] == 0
+    c.close()
 
 
 # -- the tabs and the forms -----------------------------------------------
@@ -528,228 +526,3 @@ def test_created_by_is_the_oidc_identity_when_there_is_one(clean_env, tmp_path):
     c = sqlite3.connect(dbp)
     assert c.execute("SELECT created_by FROM alert_silences").fetchone()[0] == "alice@example.com"
     c.close()
-
-
-# -- importing PATCHBAY_EXPECT as silences (#69) -------------------------
-
-MAC = "02:00:00:00:00:01"
-
-
-class _Expect:
-    """What import_expect reads of Settings."""
-
-    def __init__(self, *entries):
-        self.expected = set(entries)
-
-
-def _import(conn, *entries, now=T0):
-    conn.commit()     # import_expect starts its own transaction
-    out = silences.import_expect(conn, _Expect(*entries), now=now, created_by="operator")
-    conn.commit()
-    return out
-
-
-def _rows(conn):
-    return [(r["kind"], r["scope"], r["until"], r["reason"], r["created_by"])
-            for r in conn.execute("SELECT * FROM alert_silences ORDER BY scope")]
-
-
-def test_import_makes_one_permanent_silence_per_entry_kind(conn):
-    entries = ("sw1:1/0/2", "hyp1", MAC, "192.0.2.9", "2001:db8::1")
-    out = _import(conn, *entries)
-    assert sorted(out["created"]) == sorted(entries)
-    assert out["covered"] == out["invalid"] == []
-    reason = "imported from PATCHBAY_EXPECT"
-    assert sorted(_rows(conn)) == sorted([
-        ("port", "sw1:1/0/2", None, reason, "operator"),
-        ("device", "hyp1", None, reason, "operator"),
-        ("device", MAC, None, reason, "operator"),
-        ("device", "192.0.2.9", None, reason, "operator"),
-        ("device", "2001:db8::1", None, reason, "operator")])
-    # the kind is the one the legacy row had
-    assert {e: silences.expect_kind(e) for e in entries} == {r[1]: r[0] for r in _rows(conn)}
-
-
-def test_import_twice_creates_nothing_and_reports_the_covered(conn):
-    _import(conn, "sw1:1/0/2", "hyp1")
-    before = _rows(conn)
-    out = _import(conn, "sw1:1/0/2", "hyp1")
-    assert out["created"] == [] and sorted(out["covered"]) == ["hyp1", "sw1:1/0/2"]
-    assert _rows(conn) == before
-    # a new entry imports alone
-    out = _import(conn, "sw1:1/0/2", "hyp1", "sw2")
-    assert (out["created"], len(_rows(conn))) == (["sw2"], 3)
-
-
-def test_import_skips_what_a_permanent_silence_covers_not_a_timed_one(conn):
-    _silence(conn, "device", "hyp1", until=None, reason="by hand")
-    _silence(conn, "device", "hyp2", until=T0 + DAY)     # ends: not equivalent
-    _silence(conn, "device", "sw1")                       # a device is not its port
-    _silence(conn, "port", "sw3", until=None)             # kind differs from `sw3`
-    out = _import(conn, "hyp1", "hyp2", "sw1:1/0/2", "sw3")
-    assert out["covered"] == ["hyp1"]
-    assert sorted(out["created"]) == ["hyp2", "sw1:1/0/2", "sw3"]
-
-
-def test_import_reports_an_entry_that_is_not_a_silence(conn):
-    out = _import(conn, "sw1:", "hyp1", "x" * (silences.SCOPE_MAX + 1))
-    assert out["created"] == ["hyp1"]
-    assert sorted(e for e, _ in out["invalid"]) == ["sw1:", "x" * (silences.SCOPE_MAX + 1)]
-    assert len(_rows(conn)) == 1
-
-
-def test_expect_pending_counts_down_as_entries_are_imported(clean_env, conn):
-    clean_env.setenv("PATCHBAY_EXPECT", "sw1:1/0/2, hyp1")
-    settings = load_settings()
-    assert silences.expect_pending(conn, settings) == 2
-    silences.import_expect(conn, settings, now=T0, created_by="operator")
-    conn.commit()
-    assert silences.expect_pending(conn, settings) == 0
-    assert sorted((r["kind"], r["scope"]) for r in silences.all_silences(conn)) == [
-        ("device", "hyp1"), ("port", "sw1:1/0/2")]
-    # ending one makes it pending again: only a permanent silence covers
-    conn.execute("UPDATE alert_silences SET until = ? WHERE scope = 'hyp1'", (T0 - 1,))
-    assert silences.expect_pending(conn, settings) == 1
-
-
-def _import_post(client, **kw):
-    r = client.post("/ops/expect/import", **kw)
-    return r, (r.json() if r.status_code != 403 else None)
-
-
-def test_import_route_silences_what_the_ignored_variable_does_not(clean_env, tmp_path):
-    dbp, client = _web(clean_env, tmp_path, PATCHBAY_EXPECT="sw1:1/0/1")
-
-    def silenced():
-        page = client.get("/alerts?tab=silenced").text
-        return ("runs at 10M" not in client.get("/").text
-                and "runs at 10M" not in client.get("/alerts").text
-                and "runs at 10M" in page)
-
-    assert not silenced()                     # the variable alone does nothing
-    r, body = _import_post(client)
-    assert r.status_code == 200
-    assert "[ok]   port sw1:1/0/1: imported as a permanent silence" in body["lines"]
-    assert "1 imported, 0 already covered, 0 not imported." in body["lines"]
-    assert any("env file" in line and "restart" in line for line in body["lines"])
-    assert silenced()
-
-    page = client.get("/alerts?tab=silences").text
-    assert page.count("port sw1:1/0/1") == 1
-    assert "imported from PATCHBAY_EXPECT" in page and "end now" in page
-
-    # the operator removes the variable: nothing changes
-    clean_env.delenv("PATCHBAY_EXPECT")
-    assert silenced()
-    assert client.get("/alerts?tab=silences").text.count("port sw1:1/0/1") == 1
-    assert client.post("/ops/poll").status_code == 200
-    c = sqlite3.connect(dbp)
-    assert c.execute("SELECT state FROM alerts").fetchall() == [("silenced",)]
-    c.close()
-
-
-def test_import_route_is_idempotent(clean_env, tmp_path):
-    dbp, client = _web(clean_env, tmp_path, PATCHBAY_EXPECT="sw1:1/0/1,hyp1")
-    _import_post(client)
-    r, body = _import_post(client)
-    assert r.status_code == 200
-    assert "[skip] hyp1: a permanent silence already covers it" in body["lines"]
-    assert "0 imported, 2 already covered, 0 not imported." in body["lines"]
-    c = sqlite3.connect(dbp)
-    assert c.execute("SELECT COUNT(*) FROM alert_silences").fetchone()[0] == 2
-    c.close()
-
-
-def test_import_without_the_variable_writes_nothing(clean_env, tmp_path):
-    dbp, client = _web(clean_env, tmp_path)
-    r, body = _import_post(client)
-    assert r.status_code == 200 and "not set" in body["lines"][0]
-    c = sqlite3.connect(dbp)
-    assert c.execute("SELECT COUNT(*) FROM alert_silences").fetchone()[0] == 0
-    c.close()
-
-
-def test_cross_origin_import_is_rejected(clean_env, tmp_path):
-    dbp, client = _web(clean_env, tmp_path, PATCHBAY_EXPECT="hyp1")
-    r, _ = _import_post(client, headers={"origin": "https://evil.example"})
-    assert r.status_code == 403
-    c = sqlite3.connect(dbp)
-    assert c.execute("SELECT COUNT(*) FROM alert_silences").fetchone()[0] == 0
-    c.close()
-
-
-def test_import_is_created_by_the_oidc_identity_when_there_is_one(clean_env, tmp_path):
-    dbp, client = _web(clean_env, tmp_path, PATCHBAY_AUTH="oidc",
-                       PATCHBAY_OIDC_CLIENT_ID="cid", PATCHBAY_OIDC_CLIENT_SECRET="cs",
-                       PATCHBAY_OIDC_AUTH_URL="https://idp.example/authorize",
-                       PATCHBAY_OIDC_TOKEN_URL="https://idp.example/token",
-                       PATCHBAY_EXPECT="hyp1")
-    assert client.post("/ops/expect/import").status_code == 401
-    client.cookies.set(auth.SESSION_COOKIE,
-                       auth.session_token(load_settings(), "alice@example.com"))
-    assert client.post("/ops/expect/import").status_code == 200
-    c = sqlite3.connect(dbp)
-    assert c.execute("SELECT created_by FROM alert_silences").fetchall() == [
-        ("alice@example.com",)]
-    c.close()
-
-
-def test_ops_notice_shows_only_while_the_variable_is_set(clean_env, tmp_path):
-    dbp, client = _web(clean_env, tmp_path)
-    page = client.get("/ops").text
-    assert "PATCHBAY_EXPECT is ignored" not in page
-    assert "data-expect-import" not in page.split("<script>")[0]   # no button
-    assert 'id="expectnotice"' in page                             # swap target stays
-
-    clean_env.setenv("PATCHBAY_EXPECT", "sw1:1/0/1,hyp1")
-    page = " ".join(client.get("/ops").text.split())
-    assert "PATCHBAY_EXPECT is ignored" in page and "/alerts?tab=silences" in page
-    assert "import as silences" in page and "2 of 2 entries are not yet a silence" in page
-    # the finishing step waits until nothing is pending
-    assert "delete the PATCHBAY_EXPECT line" not in page
-
-    _import_post(client)
-    page = " ".join(client.get("/ops").text.split())
-    assert "All 2 entries are now permanent silences" in page
-    assert "delete the PATCHBAY_EXPECT line from your env file and restart" in page
-
-    clean_env.delenv("PATCHBAY_EXPECT")
-    assert "PATCHBAY_EXPECT is ignored" not in client.get("/ops").text
-
-
-def test_ops_notice_tells_a_stored_declaration_to_clear_the_field(clean_env, tmp_path):
-    dbp, client = _web(clean_env, tmp_path)
-    assert client.post("/ops/config", json={"var": "PATCHBAY_EXPECT",
-                                            "value": "hyp1"}).status_code == 200
-    assert "PATCHBAY_EXPECT is ignored" in client.get("/ops").text
-    _, body = _import_post(client)
-    assert "clear the PATCHBAY_EXPECT field" in client.get("/ops").text
-    assert any("clear the PATCHBAY_EXPECT field" in line for line in body["lines"])
-    assert client.post("/ops/config", json={"var": "PATCHBAY_EXPECT",
-                                            "value": ""}).status_code == 200
-    assert "PATCHBAY_EXPECT is ignored" not in client.get("/ops").text
-
-
-def test_ops_shows_the_parse_warning_beside_the_variable(clean_env, tmp_path):
-    _, client = _web(clean_env, tmp_path, PATCHBAY_EXPECT="hyp1")
-    page = client.get("/ops").text
-    assert "PATCHBAY_EXPECT: ignored" in page and "/alerts?tab=silences" in page
-    assert page.count("PATCHBAY_EXPECT: ignored") == 1   # beside the field only
-
-
-def test_ops_lists_an_entry_it_cannot_import_and_withholds_the_finish(clean_env, tmp_path):
-    # a port silence cannot name an empty interface
-    dbp, client = _web(clean_env, tmp_path, PATCHBAY_EXPECT="sw1:,hyp1")
-    page = " ".join(client.get("/ops").text.split())
-    assert "1 of 2 entries are not yet a silence" in page
-    assert "Cannot import" in page and "sw1: — scope: a port is device:interface" in page
-    _import_post(client)
-    page = " ".join(client.get("/ops").text.split())
-    assert "All 2" not in page and "0 of 2" not in page
-    assert "Cannot import" in page and "delete the PATCHBAY_EXPECT line" not in page
-    # nothing silences it: only the valid entry became a silence
-    c = sqlite3.connect(dbp)
-    c.row_factory = sqlite3.Row
-    assert [r["scope"] for r in silences.all_silences(c)] == ["hyp1"]
-    c.close()
-

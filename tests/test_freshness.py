@@ -56,7 +56,7 @@ def _stale_items(conn, now):
 
 def _settings():
     from types import SimpleNamespace
-    return SimpleNamespace(ipam_url=None, expected=None, aliases={}, unmanaged=set())
+    return SimpleNamespace(ipam_url=None, aliases={}, unmanaged=set())
 
 
 def _notes(conn, now):

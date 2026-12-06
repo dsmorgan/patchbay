@@ -22,11 +22,6 @@ badge, which reads stored alert rows rather than items, runs the same
 `apply()` over each row's key, category, and stored devices and ports, so
 a silence moves it between polls too (#153).
 
-`PATCHBAY_EXPECT` is ignored (#69): its entries silence nothing. While the
-variable is set, `import_expect()` turns each entry into an ordinary
-permanent silence (a bare name is a device, `dev:iface` a port), which is
-how /ops migrates it.
-
 Like `attention.py`, this imports no web framework: the poller calls it.
 """
 from __future__ import annotations
@@ -49,8 +44,6 @@ MAX_HOURS = 5 * 366 * 24
 SCOPE_MAX = 300
 REASON_MAX = 500
 
-IMPORT_REASON = "imported from PATCHBAY_EXPECT"
-
 
 _MAC = re.compile(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}", re.I)
 
@@ -67,12 +60,6 @@ def is_address_name(name: str) -> bool:
     return True
 
 
-def expect_kind(spec: str) -> str:
-    """The silence kind a PATCHBAY_EXPECT entry means: a bare name, or a
-    MAC or IP address, is a device; `dev:iface` is a port."""
-    return "port" if ":" in spec and not is_address_name(spec) else "device"
-
-
 def all_silences(conn: sqlite3.Connection) -> list[dict]:
     """Every silence, live or expired, newest first."""
     return [dict(r) for r in conn.execute(
@@ -85,76 +72,6 @@ def live_silences(conn: sqlite3.Connection, now: float) -> list[dict]:
     return [dict(r) for r in conn.execute(
         "SELECT * FROM alert_silences WHERE until IS NULL OR until > ? "
         "ORDER BY created_at DESC, id DESC", (now,))]
-
-
-def _permanent(rows: list[dict]) -> set[tuple[str, str]]:
-    return {(r["kind"], r["scope"]) for r in rows if r["until"] is None}
-
-
-def _expect_row(spec: str, *, now: float, created_by: str) -> dict:
-    """The silence one PATCHBAY_EXPECT entry becomes. Raises ValueError when
-    no silence can express it: `sw1:` is an empty port, which a silence
-    cannot name."""
-    return parse({"kind": expect_kind(spec), "scope": spec, "hours": "permanent",
-                  "reason": IMPORT_REASON},
-                 now=now, created_by=created_by, categories=set())
-
-
-def expect_invalid(settings) -> list[tuple[str, str]]:
-    """The entries an import cannot make a silence of, with the reason. The
-    operator fixes or drops them, or makes the silence by hand."""
-    out = []
-    for spec in sorted(getattr(settings, "expected", None) or ()):
-        try:
-            _expect_row(spec, now=0.0, created_by="")
-        except ValueError as e:
-            out.append((spec, str(e)))
-    return out
-
-
-def expect_pending(conn: sqlite3.Connection, settings) -> int:
-    """How many importable PATCHBAY_EXPECT entries no permanent silence
-    covers yet."""
-    have = _permanent(all_silences(conn))
-    bad = {e for e, _ in expect_invalid(settings)}
-    return sum((expect_kind(spec), spec) not in have
-               for spec in getattr(settings, "expected", None) or ()
-               if spec not in bad)
-
-
-def import_expect(conn: sqlite3.Connection, settings, *, now: float,
-                  created_by: str) -> dict:
-    """Turn each PATCHBAY_EXPECT entry into a permanent silence with the
-    reason "imported from PATCHBAY_EXPECT" and the scope the entry names
-    (a bare name or an address is a device, `dev:iface` a port).
-
-    Idempotent: an entry that a permanent silence of the same kind and scope
-    already covers is skipped, so a second import, or an entry silenced by
-    hand, creates nothing. A timed silence is not equivalent: it ends, and
-    the entry would go unsilenced once the variable is removed. An entry
-    that does not validate as a silence is reported, never imported.
-
-    Returns {"created", "covered", "invalid"}, lists of entries (invalid
-    ones as (entry, reason)). Starts its own write transaction so two
-    imports cannot both see an entry missing; the caller commits. Call it
-    with no transaction open."""
-    conn.execute("BEGIN IMMEDIATE")
-    have = _permanent(all_silences(conn))
-    out = {"created": [], "covered": [], "invalid": []}
-    for spec in sorted(getattr(settings, "expected", None) or ()):
-        kind = expect_kind(spec)
-        if (kind, spec) in have:
-            out["covered"].append(spec)
-            continue
-        try:
-            row = _expect_row(spec, now=now, created_by=created_by)
-        except ValueError as e:
-            out["invalid"].append((spec, str(e)))
-            continue
-        add(conn, row)
-        have.add((kind, row["scope"]))
-        out["created"].append(spec)
-    return out
 
 
 def is_live(s: dict, now: float) -> bool:
@@ -238,8 +155,7 @@ def parse(form: dict[str, str], *, now: float, created_by: str,
         dev, sep, iface = scope.partition(":")
         if not (sep and dev.strip() and iface.strip()):
             raise ValueError("scope: a port is device:interface")
-        # the same normalization PATCHBAY_EXPECT got, so `sw1 : 1/0/2`
-        # matches the port the items name
+        # trim each side, so `sw1 : 1/0/2` matches the port the items name
         scope = f"{dev.strip()}:{iface.strip()}"
     elif kind == "device" and ":" in scope and not is_address_name(scope):
         raise ValueError("scope: a device is a bare name; use the port kind "
