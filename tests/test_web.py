@@ -2947,6 +2947,9 @@ def test_healthz_answers_a_busy_database_from_its_last_read(client, tmp_path,
     holder.execute("BEGIN EXCLUSIVE")         # never read yet: a writer is alive
     try:
         assert client.get("/healthz").status_code == 200
+        # ...from now on: a lock that never clears still turns stale
+        web._HEALTHZ_SEEN[db_path] -= 1000
+        assert client.get("/healthz").status_code == 503
     finally:
         holder.rollback()
     assert client.get("/healthz").status_code == 200         # remembers 60 s ago
