@@ -10,6 +10,7 @@ put.
 
 ### Fixed
 - The OPNsense and pfSense collectors no longer delete a type of VPN tunnel when that type's listing answers with something other than a list, such as after an API change or with a 200 error envelope. That covers OPNsense's WireGuard, OpenVPN, and IPsec listings and pfSense's OpenVPN and IPsec ones. They keep that type's last good tunnels, and the poll summary names the listing. Before, the listing deleted that type's tunnels until the next good poll. A listing that answers empty still removes them: OPNsense answers an empty list when that VPN service is off. (#220)
+- Pages and the MCP `find` tool now show an address's current IPAM name after you rename it in IPAM. The phpIPAM collector lends IPAM's hostname to an endpoint that no source names, but it lent the name only once and kept it, so a rename or removal in IPAM, or a move to an address IPAM names differently, never reached the endpoint. Now each phpIPAM poll lends every such name afresh. A name a source reports, such as a DHCP hostname or a controller alias, still takes precedence over IPAM's. **Upgrade notes:** patchbay can't tell which existing names IPAM lent, so the first start after you upgrade treats every name on an endpoint that IPAM documents with a name as lent. The first phpIPAM poll replaces each one with IPAM's current name; a source that reports its own name for the endpoint restores it at its next poll. (#215)
 
 ## [0.28.0] — 2026-12-06
 
