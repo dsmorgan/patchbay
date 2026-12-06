@@ -70,6 +70,7 @@ Use the `db` helpers — they upsert by natural key so repeated polls converge:
 | `db.upsert_interface(conn, device_id=…, name=…, **fields)` | (device, name) | speeds in bps; use `""` (not `None`) to clear a text field |
 | `db.upsert_link(conn, a_device=…, a_interface=…, b_device=…, b_interface=…, source=…)` | whole row | stored direction-normalized; `"?"` = unknown port |
 | `db.upsert_endpoint(conn, mac=…, source=…, **fields)` | mac | MAC lowercased |
+| `db.save_sightings(conn, source=…, kind=…, rows=[(mac, ip), …])` | (mac, ip, kind, source) | one call per listing; see [Address sightings](#address-sightings) |
 | `db.upsert_subnet(conn, cidr=…, source=…, **fields)` | cidr | |
 | `db.save_raw(conn, source=…, endpoint=…, payload=…)` | — | raw API payload for debugging; auto-expires after 7 days |
 | `db.record_rates(conn, device, iface, in_bps=…, out_bps=…, in_errors=…, …)` | appends one sample | a port's rates for the load view and the port canaries; see [Reporting port rates](#reporting-port-rates) |
@@ -90,6 +91,29 @@ was learned in, and that is part of the key: a MAC on a trunk is one row per
 VLAN it talks in. Write the VLAN number when your platform reports it (the
 routed view places trunked hosts by it) and leave the default `0` when it
 doesn't — the view then falls back to the port's access VLAN.
+
+## Address sightings
+
+An endpoint row keeps one address per MAC, from whichever source wrote last.
+A collector that reads addresses, such as a firewall's ARP table or DHCP
+leases or a wireless controller's client list, also records each listing
+with `db.save_sightings`, once per listing per poll:
+
+```python
+db.save_sightings(conn, source=NAME, kind="lease",
+                  rows=[(mac, ip) for each lease])
+```
+
+`kind` says how the source knows the address: `lease` (an active DHCP
+lease), `static` (a DHCP static mapping), `arp` (an ARP or neighbor
+entry), or `client` (a controller's address for a client, which it snoops).
+The drift report chooses each address's holder from the current sightings
+in that order, so a Wi-Fi bridge whose MAC ARP shows at every address behind
+it doesn't take those addresses from their leases. A MAC may have several
+addresses. For each MAC in `rows`, the call deletes your earlier sightings
+of that kind at addresses no longer listed; a MAC you don't list keeps its
+sightings until they age out with the endpoints, after 7 days. A source that
+writes endpoints without sightings still counts, ranked after every kind.
 
 ## Reporting port rates
 
