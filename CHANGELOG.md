@@ -8,6 +8,9 @@ put.
 
 ## [Unreleased]
 
+### Fixed
+- The OPNsense and pfSense collectors no longer delete a type of VPN tunnel when that type's listing answers with something other than a list, such as after an API change or with a 200 error envelope. That covers OPNsense's WireGuard, OpenVPN, and IPsec listings and pfSense's OpenVPN and IPsec ones. They keep that type's last good tunnels, and the poll summary names the listing. Before, the listing deleted that type's tunnels until the next good poll. A listing that answers empty still removes them: OPNsense answers an empty list when that VPN service is off. (#220)
+
 ## [0.28.0] — 2026-12-06
 
 ### Changed
