@@ -406,8 +406,7 @@ def test_a_real_dhcp_hostname_mismatch_still_conflicts(
     _document(conn, "printer-1")
     _poll(conn, clean_env, monkeypatch, clock, arp=[],
           leases=[{"mac": MAC, "address": IP, "hostname": "scanner-7"}],
-          clients=[{"mac": MAC, "ip": IP, "name": "Office printer",
-                    "hostname": "scanner-7"}])
+          clients=[{"mac": MAC, "ip": IP, "name": "Office printer"}])
     assert _hostname_conflicts(conn) == [(IP, "printer-1", "scanner-7")]
     ip2, mac2 = "192.0.2.121", "02:00:5e:98:20:02"
     _document(conn, "speaker-1", ip=ip2, mac=mac2)
@@ -415,6 +414,16 @@ def test_a_real_dhcp_hostname_mismatch_still_conflicts(
     _poll(conn, clean_env, monkeypatch, clock, arp=[], leases=[], clients=[
         {"mac": mac2, "ip": ip2, "name": "Kitchen speaker", "hostname": "speaker-9"}])
     assert (ip2, "speaker-1", "speaker-9") in _hostname_conflicts(conn)
+
+
+def test_an_opnsense_static_mappings_hostname_is_compared(
+        conn, clean_env, monkeypatch, clock):
+    """A static mapping's hostname, from OPNsense's lease listing, is
+    compared when no lease names the device."""
+    _document(conn, "nvr-1")
+    _poll(conn, clean_env, monkeypatch, clock, arp=[], clients=[], leases=[
+        {"mac": MAC, "address": IP, "type": "static", "hostname": "nvr-2"}])
+    assert _hostname_conflicts(conn) == [(IP, "nvr-1", "nvr-2")]
 
 
 def test_a_truncated_dhcp_hostname_still_agrees(conn, clock):
@@ -510,6 +519,10 @@ def test_a_sighting_keeps_the_latest_reported_hostname(conn, clock):
     assert conn.execute("SELECT hostname FROM address_sightings").fetchone()[0] == "second"
     _see(conn, clock, "lease", MAC, IP)
     assert conn.execute("SELECT hostname FROM address_sightings").fetchone()[0] is None
+    # one listing naming an address twice keeps the copy with a name
+    db.save_sightings(conn, source="test", kind="lease",
+                      rows=[(MAC, IP, "named"), (MAC, IP, None), (MAC, IP, "")])
+    assert conn.execute("SELECT hostname FROM address_sightings").fetchone()[0] == "named"
 
 
 def test_an_upgraded_database_gains_the_sightings_hostname(tmp_path, clock):
