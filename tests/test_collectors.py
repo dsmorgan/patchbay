@@ -1,6 +1,7 @@
 """Collector units that run without a network: pure parsers, guard behavior,
 and the phpIPAM fetch-before-delete atomicity — all against synthetic data."""
 
+import json
 import os
 import re
 
@@ -4123,6 +4124,10 @@ def test_opnsense_non_list_answer_keeps_routes_and_port_vlans(conn, clean_env,
     assert conn.execute("SELECT COUNT(*) FROM routes").fetchone()[0] == 2
     assert conn.execute("SELECT COUNT(*) FROM port_vlans").fetchone()[0] == 1
     assert "not a list" in summary
+    # the answer that changed shape is kept for diagnosis
+    last = conn.execute("SELECT payload FROM raw_payloads WHERE endpoint = "
+                        "'routes' ORDER BY id DESC LIMIT 1").fetchone()[0]
+    assert json.loads(last) == shape
 
 
 @pytest.mark.parametrize("shape", [{"items": []}, "error"])

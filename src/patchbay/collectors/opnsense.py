@@ -298,7 +298,10 @@ class OpnsenseCollector:
             conn.execute("UPDATE devices SET os = NULL WHERE id = ? "
                          "AND os LIKE 'opnsense %'", (dev_id,))
 
-        ifaces = listing(take("ifaces"), "interfaces/overview/export", notes)
+        ifaces = take("ifaces")
+        if ifaces:  # any shape: the payload is what diagnoses a change
+            db.save_raw(conn, source=NAME, endpoint="interfaces/overview/export", payload=ifaces)
+        ifaces = listing(ifaces, "interfaces/overview/export", notes)
         vlan_rows: list[tuple] = []
         n_ifaces = 0
         # a non-empty list, not `is not None`: a 200 with an empty body,
@@ -306,7 +309,6 @@ class OpnsenseCollector:
         # the tunnel purge below — same empty-response stance as the
         # librenms/unifi fdb paths
         if ifaces:
-            db.save_raw(conn, source=NAME, endpoint="interfaces/overview/export", payload=ifaces)
             for i in ifaces:
                 name = i.get("device") or i.get("identifier")
                 if not name:
@@ -475,10 +477,12 @@ class OpnsenseCollector:
         # delegated IPv6 prefix (or any downstream network) is routed via
         # a next-hop the firewall doesn't have an address in, so without
         # this it looks isolated. Needs "Diagnostics: Routing tables".
-        routes = listing(take("routes"), "diagnostics/interface/get_routes", notes)
-        n_routes = 0
+        routes = take("routes")
         if routes:
             db.save_raw(conn, source=NAME, endpoint="routes", payload=routes)
+        routes = listing(routes, "diagnostics/interface/get_routes", notes)
+        n_routes = 0
+        if routes:
             fw_name = short_name
             conn.execute("DELETE FROM routes WHERE source = ?", (NAME,))
             for rt in routes:

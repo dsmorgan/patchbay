@@ -109,6 +109,7 @@ class PfsenseCollector:
         # the two listings a replace-all refresh below trusts: a truthy
         # answer that isn't a list must not reach those deletes (#207)
         iface_cfg = listing(iface_cfg, "api/v2/interfaces", notes)
+        gw_raw = gw_status   # any shape: the payload diagnoses a change
         gw_status = listing(gw_status, "api/v2/status/gateways", notes)
 
         # the write phase: no network I/O from here on
@@ -238,9 +239,10 @@ class PfsenseCollector:
         # Gateway health — fetched first, pruned only on a real listing:
         # deleting before the GET meant a 403 or empty body emptied the
         # gateways table for a full poll cycle.
+        if gw_raw:
+            db.save_raw(conn, source=NAME, endpoint="status/gateways", payload=gw_raw)
         if gw_status:
             conn.execute("DELETE FROM gateways WHERE source = ?", (NAME,))
-            db.save_raw(conn, source=NAME, endpoint="status/gateways", payload=gw_status)
         # VPN gateways don't belong in the WAN gateway table, but their
         # monitor status is tunnel health (#42). WireGuard has no status
         # endpoint in pfrest v2, so its gateway is the only liveness
