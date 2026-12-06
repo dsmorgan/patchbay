@@ -251,7 +251,7 @@ def test_the_first_source_can_come_from_the_file(opened, client):
     assert [e["source"] for e in stored(opened).doc["sources"]] == ["librenms"]
 
 
-def test_a_bad_ca_file_costs_a_snapshot_only_those_configs(opened, client, tmp_path, stub):
+def test_a_bad_ca_file_costs_a_snapshot_only_those_configs(opened, client, tmp_path, stub, monkeypatch):
     from patchbay import config_view
 
     start(opened)
@@ -262,6 +262,12 @@ def test_a_bad_ca_file_costs_a_snapshot_only_those_configs(opened, client, tmp_p
     assert cli.main(["snapshot", "--out", str(out)]) in (0, None)
     assert config_view.ox_problem(sources.BadCA()) in html.unescape(out.read_text())
     assert not stub.seen
+    # the same for the default one
+    assert post(client, "oxidized", address="https://127.0.0.1:9", verify="").status_code == 200
+    monkeypatch.setenv("PATCHBAY_TLS_VERIFY", str(tmp_path / "gone.pem"))
+    out.unlink()
+    assert cli.main(["snapshot", "--out", str(out)]) in (0, None)
+    assert config_view.ox_problem(sources.BadCA()) in html.unescape(out.read_text())
 
 
 def test_a_graph_is_redrawn_in_linear_time(assert_linear):
@@ -1250,7 +1256,24 @@ def test_a_test_survives_a_process_that_cant_run(opened, client, monkeypatch):
                         else "/usr/bin/false")
     r = test_connection(client, "librenms", address="http://127.0.0.1:9", token=TOKEN)
     assert r.json() == {"ok": True, "connected": False,
-                        "message": "patchbay couldn't run the test. Try again."}
+                        "message": source_check.BROKEN}
+
+
+def test_a_test_imports_nothing_from_the_working_directory(opened, client, stub, tmp_path, monkeypatch):
+    (tmp_path / "cwd").mkdir()
+    for name in ("httpx", "json"):
+        (tmp_path / "cwd" / f"{name}.py").write_text(f"open({str(tmp_path / 'ran')!r}, 'w')\n")
+    monkeypatch.chdir(tmp_path / "cwd")
+    start(opened)
+    stub.body = {"devices": []}
+    assert test_connection(client, "librenms", address=stub.url, token=TOKEN).json()["connected"]
+    assert not (tmp_path / "ran").exists()
+
+
+def test_a_missing_default_ca_file_is_named(path):
+    ok, text = check("librenms", librenms_url="https://127.0.0.1:9", librenms_token="t",
+                     tls_verify="/absent/ca.pem")
+    assert not ok and "PATCHBAY_TLS_VERIFY" in text
 
 
 def check(name, **fields):

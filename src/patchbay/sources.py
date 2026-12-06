@@ -19,7 +19,7 @@ import re
 import ssl
 import stat
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 from urllib.parse import quote, unquote
 
 from .redact import hide_userinfo
@@ -138,6 +138,11 @@ def check_verify(v: Any) -> bool | str:
     raise ValueError("must be true, false, or the path of a CA file in quotes")
 
 
+def titles(names: Iterable[str]) -> str:
+    *rest, last = [SOURCES[n].title for n in names]
+    return f"{', '.join(rest)}{',' * (len(rest) > 1)} and {last}" if rest else last
+
+
 class BadCA(OSError):
     """A source's CA file can't be used. Always the same words: whoever may
     edit a source must not learn which files the host has."""
@@ -155,7 +160,7 @@ def ca_context(path: str) -> ssl.SSLContext:
     try:
         if not stat.S_ISREG(os.stat(path).st_mode):
             raise BadCA
-        with open(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as f:
+        with open(os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)), "rb") as f:
             if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
                 raise BadCA
             data = f.read(CA_MAX + 1)

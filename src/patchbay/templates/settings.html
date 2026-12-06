@@ -165,8 +165,8 @@ and HTTPS stay in your env file.</p>
     in your env file to let everyone edit them. Then restart patchbay.</p>
   {% endcall %}
   {% elif sources.held %}
-  {% call box("These sources are still in your env file", "sourcesheld") %}<p>{{ sources.held }}</p>
-    {% if sources.without %}<p><button type="button" class="go" data-do="start" data-without='{{ sources.held.without|tojson }}'>Go on without {{ sources.without|join(" and ") }}</button>
+  {% call box("These sources are still in your env file" if sources.rows or sources.without else "You can't add data sources yet", "sourcesheld") %}<p>{{ sources.held }}</p>
+    {% if sources.without %}<p><button type="button" class="go" data-do="start" data-without='{{ sources.held.without|tojson }}'>Go on without {{ sources.without }}</button>
     <span class="msg" role="alert"></span></p>{% endif %}{% endcall %}
   {% endif %}
   {% if sources.rows %}

@@ -868,12 +868,12 @@ def why_not_moved(conn: sqlite3.Connection, env: Mapping[str, str]) -> Held | No
         if stuck:
             why.append(f"{'. '.join(stuck.values())}. Fix that in your env file.")
         if gone:
-            why.append(f"patchbay has polled {', '.join(SOURCES[n].title for n in gone)}, but this "
+            why.append(f"patchbay has polled {src.titles(gone)}, but this "
                        "service has no address or credential for it. Give both services the same "
                        "environment.")
         without = tuple(sorted({*stuck, *gone}))
         return Held(f"{' '.join(why)} If you don't need "
-                    f"{' and '.join(SOURCES[n].title for n in without)} anymore, go on without "
+                    f"{src.titles(without)} anymore, go on without "
                     f"{'it' if len(without) == 1 else 'them'}.",
                     without)
     try:
