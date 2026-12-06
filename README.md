@@ -49,10 +49,10 @@ Same code either way — the difference is what runs it. The container starts
 two services, the web UI and a poller that polls every five minutes and
 survives a reboot. A checkout runs only what you launch: `patchbay web`
 serves, and `patchbay poll` collects once, so **nothing repolls until you
-schedule it** with cron, systemd, or launchd. `PATCHBAY_SNAPSHOT_AT` is
-checked during a poll, so the nightly snapshot follows whatever schedules the
+schedule it** with cron, systemd, or launchd. patchbay checks
+during a poll whether the daily snapshot is due, so it follows whatever schedules the
 polling; without one you still get snapshots on demand, from the CLI or the
-ops page. Use a checkout to evaluate patchbay or write a collector, and the
+Snapshots page. Use a checkout to evaluate patchbay or write a collector, and the
 container for anything you intend to keep running.
 
 One poll runs at a time, across processes. A `patchbay poll` that starts
@@ -158,15 +158,18 @@ and renders one navigable picture:
   set how often an active alert repeats, silence an alert with an expiry and
   a reason, and let a critical alert take a snapshot of the network as it
   was. You edit rules, transports, and silences on the Alerts page, and turn
-  on snapshot on critical with `PATCHBAY_ALERT_SNAPSHOT` on the Ops page; see [Notifications](docs/deployment.md#8-notifications).
+  on snapshots for critical alerts on the Settings page; see
+  [Notifications](docs/deployment.md#8-notifications).
 - **Config history** — one timeline of config diffs across every device, so you
   can answer "what changed since it last worked". Rendered from Oxidized's git
   repository and from the firewall's stored config revisions.
-- **Patch panels** — panels you declare in `PATCHBAY_PANELS`, mapped from port
+- **Patch panels** — panels you add on the Settings page, mapped from port
   descriptions, so the wall plate and the switch port agree on record.
-- **Ops page** — the effective configuration with secrets redacted, settings you
-  edit in place with a history of changes, and buttons to poll a collector or trigger LibreNMS
-  rediscovery after you recable something.
+- **Settings page** — add the cables, names, and other facts that nothing can
+  discover, by picking from the devices and ports patchbay knows. Each entry can
+  have a note, and the page lists who changed what.
+- **Ops page** — the effective configuration with secrets redacted, and buttons to
+  poll a collector or trigger LibreNMS rediscovery after you recable something.
 - **Break-glass snapshots** — `patchbay snapshot`, or the Snapshots page under
   Records (which also lists what is kept and where it is delivered), writes one
   self-contained HTML file: the interactive map, every device
@@ -228,23 +231,22 @@ want to add support for your own hardware.
 
 ## Operator declarations
 
-Declare facts no protocol can discover under **Settings** on the **Ops** page. All
-are optional:
+Add the facts no protocol can discover on the **Settings** page. All are optional:
 
-| Setting | Declares |
+| On **Settings** | What you add |
 |---|---|
-| `PATCHBAY_LINKS` | cables to devices that report nothing |
-| `PATCHBAY_UNMANAGED` | ports that feed an unmanaged switch |
-| `PATCHBAY_ALIASES` | identity merges, so one box stops appearing as two |
-| `PATCHBAY_VLAN_FILTER` | trunks that carry a restricted VLAN list |
-| `PATCHBAY_PANELS` | patch-panel layout and the port-description pattern |
-| `PATCHBAY_CAPACITY` | service rates below the port speed |
-| `PATCHBAY_RELATED` | out-of-band ties, such as a BMC and its server |
-| `PATCHBAY_WAN_NAME` / `_PORT` | your providers and where each lands |
+| Cables | cables to devices that report nothing |
+| Same device, different name | other names for a device, so one box stops appearing as two |
+| Unmanaged switches | ports that lead to an unmanaged switch |
+| Management controllers | a BMC, iDRAC, or CIMC, and its server |
+| Internet connections | your providers, and the port where each line arrives |
+| Lines slower than their port | the real speed of a service slower than its port |
+| Trunks that carry only some VLANs | the VLANs on a trunk that doesn't carry all of them |
+| Patch panels | what a panel position looks like in port descriptions |
+| Order on the Routed map | the networks that come first there |
 
-Both WAN settings take lists, so redundant circuits and a second ISP both fit.
-When you remove a declared link, the next poll removes it from the maps. For the
-exact syntax of each setting, see
+When you delete a cable you added, the next poll removes it from the maps. For more
+about each one, see
 [docs/configuration.md](docs/configuration.md#operator-declarations).
 
 patchbay keeps these settings in its database, so
@@ -254,7 +256,7 @@ keep them in version control, use `patchbay settings import` and
 [The settings file](docs/configuration.md#the-settings-file).
 
 patchbay checks your declarations against the network on every poll. When
-discovery contradicts one, the observation wins and the ops page reports the
+discovery contradicts one, the observation wins and the Settings page reports the
 stale declaration. A port carries one cable, so patchbay never draws both.
 
 One port is an exception, because no protocol can describe it: a mirror or SPAN

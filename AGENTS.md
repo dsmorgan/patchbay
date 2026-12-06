@@ -47,7 +47,7 @@ locally administered MACs (`02:...`), as `demo.py` does.
   demo DB (`patchbay demo --db <path>`) or a copy made with `patchbay backup`,
   never the live file: handlers run `db.init`, which migrates on connect.
 - `pytest` (after `uv sync --locked --all-extras`; the web extra carries
-  FastAPI and the MCP SDK): 2028 tests, no network, hermetic env via the
+  FastAPI and the MCP SDK): 2169 tests, no network, hermetic env via the
   `clean_env` fixture. Every normalizer bug family has a regression test —
   add one when fixing anything there. The `scrub_config`, `redact_xml`, and
   `hide_userinfo` linearity tests time each call against the same call on a
@@ -79,8 +79,8 @@ button call) runs each configured collector and then `normalize()`,
 committing each source on its own; a closing normalize pass, the alert
 engine, and the poll record follow. Notifications and snapshots go out
 after the commit (`poll.deliver`). Change the cycle there, never in a
-caller. Pages write only on a POST (/ops, /alerts, map
-positions); the MCP tools and `/healthz` open the database read-only.
+caller. Pages write only on a POST (/settings, /ops, /alerts,
+map positions); the MCP tools and `/healthz` open the database read-only.
 
 - `collectors/` — one module per source (librenms, opnsense, pfsense, unifi,
   vsphere, phpipam, oxidized), writing raw observations through `db.py`'s
@@ -93,6 +93,8 @@ positions); the MCP tools and `/healthz` open the database read-only.
   and the normalizer read, from env vars and the stored settings.
 - `settings_store.py` — the settings the database owns (ADR-0005): their
   table (`SETTINGS`), the first start's seeding, the TOML file, and history.
+  `settings_view.py` — the /settings page: each setting's words and inputs
+  (`TABLES`, `SINGLES`), and its edits, which `change` runs.
 - `attention.py` — the check rules. `alerting.py`, `transports.py`,
   `silences.py`, `expected_tunnels.py`, `known_cables.py` — the alert engine
   around them (ADR-0003).
@@ -162,9 +164,11 @@ positions); the MCP tools and `/healthz` open the database read-only.
   a missing or wrong token. The cookie never opens `/mcp` and the token opens
   nothing else. `/healthz` needs no sign-in and says only ok or stale.
 - **The database owns the settings** (`settings_store.py`, ADR-0005): every
-  variable in `DECLARATION_VARS` counts only on the first start, which
+  variable in `settings_store.VARS` counts only on the first start, which
   `ensure` runs once under the write lock. Every later write goes through
-  `change`, which records history. Settings, or a first start's settings file,
+  `change`, which records history. An entry has no id of its own: the page
+  names one by its key and content (`settings_view.row_ids`), so a save on an
+  entry that changed since is refused, never merged. Settings, or a first start's settings file,
   that can't be read are never empty: no poll, seeding, or import runs on
   them. Read-only callers (`/healthz`, the MCP server) use `effective`, never
   `ensure`. patchbay never writes the env file, and sources and sign-in stay
@@ -232,7 +236,7 @@ positions); the MCP tools and `/healthz` open the database read-only.
   firewall's `vmx1`. Config-parsed membership always wins; this fills silence.
 - **Link evidence model**: `source` on a link records *who reported it* — `lldp` >
   `unifi` > `vsphere-hint` > `fdb-uplink` supersede per port (one cable per port); `declared`
-  comes from `PATCHBAY_LINKS` and is pruned when undeclared; `fdb-inference`
+  comes from the `cables` setting and is pruned when undeclared; `fdb-inference`
   links lead to inferred unmanaged switches, whose device rows carry
   `source = 'inference'`. The map's
   `virtualized` edge (a firewall or router VM to its hypervisor) is never
@@ -273,12 +277,12 @@ positions); the MCP tools and `/healthz` open the database read-only.
   channels must not reassign it; chips and zones are deliberately neutral
   or role-colored, never reporter-colored. Every map toggle is a URL state
   key (ADR-0001's table), and the snapshot runs the same template.
-- **Navigation is data**: `NAV` and `NAV_ICONS` in `web.py`; the rail in
+- **Navigation is data**: `NAV`, `NAV_FOOT`, and `NAV_ICONS` in `web.py`; the rail in
   `base.html` renders from them. Groups are named for the question a page
   answers (Network: what's out there and how it's wired; Records: what the
   documentation says and whether the network agrees), never for the mechanism
   — a page that fits neither is the case for a third heading, not a longer
-  list. Ops and sign-out are utilities and live in the rail's foot, under
+  list. Settings, Ops, and sign-out are utilities and live in the rail's foot, under
   the device totals (`attention.device_totals`, delivered to every render
   by the `_shell_context` context processor — never per handler; the Alerts
   entry's count comes the same way, from `alerting.open_count`, one read of

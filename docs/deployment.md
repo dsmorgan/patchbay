@@ -26,7 +26,7 @@ sudo chown -R 10001:10001 data && sudo chmod 700 data && sudo chmod 600 data/.en
 printf 'TZ=UTC\nMYSQL_PASSWORD=%s\n' "$(openssl rand -hex 16)" > .env
 ```
 
-Set `TZ` to your zone — it's not cosmetic. `PATCHBAY_SNAPSHOT_AT` and
+Set `TZ` to your zone — it's not cosmetic. The daily snapshot and
 LibreNMS's graphs both use the container's local time.
 
 Two files are named `.env` and they never share keys: `./.env` configures
@@ -165,9 +165,9 @@ print(s.librenms_url, '->', r.status_code)"
 
 Open http://localhost:8113 — the dashboard lists every device, and the
 topology map draws what the first poll saw. Declare what no protocol can
-discover (cables to dumb devices, patch panels, WAN ports) under **Settings** on
-the **Ops** page as you go; the [README](../README.md#operator-declarations)
-lists the declarations. To load them all from a file instead, see
+discover (cables to dumb devices, patch panels, internet connections) on the
+**Settings** page as you go; the [README](../README.md#operator-declarations)
+lists what you can add. To load them all from a file instead, see
 [The settings file](configuration.md#the-settings-file).
 
 If you leave sign-in off (`PATCHBAY_AUTH=none`), also set
@@ -199,9 +199,8 @@ share or the sync.
    PATCHBAY_SNAPSHOT_DELIVER_DIR=/offsite/patchbay
    ```
 
-   Restart `patchbay` so the web UI rereads the file. Then set
-   `PATCHBAY_SNAPSHOT_AT` on **Ops**, for example to `03:30`, for a snapshot
-   every night.
+   Restart `patchbay` so the web UI rereads the file. Then, for a snapshot
+   every night, set **Daily snapshot at** on **Settings**, for example to 03:30.
 
 2. Trigger a snapshot now instead of waiting for the nightly run: click
    **snapshot now** on `/snapshots`, or run
@@ -274,18 +273,18 @@ symlink.
 
 ### Size the share for retention
 
-Each snapshot prunes both the local directory and the share by the tiers in
-`PATCHBAY_SNAPSHOT_KEEP`. The default, `30,12m,3y,first`, settles at about
+Each snapshot prunes both the local directory and the share by **Snapshots to keep**
+on **Settings**. The default settles at about
 46 files per directory: 30 nightlies, the first of each of the last 12
 months and 3 years, and the first snapshot ever taken. At about 5 MB each,
 leave the share at least 250 MB. If your sync client keeps deleted files in
 a trash or version history, pruned nightlies count against that quota too.
-With `PATCHBAY_ALERT_SNAPSHOT` on, alert snapshots add up to their own
-keep count (`PATCHBAY_ALERT_SNAPSHOT_KEEP`, default 10) on top.
+With **Take a snapshot on a critical alert** on, alert snapshots add up to
+**Alert snapshots to keep** (10 by default) on top.
 
 Check the tiers on `/snapshots`: each file shows the tier that keeps it, and
-the page states the effective spec. To change the spec, use **Ops**; see
-[Snapshot retention](configuration.md#snapshot-retention) for the syntax.
+the page says how many it keeps. To change that, use **Snapshots to keep** on
+**Settings**; see [Snapshot retention](configuration.md#snapshot-retention).
 
 ## 8. Notifications
 
@@ -336,8 +335,8 @@ an interval shorter than your poll interval sends one per poll.
    **Push**.
 2. Set **Heartbeat Interval** to at least twice the poll cycle. The poller
    pushes once per cycle, and a cycle is the poll itself plus
-   the poll interval (`PATCHBAY_POLL_INTERVAL` on **Ops**, default 300
-   seconds), so `600` suits the default. A shorter interval reports the poller down between healthy
+   **Time between polls** on **Settings** (300 seconds by default), so `600`
+   suits the default. A shorter interval reports the poller down between healthy
    pushes.
 3. Attach the notification providers that should hear about patchbay's
    alerts, then save, and copy the **Push URL**. It looks like
@@ -416,8 +415,8 @@ The compose files also give the web service a healthcheck that requests
 `/healthz` from inside the container every 60 seconds. `docker ps` then
 shows `(unhealthy)` when polling stops. Compose only reports this and never
 restarts the container for it, so a stale poller can't cause a restart loop.
-To change how often patchbay polls, set `PATCHBAY_POLL_INTERVAL` on **Ops**. Both
-services use it without a restart.
+To change how often patchbay polls, set **Time between polls** on
+**Settings**. Both services use it without a restart.
 
 ## Container user and upgrading
 
@@ -443,7 +442,7 @@ docker compose pull && docker compose up -d
 Use your compose file's `-f` flag where you need it. `data/.env` holds
 every collector credential, so it stays mode 600 and owned by 10001; edit it
 with `sudoedit data/.env`. patchbay only reads that file: the settings
-you save on **Ops** go to the database, so the file never needs to be writable
+you save on **Settings** go to the database, so the file never needs to be writable
 by the container.
 
 **File modes.** patchbay creates everything it writes readable by its own
@@ -614,8 +613,8 @@ as your own user instead of 10001, use that uid in the `chown`
 
 If the backup is from a release before 0.30.0, patchbay imports the settings
 again when it starts: from a settings file if there is one, the env file, and what
-the backup has from **Ops**. If you've deleted the old lines from the env file,
-first save your current settings with
+you had saved on **Ops** when you made the backup. If you've deleted the old lines
+from the env file, first save your current settings with
 `patchbay settings export /data/settings.toml`, before you stop the services.
 
 Open `/ops`. The next poll refreshes the device model, so the restored

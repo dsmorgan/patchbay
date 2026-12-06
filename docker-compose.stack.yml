@@ -110,7 +110,7 @@ services:
     ports:
       - "8113:8080"
     environment:
-      # Not cosmetic: PATCHBAY_SNAPSHOT_AT is compared against the
+      # Not cosmetic: the daily snapshot goes by the
       # container's local time, so without TZ a nightly "03:30" fires at
       # 03:30 UTC.
       - TZ=${TZ:-UTC}
@@ -154,7 +154,7 @@ services:
     # one outage becoming a blackout. The bound is the point: wait for the
     # common case, never depend on it. `--wait` is that bound: it checks
     # librenms:8000 every 5 seconds for up to 5 minutes, then polls anyway.
-    # `patchbay poller` polls, sleeps the interval set on Ops, and repeats, and
+    # `patchbay poller` polls, sleeps the interval set on Settings, and repeats, and
     # exits within a second of SIGTERM between polls. A stop during a poll lets
     # it finish, so stop_grace_period covers a long one; a second signal aborts.
     command: ["patchbay", "poller", "--wait", "librenms:8000"]

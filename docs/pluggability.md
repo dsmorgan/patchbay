@@ -43,7 +43,7 @@ flowchart LR
   end
 
   env["site .env<br/>addresses + credentials"]
-  ops["Ops page<br/>operator declarations"]
+  set["Settings page<br/>operator declarations"]
 
   sw & ap --> nms
   sw --> oxi
@@ -52,7 +52,7 @@ flowchart LR
   coll --> model --> norm --> model
   model --> ui
   env --> coll
-  ops --> model
+  set --> model
 ```
 
 The two boundaries that make this swappable:
@@ -181,7 +181,7 @@ lease). patchbay resolves this with a strict precedence, most-trusted first:
 
 ```mermaid
 flowchart TD
-  a["1 · operator declarations<br/><i>set on Ops — links, VLAN filters, aliases, unmanaged switches</i>"]
+  a["1 · operator declarations<br/><i>set on Settings — cables, VLAN filters, aliases, unmanaged switches</i>"]
   b["2 · parsed running-config<br/><i>what the switch is configured to do</i>"]
   c["3 · live protocol evidence<br/><i>LLDP links, FDB placement, API state</i>"]
   d["4 · inference<br/><i>many MACs + no LLDP neighbor ⇒ unmanaged switch;<br/>trunks flood all VLANs unless filtered;<br/>IP-subnet ⇒ VLAN derivation</i>"]
@@ -189,19 +189,19 @@ flowchart TD
 ```
 
 The declarations are deliberately the top tier — the operator knows things no protocol
-can learn. You set them on **Ops**, and the database stores one entry for each cable,
+can learn. You set them on **Settings**, and the database stores one entry for each cable,
 alias, and so on ([ADR-0005](adr/0005-settings.md)):
 
-| Setting | Declares |
+| On **Settings** | Declares |
 |---|---|
-| `PATCHBAY_ALIASES` | identity merges — a chassis serial or per-source name → canonical name |
-| `PATCHBAY_LINKS` | cabling no protocol reveals (`sw1:port=host:nic`, or bare `sw1:port=name` for a host whose own port is unknowable) |
-| `PATCHBAY_UNMANAGED` | ports known to feed a dumb switch, shown even when quiet |
-| `PATCHBAY_VLAN_FILTER` | trunk ports restricted to a VLAN list (overrides the flood assumption) |
-| `PATCHBAY_RELATED` | component pairs — a BMC/iDRAC/CIMC and the server it lives in |
-| `PATCHBAY_WAN_NAME` / `PATCHBAY_WAN_PORT` | what the internet cloud is called and where it lands |
-| `PATCHBAY_PANELS` | patch panels as `name:size=regex`; the capture group is the panel position a port description claims (default: one panel matching `[n]`) |
-| `PATCHBAY_CAPACITY` | real service capacity where it's below the port speed (a 10G port carrying a 3G circuit); load math uses it and the map shows "10G (3G)" |
+| Same device, different name | identity merges — a chassis serial or per-source name → canonical name |
+| Cables | cabling no protocol reveals; the far port can stay empty for a host whose own port is unknowable |
+| Unmanaged switches | ports known to feed a dumb switch, shown even when quiet |
+| Trunks that carry only some VLANs | trunk ports restricted to a VLAN list (overrides the flood assumption) |
+| Management controllers | component pairs — a BMC/iDRAC/CIMC and the server it lives in |
+| Internet connections | what the internet cloud is called and where it lands |
+| Patch panels | what a panel position looks like in port descriptions (default: one panel matching `[n]`) |
+| Lines slower than their port | real service capacity where it's below the port speed (a 10G port carrying a 3G circuit); load math uses it and the map shows "10G (3G)" |
 
 This tiering is also the graceful-degradation story: a site with only an NMS configured
 gets a real topology from tiers 3–4 alone, and every additional source or declaration

@@ -131,7 +131,7 @@ how much each source can actually know:
 4. **Config & change history** — one cross-device timeline with in-app diffs, from two
    sources: the Oxidized git log for the devices Oxidized backs up, and patchbay's own
    revisions of an OPNsense firewall's `config.xml` (secret-bearing elements replaced by
-   keyed stamps, the newest `PATCHBAY_CONFIG_KEEP` kept per device, 50 by default). A stored change also raises
+   keyed stamps, the newest 50 kept per device by default). A stored change also raises
    the `config-changed` alert, which informs and routes nowhere unless you route it.
    Snapshot-to-snapshot topology diffs are not planned; see [Snapshots](#snapshots).
 
@@ -143,11 +143,11 @@ how much each source can actually know:
   tunnels, 24-hour traffic graphs for linked ports, and the latest stored config of each
   device, including an OPNsense firewall's.
 - Three triggers:
-  - Daily at `PATCHBAY_SNAPSHOT_AT`, run by the poller.
-  - On demand: `patchbay snapshot`, or the button on `/ops`.
-  - With `PATCHBAY_ALERT_SNAPSHOT` on (it is off by default), after the poll that raises a critical alert or
+  - Daily, at the time set on `/settings`, run by the poller.
+  - On demand: `patchbay snapshot`, or the button on `/snapshots`.
+  - With alert snapshots turned on (they are off by default), after the poll that raises a critical alert or
     escalates one to critical. The file is `patchbay-YYYYMMDD-HHMMSS-alert.html`, at most
-    one per `PATCHBAY_ALERT_SNAPSHOT_COOLDOWN` (60 minutes by default). A silenced alert
+    one every 60 minutes by default. A silenced alert
     never takes one. `/snapshots` lists each alert snapshot with the alerts that took it.
 - Written to `PATCHBAY_SNAPSHOT_DIR`, each timestamped file in a folder for the year its
   name carries, with `patchbay-latest.html` at the top, then copied to
@@ -156,12 +156,12 @@ how much each source can actually know:
   sync client watches. The copy lands under a temporary name and is renamed, so a sync
   client never reads a partial file. A failed delivery never costs you the local file and
   raises the `snapshot-failed` alert.
-- Tiered retention, `PATCHBAY_SNAPSHOT_KEEP`, default `30,12m,3y,first`: the first snapshot
+- Tiered retention, set on `/settings`. By default: the first snapshot
   of each of the last 30 days, 12 months, and 3 years, plus the first ever, and always the
-  newest. Alert snapshots are counted separately: the newest `PATCHBAY_ALERT_SNAPSHOT_KEEP`
-  (10 by default) in each directory. The tiers and the alert count never touch each
-  other's files. Pruning covers the local and the delivery directory. A spec that fails
-  to parse prunes nothing. See [configuration.md](configuration.md#snapshot-retention).
+  newest. Alert snapshots are counted separately: the newest 10
+  by default in each directory. The tiers and the alert count never touch each
+  other's files. Pruning covers the local and the delivery directory. patchbay
+  prunes nothing while it can't read its settings. See [configuration.md](configuration.md#snapshot-retention).
 - **Redaction:** configs are scrubbed before embedding (secret stripping + a scrub pass
   for SNMP communities, hashes, PSKs) by `config_view.shown_text`, the one function every
   surface shows config text through; the firewall's revisions were already reduced to
@@ -213,10 +213,10 @@ read-only.
 | 4.7 ✅ | NAS deployment: patchbay container joins the compose stack beside LibreNMS/Oxidized; DB + env migrate off the dev machine; the dev-machine poller is retired | patchbay serves from the NAS through a reboot, no laptop involved |
 | 4.75 ✅ | TLS (optional): `PATCHBAY_TLS` = off / direct (cert+key file paths, renewed cert picked up without manual restart) / documented reverse-proxy termination; reference cert automation = Certwarden pull-script pattern, but any file-dropping ACME client works | the UI is reachable over HTTPS with an auto-renewing cert — or plain HTTP only by explicit choice |
 | 4.8 ✅ | authentication (optional): `PATCHBAY_AUTH` = none / single shared password / OAuth2-OIDC against a generic provider config (client id/secret, endpoints, claim paths — the glidepath pattern, minus roles and the user table); session cookie + enforce-all middleware | unauthenticated requests see only the login page; `none` mode behaves exactly as today |
-| 4.85 ✅ | configuration audit + visibility: every knob documented with its default; /ops shows the effective config (secrets redacted) with each value's source; then DB-backed editing for operator declarations, which the database now owns outright ([ADR-0005](adr/0005-settings.md)) | a new operator can read and understand the whole running config without a shell |
+| 4.85 ✅ | configuration audit + visibility: every knob documented with its default; /ops shows the effective config (secrets redacted); /settings edits the operator declarations, which the database owns outright ([ADR-0005](adr/0005-settings.md)) | a new operator can read and understand the whole running config without a shell |
 | 4.9 ✅ | contributor edges: collector discovery via Python entry points (third-party collectors install as packages, zero core edits), vendor quirks isolated behind registries, a collector authoring guide + CONTRIBUTING.md, sanitized-fixture pattern for tests | an out-of-tree collector for new gear works without touching this repo |
 | 4.95 ✅ | test suite, fresh install, graceful degradation: pytest with per-collector sanitized fixtures, page smoke tests, a clean-machine install following the README verbatim, and a degradation matrix — any integration absent means a reduced page, never an error. Each degraded install is then *upgraded* by adding the missing source back, and must converge on what a clean install produces | quickstart works from scratch; removing any single collector leaves every page rendering; adding one back reaches the same model as a clean install |
-| 5 🔶 | snapshot generator ✅ (`patchbay snapshot` + /ops trigger: self-contained HTML with interactive map, device/port detail, endpoints, redacted configs, linked-port graphs as data URIs, local retention), daily schedule ✅ (`PATCHBAY_SNAPSHOT_AT`, run by the poller) and off-host delivery ✅ (`PATCHBAY_SNAPSHOT_DELIVER_DIR`, atomic rename so a sync client never reads a partial file); REMAINING: wire the reference deployment's share and cloud sync | tool host powered off → still troubleshoot from last night's snapshot |
+| 5 🔶 | snapshot generator ✅ (`patchbay snapshot` + /ops trigger: self-contained HTML with interactive map, device/port detail, endpoints, redacted configs, linked-port graphs as data URIs, local retention), daily schedule ✅ (run by the poller) and off-host delivery ✅ (`PATCHBAY_SNAPSHOT_DELIVER_DIR`, atomic rename so a sync client never reads a partial file); REMAINING: wire the reference deployment's share and cloud sync | tool host powered off → still troubleshoot from last night's snapshot |
 | 5.5 ✅ | firewall config history: the opnsense collector pulls config.xml over the API (the existing key with the `Diagnostics: Configuration History` privilege), redacts secret-bearing elements to keyed content stamps (#93), strips revision-block noise, and keeps revisions in `config_revisions`; /configs merges them with the Oxidized timeline. Every surface, snapshots included, shows revisions through the same scrubber as Oxidized text. Oxidized-over-SSH remains a documented fallback | a firewall rule change shows up in /configs like any switch change |
-| 6 ✅ | verified live on a reference site (unplugged AP: critical notification raised and cleared, alert snapshot written). Design: [ADR-0003](adr/0003-alerting.md); alerting rules + transport; snapshot-on-critical-alert; port-counter canaries — flag any port whose error or discard rate jumps orders of magnitude above its own baseline (an egress-discard flood on one trunk is how VLAN flooding announces itself, and today it's only found by reading per-port graphs). Shipped judging error rates only. Discard rates are collected since [#83](https://github.com/dsmorgan/patchbay/issues/83) (UniFi always; LibreNMS behind `PATCHBAY_LIBRENMS_DISCARDS`, off by default, one statistics call per infrastructure port, with per-source poll time on /ops to show the cost) but never judged: a week of live samples showed no signal to tune against ([#86](https://github.com/dsmorgan/patchbay/issues/86)) | unplugged AP → notification within one polling cycle + automatic snapshot; a port whose error rate jumps orders of magnitude surfaces without anyone opening its graph (discards: #83, #86) |
+| 6 ✅ | verified live on a reference site (unplugged AP: critical notification raised and cleared, alert snapshot written). Design: [ADR-0003](adr/0003-alerting.md); alerting rules + transport; snapshot-on-critical-alert; port-counter canaries — flag any port whose error or discard rate jumps orders of magnitude above its own baseline (an egress-discard flood on one trunk is how VLAN flooding announces itself, and today it's only found by reading per-port graphs). Shipped judging error rates only. Discard rates are collected since [#83](https://github.com/dsmorgan/patchbay/issues/83) (UniFi always; LibreNMS behind a setting, off by default, one statistics call per infrastructure port, with per-source poll time on /ops to show the cost) but never judged: a week of live samples showed no signal to tune against ([#86](https://github.com/dsmorgan/patchbay/issues/86)) | unplugged AP → notification within one polling cycle + automatic snapshot; a port whose error rate jumps orders of magnitude surfaces without anyone opening its graph (discards: #83, #86) |
 | 7 ✖ | dropped ([#24](https://github.com/dsmorgan/patchbay/issues/24)): guarded write ops (port enable/disable, PoE cycle, AP restart/locate) won't be built; patchbay stays read-only, and changes belong in each device's own tools | — |

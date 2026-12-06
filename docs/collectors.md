@@ -177,8 +177,8 @@ other write. It returns `False` and writes nothing when every figure is `None`.
 - **Also set the interface's current rate.** `record_rates` is the history. The
   load view reads a port's current utilization from the `in_bps` and `out_bps`
   fields on `upsert_interface` and its 24-hour peak from `rate_history`. Both
-  divide by the port's `speed_bps`, or by the capacity an operator declares in
-  `PATCHBAY_CAPACITY`, so a port with no speed shows no load.
+  divide by the port's `speed_bps`, or by the real speed an operator declares on
+  `/settings`, so a port with no speed shows no load.
 - **Samples age out after 7 days.** The normalizer prunes `rate_history` on
   every poll, so you never delete from it.
 
@@ -219,7 +219,7 @@ The built-in collectors report error rates for every port: LibreNMS from
 its ports listing, UniFi from counter differences. They also record discard
 rates ([#83](https://github.com/dsmorgan/patchbay/issues/83)): UniFi from
 `rx_dropped` and `tx_dropped` differences in the same payload, and LibreNMS,
-when `PATCHBAY_LIBRENMS_DISCARDS` is on, from one statistics call per port on
+when its setting is on, from one statistics call per port on
 a stated cable to another switch, AP, firewall, or hypervisor. Record
 discards whenever your source has them; no page or alert reads
 them ([#86](https://github.com/dsmorgan/patchbay/issues/86)).
