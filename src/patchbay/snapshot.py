@@ -27,7 +27,7 @@ from . import routed
 from .attention import DEVICE_STALE_S
 from .config import Settings
 from .redact import redact_xml, strip_stamps
-from .retention import alert_prunable, classify
+from .retention import alert_prunable, classify, year_of
 from .ports import port_kind
 
 # a line whose remainder follows one of these introduces a secret — keep the
@@ -402,9 +402,10 @@ class DeliveryError(Exception):
 
 def write_snapshot(settings: Settings, out: str | None = None, *,
                    alert_keep: int | None = None, stamp: float | None = None) -> Path:
-    """Generate and write. With no explicit path: timestamped file in
-    PATCHBAY_SNAPSHOT_DIR, plus a stable patchbay-latest.html copy (a fixed
-    name is what a sync target or reverse proxy wants to point at), pruning
+    """Generate and write. With no explicit path: timestamped file in the
+    year folder of PATCHBAY_SNAPSHOT_DIR (#222), plus a stable
+    patchbay-latest.html copy at the top level (a fixed name is what a sync
+    target or reverse proxy wants to point at), pruning
     timestamped snapshots no PATCHBAY_SNAPSHOT_KEEP tier claims, then
     delivering to PATCHBAY_SNAPSHOT_DELIVER_DIR when one is configured.
 
@@ -423,9 +424,12 @@ def write_snapshot(settings: Settings, out: str | None = None, *,
         return path
     d = Path(settings.snapshot_dir)
     d.mkdir(mode=0o700, parents=True, exist_ok=True)
-    name = "patchbay-%Y%m%d-%H%M%S" + ("-alert" if alert_keep is not None else "") + ".html"
-    path = d / time.strftime(name, time.localtime(stamp))
-    _write_private(path, html)
+    move_into_year_folders(d)
+    name = time.strftime("patchbay-%Y%m%d-%H%M%S"
+                         + ("-alert" if alert_keep is not None else "") + ".html",
+                         time.localtime(stamp))
+    path = d / str(year_of(name)) / name
+    _write_in_year_folder(path.parent, False, lambda: _write_private(path, html))
     _write_private(d / "patchbay-latest.html", html)
     prune(settings, d, alert_keep)
     if settings.snapshot_deliver_dir:
@@ -468,24 +472,33 @@ def _make_readable_dir(d: Path) -> None:
 def deliver(settings: Settings, path: Path, alert_keep: int | None = None) -> None:
     """Copy a finished snapshot to the off-box destination. Writes to a
     temporary name first and renames, so a half-copied 4 MB file is never
-    what a sync client picks up. Unlike the local files, the copies are
-    readable by other users (0644): a sync client often runs as one."""
+    what a sync client picks up. The layout is the local one: the
+    timestamped copy in its year folder, patchbay-latest.html at the top.
+    Unlike the local files and folders, the copies are readable by other
+    users (files 0644, folders 0755): a sync client often runs as one."""
     dest = Path(settings.snapshot_deliver_dir or "")
     try:
         if not dest.is_dir():
             _make_readable_dir(dest)
-        for name in (path.name, "patchbay-latest.html"):
-            tmp = dest / f".{name}.part"
-            shutil.copyfile(path, tmp)
-            # best effort: on a share whose mount options set the owner
-            # (CIFS uid=, NFS all_squash), only the mount decides the mode,
-            # and chmod fails without making the copy unusable
-            with contextlib.suppress(OSError):
-                tmp.chmod(0o644)
-            tmp.replace(dest / name)
+        move_into_year_folders(dest, readable=True)
+        folder = dest / str(year_of(path.name))
+        _write_in_year_folder(folder, True,
+                              lambda: _deliver_copy(path, folder / path.name))
+        _deliver_copy(path, dest / "patchbay-latest.html")
         prune(settings, dest, alert_keep)
     except OSError as e:
         raise DeliveryError(f"{dest}: {e}") from e
+
+
+def _deliver_copy(src: Path, target: Path) -> None:
+    tmp = target.parent / f".{target.name}.part"
+    shutil.copyfile(src, tmp)
+    # best effort: on a share whose mount options set the owner (CIFS uid=,
+    # NFS all_squash), only the mount decides the mode, and chmod fails
+    # without making the copy unusable
+    with contextlib.suppress(OSError):
+        tmp.chmod(0o644)
+    tmp.replace(target)
 
 
 def prune(settings: Settings, d: Path, alert_keep: int | None = None) -> list[str]:
@@ -493,15 +506,127 @@ def prune(settings: Settings, d: Path, alert_keep: int | None = None) -> list[st
     tier claims; returns the names removed. Each directory is judged on its
     own files, so a delivery share that missed a night still keeps its own
     first-of-month. An unparsed spec prunes nothing. With `alert_keep`, the
-    alert snapshots beyond that count go too, judged on their own."""
-    names = [p.name for p in d.iterdir()]
+    alert snapshots beyond that count go too, judged on their own. Every
+    year folder counts as one set (#222), so the tiers keep exactly the files
+    a flat directory would, and a year folder pruning empties goes too."""
+    names = list(snapshot_files(d))
     doomed = (classify(names, settings.snapshot_keep)[1]
               if settings.snapshot_keep is not None else [])
     if alert_keep is not None:
         doomed = doomed + alert_prunable(names, alert_keep)
     for name in doomed:
-        (d / name).unlink()
+        remove_snapshot(d, name)
     return doomed
+
+
+# -- one folder per year (#222) ------------------------------------------------
+# Each timestamped snapshot, tiered or alert, sits in a folder named for the
+# year its name carries; patchbay-latest.html stays at the top level, so
+# whatever points at it doesn't change. Releases before this one wrote
+# everything at the top level, and move_into_year_folders() moves those
+# files on each write, so the move needs no step of its own.
+
+_YEAR_FOLDER = re.compile(r"\d{4}")
+
+
+def snapshot_files(d: Path) -> dict[str, Path]:
+    """Every timestamped snapshot in d, tiered and alert: name -> path. One
+    still at the top level, from an earlier release and not yet moved,
+    counts too, so no snapshot drops out of the tiers or off /snapshots
+    before the move; a name in both places resolves to its year folder. A
+    file in another year's folder doesn't count, nor does a folder that is
+    a symlink: neither is where the name says the file is."""
+    found: dict[str, Path] = {}
+    if not d.is_dir():
+        return found
+    folders = []
+    for p in d.iterdir():
+        if year_of(p.name):
+            found[p.name] = p
+        elif _YEAR_FOLDER.fullmatch(p.name) and p.is_dir() and not p.is_symlink():
+            folders.append(p)
+    for folder in folders:
+        try:
+            entries = list(folder.iterdir())
+        except FileNotFoundError:       # the other process pruned it away
+            continue
+        found.update((p.name, p) for p in entries if year_of(p.name) == folder.name)
+    return found
+
+
+def snapshot_copies(d: Path, name: str) -> list[Path]:
+    """The copies of the snapshot called `name` in d: in its year folder,
+    then at the top level (patchbay-latest.html, or a file not yet moved).
+    The folder comes from the name alone, which admits no separators, and a
+    path whose symlinks lead out of that folder doesn't count."""
+    base = d.resolve()
+    year = year_of(name)
+    copies = []
+    for folder in ([year] if year else []) + [""]:
+        p = d / folder / name
+        if p.exists() and p.resolve().parent == base / folder:
+            copies.append(p)
+    return copies
+
+
+def remove_snapshot(d: Path, name: str) -> None:
+    """Delete every copy of one snapshot in d, then its year folder if that
+    left the folder empty. A copy the other process removed first is fine."""
+    for p in snapshot_copies(d, name):
+        p.unlink(missing_ok=True)
+    if year := year_of(name):
+        with contextlib.suppress(OSError):  # not empty, or already gone
+            (d / year).rmdir()
+
+
+def move_into_year_folders(d: Path, readable: bool = False) -> list[str]:
+    """The move on upgrade: rename each timestamped snapshot at the top
+    level of d into its year folder, and return the names moved. A rename
+    within one directory tree is atomic, so a sync client or the other
+    process never sees a half-moved file. A file whose target already
+    exists stays where it is, and so does everything else at the top level:
+    patchbay-latest.html, another writer's .part file, any name that isn't
+    a snapshot's. Safe to run on every write and from both processes at
+    once: a file the other process moved first is skipped. `readable` makes
+    new folders readable by other users, as in the delivery directory."""
+    moved = []
+    for p in list(d.iterdir()):
+        year = year_of(p.name)
+        if not year or p.is_symlink() or not p.is_file():
+            continue
+        target = d / year / p.name
+        if os.path.lexists(target):
+            continue
+        try:
+            _make_year_folder(target.parent, readable)
+            os.rename(p, target)
+        except FileNotFoundError:
+            # the other process moved it first, or pruned the folder away
+            # just now; a file still here moves on the next write
+            continue
+        moved.append(p.name)
+    return moved
+
+
+def _make_year_folder(folder: Path, readable: bool) -> None:
+    if readable:
+        _make_readable_dir(folder)
+    else:
+        folder.mkdir(mode=0o700, exist_ok=True)
+
+
+def _write_in_year_folder(folder: Path, readable: bool, write) -> None:
+    """Create a year folder and write into it. The other process's prune
+    removes a year folder it empties, and can do so between this one
+    creating the folder and writing into it: create it again and retry."""
+    for attempt in range(3):
+        _make_year_folder(folder, readable)
+        try:
+            write()
+            return
+        except FileNotFoundError:
+            if attempt == 2 or folder.is_dir():
+                raise
 
 
 def due_today(conn, settings: Settings) -> bool:

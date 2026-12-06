@@ -550,7 +550,7 @@ def test_snapshot_retention(clean_env, tmp_path):
     for name in old:
         (d / name).write_text("old")
     path = snap.write_snapshot(load_settings())
-    kept = sorted(p.name for p in d.glob("patchbay-2*.html"))
+    kept = sorted(p.name for p in d.rglob("patchbay-2*.html"))
     assert kept == [old[-1], path.name]
 
 
@@ -577,8 +577,8 @@ def test_snapshot_delivery_copies_and_survives_failure(clean_env, tmp_path):
     path = write_snapshot(load_settings())
     off = tmp_path / "offsite"
     assert (off / "patchbay-latest.html").exists()
-    assert (off / path.name).exists()
-    assert not list(off.glob(".*.part"))  # no half-written temporaries left
+    assert (off / path.parent.name / path.name).exists()   # its year folder
+    assert not list(off.rglob(".*.part"))  # no half-written temporaries left
 
     # an unwritable destination must not cost us the local snapshot
     blocked = tmp_path / "blocked"
@@ -586,7 +586,7 @@ def test_snapshot_delivery_copies_and_survives_failure(clean_env, tmp_path):
     clean_env.setenv("PATCHBAY_SNAPSHOT_DELIVER_DIR", str(blocked))
     with _pytest.raises(DeliveryError):
         write_snapshot(load_settings())
-    assert len(list((tmp_path / "snaps").glob("patchbay-2*.html"))) >= 1
+    assert len(list((tmp_path / "snaps").rglob("patchbay-2*.html"))) >= 1
 
 
 def test_daily_snapshot_fires_once(clean_env, conn):
@@ -813,12 +813,13 @@ def test_snapshot_files_are_owner_only_and_delivered_copies_readable(clean_env, 
         (snaps / "patchbay-latest.html").chmod(0o644)
         write_snapshot(load_settings())
         assert _mode(snaps / "patchbay-latest.html") == 0o600
-        assert not list(snaps.glob(".*.part"))
+        assert not list(snaps.rglob(".*.part"))
         os.umask(0o077)                                 # as patchbay runs
         path = write_snapshot(load_settings())
     finally:
         os.umask(old)
-    assert _mode(off / path.name) == _mode(off / "patchbay-latest.html") == 0o644
+    assert _mode(off / path.parent.name / path.name) == \
+        _mode(off / "patchbay-latest.html") == 0o644
 
 
 def test_delivery_dir_patchbay_creates_is_readable(clean_env, tmp_path):
@@ -838,7 +839,7 @@ def test_delivery_dir_patchbay_creates_is_readable(clean_env, tmp_path):
     finally:
         os.umask(old)
     assert _mode(tmp_path / "offsite") == 0o755
-    assert _mode(tmp_path / "offsite" / path.name) == 0o644
+    assert _mode(tmp_path / "offsite" / path.parent.name / path.name) == 0o644
     # parents patchbay creates too, so another user can reach the copies
     clean_env.setenv("PATCHBAY_SNAPSHOT_DELIVER_DIR", str(tmp_path / "share" / "a" / "b"))
     os.umask(0o077)
@@ -869,9 +870,9 @@ def test_delivery_to_a_share_that_refuses_chmod_still_delivers(clean_env, tmp_pa
 
     monkeypatch.setattr(Path, "chmod", refuse)
     path = write_snapshot(load_settings())
-    assert (tmp_path / "offsite" / path.name).exists()
+    assert (tmp_path / "offsite" / path.parent.name / path.name).exists()
     assert (tmp_path / "offsite" / "patchbay-latest.html").exists()
-    assert not list((tmp_path / "offsite").glob(".*.part"))
+    assert not list((tmp_path / "offsite").rglob(".*.part"))
 
 
 def test_failed_snapshot_write_leaves_no_temporary(clean_env, tmp_path, monkeypatch):
