@@ -131,7 +131,8 @@ The token-endpoint exchange trusts the id_token over TLS (standard for the
 direct back-channel) and uses `PATCHBAY_TLS_VERIFY` for that connection —
 so **don't set `PATCHBAY_TLS_VERIFY=0` while using OIDC**: a disabled verify
 lets a MITM on the token endpoint forge identities. Keep it `1` (or a CA
-bundle path) in any OIDC deployment.
+bundle path) in any OIDC deployment. With OIDC on and `PATCHBAY_TLS_VERIFY=0`,
+`patchbay web` logs a warning at startup and **Ops** shows one at the top.
 
 ### MCP endpoint
 
