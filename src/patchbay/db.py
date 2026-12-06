@@ -772,14 +772,23 @@ def release_poll_lease(conn: sqlite3.Connection, owner: str) -> None:
         raise
 
 
+# How soon a renewal that found the database locked tries again (#206). The
+# poll's own connection holds the write lock while a collector writes, so a
+# renewal can meet it; waiting a whole POLL_LEASE_RENEW beat after two such
+# misses let the lease lapse under a poll that was still running.
+POLL_LEASE_RETRY = 5.0
+
+
 @contextmanager
 def lease_heartbeat(path: str, owner: str, *,
-                    every: float = POLL_LEASE_RENEW) -> Iterator[None]:
+                    every: float = POLL_LEASE_RENEW,
+                    retry: float = POLL_LEASE_RETRY) -> Iterator[None]:
     """Renew owner's poll lease every `every` seconds while the with body
     runs, on a thread with its own connection: a collector's fetch can
     outlast the TTL, and renewing only between collectors would let the
     lease lapse mid-poll. A renewal that finds the database locked (the
-    poll itself writing) just tries again next beat."""
+    poll itself writing) tries again after `retry` seconds. One that finds
+    another poll holding the lease is logged: this poll's lease lapsed."""
     import threading
 
     stop = threading.Event()
@@ -787,11 +796,16 @@ def lease_heartbeat(path: str, owner: str, *,
     def beat() -> None:
         conn = sqlite3.connect(path)
         try:
-            while not stop.wait(every):
+            wait = every
+            while not stop.wait(wait):
                 try:
-                    claim_poll_lease(conn, owner)
+                    answer = claim_poll_lease(conn, owner)
                 except sqlite3.Error as e:
                     log.warning("poll lease renewal failed: %s", e)
+                    answer = LEASE_BUSY
+                if answer == LEASE_HELD:
+                    log.warning("poll lease lost: another poll holds it now")
+                wait = min(retry, every) if answer == LEASE_BUSY else every
         finally:
             conn.close()
 
