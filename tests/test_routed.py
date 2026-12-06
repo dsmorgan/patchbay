@@ -1140,22 +1140,65 @@ def test_inner_router_stands_before_the_edge_firewall(conn):
 
 
 def test_two_egress_routers_each_hold_a_default(conn):
-    """Multi-egress: two routers with disjoint lanes and a default route
-    each share a column and each get a cloud — `defaults` lists both, the
-    first stays `default` for the single-router reading."""
+    """Multi-egress: two routers with a default route each and a free lane
+    between them share a column and each get a cloud — `defaults` lists
+    both, the first stays `default` for the single-router reading."""
     seed_site(conn)
+    vlan(conn, 50, "lab"); subnet(conn, "198.18.50.0/24", vlan=50)
+    pdb.upsert_endpoint(conn, mac="02:00:00:00:50:01", source="test", ip="198.18.50.9")
+    settings = _S()
+    settings.routed_order = ("1", "20", "50", "103")
     fw2 = dev(conn, "fw2", role="firewall")
     iface(conn, fw2, "vmx0", ip="203.0.113.2", speed_bps=10_000_000_000)   # v103 only
     _default_route(conn, "fw1", "vmx0", "192.0.2.254")
     _default_route(conn, "fw2", "vmx0", "203.0.113.254")
-    g = build_routed_graph(conn, _S())
+    g = build_routed_graph(conn, settings)
     assert [d["device"] for d in g["defaults"]] == ["fw1", "fw2"]
     assert g["default"]["device"] == "fw1"
     rt = {r["name"]: r for r in g["routers"]}
-    assert rt["fw1"]["col"] == rt["fw2"]["col"] == 0      # disjoint spans share
+    assert rt["fw1"]["col"] == rt["fw2"]["col"] == 0      # a free lane between: they share
     assert rt["fw1"]["default"] and rt["fw2"]["default"]
     by = {r["key"]: r for r in g["rails"]}
     assert by["v1"]["wan"] and by["v103"]["wan"]             # both ways out draw
+    # side by side with no lane between, one box's name row would cover the
+    # other's end: a column each
+    conn.execute("DELETE FROM endpoints")
+    rt = {r["name"]: r for r in build_routed_graph(conn, settings)["routers"]}
+    assert (rt["fw1"]["col"], rt["fw2"]["col"]) == (0, 1)
+
+
+def test_uplink_counts_in_a_routers_span_but_not_its_networks(conn):
+    """#227: a router's box covers its uplink's lane, so that lane counts
+    when routers take columns; what the router routes doesn't change."""
+    _wan_site(conn, "100.64.12.250/20", "2001:db8:ff::1/64")
+    vlan(conn, 200, "lab"); subnet(conn, "198.18.200.0/24", vlan=200)
+    rtr = dev(conn, "rtr1", role="router")
+    iface(conn, rtr, "ge0", ip="198.18.200.1")
+    g = build_routed_graph(conn, _S())
+    assert [r["key"] for r in g["rails"]] == ["v1", "v20", "v103", "v200", "v299"]
+    rt = {r["name"]: r for r in g["routers"]}
+    assert rt["fw1"]["uplink"] == {"rail": "v299", "iface": "wan0",
+                                   "ips": ["100.64.12.250/20", "2001:db8:ff::1/64"]}
+    assert rt["fw1"]["rails"] == ["v1", "v20"] and "v299" not in rt["fw1"]["gateways"]
+    assert "v299" not in rt["fw1"]["load"]
+    # fw1's box passes v200 on its way to v299, so rtr1 can't share its column
+    assert (rt["rtr1"]["col"], rt["fw1"]["col"]) == (0, 1)
+    assert rt["rtr1"]["uplink"] is None
+
+
+@pytest.mark.parametrize("ip, ip6, ips", [
+    (None, None, ["100.64.0.1"]),                       # the next hop's family
+    (None, "fe80::2/64", ["100.64.0.1"]),               # link-local says nothing
+    ("100.64.12.250", "fe80::2%wan0/64", ["100.64.12.250"])])
+def test_uplink_addresses_fall_back_to_the_next_hop(conn, ip, ip6, ips):
+    _wan_site(conn, ip, ip6)
+    assert build_routed_graph(conn, _S())["routers"][0]["uplink"]["ips"] == ips
+
+
+def test_default_route_without_a_lane_gives_no_uplink(conn):
+    seed_site(conn)
+    _default_route(conn, "fw1", "wan0", "100.64.0.1")
+    assert build_routed_graph(conn, _S())["routers"][0]["uplink"] is None
 
 
 def test_stale_gateway_rows_are_not_in_the_routed_graph(conn):

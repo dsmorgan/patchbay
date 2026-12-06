@@ -1,6 +1,6 @@
 # ADR-0002 — The routed view: the logical network
 
-*Status: accepted (2026-08-31), amended (2026-09-17) · Issue: [#17](https://github.com/dsmorgan/patchbay/issues/17) · Follow-ups: [#50](https://github.com/dsmorgan/patchbay/issues/50)*
+*Status: accepted (2026-08-31), amended (2026-12-06) · Issue: [#17](https://github.com/dsmorgan/patchbay/issues/17) · Follow-ups: [#50](https://github.com/dsmorgan/patchbay/issues/50)*
 
 ![Design mock: the rails layout on a 15-network model](0002-routed-view-mock.png)
 
@@ -286,3 +286,17 @@ The decisions that replaced it, recorded here rather than rewritten above:
   snapshot, whose state lives in memory, neither reads nor writes it.
   The `axis` key (0.13.0's amendment) joins the table above by the same
   serialization rule: `v` for vertical rails, unset for lanes.
+
+## Amendment — 2026-12-06: the uplink joins its router (#227)
+
+- **A router's box covers its uplink's lane**, not only the lanes it
+  routes, with a dot where they meet that names the exit interface. Without
+  it, an uplink outside the routed span ended in empty space, and so did
+  the line to the cloud. The uplink is still not a network the router
+  routes: the builder carries it as the router's `uplink`, apart from
+  `rails`, so the count, the gateways, and the MCP answer don't include it.
+- **Columns go by that drawn span**, and two routers share one only with a
+  free lane between them: a box's name row reaches into the lane before
+  its first, so boxes on adjacent lanes overlapped.
+- **A cloud that stacks beside another** takes its line from the lane all
+  the same; the line turns toward the cloud past the routing tier.

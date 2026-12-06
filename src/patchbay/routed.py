@@ -309,6 +309,16 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
     wan_rail = default["rail"] if default else None
     wan_rails = {d["rail"] for d in defaults if d["rail"]}
 
+    # where a router's box meets its uplink's lane (#227): the box covers
+    # that lane too, so the lane, the box, and the line to the cloud
+    # connect. Apart from `rails`, the networks the router routes: the
+    # carrier's isn't one of them (#171).
+    for rt in routers:
+        d = next((d for d in defaults
+                  if d["device"] == rt["name"] and d["rail"]), None)
+        rt["uplink"] = d and {"rail": d["rail"], "iface": d["interface"],
+                              "ips": _exit_addresses(conn, d)}
+
     # load (#50): the router's per-network legs are the only edges on this
     # view with counters — its VLAN interfaces, when the firewall is a
     # polled device. Utilization is the busier direction over capacity (a
@@ -719,20 +729,23 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
         settings, "routed_order", ()) or ())
     pos = {k: i for i, k in enumerate(order)}
 
-    # the routing tier (#50): routers whose lane spans don't overlap share
-    # a column; overlapping ones — an HA pair, a core router behind the
-    # edge firewall — take successive columns toward the internet, and a
-    # router holding a default route stands last, beside its cloud. A lane
-    # runs to the furthest router that claims it, passing the nearer ones.
+    # the routing tier (#50): routers with a free lane between their spans
+    # share a column (a box's name row takes that lane's room); the rest —
+    # an HA pair, a core router behind the edge firewall — take successive
+    # columns toward the internet, and a router holding a default route
+    # stands last, beside its cloud. A span covers what the drawn box does:
+    # the lanes the router routes and its uplink's (#227). A lane runs to
+    # the furthest router on it, passing the nearer ones.
     default_devs = {d["device"] for d in defaults}
     columns: list[list[tuple[int, int]]] = []
     for rt in sorted(routers, key=lambda rt: (rt["name"] in default_devs, rt["name"])):
         rt["default"] = rt["name"] in default_devs
-        ps = [pos[k] for k in rt["rails"] if k in pos]
+        drawn = rt["rails"] + ([rt["uplink"]["rail"]] if rt["uplink"] else [])
+        ps = [pos[k] for k in drawn if k in pos]
         span = (min(ps), max(ps)) if ps else None
         c = len(columns) - 1 if rt["default"] and columns else 0
         while span and c < len(columns) and any(
-                not (span[1] < a or span[0] > b) for a, b in columns[c]):
+                not (span[1] + 1 < a or span[0] - 1 > b) for a, b in columns[c]):
             c += 1
         while len(columns) <= c:
             columns.append([])
@@ -805,6 +818,19 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
         "peak_ready": bool(peak_of),
         "wan_names": list(getattr(settings, "wan_names", ()) or ()),
     }
+
+
+def _exit_addresses(conn: sqlite3.Connection, default: dict) -> list[str]:
+    """The addresses on a default route's exit interface, for the protocol
+    view. A link-local one says nothing about the uplink's network. With
+    none recorded, the next hop shows which family the uplink carries."""
+    row = conn.execute(
+        "SELECT i.ip, i.ip6 FROM interfaces i JOIN devices d ON d.id = i.device_id "
+        "WHERE d.name = ? AND i.name = ?",
+        (default["device"], default["interface"] or "")).fetchone()
+    ips = [ip for ip in (row or ())
+           if ip and (a := _addr(ip)) is not None and not a.is_link_local]
+    return ips or ([default["gateway"]] if default["gateway"] else [])
 
 
 def drawn_names(graph: dict) -> set[str]:
