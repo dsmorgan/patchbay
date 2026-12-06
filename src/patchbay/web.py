@@ -18,13 +18,14 @@ from pathlib import Path
 from urllib.parse import quote
 
 import httpx
+from markupsafe import Markup, escape
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from fastapi.templating import Jinja2Templates
 
 from . import alert_view, alerting, db, expected_tunnels, known_cables, silences, transports
-from . import config_view, device_view, routed, settings_store, settings_view
+from . import config_view, device_view, routed, settings_store, settings_view, shortcuts
 from . import source_check, source_view, sources
 from .attention import (CATEGORIES, DEVICE_STALE_S, EVENT_WINDOW_S, STALE_MIN,
                         device_totals, drift_report,
@@ -171,6 +172,14 @@ BUILD = _build_version()
 templates.env.globals["BUILD"] = BUILD
 
 
+def settings_link(text: str, section: str) -> Markup:
+    """Text that sends someone to Settings, with that word as a link to the
+    section. The rest can quote the network, so it is escaped."""
+    return escape(text).replace("on Settings", Markup(
+        'on <a href="/settings#{}">Settings</a>').format(section))
+
+
+templates.env.filters["settings_link"] = settings_link
 templates.env.filters["speed"] = human_speed
 templates.env.filters["age"] = human_age
 templates.env.filters["gateway_state"] = gateway_state
@@ -507,12 +516,14 @@ def alerts(request: Request, category: str | None = None,
                    if tab == "history" else [])
         rules = alerting.rule_settings(conn) if tab == "rules" else []
         alert_snap = _alert_snapshot_view(settings) if tab == "rules" else None
+        links = shortcuts.for_page(conn, environment()) if tab == "active" else None
         for r in rules:   # "default (kuma, warn+)" rather than the stored "1:warn"
             r["route_label"] = transports.route_label(conn, r["route"])
         return templates.TemplateResponse(request, "alerts.html", {
             "rules": rules, "severities": alerting.SEVERITIES,
             "alert_snapshot": alert_snap,
             "items": shown, "total": len(items), "checked": checked,
+            "shortcuts": links.alerts(shown) if links else {},
             "attn_summary": _attention_summary(items),
             "category": category, "severity": severity, "tab": tab,
             "history": history, "history_cap": alert_view.ALERT_HISTORY_ROWS,
@@ -1464,8 +1475,10 @@ def routed_page(request: Request):
     try:
         db.init(conn)
         graph = routed.build_routed_graph(conn, settings)
+        links = shortcuts.for_page(conn, environment())
         return templates.TemplateResponse(request, "routed.html", {
             "graph_json": _script_safe_json(graph),
+            "shortcuts_json": _script_safe_json(links and links.routed(graph)),
             "ages": source_ages(conn, settings),
         })
     finally:
@@ -1479,8 +1492,10 @@ def topology(request: Request):
     try:
         db.init(conn)
         graph = build_topology_graph(conn, settings)
+        links = shortcuts.for_page(conn, environment())
         return templates.TemplateResponse(request, "topology.html", {
             "graph_json": topology_json(graph),
+            "shortcuts_json": _script_safe_json(links and links.topology(graph)),
             "peak_ready": graph["peak_ready"],
             "ages": source_ages(conn, settings),
         })
@@ -2087,8 +2102,13 @@ def ops(request: Request):
     finally:
         if conn is not None:
             conn.close()
+    sources_here = sources.editable(environment()) or "sources" in settings.configured
     return templates.TemplateResponse(request, "ops.html", {
-        "sources_here": sources.editable(environment()) or "sources" in settings.configured,
+        "sources_here": sources_here,
+        # where Settings has each row of the config table
+        "sections": {settings_view.title(n): settings_view.anchor(n)
+                     for n in (*settings_view.TABLES, *settings_view.SINGLES)}
+        | ({s.title: "sources" for s in sources.SOURCES.values()} if sources_here else {}),
         "sources": sorted(available(settings)), "ages": ages,
         "config": _effective_config(settings),
         # Settings lists the values that the first start couldn't import
@@ -3167,8 +3187,9 @@ def device(request: Request, name: str):
                 return RedirectResponse(f"/device/{quote(canonical, safe='')}"
                                         + (f"?{query}" if query else ""))
             raise HTTPException(404, f"unknown device: {name}")
+        links = shortcuts.for_page(conn, environment())
         return templates.TemplateResponse(request, "device.html", {
-            **page, "tunnel_labels": TUNNEL_TYPE_LABEL, "now": db.now(),
+            **page, "shortcuts": links and links.device(page), "tunnel_labels": TUNNEL_TYPE_LABEL, "now": db.now(),
         })
     finally:
         conn.close()

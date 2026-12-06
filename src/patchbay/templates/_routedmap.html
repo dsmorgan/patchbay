@@ -8,6 +8,14 @@
   #routedwrap { border: 1px solid var(--grid); border-radius: 10px;
                 background: var(--card); overflow: hidden; cursor: grab; }
   #routedwrap:active { cursor: grabbing; }
+  #rshort { position: absolute; top: 10px; right: 10px; max-width: min(290px, 70%);
+            max-height: calc(100% - 20px); overflow: auto; box-sizing: border-box;
+            background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+            padding: 0.5rem 0.8rem; font-size: 0.8rem; cursor: auto; overflow-wrap: anywhere; }
+  #rshort > * { display: block; }
+  #rshort[hidden] { display: none; }
+  #rshort summary { cursor: pointer; color: var(--accent); }
+  #rshort ul { list-style: none; margin: 0.2rem 0 0; padding: 0 0 0 0.9rem; }
   /* out of the flow: the frame (.mapwrap in _style.html) sizes the map */
   #routed { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
   .rlegend { display: flex; flex-wrap: wrap; align-items: center;
@@ -268,7 +276,8 @@
   <span class="item note">hover for subnets, gateway &amp; sources · click to focus, again or on the background to clear · double-click opens its page (⌘/Ctrl-click: new tab) · scroll zooms · drag pans</span>
 </div>
 
-<div id="routedwrap" class="mapwrap"><svg id="routed"></svg></div>
+<div id="routedwrap" class="mapwrap"><svg id="routed"></svg>
+{%- if shortcuts_json and not snapshot %}<div id="rshort" hidden></div>{% endif %}</div>
 
 <script>
 // the whole renderer lives in one function scope: the snapshot puts this
@@ -415,8 +424,43 @@ function applyFocus() {
   const on = rstate.focus ? focusSets[rstate.focus] : null;
   for (const [m, ks] of members)
     m.classList.toggle("dim", !!on && ![...ks].some(k => on.has(k)));
+  applyShortcuts();
 }
-
+{% if shortcuts_json and not snapshot %}
+// shortcuts to Settings (shortcuts.py) for the focused network or host, in a
+// corner of the map. Hovering calls applyFocus too: draw them only once.
+const SHORTCUTS = {{ shortcuts_json | safe }};
+const shortbox = document.getElementById("rshort");
+let shortFor = null;
+for (const type of ["pointerdown", "wheel", "click"])   // the map's own, behind it
+  shortbox.addEventListener(type, ev => ev.stopPropagation());
+function applyShortcuts() {
+  if (shortFor === rstate.focus) return;
+  shortFor = rstate.focus;
+  const own = (map, key) => SHORTCUTS && Object.hasOwn(map, key) ? map[key] : null;
+  const a = ({ href }, text) => {
+    const e = document.createElement("a");
+    e.href = href; e.textContent = text;
+    return e;
+  };
+  const make = (tag, ...kids) => {
+    const e = document.createElement(tag);
+    e.append(...kids);
+    return e;
+  };
+  const rail = rails[pos[shortFor]], kids = [];
+  const one = rail ? own(SHORTCUTS?.networks, rail.key) : own(SHORTCUTS?.hosts, shortFor);
+  if (one) kids.push(a(one, one.text));
+  const names = rail ? [...new Set(rail.host_names)].filter(n => own(SHORTCUTS?.hosts, n)) : [];
+  if (names.length) kids.push(make("details",
+    make("summary", names.length > 1 ? `${names.length} hosts that aren't devices` : "1 host that isn't a device"),
+    make("ul", ...names.map(n => make("li", n + " ", a(SHORTCUTS.hosts[n], SHORTCUTS.hosts[n].text))))));
+  shortbox.hidden = !kids.length;
+  shortbox.replaceChildren(make("b", rail ? rail.name || rail.key : shortFor ?? ""), ...kids);
+}
+{% else %}
+const applyShortcuts = () => {};
+{% endif %}
 // a ×N group's tooltip names what it stands for, capped so a 50-client
 // wifi group doesn't become a screen-length tooltip
 function nameList(names) {
