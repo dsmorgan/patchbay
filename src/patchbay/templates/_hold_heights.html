@@ -3,8 +3,11 @@
 // heights differ, and the map takes what they leave: without this, switching
 // views would move and resize the map (#231). Draws every view's controls
 // with show(view), gives each element the height of its tallest view, and
-// ends on the current view.
+// ends on the current view. A page that scrolls only because of the held
+// heights stops scrolling while they're off, and the browser drops its scroll
+// position, so that is put back: the map must not move under the pointer.
 function holdHeights(els, views, current, show) {
+  const x = window.scrollX, y = window.scrollY;
   els.forEach(e => e.style.minHeight = "");
   const tall = els.map(() => 0);
   views.forEach(v => {
@@ -13,4 +16,5 @@ function holdHeights(els, views, current, show) {
   });
   show(current);
   els.forEach((e, i) => e.style.minHeight = tall[i] + "px");
+  if (window.scrollX !== x || window.scrollY !== y) window.scrollTo(x, y);
 }

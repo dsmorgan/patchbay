@@ -29,6 +29,7 @@ globalThis.document = {
   querySelectorAll: () => [],
 };
 globalThis.location = { search: process.argv[2] || "?view=routes", pathname: "/routed" };
+globalThis.window = { scrollX: 0, scrollY: 0 };
 globalThis.ResizeObserver = class { observe() {} };
 globalThis.history = { replaceState() {} };
 Object.defineProperty(globalThis, "localStorage",
