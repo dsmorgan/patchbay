@@ -6,8 +6,12 @@ to that.
   must be a GET to a path on that collector's list, except UniFi's session
   login, the one POST a source needs before it answers a read. OPNsense's
   `search*` endpoints also accept POST, but patchbay sends them GET.
-- A source scan finds every call of a write verb anywhere in the package,
-  so a request on a branch the fakes don't reach can't slip past either.
+- Each also polls a fake that refuses every request (403, then 404), so
+  the error branches send under the same recorder.
+- A source scan finds every call of a write verb in the package, every
+  import of a raw network or process module, and any `getattr` with a
+  computed name, so a request on a branch the fakes don't reach can't slip
+  past either. Each one found must be on a list with its reason.
 - The vSphere collector talks SOAP through pyVmomi, not httpx: its calls of
   vCenter methods must stay on a list of reads.
 
@@ -21,6 +25,7 @@ import ast
 import re
 from collections import Counter
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
@@ -100,7 +105,8 @@ def _answer(name: str, request: httpx.Request) -> httpx.Response:
                 {"port_id": 7, "ifName": "eth0", "poll_time": 1000}]})
         if "/ports/" in path:
             return httpx.Response(200, json={"port": [{}]})
-        return httpx.Response(200, json={})
+        listing = {"links": "links", "vlans": "vlans", "fdb": "ports_fdb"}
+        return httpx.Response(200, json={listing[path.rsplit("/", 1)[1]]: []})
     if name == "phpipam":
         data = ([{"id": "3", "subnet": "192.0.2.0", "mask": "24"}]
                 if path.endswith("/app/subnets/") else [])
@@ -126,14 +132,17 @@ DEEPEST = {
 }
 
 
-@pytest.mark.parametrize("name", sorted(PATHS))
-def test_collectors_send_only_reads(conn, clean_env, monkeypatch, name):
+def _poll(name, conn, clean_env, monkeypatch, status=200) -> list[httpx.Request]:
+    """Every request one collection sends. With a status other than 200,
+    every request gets that answer; the collector may raise on it."""
     from patchbay.collectors import all_collectors
 
     seen: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(request)
+        if status != 200:
+            return httpx.Response(status, json={})
         return _answer(name, request)
 
     real = httpx.Client
@@ -151,17 +160,42 @@ def test_collectors_send_only_reads(conn, clean_env, monkeypatch, name):
     conn.execute("INSERT INTO links (a_device, a_interface, b_device, "
                  "b_interface, source, last_seen) "
                  "VALUES ('sw1', 'eth0', 'sw2', 'eth1', 'lldp', 0)")
-    all_collectors()[name].collect(load_settings(), conn)
+    try:
+        all_collectors()[name].collect(load_settings(), conn)
+    except Exception:
+        if status == 200:
+            raise
+    return seen
 
-    sent = [f"{r.method} {r.url.path}?{r.url.query.decode()}" for r in seen]
-    assert DEEPEST[name] in sent, sent
+
+def _assert_reads(name, seen) -> None:
+    host = urlsplit(next(v for k, v in ENV[name].items()
+                         if k.endswith(("_HOST", "_URL")))).netloc
     for r in seen:
         method, path = r.method, r.url.path
+        assert r.url.netloc.decode() == host, f"{name} sent to {r.url}"
         assert method == "GET" or (name, method, path) in NOT_GET, (
             f"{name} sent {method} {path}: patchbay is read-only")
         assert re.fullmatch(PATHS[name], path), (
             f"{name} requested {path}, which isn't on its list in "
             f"tests/test_read_only.py: confirm it is a read, then add it")
+
+
+@pytest.mark.parametrize("name", sorted(PATHS))
+def test_collectors_send_only_reads(conn, clean_env, monkeypatch, name):
+    seen = _poll(name, conn, clean_env, monkeypatch)
+    sent = [f"{r.method} {r.url.path}?{r.url.query.decode()}" for r in seen]
+    assert DEEPEST[name] in sent, sent
+    _assert_reads(name, seen)
+
+
+@pytest.mark.parametrize("status", [403, 404])
+@pytest.mark.parametrize("name", sorted(PATHS))
+def test_collectors_send_only_reads_when_refused(conn, clean_env, monkeypatch,
+                                                 name, status):
+    seen = _poll(name, conn, clean_env, monkeypatch, status)
+    assert seen
+    _assert_reads(name, seen)
 
 
 # --- what the source could send ---------------------------------------------
@@ -185,14 +219,17 @@ def test_no_code_path_sends_a_write():
     the list, so a request to a device that the fakes above never reach
     still fails here."""
     found: Counter = Counter()
-    for f in sorted(SRC.rglob("*.py")):
-        rel = f.relative_to(SRC).as_posix()
-        for node in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
+    for rel, tree in _sources():
+        routes = {id(d) for n in ast.walk(tree)
+                  if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                  for d in n.decorator_list}
+        for node in ast.walk(tree):
             if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                     and node.func.attr in WRITE_VERBS):
                 continue
             owner = node.func.value
-            if isinstance(owner, ast.Name) and owner.id in ("app", "router"):
+            if (id(node) in routes and isinstance(owner, ast.Name)
+                    and owner.id in ("app", "router")):
                 continue
             found[(rel, ast.unparse(node.func))] += 1
     assert found == ALLOWED_WRITE_CALLS, (
@@ -200,6 +237,53 @@ def test_no_code_path_sends_a_write():
         "device breaks the read-only rule; one that goes elsewhere (an alert "
         "endpoint, the identity provider) belongs in ALLOWED_WRITE_CALLS "
         "with its reason")
+
+
+# modules that open a connection or run a program without going through
+# httpx, and each place that imports one
+RAW_MODULES = {"socket", "subprocess", "urllib.request", "http.client",
+               "requests", "aiohttp", "paramiko", "pysnmp", "asyncssh",
+               "netmiko", "telnetlib", "ftplib", "smtplib", "pexpect"}
+ALLOWED_RAW_IMPORTS = {
+    ("cli.py", "socket"),                 # poller --wait: a TCP connect, no data sent
+    ("cli.py", "subprocess"),             # poller: runs `patchbay poll`
+    ("web.py", "subprocess"),             # git rev-parse for the build label
+    ("collectors/vsphere.py", "socket"),  # the default timeout for pyVmomi
+}
+
+
+def _sources():
+    for f in sorted(SRC.rglob("*.py")):
+        yield f.relative_to(SRC).as_posix(), ast.parse(f.read_text(encoding="utf-8"))
+
+
+def test_no_new_raw_network_or_process_access():
+    """A request sent another way than httpx, or a program run, escapes the
+    scans above: each module that can do that is on a list by importer."""
+    found = set()
+    for rel, tree in _sources():
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                names = [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                names = [node.module] + [f"{node.module}.{a.name}" for a in node.names]
+            else:
+                continue
+            for n in names:
+                if n in RAW_MODULES or n.split(".")[0] in RAW_MODULES:
+                    found.add((rel, n if n in RAW_MODULES else n.split(".")[0]))
+    assert found == ALLOWED_RAW_IMPORTS
+
+
+def test_no_computed_attribute_names():
+    """`getattr(client, "po" + "st")` would hide a write from the scan."""
+    computed = [f"{rel}:{n.lineno}" for rel, tree in _sources() for n in ast.walk(tree)
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+                and n.func.id in ("getattr", "__import__")
+                and not (len(n.args) >= 2 and isinstance(n.args[1], ast.Constant)
+                         or n.func.id == "__import__" and n.args
+                         and isinstance(n.args[0], ast.Constant))]
+    assert computed == []
 
 
 # pyVmomi methods are CamelCase: every one the vSphere collector calls reads
