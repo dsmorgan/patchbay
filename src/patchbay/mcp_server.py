@@ -406,15 +406,19 @@ class Port(BaseModel):
     kind: str = Field(description="physical, kernel (a hypervisor vmk port: "
                       "no cable ends on one), lag, vlan, or virtual")
     oper_status: str | None = Field(description="up, down, lowerLayerDown, ... "
-                                    "as the device reports it")
+                                    "as the device last reported it: while "
+                                    "the device is down or stale, as of its "
+                                    "last_seen")
     admin_status: str | None
     speed_bps: int | None = Field(description="Negotiated speed in bit/s")
     speed: str = Field(description="The speed as the page shows it, such as 1G")
     capacity_bps: int | None = Field(
         description="The service capacity declared for the port, if any: "
                     "utilization divides by it instead of the port speed")
-    in_bps: int | None = Field(description="Current inbound rate, bit/s")
-    out_bps: int | None = Field(description="Current outbound rate, bit/s")
+    in_bps: int | None = Field(description="Current inbound rate, bit/s; "
+                               "null while the device is down or stale")
+    out_bps: int | None = Field(description="Current outbound rate, bit/s; "
+                                "null while the device is down or stale")
     mac: str | None
     ip: str | None
     ip6: str | None
@@ -480,8 +484,9 @@ class DeviceInfo(BaseModel):
     model: str | None
     os: str | None
     serial: str | None
-    temperature_c: float | None = Field(description="Only while up: the stored "
-                                        "reading is the last good one")
+    temperature_c: float | None = Field(description="Only while up and not "
+                                        "stale: the stored reading is the "
+                                        "last good one")
     cpus: int | None
     mem_bytes: int | None
     source: str = Field(description="The collector that owns the record")
@@ -586,17 +591,19 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
     d = page["d"]
     dev_name = d["name"]
     out["alias_of"] = dev_name if dev_name != name else None
-    up = d["status"] == "up"
+    # a down or stale device's rates and temperature are its last good
+    # readings, not current ones: the page shows neither as live
+    live = page["live"]
     out["found"] = True
     out["device"] = DeviceInfo(
         name=dev_name, role=d["role"], status=d["status"],
         last_seen=iso_utc(d["last_seen"]),
         last_seen_age_minutes=(None if d["last_seen"] is None
                                else round((db.now() - d["last_seen"]) / 60, 1)),
-        stale=(d["last_seen"] or 0) < db.now() - attention.DEVICE_STALE_S,
+        stale=page["stale"],
         **_mgmt(d["mgmt_ip"]), parent=d["parent"], vendor=d["vendor"],
         model=d["model"], os=d["os"], serial=_col(d, "serial"),
-        temperature_c=_col(d, "temperature") if up else None,
+        temperature_c=_col(d, "temperature") if live else None,
         cpus=_col(d, "cpus"), mem_bytes=_col(d, "mem_bytes"), source=d["source"])
     out["hidden_ports"] = page["hidden"]
 
@@ -617,7 +624,8 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
             oper_status=p["oper_status"], admin_status=p["admin_status"],
             speed_bps=p["speed_bps"], speed=attention.human_speed(p["speed_bps"]),
             capacity_bps=cap or None,
-            in_bps=_col(p, "in_bps"), out_bps=_col(p, "out_bps"),
+            in_bps=_col(p, "in_bps") if live else None,
+            out_bps=_col(p, "out_bps") if live else None,
             mac=p["mac"], ip=_col(p, "ip"), ip6=_col(p, "ip6"),
             description=p["description"],
             vlans=None if vp is None else PortVlans(

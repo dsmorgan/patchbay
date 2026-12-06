@@ -664,6 +664,32 @@ def test_device_reads_a_name_the_way_find_does(mcp_client, demo_db, query):
     assert r.status_code == 307 and r.headers["location"] == "/device/fw1"
 
 
+@pytest.mark.parametrize("status, age_h", [("down", 72), ("up", 3)])
+def test_device_gives_no_current_rate_for_a_down_or_stale_device(
+        mcp_client, demo_db, status, age_h):
+    """#203: a device down for days, or one no source has refreshed for
+    hours, answers its ports' last readings as history, not as now."""
+    _seed(demo_db, ("UPDATE devices SET temperature = 41 WHERE name = 'core1'", ()))
+    live = _call(mcp_client, "device", {"name": "core1"})
+    assert any(p["in_bps"] for p in live["ports"])
+    assert live["device"]["temperature_c"] == 41
+    assert "41 °C" in mcp_client.get("/device/core1").text
+    seen = db.now() - age_h * 3600
+    _seed(demo_db,
+          ("UPDATE devices SET status = ?, last_seen = ? WHERE name = 'core1'",
+           (status, seen)),
+          ("UPDATE interfaces SET last_seen = ? WHERE device_id = "
+           "(SELECT id FROM devices WHERE name = 'core1')", (seen,)))
+    out = _call(mcp_client, "device", {"name": "core1"})
+    assert out["device"]["status"] == status and out["device"]["stale"]
+    assert out["device"]["temperature_c"] is None
+    assert all(p["in_bps"] is None and p["out_bps"] is None for p in out["ports"])
+    # the stored oper status stays: identity and the last reading, dated
+    assert [p["oper_status"] for p in out["ports"]] == [
+        p["oper_status"] for p in live["ports"]]
+    assert "41 °C" not in mcp_client.get("/device/core1").text
+
+
 def test_device_folds_case_only_onto_one_device(clean_env, demo_db):
     from patchbay import device_view
     _seed(demo_db, ("INSERT INTO devices (name, role, source) VALUES (?, ?, ?)",
