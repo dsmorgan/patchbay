@@ -157,9 +157,9 @@ def test_a_bridges_own_leased_address_stays_observed(
     assert report["in_sync"] == 4
 
 
-def _see(conn, clock, kind, mac, ip, *, source="test", at=None):
+def _see(conn, clock, kind, mac, ip, *, source="test", at=None, hostname=None):
     t, clock.t = clock.t, (clock.t if at is None else at)
-    db.save_sightings(conn, source=source, kind=kind, rows=[(mac, ip)])
+    db.save_sightings(conn, source=source, kind=kind, rows=[(mac, ip, hostname)])
     clock.t = t
 
 
@@ -347,7 +347,8 @@ def test_pfsense_records_its_static_mappings(conn, clean_env, monkeypatch, clock
                 data, code = {"pfsense_version": "2.8.0"}, 200
             elif url.endswith("services/dhcp_servers"):
                 data, code = [{"interface": "opt1", "staticmap": [
-                    {"mac": "02:D3:00:00:99:10", "ipaddr": "192.0.2.40"}]}], 200
+                    {"mac": "02:D3:00:00:99:10", "ipaddr": "192.0.2.40",
+                     "hostname": "nas-1"}]}], 200
 
             class R:
                 status_code = code
@@ -360,5 +361,48 @@ def test_pfsense_records_its_static_mappings(conn, clean_env, monkeypatch, clock
     monkeypatch.setattr(httpx, "Client", C)
     PfsenseCollector().collect(load_settings(), conn)
     assert [tuple(r) for r in conn.execute(
-        "SELECT mac, ip, kind, source FROM address_sightings")] == [
-        ("02:d3:00:00:99:10", "192.0.2.40", "static", "pfsense")]
+        "SELECT mac, ip, kind, source, hostname FROM address_sightings")] == [
+        ("02:d3:00:00:99:10", "192.0.2.40", "static", "pfsense", "nas-1")]
+
+
+# --- the hostname a sighting records (#205) ----------------------------------
+
+MAC = "02:00:5e:98:20:01"
+IP = "192.0.2.120"
+
+
+
+
+
+
+def test_a_sighting_keeps_the_latest_reported_hostname(conn, clock):
+    """Each poll's word replaces the last: a device that renames itself,
+    or stops sending a name, updates its sighting."""
+    _see(conn, clock, "lease", MAC, IP, hostname="first")
+    _see(conn, clock, "lease", MAC, IP, hostname="second")
+    assert conn.execute("SELECT hostname FROM address_sightings").fetchone()[0] == "second"
+    _see(conn, clock, "lease", MAC, IP)
+    assert conn.execute("SELECT hostname FROM address_sightings").fetchone()[0] is None
+
+
+def test_an_upgraded_database_gains_the_sightings_hostname(tmp_path, clock):
+    """A database created by #198's schema has no hostname column: init
+    adds it, keeps the rows, and the next poll fills it."""
+    import sqlite3
+    c = sqlite3.connect(tmp_path / "old.db")
+    db.init(c)
+    c.executescript(
+        "DROP TABLE address_sightings;"
+        "CREATE TABLE address_sightings (mac TEXT NOT NULL, ip TEXT NOT NULL, "
+        "kind TEXT NOT NULL, source TEXT NOT NULL, last_seen REAL NOT NULL, "
+        "PRIMARY KEY (mac, ip, kind, source));")
+    c.execute("INSERT INTO address_sightings VALUES (?, ?, 'lease', 'fw', ?)",
+              (MAC, IP, clock.t))
+    c.commit()
+    db.init(c)
+    assert [tuple(r) for r in c.execute(
+        "SELECT mac, ip, kind, hostname FROM address_sightings")] == [
+        (MAC, IP, "lease", None)]
+    db.save_sightings(c, source="fw", kind="lease", rows=[(MAC, IP, "nas-1")])
+    assert c.execute("SELECT hostname FROM address_sightings").fetchone()[0] == "nas-1"
+    c.close()

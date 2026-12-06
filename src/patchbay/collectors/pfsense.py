@@ -347,7 +347,7 @@ class PfsenseCollector:
                         ip=sm.get("ipaddr") or None,
                         hostname=sm.get("hostname") or None,
                     )
-                    statics.append((mac, sm.get("ipaddr")))
+                    statics.append((mac, sm.get("ipaddr"), sm.get("hostname")))
                     n_endpoints += 1
         db.save_sightings(conn, source=NAME, kind="static", rows=statics)
 
