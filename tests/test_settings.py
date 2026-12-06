@@ -193,7 +193,7 @@ def test_deleting_everything_is_not_a_first_start(path, client, clean_env):
 
 @pytest.mark.parametrize("bad", ["config_keep = 5\ncabels = 1\n", "cables = [", ""])
 def test_a_malformed_file_seeds_nothing_until_it_is_fixed(path, client, clean_env, source, bad,
-                                                          capsys):
+                                                          monkeypatch, capsys):
     put_link(path)
     clean_env.setenv("PATCHBAY_LINKS", "sw1:1=x")
     f = settings_toml(path, bad)
@@ -207,6 +207,10 @@ def test_a_malformed_file_seeds_nothing_until_it_is_fixed(path, client, clean_en
     # no poll: it would delete the cables that only the file declares
     assert cli.main(["poll"]) == 1 and client.post("/ops/poll").status_code == 200
     assert not source.seen and declared(path)
+    assert "Export unavailable" in client.get("/ops").text      # it would be incomplete
+    with monkeypatch.context() as m:        # nor when a lock kept ensure from the file
+        m.setattr(store, "ensure", raises(sqlite3.OperationalError("database is locked")))
+        assert cli.main(["poll"]) == 1 and not source.seen
     assert any(str(f) in w for w in s.parse_warnings)
     r = client.post("/ops/config", json={"var": "PATCHBAY_CONFIG_KEEP", "value": "9"})
     assert r.status_code == 409 and str(f) in r.json()["detail"]
@@ -498,6 +502,12 @@ def source(monkeypatch):
     return src
 
 
+def raises(error):
+    def fail(*a, **k):
+        raise error
+    return fail
+
+
 def put_link(path):
     """A cable on the map from before the upgrade."""
     with pdb.connect(path) as c:
@@ -632,6 +642,8 @@ def test_a_damaged_history_row_doesnt_close_ops(path, client):
         for bad in ("{", "7", '{"from": 1}'):
             c.execute("INSERT INTO settings_history (ts, who, setting, new) "
                       "VALUES (1, 'x', 'cables', ?), (1, 'x', '*', ?)", (bad, bad))
+        c.execute("INSERT INTO settings_history (ts, who, setting) "
+                  "VALUES ('then', 'x', 'cables'), (1e300, 'x', 'cables')")
     r = client.get("/ops")
     assert r.status_code == 200 and "can&#39;t read this change" in r.text
 
@@ -778,6 +790,31 @@ def test_editing_one_entry_never_mangles_one_the_field_cant_spell(path, client):
         assert setting not in stored(path).doc
 
 
+def test_a_new_panel_never_joins_the_one_before_it(path, client):
+    save(client, "PANELS", r"Basement:12=\[(\d+)\] ,Rack:8=r(\d+)")
+    doc = stored(path).doc
+    assert doc["patch_panels"][0]["pattern"] == r"\[(\d+)\] "      # a space can be meant
+    r = save(client, "PANELS", r"Basement:12=\[(\d+)\] ,Rack:8=r(\d+),Attic, north:16=a(\d+)")
+    assert r.status_code == 400 and "'Attic'" in r.json()["detail"] and stored(path).doc == doc
+    assert save(client, "PANELS", r"Basement:24=\[(\d+)\] ,Rack:8=r(\d+)").status_code == 200
+    assert [p["size"] for p in stored(path).doc["patch_panels"]] == [24, 8]
+
+
+def test_huge_values_keep_everything_and_break_nothing(path, client, clean_env):
+    """v0.29.0 took 9999999999 for "keep them all"; the default would prune."""
+    clean_env.setenv("PATCHBAY_CONFIG_KEEP", "9999999999")
+    clean_env.setenv("PATCHBAY_ALERT_SNAPSHOT_KEEP", "9" * 30)
+    clean_env.setenv("PATCHBAY_CAPACITY", "sw1:1=10000000000M,sw1:2=2.5000000000G")
+    start(path)
+    s = load_settings()
+    assert s.config_keep == s.alert_snapshot_keep == 10**9 and len(s.capacities) == 2
+    assert not stored(path).skipped
+    assert save(client, "CAPACITY", "sw1:1=" + "9" * 400 + "G").status_code == 400
+    for text in ("config_keep = " + "9" * 5000, "aliases = " + "[" * 100_000):
+        with pytest.raises(store.BadSettings):
+            store.from_toml(text)
+
+
 def test_a_malformed_entry_refuses_the_whole_save(path, client):
     save(client, "LINKS", "sw1:1=a,sw1:2=b")
     before = stored(path)
@@ -916,6 +953,15 @@ def test_import_command_applies_the_whole_file(path, capsys):
     f.unlink()
     assert cli.main(["settings", "import"]) == 1                  # a missing file isn't empty
     assert stored(path).doc["config_keep"] == 8
+
+
+def test_importing_the_whole_file_settles_what_the_upgrade_left_out(path, clean_env):
+    clean_env.setenv("PATCHBAY_LINKS", "sw1:1=x,nope")
+    start(path)
+    assert stored(path).skipped
+    settings_toml(path, '[[cables]]\nfrom = "sw1:1"\nto = "x"\n')
+    assert cli.main(["settings", "import"]) == 0
+    assert not stored(path).skipped
 
 
 def test_import_names_the_file_or_database_at_fault(path, tmp_path, capsys):

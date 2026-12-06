@@ -72,17 +72,18 @@ def current_settings(conn: sqlite3.Connection, report: Report) -> Settings:
     first poll on a database seeds its settings (ADR-0005). A settings file
     that can't be used is no more an empty one than the database is: what it
     declares would be deleted, so run_cycle refuses these settings."""
-    usable = True
     try:
         settings_store.ensure(conn, environment())
     except settings_store.BadSettings:
-        usable = False      # load_settings warns about the file below
+        pass        # load_settings warns about the file below
     except (sqlite3.Error, settings_store.DeclarationReadError) as e:
         report.say(f"[warn] settings: {e}", err=True)
     settings = load_settings()
     for w in settings.parse_warnings:
         report.say(f"[warn] {w}", err=True)
-    return settings if usable else dataclasses.replace(settings, declarations_readable=False)
+    if any(w.endswith(settings_store.BLOCKED) for w in settings.parse_warnings):
+        return dataclasses.replace(settings, declarations_readable=False)
+    return settings
 
 
 def _rollback(conn: sqlite3.Connection) -> None:

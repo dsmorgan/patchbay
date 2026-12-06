@@ -162,12 +162,13 @@ positions); the MCP tools and `/healthz` open the database read-only.
   a missing or wrong token. The cookie never opens `/mcp` and the token opens
   nothing else. `/healthz` needs no sign-in and says only ok or stale.
 - **The database owns the settings** (`settings_store.py`, ADR-0005): every
-  variable in `DECLARATION_VARS` counts only on the first start, which `ensure`
-  runs once under the write lock. Every later write goes through `change`,
-  which records history. Settings, or a first start's settings file, that can't be read are never empty: no
-  poll, seeding, or import runs on them. Read-only callers (`/healthz`, the MCP
-  server) use `effective`, never `ensure`. patchbay never writes the env file,
-  and sources and sign-in stay in it.
+  variable in `DECLARATION_VARS` counts only on the first start, which
+  `ensure` runs once under the write lock. Every later write goes through
+  `change`, which records history. Settings, or a first start's settings file,
+  that can't be read are never empty: no poll, seeding, or import runs on
+  them. Read-only callers (`/healthz`, the MCP server) use `effective`, never
+  `ensure`. patchbay never writes the env file, and sources and sign-in stay
+  in it.
 - **The MCP server answers from the pages' builders** (`mcp_server.py`,
   ADR-0004): one tool set, served over Streamable HTTP at `/mcp` and over
   stdio by `patchbay mcp`. Each tool calls the function its page uses —
