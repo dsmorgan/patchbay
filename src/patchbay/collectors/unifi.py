@@ -347,7 +347,7 @@ class UnifiCollector:
 
         db.save_raw(conn, source=NAME, endpoint="stat/sta", payload=clients)
         fdb_rows: list[tuple[str, str, str]] = []
-        sightings: list[tuple[str, str | None]] = []
+        sightings: list[tuple[str, str | None, str | None]] = []
         for c in clients:
             mac = (c.get("mac") or "").lower()
             if not mac:
@@ -362,7 +362,10 @@ class UnifiCollector:
                 vlan=c.get("vlan"),
             )
             n_clients += 1
-            sightings.append((mac, c.get("ip")))
+            # `name` is the operator's alias in the controller, a fine
+            # display name but not what the device calls itself; drift
+            # compares the DHCP `hostname` the controller snooped (#205)
+            sightings.append((mac, c.get("ip"), c.get("hostname")))
             # wired clients carry sw_mac + sw_port — write into fdb so
             # normalize's fdb-uplink inference can place them on switch ports
             if c.get("is_wired"):

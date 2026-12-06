@@ -508,13 +508,15 @@ class OpnsenseCollector:
                     db.upsert_endpoint(conn, mac=mac, source=NAME,
                                        ip=l.get("address"), hostname=(l.get("hostname") or None))
             # the listing mixes static mappings (a reservation, held or
-            # not) with dynamic leases; only an active lease is a claim
+            # not) with dynamic leases; only an active lease is a claim.
+            # Each carries the DHCP hostname drift compares (#205); the
+            # ARP table's names are reverse DNS, so its sightings don't.
             db.save_sightings(conn, source=NAME, kind="static", rows=[
-                (l.get("mac"), l.get("address")) for l in all_rows
-                if l.get("type") == "static"])
+                (l.get("mac"), l.get("address"), l.get("hostname"))
+                for l in all_rows if l.get("type") == "static"])
             db.save_sightings(conn, source=NAME, kind="lease", rows=[
-                (l.get("mac"), l.get("address")) for l in all_rows
-                if l.get("type") != "static"
+                (l.get("mac"), l.get("address"), l.get("hostname"))
+                for l in all_rows if l.get("type") != "static"
                 and (l.get("state") or "active") == "active"])
 
         # firewall config history (#23): the raw XML is redacted and
