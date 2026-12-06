@@ -284,3 +284,81 @@ def test_an_upgraded_database_gains_the_sightings_table(tmp_path):
     db.init(c)
     assert c.execute("SELECT COUNT(*) FROM address_sightings").fetchone()[0] == 0
     c.close()
+
+
+def test_opnsense_records_a_static_mapping_as_static_and_skips_ended_leases(
+        conn, clean_env, monkeypatch, clock):
+    """OPNsense's lease listing mixes static mappings with dynamic leases:
+    a reservation ranks as `static`, below a lease, and a lease that is no
+    longer active is no claim at all."""
+    leases = [
+        {"mac": "02:00:5e:98:06:01", "address": "192.0.2.100", "type": "static"},
+        {"mac": "02:00:5e:98:06:02", "address": "192.0.2.101",
+         "type": "dynamic", "state": "active"},
+        {"mac": "02:00:5e:98:06:03", "address": "192.0.2.102",
+         "type": "dynamic", "state": "expired"},
+        {"mac": "02:00:5e:98:06:04", "address": "192.0.2.103"},
+    ]
+    _poll(conn, clean_env, monkeypatch, clock, arp=[], leases=leases, clients=[])
+    assert {(r["mac"][-2:], r["kind"]) for r in conn.execute(
+        "SELECT mac, kind FROM address_sightings")} == {
+        ("01", "static"), ("02", "lease"), ("04", "lease")}
+
+
+def test_a_lease_outranks_a_static_mapping_which_outranks_arp(conn, clock):
+    ip = "192.0.2.110"
+    conn.execute("INSERT INTO ipam_addresses (ip, mac, state) "
+                 "VALUES (?, '02:00:5e:98:07:01', 'used')", (ip,))
+    t = clock.t
+    _see(conn, clock, "lease", "02:00:5e:98:07:01", ip, at=t)
+    _see(conn, clock, "static", "02:00:5e:98:07:02", ip, at=t + 30)
+    _see(conn, clock, "arp", "02:00:5e:98:07:03", ip, at=t + 60)
+    assert drift_report(conn, SETTINGS)["conflicts"] == []
+    conn.execute("DELETE FROM address_sightings WHERE kind = 'lease'")
+    assert [c["live"] for c in drift_report(conn, SETTINGS)["conflicts"]
+            if c["kind"] == "mac"] == ["02:00:5e:98:07:02"]
+
+
+def test_an_unanswered_or_empty_listing_prunes_nothing(
+        conn, clean_env, monkeypatch, clock):
+    """A lease listing that 404s or comes back empty, and a controller
+    client with no address, leave the earlier sightings alone."""
+    _poll(conn, clean_env, monkeypatch, clock, **_bridge_poll("192.0.2.36"))
+    before = conn.execute("SELECT COUNT(*) FROM address_sightings").fetchone()[0]
+    clock.t += 300
+    _poll(conn, clean_env, monkeypatch, clock, arp=[], leases=[],
+          clients=[{"mac": BRIDGE, "hostname": "bridge"}])
+    assert conn.execute(
+        "SELECT COUNT(*) FROM address_sightings").fetchone()[0] == before
+
+
+def test_pfsense_records_its_static_mappings(conn, clean_env, monkeypatch, clock):
+    from patchbay.collectors.pfsense import PfsenseCollector
+    from patchbay.config import load_settings
+
+    class C:
+        def __init__(self, *a, **k): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+        def get(self, url, **kw):
+            data, code = None, 404
+            if url.endswith("status/system"):
+                data, code = {"pfsense_version": "2.8.0"}, 200
+            elif url.endswith("services/dhcp_servers"):
+                data, code = [{"interface": "opt1", "staticmap": [
+                    {"mac": "02:D3:00:00:99:10", "ipaddr": "192.0.2.40"}]}], 200
+
+            class R:
+                status_code = code
+                def raise_for_status(self_): assert code < 400
+                def json(self_): return {"code": code, "data": data}
+            return R()
+
+    clean_env.setenv("PFSENSE_HOST", "https://fw2.example.net")
+    clean_env.setenv("PFSENSE_API_KEY", "k")
+    monkeypatch.setattr(httpx, "Client", C)
+    PfsenseCollector().collect(load_settings(), conn)
+    assert [tuple(r) for r in conn.execute(
+        "SELECT mac, ip, kind, source FROM address_sightings")] == [
+        ("02:d3:00:00:99:10", "192.0.2.40", "static", "pfsense")]
