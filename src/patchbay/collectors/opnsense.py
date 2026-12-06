@@ -507,8 +507,15 @@ class OpnsenseCollector:
                 if mac:
                     db.upsert_endpoint(conn, mac=mac, source=NAME,
                                        ip=l.get("address"), hostname=(l.get("hostname") or None))
-            db.save_sightings(conn, source=NAME, kind="lease",
-                              rows=[(l.get("mac"), l.get("address")) for l in all_rows])
+            # the listing mixes static mappings (a reservation, held or
+            # not) with dynamic leases; only an active lease is a claim
+            db.save_sightings(conn, source=NAME, kind="static", rows=[
+                (l.get("mac"), l.get("address")) for l in all_rows
+                if l.get("type") == "static"])
+            db.save_sightings(conn, source=NAME, kind="lease", rows=[
+                (l.get("mac"), l.get("address")) for l in all_rows
+                if l.get("type") != "static"
+                and (l.get("state") or "active") == "active"])
 
         # firewall config history (#23): the raw XML is redacted and
         # noise-stripped by save_config_revision before storage; the raw
