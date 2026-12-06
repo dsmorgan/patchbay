@@ -434,7 +434,7 @@ SIGHTING_CURRENT_S = STALE_MIN * 60
 
 def address_holders(conn: sqlite3.Connection) -> dict[str, dict]:
     """Who holds each observed address, as drift judges it: ip -> {mac,
-    hostname, last_seen, device, interface, source}.
+    hostname, reported_hostname, last_seen, device, interface, source}.
 
     The candidates for an address are its address_sightings plus every
     endpoint row at it (rows a source wrote without sightings: another
@@ -446,31 +446,42 @@ def address_holders(conn: sqlite3.Connection) -> dict[str, dict]:
     that ARP or the wireless controller places at the addresses behind it
     loses each to that address's lease, and still holds the address of
     its own lease. The hostname and placement are the MAC's endpoint row's,
-    as before."""
+    as before: a display name, which can be a controller's alias, a
+    reverse-DNS name, or a name IPAM lent.
+
+    reported_hostname is the name the holder reported over DHCP with its
+    current sightings of the address (#205), which drift compares with
+    IPAM's: an active lease's, then a static mapping's, then the wireless
+    controller's DHCP hostname field (db.save_sightings records no other);
+    None when it reported none."""
     ranks = {k: i for i, k in enumerate(db.SIGHTING_KINDS)}
     bare = len(ranks)
     eps = {r["mac"]: r for r in conn.execute("SELECT * FROM endpoints")}
     cands: dict[str, list[tuple]] = {}
     for r in conn.execute("SELECT * FROM address_sightings"):
         cands.setdefault(r["ip"], []).append(
-            (ranks.get(r["kind"], bare), r["last_seen"] or 0, r["mac"], r["source"], 0))
+            (ranks.get(r["kind"], bare), r["last_seen"] or 0, r["mac"], r["source"], 0,
+             r["hostname"]))
     for r in eps.values():
         if r["ip"]:
             cands.setdefault(r["ip"], []).append(
-                (bare, r["last_seen"] or 0, r["mac"], r["source"], r["id"]))
+                (bare, r["last_seen"] or 0, r["mac"], r["source"], r["id"], None))
 
     def order(c: tuple) -> tuple:
-        rank, seen, mac, _, eid = c
+        rank, seen, mac, _, eid, _ = c
         e = eps.get(mac)
         return (rank, -seen, not (e is not None and e["hostname"]), eid, mac)
 
     out: dict[str, dict] = {}
     for ip, cs in cands.items():
         newest = max(c[1] for c in cs)
-        _, seen, mac, source, _ = min(
-            (c for c in cs if c[1] >= newest - SIGHTING_CURRENT_S), key=order)
+        current = [c for c in cs if c[1] >= newest - SIGHTING_CURRENT_S]
+        _, seen, mac, source, _, _ = min(current, key=order)
+        named = [c for c in current if c[2] == mac and c[5]]
         e = eps.get(mac)
         out[ip] = {"mac": mac, "last_seen": seen, "source": source,
+                   "reported_hostname": (min(named, key=lambda c: (c[0], -c[1]))[5]
+                                         if named else None),
                    "hostname": e["hostname"] if e is not None else None,
                    "device": e["device"] if e is not None else None,
                    "interface": e["interface"] if e is not None else None}
@@ -551,14 +562,18 @@ def drift_report(conn: sqlite3.Connection, settings) -> dict:
                 external.append(entry)
             continue
         clean = True
-        ipam_h, live_h = short(doc["hostname"]), short(e["hostname"])
+        # the name the device reported over DHCP, never the endpoint row's
+        # display name (#205): that can be the controller's alias, a
+        # reverse-DNS name, or a name IPAM itself lent. No reported name,
+        # no comparison.
+        ipam_h, live_h = short(doc["hostname"]), short(e["reported_hostname"])
         # prefix match = same name truncated somewhere (DHCP option 12 is
         # commonly clipped), not drift
         hostname_ok = (not ipam_h or not live_h
                        or ipam_h.startswith(live_h) or live_h.startswith(ipam_h))
         if not hostname_ok:
             conflicts.append({"ip": ip, "kind": "hostname", "link": ipam_link(settings, doc),
-                              "ipam": doc["hostname"], "live": e["hostname"]})
+                              "ipam": doc["hostname"], "live": e["reported_hostname"]})
             clean = False
         if doc["mac"] and e["mac"] and canon_mac(doc["mac"]) != canon_mac(e["mac"]):
             conflicts.append({"ip": ip, "kind": "mac", "link": ipam_link(settings, doc),

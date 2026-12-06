@@ -1,7 +1,9 @@
 """Drift's choice of who holds an address (#198): per-source address
 sightings, ranked lease > static > arp > client among current ones, so a
 Wi-Fi bridge that translates MACs neither steals the addresses behind it
-nor loses its own."""
+nor loses its own. And the hostname drift compares (#205): the one the
+device reported over DHCP with those sightings, never a controller's
+alias, a reverse-DNS name, or a name IPAM lent."""
 
 from __future__ import annotations
 
@@ -365,14 +367,139 @@ def test_pfsense_records_its_static_mappings(conn, clean_env, monkeypatch, clock
         ("02:d3:00:00:99:10", "192.0.2.40", "static", "pfsense", "nas-1")]
 
 
-# --- the hostname a sighting records (#205) ----------------------------------
+# --- the hostname drift compares (#205) -------------------------------------
 
 MAC = "02:00:5e:98:20:01"
 IP = "192.0.2.120"
 
 
+def _document(conn, hostname, *, ip=IP, mac=MAC):
+    conn.execute("INSERT INTO ipam_addresses (ip, hostname, mac, state) "
+                 "VALUES (?, ?, ?, 'used')", (ip, hostname, mac))
 
 
+def _hostname_conflicts(conn):
+    return [(c["ip"], c["ipam"], c["live"])
+            for c in drift_report(conn, SETTINGS)["conflicts"]
+            if c["kind"] == "hostname"]
+
+
+def test_a_controller_alias_is_not_compared(conn, clean_env, monkeypatch, clock):
+    """The wireless controller's client `name` is the operator's alias for
+    the device; its `hostname` is what the device sent over DHCP. With the
+    MAC matching, IPAM holding the DHCP hostname is no conflict, and the
+    alias stays the endpoint's display name."""
+    _document(conn, "room-2")
+    _poll(conn, clean_env, monkeypatch, clock, arp=[], leases=[], clients=[
+        {"mac": MAC, "ip": IP, "name": "Upstairs thermostat", "hostname": "room-2"}])
+    report = drift_report(conn, SETTINGS)
+    assert report["conflicts"] == [] and report["in_sync"] == 1
+    assert conn.execute("SELECT hostname FROM endpoints WHERE mac = ?",
+                        (MAC,)).fetchone()[0] == "Upstairs thermostat"
+
+
+def test_a_real_dhcp_hostname_mismatch_still_conflicts(
+        conn, clean_env, monkeypatch, clock):
+    """A device that reports another name than IPAM's conflicts, with the
+    reported name as `live`: from its lease, or, with no lease, from the
+    controller's DHCP hostname field, never from the alias."""
+    _document(conn, "printer-1")
+    _poll(conn, clean_env, monkeypatch, clock, arp=[],
+          leases=[{"mac": MAC, "address": IP, "hostname": "scanner-7"}],
+          clients=[{"mac": MAC, "ip": IP, "name": "Office printer",
+                    "hostname": "scanner-7"}])
+    assert _hostname_conflicts(conn) == [(IP, "printer-1", "scanner-7")]
+    ip2, mac2 = "192.0.2.121", "02:00:5e:98:20:02"
+    _document(conn, "speaker-1", ip=ip2, mac=mac2)
+    clock.t += 300
+    _poll(conn, clean_env, monkeypatch, clock, arp=[], leases=[], clients=[
+        {"mac": mac2, "ip": ip2, "name": "Kitchen speaker", "hostname": "speaker-9"}])
+    assert (ip2, "speaker-1", "speaker-9") in _hostname_conflicts(conn)
+
+
+def test_a_truncated_dhcp_hostname_still_agrees(conn, clock):
+    """The prefix tolerance stays: DHCP option 12 is often clipped."""
+    _document(conn, "thermostat-hallway")
+    _see(conn, clock, "lease", MAC, IP, hostname="thermostat-hall")
+    assert _hostname_conflicts(conn) == []
+
+
+def test_an_arp_reverse_dns_name_is_not_compared(
+        conn, clean_env, monkeypatch, clock):
+    """The name beside an ARP entry is a reverse-DNS lookup, not what the
+    device reports, so an ARP sighting records none and drift compares
+    nothing for an address only ARP sees."""
+    _document(conn, "camera-1")
+    _poll(conn, clean_env, monkeypatch, clock, leases=[], clients=[], arp=[
+        {"mac": MAC, "ip": IP, "hostname": "old-camera.example.net"}])
+    assert conn.execute("SELECT hostname FROM address_sightings").fetchone()[0] is None
+    report = drift_report(conn, SETTINGS)
+    assert report["conflicts"] == [] and report["in_sync"] == 1
+    # save_sightings drops a name handed in with an arp row
+    db.save_sightings(conn, source="test", kind="arp", rows=[(MAC, IP, "x")])
+    assert {r[0] for r in conn.execute("SELECT hostname FROM address_sightings")} == {None}
+
+
+def test_a_name_ipam_lent_is_not_compared(conn, clean_env, monkeypatch, clock):
+    """IPAM lends its name to a nameless endpoint. Renamed in IPAM later,
+    the lent name stayed on the endpoint and drift reported it as the live
+    name: a conflict between IPAM's new name and its own old one."""
+    from patchbay.collectors.phpipam import PhpIpamCollector
+    from tests.test_collectors import FakeResponse, ShrinkingClient, _ipam_settings
+
+    class Ipam(ShrinkingClient):
+        name = "nas-old"
+
+        def get(self, url, **kw):
+            if url.endswith("/1/addresses/"):
+                return FakeResponse([{"ip": IP, "hostname": self.name,
+                                      "mac": MAC, "id": 9}])
+            return super().get(url, **kw)
+
+    settings = _ipam_settings(clean_env)
+    monkeypatch.setattr(httpx, "Client", Ipam)
+    db.upsert_endpoint(conn, mac=MAC, source="opnsense", ip=IP)
+    db.save_sightings(conn, source="opnsense", kind="arp", rows=[(MAC, IP)])
+    PhpIpamCollector().collect(settings, conn)
+    assert conn.execute("SELECT hostname FROM endpoints").fetchone()[0] == "nas-old"
+    Ipam.name = "nas-new"
+    PhpIpamCollector().collect(settings, conn)
+    assert drift_report(conn, settings)["conflicts"] == []
+
+
+def test_no_reported_hostname_means_no_comparison(conn, clock):
+    """A lease without a hostname, beside an endpoint whose display name
+    came from elsewhere, compares no hostname: the MAC still is."""
+    _document(conn, "sensor-1")
+    db.upsert_endpoint(conn, mac=MAC, source="unifi", ip=IP, hostname="Garden sensor")
+    _see(conn, clock, "lease", MAC, IP)
+    report = drift_report(conn, SETTINGS)
+    assert report["conflicts"] == [] and report["in_sync"] == 1
+    conn.execute("DELETE FROM address_sightings")
+    _see(conn, clock, "lease", "02:00:5e:98:20:09", IP)
+    assert [c["kind"] for c in drift_report(conn, SETTINGS)["conflicts"]] == ["mac"]
+
+
+def test_the_reported_hostname_is_the_leases_then_static_then_clients(conn, clock):
+    """Per address, the holder's current lease names it first, then its
+    static mapping, then the controller's DHCP hostname field."""
+    _document(conn, "ipam-name")
+    _see(conn, clock, "lease", MAC, IP, hostname="from-lease")
+    _see(conn, clock, "static", MAC, IP, hostname="from-static")
+    _see(conn, clock, "client", MAC, IP, hostname="from-client")
+    assert _hostname_conflicts(conn) == [(IP, "ipam-name", "from-lease")]
+    conn.execute("DELETE FROM address_sightings WHERE kind = 'lease'")
+    assert _hostname_conflicts(conn) == [(IP, "ipam-name", "from-static")]
+    conn.execute("DELETE FROM address_sightings WHERE kind = 'static'")
+    assert _hostname_conflicts(conn) == [(IP, "ipam-name", "from-client")]
+    # another MAC's name at the address, or a previous holder's, is not
+    # the holder's
+    conn.execute("DELETE FROM address_sightings")
+    _see(conn, clock, "lease", MAC, IP)
+    _see(conn, clock, "client", "02:00:5e:98:20:03", IP, hostname="neighbor")
+    _see(conn, clock, "static", MAC, IP, hostname="long-gone",
+         at=clock.t - 2 * 86400)
+    assert _hostname_conflicts(conn) == []
 
 
 def test_a_sighting_keeps_the_latest_reported_hostname(conn, clock):
