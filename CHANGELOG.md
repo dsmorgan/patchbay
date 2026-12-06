@@ -14,6 +14,7 @@ put.
 ### Changed
 - **Topology** and **Routed** render faster. Their 24-hour peak read every retained sample, a week of them, to answer a question about one day; it now reads each port's last day from an index that holds the rates. On a synthetic site of 40 switches with a week of samples, **Topology** renders in about a quarter of the time it took, and **Routed** in about half. The first start after you upgrade builds the new index, which takes a few seconds on a large database, and drops the one it replaces. (#208)
 - The MCP `find` tool answers about three times faster when it finds something. To say which maps draw the subject, it built both maps in full, including their 24-hour peaks, which don't change what either map draws; it now skips the peaks. (#208)
+- **VLANs** renders faster. It parsed every endpoint and IPAM address once per subnet, twice; it now parses each once. (#208)
 - Each poll's normalize pass is faster: an index on the endpoints table's switch and port lets it withdraw a port's placements without reading the whole table. On a synthetic site of 40 switches and 8,000 endpoints, the pass takes about a third of the time it did. The topology map also counts each access point's clients in one query instead of one per access point. (#208)
 
 ### Fixed
