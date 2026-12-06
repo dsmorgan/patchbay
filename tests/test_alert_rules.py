@@ -172,10 +172,14 @@ def test_source_outage_is_one_page_not_one_per_device(conn, settings):
                          "device:sw-gone", "device:ap-gone"}
     assert down["device:sw-core"]["stale_source"] == "librenms"
     assert "stale_source" not in down["device:ap-gone"]
+    assert "stale_source" not in down["device:sw-gone"]   # its source said down
     assert alerting.held_text(down["device:sw-core"], set()) == "held: librenms is stale"
+    [carrier] = [i for i in items if i["rule"] == "stale-source"]
+    assert carrier["text"] == "stale source: librenms (2 h), holding rtr1, sw-core, sw-lab"
+    # the one page carries the worst of what it holds
     assert _notes(alerting.evaluate(conn, items, now=later)) == [
         ("raise", "crit", "device:ap-gone"),
-        ("raise", "warn", "source:stale:librenms")]
+        ("raise", "crit", "source:stale:librenms")]
     # the alert already open when its source went quiet is kept as it was
     rows = {r["key"]: r for r in conn.execute("SELECT * FROM alerts")}
     assert rows["device:sw-gone"]["state"] == "active"
@@ -190,8 +194,69 @@ def test_source_outage_is_one_page_not_one_per_device(conn, settings):
     assert not [i for i in items if i.get("stale_source")]
     assert _notes(alerting.evaluate(conn, items, now=back)) == [
         ("clear", "crit", "device:sw-gone"),
-        ("clear", "warn", "source:stale:librenms"),
+        ("clear", "crit", "source:stale:librenms"),
         ("raise", "crit", "device:sw-lab")]
+
+
+def test_a_firewall_that_is_its_own_source_still_pages_crit(conn, settings):
+    # the firewall runs the API its collector reads: when it dies, the
+    # stale source is the one page, and it is critical and names the box
+    pdb.upsert_device(conn, name="fw1", source="opnsense", role="firewall", status="up")
+    now = pdb.now()
+    _outage(conn, "opnsense", ("fw1",), now)
+    items = attention.attention_items(conn, settings, now=now + 20 * 60)[0]
+    assert _notes(alerting.evaluate(conn, items, now=now + 20 * 60)) == [
+        ("raise", "warn", "source:stale:opnsense")]
+    later = now + 2.5 * 3600
+    items = attention.attention_items(conn, settings, now=later)[0]
+    notes = alerting.evaluate(conn, items, now=later)
+    assert [(n.kind, n.severity, n.key, n.text) for n in notes] == [
+        ("escalate", "crit", "source:stale:opnsense",
+         "stale source: opnsense (2 h), holding fw1")]
+
+
+def _librenms_outage(conn):
+    """sw1 and sw2, both LibreNMS's alone, unreported for 2.5 h because
+    LibreNMS is: the time to judge at."""
+    _dev(conn, "sw1", "switch")
+    _dev(conn, "sw2", "switch")
+    now = pdb.now()
+    _outage(conn, "librenms", ("sw1", "sw2"), now)
+    alerting.seed_rules(conn)
+    return now + 2.5 * 3600
+
+
+@pytest.mark.parametrize("change", [
+    "UPDATE alert_rules SET enabled = 0 WHERE name = 'stale-source'",
+    "UPDATE alert_rules SET route = 'none' WHERE name = 'stale-source'",
+    "UPDATE alert_rules SET severity = 'warn' WHERE name = 'stale-source'",
+    "INSERT INTO alert_silences (kind, scope, until, created_by, created_at) "
+    "VALUES ('category', 'source', NULL, 't', 0)",
+])
+def test_no_hold_when_the_stale_source_alert_cannot_carry_the_page(conn, settings, change):
+    # disabled, routed nowhere, pinned below crit, or silenced: the
+    # devices page for themselves, as they did before the hold
+    later = _librenms_outage(conn)
+    conn.execute(change)
+    items = attention.attention_items(conn, settings, now=later)[0]
+    assert not [i for i in items if i.get("stale_source")]
+    keys = {k for _, sev, k in _notes(alerting.evaluate(conn, items, now=later))
+            if sev == "crit"}
+    assert keys == {"device:sw1", "device:sw2"}
+
+
+def test_a_device_gone_before_the_outage_is_not_held(conn, settings):
+    # sw2 dropped out of LibreNMS 100 min before LibreNMS stopped answering:
+    # the outage doesn't explain it, so it pages for itself
+    later = _librenms_outage(conn)
+    conn.execute("UPDATE devices SET last_seen = last_seen - 6000 WHERE name = 'sw2'")
+    items = attention.attention_items(conn, settings, now=later)[0]
+    down = {i["key"]: i for i in items if i["rule"] == "device-down"}
+    assert down["device:sw1"]["stale_source"] == "librenms"
+    assert "stale_source" not in down["device:sw2"]
+    assert _notes(alerting.evaluate(conn, items, now=later)) == [
+        ("raise", "crit", "device:sw2"),
+        ("raise", "crit", "source:stale:librenms")]
 
 
 def test_a_device_its_fresh_source_reports_down_is_not_held(conn, settings):

@@ -85,7 +85,8 @@ RULES: dict[str, Rule] = {
         category="device", params={"for": 1, "remind": 0, "roles": list(DEVICE_DOWN_ROLES)},
         summary="A device in a watched role reports a down state, or has not "
                 "been reported for two hours. Held while the device's own "
-                "source is stale: the stale-source alert reports that outage."),
+                "source is stale and its stale-source alert can page: that "
+                "alert then takes the device's severity and names it."),
     # a pulled cable keeps alerting after its link row expires (#79): the
     # known_cables record holds it until the port is up, the cable is
     # retired, or retain_days pass without it being seen up
@@ -166,8 +167,10 @@ _INHIBITED_BY_DOWN_DEVICE = {"link-down", "expected-tunnel-missing", "port-canar
 # Rules whose items a stale source would multiply (#202): when a collector
 # stops answering, every device it alone reports goes unreported, and one
 # outage would page once per device, each blaming the device. The item
-# names the stale source (attention._device_down), and the stale-source
-# item is the one page. A device its source reports down is not held.
+# names the stale source (attention._device_down) only where the
+# stale-source item can carry the page, at the held item's severity
+# (attention._hold_for_stale_sources). A device its source reports down
+# is not held.
 _INHIBITED_BY_STALE_SOURCE = {"device-down"}
 
 # The clear detail for the pre-#183 stale-source summary (STALE_SOURCE_KEY)

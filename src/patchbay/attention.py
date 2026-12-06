@@ -702,6 +702,7 @@ def attention_items(conn: sqlite3.Connection, settings, *,
 
     items = _apply_rule_settings(conn, items)
     silences.apply(conn, items, now)
+    _hold_for_stale_sources(conn, items)
     order = {"crit": 0, "warn": 1}
     items.sort(key=lambda i: order.get(i["severity"], 2))  # crit first, order kept
     return items, checked
@@ -738,11 +739,14 @@ def _device_down(conn, settings, now: float, checked: list[str],
     (#118) once the Overview lists device items, and only when a device in
     a watched role exists to have been checked.
 
-    A device not reported because its own source is stale (`fresh`, the
-    stale-source rule's answer) names that source in `stale_source` (#202):
-    the outage is the source's, and the alert engine holds the item while
-    the stale-source item carries it. A device whose source reports it down
-    is never held."""
+    A device its own source reported in its last successful collection,
+    and has not reported since because that source is stale (`fresh`, the
+    stale-source rule's answer), names the source in `stale_source` (#202):
+    the outage is the source's. _hold_for_stale_sources then keeps the tag
+    only where the stale-source item can carry the page, and the alert
+    engine holds what keeps it. A device whose last report said it was
+    down, or that its source had already stopped reporting before the
+    outage, is never tagged: the outage doesn't explain it."""
     fresh = fresh or {}
     roles = _roles(rule_params(conn, "device-down",
                                {"roles": DEVICE_DOWN_ROLES})["roles"])
@@ -765,7 +769,8 @@ def _device_down(conn, settings, now: float, checked: list[str],
                     f"{human_age((now - (r['last_seen'] or 0)) / 60)}"
                     if r["last_seen"] else "has never been reported")
             f = fresh.get(r["source"])
-            if f is not None and f.stale:
+            if (f is not None and f.stale and status not in DOWN_STATES
+                    and _in_last_success(r["last_seen"], f)):
                 stale_source = r["source"]
         elif status in DOWN_STATES:
             what = f"is {status}"
@@ -783,6 +788,69 @@ def _device_down(conn, settings, now: float, checked: list[str],
     if watched:
         checked.append("every watched device reporting")
     return out
+
+
+def _in_last_success(last_seen: float | None, f: SourceFreshness) -> bool:
+    """Whether a device last reported at `last_seen` was in its source's
+    last successful collection: reported no earlier than that collection
+    began. A record from before #183 has only the payload's time, so a
+    report within STALE_MIN of it counts."""
+    if last_seen is None or f.finished is None:
+        return False
+    began = f.started if f.started is not None else f.finished - STALE_MIN * 60
+    return last_seen >= began
+
+
+_SEVERITY_RANK = {"crit": 0, "warn": 1}
+
+# how many held devices a stale-source item names before "and N more"
+_HOLDING_NAMED = 3
+
+
+def _hold_for_stale_sources(conn, items: list[dict]) -> None:
+    """Keep a device-down item's `stale_source` tag only where the source's
+    stale-source item carries the page (#202), and make that item say so.
+
+    The stale-source item must be listed (its rule enabled), not silenced,
+    and routed somewhere, and its severity must be able to rise to the
+    held item's: an operator's severity override that pins it lower leaves
+    the device to page for itself. Otherwise the tag goes and the device
+    alerts as it would without the hold. A held device's item stays tagged
+    whether or not it is silenced itself, so the badge holds it when that
+    silence ends.
+
+    The stale-source item takes the worst severity it holds, so a firewall
+    that is its own only source, and dies, still pages critical, and its
+    text names the devices it holds. Runs after the Rules-tab settings and
+    silences, so it judges what the engine will see."""
+    rule = conn.execute("SELECT severity, route FROM alert_rules "
+                        "WHERE name = 'stale-source'").fetchone()
+    pinned = (rule["severity"] or None) if rule else None
+    routed_nowhere = bool(rule) and rule["route"] == "none"
+    carriers = {it["key"]: it for it in items
+                if it["rule"] == "stale-source" and not it.get("silenced")}
+    held: dict[str, list[dict]] = {}
+    for it in items:
+        source = it.get("stale_source")
+        if source is None:
+            continue
+        carrier = carriers.get(stale_source_key(source))
+        rank = _SEVERITY_RANK.get(it["severity"], 2)
+        if (carrier is None or routed_nowhere
+                or (pinned and _SEVERITY_RANK.get(pinned, 2) > rank)):
+            del it["stale_source"]
+            continue
+        held.setdefault(carrier["key"], []).append(it)
+    for key, devices in held.items():
+        carrier = carriers[key]
+        worst = min(devices, key=lambda d: _SEVERITY_RANK.get(d["severity"], 2))
+        if (_SEVERITY_RANK.get(worst["severity"], 2)
+                < _SEVERITY_RANK.get(carrier["severity"], 2)):
+            carrier["severity"] = worst["severity"]
+        names = sorted(d["devices"][0] for d in devices)
+        more = len(names) - _HOLDING_NAMED
+        shown = ", ".join(names[:_HOLDING_NAMED]) + (f" and {more} more" if more > 0 else "")
+        carrier["text"] += f", holding {shown}"
 
 
 def _link_down(conn, settings, checked: list[str]) -> list[dict]:
