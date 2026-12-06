@@ -18,6 +18,7 @@ function element(tag) {
     set textContent(t) { this.text = t; },
     addEventListener() {}, querySelectorAll() { return []; },
     getBBox() { return { x: 0, y: 0, width: 0, height: 0 }; },
+    getBoundingClientRect() { return { x: 0, y: 0, width: 0, height: 0 }; },
   };
   e.parentNode = { querySelectorAll() { return []; } };
   return e;
@@ -28,6 +29,7 @@ globalThis.document = {
   querySelectorAll: () => [],
 };
 globalThis.location = { search: process.argv[2] || "?view=routes", pathname: "/routed" };
+globalThis.ResizeObserver = class { observe() {} };
 globalThis.history = { replaceState() {} };
 Object.defineProperty(globalThis, "localStorage",
   { value: { getItem: () => null, setItem() {} } });

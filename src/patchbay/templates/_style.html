@@ -205,6 +205,15 @@
       transition: max-width 0.18s ease, opacity 0.12s ease, visibility 0.18s; }
   }
   main { padding: 1.2rem 1.4rem 3rem; max-width: 1200px; margin: 0 auto; }
+  /* ---- the frame around either map. On a long page (the snapshot) it has a
+     height of its own. A page that is one map (`one_map`, #231) fits the
+     window instead: the shell's grid makes main at least as tall as what the
+     header leaves, and the frame takes what the toolbar and the legend
+     don't. The frame's minimum is what makes a short window scroll. ---- */
+  .mapwrap { position: relative; height: 72vh; min-height: 500px; }
+  main.onemap { display: flex; flex-direction: column; padding-bottom: 1.2rem; }
+  main.onemap > * { flex: none; }
+  main.onemap > .mapwrap { flex: 1 0 320px; height: auto; min-height: 320px; }
   /* filter chips: /alerts and the aggregate views (#26,#28). Filtered state
      always lives in the URL, so a chip is a link, not a control. */
   .filters { display: flex; gap: 0.4rem; flex-wrap: wrap; align-items: center;

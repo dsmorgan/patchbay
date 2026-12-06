@@ -1,0 +1,16 @@
+// Shared by the two map scripts, each of which includes it in its own scope.
+// The toolbar and the legend show different things in each view, so their
+// heights differ, and the map takes what they leave: without this, switching
+// views would move and resize the map (#231). Draws every view's controls
+// with show(view), gives each element the height of its tallest view, and
+// ends on the current view.
+function holdHeights(els, views, current, show) {
+  els.forEach(e => e.style.minHeight = "");
+  const tall = els.map(() => 0);
+  views.forEach(v => {
+    show(v);
+    els.forEach((e, i) => tall[i] = Math.max(tall[i], e.getBoundingClientRect().height));
+  });
+  show(current);
+  els.forEach((e, i) => e.style.minHeight = tall[i] + "px");
+}

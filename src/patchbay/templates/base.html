@@ -105,7 +105,7 @@
   </div>
 </div></nav>
 {% endif %}
-<main>
+<main{% if one_map %} class="onemap"{% endif %}>
 {% if not bare %}
 {# The page header: what this page answers, in the same words as the rail's
    tooltip (NAV), with the page's own controls on the right. Drill-downs

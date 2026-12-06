@@ -92,7 +92,8 @@ shows an item iff `data-modes` contains `state.view`; `#leg-vlan` additionally r
 ## Decision 2 (B) — drawn tiers, Y owned by the tier, fit-to-view
 
 `RANK` becomes four **labelled swimlanes** drawn behind the nodes. Names and bands (fractions of the
-layout height, contiguous, so bands scale with `#topo`'s 72vh):
+layout height, contiguous, so bands scale with `#topo`, down to a layout height of 500 px; a shorter
+map zooms out instead):
 
 | rank | name | band | tooltip |
 |---|---|---|---|
@@ -126,8 +127,9 @@ function focusNode(name)   // centre that node at scale max(k, 0.9) + a .focused
 
 `scaleExtent`'s lower bound drops 0.4 → 0.2 or a large map cannot shrink to fit.
 
-Fit runs: on `sim.on("end")`, after every `applyFilters()` (which restarts the sim), and on a
-debounced `ResizeObserver` for `#topo` (which also recomputes band centres and every `fy`). A **`fit`
+Fit runs: after every `applyFilters()` (which restarts the sim) and again when that sim ends, and on a
+debounced `ResizeObserver` for `#topo` (which also recomputes band centres and every `fy`), unless you
+have zoomed or panned since the last fit: then a resize keeps the scale and the centre. A **`fit`
 button lives in the toolbar**, not in `{% block controls %}` — the snapshot has no controls block.
 `reset layout` stays where it is (live page only).
 
@@ -138,6 +140,12 @@ visit; a node a toggle reveals later is not held, so it flows into the gaps betw
 instead of landing on a neighbor at its seed slot. These holds are never saved and get no pinned
 outline — that outline still means "you placed this". Drag pins and saves, shift-click frees, a
 reload or `reset layout` re-settles. There is deliberately no toggle: reload is the re-flow.
+
+**The map fits the window** (#231). On `/topology` and `/routed` the map takes the height that the
+header, toolbar, and legend leave, so the page doesn't scroll; below a minimum map height (`.mapwrap`
+in `_style.html`) it does. The snapshot is a long page, so its maps keep a height of 72vh. The toolbar
+and the legend differ by view, so each keeps the height of its tallest view (`_hold_heights.html`).
+`view`, `load`, and `vlan` only repaint: switching views doesn't resize, re-fit, or re-flow the map.
 
 **Undo and group moves** (#55, added 0.17.0). Ctrl+Z steps back up to ten moves. Shift+drag on the
 background lassos a group; dragging any member moves them together (X only under tiers), and one
