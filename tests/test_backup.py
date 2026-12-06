@@ -93,7 +93,8 @@ def test_backup_while_a_poller_commits(clean_env, tmp_path):
             assert _run(str(tmp_path / f"out{n}.db")) == 0
     finally:
         stop.set()
-        t.join()
+        t.join(10)
+    assert not t.is_alive(), "the poller thread is still committing"
     for n in range(5):
         c = sqlite3.connect(tmp_path / f"out{n}.db")
         assert c.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
