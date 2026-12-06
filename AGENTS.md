@@ -108,9 +108,14 @@ positions); the MCP tools and `/healthz` open the database read-only.
   device. Collectors and the pages that fetch from sources (the `/graph`
   proxy, `/configs`) send reads only; UniFi's session login is the one
   POST, and OPNsense's `search*` endpoints are read with GET even though
-  they accept POST. `tests/test_read_only.py` enforces it: each collector's
-  requests must be GETs to paths on its list, any call of a write verb in
-  `src/patchbay` must be on a list with its reason, and the vSphere
+  they accept POST. The one action patchbay asks of a source is
+  `/ops/rediscover`, which queues a LibreNMS rediscovery: LibreNMS then
+  reads the devices again, and nothing on them changes.
+  `tests/test_read_only.py` enforces the rule: each collector's requests,
+  answered or refused, must be GETs to paths on its list; every call of a
+  write verb, every import of a raw network or process module (`socket`,
+  `subprocess`, `urllib.request`, ...) in `src/patchbay` must be on a list
+  with its reason; no `getattr` may compute its name; and the vSphere
   collector may call only read methods. Adding an endpoint means adding it
   there, in the same change.
 - **Collectors are plugins** (`src/patchbay/collectors/`, registered via `register()`;
