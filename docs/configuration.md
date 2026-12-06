@@ -32,6 +32,26 @@ patchbay shows you their version, and you choose whether to replace it.
 **Recent changes** lists who changed what and when, with the old and new values;
 patchbay keeps the last 1,000 changes.
 
+You can also start from the page where you notice what's missing or wrong. These
+links open **Settings** with the device, port, or network filled in. Nothing is
+saved until you press **Save**, and then a link takes you back:
+
+| Where | What you can do |
+|---|---|
+| A device's page | Click a port's name to add a cable or an unmanaged switch, or to set the line's real speed. Under **Cabled to**, select **Same device as…** beside a neighbor that isn't a device. To give the device another name, select **add another name** at the top. |
+| **Topology** | Click an unmanaged switch to name it, a wired host to say which device it is, or the internet to add your provider. In the **VLAN** view, click a device to limit the VLANs of a trunk whose config patchbay can't read. In the **Load** view, click the internet to set the line's real speed, once its connection has a port. |
+| **Routed** | Click a network to set its place in the order, or to say which device one of its hosts is. |
+
+A page shows a link only where the setting would change something there. For example, a
+port whose cable a device reports has no **Add a cable**, because the report
+takes precedence. For something you added, the link opens its entry instead:
+select **declared** beside a cable, for example. An offline snapshot has no such
+links, and neither do the pages while patchbay can't read its settings or
+[the settings file](#the-settings-file) blocks the first start.
+
+If **Settings** says "A link filled this in", you didn't come straight from one of
+these pages. For example, you had to sign in first, or someone sent you the link. Check what it filled in before you save. A link can't fill in a data source.
+
 Before 0.30.0, these settings were variables in the env file. The table gives each
 setting's name on the page, in [the settings file](#the-settings-file), and as a
 variable. [Data sources](#data-sources) has the variables of each source:
