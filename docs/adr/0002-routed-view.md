@@ -299,4 +299,5 @@ The decisions that replaced it, recorded here rather than rewritten above:
   free lane between them: a box's name row reaches into the lane before
   its first, so boxes on adjacent lanes overlapped.
 - **A cloud that stacks beside another** takes its line from the lane all
-  the same; the line turns toward the cloud past the routing tier.
+  the same; the line turns toward the cloud past the routing tier, at a
+  place of its own per uplink, so two uplinks' lines never run together.

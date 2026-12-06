@@ -639,7 +639,28 @@ function draw() {
   const rV0 = spans.length ? Math.min(...spans.map(sp => sp[0])) : across0;
   const rV1 = spans.length ? Math.max(...spans.map(sp => sp[1])) : across0 + nR * pitch;
   const cloudRx = 96, cloudRy = 30, tunRx = 86, tunRy = 27;
-  const cloudU = routerEnd + (HZ ? 150 : 84);
+  // one cloud per default route, level with the lane it leaves on (no
+  // lane: its router's middle); one too near another stacks beside it, and
+  // its drop turns there past the routing tier. Each lane whose drop turns
+  // gets its own turn, the last lane's nearest the tier, so drops from
+  // different lanes never run together; the clouds move out to make room.
+  const clouds = [];
+  defaults.forEach((d, di) => {
+    const holder = routers.find(rt => rt.name === d.device);
+    if (!holder) return;
+    const [hv0, hv1] = spans[routers.indexOf(holder)];
+    const wanRail = d.rail ? rails.find(r => r.key === d.rail) : null;
+    let v = wanRail ? laneV(pos[wanRail.key]) : (hv0 + hv1) / 2;
+    const gap = HZ ? cloudRy * 2 + 12 : cloudRx * 2 + 16;
+    while (clouds.some(c => Math.abs(c.v - v) < gap)) v += gap;
+    const dropV = wanRail ? laneV(pos[wanRail.key]) : v;
+    clouds.push({ d, di, holder, hv0, hv1, wanRail, v, dropV, n: 0 });
+  });
+  const turns = [...new Set(clouds.filter(c => c.v !== c.dropV).map(c => c.dropV))]
+    .sort((a, b) => b - a);
+  const turnU = c => routerEnd + 6 + 8 * Math.max(0, turns.indexOf(c.dropV));
+  const clearU = routerEnd + 8 * Math.max(0, turns.length - 1);
+  const cloudU = clearU + (HZ ? 150 : 84);
   flip = HZ ? 0 : cloudU + cloudRy + 8;
   const cloudEdge = HZ ? cloudRx : cloudRy;    // the ellipse's half-extent along
   const tunEdge = HZ ? tunRx : tunRy;
@@ -900,31 +921,21 @@ function draw() {
     });
   });
 
-  // one cloud per default route, hung off the router that holds it; a
-  // second cloud on the same lane, or too near the first, stacks beside it,
-  // and its drop turns there once it's past the routing tier. Drops pass
-  // under the boxes' name rows, as lanes do
-  const clouds = [];
-  defaults.forEach((d, di) => {
-    const holder = routers.find(rt => rt.name === d.device);
-    if (!holder) return;
-    const [hv0, hv1] = spans[routers.indexOf(holder)];
-    const wanRail = d.rail ? rails.find(r => r.key === d.rail) : null;
-    let cloudV = wanRail ? laneV(pos[wanRail.key]) : (hv0 + hv1) / 2;
-    const gap = HZ ? cloudRy * 2 + 12 : cloudRx * 2 + 16;
-    while (clouds.some(c => Math.abs(c.v - cloudV) < gap)) cloudV += gap;
-    const dropV = wanRail ? laneV(pos[wanRail.key]) : cloudV;
+  // each cloud hangs off the router that holds its default route; the
+  // drop passes under the boxes' name rows, as lanes do
+  clouds.forEach(c => {
+    const { d, di, holder, wanRail, dropV, v: cloudV } = c;
     const hu = farEdge(holder);
     const C = P(cloudU, cloudV);
     const cloud = el("g", {});
     const drop = el("polyline", { class: "defroute", points:
-      [[hu, dropV], [routerEnd + 6, dropV], [routerEnd + 6, cloudV],
+      [[hu, dropV], [turnU(c), dropV], [turnU(c), cloudV],
        [cloudU - cloudEdge - 4, cloudV]]
         .map(([pu, pv]) => P(pu, pv)).map(p => `${p.x},${p.y}`).join(" ") }, tapLayer);
     if (wanRail) track(drop, [wanRail.key]);
     // the drop takes the WAN interface's load: the way out, measured. Its
     // labels sit between the tier and the cloud, clear of every box
-    const m = P((routerEnd + cloudU - cloudEdge) / 2, cloudV);
+    const m = P((clearU + cloudU - cloudEdge) / 2, cloudV);
     const lab = el("text", HZ ? { x: m.x, y: m.y + 14, "text-anchor": "middle" }
                              : { x: m.x + 9, y: m.y + 18 }, root);   // under the "via" label
     lab.setAttribute("class", "legload");
@@ -936,13 +947,12 @@ function draw() {
     if (gw) el("text", { x: C.x, y: C.y + 12, "text-anchor": "middle",
                          class: "gwlabel" }, cloud, `${gw.name} ${gw.status || ""}`.trim());
     if (wanRail) {
-      el("text", HZ ? { x: routerEnd + 12, y: m.y - 8 } : { x: m.x + 8, y: m.y + 4 },
+      el("text", HZ ? { x: clearU + 12, y: m.y - 8 } : { x: m.x + 8, y: m.y + 4 },
          cloud, wanRail.vid != null ? `via VLAN ${wanRail.vid}` : `via ${wanRail.name}`)
         .setAttribute("class", "gwlabel");
       track(cloud, [wanRail.key]); wireHover(cloud, [wanRail.key]);
     }
     title(cloud, `${holder.name}: default${d.gateway ? ` via ${d.gateway}` : ""}`);
-    clouds.push({ v: cloudV, holder, hv0, hv1, n: 0 });
   });
 
   // tunnels sit beside the cloud of the router that terminates them, on
