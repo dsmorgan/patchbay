@@ -165,6 +165,43 @@ def test_merge_stale_duplicate_keeps_identity_facts(conn):
     assert conn.execute("SELECT COUNT(*) FROM interfaces WHERE name='vmx3'").fetchone()[0] == 1
 
 
+def test_merge_refreshes_a_colliding_ports_last_seen(conn):
+    """A hypervisor LibreNMS owns gets its ports from vSphere's duplicate
+    row each poll. The port rows already on the primary collide by name,
+    so the merge must carry the fresher report's time across; otherwise
+    the ports keep the time of the first merge forever."""
+    owner = dev(conn, "hv1", "librenms", last_seen=NOW, role="hypervisor")
+    pdb.upsert_interface(conn, device_id=owner, name="vmk1", ip="198.51.100.10")
+    conn.execute("UPDATE interfaces SET last_seen=? WHERE device_id=?",
+                 (NOW - 90 * 86400, owner))
+    dup = dev(conn, "hv1.example.net", "vsphere", last_seen=NOW, role="hypervisor")
+    pdb.upsert_interface(conn, device_id=dup, name="vmk1", ip="198.51.100.10",
+                         oper_status="up")
+    conn.execute("UPDATE interfaces SET last_seen=? WHERE device_id=?", (NOW, dup))
+    normalize(conn)
+    row = conn.execute(
+        "SELECT i.last_seen, i.oper_status FROM interfaces i JOIN devices d "
+        "ON d.id = i.device_id WHERE d.name = 'hv1' AND i.name = 'vmk1'").fetchone()
+    assert row["last_seen"] == NOW
+    assert row["oper_status"] == "up"
+
+
+def test_merge_keeps_a_fresher_primary_ports_last_seen(conn):
+    """An older duplicate never sets a port's time back."""
+    owner = dev(conn, "hv1", "librenms", last_seen=NOW, role="hypervisor")
+    pdb.upsert_interface(conn, device_id=owner, name="vmk1", oper_status="up")
+    conn.execute("UPDATE interfaces SET last_seen=? WHERE device_id=?", (NOW, owner))
+    dup = dev(conn, "hv1.example.net", "vsphere", last_seen=NOW - 900, role="hypervisor")
+    pdb.upsert_interface(conn, device_id=dup, name="vmk1", oper_status="down")
+    conn.execute("UPDATE interfaces SET last_seen=? WHERE device_id=?", (NOW - 900, dup))
+    normalize(conn)
+    row = conn.execute(
+        "SELECT i.last_seen, i.oper_status FROM interfaces i JOIN devices d "
+        "ON d.id = i.device_id WHERE d.name = 'hv1' AND i.name = 'vmk1'").fetchone()
+    assert row["last_seen"] == NOW
+    assert row["oper_status"] == "up"
+
+
 def test_merge_keeps_hypervisor_specs_from_the_duplicate(conn):
     """Cores and RAM (#44) are identity facts only vSphere writes; a
     hypervisor LibreNMS also polls merges into the SNMP-owned primary, and

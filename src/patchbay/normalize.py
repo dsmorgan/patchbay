@@ -360,6 +360,11 @@ def _merge_group(conn: sqlite3.Connection, rows: list[sqlite3.Row],
                 fields.update({f: dup[f] for f in ("admin_status", "oper_status",
                                                    "speed_bps", "in_bps", "out_bps")
                                if dup[f] is not None})
+                # the port was reported this recently: without this, a port
+                # that only the duplicate reports keeps the time of the first
+                # merge forever, and drift stops counting its address
+                if dup["last_seen"] is not None:
+                    fields["last_seen"] = dup["last_seen"]
             if fields:
                 conn.execute(
                     "UPDATE interfaces SET " + ", ".join(f"{f}=?" for f in fields)

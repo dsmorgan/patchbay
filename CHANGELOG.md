@@ -8,6 +8,9 @@ put.
 
 ## [Unreleased]
 
+### Fixed
+- A port that two device rows report, such as a hypervisor's port that LibreNMS and vSphere both list, now shows when it was last reported. Merging the rows copied the newer status and speed but kept the port's time from the first merge, so the device page and the MCP `device` tool showed months-old port times, and drift stopped counting the port's address as observed. (#197)
+
 ## [0.27.0] — 2026-12-05
 
 ### Changed
