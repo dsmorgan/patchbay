@@ -3955,3 +3955,87 @@ def test_librenms_lldp_links_are_ingested(conn, clean_env, monkeypatch):
     }
 
 
+def _fdb_devices(conn):
+    return sorted(r[0] for r in conn.execute(
+        "SELECT device FROM fdb WHERE source = 'librenms'"))
+
+
+def test_librenms_ping_only_device_has_no_ports(conn, clean_env, monkeypatch):
+    """A device with no ports answers LibreNMS's empty 404: no failure."""
+    routes = _lnms_routes([(1, "sw1"), (2, "printer1")],
+                          {1: [_lnms_port(11, "1/0/1")], 2: []})
+    summary = _lnms_collect(conn, clean_env, monkeypatch, routes)
+    assert summary.startswith("2 devices, 1 ports, 0 lldp links")
+    assert "failed" not in summary
+
+
+def test_librenms_empty_resources_read_as_empty(conn, clean_env, monkeypatch):
+    """LibreNMS's 404 envelope on an empty resource listing is an empty
+    answer: the poll succeeds, and the empty-response guards keep the
+    VLAN and FDB rows of the last good poll."""
+    conn.execute("INSERT INTO device_vlans (device, vid, source) "
+                 "VALUES ('sw1', 20, 'librenms')")
+    conn.execute("INSERT INTO fdb (device, interface, mac, source) "
+                 "VALUES ('sw1', '1/0/1', '02:00:00:00:00:01', 'librenms')")
+    routes = _lnms_routes([(1, "sw1")], {1: [_lnms_port(11, "1/0/1")]})
+    summary = _lnms_collect(conn, clean_env, monkeypatch, routes)
+    assert "0 lldp links, 0 vlan memberships, 0 fdb" in summary
+    assert conn.execute("SELECT COUNT(*) FROM device_vlans").fetchone()[0] == 1
+    assert _fdb_devices(conn) == ["sw1"]
+
+
+@pytest.mark.parametrize("answer", [
+    (404, "<html><body>404 Not Found</body></html>"),   # a proxy's page
+    (404, {"error": "not found"}),                      # JSON, not LibreNMS's
+    (404, ""),
+], ids=["html", "foreign-json", "empty-body"])
+def test_librenms_proxy_404_fails_the_poll(conn, clean_env, monkeypatch, answer):
+    """A 404 on every endpoint, as a reverse proxy serves during
+    maintenance, is a failed poll, not an empty network."""
+    pdb.upsert_device(conn, name="sw1", source="librenms", status="up")
+    monkeypatch.setattr(_LnmsFake, "get", lambda self, url, **kw: httpx.Response(
+        answer[0], request=httpx.Request("GET", url),
+        **({"text": answer[1]} if isinstance(answer[1], str)
+           else {"json": answer[1]})))
+    with pytest.raises(httpx.HTTPStatusError):
+        _lnms_collect(conn, clean_env, monkeypatch, {})
+    assert conn.execute("SELECT COUNT(*) FROM devices").fetchone()[0] == 1
+
+
+def test_librenms_bare_404_on_a_resource_fails_the_poll(conn, clean_env, monkeypatch):
+    """Only LibreNMS's own envelope reads as empty: a 404 without it on a
+    resource listing fails the poll instead of reading as no links."""
+    routes = _lnms_routes([(1, "sw1")], {1: [_lnms_port(11, "1/0/1")]})
+    routes["resources/links"] = (404, "<html>404 Not Found</html>")
+    with pytest.raises(httpx.HTTPStatusError):
+        _lnms_collect(conn, clean_env, monkeypatch, routes)
+
+
+@pytest.mark.parametrize("path, body", [
+    ("devices", {"status": "ok", "devices": {"1": _lnms_dev(1, "sw1")}}),
+    ("devices", [_lnms_dev(1, "sw1")]),
+    ("devices/1/ports", {"status": "ok", "ports": "none"}),
+    ("resources/links", {"status": "ok", "links": {"count": 0}}),
+    ("resources/vlans", {"status": "ok", "vlans": {"20": {"vlan_vlan": 20}}}),
+    ("resources/fdb", {"status": "ok", "ports_fdb": "x"}),
+    ("resources/fdb", {"status": "ok"}),
+])
+def test_librenms_malformed_listing_fails_the_poll(conn, clean_env, monkeypatch,
+                                                   path, body):
+    """A listing that isn't a list (an API shape change, a 200 error
+    envelope) fails the poll before any write: the VLAN and FDB tables'
+    replace-all refresh must not run on it."""
+    conn.execute("INSERT INTO device_vlans (device, vid, source) "
+                 "VALUES ('sw1', 20, 'librenms')")
+    conn.execute("INSERT INTO fdb (device, interface, mac, source) "
+                 "VALUES ('sw1', '1/0/1', '02:00:00:00:00:01', 'librenms')")
+    routes = _lnms_routes([(1, "sw1")], {1: [_lnms_port(11, "1/0/1")]},
+                          vlans=[{"device_id": 1, "vlan_vlan": 30}],
+                          fdb=[{"port_id": 11, "mac_address": "020000000002"}])
+    routes[path] = (200, body)
+    with pytest.raises(ValueError):
+        _lnms_collect(conn, clean_env, monkeypatch, routes)
+    assert [r[0] for r in conn.execute("SELECT vid FROM device_vlans")] == [20]
+    assert [r[0] for r in conn.execute("SELECT mac FROM fdb")] == ["02:00:00:00:00:01"]
+
+
