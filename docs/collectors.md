@@ -70,7 +70,7 @@ Use the `db` helpers — they upsert by natural key so repeated polls converge:
 | `db.upsert_interface(conn, device_id=…, name=…, **fields)` | (device, name) | speeds in bps; use `""` (not `None`) to clear a text field |
 | `db.upsert_link(conn, a_device=…, a_interface=…, b_device=…, b_interface=…, source=…)` | whole row | stored direction-normalized; `"?"` = unknown port |
 | `db.upsert_endpoint(conn, mac=…, source=…, **fields)` | mac | MAC lowercased |
-| `db.save_sightings(conn, source=…, kind=…, rows=[(mac, ip), …])` | (mac, ip, kind, source) | one call per listing; see [Address sightings](#address-sightings) |
+| `db.save_sightings(conn, source=…, kind=…, rows=[(mac, ip, hostname), …])` | (mac, ip, kind, source) | one call per listing; `hostname` is optional; see [Address sightings](#address-sightings) |
 | `db.upsert_subnet(conn, cidr=…, source=…, **fields)` | cidr | |
 | `db.save_raw(conn, source=…, endpoint=…, payload=…)` | — | raw API payload for debugging; auto-expires after 7 days |
 | `db.record_rates(conn, device, iface, in_bps=…, out_bps=…, in_errors=…, …)` | appends one sample | a port's rates for the load view and the port canaries; see [Reporting port rates](#reporting-port-rates) |
@@ -101,7 +101,7 @@ with `db.save_sightings`, once per listing per poll:
 
 ```python
 db.save_sightings(conn, source=NAME, kind="lease",
-                  rows=[(mac, ip) for each lease])
+                  rows=[(mac, ip, hostname) for each lease])
 ```
 
 `kind` says how the source knows the address: `lease` (an active DHCP
@@ -114,6 +114,16 @@ addresses. For each MAC in `rows`, the call deletes your earlier sightings
 of that kind at addresses no longer listed; a MAC you don't list keeps its
 sightings until they age out with the endpoints, after 7 days. A source that
 writes endpoints without sightings still counts, ranked after every kind.
+
+`hostname` is the name the device reported over DHCP: a lease's hostname, a
+static mapping's hostname, or a wireless controller's DHCP hostname field.
+Leave it out when the source has no such name. Never pass a controller's
+client alias, a reverse-DNS name, or a name IPAM supplied; `save_sightings`
+ignores any hostname on an `arp` sighting. Drift compares IPAM's hostname
+with the address holder's reported hostname, taken from its current
+sightings in the same kind order, and compares no hostname when the holder
+reported none. The endpoint row's `hostname` stays the display name, so a
+controller's alias can still name the device on pages and in `find`.
 
 ## Reporting port rates
 
