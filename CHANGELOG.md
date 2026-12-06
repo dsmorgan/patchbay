@@ -16,7 +16,7 @@ put.
   - **Back up the database and the env file first.** To go back to 0.29.0, restore both with the 0.29.0 image. 0.29.0 doesn't support a database that 0.30.0 has upgraded.
   - **The first start imports your settings.** patchbay copies the values in effect from the env file and **Ops** into the database once, so your maps don't change. It skips malformed entries, as before. **Settings** lists them until you dismiss them.
   - **If sign-in is off,** your data sources stay in the env file and work as before, and **Settings** shows them read-only. To edit them there, turn on sign-in, or set `PATCHBAY_OPEN_SOURCE_EDITING=on` to let everyone who can open patchbay edit them, and restart both services. That start moves them to the database.
-  - **If sign-in is on,** the first start moves your data sources and their credentials to the database, for good, and polling continues. The source lines in the env file then no longer do anything, except that `patchbay settings import` takes credentials from them. Delete them after the first start, so the credentials don't stay in a text file. To change a source later, use **Settings**. If you turn sign-in off later, patchbay still polls the sources in the database, read-only.
+  - **If sign-in is on,** the first start moves your data sources and their credentials to the database, for good, and polling continues. If one of them can't be moved, they all stay in the env file and work as before, and **Settings** says what to do. After the move, the source lines in the env file no longer do anything, except that `patchbay settings import` takes credentials from them. Delete them after the first start, so the credentials don't stay in a text file. To change a source later, use **Settings**. If you turn sign-in off later, patchbay still polls the sources in the database, read-only.
   - **If a script rotates a source's credential in the env file** and sign-in is on, have it run `patchbay settings import` in the container instead, with the new credential in the command's environment. The settings file must list the source. See "Import and export from the command line" in `docs/configuration.md`.
   - **Copy the key file after the first start.** patchbay creates `patchbay.key` beside the database, or at `PATCHBAY_KEY_FILE`, and encrypts credentials and webhook URLs with it. `patchbay backup` doesn't copy it. Keep the copy apart from the database backups. Without it, you'd enter the credentials and webhook URLs again.
   - **Old copies still have your webhook URLs as plain text.** The first start encrypts them in the database and rewrites the file once, so that no deleted text stays in it; that can take a few seconds on a large database, and needs about as much free disk space as the file. patchbay can't change earlier backups, snapshots of the disk, or disk blocks that the file used before. Delete the backups you don't need, or replace the URLs.
@@ -42,6 +42,8 @@ put.
 
 ### Security
 - patchbay encrypts alert webhook URLs in its database, with a key in a separate file. They were stored as plain text. The credentials of data sources that you save on **Settings** are encrypted with it too. (#229)
+- **Configs** no longer shows the password in `OXIDIZED_URL` when Oxidized is unreachable and the password has a quotation mark, an apostrophe, or an angle bracket in it. (#229)
+- A graph that patchbay fetches from LibreNMS can't run a script when you open its address in a browser tab. An SVG image from a compromised LibreNMS could. (#229)
 
 ## [0.29.0] — 2026-12-06
 
