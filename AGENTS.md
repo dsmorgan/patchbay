@@ -194,7 +194,8 @@ map positions); the MCP tools and `/healthz` open the database read-only.
   that the text came from: more would confirm guesses). A credential that can't be decrypted
   isn't empty, and its source isn't gone: it stays configured, and its poll fails
   without a request (`collectors.Unusable`). Pass `settings.verify_for(name)` to
-  every client, and never follow redirects.
+  every client, and never follow redirects. **Test connection** runs in its own process
+  (`source_check.run`), because only killing it bounds what a hostile server can do.
 - **The MCP server answers from the pages' builders** (`mcp_server.py`,
   ADR-0004): one tool set, served over Streamable HTTP at `/mcp` and over
   stdio by `patchbay mcp`. Each tool calls the function its page uses —

@@ -4,6 +4,7 @@ address), **Test connection**, import and export, and that a saved credential
 is never shown anywhere. Every credential here is fake, and every server is
 this test's own."""
 
+import contextlib
 import html
 import json
 import os
@@ -1101,80 +1102,214 @@ def test_a_test_with_the_saved_credential(opened, client, stub):
     other.server.server_close()
 
 
-def test_a_test_ends_in_time(opened, client, stub, monkeypatch):
-    monkeypatch.setattr(source_check, "LIMIT_S", 0.5)
-    start(opened)
-    stub.slow = 100         # five seconds, with never a silence long enough to time out
-    began = time.monotonic()
-    r = test_connection(client, "librenms", address=stub.url, token=TOKEN)
-    assert "within 0.5 seconds" in r.json()["message"] and time.monotonic() - began < 3
+def serve_raw(answer, context=None):
+    """A server that calls answer(connection) for each one. Returns its port."""
+    import socket
+
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def one(raw):
+        with contextlib.suppress(OSError), raw:     # the test hung up
+            if context:
+                raw = context.wrap_socket(raw, server_side=True)
+            with raw:
+                while raw.recv(10_000):
+                    answer(raw)
+
+    def serve():
+        with contextlib.suppress(OSError):
+            while True:
+                threading.Thread(target=one, args=(listener.accept()[0],), daemon=True).start()
+    threading.Thread(target=serve, daemon=True).start()
+    return listener.getsockname()[1]
+
+
+def drip(first, again):
+    def answer(s):
+        s.sendall(first)
+        while True:
+            s.sendall(again)
+            time.sleep(0.05)
+    return answer
+
+
+OK = b"HTTP/1.1 200 OK\r\n"
+DRIPS = {"silence": drip(b"", b""), "header": drip(OK + b"X-A: ", b"a"),
+         "hints": drip(b"", b"HTTP/1.1 103 Early Hints\r\n\r\n"),
+         "chunk": drip(OK + b"Transfer-Encoding: chunked\r\n\r\n1;x=", b"a"),
+         "body": drip(OK + b"Content-Length: 100000\r\n\r\n", b" ")}
+
+
+@pytest.mark.parametrize("how", DRIPS)
+@pytest.mark.parametrize("name", ["librenms", "vsphere"])
+def test_a_test_ends_in_time_however_the_server_stalls(opened, client, monkeypatch, name, how):
+    """Each step is quick, so no library's timeout ends it. Nothing may go on
+    afterward either: that would use up the tests that can run at once."""
+    monkeypatch.setattr(source_check, "LIMIT_S", 2.0)
     monkeypatch.setattr(source_check, "_running", threading.BoundedSemaphore(1))
-    source_check._running.acquire()
-    assert test_connection(client, "librenms", address=stub.url, token=TOKEN).status_code == 429
+    started, real = [], subprocess.Popen
+
+    class Popen(real):
+        def __init__(self, *args, **kwargs):
+            started.append(self)
+            super().__init__(*args, **kwargs)
+    monkeypatch.setattr(subprocess, "Popen", Popen)
+    start(opened)
+    port = serve_raw(DRIPS[how], tls(opened) if name == "vsphere" else None)
+    inputs = {"address": f"127.0.0.1:{port}", "user": "u", "password": TOKEN, "verify": "off"} \
+        if name == "vsphere" else {"address": f"http://127.0.0.1:{port}", "token": TOKEN}
+    began = time.monotonic()
+    r = test_connection(client, name, **inputs)
+    if (name, how) == ("vsphere", "hints"):     # http.client takes the first one for the answer
+        assert "not the way vSphere does" in r.json()["message"]
+        return
+    assert "within 2 seconds" in r.json()["message"] and time.monotonic() - began < 6
+    assert len(started) == 1 and started[0].returncode == -9
+    assert TOKEN not in str(started[0].args)
+    assert source_check._running.acquire(blocking=False)
+    assert test_connection(client, name, **inputs).status_code == 429
 
 
-def test_a_compressed_answer_is_refused_before_it_grows(opened, client, stub, monkeypatch):
+def test_a_test_survives_a_process_that_cant_run(opened, client, monkeypatch):
+    start(opened)
+    monkeypatch.setattr(sys, "executable", "/bin/false" if os.path.exists("/bin/false")
+                        else "/usr/bin/false")
+    r = test_connection(client, "librenms", address="http://127.0.0.1:9", token=TOKEN)
+    assert r.json() == {"ok": True, "connected": False,
+                        "message": "patchbay couldn't run the test. Try again."}
+
+
+def check(name, **fields):
+    """The test in this process, to look inside."""
+    import dataclasses
+
+    return source_check.check(name, dataclasses.replace(load_settings(), **fields))
+
+
+def test_a_compressed_answer_is_refused_before_it_grows(path, stub, monkeypatch):
     import gzip
 
-    start(opened)
     bomb = gzip.compress(b" " * 30_000_000 + b'{"devices": []}')
-    assert len(bomb) < source_check.BODY_MAX / 500
+    assert len(bomb) < source_check.BODY_MAX / 300
     stub.headers, stub.raw = {"Content-Encoding": "gzip"}, bomb
     monkeypatch.setattr("httpx._decoders.GZipDecoder.decode", raises(AssertionError("decoded")))
-    r = test_connection(client, "librenms", address=stub.url, token=TOKEN)
-    assert "compressed its answer" in r.json()["message"]
+    assert "compressed its answer" in check("librenms", librenms_url=stub.url, librenms_token="t")[1]
     assert stub.seen[0][2]["Accept-Encoding"] == "identity"
 
 
-def test_an_endless_answer_is_cut_off(opened, client, stub, monkeypatch):
+def test_an_endless_answer_is_cut_off(path, stub, monkeypatch):
     monkeypatch.setattr(source_check, "BODY_MAX", 10_000)
-    start(opened)
     stub.body = {"devices": ["x" * 20_000]}
-    r = test_connection(client, "librenms", address=stub.url, token=TOKEN)
-    assert "far more data" in r.json()["message"]
+    assert "far more data" in check("librenms", librenms_url=stub.url, librenms_token="t")[1]
 
 
-@pytest.mark.parametrize("answer, says", [
-    ("silent", "within 0.5 seconds"), ("trickle", "within 0.5 seconds"), ("huge", "far more data")])
-def test_a_vsphere_test_is_bounded_too(opened, client, monkeypatch, answer, says):
-    """pyVmomi looks up the server's version with no timeout, and reads
-    whatever it is sent."""
-    import socket
-    import ssl
+VERSIONS = b"""<?xml version="1.0"?><namespaces version="1.0"><namespace><name>urn:vim25</name>
+<version>8.0.1.0</version><priorVersions><version>7.0</version><version>6.7</version>
+</priorVersions></namespace></namespaces>"""
+SOAP = """<?xml version="1.0"?><soapenv:Envelope
+ xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/"
+ xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+<soapenv:Body>{}</soapenv:Body></soapenv:Envelope>"""
+CONTENT = """<RetrieveServiceContentResponse xmlns="urn:vim25"><returnval>
+<rootFolder type="Folder">group-d1</rootFolder>
+<propertyCollector type="PropertyCollector">propertyCollector</propertyCollector>
+<about><name>n</name><fullName>n</fullName><vendor>v</vendor><version>8</version><build>1</build>
+<osType>o</osType><productLineId>p</productLineId><apiType>VirtualCenter</apiType>
+<apiVersion>8</apiVersion></about>
+<sessionManager type="SessionManager">SessionManager</sessionManager>
+</returnval></RetrieveServiceContentResponse>"""
+SESSION = """<LoginResponse xmlns="urn:vim25"><returnval><key>k</key><userName>u</userName>
+<fullName>u</fullName><loginTime>2026-01-01T00:00:00Z</loginTime>
+<lastActiveTime>2026-01-01T00:00:00Z</lastActiveTime><locale>en</locale>
+<messageLocale>en</messageLocale></returnval></LoginResponse>"""
+REFUSED = """<soapenv:Fault><faultcode>ServerFaultCode</faultcode><faultstring>no</faultstring>
+<detail><InvalidLoginFault xmlns="urn:vim25" xsi:type="InvalidLogin"/></detail></soapenv:Fault>"""
 
-    monkeypatch.setattr(source_check, "LIMIT_S", 0.5)
-    monkeypatch.setattr(source_check, "VSPHERE_MAX", 50_000)
+
+class VCenter(Stub):
+    """Enough of one to sign in to. `late` are headers for the SOAP answers."""
+
+    def __init__(self, context, password=TOKEN):
+        super().__init__()
+        self.asked, self.late, self.grow = [], {}, None
+        vc = self
+
+        class Handler(self.server.RequestHandlerClass):
+            protocol_version = "HTTP/1.1"
+
+            def answer(self, status, body, headers):
+                self.send_response(status)
+                for k, v in {"Content-Length": len(body), **headers}.items():
+                    self.send_header(k, str(v))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                self.answer(200, VERSIONS, {})
+
+            def do_POST(self):
+                sent = self.rfile.read(int(self.headers["Content-Length"])).decode()
+                vc.seen.append(dict(self.headers))
+                call = re.search(r"Body><(\w+)", sent)[1]
+                vc.asked.append(call)
+                good = f">{password}</password>" in sent
+                status, body = {"RetrieveServiceContent": (200, CONTENT),
+                                "Login": (200, SESSION) if good else (500, REFUSED),
+                                "Logout": (200, '<LogoutResponse xmlns="urn:vim25"/>')}[call]
+                body = SOAP.format(body).encode()
+                self.answer(status, vc.grow(body) if vc.grow else body, vc.late)
+
+        self.server.RequestHandlerClass = Handler
+        self.server.handle_error = lambda *a: None      # the test hangs up on purpose
+        self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
+        self.host = f"127.0.0.1:{self.server.server_address[1]}"
+
+
+@pytest.fixture()
+def vcenter(path):
+    vc = VCenter(tls(path))
+    yield vc
+    vc.server.shutdown()
+    vc.server.server_close()
+
+
+def test_a_vsphere_test_signs_in_and_out(opened, client, vcenter):
     start(opened)
-    listener = socket.create_server(("127.0.0.1", 0))
-    stop = threading.Event()
+    typed = {"address": vcenter.host, "user": "u", "verify": "off"}
+    r = test_connection(client, "vsphere", password=TOKEN, **typed)
+    assert r.json()["connected"], r.text
+    assert vcenter.asked == ["RetrieveServiceContent", "Login", "Logout"]
+    assert not any("Accept-Encoding" in h and "gzip" in h["Accept-Encoding"] for h in vcenter.seen)
+    r = test_connection(client, "vsphere", password="wrong", **typed)
+    assert r.json()["message"] == "The server answered, and refused the credential."
 
-    def serve():
-        raw, _ = listener.accept()
-        with raw:
-            if answer == "silent":
-                stop.wait(10)
-                return
-            try:
-                with tls(opened).wrap_socket(raw, server_side=True) as s:
-                    s.recv(1000)
-                    s.sendall(b"HTTP/1.1 200 OK\r\n\r\n<a>")
-                    while not stop.is_set():
-                        s.sendall(b" " * (10_000 if answer == "huge" else 1))
-                        stop.wait(0 if answer == "huge" else 0.05)
-            except (OSError, ssl.SSLError):
-                pass
-    server = threading.Thread(target=serve, daemon=True)
-    server.start()
-    r = test_connection(client, "vsphere", address=f"127.0.0.1:{listener.getsockname()[1]}",
-                        user="u", password=TOKEN, verify="off")
-    assert says in r.json()["message"], r.text
-    ended = time.monotonic() + 3
-    while any(t.name == "patchbay-source-check" for t in threading.enumerate()):
-        assert time.monotonic() < ended, "the test's thread is still running"
-        time.sleep(0.02)
-    stop.set()
-    server.join(5)
-    listener.close()
+
+@pytest.mark.parametrize("header", ["gzip", "deflate", "GZIP", "\r\n gzip", "identity\r\n gzip"])
+def test_a_compressed_vsphere_answer_is_refused_before_it_grows(path, vcenter, monkeypatch, header):
+    import gzip
+
+    vcenter.late, vcenter.grow = {"Content-Encoding": header}, gzip.compress
+    monkeypatch.setattr("pyVmomi.SoapAdapter.GzipReader.__init__", raises(AssertionError("expanded")))
+    ok, text = check("vsphere", vsphere_host=vcenter.host, vsphere_user="u", vsphere_pass="p",
+                     source_verify={"vsphere": False})
+    assert not ok and ("compressed its answer" in text or "identity" in header), text
+
+
+def test_a_large_vsphere_answer_is_cut_off(path, vcenter):
+    vcenter.grow = lambda body: body + b" " * source_check.VSPHERE_MAX
+    assert "far more data" in check("vsphere", vsphere_host=vcenter.host, vsphere_user="u",
+                                    vsphere_pass="p", source_verify={"vsphere": False})[1]
+
+
+def test_a_ca_file_is_read_in_linear_time(tmp_path, assert_linear):
+    """Any file that patchbay can read can be named, such as the database, with
+    notes that someone filled with these."""
+    def read(text):
+        (tmp_path / "ca").write_text(text)
+        with pytest.raises(sources.BadCA):
+            sources.ca_context(str(tmp_path / "ca"))
+    for line in ("-----BEGIN CERTIFICATE-----\n", "-----BEGIN CERTIFICATE-----\nAAAA\n"):
+        assert_linear(read, lambda k: line * k, 4000)
 
 
 def certificate(folder):
@@ -1276,6 +1411,7 @@ def test_every_request_uses_the_sources_own_check(opened, client, clean_env, mon
             super().__init__(*a, **{**k, "verify": False})
     inputs = GOOD[name][0]
     post(client, name, address="https://127.0.0.1:9", verify="off", **inputs)
+    monkeypatch.setattr(source_check, "run", source_check.check)    # in this process
     monkeypatch.setattr(httpx, "Client", Recording)
     client.post(f"/ops/poll?source={name}")
     test_connection(client, name)
