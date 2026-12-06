@@ -165,7 +165,8 @@ def test_concurrent_callers_take_one_snapshot(env, monkeypatch):
     import threading
 
     s = load_settings()
-    gate = threading.Barrier(2)
+    # timed: a change that serializes the callers fails here, not hangs
+    gate = threading.Barrier(2, timeout=5)
     real_claim = snapshot._claim_cooldown
 
     def claim(conn, now, cooldown):
@@ -174,12 +175,21 @@ def test_concurrent_callers_take_one_snapshot(env, monkeypatch):
 
     monkeypatch.setattr(snapshot, "_claim_cooldown", claim)
     out: list[list[str]] = []
-    threads = [threading.Thread(target=lambda: out.append(
-        snapshot.take_alert_snapshot(s, [_note()], now=T0))) for _ in range(2)]
+    errors: list[BaseException] = []
+
+    def call():
+        try:
+            out.append(snapshot.take_alert_snapshot(s, [_note()], now=T0))
+        except BaseException as e:  # a thread can't fail the test; surface it
+            errors.append(e)
+
+    threads = [threading.Thread(target=call) for _ in range(2)]
     for t in threads:
         t.start()
     for t in threads:
-        t.join()
+        t.join(10)
+        assert not t.is_alive(), "a snapshot caller is still running"
+    assert not errors
     assert len(_alert_files(env / "snaps")) == 1
     assert sorted(lines[0].split(":")[0] for lines in out) == [
         "[ok]   alert snapshot", "[ok]   alert snapshot"]

@@ -846,6 +846,7 @@ def test_overlapping_dispatches_take_turns(dbp):
     gate.set()
     first.join(5)
     second.join(5)
+    assert not first.is_alive() and not second.is_alive()
     assert seen == ["a:1", "b:2"]
 
 
@@ -983,6 +984,7 @@ def test_lease_waiters_never_send_a_stale_raise_after_its_clear(dbp, first):
     c.commit(); c.close()
     for t in threads:
         t.join(10)
+        assert not t.is_alive()
     assert seen == ["clear"]
     [ev] = _events(dbp, "dropped")
     assert (ev["detail"], ev["key"]) == ("cleared since", "link:sw1:1")

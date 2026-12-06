@@ -2228,7 +2228,9 @@ def test_concurrent_inits_rekey_exactly_once(tmp_path, monkeypatch):
         return real(text, key)
 
     monkeypatch.setattr(redact, "redact_xml", slow)
-    barrier, errors = threading.Barrier(2), []
+    # timed: a thread that never arrives or never finishes fails the test
+    # instead of hanging the suite
+    barrier, errors = threading.Barrier(2, timeout=5), []
 
     def run():
         try:
@@ -2243,7 +2245,8 @@ def test_concurrent_inits_rekey_exactly_once(tmp_path, monkeypatch):
     for t in threads:
         t.start()
     for t in threads:
-        t.join()
+        t.join(20)
+        assert not t.is_alive(), "a migration is still running"
     assert not errors
     with pdb.connect(path) as c:
         assert _expected_prv_stamp(c) in c.execute(
