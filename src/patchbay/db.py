@@ -99,14 +99,14 @@ CREATE TABLE IF NOT EXISTS endpoints (
     mac TEXT NOT NULL UNIQUE,
     ip TEXT,
     hostname TEXT,
-    -- 1 = hostname is the name IPAM lent to a row no observer named; the
-    -- phpIPAM collector refreshes these every poll (#215)
-    hostname_lent INTEGER NOT NULL DEFAULT 0,
     device TEXT,               -- switch it was learned on
     interface TEXT,            -- port it was learned on
     vlan INTEGER,
     source TEXT NOT NULL,
-    last_seen REAL
+    -- hostname_lent: 1 = hostname is the name IPAM lent to a row no
+    -- observer named; the phpIPAM collector refreshes these every poll (#215)
+    last_seen REAL,
+    hostname_lent INTEGER NOT NULL DEFAULT 0
 );
 -- a port's endpoints: normalize's per-port retraction, and the counts per
 -- device on /topology and /ports (#208)
@@ -543,20 +543,7 @@ def init(conn: sqlite3.Connection) -> None:
     scols = {r[1] for r in conn.execute("PRAGMA table_info(address_sightings)")}
     if "hostname" not in scols:  # #205: drift compares the DHCP-reported name
         conn.execute("ALTER TABLE address_sightings ADD COLUMN hostname TEXT")
-    ecols = {r[1] for r in conn.execute("PRAGMA table_info(endpoints)")}
-    if "hostname_lent" not in ecols:
-        # #215: names were lent unmarked, so which ones IPAM lent is lost.
-        # Mark every name on a row IPAM documents with a name, by address
-        # or MAC: the next phpIPAM poll lends IPAM's current name to each,
-        # and an observer that reports the row's own name takes it back at
-        # its next poll (upsert_endpoint clears the mark).
-        conn.execute("ALTER TABLE endpoints ADD COLUMN "
-                     "hostname_lent INTEGER NOT NULL DEFAULT 0")
-        conn.execute(
-            "UPDATE endpoints SET hostname_lent = 1 "
-            "WHERE hostname IS NOT NULL AND EXISTS ("
-            "  SELECT 1 FROM ipam_addresses a WHERE a.hostname IS NOT NULL "
-            "  AND (a.ip = endpoints.ip OR a.mac = endpoints.mac))")
+    _mark_lent_hostnames(conn)
     fdbpk = {r[1]: r[5] for r in conn.execute("PRAGMA table_info(fdb)")}
     if fdbpk and "source" not in fdbpk:
         conn.execute("ALTER TABLE fdb ADD COLUMN source TEXT NOT NULL DEFAULT 'librenms'")
@@ -590,6 +577,44 @@ def init(conn: sqlite3.Connection) -> None:
     _drop_removed_expect(conn)
     _drop_replaced_indexes(conn)
     _reredact_config_revisions(conn)
+
+
+def _endpoints_have_lent_mark(conn: sqlite3.Connection) -> bool:
+    return "hostname_lent" in {
+        r[1] for r in conn.execute("PRAGMA table_info(endpoints)")}
+
+
+def _mark_lent_hostnames(conn: sqlite3.Connection) -> None:
+    """Add endpoints.hostname_lent to a database from before it (#215).
+    Names were lent unmarked, so which ones IPAM lent is lost: mark every
+    name on a row IPAM documents with a name, by address or MAC. The next
+    phpIPAM poll lends IPAM's current name to each, and an observer that
+    reports the row's own name takes it back (upsert_endpoint clears the
+    mark). The column and the marks land in one transaction under the
+    write lock, so a request that runs init and never commits, or a second
+    process starting at once, can't leave the column without its marks."""
+    if _endpoints_have_lent_mark(conn):
+        return
+    if conn.in_transaction:   # as executescript would: never nest
+        conn.commit()
+    # no deferring on a lock timeout, unlike the re-redaction: code writes
+    # the column, so init fails as an ALTER above it would
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if _endpoints_have_lent_mark(conn):
+            conn.rollback()   # another process finished it first
+            return
+        conn.execute("ALTER TABLE endpoints ADD COLUMN "
+                     "hostname_lent INTEGER NOT NULL DEFAULT 0")
+        conn.execute(
+            "UPDATE endpoints SET hostname_lent = 1 "
+            "WHERE hostname IS NOT NULL AND EXISTS ("
+            "  SELECT 1 FROM ipam_addresses a WHERE a.hostname IS NOT NULL "
+            "  AND (a.ip = endpoints.ip OR a.mac = endpoints.mac))")
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
 
 
 # indexes a later one covers (#208): idx_rate_port leads with the same

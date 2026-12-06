@@ -3324,12 +3324,10 @@ def test_endpoint_names_from_before_the_lent_flag_get_it(tmp_path):
     MAC is marked lent once, so the next IPAM poll refreshes it; an observer
     that reports the row's name takes it back at its next poll."""
     import sqlite3 as s3
-    c = s3.connect(str(tmp_path / "old.db"))
-    c.execute("CREATE TABLE endpoints (id INTEGER PRIMARY KEY, "
-              "mac TEXT NOT NULL UNIQUE, ip TEXT, hostname TEXT, device TEXT, "
-              "interface TEXT, vlan INTEGER, source TEXT NOT NULL, last_seen REAL)")
-    c.execute("CREATE TABLE ipam_addresses (ip TEXT PRIMARY KEY, hostname TEXT, "
-              "mac TEXT, subnet_cidr TEXT, description TEXT, last_seen REAL)")
+    path = str(tmp_path / "old.db")
+    c = s3.connect(path)
+    pdb.init(c)  # every other migration done: only this one is left
+    c.execute("ALTER TABLE endpoints DROP COLUMN hostname_lent")
     c.executemany("INSERT INTO ipam_addresses (ip, hostname, mac) VALUES (?, ?, ?)", [
         ("192.0.2.40", "nas-new.lan", None),
         ("192.0.2.50", "cam.lan", "00:00:5e:00:53:41"),
@@ -3342,7 +3340,12 @@ def test_endpoint_names_from_before_the_lent_flag_get_it(tmp_path):
         ("00:00:5e:00:53:43", "192.0.2.60", "printer"),  # IPAM has no name
         ("00:00:5e:00:53:44", "192.0.2.40", None)])  # no name to mark
     c.commit()
+    # a web request runs init and closes without committing: the column
+    # and its marks are already committed together
     pdb.init(c)
+    assert not c.in_transaction
+    c.close()
+    c = s3.connect(path)
     lent = dict(c.execute("SELECT substr(mac, -2), hostname_lent FROM endpoints"))
     assert lent == {"40": 1, "41": 1, "42": 0, "43": 0, "44": 0}
     pdb.init(c)  # idempotent: a later init marks nothing new
