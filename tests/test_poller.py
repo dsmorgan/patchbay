@@ -129,10 +129,9 @@ def test_wait_gives_up_and_polls_anyway(fake_polls, monkeypatch, capsys):
 
 def test_real_process_stops_in_a_second(tmp_path):
     """The shape that matters: PID-1-like, nothing configured so each poll
-    exits at once, then SIGTERM during the sleep."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("PATCHBAY_")}
-    env.update(PATCHBAY_ENV=os.devnull, PATCHBAY_DB=str(tmp_path / "p.db"),
-               PATCHBAY_POLL_INTERVAL="3600")
+    exits at once, then SIGTERM during the sleep. Every source variable is
+    cleared too: one exported in the shell would have the child poll it."""
+    env = _clean_env(tmp_path, PATCHBAY_POLL_INTERVAL="3600")
     p = subprocess.Popen([sys.executable, "-m", "patchbay", "poller"], env=env,
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
@@ -140,9 +139,10 @@ def test_real_process_stops_in_a_second(tmp_path):
         assert p.poll() is None
         p.send_signal(signal.SIGTERM)
         started = time.monotonic()
-        assert p.wait(timeout=10) == 0
+        out, _ = p.communicate(timeout=10)   # reads both pipes: none can fill
+        assert p.returncode == 0
         assert time.monotonic() - started < 2
-        assert "stopped" in p.stdout.read()
+        assert "stopped" in out
     finally:
         if p.poll() is None:
             p.kill()
