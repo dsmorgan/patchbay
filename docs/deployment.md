@@ -30,8 +30,8 @@ Set `TZ` to your zone — it's not cosmetic. `PATCHBAY_SNAPSHOT_AT` and
 LibreNMS's graphs both use the container's local time.
 
 Two files are named `.env` and they never share keys: `./.env` configures
-docker compose itself (`TZ`, `MYSQL_PASSWORD`); `./data/.env` is patchbay's
-site configuration, read inside the container.
+docker compose itself (`TZ`, `MYSQL_PASSWORD`); `./data/.env` holds patchbay's
+credentials and startup configuration, read inside the container.
 
 ## 2. Configure Oxidized
 
@@ -165,9 +165,10 @@ print(s.librenms_url, '->', r.status_code)"
 
 Open http://localhost:8113 — the dashboard lists every device, and the
 topology map draws what the first poll saw. Declare what no protocol can
-discover (cables to dumb devices, patch panels, WAN ports) in `data/.env` as
-you go; the [README](../README.md#operator-declarations) lists the
-declarations.
+discover (cables to dumb devices, patch panels, WAN ports) under **Settings** on
+the **Ops** page as you go; the [README](../README.md#operator-declarations)
+lists the declarations. To load them all from a file instead, see
+[The settings file](configuration.md#the-settings-file).
 
 If you leave sign-in off (`PATCHBAY_AUTH=none`), also set
 `PATCHBAY_ALLOWED_HOSTS` in `data/.env` to the names you open patchbay by,
@@ -195,11 +196,12 @@ share or the sync.
    ```
 
    ```
-   PATCHBAY_SNAPSHOT_AT=03:30
    PATCHBAY_SNAPSHOT_DELIVER_DIR=/offsite/patchbay
    ```
 
-   Restart `patchbay` so the web UI rereads the file.
+   Restart `patchbay` so the web UI rereads the file. Then set
+   `PATCHBAY_SNAPSHOT_AT` on **Ops**, for example to `03:30`, for a snapshot
+   every night.
 
 2. Trigger a snapshot now instead of waiting for the nightly run: click
    **snapshot now** on `/snapshots`, or run
@@ -282,8 +284,7 @@ With `PATCHBAY_ALERT_SNAPSHOT` on, alert snapshots add up to their own
 keep count (`PATCHBAY_ALERT_SNAPSHOT_KEEP`, default 10) on top.
 
 Check the tiers on `/snapshots`: each file shows the tier that keeps it, and
-the page states the effective spec. A spec that fails to parse prunes
-nothing and shows a warning there and on `/ops`; see
+the page states the effective spec. To change the spec, use **Ops**; see
 [Snapshot retention](configuration.md#snapshot-retention) for the syntax.
 
 ## 8. Notifications
@@ -335,8 +336,8 @@ an interval shorter than your poll interval sends one per poll.
    **Push**.
 2. Set **Heartbeat Interval** to at least twice the poll cycle. The poller
    pushes once per cycle, and a cycle is the poll itself plus
-   `PATCHBAY_POLL_INTERVAL` (default 300 seconds), so `600` suits the
-   default. A shorter interval reports the poller down between healthy
+   the poll interval (`PATCHBAY_POLL_INTERVAL` on **Ops**, default 300
+   seconds), so `600` suits the default. A shorter interval reports the poller down between healthy
    pushes.
 3. Attach the notification providers that should hear about patchbay's
    alerts, then save, and copy the **Push URL**. It looks like
@@ -415,9 +416,8 @@ The compose files also give the web service a healthcheck that requests
 `/healthz` from inside the container every 60 seconds. `docker ps` then
 shows `(unhealthy)` when polling stops. Compose only reports this and never
 restarts the container for it, so a stale poller can't cause a restart loop.
-If you set `PATCHBAY_POLL_INTERVAL`, set it for both services, as the
-compose files do, so that the web service knows how long a poll may take to
-arrive.
+To change how often patchbay polls, set `PATCHBAY_POLL_INTERVAL` on **Ops**. Both
+services use it without a restart.
 
 ## Container user and upgrading
 
@@ -442,8 +442,8 @@ docker compose pull && docker compose up -d
 
 Use your compose file's `-f` flag where you need it. `data/.env` holds
 every collector credential, so it stays mode 600 and owned by 10001; edit it
-with `sudoedit data/.env`. patchbay only reads that file: the declarations
-you save on /ops go to the database, so the file never needs to be writable
+with `sudoedit data/.env`. patchbay only reads that file: the settings
+you save on **Ops** go to the database, so the file never needs to be writable
 by the container.
 
 **File modes.** patchbay creates everything it writes readable by its own
@@ -535,8 +535,8 @@ to the host.
 
 ## Back up and restore
 
-`./data/patchbay.db` holds state that nothing can regenerate: your
-notification webhook URLs, silences, alert rules, the key that redacts config
+`./data/patchbay.db` holds state that nothing can regenerate: your settings,
+such as aliases and cables, notification webhook URLs, silences, alert rules, the key that redacts config
 history, and the history itself. The next poll rebuilds the device model, but
 not these. Back the file up with `patchbay backup`, not with `cp`: while the
 poller writes, a plain copy can capture a half-finished transaction, but
@@ -569,6 +569,9 @@ and the `chown` makes it yours to read:
 sudo cp data/backups/patchbay-2026-01-01.db /safe/place/
 sudo chown "$USER" /safe/place/patchbay-2026-01-01.db
 ```
+
+To keep a readable copy of the settings alone, use
+[`patchbay settings export`](configuration.md#import-and-export-from-the-command-line).
 
 A backup of `patchbay.db` doesn't cover everything. Also back up
 `data/.env` (collector credentials) and `oxidized/repo/` (device config
@@ -639,13 +642,20 @@ rebuild.
    should report `[ok]` after the first poll. If something is wrong, roll back
    by pinning the previous image tag and [restoring](#restore) the backup.
 
+If you go back from 0.30.0 or later to an earlier release without restoring a
+backup, that release uses the settings from before the upgrade: the ones in your
+env file, so keep those lines until you're sure, and the ones it had saved from
+**Ops**. If you upgrade again, patchbay
+continues with the newer release's settings, not with changes you made in
+between.
+
 ## Where the state lives
 
 | Data | Where | Survives `compose down`? |
 |---|---|---|
 | LibreNMS database + RRD graphs | named volumes `dbdata`, `lnms_data` | yes — destroyed only by `down -v` |
 | Device config history (git) | `./oxidized/repo/` | yes — and nothing can regenerate it; back it up |
-| patchbay model, silences, rules, webhooks + snapshots | `./data/` | yes — `patchbay.db` can't be regenerated; [back it up](#back-up-and-restore) |
+| patchbay settings, model, silences, rules, webhooks + snapshots | `./data/` | yes — `patchbay.db` can't be regenerated; [back it up](#back-up-and-restore) |
 | LibreNMS API token | inside `dbdata` | destroyed by `down -v` — regenerate and update `data/.env` after |
 
 ## Tearing down

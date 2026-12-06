@@ -9,10 +9,27 @@ put.
 ## [Unreleased]
 
 ### Changed
+- **Breaking:** patchbay's database now owns the settings that describe your network or how patchbay behaves, and you change all of them on **Ops**, whatever the env file says. That covers aliases, cables, unmanaged switches, components, VLAN filters, capacities, patch panels, internet providers, the **Routed** order, snapshot times and retention, config retention, LibreNMS discards, and the poll interval. Before, a setting in the env file was read-only on **Ops**, and the web UI kept the value it started with while the poller read the file again. Now both services use a change from the next poll, with no restart. Paths, sign-in, HTTPS, the MCP variables, and each source's address and credentials stay in the env file. (#229)
+
+  **Upgrade notes:**
+
+  - **The first start imports your settings.** patchbay copies the values in effect from the env file and **Ops** into the database once, so your maps don't change. It skips malformed entries, as before, and lists them on **Ops** beside their fields. Back up the database first, as for any upgrade.
+  - **Editing these variables in the env file no longer does anything.** Change the settings on **Ops** instead. patchbay never edits the env file; **Ops** and the startup log list the lines that no longer do anything. Keep them until you're sure you won't go back to 0.29.0, which needs them, and then delete them.
+  - **If a script edits these variables, change it.** Run `patchbay settings export settings.toml` once to get a settings file, have your script edit that file, and run `patchbay settings import` after each edit. The import makes the settings match the whole file, removals included; `--dry-run` shows the differences first. See "The settings file" in `docs/configuration.md`.
+  - **If your compose file sets any of these variables under `environment:`,** such as `PATCHBAY_POLL_INTERVAL`, keep them there, the same for both services, for the first start. The example compose files no longer pass `PATCHBAY_POLL_INTERVAL`, so if you switch to the new file before you upgrade, set your interval on **Ops** afterward.
+  - **Back up the database.** It's now the only copy of these settings unless you export them.
+  - **If you go back to 0.29.0,** it uses the settings from before the upgrade. When you upgrade again, patchbay continues with the settings the newer release had.
+- **Ops** refuses a malformed entry and says what to fix, instead of saving the field without it. Saving also stops when someone else changed the field since you opened the page. (#229)
+- patchbay no longer polls while it can't read its settings from the database. It used to poll without the settings saved on **Ops**. `/healthz` reports the poller stale if this lasts for three poll intervals. (#229)
 - On **Topology**, switching the view, or choosing a VLAN or the 24-hour peak, keeps your zoom and pan. It used to re-fit the map. Resizing the window or the side rail keeps them too; a map you haven't zoomed or panned still re-fits. (#231)
 
 ### Fixed
 - **Topology** and **Routed** now fit the window: the map takes the height that the header, toolbar, and legend leave. The map always took 72% of the window's height, so the end of the legend on **Topology**, or the bottom of the map on **Routed**, could fall below the window's edge. The map keeps its size when you switch views, although each view has its own legend. The legends are also more compact. In a window too short for a usable map, the page scrolls. Pinned devices stay where you put them. (#231)
+
+### Added
+- A settings file. Put a `settings.toml` beside the database, or set `PATCHBAY_SETTINGS_FILE`, and a new install starts with the settings in it. Each alias, cable, and so on is its own entry and can have a note. After the first start, **Ops** shows how the file differs from the settings in use, and you pick the entries to import. `patchbay settings import` applies the whole file, and `patchbay settings export` and the export on **Ops** write one, always without credentials. (#229)
+- **Recent changes** on **Ops** lists each change to a setting: when, who, and the old and new values. (#229)
+- You can now edit `PATCHBAY_ROUTED_ORDER` and `PATCHBAY_POLL_INTERVAL` on **Ops**. (#229)
 
 ## [0.29.0] — 2026-12-06
 

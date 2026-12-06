@@ -14,9 +14,8 @@
 # compose before the container starts, so it reads them from your shell or
 # from a .env beside this file — never from data/.env:
 #
-#   TZ                      container local time (see PATCHBAY_SNAPSHOT_AT)
-#   GIT_SHA                 build stamp shown in the UI header
-#   PATCHBAY_POLL_INTERVAL  seconds between polls (default 300)
+#   TZ       container local time (see PATCHBAY_SNAPSHOT_AT on Ops)
+#   GIT_SHA  build stamp shown in the UI header
 #
 # Deployment principle: run this on a host OUTSIDE the failure domain
 # patchbay monitors. A map of the network is worth most when the network is
@@ -46,10 +45,8 @@ services:
       # Not cosmetic: PATCHBAY_SNAPSHOT_AT is compared against the container's
       # local time, so without this a nightly "03:30" fires at 03:30 UTC.
       - TZ=${TZ:-UTC}
-      # how stale /healthz tolerates the poller being: three of these
-      - PATCHBAY_POLL_INTERVAL=${PATCHBAY_POLL_INTERVAL:-}
     volumes:
-      - ./data:/data  # .env + patchbay.db live here
+      - ./data:/data  # .env, patchbay.db, and settings.toml if you use one
     # Reports, never restarts: compose leaves an unhealthy container running.
     # /healthz answers 503 when the poller has not finished a poll in three
     # poll intervals, so `docker ps` shows (unhealthy) when polling stops.
@@ -81,7 +78,7 @@ services:
     #   context: .
     #   args:
     #     GIT_SHA: "${GIT_SHA:-dev}"
-    # `patchbay poller` polls, sleeps PATCHBAY_POLL_INTERVAL, and repeats, and
+    # `patchbay poller` polls, sleeps the interval set on Ops, and repeats, and
     # exits within a second of SIGTERM between polls. A stop during a poll lets
     # it finish, so stop_grace_period covers a long one; a second signal aborts.
     command: ["patchbay", "poller"]
@@ -91,7 +88,6 @@ services:
 
     environment:
       - TZ=${TZ:-UTC}
-      - PATCHBAY_POLL_INTERVAL=${PATCHBAY_POLL_INTERVAL:-}   # empty = 300
     volumes:
       - ./data:/data
     security_opt:
