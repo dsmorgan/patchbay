@@ -1772,8 +1772,8 @@ def test_librenms_discards_setting_parses_like_a_flag(clean_env):
 
 
 def test_librenms_discards_setting_is_editable_on_ops(clean_env):
-    """Managed like the other toggles: stored on /ops when the env file
-    doesn't set it, and the env file wins when it does."""
+    """Managed like the other toggles: what Ops saves counts, whatever the
+    env file says."""
     from fastapi.testclient import TestClient
     import patchbay.web as web
     from patchbay.config import load_settings
@@ -1786,9 +1786,7 @@ def test_librenms_discards_setting_is_editable_on_ops(clean_env):
     assert s.librenms_discards is True
     assert s.declaration_sources["PATCHBAY_LIBRENMS_DISCARDS"] == "db"
     clean_env.setenv("PATCHBAY_LIBRENMS_DISCARDS", "off")
-    s = load_settings()
-    assert s.librenms_discards is False
-    assert s.declaration_sources["PATCHBAY_LIBRENMS_DISCARDS"] == "env"
+    assert load_settings().librenms_discards is True
 
 
 def test_librenms_ports_columns_are_a_real_ports_listing():
@@ -1899,7 +1897,7 @@ def test_config_keep_zero_is_unlimited(conn):
     assert conn.execute("SELECT COUNT(*) FROM config_revisions").fetchone()[0] == 60
 
 
-def test_config_keep_default_and_env_over_db(clean_env):
+def test_config_keep_default_and_first_start_env_over_ops(clean_env):
     import sqlite3
     from patchbay.config import load_settings
     assert load_settings().config_keep == 50
@@ -1912,8 +1910,7 @@ def test_config_keep_default_and_env_over_db(clean_env):
     s = load_settings()
     assert (s.config_keep, s.declaration_sources["PATCHBAY_CONFIG_KEEP"]) == (200, "db")
     clean_env.setenv("PATCHBAY_CONFIG_KEEP", "75")
-    s = load_settings()
-    assert (s.config_keep, s.declaration_sources["PATCHBAY_CONFIG_KEEP"]) == (75, "env")
+    assert load_settings().config_keep == 75
 
 
 @pytest.mark.parametrize("bad", ["lots", "-3", "2.5"])
@@ -3387,8 +3384,8 @@ def test_vsphere_records_hypervisor_specs(conn, clean_env, monkeypatch):
 
 
 def test_snapshot_keep_bad_stored_spec_warns_and_prunes_nothing(clean_env):
-    # a bad spec saved on /ops must not make load_settings raise (it would
-    # 500 /ops, the only place to fix it) and must not prune anything
+    # a bad spec that 0.29 and earlier saved pruned nothing: the first start
+    # must not swap in the default, which would
     import sqlite3
     from patchbay.config import load_settings
     from patchbay.retention import parse_keep_spec
@@ -3399,7 +3396,7 @@ def test_snapshot_keep_bad_stored_spec_warns_and_prunes_nothing(clean_env):
     c.commit()
     s = load_settings()
     assert s.declaration_sources["PATCHBAY_SNAPSHOT_KEEP"] == "db"
-    assert s.snapshot_keep is None
+    assert s.snapshot_keep.everything
     assert any(w.startswith("PATCHBAY_SNAPSHOT_KEEP:") for w in s.parse_warnings)
     # a good stored spec parses like the env one
     c.execute("UPDATE app_state SET value = '7,6m,first' "

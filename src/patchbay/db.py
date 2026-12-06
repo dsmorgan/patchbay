@@ -376,6 +376,26 @@ CREATE TABLE IF NOT EXISTS alert_silences (
     created_by TEXT,
     created_at REAL NOT NULL
 );
+-- The settings the database owns (ADR-0005, settings_store.py): one row per
+-- alias, cable, and so on, or one for a setting with a single value. Only
+-- settings_store writes these two tables.
+CREATE TABLE IF NOT EXISTS settings (
+    setting TEXT NOT NULL,     -- its name in the settings file: cables, ...
+    position INTEGER NOT NULL, -- the entry's place in its list
+    -- entry: JSON, the entry's fields or the value
+    entry TEXT NOT NULL,
+    note TEXT,
+    PRIMARY KEY (setting, position)
+);
+CREATE TABLE IF NOT EXISTS settings_history (
+    id INTEGER PRIMARY KEY,    -- newest HISTORY_KEEP rows
+    ts REAL NOT NULL,
+    who TEXT NOT NULL,         -- OIDC identity, operator, command line, upgrade
+    setting TEXT NOT NULL,     -- '*' = everything the first start imported
+    -- old, new: JSON; NULL = wasn't set, and removed
+    old TEXT,
+    new TEXT
+);
 """
 
 

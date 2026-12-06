@@ -6,6 +6,7 @@ Server-rendered, reads the SQLite model the collectors maintain. Run with
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import ipaddress
 import json
@@ -23,12 +24,13 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from fastapi.templating import Jinja2Templates
 
 from . import alert_view, alerting, db, expected_tunnels, known_cables, silences, transports
-from . import config_view, device_view, routed
+from . import config_view, device_view, routed, settings_store
 from .attention import (CATEGORIES, DEVICE_STALE_S, EVENT_WINDOW_S, STALE_MIN,
                         device_totals, drift_report,
                         gateway_state, human_age, human_speed, ip_sort_key, ipam_link,
                         source_ages, speed_tier)
-from .config import load_settings
+from .config import (DECLARATION_HELP, DECLARATION_VARS, POLL_INTERVAL_DEFAULT,
+                     UNREADABLE, environment, load_settings, stored_settings)
 from .normalize import canonical_name, resolve_declarations, unmanaged_feeds
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
@@ -774,11 +776,11 @@ def _silence_back(f: dict[str, str]):
                             status_code=303)
 
 
-def _silence_author(request: Request, settings) -> str:
-    """`created_by` is what the auth gate knows: the OIDC identity when the
-    site signs in that way, else "operator"."""
+def _author(request: Request, settings) -> str:
+    """Who a silence or a settings change is recorded as: the OIDC identity
+    when the site signs in that way, else "operator"."""
     who = getattr(request.state, "auth", None) if settings.auth_mode == "oidc" else None
-    return who or "operator"
+    return who or settings_store.OPERATOR
 
 
 @app.post("/alerts/silences")
@@ -786,7 +788,7 @@ def silence_add(request: Request, f: dict[str, str] = Depends(_form)):
     """Add a silence, from the Silences tab or an Active row's button."""
     settings = load_settings()
     try:
-        row = silences.parse(f, now=db.now(), created_by=_silence_author(request, settings),
+        row = silences.parse(f, now=db.now(), created_by=_author(request, settings),
                              categories=_silence_categories())
     except ValueError as e:
         raise HTTPException(400, str(e))
@@ -1506,6 +1508,8 @@ _STARTED = time.time()
 # meets a busy database (a poll committing) answers from this instead of
 # from _STARTED, which reads as stale once the app has run three intervals.
 _HEALTHZ_SEEN: dict[str, float] = {}
+# ...and the poll interval read with it
+_HEALTHZ_INTERVAL: dict[str, float] = {}
 
 
 @app.api_route("/healthz", methods=["GET", "HEAD"], response_class=PlainTextResponse)
@@ -1521,16 +1525,26 @@ def healthz():
     lock means a writer is running, so the first busy read starts the clock
     instead (#206). Only a missing
     database or poll record falls back to the startup grace period."""
-    # env-only fields: stored declarations would wait 10 s on that same lock
+    # env-only fields: the stored settings would wait 10 s on that same lock,
+    # so the interval comes from this read instead, and its 1 s
     settings = load_settings(read_db=False)
-    limit = 3 * settings.poll_interval
-    ts, busy = None, False
+    ts, changed, busy = None, 0, False
     try:
         conn = sqlite3.connect(f"file:{settings.db_path}?mode=ro", uri=True,
                                timeout=1)
         try:
+            conn.execute("BEGIN")     # one wait on the lock, not one per read
             row = conn.execute("SELECT value FROM app_state WHERE key = 'last_poll'"
                                ).fetchone()
+            with contextlib.suppress(settings_store.DeclarationReadError):
+                _HEALTHZ_INTERVAL[settings.db_path] = settings_store.effective(
+                    settings_store.read(conn), environment())[0].get(
+                        "poll_interval", POLL_INTERVAL_DEFAULT)
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'settings_history'"
+                            ).fetchone():
+                # a shorter interval can't make the poll before it late
+                changed = conn.execute("SELECT MAX(ts) FROM settings_history "
+                                       "WHERE setting = 'poll_interval'").fetchone()[0] or 0
         finally:
             conn.close()
         ts = json.loads(row[0]).get("ts") if row else None
@@ -1543,9 +1557,10 @@ def healthz():
         # starts now, and a lock that never clears still turns stale
         ts = _HEALTHZ_SEEN.setdefault(settings.db_path, time.time())
     elif isinstance(ts, (int, float)):
-        _HEALTHZ_SEEN[settings.db_path] = ts
+        ts = _HEALTHZ_SEEN[settings.db_path] = max(ts, changed)
     else:
         ts = _STARTED  # never polled: the grace period runs from startup
+    limit = 3 * _HEALTHZ_INTERVAL.get(settings.db_path, POLL_INTERVAL_DEFAULT)
     fresh = time.time() - ts <= limit
     return PlainTextResponse("ok" if fresh else "stale",
                              status_code=200 if fresh else 503,
@@ -1825,12 +1840,15 @@ def _poll_cost(conn, sources: list[str]) -> list[dict]:
 
 
 def _config_keep_text(s) -> str:
-    """Effective per-device config revision keep, with where it came from."""
+    """Effective per-device config revision keep, and whether it's the default."""
     if s.config_keep is None:
         return "everything this cycle (stored setting unreadable)"
     value = "unlimited" if s.config_keep == 0 else str(s.config_keep)
-    src = s.declaration_sources.get("PATCHBAY_CONFIG_KEEP") or "default"
-    return f"{value} per device · {src}"
+    return f"{value} per device" + _or_default(s, "PATCHBAY_CONFIG_KEEP")
+
+
+def _or_default(s, var: str) -> str:
+    return "" if var in s.declaration_sources else " · default"
 
 
 def _alert_snapshot_view(s) -> dict:
@@ -1848,8 +1866,7 @@ def _alert_snapshot_view(s) -> dict:
 def _effective_config(s) -> list[tuple[str, list[tuple[str, str]]]]:
     """The running config as patchbay understood it — values redacted where
     secret, declarations shown parsed (what the code will act on, not what
-    the file says). This is the read half of config visibility; the env file
-    stays the source of truth."""
+    someone typed)."""
     def onoff(v) -> str:
         return "set" if v else "—"
 
@@ -1905,7 +1922,10 @@ def _effective_config(s) -> list[tuple[str, list[tuple[str, str]]]]:
                 f"{port(p)}={human_speed(c)}" for p, c in s.capacities.items()) or "—"),
             ("PATCHBAY_PANELS", ", ".join(
                 f"{n} (size {sz or 'auto'}, /{rx}/)" for n, sz, rx in s.panels) or "—"),
+            ("PATCHBAY_ROUTED_ORDER", ", ".join(s.routed_order) or "—"),
             ("PATCHBAY_CONFIG_KEEP", _config_keep_text(s)),
+            ("PATCHBAY_POLL_INTERVAL", f"{s.poll_interval:g} s"
+             + _or_default(s, "PATCHBAY_POLL_INTERVAL")),
         ]),
         ("snapshots", [
             ("PATCHBAY_SNAPSHOT_DIR", s.snapshot_dir),
@@ -1915,43 +1935,40 @@ def _effective_config(s) -> list[tuple[str, list[tuple[str, str]]]]:
             ("PATCHBAY_SNAPSHOT_KEEP",
              f"{s.snapshot_keep} · keeps {s.snapshot_keep.describe()}"
              if s.snapshot_keep else
-             "unknown (stored declarations unreadable) · pruning off"
-             if s.snapshot_keep_unknown else "unparsed · pruning off"),
+             "unknown (stored settings unreadable) · pruning off"),
             ("PATCHBAY_ALERT_SNAPSHOT (+ _COOLDOWN, _KEEP)",
-             _alert_snapshot_view(s)["text"] + " · "
-             + (s.declaration_sources.get("PATCHBAY_ALERT_SNAPSHOT") or "default")),
+             _alert_snapshot_view(s)["text"] + _or_default(s, "PATCHBAY_ALERT_SNAPSHOT")),
         ]),
     ]
 
 
+def _settings_file_view(doc: dict, env) -> dict:
+    """The settings file beside the stored settings (ADR-0005 rule 1): what
+    importing it would change. Reading it never changes anything."""
+    view = {"path": settings_store.settings_file(env), "found": False,
+            "errors": [], "changes": []}
+    try:
+        file = settings_store.site_file(env)
+    except settings_store.BadSettings as e:
+        return {**view, "errors": e.errors}
+    if file is None:
+        return view
+    return {**view, "found": True, "changes": settings_store.diff(doc, file)}
+
+
+SETTINGS_HISTORY_SHOWN = 20
+
+
 @app.get("/ops", response_class=HTMLResponse)
 def ops(request: Request):
-    import os
-
     from .collectors import available
-    from .config import (DECLARATION_HELP, DECLARATION_VARS,
-                         DeclarationReadError, _db_declarations)
 
     settings = load_settings()
     readable = settings.declarations_readable
-    stored: dict[str, str] = {}
-    if readable:
-        try:
-            stored = _db_declarations(settings.db_path)
-        except DeclarationReadError:
-            readable = False  # locked/corrupt: render read-only, don't 500
-    # a field's own parse warnings render beside the field, where the syntax
-    # help is; only warnings that name no declaration stay in the top box
-    decls = []
-    for var in DECLARATION_VARS:
-        src = settings.declaration_sources.get(var)
-        decls.append({"var": var, "source": src, "editable": src != "env" and readable,
-                      "value": (os.environ.get(var) if src == "env"
-                                else stored.get(var)) or "",
-                      "help": DECLARATION_HELP[var],
-                      "warnings": [w for w in settings.parse_warnings
-                                   if w.startswith(f"{var}:")]})
-    fielded = {w for d in decls for w in d["warnings"]}
+    env = environment()
+    doc: dict = {}
+    stored = settings_store.Stored()
+    changes: list = []
     import json as _json
     import sqlite3
 
@@ -1963,6 +1980,9 @@ def ops(request: Request):
     try:
         conn = _conn()
         db.init(conn)
+        stored = settings_store.read(conn)
+        doc = settings_store.effective(stored, env)[0]
+        changes = settings_store.history(conn, SETTINGS_HISTORY_SHOWN)
         raw_lp = db.get_state(conn, "last_poll")
         if raw_lp:
             try:
@@ -1975,23 +1995,34 @@ def ops(request: Request):
         ages = source_ages(conn, settings)
         conflicts = _json_state(conn, "declaration_conflicts") or []
         poll_cost = _poll_cost(conn, sorted(available(settings)))
-    except sqlite3.Error:
+    except (sqlite3.Error, settings_store.DeclarationReadError):
         # corrupt or locked past the timeout: still render, read-only
         readable = False
         last_poll, ages, conflicts, poll_cost = None, {}, [], []
     finally:
         if conn is not None:
             conn.close()
+    # a field's own warnings render beside the field, where the syntax help
+    # is; only warnings that name no declaration stay in the top box
+    values = settings_store.texts(doc)
+    decls = [{"var": var, "value": values.get(var, ""), "help": DECLARATION_HELP[var],
+              "name": settings_store.VARS[var],
+              "warnings": [w for w in (*settings.parse_warnings, *stored.skipped)
+                           if w.startswith(f"{var}:")]}
+             for var in DECLARATION_VARS]
+    fielded = {w for d in decls for w in d["warnings"]}
     return templates.TemplateResponse(request, "ops.html", {
         "sources": sorted(available(settings)), "ages": ages,
         "config": _effective_config(settings),
         "warnings": [w for w in settings.parse_warnings
-                     if w not in fielded
-                     and not w.startswith("could not read stored declarations")],
+                     if w not in fielded and w != UNREADABLE],
         "unreadable": not readable,
         "decls": decls,
-        "export": "\n".join(f'{v}="{stored[v]}"' for v in DECLARATION_VARS
-                            if stored.get(v)),
+        "unused": settings_store.unused_lines(env) if stored.seeded else [],
+        "env_file": env.get("PATCHBAY_ENV", ".env"),
+        "file": _settings_file_view(doc, env) if readable else None,
+        "changes": changes,
+        "export": settings_store.to_toml(doc) if readable else None,
         "last_poll": last_poll,
         "poll_cost": poll_cost,
         "conflicts": conflicts,
@@ -2143,14 +2174,9 @@ def snapshots(request: Request):
         "settings_view": {"dir": settings.snapshot_dir,
                            "deliver_dir": settings.snapshot_deliver_dir,
                            "at": settings.snapshot_at, "keep": spec,
-                           "keep_unknown": settings.snapshot_keep_unknown,
-                           # the parse warning, or the unreadable-declarations
-                           # one when that is why no spec is in effect
                            "keep_warnings": [
                                w for w in settings.parse_warnings
-                               if w.startswith("PATCHBAY_SNAPSHOT_KEEP:")
-                               or (settings.snapshot_keep_unknown and
-                                   w.startswith("could not read stored declarations"))]},
+                               if w.startswith("PATCHBAY_SNAPSHOT_KEEP:") or w == UNREADABLE]},
         "alert_snapshots": alert_found, "alert_cfg": _alert_snapshot_view(settings),
         "is_demo": is_demo,
         "ages": ages,
@@ -2244,43 +2270,84 @@ async def _json_body(request: Request):
     return await request.json()
 
 
-@app.post("/ops/config")
-def ops_config(body=Depends(_json_body)):
-    """Store one declaration in the DB (the UI half of env-wins-else-DB).
-    Same syntax as the .env file; an env-set variable is refused — the file
-    owns it. Takes effect on the next poll (declarations act at normalize)."""
-    import os
-
-    from .config import DECLARATION_VARS
-
-    var, value = body.get("var"), body.get("value", "")
-    if var not in DECLARATION_VARS:
-        raise HTTPException(400, "not an editable declaration")
-    if not load_settings().declarations_readable:
-        # never write over values we couldn't read
-        raise HTTPException(
-            409, "could not read stored declarations from the database "
-                 "(locked or corrupt) — saving is disabled until it is readable")
-    if os.environ.get(var) is not None:
-        raise HTTPException(409, f"{var} is set in the env file — edit it there")
-    if not isinstance(value, str) or len(value) > 10000:
-        raise HTTPException(400, "bad value")
+def _change_settings(request: Request, edit) -> list[settings_store.Change]:
+    """settings_store.change for a request, recorded under who signed in.
+    Nothing is ever written over settings that couldn't be read."""
+    env = environment()
     conn = _conn()
     try:
         db.init(conn)
-        if value.strip():
-            conn.execute(
-                "INSERT INTO app_state (key, value) VALUES (?, ?) "
-                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                (f"cfg:{var}", value.strip()))
-        else:
-            conn.execute("DELETE FROM app_state WHERE key = ?", (f"cfg:{var}",))
-        conn.commit()
+        return settings_store.change(
+            conn, env, _author(request, load_settings(read_db=False)), edit)
+    except settings_store.BadSettings as e:
+        raise HTTPException(409, f"Fix {settings_store.settings_file(env)} first. "
+                                 + ". ".join(e.errors))
+    except (sqlite3.Error, settings_store.DeclarationReadError) as e:
+        if isinstance(e, sqlite3.OperationalError) and _is_busy(e):
+            raise       # 503: try again
+        raise HTTPException(409, "could not read the settings from the database, "
+                                 "so saving is off until it is readable")
     finally:
         conn.close()
-    fresh = load_settings()  # re-parse so typos surface immediately
+
+
+@app.post("/ops/config")
+def ops_config(request: Request, body=Depends(_json_body)):
+    """Save one field on Ops, in the syntax its variable had in the env
+    file. An entry that doesn't parse refuses the whole save. `was` is the
+    text the page showed: when someone else has changed it since, saving
+    would undo their change, so that is refused too. Applies from the next
+    poll."""
+    var, value, was = body.get("var"), body.get("value", ""), body.get("was")
+    if var not in DECLARATION_VARS:
+        raise HTTPException(400, "not an editable setting")
+    if not isinstance(value, str) or len(value) > 1_000_000:
+        raise HTTPException(400, "bad value")
+    name = settings_store.VARS[var]
+
+    def edit(doc: dict) -> dict:
+        now = settings_store.texts(doc)
+        if was is not None and was != now.get(var, ""):
+            raise HTTPException(409, f"{var} changed since you opened this page. "
+                                     "Reload it, and then make your change again.")
+        if value == now.get(var, ""):
+            return doc
+        old = doc.get(name)
+        new, problems = settings_store.read_texts(
+            name, {**now, var: value}, old if isinstance(old, list) else ())
+        if problems:
+            raise HTTPException(400, "Nothing saved. " + " ".join(
+                f"{p.text!r}: {p.why}." for p in problems))
+        return {**doc, name: new}
+
+    _change_settings(request, edit)
+    fresh = load_settings()
+    now = settings_store.texts(settings_store.effective(
+        stored_settings(fresh.db_path), environment())[0])
     return {"ok": True,
+            "values": {v: now.get(v, "") for v in settings_store.SETTINGS[name].vars},
             "warnings": [w for w in fresh.parse_warnings if w.startswith(f"{var}:")]}
+
+
+@app.post("/ops/settings/import")
+def ops_settings_import(request: Request, body=Depends(_json_body)):
+    """Import the picked differences between the settings file and the
+    database (ADR-0005 rule 1). Each pick names one exact difference, so a
+    file or a setting that changed since the page was drawn is refused."""
+    picks = body.get("picks")
+    if not isinstance(picks, list) or not picks or not all(isinstance(p, str) for p in picks):
+        raise HTTPException(400, "pick at least one entry to import")
+    env = environment()
+
+    def edit(doc: dict) -> dict:
+        file = settings_store.site_file(env)
+        offered = {c.id: c for c in settings_store.diff(doc, file or {})}
+        if file is None or any(p not in offered for p in picks):
+            raise HTTPException(409, "The file or the settings changed since you opened "
+                                     "this page. Reload it, and then pick again.")
+        return settings_store.merge(doc, file, [offered[p] for p in picks])
+
+    return {"ok": True, "imported": len(_change_settings(request, edit))}
 
 
 # one operator action at a time: repeated clicks (or a scripted hammering)
@@ -2305,7 +2372,7 @@ def ops_poll(source: str | None = None):
             raise HTTPException(404, f"unknown or unconfigured source: {source}")
     if not _ops_lock.acquire(blocking=False):
         raise HTTPException(409, "an ops action is already running — wait for it")
-    report = poll.Report([f"[warn] {w}" for w in settings.parse_warnings])
+    report = poll.Report()
     owner = db.lease_owner("web")
     heartbeat = ExitStack()
     claimed = False
@@ -2322,6 +2389,7 @@ def ops_poll(source: str | None = None):
             raise HTTPException(503, BUSY_TEXT, headers={"Retry-After": "5"})
         claimed = True
         heartbeat.enter_context(db.lease_heartbeat(settings.db_path, owner))
+        settings = poll.current_settings(conn, report)
         # the same cycle `patchbay poll` runs (#206)
         cycle = poll.run_cycle(conn, settings, collectors, report,
                                configured=list(available(settings)),
@@ -2334,6 +2402,8 @@ def ops_poll(source: str | None = None):
         finally:
             conn.close()
             _ops_lock.release()
+    if not cycle.ran:
+        return {"lines": report.lines}
     # after commit: a receiver never holds the database or the lock
     poll.deliver(settings, cycle.notes, report)
     _save_last_poll(report.lines, cycle.started)   # now with the dispatch and snapshot lines

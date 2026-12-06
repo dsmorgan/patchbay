@@ -81,12 +81,29 @@ poll.</p>
 {% endif %}
 </div>
 
-<h2>Declarations — what only you can tell patchbay</h2>
+<h2>Settings</h2>
 <p class="muted" style="max-width: 66ch; margin-top: 0.2rem">Facts no protocol can
-discover. Each declaration has one owner. <strong>If your env file sets it, the env
-file wins</strong> and the field here is read-only. Otherwise, edit it here and
-patchbay stores it in its database. Either way, the change takes effect on the next
-poll.</p>
+discover, and how patchbay behaves. patchbay keeps them in its database, so
+<a href="#settingsexport">export them</a> or back up the database. A change
+applies from the next poll, with no restart.</p>
+{% if unused %}
+<div id="unusedlines" style="border: 1px solid var(--line); border-radius: 8px;
+            padding: 0.6rem 1rem; margin-bottom: 0.8rem; max-width: 760px">
+  <div style="font-weight: 600; font-size: 0.85rem">
+    Lines that no longer do anything</div>
+  <div class="muted" style="font-size: 0.78rem; margin-top: 0.3rem">
+    patchbay reads these only on its first start. Change the settings below
+    instead, and delete these lines when you're ready.</div>
+  {% for where, label in (("env file", "In the env file, " ~ env_file),
+                          ("environment", "In this service's environment, such as environment: in a compose file")) %}
+  {% set names = unused | selectattr(1, "equalto", where) | map(attribute=0) | list %}
+  {% if names %}
+  <div style="font-size: 0.78rem; margin-top: 0.4rem">{{ label }}:
+    <span class="mono">{{ names | join(", ") }}</span></div>
+  {% endif %}
+  {% endfor %}
+</div>
+{% endif %}
 <div id="dclconflicts" data-live>
 {% if conflicts %}
 <div style="border: 1px solid var(--warn); border-radius: 8px; padding: 0.6rem 1rem;
@@ -107,30 +124,20 @@ poll.</p>
 <div style="border: 1px solid var(--warn); border-radius: 8px; padding: 0.6rem 1rem;
             margin-bottom: 0.8rem; max-width: 700px">
   <div style="color: var(--warn); font-weight: 600; font-size: 0.85rem">
-    ⚠ Could not read stored declarations</div>
+    ⚠ Could not read the settings</div>
   <div class="muted" style="font-size: 0.78rem; margin-top: 0.3rem">
-    The database is locked or corrupt. Declaration fields are read-only and
-    saving is disabled so stored values are not overwritten. Env-file
-    declarations still apply, and the poll will not prune links.</div>
+    The database is locked or damaged. Your settings aren't lost, but patchbay
+    can't show or save them, and it doesn't poll until it can read them. If
+    this lasts longer than a poll, restore a backup.</div>
 </div>
 {% endif %}
 {% if warnings %}
 <div style="border: 1px solid var(--warn); border-radius: 8px; padding: 0.6rem 1rem;
             margin-bottom: 0.8rem; max-width: 700px">
   <div style="color: var(--warn); font-weight: 600; font-size: 0.85rem">
-    ⚠ Skipped configuration entries</div>
+    ⚠ Configuration that needs a fix</div>
   {% for w in warnings %}<div class="mono" style="font-size: 0.8rem">{{ w }}</div>{% endfor %}
-  <div class="muted" style="font-size: 0.78rem; margin-top: 0.3rem">
-    A skipped declaration does more than go missing: patchbay <em>removes</em> an
-    undeclared link on the next poll. Fix the entry in your env file.</div>
 </div>
-{% endif %}
-{% if not decls | selectattr("editable") | list %}
-<p class="muted" style="max-width: 66ch; border-left: 2px solid var(--line);
-   padding-left: 0.8rem; font-size: 0.82rem">
-  Your env file sets every declaration below, so all of them are read-only. That is
-  the precedence rule working, not a missing feature. To manage one from this page,
-  remove its line from the env file and restart.</p>
 {% endif %}
 <style>
   /* inline declaration help (issue #20): a per-field ? toggle. The help and
@@ -153,9 +160,9 @@ poll.</p>
     <span class="mono muted" style="flex: 0 0 176px; font-size: 0.78rem">{{ d.var }}</span>
     <button class="dclq" data-var="{{ d.var }}" aria-expanded="false"
             aria-label="What {{ d.var }} does" title="What this does">?</button>
-    {% if d.editable %}
+    {% if not unreadable %}
     <input class="dcl mono" data-var="{{ d.var }}" value="{{ d.value }}"
-           placeholder="unset"
+           placeholder="unset" aria-label="{{ d.var }}"
            style="flex: 1; min-width: 0; padding: 0.3rem 0.55rem; border-radius: 6px;
                   font-size: 0.78rem; border: 1px solid var(--line);
                   background: var(--bg); color: var(--ink)">
@@ -163,43 +170,92 @@ poll.</p>
             style="flex: 0 0 auto; background: var(--card); color: var(--accent);
                    border: 1px solid var(--accent); border-radius: 6px;
                    padding: 0.28rem 0.7rem; font-size: 0.75rem; cursor: pointer">save</button>
-    <span class="muted" style="flex: 0 0 66px; font-size: 0.72rem">{{ d.source or "unset" }}</span>
     {% else %}
     <span class="mono" style="flex: 1; min-width: 0; padding: 0.3rem 0.55rem;
           font-size: 0.78rem; border: 1px dashed var(--line); border-radius: 6px;
           color: var(--muted); word-break: break-word">{{ d.value or "—" }}</span>
-    <span class="muted" style="flex: 0 0 66px; font-size: 0.72rem"
-          title="{{ 'set in the env file — edit it there' if d.source == 'env' else 'stored declarations unreadable' }}">{{ 'env file' if d.source == 'env' else 'unreadable' }}</span>
     {% endif %}
   </div>
   <div class="dclhelp" id="help-{{ d.var }}" hidden>
     {{ d.help.what }}
     <div class="syn"><b>Syntax</b> <span class="mono">{{ d.help.syntax }}</span></div>
     <div class="syn"><b>Example</b> <span class="mono">{{ d.help.example }}</span></div>
+    <div class="syn"><b>In the settings file</b> <span class="mono">{{ d.name }}</span></div>
   </div>
   <div class="dclwarn" data-var="{{ d.var }}" {% if not d.warnings %}hidden{% endif %}>
     {% for w in d.warnings %}<div class="mono">⚠ {{ w }}</div>{% endfor %}
   </div>
 {% endfor %}
 </div>
-<div id="dclexport" data-live>
-{% if export %}
+
+{% if file %}
+<h3>Settings file</h3>
+<div id="settingsfile" style="max-width: 940px; font-size: 0.82rem">
+{% if file.errors %}
+<p style="color: var(--warn)">⚠ patchbay can't use
+  <span class="mono">{{ file.path }}</span>:</p>
+{% for e in file.errors %}<div class="mono" style="color: var(--warn)">{{ e }}</div>{% endfor %}
+{% elif not file.found %}
+<p class="muted">There's no file at <span class="mono">{{ file.path }}</span>. You don't
+  need one. To import settings from a file, put it there and reload this page.</p>
+{% elif not file.changes %}
+<p class="muted"><span class="mono">{{ file.path }}</span> matches these settings.</p>
+{% else %}
+<p class="muted" style="max-width: 66ch"><span class="mono">{{ file.path }}</span> differs
+  from these settings. Editing the file changes nothing by itself: select what to
+  import. Removals start unselected, because removing a cable's entry removes the
+  cable from the maps.</p>
+<div class="scroll"><table>
+  <tr><th></th><th>setting</th><th>now</th><th>in the file</th></tr>
+  {% for c in file.changes %}
+  <tr><td><input type="checkbox" class="pick" value="{{ c.id }}"
+                 aria-label="Import {{ c.setting }} {{ c.new_text or c.old_text }}"
+                 {% if c.kind != "remove" %}checked{% endif %}></td>
+    <td class="mono">{{ c.setting }}{% if c.kind == "order" %} (order){% endif %}</td>
+    <td class="mono" style="word-break: break-word">{{ c.old_text or "—" }}</td>
+    <td class="mono" style="word-break: break-word">{% if c.kind == "remove" %}<span
+      style="color: var(--warn)">not in the file: importing removes it</span>{% else %}{{ c.new_text }}{% endif %}</td></tr>
+  {% endfor %}
+</table></div>
+<p><button id="importpicks" style="background: var(--card); color: var(--accent);
+     border: 1px solid var(--accent); border-radius: 6px; padding: 0.28rem 0.7rem;
+     font-size: 0.75rem; cursor: pointer">import selected</button></p>
+{% endif %}
+</div>
+{% endif %}
+<div id="settingsexport" data-live>
+{% if export is not none %}
 <details style="max-width: 900px; margin-top: 0.6rem">
   <summary class="muted" style="cursor: pointer; font-size: 0.8rem">
-    Export the declarations stored here as env-file lines</summary>
+    Export these settings as a settings file</summary>
   <pre class="mono" style="background: var(--card); border: 1px solid var(--line);
-       border-radius: 8px; padding: 0.7rem 1rem; font-size: 0.78rem">{{ export }}</pre>
+       border-radius: 8px; padding: 0.7rem 1rem; font-size: 0.78rem; white-space: pre-wrap">{{ export }}</pre>
 </details>
-{% elif unreadable %}
+{% else %}
 <div class="muted" style="font-size: 0.8rem; margin-top: 0.6rem">
-  Export unavailable — stored declarations could not be read.</div>
+  Export unavailable: patchbay could not read the settings.</div>
+{% endif %}
+</div>
+<div id="settingschanges" data-live>
+{% if changes %}
+<h3>Recent changes</h3>
+<div class="scroll" style="max-width: 940px; font-size: 0.78rem"><table>
+  <tr><th>when</th><th>who</th><th>setting</th><th>before</th><th>after</th></tr>
+  {% for c in changes %}
+  <tr><td class="mono" style="white-space: nowrap">{{ c.when }}</td><td>{{ c.who }}</td>
+    <td class="mono">{{ c.setting }}</td>
+    <td class="mono" style="word-break: break-word">{{ c.old or "—" }}</td>
+    <td class="mono" style="word-break: break-word">{{ c.new or "removed" }}</td></tr>
+  {% endfor %}
+</table></div>
 {% endif %}
 </div>
 
 <h2>What patchbay is running on</h2>
 <p class="muted" style="max-width: 62ch; margin-top: 0.2rem">The values patchbay is
-acting on, with secrets redacted. To change one, edit your env file and restart.
-Nothing on this page writes to that file.</p>
+acting on, with secrets redacted. Change declarations, snapshot times, and the poll
+interval above. To change anything else here, edit your env file and restart.
+patchbay never writes to that file.</p>
 <div class="scroll" id="effconfig" data-live style="max-width: 900px">
 {% for section, rows in config %}
 <table style="margin-bottom: 1rem">
@@ -224,41 +280,68 @@ document.querySelectorAll(".dclsave").forEach(a => a.addEventListener("click", a
   const input = document.querySelector(`input.dcl[data-var="${a.dataset.var}"]`);
   const warn = document.querySelector(`.dclwarn[data-var="${a.dataset.var}"]`);
   a.textContent = "…";
-  try {
-    const r = await fetch("/ops/config", {method: "POST",
-      headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({var: a.dataset.var, value: input.value})});
-    const body = await r.json();
-    if (!r.ok) { a.textContent = "save"; alert(body.detail || r.statusText); return; }
-    const warnings = body.warnings || [];
-    a.textContent = warnings.length ? "⚠ saved" : "saved";
-    // a rejected entry lands beside the field, where the syntax help is —
-    // and the help opens so the fix is on screen with the error. The warning
-    // echoes the typed value, so build with textContent, never innerHTML.
-    warn.replaceChildren(...warnings.map(w => {
+  // what went wrong lands beside the field, where the syntax help is, and
+  // the help opens so the fix is on screen with the error. It echoes the
+  // typed value, so build with textContent, never innerHTML.
+  const say = lines => {
+    warn.replaceChildren(...lines.map(w => {
       const d = document.createElement("div");
       d.className = "mono"; d.textContent = `⚠ ${w}`;
       return d;
     }));
-    warn.hidden = !warnings.length;
-    if (warnings.length) {
+    warn.hidden = !lines.length;
+    if (lines.length) {
       const help = document.getElementById(`help-${a.dataset.var}`);
       help.hidden = false;
       document.querySelector(`.dclq[data-var="${a.dataset.var}"]`)
         .setAttribute("aria-expanded", "true");
     }
-    // the save changes what the page reports (effective config, export
-    // lines, conflicts) — swap those regions in place (issue #19)
+  };
+  try {
+    // `was` is what this page showed: the save is refused when someone
+    // else changed the setting since
+    const r = await fetch("/ops/config", {method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({var: a.dataset.var, value: input.value, was: input.defaultValue})});
+    const body = await r.json();
+    if (!r.ok) { a.textContent = "save"; say([body.detail || r.statusText]); return; }
+    say(body.warnings || []);
+    a.textContent = "saved";
+    // the stored text, for this field and any saved with it (the two WAN
+    // fields are one setting); an edit not yet saved in the other one stays
+    for (const [v, text] of Object.entries(body.values)) {
+      const f = document.querySelector(`input.dcl[data-var="${v}"]`);
+      const edited = f !== input && f.value !== f.defaultValue;
+      const typed = f.value;
+      f.defaultValue = text;
+      f.value = edited ? typed : text;
+    }
+    // the save changes what the page reports (effective config, export,
+    // history) — swap those regions in place (issue #19)
     await window.patchbayRefreshLive();
     setTimeout(() => { a.textContent = "save"; }, 2500);
-  } catch (err) { a.textContent = "save"; alert(err); }
+  } catch (err) { a.textContent = "save"; say([String(err)]); }
 }));
+
+document.getElementById("importpicks")?.addEventListener("click", async () => {
+  const picks = [...document.querySelectorAll(".pick:checked")].map(p => p.value);
+  if (!picks.length) { alert("Select at least one entry to import."); return; }
+  try {
+    const r = await fetch("/ops/settings/import", {method: "POST",
+      headers: {"Content-Type": "application/json"}, body: JSON.stringify({picks})});
+    if (!r.ok) { alert((await r.json()).detail || r.statusText); return; }
+    location.reload();
+  } catch (err) { alert(err); }
+});
 </script>
 
 
 <script>
 // action output on screen must not vanish mid-read — hold the poll-driven
-// refresh while the #out pane (from _actions.html) is visible
-window.patchbayHold = () => document.getElementById("out")?.style.display === "";
+// refresh while the #out pane (from _actions.html) is visible, and while a
+// field or a selection has a change that isn't saved
+window.patchbayHold = () => document.getElementById("out")?.style.display === ""
+  || [...document.querySelectorAll("input.dcl")].some(i => i.value !== i.defaultValue)
+  || [...document.querySelectorAll(".pick")].some(p => p.checked !== p.defaultChecked);
 </script>
 {% endblock %}

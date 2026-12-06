@@ -225,8 +225,8 @@ def test_config_default_and_bad_spec_warning(clean_env):
     assert load_settings().snapshot_keep == parse_keep_spec(DEFAULT_SPEC)
     clean_env.setenv("PATCHBAY_SNAPSHOT_KEEP", "30,12months")
     s = load_settings()
-    assert s.snapshot_keep is None
-    assert any(w.startswith("PATCHBAY_SNAPSHOT_KEEP:") and "pruned" in w
+    assert s.snapshot_keep.everything      # prunes nothing, as before
+    assert any(w.startswith("PATCHBAY_SNAPSHOT_KEEP:") and "keeping every" in w
                for w in s.parse_warnings)
 
 
@@ -303,7 +303,7 @@ def test_snapshots_page_shows_tiers_and_spec(clean_env, tmp_path):
 
     clean_env.setenv("PATCHBAY_SNAPSHOT_KEEP", "1,12q")
     body = TestClient(app).get("/snapshots").text
-    assert "pruning nothing until" in body and "12q" in body
+    assert "keeping every timestamped snapshot" in body and "12q" in body
 
 
 def test_ops_shows_parsed_tiers_and_warning(clean_env, tmp_path):
@@ -318,13 +318,13 @@ def test_ops_shows_parsed_tiers_and_warning(clean_env, tmp_path):
     assert "30,12m,3y,first · keeps the newest, the first of each of the last 30 days" in body
     clean_env.setenv("PATCHBAY_SNAPSHOT_KEEP", "30,12q")
     body = TestClient(app).get("/ops").text
-    assert "unparsed · pruning off" in body
+    assert "0 · keeps every timestamped snapshot" in body
     # the warning renders in the field's own block, not the page-top box
     field = body.split('class="dclwarn" data-var="PATCHBAY_SNAPSHOT_KEEP"', 1)[1]
     head, warn_block = field.split(">", 1)
     assert "hidden" not in head
-    assert "no snapshot is pruned until it is" in warn_block.split("</div>\n", 1)[0]
-    assert "Skipped configuration entries" not in body
+    assert "keeping every snapshot" in warn_block.split("</div>\n", 1)[0]
+    assert "Configuration that needs a fix" not in body
 
 
 # --- unreadable stored declarations ------------------------------------------
@@ -332,10 +332,10 @@ def test_ops_shows_parsed_tiers_and_warning(clean_env, tmp_path):
 def _unreadable(monkeypatch):
     from patchbay import config as cfg
 
-    def boom(_):
+    def boom(*a, **k):
         raise cfg.DeclarationReadError("database is locked")
 
-    monkeypatch.setattr(cfg, "_db_declarations", boom)
+    monkeypatch.setattr(cfg, "stored_settings", boom)
 
 
 def _stale_dir(tmp_path):
@@ -355,25 +355,10 @@ def test_unreadable_declarations_skip_pruning(clean_env, tmp_path, monkeypatch):
 
     _unreadable(monkeypatch)
     s = load_settings()
-    assert s.snapshot_keep is None and s.snapshot_keep_unknown
+    assert s.snapshot_keep is None
     d, names = _stale_dir(tmp_path)
     assert prune(s, d) == []
     assert {p.name for p in d.iterdir()} == names
-
-
-def test_unreadable_declarations_with_env_spec_still_prune(clean_env, tmp_path,
-                                                           monkeypatch):
-    # the env file wins over the DB, so its spec is known and pruning runs
-    from patchbay.config import load_settings
-    from patchbay.snapshot import prune
-
-    _unreadable(monkeypatch)
-    clean_env.setenv("PATCHBAY_SNAPSHOT_KEEP", "1")
-    s = load_settings()
-    assert s.snapshot_keep == parse_keep_spec("1") and not s.snapshot_keep_unknown
-    d, names = _stale_dir(tmp_path)
-    assert len(prune(s, d)) == len(names) - 1
-    assert {p.name for p in d.iterdir()} == {max(names)}
 
 
 def test_pages_name_unreadable_declarations_as_the_reason(clean_env, tmp_path,
@@ -391,16 +376,8 @@ def test_pages_name_unreadable_declarations_as_the_reason(clean_env, tmp_path,
     _unreadable(monkeypatch)
     body = TestClient(app).get("/snapshots").text
     assert "can't be read from" in body
-    assert "pruning nothing until" not in body
-    assert "could not read stored declarations" in body
+    assert "could not read the settings" in body
 
     keep = dict(dict(_effective_config(load_settings()))["snapshots"])
     assert keep["PATCHBAY_SNAPSHOT_KEEP"] == (
-        "unknown (stored declarations unreadable) · pruning off")
-    # a bad env spec on the same run is still reported as a parse failure
-    clean_env.setenv("PATCHBAY_SNAPSHOT_KEEP", "30,12q")
-    keep = dict(dict(_effective_config(load_settings()))["snapshots"])
-    assert keep["PATCHBAY_SNAPSHOT_KEEP"] == "unparsed · pruning off"
-    body = TestClient(app).get("/snapshots").text
-    assert "pruning nothing until" in body
-    assert "could not read stored declarations" not in body
+        "unknown (stored settings unreadable) · pruning off")
