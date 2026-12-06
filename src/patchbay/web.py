@@ -1627,23 +1627,26 @@ def vlans(request: Request):
     conn = _conn()
     try:
         db.init(conn)
-        live_ips = [r["ip"] for r in conn.execute(
-            "SELECT DISTINCT ip FROM endpoints WHERE ip IS NOT NULL")]
-        ipam_ips = [r["ip"] for r in conn.execute("SELECT ip FROM ipam_addresses")]
+        def parsed(ips) -> list:
+            # parsed once, not once per subnet (#208)
+            out = []
+            for ip in ips:
+                try:
+                    out.append(ipaddress.ip_address(ip))
+                except ValueError:
+                    pass
+            return out
 
-        def in_net(cidr: str, ips: list[str]) -> int:
+        live_ips = parsed(r["ip"] for r in conn.execute(
+            "SELECT DISTINCT ip FROM endpoints WHERE ip IS NOT NULL"))
+        ipam_ips = parsed(r["ip"] for r in conn.execute("SELECT ip FROM ipam_addresses"))
+
+        def in_net(cidr: str, ips: list) -> int:
             try:
                 net = ipaddress.ip_network(cidr, strict=False)
             except ValueError:
                 return 0
-            n = 0
-            for ip in ips:
-                try:
-                    if ipaddress.ip_address(ip) in net:
-                        n += 1
-                except ValueError:
-                    pass
-            return n
+            return sum(1 for a in ips if a in net)
 
         carriers: dict[int, list[dict]] = {}
         for r in conn.execute(
