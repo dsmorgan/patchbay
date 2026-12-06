@@ -889,8 +889,13 @@ def test_drift_reads_the_newest_sighting_of_an_address(mcp_client, demo_db):
           ("UPDATE ipam_addresses SET mac = (SELECT mac FROM endpoints "
            "WHERE ip = ?) WHERE ip = ?", (ip, ip)),
           ("UPDATE endpoints SET last_seen = ? WHERE ip = ?", (now - 6 * 86400, ip)),
+          ("UPDATE address_sightings SET last_seen = ? WHERE ip = ?",
+           (now - 6 * 86400, ip)),
           ("INSERT INTO endpoints (mac, ip, hostname, source, last_seen) "
-           "VALUES ('02:00:5e:85:00:01', ?, 'scanner2', 'test', ?)", (ip, now)))
+           "VALUES ('02:00:5e:85:00:01', ?, 'scanner2', 'test', ?)", (ip, now)),
+          ("INSERT INTO address_sightings (mac, ip, kind, source, last_seen, "
+           "hostname) VALUES ('02:00:5e:85:00:01', ?, 'lease', 'test', ?, "
+           "'scanner2')", (ip, now)))
     out = _call(mcp_client, "drift")
     assert sorted((c["field"], c["live"]) for c in out["conflicts"]
                   if c["ip"] == ip) == [("hostname", "scanner2"),
@@ -969,9 +974,12 @@ def test_drift_judges_a_held_address_by_its_device_not_an_old_row(
     assert not [c for c in out["conflicts"] if c["ip"] == "192.0.2.10"]
     unseen = {a["ip"] for a in out["unseen"]}
     assert "192.0.2.10" not in unseen and "192.0.2.45" in unseen
-    # a fresh sighting is still compared: a new MAC on the address conflicts
+    # a fresh sighting is still compared: a new host on the address conflicts
     _seed(demo_db, ("UPDATE endpoints SET last_seen = ? WHERE ip = '192.0.2.10'",
-                    (now,)))
+                    (now,)),
+          ("INSERT INTO address_sightings (mac, ip, kind, source, last_seen, "
+           "hostname) VALUES ('02:00:5e:85:00:05', '192.0.2.10', 'lease', "
+           "'test', ?, 'old-box')", (now,)))
     out = _call(mcp_client, "drift")
     assert [c["live"] for c in out["conflicts"] if c["ip"] == "192.0.2.10"] == [
         "old-box"]
