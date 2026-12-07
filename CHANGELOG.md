@@ -32,6 +32,8 @@ put.
 
 ### Fixed
 - **Topology** and **Routed** now fit the window: the map takes the height that the header, toolbar, and legend leave. The map always took 72% of the window's height, so the end of the legend on **Topology**, or the bottom of the map on **Routed**, could fall below the window's edge. The map keeps its size when you switch views, although each view has its own legend. The legends are also more compact. In a window too short for a usable map, the page scrolls. Pinned devices stay where you put them. (#231)
+- Naming an unmanaged switch changes only its name. When you named a switch that patchbay had inferred, it lost its links to known devices for good, and its pinned place on the map. A known device that is alone on the port is now behind the switch too, instead of on the port. (#229)
+- When you name, rename, or delete an unmanaged switch, the hosts behind it keep their names and addresses. They lost them until the next poll. (#229)
 
 ### Added
 - The **Settings** page. You add, edit, and delete each cable, name, and so on as its own entry, with no syntax or variable names to learn. Device and port inputs suggest what patchbay has discovered, and still accept any other name; the page marks one that patchbay hasn't discovered. Each entry can have a note. You can reorder the settings where the order matters. If an entry is malformed, or someone else changed it after you opened the page, patchbay saves nothing, says why, and keeps what you typed. (#229)
