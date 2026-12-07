@@ -22,6 +22,10 @@ from . import redact
 
 log = logging.getLogger(__name__)
 
+# gateways.status for a gateway that the firewall routes through but doesn't
+# monitor (#243). Both firewalls call it online, as they do a healthy one.
+GATEWAY_UNMONITORED = "not monitored"
+
 # Keep comments out of the gap between a table's last column and the comma
 # before it: put a comment on the column before the last above that column.
 # DROP COLUMN on the last column finds that comma by scanning back from the

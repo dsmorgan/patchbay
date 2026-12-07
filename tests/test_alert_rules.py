@@ -368,6 +368,28 @@ def test_gateway_down_is_crit_and_loss_is_warn(conn, settings):
     assert got == {"gateway:WAN_GW": "crit", "gateway:WAN2_GW": "warn"}
 
 
+def test_unmonitored_gateway_raises_nothing_and_isnt_vouched_for(conn, settings):
+    """#243: nothing checks it, so it's neither a fault nor up."""
+    def vouched():
+        return [c for c in attention.attention_items(conn, settings)[1] if "gateway" in c]
+
+    _gw(conn, "WAN_GW", "Offline", "100.0 %")
+    now = pdb.now()
+    alerting.evaluate(conn, _items(conn, settings, "gateway-degraded"), now=now)
+    assert conn.execute("SELECT state FROM alerts").fetchone()[0] == "active"
+    assert vouched() == ["gateways up"]
+
+    # monitoring turned off: the open alert clears as any other does
+    _gw(conn, "WAN_GW", pdb.GATEWAY_UNMONITORED, None)
+    assert _items(conn, settings, "gateway-degraded") == []
+    notes = alerting.evaluate(conn, [], now=now + 300)
+    assert [n.kind for n in notes] == ["clear"]
+    assert vouched() == []
+
+    _gw(conn, "WAN2_GW", "Online", "0.0 %")
+    assert vouched() == ["monitored gateways up"]
+
+
 def test_gateway_loss_threshold_and_severity_rise(conn, settings):
     _gw(conn, "WAN_GW", "Online", "8 %")
     alerting.seed_rules(conn)

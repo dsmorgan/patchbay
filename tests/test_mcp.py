@@ -1255,6 +1255,18 @@ def test_routed_matches_the_routed_view(mcp_client, demo_db):
     assert [r["key"] for r in drawn["rails"]] == list(nets)
 
 
+def test_routed_says_a_gateway_isnt_monitored(mcp_client, demo_db):
+    """#243: its own status, and null for the readings nobody takes."""
+    _seed(demo_db, ("UPDATE gateways SET status = ?, loss = NULL, delay = NULL",
+                    (db.GATEWAY_UNMONITORED,)))
+    out = _call(mcp_client, "routed")
+    assert out["gateways"] == [{"name": "WAN_GW", "address": "100.64.10.1",
+                                "status": "not monitored", "loss": None, "delay": None}]
+    (default,) = out["default_routes"]
+    assert (default["gateway"], default["gateway_status"], default["loss"],
+            default["delay"]) == ("WAN_GW", "not monitored", None, None)
+
+
 def test_routed_gives_no_current_load_for_a_stale_router(mcp_client, demo_db):
     """#203: a router no source has refreshed for hours has no load now;
     its 24-hour peaks stay."""

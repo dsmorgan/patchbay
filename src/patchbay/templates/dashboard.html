@@ -44,10 +44,11 @@
   </div>
   {% endfor %}
   {% for g in gateways %}
-  <div class="stat" title="{{ g.name }} via {{ g.address }} — loss {{ g.loss }}, delay {{ g.delay }}">
-    <div class="n"><span class="dot {{ g.status | gateway_state }}"></span>{{ g.status }}</div>
+  {% set state = g.status | gateway_state %}
+  <div class="stat" title="{{ g.name }}{% if g.address %} via {{ g.address }}{% endif %} — {% if state == 'unmonitored' %}{{ "the firewall doesn't monitor this gateway, so patchbay can't tell whether it's up" }}{% else %}loss {{ g.loss or '-' }}, delay {{ g.delay or '-' }}{% endif %}">
+    <div class="n"><span class="dot {{ state }}"></span>{{ g.status }}</div>
     <div class="l">{{ g.name }}</div>
-    <div class="s">{{ g.address }}</div>
+    {% if g.address %}<div class="s">{{ g.address }}</div>{% endif %}
   </div>
   {% endfor %}
 </div>

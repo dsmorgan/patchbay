@@ -70,14 +70,16 @@ GATEWAY_UP_STATES = {"online", "up"}
 
 
 def gateway_state(status: str | None) -> str:
-    """`up`, `down`, or `unknown` for a stored gateway status, whichever
-    firewall wrote it. The UI draws from this and the alert rule from
+    """`up`, `down`, `unmonitored`, or `unknown` for a stored gateway status,
+    whichever firewall wrote it. The UI draws from this and the alert rule from
     GATEWAY_DOWN_STATES, so the two can't read the same row differently."""
     s = (status or "").lower()
     if s in GATEWAY_UP_STATES:
         return "up"
     if s in GATEWAY_DOWN_STATES:
         return "down"
+    if s == db.GATEWAY_UNMONITORED:
+        return "unmonitored"
     return "unknown"
 
 # How long an event (config changed, snapshot failed) stays on the attention
@@ -939,12 +941,15 @@ def _gateway_degraded(conn, settings, now: float, checked: list[str]) -> list[di
     """gateway-degraded: crit when the firewall says a gateway is down, warn
     when its loss exceeds the threshold. One key per gateway, so a gateway
     that goes from lossy to down is one alert whose severity rises. A row
-    the firewall stopped refreshing is the stale-source rule's to report."""
-    gws = conn.execute("SELECT * FROM gateways WHERE last_seen >= ? ORDER BY name",
-                       (now - DEVICE_STALE_S,)).fetchall()
+    the firewall stopped refreshing is the stale-source rule's to report.
+    A gateway that the firewall doesn't monitor is neither up nor a fault, so
+    the check leaves it out and doesn't vouch for it (#243)."""
+    every = conn.execute("SELECT * FROM gateways WHERE last_seen >= ? ORDER BY name",
+                         (now - DEVICE_STALE_S,)).fetchall()
+    gws = [g for g in every if gateway_state(g["status"]) != "unmonitored"]
     if not gws:
         return []
-    checked.append("gateways up")
+    checked.append("gateways up" if len(gws) == len(every) else "monitored gateways up")
     try:
         limit = float(rule_params(conn, "gateway-degraded",
                                   {"loss": GATEWAY_LOSS_PCT})["loss"])

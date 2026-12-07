@@ -1190,7 +1190,8 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
     # named provider; every declared landing port becomes its own edge, so a
     # provider delivered over two circuits shows two cables to one cloud.
     gws = conn.execute(
-        "SELECT * FROM gateways WHERE name LIKE 'WAN%' AND address NOT LIKE 'fe80%' "
+        "SELECT * FROM gateways WHERE name LIKE 'WAN%' "
+        "AND COALESCE(address, '') NOT LIKE 'fe80%' "
         "AND last_seen >= ? ORDER BY name", (db.now() - DEVICE_STALE_S,)).fetchall()
     fw = next((d for d in devs if d["role"] == "firewall"), None)
     on_map = {d["name"] for d in devs}

@@ -314,6 +314,14 @@ The clear goes to every transport that got one of those, whatever the
 alert's severity or the rule's route is by then, so a receiver never stays
 firing after you change a route.
 
+The `gateway-degraded` rule covers only the gateways that your firewall
+monitors. **Overview** shows any other as "not monitored", with a gray dot:
+patchbay can't tell whether it's up, so it raises no alert. To turn on
+monitoring, edit the gateway in OPNsense (**System → Gateways →
+Configuration**) or pfSense (**System → Routing → Gateways**) and clear
+**Disable Gateway Monitoring**. OPNsense selects that checkbox by default on a
+gateway you add.
+
 A transport URL is a credential: Kuma's push token is part of the path.
 patchbay encrypts the URL in its database with [the key
 file](configuration.md#the-key-file), shows only the scheme and host

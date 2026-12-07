@@ -274,13 +274,24 @@ class PfsenseCollector:
             # Map pfSense status string → patchbay status.
             # API returns "status": "online"|"down"|"unknown"|"loss" (string, not bool).
             # "unknown" means pfSense has no RTT data yet (e.g. IPv6 gateway pending).
+            # A gateway with monitoring disabled is "online" too, but without
+            # a reading: pfrest answers null for pfSense's empty loss and
+            # delay (#243). A monitored one always has both, even if 0.
             raw_status = (gw.get("status") or "").lower()
-            if raw_status == "online":
+            if raw_status == "online" and all(gw.get(k) in (None, "")
+                                              for k in ("loss", "delay")):
+                status = db.GATEWAY_UNMONITORED
+            elif raw_status == "online":
                 status = "up"
             elif raw_status in ("down", "loss"):
                 status = "down"
             else:
                 status = raw_status or None  # "unknown", "pending", etc. passed through
+            # pfSense writes "none" when it has no address for an unmonitored
+            # gateway; srcip, the firewall's own, wouldn't be the gateway's
+            address = gw.get("monitorip") or gw.get("srcip")
+            if address == "none":
+                address = None
             conn.execute(
                 "INSERT INTO gateways (name, address, status, loss, delay, source, last_seen) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?) "
@@ -288,7 +299,7 @@ class PfsenseCollector:
                 "status=excluded.status, loss=excluded.loss, delay=excluded.delay, "
                 "last_seen=excluded.last_seen",
                 (gw_name,
-                 gw.get("monitorip") or gw.get("srcip"),
+                 address,
                  status,
                  gw.get("loss"),
                  # delay is latency; stddev is jitter, only a fallback
