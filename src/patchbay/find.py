@@ -123,6 +123,10 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
         "SELECT name, role, status, mgmt_ip, parent, vendor, model, last_seen "
         "FROM devices")}
 
+    def host_of(hostname: str | None) -> str:
+        hn = canonical_name(hostname or "")
+        return alias_map.get(hn, hn)
+
     dev_hits: dict[str, dict] = {}
 
     def hit_device(name: str, matched: str, interface: str | None = None) -> None:
@@ -173,11 +177,9 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
     ep_rows = []
     every = _address_rows(conn)
     for r in every:
-        hn = canonical_name(r["hostname"] or "")
-        hn = alias_map.get(hn, hn)
         if ((kind == "mac" and canon_mac(r["mac"]) in macs)
                 or (kind == "ip" and _same_ip(r["ip"], q))
-                or (kind == "name" and hn and hn in names)):
+                or (kind == "name" and any(host_of(n) in names for n in r["names"]))):
             ep_rows.append(r)
     if kind == "name":
         # a host found by name brings every address its MAC holds, whatever
@@ -188,9 +190,7 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
         macs.add(canon_mac(r["mac"]))
         if r["ip"]:
             ips.add(r["ip"].split("/", 1)[0])
-        if r["hostname"]:
-            hn = canonical_name(r["hostname"])
-            names.add(alias_map.get(hn, hn))
+        names.update(host_of(n) for n in r["names"])
     # a placement may be outdated once its source has collected since
     # without seeing the MAC again: the row stays until ENDPOINT_TTL,
     # whatever the switches learn meanwhile.
@@ -217,8 +217,7 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
     for r in conn.execute(
             "SELECT ip, hostname, mac, subnet_cidr, state, description "
             "FROM ipam_addresses ORDER BY ip"):
-        hn = canonical_name(r["hostname"] or "")
-        hn = alias_map.get(hn, hn)
+        hn = host_of(r["hostname"])
         if ((r["ip"] and any(_same_ip(r["ip"], i) for i in ips | {q}))
                 or (r["mac"] and canon_mac(r["mac"]) in macs)
                 or (hn and hn in names)):
@@ -281,7 +280,8 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
     if not out["found"]:
         return out
     labels = {n.lower() for n in names}
-    labels |= {r["hostname"].lower() for r in [*ep_rows, *ipam_rows] if r["hostname"]}
+    labels |= {n.lower() for r in ep_rows for n in r["names"]}
+    labels |= {r["hostname"].lower() for r in ipam_rows if r["hostname"]}
     labels |= {i.lower() for i in ips}
     out["maps"] = _drawn(conn, settings, labels)
     out["notes"] = _notes(out)
@@ -307,9 +307,16 @@ def _address_rows(conn: sqlite3.Connection) -> list[dict]:
     where the MAC holds it as drift judges (attention.address_holders): a
     bridge's MAC that ARP shows at the addresses behind it doesn't take
     them from their leases, and a previous holder's sighting doesn't
-    outlast the new one. An extra row carries the MAC's placement and
-    hostname from its endpoint row, and the sighting's own source and
-    last_seen, so `stale` judges whether that address was seen again.
+    outlast the new one. An extra row carries the MAC's placement from its
+    endpoint row, and the sighting's own source and last_seen, so `stale`
+    judges whether that address was seen again. Its hostname is the one
+    recorded for that address (#242): the DHCP hostname of its current
+    sightings, then IPAM's, then the endpoint row's. The endpoint row keeps
+    its own hostname, unless that is the name recorded for another of the
+    MAC's addresses: a source that gives no name moves the row to an
+    address and leaves the last one's name on it. `names` holds every name
+    a row answers to: its address's, and the endpoint row's, which the maps
+    draw.
     Where several sightings name one address, the newest wins, then the
     stronger kind (db.SIGHTING_KINDS). A MAC sighted but never written to
     endpoints gets rows with no placement. Rows come in MAC order, each
@@ -331,7 +338,8 @@ def _address_rows(conn: sqlite3.Connection) -> list[dict]:
         return macs[stored]
 
     cols = "mac, ip, hostname, device, interface, vlan, source, last_seen"
-    rows = [dict(r) for r in conn.execute(f"SELECT {cols} FROM endpoints")]
+    rows = [{**dict(r), "names": [r["hostname"]] if r["hostname"] else []}
+            for r in conn.execute(f"SELECT {cols} FROM endpoints")]
     eps: dict[str, dict] = {}
     for r in rows:
         eps.setdefault(cmac(r["mac"]), r)
@@ -350,20 +358,42 @@ def _address_rows(conn: sqlite3.Connection) -> list[dict]:
         if b is None or ((s["last_seen"], -rank.get(s["kind"], len(rank)))
                          > (b["last_seen"], -rank.get(b["kind"], len(rank)))):
             best[(m, ip)] = s
+    held: dict[str | None, tuple[str, str | None]] = {}    # ip -> (holder, its DHCP name)
+    ipam: dict[str | None, str] = {}
     if best:
-        holder = {bare_ip(ip): canon_mac(h["mac"])
-                  for ip, h in address_holders(conn).items()}
-        best = {k: s for k, s in best.items() if holder.get(k[1]) == k[0]}
+        held = {bare_ip(ip): (cmac(h["mac"]), h["reported_hostname"])
+                for ip, h in address_holders(conn).items()}
+        ipam = {bare_ip(r["ip"]): r["hostname"] for r in conn.execute(
+            "SELECT ip, hostname FROM ipam_addresses WHERE hostname IS NOT NULL")}
+
+    def recorded(m: str, ip: str | None) -> str | None:
+        """The name recorded for an address, if the MAC holds it."""
+        holder, reported = held.get(ip, (None, None)) if ip else (None, None)
+        return (reported or ipam.get(ip)) if holder == m else None
+
+    best = {k: s for k, s in best.items() if held[k[1]][0] == k[0]}
     keyed = [((cmac(r["mac"]), 0, (0, 0)), r) for r in rows]
+    others: dict[str, set[str]] = {}    # MAC -> the names of its further addresses
     for (m, ip), s in best.items():
         e = eps.get(m) or {}
         a = ipaddress.ip_address(ip)
+        name = recorded(m, ip)
+        others.setdefault(m, set()).add(canonical_name(name or ""))
         keyed.append(((m, 1, (a.version, int(a))), {
             "mac": e.get("mac") or s["mac"], "ip": s["ip"],
-            "hostname": e.get("hostname") or s["hostname"],
+            "hostname": name or e.get("hostname"),
+            "names": [n for n in (name, e.get("hostname")) if n],
             "device": e.get("device"), "interface": e.get("interface"),
             "vlan": e.get("vlan"), "source": s["source"],
             "last_seen": s["last_seen"]}))
+    for m, theirs in others.items():
+        e = eps.get(m)
+        name = recorded(m, bare_ip(e["ip"])) if e is not None else None
+        if name:
+            e["names"].append(name)
+            if e["hostname"] and canonical_name(e["hostname"]) in (
+                    theirs - {canonical_name(name)}):
+                e["hostname"] = name
     return [r for _, r in sorted(keyed, key=lambda kr: kr[0])]
 
 
