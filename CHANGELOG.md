@@ -8,6 +8,8 @@ put.
 
 ## [Unreleased]
 
+## [0.30.0] — 2026-12-06
+
 ### Changed
 - **Breaking:** You now change your data sources, the settings that describe your network, and how patchbay behaves on the new **Settings** page. That covers the address, credential, and certificate check of each data source, cables, other names for a device, unmanaged switches, management controllers, internet connections, lines slower than their port, trunks that carry only some VLANs, patch panels, the order of the **Routed** map, snapshot times and retention, config retention, LibreNMS discards, and the poll interval. patchbay's database owns them. Before, a setting in the env file was read-only in the web UI, and the web UI kept the value it started with while the poller read the file again. Now both services use a change from the next poll, with no restart. Paths, sign-in, HTTPS, and the MCP variables stay in the env file. So do your data sources while sign-in is off, because anyone who can open patchbay could change them. (#229)
 
@@ -32,7 +34,7 @@ put.
 
 ### Fixed
 - **Topology** and **Routed** now fit the window: the map takes the height that the header, toolbar, and legend leave. The map always took 72% of the window's height, so the end of the legend on **Topology**, or the bottom of the map on **Routed**, could fall below the window's edge. The map keeps its size when you switch views, although each view has its own legend. The legends are also more compact. In a window too short for a usable map, the page scrolls. Pinned devices stay where you put them. (#231)
-- Naming an unmanaged switch changes only its name. When you named a switch that patchbay had inferred, it lost its links to known devices for good, and its pinned place on the map. A known device that is alone on the port is now behind the switch too, instead of on the port. (#229)
+- An unmanaged switch that you added, with or without a name, now has the devices that patchbay knows behind it on the maps, as one that patchbay infers does. Before, they had no cable to it, or one straight to the port. When you named a switch that patchbay had inferred, it lost its links to known devices for good, and its pinned place on the map. patchbay doesn't assume that VLANs pass through an unmanaged switch, so a hypervisor behind one, or a managed switch that doesn't report its VLANs, no longer shows the assumed ones. (#229)
 - When you name, rename, or delete an unmanaged switch, the hosts behind it keep their names and addresses. They lost them until the next poll. (#229)
 
 ### Added

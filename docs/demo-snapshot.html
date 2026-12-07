@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>patchbay snapshot — 2026-12-06 12:54 EST</title>
+<title>patchbay snapshot — 2026-12-06 22:12 EST</title>
 <link rel="icon" href='data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -2 32 32"><g fill="%232b383c"><rect x="1" y="1" width="30" height="8" rx="2.2"/><rect x="1" y="19" width="30" height="8" rx="2.2"/></g><g fill="%2312191b"><rect x="3" y="2.5" width="4" height="5" rx="1.1"/><rect x="8.5" y="2.5" width="4" height="5" rx="1.1"/><rect x="14" y="2.5" width="4" height="5" rx="1.1"/><rect x="19.5" y="2.5" width="4" height="5" rx="1.1"/><rect x="25" y="2.5" width="4" height="5" rx="1.1"/><rect x="3" y="20.5" width="4" height="5" rx="1.1"/><rect x="8.5" y="20.5" width="4" height="5" rx="1.1"/><rect x="14" y="20.5" width="4" height="5" rx="1.1"/><rect x="19.5" y="20.5" width="4" height="5" rx="1.1"/><rect x="25" y="20.5" width="4" height="5" rx="1.1"/></g><g fill="none" stroke-width="2.1" stroke-linecap="round"><path stroke="%234db8c2" d="M5 7.5C5 14 27 14 27 20.5"/><path stroke="%2312191b" stroke-width="4.3" d="M21.5 7.5C21.5 14 10.5 14 10.5 20.5"/><path stroke="%23c792ea" d="M21.5 7.5C21.5 14 10.5 14 10.5 20.5"/></g><g fill="%234db8c2"><rect x="3" y="2.5" width="4" height="5" rx="1.1"/><rect x="25" y="20.5" width="4" height="5" rx="1.1"/></g><g fill="%23c792ea"><rect x="19.5" y="2.5" width="4" height="5" rx="1.1"/><rect x="8.5" y="20.5" width="4" height="5" rx="1.1"/></g></svg>'>
 <style>
   /* IBM Plex Sans, variable weight, Latin subset, self-hosted (SIL OFL 1.1 —
@@ -212,6 +212,15 @@
       transition: max-width 0.18s ease, opacity 0.12s ease, visibility 0.18s; }
   }
   main { padding: 1.2rem 1.4rem 3rem; max-width: 1200px; margin: 0 auto; }
+  /* ---- the frame around either map. On a long page (the snapshot) it has a
+     height of its own. A page that is one map (`one_map`, #231) fits the
+     window instead: the shell's grid makes main at least as tall as what the
+     header leaves, and the frame takes what the toolbar and the legend
+     don't. The frame's minimum is what makes a short window scroll. ---- */
+  .mapwrap { position: relative; height: 72vh; min-height: 500px; }
+  main.onemap { display: flex; flex-direction: column; padding-bottom: 1.2rem; }
+  main.onemap > * { flex: none; }
+  main.onemap > .mapwrap { flex: 1 0 300px; height: auto; min-height: 300px; }
   /* filter chips: /alerts and the aggregate views (#26,#28). Filtered state
      always lives in the URL, so a chip is a link, not a control. */
   .filters { display: flex; gap: 0.4rem; flex-wrap: wrap; align-items: center;
@@ -339,7 +348,7 @@
     <rect x="8.5" y="20.5" width="4" height="5" rx="1.1"/>
   </g>
 </svg>patchbay snapshot</h1>
-  <nav class="muted">generated 2026-12-06 12:54 EST · build 0.29.0+71ef92c-dirty · 15 devices, 15 up, 0 down</nav>
+  <nav class="muted">generated 2026-12-06 22:12 EST · build 0.30.0+54143da-dirty · 15 devices, 15 up, 0 down</nav>
   <span class="ages">data age at generation: librenms 0 min · opnsense 0 min · oxidized 0 min · phpipam 0 min · unifi 0 min · vsphere 0 min</span>
 </header>
 <main>
@@ -352,7 +361,9 @@ from your own network.</p>
 
 <style>
   main { max-width: none; }  /* the map earns the whole viewport */
-  #topo { width: 100%; height: 72vh; min-height: 500px; background: var(--bg);
+  /* out of the flow, so the frame (.mapwrap in _style.html) sizes the map and
+     the map never sizes the frame */
+  #topo { position: absolute; inset: 0; width: 100%; height: 100%; background: var(--bg);
           border: 1px solid var(--line); border-radius: 8px; cursor: grab; }
   #topo:active { cursor: grabbing; }
   /* edge color = who reported the link (teal switch · blue hypervisor ·
@@ -427,7 +438,6 @@ from your own network.</p>
                 stroke-width: 1.5; stroke-dasharray: 4 3; pointer-events: none; }
   /* the detail panel floats over the map's right edge rather than beside
      it, so opening it never resizes (and re-fits) the map */
-  .mapwrap { position: relative; }
   #npanel { position: absolute; top: 10px; right: 10px; bottom: 10px; width: 290px;
             overflow: auto; background: var(--card); border: 1px solid var(--line);
             border-radius: 8px; padding: 0.75rem 0.9rem 0.9rem; font-size: 0.8rem;
@@ -454,6 +464,8 @@ from your own network.</p>
   #npanel li .via { color: var(--muted); font-size: 0.74rem; }
   #npanel .pfoot { margin-top: 0.8rem; }
   #npanel .pfoot a { font-weight: 600; }
+  #npanel .pfoot .short { font-weight: 400; }
+  #npanel li > .short { font-size: 0.74rem; }
   .node rect.ichip { fill: var(--hover); stroke: var(--line); stroke-width: 1; }
   .node text.nm { font: 600 12.5px var(--font-ui); fill: var(--ink); }
   .node text.sub { font: 10.5px var(--font-ui); fill: var(--muted); }
@@ -476,13 +488,17 @@ from your own network.</p>
   .legend svg.licon { width: 16px; height: 16px; vertical-align: -3px; }
   .sdot.up { fill: var(--ok); } .sdot.down { fill: var(--crit); }
   .sdot.unknown, .sdot.notResponding, .sdot.disabled, .sdot.idle { fill: var(--warn); }
-  .toolbar { display: flex; align-items: center; gap: 0.4rem 1rem; flex-wrap: wrap;
+  /* align-content: holdHeights() can make the toolbar and the legend taller
+     than what they show, and their rows stay at the top */
+  .toolbar { display: flex; align-items: center; gap: 0.4rem 0.7rem; flex-wrap: wrap;
+             align-content: flex-start;
              margin-bottom: 0.55rem; font-size: 0.8rem; }
   .toolbar label { display: inline-flex; align-items: center; gap: 0.35rem;
                    cursor: pointer; user-select: none; color: var(--ink); }
   .toolbar input { accent-color: var(--accent); }
   .toolbar select { background: var(--card); color: var(--ink); border: 1px solid var(--line);
-                    border-radius: 4px; font-size: 0.78rem; padding: 0.1rem 0.2rem; }
+                    border-radius: 4px; font-size: 0.78rem; padding: 0.1rem 0.2rem;
+                    max-width: 6.2rem; }   /* a long VLAN name must not wrap the row */
   .toolbar .grp { display: inline-flex; align-items: center; gap: 0.55rem;
                   padding: 0.25rem 0.6rem; border: 1px solid var(--line);
                   border-radius: 999px; background: var(--card); }
@@ -501,8 +517,10 @@ from your own network.</p>
      _style.html, whose 1rem bottom margin inflated this row's flex line and
      pushed every other control 8px off the shared baseline */
   .toolbar .grp.filters { border: none; background: none; padding: 0;
-                          gap: 0.4rem; margin: 0; }
-  .toolbar .fchip { padding: 0.24rem 0.7rem; }
+                          gap: 0.3rem; margin: 0; }
+  /* tight enough that a view's own select fits beside the chips in a 1280px
+     window: a second row would come out of the map's height in every view */
+  .toolbar .fchip { padding: 0.24rem 0.55rem; }
   /* segmented view control: radios are visually hidden but stay focusable,
      the adjacent label carries the pill styling and the checked/focus state */
   .toolbar .grp.modes { padding: 0.22rem; gap: 0; }
@@ -511,7 +529,7 @@ from your own network.</p>
     overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
   }
   .toolbar .grp.modes label {
-    padding: 0.24rem 0.7rem; border-radius: 999px; color: var(--muted); font-weight: 500;
+    padding: 0.24rem 0.55rem; border-radius: 999px; color: var(--muted); font-weight: 500;
   }
   /* the checked segment reads like an .fchip.on: teal ring, no fill */
   .toolbar .grp.modes input:checked + label {
@@ -521,14 +539,17 @@ from your own network.</p>
     outline: 2px solid var(--accent); outline-offset: 2px;
   }
   .toolbar .chips { display: inline-flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
+  .toolbar .chips:empty { display: none; }   /* or its gap still counts */
   .toolbar .chip { display: inline-flex; align-items: center; gap: 0.3rem;
                     padding: 0.16rem 0.5rem 0.16rem 0.65rem; border-radius: 999px;
                     background: var(--selected); color: var(--ink); font-size: 0.74rem; }
   .toolbar .chip-x { background: none; border: 0; color: var(--muted); font-size: 0.85rem;
                       line-height: 1; cursor: pointer; padding: 0 0.15rem; }
   .toolbar .chip-x:hover { color: var(--ink); }
-  .legend { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem 1.1rem;
-            margin-top: 0.6rem; color: var(--muted); font-size: 0.76rem; }
+  .legend { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 1.1rem;
+            align-content: flex-start; margin: 0.6rem 0 0; color: var(--muted);
+            font-size: 0.76rem; line-height: 1.4; }
+  .legend .mono { font-size: inherit; }
   .legend .item { display: inline-flex; align-items: center; gap: 0.4rem; white-space: nowrap; }
   .legend .item svg { flex: none; display: block; }
   .legend .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
@@ -557,7 +578,7 @@ from your own network.</p>
   .toolbar .fitbtn:hover { color: var(--accent); }
 </style>
 
-<div class="toolbar">
+<div class="toolbar" id="toolbar">
   <span class="grp modes" role="radiogroup" aria-label="View">
     <input type="radio" name="view" id="view-wiring" value="wiring">
     <label for="view-wiring">Wiring</label>
@@ -586,8 +607,7 @@ from your own network.</p>
     
   </span>
   <span class="grp" id="vlangrp" hidden>
-    <label for="vlansel">vlan</label>
-    <select id="vlansel"></select>
+    <select id="vlansel" aria-label="VLAN"></select>
   </span>
   <span class="chips" id="chips"></span>
   <span class="grp">
@@ -636,7 +656,7 @@ from your own network.</p>
     <span class="swatch" style="background: var(--crit)"></span>60%+
     <span id="leg-peak">· pk = 24h peak</span></span>
   <span class="item" id="leg-vlan" data-modes="wiring load vlan evidence" style="color: var(--ink)"></span>
-  <span class="hint">drag pins a node · scroll zooms · background pans · hover an edge for its port names, speed, load &amp; VLANs, a device for the names on every link · click a device for its detail panel, double-click opens its page (⌘/Ctrl-click: new tab)</span>
+  <span class="hint">drag pins a node · scroll zooms · background pans · hover an edge for its ports, speed, load &amp; VLANs, a device for its port names · click a device for details, double-click for its page (⌘/Ctrl-click: new tab)</span>
 </p>
 
 <script>// https://d3js.org v7.9.0 Copyright 2010-2023 Mike Bostock
@@ -645,14 +665,17 @@ from your own network.</p>
 
 <script>
 const SNAPSHOT = true;
-const graph = {"nodes": [{"name": "ap-attic", "label": "ap-attic", "mgmt": "192.0.2.31", "hw": "UbiFi AP-6-Pro", "os": "7.0.66", "parent": null, "seen": 0, "w": 118.8, "sub": "1 clients", "status": "up", "specs": "", "role": "ap", "rank": 2, "title": "ap-attic", "vlans": [1], "px": null, "py": null}, {"name": "ap-den", "label": "ap-den", "mgmt": "192.0.2.32", "hw": "UbiFi AP-6-Lite", "os": "7.0.66", "parent": null, "seen": 0, "w": 117.4, "sub": "2 clients", "status": "up", "specs": "", "role": "ap", "rank": 2, "title": "ap-den", "vlans": [1], "px": null, "py": null}, {"name": "ap-garage", "label": "ap-garage", "mgmt": "192.0.2.33", "hw": "UbiFi AP-6-Lite", "os": "7.0.66", "parent": null, "seen": 0, "w": 126.39999999999999, "sub": "2 clients", "status": "up", "specs": "", "role": "ap", "rank": 2, "title": "ap-garage", "vlans": [1], "px": null, "py": null}, {"name": "core1", "label": "core1", "mgmt": "192.0.2.2", "hw": "Exemplar ES-2400X", "os": "exos 9.2", "parent": null, "seen": 0, "w": 190.0, "sub": "192.0.2.2", "status": "up", "specs": "", "role": "switch", "rank": 1, "title": "core1", "vlans": [1], "px": null, "py": null}, {"name": "edge1", "label": "edge1", "mgmt": "192.0.2.3", "hw": "Exemplar ES-1200", "os": "exos 9.2", "parent": null, "seen": 0, "w": 190.0, "sub": "192.0.2.3", "status": "up", "specs": "", "role": "switch", "rank": 1, "title": "edge1", "vlans": [1], "px": null, "py": null}, {"name": "fw1", "label": "fw1", "mgmt": "192.0.2.1", "hw": "Deciso DEC750", "os": "opnsense 26.1", "parent": "hyp1", "seen": 0, "w": 117.4, "sub": "192.0.2.1", "status": "up", "specs": "", "role": "firewall", "rank": 0, "title": "fw1", "vlans": [1, 20, 30], "px": null, "py": null}, {"name": "hyp1", "label": "hyp1", "mgmt": "192.0.2.10", "hw": "Supermicro X12SPi-TF", "os": "esxi 8.0.3", "parent": null, "seen": 0, "w": 190.0, "sub": "192.0.2.10 \u00b7 4/4 VMs", "status": "up", "specs": "16c \u00b7 128 GB", "role": "hypervisor", "rank": 2, "title": "hyp1", "vlans": [1], "px": null, "py": null}, {"name": "hyp2", "label": "hyp2", "mgmt": "192.0.2.11", "hw": "Supermicro X12SPi-TF", "os": "esxi 8.0.3", "parent": null, "seen": 0, "w": 190.0, "sub": "192.0.2.11 \u00b7 3/3 VMs", "status": "up", "specs": "24c \u00b7 192 GB", "role": "hypervisor", "rank": 2, "title": "hyp2", "vlans": [1], "px": null, "py": null}, {"name": "unmanaged@edge1:e1/0/8", "label": "unmanaged", "mgmt": null, "hw": "~5 MACs behind edge1 e1/0/8", "os": null, "parent": null, "seen": 0, "w": 126.39999999999999, "sub": "5 MACs", "status": "up", "specs": "", "role": "unmanaged-switch", "rank": 2, "title": "unmanaged@edge1:e1/0/8 \u00b7 ~5 MACs behind edge1 e1/0/8", "vlans": [30], "px": null, "py": null}, {"name": "internet", "role": "cloud", "rank": -1, "w": 127.60000000000001, "sub": "WAN_GW Online", "status": "up", "vlans": [], "px": null, "py": null}, {"name": "vpn:wireguard:site-b \u00b7 wg-peer", "label": "site-b \u00b7 wg-peer", "role": "tunnel", "rank": -1, "w": 169.2, "sub": "WireGuard", "status": "up", "title": "WireGuard tunnel \u00b7 site-b \u00b7 wg-peer \u00b7 peer 192.0.2.200:51820 \u00b7 allowed 172.16.44.0/24", "vlans": [], "px": null, "py": null}, {"name": "console", "role": "host", "rank": 2, "viaUn": true, "w": 127.19999999999999, "sub": "203.0.113.61", "status": "up", "seen": 0, "vlans": [30], "px": null, "py": null}, {"name": "nas1", "role": "host", "rank": 2, "viaUn": false, "w": 114.0, "sub": "wired host", "status": "up", "seen": null, "vlans": [20], "px": null, "py": null}, {"name": "pi-hole", "role": "host", "rank": 2, "viaUn": true, "w": 127.19999999999999, "sub": "192.0.2.62", "status": "up", "seen": 0, "vlans": [1], "px": null, "py": null}, {"name": "printer", "role": "host", "rank": 2, "viaUn": true, "w": 127.19999999999999, "sub": "192.0.2.61", "status": "up", "seen": 0, "vlans": [1], "px": null, "py": null}, {"name": "shelly-plug", "role": "host", "rank": 2, "viaUn": true, "w": 157.6, "sub": "203.0.113.62", "status": "up", "seen": 0, "vlans": [30], "px": null, "py": null}, {"name": "tv-basement", "role": "host", "rank": 2, "viaUn": true, "w": 157.6, "sub": "203.0.113.60", "status": "up", "seen": 0, "vlans": [30], "px": null, "py": null}], "links": [{"source": "core1", "target": "hyp1", "alab": "1/0/1 [1]", "blab": "vmnic0", "amode": "trunk", "bmode": null, "cls": "lldp", "sw": 7.4, "speed": "10G", "util": 2.5, "putil": 33.7, "vlans": [1], "note": null}, {"source": "core1", "target": "hyp2", "alab": "1/0/2 [2]", "blab": "vmnic0", "amode": "trunk", "bmode": null, "cls": "lldp", "sw": 7.4, "speed": "10G", "util": 1.5, "putil": 33.6, "vlans": [1], "note": null}, {"source": "core1", "target": "edge1", "alab": "1/0/3 [3]", "blab": "e1/0/1", "amode": "trunk", "bmode": "trunk", "cls": "lldp", "sw": 7.4, "speed": "10G", "util": 4.6, "putil": 33.4, "vlans": [1], "note": null}, {"source": "ap-attic", "target": "edge1", "alab": "eth0", "blab": "e1/0/2", "amode": null, "bmode": "access", "cls": "lldp", "sw": 5.5, "speed": "2.5G", "util": 7.4, "putil": 33.5, "vlans": null, "note": null}, {"source": "ap-den", "target": "edge1", "alab": "eth0", "blab": "e1/0/3", "amode": null, "bmode": "access", "cls": "lldp", "sw": 5.5, "speed": "2.5G", "util": 8.7, "putil": 33.8, "vlans": null, "note": null}, {"source": "ap-garage", "target": "edge1", "alab": "eth0", "blab": "e1/0/4", "amode": null, "bmode": "access", "cls": "lldp", "sw": 5.5, "speed": "2.5G", "util": 10.8, "putil": 33.5, "vlans": null, "note": null}, {"source": "core1", "target": "hyp2", "alab": "1/0/4", "blab": "vmnic1", "amode": null, "bmode": null, "cls": "vspherehint", "sw": 7.4, "speed": "10G", "util": null, "putil": null, "vlans": [1], "note": null}, {"source": "edge1", "target": "unmanaged@edge1:e1/0/8", "alab": "e1/0/8", "blab": "", "amode": "access", "bmode": null, "cls": "fdbinference", "sw": 5.5, "speed": "2.5G", "util": null, "putil": null, "vlans": [30], "note": null}, {"source": "fw1", "target": "hyp1", "alab": "vm", "blab": "", "amode": null, "bmode": null, "cls": "virtualized", "sw": 2.5, "speed": "", "util": null, "putil": null, "vlans": [1, 20, 30], "note": null}, {"source": "fw1", "target": "internet", "alab": "WAN", "blab": "", "amode": null, "bmode": null, "cls": "wan", "sw": 4.2, "speed": "", "util": null, "putil": null, "vlans": [1, 20, 30], "note": null}, {"source": "fw1", "target": "vpn:wireguard:site-b \u00b7 wg-peer", "alab": "wg1", "blab": "", "amode": null, "bmode": null, "cls": "tunnel", "sw": 4.2, "speed": "", "util": null, "putil": null, "vlans": [1, 20, 30], "note": null}, {"source": "unmanaged@edge1:e1/0/8", "target": "console", "alab": "", "blab": "", "amode": null, "bmode": null, "cls": "fdbhost host", "sw": 4.2, "speed": "", "util": null, "putil": null, "vlans": [30], "note": null}, {"source": "edge1", "target": "nas1", "alab": "e1/0/10", "blab": "lan1", "amode": "access", "bmode": null, "cls": "declared host", "sw": 5.5, "speed": "2.5G", "util": null, "putil": null, "vlans": [20], "note": null}, {"source": "unmanaged@edge1:e1/0/8", "target": "pi-hole", "alab": "", "blab": "", "amode": null, "bmode": null, "cls": "fdbhost host", "sw": 4.2, "speed": "", "util": null, "putil": null, "vlans": [1], "note": null}, {"source": "unmanaged@edge1:e1/0/8", "target": "printer", "alab": "", "blab": "", "amode": null, "bmode": null, "cls": "fdbhost host", "sw": 4.2, "speed": "", "util": null, "putil": null, "vlans": [1], "note": null}, {"source": "unmanaged@edge1:e1/0/8", "target": "shelly-plug", "alab": "", "blab": "", "amode": null, "bmode": null, "cls": "fdbhost host", "sw": 4.2, "speed": "", "util": null, "putil": null, "vlans": [30], "note": null}, {"source": "unmanaged@edge1:e1/0/8", "target": "tv-basement", "alab": "", "blab": "", "amode": null, "bmode": null, "cls": "fdbhost host", "sw": 4.2, "speed": "", "util": null, "putil": null, "vlans": [30], "note": null}], "vlans": [{"vid": 1, "name": "mgmt"}, {"vid": 20, "name": "servers"}, {"vid": 30, "name": "iot"}], "zones": [{"id": "hyp:hyp1", "kind": "hyp", "label": "hyp1", "members": ["hyp1", "fw1"]}]};
+const graph = {"nodes": [{"name": "ap-attic", "label": "ap-attic", "mgmt": "192.0.2.31", "hw": "UbiFi AP-6-Pro", "os": "7.0.66", "parent": null, "seen": 0, "w": 118.8, "sub": "1 clients", "status": "up", "specs": "", "role": "ap", "rank": 2, "title": "ap-attic", "vlans": [1], "px": null, "py": null}, {"name": "ap-den", "label": "ap-den", "mgmt": "192.0.2.32", "hw": "UbiFi AP-6-Lite", "os": "7.0.66", "parent": null, "seen": 0, "w": 117.4, "sub": "2 clients", "status": "up", "specs": "", "role": "ap", "rank": 2, "title": "ap-den", "vlans": [1], "px": null, "py": null}, {"name": "ap-garage", "label": "ap-garage", "mgmt": "192.0.2.33", "hw": "UbiFi AP-6-Lite", "os": "7.0.66", "parent": null, "seen": 0, "w": 126.39999999999999, "sub": "2 clients", "status": "up", "specs": "", "role": "ap", "rank": 2, "title": "ap-garage", "vlans": [1], "px": null, "py": null}, {"name": "core1", "label": "core1", "mgmt": "192.0.2.2", "hw": "Exemplar ES-2400X", "os": "exos 9.2", "parent": null, "seen": 0, "w": 190.0, "sub": "192.0.2.2", "status": "up", "specs": "", "role": "switch", "rank": 1, "title": "core1", "vlans": [1], "px": null, "py": null}, {"name": "edge1", "label": "edge1", "mgmt": "192.0.2.3", "hw": "Exemplar ES-1200", "os": "exos 9.2", "parent": null, "seen": 0, "w": 190.0, "sub": "192.0.2.3", "status": "up", "specs": "", "role": "switch", "rank": 1, "title": "edge1", "vlans": [1], "px": null, "py": null}, {"name": "fw1", "label": "fw1", "mgmt": "192.0.2.1", "hw": "Deciso DEC750", "os": "opnsense 26.1", "parent": "hyp1", "seen": 0, "w": 117.4, "sub": "192.0.2.1", "status": "up", "specs": "", "role": "firewall", "rank": 0, "title": "fw1", "vlans": [1, 20, 30], "px": null, "py": null}, {"name": "hyp1", "label": "hyp1", "mgmt": "192.0.2.10", "hw": "Supermicro X12SPi-TF", "os": "esxi 8.0.3", "parent": null, "seen": 0, "w": 190.0, "sub": "192.0.2.10 \u00b7 4/4 VMs", "status": "up", "specs": "16c \u00b7 128 GB", "role": "hypervisor", "rank": 2, "title": "hyp1", "vlans": [1], "px": null, "py": null}, {"name": "hyp2", "label": "hyp2", "mgmt": "192.0.2.11", "hw": "Supermicro X12SPi-TF", "os": "esxi 8.0.3", "parent": null, "seen": 0, "w": 190.0, "sub": "192.0.2.11 \u00b7 3/3 VMs", "status": "up", "specs": "24c \u00b7 192 GB", "role": "hypervisor", "rank": 2, "title": "hyp2", "vlans": [1], "px": null, "py": null}, {"name": "unmanaged@edge1:e1/0/8", "label": "unmanaged", "mgmt": null, "hw": "~5 MACs behind edge1 e1/0/8", "os": null, "parent": null, "seen": 0, "w": 126.39999999999999, "sub": "5 MACs", "status": "up", "specs": "", "role": "unmanaged-switch", "rank": 2, "title": "unmanaged@edge1:e1/0/8 \u00b7 ~5 MACs behind edge1 e1/0/8", "vlans": [30], "px": null, "py": null}, {"name": "internet", "role": "cloud", "rank": -1, "w": 127.60000000000001, "sub": "WAN_GW Online", "status": "up", "vlans": [], "px": null, "py": null}, {"name": "vpn:wireguard:site-b \u00b7 wg-peer", "label": "site-b \u00b7 wg-peer", "role": "tunnel", "rank": -1, "w": 169.2, "sub": "WireGuard", "status": "up", "title": "WireGuard tunnel \u00b7 site-b \u00b7 wg-peer \u00b7 peer 192.0.2.200:51820 \u00b7 allowed 172.16.44.0/24", "vlans": [], "px": null, "py": null}, {"name": "console", "role": "host", "rank": 2, "viaUn": true, "w": 127.19999999999999, "sub": "203.0.113.61", "status": "up", "seen": 0, "vlans": [30], "px": null, "py": null}, {"name": "nas1", "role": "host", "rank": 2, "viaUn": false, "w": 114.0, "sub": "wired host", "status": "up", "seen": null, "vlans": [20], "px": null, "py": null}, {"name": "pi-hole", "role": "host", "rank": 2, "viaUn": true, "w": 127.19999999999999, "sub": "192.0.2.62", "status": "up", "seen": 0, "vlans": [1], "px": null, "py": null}, {"name": "printer", "role": "host", "rank": 2, "viaUn": true, "w": 127.19999999999999, "sub": "192.0.2.61", "status": "up", "seen": 0, "vlans": [1], "px": null, "py": null}, {"name": "shelly-plug", "role": "host", "rank": 2, "viaUn": true, "w": 157.6, "sub": "203.0.113.62", "status": "up", "seen": 0, "vlans": [30], "px": null, "py": null}, {"name": "tv-basement", "role": "host", "rank": 2, "viaUn": true, "w": 157.6, "sub": "203.0.113.60", "status": "up", "seen": 0, "vlans": [30], "px": null, "py": null}], "links": [{"source": "core1", "target": "hyp1", "alab": "1/0/1 [1]", "blab": "vmnic0", "amode": "trunk", "bmode": null, "cls": "lldp", "sw": 7.4, "speed": "10G", "util": 2.5, "putil": 33.6, "vlans": [1], "note": null}, {"source": "core1", "target": "hyp2", "alab": "1/0/2 [2]", "blab": "vmnic0", "amode": "trunk", "bmode": null, "cls": "lldp", "sw": 7.4, "speed": "10G", "util": 1.5, "putil": 33.8, "vlans": [1], "note": null}, {"source": "core1", "target": "edge1", "alab": "1/0/3 [3]", "blab": "e1/0/1", "amode": "trunk", "bmode": "trunk", "cls": "lldp", "sw": 7.4, "speed": "10G", "util": 4.6, "putil": 34.0, "vlans": [1], "note": null}, {"source": "ap-attic", "target": "edge1", "alab": "eth0", "blab": "e1/0/2", "amode": null, "bmode": "access", "cls": "lldp", "sw": 5.5, "speed": "2.5G", "util": 7.4, "putil": 33.6, "vlans": null, "note": null}, {"source": "ap-den", "target": "edge1", "alab": "eth0", "blab": "e1/0/3", "amode": null, "bmode": "access", "cls": "lldp", "sw": 5.5, "speed": "2.5G", "util": 8.7, "putil": 33.8, "vlans": null, "note": null}, {"source": "ap-garage", "target": "edge1", "alab": "eth0", "blab": "e1/0/4", "amode": null, "bmode": "access", "cls": "lldp", "sw": 5.5, "speed": "2.5G", "util": 10.8, "putil": 33.6, "vlans": null, "note": null}, {"source": "core1", "target": "hyp2", "alab": "1/0/4", "blab": "vmnic1", "amode": null, "bmode": null, "cls": "vspherehint", "sw": 7.4, "speed": "10G", "util": null, "putil": null, "vlans": [1], "note": null}, {"source": "edge1", "target": "unmanaged@edge1:e1/0/8", "alab": "e1/0/8", "blab": "", "amode": "access", "bmode": null, "cls": "fdbinference", "sw": 5.5, "speed": "2.5G", "util": null, "putil": null, "vlans": [30], "note": null}, {"source": "fw1", "target": "hyp1", "alab": "vm", "blab": "", "amode": null, "bmode": null, "cls": "virtualized", "sw": 2.5, "speed": "", "util": null, "putil": null, "vlans": [1, 20, 30], "note": null}, {"source": "fw1", "target": "internet", "alab": "WAN", "blab": "", "amode": null, "bmode": null, "cls": "wan", "sw": 4.2, "speed": "", "util": null, "putil": null, "vlans": [1, 20, 30], "note": null}, {"source": "fw1", "target": "vpn:wireguard:site-b \u00b7 wg-peer", "alab": "wg1", "blab": "", "amode": null, "bmode": null, "cls": "tunnel", "sw": 4.2, "speed": "", "util": null, "putil": null, "vlans": [1, 20, 30], "note": null}, {"source": "unmanaged@edge1:e1/0/8", "target": "console", "alab": "", "blab": "", "amode": null, "bmode": null, "cls": "fdbhost host", "sw": 4.2, "speed": "", "util": null, "putil": null, "vlans": [30], "note": null}, {"source": "edge1", "target": "nas1", "alab": "e1/0/10", "blab": "lan1", "amode": "access", "bmode": null, "cls": "declared host", "sw": 5.5, "speed": "2.5G", "util": null, "putil": null, "vlans": [20], "note": null}, {"source": "unmanaged@edge1:e1/0/8", "target": "pi-hole", "alab": "", "blab": "", "amode": null, "bmode": null, "cls": "fdbhost host", "sw": 4.2, "speed": "", "util": null, "putil": null, "vlans": [1], "note": null}, {"source": "unmanaged@edge1:e1/0/8", "target": "printer", "alab": "", "blab": "", "amode": null, "bmode": null, "cls": "fdbhost host", "sw": 4.2, "speed": "", "util": null, "putil": null, "vlans": [1], "note": null}, {"source": "unmanaged@edge1:e1/0/8", "target": "shelly-plug", "alab": "", "blab": "", "amode": null, "bmode": null, "cls": "fdbhost host", "sw": 4.2, "speed": "", "util": null, "putil": null, "vlans": [30], "note": null}, {"source": "unmanaged@edge1:e1/0/8", "target": "tv-basement", "alab": "", "blab": "", "amode": null, "bmode": null, "cls": "fdbhost host", "sw": 4.2, "speed": "", "util": null, "putil": null, "vlans": [30], "note": null}], "vlans": [{"vid": 1, "name": "mgmt"}, {"vid": 20, "name": "servers"}, {"vid": 30, "name": "iot"}], "zones": [{"id": "hyp:hyp1", "kind": "hyp", "label": "hyp1", "members": ["hyp1", "fw1"]}]};
 const svg = d3.select("#topo");
 let W, H;
 ({ width: W, height: H } = svg.node().getBoundingClientRect());
-// four labelled swimlanes, contiguous fractions of #topo's height — ADR-0001
-// Decision 2. bandCenter() always derives from the *current* height, so a
-// resize (see the ResizeObserver below) just recomputes it — no separate
-// rankY table to keep in sync.
+// four labelled swimlanes, contiguous fractions of the layout height —
+// ADR-0001 Decision 2. That is #topo's height, but never under 500: in a
+// short window the map zooms out rather than squeezing the lanes together.
+// bandCenter() always derives from the *current* height, so a resize (see
+// measure() below) just recomputes it — no separate rankY table to keep in
+// sync.
+const layoutH = () => Math.max(H, 500);
 const BANDS = [
   { rank: -1, name: "Internet", y0: 0.00, y1: 0.16,
     tip: "what the site connects out through" },
@@ -665,7 +688,7 @@ const BANDS = [
 ];
 function bandCenter(rank) {
   const b = BANDS.find(b => b.rank === rank);
-  return (b.y0 + b.y1) / 2 * H;
+  return (b.y0 + b.y1) / 2 * layoutH();
 }
 // Remembered view options (issue #16): a bare /topology — no query, no
 // state-carrying hash — restores the last-used state from localStorage by
@@ -723,7 +746,13 @@ const g = svg.append("g");
 const gBands = g.append("g").attr("class", "bands");     // drawn first: behind gContent
 const gZones = g.append("g").attr("class", "zones");     // derived hulls (#47), under the content
 const gContent = g.append("g").attr("class", "content"); // links, labels, nodes — fit() measures this
-const zoom = d3.zoom().scaleExtent([0.2, 3]).on("zoom", e => g.attr("transform", e.transform));
+// true once the user zooms or pans (only a gesture has a sourceEvent), until
+// the next fit: a resize re-fits a fitted map but keeps a view someone chose
+let ownView = false;
+const zoom = d3.zoom().scaleExtent([0.2, 3]).on("zoom", e => {
+  if (e.sourceEvent) ownView = true;
+  g.attr("transform", e.transform);
+});
 svg.call(zoom);
 // Shift+drag on background is reserved for lasso — exclude it from zoom/pan
 zoom.filter(e => (!e.ctrlKey || e.type === "wheel") && !e.button
@@ -975,7 +1004,7 @@ function updateBands() {
     const xs = byRank[b.rank].map(n => n.x);
     const left = Math.min(...xs) - 400, right = Math.max(...xs) + 400;
     return Object.assign({}, b, {
-      left, right, top: b.y0 * H, bottom: b.y1 * H,
+      left, right, top: b.y0 * layoutH(), bottom: b.y1 * layoutH(),
       labelX: (cb.width ? Math.max(left, cb.x) : left) + 10,
     });
   });
@@ -1000,6 +1029,7 @@ function updateBands() {
 function fit(animate) {
   const b = gContent.node().getBBox();
   if (!b.width) return;
+  ownView = false;
   const k = Math.min(3, Math.max(0.2, Math.min((W - 56) / b.width, (H - 56) / b.height)));
   const t = d3.zoomIdentity.translate((W - k * (2 * b.x + b.width)) / 2,
                                        (H - k * (2 * b.y + b.height)) / 2).scale(k);
@@ -1011,6 +1041,7 @@ function fit(animate) {
 function focusNode(name) {
   const d = byName[name];
   if (!d || d.x == null) return;
+  ownView = false;
   const k = Math.max(d3.zoomTransform(svg.node()).k, 0.9);
   const t = d3.zoomIdentity.translate(W / 2 - k * d.x, H / 2 - k * d.y).scale(k);
   svg.transition().duration(400).call(zoom.transform, t);
@@ -1077,7 +1108,7 @@ ticked();
 
 // --- vlan <select> options: populated once, from the graph payload ---------
 const vlansel = document.getElementById("vlansel");
-vlansel.append(new Option("all", ""));
+vlansel.append(new Option("all VLANs", ""));
 (graph.vlans || []).forEach(v =>
     vlansel.append(new Option(v.name ? `${v.vid} · ${v.name}` : `${v.vid}`, v.vid)));
 
@@ -1158,10 +1189,11 @@ function writeState() {
   } catch (e) {}
 }
 
-// keys that only repaint: selection and the two label toggles change no node's
-// visibility or position, so they skip applyFilters — which restarts the
-// simulation and re-fits, throwing away the user's zoom and pan (#97)
-const REPAINT_ONLY = new Set(["sel", "ports", "chips"]);
+// keys that only repaint: selection, the two label toggles, and the view with
+// its load and VLAN choices (#231) change no node's visibility or position, so
+// they skip applyFilters — which restarts the simulation and re-fits, throwing
+// away the user's zoom and pan (#97)
+const REPAINT_ONLY = new Set(["sel", "ports", "chips", "view", "load", "vlan"]);
 function set(patch) {
   Object.assign(state, patch);
   writeState();
@@ -1395,6 +1427,9 @@ function h(tag, attrs, ...kids) {
   for (const k of kids) if (k != null) e.append(k);
   return e;
 }
+// shortcuts to Settings (shortcuts.py), in graph.links' order; none offline
+const SHORTCUTS = null;
+const shortcut = (s, text) => s ? h("a", { class: "short", href: s.href }, text ?? s.text) : null;
 function applyPanel() {
   const panel = document.getElementById("npanel");
   const d = state.sel ? byName[state.sel] : null;
@@ -1447,21 +1482,25 @@ function applyPanel() {
       const peer = here ? (l.target.name ?? l.target) : src;
       const myPort = here ? l.alab : l.blab, theirPort = here ? l.blab : l.alab;
       const peerNode = byName[peer];
-      const facts = [l.speed, l.util != null ? `${l.util}%` : null,
-                     SOURCE_LABEL[edgeSourceCls(l)] || edgeSourceCls(l)].filter(Boolean);
+      const facts = [l.speed, l.util != null ? `${l.util}%` : null].filter(Boolean);
+      const by = SOURCE_LABEL[edgeSourceCls(l)] || edgeSourceCls(l);
+      const short = SHORTCUTS?.links[graph.links.indexOf(l)];
       ul.append(h("li", {},
         myPort ? h("span", { class: "mono" }, myPort + " ") : null,
         "→ ",
         h("span", { class: "peer", onclick: () => set({ sel: peer }) },
           peerNode ? (peerNode.label ?? peer) : peer),
         theirPort ? h("span", { class: "mono" }, " " + theirPort) : null,
-        h("div", { class: "via" }, facts.join(" · "))));
+        h("div", { class: "via" }, facts.map(f => `${f} · `).join(""), shortcut(short?.from, by) ?? by),
+        shortcut(short?.[state.view])));
     });
     panel.append(ul);
   }
   if (hasPage(d))
     panel.append(h("div", { class: "pfoot" },
       h("a", { href: pageUrl(d) }, SNAPSHOT ? "Jump to its section ↓" : "Open device page →")));
+  if (SHORTCUTS && Object.hasOwn(SHORTCUTS.nodes, d.name))
+    panel.append(h("div", { class: "pfoot" }, shortcut(SHORTCUTS.nodes[d.name])));
   panel.hidden = false;
 }
 document.addEventListener("keydown", e => {
@@ -1493,19 +1532,57 @@ document.addEventListener("keydown", e => {
   }
 });
 
+// Shared by the two map scripts, each of which includes it in its own scope.
+// The toolbar and the legend show different things in each view, so their
+// heights differ, and the map takes what they leave: without this, switching
+// views would move and resize the map (#231). Draws every view's controls
+// with show(view), gives each element the height of its tallest view, and
+// ends on the current view. A page that scrolls only because of the held
+// heights stops scrolling while they're off, and the browser drops its scroll
+// position, so that is put back: the map must not move under the pointer.
+function holdHeights(els, views, current, show) {
+  const x = window.scrollX, y = window.scrollY;
+  els.forEach(e => e.style.minHeight = "");
+  const tall = els.map(() => 0);
+  views.forEach(v => {
+    show(v);
+    els.forEach((e, i) => tall[i] = Math.max(tall[i], e.getBoundingClientRect().height));
+  });
+  show(current);
+  els.forEach((e, i) => e.style.minHeight = tall[i] + "px");
+  if (window.scrollX !== x || window.scrollY !== y) window.scrollTo(x, y);
+}
+// the toolbar and the legend, each as tall as its tallest view needs
+function applyChrome() {
+  holdHeights([document.getElementById("toolbar"), document.getElementById("legend")],
+              VIEWS, state.view, v => {
+    state.view = v;
+    applyControls();
+    applyLegend();
+  });
+}
+// read #topo's size after anything that may have changed it; under tiers a
+// new height moves every lane, and the nodes with them
+function measure() {
+  ({ width: W, height: H } = svg.node().getBoundingClientRect());
+  if (TIERS) graph.nodes.forEach(n => { n.fy = n.y = bandCenter(n.rank); });
+}
+
 function render() {
-  applyControls();
+  applyChrome();
+  measure();
   applyFilters();
   applyPaint();
   applyVlan();
-  applyLegend();
   applyPanel();
 }
 
-// selection and label toggles: no re-layout, no re-fit
+// the REPAINT_ONLY keys: no re-layout, no re-fit
 function renderLight() {
-  applyControls();
+  applyChrome();
   applySelection();
+  applyPaint();
+  applyVlan();
   applyPanel();
 }
 
@@ -1537,17 +1614,24 @@ document.getElementById("tierbox").addEventListener("click", () => {
   location.reload();
 });
 
-// a resize (not just a filter change) moves the map: recompute band centres
-// and every node's Y, then re-fit — debounced so a window drag-resize doesn't
-// thrash the simulation
+// a resize (the window, the rail, a toolbar that wrapped) moves the map:
+// recompute band centres and every node's Y, then re-fit, or, if the user has
+// zoomed or panned, keep the scale and what is at the centre — debounced so a
+// window drag-resize doesn't thrash the simulation
 let resizeTimer = null;
 new ResizeObserver(() => {
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(() => {
-    ({ width: W, height: H } = svg.node().getBoundingClientRect());
-    if (TIERS) graph.nodes.forEach(n => { n.fy = n.y = bandCenter(n.rank); });
+    const t = d3.zoomTransform(svg.node()), [cx, cy] = t.invert([W / 2, H / 2]);
+    const was = layoutH();
+    applyChrome();     // a new width wraps the toolbar and the legend anew
+    measure();
     ticked();
-    afterSettle(false);
+    if (!ownView) { afterSettle(false); return; }
+    updateBands();
+    const y = TIERS ? cy * layoutH() / was : cy;   // the lanes moved by this much
+    svg.call(zoom.transform, d3.zoomIdentity
+        .translate(W / 2 - t.k * cx, H / 2 - t.k * y).scale(t.k));
   }, 150);
 }).observe(document.getElementById("topo"));
 
@@ -1711,17 +1795,27 @@ if (resetBtn) resetBtn.addEventListener("click", e => {
 
 <style>
   #routedwrap { border: 1px solid var(--grid); border-radius: 10px;
-                background: var(--card); height: 72vh; overflow: hidden;
-                cursor: grab; position: relative; }
+                background: var(--card); overflow: hidden; cursor: grab; }
   #routedwrap:active { cursor: grabbing; }
-  #routed { width: 100%; height: 100%; display: block; }
+  #rshort { position: absolute; top: 10px; right: 10px; max-width: min(290px, 70%);
+            max-height: calc(100% - 20px); overflow: auto; box-sizing: border-box;
+            background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+            padding: 0.5rem 0.8rem; font-size: 0.8rem; cursor: auto; overflow-wrap: anywhere; }
+  #rshort > * { display: block; }
+  #rshort[hidden] { display: none; }
+  #rshort summary { cursor: pointer; color: var(--accent); }
+  #rshort ul { list-style: none; margin: 0.2rem 0 0; padding: 0 0 0 0.9rem; }
+  /* out of the flow: the frame (.mapwrap in _style.html) sizes the map */
+  #routed { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
   .rlegend { display: flex; flex-wrap: wrap; align-items: center;
-             gap: 0.35rem 1.1rem; color: var(--muted); font-size: 0.78rem;
-             margin: 0 0 0.55rem 0.15rem; }
+             align-content: flex-start; gap: 0.25rem 1.1rem; color: var(--muted);
+             font-size: 0.76rem; line-height: 1.4; margin: 0 0 0.55rem 0.15rem; }
   .rlegend .item { display: inline-flex; align-items: center; gap: 0.4rem;
                    white-space: nowrap; }
+  .rlegend .note { white-space: normal; }   /* a sentence, not a key */
   .rlegend svg { flex: none; display: block; }
   .rtool { display: flex; align-items: center; gap: 0.4rem 1rem;
+           align-content: flex-start;
            flex-wrap: wrap; margin-bottom: 0.55rem; font-size: 0.8rem; }
   .rtool .fitbtn { margin-left: auto; }
   /* one control height across the row: the segmented group, the filter
@@ -1901,7 +1995,7 @@ if (resetBtn) resetBtn.addEventListener("click", e => {
   #routed .gwlabel { font: 10px var(--font-mono); fill: var(--muted); }
 </style>
 
-<div class="rtool">
+<div class="rtool" id="rtool">
   <span class="grp modes" role="radiogroup" aria-label="View">
     <input type="radio" name="rview" id="rview-routes" value="routes" checked>
     <label for="rview-routes">Routes</label>
@@ -1944,7 +2038,7 @@ if (resetBtn) resetBtn.addEventListener("click", e => {
   <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-hypervisor)" stroke-width="2"/></svg> hypervisor port group</span>
   <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-ipam)" stroke-width="2" stroke-dasharray="4 3"/></svg> IPAM only (documented, nothing carries it)</span>
   <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-route)" stroke-width="2" stroke-dasharray="4 3"/></svg> learned through a tunnel</span>
-  <span class="item" data-modes="evidence" style="color: var(--muted)">lane = strongest reporter · tag badges = every reporter, in that order</span>
+  <span class="item note" data-modes="evidence">lane = strongest reporter · tag badges = every reporter, in that order</span>
   <span class="item" data-modes="load">router legs:
     <span class="swatch" style="display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: var(--line)"></span>no data
     <span class="swatch" style="display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: #5b84a8"></span>idle
@@ -1954,12 +2048,12 @@ if (resetBtn) resetBtn.addEventListener("click", e => {
     <span class="swatch" style="display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: var(--warn)"></span>&lt;60%
     <span class="swatch" style="display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: var(--crit)"></span>60%+
     <span id="rleg-peak">· pk = 24h peak</span></span>
-  <span class="item" data-modes="load" style="color: var(--muted)">each leg = the router's interface on that network, busier direction over capacity · lanes carry no counters</span>
+  <span class="item note" data-modes="load">each leg = the router's interface on that network, busier direction over capacity · lanes carry no counters</span>
   <span class="item" data-modes="protocol"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--p4)" stroke-width="2"/></svg> IPv4 network</span>
   <span class="item" data-modes="protocol"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--p6)" stroke-width="2"/></svg> IPv6 network</span>
   <span class="item" data-modes="protocol"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--p4)" stroke-width="2.6"/><line x1="5" y1="0" x2="5" y2="16" stroke="var(--p6)" stroke-width="2" stroke-dasharray="3 3"/></svg> dual-stack</span>
   <span class="item" data-modes="protocol"><svg width="40" height="14"><circle cx="7" cy="7" r="3.5" fill="var(--p4)"/><circle cx="20" cy="7" r="3.5" fill="var(--p6)"/><circle cx="33" cy="7" r="3.5" fill="var(--p4)" stroke="var(--p6)" stroke-width="2"/></svg> attachment: v4 · v6 · both</span>
-  <span class="item" data-modes="protocol" style="color: var(--muted)">choose one family and whatever lacks it dims · grey = no subnet known</span>
+  <span class="item note" data-modes="protocol">choose one family and whatever lacks it dims · grey = no subnet known</span>
   <span class="item"><svg width="26" height="14"><ellipse cx="13" cy="7" rx="12" ry="6" fill="none" stroke="var(--r-firewall)" stroke-width="1.2" stroke-dasharray="4 3"/></svg> VPN tunnel</span>
   <span class="item"><svg width="26" height="12"><rect x="0" y="0" width="26" height="12" fill="var(--hover)" stroke="var(--line)"/></svg> VLAN label</span>
   <span class="item"><svg width="14" height="14"><circle cx="7" cy="7" r="3.5" fill="var(--accent)" stroke="var(--card)" stroke-width="1.5"/></svg> attached at the rim</span>
@@ -1968,17 +2062,17 @@ if (resetBtn) resetBtn.addEventListener("click", e => {
   <span class="item"><svg width="26" height="14"><rect x="1" y="1" width="24" height="12" fill="var(--card)" stroke="var(--ink)" stroke-width="1.2" rx="4"/></svg> multi-homed host</span>
   <span class="item"><svg width="26" height="14"><rect x="1" y="1" width="24" height="12" fill="none" stroke="var(--r-hyp)" stroke-width="1.3" rx="4"/></svg> virtualization (VMs inside)</span>
   <span class="item"><svg width="26" height="14"><rect x="1" y="1" width="24" height="12" fill="none" stroke="var(--r-ap)" stroke-width="1.3" rx="4"/></svg> AP (clients inside)</span>
-  <span class="item" style="color: var(--muted)">hover for subnets, gateway &amp; sources · click to focus, again or on the background to clear · double-click opens its page (⌘/Ctrl-click: new tab) · scroll zooms · drag pans</span>
+  <span class="item note">hover for subnets, gateway &amp; sources · click to focus, again or on the background to clear · double-click opens its page (⌘/Ctrl-click: new tab) · scroll zooms · drag pans</span>
 </div>
 
-<div id="routedwrap"><svg id="routed"></svg></div>
+<div id="routedwrap" class="mapwrap"><svg id="routed"></svg></div>
 
 <script>
 // the whole renderer lives in one function scope: the snapshot puts this
 // template on the same page as the topology's, and two scripts sharing
 // the global scope would fight over `svg`, `state`, and friends
 (() => {
-const rg = {"rails": [{"key": "v20", "vid": 20, "name": "servers", "subnets": ["198.51.100.0/24", "2001:db8:0:20::/64"], "routed": true, "gateway": "198.51.100.1", "gateway6": "2001:db8:0:20::1", "routers": ["fw1"], "gateways": [{"router": "fw1", "ip": "198.51.100.1"}], "sources": ["demo", "phpipam"], "families": [4, 6], "evidence": ["firewall", "switch", "hypervisor", "ipam", "other"], "hosts": 0, "host_names": [], "unnamed": 0, "wan": false, "via_tunnel": []}, {"key": "v1", "vid": 1, "name": "mgmt", "subnets": ["192.0.2.0/24"], "routed": true, "gateway": "192.0.2.1", "gateway6": null, "routers": ["fw1"], "gateways": [{"router": "fw1", "ip": "192.0.2.1"}], "sources": ["demo", "phpipam"], "families": [4], "evidence": ["firewall", "switch", "ipam", "other"], "hosts": 5, "host_names": ["core1", "edge1", "esp32-a1b2c3", "pi-hole", "printer"], "unnamed": 0, "wan": false, "via_tunnel": []}, {"key": "v30", "vid": 30, "name": "iot", "subnets": ["203.0.113.0/24"], "routed": true, "gateway": "203.0.113.1", "gateway6": null, "routers": ["fw1"], "gateways": [{"router": "fw1", "ip": "203.0.113.1"}], "sources": ["demo", "phpipam"], "families": [4], "evidence": ["firewall", "switch", "ipam", "other"], "hosts": 3, "host_names": ["console", "shelly-plug", "tv-basement"], "unnamed": 0, "wan": false, "via_tunnel": []}, {"key": "v103", "vid": 103, "name": "iscsi", "subnets": ["2001:db8:0:103::/64"], "routed": false, "gateway": null, "gateway6": null, "routers": [], "gateways": [], "sources": ["demo", "phpipam"], "families": [6], "evidence": ["switch", "ipam", "other"], "hosts": 0, "host_names": [], "unnamed": 0, "wan": false, "via_tunnel": []}, {"key": "v199", "vid": 199, "name": "uplink", "subnets": ["100.64.10.0/30"], "routed": false, "gateway": null, "gateway6": null, "routers": [], "gateways": [], "sources": ["demo", "wan-interface"], "families": [4], "evidence": ["firewall", "switch", "other"], "hosts": 0, "host_names": [], "unnamed": 0, "wan": true, "via_tunnel": []}, {"key": "net:172.16.44.0/24", "vid": null, "name": "172.16.44.0/24", "subnets": ["172.16.44.0/24"], "routed": false, "gateway": null, "gateway6": null, "routers": [], "gateways": [], "sources": ["route"], "families": [4], "evidence": ["route"], "hosts": 0, "host_names": [], "unnamed": 0, "wan": false, "via_tunnel": ["site-b \u00b7 wg-peer"]}], "routers": [{"name": "fw1", "rails": ["v1", "v20", "v30"], "gateways": {"v1": {"ip": "192.0.2.1", "ip6": null}, "v20": {"ip": "198.51.100.1", "ip6": "2001:db8:0:20::1"}, "v30": {"ip": "203.0.113.1", "ip6": null}}, "role": "firewall", "parent": "hyp1", "uplink": {"rail": "v199", "iface": "vmx0", "ips": ["100.64.10.2/30"]}, "load": {"v1": {"iface": "vmx1", "util": 1.9, "peak": 33.2}, "v20": {"iface": "vmx2", "util": 2.2, "peak": 32.6}, "v30": {"iface": "vmx3", "util": 2.1, "peak": 33.7}}, "default": true, "col": 0}], "default": {"device": "fw1", "gateway": "100.64.10.1", "interface": "vmx0", "rail": "v199", "gw": {"name": "WAN_GW", "address": "100.64.10.1", "status": "Online", "loss": "0.0 %", "delay": "8.1 ms"}, "util": 0.7, "peak": 33.8}, "defaults": [{"device": "fw1", "gateway": "100.64.10.1", "interface": "vmx0", "rail": "v199", "gw": {"name": "WAN_GW", "address": "100.64.10.1", "status": "Online", "loss": "0.0 %", "delay": "8.1 ms"}, "util": 0.7, "peak": 33.8}], "gateways": [{"name": "WAN_GW", "address": "100.64.10.1", "status": "Online", "loss": "0.0 %", "delay": "8.1 ms"}], "hosts": [{"name": "nas1", "role": "host", "legs": [{"rail": "v20", "iface": "lan2", "ip": "198.51.100.21", "speed": 10000000000}, {"rail": "v1", "iface": "lan1", "ip": "192.0.2.21", "speed": 1000000000}, {"rail": "v103", "iface": "lan3", "ip": "2001:db8:0:103::21", "speed": 10000000000}], "home": "v103", "row": 0}], "hypervisors": [{"name": "hyp1", "role": "hypervisor", "legs": [{"rail": "v1", "iface": "vmk0", "ip": "192.0.2.10", "speed": 0}, {"rail": "v103", "iface": "vmk1", "ip": "2001:db8:0:103::10", "speed": 0}], "rails": ["v20", "v1", "v103"], "groups": {"v20": ["vm-backup", "vm-git", "vm-web1"]}, "guests": [], "off": [], "status": "up", "row": 0}, {"name": "hyp2", "role": "hypervisor", "legs": [{"rail": "v1", "iface": "vmk0", "ip": "192.0.2.11", "speed": 0}, {"rail": "v103", "iface": "vmk1", "ip": "2001:db8:0:103::11", "speed": 0}], "rails": ["v20", "v1", "v103"], "groups": {"v20": ["vm-db1", "vm-media", "vm-monitor"]}, "guests": [], "off": [], "status": "up", "row": 1}], "virt_platform": null, "virt_name": null, "aps": [{"name": "ap-attic", "role": "ap", "legs": [{"rail": "v1", "iface": "mgmt", "ip": "192.0.2.31", "speed": 0}], "rails": ["v1", "v30"], "groups": {"v30": ["tablet-liv"]}, "status": "up", "guests": [], "row": 0}, {"name": "ap-den", "role": "ap", "legs": [{"rail": "v1", "iface": "mgmt", "ip": "192.0.2.32", "speed": 0}], "rails": ["v1", "v30"], "groups": {"v30": ["laptop-kay", "phone-sam"]}, "status": "up", "guests": [], "row": 1}, {"name": "ap-garage", "role": "ap", "legs": [{"rail": "v1", "iface": "mgmt", "ip": "192.0.2.33", "speed": 0}], "rails": ["v1", "v30"], "groups": {"v30": ["doorbell", "thermostat"]}, "status": "up", "guests": [], "row": 2}], "tunnels": [{"name": "site-b \u00b7 wg-peer", "type": "wireguard", "label": "WireGuard", "status": "up", "device": "fw1", "peer": "192.0.2.200:51820", "detail": "allowed 172.16.44.0/24", "rails": ["net:172.16.44.0/24"], "local_nets": []}], "peak_ready": true, "wan_names": ["internet"]};
+const rg = {"rails": [{"key": "v20", "vid": 20, "name": "servers", "subnets": ["198.51.100.0/24", "2001:db8:0:20::/64"], "routed": true, "gateway": "198.51.100.1", "gateway6": "2001:db8:0:20::1", "routers": ["fw1"], "gateways": [{"router": "fw1", "ip": "198.51.100.1"}], "sources": ["demo", "phpipam"], "families": [4, 6], "evidence": ["firewall", "switch", "hypervisor", "ipam", "other"], "hosts": 0, "host_names": [], "unnamed": 0, "wan": false, "via_tunnel": []}, {"key": "v1", "vid": 1, "name": "mgmt", "subnets": ["192.0.2.0/24"], "routed": true, "gateway": "192.0.2.1", "gateway6": null, "routers": ["fw1"], "gateways": [{"router": "fw1", "ip": "192.0.2.1"}], "sources": ["demo", "phpipam"], "families": [4], "evidence": ["firewall", "switch", "ipam", "other"], "hosts": 5, "host_names": ["core1", "edge1", "esp32-a1b2c3", "pi-hole", "printer"], "unnamed": 0, "wan": false, "via_tunnel": []}, {"key": "v30", "vid": 30, "name": "iot", "subnets": ["203.0.113.0/24"], "routed": true, "gateway": "203.0.113.1", "gateway6": null, "routers": ["fw1"], "gateways": [{"router": "fw1", "ip": "203.0.113.1"}], "sources": ["demo", "phpipam"], "families": [4], "evidence": ["firewall", "switch", "ipam", "other"], "hosts": 3, "host_names": ["console", "shelly-plug", "tv-basement"], "unnamed": 0, "wan": false, "via_tunnel": []}, {"key": "v103", "vid": 103, "name": "iscsi", "subnets": ["2001:db8:0:103::/64"], "routed": false, "gateway": null, "gateway6": null, "routers": [], "gateways": [], "sources": ["demo", "phpipam"], "families": [6], "evidence": ["switch", "ipam", "other"], "hosts": 0, "host_names": [], "unnamed": 0, "wan": false, "via_tunnel": []}, {"key": "v199", "vid": 199, "name": "uplink", "subnets": ["100.64.10.0/30"], "routed": false, "gateway": null, "gateway6": null, "routers": [], "gateways": [], "sources": ["demo", "wan-interface"], "families": [4], "evidence": ["firewall", "switch", "other"], "hosts": 0, "host_names": [], "unnamed": 0, "wan": true, "via_tunnel": []}, {"key": "net:172.16.44.0/24", "vid": null, "name": "172.16.44.0/24", "subnets": ["172.16.44.0/24"], "routed": false, "gateway": null, "gateway6": null, "routers": [], "gateways": [], "sources": ["route"], "families": [4], "evidence": ["route"], "hosts": 0, "host_names": [], "unnamed": 0, "wan": false, "via_tunnel": ["site-b \u00b7 wg-peer"]}], "routers": [{"name": "fw1", "rails": ["v1", "v20", "v30"], "gateways": {"v1": {"ip": "192.0.2.1", "ip6": null}, "v20": {"ip": "198.51.100.1", "ip6": "2001:db8:0:20::1"}, "v30": {"ip": "203.0.113.1", "ip6": null}}, "role": "firewall", "parent": "hyp1", "uplink": {"rail": "v199", "iface": "vmx0", "ips": ["100.64.10.2/30"]}, "load": {"v1": {"iface": "vmx1", "util": 1.9, "peak": 33.8}, "v20": {"iface": "vmx2", "util": 2.2, "peak": 33.9}, "v30": {"iface": "vmx3", "util": 2.1, "peak": 33.9}}, "default": true, "col": 0}], "default": {"device": "fw1", "gateway": "100.64.10.1", "interface": "vmx0", "rail": "v199", "gw": {"name": "WAN_GW", "address": "100.64.10.1", "status": "Online", "loss": "0.0 %", "delay": "8.1 ms"}, "util": 0.7, "peak": 33.9}, "defaults": [{"device": "fw1", "gateway": "100.64.10.1", "interface": "vmx0", "rail": "v199", "gw": {"name": "WAN_GW", "address": "100.64.10.1", "status": "Online", "loss": "0.0 %", "delay": "8.1 ms"}, "util": 0.7, "peak": 33.9}], "gateways": [{"name": "WAN_GW", "address": "100.64.10.1", "status": "Online", "loss": "0.0 %", "delay": "8.1 ms"}], "hosts": [{"name": "nas1", "role": "host", "legs": [{"rail": "v20", "iface": "lan2", "ip": "198.51.100.21", "speed": 10000000000}, {"rail": "v1", "iface": "lan1", "ip": "192.0.2.21", "speed": 1000000000}, {"rail": "v103", "iface": "lan3", "ip": "2001:db8:0:103::21", "speed": 10000000000}], "home": "v103", "row": 0}], "hypervisors": [{"name": "hyp1", "role": "hypervisor", "legs": [{"rail": "v1", "iface": "vmk0", "ip": "192.0.2.10", "speed": 0}, {"rail": "v103", "iface": "vmk1", "ip": "2001:db8:0:103::10", "speed": 0}], "rails": ["v20", "v1", "v103"], "groups": {"v20": ["vm-backup", "vm-git", "vm-web1"]}, "guests": [], "off": [], "status": "up", "row": 0}, {"name": "hyp2", "role": "hypervisor", "legs": [{"rail": "v1", "iface": "vmk0", "ip": "192.0.2.11", "speed": 0}, {"rail": "v103", "iface": "vmk1", "ip": "2001:db8:0:103::11", "speed": 0}], "rails": ["v20", "v1", "v103"], "groups": {"v20": ["vm-db1", "vm-media", "vm-monitor"]}, "guests": [], "off": [], "status": "up", "row": 1}], "virt_platform": null, "virt_name": null, "aps": [{"name": "ap-attic", "role": "ap", "legs": [{"rail": "v1", "iface": "mgmt", "ip": "192.0.2.31", "speed": 0}], "rails": ["v1", "v30"], "groups": {"v30": ["tablet-liv"]}, "status": "up", "guests": [], "row": 0}, {"name": "ap-den", "role": "ap", "legs": [{"rail": "v1", "iface": "mgmt", "ip": "192.0.2.32", "speed": 0}], "rails": ["v1", "v30"], "groups": {"v30": ["laptop-kay", "phone-sam"]}, "status": "up", "guests": [], "row": 1}, {"name": "ap-garage", "role": "ap", "legs": [{"rail": "v1", "iface": "mgmt", "ip": "192.0.2.33", "speed": 0}], "rails": ["v1", "v30"], "groups": {"v30": ["doorbell", "thermostat"]}, "status": "up", "guests": [], "row": 2}], "tunnels": [{"name": "site-b \u00b7 wg-peer", "type": "wireguard", "label": "WireGuard", "status": "up", "device": "fw1", "peer": "192.0.2.200:51820", "detail": "allowed 172.16.44.0/24", "rails": ["net:172.16.44.0/24"], "local_nets": []}], "peak_ready": true, "wan_names": ["internet"]};
 const SNAPSHOT = true;
 // where a node's page is: the live device page, or its section in the
 // snapshot; a VLAN's row on /vlans, or its row in the snapshot's table
@@ -2118,7 +2212,10 @@ function applyFocus() {
   const on = rstate.focus ? focusSets[rstate.focus] : null;
   for (const [m, ks] of members)
     m.classList.toggle("dim", !!on && ![...ks].some(k => on.has(k)));
+  applyShortcuts();
 }
+
+const applyShortcuts = () => {};
 
 // a ×N group's tooltip names what it stands for, capped so a 50-client
 // wifi group doesn't become a screen-length tooltip
@@ -2743,6 +2840,38 @@ function redraw() {
 }
 
 // --- chips, focus, zoom/pan/fit --------------------------------------------
+// Shared by the two map scripts, each of which includes it in its own scope.
+// The toolbar and the legend show different things in each view, so their
+// heights differ, and the map takes what they leave: without this, switching
+// views would move and resize the map (#231). Draws every view's controls
+// with show(view), gives each element the height of its tallest view, and
+// ends on the current view. A page that scrolls only because of the held
+// heights stops scrolling while they're off, and the browser drops its scroll
+// position, so that is put back: the map must not move under the pointer.
+function holdHeights(els, views, current, show) {
+  const x = window.scrollX, y = window.scrollY;
+  els.forEach(e => e.style.minHeight = "");
+  const tall = els.map(() => 0);
+  views.forEach(v => {
+    show(v);
+    els.forEach((e, i) => tall[i] = Math.max(tall[i], e.getBoundingClientRect().height));
+  });
+  show(current);
+  els.forEach((e, i) => e.style.minHeight = tall[i] + "px");
+  if (window.scrollX !== x || window.scrollY !== y) window.scrollTo(x, y);
+}
+// the controls and legend items that belong to one view
+function showView(v) {
+  document.getElementById("rloadgrp").hidden = v !== "load";
+  document.getElementById("rprotogrp").hidden = v !== "protocol";
+  // legend items name the modes they belong to
+  document.querySelectorAll("#rlegend > .item[data-modes]").forEach(e =>
+    e.style.display = e.dataset.modes.split(" ").includes(v) ? "" : "none");
+}
+function applyChrome() {
+  holdHeights([document.getElementById("rtool"), document.getElementById("rlegend")],
+              R_VIEWS, rstate.view, showView);
+}
 function applyRouted() {
   document.querySelectorAll('[data-kind="host"]').forEach(e =>
     e.style.display = rstate.hosts ? "" : "none");
@@ -2762,7 +2891,6 @@ function applyRouted() {
   svg.classList.toggle("protocol", rstate.view === "protocol");
   const loadMode = rstate.view === "load";
   svg.classList.toggle("load", loadMode);
-  document.getElementById("rloadgrp").hidden = !loadMode;
   document.getElementById("rload").value = rstate.load;
   if (!rg.peak_ready) document.getElementById("rload-peak").textContent = "24h peak — no samples";
   document.getElementById("rleg-peak").style.display = rstate.load === "peak" ? "" : "none";
@@ -2772,13 +2900,10 @@ function applyRouted() {
     lab.textContent = u == null ? "–" : `${u}%${rstate.load === "peak" ? " pk" : ""}`;
   });
   svg.dataset.proto = rstate.proto;
-  document.getElementById("rprotogrp").hidden = rstate.view !== "protocol";
   document.getElementById("rproto").value = rstate.proto;
   const radio = document.getElementById(`rview-${rstate.view}`);
   if (radio) radio.checked = true;
-  // legend items name the modes they belong to
-  document.querySelectorAll("#rlegend > .item[data-modes]").forEach(e =>
-    e.style.display = e.dataset.modes.split(" ").includes(rstate.view) ? "" : "none");
+  applyChrome();
   // a focus naming nothing drawn (filtered documentation-only VLAN, a
   // renamed host) is ignored — dimming everything would leave a dead map
   if (rstate.focus && !focusSets[rstate.focus]) { rstate.focus = null; rwrite(); }
@@ -2809,6 +2934,13 @@ rwrite();      // sanitize the URL and remember it, as the topology does on arri
 redraw();
 applyRouted();
 const wrap = document.getElementById("routedwrap");
+// the viewBox scales the drawing, zoom and pan included, to whatever size the
+// frame has; a new width only wraps the toolbar and the legend anew
+let resizeTimer = null;
+new ResizeObserver(() => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(applyChrome, 150);
+}).observe(wrap);
 wrap.addEventListener("wheel", ev => {
   ev.preventDefault();
   const k = Math.min(6, Math.max(0.3, view.k * (ev.deltaY < 0 ? 1.12 : 0.89)));
