@@ -19,6 +19,7 @@ put.
 - A gateway without a loss, delay, or address no longer shows `~`, "none", or "None" for it. On **Topology**, a pfSense WAN gateway without an address no longer drops out, which gave its provider the next gateway's status. (#243)
 - The MCP `links` tool gives the status of the port at each end of a cable. A cable whose port was down looked like one whose speed is unknown. On **Topology**, the cable, its tooltip, and the details of the devices at its ends now say `down`. (#244)
 - An unmanaged switch is no longer up, and just seen, on **Topology** and in the MCP `links` tool while the port that feeds it is down, or while that port's switch is down or stale. Its status is now unknown, as for the hosts behind it. (#244)
+- When a MAC address holds several IP addresses, the MCP `find` tool gives each one its own hostname: its DHCP hostname, then IPAM's name for it. It gave them all the same one, which could change from poll to poll. A search for any of the names still finds every address. (#242)
 
 ## [0.30.0] — 2026-12-06
 

@@ -217,6 +217,68 @@ def test_an_extra_address_is_judged_by_its_own_sighting(model):
         ("192.0.2.21", False), ("198.51.100.40", True)]
 
 
+def _two_names(conn, b_kind="lease"):
+    """The NAS's MAC holds two addresses, each with its own name: nas1 at
+    the endpoint row's, nas1-b at the other, from a lease or from IPAM."""
+    from patchbay import db
+    db.save_sightings(conn, source="opnsense", kind="arp",
+                      rows=[(NAS_MAC, "192.0.2.21"), (NAS_MAC, "192.0.2.222")])
+    leases = [(NAS_MAC, "192.0.2.21", "nas1")]
+    if b_kind == "lease":
+        leases.append((NAS_MAC, "192.0.2.222", "nas1-b"))
+    else:
+        conn.execute("INSERT INTO ipam_addresses (ip, hostname, state) "
+                     "VALUES ('192.0.2.222', 'nas1-b', 'used')")
+    db.save_sightings(conn, source="opnsense", kind="lease", rows=leases)
+    # the ARP entry, which has no name, is the newest sighting
+    conn.execute("UPDATE address_sightings SET last_seen = last_seen - 5 "
+                 "WHERE kind = 'lease'")
+
+
+NAS_NAMES = [("192.0.2.21", "nas1"), ("192.0.2.222", "nas1-b")]
+
+
+@pytest.mark.parametrize("b_kind", ["lease", "ipam"])
+@pytest.mark.parametrize("row_ip", ["192.0.2.21", "192.0.2.222"])
+def test_each_address_has_its_own_hostname(model, b_kind, row_ip):
+    # #242: whichever address the endpoint row kept, with the row's name
+    # left over from the other one
+    conn, settings = model
+    _two_names(conn, b_kind)
+    conn.execute("UPDATE endpoints SET ip = ? WHERE mac = ?", (row_ip, NAS_MAC))
+    # either name, the MAC, or an alias still brings every address
+    for q in (NAS_MAC, "nas1", "nas1-b", "nas1-b.example.net", "storage-old"):
+        r = find.find(conn, settings, q)
+        assert sorted((e["ip"], e["hostname"]) for e in r["endpoints"]) == NAS_NAMES, q
+    for ip, name in NAS_NAMES:
+        r = find.find(conn, settings, ip)
+        assert [(e["ip"], e["hostname"]) for e in r["endpoints"]] == [(ip, name)]
+        # the maps draw the MAC under its endpoint row's name
+        assert r["maps"] == {"topology": ["nas1"], "routed": ["nas1"]}
+        assert r["links"], "the cable at nas1"
+
+
+def test_a_controllers_alias_stays_on_the_endpoint_row(model):
+    # the row's name is nobody's DHCP name: it isn't another address's
+    conn, settings = model
+    _two_names(conn)
+    conn.execute("UPDATE endpoints SET hostname = 'Closet NAS' WHERE mac = ?", (NAS_MAC,))
+    for q in (NAS_MAC, "closet nas", "nas1-b"):
+        r = find.find(conn, settings, q)
+        assert [(e["ip"], e["hostname"]) for e in r["endpoints"]] == [
+            ("192.0.2.21", "Closet NAS"), ("192.0.2.222", "nas1-b")], q
+
+
+def test_an_address_without_its_own_name_takes_the_endpoint_rows(model):
+    # a name IPAM lent the endpoint row (#215) is a fallback like any other
+    conn, settings = model
+    _second_address(conn)
+    conn.execute("DELETE FROM ipam_addresses WHERE ip = '198.51.100.40'")
+    conn.execute("UPDATE endpoints SET hostname_lent = 1 WHERE mac = ?", (NAS_MAC,))
+    r = find.find(conn, settings, "198.51.100.40")
+    assert [e["hostname"] for e in r["endpoints"]] == ["nas1"]
+
+
 def test_a_bridge_takes_no_address_behind_it(model):
     # a Wi-Fi bridge's MAC answers ARP for the speaker behind it; the
     # speaker's lease holds that address, as drift judges (#198)
