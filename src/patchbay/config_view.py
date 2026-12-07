@@ -30,6 +30,7 @@ from urllib.parse import quote
 
 import httpx
 
+from . import limits
 from .snapshot import scrub_config
 
 # cross-device "what changed" timeline: entries across every node, per node,
@@ -89,8 +90,8 @@ def forget_shown_texts() -> None:
 # --- Oxidized (live proxy: configs are never stored here) --------------------
 
 def ox_client(settings) -> httpx.Client:
-    return httpx.Client(base_url=settings.oxidized_url.rstrip("/"),
-                        verify=settings.verify_for("oxidized"), timeout=15)
+    return limits.page_client(settings, "oxidized", timeout=15,
+                              base_url=settings.oxidized_url.rstrip("/"))
 
 
 def ox_nodes(client: httpx.Client) -> list[dict]:
@@ -215,6 +216,10 @@ def ox_problem(exc: BaseException) -> str:
     httpx error names the URL it tried, OXIDIZED_URL's value."""
     if isinstance(exc, OSError):    # httpx's own errors aren't: this is from its setup
         return "patchbay can't use the CA file that Oxidized is set up with"
+    if isinstance(exc, limits.TooSlow):
+        return "Oxidized took too long to answer"
+    if isinstance(exc, limits.TooLarge):
+        return "Oxidized answered with far more data than expected"
     if isinstance(exc, httpx.HTTPError):
         return "Oxidized was unreachable"
     if isinstance(exc, ValueError):
@@ -446,8 +451,8 @@ def ox_version_row(raw: list[dict], i: int) -> dict:
 
 # How long a stored-history node page waits on Oxidized: to learn whether
 # Oxidized also backs the node up, and to look up a revision patchbay
-# doesn't hold. The page itself needs nothing from Oxidized. httpx applies
-# each limit per operation (connect, then each read), not to the request.
+# doesn't hold. The page itself needs nothing from Oxidized. The first is
+# also the limit for each whole answer (limits.page_client).
 OX_LISTS_TIMEOUT = httpx.Timeout(5.0, connect=3.0)
 
 # Oxidized's node names, kept briefly per OXIDIZED_URL so paging through a

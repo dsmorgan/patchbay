@@ -232,6 +232,7 @@ ALLOWED_WRITE_CALLS = Counter({
     ("transports.py", "client.send"): 1,         # alert webhooks, to the operator's endpoints
     ("alerting.py", "(dispatcher or NullDispatcher()).send"): 1,  # in-process
     ("web.py", "silences.delete"): 1,            # patchbay's own database
+    ("limits.py", "super().send"): 1,            # pyVmomi's socket, to time its answers
 })
 
 
@@ -272,6 +273,7 @@ ALLOWED_RAW_IMPORTS = {
     ("source_check.py", "subprocess"),    # runs itself, to end a connection test in time
     ("web.py", "subprocess"),             # git rev-parse for the build label
     ("collectors/vsphere.py", "socket"),  # the default timeout for pyVmomi
+    ("limits.py", "socket"),              # ends a request that takes too long
 }
 
 
@@ -311,6 +313,8 @@ def test_no_computed_attribute_names():
 
 # pyVmomi methods are CamelCase: every one the vSphere collector calls reads
 VSPHERE_READS = {"RetrieveContent", "CreateContainerView", "QueryNetworkHint"}
+# ...or is about its own session
+VSPHERE_SESSION = {"ServiceInstance", "Login", "Logout", "DropConnections"}
 
 
 def test_vsphere_calls_only_read_methods():
@@ -320,13 +324,24 @@ def test_vsphere_calls_only_read_methods():
     called = {n.func.attr for n in ast.walk(tree)
               if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
               and n.func.attr[:1].isupper()}
-    assert called == VSPHERE_READS
+    assert called == VSPHERE_READS | VSPHERE_SESSION | {"Clock"}
+
+
+def test_every_request_to_a_source_has_limits():
+    """One that makes its own httpx.Client has no limit on time or size (#237)."""
+    found = {rel for rel, tree in _sources() for n in ast.walk(tree)
+             if isinstance(n, ast.Call) and ast.unparse(n.func) in (
+                 "httpx.Client", "httpx.get", "httpx.post", "httpx.request", "httpx.stream")}
+    assert found == {"limits.py",
+                     "source_check.py",     # its own limits, in its own process
+                     "transports.py",       # alert webhooks, with their own limits
+                     "auth.py"}             # the identity provider
 
 
 def test_the_vsphere_connection_test_only_signs_in_and_out():
     tree = ast.parse((SRC / "source_check.py").read_text(encoding="utf-8"))
     func = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_vsphere")
     assert {ast.unparse(n.func) for n in ast.walk(func) if isinstance(n, ast.Call)} == {
-        "SmartStubAdapter", "_bound_tls", "vsphere.tls_context", "s.verify_for",
+        "SmartStubAdapter", "limits.bound_tls", "vsphere.tls_context", "s.verify_for",
         "vim.ServiceInstance('ServiceInstance', stub).RetrieveContent", "vim.ServiceInstance",
         "sessions.Login", "sessions.Logout"}

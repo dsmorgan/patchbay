@@ -2514,10 +2514,10 @@ def _vs_stub(monkeypatch, hosts, vms, dvpgs=()):
 
     content = _ns(viewManager=_ns(CreateContainerView=create_view))
     content.rootFolder = None
-    si = _ns(RetrieveContent=lambda: content)
+    content.sessionManager = _ns(Login=lambda *a: None, Logout=lambda: None)
+    _Vim.ServiceInstance = lambda name, stub: _ns(RetrieveContent=lambda: content)
     pyvim_connect = types.ModuleType("pyVim.connect")
-    pyvim_connect.SmartConnect = lambda **kw: si
-    pyvim_connect.Disconnect = lambda s: None
+    pyvim_connect.SmartStubAdapter = lambda **kw: _ns(DropConnections=lambda: None)
     pyvim = types.ModuleType("pyVim")
     pyvim.connect = pyvim_connect
     pyvmomi = types.ModuleType("pyVmomi")
@@ -3905,7 +3905,7 @@ def test_vsphere_failed_connect_restores_the_socket_timeout(
 
     def refuse(**kw):
         raise OSError("connection refused")
-    monkeypatch.setattr(sys.modules["pyVim.connect"], "SmartConnect", refuse)
+    monkeypatch.setattr(sys.modules["pyVim.connect"], "SmartStubAdapter", refuse)
     before = socket.getdefaulttimeout()
     with pytest.raises(OSError):
         VsphereCollector().collect(_vs_settings(clean_env), conn)

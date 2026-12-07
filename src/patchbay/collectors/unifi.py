@@ -14,7 +14,7 @@ from typing import Any
 import httpx
 
 from ..config import Settings
-from .. import db
+from .. import db, limits
 from . import register
 
 NAME = "unifi"
@@ -159,7 +159,7 @@ class UnifiCollector:
         n_aps = n_clients = 0
         # every request first, then the writes: the caller's transaction
         # holds SQLite's write lock from the first write on (#109)
-        with httpx.Client(verify=settings.verify_for(NAME), timeout=20) as client:
+        with limits.poll_client(settings, NAME, timeout=20) as client:
             sign_in(client, settings)
             # raise_for_status: a controller error envelope (LoginRequired…)
             # must fail loudly, not read as "0 APs"

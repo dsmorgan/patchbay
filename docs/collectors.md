@@ -42,7 +42,12 @@ class Collector(Protocol):
   any other method, so a new endpoint goes on that list in the same change.
 - Return a one-line human summary (`"5 devices, 209 ports"`); it shows on
   `/ops` and in poll logs.
-- Timeouts on every network call. A hung collector stops the whole poll.
+- **Limit every network call,** in total time and in size. A hung collector
+  stops the whole poll. For HTTP, use
+  `patchbay.limits.poll_client(settings, NAME, timeout=20)`: an `httpx.Client`
+  with the limits of the built-in collectors and the operator's certificate
+  check. A plain `httpx` timeout covers each step, not the whole answer, so a
+  server that keeps sending a little never reaches it.
 
 ## Four rules that keep the model honest
 

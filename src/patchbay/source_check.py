@@ -18,12 +18,10 @@ compressed, because a small one could then grow a thousandfold.
 from __future__ import annotations
 
 import dataclasses
-import io
 import json
 import logging
 import os
 import signal
-import ssl
 import subprocess
 import sys
 import threading
@@ -31,6 +29,7 @@ from typing import Any, Callable, Iterator
 
 import httpx
 
+from . import limits
 from .collectors import opnsense, unifi, vsphere
 from .config import Settings
 from .sources import SOURCES, BadCA
@@ -54,8 +53,9 @@ class _Wrong(Exception):
 TOO_MUCH = "The server answered with far more data than expected."
 COMPRESSED = ("The server compressed its answer, which patchbay asked it not to do. "
               "patchbay can't test this one, but can still poll it.")
-
-
+# the poll asks vCenter the same
+VSPHERE_COMPRESSED = ("The server compressed its answer, which patchbay asked it not to do. "
+                      "If there's a proxy in front of vCenter, turn off compression there.")
 BROKEN = "patchbay couldn't run the test. Its log says more."
 
 
@@ -137,46 +137,14 @@ PROBES: dict[str, Callable[[httpx.Client, Settings], None]] = {
 }
 
 
-class _Headers(io.BufferedReader):
-    """http.client reads a response's headers, and nothing of its body, with
-    readline."""
-
-    def readline(self, *args: Any) -> bytes:
-        line = super().readline(*args)
-        if b"content-encoding" in line.lower() \
-                and line.lower().split() != [b"content-encoding:", b"identity"]:
-            raise _Wrong(COMPRESSED)
-        return line
-
-
-def _bound_tls(context: ssl.SSLContext) -> ssl.SSLContext:
-    """`context`, whose connections together read at most VSPHERE_MAX, and
-    refuse a compressed answer: pyVmomi has no limit, and would expand it."""
-    size = 0
-
-    class Socket(ssl.SSLSocket):
-        def read(self, *args: Any) -> Any:
-            nonlocal size
-            got = super().read(*args)
-            size += got if isinstance(got, int) else len(got)
-            if size > VSPHERE_MAX:
-                raise _Wrong(TOO_MUCH)
-            return got
-
-        def makefile(self, *args: Any, **kwargs: Any) -> Any:
-            return _Headers(super().makefile(*args, **kwargs).detach())
-
-    context.sslsocket_class = Socket
-    return context
-
-
 def _vsphere(s: Settings) -> None:
     from pyVim.connect import SmartStubAdapter
     from pyVmomi import vim
 
     # what SmartConnect does, which can't be told not to ask for compression
     stub = SmartStubAdapter(
-        host=s.vsphere_host, sslContext=_bound_tls(vsphere.tls_context(s.verify_for("vsphere"))),
+        host=s.vsphere_host, sslContext=limits.bound_tls(
+            vsphere.tls_context(s.verify_for("vsphere")), VSPHERE_MAX),
         acceptCompressedResponses=False)
     sessions = vim.ServiceInstance("ServiceInstance", stub).RetrieveContent().sessionManager
     sessions.Login(s.vsphere_user, s.vsphere_pass, None)
@@ -214,9 +182,14 @@ def explain(name: str, e: Exception) -> str:
     title, chain = SOURCES[name].title, list(_causes(e))
     # pyVmomi's are called vim.fault.InvalidLogin and so on
     kinds = {k.__name__.rpartition(".")[2] for c in chain for k in type(c).__mro__}
-    ours = next((c for c in chain if isinstance(c, (_Wrong, BadCA))), None)
+    ours = next((c for c in chain if isinstance(c, (_Wrong, limits.TooLarge, limits.Compressed,
+                                                     BadCA))), None)
     if isinstance(ours, _Wrong):
         return str(ours)
+    if isinstance(ours, limits.TooLarge):
+        return TOO_MUCH
+    if isinstance(ours, limits.Compressed):
+        return VSPHERE_COMPRESSED
     if isinstance(ours, BadCA):
         return "patchbay can't use that CA file."
     if "FileNotFoundError" in kinds:
