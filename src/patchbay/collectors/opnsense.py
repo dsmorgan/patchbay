@@ -12,10 +12,8 @@ import re
 import sqlite3
 from typing import Any, NamedTuple
 
-import httpx
-
 from ..config import CONFIG_KEEP_DEFAULT, Settings
-from .. import db
+from .. import db, limits
 from ..redact import redact_xml
 from . import listing, register, type_listing
 
@@ -261,7 +259,7 @@ class OpnsenseCollector:
         # holds SQLite's write lock from then until it commits, and a
         # dozen API round trips inside it locked the UI out (#109).
         got: dict[str, Any] = {}
-        with httpx.Client(verify=settings.verify_for(NAME), timeout=20) as client:
+        with limits.poll_client(settings, NAME, timeout=20) as client:
             for key, fetch in (
                 ("fw", lambda: get(FIRMWARE_PATH, optional=True,
                                    quiet_403=True)),

@@ -15,7 +15,7 @@ from typing import Any
 import httpx
 
 from ..config import Settings
-from .. import db
+from .. import db, limits
 from . import register
 
 NAME = "librenms"
@@ -396,7 +396,7 @@ class LibreNmsCollector:
         write, and holding it across one ports request per device locked
         the UI out for the whole collection (#109). `conn` is read, never
         written, to pick the ports worth a statistics call."""
-        with httpx.Client(verify=settings.verify_for(NAME), timeout=30) as client:
+        with limits.poll_client(settings, NAME, timeout=30) as client:
             # LibreNMS answers an empty device listing with 200 and [], so a
             # 404 here is never an empty network: a proxy, or a wrong URL
             devices = self._list(client, settings, "devices", "devices",

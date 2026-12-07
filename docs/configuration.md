@@ -477,7 +477,7 @@ changes, it reads their text from Oxidized but returns none of it.
 Both config tools give Oxidized less time than the `/configs` pages do. A
 tool starts no new Oxidized request once 8 seconds have passed since its
 first one, and each request gives up after 3 seconds without a connection
-or 5 seconds without data. `config_changes` lists the nodes whose history
+or 5 seconds without a complete answer. `config_changes` lists the nodes whose history
 it didn't read in `unread`, and a change it didn't count keeps null
 counts. `config_diff` answers that Oxidized was too slow.
 
@@ -606,6 +606,22 @@ you edit the source. Enter the credential again when you:
 Otherwise, someone who can edit the sources could have patchbay send the credential to
 a server of their own. patchbay doesn't follow redirects for the same reason, so enter
 the address that the source finally answers at.
+
+### Limits for a slow or very large answer
+
+A source that answers too slowly, or with too much data, fails its poll. It keeps the data
+from its last good poll, and patchbay goes on with the next source. **Ops** and the poll
+log name the source and the limit, such as
+`[fail] oxidized: no complete answer within 60 seconds`. You can't change these limits:
+
+| During a poll | Limit |
+|---|---|
+| One complete answer | 60 seconds |
+| Everything from one source | 10 minutes |
+| The size of one answer, uncompressed | 50 MB, or 20 MB from vCenter |
+
+If a source sends nothing at all for 15 to 30 seconds, it fails then. **Configs**, graphs,
+and snapshots wait at most 5 to 30 seconds for each answer, which can have up to 10 MB.
 
 ### Who can edit data sources
 

@@ -12,10 +12,8 @@ from __future__ import annotations
 import re
 import sqlite3
 
-import httpx
-
 from ..config import Settings
-from .. import db
+from .. import db, limits
 from . import register
 from ..normalize import canonical_name, retire_source_names
 from ..ports import port_kind
@@ -218,7 +216,7 @@ class OxidizedCollector:
         # every config is fetched before the first write: the caller's
         # transaction holds SQLite's write lock from then on (#109)
         configs: dict[str, str] = {}
-        with httpx.Client(verify=settings.verify_for(NAME), timeout=20) as client:
+        with limits.poll_client(settings, NAME, timeout=20) as client:
             r = client.get(f"{base}/nodes.json")
             r.raise_for_status()
             nodes = r.json()

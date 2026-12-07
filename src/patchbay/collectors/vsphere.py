@@ -11,15 +11,17 @@ that knows which VLAN a guest interface sits on.
 
 from __future__ import annotations
 
+import contextlib
 import sqlite3
 import ssl
 from typing import Any
 
 from ..config import Settings
-from .. import db
+from .. import db, limits
 from . import register
 
 NAME = "vsphere"
+ANSWER_MAX = 20_000_000     # bytes: pyVmomi uses many times what it reads
 
 # ESXi VLAN ID conventions on a port group
 VGT_TRUNK = 4095   # the guest tags its own frames; every VLAN passes
@@ -83,27 +85,29 @@ class VsphereCollector:
         write on: walking the inventory between writes kept the UI locked
         out for the whole collection (#109). Data objects (a host's config,
         a VM's config) arrive whole, so reading them later is local."""
-        from pyVim.connect import Disconnect, SmartConnect
+        from pyVim.connect import SmartStubAdapter
         from pyVmomi import vim
 
-        ctx = tls_context(settings.verify_for(NAME))
+        ctx = limits.bound_tls(tls_context(settings.verify_for(NAME)), ANSWER_MAX,
+                               limits.Clock(limits.ANSWER_S, limits.POLL_S))
 
-        # pyVmomi has no timeout parameter and http.client defaults to none —
-        # a wedged vCenter would otherwise hang the poll (and launchd won't
-        # start a new one while this one lives)
+        # for connecting, where `ctx` has no say yet: pyVmomi looks up the API
+        # version with no timeout, and a wedged vCenter would hang the poll
         import socket
         prev_timeout = socket.getdefaulttimeout()
         socket.setdefaulttimeout(30)
         try:
             # inside the try: a failed connect must restore the timeout too,
             # or the process (the web server, for /ops/poll) keeps it
-            si = SmartConnect(host=settings.vsphere_host, user=settings.vsphere_user,
-                              pwd=settings.vsphere_pass, sslContext=ctx)
+            # what SmartConnect does, which can't be told not to ask for compression
+            stub = SmartStubAdapter(host=settings.vsphere_host, sslContext=ctx,
+                                    acceptCompressedResponses=False)
+            content = vim.ServiceInstance("ServiceInstance", stub).RetrieveContent()
+            content.sessionManager.Login(settings.vsphere_user, settings.vsphere_pass, None)
         except BaseException:
             socket.setdefaulttimeout(prev_timeout)
             raise
         try:
-            content = si.RetrieveContent()
             dvpg_vlan: dict[str, int] = {}
             dv_view = content.viewManager.CreateContainerView(
                 content.rootFolder, [vim.dvs.DistributedVirtualPortgroup], True)
@@ -141,7 +145,9 @@ class VsphereCollector:
                     "ip": guest.ipAddress if guest else None,
                 })
         finally:
-            Disconnect(si)
+            with contextlib.suppress(Exception):    # vCenter ends an idle session itself
+                content.sessionManager.Logout()
+            stub.DropConnections()
             socket.setdefaulttimeout(prev_timeout)
         return {"dvpg_vlan": dvpg_vlan, "hosts": hosts, "vms": vms,
                 "ethernet_card": vim.vm.device.VirtualEthernetCard}

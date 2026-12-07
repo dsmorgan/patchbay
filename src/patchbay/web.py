@@ -6,13 +6,16 @@ Server-rendered, reads the SQLite model the collectors maintain. Run with
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import dataclasses
+import functools
 import ipaddress
 import json
 import re
 import sqlite3
 import time
+from concurrent.futures import ThreadPoolExecutor
 from importlib import resources
 from pathlib import Path
 from urllib.parse import quote
@@ -25,7 +28,7 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from fastapi.templating import Jinja2Templates
 
 from . import alert_view, alerting, db, expected_tunnels, known_cables, silences, transports
-from . import config_view, device_view, routed, settings_store, settings_view, shortcuts
+from . import config_view, device_view, limits, routed, settings_store, settings_view, shortcuts
 from . import source_check, source_view, sources
 from .attention import (CATEGORIES, DEVICE_STALE_S, EVENT_WINDOW_S, STALE_MIN,
                         device_totals, drift_report,
@@ -352,6 +355,21 @@ app.include_router(auth.build_router(templates, load_settings))
 # the MCP endpoint: auth.gate answers 404/401 before a request gets here
 app.router.add_route(auth.MCP_PATH, mcp_server.http_endpoint,
                      include_in_schema=False)
+
+
+# Pages that wait for a source while they load have threads of their own. All
+# other requests, /healthz and the sign-in check included, share 40: a slow
+# source would otherwise take them all. More pages than this wait their turn.
+_source_threads = ThreadPoolExecutor(10, thread_name_prefix="patchbay-source")
+
+
+def waits_for_source(page):
+    """Run a page's function on `_source_threads`."""
+    @functools.wraps(page)
+    async def wait(*args, **kwargs):
+        return await asyncio.get_running_loop().run_in_executor(
+            _source_threads, functools.partial(page, *args, **kwargs))
+    return wait
 
 
 def _conn() -> sqlite3.Connection:
@@ -2695,8 +2713,8 @@ def ops_rediscover():
         raise HTTPException(409, "an ops action is already running — wait for it")
     lines = []
     try:
-        with httpx.Client(verify=settings.verify_for("librenms"), timeout=30,
-                          headers={"X-Auth-Token": settings.librenms_token}) as client:
+        with limits.page_client(settings, "librenms", timeout=30,
+                                headers={"X-Auth-Token": settings.librenms_token}) as client:
             base = settings.librenms_url.rstrip("/")
             # LibreNMS down, or refusing the token, is a clear 502 for the
             # Ops pane, not a bare 500 it can't parse (#207)
@@ -2853,7 +2871,7 @@ def _fetch_graph_image(settings, device, iface, gtype, hours, w, timeout):
     finally:
         conn.close()
     from urllib.parse import quote
-    with httpx.Client(verify=settings.verify_for("librenms"), timeout=timeout) as client:
+    with limits.page_client(settings, "librenms", timeout) as client:
         for cand in cands:
             if iface is None:
                 # only render health graphs backed by actual sensors — the
@@ -2893,6 +2911,7 @@ def _fetch_graph_image(settings, device, iface, gtype, hours, w, timeout):
 
 
 @app.get("/graph")
+@waits_for_source
 def graph(device: str, iface: str | None = None, gtype: str = "port_bits",
           hours: int = 24, w: int = 700):
     if iface is None:
@@ -2935,6 +2954,7 @@ def _no_oxidized(settings) -> str:
 
 
 @app.get("/configs", response_class=HTMLResponse)
+@waits_for_source
 def configs(request: Request):
     settings = load_settings()
     error, problems, skipped = None, [], []
@@ -2978,6 +2998,7 @@ def _pager_base(node: str, want, prev, src=None) -> str:
 
 
 @app.get("/configs/{node}", response_class=HTMLResponse)
+@waits_for_source
 def config_node(request: Request, node: str):
     """One node's config history. A name can have two: firewall revisions
     patchbay stores, and Oxidized backups (#166). The stored one opens by
