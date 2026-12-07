@@ -116,6 +116,8 @@ def _gateway_row(g: dict) -> tuple:
     status = g.get("status_translated") or g.get("status")
     if g.get("status") == "none" and loss is None and delay is None:
         status = db.GATEWAY_UNMONITORED
+    elif g.get("status") == "force_down":
+        status = db.GATEWAY_FORCED_DOWN
     return address, status, loss, delay
 
 

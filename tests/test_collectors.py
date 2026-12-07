@@ -3808,6 +3808,7 @@ def test_opnsense_tells_an_unmonitored_gateway_from_a_healthy_one(conn, clean_en
         gw("UNMONITORED_DE", "none", "Verbunden", address="~"),
         gw("NO_READING", "down", "Offline"),
         gw("FORCED", "force_down", "Offline (forced)"),
+        gw("FORCED_DE", "force_down", "Getrennt (erzwungen)"),
         gw("LOSSY", "loss", "Packetloss", "12.0 %", "9.0 ms")])
     OpnsenseCollector().collect(_ons_settings(clean_env), conn)
     assert {r["name"]: (r["address"], r["status"], r["loss"], r["delay"])
@@ -3816,7 +3817,8 @@ def test_opnsense_tells_an_unmonitored_gateway_from_a_healthy_one(conn, clean_en
         "UNMONITORED": ("192.0.2.1", "not monitored", None, None),
         "UNMONITORED_DE": (None, "not monitored", None, None),
         "NO_READING": ("192.0.2.1", "Offline", None, None),
-        "FORCED": ("192.0.2.1", "Offline (forced)", None, None),
+        "FORCED": ("192.0.2.1", "forced down", None, None),
+        "FORCED_DE": ("192.0.2.1", "forced down", None, None),
         "LOSSY": ("192.0.2.1", "Packetloss", "12.0 %", "9.0 ms")}
 
 
@@ -4119,7 +4121,8 @@ def test_pfsense_tells_an_unmonitored_gateway_from_a_healthy_one(conn, clean_env
                     gw("HEALTHY", "online", 0.0, 0.0),
                     gw("UNMONITORED", "online", None, None),
                     gw("NO_ADDRESS", "online", None, None, monitorip="none"),
-                    gw("FORCED", "down", 0.0, 8.1, "force_down")])
+                    gw("FORCED", "down", 0.0, 8.1, "force_down"),
+                    gw("DOWN", "down", 100.0, 0.0, "highloss")])
             return super().get(url, **kw)
 
     monkeypatch.setattr(httpx, "Client", Client)
@@ -4129,7 +4132,8 @@ def test_pfsense_tells_an_unmonitored_gateway_from_a_healthy_one(conn, clean_env
         "HEALTHY": ("203.0.113.1", "up", "0.0", "0.0"),
         "UNMONITORED": ("203.0.113.1", "not monitored", None, None),
         "NO_ADDRESS": (None, "not monitored", None, None),
-        "FORCED": ("203.0.113.1", "down", "0.0", "8.1")}
+        "FORCED": ("203.0.113.1", "forced down", "0.0", "8.1"),
+        "DOWN": ("203.0.113.1", "down", "100.0", "0.0")}
 
 
 def test_opnsense_failed_gateway_fetch_prunes_nothing(conn, clean_env, monkeypatch):

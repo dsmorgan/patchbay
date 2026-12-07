@@ -72,11 +72,12 @@ GATEWAY_UP_STATES = {"online", "up"}
 def gateway_state(status: str | None) -> str:
     """`up`, `down`, `unmonitored`, or `unknown` for a stored gateway status,
     whichever firewall wrote it. The UI draws from this and the alert rule from
-    GATEWAY_DOWN_STATES, so the two can't read the same row differently."""
+    GATEWAY_DOWN_STATES, so the two can't read the same row differently, except
+    for a gateway that someone forced down: it is down, and raises no alert."""
     s = (status or "").lower()
     if s in GATEWAY_UP_STATES:
         return "up"
-    if s in GATEWAY_DOWN_STATES:
+    if s in GATEWAY_DOWN_STATES or s == db.GATEWAY_FORCED_DOWN:
         return "down"
     if s == db.GATEWAY_UNMONITORED:
         return "unmonitored"
@@ -943,13 +944,16 @@ def _gateway_degraded(conn, settings, now: float, checked: list[str]) -> list[di
     that goes from lossy to down is one alert whose severity rises. A row
     the firewall stopped refreshing is the stale-source rule's to report.
     A gateway that the firewall doesn't monitor is neither up nor a fault, so
-    the check leaves it out and doesn't vouch for it (#243)."""
+    the check leaves it out and doesn't vouch for it (#243). It also leaves
+    out one that someone forced down: that was on purpose."""
     every = conn.execute("SELECT * FROM gateways WHERE last_seen >= ? ORDER BY name",
                          (now - DEVICE_STALE_S,)).fetchall()
-    gws = [g for g in every if gateway_state(g["status"]) != "unmonitored"]
+    left_out = {g["status"] for g in every} & {db.GATEWAY_UNMONITORED, db.GATEWAY_FORCED_DOWN}
+    gws = [g for g in every if g["status"] not in left_out]
     if not gws:
         return []
-    checked.append("gateways up" if len(gws) == len(every) else "monitored gateways up")
+    checked.append(("monitored " if db.GATEWAY_UNMONITORED in left_out else "") + "gateways up"
+                   + (", except any forced down" if db.GATEWAY_FORCED_DOWN in left_out else ""))
     try:
         limit = float(rule_params(conn, "gateway-degraded",
                                   {"loss": GATEWAY_LOSS_PCT})["loss"])

@@ -283,6 +283,8 @@ class PfsenseCollector:
                 status = db.GATEWAY_UNMONITORED
             elif raw_status == "online":
                 status = "up"
+            elif raw_status == "down" and gw.get("substatus") == "force_down":
+                status = db.GATEWAY_FORCED_DOWN
             elif raw_status in ("down", "loss"):
                 status = "down"
             else:

@@ -390,6 +390,20 @@ def test_unmonitored_gateway_raises_nothing_and_isnt_vouched_for(conn, settings)
     assert vouched() == ["monitored gateways up"]
 
 
+def test_a_gateway_forced_down_raises_nothing_and_isnt_vouched_for(conn, settings):
+    """Someone marked it as down in the firewall, on purpose."""
+    def vouched():
+        return [c for c in attention.attention_items(conn, settings)[1] if "gateway" in c]
+
+    _gw(conn, "WAN_GW", pdb.GATEWAY_FORCED_DOWN, "100.0 %")     # the loss doesn't count either
+    assert _items(conn, settings, "gateway-degraded") == [] and vouched() == []
+    _gw(conn, "WAN2_GW", "Offline", "100.0 %")
+    assert [i["key"] for i in _items(conn, settings, "gateway-degraded")] == ["gateway:WAN2_GW"]
+    assert vouched() == ["gateways up, except any forced down"]
+    _gw(conn, "WAN3_GW", pdb.GATEWAY_UNMONITORED, None)
+    assert vouched() == ["monitored gateways up, except any forced down"]
+
+
 def test_gateway_loss_threshold_and_severity_rise(conn, settings):
     _gw(conn, "WAN_GW", "Online", "8 %")
     alerting.seed_rules(conn)
