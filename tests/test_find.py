@@ -866,3 +866,24 @@ def test_no_complete_poll_means_staleness_is_unknown(polled_db, monkeypatch):
 def test_split_mgmt_gives_a_bare_address_or_a_hostname(stored, want):
     """#172: mgmt_ip in an answer is always a bare IP address."""
     assert find.split_mgmt(stored) == want
+
+
+@pytest.mark.parametrize("gone", [True, False])
+def test_find_survives_a_poll_that_commits_between_its_reads(model, monkeypatch, gone):
+    """find doesn't read in one transaction, so the holders can lack an address
+    that the sightings had, or have a name that they didn't."""
+    from patchbay import attention, db
+    conn, settings = model
+    conn.execute("INSERT INTO address_sightings (mac, ip, kind, source, last_seen) "
+                 "VALUES (?, '192.0.2.222', ?, 'opnsense', ?)",
+                 (NAS_MAC, db.SIGHTING_KINDS[0], db.now()))
+    conn.execute("UPDATE address_sightings SET hostname = NULL")
+    real = attention.address_holders
+
+    def later(c):
+        if gone:
+            return {}
+        return {ip: {**h, "reported_hostname": "renamed.example.net"}
+                for ip, h in real(c).items()}
+    monkeypatch.setattr(attention, "address_holders", later)
+    assert find.find(conn, settings, NAS_MAC)["endpoints"][0]["ip"] == "192.0.2.21"
