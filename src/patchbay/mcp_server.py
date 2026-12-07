@@ -713,6 +713,16 @@ class TopologyLink(BaseModel):
         description="The end's status as the map draws it: up, down, "
                     "unknown, ...; for a wired host, up only while a source "
                     "still sees it on an up port of a live switch")
+    a_port_status: str | None = Field(
+        description="The oper status of the end's port: up, down, "
+                    "lowerLayerDown, ... as last reported: current only "
+                    "while its device is up and not stale. A stale device's "
+                    "is as of a_seen_minutes ago. A down device's is from "
+                    "before it went down, which can be longer ago than "
+                    "a_seen_minutes: its source still reports the device. "
+                    "Null when the end has no known "
+                    "port, the port has no reported status, or a wired "
+                    "host's own device record is down or stale")
     a_seen_minutes: int | None = Field(
         description="Minutes since a source last reported the end; null for "
                     "an internet provider, a tunnel, or an end no source "
@@ -723,6 +733,7 @@ class TopologyLink(BaseModel):
     b_device: str
     b_interface: str
     b_status: str
+    b_port_status: str | None
     b_seen_minutes: int | None
     evidence: str = Field(
         description="Who reported the edge: lldp, unifi, declared, fdb-uplink, "
@@ -762,10 +773,12 @@ class Links(BaseModel):
 def links(slow_only: bool = False, hosts: bool = False) -> Links:
     """The topology map's edges: every cable between switches, the
     firewall, hypervisors, and APs, plus VMs on their hypervisor, the WAN,
-    and VPN tunnels. Each edge gives both ends with their status and
-    how long ago they were seen, who reported it, its speed, current
-    utilization, and 24-hour peak. A down or stale end gives no current
-    utilization: its rates are as old as the end.
+    and VPN tunnels. Each edge gives both ends with their status, their
+    port's status, and how long ago they were seen, who reported it, its
+    speed, current utilization, and 24-hour peak. A cable is down when
+    either port is, even between two devices that are up. A down or stale
+    end gives no current utilization, and its port status is the last one
+    reported, not a current one.
 
     Set `slow_only` for only the edges the map draws as slow, at or
     below 100M, wired hosts included. The slow-link alert uses the same
@@ -814,9 +827,11 @@ def links(slow_only: bool = False, hosts: bool = False) -> Links:
             continue
         edges.append(TopologyLink(
             a_device=a["name"], a_interface=e["a_interface"],
-            a_status=a["status"], a_seen_minutes=a["seen"],
+            a_status=a["status"], a_port_status=e["a_port_status"],
+            a_seen_minutes=a["seen"],
             b_device=b["name"], b_interface=e["b_interface"],
-            b_status=b["status"], b_seen_minutes=b["seen"],
+            b_status=b["status"], b_port_status=e["b_port_status"],
+            b_seen_minutes=b["seen"],
             evidence=e["evidence"], speed=e["speed"], speed_bps=e["speed_bps"],
             slow=slow, utilization_percent=e["util"], peak_24h_percent=e["putil"],
             vlans=e["vlans"], a_mode=e["amode"], b_mode=e["bmode"], note=e["note"]))

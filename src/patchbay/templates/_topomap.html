@@ -37,7 +37,8 @@
      few enough to name (an access link; a trunk stays quiet). Facts, not
      provenance — card fill and a line border, never the reporter color,
      which stays the edge's alone. The speed text still warns: amber
-     ≤100M, red ≤10M. */
+     ≤100M, red ≤10M. A cable whose port is down says so in words, beside
+     any speed the port kept: every color and dash here means something else. */
   .echip { pointer-events: none; }
   .echip rect { fill: var(--card); stroke: var(--line); stroke-width: 1; }
   .echip text { font: 10.5px var(--font-mono); fill: var(--ink2); text-anchor: middle; }
@@ -276,7 +277,7 @@
 
 <p class="legend" id="legend">
   <span class="item" data-modes="wiring load vlan evidence"><svg width="30" height="10"><line x1="0" y1="7" x2="12" y2="7" stroke="var(--muted)" stroke-width="1.4"/><line x1="16" y1="5" x2="30" y2="5" stroke="var(--muted)" stroke-width="5"/></svg> thicker = faster</span>
-  <span class="item" data-modes="wiring load vlan evidence">chips: <span class="mono" style="border: 1px solid var(--line); border-radius: 999px; padding: 0 0.4em; color: var(--ink2)">10G</span> speed · <span class="mono" style="border: 1px solid var(--line); border-radius: 999px; padding: 0 0.4em">VLAN 20</span> the link's VLANs when three or fewer</span>
+  <span class="item" data-modes="wiring load vlan evidence">chips: <span class="mono" style="border: 1px solid var(--line); border-radius: 999px; padding: 0 0.4em; color: var(--ink2)">10G</span> speed · <span class="mono" style="border: 1px solid var(--line); border-radius: 999px; padding: 0 0.4em; color: var(--ink2)">down</span> a port is down · <span class="mono" style="border: 1px solid var(--line); border-radius: 999px; padding: 0 0.4em">VLAN 20</span> the link's VLANs when three or fewer</span>
   <span class="item" data-modes="wiring"><svg width="26" height="6"><line x1="0" y1="3" x2="26" y2="3" stroke="var(--muted)" stroke-width="2"/></svg> confirmed cable</span>
   <span class="item" data-modes="wiring"><svg width="26" height="6"><line x1="0" y1="3" x2="26" y2="3" stroke="var(--muted)" stroke-width="2" stroke-dasharray="7 3"/></svg> inferred cable</span>
   <span class="item" data-modes="evidence"><svg width="26" height="6"><line x1="0" y1="3" x2="26" y2="3" stroke="var(--accent)" stroke-width="2"/></svg> LLDP/CDP-confirmed</span>
@@ -442,9 +443,11 @@ const link = gContent.append("g").selectAll("line").data(graph.links).join("line
 // it carries the tooltip and the hover that reveals the port names
 const hit = gContent.append("g").selectAll("line").data(graph.links).join("line")
     .attr("class", "hit");
+// the speed, and "down" while a live device reports its end of the cable down
+const speedText = d => [d.speed, d.down && "down"].filter(Boolean).join(" · ");
 hit.append("title").text(d =>
     `${d.source} ${d.alab || ""} ↔ ${d.target} ${d.blab || ""}` +
-    `${d.speed ? ` · ${d.speed}` : ""}${d.util != null ? ` · ${d.util}% used` : ""}` +
+    `${speedText(d) ? ` · ${speedText(d)}` : ""}${d.util != null ? ` · ${d.util}% used` : ""}` +
     `${d.vlans ? ` · vlans ${d.vlans.length > 8 ? d.vlans.length + " (all)" : d.vlans.join(",")}` : ""}` +
     `${d.note ? `\n${d.note}` : ""}`);
 // port-name layers are created here but raised above the nodes further
@@ -461,13 +464,13 @@ const vlanChip = d => d.vlans && d.vlans.length && d.vlans.length <= 3
   ? "VLAN " + d.vlans.join(",") : null;
 const chipW = t => t.length * 6.4 + 12;
 const echip = gContent.append("g").selectAll("g")
-    .data(graph.links.filter(d => d.speed || vlanChip(d))).join("g")
+    .data(graph.links.filter(d => speedText(d) || vlanChip(d))).join("g")
     .attr("class", d => "echip" + (d.cls.includes("vslow") ? " vslow"
                                    : d.cls.includes("slow") ? " slow" : ""));
 echip.each(function (d) {
   const g = d3.select(this);
   let y = 0;
-  if (d.speed) {
+  if (speedText(d)) {
     g.append("rect").attr("class", "spd").attr("height", 16).attr("y", -8).attr("rx", 8);
     g.append("text").attr("class", "spd").attr("y", 4);
     y = 18;
@@ -485,7 +488,7 @@ function setSpeedText(fn) {
   echip.select("text.spd").text(fn);
   echip.select("rect.spd").attr("width", d => chipW(fn(d))).attr("x", d => -chipW(fn(d)) / 2);
 }
-setSpeedText(d => d.speed);
+setSpeedText(speedText);
 
 // role icons come from the shared server-side dictionary (web.py ICONS)
 const ICONS = {{ ICONS | tojson }};
@@ -968,9 +971,9 @@ function applyPaint() {
   }
   setSpeedText(state.view === "load"
     ? d => { const u = state.load === "peak" ? d.putil : d.util;
-             return u != null ? `${d.speed} · ${u}%${state.load === "peak" ? " pk" : ""}`
-                               : d.speed; }
-    : d => d.speed);
+             return u != null ? `${speedText(d)} · ${u}%${state.load === "peak" ? " pk" : ""}`
+                               : speedText(d); }
+    : speedText);
 }
 
 // --- VLAN overlay: dims everything that doesn't carry the chosen VLAN,
@@ -1134,7 +1137,7 @@ function applyPanel() {
       const peer = here ? (l.target.name ?? l.target) : src;
       const myPort = here ? l.alab : l.blab, theirPort = here ? l.blab : l.alab;
       const peerNode = byName[peer];
-      const facts = [l.speed, l.util != null ? `${l.util}%` : null].filter(Boolean);
+      const facts = [speedText(l), l.util != null ? `${l.util}%` : null].filter(Boolean);
       const by = SOURCE_LABEL[edgeSourceCls(l)] || edgeSourceCls(l);
       const short = SHORTCUTS?.links[graph.links.indexOf(l)];
       ul.append(h("li", {},
