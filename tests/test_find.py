@@ -173,6 +173,72 @@ def test_not_found(model, query):
     assert not (r["devices"] or r["endpoints"] or r["mac_table"] or r["ipam"])
 
 
+TUNNEL = "site-b · wg-peer"        # the demo's WireGuard tunnel
+
+
+@pytest.mark.parametrize("query, label, what", [
+    ("internet", "internet", "an internet provider"),
+    (" Internet ", "internet", "an internet provider"),
+    (TUNNEL, TUNNEL, "a VPN tunnel (WireGuard)"),
+    # as links names it when another end shares the name
+    (f"{TUNNEL} (WireGuard)", TUNNEL, "a VPN tunnel (WireGuard)"),
+])
+def test_internet_and_tunnel_names_say_what_they_are(model, query, label, what):
+    # #246: links returns these names
+    conn, settings = model
+    r = find.find(conn, settings, query)
+    assert r["found"]
+    assert r["maps"] == {"topology": [label], "routed": [label]}
+    (note,) = r["notes"]
+    assert f"{what} named {label}" in note and "links" in note
+    assert not (r["devices"] or r["endpoints"] or r["mac_table"] or r["links"]
+                or r["ipam"])
+
+
+def test_a_provider_is_found_by_its_own_name_where_a_map_draws_it(model):
+    import dataclasses
+    conn, settings = model
+    settings = dataclasses.replace(
+        settings, wan_names=("Fiber.example.net", "Backup LTE"),
+        wan_ports=(("core1", "1/0/1"), ("core1", "1/0/2")), wan_pairing=(0, 1))
+    r = find.find(conn, settings, "fiber.example.net")
+    assert r["maps"] == {"topology": ["Fiber.example.net"],
+                         "routed": ["Fiber.example.net"]}
+    # one default route, so Routed draws one cloud
+    r = find.find(conn, settings, "Backup LTE")
+    assert r["found"] and r["maps"] == {"topology": ["Backup LTE"], "routed": []}
+    assert not find.find(conn, settings, "internet")["found"]
+
+
+def test_a_tunnel_the_maps_leave_out_is_not_found(model):
+    # its firewall is no device any more
+    conn, settings = model
+    conn.execute("UPDATE tunnels SET device = 'fw-retired'")
+    assert not find.find(conn, settings, TUNNEL)["found"]
+
+
+def test_a_tunnel_and_a_host_with_one_name(model):
+    conn, settings = model
+    conn.execute("UPDATE tunnels SET name = 'paper-only'")
+    conn.execute("INSERT INTO ipam_addresses (ip, hostname, state) "
+                 "VALUES ('198.51.100.200', 'paper-only', 'used')")
+    r = find.find(conn, settings, "paper-only")
+    assert r["ipam"] and r["maps"]["topology"] == ["paper-only"]
+    ipam, tunnel = r["notes"]
+    assert "never places one" in ipam and "a VPN tunnel" in tunnel
+    # the address is the host's: the tunnel on the map isn't it
+    r = find.find(conn, settings, "198.51.100.200")
+    assert r["maps"] == {"topology": [], "routed": []}
+
+
+def test_a_tunnel_named_by_an_address(model):
+    conn, settings = model
+    conn.execute("UPDATE tunnels SET name = '203.0.113.77', type = 'ipsec'")
+    r = find.find(conn, settings, "203.0.113.77")
+    assert r["kind"] == "ip" and r["found"]
+    assert "a VPN tunnel (IPsec) named 203.0.113.77" in r["notes"][0]
+
+
 def test_lists_stop_at_the_limit(model, monkeypatch):
     conn, settings = model
     monkeypatch.setattr(find, "FIND_LIMIT", 1)

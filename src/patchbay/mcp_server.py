@@ -245,7 +245,9 @@ class FindResult(BaseModel):
     links: list[LinkHit]
     ipam: list[IpamHit]
     maps: MapsDrawn
-    notes: list[str] = Field(description="Why a map leaves it out, where the model says")
+    notes: list[str] = Field(description="Why a map leaves it out, where the model "
+                             "says, or that the name is an internet provider's or "
+                             "a VPN tunnel's")
     truncated: bool = Field(description=f"A list stopped at {find_mod.FIND_LIMIT} entries")
 
 
@@ -260,7 +262,9 @@ def find(query: str) -> FindResult:
     other than the MAC's first, stale also says whether its source still
     sees the MAC at that address. An endpoint with stale set may be placed where the MAC no
     longer is, and a MAC-table row with residue set is on a down or mirror
-    port: neither says where the MAC is now."""
+    port: neither says where the MAC is now. The name of an internet
+    provider or a VPN tunnel, as links returns it, gives only the maps
+    that draw it and a note that says what it is; call links for the rest."""
     # a bad argument is an error, as the SDK answers a limit out of range;
     # an empty answer would read as "nothing on the network matches"
     if not find_mod.classify(query)[1]:

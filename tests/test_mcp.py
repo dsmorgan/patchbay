@@ -331,6 +331,20 @@ def test_find_over_http(mcp_client):
     assert not out["found"]
 
 
+def test_find_knows_every_name_links_returns(mcp_client, demo_db):
+    # #246; two tunnels share a name, so links adds each one's type
+    _seed(demo_db, ("INSERT INTO tunnels (device, type, name, status, source, last_seen) "
+                    "SELECT device, 'openvpn', name, 'up', source, last_seen "
+                    "FROM tunnels", ()))
+    edges = _call(mcp_client, "links", {"hosts": True})["links"]
+    names = {e[k] for e in edges for k in ("a_device", "b_device")}
+    assert "internet" in names and sum(n.endswith(("(WireGuard)", "(OpenVPN)"))
+                                       for n in names) == 2
+    for n in names:
+        out = _call(mcp_client, "find", {"query": n})
+        assert out["found"] and out["maps"]["topology"], n
+
+
 @pytest.mark.parametrize("query", ["", "   ", "\t\n", ".", " .. "])
 def test_find_refuses_an_empty_query(mcp_client, query):
     r = mcp_client.post("/mcp", headers=HEADERS, json=_rpc(
