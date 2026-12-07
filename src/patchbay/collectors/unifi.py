@@ -25,11 +25,13 @@ DEVICE_STATES = {0: "down", 1: "up", 4: "upgrading", 5: "provisioning", 6: "hear
 # the UI; correct the ones we know about so patchbay displays useful labels.
 MODEL_NAMES: dict[str, str] = {
     "U7PG2":   "AC Pro",       # UAP-AC-Pro / UAP-AC-Pro-Gen2 (same code)
-    "U7PIW":   "AC In-Wall Pro",  # UAP-AC-IW-Pro
+    "U7IWP":   "AC In-Wall Pro",  # UAP-AC-IW-Pro
+    "U7PIW":   "U7 Pro Wall",  # U7-Pro-Wall
     "UAP6MP":  "U6 Pro",       # U6-Pro
-    "U7PROXG": "U7 Pro XGS",   # U7-Pro-XGS (alternate code)
+    "U7PROXG": "U7 Pro XG",    # U7-Pro-XG
+    "U7PROXGS": "U7 Pro XGS",  # U7-Pro-XGS (alternate code)
     "UAPA6A4": "U7 Pro XGS",   # U7-Pro-XGS (actual API code)
-    "USWED77": "USW-Pro-10-PoE",
+    "USWED77": "USW-Pro-XG-10-PoE",
     "USPM16P": "USW-Pro-Max-16-PoE",
     "US8P150": "US-8-150W",
     "US8P60":  "US-8-60W",

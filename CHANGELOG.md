@@ -14,6 +14,7 @@ put.
 ### Fixed
 - A data source that answers very slowly, or with far too much data, no longer holds up the polls of the other sources or sends without a limit. During a poll, each answer must be complete within 60 seconds, each source must finish within 10 minutes, and an answer can have at most 50 MB, uncompressed, or 20 MB from vCenter. All of a source's answers together can have at most 100 MB. A source over a limit fails with a message that says which one, such as `[fail] oxidized: no complete answer within 60 seconds`. It keeps the data from its last good poll, and the poll goes on with the next source. Before, only the wait for the next piece of data had a limit. (#237)
 - **Configs**, graphs, snapshots, and the MCP config tools have limits for a whole answer too: 5 to 30 seconds, and 10 MB. While several pages wait for a slow source, `/healthz` and the other pages still answer. (#237)
+- UniFi: a U7 Pro Wall shows under its own name, not as an AC In-Wall Pro. A U7 Pro XG and a USW-Pro-XG-10-PoE had wrong names too. (#245)
 
 ## [0.30.0] — 2026-12-06
 

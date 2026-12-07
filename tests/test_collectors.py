@@ -1177,10 +1177,12 @@ def test_opnsense_empty_export_keeps_port_vlans(conn, clean_env, monkeypatch):
 
 class _UnifiRawModel(_UnifiClient):
     """Controller returning a known raw model code for the AP."""
+    code = "U7PG2"
+
     def get(self, url, **kw):
         r = super().get(url, **kw)
         if "stat/device" in url:
-            ap = dict(_UAP, model="U7PG2")
+            ap = dict(_UAP, model=self.code)
             class R:
                 status_code = 200
                 def raise_for_status(self_): pass
@@ -1196,6 +1198,29 @@ def test_unifi_model_code_translated(conn, clean_env, monkeypatch):
     UnifiCollector().collect(_unifi_settings(clean_env), conn)
     dev = conn.execute("SELECT model FROM devices WHERE name='ap-floor1'").fetchone()
     assert dev is not None and dev["model"] == "AC Pro", dev
+
+
+@pytest.mark.parametrize("code, was, name", [
+    ("U7PIW", "AC In-Wall Pro", "U7 Pro Wall"),
+    ("U7PROXG", "U7 Pro XGS", "U7 Pro XG"),
+])
+def test_a_corrected_unifi_model_name_replaces_the_stored_one(
+        conn, clean_env, monkeypatch, code, was, name):
+    """The wrong name was stored, and isn't a raw code that a merge drops (#245)."""
+    from patchbay import normalize
+    from patchbay.collectors import unifi
+    monkeypatch.setattr(httpx, "Client", _UnifiRawModel)
+    settings = _unifi_settings(clean_env)
+
+    def model():
+        unifi.UnifiCollector().collect(settings, conn)
+        normalize.normalize(conn)
+        return conn.execute("SELECT model FROM devices WHERE name='ap-floor1'").fetchone()[0]
+    monkeypatch.setattr(_UnifiRawModel, "code", code)
+    with monkeypatch.context() as m:
+        m.setitem(unifi.MODEL_NAMES, code, was)
+        assert model() == was
+    assert model() == name
 
 
 # --- LibreNMS: HARDWARE_ALIASES correction ------------------------------------
