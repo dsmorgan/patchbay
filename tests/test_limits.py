@@ -127,6 +127,24 @@ def test_an_answer_over_the_limit_fails_whole(monkeypatch):
                         c.get(url)
 
 
+def test_many_answers_that_fit_have_a_limit_together(monkeypatch):
+    """Each was within the limit, and a collector keeps them all."""
+    monkeypatch.setattr(limits, "POLL_MAX", 1000)
+    monkeypatch.setattr(limits, "POLL_TOTAL", 3000)
+    data = b"x" * 1000
+    for answer in (body(data), body(gzip.compress(data), b"Content-Encoding: gzip")):
+        url, had = sends(answer)
+        with polls() as c:
+            for _ in range(3):
+                assert c.get(url).content == data
+            for _ in range(2):
+                with pytest.raises(limits.TooLarge, match="more than 0.003 MB in all"):
+                    c.get(url)
+            assert len(had) == 4        # the last one wasn't sent
+        with polls() as c:              # the next poll starts over
+            assert c.get(url).content == data
+
+
 def test_a_compressed_answer_is_expanded_only_to_the_limit(monkeypatch):
     monkeypatch.setattr(limits, "POLL_MAX", 1_000_000)
     bomb = gzip.compress(b" " * 100_000_000)
@@ -245,6 +263,10 @@ def test_a_large_vcenter_answer_fails(clean_env, conn, vcenter, monkeypatch):
     vcenter.grow = lambda b: b + b" " * 20_000
     collector, settings = vsphere(clean_env, vcenter.host)
     with pytest.raises(limits.TooLarge):
+        collector.collect(settings, conn)
+    monkeypatch.setattr(module, "ANSWER_MAX", 10_000_000)
+    monkeypatch.setattr(limits, "POLL_TOTAL", 30_000)      # one answer fits, not two
+    with pytest.raises(limits.TooLarge, match="in all"):
         collector.collect(settings, conn)
     vcenter.grow, vcenter.late = gzip.compress, {"Content-Encoding": "gzip"}
     with pytest.raises(limits.Compressed):

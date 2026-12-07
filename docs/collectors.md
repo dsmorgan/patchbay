@@ -47,7 +47,8 @@ class Collector(Protocol):
   `patchbay.limits.poll_client(settings, NAME, timeout=20)`: an `httpx.Client`
   with the limits of the built-in collectors and the operator's certificate
   check. A plain `httpx` timeout covers each step, not the whole answer, so a
-  server that keeps sending a little never reaches it.
+  server that keeps sending a little never reaches it. Unlike a plain
+  `httpx.Client`, don't share this one between threads.
 
 ## Four rules that keep the model honest
 

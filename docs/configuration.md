@@ -619,6 +619,10 @@ log name the source and the limit, such as
 | One complete answer | 60 seconds |
 | Everything from one source | 10 minutes |
 | The size of one answer, uncompressed | 50 MB, or 20 MB from vCenter |
+| The size of all answers from one source, uncompressed | 100 MB |
+
+If only the ports of one LibreNMS device are over a limit for one answer, LibreNMS doesn't
+fail: patchbay keeps that device's ports from the last good poll, and the poll log says so.
 
 If a source sends nothing at all for 15 to 30 seconds, it fails then. **Configs**, graphs,
 and snapshots wait at most 5 to 30 seconds for each answer, which can have up to 10 MB.
