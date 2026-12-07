@@ -1256,9 +1256,53 @@ def test_unmanaged_node_behind_a_mac_named_switch_reads_its_port(
     c = sqlite3.connect(db_path)
     c.execute("UPDATE interfaces SET oper_status = 'down' WHERE name = 'p9'")
     c.commit(); c.close()
-    host = next(n for n in _graph(client, tmp_path)["nodes"]
-                if n["name"] == "printer1")
-    assert host["status"] == "unknown"
+    nodes = {n["name"]: n for n in _graph(client, tmp_path)["nodes"]}
+    assert nodes["printer1"]["status"] == "unknown"
+    assert nodes[ghost]["status"] == "unknown"      # as the switch itself does (#244)
+
+
+def test_an_unmanaged_switch_is_up_while_any_port_that_feeds_it_is(
+        clean_env, tmp_path, client):
+    # #244: one name on two ports is one switch with two cables; the feeding
+    # device may be one the map doesn't draw, for want of a role, but must be
+    # known; and with no known feed, the switch's own row stands, even a stale one
+    clean_env.setenv("PATCHBAY_UNMANAGED", 
+                     "closet=sw1:1/0/8,closet=sw1:1/0/9,shed=box1:p1,lost=ghost9:1")
+    db_path = str(tmp_path / "test.db")
+    seed(db_path)
+    c = sqlite3.connect(db_path)
+    c.row_factory = sqlite3.Row
+    sw1 = c.execute("SELECT id FROM devices WHERE name = 'sw1'").fetchone()[0]
+    box1 = pdb.upsert_device(c, name="box1", source="librenms", status="up")
+    for dev, port in ((sw1, "1/0/8"), (sw1, "1/0/9"), (box1, "p1")):
+        pdb.upsert_interface(c, device_id=dev, name=port, oper_status="up")
+    from patchbay.config import load_settings
+    from patchbay.normalize import normalize
+    normalize(c, declared_unmanaged=load_settings().unmanaged)
+    pdb.upsert_device(c, name="loose", source="inference", role="unmanaged-switch",
+                      status="up")
+    c.execute("UPDATE devices SET last_seen = ? WHERE name = 'loose'",
+              (pdb.now() - 500 * 60,))
+    c.commit()
+
+    def status():
+        return {n["name"]: n["status"] for n in _graph(client, tmp_path)["nodes"]
+                if n["role"] == "unmanaged-switch"}
+
+    def down(port):
+        c.execute("UPDATE interfaces SET oper_status = 'down' WHERE name = ?", (port,))
+        c.commit()
+
+    rest = {"lost": "unknown", "loose": "up"}
+    assert status() == {"closet": "up", "shed": "up", **rest}
+    # a collector's own spelling of up is still up
+    c.execute("UPDATE interfaces SET oper_status = 'Up' WHERE name = 'p1'")
+    down("1/0/9")
+    assert status() == {"closet": "up", "shed": "up", **rest}
+    down("1/0/8")
+    down("p1")
+    assert status() == {"closet": "unknown", "shed": "unknown", **rest}
+    c.close()
 
 
 # --- /configs: patchbay-held firewall history (#23) --------------------------
