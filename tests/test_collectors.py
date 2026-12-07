@@ -3791,6 +3791,35 @@ def test_opnsense_gateway_prune_skips_empty_listing_and_other_sources(conn, clea
     assert {r[0] for r in conn.execute("SELECT name FROM gateways")} == {"WAN_B", "WAN_PF"}
 
 
+def test_opnsense_tells_an_unmonitored_gateway_from_a_healthy_one(conn, clean_env, monkeypatch):
+    """#243: OPNsense answers `none`, "Online" for both, and `~` for no value.
+    The raw status decides: the translated one is in the firewall's language."""
+    from patchbay.collectors.opnsense import OpnsenseCollector
+
+    def gw(name, status, translated, loss="~", delay="~", address="192.0.2.1"):
+        return {"name": name, "address": address, "status": status, "loss": loss,
+                "delay": delay, "stddev": delay, "monitor": "~",
+                "status_translated": translated}
+
+    monkeypatch.setattr(httpx, "Client", _OnsGwClient)
+    monkeypatch.setattr(_OnsGwClient, "gateways", [
+        gw("HEALTHY", "none", "Online", "0.0 %", "8.1 ms"),
+        gw("UNMONITORED", "none", "Online"),
+        gw("UNMONITORED_DE", "none", "Verbunden", address="~"),
+        gw("NO_READING", "down", "Offline"),
+        gw("FORCED", "force_down", "Offline (forced)"),
+        gw("LOSSY", "loss", "Packetloss", "12.0 %", "9.0 ms")])
+    OpnsenseCollector().collect(_ons_settings(clean_env), conn)
+    assert {r["name"]: (r["address"], r["status"], r["loss"], r["delay"])
+            for r in conn.execute("SELECT * FROM gateways")} == {
+        "HEALTHY": ("192.0.2.1", "Online", "0.0 %", "8.1 ms"),
+        "UNMONITORED": ("192.0.2.1", "not monitored", None, None),
+        "UNMONITORED_DE": (None, "not monitored", None, None),
+        "NO_READING": ("192.0.2.1", "Offline", None, None),
+        "FORCED": ("192.0.2.1", "Offline (forced)", None, None),
+        "LOSSY": ("192.0.2.1", "Packetloss", "12.0 %", "9.0 ms")}
+
+
 def test_vsphere_retires_hosts_vcenter_no_longer_reports(conn, clean_env, monkeypatch):
     from patchbay.collectors.vsphere import VsphereCollector
     pdb.upsert_device(conn, name="fw1", source="opnsense", role="firewall")
@@ -4071,6 +4100,36 @@ def test_pfsense_gateway_delay_is_latency_not_jitter(conn, clean_env, monkeypatc
     PfsenseCollector().collect(_pf_settings(clean_env), conn)
     assert conn.execute("SELECT delay FROM gateways WHERE name='WAN_DHCP'"
                         ).fetchone()[0] == "1.2"
+
+
+def test_pfsense_tells_an_unmonitored_gateway_from_a_healthy_one(conn, clean_env, monkeypatch):
+    """#243: pfSense answers `online` for both. Only a monitored one has a
+    reading, and 0 is one."""
+    from patchbay.collectors.pfsense import PfsenseCollector
+
+    def gw(name, status, loss, delay, substatus="none", monitorip="203.0.113.1"):
+        return {"name": name, "srcip": "203.0.113.9", "monitorip": monitorip,
+                "delay": delay, "stddev": delay, "loss": loss, "status": status,
+                "substatus": substatus}
+
+    class Client(PfClient):
+        def get(self, url, **kw):
+            if url.endswith("status/gateways"):
+                return PfResponse([
+                    gw("HEALTHY", "online", 0.0, 0.0),
+                    gw("UNMONITORED", "online", None, None),
+                    gw("NO_ADDRESS", "online", None, None, monitorip="none"),
+                    gw("FORCED", "down", 0.0, 8.1, "force_down")])
+            return super().get(url, **kw)
+
+    monkeypatch.setattr(httpx, "Client", Client)
+    PfsenseCollector().collect(_pf_settings(clean_env), conn)
+    assert {r["name"]: (r["address"], r["status"], r["loss"], r["delay"])
+            for r in conn.execute("SELECT * FROM gateways")} == {
+        "HEALTHY": ("203.0.113.1", "up", "0.0", "0.0"),
+        "UNMONITORED": ("203.0.113.1", "not monitored", None, None),
+        "NO_ADDRESS": (None, "not monitored", None, None),
+        "FORCED": ("203.0.113.1", "down", "0.0", "8.1")}
 
 
 def test_opnsense_failed_gateway_fetch_prunes_nothing(conn, clean_env, monkeypatch):

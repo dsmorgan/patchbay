@@ -105,6 +105,20 @@ def _parse_line_rate(stats: dict) -> int | None:
         return None
 
 
+def _gateway_row(g: dict) -> tuple:
+    """(address, status, loss, delay) of one gateway; OPNsense writes `~` for
+    no value. The raw status `none` means no problem found: with a reading
+    that's a healthy gateway, and without one nobody looked (#243). A
+    monitored gateway without a reading is `down`. Never decide this from
+    status_translated, which is in the firewall's language."""
+    address, loss, delay = (None if g.get(k) == "~" else g.get(k)
+                            for k in ("address", "loss", "delay"))
+    status = g.get("status_translated") or g.get("status")
+    if g.get("status") == "none" and loss is None and delay is None:
+        status = db.GATEWAY_UNMONITORED
+    return address, status, loss, delay
+
+
 def _cidr_list(value) -> str | None:
     """A peer's allowed-ips, as the API gives them (a comma- or space-
     separated string, or a list), stored as comma-separated CIDRs."""
@@ -375,8 +389,7 @@ class OpnsenseCollector:
                     "ON CONFLICT(name) DO UPDATE SET address=excluded.address, "
                     "status=excluded.status, loss=excluded.loss, delay=excluded.delay, "
                     "last_seen=excluded.last_seen",
-                    (g.get("name"), g.get("address"), g.get("status_translated") or g.get("status"),
-                     g.get("loss"), g.get("delay"), NAME, db.now()),
+                    (g.get("name"), *_gateway_row(g), NAME, db.now()),
                 )
 
         # VPN tunnels (#42): first-class objects, never interfaces (the

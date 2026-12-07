@@ -975,9 +975,9 @@ class DefaultRoute(BaseModel):
     interface: str | None
     network: str | None = Field(description="The network id it leaves through; "
                                 "null when the exit port touches no known network")
-    gateway: str | None = Field(description="The monitored gateway that is the "
+    gateway: str | None = Field(description="The firewall's gateway that is the "
                                 "next hop, when one matches")
-    gateway_status: str | None
+    gateway_status: str | None = Field(description="As in gateways")
     loss: str | None
     delay: str | None
     utilization_percent: float | None
@@ -987,9 +987,12 @@ class DefaultRoute(BaseModel):
 class Gateway(BaseModel):
     name: str
     address: str | None
-    status: str | None
-    loss: str | None
-    delay: str | None
+    status: str | None = Field(
+        description="The firewall's word for it, such as Online, up, or Offline; "
+                    f"\"{db.GATEWAY_UNMONITORED}\" when the firewall doesn't monitor "
+                    "the gateway, so nobody knows whether it's up")
+    loss: str | None = Field(description="Null without a reading")
+    delay: str | None = Field(description="Null without a reading")
 
 
 class HostLeg(BaseModel):
@@ -1061,7 +1064,8 @@ class Routed(BaseModel):
     networks: list[Network] = Field(description="In the page's order")
     routers: list[Router]
     default_routes: list[DefaultRoute]
-    gateways: list[Gateway] = Field(description="Gateways the firewall monitors")
+    gateways: list[Gateway] = Field(description="The firewall's gateways, "
+                                    "monitored or not")
     hosts: list[MultiHomedHost] = Field(description="Hosts with legs on two or "
                                         "more networks")
     virtualization: str | None = Field(

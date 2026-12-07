@@ -136,6 +136,7 @@
   .legend svg.licon { width: 16px; height: 16px; vertical-align: -3px; }
   .sdot.up { fill: var(--ok); } .sdot.down { fill: var(--crit); }
   .sdot.unknown, .sdot.notResponding, .sdot.disabled, .sdot.idle { fill: var(--warn); }
+  .sdot.unmonitored { fill: var(--muted); }
   /* align-content: holdHeights() can make the toolbar and the legend taller
      than what they show, and their rows stay at the top */
   .toolbar { display: flex; align-items: center; gap: 0.4rem 0.7rem; flex-wrap: wrap;
@@ -1108,7 +1109,7 @@ function applyPanel() {
              : d.seen < 2880 ? ` · seen ${Math.round(d.seen / 60)} h ago`
              : ` · seen ${Math.round(d.seen / 1440)} d ago`;
   panel.append(h("div", { class: "pstate" }, dot,
-    `${d.role.replace("-", " ")} · ${d.status}${seen}`));
+    `${d.role.replace("-", " ")} · ${d.status.replace("unmonitored", "not monitored")}${seen}`));
   const dl = h("dl");
   const row = (k, v) => { if (v) { dl.append(h("dt", {}, k), h("dd", {}, v)); } };
   row("address", d.mgmt ? h("span", { class: "mono" }, d.mgmt) : null);

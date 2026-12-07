@@ -2610,6 +2610,7 @@ GATEWAY_STATES = [
     ("up", "pfsense", "up"), ("down", "pfsense", "down"),
     ("unknown", "pfsense", "unknown"), ("Pending", "opnsense", "unknown"),
     (None, "pfsense", "unknown"),
+    ("not monitored", "opnsense", "unmonitored"),
 ]
 
 
@@ -2634,6 +2635,43 @@ def test_gateway_status_reads_the_same_on_cloud_and_overview(
     tile = _re.search(r'<span class="dot (\w+)"></span>[^<]*</div>\s*'
                       r'<div class="l">WAN_GW</div>', html)
     assert tile and tile.group(1) == state
+
+
+def test_overview_says_a_gateway_isnt_monitored(clean_env, tmp_path, client):
+    """#243: no reading and no address are left out, not shown as None."""
+    seed(str(tmp_path / "test.db"))
+    c = sqlite3.connect(str(tmp_path / "test.db"))
+    c.executemany("INSERT INTO gateways (name, address, status, source, last_seen) "
+                  "VALUES (?, ?, ?, 'opnsense', ?)",
+                  [("WAN_GW", "192.0.2.254", "not monitored", pdb.now()),
+                   ("WAN2_GW", None, "Offline", pdb.now())])
+    c.commit(); c.close()
+    html = client.get("/").text
+    tiles = {m[1]: m[0] for m in _re.findall(
+        r'<div class="stat" title="((WAN\w+)[^"]*)">', html)}
+    assert tiles == {
+        "WAN_GW": "WAN_GW via 192.0.2.254 — the firewall doesn&#39;t monitor this "
+                  "gateway, so patchbay can&#39;t tell whether it&#39;s up",
+        "WAN2_GW": "WAN2_GW — loss -, delay -"}
+    assert '<span class="dot unmonitored"></span>not monitored</div>' in html
+    assert "None" not in html[html.index('class="statgrid"'):html.index("WAN_GW</div>") + 200]
+
+
+def test_a_gateway_without_an_address_keeps_its_place_on_the_map(clean_env, tmp_path, client):
+    """#243: "no address" is stored as NULL, which `NOT LIKE` would drop, and
+    Fiber would show Cable's gateway."""
+    seed(str(tmp_path / "test.db"))
+    c = sqlite3.connect(str(tmp_path / "test.db"))
+    c.executemany("INSERT INTO gateways (name, address, status, source, last_seen) "
+                  "VALUES (?, ?, ?, 'opnsense', ?)",
+                  [("WAN1_GW", None, "Offline", pdb.now()),
+                   ("WAN2_GW", "192.0.2.254", "Online", pdb.now())])
+    c.commit(); c.close()
+    clean_env.setenv("PATCHBAY_WAN_NAME", "Fiber,Cable")
+    clean_env.setenv("PATCHBAY_WAN_PORT", "sw1:1/0/16,sw1:1/0/17")
+    g = _graph(client, tmp_path)
+    assert {n["name"]: n["sub"] for n in g["nodes"] if n["role"] == "cloud"} == {
+        "Fiber": "WAN1_GW Offline", "Cable": "WAN2_GW Online"}
 
 
 def test_gateway_state_agrees_with_the_down_alert_rule():
