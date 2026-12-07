@@ -48,7 +48,7 @@ locally administered MACs (`02:...`), as `demo.py` does.
   demo DB (`patchbay demo --db <path>`) or a copy made with `patchbay backup`,
   never the live file: handlers run `db.init`, which migrates on connect.
 - `pytest` (after `uv sync --locked --all-extras`; the web extra carries
-  FastAPI and the MCP SDK): 2527 tests, no network, hermetic env via the
+  FastAPI and the MCP SDK): 2607 tests, no network, hermetic env via the
   `clean_env` fixture. Every normalizer bug family has a regression test —
   add one when fixing anything there. The `scrub_config`, `redact_xml`, and
   `hide_userinfo` linearity tests time each call against the same call on a

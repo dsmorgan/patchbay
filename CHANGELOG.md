@@ -8,6 +8,8 @@ put.
 
 ## [Unreleased]
 
+## [0.31.0] — 2026-12-07
+
 ### Changed
 - patchbay no longer asks vCenter to compress its answers, so that it can limit their size. If a proxy in front of vCenter compresses them anyway, the poll fails and says so: turn off compression there. (#237)
 
