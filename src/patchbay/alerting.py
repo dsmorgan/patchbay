@@ -103,7 +103,8 @@ RULES: dict[str, Rule] = {
         category="gateway", params={"for": 1, "remind": 0, "loss": GATEWAY_LOSS_PCT},
         summary="Critical when the firewall reports a gateway down; warning "
                 "when its packet loss exceeds the loss percentage. Covers only "
-                "gateways that the firewall monitors."),
+                "gateways that the firewall monitors, and not one that "
+                "someone marked as down there."),
     # informs on the attention list but routes nowhere (ADR-0003 Decision
     # 4): a legitimately slow port is a silence, not a page, and a config
     # change is news, not an incident

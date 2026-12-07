@@ -322,6 +322,9 @@ Configuration**) or pfSense (**System → Routing → Gateways**) and clear
 **Disable Gateway Monitoring**. OPNsense selects that checkbox by default on a
 gateway you add.
 
+If you mark a gateway as down in the firewall, **Overview** shows it as "forced
+down", with a red dot. It raises no alert, because someone did that on purpose.
+
 A transport URL is a credential: Kuma's push token is part of the path.
 patchbay encrypts the URL in its database with [the key
 file](configuration.md#the-key-file), shows only the scheme and host

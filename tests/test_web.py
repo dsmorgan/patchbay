@@ -2655,6 +2655,7 @@ GATEWAY_STATES = [
     ("unknown", "pfsense", "unknown"), ("Pending", "opnsense", "unknown"),
     (None, "pfsense", "unknown"),
     ("not monitored", "opnsense", "unmonitored"),
+    ("forced down", "opnsense", "down"),
 ]
 
 
