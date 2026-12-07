@@ -1397,6 +1397,13 @@ def test_routed_says_a_gateway_isnt_monitored(mcp_client, demo_db):
             default["delay"]) == ("WAN_GW", "not monitored", None, None)
 
 
+def test_a_gateway_forced_down_is_down(mcp_client, demo_db):
+    _seed(demo_db, ("UPDATE gateways SET status = ?", (db.GATEWAY_FORCED_DOWN,)))
+    assert _call(mcp_client, "routed")["gateways"][0]["status"] == "forced down"
+    (wan,) = [e for e in _call(mcp_client, "links")["links"] if e["evidence"] == "wan"]
+    assert "down" in (wan["a_status"], wan["b_status"])
+
+
 def test_routed_gives_no_current_load_for_a_stale_router(mcp_client, demo_db):
     """#203: a router no source has refreshed for hours has no load now;
     its 24-hour peaks stay."""

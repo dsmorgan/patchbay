@@ -67,3 +67,20 @@ def test_every_view_gets_the_tallest_views_height():
     out = subprocess.run(["node", "-"], input=script, capture_output=True, text=True,
                          timeout=60, check=True).stdout
     assert json.loads(out) == ["a", 20, "74px", "118.5px"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs Node to run the script")
+def test_topology_keeps_an_internet_provider_that_is_down():
+    """**hide offline & unlinked** is on by default, and hid the one thing that
+    said why the internet was gone."""
+    page = (HOLD.parent / "_topomap.html").read_text()
+    script = "\n".join([
+        re.search(r"const CORE_ROLES = .*;", page)[0], re.search(r"const OFF_STATUS = .*;", page)[0],
+        re.search(r"function baseVisible\(n\) \{.*?\n\}", page, re.S)[0], """
+    const state = { hideoff: true }, degree = { isp: 1, ap1: 1 };
+    const shows = (name, role) => baseVisible({ name, role, status: "down" });
+    console.log(JSON.stringify([shows("isp", "cloud"), shows("ap1", "ap"), shows("isp2", "cloud")]));
+    """])
+    out = subprocess.run(["node", "-"], input=script, capture_output=True, text=True,
+                         timeout=60, check=True).stdout
+    assert json.loads(out) == [True, False, False]      # the last has no link

@@ -569,6 +569,9 @@ status, such as unknown or pending, raises no critical alert. It can
 still warn when loss exceeds the threshold, and the stale-source rule
 covers a gateway that stops reporting.
 
+Since 2026-12-07 (#243), the rule leaves out a gateway that the firewall
+doesn't monitor, and one that someone marked as down in the firewall.
+
 ## Amendment (2026-12-05): `PATCHBAY_EXPECT` removed, issue #199
 
 Option C's last step. The variable had done nothing since 0.24.0, but

@@ -862,7 +862,8 @@ function baseVisible(n) {
   if (state.coreonly && !CORE_ROLES.has(n.role)) return false;
   if (state.hideoff) {
     if (!degree[n.name]) return false;
-    if (OFF_STATUS.has((n.status || "").toLowerCase())) return false;
+    // an internet connection that is down is news, not clutter
+    if (n.role !== "cloud" && OFF_STATUS.has((n.status || "").toLowerCase())) return false;
   }
   return true;
 }

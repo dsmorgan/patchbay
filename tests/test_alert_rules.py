@@ -395,8 +395,12 @@ def test_a_gateway_forced_down_raises_nothing_and_isnt_vouched_for(conn, setting
     def vouched():
         return [c for c in attention.attention_items(conn, settings)[1] if "gateway" in c]
 
+    now = pdb.now()
+    _gw(conn, "WAN_GW", "Offline", "100.0 %")
+    alerting.evaluate(conn, _items(conn, settings, "gateway-degraded"), now=now)
     _gw(conn, "WAN_GW", pdb.GATEWAY_FORCED_DOWN, "100.0 %")     # the loss doesn't count either
     assert _items(conn, settings, "gateway-degraded") == [] and vouched() == []
+    assert [n.kind for n in alerting.evaluate(conn, [], now=now + 300)] == ["clear"]
     _gw(conn, "WAN2_GW", "Offline", "100.0 %")
     assert [i["key"] for i in _items(conn, settings, "gateway-degraded")] == ["gateway:WAN2_GW"]
     assert vouched() == ["gateways up, except any forced down"]

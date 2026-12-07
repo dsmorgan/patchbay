@@ -324,6 +324,8 @@ gateway you add.
 
 If you mark a gateway as down in the firewall, **Overview** shows it as "forced
 down", with a red dot. It raises no alert, because someone did that on purpose.
+If monitoring is also off, pfSense doesn't report that the gateway is marked as
+down, so it shows as "not monitored".
 
 A transport URL is a credential: Kuma's push token is part of the path.
 patchbay encrypts the URL in its database with [the key
