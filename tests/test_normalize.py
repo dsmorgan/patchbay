@@ -1766,6 +1766,46 @@ def test_hosts_go_to_the_inferred_switch_behind_a_declared_one(conn):
         assert {p[2] for p in _placed(conn).values()} == {"unmanaged@edge2:e1"}
 
 
+def test_a_switch_behind_a_declared_one_keeps_its_own_unmanaged_switch(conn):
+    """edge2 has one MAC for all its ports, so only its own table says that
+    e24 faces sw1. A link that named e1 would claim that port, and take the
+    unmanaged switch inferred there off the map with its hosts."""
+    plain = [mac for mac, _ in PLAIN.values()]
+    for name, ports, mac in (("sw1", ["p8"], "02:00:00:00:0c:08"),
+                             ("edge2", ["e1", "e24"], "02:00:00:00:0e:00")):
+        sid = dev(conn, name, "librenms", role="switch", status="up")
+        for port in ports:
+            pdb.upsert_interface(conn, device_id=sid, name=port, mac=mac)
+    _fdb(conn, "sw1", "p8", "02:00:00:00:0e:00", *plain)
+    _fdb(conn, "edge2", "e24", "02:00:00:00:0c:08")
+    _fdb(conn, "edge2", "e1", *plain)
+    for _ in range(3):
+        for host, (mac, ip) in PLAIN.items():
+            pdb.upsert_endpoint(conn, mac=mac, source="opnsense", ip=ip, hostname=host)
+        normalize(conn, declared_unmanaged=CLOSET)
+        assert _placed(conn) == {mac: (host, ip, "unmanaged@edge2:e1", "?")
+                                 for host, (mac, ip) in PLAIN.items()}
+        assert _hung(conn) == [[("closet", "?"), ("edge2", "e24")]]
+
+
+def test_a_declared_switch_is_not_inferred_again_from_its_other_side(conn):
+    """aaa e24 faces closet, so it learns closet's hosts, and sw1's from
+    beyond it. That isn't a second unmanaged switch, which took them all."""
+    plain = [mac for mac, _ in PLAIN.values()]
+    for name, port, mac in (("sw1", "p8", "02:00:00:00:0c:08"),
+                            ("aaa", "e24", "02:00:00:00:0e:24")):
+        sid = dev(conn, name, "librenms", role="switch", status="up")
+        pdb.upsert_interface(conn, device_id=sid, name=port, mac=mac)
+    _fdb(conn, "sw1", "p8", "02:00:00:00:0e:24", *plain)
+    _fdb(conn, "sw1", "p1", BARE)
+    _fdb(conn, "aaa", "e24", "02:00:00:00:0c:08", *plain, BARE)
+    for _ in range(2):
+        normalize(conn, declared_unmanaged=CLOSET)
+        assert _unmanaged(conn) == [("closet", "declared")]
+        assert {mac: p[2:] for mac, p in _placed(conn).items()} == {
+            **{mac: ("closet", "?") for mac in plain}, BARE: ("sw1", "p1")}
+
+
 def test_a_cable_entry_to_a_declared_switch_is_drawn_once(conn):
     hyp = dev(conn, "hyp1", "vsphere", role="hypervisor", status="up")
     for nic, mac in (("vmk0", "02:00:00:00:02:01"), ("vmnic0", "02:00:00:00:02:02"),
