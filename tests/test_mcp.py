@@ -1074,6 +1074,47 @@ def test_links_give_a_wired_hosts_own_port_only_while_its_device_is_live(
     assert nas() == ("up", None)
 
 
+def test_an_unmanaged_switch_goes_by_the_port_that_feeds_it(mcp_client, demo_db):
+    """#244: nothing reports an unmanaged switch, so its own row always
+    reads up, however old its evidence. It is unknown, with no age, while the port that
+    feeds it is down or that port's switch isn't live."""
+    from patchbay import attention
+
+    name = "unmanaged@edge1:e1/0/8"
+
+    def alerts():
+        c = sqlite3.connect(demo_db)
+        c.row_factory = sqlite3.Row
+        # an operator can watch the role: unknown still isn't down
+        c.execute("INSERT OR REPLACE INTO alert_rules (name, enabled, params) VALUES "
+                  "('device-down', 1, '{\"roles\": \"switch,unmanaged-switch\"}')")
+        items, _ = attention.attention_items(c, load_settings())
+        c.close()
+        return {i["key"] for i in items}
+
+    def state():
+        e = next(e for e in _call(mcp_client, "links")["links"]
+                 if name in (e["a_device"], e["b_device"]))
+        side = "a" if e["a_device"] == name else "b"
+        other = "b" if side == "a" else "a"
+        node = next(n for n in _map(mcp_client)["nodes"] if n["name"] == name)
+        answer = (e[f"{side}_status"], e[f"{side}_seen_minutes"])
+        assert (node["status"], node["seen"]) == answer     # the map agrees
+        assert e[f"{side}_port_status"] is None
+        return *answer, e[f"{other}_port_status"]
+
+    assert state() == ("up", 0, "up")
+    before = alerts()
+    _set_port(demo_db, "edge1", "e1/0/8", "down")
+    assert state() == ("unknown", None, "down")
+    assert alerts() == before
+    _set_port(demo_db, "edge1", "e1/0/8", "up", 10**9)
+    assert state() == ("up", 0, "up")
+    _seed(demo_db, ("UPDATE devices SET last_seen = ? WHERE name = 'edge1'",
+                    (db.now() - 3 * 86400,)))
+    assert state() == ("unknown", None, "up")
+
+
 def test_links_slow_only_and_wired_hosts(mcp_client, demo_db):
     assert _call(mcp_client, "links", {"slow_only": True})["total"] == 0
     _seed(demo_db, ("UPDATE interfaces SET speed_bps = 100000000 WHERE name = 'eth0' "

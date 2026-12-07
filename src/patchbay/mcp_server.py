@@ -712,7 +712,10 @@ class TopologyLink(BaseModel):
     a_status: str = Field(
         description="The end's status as the map draws it: up, down, "
                     "unknown, ...; for a wired host, up only while a source "
-                    "still sees it on an up port of a live switch")
+                    "still sees it on an up port of a live switch; for an "
+                    "unmanaged switch, unknown while the port that feeds it "
+                    "reports anything but up, or that port's switch is down, "
+                    "stale, or not a device patchbay knows")
     a_port_status: str | None = Field(
         description="The oper status of the end's port: up, down, "
                     "lowerLayerDown, ... as last reported: current only "
@@ -725,7 +728,8 @@ class TopologyLink(BaseModel):
                     "host's own device record is down or stale")
     a_seen_minutes: int | None = Field(
         description="Minutes since a source last reported the end; null for "
-                    "an internet provider, a tunnel, or an end no source "
+                    "an internet provider, a tunnel, an unmanaged switch "
+                    "whose status is unknown, or an end no source "
                     "has reported, such as a host only a declared cable "
                     "shows. A device unreported "
                     f"for {attention.DEVICE_STALE_S // 60} minutes is stale "

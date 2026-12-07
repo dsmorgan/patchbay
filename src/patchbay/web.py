@@ -1304,16 +1304,26 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
     def host_port_live(dev: str, iface: str | None) -> bool:
         """Whether the port a host sits on can vouch for it now: a live
         switch's port that isn't down. Behind an unmanaged switch, the
-        managed port feeding it stands in; with no known feed, the
-        unmanaged switch's own row. A down switch's MAC table rows can
-        keep arriving, and its ports keep their last status."""
+        managed port feeding it stands in, or any of them when the
+        operator gave several ports' switches one name; with no known
+        feed, the unmanaged switch's own row. A down switch's MAC table
+        rows can keep arriving, and its ports keep their last status."""
         if iface is None:
-            feed = unm_feed.get(dev)
-            if feed is None:
+            if dev not in unm_feed:
                 return dev in live_devs
-            dev, iface = feed
-        oper = port_oper.get((dev, iface))
-        return dev in live_devs and (oper is None or oper == "up")
+            feeds = [(d, i) for label, d, i in settings.unmanaged if label == dev]
+            return any(host_port_live(*f) for f in feeds or [unm_feed[dev]])
+        return dev in live_devs and (port_oper.get((dev, iface)) or "up").lower() == "up"
+
+    # nothing reports an unmanaged switch itself: the normalizer writes its
+    # row as up, and a declared one's as just seen, on every poll; a down
+    # switch's MAC table can refresh an inferred one's. So it is judged as
+    # the hosts behind it are: unknown, with no age, while the port that
+    # feeds it can't vouch for it
+    fed = unmanaged_names & unm_feed.keys()
+    for n in nodes:
+        if n["name"] in fed and not host_port_live(n["name"], None):
+            n["status"], n["seen"] = "unknown", None
 
     for r in conn.execute(
             "SELECT hostname, ip, device, interface, source, last_seen FROM endpoints "

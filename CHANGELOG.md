@@ -18,6 +18,7 @@ put.
 - A gateway that your firewall doesn't monitor no longer shows as "Online" or "up". **Overview**, the maps, snapshots, and the MCP `routed` tool say "not monitored", with a gray dot on **Overview** and **Topology**. OPNsense and pfSense report such a gateway as online without checking it. It raises no gateway alert, as before, and the checks on **Alerts** no longer count it under "gateways up". To get alerts for it, turn on monitoring in the firewall; see [Notifications](docs/deployment.md#8-notifications). (#243)
 - A gateway without a loss, delay, or address no longer shows `~`, "none", or "None" for it. On **Topology**, a pfSense WAN gateway without an address no longer drops out, which gave its provider the next gateway's status. (#243)
 - The MCP `links` tool gives the status of the port at each end of a cable. A cable whose port was down looked like one whose speed is unknown. On **Topology**, the cable, its tooltip, and the details of the devices at its ends now say `down`. (#244)
+- An unmanaged switch is no longer up, and just seen, on **Topology** and in the MCP `links` tool while the port that feeds it is down, or while that port's switch is down or stale. Its status is now unknown, as for the hosts behind it. (#244)
 
 ## [0.30.0] — 2026-12-06
 
