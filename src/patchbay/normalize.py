@@ -758,6 +758,30 @@ def _retract_uplinks(conn: sqlite3.Connection, dev: str, iface: str,
         (dev, iface, keep, dev, iface, keep))
 
 
+def _rename_unmanaged(conn: sqlite3.Connection, node: str, new: str | None) -> None:
+    """Retire an unmanaged switch's node. Under a `new` name it's the same
+    switch: its hosts, its links to known devices, and its place on the map
+    move along, and the links keep their age. Without one, its hosts lose
+    their placement, and a bare MAC-table row, with no address or name, goes.
+    Either way, hosts keep both: the collectors have already run, so nothing
+    would write them again before the next poll."""
+    if new:
+        for r in conn.execute("SELECT * FROM links WHERE source = 'fdb-uplink' "
+                              "AND ? IN (a_device, b_device)", (node,)).fetchall():
+            a, b = sorted((new, i) if d == node else (d, i) for d, i in (
+                (r["a_device"], r["a_interface"]), (r["b_device"], r["b_interface"])))
+            conn.execute("UPDATE OR REPLACE links SET a_device = ?, a_interface = ?, "
+                         "b_device = ?, b_interface = ? WHERE id = ?", (*a, *b, r["id"]))
+        conn.execute("UPDATE endpoints SET device = ? WHERE device = ?", (new, node))
+        conn.execute("UPDATE OR IGNORE positions SET name = ? WHERE name = ?", (new, node))
+    conn.execute("DELETE FROM endpoints WHERE device = ? AND source = 'fdb' "
+                 "AND ip IS NULL AND hostname IS NULL", (node,))
+    conn.execute("UPDATE endpoints SET device = NULL, interface = NULL "
+                 "WHERE device = ?", (node,))
+    conn.execute("DELETE FROM links WHERE a_device = ? OR b_device = ?", (node, node))
+    conn.execute("DELETE FROM devices WHERE name = ?", (node,))
+
+
 def _place_endpoints_and_infer(conn: sqlite3.Connection,
                                declared: list[tuple[str | None, str, str]] | None = None,
                                prune_declared: bool = True) -> int:
@@ -768,10 +792,14 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
        switch with the rest behind it, else an inferred unmanaged switch
        with all of them hung behind it — never one cable per device;
     2. otherwise, many MACs on a non-linked port => inferred unmanaged switch;
-    3. otherwise, a uniquely-seen MAC is a wired endpoint on that port."""
+    3. otherwise, a uniquely-seen MAC is a wired endpoint on that port.
+    A port declared to feed an unmanaged switch follows the same rules, but
+    the switch is always there, under the declared name: whatever the port
+    would link to or place on itself is behind that switch."""
     from .ports import port_kind
 
     linked = set()
+    stated = set()   # pairs of devices
     # fdb-inference and fdb-uplink links are DERIVED from these same MACs —
     # counting them as "linked" would hide the MACs on the next run, so their
     # evidence could never refresh (and would wrongly age out)
@@ -780,6 +808,7 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
             "WHERE source NOT IN ('fdb-inference', 'fdb-uplink')"):
         linked.add((r["a_device"], r["a_interface"]))
         linked.add((r["b_device"], r["b_interface"]))
+        stated.add(frozenset((r["a_device"], r["b_device"])))
     # LLDP links store the port by its ifAlias description (the user-visible
     # name); FDB entries use the SNMP ifName. Bridge the gap: if a description
     # is in linked, also mark the corresponding ifName as linked so FDB
@@ -870,9 +899,9 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
     parent_of = {r["name"]: r["parent"] for r in
                  conn.execute("SELECT name, parent FROM devices").fetchall()}
 
+    started = db.now()
     inferred = 0
-    declared_set = {(dev, iface) for _, dev, iface in (declared or [])}
-    declared_names: dict[tuple[str, str], str | None] = {}
+    declared_names: dict[tuple[str, str], str] = {}
     for label, ddev, diface in (declared or []):
         if label:
             # a label naming a real device would hijack it — upsert_device
@@ -882,16 +911,16 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
                                (label,)).fetchone()
             if row and row["role"] != "unmanaged-switch":
                 label = None
-        declared_names[(ddev, diface)] = label
+        declared_names[(ddev, diface)] = label or f"unmanaged@{ddev}:{diface}"
     # Prune stale unmanaged nodes. upsert_link sorts ends, so '?' may be on
     # either side. Two cases:
-    #   declared node  whose port left declared_set (or whose label changed)
+    #   declared node  whose port is no longer declared (or under a new label)
     #     → no longer authoritative — but only when the declarations were
     #     actually readable this run (prune_declared), or one bad poll with
     #     unreadable settings would wipe every declared node
-    #   inference node whose port joined declared_set → declared entry wins
+    #   inference node whose port is declared now → it takes the entry's name
     for r in conn.execute(
-            "SELECT l.id AS lid, d.source AS dsrc, "
+            "SELECT d.source AS dsrc, "
             "  CASE WHEN l.a_interface='?' THEN l.b_device ELSE l.a_device END AS dev, "
             "  CASE WHEN l.a_interface='?' THEN l.b_interface ELSE l.a_interface END AS iface, "
             "  CASE WHEN l.a_interface='?' THEN l.a_device ELSE l.b_device END AS node "
@@ -899,34 +928,30 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
             "JOIN devices d ON d.name = CASE WHEN l.a_interface='?' THEN l.a_device ELSE l.b_device END "
             "WHERE l.source='fdb-inference' AND (l.a_interface='?' OR l.b_interface='?') "
             "AND d.role='unmanaged-switch'").fetchall():
-        port = (r["dev"], r["iface"])
-        expected = (declared_names.get(port)
-                    or f"unmanaged@{port[0]}:{port[1]}")
-        stale = (prune_declared and r["dsrc"] == "declared"
-                 and (port not in declared_set or r["node"] != expected)) or \
-                (r["dsrc"] == "inference" and port in declared_set)
-        if stale:
-            # every link: an inferred switch also hangs known hosts behind it
-            conn.execute("DELETE FROM links WHERE a_device = ? OR b_device = ?",
-                         (r["node"], r["node"]))
-            conn.execute("DELETE FROM devices WHERE name = ?", (r["node"],))
-            conn.execute("DELETE FROM endpoints WHERE device = ?", (r["node"],))
-    for dev, iface in declared_set:
-        label = declared_names.get((dev, iface))
-        name = label if label else f"unmanaged@{dev}:{iface}"
+        new = declared_names.get((r["dev"], r["iface"]))
+        if r["node"] != new and (prune_declared if r["dsrc"] == "declared"
+                                 else r["dsrc"] == "inference" and new):
+            # if another port uses the old name now, don't move its rows:
+            # they can't be told apart
+            _rename_unmanaged(conn, r["node"],
+                              None if r["node"] in declared_names.values() else new)
+    for (dev, iface), name in declared_names.items():
         macs = per_port.get((dev, iface), set())
         db.upsert_device(conn, name=name, source="declared",
                          role="unmanaged-switch", status="up",
                          model=f"declared · {len(macs)} MACs live @ {dev} {iface}")
         db.upsert_link(conn, a_device=dev, a_interface=iface,
                        b_device=name, b_interface="?", source="fdb-inference")
+        # even where the port alone wouldn't place them (a known device beside
+        # them, or too few); first, so that a port that does place one wins
         for mac in macs:
             if canon_mac(mac) not in self_macs:
                 db.upsert_endpoint(conn, mac=mac, source="fdb", device=name, interface="?")
         inferred += 1
+    surplus: list[tuple[str, str, str]] = []   # (device, port, far device) uplinks
     for (dev, iface), macs in per_port.items():
-        if (dev, iface) in declared_set:
-            continue
+        named = (dev, iface) in declared_names
+        ghost = declared_names.get((dev, iface), f"unmanaged@{dev}:{iface}")
         owners = {if_by_mac[canon_mac(m)] for m in macs
                   if canon_mac(m) in if_by_mac and if_by_mac[canon_mac(m)][0] != dev}
         if owners:
@@ -968,7 +993,6 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
             # the others on its own downlinks: link to it alone), or a dumb
             # switch with all of them behind it — writing a link per owner
             # drew N cables out of one port (#98).
-            ghost = f"unmanaged@{dev}:{iface}"
             if len(direct) > 1:
                 near = [x for x in direct
                         if all(_learned_behind(x, ys, dev_macs.get(dev, set()),
@@ -976,7 +1000,8 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
                                for y, ys in direct.items() if y != x)]
                 if len(near) == 1:
                     resolved = {e for e in resolved if e[0] == near[0]}
-                    _retract_uplinks(conn, dev, iface, keep=near[0])
+                    _retract_uplinks(conn, *((ghost, "?") if named else (dev, iface)),
+                                     keep=near[0])
                 else:
                     resolved = set()
             elif len(seen_by) == 1:
@@ -985,14 +1010,28 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
                 hung = _hung_behind(conn, ghost)
                 if len(hung) > 1 and hung >= set(seen_by):
                     resolved = set()
+            if named:
+                # a device behind the switch has no cable to the port as well,
+                # nor a second one to the switch if a stated link joins them
+                surplus += [(dev, iface, x) for x in seen_by]
+                surplus += [(ghost, "?", x) for x in seen_by
+                            if frozenset((ghost, x)) in stated]
             if seen_by and not resolved:
                 plain = [m for m in macs if canon_mac(m) not in self_macs]
-                db.upsert_device(conn, name=ghost, source="inference",
-                                 role="unmanaged-switch", status="up",
-                                 model=f"~{len(macs)} MACs behind {dev} {iface}")
-                db.upsert_link(conn, a_device=dev, a_interface=iface,
-                               b_device=ghost, b_interface="?", source="fdb-inference")
-                _retract_uplinks(conn, dev, iface, keep=None)
+                if not named:
+                    db.upsert_device(conn, name=ghost, source="inference",
+                                     role="unmanaged-switch", status="up",
+                                     model=f"~{len(macs)} MACs behind {dev} {iface}")
+                    db.upsert_link(conn, a_device=dev, a_interface=iface,
+                                   b_device=ghost, b_interface="?", source="fdb-inference")
+                    _retract_uplinks(conn, dev, iface, keep=None)
+                    inferred += 1
+                else:   # but keep what another switch's table says in this run
+                    conn.execute(
+                        "DELETE FROM links WHERE source = 'fdb-uplink' AND last_seen < ? "
+                        "AND ((a_device = ? AND a_interface = ?) OR "
+                        "     (b_device = ? AND b_interface = ?))",
+                        (started, dev, iface, dev, iface))
                 for owner_dev, owner_if in ends:
                     db.upsert_link(conn, a_device=ghost, a_interface="?",
                                    b_device=owner_dev, b_interface=owner_if,
@@ -1000,29 +1039,35 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
                 for mac in plain:
                     db.upsert_endpoint(conn, mac=mac, source="fdb", device=ghost,
                                        interface="?")
-                inferred += 1
                 continue
             for owner_dev, owner_if in resolved:
-                db.upsert_link(conn, a_device=dev, a_interface=iface,
+                db.upsert_link(conn, a_device=ghost if named else dev,
+                               a_interface="?" if named else iface,
                                b_device=owner_dev, b_interface=owner_if,
                                source="fdb-uplink")
             continue
         plain = [m for m in macs if canon_mac(m) not in self_macs]
         if len(plain) >= UNMANAGED_MAC_THRESHOLD:
-            name = f"unmanaged@{dev}:{iface}"
-            db.upsert_device(conn, name=name, source="inference",
-                             role="unmanaged-switch", status="up",
-                             model=f"~{len(plain)} MACs behind {dev} {iface}")
-            db.upsert_link(conn, a_device=dev, a_interface=iface,
-                           b_device=name, b_interface="?", source="fdb-inference")
-            inferred += 1
+            if not named:
+                db.upsert_device(conn, name=ghost, source="inference",
+                                 role="unmanaged-switch", status="up",
+                                 model=f"~{len(plain)} MACs behind {dev} {iface}")
+                db.upsert_link(conn, a_device=dev, a_interface=iface,
+                               b_device=ghost, b_interface="?", source="fdb-inference")
+                inferred += 1
             for mac in plain:
-                db.upsert_endpoint(conn, mac=mac, source="fdb", device=name, interface="?")
-        else:
+                db.upsert_endpoint(conn, mac=mac, source="fdb", device=ghost, interface="?")
+        elif not named:
             for mac in plain:
                 if len(edge.get(mac, [])) == 1:
                     db.upsert_endpoint(conn, mac=mac, source="fdb",
                                        device=dev, interface=iface)
+    # last, because a switch behind a declared one may have linked its own
+    # uplink to the declared port just now
+    conn.executemany(
+        "DELETE FROM links WHERE source = 'fdb-uplink' AND "
+        "((a_device = ?1 AND a_interface = ?2 AND b_device = ?3) OR "
+        " (b_device = ?1 AND b_interface = ?2 AND a_device = ?3))", surplus)
     return inferred
 
 

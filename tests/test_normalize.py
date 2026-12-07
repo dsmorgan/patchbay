@@ -1549,6 +1549,324 @@ def test_ap_owns_its_monitored_wireless_client(conn):
     assert links(conn) == [("ap1", "eth0", "core", "p3", "fdb-uplink")]
 
 
+# ---------------------------------------------------------------------------
+# What is behind a declared unmanaged switch (#229)
+# ---------------------------------------------------------------------------
+
+GHOST = "unmanaged@sw1:p8"
+KNOWN = {"nas1": "02:00:00:00:01:01", "srv1": "02:00:00:00:01:02"}
+PLAIN = {"tv": ("02:00:00:00:01:03", "192.0.2.3"),
+         "plug": ("02:00:00:00:01:04", "192.0.2.4"),
+         "pi": ("02:00:00:00:01:05", "192.0.2.5")}
+BARE = "02:00:00:00:01:06"   # no source names it or gives it an address
+
+
+def _closet_poll(conn, declared=(), known=KNOWN, plain=PLAIN, bare=(BARE,), **kw):
+    """One poll: the collectors' writes, then normalize. `known`, `plain`, and
+    `bare` are what sw1's port p8 has in its MAC table. The devices exist and
+    ARP lists the plain hosts either way."""
+    dev(conn, "sw1", "librenms", role="switch", status="up")
+    for name, mac in KNOWN.items():
+        _host(conn, name, mac)
+    for name, (mac, ip) in PLAIN.items():
+        pdb.upsert_endpoint(conn, mac=mac, source="opnsense", ip=ip, hostname=name)
+    conn.execute("DELETE FROM fdb")
+    _fdb(conn, "sw1", "p8", *(KNOWN[n] for n in known),
+         *(PLAIN[n][0] for n in plain), *bare)
+    normalize(conn, declared_unmanaged=list(declared), **kw)
+
+
+def _hung(conn):
+    """Every MAC-table link, as a set of its two ends."""
+    return sorted(sorted([(r["a_device"], r["a_interface"]),
+                          (r["b_device"], r["b_interface"])])
+                  for r in conn.execute("SELECT * FROM links WHERE source = 'fdb-uplink'"))
+
+
+def _behind(node, *names):
+    return sorted(sorted([(node, "?"), (n, "eth0")]) for n in names)
+
+
+def _placed(conn):
+    return {r["mac"]: (r["hostname"], r["ip"], r["device"], r["interface"])
+            for r in conn.execute("SELECT * FROM endpoints")}
+
+
+def _all_on(device):
+    rows = {mac: (name, ip, device, "?") for name, (mac, ip) in PLAIN.items()}
+    return {**rows, BARE: (None, None, device, "?")}
+
+
+def _unmanaged(conn):
+    return [tuple(r) for r in conn.execute(
+        "SELECT name, source FROM devices WHERE role = 'unmanaged-switch'")]
+
+
+def _as_drawn(conn):
+    return sorted(links(conn)), _placed(conn), _unmanaged(conn)
+
+
+CLOSET = [("closet", "sw1", "p8")]
+ATTIC = [("attic", "sw1", "p8")]
+NO_NAME = [(None, "sw1", "p8")]
+
+
+def _layout(conn, name):
+    """What sw1 p8 learns in some common layouts where patchbay infers an
+    unmanaged switch there, and what the devices' own tables say."""
+    plain = [mac for mac, _ in PLAIN.values()]
+    p8 = {"plain": [*plain, BARE], "known": [*KNOWN.values()],
+          "both": [*KNOWN.values(), *plain, BARE]}.get(name)
+    if name == "hypervisors":
+        for n in "12":
+            hid = dev(conn, f"hyp{n}", "vsphere", role="hypervisor", status="up")
+            pdb.upsert_interface(conn, device_id=hid, name="vmk0", mac=f"02:00:00:00:02:0{n}")
+            vid = dev(conn, f"vm{n}", "vsphere", role="vm", status="up", parent=f"hyp{n}")
+            pdb.upsert_interface(conn, device_id=vid, name="Network adapter 1",
+                                 mac=f"02:00:00:00:03:0{n}")
+        # vm2 alone would put hyp2 there, but hyp1 has a MAC of its own
+        p8 = ["02:00:00:00:02:01", "02:00:00:00:03:01", "02:00:00:00:03:02",
+              KNOWN["nas1"], *plain]
+    elif name == "managed switch":   # with srv1 on it, beside nas1
+        edge = dev(conn, "edge2", "librenms", role="switch", status="up")
+        pdb.upsert_interface(conn, device_id=edge, name="e24", mac="02:00:00:00:0e:24")
+        _fdb(conn, "edge2", "e24", "02:00:00:00:0c:08", KNOWN["nas1"], *plain)
+        _fdb(conn, "edge2", "e1", KNOWN["srv1"])
+        p8 = ["02:00:00:00:0e:24", *KNOWN.values(), *plain]
+    _fdb(conn, "sw1", "p8", *p8)
+
+
+@pytest.mark.parametrize("layout", ["plain", "known", "both", "hypervisors",
+                                    "managed switch"])
+def test_naming_a_switch_changes_its_name_and_nothing_else(conn, layout):
+    """Naming an inferred switch dropped its links to known devices for good,
+    and any change of the entry left its hosts without name and address until
+    the next poll: the collectors had already run."""
+    def poll(entries, name):
+        """One poll's links, hosts, and devices, with this switch as GHOST."""
+        sw1 = dev(conn, "sw1", "librenms", role="switch", status="up")
+        pdb.upsert_interface(conn, device_id=sw1, name="p8", mac="02:00:00:00:0c:08")
+        for host, mac in KNOWN.items():
+            _host(conn, host, mac)
+        for host, (mac, ip) in PLAIN.items():
+            pdb.upsert_endpoint(conn, mac=mac, source="opnsense", ip=ip, hostname=host)
+        conn.execute("DELETE FROM fdb")
+        _layout(conn, layout)
+        normalize(conn, declared_unmanaged=entries)
+        assert _unmanaged(conn) == [(name, "declared" if entries else "inference")]
+
+        def ghost(d):
+            return GHOST if d == name else d
+        return (sorted((*sorted([(ghost(a), ai), (ghost(b), bi)]), source)
+                       for a, ai, b, bi, source in links(conn)),
+                {mac: (host, ip, ghost(d), port)
+                 for mac, (host, ip, d, port) in _placed(conn).items()},
+                sorted(ghost(r[0]) for r in conn.execute("SELECT name FROM devices")))
+
+    inferred = poll([], GHOST)
+    # named, again, renamed, its name removed, named, deleted, added without one
+    for entries, name in ((CLOSET, "closet"), (CLOSET, "closet"), (ATTIC, "attic"),
+                          (NO_NAME, GHOST), (CLOSET, "closet"), ([], GHOST),
+                          (NO_NAME, GHOST), ([], GHOST)):
+        assert poll(entries, name) == inferred
+
+
+def test_a_single_known_device_hangs_behind_a_declared_switch(conn):
+    """patchbay alone would draw one known device as a cable from the port.
+    The entry says that a switch is there, so the device moves behind it, and
+    the port keeps one cable."""
+    few = {"known": ["nas1"], "plain": ["tv"], "bare": ()}
+    _closet_poll(conn, **few)
+    assert links(conn) == [("nas1", "eth0", "sw1", "p8", "fdb-uplink")]
+    for _ in range(2):
+        _closet_poll(conn, CLOSET, **few)
+        assert sorted(links(conn)) == [
+            ("closet", "?", "nas1", "eth0", "fdb-uplink"),
+            ("closet", "?", "sw1", "p8", "fdb-inference")]
+        assert _placed(conn)[PLAIN["tv"][0]] == ("tv", "192.0.2.3", "closet", "?")
+    # with the entry deleted, it's the port's cable again
+    _closet_poll(conn, **few)
+    assert links(conn) == [("nas1", "eth0", "sw1", "p8", "fdb-uplink")]
+    assert _placed(conn)[PLAIN["tv"][0]] == ("tv", "192.0.2.3", None, None)
+
+
+def test_hosts_out_of_the_mac_table_stay_only_on_a_switch_that_exists(conn):
+    _closet_poll(conn)
+    tv = PLAIN["tv"][0]
+    quiet = {"plain": ["plug", "pi"], "bare": ()}
+    # named and renamed, it's the same switch: they stay behind it
+    for entries, name in ((CLOSET, "closet"), (ATTIC, "attic")):
+        _closet_poll(conn, entries, **quiet)
+        assert _placed(conn) == _all_on(name)
+    # deleted, the switch is gone: they keep only what they're called
+    _closet_poll(conn, **quiet)
+    placed = _placed(conn)
+    assert placed[tv] == ("tv", "192.0.2.3", None, None)
+    assert BARE not in placed
+    assert placed[PLAIN["pi"][0]] == ("pi", "192.0.2.5", GHOST, "?")
+
+
+def test_a_guest_behind_a_declared_switch_means_its_host(conn):
+    hyp = dev(conn, "hyp1", "vsphere", role="hypervisor", status="up")
+    pdb.upsert_interface(conn, device_id=hyp, name="vmk0", mac="02:00:00:00:02:01")
+    old = dev(conn, "hyp2", "vsphere", role="hypervisor", status="up")
+    pdb.upsert_interface(conn, device_id=old, name="vmk0", mac="02:00:00:00:02:02")
+    for vm, host, mac in (("vm1", "hyp1", "02:00:00:00:03:01"),
+                          ("vm2", "hyp2", "02:00:00:00:03:02")):
+        vid = dev(conn, vm, "vsphere", role="vm", status="up", parent=host)
+        pdb.upsert_interface(conn, device_id=vid, name="Network adapter 1", mac=mac)
+    few = {"known": [], "plain": []}
+    _closet_poll(conn, **few, bare=["02:00:00:00:03:01"])
+    assert _hung(conn) == [[("hyp1", "?"), ("sw1", "p8")]]
+    _closet_poll(conn, CLOSET, **few, bare=["02:00:00:00:03:01"])
+    assert _hung(conn) == [[("closet", "?"), ("hyp1", "?")]]
+    # hyp1's own MAC outranks vm2's, which would put hyp2 there too
+    _closet_poll(conn, CLOSET, **few, bare=[
+        "02:00:00:00:02:01", "02:00:00:00:03:01", "02:00:00:00:03:02"])
+    assert _hung(conn) == [[("closet", "?"), ("hyp1", "?")]]
+
+
+@pytest.mark.parametrize("edge", ["edge2", "sw2"])   # before and after sw1 in order
+def test_a_managed_switch_behind_a_declared_one_has_its_own_hosts(conn, edge):
+    """sw1 p8 feeds closet, closet feeds edge, and nas1 and srv1 are on edge.
+    Until edge's MAC table arrives, they seem to be on closet."""
+    _closet_poll(conn, CLOSET)
+    assert _hung(conn) == _behind("closet", "nas1", "srv1")
+    sw1 = get_dev(conn, "sw1")["id"]
+    pdb.upsert_interface(conn, device_id=sw1, name="p8", mac="02:00:00:00:0c:08")
+    eid = dev(conn, edge, "librenms", role="switch", status="up")
+    pdb.upsert_interface(conn, device_id=eid, name="e24", mac="02:00:00:00:0e:24")
+    conn.execute("DELETE FROM fdb")
+    _fdb(conn, "sw1", "p8", "02:00:00:00:0e:24", *KNOWN.values())
+    _fdb(conn, edge, "e24", "02:00:00:00:0c:08")
+    _fdb(conn, edge, "e1", KNOWN["nas1"])
+    _fdb(conn, edge, "e2", KNOWN["srv1"])
+    for _ in range(2):
+        normalize(conn, declared_unmanaged=CLOSET)
+        # edge learned p8's own MAC, which must not draw a cable to p8
+        assert _hung(conn) == sorted([
+            [("closet", "?"), (edge, "e24")],
+            sorted([(edge, "e1"), ("nas1", "eth0")]),
+            sorted([(edge, "e2"), ("srv1", "eth0")])])
+
+
+def test_hosts_go_to_the_inferred_switch_behind_a_declared_one(conn):
+    """The other way around: sw1 p8 feeds closet, closet feeds edge2 e24, and
+    edge2 e1 has an unmanaged switch with the plain hosts."""
+    plain = [mac for mac, _ in PLAIN.values()]
+    for name, port, mac in (("sw1", "p8", "02:00:00:00:0c:08"),
+                            ("edge2", "e24", "02:00:00:00:0e:24")):
+        sid = dev(conn, name, "librenms", role="switch", status="up")
+        pdb.upsert_interface(conn, device_id=sid, name=port, mac=mac)
+    _fdb(conn, "sw1", "p8", "02:00:00:00:0e:24", *plain)
+    _fdb(conn, "edge2", "e24", "02:00:00:00:0c:08")
+    _fdb(conn, "edge2", "e1", *plain)
+    for _ in range(2):
+        normalize(conn, declared_unmanaged=CLOSET)
+        assert {p[2] for p in _placed(conn).values()} == {"unmanaged@edge2:e1"}
+
+
+def test_a_cable_entry_to_a_declared_switch_is_drawn_once(conn):
+    hyp = dev(conn, "hyp1", "vsphere", role="hypervisor", status="up")
+    for nic, mac in (("vmk0", "02:00:00:00:02:01"), ("vmnic0", "02:00:00:00:02:02"),
+                     ("vmnic1", "02:00:00:00:02:03")):
+        pdb.upsert_interface(conn, device_id=hyp, name=nic, mac=mac)
+    for _ in range(2):
+        _closet_poll(conn, CLOSET, known=[], plain=[], bare=["02:00:00:00:02:01"],
+                     declared_links=[("closet", "?", "hyp1", "vmnic0")])
+        assert sorted(links(conn)) == [("closet", "?", "hyp1", "vmnic0", "declared"),
+                                       ("closet", "?", "sw1", "p8", "fdb-inference")]
+
+
+@pytest.mark.parametrize("rename", [False, True])
+def test_a_device_that_leaves_a_declared_switch_expires(conn, rename):
+    """As behind an inferred one: after the TTL, unless it's powered off. A
+    new name must not make old evidence fresh."""
+    _closet_poll(conn, CLOSET)
+    conn.execute("UPDATE links SET last_seen = last_seen - ? WHERE source = 'fdb-uplink'",
+                 (EVIDENCE_TTL - 600,))
+    entries, name = (ATTIC, "attic") if rename else (CLOSET, "closet")
+    _closet_poll(conn, entries, known=["srv1"])
+    assert _hung(conn) == _behind(name, "nas1", "srv1")
+    conn.execute("UPDATE links SET last_seen = last_seen - 1200 WHERE source = 'fdb-uplink'")
+    _closet_poll(conn, entries, known=["srv1"])
+    assert _hung(conn) == _behind(name, "srv1")
+
+
+@pytest.mark.parametrize("few", [{"known": ["nas1"], "plain": ["tv"], "bare": ()}, {}])
+def test_unreadable_settings_remove_nothing_behind_a_declared_switch(conn, few):
+    """With enough on the port, that poll infers a second switch there, and
+    the next one has to fold it back into closet."""
+    _closet_poll(conn, CLOSET, **few)
+    before = _as_drawn(conn)
+    _closet_poll(conn, [], **few, prune_declared=False)
+    assert ("closet", "declared") in _unmanaged(conn)
+    assert set(before[0]) < set(links(conn))
+    assert _placed(conn)[PLAIN["tv"][0]][:2] == ("tv", "192.0.2.3")
+    # readable again: what that poll added on the port is gone
+    _closet_poll(conn, CLOSET, **few)
+    assert _as_drawn(conn) == before
+
+
+def test_a_switch_keeps_its_place_on_the_map_under_a_new_name(conn):
+    _closet_poll(conn)
+    conn.execute("INSERT INTO positions (name, x, y) VALUES (?, 5, 6)", (GHOST,))
+    for entries, name in ((CLOSET, "closet"), (ATTIC, "attic")):
+        _closet_poll(conn, entries)
+        assert [tuple(r) for r in conn.execute("SELECT name, x, y FROM positions")] == \
+            [(name, 5, 6)]
+
+
+def test_a_powered_off_device_keeps_its_link_through_an_entry(conn):
+    """nas1 is off, and only its old link to the port says where it is."""
+    _closet_poll(conn, known=["nas1"], plain=[], bare=())
+    conn.execute("UPDATE devices SET status = 'down' WHERE name = 'nas1'")
+    conn.execute("DELETE FROM fdb")
+    for entries in (CLOSET, []):
+        conn.execute("UPDATE links SET last_seen = last_seen - ?", (2 * EVIDENCE_TTL,))
+        normalize(conn, declared_unmanaged=entries)
+        assert _hung(conn) == [[("nas1", "eth0"), ("sw1", "p8")]]
+
+
+def test_an_old_link_leaves_the_port_when_a_switch_is_there(conn):
+    """nas1 was alone on the port and is off. Two others are there now, so
+    patchbay infers a switch and drops nas1's cable, with or without a name."""
+    _closet_poll(conn, known=["nas1"], plain=[], bare=())
+    conn.execute("UPDATE links SET last_seen = last_seen - 300")
+    _host(conn, "pi1", "02:00:00:00:01:08")
+    _closet_poll(conn, CLOSET, known=["srv1"], plain=[], bare=["02:00:00:00:01:08"])
+    assert _hung(conn) == _behind("closet", "pi1", "srv1")
+
+
+@pytest.mark.parametrize("known", [["nas1"], ["nas1", "srv1"]])
+def test_an_upstream_link_to_a_declared_port_stays(conn, known):
+    """core p2 is cabled to edge2 p5, and edge2 has one MAC for all ports, so
+    the link seems to end on p1, which has the entry. core isn't behind that
+    switch, and the cable is the only one that the two have."""
+    edge = dev(conn, "edge2", "librenms", role="switch", status="up")
+    for port in ("p1", "p5"):
+        pdb.upsert_interface(conn, device_id=edge, name=port, mac="02:00:00:00:0e:24")
+    dev(conn, "core", "librenms", role="switch", status="up")
+    for name in known:
+        _host(conn, name, KNOWN[name])
+    _fdb(conn, "core", "p2", "02:00:00:00:0e:24")
+    _fdb(conn, "edge2", "p1", *(KNOWN[n] for n in known))
+    for _ in range(2):
+        normalize(conn, declared_unmanaged=[("closet", "edge2", "p1")])
+        assert _hung(conn) == [*_behind("closet", *known),
+                               [("core", "p2"), ("edge2", "p1")]]
+
+
+def test_switches_that_swap_names_dont_swap_hosts(conn):
+    """tv and nas1 went quiet, so only the switch's node said where tv is."""
+    _closet_poll(conn, [("closet", "sw1", "p8"), ("attic", "sw1", "p9")])
+    _closet_poll(conn, [("attic", "sw1", "p8"), ("closet", "sw1", "p9")],
+                 known=["srv1"], plain=["plug", "pi"])
+    assert _hung(conn) == _behind("attic", "srv1")
+    assert _placed(conn) == {**_all_on("attic"),
+                             PLAIN["tv"][0]: ("tv", "192.0.2.3", None, None)}
+
+
 def _keyed_rows(conn, name):
     """Rows of every name-keyed kind under one device name."""
     conn.execute("INSERT INTO positions (name, x, y) VALUES (?, 5, 6)", (name,))
