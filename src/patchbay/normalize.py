@@ -899,6 +899,13 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
     parent_of = {r["name"]: r["parent"] for r in
                  conn.execute("SELECT name, parent FROM devices").fetchall()}
 
+    tables = {d for d, _ in fdb_at}   # devices with a MAC table of their own
+
+    def facing(x: str, dev: str) -> str:
+        """The port where x's own MAC table learned `dev`, '?' if not one."""
+        ports = {p for m in dev_macs.get(dev, ()) for p in fdb_at.get((x, m), ())}
+        return ports.pop() if len(ports) == 1 else "?"
+
     started = db.now()
     inferred = 0
     declared_names: dict[tuple[str, str], str] = {}
@@ -949,8 +956,15 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
                 db.upsert_endpoint(conn, mac=mac, source="fdb", device=name, interface="?")
         inferred += 1
     surplus: list[tuple[str, str, str]] = []   # (device, port, far device) uplinks
+    # a managed switch's port to a declared one: what it learns there is on that
+    # switch or beyond it, not on a second one
+    far_side = {(x, facing(x, dev)) for dev, iface in declared_names
+                for m in per_port.get((dev, iface), ())
+                for x in [if_by_mac.get(canon_mac(m), (dev,))[0]] if x != dev and x in tables}
     for (dev, iface), macs in per_port.items():
         named = (dev, iface) in declared_names
+        if (dev, iface) in far_side and not named:
+            continue
         ghost = declared_names.get((dev, iface), f"unmanaged@{dev}:{iface}")
         owners = {if_by_mac[canon_mac(m)] for m in macs
                   if canon_mac(m) in if_by_mac and if_by_mac[canon_mac(m)][0] != dev}
@@ -1016,6 +1030,17 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
                 surplus += [(dev, iface, x) for x in seen_by]
                 surplus += [(ghost, "?", x) for x in seen_by
                             if frozenset((ghost, x)) in stated]
+                # a managed switch can have one MAC for all its ports, so take
+                # the port from its own table: a wrong one would take an
+                # inferred switch there off the map
+                ends, resolved = ({(x, facing(x, dev) if x in tables else p) for x, p in e}
+                                  for e in (ends, resolved))
+                for x in tables & seen_by.keys():   # from before it had the entry
+                    conn.execute(
+                        "DELETE FROM links WHERE source = 'fdb-uplink' AND "
+                        "((a_device = ?1 AND b_device = ?2 AND b_interface != ?3) OR "
+                        " (b_device = ?1 AND a_device = ?2 AND a_interface != ?3))",
+                        (ghost, x, facing(x, dev)))
             if seen_by and not resolved:
                 plain = [m for m in macs if canon_mac(m) not in self_macs]
                 if not named:
@@ -1059,7 +1084,7 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
                 db.upsert_endpoint(conn, mac=mac, source="fdb", device=ghost, interface="?")
         elif not named:
             for mac in plain:
-                if len(edge.get(mac, [])) == 1:
+                if len(set(edge.get(mac, [])) - far_side) == 1:
                     db.upsert_endpoint(conn, mac=mac, source="fdb",
                                        device=dev, interface=iface)
     # last, because a switch behind a declared one may have linked its own
