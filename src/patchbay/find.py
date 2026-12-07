@@ -178,6 +178,18 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
     # holds (#208)
     ep_rows = []
     every = _address_rows(conn)
+    # IPAM's name for one of a MAC's addresses names the MAC too (#242),
+    # unless it is a device's or another MAC's: an outdated record must not
+    # make two hosts one
+    if any(r["ipam_name"] for r in every):
+        owners: dict[str, set[str]] = {}
+        for r in every:
+            for n in r["names"]:
+                owners.setdefault(host_of(n), set()).add(canon_mac(r["mac"]))
+        for r in every:
+            hn = host_of(r["ipam_name"])
+            if hn and hn not in devices and owners.get(hn, set()) <= {canon_mac(r["mac"])}:
+                r["names"].append(r["ipam_name"])
     for r in every:
         if ((kind == "mac" and canon_mac(r["mac"]) in macs)
                 or (kind == "ip" and _same_ip(r["ip"], q))
@@ -332,18 +344,18 @@ def _address_rows(conn: sqlite3.Connection) -> list[dict]:
     them from their leases, and a previous holder's sighting doesn't
     outlast the new one. An extra row carries the MAC's placement from its
     endpoint row, and the sighting's own source and last_seen, so `stale`
-    judges whether that address was seen again. Its hostname is the one
-    recorded for that address (#242): the DHCP hostname of its current
-    sightings, then IPAM's, then the endpoint row's. The endpoint row keeps
-    its own hostname, unless that is the name recorded for another of the
-    MAC's addresses: a source that gives no name moves the row to an
-    address and leaves the last one's name on it. `names` holds every name
-    a row answers to: its address's, and the endpoint row's, which the maps
-    draw.
-    Where several sightings name one address, the newest wins, then the
-    stronger kind (db.SIGHTING_KINDS). A MAC sighted but never written to
-    endpoints gets rows with no placement. Rows come in MAC order, each
-    MAC's endpoint row first."""
+    judges whether that address was seen again: the newest of its
+    sightings, then the stronger kind (db.SIGHTING_KINDS). Its hostname is
+    the one recorded for that address (#242): the DHCP hostname drift reads
+    (address_holders), then IPAM's, then the endpoint row's. The endpoint
+    row keeps its own hostname, unless that is the name recorded for
+    another of the MAC's addresses: a source that gives no name moves the
+    row to an address and leaves the last one's name on it.
+    `names` holds the endpoint row's name, which the maps draw, and, for a
+    MAC with several addresses, the DHCP hostnames of the row's address;
+    `ipam_name` is IPAM's name for that address, for such a MAC only.
+    A MAC sighted but never written to endpoints gets rows with no
+    placement. Rows come in MAC order, each MAC's endpoint row first."""
     from .attention import address_holders
 
     bare: dict[str | None, str | None] = {}
@@ -361,17 +373,21 @@ def _address_rows(conn: sqlite3.Connection) -> list[dict]:
         return macs[stored]
 
     cols = "mac, ip, hostname, device, interface, vlan, source, last_seen"
-    rows = [{**dict(r), "names": [r["hostname"]] if r["hostname"] else []}
+    rows = [{**dict(r), "names": [r["hostname"]] if r["hostname"] else [],
+             "ipam_name": None}
             for r in conn.execute(f"SELECT {cols} FROM endpoints")]
     eps: dict[str, dict] = {}
     for r in rows:
         eps.setdefault(cmac(r["mac"]), r)
     rank = {k: i for i, k in enumerate(db.SIGHTING_KINDS)}
     best: dict[tuple[str, str], sqlite3.Row] = {}
+    dhcp: dict[tuple[str, str | None], set[str]] = {}    # every DHCP name of an address
     for s in conn.execute(
             "SELECT mac, ip, kind, source, last_seen, hostname FROM address_sightings"):
         m = cmac(s["mac"])
         e = eps.get(m)
+        if s["hostname"]:
+            dhcp.setdefault((m, bare_ip(s["ip"])), set()).add(s["hostname"])
         if e is not None and s["ip"] == e["ip"]:
             continue          # most sightings: the endpoint row's own address
         ip = bare_ip(s["ip"])
@@ -389,10 +405,10 @@ def _address_rows(conn: sqlite3.Connection) -> list[dict]:
         ipam = {bare_ip(r["ip"]): r["hostname"] for r in conn.execute(
             "SELECT ip, hostname FROM ipam_addresses WHERE hostname IS NOT NULL")}
 
-    def recorded(m: str, ip: str | None) -> str | None:
-        """The name recorded for an address, if the MAC holds it."""
+    def recorded(m: str, ip: str | None) -> tuple[str | None, str | None]:
+        """The DHCP hostname and IPAM's name for an address the MAC holds."""
         holder, reported = held.get(ip, (None, None)) if ip else (None, None)
-        return (reported or ipam.get(ip)) if holder == m else None
+        return (reported, ipam.get(ip)) if holder == m else (None, None)
 
     best = {k: s for k, s in best.items() if held[k[1]][0] == k[0]}
     keyed = [((cmac(r["mac"]), 0, (0, 0)), r) for r in rows]
@@ -400,23 +416,29 @@ def _address_rows(conn: sqlite3.Connection) -> list[dict]:
     for (m, ip), s in best.items():
         e = eps.get(m) or {}
         a = ipaddress.ip_address(ip)
-        name = recorded(m, ip)
+        reported, documented = recorded(m, ip)
+        name = reported or documented
         others.setdefault(m, set()).add(canonical_name(name or ""))
         keyed.append(((m, 1, (a.version, int(a))), {
             "mac": e.get("mac") or s["mac"], "ip": s["ip"],
             "hostname": name or e.get("hostname"),
-            "names": [n for n in (name, e.get("hostname")) if n],
+            "names": [n for n in (e.get("hostname"), *sorted(dhcp.get((m, ip), ()))) if n],
+            "ipam_name": documented,
             "device": e.get("device"), "interface": e.get("interface"),
             "vlan": e.get("vlan"), "source": s["source"],
             "last_seen": s["last_seen"]}))
     for m, theirs in others.items():
         e = eps.get(m)
-        name = recorded(m, bare_ip(e["ip"])) if e is not None else None
-        if name:
-            e["names"].append(name)
-            if e["hostname"] and canonical_name(e["hostname"]) in (
-                    theirs - {canonical_name(name)}):
-                e["hostname"] = name
+        if e is None:
+            continue
+        ip = bare_ip(e["ip"])
+        reported, e["ipam_name"] = recorded(m, ip)
+        if reported:
+            e["names"] += sorted(dhcp[(m, ip)])
+        name = reported or e["ipam_name"]
+        if name and e["hostname"] and canonical_name(e["hostname"]) in (
+                theirs - {canonical_name(name)}):
+            e["hostname"] = name
     return [r for _, r in sorted(keyed, key=lambda kr: kr[0])]
 
 
@@ -518,10 +540,12 @@ def _notes(out: dict) -> list[str]:
     live = [f for f in out["mac_table"] if not f["residue"]]
     if out["ipam"] and not (out["devices"] or out["endpoints"] or out["mac_table"]):
         if drawn:
-            hosts = sorted({*out["maps"]["topology"], *out["maps"]["routed"]})
-            notes.append("Only IPAM records it: no source has observed it on the "
-                         f"network. The maps draw {', '.join(hosts)}, the host "
-                         "that IPAM names for it.")
+            what = {"ip": "address", "mac": "MAC address", "name": "name"}[out["kind"]]
+            hosts = sorted({canonical_name(n) for n in (*out["maps"]["topology"],
+                                                        *out["maps"]["routed"])})
+            notes.append(f"Only IPAM records this {what}: no source has observed it "
+                         f"on the network. The maps draw {', '.join(hosts)}, the "
+                         "host that IPAM names for it.")
         else:
             notes.append("Only IPAM records it. IPAM names and fills in hosts but "
                          "never places one: no source has observed it on the network.")

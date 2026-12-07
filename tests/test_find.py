@@ -148,7 +148,8 @@ def test_an_address_only_ipam_records_names_the_host_the_maps_draw(nas_host, rep
     # Routed labels a host with a private MAC as its source spells it
     assert r["maps"] == {"topology": ["nas1"], "routed": [reported]}
     (note,) = r["notes"]
-    assert "no source has observed it" in note and "The maps draw nas1" in note
+    assert note.startswith("Only IPAM records this address: no source has observed it")
+    assert "The maps draw nas1, the host" in note
 
 
 def test_an_alias_of_a_host_no_source_observed_draws_nothing(model):
@@ -381,6 +382,46 @@ def test_a_controllers_alias_stays_on_the_endpoint_row(model):
         r = find.find(conn, settings, q)
         assert [(e["ip"], e["hostname"]) for e in r["endpoints"]] == [
             ("192.0.2.21", "Closet NAS"), ("192.0.2.222", "nas1-b")], q
+
+
+@pytest.mark.parametrize("row_ip", ["192.0.2.21", "192.0.2.222"])
+def test_every_name_of_an_address_finds_its_mac(model, row_ip):
+    # the lease's name is shown; IPAM's and another DHCP name still find it
+    from patchbay import db
+    conn, settings = model
+    _two_names(conn)
+    conn.execute("INSERT INTO ipam_addresses (ip, hostname, state) "
+                 "VALUES ('192.0.2.222', 'nas-paper.example.net', 'used')")
+    db.save_sightings(conn, source="unifi", kind="client",
+                      rows=[(NAS_MAC, "192.0.2.222", "ds-5e10")])
+    conn.execute("UPDATE endpoints SET ip = ? WHERE mac = ?", (row_ip, NAS_MAC))
+    for q in ("nas1-b", "nas-paper", "ds-5e10"):
+        r = find.find(conn, settings, q)
+        assert sorted((e["ip"], e["hostname"]) for e in r["endpoints"]) == NAS_NAMES, q
+        assert r["maps"]["topology"] == ["nas1"], q
+        assert not any("Only IPAM" in n for n in r["notes"]), q
+
+
+@pytest.mark.parametrize("nas_is_a_device", [True, False])
+def test_an_outdated_ipam_name_joins_no_two_hosts(model, nas_is_a_device):
+    # IPAM still calls the laptop's second address nas1
+    from patchbay import db
+    conn, settings = model
+    if not nas_is_a_device:
+        conn.execute("DELETE FROM devices WHERE name = 'nas1'")
+    laptop = "02:d3:00:00:0d:01"
+    db.upsert_endpoint(conn, mac=laptop, source="opnsense", ip="192.0.2.150",
+                       hostname="laptop")
+    db.save_sightings(conn, source="opnsense", kind="arp",
+                      rows=[(laptop, "192.0.2.150"), (laptop, "192.0.2.151")])
+    conn.execute("INSERT INTO ipam_addresses (ip, hostname, state) "
+                 "VALUES ('192.0.2.151', 'nas1', 'used')")
+    r = find.find(conn, settings, "nas1")
+    assert {e["mac"] for e in r["endpoints"]} == {NAS_MAC}
+    assert r["maps"] == {"topology": ["nas1"], "routed": ["nas1"]}
+    r = find.find(conn, settings, "laptop")
+    assert {e["mac"] for e in r["endpoints"]} == {laptop}
+    assert not r["links"]          # the NAS's cable
 
 
 def test_an_address_without_its_own_name_takes_the_endpoint_rows(model):
