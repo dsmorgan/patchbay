@@ -8,6 +8,7 @@ import html
 import json
 import logging
 import os
+import re
 import sqlite3
 import stat
 import sys
@@ -997,6 +998,80 @@ def test_a_wired_host_on_a_down_switch_is_not_up(mcp_client, demo_db):
           ("UPDATE endpoints SET last_seen = ? WHERE device LIKE 'unmanaged@edge1%'",
            (db.now(),)))
     assert hosts() == {"console": "unknown", "printer": "unknown", "nas1": "unknown"}
+
+
+def _set_port(demo_db, device, port, status, speed=None):
+    _seed(demo_db, ("UPDATE interfaces SET oper_status = ?, speed_bps = ? WHERE name = ? "
+                    "AND device_id = (SELECT id FROM devices WHERE name = ?)",
+                    (status, speed, port, device)))
+
+
+def _map(client):
+    """The graph as the Topology page embeds it."""
+    page = client.get("/topology").text
+    return json.loads(re.search(r"const graph = (\{.*?\});", page, re.S).group(1))
+
+
+def _drawn(client, a, b):
+    """The map's edge between two nodes."""
+    return next(e for e in _map(client)["links"]
+                if {e["source"], e["target"]} == {a, b})
+
+
+def test_links_say_when_a_cables_port_is_down(mcp_client, demo_db):
+    """#244: between two devices that are up, a down cable looked like one
+    whose speed is unknown."""
+    def edge(a, b, **args):
+        return next(e for e in _call(mcp_client, "links", args)["links"]
+                    if (e["a_device"], e["b_device"]) == (a, b))
+
+    up = edge("core1", "hyp1")
+    assert (up["a_port_status"], up["b_port_status"]) == ("up", "up")
+    assert _drawn(mcp_client, "core1", "hyp1")["down"] is False
+    # an end without a port, or with one patchbay doesn't know, has no status
+    assert {(e["b_interface"], e["b_port_status"]) for e in
+            _call(mcp_client, "links")["links"] if e["evidence"] in
+            ("wan", "tunnel", "virtualized")} == {("", None)}
+    for status in ("down", "lowerLayerDown"):
+        _set_port(demo_db, "core1", "1/0/1", status)
+        down = edge("core1", "hyp1")
+        assert (down["a_port_status"], down["b_port_status"]) == (status, "up")
+        assert (down["a_status"], down["b_status"]) == ("up", "up")
+        assert _drawn(mcp_client, "core1", "hyp1")["down"] is True
+    # either end's port counts
+    _set_port(demo_db, "core1", "1/0/1", "up", 10**10)
+    _set_port(demo_db, "hyp1", "vmnic0", "down")
+    down = edge("core1", "hyp1")
+    assert (down["a_port_status"], down["b_port_status"]) == ("up", "down")
+    assert _drawn(mcp_client, "core1", "hyp1")["down"] is True
+    _set_port(demo_db, "hyp1", "vmnic0", "up", 10**10)
+    # notPresent is no pulled cable, as the link-down rule reads it
+    _set_port(demo_db, "core1", "1/0/1", "notPresent")
+    assert edge("core1", "hyp1")["a_port_status"] == "notPresent"
+    assert _drawn(mcp_client, "core1", "hyp1")["down"] is False
+    # a down device's port keeps its last status, which says nothing about now
+    _set_port(demo_db, "core1", "1/0/1", "down")
+    _seed(demo_db, ("UPDATE devices SET status = 'down', last_seen = ? "
+                    "WHERE name = 'core1'", (db.now() - 3 * 86400,)))
+    old = edge("core1", "hyp1")
+    assert (old["a_status"], old["a_port_status"]) == ("down", "down")
+    assert old["a_seen_minutes"] >= 3 * 1440
+    assert _drawn(mcp_client, "core1", "hyp1")["down"] is False
+
+
+def test_links_give_a_wired_hosts_own_port_only_while_its_device_is_live(
+        mcp_client, demo_db):
+    """#244: a wired host's age is its MAC's, so it can't date a port status
+    that came from the host's own device record."""
+    def nas():
+        e = next(e for e in _call(mcp_client, "links", {"hosts": True})["links"]
+                 if (e["a_interface"], e["b_device"]) == ("e1/0/10", "nas1"))
+        return e["a_port_status"], e["b_port_status"]
+
+    assert nas() == ("up", "up")
+    _seed(demo_db, ("UPDATE devices SET last_seen = ? WHERE name = 'nas1'",
+                    (db.now() - 3 * 86400,)))
+    assert nas() == ("up", None)
 
 
 def test_links_slow_only_and_wired_hosts(mcp_client, demo_db):

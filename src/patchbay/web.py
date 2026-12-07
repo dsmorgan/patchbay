@@ -30,7 +30,7 @@ from fastapi.templating import Jinja2Templates
 from . import alert_view, alerting, db, expected_tunnels, known_cables, silences, transports
 from . import config_view, device_view, limits, routed, settings_store, settings_view, shortcuts
 from . import source_check, source_view, sources
-from .attention import (CATEGORIES, DEVICE_STALE_S, EVENT_WINDOW_S, STALE_MIN,
+from .attention import (CATEGORIES, DEVICE_STALE_S, EVENT_WINDOW_S, PORT_DOWN_STATES, STALE_MIN,
                         device_totals, drift_report,
                         gateway_state, human_age, human_speed, ip_sort_key, ipam_link,
                         source_ages, speed_tier)
@@ -949,7 +949,8 @@ def _busier(*readings: float | None) -> float | None:
 
 # what an edge carries for the MCP links tool but the map never reads:
 # topology_json leaves these out, so the page's graph stays as drawn
-EDGE_FACTS = ("evidence", "a_interface", "b_interface", "speed_bps")
+EDGE_FACTS = ("evidence", "a_interface", "b_interface", "a_port_status",
+              "b_port_status", "speed_bps")
 
 
 def build_topology_graph(conn: sqlite3.Connection, settings, *,
@@ -959,7 +960,8 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
     Shared by /topology, the snapshot generator, and the MCP `links` and
     `find` tools; the pages embed it through `topology_json`. Each edge
     also carries the EDGE_FACTS: who reported it (`evidence`), the raw
-    interface names behind its labels, and the port speed in bit/s.
+    interface names behind its labels, those ports' last reported status,
+    and the port speed in bit/s.
     peaks=False skips the 24 h peak read, the costliest query here, for a
     caller that needs only what is drawn (`find`, #208): every edge's peak
     is then None and `peak_ready` False."""
@@ -1062,8 +1064,8 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
         if not bps:
             # a cable whose speed we can't read — a declared link to a
             # powered-off host, say — is still a cable: draw it at the same
-            # floor as 1G and let the missing label say the link isn't
-            # currently up. A hairline would read as "slow", not "off".
+            # floor as 1G. A hairline would read as "slow", not "off"; the
+            # chip says down when a port reports it (the edge's `down`).
             return 4.2, "", ""
         label = human_speed(bps)
         cap = settings.capacities.get(a) or settings.capacities.get(b)
@@ -1288,7 +1290,11 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
     from .find import stale_judge
 
     placement_stale = stale_judge(conn, settings)
-    live_devs = {d["name"] for d in devs if device_view.device_liveness(d)["live"]}
+    # every device, not only the map's: a switch of unknown role can feed
+    # an unmanaged one, and a wired host can have ports of its own
+    live_devs = {d["name"] for d in conn.execute(
+        "SELECT name, status, last_seen FROM devices")
+        if device_view.device_liveness(d)["live"]}
     port_oper = {(r["dev"], r["iface"]): r["oper_status"] for r in conn.execute(
         "SELECT d.name AS dev, i.name AS iface, i.oper_status "
         "FROM interfaces i JOIN devices d ON d.id = i.device_id")}
@@ -1393,6 +1399,14 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
                               "b_device": owner, "b_interface": "",
                               "source": "oob"})
 
+    def port_status(key: tuple[str, str]) -> str | None:
+        """The port's last reported status, current only while its device
+        is live, which the device's node shows. A wired host's node goes by
+        its MAC instead, so its own port counts only while its device is
+        live."""
+        on = key[0] in on_map or key[0] in live_devs
+        return (port_oper.get(key) or None) if on else None
+
     node_vlanset = {n["name"]: set(n.get("vlans", [])) for n in nodes}
     edges = []
     for e in raw_edges:
@@ -1432,10 +1446,16 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
             "cls": e["source"].replace("-", "") + (f" {slowtier}" if slowtier else "")
                    + (" monitor" if mon else "") + (" host" if e.get("host") else ""),
             "sw": sw, "speed": slabel, "util": util, "putil": putil,
+            # a live device says its end is down, in the link-down rule's
+            # states; that rule skips a port shut on purpose, the map doesn't
+            "down": any(k[0] in live_devs
+                        and (port_oper.get(k) or "").lower() in PORT_DOWN_STATES
+                        for k in (a_key, b_key)),
             "vlans": evlans,
             "note": f"port mirror · {mon}" if mon else None,
             "evidence": e["source"], "a_interface": e["a_interface"],
-            "b_interface": e["b_interface"], "speed_bps": bps,
+            "b_interface": e["b_interface"], "a_port_status": port_status(a_key),
+            "b_port_status": port_status(b_key), "speed_bps": bps,
         })
     vlan_names = {r["vid"]: r["name"] for r in conn.execute("SELECT vid, name FROM vlans")}
     present_vlans = sorted({v for n in nodes for v in n.get("vlans", [])})
