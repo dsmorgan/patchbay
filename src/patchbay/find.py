@@ -109,7 +109,9 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
     a down or mirror port is no sighting),
     `links` (cables at a matched device), `ipam` (IPAM records), `maps`
     (the labels each map draws for it), and `notes` (why something isn't
-    drawn, where the model says)."""
+    drawn, where the model says). An internet provider or a VPN tunnel on
+    the topology is found by its name too, with only `maps` and a note that
+    says what it is."""
     kind, q = classify(query)
     out: dict = {"query": query, "kind": kind, "found": False, "devices": [],
                  "endpoints": [], "mac_table": [], "links": [], "ipam": [],
@@ -275,8 +277,14 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
     out["mac_table"] = _capped(fdb, out)
     out["devices"] = _capped(sorted(dev_hits.values(), key=lambda d: d["name"]), out)
 
-    out["found"] = any(out[k] for k in ("devices", "endpoints", "mac_table",
-                                        "links", "ipam"))
+    from . import routed
+    from .web import build_topology_graph
+
+    # names only: neither map's 24 h peak changes what it draws (#208)
+    nodes = build_topology_graph(conn, settings, peaks=False)["nodes"]
+    outside = _outside(nodes, query)
+    out["found"] = bool(outside) or any(
+        out[k] for k in ("devices", "endpoints", "mac_table", "links", "ipam"))
     if not out["found"]:
         return out
     labels = {n.lower() for n in names}
@@ -289,8 +297,17 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
         hosts = {host_of(r["hostname"]) for r in ipam_rows if r["hostname"]}
         labels |= {h.lower() for h in hosts}
         labels |= {n.lower() for r in every for n in r["names"] if host_of(n) in hosts}
-    out["maps"] = _drawn(conn, settings, labels)
+    graph = routed.build_routed_graph(conn, settings, peaks=False)
+    out["maps"] = _drawn(nodes, routed.drawn_names(graph), labels)
     out["notes"] = _notes(out)
+    on_routed = _routed_outside(graph)
+    for name, what in outside:
+        for view, drawn in (("topology", True), ("routed", (name, what) in on_routed)):
+            if drawn and name not in out["maps"][view]:
+                out["maps"][view].append(name)
+        out["notes"].append(
+            f"The topology map draws {what} named {name}, which is no device or "
+            "host. Call links for its connections and status.")
     return out
 
 
@@ -447,18 +464,50 @@ def stale_judge(conn: sqlite3.Connection, settings):
     return stale
 
 
-def _drawn(conn: sqlite3.Connection, settings, labels: set[str]) -> dict:
+def _drawn(nodes: list[dict], boxes: set[str], labels: set[str]) -> dict:
     """The labels each map draws for the subject: its topology node names
-    and its routed-view boxes, chips, guests, or clients."""
-    from . import routed
-    from .web import build_topology_graph
-
-    # names only: neither map's 24 h peak changes what it draws (#208)
-    topo = {n["name"] for n in build_topology_graph(conn, settings, peaks=False)["nodes"]}
-    routed_names = routed.drawn_names(
-        routed.build_routed_graph(conn, settings, peaks=False))
+    and its routed-view boxes, chips, guests, or clients. An internet
+    provider or a tunnel that shares a host's name isn't the host."""
+    topo = {n["name"] for n in nodes if n["role"] not in ("cloud", "tunnel")}
     return {"topology": sorted(n for n in topo if n.lower() in labels),
-            "routed": sorted(n for n in routed_names if n.lower() in labels)}
+            "routed": sorted(n for n in boxes if n.lower() in labels)}
+
+
+_PROVIDER = "an internet provider"
+_TUNNEL = "a VPN tunnel ({})"
+
+
+def _outside(nodes: list[dict], query: str) -> list[tuple[str, str]]:
+    """The topology's internet providers and VPN tunnels that the query
+    names (#246), each as (the map's label, what it is). `links` returns
+    these names, a tunnel's followed by its type in parentheses when two
+    ends share it, so both forms match."""
+    asked = query.strip().lower()
+    hits: dict[tuple[str, str], None] = {}
+    for n in nodes:
+        if n["role"] == "cloud":
+            hit, forms = (n["name"], _PROVIDER), [n["name"]]
+        elif n["role"] == "tunnel":
+            hit = (n["label"], _TUNNEL.format(n["sub"]))
+            forms = [n["label"], f"{n['label']} ({n['sub']})"]
+        else:
+            continue
+        if asked in (f.strip().lower() for f in forms):
+            hits[hit] = None
+    return list(hits)
+
+
+def _routed_outside(graph: dict) -> set[tuple[str, str]]:
+    """What the routed view draws beyond its routers, in `_outside`'s form:
+    the tunnels, and a cloud per router with a default route, which the page
+    names after the provider in the same place, or the first."""
+    routers = {rt["name"] for rt in graph["routers"]}
+    if not routers:
+        return set()
+    wan = graph["wan_names"]
+    return ({(t["name"], _TUNNEL.format(t["label"])) for t in graph["tunnels"]}
+            | {(n, _PROVIDER) for i, d in enumerate(graph["defaults"])
+               if d["device"] in routers for n in wan[i:i + 1] or wan[:1]})
 
 
 def _notes(out: dict) -> list[str]:
