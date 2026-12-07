@@ -410,7 +410,8 @@ def _address_rows(conn: sqlite3.Connection) -> list[dict]:
         holder, reported = held.get(ip, (None, None)) if ip else (None, None)
         return (reported, ipam.get(ip)) if holder == m else (None, None)
 
-    best = {k: s for k, s in best.items() if held[k[1]][0] == k[0]}
+    # .get here and below: a poll can commit between these reads
+    best = {k: s for k, s in best.items() if held.get(k[1], (None,))[0] == k[0]}
     keyed = [((cmac(r["mac"]), 0, (0, 0)), r) for r in rows]
     others: dict[str, set[str]] = {}    # MAC -> the names of its further addresses
     for (m, ip), s in best.items():
@@ -434,7 +435,7 @@ def _address_rows(conn: sqlite3.Connection) -> list[dict]:
         ip = bare_ip(e["ip"])
         reported, e["ipam_name"] = recorded(m, ip)
         if reported:
-            e["names"] += sorted(dhcp[(m, ip)])
+            e["names"] += sorted(dhcp.get((m, ip), ()))
         name = reported or e["ipam_name"]
         if name and e["hostname"] and canonical_name(e["hostname"]) in (
                 theirs - {canonical_name(name)}):
