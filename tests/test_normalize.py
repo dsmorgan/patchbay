@@ -1664,11 +1664,16 @@ def test_naming_a_switch_changes_its_name_and_nothing_else(conn, layout):
                 sorted(ghost(r[0]) for r in conn.execute("SELECT name FROM devices")))
 
     inferred = poll([], GHOST)
+    # an entry also drops the false second cable of a device on a managed switch
+    false = (("srv1", "eth0"), (GHOST, "?"), "fdb-uplink")
+    named = ([x for x in inferred[0] if layout != "managed switch" or x != false],
+             *inferred[1:])
+    assert (named != inferred) == (layout == "managed switch")
     # named, again, renamed, its name removed, named, deleted, added without one
     for entries, name in ((CLOSET, "closet"), (CLOSET, "closet"), (ATTIC, "attic"),
                           (NO_NAME, GHOST), (CLOSET, "closet"), ([], GHOST),
                           (NO_NAME, GHOST), ([], GHOST)):
-        assert poll(entries, name) == inferred
+        assert poll(entries, name) == (named if entries else inferred)
 
 
 def test_a_single_known_device_hangs_behind_a_declared_switch(conn):
@@ -1804,6 +1809,40 @@ def test_a_declared_switch_is_not_inferred_again_from_its_other_side(conn):
         assert _unmanaged(conn) == [("closet", "declared")]
         assert {mac: p[2:] for mac, p in _placed(conn).items()} == {
             **{mac: ("closet", "?") for mac in plain}, BARE: ("sw1", "p1")}
+
+
+def test_hosts_stay_on_a_second_unmanaged_switch_beside_a_known_device(conn):
+    """closet has nas1 and edge2 e24, and edge2 e1 has an unmanaged switch with
+    the plain hosts. sw1 p8 learns them all, and comes after edge2 in order."""
+    plain = [mac for mac, _ in PLAIN.values()]
+    for name, port, mac in (("sw1", "p8", "02:00:00:00:0c:08"),
+                            ("edge2", "e24", "02:00:00:00:0e:24")):
+        sid = dev(conn, name, "librenms", role="switch", status="up")
+        pdb.upsert_interface(conn, device_id=sid, name=port, mac=mac)
+    _host(conn, "nas1", KNOWN["nas1"])
+    _fdb(conn, "sw1", "p8", "02:00:00:00:0e:24", KNOWN["nas1"], *plain)
+    _fdb(conn, "edge2", "e24", "02:00:00:00:0c:08", KNOWN["nas1"])
+    _fdb(conn, "edge2", "e1", *plain)
+    for _ in range(2):
+        normalize(conn, declared_unmanaged=CLOSET)
+        assert {p[2] for p in _placed(conn).values()} == {"unmanaged@edge2:e1"}
+        assert _hung(conn) == [[("closet", "?"), ("edge2", "e24")],
+                               [("closet", "?"), ("nas1", "eth0")]]
+
+
+@pytest.mark.parametrize("other", ["closet", "attic"])
+def test_entries_at_both_ends_of_one_switch_draw_one_cable_each(conn, other):
+    for name, port, mac in (("sw1", "p8", "02:00:00:00:0c:08"),
+                            ("edge2", "e24", "02:00:00:00:0e:24")):
+        sid = dev(conn, name, "librenms", role="switch", status="up")
+        pdb.upsert_interface(conn, device_id=sid, name=port, mac=mac)
+    _fdb(conn, "sw1", "p8", "02:00:00:00:0e:24", BARE)
+    _fdb(conn, "edge2", "e24", "02:00:00:00:0c:08", BARE)
+    for _ in range(2):
+        normalize(conn, declared_unmanaged=[*CLOSET, (other, "edge2", "e24")])
+        assert sorted(links(conn)) == sorted([
+            ("closet", "?", "sw1", "p8", "fdb-inference"),
+            (other, "?", "edge2", "e24", "fdb-inference")])
 
 
 def test_a_cable_entry_to_a_declared_switch_is_drawn_once(conn):

@@ -1026,10 +1026,15 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
                     resolved = set()
             if named:
                 # a device behind the switch has no cable to the port as well,
-                # nor a second one to the switch if a stated link joins them
+                # nor one to the switch if a stated link joins them, its own
+                # port has an entry, or it's on a managed switch there
                 surplus += [(dev, iface, x) for x in seen_by]
-                surplus += [(ghost, "?", x) for x in seen_by
-                            if frozenset((ghost, x)) in stated]
+                surplus += [(ghost, "?", x) for x, xs in seen_by.items()
+                            if frozenset((ghost, x)) in stated
+                            or (x, facing(x, dev)) in declared_names
+                            or any(facing(y, dev) != "?" and _learned_behind(
+                                y, xs, dev_macs[dev], fdb_at, clients_of)
+                                for y in direct if y != x)]
                 # a managed switch can have one MAC for all its ports, so take
                 # the port from its own table: a wrong one would take an
                 # inferred switch there off the map
@@ -1061,7 +1066,7 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
                     db.upsert_link(conn, a_device=ghost, a_interface="?",
                                    b_device=owner_dev, b_interface=owner_if,
                                    source="fdb-uplink")
-                for mac in plain:
+                for mac in plain if not named else ():   # placed above
                     db.upsert_endpoint(conn, mac=mac, source="fdb", device=ghost,
                                        interface="?")
                 continue
@@ -1072,17 +1077,18 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
                                source="fdb-uplink")
             continue
         plain = [m for m in macs if canon_mac(m) not in self_macs]
+        if named:   # placed above
+            continue
         if len(plain) >= UNMANAGED_MAC_THRESHOLD:
-            if not named:
-                db.upsert_device(conn, name=ghost, source="inference",
-                                 role="unmanaged-switch", status="up",
-                                 model=f"~{len(plain)} MACs behind {dev} {iface}")
-                db.upsert_link(conn, a_device=dev, a_interface=iface,
-                               b_device=ghost, b_interface="?", source="fdb-inference")
-                inferred += 1
+            db.upsert_device(conn, name=ghost, source="inference",
+                             role="unmanaged-switch", status="up",
+                             model=f"~{len(plain)} MACs behind {dev} {iface}")
+            db.upsert_link(conn, a_device=dev, a_interface=iface,
+                           b_device=ghost, b_interface="?", source="fdb-inference")
+            inferred += 1
             for mac in plain:
                 db.upsert_endpoint(conn, mac=mac, source="fdb", device=ghost, interface="?")
-        elif not named:
+        else:
             for mac in plain:
                 if len(set(edge.get(mac, [])) - far_side) == 1:
                     db.upsert_endpoint(conn, mac=mac, source="fdb",
