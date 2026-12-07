@@ -116,6 +116,54 @@ def test_ipam_only_host_is_never_placed(model):
     assert any("Only IPAM" in n for n in r["notes"])
 
 
+@pytest.fixture()
+def nas_host(model):
+    """The NAS as a host that no source reports as a device, with an IPAM
+    record for its storage address under its other name (#241)."""
+    conn, settings = model
+    conn.execute("DELETE FROM devices WHERE name = 'nas1'")
+    conn.execute("INSERT INTO ipam_addresses (ip, hostname, state) "
+                 "VALUES ('203.0.113.21', 'storage-old.example.net', 'used')")
+    return conn, settings
+
+
+@pytest.mark.parametrize("query", ["nas1", "storage-old", "Storage-Old.example.net"])
+def test_an_alias_finds_a_host_that_is_no_device(nas_host, query):
+    conn, settings = nas_host
+    r = find.find(conn, settings, query)
+    assert r["found"] and not r["devices"]
+    assert [e["hostname"] for e in r["endpoints"]] == ["nas1"]
+    assert [f["interface"] for f in r["mac_table"]] == ["e1/0/10"]
+    assert "203.0.113.21" in [i["ip"] for i in r["ipam"]]
+    assert r["maps"] == {"topology": ["nas1"], "routed": ["nas1"]}
+    assert not any("Only IPAM" in n for n in r["notes"])
+
+
+@pytest.mark.parametrize("reported", ["nas1", "nas1.example.net"])
+def test_an_address_only_ipam_records_names_the_host_the_maps_draw(nas_host, reported):
+    conn, settings = nas_host
+    conn.execute("UPDATE endpoints SET hostname = ? WHERE mac = ?", (reported, NAS_MAC))
+    r = find.find(conn, settings, "203.0.113.21")
+    assert r["found"] and not (r["devices"] or r["endpoints"] or r["mac_table"])
+    # Routed labels a host with a private MAC as its source spells it
+    assert r["maps"] == {"topology": ["nas1"], "routed": [reported]}
+    (note,) = r["notes"]
+    assert "no source has observed it" in note and "The maps draw nas1" in note
+
+
+def test_an_alias_of_a_host_no_source_observed_draws_nothing(model):
+    conn, settings = model
+    conn.execute("INSERT INTO aliases (alias, canonical, seeded) "
+                 "VALUES ('paper-b', 'paper-only', 1)")
+    conn.execute("INSERT INTO ipam_addresses (ip, hostname, state) "
+                 "VALUES ('198.51.100.200', 'paper-b', 'used')")
+    for q in ("paper-b", "paper-only", "198.51.100.200"):
+        r = find.find(conn, settings, q)
+        assert [i["ip"] for i in r["ipam"]] == ["198.51.100.200"], q
+        assert r["maps"] == {"topology": [], "routed": []}
+        assert any("never places one" in n for n in r["notes"])
+
+
 @pytest.mark.parametrize("query", ["no-such-host", "198.51.100.254",
                                    "02:d3:ff:ff:ff:ff", ""])
 def test_not_found(model, query):

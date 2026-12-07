@@ -155,9 +155,9 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
     else:
         names.add(q)
         target = alias_map.get(query.strip().lower()) or alias_map.get(q)
-        if q in devices:
-            hit_device(q, "name")
-        if target in devices:
+        hit_device(q, "name")
+        if target:
+            # a host no source reports as a device has other names too (#241)
             hit_device(target, "alias")
             names.add(target)
 
@@ -283,6 +283,12 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
     labels |= {n.lower() for r in ep_rows for n in r["names"]}
     labels |= {r["hostname"].lower() for r in ipam_rows if r["hostname"]}
     labels |= {i.lower() for i in ips}
+    if not (dev_hits or ep_rows or fdb):
+        # only IPAM records it: the maps may still draw the host IPAM gives
+        # it to (#241), under that name or as a source spells it
+        hosts = {host_of(r["hostname"]) for r in ipam_rows if r["hostname"]}
+        labels |= {h.lower() for h in hosts}
+        labels |= {n.lower() for r in every for n in r["names"] if host_of(n) in hosts}
     out["maps"] = _drawn(conn, settings, labels)
     out["notes"] = _notes(out)
     return out
@@ -462,8 +468,14 @@ def _notes(out: dict) -> list[str]:
     drawn = out["maps"]["topology"] or out["maps"]["routed"]
     live = [f for f in out["mac_table"] if not f["residue"]]
     if out["ipam"] and not (out["devices"] or out["endpoints"] or out["mac_table"]):
-        notes.append("Only IPAM records it. IPAM names and fills in hosts but "
-                     "never places one: no source has observed it on the network.")
+        if drawn:
+            hosts = sorted({*out["maps"]["topology"], *out["maps"]["routed"]})
+            notes.append("Only IPAM records it: no source has observed it on the "
+                         f"network. The maps draw {', '.join(hosts)}, the host "
+                         "that IPAM names for it.")
+        else:
+            notes.append("Only IPAM records it. IPAM names and fills in hosts but "
+                         "never places one: no source has observed it on the network.")
     if any(e["stale"] for e in out["endpoints"]):
         notes.append("Endpoints with stale set may be placed where the MAC "
                      "no longer is: the last poll didn't see them again, or the "
