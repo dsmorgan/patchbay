@@ -89,7 +89,8 @@ class VsphereCollector:
         from pyVmomi import vim
 
         ctx = limits.bound_tls(tls_context(settings.verify_for(NAME)), ANSWER_MAX,
-                               limits.Clock(limits.ANSWER_S, limits.POLL_S))
+                               limits.Clock(limits.ANSWER_S, limits.POLL_S,
+                                            limits.POLL_TOTAL))
 
         # for connecting, where `ctx` has no say yet: pyVmomi looks up the API
         # version with no timeout, and a wedged vCenter would hang the poll

@@ -360,6 +360,7 @@ app.router.add_route(auth.MCP_PATH, mcp_server.http_endpoint,
 # Pages that wait for a source while they load have threads of their own. All
 # other requests, /healthz and the sign-in check included, share 40: a slow
 # source would otherwise take them all. More pages than this wait their turn.
+# The MCP tools aren't among them: they need a token, and run on the 40.
 _source_threads = ThreadPoolExecutor(10, thread_name_prefix="patchbay-source")
 
 

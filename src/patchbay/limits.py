@@ -30,6 +30,7 @@ import httpx
 ANSWER_S = 60.0             # one answer, during a poll
 POLL_S = 600.0              # all of one source's answers, during a poll
 POLL_MAX = 50_000_000       # bytes, uncompressed: a large MAC table is a few million
+POLL_TOTAL = 100_000_000    # all of one source's answers: a collector keeps them until it writes
 PAGE_MAX = 10_000_000
 
 
@@ -50,9 +51,12 @@ def _too_large(most: int) -> TooLarge:
 
 
 class Clock:
-    """When the current answer, and everything from this source, must be done."""
+    """When the current answer, and everything from this source, must be done,
+    and how much the source may send in all."""
 
-    def __init__(self, answer_s: float | None, total_s: float | None) -> None:
+    def __init__(self, answer_s: float | None, total_s: float | None,
+                 total: int | None = None) -> None:
+        self.total, self.got = total, 0
         self.answer_s, self.total_s = answer_s, total_s
         self.end = float("inf") if total_s is None else time.monotonic() + total_s
         self.why = ""
@@ -60,6 +64,7 @@ class Clock:
 
     def start(self, answer_s: float | None = None) -> float:
         """A request is about to go out. Returns the seconds it has."""
+        self.count(0)
         now, most = time.monotonic(), answer_s or self.answer_s or float("inf")
         if now + most < self.end:
             self.until, self.why = now + most, f"no complete answer within {most:g} seconds"
@@ -74,6 +79,12 @@ class Clock:
         if left <= 0:
             raise TooSlow(self.why)
         return left
+
+    def count(self, size: int) -> None:
+        """The source sent this much more, uncompressed. TooLarge if it's too much."""
+        self.got += size
+        if self.total is not None and self.got > self.total:
+            raise TooLarge(f"sent more than {self.total / 1e6:g} MB in all")
 
 
 # --- httpx ----------------------------------------------------------------------
@@ -173,6 +184,7 @@ class _Body(httpx.SyncByteStream):
             left -= len(chunk)
             if left < 0:
                 raise _too_large(most)
+            self.watch.clock.count(len(chunk))
             if not ended:
                 yield chunk
         # without a length, a connection that was shut down looks like the end
@@ -195,8 +207,10 @@ def _client(settings: Any, name: str, timeout: float | httpx.Timeout, clock: Clo
 
 
 def poll_client(settings: Any, name: str, timeout: float) -> httpx.Client:
-    """For the poll of source `name`. `timeout` is for each step."""
-    return _client(settings, name, timeout, Clock(ANSWER_S, POLL_S), POLL_MAX)
+    """For the poll of source `name`. `timeout` is for each step. Use it in one
+    thread: it watches one request at a time."""
+    return _client(settings, name, timeout, Clock(ANSWER_S, POLL_S, POLL_TOTAL),
+                   POLL_MAX)
 
 
 def page_client(settings: Any, name: str, timeout: float | httpx.Timeout,
@@ -223,7 +237,7 @@ class _Headers(io.BufferedReader):
 def bound_tls(context: ssl.SSLContext, most: int, clock: Clock | None = None,
               step_s: float = 30.0) -> ssl.SSLContext:
     """`context`, whose connections read at most `most` for each answer, within
-    the time on `clock`, and refuse a compressed one: pyVmomi has no limits,
+    the limits on `clock`, and refuse a compressed one: pyVmomi has no limits,
     and would expand it."""
     class Socket(ssl.SSLSocket):
         size = 0
@@ -244,9 +258,12 @@ def bound_tls(context: ssl.SSLContext, most: int, clock: Clock | None = None,
                 if clock is not None and clock.until - time.monotonic() < 0.1:
                     raise TooSlow(clock.why) from None
                 raise
-            self.size += got if isinstance(got, int) else len(got)
+            size = got if isinstance(got, int) else len(got)
+            self.size += size
             if self.size > most:
                 raise _too_large(most)
+            if clock is not None:
+                clock.count(size)
             return got
 
         def makefile(self, *args: Any, **kwargs: Any) -> Any:
