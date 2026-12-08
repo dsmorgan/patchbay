@@ -3192,6 +3192,89 @@ def test_oxidized_port_vlans_delete_scoped_to_source(conn, clean_env, monkeypatc
     assert ("ethernet1/1/1", 22, "oxidized") in rows
 
 
+def _ox_poll(conn, clean_env, monkeypatch, *nodes, aliases=None):
+    """One Oxidized poll, with the merge. Each node is (name, model, config);
+    a config of None is a failed backup."""
+    from patchbay.collectors.oxidized import OxidizedCollector
+    from patchbay.normalize import normalize
+
+    class Client(_OxClient):
+        def get(self, url, **kw):
+            self.nodes = [{"name": n, "full_name": n, "model": model,
+                           "last": {"status": "success" if text is not None else "no_connection"}}
+                          for n, model, text in nodes]
+            self.config = {n: text for n, _, text in nodes}.get(url.rsplit("/", 1)[-1])
+            return super().get(url, **kw)
+    monkeypatch.setattr(httpx, "Client", Client)
+    OxidizedCollector().collect(_ox_settings(clean_env), conn)
+    normalize(conn, aliases)
+
+
+def _ox_netgear(*ports, extra=""):
+    """A config with an access port per (port, VLAN)."""
+    return "vlan database\nvlan 13,24,30\nexit\n" + extra + "".join(
+        f"interface {p}\nswitchport mode access\nswitchport access vlan {v}\nexit\n"
+        for p, v in ports)
+
+
+def _port_vlans(conn):
+    return sorted(tuple(r) for r in conn.execute(
+        "SELECT device, interface, vid FROM port_vlans"))
+
+
+@pytest.mark.parametrize("name, aliases", [
+    ("switch-a", {"switch-a": "sw1"}), ("198.51.100.7", {"198.51.100.7": "sw1"}),
+    # an alias of an alias
+    ("switch-a", {"switch-a": "switch-b", "switch-b": "sw1"}),
+    ("SW1.example.net", {}),
+], ids=["name", "address", "chain", "no alias"])
+def test_oxidized_replaces_the_rows_of_a_switch_known_by_an_alias(
+        conn, clean_env, monkeypatch, name, aliases):
+    """#284: normalize had moved them to the device's own name, so the port
+    showed its old VLAN next to the new one."""
+    pdb.upsert_device(conn, name="sw1", source="librenms", role="switch", status="up")
+    span = "monitor session 1 destination interface 1/0/9\n"
+    poll = lambda text: _ox_poll(conn, clean_env, monkeypatch, (name, "netgear", text),
+                                 aliases=aliases)
+    roles = lambda: [tuple(r) for r in conn.execute("SELECT device, interface FROM port_roles")]
+    poll(_ox_netgear(("1/0/5", 13), ("1/0/6", 30), extra=span))
+    assert _port_vlans(conn) == [("sw1", "1/0/5", 13), ("sw1", "1/0/6", 30)]
+    assert roles() == [("sw1", "1/0/9")]
+    poll(_ox_netgear(("1/0/5", 24)))
+    assert _port_vlans(conn) == [("sw1", "1/0/5", 24)]
+    assert roles() == []
+    assert [tuple(r) for r in conn.execute("SELECT device, vid FROM device_vlans")] == [
+        ("sw1", 24)]
+    poll("nothing that parses\n")               # no news: the last good rows stay
+    poll(None)
+    assert _port_vlans(conn) == [("sw1", "1/0/5", 24)]
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_oxidized_two_nodes_of_one_device_keep_each_others_rows(
+        conn, clean_env, monkeypatch, order):
+    pdb.upsert_device(conn, name="sw1", source="librenms", role="switch", status="up")
+    for vid in (13, 24):
+        nodes = [("sw1", "netgear", _ox_netgear(("1/0/5", vid))),
+                 ("sw1.example.net", "netgear", _ox_netgear(("2/0/5", vid))),
+                 ("switch-b", "netgear", _ox_netgear(("3/0/5", vid)))]
+        _ox_poll(conn, clean_env, monkeypatch, *nodes[::order], aliases={"switch-b": "sw1"})
+        assert _port_vlans(conn) == [("sw1", f"{n}/0/5", vid) for n in (1, 2, 3)]
+
+
+def test_oxidized_fastiron_default_vlan_of_a_switch_known_by_an_alias(
+        conn, clean_env, monkeypatch):
+    """#284: the ports come from the device's own row."""
+    sw = pdb.upsert_device(conn, name="sw1", source="librenms", role="switch", status="up")
+    for n in (1, 2):
+        pdb.upsert_interface(conn, device_id=sw, name=f"ethernet1/1/{n}")
+    text = "vlan 1 name DEFAULT-VLAN by port\nvlan 22 name lab\n untagged ethe 1/1/1\n"
+    for _ in range(2):      # the first poll writes the alias
+        _ox_poll(conn, clean_env, monkeypatch, ("switch-a", "ironware", text),
+                 aliases={"switch-a": "sw1"})
+    assert _port_vlans(conn) == [("sw1", "ethernet1/1/1", 22), ("sw1", "ethernet1/1/2", 1)]
+
+
 def test_oxidized_ip_named_nodes_stay_apart(conn, clean_env, monkeypatch):
     """#98: two nodes named by address both became device "192", and the
     second parse wiped the first's rows. Each keeps its whole address, the

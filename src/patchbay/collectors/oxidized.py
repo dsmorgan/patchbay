@@ -15,7 +15,7 @@ import sqlite3
 from ..config import Settings
 from .. import db, limits
 from . import register
-from ..normalize import canonical_name, retire_source_names
+from ..normalize import canonical_name, retire_source_names, stored_name_resolver
 from ..ports import port_kind
 
 NAME = "oxidized"
@@ -336,6 +336,8 @@ class OxidizedCollector:
             n = node.get("name") or node.get("full_name") or ""
             renames.setdefault(n.split(".")[0].lower(), set()).add(canonical_name(n))
         retire_source_names(conn, NAME, renames)
+        resolve = stored_name_resolver(conn)
+        found = []
         for node in nodes:
             model = (node.get("model") or "").lower()
             parser = PARSERS.get(model)
@@ -359,29 +361,36 @@ class OxidizedCollector:
                 # FastIron: ports untagged in no VLAN sit in the default VLAN
                 untagged_elsewhere = {i for i, v, t in rows if not t and v != 1}
                 physical = [x[0] for x in conn.execute(
-                    "SELECT i.name FROM interfaces i JOIN devices d ON d.id = i.device_id "
-                    "WHERE d.name = ?", (dev,)) if port_kind(x[0]) == "physical"]
+                    "SELECT DISTINCT i.name FROM interfaces i "
+                    "JOIN devices d ON d.id = i.device_id WHERE d.name IN (?, ?)",
+                    (dev, resolve(dev))) if port_kind(x[0]) == "physical"]
                 rows += [(p, 1, False) for p in physical
                          if p not in untagged_elsewhere
                          and not any(r0 == p and v0 == 1 for r0, v0, _ in rows)]
-            # source-scoped like the port_roles delete below: a device-only
-            # delete could remove rows another writer owns if parsers and
-            # firewall/vsphere sources ever overlap on a device name
+            found.append((dev, names, rows, roles))
+        # what the last poll left is under the name that normalize moved it
+        # to, if `dev` is an alias (#284). Every delete comes before the first
+        # write: two nodes can be one device.
+        for dev in {n for d, *_ in found for n in (d, resolve(d))}:
+            # source-scoped: a device-only delete could remove rows another
+            # writer owns if parsers and firewall/vsphere sources ever
+            # overlap on a device name
             conn.execute("DELETE FROM port_vlans WHERE device = ? AND source = ?",
                          (dev, NAME))
             conn.execute("DELETE FROM port_roles WHERE device = ? AND source = ?",
                          (dev, NAME))
-            for iface, role, detail in roles:
-                conn.execute(
-                    "INSERT OR REPLACE INTO port_roles "
-                    "(device, interface, role, detail, source) VALUES (?, ?, ?, ?, ?)",
-                    (dev, iface, role, detail, NAME))
             # config evidence replaces prior trunk *assumptions* and prior
             # config rows (a VLAN deleted from the config must leave the
             # device), but never a live Q-BRIDGE report, for this device
             conn.execute("DELETE FROM device_vlans WHERE device = ? "
                          "AND source IN ('trunk', 'config')",
                          (dev,))
+        for dev, names, rows, roles in found:
+            for iface, role, detail in roles:
+                conn.execute(
+                    "INSERT OR REPLACE INTO port_roles "
+                    "(device, interface, role, detail, source) VALUES (?, ?, ?, ?, ?)",
+                    (dev, iface, role, detail, NAME))
             for iface, vid, tag in rows:
                 conn.execute(
                     "INSERT OR REPLACE INTO port_vlans (device, interface, vid, tagged, source) "
