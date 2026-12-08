@@ -251,7 +251,8 @@ map positions); the MCP tools and `/healthz` open the database read-only.
   resolves to no hostname or address anywhere is counted, never drawn: it is
   usually a bond member or kernel port of a host already on the map.
   LibreNMS keeps an entry for days after the switch dropped it: the collector
-  skips one that a newer entry for the same MAC contradicts (`_current_fdb`).
+  skips those in a VLAN the MAC has left (`_current_fdb`). A newer entry on
+  another switch in the same VLAN contradicts nothing: it can be the uplink.
 - **Some ports lie by design.** A mirror/SPAN destination (`port_roles.role =
   'monitor-dst'`, parsed from the running-config) transmits copies of other
   ports' traffic: its MAC table describes the rest of the fabric, so it's

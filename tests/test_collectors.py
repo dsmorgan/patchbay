@@ -2986,7 +2986,8 @@ def _lnms_fdb_rows(conn, clean_env, monkeypatch, entries):
     routes = _lnms_three_switches(
         (200, {"status": "ok", "ports": [_lnms_port(21, "1/0/1")]}))
     routes["resources/vlans"] = (200, {"status": "ok", "vlans": [
-        {"device_id": 1, "vlan_id": 6, "vlan_vlan": 24}]})
+        {"device_id": 1, "vlan_id": 6, "vlan_vlan": 24},
+        {"device_id": 2, "vlan_id": 8, "vlan_vlan": 24}]})
     routes["resources/fdb"] = (200, {"status": "ok", "ports_fdb": entries})
     _lnms_collect(conn, clean_env, monkeypatch, routes)
     return sorted((r["device"], r["mac"][-2:], r["vlan"]) for r in conn.execute(
@@ -3005,31 +3006,55 @@ def test_librenms_fdb_reads_the_vlan_number(conn, clean_env, monkeypatch):
     assert _lnms_fdb_rows(conn, clean_env, monkeypatch, [
         _fdb_entry(1, 1, vlan=6), _fdb_entry(1, 2, vlan="73"),
         _fdb_entry(1, 3, vlan=None), _fdb_entry(1, 4, vlan="x"),
-        _fdb_entry(1, 5, vlan_id=6),
+        _fdb_entry(1, 5, vlan_id=6), _fdb_entry(1, 6, vlan=10**30),
     ]) == [("sw1", "01", 6), ("sw1", "02", 73), ("sw1", "03", 0),
-           ("sw1", "04", 0), ("sw1", "05", 24)]
+           ("sw1", "04", 0), ("sw1", "05", 24), ("sw1", "06", 0)]
 
 
-OLD, DAY, NOW = ("2026-01-01T00:00:00.000000Z", "2026-01-02T00:00:00.000000Z",
-                 "2026-01-03T00:00:00.000000Z")
+OLD, DAY, LATE, NOW = (f"2026-01-{t}.000000Z" for t in (
+    "01T00:00:00", "02T00:00:00", "02T00:00:01", "03T00:00:00"))
 
 
 @pytest.mark.parametrize("entries, kept", [
-    # moved to another VLAN on the same switch
-    ([_fdb_entry(1, 1, OLD, vlan=20), _fdb_entry(1, 1, NOW, vlan=30)],
+    ([_fdb_entry(1, 1, OLD, vlan=20), _fdb_entry(1, 1, LATE, vlan=30)],
      [("sw1", "01", 30)]),
-    # moved to another switch; sw1 has been read since
-    ([_fdb_entry(1, 1, OLD), _fdb_entry(1, 9, NOW), _fdb_entry(2, 1, NOW)],
-     [("sw1", "09", 0), ("sw2", "01", 0)]),
+    # the answer has no order
+    ([_fdb_entry(1, 1, LATE, vlan=30), _fdb_entry(1, 1, OLD, vlan=20)],
+     [("sw1", "01", 30)]),
+    # the new VLAN doesn't reach sw1, which has been read since
+    ([_fdb_entry(1, 1, OLD, vlan=20), _fdb_entry(1, 9, LATE, vlan=20),
+      _fdb_entry(2, 1, NOW, vlan=30)],
+     [("sw1", "09", 20), ("sw2", "01", 30)]),
+    # LibreNMS's own ids differ per switch: compare the numbers
+    ([_fdb_entry(1, 1, OLD, vlan_id=6), _fdb_entry(1, 9, NOW, vlan_id=6),
+      _fdb_entry(2, 1, NOW, vlan_id=8)],
+     [("sw1", "01", 24), ("sw1", "09", 24), ("sw2", "01", 24)]),
     # quiet: seen nowhere else since
-    ([_fdb_entry(1, 1, OLD), _fdb_entry(1, 9, NOW)],
-     [("sw1", "01", 0), ("sw1", "09", 0)]),
-    # sw1 hasn't been read since, so its table says nothing new
-    ([_fdb_entry(1, 1, OLD), _fdb_entry(2, 1, NOW)],
-     [("sw1", "01", 0), ("sw2", "01", 0)]),
-    # exactly the grace time isn't over it
-    ([_fdb_entry(1, 1, OLD, vlan=20), _fdb_entry(1, 1, DAY, vlan=30)],
-     [("sw1", "01", 20), ("sw1", "01", 30)]),
+    ([_fdb_entry(1, 1, OLD, vlan=20), _fdb_entry(1, 9, NOW, vlan=20)],
+     [("sw1", "01", 20), ("sw1", "09", 20)]),
+    # an uplink saw it in the same VLAN: it's still behind sw1
+    ([_fdb_entry(1, 1, OLD, vlan=20), _fdb_entry(1, 9, NOW, vlan=20),
+      _fdb_entry(2, 1, NOW, vlan=20), _fdb_entry(2, 1, NOW, vlan=30)],
+     [("sw1", "01", 20), ("sw1", "09", 20), ("sw2", "01", 20), ("sw2", "01", 30)]),
+    ([_fdb_entry(2, 1, NOW, vlan=20), _fdb_entry(2, 1, NOW, vlan=30),
+      _fdb_entry(1, 9, NOW, vlan=20), _fdb_entry(1, 1, OLD, vlan=20)],
+     [("sw1", "01", 20), ("sw1", "09", 20), ("sw2", "01", 20), ("sw2", "01", 30)]),
+    # sw1 hasn't been read for more than the grace time since
+    ([_fdb_entry(1, 1, OLD, vlan=20), _fdb_entry(1, 9, DAY, vlan=20),
+      _fdb_entry(2, 1, NOW, vlan=30)],
+     [("sw1", "01", 20), ("sw1", "09", 20), ("sw2", "01", 30)]),
+    # sw1 has, but the MAC's newer sighting is within the grace time
+    ([_fdb_entry(1, 1, OLD, vlan=20), _fdb_entry(1, 9, NOW, vlan=20),
+      _fdb_entry(2, 1, DAY, vlan=30)],
+     [("sw1", "01", 20), ("sw1", "09", 20), ("sw2", "01", 30)]),
+    # an entry without a VLAN is neither old nor proof
+    ([_fdb_entry(1, 1, OLD, vlan=None), _fdb_entry(1, 1, NOW, vlan=30)],
+     [("sw1", "01", 0), ("sw1", "01", 30)]),
+    ([_fdb_entry(1, 1, OLD, vlan=20), _fdb_entry(1, 1, NOW, vlan=None)],
+     [("sw1", "01", 0), ("sw1", "01", 20)]),
+    # nor is one on a port that LibreNMS couldn't name proof
+    ([_fdb_entry(1, 1, OLD, vlan=20), _fdb_entry(1, 1, NOW, vlan=30, port_id=0)],
+     [("sw1", "01", 20)]),
     # an entry without a readable time stays, and proves nothing
     ([_fdb_entry(1, 1, vlan=20), _fdb_entry(1, 1, "x", vlan=21),
       _fdb_entry(1, 1, 5, vlan=22), _fdb_entry(1, 1, NOW, vlan=30)],
@@ -3038,8 +3063,15 @@ OLD, DAY, NOW = ("2026-01-01T00:00:00.000000Z", "2026-01-02T00:00:00.000000Z",
     ([_fdb_entry(1, 1, "2026-01-01 00:00:00", vlan=20),
       _fdb_entry(1, 1, "2026-01-03 00:00:00", vlan=30)],
      [("sw1", "01", 30)]),
-], ids=["vlan", "switch", "quiet", "unread-switch", "grace", "no-time", "no-zone"])
-def test_librenms_fdb_skips_what_a_moved_host_left(
+    # a value of the wrong type doesn't fail the poll
+    ([_fdb_entry(1, 1, NOW, vlan=20, device_id=[1]),
+      _fdb_entry(1, 2, NOW, vlan=20, mac_address=["x"])],
+     [("sw1", "01", 20)]),
+], ids=["same-switch", "order", "other-switch", "vlan-ids", "quiet", "uplink",
+        "uplink-order",
+        "unread-switch", "grace", "old-no-vlan", "new-no-vlan", "no-port",
+        "no-time", "no-zone", "wrong-type"])
+def test_librenms_fdb_skips_the_vlan_a_host_left(
         conn, clean_env, monkeypatch, entries, kept):
     """LibreNMS keeps MAC-table entries for days after the switch dropped
     them (#276)."""
