@@ -26,6 +26,10 @@ from .normalize import (ENDPOINT_TTL, Aliases, canon_mac, canonical_name,
 # Each list in a result stops at this many entries; `truncated` says so.
 FIND_LIMIT = 50
 
+# Why a MAC-table entry is no sighting, beside residue_ports' reasons: its
+# switch is down or stale, by the rule the routed view follows (#280)
+SWITCH_GONE = "switch_gone"
+
 # The MAC spellings people paste: colons or hyphens between six octets
 # (02:00:5e:10:00:01, 02-00-5E-10-00-01), with leading zeros dropped as
 # macOS `arp -a` prints them (2:0:5e:10:0:1), Cisco dotted (0200.5e10.0001),
@@ -111,7 +115,8 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
     `mac_table` (every switch port that learned one, with the device at
     the far end when the port carries a cable, which makes it a transit
     port rather than the host's own, and `residue` naming why an entry on
-    a down or mirror port is no sighting),
+    a down or mirror port, or from a switch that is down or stale, is no
+    sighting),
     `links` (cables at a matched device), `ipam` (IPAM records), `maps`
     (the labels each map draws for it), and `notes` (why something isn't
     drawn, where the model says, and what rests on IPAM alone).
@@ -172,6 +177,12 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
         if not with_domain or aliases.as_written(query) in (None, q):
             names.add(q)
             hit_device(q, "name")
+            # an unmanaged switch keeps the capitals of its name, or of its
+            # port's (#280)
+            for name, d in devices.items():
+                if d["role"] == "unmanaged-switch" and name.lower() in (
+                        query.strip().lower(), q):
+                    hit_device(name, "name")
         if target:
             # a host no source reports as a device has other names too (#241)
             hit_device(target, "alias")
@@ -323,9 +334,11 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
     for r in link_rows:
         toward.setdefault((r["a_device"], r["a_interface"]), r["b_device"])
         toward.setdefault((r["b_device"], r["b_interface"]), r["a_device"])
-    # entries on a down or mirror port: the normalizer ignores them, and
-    # each row says so rather than reading as a live sighting
+    # entries on a down or mirror port, which the normalizer ignores, and
+    # those of a switch that is down or stale, which the routed view ignores
+    # too: each row says so rather than reading as a live sighting
     residue = residue_ports(conn)
+    here = {name for name, d in devices.items() if not device_gone(d)}
     fdb = []
     if macs:
         marks = ",".join("?" * len(macs))
@@ -340,7 +353,9 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
                         # the subject's own cable is its port, not transit
                         "toward": (None if far in names
                                    or (far, canon_mac(r["mac"])) in own else far),
-                        "residue": residue.get((r["device"], r["interface"]))})
+                        "residue": residue.get(
+                            (r["device"], r["interface"]),
+                            None if r["device"] in here else SWITCH_GONE)})
     # the switch a MAC is placed on now learns it only on other ports: the
     # placement is outdated even when another source (ARP, DHCP) keeps its
     # last_seen fresh. The normalizer withdraws such a placement by the same
@@ -664,6 +679,8 @@ def _listed(macs: dict[str, set[str]]) -> str:
 def _notes(out: dict) -> list[str]:
     """Why the maps leave something out, where the model says. Each note
     restates a placement rule; none guesses."""
+    from .attention import DEVICE_STALE_S
+
     notes = []
     drawn = out["maps"]["topology"] or out["maps"]["routed"]
     live = [f for f in out["mac_table"] if not f["residue"]]
@@ -683,13 +700,17 @@ def _notes(out: dict) -> list[str]:
                      "no longer is: the last poll didn't see them again, or the "
                      "switch now learns the MAC only on other ports. patchbay "
                      f"keeps a placement up to {ENDPOINT_TTL // 86400} days after "
-                     "its last_seen. mac_table lists where switches learn the MAC now.")
+                     "its last_seen. The mac_table rows without residue show "
+                     "where switches learn the MAC now.")
     if len(live) < len(out["mac_table"]):
-        notes.append("MAC-table rows with residue set are no sighting, and the "
-                     "normalizer ignores them. port_down: the port is down, so "
+        notes.append("MAC-table rows with residue set are no sighting. "
+                     "port_down: the port is down, so "
                      "the entry is left over from before and ages out on the "
                      "switch. mirror_port: the port is a mirror (SPAN) "
-                     "destination, which carries copies of other ports' traffic.")
+                     "destination, which carries copies of other ports' traffic. "
+                     "switch_gone: the switch is down, or no source has refreshed "
+                     f"it for {DEVICE_STALE_S // 3600} hours, so the entry is left "
+                     "over from before.")
     if not drawn and live and not any(
             e["hostname"] or e["ip"] for e in out["endpoints"]) and not (
             out["devices"] or out["ipam"]):
@@ -697,7 +718,9 @@ def _notes(out: dict) -> list[str]:
                      "hostname or address, so the maps count it without "
                      "drawing it (often a bond member or kernel port of a "
                      "host already on the map).")
-    if live and all(f["toward"] for f in live):
+    # a switch that is gone may still have the MAC on a port of its own
+    if live and all(f["toward"] for f in out["mac_table"]
+                    if f["residue"] in (None, SWITCH_GONE)):
         behind = sorted({f["toward"] for f in live})
         notes.append("Every switch port that learned the MAC carries a cable "
                      f"to another device ({', '.join(behind)}), so it sits "

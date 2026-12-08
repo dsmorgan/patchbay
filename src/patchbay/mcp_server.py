@@ -215,11 +215,12 @@ class MacTableHit(BaseModel):
     toward: str | None = Field(
         description="The device at the far end when this port carries a cable: "
                     "a transit port, not the host's own")
-    residue: Literal["port_down", "mirror_port"] | None = Field(
-        description="Set when the entry is no sighting and the normalizer "
-                    "ignores it: port_down (the port is down; the entry is left "
-                    "over) or mirror_port (a SPAN destination sees other ports' "
-                    "traffic). Null for a live entry")
+    residue: Literal["port_down", "mirror_port", "switch_gone"] | None = Field(
+        description="Set when the entry is no sighting: port_down (the port is "
+                    "down; the entry is left over), mirror_port (a SPAN "
+                    "destination sees other ports' traffic), or switch_gone (the "
+                    "switch is down, or no source has refreshed it for 2 hours; "
+                    "the entry is left over). Null for a live entry")
 
 
 class LinkHit(BaseModel):
@@ -281,7 +282,8 @@ def find(query: str) -> FindResult:
     other than the MAC's first, stale also says whether its source still
     sees the MAC at that address. An endpoint with stale set may be placed
     where the MAC no longer is, and a MAC-table row with residue set is on
-    a down or mirror port: neither says where the MAC is now. The name of an
+    a down or mirror port, or from a switch that is down or that no source
+    has refreshed for 2 hours: neither says where the MAC is now. The name of an
     internet provider or a VPN tunnel, as links returns it, gives only the
     maps that draw it and a note that says what it is; call links for the
     rest."""
