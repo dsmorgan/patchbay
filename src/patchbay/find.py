@@ -19,7 +19,7 @@ import sqlite3
 from datetime import datetime, timezone
 
 from . import db
-from .device_view import as_shown
+from .device_view import as_shown, device_liveness
 from .normalize import (ENDPOINT_TTL, Aliases, canon_mac, canonical_name,
                         moved_placements, real_mac, residue_ports)
 
@@ -197,12 +197,13 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
         "FROM ipam_addresses ORDER BY ip").fetchall()
     ports = {(r["dev"], canon_mac(r["mac"])) for r in interfaces if r["mac"]}
     # a device's own MACs: its ports', and those that hold its addresses,
-    # such as a bond's, which no source lists as a port's
+    # such as a bond's, which no source lists as a port's. A device that is
+    # down or stale keeps its last address, which another host can have now
     holder = {r["at"]: canon_mac(r["mac"]) for r in every if r["at"]}
     own = ports | {(dev, holder[ip]) for dev, ip in (
         *((name, _bare_ip(d["mgmt_ip"])) for name, d in devices.items()),
         *((r["dev"], _bare_ip(ip)) for r in interfaces for ip in (r["ip"], r["ip6"]) if ip),
-    ) if ip in holder}
+    ) if ip in holder and device_liveness(devices[dev])["live"]}
     called: dict[str, set[str]] = {}        # host -> the MACs that sources call so
     shown: dict[str, set[str]] = {}         # host -> the MACs the maps draw as it
     for r in every:

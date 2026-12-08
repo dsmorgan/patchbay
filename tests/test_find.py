@@ -655,6 +655,29 @@ def test_a_device_is_found_by_a_mac_that_holds_its_address(model, addresses, by)
     assert not any("rather than on a port of its own" in n for n in r["notes"])
 
 
+@pytest.mark.parametrize("gone", ["status = 'down'", "last_seen = last_seen - 86400"])
+@pytest.mark.parametrize("by", ["management address", "interface address"])
+def test_a_gone_devices_last_address_makes_no_other_host_the_device(model, gone, by):
+    # edge1 is down or stale, and the camera has its address now
+    conn, settings = model
+    if by == "management address":
+        conn.execute("UPDATE devices SET mgmt_ip = '192.0.2.160' WHERE name = 'edge1'")
+    else:
+        conn.execute("UPDATE interfaces SET ip = '192.0.2.160/24' WHERE id = (SELECT min(i.id) "
+                     "FROM interfaces i JOIN devices d ON d.id = i.device_id "
+                     "WHERE d.name = 'edge1')")
+    conn.execute(f"UPDATE devices SET {gone} WHERE name = 'edge1'")
+    # its DHCP hostname alone doesn't make it edge1
+    _host(conn, CAM_MAC, "192.0.2.160", "Porch camera", "edge1")
+    r = find.find(conn, settings, "edge1")
+    assert [d["name"] for d in r["devices"]] == ["edge1"] and CAM_MAC not in _macs(r)
+    assert "Porch camera" not in r["maps"]["routed"]
+    # shown as edge1, it can be a clone, and the answer says so
+    _host(conn, CAM_MAC, "192.0.2.160", "edge1", "edge1")
+    r = find.find(conn, settings, CAM_MAC)
+    assert any(n.startswith(f"Only the hostname links {CAM_MAC}") for n in r["notes"])
+
+
 @pytest.mark.parametrize("query", [CAM_MAC, "192.0.2.160", "edge1"])
 def test_a_host_shown_under_a_devices_name_says_what_links_them(model, query):
     # a VM cloned from the switch, as its lease names it; or another port
