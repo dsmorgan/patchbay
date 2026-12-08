@@ -1240,6 +1240,22 @@ def test_an_alias_with_a_domain_folds_a_wired_host(clean_env, tmp_path, client, 
     assert "nas1" in names and not any(n.startswith("nas1-st") for n in names)
 
 
+def test_the_short_form_of_an_alias_merges_no_two_wired_hosts(clean_env, tmp_path, client):
+    db_path = str(tmp_path / "test.db")
+    seed(db_path)
+    c = sqlite3.connect(db_path)
+    c.row_factory = sqlite3.Row
+    c.execute("INSERT INTO aliases (alias, canonical) VALUES "
+              "('web.mgmt.example.net', 'web-bmc')")
+    for mac, port, name in (("02:00:00:00:08:11", "1/0/5", "web"),
+                            ("02:00:00:00:08:12", "1/0/6", "web.mgmt.example.net")):
+        pdb.upsert_endpoint(c, mac=mac, source="fdb", device="sw1", interface=port,
+                            hostname=name)
+    c.commit(); c.close()
+    names = [n["name"] for n in _graph(client, tmp_path)["nodes"]]
+    assert {"web", "web-bmc"} <= set(names)
+
+
 def test_labeled_unmanaged_node_gets_vlans_from_endpoint_ips(clean_env, tmp_path, client):
     # the last-resort VLAN fallback (addresses of endpoints behind the
     # switch) must find labeled nodes too, not only unmanaged@ names

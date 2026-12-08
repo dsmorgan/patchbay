@@ -643,6 +643,44 @@ def test_one_rule_resolves_an_alias_with_or_without_its_domain(conn, name, host)
     assert Aliases(conn).host(name) == host
 
 
+def test_aliases_that_differ_only_in_case(conn):
+    from patchbay.normalize import Aliases
+    conn.executemany("INSERT INTO aliases (alias, canonical) VALUES (?, ?)",
+                     [("Lab.example.net", "core1"), ("lab.example.net", "hyp1")])
+    a = Aliases(conn)
+    assert a.as_written("Lab.example.net") == "core1"
+    assert a.as_written("lab.example.net") == "hyp1"
+    assert a.as_written("LAB.example.net") is None
+
+
+CLONE, BMC = "02:00:00:00:0a:01", "02:00:00:00:0a:02"
+
+
+@pytest.mark.parametrize("reported, short_is_the_alias", [
+    ([(BMC, "web.mgmt.example.net")], True),
+    ([(CLONE, "web")], True),                                  # may be the alias's host
+    ([(BMC, "web.mgmt.example.net"), (BMC, "web")], True),     # two names of one MAC
+    ([(BMC, "Web.mgmt.example.net"), (CLONE, "WEB")], False),
+    ([(CLONE, "web.lan")], False),                             # the short name is taken
+    ([(CLONE, "web.04")], True),                               # no domain: another name
+])
+@pytest.mark.parametrize("table", ["endpoints", "address_sightings"])
+def test_an_aliases_short_form_takes_no_host_known_by_its_mac(
+        conn, reported, short_is_the_alias, table):
+    from patchbay.normalize import Aliases
+    conn.execute("INSERT INTO aliases (alias, canonical) VALUES "
+                 "('web.mgmt.example.net', 'web-bmc')")
+    for i, (mac, name) in enumerate(reported):
+        if table == "endpoints" and i == 0:
+            pdb.upsert_endpoint(conn, mac=mac, source="test", hostname=name)
+        else:
+            pdb.save_sightings(conn, source=f"test{i}", kind="lease",
+                               rows=[(mac, "192.0.2.50", name)])
+    a = Aliases(conn)
+    assert a.host("web") == ("web-bmc" if short_is_the_alias else "web")
+    assert a.host("web.mgmt.example.net") == "web-bmc"
+
+
 def test_declared_link_ends_resolve_through_aliases_and_domains(conn):
     # a declaration naming a device by FQDN, case, or alias draws the cable to
     # that device, and its link-down memory keeps one first sighting (#126)
