@@ -124,16 +124,14 @@
      never mistakable for the provider cloud */
   .node.tunnel ellipse { stroke-dasharray: 6 4; stroke: var(--r-firewall) !important; }
   .node { cursor: pointer; }
-  .ricon { fill: none; stroke: var(--muted); stroke-width: 1.4; opacity: 0.5;
+  .ricon { fill: none; stroke: var(--muted); stroke-width: 1.4;
            stroke-linecap: round; stroke-linejoin: round; }
-  /* colored roles match the legend's full brightness; unmanaged/host stay
-     dimmed with the base rule */
-  .node.switch .ricon { stroke: var(--r-switch); opacity: 1; }
-  .node.router .ricon { stroke: var(--r-router); opacity: 1; }
-  .node.firewall .ricon { stroke: var(--r-firewall); opacity: 1; }
-  .node.hypervisor .ricon { stroke: var(--r-hyp); opacity: 1; }
-  .node.ap .ricon { stroke: var(--r-ap); opacity: 1; }
-  .node.tunnel .ricon { stroke: var(--r-firewall); opacity: 1; }
+  .node.switch .ricon { stroke: var(--r-switch); }
+  .node.router .ricon { stroke: var(--r-router); }
+  .node.firewall .ricon { stroke: var(--r-firewall); }
+  .node.hypervisor .ricon { stroke: var(--r-hyp); }
+  .node.ap .ricon { stroke: var(--r-ap); }
+  .node.tunnel .ricon { stroke: var(--r-firewall); }
   .legend svg.licon { width: 16px; height: 16px; vertical-align: -3px; }
   .sdot.up { fill: var(--ok); } .sdot.down { fill: var(--crit); }
   .sdot.unknown, .sdot.notResponding, .sdot.disabled, .sdot.idle { fill: var(--warn); }

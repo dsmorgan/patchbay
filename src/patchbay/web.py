@@ -225,17 +225,20 @@ templates.env.filters["specs"] = specs
 
 # role icons: the standard diagram vocabulary, drawn as 18x18 stroke paths
 # (opposing arrows = switch, the same arrows circled = router, bricks =
-#  firewall, layers = hypervisor, radio arcs = AP, RJ45 jack = wired host)
+#  firewall, layers = hypervisor, radio arcs = AP, a box with ports = unmanaged
+#  switch, network jack = wired host). Judge a drawing at 18 pixels: detail
+#  under 2 pixels runs together (#288)
 # — shared by the topology map, its legend, and the device cards
 ICONS = {
     "switch": "M3 6h11 M14 6l-2.5-2.5 M14 6l-2.5 2.5 M15 12H4 M4 12l2.5-2.5 M4 12l2.5 2.5",
-    "unmanaged-switch": "M3 6h11 M14 6l-2.5-2.5 M14 6l-2.5 2.5 M15 12H4 M4 12l2.5-2.5 M4 12l2.5 2.5",
+    "unmanaged-switch": "M2 5h14v8H2z M5.6 9h.01 M9 9h.01 M12.4 9h.01",
     "router": "M2 9a7 7 0 0014 0A7 7 0 002 9z M5 6.6h6.8 M11.8 6.6L10 4.8 M11.8 6.6L10 8.4 "
               "M13 11.4H6.2 M6.2 11.4L8 9.6 M6.2 11.4L8 13.2",
     "firewall": "M1 3h16v12H1z M1 9h16 M9 3v6 M5 9v6 M13 9v6",
     "hypervisor": "M9 2l7 3.5L9 9 2 5.5z M2 9l7 3.5 7-3.5 M2 12.5L9 16l7-3.5",
-    "ap": "M9 13.2a1.2 1.2 0 100 .01 M5.5 10a5 5 0 017 0 M3 7a8.5 8.5 0 0112 0",
-    "host": "M3 2h12v7h-2.5v3H10v2H8v-2H5.5V9H3z M6 2v3 M9 2v3 M12 2v3",
+    "ap": "M7.8 13.4a1.2 1.2 0 102.4 0 1.2 1.2 0 10-2.4 0 "
+          "M5.5 10a5 5 0 017 0 M3 7a8.5 8.5 0 0112 0",
+    "host": "M3 3h12v8.5h-3v3H6v-3H3z",
     "tunnel": "M5 8V6a4 4 0 018 0v2 M3 8h12v7H3z M9 11v2",
 }
 templates.env.globals["ICONS"] = ICONS
@@ -284,28 +287,28 @@ templates.env.globals["NAV_FOOT"] = NAV_FOOT
 
 # rail glyphs on the same 18x18 stroke grid as the role icons, so the two
 # sets sit together; each is chosen for the question its page answers
-# (a wired graph for topology, a tag for VLANs, a panel of ports, two arrows
-# exchanged for drift, a file for configs, a gear for settings, sliders for ops)
+# (a wired graph for topology, a tag for VLANs, a panel of ports, a "not equal"
+# sign for drift, a file for configs, a gear for settings, a pulse for ops)
 NAV_ICONS = {
     "overview": "M2 2h5.5v5.5H2z M10.5 2H16v5.5h-5.5z M2 10.5h5.5V16H2z M10.5 10.5H16V16h-5.5z",
     "topology": "M7.2 3.5a1.8 1.8 0 103.6 0 1.8 1.8 0 10-3.6 0 "
                 "M1.7 14.5a1.8 1.8 0 103.6 0 1.8 1.8 0 10-3.6 0 "
                 "M12.7 14.5a1.8 1.8 0 103.6 0 1.8 1.8 0 10-3.6 0 "
                 "M8.2 5.1 4.3 12.9 M9.8 5.1l3.9 7.8 M5.3 14.5h7.4",
-    "routed": "M9 2.5a1.3 1.3 0 102.6 0 1.3 1.3 0 10-2.6 0 "
-              "M4.5 8.5 9.6 4.2 M10.3 4.2l4.2 4.3 M10 3.8v4.7 "
-              "M4.5 8.5V16 M10 8.5V16 M14.5 8.5V16",
+    "routed": "M7.5 3a1.5 1.5 0 103 0 1.5 1.5 0 10-3 0 "
+              "M9 4.5V16 M7.9 4.1 3.5 8.5V16 M10.1 4.1l4.4 4.4V16",
     "vlans": "M2 2.5h6.5l7.5 7.5-6.5 6.5L2 9z M4.6 5.8a.7.7 0 101.4 0 .7.7 0 10-1.4 0",
     "patchpanel": "M2.5 5.5h13a1 1 0 011 1v5a1 1 0 01-1 1h-13a1 1 0 01-1-1v-5a1 1 0 011-1z "
                   "M4.5 8v2 M7.5 8v2 M10.5 8v2 M13.5 8v2",
-    "drift": "M3 5.5h12 M12 2.5l3 3-3 3 M15 12.5H3 M6 9.5l-3 3 3 3",
+    "drift": "M3 6.5h12 M3 11.5h12 M12 2.5 6 15.5",
     "configs": "M4 1.5h7l4 4v11H4z M11 1.5v4h4 M6.5 9h5 M6.5 12h5",
     "snapshots": "M2 4.5h14v3H2z M3.5 7.5h11V15h-11z M7 10.5h4",
-    "ops": "M2.5 4.5h13 M2.5 9h13 M2.5 13.5h13 M6 2.5v4 M12 7v4 M8 11.5v4",
-    "settings": "M6.8 9a2.2 2.2 0 104.4 0 2.2 2.2 0 10-4.4 0 "
-                "M4.2 9a4.8 4.8 0 109.6 0 4.8 4.8 0 10-9.6 0 "
-                "M9 1.8v2.4 M9 13.8v2.4 M1.8 9h2.4 M13.8 9h2.4 M3.9 3.9l1.7 1.7 "
-                "M12.4 12.4l1.7 1.7 M3.9 14.1l1.7-1.7 M12.4 5.6l1.7-1.7",
+    "ops": "M1.5 9H5l2.4-6 3.6 12 2.4-6h3.1",
+    "settings": "M7.82 3.63 7.97 1.77 10.03 1.77 10.18 3.63 11.97 4.37 13.38 3.16 14.84 4.62 13.63 "
+                "6.03 14.37 7.82 16.23 7.97 16.23 10.03 14.37 10.18 13.63 11.97 14.84 13.38 13.38 "
+                "14.84 11.97 13.63 10.18 14.37 10.03 16.23 7.97 16.23 7.82 14.37 6.03 13.63 4.62 "
+                "14.84 3.16 13.38 4.37 11.97 3.63 10.18 1.77 10.03 1.77 7.97 3.63 7.82 4.37 6.03 3.16 "
+                "4.62 4.62 3.16 6.03 4.37z M6.7 9a2.3 2.3 0 104.6 0 2.3 2.3 0 10-4.6 0",
     "signout": "M7 2.5H3.5v13H7 M11 12.5 14.5 9 11 5.5 M6.5 9H14",
     "chevrons-left": "M10 4L5.5 9 10 14 M15 4l-4.5 5 4.5 5",
     "chevrons-right": "M8 4l4.5 5L8 14 M3 4l4.5 5L3 14",

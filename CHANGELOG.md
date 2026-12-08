@@ -8,6 +8,9 @@ put.
 
 ## [Unreleased]
 
+### Changed
+- Several symbols are easier to read at their real size. A wired host is a plain network jack, an unmanaged switch is a box with ports instead of the arrows of a managed switch, and the dot of an access point is centered. In the navigation rail, **Drift**, **Ops**, **Routed**, and **Settings** have new symbols. **Topology** shows the symbols of wired hosts and unmanaged switches at full strength. (#288)
+
 ### Fixed
 - LibreNMS 26.11.0 and later: patchbay reads the VLAN of each entry in a switch's MAC table again. LibreNMS renamed the field, so **Routed** could leave out a host on a trunk port or show it on the wrong network, and the MCP `find` tool showed no VLAN for the entry. Older versions of LibreNMS still work. (#275)
 - A host that you move to another VLAN leaves the old one about three days after LibreNMS first sees it in the new one. LibreNMS keeps old MAC table entries, for 10 days by default, and patchbay read them all as current, so **Routed** could show the host on both networks. If a host uses several VLANs, one where LibreNMS hasn't seen it for more than three days can leave **Routed** until LibreNMS sees it there again. (#276)
