@@ -160,23 +160,22 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
     # HOST's routed identity twice (vmk + pnic share a MAC, one leg per rail)
     legs: dict[str, dict[str, dict]] = {}
     mac_owner: dict[str, str] = {}
-    # MACs that the MAC table pass for VM adapters below leaves alone: an
-    # address or a tagged port group places them, or a router owns them
-    settled: set[str] = set()
+    router_macs: set[str] = set()
+    addressed: set[str] = set()    # MACs with an address on a known network
     for r in conn.execute(
             "SELECT d.name AS dev, i.name AS iface, i.ip, i.ip6, i.speed_bps, "
             "i.mac FROM interfaces i JOIN devices d ON d.id = i.device_id"):
         if r["mac"]:
             mac_owner.setdefault(r["mac"].lower(), r["dev"])
             if r["dev"] in router_names:
-                settled.add(r["mac"].lower())
+                router_macs.add(r["mac"].lower())
         for ip in (r["ip"], r["ip6"]):
             if not ip:
                 continue
             key = rails.rail_of_ip(ip)
             if key is None:
                 continue
-            settled.add((r["mac"] or "").lower())
+            addressed.add((r["mac"] or "").lower())
             leg = legs.setdefault(r["dev"], {}).get(key)
             speed = r["speed_bps"] or 0
             if leg is None:
@@ -199,7 +198,6 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
     # (ADR-0002), and a firewall VM's unaddressed vNIC (pfsync, a bridge
     # member, a spare NIC on the isolated storage port group) routes nothing
     for r in conn.execute("SELECT mac, vid FROM vnic_vlans WHERE vid NOT IN (0, 4095)"):
-        settled.add((r["mac"] or "").lower())
         dev = mac_owner.get((r["mac"] or "").lower())
         if not dev or dev in router_names:
             continue
@@ -209,11 +207,12 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
                 "rail": key, "iface": "?", "ip": None, "speed": 0}
 
     # a device's NIC seen by ARP, or documented in IPAM, with an address is
-    # a leg of that device on the address's network — the only placement
-    # for a guest whose collector doesn't report guest addresses and whose
-    # port group is untagged (VLAN 0 never reaches vnic_vlans). Routers are
-    # excluded: what they route must come from their own interface config,
-    # never from a documented address. mgmt_ip is the last resort.
+    # a leg of that device on the address's network: the collector doesn't
+    # report which adapter holds which guest address, and an untagged port
+    # group (VLAN 0) never reaches vnic_vlans. Routers are excluded: what
+    # they route must come from their own interface config, never from a
+    # documented address. mgmt_ip comes next, and the switches' MAC tables
+    # place the VM adapters that are left.
     iface_by_mac: dict[str, tuple[str, str]] = {}
     for r in conn.execute(
             "SELECT d.name AS dev, i.name AS iface, i.mac FROM interfaces i "
@@ -228,7 +227,7 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
             continue
         key = rails.rail_of_ip(r["ip"])
         if key:
-            settled.add(r["mac"].lower())
+            addressed.add(r["mac"].lower())
         if key and key not in legs.get(owner[0], {}):
             legs.setdefault(owner[0], {})[key] = {
                 "rail": key, "iface": owner[1], "ip": r["ip"], "speed": 0}
@@ -244,33 +243,43 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
 
     # a VM adapter that nothing above placed, such as one without a known
     # address on an untagged port group, is in the VLAN that the switches
-    # learn its MAC in (#265). An adapter that is disconnected, or whose VM
-    # is off, sends nothing: an entry for it is left over.
-    adapters: dict[str, dict[str, str]] = {}    # VM -> {MAC: adapter}
+    # learn its MAC in (#265). Only the hypervisor's own adapters count, and
+    # after a merge vCenter's label is all that tells them from the guest's
+    # interfaces (docker0, ens192).
+    vm_nics: dict[str, dict[str, sqlite3.Row]] = {}    # VM -> {MAC: adapter}
     for r in conn.execute(
-            "SELECT d.name AS dev, i.name AS iface, i.mac FROM interfaces i "
-            "JOIN devices d ON d.id = i.device_id WHERE d.role = 'vm' "
-            "AND i.mac IS NOT NULL AND LOWER(COALESCE(i.oper_status, '')) != 'down'"):
-        if (r["mac"].lower() not in settled
-                and (devices[r["dev"]]["status"] or "") not in _INACTIVE):
-            adapters.setdefault(r["dev"], {}).setdefault(r["mac"].lower(), r["iface"])
-    learned = _learned_vlans(conn) if adapters else {}
-    guest_tagged = {r["mac"].lower() for r in conn.execute(
-        "SELECT mac FROM vnic_vlans WHERE vid = 4095")}
-    for dev, nics in adapters.items():
-        # mgmt_ip names no adapter, but with only one left it's that one's
-        if dev in by_mgmt and len(nics) == 1:
+            "SELECT d.name AS dev, i.name AS iface, i.mac, "
+            "LOWER(COALESCE(i.oper_status, '')) = 'down' AS off "
+            "FROM interfaces i JOIN devices d ON d.id = i.device_id "
+            "WHERE d.role = 'vm' AND i.name LIKE 'Network adapter %' "
+            "AND i.mac IS NOT NULL"):
+        vm_nics.setdefault(r["dev"], {}).setdefault(r["mac"].lower(), r)
+    learned = _learned_vlans(conn) if vm_nics else {}
+    port_group = {r["mac"].lower(): r["vid"] for r in conn.execute(
+        "SELECT mac, vid FROM vnic_vlans WHERE vid != 0")}
+    for dev, nics in vm_nics.items():
+        # a VM that is off sends nothing, so an entry for it is left over;
+        # one that shares a MAC with a router is that router by another name
+        if ((devices[dev]["status"] or "") in _INACTIVE
+                or not router_macs.isdisjoint(nics)):
             continue
-        for mac, iface in nics.items():
+        # mgmt_ip names no adapter: it places one only if no other can hold
+        # it. A guest that tags its own frames can hold several addresses.
+        holders = [m for m in nics if m not in addressed
+                   or port_group.get(m) == 4095] if dev in by_mgmt else []
+        for mac, nic in nics.items():
+            if (nic["off"] or mac in addressed or holders == [mac]
+                    or port_group.get(mac, 4095) != 4095):    # tagged
+                continue
             vids = learned.get(mac, set())
             # only a guest that tags its own frames is in several VLANs; for
             # any other adapter the switches disagree, so nothing is guessed
-            if len(vids) > 1 and mac not in guest_tagged:
+            if len(vids) > 1 and mac not in port_group:
                 continue
             for key in (f"v{vid}" for vid in sorted(vids)):
                 if key in rails.rails and key not in legs.get(dev, {}):
                     legs.setdefault(dev, {})[key] = {
-                        "rail": key, "iface": iface, "ip": None, "speed": 0}
+                        "rail": key, "iface": nic["iface"], "ip": None, "speed": 0}
 
     # routers claim rails: an interface IP inside a subnet routes that
     # network; the interface address is its gateway (shown on hover). Every

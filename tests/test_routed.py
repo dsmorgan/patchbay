@@ -1035,17 +1035,20 @@ def test_vms_own_address_leaves_its_other_adapters_to_the_mac_table(conn):
     vm = _untagged_vm(conn, mgmt_ip="198.51.100.71")
     iface(conn, vm, "Network adapter 2", mac=NIC2, oper_status="up")
     _learn(conn, "sw1", "1/0/1", 20, NIC2)
-    assert _places(conn) == {"v20", "v103"}
+    guest = build_routed_graph(conn, _S())["hypervisors"][0]["guests"][0]
+    assert {l["rail"]: l["ip"] for l in guest["legs"]} == {
+        "v20": "198.51.100.71", "v103": None}
 
 
 def test_mac_table_gives_routers_and_hypervisors_no_network(conn):
     """A router routes what its own addresses say, also when vCenter knows
-    its VM by another name; a hypervisor's ports keep the places they had."""
+    its VM by another name; a hypervisor's ports keep the places they had,
+    also a nested one's adapters."""
     _untagged_vm(conn)
     fw = conn.execute("SELECT id FROM devices WHERE name = 'fw1'").fetchone()[0]
     iface(conn, fw, "vmx2", mac=NIC)            # fw1 is the VM app1
     hyp = conn.execute("SELECT id FROM devices WHERE name = 'hyp1'").fetchone()[0]
-    for n, name in enumerate(("vmk1", "vmnic0")):
+    for n, name in enumerate(("vmk1", "vmnic0", "Network adapter 1")):
         mac = f"02:00:00:00:27:0{n}"
         iface(conn, hyp, name, mac=mac, oper_status="up")
         _learn(conn, "sw1", "1/0/1", 103, mac)
@@ -1053,6 +1056,109 @@ def test_mac_table_gives_routers_and_hypervisors_no_network(conn):
     assert "v103" not in {r["key"] for r in g["rails"]}
     assert g["routers"][0]["rails"] == ["v1", "v20"]
     assert g["hypervisors"] == []
+
+
+def _port_group(c, mac, vid):
+    c.execute("INSERT INTO vnic_vlans (mac, vid, portgroup, source) "
+              "VALUES (?, ?, 'pg', 'test')", (mac, vid))
+
+
+@pytest.mark.parametrize("other", ["arp", "tagged", "disconnected", "guest-tagged"])
+def test_vms_address_never_settles_an_adapter_if_another_can_hold_it(conn, other):
+    """vCenter's guest address names no adapter. While adapter 1 holds it, or
+    could, it says nothing about adapter 2, which the MAC table places."""
+    vm = _untagged_vm(conn, learned=[], mgmt_ip="198.51.100.71")
+    iface(conn, vm, "Network adapter 2", mac=NIC2, oper_status="up")
+    _learn(conn, "sw1", "1/0/1", 103, NIC2)
+    places = {"v20", "v103"}
+    if other == "arp":
+        pdb.upsert_endpoint(conn, mac=NIC, ip="198.51.100.71", source="test")
+    elif other == "tagged":         # and the address's subnet has no VLAN id
+        conn.execute("UPDATE subnets SET vlan = NULL WHERE vlan = 20")
+        _port_group(conn, NIC, 20)
+        places = {"net:198.51.100.0/24", "v20", "v103"}
+    elif other == "disconnected":
+        iface(conn, vm, "Network adapter 1", oper_status="down")
+    else:                           # an address on each of two VLANs
+        _port_group(conn, NIC, 4095)
+        pdb.upsert_endpoint(conn, mac=NIC, ip="192.0.2.71", source="test")
+        places = {"v1", "v20", "v103"}
+    assert _places(conn) == places
+
+
+def test_vms_address_goes_to_the_only_adapter_without_one(conn):
+    """Adapter 1 has an address of its own on mgmt, so the VM's address on
+    servers is adapter 2's, whatever VLAN a switch learns it in."""
+    vm = _untagged_vm(conn, learned=[], mgmt_ip="198.51.100.71")
+    iface(conn, vm, "Network adapter 2", mac=NIC2, oper_status="up")
+    pdb.upsert_endpoint(conn, mac=NIC, ip="192.0.2.71", source="test")
+    _learn(conn, "sw1", "1/0/1", 103, NIC2)
+    assert _places(conn) == {"v1", "v20"}
+
+
+def test_guests_own_interfaces_are_no_adapters(conn):
+    """A VM that LibreNMS polls too has the guest's interfaces beside
+    vCenter's adapters. They don't count when the VM's address looks for its
+    adapter, and the MAC table gives them no place."""
+    vm = _untagged_vm(conn, mgmt_ip="198.51.100.71")
+    iface(conn, vm, "ens192", mac=NIC, oper_status="up")
+    iface(conn, vm, "docker0", mac=NIC2, oper_status="up")
+    assert _places(conn) == {"v20"}
+    _learn(conn, "sw1", "1/0/1", 1, NIC2)
+    assert _places(conn) == {"v20"}
+
+
+def test_vm_adapter_in_a_vlan_patchbay_doesnt_know_stays_out(conn):
+    _untagged_vm(conn, learned=[(999, "1/0/1")])
+    g = build_routed_graph(conn, _S())
+    assert g["hypervisors"] == []
+    assert "v999" not in {r["key"] for r in g["rails"]}
+
+
+def test_learned_vlan_beats_the_ports_access_vlan(conn):
+    _untagged_vm(conn)
+    _member(conn, "1/0/1", 20)
+    assert _places(conn) == {"v103"}
+
+
+@pytest.mark.parametrize("known", ["interface", "arp"])
+def test_address_on_no_known_network_is_no_place(conn, known):
+    vm = _untagged_vm(conn)
+    if known == "interface":
+        iface(conn, vm, "Network adapter 1", ip="198.18.5.1")
+    else:
+        pdb.upsert_endpoint(conn, mac=NIC, ip="198.18.5.1", source="test")
+    assert _places(conn) == {"v103"}
+
+
+@pytest.mark.parametrize("table", ["interfaces", "fdb", "vnic_vlans"])
+def test_vm_adapter_macs_join_in_any_case(conn, table):
+    nic = "02:00:00:00:26:ab"
+    _untagged_vm(conn, learned=[(20, "1/0/1"), (103, "1/0/1")])
+    conn.execute("UPDATE interfaces SET mac = ? WHERE mac = ?", (nic, NIC))
+    conn.execute("UPDATE fdb SET mac = ?", (nic,))
+    _port_group(conn, nic, 4095)
+    conn.execute(f"UPDATE {table} SET mac = UPPER(mac)")
+    assert _places(conn) == {"v20", "v103"}
+
+
+def test_vm_adapter_without_a_status_is_placed(conn):
+    _untagged_vm(conn)
+    conn.execute("UPDATE interfaces SET oper_status = NULL "
+                 "WHERE name = 'Network adapter 1'")
+    assert _places(conn) == {"v103"}
+
+
+def test_no_adapter_of_a_router_under_another_name_is_placed(conn):
+    """vCenter lists fw1's VM as app1. fw1 reports adapter 1, not adapter 2,
+    but both are the firewall's."""
+    vm = _untagged_vm(conn, learned=[])
+    iface(conn, vm, "Network adapter 2", mac=NIC2, oper_status="up")
+    _learn(conn, "sw1", "1/0/1", 103, NIC2)
+    assert _places(conn) == {"v103"}
+    fw = conn.execute("SELECT id FROM devices WHERE name = 'fw1'").fetchone()[0]
+    iface(conn, fw, "vmx2", mac=NIC)
+    assert _places(conn) == set()
 
 
 # --- typical sites: the builder must stay standing whatever shape a network
