@@ -3665,6 +3665,65 @@ def test_phpipam_never_replaces_a_name_an_observer_reported(conn, clean_env,
     assert _ep_names(conn) == {"40": "nas-dhcp", "41": "Garden camera"}
 
 
+class _IpamMac(FlakyClient):
+    """One documented host on VLAN 20, with the MAC address the test sets."""
+
+    mac = None
+
+    def get(self, url, **kw):
+        if url.endswith("vlan/"):
+            return FakeResponse([{"vlanId": "7", "number": "20", "name": "lab"}])
+        if url.endswith("subnets/"):
+            return FakeResponse([{"subnet": "192.0.2.0", "mask": "24", "id": 1,
+                                  "sectionId": 1, "vlanId": "7"}])
+        return FakeResponse([{"ip": "192.0.2.40", "hostname": "cam1", "id": 1,
+                              "mac": self.mac}])
+
+
+@pytest.mark.parametrize("typed", [
+    "02:00:5e:00:53:4a", "02:00:5E:00:53:4A", " 02-00-5E-00-53-4A ", "0200.5e00.534a",
+    "02005e00534a", "02005e-00534a", "0200-5e00-534a", "0200:5e00:534a"])
+def test_phpipam_mac_matches_in_every_format_it_takes(conn, clean_env, monkeypatch, typed):
+    """#281: Routed names a host that only a switch's MAC table shows by the
+    MAC address in its IPAM record, and places it there."""
+    from patchbay.attention import drift_report
+    from patchbay.collectors.phpipam import PhpIpamCollector
+    from patchbay.routed import build_routed_graph
+
+    settings, mac = _ipam_settings(clean_env), "02:00:5e:00:53:4a"
+    monkeypatch.setattr(_IpamMac, "mac", typed)
+    monkeypatch.setattr(httpx, "Client", _IpamMac)
+    pdb.upsert_device(conn, name="sw1", source="librenms", role="switch", status="up")
+    conn.execute("INSERT INTO fdb (device, interface, mac, vlan) "
+                 "VALUES ('sw1', '1/0/1', ?, 20)", (mac,))
+    # a row from before the fix: each poll writes the address book again
+    conn.execute("INSERT INTO ipam_addresses (ip, hostname, mac) "
+                 "VALUES ('192.0.2.40', 'cam1', ?)", (typed.strip().lower(),))
+    PhpIpamCollector().collect(settings, conn)
+    assert [r[0] for r in conn.execute("SELECT mac FROM ipam_addresses")] == [mac]
+    rail = next(r for r in build_routed_graph(conn, settings)["rails"] if r["key"] == "v20")
+    assert (rail["host_names"], rail["unnamed"]) == (["cam1"], 0)
+    pdb.upsert_endpoint(conn, mac=mac, source="opnsense", ip="192.0.2.40")
+    drift = drift_report(conn, settings)
+    assert (drift["conflicts"], drift["in_sync"]) == ([], 1)
+
+
+@pytest.mark.parametrize("typed,stored", [
+    (None, None), ("", None), ("  ", None), ("N/A", "N/A"),
+    ("02:00:5e:00:53", "02:00:5e:00:53"),                       # too short
+    ("02:00:5e:00:53:4a:00:01", "02:00:5e:00:53:4a:00:01"),     # EUI-64
+    ("Dead Beef Cafe", "Dead Beef Cafe"),                       # 12 hex letters
+    ("00-00-00-00-00-00", "00-00-00-00-00-00"),                 # no adapter's
+])
+def test_phpipam_keeps_what_is_no_mac(conn, clean_env, monkeypatch, typed, stored):
+    from patchbay.collectors.phpipam import PhpIpamCollector
+
+    monkeypatch.setattr(_IpamMac, "mac", typed)
+    monkeypatch.setattr(httpx, "Client", _IpamMac)
+    PhpIpamCollector().collect(_ipam_settings(clean_env), conn)
+    assert [r[0] for r in conn.execute("SELECT mac FROM ipam_addresses")] == [stored]
+
+
 def test_phpipam_kept_data_keeps_the_lent_names(conn, clean_env, monkeypatch):
     """An IPAM answer with no subnets keeps the last good address book, and
     the names lent from it with it."""

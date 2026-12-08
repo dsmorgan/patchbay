@@ -15,6 +15,7 @@ put.
 - Netgear: a private VLAN port shows its primary and secondary VLANs, and settings for a range of ports, such as `interface 1/0/1-1/0/4`, count for each port in the range. (#278)
 - vSphere: a physical network port (`vmnic`) or VMkernel adapter (`vmk`) that you remove from an ESXi host leaves patchbay with the next poll. It stayed on the host's device page, its MAC address still counted as the host's, and the address of a VMkernel adapter could still put the host on a network in **Routed**. All ports stay while the host is disconnected or vCenter can't read its network configuration, and a port that another source has reported too, such as LibreNMS, stays. (#279)
 - The MCP `find` tool finds an unmanaged switch whose name has capital letters, whether or not your query has them. It found nothing, however you wrote the name. It also marks the MAC table entries of a switch that's down, or that no source has refreshed for 2 hours, with `switch_gone` in `residue`. They're left over from before, and **Routed** already ignores them, but `find` showed them like current ones. (#280)
+- **Routed** uses the MAC address in a phpIPAM record whatever its format, such as `02-00-00-00-00-01`, `0200.0000.0001`, or `020000000001`. With any format but colons, a host that only a switch's MAC table shows was counted as an unnamed MAC address, or was missing. patchbay now shows these MAC addresses with colons everywhere. (#281)
 
 ## [0.32.0] — 2026-12-08
 
