@@ -183,6 +183,31 @@ def test_parse_netgear_reads_only_the_settings_of_the_ports_mode(lines, want):
     assert _netgear_port(*reversed(lines)) == want
 
 
+def test_parse_netgear_settings_stay_with_their_port():
+    _, rows, _ = parse_netgear("""\
+vlan database
+vlan 13,24,99
+exit
+interface 1/0/5
+switchport mode access
+switchport access vlan 99
+exit
+interface 1/0/6
+vlan pvid 24
+vlan participation include 13,24
+vlan tagging 13
+exit
+interface 1/0/7
+description 'spare'
+exit
+interface 1/0/8
+switchport mode access
+exit
+""")
+    assert sorted(rows) == [("1/0/5", 99, False), ("1/0/6", 13, True),
+                            ("1/0/6", 24, False), ("1/0/8", 1, False)]
+
+
 def test_parse_netgear_monitor_session():
     # a SPAN destination is the one port whose cabling no protocol can report
     _, _, roles = parse_netgear(
