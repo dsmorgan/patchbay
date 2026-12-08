@@ -10,7 +10,7 @@ put.
 
 ### Fixed
 - LibreNMS 26.11.0 and later: patchbay reads the VLAN of each entry in a switch's MAC table again. LibreNMS renamed the field, so **Routed** could leave out a host on a trunk port or show it on the wrong network, and the MCP `find` tool showed no VLAN for the entry. Older versions of LibreNMS still work. (#275)
-- A host that you move to another VLAN or switch leaves its old place about a day after LibreNMS sees it in the new one. LibreNMS keeps old MAC table entries, for 10 days by default, and patchbay read them all as current. A host that LibreNMS sees nowhere else keeps its place. If a host uses several VLANs, one where it has been quiet for more than a day can leave **Routed** until LibreNMS sees the host there again. (#276)
+- A host that you move to another VLAN leaves the old one about a day after LibreNMS first sees it in the new one. LibreNMS keeps old MAC table entries, for 10 days by default, and patchbay read them all as current, so **Routed** could show the host on both networks. If a host uses several VLANs, one where LibreNMS hasn't seen it for more than a day can leave **Routed** until LibreNMS sees it there again. (#276)
 
 ## [0.32.0] — 2026-12-08
 

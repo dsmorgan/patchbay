@@ -34,10 +34,10 @@ def _colon_mac(mac: str | None) -> str | None:
     return raw
 
 
-# How much longer ago than its MAC's newest entry LibreNMS must have last
-# seen a MAC-table entry before it counts as old. Before 26.11.0, LibreNMS
-# reads MAC tables only in discovery, every 6 hours by default, and a host
-# that's quiet at that moment isn't in them.
+# How long a MAC must be missing from a VLAN, while it's seen in another,
+# before its entries there count as old. By default LibreNMS reads MAC tables
+# only in discovery, every 6 hours, and a host that's quiet at that moment
+# isn't in them.
 FDB_GRACE = timedelta(days=1)
 
 
@@ -53,29 +53,6 @@ def _seen_at(entry: dict) -> datetime | None:
         return None
 
 
-def _current_fdb(fdb: list[dict]) -> list[dict]:
-    """The MAC-table entries without those a host left behind when it moved
-    (#276). LibreNMS keeps an entry for days after the switch dropped it, and
-    only updated_at tells. An entry is old if, more than FDB_GRACE after it
-    was last seen, LibreNMS has both read that switch's table again and seen
-    the MAC in another entry. Without the second, a quiet host would lose its
-    place; without the first, so would every host on a switch that LibreNMS
-    no longer reaches."""
-    seen = [_seen_at(e) for e in fdb]
-    by_device: dict[Any, datetime] = {}
-    by_mac: dict[Any, datetime] = {}
-    for e, at in zip(fdb, seen):
-        if at is None:
-            continue
-        for newest, key in ((by_device, e.get("device_id")),
-                            (by_mac, e.get("mac_address"))):
-            if key is not None:
-                newest[key] = max(at, newest.get(key, at))
-    return [e for e, at in zip(fdb, seen) if at is None or not (
-        by_device.get(e.get("device_id"), at) - at > FDB_GRACE
-        and by_mac.get(e.get("mac_address"), at) - at > FDB_GRACE)]
-
-
 def _fdb_vlan(entry: dict, vlan_num: dict[Any, int]) -> int:
     """The VLAN number a MAC-table entry was learned in, 0 = not reported.
     LibreNMS 26.11.0 and later give it as `vlan`. Older versions give
@@ -83,9 +60,47 @@ def _fdb_vlan(entry: dict, vlan_num: dict[Any, int]) -> int:
     if "vlan" not in entry:
         return vlan_num.get(entry.get("vlan_id"), 0)
     try:
-        return int(entry["vlan"] or 0)
-    except (TypeError, ValueError):
+        vid = int(entry["vlan"] or 0)
+    except (TypeError, ValueError, OverflowError):
         return 0
+    return vid if 0 < vid < 4095 else 0
+
+
+def _current_fdb(fdb: list[dict], vlan_num: dict[Any, int],
+                 port_map: dict) -> list[tuple[dict, int]]:
+    """The MAC-table entries, each with its VLAN number, without those in a
+    VLAN that the host has left (#276). LibreNMS keeps an entry for days
+    after the switch dropped it, and only updated_at tells.
+
+    An entry is old if the MAC was last seen in its VLAN, on any switch, more
+    than FDB_GRACE before it was last seen in another, and LibreNMS has read
+    the entry's switch since. Only another VLAN counts. LibreNMS has one
+    entry per switch, VLAN, and MAC, so a host that changes ports within a
+    VLAN updates it. A newer entry on another switch in the same VLAN is
+    often the uplink toward this one: it confirms the entry."""
+    rows = [(e, _fdb_vlan(e, vlan_num), _seen_at(e)) for e in fdb]
+    read: dict[str, datetime] = {}                   # switch -> last read
+    in_vlan: dict[tuple[str, int], datetime] = {}    # (MAC, VLAN) -> last seen
+    anywhere: dict[str, datetime] = {}               # MAC -> last seen in a VLAN
+    for e, vid, at in rows:
+        if at is None:
+            continue
+        dev, mac = str(e.get("device_id")), str(e.get("mac_address"))
+        read[dev] = max(at, read.get(dev, at))
+        in_vlan[mac, vid] = max(at, in_vlan.get((mac, vid), at))
+        # an entry that patchbay can't store (LibreNMS writes port 0 when it
+        # doesn't know the port) must not remove one that it can
+        if vid and e.get("port_id") in port_map:
+            anywhere[mac] = max(at, anywhere.get(mac, at))
+
+    def old(e: dict, vid: int, at: datetime | None) -> bool:
+        if not vid or at is None:
+            return False
+        last = in_vlan[str(e.get("mac_address")), vid]
+        return (anywhere.get(str(e.get("mac_address")), last) - last > FDB_GRACE
+                and read[str(e.get("device_id"))] - at > FDB_GRACE)
+
+    return [(e, vid) for e, vid, at in rows if not old(e, vid, at)]
 
 
 OS_ROLE = {"ironware": "switch", "netgear": "switch", "freebsd": "firewall"}
@@ -697,7 +712,7 @@ class LibreNmsCollector:
         vlan_num = {v.get("vlan_id"): int(v.get("vlan_vlan") or 0)
                     for v in vlans if v.get("vlan_id") is not None}
         n_fdb = 0
-        for e in _current_fdb(fdb):
+        for e, vid in _current_fdb(fdb, vlan_num, port_map):
             where = port_map.get(e.get("port_id"))
             mac = e.get("mac_address") or ""
             if not where or len(mac) != 12:
@@ -706,7 +721,7 @@ class LibreNmsCollector:
             conn.execute(
                 "INSERT OR IGNORE INTO fdb (device, interface, mac, source, vlan) "
                 "VALUES (?, ?, ?, 'librenms', ?)",
-                (*where, mac, _fdb_vlan(e, vlan_num)),
+                (*where, mac, vid),
             )
             n_fdb += 1
         summary = (f"{n_devices} devices, {n_ports} ports, {n_links} lldp links, "
