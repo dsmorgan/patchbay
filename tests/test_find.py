@@ -105,6 +105,34 @@ def test_host_behind_an_unmanaged_switch(model):
     assert any("behind that device" in n for n in r["notes"])
 
 
+@pytest.mark.parametrize("label,queries", [
+    ("Rack-Switch", ["Rack-Switch", "rack-switch", " RACK-SWITCH ",
+                     "rack-switch.example.net"]),
+    ("Den Switch.Left", ["Den Switch.Left", "den switch.left"]),
+])
+def test_an_unmanaged_switch_is_found_whatever_the_case(model, label, queries):
+    # #280: the normalizer keeps the name as the operator wrote it
+    from patchbay.device_view import alias_target
+    from patchbay.normalize import normalize
+
+    conn, settings = model
+    normalize(conn, declared_unmanaged=[(label, "edge1", "e1/0/8")])
+    for q in queries:
+        r = find.find(conn, settings, q)
+        assert [(d["name"], d["matched"]) for d in r["devices"]] == [(label, "name")], q
+        assert [(l["device"], l["peer"]) for l in r["links"]] == [(label, "edge1")], q
+        assert r["maps"]["topology"] == [label], q
+        assert alias_target(conn, q) == label, q        # as the device tool
+
+
+def test_an_inferred_switch_is_found_whatever_the_case_of_its_port(model):
+    conn, settings = model
+    name = "unmanaged@edge1:Gi1/0/8"
+    conn.execute("UPDATE devices SET name = ? WHERE name = 'unmanaged@edge1:e1/0/8'", (name,))
+    for q in (name, name.lower()):
+        assert [d["name"] for d in find.find(conn, settings, q)["devices"]] == [name]
+
+
 def test_guest_says_why_the_topology_leaves_it_out(model):
     conn, settings = model
     r = find.find(conn, settings, "vm-web1")
@@ -1195,6 +1223,53 @@ def test_live_mac_table_rows_carry_no_residue_or_note(model):
     r = find.find(conn, settings, NAS_MAC)
     assert all(f["residue"] is None for f in r["mac_table"])
     assert not any("residue" in n for n in r["notes"])
+
+
+@pytest.mark.parametrize("gone", [
+    "status = 'down'", "status = 'notResponding'", "last_seen = last_seen - 7300"])
+def test_mac_table_rows_of_a_switch_that_is_gone_are_residue(model, gone):
+    # #280: the routed view ignores them by the same rule (#272)
+    conn, settings = model
+    conn.execute(f"UPDATE devices SET {gone} WHERE name = 'edge1'")
+    r = find.find(conn, settings, NAS_MAC)
+    assert [(f["device"], f["interface"], f["residue"]) for f in r["mac_table"]] == [
+        ("edge1", "e1/0/10", "switch_gone")]
+    assert any("switch_gone" in n and "2 hours" in n for n in r["notes"])
+    assert NAS_MAC not in routed._learned_vlans(conn)
+    # the port's own reason stands
+    conn.execute("UPDATE interfaces SET oper_status = 'down' WHERE name = 'e1/0/10'")
+    r = find.find(conn, settings, NAS_MAC)
+    assert [f["residue"] for f in r["mac_table"]] == ["port_down"]
+
+
+def test_a_switch_between_up_and_down_is_not_gone(model):
+    conn, settings = model
+    conn.execute("UPDATE devices SET status = 'provisioning' WHERE name = 'edge1'")
+    r = find.find(conn, settings, NAS_MAC)
+    assert [f["residue"] for f in r["mac_table"]] == [None]
+
+
+def test_a_switch_that_is_gone_says_nothing_about_where_a_mac_is(model):
+    """Neither that the MAC is behind a device, when only leftover entries
+    say so, nor that it has no port of its own, when a leftover entry has."""
+    conn, settings = model
+    behind = lambda q: [n for n in find.find(conn, settings, q)["notes"]
+                        if "behind that device" in n]
+    assert behind("printer")
+    conn.execute("UPDATE devices SET status = 'down' WHERE name = 'edge1'")
+    assert not behind("printer")
+    # core1 is up and learns the host's MAC on its cable to edge1
+    mac = "02:d3:00:00:0e:07"
+    uplink = conn.execute(
+        "SELECT CASE a_device WHEN 'core1' THEN a_interface ELSE b_interface END FROM links "
+        "WHERE 'core1' IN (a_device, b_device) AND 'edge1' IN (a_device, b_device)"
+        ).fetchone()[0]
+    conn.execute("INSERT INTO fdb (device, interface, mac) VALUES ('core1', ?, ?)",
+                 (uplink, mac))
+    assert behind(mac) and "(edge1)" in behind(mac)[0]
+    conn.execute("INSERT INTO fdb (device, interface, mac) VALUES ('edge1', 'e1/0/20', ?)",
+                 (mac,))
+    assert not behind(mac)
 
 
 def test_find_and_the_normalizer_read_one_residue_rule(model, monkeypatch):

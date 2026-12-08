@@ -316,6 +316,15 @@ def test_freshness(mcp_client):
     assert mcp_client.get("/api/freshness").json()["last_poll"] == ts
 
 
+def test_find_marks_the_mac_table_of_a_switch_that_is_down(mcp_client):
+    conn = sqlite3.connect(os.environ["PATCHBAY_DB"])
+    conn.execute("UPDATE devices SET status = 'down' WHERE name = 'edge1'")
+    conn.commit()
+    conn.close()
+    out = _call(mcp_client, "find", {"query": "02:d3:00:00:02:c7"})
+    assert [f["residue"] for f in out["mac_table"]] == ["switch_gone"]
+
+
 def test_find_over_http(mcp_client):
     out = _call(mcp_client, "find", {"query": "02-D3-00-00-02-C7"})
     assert out["kind"] == "mac" and out["found"]
