@@ -384,6 +384,17 @@ def test_unknown_names_save_and_are_marked(path, client):
     assert tags(client, "aliases") == [[], ["patchbay calls it core1"]]
 
 
+def test_a_name_without_the_domain_of_its_alias_is_known(path, client):
+    network(path)
+    with pdb.connect(path) as c:
+        c.executemany("INSERT INTO aliases (alias, canonical) VALUES (?, ?)",
+                      [("h-st.example.net", "hyp1"), ("tv.example.net", "telly")])
+        c.commit()
+    add_cable(client, "core1:1/0/1", "h-st")
+    add_cable(client, "core1:1/0/2", "tv")      # telly is no host of its own
+    assert tags(client, "cables") == [[], []]
+
+
 def test_a_provider_that_isnt_on_the_map_says_so(path, client):
     put(path, {"internet": [{"provider": "A"}]})
     assert tags(client, "internet") == [[]]         # the map attaches it to the firewall

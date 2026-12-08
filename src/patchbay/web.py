@@ -973,8 +973,15 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
         f"SELECT * FROM devices WHERE role IN ({','.join('?' * len(TOPO_ROLES))}) "
         "ORDER BY name", TOPO_ROLES))
     names = {d["name"] for d in devs}
-    raw_edges = [dict(r) for r in conn.execute("SELECT * FROM links").fetchall()
-                 if r["a_device"] in names and r["b_device"] in names]
+    aliases = Aliases(conn)
+    raw_edges = [dict(r) for r in conn.execute("SELECT * FROM links").fetchall()]
+    for e in raw_edges:
+        # an alias entered since the last poll, which is when normalize
+        # resolves a declared cable's ends
+        for end in ("a_device", "b_device"):
+            if e["source"] == "declared" and e[end] not in names:
+                e[end] = aliases.target(e[end]) or e[end]
+    raw_edges = [e for e in raw_edges if e["a_device"] in names and e["b_device"] in names]
     # firewalls virtualized on a hypervisor hang off it (e.g. fw1 on vmhost2)
     raw_edges.extend(device_view.virtualized_links(conn))
 
@@ -1266,7 +1273,6 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
     # hostnames (e.g. nas1ten24 -> nas1) into one box, and every distinct
     # switch port it's seen on becomes its own edge (multi-homed NAS etc.)
     switch_names = {d["name"] for d in devs if d["role"] in ("switch",)}
-    aliases = Aliases(conn)
     dev_names = {n["name"] for n in nodes}
     hosts: dict[str, dict] = {}
 
@@ -1341,7 +1347,7 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
             if dv in switch_names and hv not in dev_names:
                 short = aliases.target(hv) or hv
                 if short in dev_names:
-                    continue
+                    continue  # a cable between two devices, drawn above
                 port = host_port(short, dv, di)
                 port["source"] = "declared"
                 if hi and hi != "?":

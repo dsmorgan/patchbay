@@ -14,6 +14,7 @@ Merges are recorded in `aliases` so old names still resolve in the UI.
 
 from __future__ import annotations
 
+import functools
 import ipaddress
 import json
 import re
@@ -1539,12 +1540,16 @@ class Aliases:
 def declared_name_resolver(conn: sqlite3.Connection) -> Callable[[str], str]:
     """Resolve a device name an operator typed into a declaration the way
     discovered names resolve (#126): through the aliases table, then by
-    canonical name ("core1.lab.example" and "Core1" are "core1"). A name
-    that resolves to nothing known stays as written: a name-only far end
+    canonical name ("core1.lab.example" and "Core1" are "core1"), then by
+    the rule the maps read a name with (Aliases): they would otherwise take
+    a cable's far end for a device that the cable doesn't end at (#257). A
+    name that resolves to nothing known stays as written: a name-only far end
     ("basement-tv") is often a host no source reports. Call it after the
     merge and rename passes, once the aliases table is final."""
     names = {r[0] for r in conn.execute("SELECT name FROM devices")}
     alias_map = dict(conn.execute("SELECT alias, canonical FROM aliases").fetchall())
+    # read once, and only for a name that the rules before it don't know
+    aliases = functools.cache(lambda: Aliases(conn))
 
     def follow(name: str) -> str:
         seen: set[str] = set()
@@ -1559,7 +1564,8 @@ def declared_name_resolver(conn: sqlite3.Connection) -> Callable[[str], str]:
                 return follow(n)
             if n in names:
                 return n
-        return name
+        target = aliases().target(name)
+        return follow(target) if target else name
     return resolve
 
 

@@ -702,6 +702,21 @@ def test_declared_link_ends_resolve_through_aliases_and_domains(conn):
     assert len(seen) == 1, "the known-cables record reset"
 
 
+def test_a_declared_name_resolves_by_the_maps_rule_last(conn):
+    # #257: a name that is a device's, or an alias as entered, comes first
+    from patchbay.normalize import declared_name_resolver
+    for name in ("core1", "hyp1"):
+        dev(conn, name, "librenms", last_seen=NOW)
+    conn.executemany("INSERT INTO aliases (alias, canonical) VALUES (?, ?)", [
+        ("h-st.example.net", "h-old"), ("h-old", "hyp1"), ("BMC7", "hyp1"),
+        ("core1.mgmt.example.net", "hyp1")])
+    resolve = declared_name_resolver(conn)
+    assert {n: resolve(n) for n in ("h-st", "H-ST", "bmc7", "core1", "Core1", "tv",
+                                    "h-st.other.example")} == {
+        "h-st": "hyp1", "H-ST": "hyp1", "bmc7": "hyp1", "core1": "core1",
+        "Core1": "core1", "tv": "tv", "h-st.other.example": "h-st.other.example"}
+
+
 def test_declared_unmanaged_and_vlan_filter_resolve_device_names(conn):
     dev(conn, "core1", "librenms", last_seen=NOW, role="switch", status="up")
     dev(conn, "edge1", "librenms", last_seen=NOW, role="switch", status="up")
