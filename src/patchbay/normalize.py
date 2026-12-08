@@ -1543,6 +1543,29 @@ class Aliases:
         return self._target(name, n) or n
 
 
+def stored_name_resolver(conn: sqlite3.Connection) -> Callable[[str], str]:
+    """A function from a collector's name for a device to the name normalize
+    stores it under: through the aliases table, chains collapsed as
+    _rename_refs does, then canonicalized. A device merged under another one
+    (a declared alias, a serial, an identity merge with another source) is
+    stored under a name that is not the collector's. A collector runs before
+    normalize, so the table is the last poll's: it finds the rows that the
+    last poll left, not where the next ones go."""
+    alias_map = dict(conn.execute("SELECT alias, canonical FROM aliases"))
+
+    def resolve(name: str) -> str:
+        seen: set[str] = set()
+        for n in (name, canonical_name(name)):
+            while n in alias_map and n not in seen:
+                seen.add(n)
+                n = alias_map[n]
+            if seen:
+                return canonical_name(n)
+        return canonical_name(name)
+
+    return resolve
+
+
 def declared_name_resolver(conn: sqlite3.Connection) -> Callable[[str], str]:
     """Resolve a device name an operator typed into a declaration the way
     discovered names resolve (#126): through the aliases table, then by

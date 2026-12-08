@@ -262,29 +262,6 @@ def _discard_rates(body: Any) -> dict[str, float]:
     return out
 
 
-def _name_resolver(conn: sqlite3.Connection):
-    """A function from a LibreNMS device name to the name normalize stores
-    it under: through the aliases table, chains collapsed as normalize
-    does, then canonicalized. A device merged under another one (a declared
-    alias, a serial, an identity merge with another source) is stored
-    under a name that is not its sysName."""
-    from ..normalize import canonical_name
-
-    alias_map = dict(conn.execute("SELECT alias, canonical FROM aliases"))
-
-    def resolve(name: str) -> str:
-        seen: set[str] = set()
-        for n in (name, canonical_name(name)):
-            while n in alias_map and n not in seen:
-                seen.add(n)
-                n = alias_map[n]
-            if seen:
-                return canonical_name(n)
-        return canonical_name(name)
-
-    return resolve
-
-
 def _discard_targets(conn: sqlite3.Connection, devices: list, ports: dict,
                      prev_times: dict) -> list[int]:
     """port_ids worth a statistics call: a port that is one end of a stated
@@ -293,10 +270,11 @@ def _discard_targets(conn: sqlite3.Connection, devices: list, ports: dict,
     unmoved one stores no sample, so its call would be wasted). Reads only:
     it runs in the fetch phase, before the first write. The stored links
     and devices carry the normalized name, so every name resolves through
-    _name_resolver before it compares."""
+    stored_name_resolver before it compares."""
     from ..attention import STATED_LINK_SOURCES
+    from ..normalize import stored_name_resolver
 
-    resolve = _name_resolver(conn)
+    resolve = stored_name_resolver(conn)
     role = {resolve(r["name"]): (r["role"] or "").lower()
             for r in conn.execute("SELECT name, role FROM devices")}
     ends: set[tuple[str, str]] = set()
@@ -696,8 +674,8 @@ class LibreNmsCollector:
             # so they stay until it answers again (#207)
             keep: set[str] = set()
             if failed_names:
-                from ..normalize import canonical_name
-                resolve = _name_resolver(conn)
+                from ..normalize import canonical_name, stored_name_resolver
+                resolve = stored_name_resolver(conn)
                 for n in failed_names:
                     keep |= {n, canonical_name(n), resolve(n)}
             if keep:
