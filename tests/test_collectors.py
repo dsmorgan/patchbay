@@ -421,7 +421,9 @@ def test_parse_netgear_an_empty_trunk_without_a_vlan_database():
 ], ids=["routed", "no-vlan", "gvrp"])
 def test_parse_netgear_a_lag_member_carries_no_vlan_if_its_lag_doesnt(
         first, header, addport, lines, head, role):
-    blocks = [f"interface {header}\n{lines}\nexit\n",
+    # settings left over on the LAG don't count either
+    old = "vlan pvid 24\nvlan participation include 24\n" if role else ""
+    blocks = [f"interface {header}\n{lines}\n{old}exit\n",
               f"interface 1/0/5\naddport {addport}\nvlan pvid 24\n"
               "vlan participation include 24\nexit\n"]
     _, rows, roles = parse_netgear(
@@ -3334,6 +3336,63 @@ def test_oxidized_two_nodes_of_one_device_keep_each_others_rows(
         assert _port_vlans(conn) == [("sw1", f"{n}/0/5", vid) for n in (1, 2, 3)]
 
 
+@pytest.mark.parametrize("failed", [None, "nothing that parses\n"])
+@pytest.mark.parametrize("first, second", [
+    ("sw1", "switch-b"), ("switch-b", "sw1"), ("sw1", "sw1.example.net")])
+def test_oxidized_a_node_without_news_keeps_its_rows_on_a_shared_device(
+        conn, clean_env, monkeypatch, first, second, failed):
+    pdb.upsert_device(conn, name="sw1", source="librenms", role="switch", status="up")
+    poll = lambda a, b: _ox_poll(conn, clean_env, monkeypatch, (first, "netgear", a),
+                                 (second, "netgear", b), aliases={"switch-b": "sw1"})
+    span = "monitor session 1 destination interface {}/0/9\n"
+    poll(_ox_netgear(("1/0/5", 13), extra=span.format(1)),
+         _ox_netgear(("2/0/5", 24), extra=span.format(2)))
+    poll(failed, _ox_netgear(("2/0/5", 30), extra=span.format(2)))
+    assert _port_vlans(conn) == [("sw1", "1/0/5", 13), ("sw1", "2/0/5", 30)]
+    assert [r[0] for r in conn.execute(
+        "SELECT interface FROM port_roles ORDER BY interface")] == ["1/0/9", "2/0/9"]
+    assert [r[0] for r in conn.execute("SELECT vid FROM device_vlans ORDER BY vid")] == [13, 30]
+
+
+def test_oxidized_rows_leave_a_device_that_no_node_is(conn, clean_env, monkeypatch):
+    """An alias that led to the wrong switch, and a switch that left Oxidized."""
+    from patchbay.normalize import normalize
+    for sw in ("sw1", "sw2"):
+        pdb.upsert_device(conn, name=sw, source="librenms", role="switch", status="up")
+    conn.execute("INSERT INTO port_vlans (device, interface, vid, tagged, source) "
+                 "VALUES ('sw2', 'x', 99, 0, 'test')")
+    foreign = ("sw2", "x", 99)
+    text = _ox_netgear(("1/0/5", 13), extra="ip routing\ninterface 1/0/6\nrouting\nexit\n")
+    poll = lambda target, *nodes: _ox_poll(conn, clean_env, monkeypatch, *nodes,
+                                           aliases={"switch-a": target})
+    node = ("switch-a", "netgear", text)
+    roles = lambda: [tuple(r) for r in conn.execute("SELECT device, interface FROM port_roles")]
+    poll("sw2", node)
+    assert roles() == [("sw2", "1/0/6")]
+    normalize(conn, {"switch-a": "sw1"})        # after another collector's turn
+    poll("sw1", node)
+    assert _port_vlans(conn) == [("sw1", "1/0/5", 13), foreign]
+    assert roles() == [("sw1", "1/0/6")]
+    assert not conn.execute("SELECT 1 FROM device_vlans WHERE device = 'sw2'").fetchall()
+    poll("sw1")                                 # an empty list isn't news
+    poll("sw1", ("switch-a", "netgear", None), ("sw9", "netgear", None))
+    assert _port_vlans(conn) == [("sw1", "1/0/5", 13), foreign]
+    poll("sw1", ("sw9", "netgear", None))
+    assert _port_vlans(conn) == [foreign] and roles() == []
+
+
+def test_oxidized_stores_the_routed_ports_of_a_switch_without_vlans(
+        conn, clean_env, monkeypatch):
+    poll = lambda text: _ox_poll(conn, clean_env, monkeypatch, ("sw1", "netgear", text))
+    poll(_ox_netgear(("1/0/5", 24)))
+    poll("monitor session 1 destination interface 1/0/9\n")     # says nothing of VLANs
+    assert _port_vlans(conn) == [("sw1", "1/0/5", 24)]
+    poll("vlan database\nexit\nip routing\ninterface 1/0/5\nrouting\nexit\n")
+    assert _port_vlans(conn) == []
+    assert [tuple(r) for r in conn.execute("SELECT interface, role FROM port_roles")] == [
+        ("1/0/5", "routed")]
+
+
 def test_oxidized_fastiron_default_vlan_of_a_switch_known_by_an_alias(
         conn, clean_env, monkeypatch):
     """#284: the ports come from the device's own row."""
@@ -3425,6 +3484,9 @@ def test_oxidized_vlan_prune_claim_aware(conn, clean_env, monkeypatch):
     conn.execute("INSERT INTO port_vlans (device, interface, vid, tagged, source) "
                  "VALUES ('sw2', 'ethernet2/1/1', 31, 1, 'oxidized')")
     monkeypatch.setattr(httpx, "Client", _OxClient)
+    monkeypatch.setattr(_OxClient, "nodes", [*_OxClient.nodes, {
+        "name": "sw2", "full_name": "sw2", "model": "ironware",
+        "last": {"status": "no_connection"}}])
     OxidizedCollector().collect(_ox_settings(clean_env), conn)
     left = {r[0] for r in conn.execute("SELECT vid FROM vlans")}
     assert left == {22, 31, 40}             # 30 pruned; claimed + foreign kept
@@ -4799,14 +4861,20 @@ def test_vsphere_removed_port_of_a_host_known_by_an_alias_takes_its_cable(
 @pytest.mark.parametrize("second, kept", [
     (_vs_esx("esx1"), True), (_vs_esx("esx1", state="notResponding"), True),
     (_vs_esx("esx1", pnics=[0]), False)], ids=["has it", "unread", "doesn't have it"])
+@pytest.mark.parametrize("swap", [False, True])
 def test_vsphere_cable_stays_while_another_host_of_the_device_has_the_port(
-        conn, clean_env, monkeypatch, second, kept):
+        conn, clean_env, monkeypatch, second, kept, swap):
+    """Whichever of the two has the device's own name."""
+    import copy
+    first, second = "198.51.100.5", copy.deepcopy(second)
+    if swap:
+        first, second.name = second.name, first
     poll = lambda *hosts: _vs_poll(monkeypatch, clean_env, conn, hosts, [],
                                    aliases={"198.51.100.5": "esx1"})
     cable = ("esx1", "vmnic1", "sw1", "1/0/2")
-    poll(_vs_esx("198.51.100.5", hints=[_vs_cdp("vmnic1", "sw1", "1/0/2")]), second)
+    poll(_vs_esx(first, hints=[_vs_cdp("vmnic1", "sw1", "1/0/2")]), second)
     assert _hints(conn) == [cable]
-    poll(_vs_esx("198.51.100.5", pnics=[0]), second)
+    poll(_vs_esx(first, pnics=[0]), second)
     assert _hints(conn) == ([cable] if kept else [])
 
 

@@ -330,6 +330,10 @@ def test_a_router_on_an_access_port_is_on_a_link_in_that_vlan(
         "INSERT INTO port_vlans (device, interface, vid, tagged, source) "
         f"VALUES ('hyp1', 'vmnic0', {vid}, {tagged}, 'oxidized')" for vid, tagged in far])
     assert _edge(_graph(client, tmp_path), "sw1", "hyp1")["vlans"] == want
+    # or in the VLAN that you set for the access port
+    clean_env.setenv("PATCHBAY_VLAN_FILTER", "hyp1:vmnic0=30")
+    assert _edge(_graph(client, tmp_path), "sw1", "hyp1")["vlans"] == (
+        [30] if role == "routed" else [])
 
 
 @pytest.mark.parametrize("role", ["routed", "no-vlan"])

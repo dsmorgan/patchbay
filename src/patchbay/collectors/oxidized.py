@@ -315,8 +315,9 @@ def parse_netgear(text: str) -> tuple[dict[int, str], list[tuple[str, int, bool]
             lag = ports.get(port.lag) or ports.get(
                 f"lag {re.split('[ /]', port.lag)[-1]}") or _NetgearPort()
         none = (lag or port).no_vlan(existing, ip_routing)
-        if none and re.fullmatch(r"\d+/0/\d+", name):     # slot 0: a physical port
-            roles.append((name, none[0], none[1] + (", set on its LAG" if lag else "")))
+        if none:
+            if re.fullmatch(r"\d+/0/\d+", name):     # slot 0: a physical port
+                roles.append((name, none[0], none[1] + (", set on its LAG" if lag else "")))
         elif lag:
             rows += [(name, v, tagged) for v, tagged in lag.vlans(existing, configured=True)]
         else:
@@ -365,24 +366,30 @@ class OxidizedCollector:
         retire_source_names(conn, NAME, renames)
         resolve = stored_name_resolver(conn)
         found = []
+        listed: set[str] = set()    # every node's name, and its device's
+        unread: set[str] = set()    # the same, of the nodes without news
         for node in nodes:
+            # the same name every other source's row merges under: an
+            # IP-named node stays whole instead of becoming its octet
+            dev = canonical_name(node.get("name") or node.get("full_name") or "")
+            listed |= {dev, resolve(dev)}
             model = (node.get("model") or "").lower()
             parser = PARSERS.get(model)
             status = (node.get("last") or {}).get("status") or node.get("status")
-            if parser is None or status != "success":
+            if parser is None:
                 continue
             full = node.get("full_name") or node.get("name")
-            if full not in configs:
+            if status != "success" or full not in configs:
+                unread |= {dev, resolve(dev)}
                 continue
-            # the same name every other source's row merges under: an
-            # IP-named node stays whole instead of becoming its octet
-            dev = canonical_name(node.get("name") or full)
             # config text parsed, then dropped
             names, rows, roles = parser(configs[full])
-            if not rows and not names:
+            if not rows and not names and all(r.startswith("monitor-") for _, r, _ in roles):
                 # a fetched config that parses to nothing is a dialect the
                 # parser doesn't understand (firmware change, truncated
-                # backup) — keep the last good membership, don't wipe it
+                # backup) — keep the last good membership, don't wipe it.
+                # A switch whose ports are all routed can have no VLAN.
+                unread |= {dev, resolve(dev)}
                 continue
             if model == "ironware" and 1 in names:
                 # FastIron: ports untagged in no VLAN sit in the default VLAN
@@ -397,21 +404,41 @@ class OxidizedCollector:
             found.append((dev, names, rows, roles))
         # what the last poll left is under the name that normalize moved it
         # to, if `dev` is an alias (#284). Every delete comes before the first
-        # write: two nodes can be one device.
-        for dev in {n for d, *_ in found for n in (d, resolve(d))}:
+        # write: two nodes can be one device. If one of them has no news, its
+        # last good rows stay: only the ports that the other reports go.
+        stale: dict[str, set[str] | None] = {}      # name -> ports, None for all
+        for d, _, rows, roles in found:
+            for dev in {d, resolve(d)}:
+                if dev in unread:
+                    stale.setdefault(dev, set()).update(r[0] for r in (*rows, *roles))
+                else:
+                    stale[dev] = None
+        # a device that no node is: its switch left Oxidized, or the alias that
+        # led here was wrong and has been corrected since
+        if nodes:
+            stale.update((r[0], None) for r in conn.execute(
+                "SELECT device FROM port_vlans WHERE source = ? "
+                "UNION SELECT device FROM port_roles WHERE source = ?",
+                (NAME, NAME)).fetchall() if r[0] not in listed)
+        for dev, ports in stale.items():
             # source-scoped: a device-only delete could remove rows another
             # writer owns if parsers and firewall/vsphere sources ever
             # overlap on a device name
-            conn.execute("DELETE FROM port_vlans WHERE device = ? AND source = ?",
-                         (dev, NAME))
-            conn.execute("DELETE FROM port_roles WHERE device = ? AND source = ?",
-                         (dev, NAME))
+            for table in ("port_vlans", "port_roles"):
+                if ports is None:
+                    conn.execute(f"DELETE FROM {table} WHERE device = ? AND source = ?",
+                                 (dev, NAME))
+                else:
+                    conn.executemany(
+                        f"DELETE FROM {table} WHERE device = ? AND source = ? "
+                        "AND interface = ?", [(dev, NAME, p) for p in ports])
             # config evidence replaces prior trunk *assumptions* and prior
             # config rows (a VLAN deleted from the config must leave the
             # device), but never a live Q-BRIDGE report, for this device
-            conn.execute("DELETE FROM device_vlans WHERE device = ? "
-                         "AND source IN ('trunk', 'config')",
-                         (dev,))
+            conn.execute("DELETE FROM device_vlans WHERE device = ? AND (source = 'trunk' "
+                         "OR source = 'config' AND vid NOT IN "
+                         "(SELECT vid FROM port_vlans WHERE device = ? AND source = ?))",
+                         (dev, dev, NAME))
         for dev, names, rows, roles in found:
             for iface, role, detail in roles:
                 conn.execute(

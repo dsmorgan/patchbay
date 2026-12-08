@@ -306,14 +306,14 @@ class VsphereCollector:
         # under the device's own name (#286)
         own = stored_name_resolver(conn)
 
-        def hint_devices(dev: str, port: str | None = None) -> tuple[str, str]:
+        def hint_devices(dev: str, port: str | None = None) -> tuple[str | None, str | None]:
             """The names that hold the hints of a removed host, or of a port
             removed from it: its own, and the device's. Two hosts can be one
             device: the device's name then counts only if vCenter says that
             no other host of it has the port."""
             shared = any(own(h) == own(dev) and (port is None or p is None or port in p[0])
                          for h, p in host_ports.items())
-            return dev, dev if shared else own(dev)
+            return tuple(None if shared and n == own(dev) else n for n in (dev, own(dev)))
 
         # a port removed from its host leaves the model (#279), with its
         # uplink hint, which would stay for a day. The table has no source
