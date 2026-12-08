@@ -7,6 +7,7 @@ records keyed by MAC where one is recorded.
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from typing import Any
 
@@ -17,6 +18,20 @@ from .. import db, limits
 from . import register
 
 NAME = "phpipam"
+
+
+def _mac(stored: str | None) -> str | None:
+    """A MAC in patchbay's form, lowercase with colons (#281): phpIPAM keeps
+    what was typed, and takes 12 hex digits with colons, hyphens, and dots
+    anywhere. Anything else stays as it is, and so does a placeholder (all
+    zeros), which is no adapter's."""
+    from ..normalize import real_mac
+
+    text = (stored or "").strip()
+    digits = re.sub("[:.-]", "", text)
+    if re.fullmatch("[0-9A-Fa-f]{12}", digits) and (m := real_mac(digits)):
+        return ":".join(m[i:i + 2] for i in range(0, 12, 2))
+    return text or None
 
 
 class PhpIpamCollector:
@@ -111,7 +126,7 @@ class PhpIpamCollector:
                     " ipam_id, ipam_subnet_id, ipam_section_id) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (a["ip"], a.get("hostname") or None,
-                     (a.get("mac") or "").strip().lower() or None,
+                     _mac(a.get("mac")),
                      cidr, a.get("description") or None, state, db.now(),
                      a.get("id"), s.get("id"), s.get("sectionId")),
                 )
