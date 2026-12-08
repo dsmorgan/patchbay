@@ -133,6 +133,10 @@ def parse_netgear(text: str) -> tuple[dict[int, str], list[tuple[str, int, bool]
 
     'Trunk Allowed VLANs 1-4093' is the factory default meaning "everything
     that exists", so allowed/tagged sets are clipped to the VLAN database.
+
+    A port keeps the settings of all three modes (access, trunk, and general,
+    the default, which the `vlan` lines configure), and the config prints them
+    whichever mode is on. Only those of the port's mode count (#259).
     """
     names: dict[int, str] = {}
     existing: set[int] = set()
@@ -147,27 +151,31 @@ def parse_netgear(text: str) -> tuple[dict[int, str], list[tuple[str, int, bool]
 
     rows: list[tuple[str, int, bool]] = []
     iface = None
-    tagged: set[int] = set()
-    member: set[int] = set()
-    pvid: int | None = None
-    trunk_mode = False
+    mode = "general"
+    tagged: dict[str, set[int]] = {}    # mode -> VLANs it tags
+    pvid: dict[str, int] = {}           # mode -> its untagged VLAN
+    member: set[int] = set()            # general mode only
 
     def flush() -> None:
-        nonlocal tagged, member, pvid, trunk_mode
+        nonlocal mode, tagged, pvid, member
         if iface:
-            tag = tagged & existing if existing else tagged
-            if trunk_mode and not tag:
+            tag = tagged.get(mode, set())
+            mem = member if mode == "general" else set()
+            if existing:
+                tag, mem = tag & existing, mem & existing
+            if mode == "trunk" and not tag:
                 # a bare `switchport mode trunk` (no allowed-list) is the
                 # factory default: every VLAN that exists passes tagged
                 tag = set(existing)
-            if pvid is None and (member or tag) and 1 in existing:
+            untagged = pvid.get(mode)
+            if untagged is None and (mode == "access" or mem or tag) and 1 in existing:
                 # M4300 keeps untagged VLAN 1 by default; being a default it
                 # never appears in running-config, so imply it on any port
                 # that has VLAN config but no explicit pvid/access/native
-                pvid = 1
-            for v in (member & existing if existing else member) | tag | ({pvid} if pvid else set()):
-                rows.append((iface, v, v in tag and v != pvid))
-        tagged, member, pvid, trunk_mode = set(), set(), None, False
+                untagged = 1
+            for v in mem | tag | ({untagged} if untagged else set()):
+                rows.append((iface, v, v in tag and v != untagged))
+        mode, tagged, pvid, member = "general", {}, {}, set()
 
     def last_int(s: str) -> int | None:
         p = s.rsplit(" ", 1)[-1]
@@ -185,17 +193,19 @@ def parse_netgear(text: str) -> tuple[dict[int, str], list[tuple[str, int, bool]
             flush()
             iface = None
         if iface:
-            if s.startswith("vlan participation include "):
+            if s in ("switchport mode access", "switchport mode trunk"):
+                mode = s.rsplit(" ", 1)[-1]
+            elif s.startswith("vlan participation include "):
                 member |= _vids(s.removeprefix("vlan participation include "))
-            elif s.startswith("vlan tagging "):
-                tagged |= _vids(s.removeprefix("vlan tagging "))
-            elif s.startswith("vlan pvid ") or s.startswith("switchport access vlan ") \
-                    or s.startswith("switchport trunk native vlan "):
-                pvid = last_int(s) or pvid
-            elif s.startswith("switchport trunk allowed vlan "):
-                tagged |= _vids(s.removeprefix("switchport trunk allowed vlan "))
-            elif s == "switchport mode trunk":
-                trunk_mode = True
+            for prefix, of in (("vlan tagging ", "general"),
+                               ("switchport trunk allowed vlan ", "trunk")):
+                if s.startswith(prefix):
+                    tagged.setdefault(of, set()).update(_vids(s.removeprefix(prefix)))
+            for prefix, of in (("vlan pvid ", "general"),
+                               ("switchport access vlan ", "access"),
+                               ("switchport trunk native vlan ", "trunk")):
+                if s.startswith(prefix) and (v := last_int(s)):
+                    pvid[of] = v
     flush()
     return names, rows, _netgear_monitor(text)
 

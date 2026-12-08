@@ -142,6 +142,47 @@ def test_parse_netgear_bare_trunk_means_all_vlans():
     assert (13, True) in trunk and (24, True) in trunk and (1, False) in trunk
 
 
+def _netgear_port(*lines):
+    """The (vid, tagged) rows of one port, on a switch with VLANs 13, 24, 99."""
+    _, rows, _ = parse_netgear("\n".join(
+        ["vlan database", "vlan 13,24,99", "exit", "interface 1/0/5", *lines, "exit"]))
+    assert {i for i, _, _ in rows} <= {"1/0/5"}
+    return sorted((v, t) for _, v, t in rows)
+
+
+@pytest.mark.parametrize("lines, want", [
+    # an access port keeps the trunk and general settings from before
+    (["switchport mode access", "switchport access vlan 99",
+      "switchport trunk native vlan 24"], [(99, False)]),
+    (["switchport mode access", "switchport access vlan 99",
+      "switchport trunk allowed vlan 13,24"], [(99, False)]),
+    (["switchport mode access", "switchport access vlan 99", "vlan pvid 24",
+      "vlan participation include 13,24", "vlan tagging 13"], [(99, False)]),
+    # access VLAN 1 is the default, so the config doesn't print it
+    (["switchport mode access", "switchport trunk native vlan 24"], [(1, False)]),
+    # a trunk keeps its access VLAN
+    (["switchport mode trunk", "switchport access vlan 99"],
+     [(1, False), (13, True), (24, True), (99, True)]),
+    (["switchport mode trunk", "switchport access vlan 99",
+      "switchport trunk native vlan 24", "switchport trunk allowed vlan 13,24"],
+     [(13, True), (24, False)]),
+    (["switchport mode trunk", "switchport trunk allowed vlan 13",
+      "vlan pvid 24", "vlan participation include 24", "vlan tagging 99"],
+     [(1, False), (13, True)]),
+    # general mode, the default, has settings of its own
+    (["vlan pvid 24", "vlan participation include 13,24", "vlan tagging 13",
+      "switchport access vlan 99", "switchport trunk native vlan 99"],
+     [(13, True), (24, False)]),
+    (["switchport access vlan 99"], []),
+    (["description 'spare'"], []),
+])
+def test_parse_netgear_reads_only_the_settings_of_the_ports_mode(lines, want):
+    # the switch prints the settings of every mode, whichever one is on (#259)
+    assert _netgear_port(*lines) == want
+    # and the order of the lines doesn't matter
+    assert _netgear_port(*reversed(lines)) == want
+
+
 def test_parse_netgear_monitor_session():
     # a SPAN destination is the one port whose cabling no protocol can report
     _, _, roles = parse_netgear(
