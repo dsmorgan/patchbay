@@ -199,6 +199,7 @@ def test_parse_netgear_reads_only_the_settings_of_the_ports_mode(lines, want):
     (["switchport trunk allowed vlan remove 1,13"], [(24, True), (99, True)]),
     (["switchport trunk allowed vlan 1,13", "switchport trunk allowed vlan add 24",
       "switchport trunk allowed vlan remove 13"], [(1, False), (24, True)]),
+    (["switchport trunk allowed vlan 0", "switchport trunk allowed vlan add 24"], [(24, True)]),
     (["switchport trunk allowed vlan 13", "switchport trunk allowed vlan 24"], [(24, True)]),
     # an empty list isn't the default, which is every VLAN
     (["switchport trunk allowed vlan none"], []), (["switchport trunk allowed vlan 0"], []),
@@ -229,12 +230,31 @@ def test_parse_netgear_without_a_vlan_database_doesnt_list_every_vlan(allowed):
     (["vlan participation exclude 13", "vlan tagging 13,24"], [(1, False), (24, True)]),
     (["vlan participation exclude 13", "vlan participation include 13"],
      [(1, False), (13, False)]),
+    (["vlan participation include 13,24", "vlan participation exclude 13"],
+     [(1, False), (24, False)]),
+    (["vlan participation exclude 24", "vlan participation include 24", "vlan pvid 24",
+      "vlan tagging 13"], [(13, True), (24, False)]),
     (["vlan participation exclude 1"], []),
 ])
 def test_parse_netgear_general_mode_exclusions(lines, want):
     """#266"""
     assert _netgear_port(*lines) == want
     assert _netgear_port("switchport mode general", *lines) == want
+
+
+@pytest.mark.parametrize("text, want", [
+    # any `interface` line ends the block before it, and so does `exit`
+    ("interface 1/0/5\nvlan pvid 13\ninterface vlan 24\nvlan pvid 24\n", [("1/0/5", 13, False)]),
+    ("interface 1/0/5\nvlan pvid 13\nexit\nvlan pvid 24\n", [("1/0/5", 13, False)]),
+    # two blocks for one port are one port
+    ("interface 1/0/5\nswitchport mode access\nexit\n"
+     "interface 1/0/5\nswitchport access vlan 24\nexit\n", [("1/0/5", 24, False)]),
+    ("interface 1/0/5\nswitchport mode access\nswitchport mode general\n"
+     "vlan pvid 24\nexit\n", [("1/0/5", 24, False)]),
+])
+def test_parse_netgear_blocks(text, want):
+    _, rows, _ = parse_netgear("vlan database\nvlan 13,24,99\nexit\n" + text)
+    assert rows == want
 
 
 @pytest.mark.parametrize("header, addport", [
@@ -256,6 +276,7 @@ exit
 interface 1/0/7
 addport lag 2
 switchport mode access
+switchport access vlan 99
 exit
 interface {header}
 switchport mode trunk
@@ -263,7 +284,8 @@ switchport trunk allowed vlan 1,13
 exit
 """)
     assert sorted(r for r in rows if r[0] != header) == [
-        ("1/0/5", 1, False), ("1/0/5", 13, True), ("1/0/6", 1, False), ("1/0/6", 13, True)]
+        ("1/0/5", 1, False), ("1/0/5", 13, True), ("1/0/6", 1, False), ("1/0/6", 13, True),
+        ("1/0/7", 1, False)]        # lag 2 has no block, so it has the defaults
     assert not [r for r in rows if r[0].startswith("lag")]
 
 
@@ -3962,6 +3984,12 @@ def test_opnsense_gateway_status_doesnt_depend_on_the_firewalls_language(
     alerts = [i["severity"] for i in attention_items(conn, settings)[0]
               if i["rule"] == "gateway-degraded"]
     assert alerts == (["crit"] if raw == "down" else [])
+
+
+def test_opnsense_gateway_without_a_raw_status_keeps_the_translated_one():
+    from patchbay.collectors.opnsense import _gateway_row
+    assert _gateway_row({"address": "192.0.2.1", "status_translated": "Offline"}) == (
+        "192.0.2.1", "Offline", None, None)
 
 
 def test_opnsense_tells_an_unmonitored_gateway_from_a_healthy_one(conn, clean_env, monkeypatch):

@@ -1011,7 +1011,8 @@ class Gateway(BaseModel):
     name: str
     address: str | None
     status: str | None = Field(
-        description="The firewall's word for it, such as Online, up, or Offline; "
+        description="Online or up, Offline or down, or what else the firewall "
+                    "found, such as Latency, Packetloss, or Pending; "
                     f"\"{db.GATEWAY_UNMONITORED}\" when the firewall doesn't monitor "
                     "the gateway, so nobody knows whether it's up; "
                     f"\"{db.GATEWAY_FORCED_DOWN}\" when someone marked it as down "
