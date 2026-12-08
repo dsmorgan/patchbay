@@ -11,7 +11,7 @@ put.
 ### Fixed
 - LibreNMS 26.11.0 and later: patchbay reads the VLAN of each entry in a switch's MAC table again. LibreNMS renamed the field, so **Routed** could leave out a host on a trunk port or show it on the wrong network, and the MCP `find` tool showed no VLAN for the entry. Older versions of LibreNMS still work. (#275)
 - A host that you move to another VLAN leaves the old one about three days after LibreNMS first sees it in the new one. LibreNMS keeps old MAC table entries, for 10 days by default, and patchbay read them all as current, so **Routed** could show the host on both networks. If a host uses several VLANs, one where LibreNMS hasn't seen it for more than three days can leave **Routed** until LibreNMS sees it there again. (#276)
-- Netgear: a port in general mode with default VLAN settings shows VLAN 1, as on the switch. It showed no VLAN. A port still shows no VLAN if the config doesn't list it, or if it can be in other VLANs than its settings say: a routed port, a stacking port, and any such port while Auto-Trunk is on. (#278)
+- Netgear: a port in general mode with default VLAN settings shows VLAN 1, as on the switch. It showed no VLAN. patchbay shows VLAN 1 only where the config makes it certain. It still shows no VLAN if the config doesn't list the port or any VLAN, on a routed or stacking port, and while Auto-Trunk, GVRP, or MVRP can add VLANs to the port. (#278)
 - Netgear: a private VLAN port shows its primary and secondary VLANs, and settings for a range of ports, such as `interface 1/0/1-1/0/4`, count for each port in the range. (#278)
 
 ## [0.32.0] — 2026-12-08

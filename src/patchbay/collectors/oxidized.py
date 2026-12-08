@@ -164,8 +164,11 @@ class _NetgearPort:
             self.mode = m.group(1)
         elif m := re.fullmatch(r"switchport mode private-vlan (host|promiscuous)", s):
             self.mode = m.group(1)
-        elif s == "routing" or s.startswith("switchport mode "):
-            self.plain = False      # a routed port, or a mode not read here
+        elif (s in ("routing", "mvrp", "set gvrp interfacemode")
+              or s.startswith("switchport mode ")):
+            # a routed port, one that learns VLANs from its neighbor, or a mode
+            # not read here
+            self.plain = False
         elif m := re.fullmatch(r"switchport private-vlan host-association (\d+) (\d+)", s):
             self.private["host"] = {int(m.group(1)), int(m.group(2))}
         elif m := re.fullmatch(r"switchport private-vlan mapping (\d+)(?: (add|remove))?(?: (.+))?", s):
@@ -265,19 +268,21 @@ def parse_netgear(text: str) -> tuple[dict[int, str], list[tuple[str, int, bool]
 
     ports: dict[str, _NetgearPort] = {}     # and LAGs, as "lag 1"
     block: list[_NetgearPort] = []
+    plain = not _netgear_auto_trunk(text)
     for line in text.splitlines():
         s = line.strip()
         # M4300 blocks aren't indented; they close with `exit`
         if s == "exit" or s.startswith("interface "):
             block = [ports.setdefault(p, _NetgearPort()) for p in _netgear_ports(s)]
+        elif not block and s == "set gvrp interfacemode":
+            plain = False       # outside a block, it's for every port
         for port in block:
             port.read(s)
 
     stacking = set(re.findall(r"^\s*stack-port (\S+) stack\s*$", text, re.M))
-    auto_trunk = _netgear_auto_trunk(text)
     rows: list[tuple[str, int, bool]] = []
     for name, port in ports.items():
-        if auto_trunk or name in stacking:
+        if not plain or name in stacking:
             port.plain = False
         if name.startswith("lag "):
             continue        # its VLANs show on its members

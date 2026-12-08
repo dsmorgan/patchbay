@@ -180,6 +180,8 @@ def _netgear_port(*lines):
     # but nothing is assumed for a routed port, or in a mode that isn't read
     (["routing", "ip address 192.0.2.1 255.255.255.0"], []),
     (["switchport mode private-vlan trunk promiscuous"], []),
+    # or for one that learns VLANs from its neighbor
+    (["mvrp"], []), (["set gvrp interfacemode"], []),
     # private VLANs: untagged in the primary and the secondary ones
     (["switchport mode private-vlan host", "switchport private-vlan host-association 13 24",
       "vlan pvid 99"], [(13, False), (24, False)]),
@@ -330,6 +332,10 @@ def test_parse_netgear_private_vlan_mapping_edits():
     ('!System Description "M4350-24X4V"\nno switchport mode auto',
      [("1/0/5", 1, False), ("1/0/6", 24, False)]),
     ('!System Description "M4300-16X"', [("1/0/5", 1, False), ("1/0/6", 24, False)]),
+    ('!System Description "M4250-10G2F-PoE+"', [("1/0/6", 24, False)]),
+    # GVRP on every port; MVRP needs a line in the port's block too
+    ("set gvrp interfacemode", [("1/0/6", 24, False)]),
+    ("mvrp", [("1/0/5", 1, False), ("1/0/6", 24, False)]),
     # a stacking port has no VLANs
     ("stack\nstack-port 1/0/5 stack\nexit", [("1/0/6", 24, False)]),
     ("stack\nstack-port 1/0/5 ethernet\nexit",
