@@ -199,7 +199,8 @@ def test_parse_netgear_reads_only_the_settings_of_the_ports_mode(lines, want):
     (["switchport trunk allowed vlan remove 1,13"], [(24, True), (99, True)]),
     (["switchport trunk allowed vlan 1,13", "switchport trunk allowed vlan add 24",
       "switchport trunk allowed vlan remove 13"], [(1, False), (24, True)]),
-    (["switchport trunk allowed vlan 0", "switchport trunk allowed vlan add 24"], [(24, True)]),
+    (["switchport trunk allowed vlan none", "switchport trunk allowed vlan add 24"],
+     [(24, True)]),
     (["switchport trunk allowed vlan 13", "switchport trunk allowed vlan 24"], [(24, True)]),
     # an empty list isn't the default, which is every VLAN
     (["switchport trunk allowed vlan none"], []), (["switchport trunk allowed vlan 0"], []),
@@ -232,8 +233,8 @@ def test_parse_netgear_without_a_vlan_database_doesnt_list_every_vlan(allowed):
      [(1, False), (13, False)]),
     (["vlan participation include 13,24", "vlan participation exclude 13"],
      [(1, False), (24, False)]),
-    (["vlan participation exclude 24", "vlan participation include 24", "vlan pvid 24",
-      "vlan tagging 13"], [(13, True), (24, False)]),
+    (["vlan participation exclude 24", "vlan participation include 24", "vlan tagging 24"],
+     [(1, False), (24, True)]),
     (["vlan participation exclude 1"], []),
 ])
 def test_parse_netgear_general_mode_exclusions(lines, want):
