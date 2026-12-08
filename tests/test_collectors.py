@@ -168,7 +168,7 @@ def _netgear_port(*lines):
      [(13, True), (24, False)]),
     (["switchport mode trunk", "switchport trunk allowed vlan 13",
       "vlan pvid 24", "vlan participation include 24", "vlan tagging 99"],
-     [(1, False), (13, True)]),
+     [(13, True)]),
     # general mode, the default, has settings of its own
     (["vlan pvid 24", "vlan participation include 13,24", "vlan tagging 13",
       "switchport access vlan 99", "switchport trunk native vlan 99"],
@@ -181,6 +181,90 @@ def test_parse_netgear_reads_only_the_settings_of_the_ports_mode(lines, want):
     assert _netgear_port(*lines) == want
     # and the order of the lines doesn't matter
     assert _netgear_port(*reversed(lines)) == want
+
+
+@pytest.mark.parametrize("lines, want", [
+    # a trunk that doesn't allow its native VLAN discards untagged frames
+    (["switchport trunk native vlan 24", "switchport trunk allowed vlan 13,99"],
+     [(13, True), (99, True)]),
+    (["switchport trunk allowed vlan 13"], [(13, True)]),
+    (["switchport trunk allowed vlan 1,13"], [(1, False), (13, True)]),
+    (["switchport trunk native vlan 24"], [(1, True), (13, True), (24, False), (99, True)]),
+    # every form of the allowed list
+    (["switchport trunk allowed vlan all"],
+     [(1, False), (13, True), (24, True), (99, True)]),
+    (["switchport trunk allowed vlan 1-4093"],
+     [(1, False), (13, True), (24, True), (99, True)]),
+    (["switchport trunk allowed vlan except 13,99"], [(1, False), (24, True)]),
+    (["switchport trunk allowed vlan remove 1,13"], [(24, True), (99, True)]),
+    (["switchport trunk allowed vlan 1,13", "switchport trunk allowed vlan add 24",
+      "switchport trunk allowed vlan remove 13"], [(1, False), (24, True)]),
+    (["switchport trunk allowed vlan 13", "switchport trunk allowed vlan 24"], [(24, True)]),
+    # an empty list isn't the default, which is every VLAN
+    (["switchport trunk allowed vlan none"], []), (["switchport trunk allowed vlan 0"], []),
+    (["switchport trunk allowed vlan"], []),
+    (["switchport trunk allowed vlan 500"], []),        # not in the VLAN database
+])
+def test_parse_netgear_trunk_lists(lines, want):
+    """#266"""
+    assert _netgear_port("switchport mode trunk", *lines) == want
+
+
+@pytest.mark.parametrize("allowed", ["except 13", "remove 13", "1-4093", "all"])
+def test_parse_netgear_without_a_vlan_database_doesnt_list_every_vlan(allowed):
+    _, rows, _ = parse_netgear("interface 1/0/5\nswitchport mode trunk\n"
+                               f"switchport trunk allowed vlan {allowed}\nexit\n")
+    assert rows == []
+
+
+@pytest.mark.parametrize("lines, want", [
+    (["vlan participation include 13", "vlan tagging 13"], [(1, False), (13, True)]),
+    (["vlan participation exclude 1", "vlan participation include 13", "vlan tagging 13"],
+     [(13, True)]),
+    # `auto` joins a VLAN only when the other end asks, over GVRP
+    (["vlan participation auto 1", "vlan participation include 13", "vlan tagging 13"],
+     [(13, True)]),
+    (["vlan participation exclude 1", "vlan pvid 24", "vlan participation include 24"],
+     [(24, False)]),
+    (["vlan participation exclude 13", "vlan tagging 13,24"], [(1, False), (24, True)]),
+    (["vlan participation exclude 13", "vlan participation include 13"],
+     [(1, False), (13, False)]),
+    (["vlan participation exclude 1"], []),
+])
+def test_parse_netgear_general_mode_exclusions(lines, want):
+    """#266"""
+    assert _netgear_port(*lines) == want
+    assert _netgear_port("switchport mode general", *lines) == want
+
+
+@pytest.mark.parametrize("header, addport", [
+    ("lag 1", "lag 1"), ("lag 1", "0/3/1"), ("lag 1", "3/1"), ("0/3/1", "0/3/1")])
+def test_parse_netgear_a_lag_member_has_the_lags_vlans(header, addport):
+    """#266: the member's own settings stay in the config, without effect."""
+    _, rows, _ = parse_netgear(f"""\
+vlan database
+vlan 13,24,99
+exit
+interface 1/0/5
+addport {addport}
+switchport mode access
+switchport access vlan 99
+exit
+interface 1/0/6
+addport {addport}
+exit
+interface 1/0/7
+addport lag 2
+switchport mode access
+exit
+interface {header}
+switchport mode trunk
+switchport trunk allowed vlan 1,13
+exit
+""")
+    assert sorted(r for r in rows if r[0] != header) == [
+        ("1/0/5", 1, False), ("1/0/5", 13, True), ("1/0/6", 1, False), ("1/0/6", 13, True)]
+    assert not [r for r in rows if r[0].startswith("lag")]
 
 
 def test_parse_netgear_settings_stay_with_their_port():
