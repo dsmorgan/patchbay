@@ -4361,12 +4361,12 @@ def test_vsphere_retires_hosts_vcenter_no_longer_reports(conn, clean_env, monkey
 
 # --- vCenter names vs canonical names, pnics, vmks, hints (#181) -----------
 
-def _vs_poll(monkeypatch, clean_env, conn, hosts, vms, dvpgs=()):
+def _vs_poll(monkeypatch, clean_env, conn, hosts, vms, dvpgs=(), aliases=None):
     from patchbay.collectors.vsphere import VsphereCollector
     from patchbay.normalize import normalize
     _vs_stub(monkeypatch, hosts, vms, dvpgs)
     VsphereCollector().collect(_vs_settings(clean_env), conn)
-    normalize(conn)
+    normalize(conn, aliases)
     return {r["name"]: r["id"] for r in conn.execute("SELECT name, id FROM devices")}
 
 
@@ -4700,6 +4700,42 @@ def test_vsphere_removed_port_leaves_the_host(conn, clean_env, monkeypatch, vc_n
     assert _vs_rows(conn, "esx2") == _ESX_PORTS
     assert _hints(conn) == [("esx1", "vmnic0", "sw1", "1/0/1")]
     assert tagged() == ["vmk0"]
+
+
+@pytest.mark.parametrize("vc_name", ["198.51.100.5", "Rack-Host.example.net"])
+def test_vsphere_removed_port_of_a_host_known_by_an_alias_takes_its_cable(
+        conn, clean_env, monkeypatch, vc_name):
+    """#286: normalize had moved the cable to the device's own name."""
+    from patchbay.normalize import canonical_name
+    pdb.upsert_device(conn, name="esx1", source="librenms", status="up")
+    other = _vs_esx("esx2", hints=[_vs_cdp("vmnic1", "sw1", "1/0/4")])
+    poll = lambda *hosts: _vs_poll(monkeypatch, clean_env, conn, hosts, [],
+                                   aliases={canonical_name(vc_name): "esx1", vc_name: "esx1"})
+    far = ("esx2", "vmnic1", "sw1", "1/0/4")
+    # the switch can sort before or after the host
+    poll(_vs_esx(vc_name, hints=[_vs_cdp("vmnic0", "sw1", "1/0/1"),
+                                 _vs_cdp("vmnic1", "core1", "1/0/2")]), other)
+    poll(_vs_esx(vc_name), other)
+    assert _hints(conn) == [("core1", "1/0/2", "esx1", "vmnic1"),
+                            ("esx1", "vmnic0", "sw1", "1/0/1"), far]
+    poll(_vs_esx(vc_name, pnics=[0]), other)
+    assert _hints(conn) == [("esx1", "vmnic0", "sw1", "1/0/1"), far]
+    poll(other)                                     # the host itself is removed
+    assert _hints(conn) == [far]
+
+
+@pytest.mark.parametrize("second, kept", [
+    (_vs_esx("esx1"), True), (_vs_esx("esx1", state="notResponding"), True),
+    (_vs_esx("esx1", pnics=[0]), False)], ids=["has it", "unread", "doesn't have it"])
+def test_vsphere_cable_stays_while_another_host_of_the_device_has_the_port(
+        conn, clean_env, monkeypatch, second, kept):
+    poll = lambda *hosts: _vs_poll(monkeypatch, clean_env, conn, hosts, [],
+                                   aliases={"198.51.100.5": "esx1"})
+    cable = ("esx1", "vmnic1", "sw1", "1/0/2")
+    poll(_vs_esx("198.51.100.5", hints=[_vs_cdp("vmnic1", "sw1", "1/0/2")]), second)
+    assert _hints(conn) == [cable]
+    poll(_vs_esx("198.51.100.5", pnics=[0]), second)
+    assert _hints(conn) == ([cable] if kept else [])
 
 
 def test_vsphere_removed_usb_port_leaves_and_a_switchs_cable_stays(
