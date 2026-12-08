@@ -4302,6 +4302,29 @@ def test_vsphere_removed_adapter_leaves_the_vm(conn, clean_env, monkeypatch, vc_
     assert _vs_rows(conn, "vm-a") == ["ens192"]
 
 
+@pytest.mark.parametrize("stored", [None, "librenms"])
+@pytest.mark.parametrize("names", [("vm-a", "vm-a"), ("vm-a.example.net",) * 2,
+                                   ("VM-A", "vm-a.example.net"), ("vm-a", "VM-A")])
+@pytest.mark.parametrize("read", [True, False])
+def test_vsphere_vms_that_share_a_name_keep_each_others_adapters(
+        conn, clean_env, monkeypatch, stored, names, read):
+    """In different folders, or apart only by domain or case: one device."""
+    hyp = _vs_host("hyp1")
+    if stored:
+        pdb.upsert_device(conn, name="vm-a", source=stored, status="up")
+    both = ["Network adapter 1", "Network adapter 2"]
+    for order in (1, -1) * 2:
+        vms = [_vs_vm(n, hyp, nics=_vs_nics(*nics))
+               for n, nics in zip(names, ((1, 2), (1,)))][::order]
+        for _ in range(2):
+            _vs_poll(monkeypatch, clean_env, conn, [hyp], vms)
+            assert _vs_rows(conn, "vm-a") == both
+        if not read:        # vCenter can't read the one with two adapters
+            vms[::order][0].config = None
+            _vs_poll(monkeypatch, clean_env, conn, [hyp], vms)
+            assert _vs_rows(conn, "vm-a") == both
+
+
 def test_vsphere_keeps_the_adapters_it_has_no_news_of(conn, clean_env, monkeypatch):
     hyp = _vs_host("hyp1")
     vm = _vs_vm("vm-a", hyp, nics=_vs_nics(1, 2))
@@ -4318,17 +4341,6 @@ def test_vsphere_keeps_the_adapters_it_has_no_news_of(conn, clean_env, monkeypat
     vm = _vs_vm("vm-a", hyp, nics=_vs_nics(1, 2, macs=False))
     _vs_poll(monkeypatch, clean_env, conn, [hyp], [vm])
     assert _vs_rows(conn, "vm-a") == both
-    # two VMs with one name, in different folders, share a row
-    for nics in ((1, 2), (1,)), ((1,), (1, 2)):
-        _vs_poll(monkeypatch, clean_env, conn, [hyp],
-                 [_vs_vm("vm-a", hyp, nics=_vs_nics(*n)) for n in nics])
-        assert _vs_rows(conn, "vm-a") == both
-    # and vCenter can't read one of them
-    for i in (0, 1):
-        vms = [_vs_vm("vm-a", hyp, nics=_vs_nics(1)) for _ in range(2)]
-        vms[i].config = None
-        _vs_poll(monkeypatch, clean_env, conn, [hyp], vms)
-        assert _vs_rows(conn, "vm-a") == both
 
 
 def test_vsphere_firewall_vm_keeps_no_removed_adapter(conn, clean_env, monkeypatch):
