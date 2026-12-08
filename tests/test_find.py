@@ -152,6 +152,52 @@ def test_an_address_only_ipam_records_names_the_host_the_maps_draw(nas_host, rep
     assert "The maps draw nas1, the host" in note
 
 
+@pytest.mark.parametrize("query", ["nas1", "nas1-st", "NAS1-ST", "nas1-st.example.net"])
+@pytest.mark.parametrize("nas_is_a_device", [True, False])
+def test_an_alias_entered_with_its_domain_has_a_short_form(model, query, nas_is_a_device):
+    # #257: the full name found the host, the short one didn't
+    conn, settings = model
+    if not nas_is_a_device:
+        conn.execute("DELETE FROM devices WHERE name = 'nas1'")
+    conn.execute("INSERT INTO aliases (alias, canonical, seeded) "
+                 "VALUES ('Nas1-st.example.net', 'nas1', 1)")
+    conn.execute("INSERT INTO ipam_addresses (ip, hostname, state) "
+                 "VALUES ('203.0.113.21', 'nas1-st', 'used')")
+    r = find.find(conn, settings, query)
+    assert [d["name"] for d in r["devices"]] == ["nas1"] * nas_is_a_device
+    assert [e["hostname"] for e in r["endpoints"]] == ["nas1"]
+    assert "203.0.113.21" in [i["ip"] for i in r["ipam"]]
+    assert r["maps"] == {"topology": ["nas1"], "routed": ["nas1"]}
+
+
+@pytest.mark.parametrize("name", ["nas1-st", "nas1-st.example.net"])
+def test_an_address_leads_to_its_host_through_an_alias_with_a_domain(model, name):
+    conn, settings = model
+    conn.execute("INSERT INTO aliases (alias, canonical, seeded) "
+                 "VALUES ('nas1-st.example.net', 'nas1', 1)")
+    conn.execute("INSERT INTO ipam_addresses (ip, hostname, state) "
+                 "VALUES ('203.0.113.21', ?, 'used')", (name,))
+    r = find.find(conn, settings, "203.0.113.21")
+    assert r["maps"] == {"topology": ["nas1"], "routed": ["nas1"]}
+    assert "The maps draw nas1, the host" in r["notes"][0]
+
+
+def test_an_alias_with_a_domain_takes_no_other_host(model):
+    # "web" is a host in two domains, and only one of them is the NAS
+    from patchbay import db
+    conn, settings = model
+    conn.execute("INSERT INTO aliases (alias, canonical, seeded) "
+                 "VALUES ('web.a.example.net', 'nas1', 1)")
+    other = "02:d3:00:00:0d:07"
+    db.upsert_endpoint(conn, mac=other, source="opnsense", ip="192.0.2.170",
+                       hostname="web.b.example.net")
+    r = find.find(conn, settings, "web.b.example.net")
+    assert {e["mac"] for e in r["endpoints"]} == {other} and not r["devices"]
+    r = find.find(conn, settings, "web.a.example.net")
+    assert {e["mac"] for e in r["endpoints"]} == {NAS_MAC}
+    assert [(d["name"], d["matched"]) for d in r["devices"]] == [("nas1", "alias")]
+
+
 def test_an_alias_of_a_host_no_source_observed_draws_nothing(model):
     conn, settings = model
     conn.execute("INSERT INTO aliases (alias, canonical, seeded) "

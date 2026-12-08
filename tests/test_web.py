@@ -1222,6 +1222,24 @@ def test_unmanaged_and_vlan_filter_declared_by_alias_reach_the_device(
                for e in g["links"])
 
 
+@pytest.mark.parametrize("spelled", ["nas1-st", "nas1-st.example.net"])
+def test_an_alias_with_a_domain_folds_a_wired_host(clean_env, tmp_path, client, spelled):
+    # #257: the source's name for the second port can lack the domain
+    db_path = str(tmp_path / "test.db")
+    seed(db_path)
+    c = sqlite3.connect(db_path)
+    c.row_factory = sqlite3.Row
+    c.execute("INSERT INTO aliases (alias, canonical) VALUES "
+              "('nas1-st.example.net', 'nas1')")
+    for mac, port, name in (("02:00:00:00:08:11", "1/0/5", "nas1"),
+                            ("02:00:00:00:08:12", "1/0/6", spelled)):
+        pdb.upsert_endpoint(c, mac=mac, source="fdb", device="sw1", interface=port,
+                            hostname=name)
+    c.commit(); c.close()
+    names = [n["name"] for n in _graph(client, tmp_path)["nodes"]]
+    assert "nas1" in names and not any(n.startswith("nas1-st") for n in names)
+
+
 def test_labeled_unmanaged_node_gets_vlans_from_endpoint_ips(clean_env, tmp_path, client):
     # the last-resort VLAN fallback (addresses of endpoints behind the
     # switch) must find labeled nodes too, not only unmanaged@ names

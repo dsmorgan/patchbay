@@ -19,8 +19,8 @@ from datetime import datetime, timezone
 
 from . import db
 from .device_view import as_shown
-from .normalize import (ENDPOINT_TTL, canon_mac, canonical_name, moved_placements,
-                        residue_ports)
+from .normalize import (ENDPOINT_TTL, Aliases, canon_mac, canonical_name,
+                        moved_placements, residue_ports)
 
 # Each list in a result stops at this many entries; `truncated` says so.
 FIND_LIMIT = 50
@@ -120,15 +120,11 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
                  "truncated": False}
     if not q:
         return out
-    alias_map = {a.lower(): c for a, c in conn.execute(
-        "SELECT alias, canonical FROM aliases")}
+    aliases = Aliases(conn)
+    host_of = aliases.host
     devices = {r["name"]: r for r in as_shown(conn, conn.execute(
         "SELECT name, role, status, mgmt_ip, parent, vendor, model, last_seen "
         "FROM devices"))}
-
-    def host_of(hostname: str | None) -> str:
-        hn = canonical_name(hostname or "")
-        return alias_map.get(hn, hn)
 
     dev_hits: dict[str, dict] = {}
 
@@ -156,9 +152,13 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
             if _same_ip(d["mgmt_ip"], q):
                 hit_device(name, "management address")
     else:
-        names.add(q)
-        target = alias_map.get(query.strip().lower()) or alias_map.get(q)
-        hit_device(q, "name")
+        target = aliases.target(query)
+        with_domain = query.strip().rstrip(".").lower() != q
+        # an alias entered with its domain is that host alone, not another
+        # one with the same short name (#257)
+        if target == q or not (with_domain and aliases.as_written(query)):
+            names.add(q)
+            hit_device(q, "name")
         if target:
             # a host no source reports as a device has other names too (#241)
             hit_device(target, "alias")
@@ -251,7 +251,7 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
         for dev, iface, peer, piface in (
                 (r["a_device"], r["a_interface"], r["b_device"], r["b_interface"]),
                 (r["b_device"], r["b_interface"], r["a_device"], r["a_interface"])):
-            if dev in names or alias_map.get(dev.lower()) in names:
+            if dev in names or aliases.target(dev) in names:
                 links.append({"device": dev, "interface": iface, "peer": peer,
                               "peer_interface": piface, "source": r["source"]})
     out["links"] = _capped(links, out)

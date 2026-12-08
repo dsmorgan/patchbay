@@ -17,7 +17,7 @@ from typing import Any
 from . import db
 from .attention import DEVICE_STALE_S, default_routes, wan_networks
 from .device_view import device_liveness
-from .normalize import canonical_name, residue_ports
+from .normalize import Aliases, residue_ports
 
 # rails are keyed by VLAN id where one is known ("v20"), else by the subnet
 # ("net:192.0.2.0/24") — a dual-stack VLAN is ONE rail, not two
@@ -574,7 +574,7 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
     # topology's wired hosts use). A rail's gateway address is the router
     # wearing a per-VLAN hat, never a host.
     seen_devs = {d.lower() for d in devices}
-    alias_map = dict(conn.execute("SELECT alias, canonical FROM aliases"))
+    host_of = Aliases(conn).host
     gw_ips = {r["gateway"].split("/")[0] for r in rails.rails.values()
               if r["gateway"]}
     # a default route's next hop is the cloud the route leaves through,
@@ -602,8 +602,7 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
             mac_ips.setdefault(r["mac"].lower(), []).append(r["ip"])
     for r in conn.execute(
             "SELECT hostname, ip, mac, device FROM endpoints WHERE ip IS NOT NULL"):
-        hn = canonical_name(r["hostname"] or "")
-        hn = alias_map.get(hn, hn)
+        hn = host_of(r["hostname"])
         # a MAC some device's interface owns IS that device, whatever name
         # ARP attaches to the address (dnsmasq calls every firewall VLAN
         # address "gateway"); its legs were computed from the device itself
@@ -674,8 +673,7 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
             continue
         seen_mac_rails.add((mac, key))
         raw_hn = ep_names.get(mac) or ipam_names.get(mac) or ""
-        hn = canonical_name(raw_hn)
-        hn = alias_map.get(hn, hn)
+        hn = host_of(raw_hn)
         if hn in seen_devs:
             continue
         # the address that belongs on THIS network, if the MAC has one here
@@ -698,8 +696,7 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
     ipam_legs: dict[str, list[tuple[str, str]]] = {}
     for r in conn.execute("SELECT hostname, ip, mac FROM ipam_addresses "
                           "WHERE hostname IS NOT NULL AND ip IS NOT NULL"):
-        hn = canonical_name(r["hostname"])
-        hn = alias_map.get(hn, hn)
+        hn = host_of(r["hostname"])
         # a documented gateway address, or a device-owned NIC, is never a
         # host's leg — the router wearing a per-VLAN hat, or the device itself
         if r["ip"].split("/")[0] in gw_ips \

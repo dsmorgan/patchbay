@@ -6,7 +6,7 @@ import sqlite3
 import pytest
 
 from patchbay import db as pdb
-from patchbay.routed import build_routed_graph, order_rails, assign_rows
+from patchbay.routed import assign_rows, build_routed_graph, drawn_names, order_rails
 
 
 class _S:  # minimal settings stand-in
@@ -648,6 +648,35 @@ def test_fdb_access_port_sighting_counts_on_the_vlan(conn):
     assert sum(1 for l in nas["legs"] if l["rail"] == "v103") == 1
     by = {r["key"]: r for r in g["rails"]}
     assert "00:00:5e:00:53:74" not in by["v103"]["host_names"]
+
+
+@pytest.mark.parametrize("alias", ["tape1-st", "Tape1-st.example.net"])
+@pytest.mark.parametrize("spelled", ["tape1-st", "tape1-st.example.net"])
+def test_an_alias_fuses_with_or_without_its_domain(conn, alias, spelled):
+    """#257: an ARP name, the IPAM name of a MAC that a switch learned, and
+    the name on an IPAM address each reach the host through its alias,
+    however either is spelled."""
+    seed_site(conn)
+    conn.execute("INSERT INTO aliases (alias, canonical) VALUES (?, 'tape1')", (alias,))
+    pdb.upsert_endpoint(conn, mac="00:00:5e:00:53:60", source="test",
+                        ip="192.0.2.60", hostname="tape1")
+    # IPAM's address alone
+    conn.execute("INSERT INTO ipam_addresses (ip, hostname) VALUES "
+                 "('203.0.113.60', ?)", (spelled,))
+    g = build_routed_graph(conn, _S())
+    legs = {h["name"]: {l["rail"]: l["iface"] for l in h["legs"]} for h in g["hosts"]}
+    assert legs["tape1"] == {"v1": "?", "v103": "ipam"}
+    # a switch learns the MAC that IPAM records
+    conn.execute("UPDATE ipam_addresses SET mac = '00:00:5e:00:53:61'")
+    conn.execute("INSERT INTO fdb (device, interface, mac, source, vlan) VALUES "
+                 "('sw9', '1/0/4', '00:00:5e:00:53:61', 'test', 103)")
+    # and ARP names a third address
+    pdb.upsert_endpoint(conn, mac="00:00:5e:00:53:62", source="test",
+                        ip="198.51.100.60", hostname=spelled)
+    g = build_routed_graph(conn, _S())
+    legs = {h["name"]: {l["rail"]: l["iface"] for l in h["legs"]} for h in g["hosts"]}
+    assert legs["tape1"] == {"v1": "?", "v20": "?", "v103": "fdb"}
+    assert not any("tape1-st" in n for n in drawn_names(g))
 
 
 def test_an_unfused_mac_is_one_single_homed_host(conn):

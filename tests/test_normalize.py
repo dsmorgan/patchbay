@@ -620,6 +620,29 @@ def _cables(conn):
         "ORDER BY a_device, a_interface")]
 
 
+@pytest.mark.parametrize("name, host", [
+    ("nas1-st.example.net", "nas1"), ("NAS1-ST.example.net.", "nas1"),
+    ("nas1-st", "nas1"),                 # the alias without its domain
+    ("nas1-st.other.example", "nas1-st"),    # another domain, another host
+    ("bmc7", "hyp1"), ("bmc7.example.net", "hyp1"),
+    ("web", "web"),                      # two aliases with a domain disagree
+    ("web.a.example.net", "proxy1"), ("web.b.example.net", "proxy2"),
+    ("core1", "core1"),                  # a device's own name
+    ("core1.mgmt.example.net", "bmc1"),
+    ("proxy1", "proxy1"),                # another alias's target
+    ("", ""), (None, ""),
+])
+def test_one_rule_resolves_an_alias_with_or_without_its_domain(conn, name, host):
+    # #257: the maps, find, and the device page read names through this
+    from patchbay.normalize import Aliases
+    pdb.upsert_device(conn, name="core1", source="test", role="switch")
+    conn.executemany("INSERT INTO aliases (alias, canonical) VALUES (?, ?)", [
+        ("Nas1-st.example.net", "nas1"), ("BMC7", "hyp1"),
+        ("web.a.example.net", "proxy1"), ("web.b.example.net", "proxy2"),
+        ("core1.mgmt.example.net", "bmc1"), ("proxy1.example.net", "nas1")])
+    assert Aliases(conn).host(name) == host
+
+
 def test_declared_link_ends_resolve_through_aliases_and_domains(conn):
     # a declaration naming a device by FQDN, case, or alias draws the cable to
     # that device, and its link-down memory keeps one first sighting (#126)
