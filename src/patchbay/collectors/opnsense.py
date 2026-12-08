@@ -105,19 +105,27 @@ def _parse_line_rate(stats: dict) -> int | None:
         return None
 
 
+# OPNsense's raw gateway statuses, in the words an English firewall shows
+# (gateway_status.php); any other one is "Pending" there
+GATEWAY_WORDS = {"none": "Online", "down": "Offline", "force_down": db.GATEWAY_FORCED_DOWN,
+                 "delay": "Latency", "loss": "Packetloss", "delay+loss": "Latency, Packetloss"}
+
+
 def _gateway_row(g: dict) -> tuple:
     """(address, status, loss, delay) of one gateway; OPNsense writes `~` for
     no value. The raw status `none` means no problem found: with a reading
     that's a healthy gateway, and without one nobody looked (#243). A
-    monitored gateway without a reading is `down`. Never decide this from
-    status_translated, which is in the firewall's language."""
+    monitored gateway without a reading is `down`. status_translated is in the
+    firewall's language (#254), so it counts only when there's no raw status."""
     address, loss, delay = (None if g.get(k) == "~" else g.get(k)
                             for k in ("address", "loss", "delay"))
-    status = g.get("status_translated") or g.get("status")
-    if g.get("status") == "none" and loss is None and delay is None:
+    raw = g.get("status")
+    if raw == "none" and loss is None and delay is None:
         status = db.GATEWAY_UNMONITORED
-    elif g.get("status") == "force_down":
-        status = db.GATEWAY_FORCED_DOWN
+    elif raw:
+        status = GATEWAY_WORDS.get(raw, "Pending")
+    else:
+        status = g.get("status_translated")
     return address, status, loss, delay
 
 

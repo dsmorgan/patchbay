@@ -3857,6 +3857,29 @@ def test_opnsense_gateway_prune_skips_empty_listing_and_other_sources(conn, clea
     assert {r[0] for r in conn.execute("SELECT name FROM gateways")} == {"WAN_B", "WAN_PF"}
 
 
+@pytest.mark.parametrize("raw, translated, word, state", [
+    ("none", "Verbunden", "Online", "up"), ("down", "Getrennt", "Offline", "down"),
+    ("delay", "Latenz", "Latency", "unknown"), ("loss", "Paketverlust", "Packetloss", "unknown"),
+    ("delay+loss", "Latenz, Paketverlust", "Latency, Packetloss", "unknown"),
+    ("something new", "Ausstehend", "Pending", "unknown")])
+def test_opnsense_gateway_status_doesnt_depend_on_the_firewalls_language(
+        conn, clean_env, monkeypatch, raw, translated, word, state):
+    """#254: "Getrennt" raised no alert."""
+    from patchbay.attention import attention_items, gateway_state
+    from patchbay.collectors.opnsense import OpnsenseCollector
+    monkeypatch.setattr(httpx, "Client", _OnsGwClient)
+    monkeypatch.setattr(_OnsGwClient, "gateways", [
+        {"name": "WAN", "address": "192.0.2.1", "status": raw, "loss": "0.0 %",
+         "delay": "8.1 ms", "status_translated": translated}])
+    settings = _ons_settings(clean_env)
+    OpnsenseCollector().collect(settings, conn)
+    assert conn.execute("SELECT status FROM gateways").fetchone()[0] == word
+    assert gateway_state(word) == state
+    alerts = [i["severity"] for i in attention_items(conn, settings)[0]
+              if i["rule"] == "gateway-degraded"]
+    assert alerts == (["crit"] if raw == "down" else [])
+
+
 def test_opnsense_tells_an_unmonitored_gateway_from_a_healthy_one(conn, clean_env, monkeypatch):
     """#243: OPNsense answers `none`, "Online" for both, and `~` for no value.
     The raw status decides: the translated one is in the firewall's language."""

@@ -13,6 +13,7 @@ put.
 - In the navigation rail, **Settings** comes after **Ops**. The **Collapse** button at the bottom is gone: use the arrow at the top. (#263)
 
 ### Fixed
+- OPNsense: a gateway that goes down raises an alert whatever language the firewall is set to. patchbay recognized only the English status. (#254)
 - **Routed**: the drop-downs in the **Load** and **Protocol** views match the rest of the toolbar, as they do on **Topology**. (#267)
 - The names of VMs link to their device pages on **Overview**, on **All guests**, and on the hypervisor's page. (#261)
 - Netgear: a port shows the VLANs of the mode it's in. The switch keeps a port's access, trunk, and general settings side by side, and patchbay mixed them. For example, an access port that you had moved to another VLAN could still show the old one. An access port on the default VLAN, which showed no VLAN, shows VLAN 1. (#259)
