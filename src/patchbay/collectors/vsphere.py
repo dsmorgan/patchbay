@@ -287,8 +287,10 @@ class VsphereCollector:
                     n_hints += 1
 
         vms = []
-        # device -> the adapters its VM has (two VMs can share a name)
+        # device -> the adapters its VM has, for every VM that has its name,
+        # and the devices with a VM that vCenter can't read
         adapters: dict[str, set[str]] = {}
+        unread: set[str] = set()
         network_roles = {"firewall", "switch", "router", "ap", "hypervisor"}
         for vm in inv["vms"]:
             vc_vm, config, vc_host = vm["name"], vm["config"], vm["host"]
@@ -343,9 +345,10 @@ class VsphereCollector:
             # can't read, not one without adapters. Another collector's row
             # for the VM can be apart from the one written above, until
             # normalize merges the two.
-            if hardware:
-                for n in {vm_name, existing["name"] if existing else vm_name}:
-                    adapters.setdefault(n, set()).update(label for _, label in nics)
+            row = existing["name"] if existing else vm_name
+            adapters.setdefault(row, set()).update(label for _, label in nics)
+            if not hardware:
+                unread.add(row)
             for d, label in nics:
                 if not d.macAddress:
                     continue
@@ -382,11 +385,11 @@ class VsphereCollector:
         # an adapter removed from its VM leaves the model (#273). The table
         # has no source column: only vCenter's label tells these rows from
         # the interfaces that another collector reports for the guest.
-        for dev, has in adapters.items():
+        for dev in adapters.keys() - unread:
             gone = [(i["id"],) for i in conn.execute(
                 "SELECT id, name FROM interfaces WHERE name LIKE 'Network adapter %' "
                 "AND device_id = (SELECT id FROM devices WHERE name = ?)", (dev,))
-                if i["name"] not in has]
+                if i["name"] not in adapters[dev]]
             conn.executemany("DELETE FROM interfaces WHERE id = ?", gone)
         db.save_raw(conn, source=NAME, endpoint="vms", payload=vms)
         # vnic_vlans was upsert-only: a port group moved to untagged left

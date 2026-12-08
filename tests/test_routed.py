@@ -1038,6 +1038,16 @@ def test_leftover_mac_entry_places_no_host(conn, leftover, vid, name):
     assert places() == {"v20"}
 
 
+@pytest.mark.parametrize("status", ["provisioning", "unknown", None])
+def test_a_switch_between_up_and_down_still_places_its_hosts(conn, status):
+    seed_site(conn)
+    conn.execute("UPDATE devices SET status = ? WHERE name = 'sw9'", (status,))
+    conn.execute("INSERT INTO fdb (device, interface, mac, source, vlan) VALUES "
+                 "('sw9', '0/7', '00:00:5e:00:53:72', 'test', 103)")
+    pdb.upsert_endpoint(conn, mac="00:00:5e:00:53:72", hostname="tape1", source="test")
+    assert "tape1" in drawn_names(build_routed_graph(conn, _S()))
+
+
 def test_host_on_a_port_untagged_in_two_vlans_stays_out(conn):
     """The platform reports no VLAN, so the port can't say which one it was."""
     seed_site(conn)

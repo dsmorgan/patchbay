@@ -54,6 +54,15 @@ def device_liveness(dev) -> dict:
     return {"stale": stale, "live": dev["status"] == "up" and not stale}
 
 
+def device_gone(dev) -> bool:
+    """Whether a devices row is down or stale, as the rail counts it, so that
+    its address or MAC table can be left over. A state between up and down (a
+    UniFi switch that is provisioning), or none, doesn't say so."""
+    from .attention import DOWN_STATES
+
+    return device_liveness(dev)["stale"] or (dev["status"] or "").lower() in DOWN_STATES
+
+
 def port_vouches(device_live: bool, oper_status: str | None) -> bool:
     """Whether a switch port can vouch now for what hangs off it: its
     switch is live, and the port reports up or nothing. A down switch's MAC

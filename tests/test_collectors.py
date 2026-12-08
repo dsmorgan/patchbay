@@ -4323,6 +4323,12 @@ def test_vsphere_keeps_the_adapters_it_has_no_news_of(conn, clean_env, monkeypat
         _vs_poll(monkeypatch, clean_env, conn, [hyp],
                  [_vs_vm("vm-a", hyp, nics=_vs_nics(*n)) for n in nics])
         assert _vs_rows(conn, "vm-a") == both
+    # and vCenter can't read one of them
+    for i in (0, 1):
+        vms = [_vs_vm("vm-a", hyp, nics=_vs_nics(1)) for _ in range(2)]
+        vms[i].config = None
+        _vs_poll(monkeypatch, clean_env, conn, [hyp], vms)
+        assert _vs_rows(conn, "vm-a") == both
 
 
 def test_vsphere_firewall_vm_keeps_no_removed_adapter(conn, clean_env, monkeypatch):
