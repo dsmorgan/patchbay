@@ -287,6 +287,8 @@ class VsphereCollector:
                     n_hints += 1
 
         vms = []
+        # device -> the adapters its VM has (two VMs can share a name)
+        adapters: dict[str, set[str]] = {}
         network_roles = {"firewall", "switch", "router", "ap", "hypervisor"}
         for vm in inv["vms"]:
             vc_vm, config, vc_host = vm["name"], vm["config"], vm["host"]
@@ -334,8 +336,18 @@ class VsphereCollector:
             # firewall can't see its own tags, so this is the only source
             # for them. Interface rows are still skipped there; that guest's
             # own collector owns them, under their real names.
-            for d in (config.hardware.device if config else []):
-                if not isinstance(d, inv["ethernet_card"]) or not d.macAddress:
+            hardware = config.hardware.device if config else []
+            nics = [(d, d.deviceInfo.label if d.deviceInfo else f"vnic{d.key}")
+                    for d in hardware if isinstance(d, inv["ethernet_card"])]
+            # every VM has some hardware: an empty list is a VM that vCenter
+            # can't read, not one without adapters. Another collector's row
+            # for the VM can be apart from the one written above, until
+            # normalize merges the two.
+            if hardware:
+                for n in {vm_name, existing["name"] if existing else vm_name}:
+                    adapters.setdefault(n, set()).update(label for _, label in nics)
+            for d, label in nics:
+                if not d.macAddress:
                     continue
                 port = getattr(d.backing, "port", None)
                 if port is not None:
@@ -345,8 +357,6 @@ class VsphereCollector:
                     tag(d.macAddress,
                         pg_vlan.get((vc_host, d.backing.deviceName)),
                         d.backing.deviceName)
-                label = (d.deviceInfo.label if d.deviceInfo
-                         else f"vnic{d.key}")
                 if vm_id is not None:
                     db.upsert_interface(
                         conn, device_id=vm_id, name=label,
@@ -369,6 +379,15 @@ class VsphereCollector:
             vms.append({"name": vc_vm, "host": vc_host,
                         "power": str(vm["power"])})
             n_vms += 1
+        # an adapter removed from its VM leaves the model (#273). The table
+        # has no source column: only vCenter's label tells these rows from
+        # the interfaces that another collector reports for the guest.
+        for dev, has in adapters.items():
+            gone = [(i["id"],) for i in conn.execute(
+                "SELECT id, name FROM interfaces WHERE name LIKE 'Network adapter %' "
+                "AND device_id = (SELECT id FROM devices WHERE name = ?)", (dev,))
+                if i["name"] not in has]
+            conn.executemany("DELETE FROM interfaces WHERE id = ?", gone)
         db.save_raw(conn, source=NAME, endpoint="vms", payload=vms)
         # vnic_vlans was upsert-only: a port group moved to untagged left
         # its old vid row forever (tag() skips NO_VLAN, so nothing
