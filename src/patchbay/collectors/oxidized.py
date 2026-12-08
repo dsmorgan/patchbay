@@ -74,6 +74,9 @@ def parse_ironware(text: str) -> tuple[dict[int, str], list[tuple[str, int, bool
     return names, rows, roles
 
 
+_ALL_VIDS = frozenset(range(1, 4094))      # what an M4300 trunk can allow
+
+
 def _vids(s: str) -> set[int]:
     out: set[int] = set()
     for part in s.replace(",", " ").split():
@@ -118,6 +121,72 @@ def _netgear_monitor(text: str) -> list[tuple[str, str, str]]:
     return roles
 
 
+class _NetgearPort:
+    """The VLAN settings in one interface block of an M4300, for every mode.
+    What each line means is from Netgear's M4300 CLI manual."""
+
+    def __init__(self) -> None:
+        self.mode = "general"
+        self.pvid: dict[str, int] = {}          # mode -> its untagged VLAN
+        self.allowed: set[int] | None = None    # trunk: None is the default, all
+        self.member: set[int] = set()           # general: `include`
+        self.out: set[int] = set()              # general: `exclude`, or `auto` (GVRP only)
+        self.tagging: set[int] = set()          # general
+        self.lag: str | None = None
+
+    def read(self, s: str) -> None:
+        if m := re.fullmatch(r"switchport mode (access|trunk|general)", s):
+            self.mode = m.group(1)
+        elif m := re.fullmatch(r"addport (lag \d+|[\d/]+)", s):
+            self.lag = m.group(1)
+        elif m := re.fullmatch(r"vlan participation (include|exclude|auto) (.+)", s):
+            vids = _vids(m.group(2))
+            self.member -= vids
+            self.out -= vids
+            (self.member if m.group(1) == "include" else self.out).update(vids)
+        elif m := re.fullmatch(r"vlan tagging (.+)", s):
+            self.tagging |= _vids(m.group(1))
+        elif m := re.fullmatch(r"switchport trunk allowed vlan(?: (add|remove|except))?(?: (.+))?", s):
+            how, vids = m.group(1), _vids(m.group(2) or "")
+            before = _ALL_VIDS if self.allowed is None else self.allowed
+            if m.group(2) == "all":
+                self.allowed = None
+            else:       # a list replaces the one before, and can be empty
+                self.allowed = (before | vids if how == "add" else before - vids
+                                if how == "remove" else _ALL_VIDS - vids
+                                if how == "except" else vids)
+        elif m := re.fullmatch(r"(vlan pvid|switchport access vlan|switchport trunk native vlan)"
+                               r" (\d+)", s):
+            mode = {"vlan pvid": "general", "switchport access vlan": "access"}.get(
+                m.group(1), "trunk")
+            self.pvid[mode] = int(m.group(2))
+
+    def vlans(self, existing: set[int]) -> list[tuple[int, bool]]:
+        """(VLAN, tagged) for the mode that's on. `existing` is the VLAN database."""
+        member, tagged = set(), set()
+        if self.mode == "general":
+            member, tagged = self.member, self.tagging - self.out
+        elif self.mode == "trunk":
+            tagged = existing if self.allowed is None else self.allowed
+        if existing:
+            member, tagged = member & existing, tagged & existing
+        elif len(tagged) > len(_ALL_VIDS) // 2:
+            tagged = set()      # all but a few, and nothing says which exist
+        untagged = self.pvid.get(self.mode)
+        if untagged is None and (self.mode == "access" or member or tagged) and 1 in existing:
+            # M4300 keeps untagged VLAN 1 by default; being a default it
+            # never appears in running-config, so imply it on any port
+            # that has VLAN config but no explicit pvid/access/native
+            untagged = 1
+        # the switch discards untagged frames on a trunk that doesn't allow its
+        # native VLAN, and a general port is never in a VLAN it's excluded from
+        if (self.mode == "trunk" and self.allowed is not None and untagged not in self.allowed
+                or self.mode == "general" and untagged in self.out):
+            untagged = None
+        return [(v, v in tagged and v != untagged)
+                for v in member | tagged | ({untagged} if untagged else set())]
+
+
 def parse_netgear(text: str) -> tuple[dict[int, str], list[tuple[str, int, bool]],
                                       list[tuple[str, str, str]]]:
     """M4300 running-config, both dialects:
@@ -136,7 +205,8 @@ def parse_netgear(text: str) -> tuple[dict[int, str], list[tuple[str, int, bool]
 
     A port keeps the settings of all three modes (access, trunk, and general,
     the default, which the `vlan` lines configure), and the config prints them
-    whichever mode is on. Only those of the port's mode count (#259).
+    whichever mode is on. Only those of the port's mode count (#259), and a
+    member of a LAG has the LAG's VLANs, not its own (#266).
     """
     names: dict[int, str] = {}
     existing: set[int] = set()
@@ -149,64 +219,27 @@ def parse_netgear(text: str) -> tuple[dict[int, str], list[tuple[str, int, bool]
     for v in existing:
         names.setdefault(v, "")
 
-    rows: list[tuple[str, int, bool]] = []
-    iface = None
-    mode = "general"
-    tagged: dict[str, set[int]] = {}    # mode -> VLANs it tags
-    pvid: dict[str, int] = {}           # mode -> its untagged VLAN
-    member: set[int] = set()            # general mode only
-
-    def flush() -> None:
-        nonlocal mode, tagged, pvid, member
-        if iface:
-            tag = tagged.get(mode, set())
-            mem = member if mode == "general" else set()
-            if existing:
-                tag, mem = tag & existing, mem & existing
-            if mode == "trunk" and not tag:
-                # a bare `switchport mode trunk` (no allowed-list) is the
-                # factory default: every VLAN that exists passes tagged
-                tag = set(existing)
-            untagged = pvid.get(mode)
-            if untagged is None and (mode == "access" or mem or tag) and 1 in existing:
-                # M4300 keeps untagged VLAN 1 by default; being a default it
-                # never appears in running-config, so imply it on any port
-                # that has VLAN config but no explicit pvid/access/native
-                untagged = 1
-            for v in mem | tag | ({untagged} if untagged else set()):
-                rows.append((iface, v, v in tag and v != untagged))
-        mode, tagged, pvid, member = "general", {}, {}, set()
-
-    def last_int(s: str) -> int | None:
-        p = s.rsplit(" ", 1)[-1]
-        return int(p) if p.isdigit() else None
-
+    ports: dict[str, _NetgearPort] = {}     # and LAGs, as "lag 1"
+    port = None
     for line in text.splitlines():
-        m = re.match(r"^\s*interface (\d+/\d+/\d+)\s*$", line)
-        if m:
-            flush()
-            iface = m.group(1)
-            continue
         s = line.strip()
         # M4300 blocks aren't indented; they close with `exit`
-        if s == "exit" and iface:
-            flush()
-            iface = None
-        if iface:
-            if s in ("switchport mode access", "switchport mode trunk"):
-                mode = s.rsplit(" ", 1)[-1]
-            elif s.startswith("vlan participation include "):
-                member |= _vids(s.removeprefix("vlan participation include "))
-            for prefix, of in (("vlan tagging ", "general"),
-                               ("switchport trunk allowed vlan ", "trunk")):
-                if s.startswith(prefix):
-                    tagged.setdefault(of, set()).update(_vids(s.removeprefix(prefix)))
-            for prefix, of in (("vlan pvid ", "general"),
-                               ("switchport access vlan ", "access"),
-                               ("switchport trunk native vlan ", "trunk")):
-                if s.startswith(prefix) and (v := last_int(s)):
-                    pvid[of] = v
-    flush()
+        if s == "exit" or s.startswith("interface "):
+            m = re.fullmatch(r"interface (\d+/\d+/\d+|lag \d+)", s)
+            port = ports.setdefault(m.group(1), _NetgearPort()) if m else None
+        elif port:
+            port.read(s)
+
+    rows: list[tuple[str, int, bool]] = []
+    for name, port in ports.items():
+        if name.startswith("lag "):
+            continue        # its VLANs show on its members
+        if port.lag:
+            # the LAG by the name in `addport`, or by its number: 0/3/1 is lag 1.
+            # One without a block has only default settings.
+            port = ports.get(port.lag) or ports.get(
+                f"lag {re.split('[ /]', port.lag)[-1]}") or _NetgearPort()
+        rows += [(name, v, tagged) for v, tagged in port.vlans(existing)]
     return names, rows, _netgear_monitor(text)
 
 
