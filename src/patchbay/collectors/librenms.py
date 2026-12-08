@@ -10,6 +10,7 @@ import json
 import math
 import re
 import sqlite3
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -31,6 +32,61 @@ def _colon_mac(mac: str | None) -> str | None:
     if len(raw) == 12 and all(c in "0123456789abcdef" for c in raw):
         return ":".join(raw[i:i + 2] for i in range(0, 12, 2))
     return raw
+
+
+# How much longer ago than its MAC's newest entry LibreNMS must have last
+# seen a MAC-table entry before it counts as old. Before 26.11.0, LibreNMS
+# reads MAC tables only in discovery, every 6 hours by default, and a host
+# that's quiet at that moment isn't in them.
+FDB_GRACE = timedelta(days=1)
+
+
+def _seen_at(entry: dict) -> datetime | None:
+    """When LibreNMS last saw a MAC-table entry, None if it doesn't say.
+    Only for comparing entries with each other: a time without a zone
+    reads as UTC, which can be off by the server's offset."""
+    try:
+        at = datetime.fromisoformat(entry.get("updated_at"))
+        return (at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+                ).astimezone(timezone.utc)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _current_fdb(fdb: list[dict]) -> list[dict]:
+    """The MAC-table entries without those a host left behind when it moved
+    (#276). LibreNMS keeps an entry for days after the switch dropped it, and
+    only updated_at tells. An entry is old if, more than FDB_GRACE after it
+    was last seen, LibreNMS has both read that switch's table again and seen
+    the MAC in another entry. Without the second, a quiet host would lose its
+    place; without the first, so would every host on a switch that LibreNMS
+    no longer reaches."""
+    seen = [_seen_at(e) for e in fdb]
+    by_device: dict[Any, datetime] = {}
+    by_mac: dict[Any, datetime] = {}
+    for e, at in zip(fdb, seen):
+        if at is None:
+            continue
+        for newest, key in ((by_device, e.get("device_id")),
+                            (by_mac, e.get("mac_address"))):
+            if key is not None:
+                newest[key] = max(at, newest.get(key, at))
+    return [e for e, at in zip(fdb, seen) if at is None or not (
+        by_device.get(e.get("device_id"), at) - at > FDB_GRACE
+        and by_mac.get(e.get("mac_address"), at) - at > FDB_GRACE)]
+
+
+def _fdb_vlan(entry: dict, vlan_num: dict[Any, int]) -> int:
+    """The VLAN number a MAC-table entry was learned in, 0 = not reported.
+    LibreNMS 26.11.0 and later give it as `vlan`. Older versions give
+    `vlan_id`, LibreNMS's own id, which `vlan_num` maps to the number."""
+    if "vlan" not in entry:
+        return vlan_num.get(entry.get("vlan_id"), 0)
+    try:
+        return int(entry["vlan"] or 0)
+    except (TypeError, ValueError):
+        return 0
+
 
 OS_ROLE = {"ironware": "switch", "netgear": "switch", "freebsd": "firewall"}
 
@@ -635,14 +691,13 @@ class LibreNmsCollector:
                     tuple(sorted(keep)))
             else:
                 conn.execute("DELETE FROM fdb WHERE source = 'librenms'")
-        # each MAC-table entry names the VLAN it was learned in by
-        # LibreNMS's internal vlan id; the vlans listing maps that to the
-        # VLAN number. Not every platform reports it (0 = unknown) — on
-        # those the routed view falls back to the port's access VLAN.
+        # each MAC-table entry names the VLAN it was learned in (_fdb_vlan).
+        # Not every platform reports it (0 = unknown) — on those the routed
+        # view falls back to the port's access VLAN.
         vlan_num = {v.get("vlan_id"): int(v.get("vlan_vlan") or 0)
                     for v in vlans if v.get("vlan_id") is not None}
         n_fdb = 0
-        for e in fdb:
+        for e in _current_fdb(fdb):
             where = port_map.get(e.get("port_id"))
             mac = e.get("mac_address") or ""
             if not where or len(mac) != 12:
@@ -651,7 +706,7 @@ class LibreNmsCollector:
             conn.execute(
                 "INSERT OR IGNORE INTO fdb (device, interface, mac, source, vlan) "
                 "VALUES (?, ?, ?, 'librenms', ?)",
-                (*where, mac, vlan_num.get(e.get("vlan_id"), 0)),
+                (*where, mac, _fdb_vlan(e, vlan_num)),
             )
             n_fdb += 1
         summary = (f"{n_devices} devices, {n_ports} ports, {n_links} lldp links, "

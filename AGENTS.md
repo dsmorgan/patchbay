@@ -250,6 +250,8 @@ map positions); the MCP tools and `/healthz` open the database read-only.
   access VLAN only when it is 0 — a trunk is ambiguous without it. A MAC that
   resolves to no hostname or address anywhere is counted, never drawn: it is
   usually a bond member or kernel port of a host already on the map.
+  LibreNMS keeps an entry for days after the switch dropped it: the collector
+  skips one that a newer entry for the same MAC contradicts (`_current_fdb`).
 - **Some ports lie by design.** A mirror/SPAN destination (`port_roles.role =
   'monitor-dst'`, parsed from the running-config) transmits copies of other
   ports' traffic: its MAC table describes the rest of the fabric, so it's
