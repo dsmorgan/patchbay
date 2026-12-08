@@ -452,9 +452,13 @@ class Port(BaseModel):
     kind: str = Field(description="physical, kernel (a hypervisor vmk port: "
                       "no cable ends on one), lag, vlan, or virtual")
     oper_status: str | None = Field(description="up, down, lowerLayerDown, ... "
-                                    "as the device last reported it: while "
-                                    "the device is down or stale, as of its "
-                                    "last_seen")
+                                    "as last reported: current only while "
+                                    "the device is up and not stale. A stale "
+                                    "device's is as of the device's last_seen. "
+                                    "A down device's is from before it went "
+                                    "down, which can be longer ago than its "
+                                    "last_seen: its source still reports the "
+                                    "device")
     admin_status: str | None
     speed_bps: int | None = Field(description="Negotiated speed in bit/s")
     speed: str = Field(description="The speed as the page shows it, such as 1G")

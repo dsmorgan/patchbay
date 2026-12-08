@@ -1203,6 +1203,13 @@ def test_an_unmanaged_switch_has_one_status_everywhere(
     assert answers() == all_say("unknown", False)
 
 
+def test_the_port_status_of_a_down_device_can_be_older_than_its_last_seen(mcp_client):
+    """#256: a source keeps refreshing a down device's last_seen, so it
+    doesn't date the port status."""
+    port = mcp_server.Port.model_fields["oper_status"].description
+    assert "longer ago than its last_seen" in port
+
+
 def test_links_slow_only_and_wired_hosts(mcp_client, demo_db):
     assert _call(mcp_client, "links", {"slow_only": True})["total"] == 0
     _seed(demo_db, ("UPDATE interfaces SET speed_bps = 100000000 WHERE name = 'eth0' "
