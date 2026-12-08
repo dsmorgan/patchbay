@@ -161,8 +161,9 @@ class _NetgearPort:
                 m.group(1), "trunk")
             self.pvid[mode] = int(m.group(2))
 
-    def vlans(self, existing: set[int]) -> list[tuple[int, bool]]:
-        """(VLAN, tagged) for the mode that's on. `existing` is the VLAN database."""
+    def vlans(self, existing: set[int], configured: bool = False) -> list[tuple[int, bool]]:
+        """(VLAN, tagged) for the mode that's on. `existing` is the VLAN database.
+        `configured` shows the default VLAN even if no line here sets a VLAN."""
         member, tagged = set(), set()
         if self.mode == "general":
             member, tagged = self.member, self.tagging - self.out
@@ -173,7 +174,8 @@ class _NetgearPort:
         elif len(tagged) > len(_ALL_VIDS) // 2:
             tagged = set()      # all but a few, and nothing says which exist
         untagged = self.pvid.get(self.mode)
-        if untagged is None and (self.mode == "access" or member or tagged) and 1 in existing:
+        if untagged is None and 1 in existing and (
+                configured or self.mode == "access" or member or tagged):
             # M4300 keeps untagged VLAN 1 by default; being a default it
             # never appears in running-config, so imply it on any port
             # that has VLAN config but no explicit pvid/access/native
@@ -236,10 +238,12 @@ def parse_netgear(text: str) -> tuple[dict[int, str], list[tuple[str, int, bool]
             continue        # its VLANs show on its members
         if port.lag:
             # the LAG by the name in `addport`, or by its number: 0/3/1 is lag 1.
-            # One without a block has only default settings.
-            port = ports.get(port.lag) or ports.get(
+            # One without a block has only default settings: untagged VLAN 1.
+            lag = ports.get(port.lag) or ports.get(
                 f"lag {re.split('[ /]', port.lag)[-1]}") or _NetgearPort()
-        rows += [(name, v, tagged) for v, tagged in port.vlans(existing)]
+            rows += [(name, v, tagged) for v, tagged in lag.vlans(existing, configured=True)]
+        else:
+            rows += [(name, v, tagged) for v, tagged in port.vlans(existing)]
     return names, rows, _netgear_monitor(text)
 
 

@@ -2679,8 +2679,8 @@ def test_graph_proxy_answers_502_when_librenms_is_down(clean_env, monkeypatch, t
 import re as _re
 
 GATEWAY_STATES = [
-    # (stored status, source, expected state) — OPNsense stores its translated
-    # words verbatim, pfSense's collector normalizes to lowercase
+    # (stored status, source, expected state) — OPNsense's collector
+    # writes the words an English firewall shows, pfSense's writes lowercase
     ("Online", "opnsense", "up"), ("Offline", "opnsense", "down"),
     ("up", "pfsense", "up"), ("down", "pfsense", "down"),
     ("unknown", "pfsense", "unknown"), ("Pending", "opnsense", "unknown"),
