@@ -2979,6 +2979,73 @@ def test_librenms_fdb_keeps_the_learned_vlan(conn, clean_env, monkeypatch):
                     ("00:00:5e:00:53:74", 0)]
 
 
+def _lnms_fdb_rows(conn, clean_env, monkeypatch, entries):
+    """Collect `entries` as LibreNMS's MAC tables, for three switches with
+    ports 11, 21, and 31, each 1/0/1; the rows as (device, MAC's last
+    octet, VLAN)."""
+    routes = _lnms_three_switches(
+        (200, {"status": "ok", "ports": [_lnms_port(21, "1/0/1")]}))
+    routes["resources/vlans"] = (200, {"status": "ok", "vlans": [
+        {"device_id": 1, "vlan_id": 6, "vlan_vlan": 24}]})
+    routes["resources/fdb"] = (200, {"status": "ok", "ports_fdb": entries})
+    _lnms_collect(conn, clean_env, monkeypatch, routes)
+    return sorted((r["device"], r["mac"][-2:], r["vlan"]) for r in conn.execute(
+        "SELECT device, mac, vlan FROM fdb"))
+
+
+def _fdb_entry(dev, n, at=None, **kw):
+    e = {"device_id": dev, "port_id": dev * 10 + 1,
+         "mac_address": f"0200000000{n:02x}", **kw}
+    return e if at is None else {**e, "updated_at": at}
+
+
+def test_librenms_fdb_reads_the_vlan_number(conn, clean_env, monkeypatch):
+    """LibreNMS 26.11.0 replaced its internal vlan_id with the VLAN number
+    (#275). The number 6 is not the internal id 6, which is VLAN 24."""
+    assert _lnms_fdb_rows(conn, clean_env, monkeypatch, [
+        _fdb_entry(1, 1, vlan=6), _fdb_entry(1, 2, vlan="73"),
+        _fdb_entry(1, 3, vlan=None), _fdb_entry(1, 4, vlan="x"),
+        _fdb_entry(1, 5, vlan_id=6),
+    ]) == [("sw1", "01", 6), ("sw1", "02", 73), ("sw1", "03", 0),
+           ("sw1", "04", 0), ("sw1", "05", 24)]
+
+
+OLD, DAY, NOW = ("2026-01-01T00:00:00.000000Z", "2026-01-02T00:00:00.000000Z",
+                 "2026-01-03T00:00:00.000000Z")
+
+
+@pytest.mark.parametrize("entries, kept", [
+    # moved to another VLAN on the same switch
+    ([_fdb_entry(1, 1, OLD, vlan=20), _fdb_entry(1, 1, NOW, vlan=30)],
+     [("sw1", "01", 30)]),
+    # moved to another switch; sw1 has been read since
+    ([_fdb_entry(1, 1, OLD), _fdb_entry(1, 9, NOW), _fdb_entry(2, 1, NOW)],
+     [("sw1", "09", 0), ("sw2", "01", 0)]),
+    # quiet: seen nowhere else since
+    ([_fdb_entry(1, 1, OLD), _fdb_entry(1, 9, NOW)],
+     [("sw1", "01", 0), ("sw1", "09", 0)]),
+    # sw1 hasn't been read since, so its table says nothing new
+    ([_fdb_entry(1, 1, OLD), _fdb_entry(2, 1, NOW)],
+     [("sw1", "01", 0), ("sw2", "01", 0)]),
+    # exactly the grace time isn't over it
+    ([_fdb_entry(1, 1, OLD, vlan=20), _fdb_entry(1, 1, DAY, vlan=30)],
+     [("sw1", "01", 20), ("sw1", "01", 30)]),
+    # an entry without a readable time stays, and proves nothing
+    ([_fdb_entry(1, 1, vlan=20), _fdb_entry(1, 1, "x", vlan=21),
+      _fdb_entry(1, 1, 5, vlan=22), _fdb_entry(1, 1, NOW, vlan=30)],
+     [("sw1", "01", 20), ("sw1", "01", 21), ("sw1", "01", 22), ("sw1", "01", 30)]),
+    # times without a zone compare with each other
+    ([_fdb_entry(1, 1, "2026-01-01 00:00:00", vlan=20),
+      _fdb_entry(1, 1, "2026-01-03 00:00:00", vlan=30)],
+     [("sw1", "01", 30)]),
+], ids=["vlan", "switch", "quiet", "unread-switch", "grace", "no-time", "no-zone"])
+def test_librenms_fdb_skips_what_a_moved_host_left(
+        conn, clean_env, monkeypatch, entries, kept):
+    """LibreNMS keeps MAC-table entries for days after the switch dropped
+    them (#276)."""
+    assert _lnms_fdb_rows(conn, clean_env, monkeypatch, entries) == kept
+
+
 class _OxClient:
     """Oxidized API stub: one FastIron switch whose config defines VLAN 22."""
     nodes = [{"name": "sw1.example.net", "full_name": "sw1.example.net",
