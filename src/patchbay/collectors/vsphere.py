@@ -311,7 +311,8 @@ class VsphereCollector:
             for dev in rows:
                 for i in conn.execute(
                         "SELECT id, name FROM interfaces "
-                        "WHERE (name GLOB 'vmnic[0-9]*' OR name GLOB 'vmk[0-9]*') "
+                        "WHERE (name GLOB 'vmnic[0-9]*' OR name GLOB 'vusb[0-9]*' "
+                        "       OR name GLOB 'vmk[0-9]*') "
                         "AND COALESCE(ifindex, admin_status, description, ip6, "
                         "             in_bps, out_bps) IS NULL "
                         "AND device_id = (SELECT id FROM devices WHERE name = ?)",

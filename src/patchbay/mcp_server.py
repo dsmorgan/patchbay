@@ -200,7 +200,8 @@ class EndpointHit(BaseModel):
         description="The placement may be outdated: its source has collected "
                     "successfully since without seeing it again, or the switch "
                     "now learns the MAC only on other ports. Null when patchbay "
-                    "can't tell: its source is stale (see freshness), no "
+                    "can't tell: its source is stale (see freshness), it rests "
+                    "on the MAC table of a switch that is down or stale, no "
                     "poll has recorded when it began, or no complete poll "
                     "has looked since it was last seen; or it has no "
                     "placement (device is null)")

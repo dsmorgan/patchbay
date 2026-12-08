@@ -4619,6 +4619,17 @@ def test_vsphere_removed_port_leaves_the_host(conn, clean_env, monkeypatch, vc_n
     assert tagged() == ["vmk0"]
 
 
+def test_vsphere_removed_usb_port_leaves_and_a_switchs_cable_stays(
+        conn, clean_env, monkeypatch):
+    esx = _vs_poll(monkeypatch, clean_env, conn, [_vs_esx()], [])["esx1"]
+    pdb.upsert_interface(conn, device_id=esx, name="vusb0")
+    pdb.upsert_link(conn, a_device="esx1", a_interface="vmnic1", b_device="sw1",
+                    b_interface="1/0/2", source="lldp")
+    _vs_poll(monkeypatch, clean_env, conn, [_vs_esx(pnics=[0])], [])
+    assert _vs_rows(conn, "esx1") == ["vmk0", "vmk1", "vmnic0"]
+    assert [r[0] for r in conn.execute("SELECT source FROM links")] == ["lldp"]
+
+
 def test_vsphere_keeps_the_host_ports_it_has_no_news_of(conn, clean_env, monkeypatch):
     poll = lambda host: _vs_poll(monkeypatch, clean_env, conn, [host], [])
     poll(_vs_esx())
@@ -4632,11 +4643,14 @@ def test_vsphere_keeps_the_host_ports_it_has_no_news_of(conn, clean_env, monkeyp
         assert _vs_rows(conn, "esx1") == _ESX_PORTS
 
 
+@pytest.mark.parametrize("field", [
+    {"ifindex": 2}, {"admin_status": "up"}, {"description": ""}, {"ip6": "2001:db8::1"},
+    {"in_bps": 0}, {"out_bps": 0}], ids=lambda f: next(iter(f)))
 def test_vsphere_keeps_a_host_port_that_another_source_reports(
-        conn, clean_env, monkeypatch):
+        conn, clean_env, monkeypatch, field):
     """LibreNMS names an ESXi host's ports as vCenter does."""
     esx = pdb.upsert_device(conn, name="esx1", source="librenms", status="up")
-    pdb.upsert_interface(conn, device_id=esx, name="vmnic1", ifindex=2, admin_status="up")
+    pdb.upsert_interface(conn, device_id=esx, name="vmnic1", **field)
     for host in (_vs_esx("esx1.example.net"),
                  *[_vs_esx("esx1.example.net", pnics=[0], vmks=[0])] * 2):
         _vs_poll(monkeypatch, clean_env, conn, [host], [])

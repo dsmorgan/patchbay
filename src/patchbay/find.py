@@ -144,6 +144,10 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
         "SELECT name, role, status, mgmt_ip, parent, vendor, model, last_seen "
         "FROM devices"))}
 
+    unmanaged = {n for n, d in devices.items() if d["role"] == "unmanaged-switch"}
+    # the names that are a device's, as host_of spells them
+    taken = devices.keys() | {n.lower() for n in unmanaged}
+
     dev_hits: dict[str, dict] = {}
 
     def hit_device(name: str, matched: str, interface: str | None = None) -> None:
@@ -174,15 +178,25 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
         # an alias entered with its domain is that host alone, not another
         # one with the same short name (#257)
         with_domain = query.strip().rstrip(".").lower() != q
-        if not with_domain or aliases.as_written(query) in (None, q):
+        # an unmanaged switch keeps the capitals of its name, or of its
+        # port's (#280). As for the device page, the exact name comes first,
+        # and one that differs in case only if nothing else has the name.
+        exact = query.strip()
+        if exact != q and exact in unmanaged:
+            hit_device(exact, "name")
+            if not target and q not in devices:
+                names.add(q)
+            target = None
+        elif not with_domain or aliases.as_written(query) in (None, q):
             names.add(q)
             hit_device(q, "name")
-            # an unmanaged switch keeps the capitals of its name, or of its
-            # port's (#280)
-            for name, d in devices.items():
-                if d["role"] == "unmanaged-switch" and name.lower() in (
-                        query.strip().lower(), q):
-                    hit_device(name, "name")
+            if not target and not dev_hits:
+                for want in (exact.lower(), q):
+                    same = [n for n in unmanaged if n.lower() == want]
+                    if len(same) == 1:
+                        hit_device(same[0], "name")
+                    if same:
+                        break
         if target:
             # a host no source reports as a device has other names too (#241)
             hit_device(target, "alias")
@@ -224,7 +238,7 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
         for hn in map(host_of, r["names"]):
             # a cloned VM can have a device's DHCP hostname: that alone
             # doesn't make its MAC the device's
-            if hn == drawn or hn not in devices or (hn, m) in own:
+            if hn == drawn or hn not in taken or (hn, m) in own:
                 called.setdefault(hn, set()).add(m)
     if kind == "name":
         # a hostname or a DHCP hostname, whichever the pages show
@@ -260,7 +274,7 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
             # record must not make two hosts one (#242)
             m = holder.get(ip)
             if m and m not in found:
-                if m in lent or not (hn in devices or hn in called
+                if m in lent or not (hn in taken or hn in called
                                      or m not in documented.get(hn, {m})):
                     linked.setdefault(m, set()).add(ip)
                 elif unobserved:
@@ -338,7 +352,7 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
     # those of a switch that is down or stale, which the routed view ignores
     # too: each row says so rather than reading as a live sighting
     residue = residue_ports(conn)
-    here = {name for name, d in devices.items() if not device_gone(d)}
+    gone = {name for name, d in devices.items() if device_gone(d)}
     fdb = []
     if macs:
         marks = ",".join("?" * len(macs))
@@ -355,7 +369,7 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
                                    or (far, canon_mac(r["mac"])) in own else far),
                         "residue": residue.get(
                             (r["device"], r["interface"]),
-                            None if r["device"] in here else SWITCH_GONE)})
+                            None if r["device"] in devices.keys() - gone else SWITCH_GONE)})
     # the switch a MAC is placed on now learns it only on other ports: the
     # placement is outdated even when another source (ARP, DHCP) keeps its
     # last_seen fresh. The normalizer withdraws such a placement by the same
@@ -364,6 +378,8 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
     for e in out["endpoints"]:
         if (e["mac"], e["device"], e["interface"]) in moved:
             e["stale"] = True
+        elif e["source"] == "fdb" and e["stale"] is False and e["device"] in gone:
+            e["stale"] = None       # it rests on a MAC table left over from before
     out["mac_table"] = _capped(fdb, out)
     out["devices"] = _capped(sorted(dev_hits.values(), key=lambda d: d["name"]), out)
 
@@ -421,11 +437,11 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
         if m in called.get(hn, ()):
             # a source gives it a device's name: another port of the device,
             # or a clone. An alias is the operator's word instead.
-            if hn in devices and canonical_name(drawn) == hn:
+            if hn in taken and canonical_name(drawn) == hn:
                 namesakes.setdefault(hn, {})[m] = set()
         # the pages show IPAM's name for it, which can be outdated; or it is
         # a second port of the same host, which looks no different
-        elif m not in lent and (hn in devices or (
+        elif m not in lent and (hn in taken or (
                 called.get(hn, set()) | shown[hn] | documented.get(hn, set())) - {m}):
             basis.append(f"Only IPAM links {_colons(m)} to the name {hn}, and a device or "
                          "another MAC address has that name too. The cables, IPAM records, "
