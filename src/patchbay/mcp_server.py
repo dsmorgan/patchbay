@@ -257,8 +257,9 @@ class FindResult(BaseModel):
     maps: MapsDrawn
     notes: list[str] = Field(description="Why a map leaves it out, where the model "
                              "says; that only IPAM links a MAC in the answer to the "
-                             "query or to its hostname; or that the name is an internet provider's or "
-                             "a VPN tunnel's")
+                             "query or to its hostname; that only its hostname links "
+                             "a MAC to a device; or that the name is an internet "
+                             "provider's or a VPN tunnel's")
     truncated: bool = Field(description=f"A list stopped at {find_mod.FIND_LIMIT} entries")
 
 
@@ -274,13 +275,16 @@ def find(query: str) -> FindResult:
     its IPAM record, if a source sees that MAC. When only IPAM links the
     query to a MAC, or a MAC to a name that another host has too, a note
     says so: IPAM can be outdated, so don't report the link as observed.
-    A MAC that holds several addresses has one endpoints entry per address, each placed where the MAC is; on an entry for an address
+    A note also says when only its hostname links a MAC to a device: it can
+    be a clone. A MAC that holds several addresses has one endpoints entry
+    per address, each placed where the MAC is; on an entry for an address
     other than the MAC's first, stale also says whether its source still
-    sees the MAC at that address. An endpoint with stale set may be placed where the MAC no
-    longer is, and a MAC-table row with residue set is on a down or mirror
-    port: neither says where the MAC is now. The name of an internet
-    provider or a VPN tunnel, as links returns it, gives only the maps
-    that draw it and a note that says what it is; call links for the rest."""
+    sees the MAC at that address. An endpoint with stale set may be placed
+    where the MAC no longer is, and a MAC-table row with residue set is on
+    a down or mirror port: neither says where the MAC is now. The name of an
+    internet provider or a VPN tunnel, as links returns it, gives only the
+    maps that draw it and a note that says what it is; call links for the
+    rest."""
     # a bad argument is an error, as the SDK answers a limit out of range;
     # an empty answer would read as "nothing on the network matches"
     if not find_mod.classify(query)[1]:
