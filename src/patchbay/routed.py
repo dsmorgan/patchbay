@@ -17,7 +17,7 @@ from typing import Any
 from . import db
 from .attention import DEVICE_STALE_S, default_routes, wan_networks
 from .device_view import device_liveness
-from .normalize import canonical_name
+from .normalize import canonical_name, residue_ports
 
 # rails are keyed by VLAN id where one is known ("v20"), else by the subnet
 # ("net:192.0.2.0/24") — a dual-stack VLAN is ONE rail, not two
@@ -160,17 +160,23 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
     # HOST's routed identity twice (vmk + pnic share a MAC, one leg per rail)
     legs: dict[str, dict[str, dict]] = {}
     mac_owner: dict[str, str] = {}
+    # MACs that the MAC table pass for VM adapters below leaves alone: an
+    # address or a tagged port group places them, or a router owns them
+    settled: set[str] = set()
     for r in conn.execute(
             "SELECT d.name AS dev, i.name AS iface, i.ip, i.ip6, i.speed_bps, "
             "i.mac FROM interfaces i JOIN devices d ON d.id = i.device_id"):
         if r["mac"]:
             mac_owner.setdefault(r["mac"].lower(), r["dev"])
+            if r["dev"] in router_names:
+                settled.add(r["mac"].lower())
         for ip in (r["ip"], r["ip6"]):
             if not ip:
                 continue
             key = rails.rail_of_ip(ip)
             if key is None:
                 continue
+            settled.add((r["mac"] or "").lower())
             leg = legs.setdefault(r["dev"], {}).get(key)
             speed = r["speed_bps"] or 0
             if leg is None:
@@ -193,6 +199,7 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
     # (ADR-0002), and a firewall VM's unaddressed vNIC (pfsync, a bridge
     # member, a spare NIC on the isolated storage port group) routes nothing
     for r in conn.execute("SELECT mac, vid FROM vnic_vlans WHERE vid NOT IN (0, 4095)"):
+        settled.add((r["mac"] or "").lower())
         dev = mac_owner.get((r["mac"] or "").lower())
         if not dev or dev in router_names:
             continue
@@ -220,9 +227,12 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
         if not owner or owner[0] in router_names:
             continue
         key = rails.rail_of_ip(r["ip"])
+        if key:
+            settled.add(r["mac"].lower())
         if key and key not in legs.get(owner[0], {}):
             legs.setdefault(owner[0], {})[key] = {
                 "rail": key, "iface": owner[1], "ip": r["ip"], "speed": 0}
+    by_mgmt: set[str] = set()
     for name, d in devices.items():
         if name in router_names or not d.get("mgmt_ip"):
             continue
@@ -230,6 +240,37 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
         if key and key not in legs.get(name, {}):
             legs.setdefault(name, {})[key] = {
                 "rail": key, "iface": "mgmt", "ip": d["mgmt_ip"], "speed": 0}
+            by_mgmt.add(name)
+
+    # a VM adapter that nothing above placed, such as one without a known
+    # address on an untagged port group, is in the VLAN that the switches
+    # learn its MAC in (#265). An adapter that is disconnected, or whose VM
+    # is off, sends nothing: an entry for it is left over.
+    adapters: dict[str, dict[str, str]] = {}    # VM -> {MAC: adapter}
+    for r in conn.execute(
+            "SELECT d.name AS dev, i.name AS iface, i.mac FROM interfaces i "
+            "JOIN devices d ON d.id = i.device_id WHERE d.role = 'vm' "
+            "AND i.mac IS NOT NULL AND LOWER(COALESCE(i.oper_status, '')) != 'down'"):
+        if (r["mac"].lower() not in settled
+                and (devices[r["dev"]]["status"] or "") not in _INACTIVE):
+            adapters.setdefault(r["dev"], {}).setdefault(r["mac"].lower(), r["iface"])
+    learned = _learned_vlans(conn) if adapters else {}
+    guest_tagged = {r["mac"].lower() for r in conn.execute(
+        "SELECT mac FROM vnic_vlans WHERE vid = 4095")}
+    for dev, nics in adapters.items():
+        # mgmt_ip names no adapter, but with only one left it's that one's
+        if dev in by_mgmt and len(nics) == 1:
+            continue
+        for mac, iface in nics.items():
+            vids = learned.get(mac, set())
+            # only a guest that tags its own frames is in several VLANs; for
+            # any other adapter the switches disagree, so nothing is guessed
+            if len(vids) > 1 and mac not in guest_tagged:
+                continue
+            for key in (f"v{vid}" for vid in sorted(vids)):
+                if key in rails.rails and key not in legs.get(dev, {}):
+                    legs.setdefault(dev, {})[key] = {
+                        "rail": key, "iface": iface, "ip": None, "speed": 0}
 
     # routers claim rails: an interface IP inside a subnet routes that
     # network; the interface address is its gateway (shown on hover). Every
@@ -578,7 +619,7 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
     # the switch MAC table sees hosts ARP can't — an isolated VLAN has no
     # router to ask. A MAC learned on a pure access port is a sighting on
     # that port's VLAN: trunks are ambiguous and mirror destinations lie,
-    # so both stay out, and device-owned MACs already have interface legs.
+    # so both stay out, and device-owned MACs got their legs above.
     # A sighting is a host only when the MAC resolves to an identity — a
     # hostname or an address from an endpoint row or IPAM's MAC column. A
     # bare MAC is not one: it's usually a bond member or a kernel port of
@@ -818,6 +859,26 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
         "peak_ready": bool(peak_of),
         "wan_names": list(getattr(settings, "wan_names", ()) or ()),
     }
+
+
+def _learned_vlans(conn: sqlite3.Connection) -> dict[str, set[int]]:
+    """The VLANs that switches learn each MAC in now: the VLAN the entry
+    names, else the port's only VLAN if it's untagged there. Entries on a
+    down or mirror port, or from a switch that is down or stale, say
+    nothing about now."""
+    live = {r["name"] for r in conn.execute(
+        "SELECT name, status, last_seen FROM devices") if device_liveness(r)["live"]}
+    residue = residue_ports(conn)
+    access = {(r["device"], r["interface"]): r["vid"] for r in conn.execute(
+        "SELECT device, interface, MIN(vid) AS vid FROM port_vlans "
+        "GROUP BY device, interface HAVING COUNT(*) = 1 AND MAX(tagged) = 0")}
+    out: dict[str, set[int]] = {}
+    for r in conn.execute("SELECT device, interface, mac, vlan FROM fdb"):
+        port = (r["device"], r["interface"])
+        vid = r["vlan"] or access.get(port)
+        if vid and r["device"] in live and port not in residue:
+            out.setdefault(r["mac"].lower(), set()).add(vid)
+    return out
 
 
 def _exit_addresses(conn: sqlite3.Connection, default: dict) -> list[str]:

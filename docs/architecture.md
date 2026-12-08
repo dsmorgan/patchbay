@@ -84,6 +84,14 @@ how much each source can actually know:
   VM's NIC seen by ARP with an address, or its port group VLAN, places it too —
   routers only ever from their own interface addresses, so a firewall VM's
   unaddressed vNIC routes nothing.
+- **A VM adapter with neither** an address nor a tagged port group takes the VLAN
+  that the switches learn its MAC in, or the VLAN of the access port that learned it:
+  on an untagged port group, the physical port decides. A VM with an address on one
+  network and such an adapter on another shows on both. An entry places nothing if
+  it's on a down or mirror port, if its switch is down or stale, or if the adapter is
+  disconnected. If switches learn the MAC in different VLANs, the adapter stays out,
+  unless its port group lets the guest tag its own frames. Routers and hypervisors
+  never get a network this way.
 - **ARP and the controller** see hosts that aren't devices: a hostname with
   addresses on two networks is one dual-homed host (fused by canonical short name;
   randomized privacy MACs never fuse, four iPads are not one host), a wireless
