@@ -274,10 +274,10 @@ NAV = [
     ]),
 ]
 NAV_FOOT = [
-    ("/settings", "Settings", "settings",
-     "What patchbay can't discover about your network, and how patchbay behaves"),
     ("/ops", "Ops", "ops",
      "Collect now, and the configuration patchbay is running on"),
+    ("/settings", "Settings", "settings",
+     "What patchbay can't discover about your network, and how patchbay behaves"),
 ]
 templates.env.globals["NAV"] = NAV
 templates.env.globals["NAV_FOOT"] = NAV_FOOT
@@ -307,8 +307,6 @@ NAV_ICONS = {
                 "M9 1.8v2.4 M9 13.8v2.4 M1.8 9h2.4 M13.8 9h2.4 M3.9 3.9l1.7 1.7 "
                 "M12.4 12.4l1.7 1.7 M3.9 14.1l1.7-1.7 M12.4 5.6l1.7-1.7",
     "signout": "M7 2.5H3.5v13H7 M11 12.5 14.5 9 11 5.5 M6.5 9H14",
-    "collapse": "M2 3h14v12H2z M7 3v12 M13 7l-2 2 2 2",
-    "expand": "M2 3h14v12H2z M7 3v12 M10.5 7l2 2-2 2",
     "chevrons-left": "M10 4L5.5 9 10 14 M15 4l-4.5 5 4.5 5",
     "chevrons-right": "M8 4l4.5 5L8 14 M3 4l4.5 5L3 14",
     "pin": "M6 2h6 M9 2v4 M7 6h4l2 4H5z M9 10v6",

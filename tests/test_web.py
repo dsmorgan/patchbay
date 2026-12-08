@@ -799,6 +799,13 @@ def test_every_guest_list_links_to_the_guests_page(clean_env, tmp_path, client):
     assert "<h1>web #1/a</h1>" in client.get("/device/web%20%231/a").text
 
 
+def test_the_rail_ends_with_settings_and_collapses_from_the_top(client):
+    rail = client.get("/").text.split('<nav class="rail"')[1].split("</nav>")[0]
+    top, foot = rail.split('class="rail-foot"')
+    assert _re.findall(r'class="rail-tab[^"]*" href="([^"]+)"', foot) == ["/ops", "/settings"]
+    assert "rail-toggle" in top and "<button" not in foot       # (#263)
+
+
 def test_aggregates_degrade_on_empty_db(client):
     # a category with no data renders a said-out-loud empty state, and the
     # Overview shows no entry links because the headings themselves are gone
