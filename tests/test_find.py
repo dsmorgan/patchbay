@@ -678,6 +678,29 @@ def test_a_gone_devices_last_address_makes_no_other_host_the_device(model, gone,
     assert any(n.startswith(f"Only the hostname links {CAM_MAC}") for n in r["notes"])
 
 
+@pytest.mark.parametrize("status", ["provisioning", "unknown", None])
+def test_a_device_between_up_and_down_keeps_its_address(model, status):
+    # UniFi gives no MAC for a switch: only its address says which is its own
+    conn, settings = model
+    conn.execute("UPDATE devices SET mgmt_ip = '192.0.2.160', status = ? "
+                 "WHERE name = 'edge1'", (status,))
+    _host(conn, CAM_MAC, "192.0.2.160", "edge1", "edge1")
+    assert not any("hostname links" in n for n in find.find(conn, settings, "edge1")["notes"])
+
+
+def test_a_device_that_a_poll_adds_during_the_lookup(model, monkeypatch):
+    conn, settings = model
+    _host(conn, CAM_MAC, "192.0.2.160", "Porch camera")
+    conn.execute("UPDATE devices SET mgmt_ip = NULL WHERE name = 'edge1'")
+    conn.execute("UPDATE interfaces SET ip = '192.0.2.160/24' WHERE id = (SELECT min(i.id) "
+                 "FROM interfaces i JOIN devices d ON d.id = i.device_id "
+                 "WHERE d.name = 'edge1')")
+    shown = find.as_shown
+    monkeypatch.setattr(find, "as_shown", lambda c, rows: [
+        r for r in shown(c, rows) if r["name"] != "edge1"])
+    assert _macs(find.find(conn, settings, "Porch camera")) == {CAM_MAC}
+
+
 @pytest.mark.parametrize("query", [CAM_MAC, "192.0.2.160", "edge1"])
 def test_a_host_shown_under_a_devices_name_says_what_links_them(model, query):
     # a VM cloned from the switch, as its lease names it; or another port

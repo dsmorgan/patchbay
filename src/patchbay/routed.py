@@ -16,7 +16,7 @@ from typing import Any
 
 from . import db
 from .attention import DEVICE_STALE_S, default_routes, wan_networks
-from .device_view import device_liveness
+from .device_view import device_gone, device_liveness
 from .normalize import Aliases, residue_ports
 
 # rails are keyed by VLAN id where one is known ("v20"), else by the subnet
@@ -849,8 +849,8 @@ def _learned_vlans(conn: sqlite3.Connection) -> dict[str, set[int]]:
     names, if the platform reports it, else the port's only VLAN if it's
     untagged there (a trunk is ambiguous). Entries on a down or mirror port,
     or from a switch that is down or stale, say nothing about now."""
-    live = {r["name"] for r in conn.execute(
-        "SELECT name, status, last_seen FROM devices") if device_liveness(r)["live"]}
+    here = {r["name"] for r in conn.execute(
+        "SELECT name, status, last_seen FROM devices") if not device_gone(r)}
     residue = residue_ports(conn)
     access = {(r["device"], r["interface"]): r["vid"] for r in conn.execute(
         "SELECT device, interface, MIN(vid) AS vid FROM port_vlans "
@@ -859,7 +859,7 @@ def _learned_vlans(conn: sqlite3.Connection) -> dict[str, set[int]]:
     for r in conn.execute("SELECT device, interface, mac, vlan FROM fdb"):
         port = (r["device"], r["interface"])
         vid = r["vlan"] or access.get(port)
-        if vid and r["device"] in live and port not in residue:
+        if vid and r["device"] in here and port not in residue:
             out.setdefault(r["mac"].lower(), set()).add(vid)
     return out
 

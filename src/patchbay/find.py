@@ -19,7 +19,7 @@ import sqlite3
 from datetime import datetime, timezone
 
 from . import db
-from .device_view import as_shown, device_liveness
+from .device_view import as_shown, device_gone
 from .normalize import (ENDPOINT_TTL, Aliases, canon_mac, canonical_name,
                         moved_placements, real_mac, residue_ports)
 
@@ -203,7 +203,8 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
     own = ports | {(dev, holder[ip]) for dev, ip in (
         *((name, _bare_ip(d["mgmt_ip"])) for name, d in devices.items()),
         *((r["dev"], _bare_ip(ip)) for r in interfaces for ip in (r["ip"], r["ip6"]) if ip),
-    ) if ip in holder and device_liveness(devices[dev])["live"]}
+    ) if ip in holder and dev in devices        # a poll can commit between the reads
+        and not device_gone(devices[dev])}
     called: dict[str, set[str]] = {}        # host -> the MACs that sources call so
     shown: dict[str, set[str]] = {}         # host -> the MACs the maps draw as it
     for r in every:
