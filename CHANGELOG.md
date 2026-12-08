@@ -8,6 +8,9 @@ put.
 
 ## [Unreleased]
 
+### Fixed
+- Netgear: a port shows the VLANs of the mode it's in. The switch keeps a port's access, trunk, and general settings side by side, and patchbay mixed them. For example, an access port that you had moved to another VLAN could still show the old one. (#259)
+
 ## [0.31.0] — 2026-12-07
 
 ### Changed
