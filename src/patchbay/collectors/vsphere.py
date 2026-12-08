@@ -154,6 +154,8 @@ class VsphereCollector:
                 "ethernet_card": vim.vm.device.VirtualEthernetCard}
 
     def collect(self, settings: Settings, conn: sqlite3.Connection) -> str:
+        from ..normalize import canonical_name
+
         inv = self._fetch(settings)
         # the write phase: vCenter is disconnected, nothing below is network
         n_hosts = n_vms = n_hints = n_tags = 0
@@ -199,7 +201,6 @@ class VsphereCollector:
             """Every name a retirement pass must treat as still reported:
             vCenter's spelling, its canonical form (as the LibreNMS and
             UniFi prunes match), and the name it was written under."""
-            from ..normalize import canonical_name
             return {vc_name, canonical_name(vc_name), resolve(vc_name)}
 
         for host in inv["hosts"]:
@@ -287,10 +288,10 @@ class VsphereCollector:
                     n_hints += 1
 
         vms = []
-        # device -> the adapters its VM has, for every VM that has its name,
-        # and the devices with a VM that vCenter can't read
-        adapters: dict[str, set[str]] = {}
-        unread: set[str] = set()
+        # by canonical name, which several VMs can share: the adapters they
+        # have, and the device rows they're on. None for a name with a VM
+        # that vCenter can't read.
+        adapters: dict[str, tuple[set[str], set[str]] | None] = {}
         network_roles = {"firewall", "switch", "router", "ap", "hypervisor"}
         for vm in inv["vms"]:
             vc_vm, config, vc_host = vm["name"], vm["config"], vm["host"]
@@ -345,10 +346,12 @@ class VsphereCollector:
             # can't read, not one without adapters. Another collector's row
             # for the VM can be apart from the one written above, until
             # normalize merges the two.
-            row = existing["name"] if existing else vm_name
-            adapters.setdefault(row, set()).update(label for _, label in nics)
+            known = adapters.setdefault(canonical_name(vc_vm), (set(), set()))
             if not hardware:
-                unread.add(row)
+                adapters[canonical_name(vc_vm)] = None
+            elif known:
+                known[0].update(label for _, label in nics)
+                known[1].update((vm_name, existing["name"] if existing else vm_name))
             for d, label in nics:
                 if not d.macAddress:
                     continue
@@ -385,12 +388,13 @@ class VsphereCollector:
         # an adapter removed from its VM leaves the model (#273). The table
         # has no source column: only vCenter's label tells these rows from
         # the interfaces that another collector reports for the guest.
-        for dev in adapters.keys() - unread:
-            gone = [(i["id"],) for i in conn.execute(
-                "SELECT id, name FROM interfaces WHERE name LIKE 'Network adapter %' "
-                "AND device_id = (SELECT id FROM devices WHERE name = ?)", (dev,))
-                if i["name"] not in adapters[dev]]
-            conn.executemany("DELETE FROM interfaces WHERE id = ?", gone)
+        for labels, rows in filter(None, adapters.values()):
+            for dev in rows:
+                gone = [(i["id"],) for i in conn.execute(
+                    "SELECT id, name FROM interfaces WHERE name LIKE 'Network adapter %' "
+                    "AND device_id = (SELECT id FROM devices WHERE name = ?)", (dev,))
+                    if i["name"] not in labels]
+                conn.executemany("DELETE FROM interfaces WHERE id = ?", gone)
         db.save_raw(conn, source=NAME, endpoint="vms", payload=vms)
         # vnic_vlans was upsert-only: a port group moved to untagged left
         # its old vid row forever (tag() skips NO_VLAN, so nothing
