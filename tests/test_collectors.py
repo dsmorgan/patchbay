@@ -4266,6 +4266,77 @@ def test_vsphere_guest_named_in_another_case_stays_its_own_collectors(
                         ).fetchone()[0] == 13
 
 
+def _vs_nics(*numbers, macs=True):
+    cards = [_VEthCard(f"02:00:00:00:0e:0{n}" if macs else None, "VM Network")
+             for n in numbers]
+    for n, card in zip(numbers, cards):
+        card.deviceInfo = _ns(label=f"Network adapter {n}")
+    return [_ns(key=100), *cards]       # a VM has a controller too
+
+
+def _vs_rows(conn, dev):
+    return sorted(r[0] for r in conn.execute(
+        "SELECT i.name FROM interfaces i JOIN devices d ON d.id = i.device_id "
+        "WHERE d.name = ?", (dev,)))
+
+
+@pytest.mark.parametrize("vc_name", ["vm-a", "vm-a.example.net"])
+@pytest.mark.parametrize("source", ["vsphere", "librenms"])
+def test_vsphere_removed_adapter_leaves_the_vm(conn, clean_env, monkeypatch, vc_name, source):
+    """#273: also on another collector's row for the VM, which keeps the
+    interfaces that this collector reports."""
+    hyp = _vs_host("hyp1")
+    if source != "vsphere":
+        pdb.upsert_device(conn, name="vm-a", source=source, status="up")
+    poll = lambda nics: _vs_poll(monkeypatch, clean_env, conn, [hyp],
+                                 [_vs_vm(vc_name, hyp, nics=nics),
+                                  _vs_vm("vm-b", hyp, nics=_vs_nics(2))])
+    ids = poll(_vs_nics(1, 2))
+    pdb.upsert_interface(conn, device_id=ids["vm-a"], name="ens192", mac="02:00:00:00:0e:01")
+    poll(_vs_nics(1, 2))
+    assert _vs_rows(conn, "vm-a") == ["Network adapter 1", "Network adapter 2", "ens192"]
+    poll(_vs_nics(1))
+    assert _vs_rows(conn, "vm-a") == ["Network adapter 1", "ens192"]
+    assert _vs_rows(conn, "vm-b") == ["Network adapter 2"]
+    poll(_vs_nics())                    # the last one
+    assert _vs_rows(conn, "vm-a") == ["ens192"]
+
+
+def test_vsphere_keeps_the_adapters_it_has_no_news_of(conn, clean_env, monkeypatch):
+    hyp = _vs_host("hyp1")
+    vm = _vs_vm("vm-a", hyp, nics=_vs_nics(1, 2))
+    both = ["Network adapter 1", "Network adapter 2"]
+    _vs_poll(monkeypatch, clean_env, conn, [hyp], [vm])
+    # vCenter can't read the VM: no hardware, or no config at all
+    vm.config.hardware.device = []
+    _vs_poll(monkeypatch, clean_env, conn, [hyp], [vm])
+    assert _vs_rows(conn, "vm-a") == both
+    vm.config = None
+    _vs_poll(monkeypatch, clean_env, conn, [hyp], [vm])
+    assert _vs_rows(conn, "vm-a") == both
+    # an adapter without a MAC address is still an adapter
+    vm = _vs_vm("vm-a", hyp, nics=_vs_nics(1, 2, macs=False))
+    _vs_poll(monkeypatch, clean_env, conn, [hyp], [vm])
+    assert _vs_rows(conn, "vm-a") == both
+    # two VMs with one name, in different folders, share a row
+    for nics in ((1, 2), (1,)), ((1,), (1, 2)):
+        _vs_poll(monkeypatch, clean_env, conn, [hyp],
+                 [_vs_vm("vm-a", hyp, nics=_vs_nics(*n)) for n in nics])
+        assert _vs_rows(conn, "vm-a") == both
+
+
+def test_vsphere_firewall_vm_keeps_no_removed_adapter(conn, clean_env, monkeypatch):
+    """Written before the firewall's own collector was configured, and
+    removed from the VM since."""
+    fw = pdb.upsert_device(conn, name="fw1", source="opnsense", role="firewall",
+                           status="up")
+    for name in ("vmx0", "Network adapter 1", "Network adapter 2"):
+        pdb.upsert_interface(conn, device_id=fw, name=name)
+    hyp = _vs_host("hyp1")
+    _vs_poll(monkeypatch, clean_env, conn, [hyp], [_vs_vm("FW1", hyp, nics=_vs_nics(1))])
+    assert _vs_rows(conn, "fw1") == ["vmx0"]
+
+
 def test_oxidized_replaces_config_device_vlans_on_each_parse(conn, clean_env, monkeypatch):
     from patchbay.collectors.oxidized import OxidizedCollector
     monkeypatch.setattr(httpx, "Client", _OxClient)
