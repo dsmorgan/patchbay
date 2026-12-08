@@ -291,7 +291,7 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
     editable = allowed and not held
     # polled from the env file, but not an entry that `rows` can show. `held`
     # gives the reason to someone who may edit them.
-    unlisted = {} if owned or held or "sources" in doc else {
+    unlisted = {} if owned or held or blocked or "sources" in doc else {
         SOURCES[n].title: why for n, why in src.from_env(env)[2].items()
         if src.complete(n, vars(settings))}
     here = {r["name"] for r in rows}
