@@ -58,6 +58,7 @@ def seed_site(c):
     iface(c, nas, "eth2", ip="203.0.113.40", speed_bps=1_000_000_000)
     web = dev(c, "web1")
     iface(c, web, "eth0", ip="198.51.100.50", speed_bps=1_000_000_000)
+    dev(c, "sw9", role="switch")     # only a live switch's MAC table counts
     return c
 
 
@@ -1003,6 +1004,50 @@ def test_leftover_mac_entry_places_no_vm_and_draws_no_network(conn, leftover):
     g = build_routed_graph(conn, _S())
     assert "v103" not in {r["key"] for r in g["rails"]}
     assert g["hypervisors"] == []
+
+
+@pytest.mark.parametrize("leftover", [
+    "UPDATE interfaces SET oper_status = 'down' WHERE name = '0/7'",
+    "INSERT INTO port_roles (device, interface, role, source) "
+    "VALUES ('sw9', '0/7', 'monitor-dst', 'test')",
+    "UPDATE devices SET status = 'down' WHERE name = 'sw9'",
+    "UPDATE devices SET last_seen = last_seen - 86400 WHERE name = 'sw9'",
+], ids=["port down", "mirror port", "switch down", "switch stale"])
+@pytest.mark.parametrize("vid", [103, 0], ids=["learned vlan", "access port"])
+@pytest.mark.parametrize("name", ["tape1", None], ids=["named", "bare MAC"])
+def test_leftover_mac_entry_places_no_host(conn, leftover, vid, name):
+    """#272: the host moved from the port on sw9 to one on sw1, and only
+    the entry on sw9 is left over."""
+    seed_site(conn)
+    mac = "00:00:5e:00:53:72"
+    if name:
+        pdb.upsert_endpoint(conn, mac=mac, hostname=name, source="test")
+    for sw, port, v in (("sw9", "0/7", 103), ("sw1", "0/8", 20)):
+        iface(conn, dev(conn, sw, role="switch"), port, oper_status="up")
+        conn.execute("INSERT INTO port_vlans (device, interface, vid, tagged, source) "
+                     "VALUES (?, ?, ?, 0, 'test')", (sw, port, v))
+        conn.execute("INSERT INTO fdb (device, interface, mac, source, vlan) "
+                     "VALUES (?, ?, ?, 'test', ?)", (sw, port, mac, v if vid else 0))
+
+    def places():
+        g = build_routed_graph(conn, _S())
+        return ({r["key"] for r in g["rails"] if r["unnamed"] or name in r["host_names"]}
+                | {l["rail"] for h in g["hosts"] if h["name"] == name for l in h["legs"]})
+    assert places() == {"v20", "v103"}
+    conn.execute(leftover)
+    assert places() == {"v20"}
+
+
+def test_host_on_a_port_untagged_in_two_vlans_stays_out(conn):
+    """The platform reports no VLAN, so the port can't say which one it was."""
+    seed_site(conn)
+    dev(conn, "sw9", role="switch")
+    conn.executemany("INSERT INTO port_vlans (device, interface, vid, tagged, source) "
+                     "VALUES ('sw9', '0/7', ?, 0, 'test')", [(20,), (103,)])
+    conn.execute("INSERT INTO fdb (device, interface, mac, source) VALUES "
+                 "('sw9', '0/7', '00:00:5e:00:53:72', 'test')")
+    pdb.upsert_endpoint(conn, mac="00:00:5e:00:53:72", hostname="tape1", source="test")
+    assert "tape1" not in drawn_names(build_routed_graph(conn, _S()))
 
 
 def test_leftover_mac_entry_never_lists_a_vm_as_off(conn):

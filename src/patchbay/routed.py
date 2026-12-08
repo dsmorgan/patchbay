@@ -254,7 +254,7 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
             "WHERE d.role = 'vm' AND i.name LIKE 'Network adapter %' "
             "AND i.mac IS NOT NULL"):
         vm_nics.setdefault(r["dev"], {}).setdefault(r["mac"].lower(), r)
-    learned = _learned_vlans(conn) if vm_nics else {}
+    learned = _learned_vlans(conn)
     port_group = {r["mac"].lower(): r["vid"] for r in conn.execute(
         "SELECT mac, vid FROM vnic_vlans WHERE vid != 0")}
     for dev, nics in vm_nics.items():
@@ -625,24 +625,14 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
                 single_macs.add(mac)
 
     # the switch MAC table sees hosts ARP can't — an isolated VLAN has no
-    # router to ask. A MAC learned on a pure access port is a sighting on
-    # that port's VLAN: trunks are ambiguous and mirror destinations lie,
-    # so both stay out, and device-owned MACs got their legs above.
+    # router to ask. A host is in every VLAN that they learn its MAC in (a
+    # trunked one is learned once per VLAN), by the rule that VM adapters
+    # follow (#272). Device-owned MACs got their legs above.
     # A sighting is a host only when the MAC resolves to an identity — a
     # hostname or an address from an endpoint row or IPAM's MAC column. A
     # bare MAC is not one: it's usually a bond member or a kernel port of
     # a host already on the map, so it's counted for the lane's tooltip
     # and never listed as a host.
-    tagged_ports: set[tuple[str, str]] = set()
-    access_vlan: dict[tuple[str, str], int] = {}
-    for r in conn.execute("SELECT device, interface, vid, tagged FROM port_vlans"):
-        k = (r["device"], r["interface"])
-        if r["tagged"]:
-            tagged_ports.add(k)
-        else:
-            access_vlan.setdefault(k, r["vid"])
-    mirror_ports = {(r["device"], r["interface"]) for r in conn.execute(
-        "SELECT device, interface FROM port_roles WHERE role = 'monitor-dst'")}
     ipam_names: dict[str, str] = {}
     for r in conn.execute("SELECT mac, hostname, ip FROM ipam_addresses "
                           "WHERE mac IS NOT NULL"):
@@ -651,20 +641,7 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
         if r["ip"]:
             mac_ips.setdefault(r["mac"].lower(), []).append(r["ip"])
     unnamed: dict[str, int] = {}
-    # the VLAN the switch learned a MAC in is the sighting's network when
-    # the platform reports it (a trunked host is learned once per VLAN);
-    # otherwise only a pure access port can say which VLAN a MAC talked in
-    for r in conn.execute("SELECT device, interface, mac, vlan FROM fdb"):
-        k = (r["device"], r["interface"])
-        if k in mirror_ports:
-            continue
-        if r["vlan"]:
-            key = f"v{r['vlan']}"
-        elif k in tagged_ports or k not in access_vlan:
-            continue
-        else:
-            key = f"v{access_vlan[k]}"
-        mac = r["mac"].lower()
+    for mac, key in ((m, f"v{vid}") for m, vids in learned.items() for vid in sorted(vids)):
         if mac in mac_owner:
             continue
         if key not in rails.rails or (mac, key) in seen_mac_rails:
@@ -869,9 +846,9 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
 
 def _learned_vlans(conn: sqlite3.Connection) -> dict[str, set[int]]:
     """The VLANs that switches learn each MAC in now: the VLAN the entry
-    names, else the port's only VLAN if it's untagged there. Entries on a
-    down or mirror port, or from a switch that is down or stale, say
-    nothing about now."""
+    names, if the platform reports it, else the port's only VLAN if it's
+    untagged there (a trunk is ambiguous). Entries on a down or mirror port,
+    or from a switch that is down or stale, say nothing about now."""
     live = {r["name"] for r in conn.execute(
         "SELECT name, status, last_seen FROM devices") if device_liveness(r)["live"]}
     residue = residue_ports(conn)
