@@ -102,7 +102,8 @@ how much each source can actually know:
 - **The switch MAC table** sees hosts ARP can't — an isolated VLAN has no router to
   ask. A MAC counts on the VLAN the switch learned it in (LibreNMS reports that per
   entry; platforms that don't fall back to the port's access VLAN, and trunks stay
-  ambiguous there). A MAC that resolves to no hostname or address anywhere is a bond
+  ambiguous there). An entry on a down or mirror port, or from a switch that is down
+  or stale, places nothing, as for a VM adapter. A MAC that resolves to no hostname or address anywhere is a bond
   member or kernel port of something already drawn: counted, never listed. A MAC
   that never fuses (a randomized one, or one with no hostname) and that an address
   already counts as single-homed is the same host on another VLAN's port, not a
