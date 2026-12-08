@@ -154,7 +154,7 @@ class VsphereCollector:
                 "ethernet_card": vim.vm.device.VirtualEthernetCard}
 
     def collect(self, settings: Settings, conn: sqlite3.Connection) -> str:
-        from ..normalize import canonical_name
+        from ..normalize import canonical_name, stored_name_resolver
 
         inv = self._fetch(settings)
         # the write phase: vCenter is disconnected, nothing below is network
@@ -302,6 +302,19 @@ class VsphereCollector:
                                    b_device=str(neighbor), b_interface=str(port),
                                    source="vsphere-hint")
                     n_hints += 1
+        # the last poll's hints of a host that vCenter knows by an alias are
+        # under the device's own name (#286)
+        own = stored_name_resolver(conn)
+
+        def hint_devices(dev: str, port: str | None = None) -> tuple[str, str]:
+            """The names that hold the hints of a removed host, or of a port
+            removed from it: its own, and the device's. Two hosts can be one
+            device: the device's name then counts only if vCenter says that
+            no other host of it has the port."""
+            shared = any(own(h) == own(dev) and (port is None or p is None or port in p[0])
+                         for h, p in host_ports.items())
+            return dev, dev if shared else own(dev)
+
         # a port removed from its host leaves the model (#279), with its
         # uplink hint, which would stay for a day. The table has no source
         # column: a port with a value that this collector never writes is
@@ -322,9 +335,9 @@ class VsphereCollector:
                     conn.execute("DELETE FROM interfaces WHERE id = ?", (i["id"],))
                     conn.execute(
                         "DELETE FROM links WHERE source = 'vsphere-hint' "
-                        "AND ((a_device = ? AND a_interface = ?) "
-                        "  OR (b_device = ? AND b_interface = ?))",
-                        (dev, i["name"]) * 2)
+                        "AND ((a_device IN (?, ?) AND a_interface = ?) "
+                        "  OR (b_device IN (?, ?) AND b_interface = ?))",
+                        (*hint_devices(dev, i["name"]), i["name"]) * 2)
 
         vms = []
         # by canonical name, which several VMs can share: the adapters they
@@ -474,7 +487,8 @@ class VsphereCollector:
             for name in gone:
                 conn.execute(
                     "DELETE FROM links WHERE source = 'vsphere-hint' "
-                    "AND (a_device = ? OR b_device = ?)", (name, name))
+                    "AND (a_device IN (?, ?) OR b_device IN (?, ?))",
+                    hint_devices(name) * 2)
                 conn.execute("DELETE FROM devices WHERE name = ? AND source = ?",
                              (name, NAME))
         return (f"{n_hosts} hosts, {n_vms} vms, {n_hints} uplink hints, "

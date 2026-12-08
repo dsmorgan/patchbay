@@ -17,6 +17,7 @@ put.
 - The MCP `find` tool finds an unmanaged switch whose name has capital letters, whether or not your query has them. It found nothing, however you wrote the name. It also marks the MAC table entries of a switch that's down, or that no source has refreshed for 2 hours, with `switch_gone` in `residue`. They're left over from before, and **Routed** already ignores them, but `find` showed them like current ones. (#280)
 - **Routed** uses the MAC address in a phpIPAM record whatever its format, such as `02-00-00-00-00-01`, `0200.0000.0001`, or `020000000001`. With any format but colons, a host that only a switch's MAC table shows was counted as an unnamed MAC address, or was missing. patchbay now shows these MAC addresses with colons everywhere. (#281)
 - Oxidized: if Oxidized knows a switch by an alias (**Same device, different name**), a port that you move to another VLAN shows only the new VLAN, and a mirror port that you remove leaves patchbay with the next poll. The old VLAN stayed next to the new one, and the mirror port stayed. On a FastIron switch, the ports in the default VLAN show it too. If Oxidized has two nodes for one device, patchbay keeps what both report. (#284)
+- vSphere: if vCenter knows a host by an alias (**Same device, different name**), the cable of a physical network port that you remove from the host leaves the map with the next poll, and so do the host's cables if you remove the host from vCenter. They could stay for up to 24 hours. (#286)
 
 ## [0.32.0] — 2026-12-08
 
