@@ -797,6 +797,10 @@ def test_every_guest_list_links_to_the_guests_page(clean_env, tmp_path, client):
     for page in ("/guests", "/", "/device/hyp1"):     # (#261)
         assert link in client.get(page).text, page
     assert "<h1>web #1/a</h1>" in client.get("/device/web%20%231/a").text
+    with closing(sqlite3.connect(str(tmp_path / "test.db"))) as c:
+        c.execute("UPDATE devices SET parent = 'gone' WHERE name = 'web #1/a'")
+        c.commit()
+    assert link in client.get("/").text.split("Guests without a host on this page")[1]
 
 
 def test_the_rail_ends_with_settings_and_collapses_from_the_top(client):
@@ -851,7 +855,8 @@ def test_attention_section_and_alerts_page(clean_env, tmp_path, client):
 
 def test_alerts_page_degrades(clean_env, tmp_path, client):
     # empty DB: checks have nothing to look at; seeded clean DB: all clear
-    assert "No checks have anything to look at yet" in client.get("/alerts").text
+    body = client.get("/alerts").text
+    assert "No checks have anything to look at yet" in body and 'href="/settings#sources"' in body
     seed(str(tmp_path / "test.db"))
     assert "All clear" in client.get("/alerts").text
 

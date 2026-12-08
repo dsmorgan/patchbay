@@ -9,7 +9,7 @@ put.
 ## [Unreleased]
 
 ### Changed
-- **Ops** no longer repeats what's on **Settings**. It keeps the poll and rediscovery buttons, the last poll, the poll time of each source, the warnings, and the values that only your env file sets. Your data sources and the settings you can change in patchbay are on **Settings**. (#262)
+- **Ops** no longer repeats what's on **Settings**. It keeps the poll and rediscovery buttons, the last poll, the poll time of each source, the warnings, and the values that only your env file sets. Your data sources and the settings you can change in patchbay are on **Settings**. With sign-in off, **Settings** also names a source that patchbay polls but can't list, and says why. (#262)
 - In the navigation rail, **Settings** comes after **Ops**. The **Collapse** button at the bottom is gone: use the arrow at the top. (#263)
 
 ### Fixed

@@ -289,9 +289,14 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
     held = None if owned or not allowed else store.why_not_moved(conn, env) or (
         store.Held("They move with the next poll.") if entries else None)
     editable = allowed and not held
+    # polled from the env file, but not an entry that `rows` can show. `held`
+    # gives the reason to someone who may edit them.
+    unlisted = {} if owned or held or "sources" in doc else {
+        SOURCES[n].title: why for n, why in src.from_env(env)[2].items()
+        if src.complete(n, vars(settings))}
     here = {r["name"] for r in rows}
     return {
-        "rows": rows, "owned": owned, "editable": editable, "open": src.open_to_all(env),
+        "rows": rows, "unlisted": unlisted, "owned": owned, "editable": editable, "open": src.open_to_all(env),
         "allowed": src.editable(env), "override": src.OVERRIDE,
         "held": held, "any_host": settings.allowed_hosts is None,
         "without": src.titles(held.without) if held and held.without else "",

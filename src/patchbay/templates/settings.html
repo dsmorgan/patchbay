@@ -169,6 +169,12 @@ and HTTPS stay in your env file.</p>
     {% if sources.without %}<p><button type="button" class="go" data-do="start" data-without='{{ sources.held.without|tojson }}'>Go on without {{ sources.without }}</button>
     <span class="msg" role="alert"></span></p>{% endif %}{% endcall %}
   {% endif %}
+  {% if sources.unlisted %}
+  {% call box("patchbay polls these sources, but can't list them", "sourcesunlisted") %}
+    <ul>{% for title, why in sources.unlisted.items() %}<li>{{ title }}. {{ why }}.</li>{% endfor %}</ul>
+    <p>Fix that in your env file, <span class="mono">{{ env_file }}</span>, and restart patchbay.</p>
+  {% endcall %}
+  {% endif %}
   {% if sources.rows %}
     <table class="rows">
       <thead><tr><th scope="col">Source</th><th scope="col">Address</th><th scope="col">Credential</th>
@@ -194,7 +200,7 @@ and HTTPS stay in your env file.</p>
       {% endfor %}
       </tbody>
     </table>
-  {% else %}
+  {% elif not sources.unlisted %}
     <p class="none">None yet.</p>
   {% endif %}
   </div>
