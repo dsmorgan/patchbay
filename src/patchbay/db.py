@@ -614,7 +614,7 @@ def init(conn: sqlite3.Connection) -> None:
     _reredact_config_revisions(conn)
 
 
-def _endpoints_have_lent_mark(conn: sqlite3.Connection) -> bool:
+def endpoints_have_lent_mark(conn: sqlite3.Connection) -> bool:
     return "hostname_lent" in {
         r[1] for r in conn.execute("PRAGMA table_info(endpoints)")}
 
@@ -628,7 +628,7 @@ def _mark_lent_hostnames(conn: sqlite3.Connection) -> None:
     mark). The column and the marks land in one transaction under the
     write lock, so a request that runs init and never commits, or a second
     process starting at once, can't leave the column without its marks."""
-    if _endpoints_have_lent_mark(conn):
+    if endpoints_have_lent_mark(conn):
         return
     if conn.in_transaction:   # as executescript would: never nest
         conn.commit()
@@ -636,7 +636,7 @@ def _mark_lent_hostnames(conn: sqlite3.Connection) -> None:
     # the column, so init fails as an ALTER above it would
     conn.execute("BEGIN IMMEDIATE")
     try:
-        if _endpoints_have_lent_mark(conn):
+        if endpoints_have_lent_mark(conn):
             conn.rollback()   # another process finished it first
             return
         conn.execute("ALTER TABLE endpoints ADD COLUMN "

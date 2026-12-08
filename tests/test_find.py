@@ -59,6 +59,13 @@ def test_classify():
     assert find.classify("2:d3:0:0:2-c7")[0] == "name"            # mixed separators
 
 
+def test_a_database_from_before_ipams_names_were_marked(model):
+    # the MCP server only reads: it can't add the column (#215)
+    conn, settings = model
+    conn.execute("ALTER TABLE endpoints DROP COLUMN hostname_lent")
+    assert _macs(find.find(conn, settings, "nas1")) == {NAS_MAC}
+
+
 def test_ip_finds_the_device_and_its_ipam_record(model):
     conn, settings = model
     r = find.find(conn, settings, "192.0.2.21")
