@@ -180,7 +180,9 @@ class DeviceHit(BaseModel):
     model: str | None
     last_seen: str | None = Field(description=UNMANAGED_LAST_SEEN)
     matched: str = Field(description="What matched: name, alias, management "
-                         "address, interface MAC, or interface address")
+                         "address, interface MAC, interface address, or "
+                         "'interface MAC, from IPAM' (only IPAM links the query "
+                         "to that MAC; see notes)")
     interface: str | None = Field(description="The interface that matched, if one did")
 
 
@@ -254,7 +256,8 @@ class FindResult(BaseModel):
     ipam: list[IpamHit]
     maps: MapsDrawn
     notes: list[str] = Field(description="Why a map leaves it out, where the model "
-                             "says, or that the name is an internet provider's or "
+                             "says; that only IPAM links the query to a MAC in the "
+                             "answer; or that the name is an internet provider's or "
                              "a VPN tunnel's")
     truncated: bool = Field(description=f"A list stopped at {find_mod.FIND_LIMIT} entries")
 
@@ -265,7 +268,12 @@ def find(query: str) -> FindResult:
     a bare 12-hex-digit string reads as a MAC. The answer gives the device
     it names, where the normalizer placed it, every switch port that
     learned its MAC, the cables at it, its IPAM record, and which maps
-    draw it. A MAC that holds several addresses has one endpoints entry
+    draw it. A hostname can be the one shown, a DHCP hostname, or IPAM's
+    name for an address, so an endpoint's hostname can differ from the
+    query. An address or name that only IPAM records leads to the MAC in
+    its IPAM record, if a source sees that MAC. When only IPAM links the
+    query to a MAC, a note says so: IPAM can be outdated, so don't report
+    the link as observed. A MAC that holds several addresses has one endpoints entry
     per address, each placed where the MAC is; on an entry for an address
     other than the MAC's first, stale also says whether its source still
     sees the MAC at that address. An endpoint with stale set may be placed where the MAC no
