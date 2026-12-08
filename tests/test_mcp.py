@@ -676,7 +676,7 @@ def test_device_answers_what_state_a_hypervisor_is_in(mcp_client):
     for p in out["ports"]:
         assert f">{p['name']}<" in page, p["name"]
     for g in out["guests"]:
-        assert f"</span>{g['name']}</td>" in page, g["name"]
+        assert f">{g['name']}</a></td>" in page, g["name"]
 
 
 def test_device_resolves_an_alias_the_way_the_page_does(mcp_client, demo_db):

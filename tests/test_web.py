@@ -788,6 +788,17 @@ def test_aggregate_guests(clean_env, tmp_path, client):
     assert 'href="/guests">all guests →</a>' in client.get("/").text
 
 
+def test_every_guest_list_links_to_the_guests_page(clean_env, tmp_path, client):
+    _aggregate_db(tmp_path)
+    with closing(sqlite3.connect(str(tmp_path / "test.db"))) as c:
+        c.execute("UPDATE devices SET name = 'web #1/a' WHERE name = 'vm-a'")
+        c.commit()
+    link = 'href="/device/web%20%231/a">web #1/a</a>'
+    for page in ("/guests", "/", "/device/hyp1"):     # (#261)
+        assert link in client.get(page).text, page
+    assert "<h1>web #1/a</h1>" in client.get("/device/web%20%231/a").text
+
+
 def test_aggregates_degrade_on_empty_db(client):
     # a category with no data renders a said-out-loud empty state, and the
     # Overview shows no entry links because the headings themselves are gone
