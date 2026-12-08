@@ -1448,7 +1448,7 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
                 f = port_vids(k)
                 if f == set() and no_vlan.get(k) == "routed":
                     # a router on an access port: the cable is in that VLAN
-                    f = pv_untagged.get(far, set())
+                    f = settings.vlan_filters.get(far) or pv_untagged.get(far, set())
                 if f is not None:
                     ev &= f
             evlans = sorted(ev) or no_vlans(a_key, b_key)

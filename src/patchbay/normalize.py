@@ -1559,9 +1559,10 @@ def stored_name_resolver(conn: sqlite3.Connection) -> Callable[[str], str]:
     stores it under: through the aliases table, chains collapsed as
     _rename_refs does, then canonicalized. A device merged under another one
     (a declared alias, a serial, an identity merge with another source) is
-    stored under a name that is not the collector's. A collector runs before
-    normalize, so the table is the last poll's: it finds the rows that the
-    last poll left, not where the next ones go."""
+    stored under a name that is not the collector's. The table is the last
+    normalize run's, and one follows each collector's turn. So after an alias
+    changes, this can already give the new name, with the rows that the last
+    poll left still under the old one."""
     alias_map = dict(conn.execute("SELECT alias, canonical FROM aliases"))
 
     def resolve(name: str) -> str:
