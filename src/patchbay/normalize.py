@@ -1178,6 +1178,17 @@ def _apply_vnic_vlans(conn: sqlite3.Connection) -> int:
     return n
 
 
+def no_vlan_ports(conn: sqlite3.Connection) -> dict[tuple[str, str], sqlite3.Row]:
+    """The ports whose config says that they carry no VLAN (#285), by their
+    port_roles row: `routed`, or `no-vlan` for a trunk that allows none. A
+    port with neither a row here nor in port_vlans is unknown, and passes
+    every VLAN."""
+    return {(r["device"], r["interface"]): r for r in conn.execute(
+        "SELECT * FROM port_roles r WHERE role IN ('routed', 'no-vlan') "
+        "AND NOT EXISTS (SELECT 1 FROM port_vlans v WHERE v.device = r.device "
+        "                AND v.interface = r.interface)")}
+
+
 def _propagate_vlans(conn: sqlite3.Connection,
                      filters: dict[tuple[str, str], set[int]] | None = None) -> None:
     """Trunks flood by default: a VLAN reported anywhere in the fabric is
@@ -1186,7 +1197,7 @@ def _propagate_vlans(conn: sqlite3.Connection,
     source='trunk' so the UI can distinguish reported from assumed."""
     # per-port membership parsed from configs restricts flooding the same way
     # operator filters do; explicit declarations win on conflict
-    parsed: dict[tuple[str, str], set[int]] = {}
+    parsed: dict[tuple[str, str], set[int]] = {k: set() for k in no_vlan_ports(conn)}
     for r in conn.execute("SELECT device, interface, vid FROM port_vlans"):
         parsed.setdefault((r["device"], r["interface"]), set()).add(r["vid"])
     filters = {**parsed, **(filters or {})}

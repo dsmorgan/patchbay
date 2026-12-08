@@ -2478,3 +2478,31 @@ def test_inferred_switch_behind_a_quiet_mac_named_feeder_is_kept(conn):
     _expire_stale_evidence(conn)
     assert get_dev(conn, ghost) is not None
     assert len(links(conn)) == 1
+
+
+@pytest.mark.parametrize("role", ["routed", "no-vlan"])
+@pytest.mark.parametrize("end", ["sw1", "sw2"])
+def test_no_vlan_passes_a_port_that_carries_none(conn, role, end):
+    """#285: the port has no port_vlans rows, like one whose VLANs aren't
+    known, which passes them all."""
+    for sw in ("sw1", "sw2"):
+        pdb.upsert_device(conn, name=sw, source="librenms", role="switch", status="up")
+    pdb.upsert_link(conn, a_device="sw1", a_interface="1/0/1", b_device="sw2",
+                   b_interface="1/0/1", source="lldp")
+    conn.execute("INSERT INTO device_vlans (device, vid, source) VALUES ('sw1', 24, 'qbridge')")
+    vids = lambda: [r[0] for r in conn.execute(
+        "SELECT vid FROM device_vlans WHERE device = 'sw2'")]
+    normalize(conn)
+    assert vids() == [24]
+    conn.execute("INSERT INTO port_roles (device, interface, role, detail, source) "
+                 "VALUES (?, '1/0/1', ?, 'why', 'oxidized')", (end, role))
+    normalize(conn)
+    assert vids() == []
+    # what you set yourself wins
+    normalize(conn, vlan_filters={(end, "1/0/1"): {24}})
+    assert vids() == [24]
+    # and so do a port's VLANs, if another source has them
+    conn.execute("INSERT INTO port_vlans (device, interface, vid, tagged, source) "
+                 "VALUES (?, '1/0/1', 24, 0, 'test')", (end,))
+    normalize(conn)
+    assert vids() == [24]

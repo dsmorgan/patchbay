@@ -15,6 +15,7 @@ from __future__ import annotations
 import ipaddress
 import sqlite3
 
+from .normalize import no_vlan_ports
 from .ports import port_kind
 
 # the roles the topology map draws as nodes
@@ -147,7 +148,7 @@ def port_vlan_views(conn: sqlite3.Connection, dev_name: str,
     in. Naming the source is the difference between a number and a number
     you can act on. Shared by the device page and /ports (#26).
 
-    Each VLAN view holds `mode` (access or trunk), the page's `text`, `why`
+    Each VLAN view holds `mode` (access, trunk, or routed), the page's `text`, `why`
     it is known, and the `untagged` and `tagged` VLAN ids behind the text."""
     WHERE = {
         "oxidized": "from the device's backed-up running-config",
@@ -171,9 +172,18 @@ def port_vlan_views(conn: sqlite3.Connection, dev_name: str,
                                  "text": (f"{u}u {t}" if u else t), **ids}
         else:
             port_vlans[iface] = {"mode": "access", "text": u, "why": where, **ids}
+    for (device, iface), r in no_vlan_ports(conn).items():
+        if device == dev_name:
+            routed = r["role"] == "routed"
+            where = WHERE.get(r["source"], f"reported by {r['source']}")
+            port_vlans[iface] = {"mode": "routed" if routed else "trunk",
+                                 "text": "" if routed else "no VLANs",
+                                 "why": f"{where}: {r['detail']}",
+                                 "untagged": [], "tagged": []}
     port_roles: dict[str, str] = {
         r["interface"]: (r["role"], r["detail"]) for r in conn.execute(
-            "SELECT interface, role, detail FROM port_roles WHERE device = ?",
+            "SELECT interface, role, detail FROM port_roles "
+            "WHERE device = ? AND role IN ('monitor-dst', 'monitor-src')",
             (dev_name,))}
     # L3 ports with no switching config (firewall NICs, mgmt interfaces):
     # the interface's own address places it in a subnet, and the subnet

@@ -79,7 +79,7 @@ same object:
 | `address_sightings` | every address a source saw each MAC at, and how: `lease`, `static`, `arp`, or `client`, with the device's DHCP hostname; drift picks each address's holder, and the hostname it compares with IPAM's, from these | firewall, wireless |
 | `fdb` | raw MAC→port learning table, keyed with the VLAN each MAC was learned in (0 when the platform doesn't say) | NMS |
 | `subnets`, `vlans`, `device_vlans`, `port_vlans` | L3/L2 definitions and per-device / per-port VLAN membership (tagged/untagged), each row tagged with its evidence source | IPAM, NMS, config parser, normalizer |
-| `port_roles` | ports whose job changes how their evidence reads — currently `monitor-dst` / `monitor-src` (mirror ports) | config parser |
+| `port_roles` | ports whose job changes how their evidence reads — `monitor-dst` / `monitor-src` (mirror ports), and `routed` / `no-vlan` (ports that carry no VLAN: a routed port, or a trunk that allows none) | config parser |
 | `vnic_vlans` | virtual NIC MAC → its port group VLAN, which the guest OS cannot see | hypervisor |
 | `ipam_addresses` | the IPAM address book verbatim (for drift comparison) | IPAM |
 | `gateways` | WAN/gateway state | firewall |
@@ -164,15 +164,19 @@ text in → ({vid: name}, [(port, vid, tagged)], [(port, role, detail)])
 ```
 
 The third element is `port_roles` — ports whose job changes how their evidence
-reads, currently mirror sources and destinations. Return an empty list if the
-dialect has no such concept. Cisco IOS is an afternoon of work
+reads: mirror sources and destinations (`monitor-src`, `monitor-dst`), and ports
+that carry no VLAN (`routed`, or `no-vlan` for a trunk that allows none). The map
+lets every VLAN pass on a port with neither VLAN rows nor one of the last two
+roles, so return them only where the config makes it certain. Return an empty
+list if the dialect has no such concept. Cisco IOS is an afternoon of work
 (`switchport access vlan` and `trunk allowed vlan` are nearly identical to the
 M4300's second dialect). A vendor with no parser breaks nothing; its ports fall
 back to the next evidence tier.
 
 All parsers normalize into **one port-mode language**: a port carrying any tagged VLAN is
-a *trunk*; untagged-only is *access*. Vendor terms (general, dual-mode, hybrid) fold into
-those two so every view speaks the same dialect.
+a *trunk*; untagged-only is *access*; a port that routes instead of switching is
+*routed*. Vendor terms (general, dual-mode, hybrid) fold into
+the first two so every view speaks the same dialect.
 
 ## Evidence precedence & operator declarations
 
