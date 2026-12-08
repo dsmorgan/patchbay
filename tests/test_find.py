@@ -5,7 +5,7 @@ import sqlite3
 
 import pytest
 
-from patchbay import demo, find, routed
+from patchbay import db, demo, find, routed
 from patchbay.config import load_settings
 
 
@@ -123,6 +123,55 @@ def test_an_unmanaged_switch_is_found_whatever_the_case(model, label, queries):
         assert [(l["device"], l["peer"]) for l in r["links"]] == [(label, "edge1")], q
         assert r["maps"]["topology"] == [label], q
         assert alias_target(conn, q) == label, q        # as the device tool
+
+
+def _unmanaged(conn, *names):
+    for n in names:
+        db.upsert_device(conn, name=n, source="declared", role="unmanaged-switch")
+
+
+def test_a_name_that_differs_in_case_comes_after_every_other_match(model):
+    """One device, the one that the device tool answers with."""
+    from patchbay.device_view import alias_target
+
+    conn, settings = model
+    _unmanaged(conn, "Rack", "Den", "Den.Left", "Nas-Switch", "Twin", "TWIN")
+    db.upsert_device(conn, name="rack", source="librenms", role="switch", status="up")
+    db.upsert_device(conn, name="Odd", source="librenms", role="switch", status="up")
+    conn.execute("INSERT INTO aliases (alias, canonical) VALUES ('nas-switch', 'core1')")
+    for q, want in {"rack": ["rack"], "Rack": ["Rack"], "Den.Left": ["Den.Left"],
+                    "Den": ["Den"], "den": ["Den"], "Nas-Switch": ["Nas-Switch"],
+                    "nas-switch": ["core1"], "Twin": ["Twin"], "twin": []}.items():
+        assert [d["name"] for d in find.find(conn, settings, q)["devices"]] == want, q
+        assert (q if q in ("rack", *want) else alias_target(conn, q)) == (
+            want[0] if want else None), q
+    # the full name comes before the one without its "domain"
+    assert [d["name"] for d in find.find(conn, settings, "den.left")["devices"]] == ["Den.Left"]
+    # only an unmanaged switch keeps its capitals
+    assert find.find(conn, settings, "odd")["devices"] == []
+
+
+@pytest.mark.parametrize("label", ["rack-switch", "Rack-Switch"])
+def test_a_host_with_an_unmanaged_switchs_name_is_not_the_switch(model, label):
+    conn, settings = model
+    _unmanaged(conn, label)
+    db.upsert_endpoint(conn, mac="02:00:00:00:0c:01", source="opnsense",
+                       ip="192.0.2.77", hostname="rack-switch")
+    notes = find.find(conn, settings, "rack-switch")["notes"]
+    assert any("Only the hostname links" in n for n in notes)
+
+
+def test_a_placement_from_a_gone_switchs_mac_table_cant_be_judged(model):
+    conn, settings = model
+    mac = "02:00:00:00:0c:02"
+    conn.execute("INSERT INTO fdb (device, interface, mac) VALUES ('edge1', 'e1/0/20', ?)",
+                 (mac,))
+    db.upsert_endpoint(conn, mac=mac, source="fdb", device="edge1", interface="e1/0/20")
+    placed = lambda: [(e["device"], e["stale"]) for e in
+                      find.find(conn, settings, mac)["endpoints"]]
+    before = placed()
+    conn.execute("UPDATE devices SET status = 'down' WHERE name = 'edge1'")
+    assert (before, placed()) == ([("edge1", False)], [("edge1", None)])
 
 
 def test_an_inferred_switch_is_found_whatever_the_case_of_its_port(model):
@@ -1267,6 +1316,11 @@ def test_a_switch_that_is_gone_says_nothing_about_where_a_mac_is(model):
     conn.execute("INSERT INTO fdb (device, interface, mac) VALUES ('core1', ?, ?)",
                  (uplink, mac))
     assert behind(mac) and "(edge1)" in behind(mac)[0]
+    # an entry on a down port is no port of its own
+    conn.execute("INSERT INTO fdb (device, interface, mac) VALUES ('core1', '1/0/20', ?)",
+                 (mac,))
+    conn.execute("UPDATE interfaces SET oper_status = 'down' WHERE name = '1/0/20'")
+    assert behind(mac)
     conn.execute("INSERT INTO fdb (device, interface, mac) VALUES ('edge1', 'e1/0/20', ?)",
                  (mac,))
     assert not behind(mac)
