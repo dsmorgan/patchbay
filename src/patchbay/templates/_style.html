@@ -238,6 +238,16 @@
   .fchip.warn { color: var(--warn); }
   .fchip.crit.on { border-color: var(--crit); }
   .fchip.warn.on { border-color: var(--warn); }
+  /* a map toolbar's groups: .toolbar is Topology's, .rtool is Routed's. A
+     view's own drop-down sits in one, so it looks the same on both (#267) */
+  .toolbar .grp, .rtool .grp { display: inline-flex; align-items: center; gap: 0.55rem;
+                               padding: 0.25rem 0.6rem; border: 1px solid var(--line);
+                               border-radius: 999px; background: var(--card); }
+  /* views toggle the `hidden` attribute, which a display rule outranks */
+  .toolbar .grp[hidden], .rtool .grp[hidden] { display: none; }
+  .toolbar select, .rtool select { background: var(--card); color: var(--ink);
+                                   border: 1px solid var(--line); border-radius: 4px;
+                                   font-size: 0.78rem; padding: 0.1rem 0.2rem; }
   /* ---- page header: the question this page answers, and its controls. Title
      and purpose come from NAV (web.py), so the rail tooltip and the page say
      the same thing; a breadcrumb appears only on drill-downs. ---- */
