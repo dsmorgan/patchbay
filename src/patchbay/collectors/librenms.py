@@ -37,8 +37,9 @@ def _colon_mac(mac: str | None) -> str | None:
 # How long a MAC must be missing from a VLAN, while it's seen in another,
 # before its entries there count as old. By default LibreNMS reads MAC tables
 # only in discovery, every 6 hours, and a host that's quiet at that moment
-# isn't in them.
-FDB_GRACE = timedelta(days=1)
+# isn't in them: a shorter time makes a VLAN that a host seldom uses come and
+# go.
+FDB_GRACE = timedelta(days=3)
 
 
 def _seen_at(entry: dict) -> datetime | None:
