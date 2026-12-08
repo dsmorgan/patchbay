@@ -23,7 +23,7 @@ from pathlib import Path
 
 import httpx
 
-from . import db
+from . import db, device_view
 from . import routed
 from .attention import DEVICE_STALE_S
 from .config import Settings
@@ -272,10 +272,10 @@ def generate(settings: Settings) -> str:
         routed_json = web._script_safe_json(routed.build_routed_graph(conn, settings))
         ages = web.source_ages(conn, settings)
         totals = web.device_totals(conn)   # frozen at generation, like ages
-        devices = [dict(r) for r in conn.execute(
+        devices = [dict(r) for r in device_view.as_shown(conn, conn.execute(
             "SELECT * FROM devices ORDER BY CASE role "
             "WHEN 'firewall' THEN 0 WHEN 'switch' THEN 1 WHEN 'hypervisor' THEN 2 "
-            "WHEN 'ap' THEN 3 WHEN 'unmanaged-switch' THEN 4 ELSE 5 END, name")]
+            "WHEN 'ap' THEN 3 WHEN 'unmanaged-switch' THEN 4 ELSE 5 END, name"))]
         ports_by_dev: dict[str, list[dict]] = {}
         for r in conn.execute(
                 "SELECT d.name AS dev, i.* FROM interfaces i "

@@ -969,9 +969,9 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
         conn, settings.unmanaged, None, settings.vlan_filters)
     settings = dataclasses.replace(settings, unmanaged=unmanaged,
                                    vlan_filters=vlan_filters)
-    devs = conn.execute(
+    devs = device_view.as_shown(conn, conn.execute(
         f"SELECT * FROM devices WHERE role IN ({','.join('?' * len(TOPO_ROLES))}) "
-        "ORDER BY name", TOPO_ROLES).fetchall()
+        "ORDER BY name", TOPO_ROLES))
     names = {d["name"] for d in devs}
     raw_edges = [dict(r) for r in conn.execute("SELECT * FROM links").fetchall()
                  if r["a_device"] in names and r["b_device"] in names]
@@ -1288,8 +1288,7 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
     from .find import stale_judge
 
     placement_stale = stale_judge(conn, settings)
-    # every device, not only the map's: a switch of unknown role can feed
-    # an unmanaged one, and a wired host can have ports of its own
+    # every device, not only the map's: a wired host can have ports of its own
     live_devs = {d["name"] for d in conn.execute(
         "SELECT name, status, last_seen FROM devices")
         if device_view.device_liveness(d)["live"]}
@@ -1298,30 +1297,15 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
         "FROM interfaces i JOIN devices d ON d.id = i.device_id")}
 
     unmanaged_names = {d["name"] for d in devs if d["role"] == "unmanaged-switch"}
+    fed = device_view.fed_switches(conn)
 
     def host_port_live(dev: str, iface: str | None) -> bool:
-        """Whether the port a host sits on can vouch for it now: a live
-        switch's port that isn't down. Behind an unmanaged switch, the
-        managed port feeding it stands in, or any of them when the
-        operator gave several ports' switches one name; with no known
-        feed, the unmanaged switch's own row. A down switch's MAC table
-        rows can keep arriving, and its ports keep their last status."""
+        """Whether the port a host sits on can vouch for it now. Behind an
+        unmanaged switch, a managed port that feeds the switch stands in;
+        with no known feed, the unmanaged switch's own row."""
         if iface is None:
-            if dev not in unm_feed:
-                return dev in live_devs
-            feeds = [(d, i) for label, d, i in settings.unmanaged if label == dev]
-            return any(host_port_live(*f) for f in feeds or [unm_feed[dev]])
-        return dev in live_devs and (port_oper.get((dev, iface)) or "up").lower() == "up"
-
-    # nothing reports an unmanaged switch itself: the normalizer writes its
-    # row as up, and a declared one's as just seen, on every poll; a down
-    # switch's MAC table can refresh an inferred one's. So it is judged as
-    # the hosts behind it are: unknown, with no age, while the port that
-    # feeds it can't vouch for it
-    fed = unmanaged_names & unm_feed.keys()
-    for n in nodes:
-        if n["name"] in fed and not host_port_live(n["name"], None):
-            n["status"], n["seen"] = "unknown", None
+            return fed.get(dev, dev in live_devs)
+        return device_view.port_vouches(dev in live_devs, port_oper.get((dev, iface)))
 
     for r in conn.execute(
             "SELECT hostname, ip, device, interface, source, last_seen FROM endpoints "

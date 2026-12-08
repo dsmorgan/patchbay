@@ -1309,8 +1309,11 @@ def test_an_unmanaged_switch_is_up_while_any_port_that_feeds_it_is(
     c.commit()
 
     def status():
-        return {n["name"]: n["status"] for n in _graph(client, tmp_path)["nodes"]
-                if n["role"] == "unmanaged-switch"}
+        drawn = {n["name"]: n["status"] for n in _graph(client, tmp_path)["nodes"]
+                 if n["role"] == "unmanaged-switch"}
+        for name, s in drawn.items():       # its own page agrees (#256)
+            assert f'<span class="dot {s}"></span>{name}' in client.get(f"/device/{name}").text
+        return drawn
 
     def down(port):
         c.execute("UPDATE interfaces SET oper_status = 'down' WHERE name = ?", (port,))

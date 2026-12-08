@@ -54,6 +54,47 @@ def device_liveness(dev) -> dict:
     return {"stale": stale, "live": dev["status"] == "up" and not stale}
 
 
+def port_vouches(device_live: bool, oper_status: str | None) -> bool:
+    """Whether a switch port can vouch now for what hangs off it: its
+    switch is live, and the port reports up or nothing. A down switch's MAC
+    table rows can keep arriving, and its ports keep their last status."""
+    return device_live and (oper_status or "up").lower() == "up"
+
+
+def fed_switches(conn: sqlite3.Connection) -> dict[str, bool]:
+    """Each unmanaged switch with a known feeding port, and whether one of
+    its feeding ports vouches for it now."""
+    from .normalize import feeding_ports
+
+    def vouches(dev: str, iface: str) -> bool:
+        r = conn.execute(
+            "SELECT d.status, d.last_seen, i.oper_status FROM devices d "
+            "LEFT JOIN interfaces i ON i.device_id = d.id AND i.name = ? "
+            "WHERE d.name = ?", (iface, dev)).fetchone()
+        return r is not None and port_vouches(device_liveness(r)["live"], r["oper_status"])
+
+    return {switch: any(vouches(*p) for p in ports)
+            for switch, ports in feeding_ports(conn).items()}
+
+
+def as_shown(conn: sqlite3.Connection, rows) -> list:
+    """`devices` rows (name, role, status, and last_seen at least) as every
+    page, tool, and snapshot shows them. Only an unmanaged switch differs
+    from its stored row (#256). Nothing reports one: the normalizer writes
+    it as up, and a declared one as just seen, on every poll, and a down
+    switch's MAC table can refresh an inferred one. So it is unknown, with
+    no last_seen, while no port that feeds it vouches for it. With no known
+    feed, its row stands.
+
+    Judged on read, not stored: a feeding switch goes stale between polls
+    too, and the alert rules and the expiry of old evidence need the row's
+    own last_seen. Without one, device-down would raise an alert."""
+    fed = fed_switches(conn)
+    return [{**dict(r), "status": "unknown", "last_seen": None}
+            if r["role"] == "unmanaged-switch" and fed.get(r["name"]) is False else r
+            for r in rows]
+
+
 def alias_target(conn: sqlite3.Connection, name: str) -> str | None:
     """The device name `name` stands for when it isn't one exactly, the
     redirect the page answers it with; None when it names no device.
@@ -173,11 +214,15 @@ def device_page(conn: sqlite3.Connection, name: str, capacities: dict,
     `kernel_ports`. Endpoints fold onto the port they were learned on
     (`endpoints_by_port`); AP clients (interface = SSID) and MAC-only rows
     land in `endpoints_other`. `links_by_port` does the same for the
-    cables at the device. `stale` and `live` are `device_liveness`.
+    cables at the device. `d` is the row `as_shown`. `stale` and `live` are
+    `device_liveness`, but an unmanaged switch that is unknown isn't stale:
+    its feeding port may have gone down a minute ago.
     `capacities` is `settings.capacities`."""
     dev = conn.execute("SELECT * FROM devices WHERE name = ?", (name,)).fetchone()
     if dev is None:
         return None
+    stored, (dev,) = dev, as_shown(conn, [dev])
+    liveness = device_liveness(dev) if dev is stored else {"stale": False, "live": False}
     all_ports = conn.execute(
         "SELECT * FROM interfaces WHERE device_id = ? ORDER BY ifindex, name",
         (dev["id"],),
@@ -247,5 +292,5 @@ def device_page(conn: sqlite3.Connection, name: str, capacities: dict,
         "port_vlans": port_vlans, "caps": caps, "port_roles": port_roles,
         "endpoints_by_port": endpoints_by_port, "endpoints_other": endpoints_other,
         "links": links, "links_by_port": links_by_port, "children": children,
-        "tunnels": tunnels, **device_liveness(dev),
+        "tunnels": tunnels, **liveness,
     }

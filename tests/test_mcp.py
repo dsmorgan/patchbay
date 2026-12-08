@@ -1129,6 +1129,80 @@ def test_an_unmanaged_switch_goes_by_the_port_that_feeds_it(mcp_client, demo_db)
     assert state() == ("unknown", None, "up")
 
 
+@pytest.mark.parametrize("declared", [False, True])
+@pytest.mark.parametrize("cause", ["port down", "switch down", "switch stale"])
+def test_an_unmanaged_switch_has_one_status_everywhere(
+        mcp_client, demo_db, capsys, declared, cause):
+    """#256: its stored row always reads up, so each reader must show it as
+    the map does. The row itself stays, so nothing new alerts."""
+    from patchbay import alerting, attention, cli, snapshot
+    from patchbay.normalize import normalize
+
+    name = "closet" if declared else "unmanaged@edge1:e1/0/8"
+    unmanaged = [("closet", "edge1", "e1/0/8")] if declared else []
+
+    def poll():
+        """What a poll does after its collectors, with device-down watching
+        unmanaged switches: the open alerts and the Overview's counts."""
+        with contextlib.closing(sqlite3.connect(demo_db)) as c:
+            c.row_factory = sqlite3.Row
+            normalize(c, declared_unmanaged=unmanaged)
+            c.execute("INSERT OR REPLACE INTO alert_rules (name, enabled, params) VALUES "
+                      "('device-down', 1, '{\"roles\": \"switch,unmanaged-switch\"}')")
+            alerting.run(c, load_settings())
+            c.commit()
+            return ({r["key"] for r in c.execute(
+                        "SELECT key FROM alerts WHERE state != 'cleared'")},
+                    attention.device_totals(c))
+
+    def answers():
+        """Each reader's (status, whether it gives a time)."""
+        info = _call(mcp_client, "device", {"name": name})["device"]
+        assert (info["last_seen"] is None) == (info["last_seen_age_minutes"] is None)
+        assert info["stale"] is False
+        hit = next(d for d in _call(mcp_client, "find", {"query": name})["devices"]
+                   if d["name"] == name)
+        node = next(n for n in _map(mcp_client)["nodes"] if n["name"] == name)
+        edge = next(e for e in _call(mcp_client, "links")["links"]
+                    if name in (e["a_device"], e["b_device"]))
+        side = "a" if edge["a_device"] == name else "b"
+        dot = re.compile(r'<span class="dot (\w+)"></span>' + re.escape(name))
+        capsys.readouterr()
+        assert cli.main(["show", "devices"]) == 0
+        row = next(x for x in capsys.readouterr().out.splitlines()
+                   if x.startswith(name + "  "))
+        return {
+            "device": (info["status"], info["last_seen"] is not None),
+            "find": (hit["status"], hit["last_seen"] is not None),
+            "map": (node["status"], node["seen"] is not None),
+            "links": (edge[f"{side}_status"], edge[f"{side}_seen_minutes"] is not None),
+            "page": dot.findall(mcp_client.get(f"/device/{name}").text),
+            "snapshot": dot.findall(snapshot.generate(load_settings())),
+            "show": row.split()[-2]}
+
+    def all_say(status, seen):
+        return {**dict.fromkeys(("device", "find", "map", "links"), (status, seen)),
+                "page": [status], "snapshot": [status], "show": status}
+
+    alerts, totals = poll()
+    assert answers() == all_say("up", True)
+    if cause == "port down":
+        _set_port(demo_db, "edge1", "e1/0/8", "down")
+    elif cause == "switch down":
+        _seed(demo_db, ("UPDATE devices SET status = 'down' WHERE name = 'edge1'", ()))
+    else:
+        _seed(demo_db, ("UPDATE devices SET last_seen = ? WHERE name = 'edge1'",
+                        (db.now() - 3 * 3600,)))
+    assert answers() == all_say("unknown", False)       # before the next poll too
+    for _ in range(3):
+        now_open, now_totals = poll()
+        assert f"device:{name}" not in now_open
+        if cause == "port down":
+            assert (now_open, now_totals) == (alerts, totals)
+        assert now_totals["total"] == totals["total"]
+    assert answers() == all_say("unknown", False)
+
+
 def test_links_slow_only_and_wired_hosts(mcp_client, demo_db):
     assert _call(mcp_client, "links", {"slow_only": True})["total"] == 0
     _seed(demo_db, ("UPDATE interfaces SET speed_bps = 100000000 WHERE name = 'eth0' "
