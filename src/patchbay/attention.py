@@ -59,13 +59,13 @@ CABLE_RETAIN_DAYS = 30
 PORT_DOWN_STATES = {"down", "lowerlayerdown"}
 
 # Explicit "this gateway is gone" states: pfSense's mapped `down` and
-# OPNsense's translated `Offline`. Unknown and pending mean the monitor has
+# OPNsense's `Offline`. Unknown and pending mean the monitor has
 # no data yet, which the loss threshold and stale-source rule cover better
 # than a critical alert would.
 GATEWAY_DOWN_STATES = {"down", "offline"}
 
-# The matching "healthy" words: OPNsense stores its translated status
-# verbatim (`Online`), pfSense's collector normalizes to `up`.
+# The matching "healthy" words: OPNsense's collector writes `Online`,
+# pfSense's `up`.
 GATEWAY_UP_STATES = {"online", "up"}
 
 
