@@ -768,6 +768,35 @@ def test_device_folds_case_only_onto_one_device(clean_env, demo_db):
     c.close()
 
 
+@pytest.mark.parametrize("query, device", [
+    ("core1.mgmt.example.net", "hyp1"), ("CORE1.mgmt.example.net", "hyp1"),
+    ("core1.mgmt.example.net.", "hyp1"), ("core1.example.net", "core1"),
+    ("core1", "core1"), ("core1-bmc.other.example", None)])
+def test_the_device_page_reads_an_alias_as_find_does(clean_env, demo_db, query, device):
+    # #257: whatever the case, or a dot at the end
+    from patchbay import device_view, find
+    from patchbay.config import load_settings
+    _seed(demo_db, ("INSERT INTO aliases (alias, canonical) VALUES (?, ?)",
+                    ("core1.mgmt.example.net", "hyp1")))
+    c = sqlite3.connect(demo_db)
+    c.row_factory = sqlite3.Row
+    found = [d["name"] for d in find.find(c, load_settings(), query)["devices"]]
+    assert device_view.alias_target(c, query) == device
+    assert found == [device] * (device is not None)
+    c.close()
+
+
+def test_the_device_page_prefers_a_devices_own_name(clean_env, demo_db):
+    from patchbay import device_view
+    _seed(demo_db, ("INSERT INTO aliases (alias, canonical) VALUES (?, ?)",
+                    ("core1", "hyp1")))
+    c = sqlite3.connect(demo_db)
+    c.row_factory = sqlite3.Row
+    for query in ("core1 ", "core1.example.net"):
+        assert device_view.alias_target(c, query) == "core1", query
+    c.close()
+
+
 def test_device_ports_match_the_page_and_cap_endpoints(mcp_client, demo_db):
     _seed(demo_db, *[(
         "INSERT INTO endpoints (mac, ip, hostname, device, interface, vlan, source, "

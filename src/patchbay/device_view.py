@@ -101,11 +101,10 @@ def alias_target(conn: sqlite3.Connection, name: str) -> str | None:
 
     An alias resolves as stored. Then, as `find` reads a name, a query
     that differs only in case, surrounding whitespace, or a DNS domain
-    reaches its device: the name itself, or an alias, compared after
-    `canonical_name` and lowercasing ("FW1", "fw1 ", "fw1.example.net",
-    and "Firewall" for the alias "firewall"), or an alias entered with a
-    domain that the query leaves out. An unmanaged switch that got
-    a name still answers to the one patchbay gave it, after its port."""
+    reaches its device: the name itself ("FW1", "fw1 ", "fw1.example.net"),
+    or an alias, by the rule of `normalize.Aliases` ("Firewall" for the
+    alias "firewall"). An unmanaged switch that got a name still answers to
+    the one patchbay gave it, after its port."""
     from .normalize import Aliases, canonical_name, unmanaged_feeds
 
     row = conn.execute("SELECT canonical FROM aliases WHERE alias = ?",
@@ -122,16 +121,10 @@ def alias_target(conn: sqlite3.Connection, name: str) -> str | None:
     stripped = name.strip()
     if stripped in devices:
         return stripped
-    if q in devices:
-        return q
-    # aliases that differ only in case may name different devices: a
-    # folded alias answers only when every match agrees
-    targets = {c for a, c in conn.execute("SELECT alias, canonical FROM aliases")
-               if a.lower() in (stripped.lower(), q) and c in devices}
-    if len(targets) == 1:
-        return targets.pop()
-    if not targets and (target := Aliases(conn).target(name)) in devices:
-        return target          # an alias entered with its domain (#257)
+    aliases = Aliases(conn)
+    for target in (aliases.as_written(name), q, aliases.target(name)):
+        if target in devices:
+            return target
     # a stored name with capitals (an inferred switch keeps its port's
     # spelling) still answers a lowercase query, when only one matches
     folded = [d for d in devices if d.lower() in (stripped.lower(), q)]

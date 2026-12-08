@@ -1468,44 +1468,72 @@ class Aliases:
     def __init__(self, conn: sqlite3.Connection):
         self._stored: dict[str, str] = {}
         self._folded: dict[str, set[str]] = {}
-        self._short: dict[str, set[str]] = {}
+        with_domain: dict[str, dict[str, str]] = {}    # short -> {as entered: target}
         for alias, canonical in conn.execute("SELECT alias, canonical FROM aliases"):
             self._stored[alias] = canonical
-            self._folded.setdefault(alias.strip().rstrip(".").lower(), set()).add(canonical)
-            self._short.setdefault(canonical_name(alias), set()).add(canonical)
-        # names that are some host's own
-        self._own = {t.lower() for t in self._stored.values()}
-        self._own.update(r[0].lower() for r in conn.execute("SELECT name FROM devices"))
+            full, short = self._fold(alias), canonical_name(alias)
+            self._folded.setdefault(full, set()).add(canonical)
+            if full != short:
+                with_domain.setdefault(short, {})[full] = canonical
+        # the short form of such an alias counts only while it can't be
+        # another host: a device's name, or another alias's target
+        own = {t.lower() for t in self._stored.values()}
+        own.update(r[0].lower() for r in conn.execute("SELECT name FROM devices"))
+        self._short = {short: next(iter(entries.values()))
+                       for short, entries in with_domain.items()
+                       if short not in own and len(set(entries.values())) == 1}
+        if not self._short:
+            return
+        # or a host that sources know only by its MAC: one in another domain,
+        # or one with the short name while another MAC has the full one
+        full_on: dict[str, set[str]] = {}
+        short_on: dict[str, set[str]] = {}
+        for name, mac in conn.execute(
+                "SELECT hostname, mac FROM endpoints WHERE hostname IS NOT NULL UNION "
+                "SELECT hostname, mac FROM address_sightings WHERE hostname IS NOT NULL"):
+            written = self._fold(name)
+            short = written.partition(".")[0]
+            if short not in self._short or canonical_name(name) != short:
+                continue
+            if written == short:
+                short_on.setdefault(short, set()).add(canon_mac(mac))
+            elif written in with_domain[short]:
+                full_on.setdefault(short, set()).add(canon_mac(mac))
+            else:
+                del self._short[short]
+        for short, macs in full_on.items():
+            if short_on.get(short, set()) - macs:
+                self._short.pop(short, None)
 
     @staticmethod
-    def _only(targets: set[str] | None) -> str | None:
-        return next(iter(targets)) if targets and len(targets) == 1 else None
+    def _fold(name: str | None) -> str:
+        return (name or "").strip().rstrip(".").lower()
 
     def as_written(self, name: str | None) -> str | None:
         """What an alias entered as `name` stands for, whatever the case.
         None when there is no such alias, or when several that differ only
         in case disagree."""
-        n = (name or "").strip().rstrip(".")
-        return self._stored.get(n) or self._only(self._folded.get(n.lower()))
+        targets = self._folded.get(self._fold(name), set())
+        return self._stored.get((name or "").strip()) or (
+            next(iter(targets)) if len(targets) == 1 else None)
 
     def target(self, name: str | None) -> str | None:
         """What `name` is an alias for, or None. The alias entered as `name`
         counts first, then the one for `name` without its domain. A name
-        that has no domain also matches an alias entered with one, unless
-        two such aliases disagree or the short name is a host's own:
-        "web.a.example.net" for "proxy1" doesn't take the device "web". A
-        name in another domain doesn't match it either: that can be another
-        host."""
-        n = canonical_name(name or "")
-        hit = self.as_written(name) or self.as_written(n)
-        if hit or n in self._own or n != (name or "").strip().rstrip(".").lower():
-            return hit
-        return self._only(self._short.get(n))
+        without a domain also matches an alias entered with one, unless the
+        short name can be another host's. A name in another domain doesn't:
+        "web.b.example.net" isn't "web.a.example.net"."""
+        return self._target(name, canonical_name(name or ""))
+
+    def _target(self, name: str | None, n: str) -> str | None:
+        return (self.as_written(name) or self.as_written(n)
+                or (self._short.get(n) if self._fold(name) == n else None))
 
     def host(self, name: str | None) -> str:
         """The host that a source's `name` belongs to: the alias's target, or
         else the canonical name."""
-        return self.target(name) or canonical_name(name or "")
+        n = canonical_name(name or "")
+        return self._target(name, n) or n
 
 
 def declared_name_resolver(conn: sqlite3.Connection) -> Callable[[str], str]:
