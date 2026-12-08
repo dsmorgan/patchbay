@@ -3011,8 +3011,8 @@ def test_librenms_fdb_reads_the_vlan_number(conn, clean_env, monkeypatch):
            ("sw1", "04", 0), ("sw1", "05", 24), ("sw1", "06", 0)]
 
 
-OLD, DAY, LATE, NOW = (f"2026-01-{t}.000000Z" for t in (
-    "01T00:00:00", "02T00:00:00", "02T00:00:01", "03T00:00:00"))
+OLD, GRACE, LATE, NOW = (f"2026-01-{t}.000000Z" for t in (
+    "01T00:00:00", "04T00:00:00", "04T00:00:01", "05T00:00:00"))
 
 
 @pytest.mark.parametrize("entries, kept", [
@@ -3040,12 +3040,12 @@ OLD, DAY, LATE, NOW = (f"2026-01-{t}.000000Z" for t in (
       _fdb_entry(1, 9, NOW, vlan=20), _fdb_entry(1, 1, OLD, vlan=20)],
      [("sw1", "01", 20), ("sw1", "09", 20), ("sw2", "01", 20), ("sw2", "01", 30)]),
     # sw1 hasn't been read for more than the grace time since
-    ([_fdb_entry(1, 1, OLD, vlan=20), _fdb_entry(1, 9, DAY, vlan=20),
+    ([_fdb_entry(1, 1, OLD, vlan=20), _fdb_entry(1, 9, GRACE, vlan=20),
       _fdb_entry(2, 1, NOW, vlan=30)],
      [("sw1", "01", 20), ("sw1", "09", 20), ("sw2", "01", 30)]),
     # sw1 has, but the MAC's newer sighting is within the grace time
     ([_fdb_entry(1, 1, OLD, vlan=20), _fdb_entry(1, 9, NOW, vlan=20),
-      _fdb_entry(2, 1, DAY, vlan=30)],
+      _fdb_entry(2, 1, GRACE, vlan=30)],
      [("sw1", "01", 20), ("sw1", "09", 20), ("sw2", "01", 30)]),
     # an entry without a VLAN is neither old nor proof
     ([_fdb_entry(1, 1, OLD, vlan=None), _fdb_entry(1, 1, NOW, vlan=30)],
@@ -3061,7 +3061,7 @@ OLD, DAY, LATE, NOW = (f"2026-01-{t}.000000Z" for t in (
      [("sw1", "01", 20), ("sw1", "01", 21), ("sw1", "01", 22), ("sw1", "01", 30)]),
     # times without a zone compare with each other
     ([_fdb_entry(1, 1, "2026-01-01 00:00:00", vlan=20),
-      _fdb_entry(1, 1, "2026-01-03 00:00:00", vlan=30)],
+      _fdb_entry(1, 1, "2026-01-05 00:00:00", vlan=30)],
      [("sw1", "01", 30)]),
     # a value of the wrong type doesn't fail the poll
     ([_fdb_entry(1, 1, NOW, vlan=20, device_id=[1]),
