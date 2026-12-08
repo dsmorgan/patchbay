@@ -90,8 +90,11 @@ how much each source can actually know:
   network and such an adapter on another shows on both. An entry places nothing if
   it's on a down or mirror port, if its switch is down or stale, or if the adapter is
   disconnected. If switches learn the MAC in different VLANs, the adapter stays out,
-  unless its port group lets the guest tag its own frames. Routers and hypervisors
-  never get a network this way.
+  unless its port group lets the guest tag its own frames. The address that vCenter
+  gives for the VM names no adapter: it counts as an adapter's own only if no other
+  adapter of the VM can hold it, because each has another address. Only the adapters
+  that vCenter labels `Network adapter N` count, not the guest's own interfaces.
+  Routers, also under another VM name, and hypervisors never get a network this way.
 - **ARP and the controller** see hosts that aren't devices: a hostname with
   addresses on two networks is one dual-homed host (fused by canonical short name;
   randomized privacy MACs never fuse, four iPads are not one host), a wireless
