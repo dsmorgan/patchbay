@@ -432,7 +432,9 @@ def _cap(items: list, limit: int, flags: dict) -> list:
 
 
 class PortVlans(BaseModel):
-    mode: Literal["access", "trunk"]
+    mode: Literal["access", "trunk", "routed"] = Field(
+        description="A routed port carries no VLAN, and neither does a trunk "
+                    "with no untagged or tagged VLANs here")
     untagged: list[int]
     tagged: list[int]
     known_from: str = Field(description="Where the membership comes from: the "
@@ -789,9 +791,12 @@ class TopologyLink(BaseModel):
     peak_24h_percent: float | None = Field(
         description="The same over the last 24 hours of poll samples")
     vlans: list[int] | None = Field(description="VLANs the edge carries, as the "
-                                    "map's VLAN view reads them")
-    a_mode: str | None = Field(description="access, trunk, or monitor (a mirror "
-                               "destination); null when no config was parsed")
+                                    "map's VLAN view reads them. Empty when one "
+                                    "of its ports is known to carry none, null "
+                                    "when unknown")
+    a_mode: str | None = Field(description="access, trunk, routed, or monitor (a "
+                               "mirror destination); null when no config was "
+                               "parsed")
     b_mode: str | None
     note: str | None
 

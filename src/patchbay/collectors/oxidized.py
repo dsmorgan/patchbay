@@ -157,6 +157,8 @@ class _NetgearPort:
         self.tagging: set[int] = set()          # general
         self.private: dict[str, set[int]] = {}  # private VLAN mode -> its VLANs
         self.plain = True       # False: not certain to be in VLAN 1 by default
+        self.hidden = False     # True: can be in VLANs that the config doesn't show
+        self.routing = False
         self.lag: str | None = None
 
     def read(self, s: str) -> None:
@@ -164,11 +166,11 @@ class _NetgearPort:
             self.mode = m.group(1)
         elif m := re.fullmatch(r"switchport mode private-vlan (host|promiscuous)", s):
             self.mode = m.group(1)
-        elif (s in ("routing", "mvrp", "set gvrp interfacemode")
-              or s.startswith("switchport mode ")):
-            # a routed port, one that learns VLANs from its neighbor, or a mode
-            # not read here
-            self.plain = False
+        elif s == "routing":
+            self.routing, self.plain = True, False
+        elif s in ("mvrp", "set gvrp interfacemode") or s.startswith("switchport mode "):
+            # it learns VLANs from its neighbor, or is in a mode not read here
+            self.hidden, self.plain = True, False
         elif m := re.fullmatch(r"switchport private-vlan host-association (\d+) (\d+)", s):
             self.private["host"] = {int(m.group(1)), int(m.group(2))}
         elif m := re.fullmatch(r"switchport private-vlan mapping (\d+)(?: (add|remove))?(?: (.+))?", s):
@@ -200,6 +202,16 @@ class _NetgearPort:
             mode = {"vlan pvid": "general", "switchport access vlan": "access"}.get(
                 m.group(1), "trunk")
             self.pvid[mode] = int(m.group(2))
+
+    def no_vlan(self, existing: set[int], ip_routing: bool) -> tuple[str, str] | None:
+        """(role, why) if it's certain that the port carries no VLAN (#285):
+        `vlans` can also be empty because nothing here says what they are."""
+        if self.routing and ip_routing:
+            return "routed", "routing is on"
+        if (self.mode == "trunk" and not self.hidden and self.allowed is not None
+                and not (self.allowed & existing if existing else self.allowed)):
+            return "no-vlan", "a trunk that allows no VLAN"
+        return None
 
     def vlans(self, existing: set[int], configured: bool = False) -> list[tuple[int, bool]]:
         """(VLAN, tagged) for the mode that's on. `existing` is the VLAN database.
@@ -254,6 +266,12 @@ def parse_netgear(text: str) -> tuple[dict[int, str], list[tuple[str, int, bool]
     whichever mode is on. Only those of the port's mode count (#259), and a
     member of a LAG has the LAG's VLANs, not its own (#266). A private VLAN port
     is untagged in its primary and secondary VLANs.
+
+    A port that carries no VLAN gets a role instead of rows: `routed` (`routing`
+    on the port or its LAG) or `no-vlan` (a trunk that allows none). Its other
+    VLAN settings have no effect. `routing` counts only with `ip routing`, the
+    setting for the whole switch: the manual doesn't say what the port does
+    without it.
     """
     names: dict[int, str] = {}
     existing: set[int] = set()
@@ -268,33 +286,42 @@ def parse_netgear(text: str) -> tuple[dict[int, str], list[tuple[str, int, bool]
 
     ports: dict[str, _NetgearPort] = {}     # and LAGs, as "lag 1"
     block: list[_NetgearPort] = []
-    plain = not _netgear_auto_trunk(text)
+    gvrp = False
     for line in text.splitlines():
         s = line.strip()
         # M4300 blocks aren't indented; they close with `exit`
         if s == "exit" or s.startswith("interface "):
             block = [ports.setdefault(p, _NetgearPort()) for p in _netgear_ports(s)]
         elif not block and s == "set gvrp interfacemode":
-            plain = False       # outside a block, it's for every port
+            gvrp = True         # outside a block, it's for every port
         for port in block:
             port.read(s)
 
     stacking = set(re.findall(r"^\s*stack-port (\S+) stack\s*$", text, re.M))
-    rows: list[tuple[str, int, bool]] = []
+    auto_trunk = _netgear_auto_trunk(text)
     for name, port in ports.items():
-        if not plain or name in stacking:
-            port.plain = False
+        port.hidden = port.hidden or gvrp or name in stacking
+        port.plain = port.plain and not port.hidden and not auto_trunk
+    ip_routing = bool(re.search(r"^\s*ip routing\s*$", text, re.M))
+    rows: list[tuple[str, int, bool]] = []
+    roles = _netgear_monitor(text)
+    for name, port in ports.items():
         if name.startswith("lag "):
             continue        # its VLANs show on its members
+        lag = None
         if port.lag:
             # the LAG by the name in `addport`, or by its number: 0/3/1 is lag 1.
             # One without a block has only default settings: untagged VLAN 1.
             lag = ports.get(port.lag) or ports.get(
                 f"lag {re.split('[ /]', port.lag)[-1]}") or _NetgearPort()
+        none = (lag or port).no_vlan(existing, ip_routing)
+        if none and re.fullmatch(r"\d+/0/\d+", name):     # slot 0: a physical port
+            roles.append((name, none[0], none[1] + (", set on its LAG" if lag else "")))
+        elif lag:
             rows += [(name, v, tagged) for v, tagged in lag.vlans(existing, configured=True)]
         else:
             rows += [(name, v, tagged) for v, tagged in port.vlans(existing)]
-    return names, rows, _netgear_monitor(text)
+    return names, rows, roles
 
 
 PARSERS = {"ironware": parse_ironware, "netgear": parse_netgear}
@@ -405,8 +432,9 @@ class OxidizedCollector:
                     "name=COALESCE(vlans.name, excluded.name)",
                     (vid, vname or None, NAME, db.now()))
             seen_vids |= set(names)
+            monitors = sum(role.startswith("monitor-") for _, role, _ in roles)
             parsed.append(f"{dev}: {len(rows)} port/vlan rows"
-                          + (f", {len(roles)} monitor ports" if roles else ""))
+                          + (f", {monitors} monitor ports" if monitors else ""))
         # prune VLANs no parsed config defines any more: this source's rows
         # only, never one something still claims (a skipped or unparseable
         # device keeps its port_vlans rows, and those claims protect its

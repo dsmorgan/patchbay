@@ -359,6 +359,78 @@ exit
     assert rows == want
 
 
+_ROUTED = [("1/0/5", "routed", "routing is on")]
+_NO_VLAN = [("1/0/5", "no-vlan", "a trunk that allows no VLAN")]
+
+
+@pytest.mark.parametrize("head, lines, roles, rows", [
+    ("ip routing", ["routing", "ip address 192.0.2.1 255.255.255.0"], _ROUTED, []),
+    # settings left over from before have no effect
+    ("ip routing", ["routing", "switchport mode access", "switchport access vlan 24"],
+     _ROUTED, []),
+    ("ip routing", ["routing", "vlan pvid 24", "vlan participation include 24"], _ROUTED, []),
+    ("ip routing", ["description 'spare'"], [], [(1, False)]),
+    # not certain while the switch itself doesn't route
+    ("", ["routing"], [], []),
+    ("no ip routing", ["routing", "vlan pvid 24", "vlan participation include 24"],
+     [], [(24, False)]),
+    ("", ["switchport mode trunk", "switchport trunk allowed vlan"], _NO_VLAN, []),
+    ("", ["switchport mode trunk", "switchport trunk allowed vlan none"], _NO_VLAN, []),
+    # VLANs that the switch doesn't have
+    ("", ["switchport mode trunk", "switchport trunk allowed vlan 500"], _NO_VLAN, []),
+    ("", ["switchport mode trunk", "switchport trunk allowed vlan 24"], [], [(24, True)]),
+    ("", ["switchport mode trunk"], [], [(1, False), (13, True), (24, True)]),
+    # the trunk setting doesn't count in another mode
+    ("", ["switchport trunk allowed vlan"], [], [(1, False)]),
+    # Auto-Trunk is for ports in general mode
+    ("switchport mode auto", ["switchport mode trunk", "switchport trunk allowed vlan"],
+     _NO_VLAN, []),
+    # the port can get VLANs that the config doesn't show
+    ("", ["switchport mode trunk", "switchport trunk allowed vlan", "mvrp"], [], []),
+    ("set gvrp interfacemode", ["switchport mode trunk", "switchport trunk allowed vlan"],
+     [], []),
+    ("stack\nstack-port 1/0/5 stack\nexit",
+     ["switchport mode trunk", "switchport trunk allowed vlan"], [], []),
+    # nothing is known of these
+    ("", ["mvrp"], [], []),
+    ("", ["switchport mode private-vlan host"], [], []),
+])
+def test_parse_netgear_ports_that_carry_no_vlan(head, lines, roles, rows):
+    """#285: without rows, a port's VLANs are unknown, unless a role says that
+    it has none."""
+    _, got, got_roles = parse_netgear("\n".join(
+        ["vlan database", "vlan 13,24", "exit", head, "interface 1/0/5", *lines, "exit"]))
+    assert (got_roles, sorted((v, t) for _, v, t in got)) == (roles, rows)
+
+
+def test_parse_netgear_an_empty_trunk_without_a_vlan_database():
+    trunk = "interface 1/0/5\nswitchport mode trunk\nswitchport trunk allowed vlan {}\nexit\n"
+    assert parse_netgear(trunk.format("")) == ({}, [], _NO_VLAN)
+    # all but a few, and nothing says which of them exist
+    assert parse_netgear(trunk.format("except 24")) == ({}, [], [])
+
+
+@pytest.mark.parametrize("first", ["lag", "member"])
+@pytest.mark.parametrize("header, addport", [
+    ("lag 1", "lag 1"), ("lag 1", "0/3/1"), ("0/3/1", "0/3/1")])
+@pytest.mark.parametrize("lines, head, role", [
+    ("routing", "ip routing", ("routed", "routing is on, set on its LAG")),
+    ("switchport mode trunk\nswitchport trunk allowed vlan", "",
+     ("no-vlan", "a trunk that allows no VLAN, set on its LAG")),
+    ("switchport mode trunk\nswitchport trunk allowed vlan", "set gvrp interfacemode", None),
+], ids=["routed", "no-vlan", "gvrp"])
+def test_parse_netgear_a_lag_member_carries_no_vlan_if_its_lag_doesnt(
+        first, header, addport, lines, head, role):
+    blocks = [f"interface {header}\n{lines}\nexit\n",
+              f"interface 1/0/5\naddport {addport}\nvlan pvid 24\n"
+              "vlan participation include 24\nexit\n"]
+    _, rows, roles = parse_netgear(
+        f"vlan database\nvlan 24\nexit\n{head}\n"
+        + "".join(blocks if first == "lag" else blocks[::-1]))
+    assert roles == ([("1/0/5", *role)] if role else [])     # none for the LAG itself
+    assert rows == []
+
+
 def test_parse_netgear_settings_stay_with_their_port():
     _, rows, _ = parse_netgear("""\
 vlan database

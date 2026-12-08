@@ -212,7 +212,9 @@ CREATE TABLE IF NOT EXISTS config_revisions (
 -- special-purpose ports parsed from configs: 'monitor-dst' (SPAN/mirror
 -- destination) and 'monitor-src'. A mirror destination carries copied
 -- traffic, so neither its MAC table nor its neighbor protocols describe
--- what it's cabled to.
+-- what it's cabled to. 'routed' and 'no-vlan' (a trunk that allows none)
+-- are ports that carry no VLAN: a port without port_vlans rows is
+-- otherwise one whose VLANs aren't known.
 CREATE TABLE IF NOT EXISTS port_roles (
     device TEXT NOT NULL,
     interface TEXT NOT NULL,

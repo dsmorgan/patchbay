@@ -282,6 +282,103 @@ def test_mirror_port_is_labelled_not_treated_as_a_path(clean_env, tmp_path, clie
     assert "port mirror" in client.get("/device/sw1").text
 
 
+def _no_vlan_port(path, role, port="1/0/1", *more):
+    """sw1 carries VLANs 24 and 30, and `port` carries none."""
+    seed(str(path))
+    c = sqlite3.connect(str(path))
+    c.executemany("INSERT INTO device_vlans (device, vid, source) VALUES (?, ?, 'qbridge')",
+                  [("sw1", 24), ("sw1", 30), ("hyp1", 30)])
+    c.execute("INSERT INTO port_roles (device, interface, role, detail, source) "
+              "VALUES ('sw1', ?, ?, 'the reason', 'oxidized')", (port, role))
+    for sql in more:
+        c.execute(sql)
+    c.commit(); c.close()
+
+
+def _edge(graph, a, b):
+    return next(e for e in graph["links"] if {e["source"], e["target"]} == {a, b})
+
+
+@pytest.mark.parametrize("role, mode", [("routed", "routed"), ("no-vlan", "trunk")])
+def test_a_link_with_a_port_that_carries_no_vlan_shows_none(
+        clean_env, tmp_path, client, role, mode):
+    """#285: an empty list, because the map reads null as any VLAN."""
+    _no_vlan_port(tmp_path / "test.db", role)
+    e = _edge(_graph(client, tmp_path), "sw1", "hyp1")
+    assert e["vlans"] == []
+    assert [m for m in (e["amode"], e["bmode"]) if m] == [mode]
+    assert "no VLANs" in client.get("/topology").text
+    # what you set yourself wins
+    clean_env.setenv("PATCHBAY_VLAN_FILTER", "sw1:1/0/1=30")
+    assert _edge(_graph(client, tmp_path), "sw1", "hyp1")["vlans"] == [30]
+    # and so do a port's VLANs, if another source has them
+    clean_env.delenv("PATCHBAY_VLAN_FILTER")
+    c = sqlite3.connect(str(tmp_path / "test.db"))
+    c.execute("INSERT INTO port_vlans (device, interface, vid, tagged, source) "
+              "VALUES ('sw1', '1/0/1', 24, 0, 'test')")
+    c.commit(); c.close()
+    e = _edge(_graph(client, tmp_path), "sw1", "hyp1")
+    assert e["vlans"] == [24] and "access" in (e["amode"], e["bmode"])
+
+
+@pytest.mark.parametrize("role, far, want", [
+    ("routed", [(30, 0)], [30]), ("routed", [(30, 1)], []), ("routed", [(24, 0), (30, 1)], [24]),
+    ("no-vlan", [(30, 0)], [])])
+def test_a_router_on_an_access_port_is_on_a_link_in_that_vlan(
+        clean_env, tmp_path, client, role, far, want):
+    _no_vlan_port(tmp_path / "test.db", role, "1/0/1", *[
+        "INSERT INTO port_vlans (device, interface, vid, tagged, source) "
+        f"VALUES ('hyp1', 'vmnic0', {vid}, {tagged}, 'oxidized')" for vid, tagged in far])
+    assert _edge(_graph(client, tmp_path), "sw1", "hyp1")["vlans"] == want
+
+
+@pytest.mark.parametrize("role", ["routed", "no-vlan"])
+def test_what_is_behind_a_port_that_carries_no_vlan_gets_none_from_it(
+        clean_env, tmp_path, client, role):
+    """The address of a host isn't a reason to show a VLAN on the cable."""
+    db_path = tmp_path / "test.db"
+    _no_vlan_port(db_path, role, "1/0/7")
+    clean_env.setenv("PATCHBAY_UNMANAGED", "Desk=sw1:1/0/8")
+    c = sqlite3.connect(str(db_path))
+    c.row_factory = sqlite3.Row
+    pdb.upsert_link(c, a_device="sw1", a_interface="1/0/7", b_device="nas1",
+                    b_interface="lan1", source="declared")
+    c.execute("INSERT INTO endpoints (mac, ip, hostname, device, interface, source, last_seen) "
+              "VALUES ('02:00:00:00:00:07', '192.0.2.77', 'nas1', 'sw1', '1/0/7', 'librenms', ?)",
+              (pdb.now(),))
+    pdb.upsert_device(c, name="Desk", source="declared", role="unmanaged-switch", status="up")
+    pdb.upsert_link(c, a_device="sw1", a_interface="1/0/8", b_device="Desk",
+                    b_interface="", source="declared")
+    c.execute("INSERT INTO endpoints (mac, ip, hostname, device, interface, source, last_seen) "
+              "VALUES ('02:00:00:00:00:08', '192.0.2.88', 'tv1', 'Desk', '', 'librenms', ?)",
+              (pdb.now(),))
+    c.commit()
+    g = _graph(client, tmp_path)
+    desk = lambda g: next(n for n in g["nodes"] if n["name"] == "Desk")["vlans"]
+    assert _edge(g, "sw1", "nas1")["vlans"] == []
+    assert desk(g) == [24]
+    c.execute("UPDATE port_roles SET interface = '1/0/8'")
+    c.commit(); c.close()
+    g = _graph(client, tmp_path)
+    assert _edge(g, "sw1", "nas1")["vlans"] == [24]
+    assert desk(g) == [] and _edge(g, "sw1", "Desk")["vlans"] == []
+
+
+@pytest.mark.parametrize("role, shown", [
+    ("routed", '<span class="muted">routed</span>'), ("no-vlan", "trunk</span> no VLANs")])
+def test_port_tables_say_that_a_port_carries_no_vlan(clean_env, tmp_path, client, role, shown):
+    # its address doesn't make it an access port of the subnet's VLAN
+    _no_vlan_port(tmp_path / "test.db", role, "1/0/1",
+                  "UPDATE interfaces SET ip = '192.0.2.2' WHERE name = '1/0/1'",
+                  "INSERT INTO interfaces (device_id, name, oper_status) "
+                  "SELECT id, '1/0/1', 'up' FROM devices WHERE name = 'fw1'")
+    for page in ("/device/sw1", "/ports"):
+        text = client.get(page).text
+        assert shown in text and "running-config: the reason" in text
+        assert "port mirror" not in text and "mirrored" not in text
+    assert "the reason" not in client.get("/device/fw1").text    # another device's port
+
+
 def test_dashboard_says_what_it_counted(clean_env, tmp_path, client):
     seed(str(tmp_path / "test.db"))
     body = client.get("/").text

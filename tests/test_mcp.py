@@ -848,6 +848,25 @@ def test_device_reports_vlans_and_mirror_ports(clean_env, mcp_client):
     assert ports["1/0/1"]["mirror"] == "monitor-src"
 
 
+@pytest.mark.parametrize("role, mode", [("routed", "routed"), ("no-vlan", "trunk")])
+def test_device_and_links_tell_no_vlan_from_unknown(mcp_client, demo_db, role, mode):
+    """#285"""
+    _seed(demo_db,
+          ("DELETE FROM port_vlans WHERE device = 'core1' AND interface IN ('1/0/1', '1/0/2')", ()),
+          ("DELETE FROM port_roles WHERE device = 'core1'", ()),
+          ("INSERT INTO port_roles (device, interface, role, detail, source) "
+           "VALUES ('core1', '1/0/1', ?, 'the reason', 'oxidized')", (role,)))
+    ports = {p["name"]: p for p in _call(mcp_client, "device", {"name": "core1"})["ports"]}
+    assert ports["1/0/1"]["vlans"] == {
+        "mode": mode, "untagged": [], "tagged": [],
+        "known_from": "from the device's backed-up running-config: the reason"}
+    assert ports["1/0/1"]["mirror"] is ports["1/0/1"]["mirror_detail"] is None
+    assert ports["1/0/2"]["vlans"] is None
+    ends = [(e["vlans"], e[f"{x}_mode"]) for e in _call(mcp_client, "links", {})["links"]
+            for x in "ab" if (e[f"{x}_device"], e[f"{x}_interface"]) == ("core1", "1/0/1")]
+    assert ends == [([], mode)]
+
+
 def test_device_hides_idle_logical_ports_unless_show_all(mcp_client, demo_db):
     _seed(demo_db, ("INSERT INTO interfaces (device_id, name, oper_status) "
                     "SELECT id, 'vlan99', 'down' FROM devices WHERE name = 'core1'", ()))

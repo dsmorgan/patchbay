@@ -440,7 +440,7 @@ const speedText = d => [d.speed, d.down && "down"].filter(Boolean).join(" · ");
 hit.append("title").text(d =>
     `${d.source} ${d.alab || ""} ↔ ${d.target} ${d.blab || ""}` +
     `${speedText(d) ? ` · ${speedText(d)}` : ""}${d.util != null ? ` · ${d.util}% used` : ""}` +
-    `${d.vlans ? ` · vlans ${d.vlans.length > 8 ? d.vlans.length + " (all)" : d.vlans.join(",")}` : ""}` +
+    `${!d.vlans ? "" : !d.vlans.length ? " · no VLANs" : ` · vlans ${d.vlans.length > 8 ? d.vlans.length + " (all)" : d.vlans.join(",")}`}` +
     `${d.note ? `\n${d.note}` : ""}`);
 // port-name layers are created here but raised above the nodes further
 // down, once the nodes exist (a revealed label must never sit under a box)

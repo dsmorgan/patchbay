@@ -36,7 +36,7 @@ from .attention import (CATEGORIES, DEVICE_STALE_S, EVENT_WINDOW_S, PORT_DOWN_ST
                         source_ages, speed_tier)
 from .config import (POLL_INTERVAL_DEFAULT, UNREADABLE, environment, load_settings,
                      stored_settings)
-from .normalize import Aliases, resolve_declarations, unmanaged_feeds
+from .normalize import Aliases, no_vlan_ports, resolve_declarations, unmanaged_feeds
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
 
@@ -1129,6 +1129,19 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
         pv_all.setdefault(k, set()).add(r["vid"])
         if not r["tagged"]:
             pv_untagged.setdefault(k, set()).add(r["vid"])
+    no_vlan = {k: r["role"] for k, r in no_vlan_ports(conn).items()}
+    pv_all.update((k, set()) for k in no_vlan)
+
+    def port_vids(k: tuple[str, str] | None) -> set[int] | None:
+        """The VLANs that a port passes: the operator's word, else its
+        config's. Empty if it carries none, None if nothing says."""
+        return settings.vlan_filters.get(k) or pv_all.get(k)
+
+    def no_vlans(*ports: tuple[str, str]) -> list[int] | None:
+        """An edge's answer when no VLAN is left on it: an empty list if one
+        of its ports carries none, else None, which the map reads as
+        unknown."""
+        return [] if any(port_vids(k) == set() for k in ports) else None
 
     monitor_ports = {(r["device"], r["interface"]): r["detail"] for r in conn.execute(
         "SELECT device, interface, detail FROM port_roles WHERE role = 'monitor-dst'")}
@@ -1137,11 +1150,13 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
         """Normalized across vendors: any tagged membership = trunk (incl.
         M4300 'general' mode / FastIron dual), untagged-only = access. A
         mirror destination outranks both — it isn't carrying its VLANs, it's
-        transmitting copies of someone else's."""
+        transmitting copies of someone else's. A routed port is neither."""
         if k in monitor_ports:
             return "monitor"
         if k not in pv_all:
             return None
+        if k in no_vlan:
+            return "routed" if no_vlan[k] == "routed" else "trunk"
         return "trunk" if pv_all[k] - pv_untagged.get(k, set()) else "access"
 
     saved = {r["name"]: (r["x"], r["y"])
@@ -1162,8 +1177,9 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
             # a switch behind this port sees everything the port passes,
             # tagged included (e.g. a closet switch fed native 1 + tagged 22)
             feed = unm_feed.get(d["name"])
-            vl = (settings.vlan_filters.get(feed) or pv_all.get(feed)
-                  or unm_vlans.get(d["name"], set()))
+            vl = port_vids(feed)
+            if vl is None:
+                vl = unm_vlans.get(d["name"], set())
         else:
             vl = dv.get(d["name"], set()) | vlans_of_ip(d["mgmt_ip"])
             vl |= fw_if_vlans.get(d["name"], set())
@@ -1230,7 +1246,7 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
             "status": gateway_state(gw["status"]) if gw else "unknown",
             # the internet lives on whatever VLAN its landing ports carry
             "vlans": sorted(set().union(set(), *(
-                settings.vlan_filters.get(k) or pv_all.get(k) or set() for k in ports))),
+                port_vids(k) or set() for k in ports))),
             "px": saved.get(wan_name, (None, None))[0],
             "py": saved.get(wan_name, (None, None))[1],
         })
@@ -1360,8 +1376,9 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
         port_vlans: dict[tuple[str, str], set[int]] = {}
         vl: set[int] = set()
         for pkey, p in h["ports"].items():
-            pv = settings.vlan_filters.get(pkey) or pv_all.get(pkey) or set().union(
-                set(), *(vlans_of_ip(ip) for ip in p["ips"]))
+            pv = port_vids(pkey)
+            if pv is None:
+                pv = set().union(set(), *(vlans_of_ip(ip) for ip in p["ips"]))
             port_vlans[pkey] = pv
             vl |= pv
         for ip in h["ips"]:
@@ -1383,7 +1400,8 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
             raw_edges.append({"a_device": hdev, "a_interface": hiface,
                               "b_device": short, "b_interface": p["blab"],
                               "source": p["source"], "host": True,
-                              "vlans": sorted(port_vlans[(hdev, hiface)]) or None})
+                              "vlans": sorted(port_vlans[(hdev, hiface)])
+                              or no_vlans((hdev, hiface))})
 
     # declared component pairs (BMC <-> server) become dotted oob edges;
     # both must be nodes on the map for the tie to render
@@ -1426,11 +1444,14 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
             # declared per-port filter
             sa, sb = node_vlanset.get(e["a_device"]), node_vlanset.get(e["b_device"])
             ev = (sa or set()) | (sb or set())
-            for k in (a_key, b_key):
-                f = settings.vlan_filters.get(k) or pv_all.get(k)
+            for k, far in ((a_key, b_key), (b_key, a_key)):
+                f = port_vids(k)
+                if f == set() and no_vlan.get(k) == "routed":
+                    # a router on an access port: the cable is in that VLAN
+                    f = pv_untagged.get(far, set())
                 if f is not None:
                     ev &= f
-            evlans = sorted(ev) or None
+            evlans = sorted(ev) or no_vlans(a_key, b_key)
         mon = monitor_ports.get(a_key) or monitor_ports.get(b_key)
         bps = speed_of.get(a_key) or speed_of.get(b_key)
         edges.append({

@@ -17,7 +17,7 @@
     <td class="mono">{{ p.speed_bps | speed }}{% if cap %} <span class="muted">({{ cap | speed }})</span>{% endif %}</td>
     <td class="mono">{% if pr and pr[0] == 'monitor-dst' %}<span
         style="color: var(--r-firewall)" title="{{ pr[1] }} — a mirror destination transmits copies of other ports' traffic, so its own MAC table and neighbor reports describe nothing">port mirror</span>{%
-      elif vp %}<span title="{{ vp.why }}">{% if vp.mode == 'trunk' %}<span style="color: var(--accent)">trunk</span>{% else %}<span class="muted">access</span>{% endif %} {{ vp.text }}</span>{%
+      elif vp %}<span title="{{ vp.why }}">{% if vp.mode == 'trunk' %}<span style="color: var(--accent)">trunk</span>{% else %}<span class="muted">{{ vp.mode }}</span>{% endif %} {{ vp.text }}</span>{%
       else %}<span class="muted" title="no VLAN configuration parsed for this port, and its address doesn't fall in a known subnet">-</span>{% endif %}</td>
     <td class="mono muted">{{ p.mac or '-' }}</td>
     <td class="muted">{{ p.description or '' }}{% if pr and pr[0] == 'monitor-src' %}
