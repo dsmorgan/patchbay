@@ -401,11 +401,3 @@ def test_text_about_settings_links_to_the_section():
     assert settings_link(f"{HOSTILE} on Settings.", "sources") == (
         html.escape(HOSTILE).replace("&quot;", "&#34;").replace("&#x27;", "&#39;")
         + ' on <a href="/settings#sources">Settings</a>.')
-
-
-def test_ops_links_each_setting_to_its_section(client, net):
-    body = client.get("/ops").text
-    page = client.get("/settings").text
-    links = set(re.findall(r'href="/settings#([^"]+)"', body))
-    assert {"cables", "routed_order", "snapshots"} <= links
-    assert all(f'id="{a}"' in page for a in links)

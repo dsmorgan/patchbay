@@ -828,7 +828,7 @@ def test_without_its_key_a_source_fails_and_nothing_is_lost(librenms, client, ca
     assert rows(librenms, "SELECT name, status FROM devices") == [("sw1", "up")]
     with pdb.connect(librenms) as c:
         assert pdb.saved_configured_sources(c) == ["librenms"]
-    for url, says in (("/settings", "enter it again"), ("/ops", "saved credential unreadable"),
+    for url, says in (("/settings", "enter it again"), ("/ops", "read its saved credential"),
                       ("/alerts?tab=transports", "enter the URL again"), ("/", "sw1")):
         r = client.get(url)
         assert r.status_code == 200 and says in r.text or url == "/", url

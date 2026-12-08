@@ -100,19 +100,17 @@ poll.</p>
   {% for w in warnings %}<div class="mono" style="font-size: 0.8rem">{{ w | settings_link("internet") }}</div>{% endfor %}
 </div>
 {% endif %}
-<h2>What patchbay is running on</h2>
-<p class="muted" style="max-width: 62ch; margin-top: 0.2rem">The values patchbay is
-acting on, without credentials. To change the ones listed as
-<span class="mono">PATCHBAY_</span> variables, edit your env file and restart.
-patchbay never writes to that file. Change the rest on
-<a href="/settings">Settings</a>{% if not sources_here %}, except for the
-sources, which are in your env file while sign-in is off{% endif %}.</p>
+<h2>Set in your env file</h2>
+<p class="muted" style="max-width: 62ch; margin-top: 0.2rem">To change one of these,
+edit your env file and restart patchbay. It never writes to that file. Your data
+sources and the settings you can change in patchbay are on
+<a href="/settings">Settings</a>.</p>
 <div class="scroll" id="effconfig" data-live style="max-width: 900px">
 {% for section, rows in config %}
 <table style="margin-bottom: 1rem">
   <tr><th colspan="2">{{ section }}</th></tr>
   {% for k, v in rows %}
-  <tr><td class="mono muted" style="white-space: nowrap; padding-right: 1.4rem">{% if k in sections %}<a href="/settings#{{ sections[k] }}">{{ k }}</a>{% else %}{{ k }}{% endif %}</td>
+  <tr><td class="mono muted" style="white-space: nowrap; padding-right: 1.4rem">{{ k }}</td>
       <td class="mono" style="word-break: break-word">{{ v }}</td></tr>
   {% endfor %}
 </table>

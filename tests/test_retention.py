@@ -306,7 +306,7 @@ def test_snapshots_page_shows_tiers_and_spec(clean_env, tmp_path):
     assert "keeping every timestamped snapshot" in body and "12q" in body
 
 
-def test_ops_shows_parsed_tiers_and_warning(clean_env, tmp_path):
+def test_a_retention_setting_that_was_not_imported_is_on_settings_only(clean_env, tmp_path):
     from fastapi.testclient import TestClient
 
     from tests.test_web import seed
@@ -314,12 +314,8 @@ def test_ops_shows_parsed_tiers_and_warning(clean_env, tmp_path):
     seed(str(tmp_path / "test.db"))
     from patchbay.web import app
 
-    body = TestClient(app).get("/ops").text
-    assert "the newest, the first of each of the last 30 days" in body and "· default" in body
     clean_env.setenv("PATCHBAY_SNAPSHOT_KEEP", "30,12q")
     body = TestClient(app).get("/ops").text
-    assert "every timestamped snapshot" in body
-    # Settings lists what wasn't imported, and Ops doesn't repeat it
     assert "Configuration that needs a fix" not in body and "12q" not in body
     left = TestClient(app).get("/settings").text.split('id="leftout"')[1].split("</ul>")[0]
     assert "12q" in left and "keeping every snapshot" in left
@@ -366,8 +362,7 @@ def test_pages_name_unreadable_declarations_as_the_reason(clean_env, tmp_path,
     from tests.test_web import seed
 
     seed(str(tmp_path / "test.db"))
-    from patchbay.config import load_settings
-    from patchbay.web import _effective_config, app
+    from patchbay.web import app
 
     clean_env.setenv("PATCHBAY_SNAPSHOT_DIR", str(tmp_path / "snaps"))
     _stale_dir(tmp_path)
@@ -375,7 +370,3 @@ def test_pages_name_unreadable_declarations_as_the_reason(clean_env, tmp_path,
     body = TestClient(app).get("/snapshots").text
     assert "can't read how many to keep" in body
     assert "could not read the settings" in body
-
-    keep = dict(dict(_effective_config(load_settings()))["snapshots"])
-    assert keep["Snapshots to keep"] == (
-        "unknown (stored settings unreadable) · pruning off")

@@ -2510,11 +2510,19 @@ def test_config_keep_text_shows_value_and_source(clean_env):
     assert _config_keep_text(load_settings()) == "50 per device · default"
 
 
-def test_ops_lists_config_keep(clean_env, client):
+def test_ops_lists_only_what_the_env_file_sets(clean_env, client):
+    # Settings has the sources and every other setting (#262)
+    clean_env.setenv("LIBRENMS_URL", "https://librenms.example.net")
+    clean_env.setenv("LIBRENMS_TOKEN", "t")
     clean_env.setenv("PATCHBAY_CONFIG_KEEP", "200")
     body = client.get("/ops").text
-    assert "Firewall config versions to keep" in body and "200 per device" in body
-    assert "Snapshots to keep" in body
+    assert "/ops/poll?source=librenms" in body
+    listed = body.split('id="effconfig"')[1].split("</div>")[0]
+    names = _re.findall(r'<td class="mono muted"[^>]*>([^<]*)</td>', listed)
+    assert len(names) == 11 and all(n.startswith("PATCHBAY_") for n in names)
+    assert {"PATCHBAY_AUTH", "PATCHBAY_ALLOWED_HOSTS", "PATCHBAY_SNAPSHOT_DIR"} <= set(names)
+    assert "librenms.example.net" not in body
+    assert "https://librenms.example.net" in client.get("/settings").text
 
 
 def test_configs_keep_line_shows_when_oxidized_unreachable(clean_env, client):
@@ -2637,7 +2645,7 @@ def test_ops_survives_really_corrupt_db(clean_env, client):
     r = client.get("/ops")
     assert r.status_code == 200
     assert "Could not read the settings" in r.text
-    assert r.text.split("What patchbay is running on")[1].count("settings unreadable)") == 12 + 2 + 7
+    assert "PATCHBAY_AUTH" in r.text
     r = client.get("/settings")
     assert r.status_code == 200 and "Could not read the settings" in r.text
     assert "Export unavailable" in r.text
@@ -2761,17 +2769,22 @@ def _ox_401(monkeypatch):
         transport=httpx.MockTransport(handler), base_url=_OX_CRED_URL))
 
 
-def test_ops_masks_oxidized_userinfo(clean_env, client):
+def test_pages_mask_oxidized_userinfo(clean_env, client):
     clean_env.setenv("OXIDIZED_URL", _OX_CRED_URL)
-    t = client.get("/ops").text
-    assert "FAKEoxpw" not in t
-    assert "http://ox.invalid:8888 · credentials set" in t
+    assert "FAKEoxpw" not in client.get("/ops").text
+    row = _source_row(client, "oxidized")
+    assert ">http://ox.invalid:8888<" in row and "in your env file" in row
+    assert "FAKEoxpw" not in row
 
 
-def test_ops_shows_oxidized_without_userinfo_as_no_credentials(clean_env, client):
+def test_settings_shows_oxidized_without_userinfo_as_no_credential(clean_env, client):
     clean_env.setenv("OXIDIZED_URL", "http://ox.invalid:8888")
-    t = client.get("/ops").text
-    assert "http://ox.invalid:8888 · credentials —" in t
+    row = _source_row(client, "oxidized")
+    assert ">http://ox.invalid:8888<" in row and ">none<" in row
+
+
+def _source_row(client, name):
+    return client.get("/settings").text.split(f'id="row-{name}"')[1].split("</tr>")[0]
 
 
 def test_configs_masks_oxidized_userinfo_in_url_and_error(clean_env, monkeypatch, client):

@@ -275,7 +275,7 @@ NAV = [
 ]
 NAV_FOOT = [
     ("/ops", "Ops", "ops",
-     "Collect now, and the configuration patchbay is running on"),
+     "Collect now, see how the last poll went, and check what your env file sets"),
     ("/settings", "Settings", "settings",
      "What patchbay can't discover about your network, and how patchbay behaves"),
 ]
@@ -1958,36 +1958,9 @@ def _alert_snapshot_view(s) -> dict:
             "text": f"on · {cooldown} · {keep}" if s.alert_snapshot else "off"}
 
 
-def _effective_config(s) -> list[tuple[str, list[tuple[str, str]]]]:
-    """The running config as patchbay understood it — values redacted where
-    secret, settings shown parsed (what the code will act on, not the stored
-    entries, which are on Settings)."""
-    def onoff(v) -> str:
-        return "set" if v else "—"
-
-    def port(t: tuple[str, str]) -> str:
-        return f"{t[0]}:{t[1]}"
-
-    def setting(name: str, text: str) -> tuple[str, str]:
-        # settings that can't be read aren't empty, or at their defaults
-        if not s.declarations_readable and "unreadable" not in text:
-            text = "unknown (stored settings unreadable)"
-        return settings_view.title(name), text
-
-    def source(name: str) -> tuple[str, str]:
-        spec, have = sources.SOURCES[name], vars(s)
-        if not s.declarations_readable:
-            return spec.title, "unknown (stored settings unreadable)"
-        if name in s.unusable:
-            return spec.title, "saved credential unreadable"
-        if not have[spec.address]:
-            return spec.title, "—"
-        address, login = sources.split_login(have[spec.address])
-        # only Oxidized does without one
-        credential = login if not spec.parts else sources.complete(name, have)
-        return spec.title, (f"{address} · credentials {onoff(credential)} · certificate check "
-                            + source_view.check_text(s.source_verify.get(name), s.tls_verify))
-
+def _env_config(s) -> list[tuple[str, list[tuple[str, str]]]]:
+    """What only the env file sets, as patchbay understood it, without
+    secrets. Settings has the rest (#262)."""
     return [
         ("serving", [
             ("PATCHBAY_DB", s.db_path),
@@ -2007,45 +1980,9 @@ def _effective_config(s) -> list[tuple[str, list[tuple[str, str]]]]:
             ("PATCHBAY_MCP_CONFIG_DIFFS", "on · config_diff returns scrubbed diffs"
              if s.mcp_config_diffs else "off · no config text leaves"),
         ]),
-        ("sources", [source(name) for name in sources.SOURCES]),
-        ("settings", [setting(name, text) for name, text in (
-            ("aliases", ", ".join(f"{a} is {c}" for a, c in s.aliases.items()) or "—"),
-            ("unmanaged_switches", ", ".join(
-                (f"{label} on " if label else "") + f"{d}:{i}"
-                for label, d, i in s.unmanaged) or "—"),
-            ("cables", ", ".join(
-                f"{a}:{ai} to {b}" + (f":{bi}" if bi != "?" else "")
-                for a, ai, b, bi in s.links) or "—"),
-            ("components", ", ".join(f"{a} is part of {b}" for a, b in s.related) or "—"),
-            ("internet", ", ".join(
-                name + (" on " + " + ".join(
-                    port(s.wan_ports[i]) for i, n in enumerate(s.wan_pairing) if n == ni)
-                    if ni in s.wan_pairing else " on the firewall")
-                for ni, name in enumerate(s.wan_names))),
-            ("vlan_filters", ", ".join(
-                f"{port(p)} carries {' + '.join(str(v) for v in sorted(vs))}"
-                for p, vs in s.vlan_filters.items()) or "—"),
-            ("capacities", ", ".join(
-                f"{port(p)} carries {human_speed(c)}" for p, c in s.capacities.items()) or "—"),
-            ("patch_panels", ", ".join(
-                f"{n} (size {sz or 'automatic'}, /{rx}/)" for n, sz, rx in s.panels) or "—"),
-            ("routed_order", ", ".join(s.routed_order) or "—"),
-            ("config_keep", _config_keep_text(s)),
-            ("poll_interval", f"{s.poll_interval:g} s" + _or_default(s, "poll_interval")),
-            ("librenms_discards", ("on" if s.librenms_discards else "off")
-             + _or_default(s, "librenms_discards")),
-        )]),
         ("snapshots", [
             ("PATCHBAY_SNAPSHOT_DIR", s.snapshot_dir),
             ("PATCHBAY_SNAPSHOT_DELIVER_DIR", s.snapshot_deliver_dir or "—"),
-            setting("snapshot_at", s.snapshot_at or "no daily snapshot"),
-            # the tiers as parsed, not as typed: with no spec in effect this
-            # reads "pruning off" and names why; the warnings say more
-            setting("snapshot_keep",
-                    s.snapshot_keep.describe() + _or_default(s, "snapshot_keep")
-                    if s.snapshot_keep else
-                    "unknown (stored settings unreadable) · pruning off"),
-            setting("alert_snapshot", _alert_snapshot_view(s)["text"] + _or_default(s, "alert_snapshot")),
         ]),
     ]
 
@@ -2150,15 +2087,9 @@ def ops(request: Request):
     finally:
         if conn is not None:
             conn.close()
-    sources_here = sources.editable(environment()) or "sources" in settings.configured
     return templates.TemplateResponse(request, "ops.html", {
-        "sources_here": sources_here,
-        # where Settings has each row of the config table
-        "sections": {settings_view.title(n): settings_view.anchor(n)
-                     for n in (*settings_view.TABLES, *settings_view.SINGLES)}
-        | ({s.title: "sources" for s in sources.SOURCES.values()} if sources_here else {}),
         "sources": sorted(available(settings)), "ages": ages,
-        "config": _effective_config(settings),
+        "config": _env_config(settings),
         # Settings lists the values that the first start couldn't import
         "warnings": [w for w in settings.parse_warnings
                      if w != UNREADABLE and not settings_store.left_out_of(w)],
