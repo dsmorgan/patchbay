@@ -12,6 +12,7 @@ added later can't leak into an answer. The function only reads.
 
 from __future__ import annotations
 
+import functools
 import ipaddress
 import re
 import sqlite3
@@ -123,7 +124,8 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
     drawn, where the model says, and what rests on IPAM alone).
 
     A name finds each MAC that has it as its hostname or DHCP hostname, or
-    whose address has it in IPAM. A name or an address that no source has
+    whose address has it in IPAM. A device's name as DHCP hostname counts only
+    for the device's own MACs. A name or an address that no source has
     observed leads to the MAC in its IPAM record, if a source sees that MAC
     (#257). A note says so wherever only IPAM makes the link, and IPAM's name
     doesn't join a MAC to a host that a source or IPAM knows by another MAC,
@@ -139,7 +141,7 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
     if not q:
         return out
     aliases = Aliases(conn)
-    host_of = aliases.host
+    host_of = functools.cache(aliases.host)
     devices = {r["name"]: r for r in as_shown(conn, conn.execute(
         "SELECT name, role, status, mgmt_ip, parent, vendor, model, last_seen "
         "FROM devices"))}
@@ -171,10 +173,10 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
                 hit_device(name, "management address")
     else:
         target = aliases.target(query)
-        with_domain = query.strip().rstrip(".").lower() != q
         # an alias entered with its domain is that host alone, not another
         # one with the same short name (#257)
-        if target == q or not (with_domain and aliases.as_written(query)):
+        with_domain = query.strip().rstrip(".").lower() != q
+        if not with_domain or aliases.as_written(query) in (None, q):
             names.add(q)
             hit_device(q, "name")
         if target:
@@ -200,97 +202,79 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
     book = conn.execute(
         "SELECT ip, hostname, mac, subnet_cidr, state, description "
         "FROM ipam_addresses ORDER BY ip").fetchall()
-    owners: dict[str, set[str]] = {}        # host -> the MACs that sources name so
+    ports = {(r["dev"], canon_mac(r["mac"])) for r in interfaces if r["mac"]}
+    called: dict[str, set[str]] = {}        # host -> the MACs that sources call so
+    shown: dict[str, set[str]] = {}         # host -> the MACs the maps draw as it
     for r in every:
-        for n in r["names"]:
-            owners.setdefault(host_of(n), set()).add(canon_mac(r["mac"]))
-    documented: dict[str, set[str]] = {}    # host -> the MACs IPAM records for it
-    for r in book:
-        if r["hostname"] and (m := _real_mac(r["mac"])):
-            documented.setdefault(host_of(r["hostname"]), set()).add(m)
-
-    def ipam_host(r: dict) -> str | None:
-        """The host that IPAM's name for the row's address makes its MAC
-        (#242, #257). None if the name is a device's or another MAC's, as a
-        source or IPAM has it: an outdated record must not make two hosts
-        one."""
-        hn, m = host_of(r["ipam_name"]), canon_mac(r["mac"])
-        if not hn or hn in devices or owners.get(hn, set()) - {m}:
-            return None
-        recorded = {r["ipam_mac"]} if r["ipam_mac"] else documented.get(hn, set())
-        return None if recorded - {m} else hn
-
-    def known_as(r: dict) -> set[str]:
-        """The hosts whose cables, IPAM records, and boxes on the maps are
-        the row's too: the name that the maps draw; a DHCP hostname that no
-        other MAC has (many phones report "iphone"); and IPAM's name only
-        for a MAC with neither."""
-        own = {host_of(n) for n in r["names"]
-               if owners[host_of(n)] == {canon_mac(r["mac"])}}
-        if r["drawn"]:
-            own.add(host_of(r["drawn"]))
-        elif not r["names"] and (hn := ipam_host(r)):
-            own.add(hn)
-        return own
-
-    # the MACs that only IPAM ties to the query, each with the addresses
-    # that tie it: by_address has the name's addresses that the MAC holds,
-    # and by_record those whose record has the MAC
-    by_address: dict[str, set[str]] = {}
-    by_record: dict[str, set[str]] = {}
-    disputed: dict[str, str] = {}           # address of the name -> another host's MAC
+        m, drawn = canon_mac(r["mac"]), host_of(r["drawn"])
+        shown.setdefault(drawn, set()).add(m)
+        for hn in map(host_of, r["names"]):
+            # a cloned VM can have a device's DHCP hostname: that alone
+            # doesn't make its MAC the device's
+            if hn == drawn or hn not in devices or (hn, m) in ports:
+                called.setdefault(hn, set()).add(m)
     if kind == "name":
-        hit = {canon_mac(r["mac"]) for r in every
-               if any(host_of(n) in names for n in r["names"])}
-        for r in every:
-            m = canon_mac(r["mac"])
-            if m in hit:
-                continue
-            lent = r["lent"] and host_of(r["drawn"]) in names
-            if r["ipam_name"] and host_of(r["ipam_name"]) in names:
-                if lent or ipam_host(r):
-                    by_address.setdefault(m, set()).add(_bare_ip(r["ip"]))
-                elif not (hit or dev_hits):
-                    disputed[_bare_ip(r["ip"])] = m
-            elif lent:       # IPAM has the name at another address, with this MAC
-                by_record.setdefault(m, set()).update(
-                    b["ip"] for b in book if _real_mac(b["mac"]) == m
-                    and host_of(b["hostname"]) in names)
-        # a host found by name brings every address its MAC holds, whatever
-        # name a source gave the address
-        ep_rows = [r for r in every if canon_mac(r["mac"])
-                   in hit | by_address.keys() | by_record.keys()]
-        unobserved = not (hit or dev_hits)
+        # a hostname or a DHCP hostname, whichever the pages show
+        found = set().union(*(called.get(n, ()) for n in names))
+        # a MAC that no source names goes by the name IPAM lent it
+        lent = set().union(*(shown.get(n, ()) for n in names)) - found
     else:
-        ep_rows = [r for r in every if canon_mac(r["mac"]) in macs
-                   or (kind == "ip" and _same_ip(r["ip"], q))]
-        unobserved = kind == "ip" and not (ep_rows or dev_hits)
-    if unobserved:
-        # IPAM's record can have a MAC that a source does see: no router
-        # resolves an address on an isolated VLAN, but a switch learns the
-        # MAC there (#257)
+        found = {canon_mac(r["mac"]) for r in every if (
+            _same_ip(r["ip"], q) if kind == "ip" else canon_mac(r["mac"]) in macs)}
+        lent = set()
+    # what only IPAM ties to the query: a MAC, with the addresses whose
+    # records tie it; and the addresses where IPAM's name is another host's
+    linked: dict[str, set[str]] = {m: set() for m in lent}
+    disputed: dict[str, str] = {}
+    unobserved = not (found or dev_hits)
+    if kind == "name" or unobserved:
+        documented: dict[str, set[str]] = {}    # host -> the MACs IPAM records for it
         for r in book:
-            m = _real_mac(r["mac"])
-            if m and m not in by_address and (
-                    _same_ip(r["ip"], q) if kind == "ip"
-                    else host_of(r["hostname"]) in names):
-                by_record.setdefault(m, set()).add(_bare_ip(r["ip"]) or r["ip"])
-        seen = {canon_mac(r["mac"]) for r in (*every, *interfaces) if r["mac"]}
-        if by_record.keys() - seen:
+            if r["hostname"] and (m := _real_mac(r["mac"])):
+                documented.setdefault(host_of(r["hostname"]), set()).add(m)
+        holder = {r["at"]: canon_mac(r["mac"]) for r in every if r["at"]}
+        seen = lent
+        if unobserved:
+            seen = {canon_mac(r["mac"]) for r in every} | {m for _, m in ports}
             seen |= {r[0] for r in conn.execute(
                 f"SELECT DISTINCT {_HEX.format('mac')} FROM fdb")}
-        by_record = {m: a for m, a in by_record.items() if m in seen}
-        for r in interfaces:
-            if r["mac"] and canon_mac(r["mac"]) in by_record:
-                hit_device(r["dev"], "interface MAC, from IPAM", r["iface"])
-        macs.update(by_record)
-        ep_rows = [r for r in every
-                   if canon_mac(r["mac"]) in by_address.keys() | by_record.keys()]
+        for r in book:
+            hn = host_of(r["hostname"])
+            if not (hn in names if kind == "name" else _same_ip(r["ip"], q)):
+                continue
+            ip = _bare_ip(r["ip"]) or r["ip"]
+            # the MAC that holds the address, unless the name is a device's
+            # or another MAC's, as a source or IPAM has it: an outdated
+            # record must not make two hosts one (#242)
+            m = holder.get(ip)
+            if m and m not in found:
+                if m in lent or not (hn in devices or hn in called
+                                     or m not in documented.get(hn, {m})):
+                    linked.setdefault(m, set()).add(ip)
+                elif unobserved:
+                    disputed[ip] = m
+            # the MAC in the record: no router resolves an address on an
+            # isolated VLAN, but a switch learns the MAC there (#257)
+            m = _real_mac(r["mac"])
+            if m in seen:
+                linked.setdefault(m, set()).add(ip)
+        if unobserved:
+            for r in interfaces:
+                if canon_mac(r["mac"]) in linked:
+                    hit_device(r["dev"], "interface MAC, from IPAM", r["iface"])
+    # a host found by name brings every address its MAC holds, whatever name
+    # a source gave the address; an address brings its own row
+    macs |= found | linked.keys()
+    ep_rows = [r for r in every if canon_mac(r["mac"]) in macs
+               and (kind != "ip" or unobserved or _same_ip(r["ip"], q))]
     for r in ep_rows:
-        macs.add(canon_mac(r["mac"]))
         if r["ip"]:
             ips.add(r["ip"].split("/", 1)[0])
-        names |= known_as(r)
+        # the name that the maps draw brings its cables and IPAM records. A
+        # DHCP hostname or IPAM's name for the address doesn't: another host
+        # can have it too (#257)
+        if r["drawn"]:
+            names.add(host_of(r["drawn"]))
     # a placement may be outdated once its source has collected since
     # without seeing the MAC again: the row stays until ENDPOINT_TTL,
     # whatever the switches learn meanwhile.
@@ -305,21 +289,14 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
 
     # a device found by name brings its own MACs, so the MAC table can say
     # which switch port its NICs are on
-    for name in list(dev_hits):
-        for r in conn.execute(
-                "SELECT i.mac FROM interfaces i JOIN devices d ON d.id = i.device_id "
-                "WHERE d.name = ? AND i.mac IS NOT NULL", (name,)):
-            macs.add(canon_mac(r["mac"]))
+    macs |= {m for dev, m in ports if dev in dev_hits}
     names.update(dev_hits)
 
     # IPAM: by address, MAC, or name
-    ipam_rows = []
-    for r in book:
-        hn = host_of(r["hostname"])
-        if ((r["ip"] and any(_same_ip(r["ip"], i) for i in ips | {q}))
-                or (r["mac"] and canon_mac(r["mac"]) in macs)
-                or (hn and hn in names)):
-            ipam_rows.append(r)
+    at = {_bare_ip(i) for i in ips | {q}} - {None}
+    ipam_rows = [r for r in book if _bare_ip(r["ip"]) in at
+                 or (r["mac"] and canon_mac(r["mac"]) in macs)
+                 or (r["hostname"] and host_of(r["hostname"]) in names)]
     out["ipam"] = _capped([
         {"ip": r["ip"], "hostname": r["hostname"], "mac": r["mac"],
          "subnet": r["subnet_cidr"], "state": r["state"],
@@ -383,45 +360,61 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
         out[k] for k in ("devices", "endpoints", "mac_table", "links", "ipam"))
     if not out["found"]:
         return out
-    labels = {n.lower() for n in names}
+    labels = {n.lower() for n in names | ips}
     labels |= {r["drawn"].lower() for r in ep_rows if r["drawn"]}
     labels |= {r["hostname"].lower() for r in ipam_rows
                if r["hostname"] and host_of(r["hostname"]) in names}
-    labels |= {i.lower() for i in ips}
     # the maps may draw a host under IPAM's name for it, or as a source
-    # spells that name: one that only IPAM records (#241), and a MAC that no
-    # source names. IPAM's name for any other host can be outdated.
-    named = {canon_mac(r["mac"]) for r in every if r["names"] or r["drawn"]}
-    named |= {canon_mac(r["mac"]) for r in interfaces if r["mac"]}
+    # spells that name: one that only IPAM records (#241), and a MAC with no
+    # name of its own there. IPAM's name for any other host can be outdated,
+    # and so can the MAC's other records when the query is an address.
     unseen = not (dev_hits or ep_rows or fdb)
-    by_ipam = [r["hostname"] for r in ipam_rows if r["hostname"] and (
-        unseen or ((m := _real_mac(r["mac"])) in macs and m not in named))]
-    hosts = {host_of(n) for n in by_ipam} - names
-    ipam_labels = {n.lower() for n in (*hosts, *by_ipam)}
+    named = {m for _, m in ports} | {canon_mac(r["mac"]) for r in every if r["drawn"]}
+    documented_as = [r["hostname"] for r in ipam_rows if r["hostname"] and (
+        unseen or (_real_mac(r["mac"]) in macs - named
+                   and (kind != "ip" or _same_ip(r["ip"], q))))]
+    hosts = {host_of(n) for n in documented_as}
+    ipam_labels = {n.lower() for n in (*hosts, *documented_as)}
     ipam_labels |= {r["drawn"].lower() for r in every
                     if r["drawn"] and host_of(r["drawn"]) in hosts}
     ipam_labels -= labels
     graph = routed.build_routed_graph(conn, settings, peaks=False)
     out["maps"] = _drawn(nodes, routed.drawn_names(graph), labels | ipam_labels)
     out["notes"] = _notes(out)
-    if not unseen:
-        other = None
-        if kind == "ip" and by_record:
-            # the record's name is one host's, and its MAC another's
-            theirs = {host_of(r["hostname"]) for r in ipam_rows
-                      if r["hostname"] and _same_ip(r["ip"], q)} - names
-            other = next((h for h in sorted(theirs) if names and (
-                h in devices or owners.get(h, set()) - by_record.keys())), None)
-        out["notes"][:0] = _ipam_notes(
-            kind, by_address, by_record, other,
-            sorted({canonical_name(n) for v in out["maps"].values() for n in v
-                    if n.lower() in ipam_labels}))
-    if disputed:
-        out["notes"] += [
-            f"IPAM gives this name to {ip}, but {_colons(m)} holds that address, "
-            "and IPAM has another MAC address for the name. The answer leaves "
-            f"{_colons(m)} out, because the record may be outdated."
-            for ip, m in sorted(disputed.items())[:_NAMED]]
+
+    # what rests on IPAM alone (#257)
+    basis = []
+    if linked and kind == "name":
+        basis.append(f"The link between this name and {_listed(linked)} comes from IPAM, "
+                     "which can be outdated.")
+    elif linked:
+        basis.append(f"The link between this address and {', '.join(map(_colons, linked))} "
+                     "comes from IPAM, which can be outdated. No source has observed the "
+                     "address itself: the rest of the answer is about the MAC address.")
+        known = names | {host_of(n) for r in ep_rows for n in r["names"]}
+        basis += [f"IPAM's name for the address, {r['hostname']}, isn't one that a source "
+                  "gives the MAC address, so the record may be outdated."
+                  for r in ipam_rows if r["hostname"] and _same_ip(r["ip"], q)
+                  and known and host_of(r["hostname"]) not in known]
+    for m, hn in sorted({(canon_mac(r["mac"]), host_of(r["drawn"]))
+                         for r in ep_rows if r["lent"]}):
+        # the pages show IPAM's name for it, which can be outdated; or it is
+        # a second port of the same host, which looks no different
+        if m not in lent and (hn, m) not in ports and (
+                hn in devices or (called.get(hn, set()) | shown[hn]) - {m}):
+            basis.append(f"Only IPAM links {_colons(m)} to the name {hn}, and a device or "
+                         "another MAC address has that name too. The cables, IPAM records, "
+                         f"and map labels of {hn} in this answer can be that other host's.")
+    if not unseen and (drawn := sorted({
+            canonical_name(n) for v in out["maps"].values() for n in v
+            if n.lower() in ipam_labels})):
+        basis.append(f"The maps draw {', '.join(drawn)}: only IPAM gives the MAC address "
+                     "that name, and IPAM can be outdated.")
+    out["notes"] = basis + out["notes"] + [
+        f"IPAM gives this name to {ip}, but {_colons(m)} holds that address, and IPAM "
+        "has another MAC address for the name. The answer leaves "
+        f"{_colons(m)} out, because the record may be outdated."
+        for ip, m in sorted(d for d in disputed.items() if d[1] not in macs)[:_LISTED]]
     on_routed = _routed_outside(graph)
     for name, what in outside:
         for view, drawn in (("topology", True), ("routed", (name, what) in on_routed)):
@@ -464,9 +457,8 @@ def _address_rows(conn: sqlite3.Connection) -> list[dict]:
     `drawn` is the endpoint row's name, which the maps draw, and `lent` says
     that IPAM lent it because no source names the MAC (#215). `names` holds
     what sources call the MAC: that name, unless lent, and the DHCP hostnames
-    of the row's address. `ipam_name` and `ipam_mac` are IPAM's record for
-    that address. An address's names count only where the MAC holds it, on
-    the endpoint row too (#257).
+    of the row's address. `at` is the address, if the MAC holds it: an
+    address's DHCP hostnames count only then, on the endpoint row too (#257).
     A MAC sighted but never written to endpoints gets rows with no
     placement. Rows come in MAC order, each MAC's endpoint row first."""
     from .attention import address_holders
@@ -488,7 +480,7 @@ def _address_rows(conn: sqlite3.Connection) -> list[dict]:
     cols = ("mac, ip, hostname, device, interface, vlan, source, last_seen, "
             "hostname_lent AS lent")
     rows = [{**dict(r), "names": [r["hostname"]] if r["hostname"] and not r["lent"] else [],
-             "drawn": r["hostname"], "ipam_name": None, "ipam_mac": None}
+             "drawn": r["hostname"], "at": None}
             for r in conn.execute(f"SELECT {cols} FROM endpoints")]
     eps: dict[str, dict] = {}
     for r in rows:
@@ -511,11 +503,11 @@ def _address_rows(conn: sqlite3.Connection) -> list[dict]:
         if b is None or ((s["last_seen"], -rank.get(s["kind"], len(rank)))
                          > (b["last_seen"], -rank.get(b["kind"], len(rank)))):
             best[(m, ip)] = s
-    # ip -> (holder, its DHCP name), and ip -> IPAM's (name, MAC)
+    # ip -> (holder, its DHCP name)
     held = {bare_ip(ip): (cmac(h["mac"]), h["reported_hostname"])
             for ip, h in address_holders(conn).items()}
-    ipam = {bare_ip(r["ip"]): (r["hostname"], _real_mac(r["mac"])) for r in conn.execute(
-        "SELECT ip, hostname, mac FROM ipam_addresses WHERE hostname IS NOT NULL")}
+    ipam = {bare_ip(r["ip"]): r["hostname"] for r in conn.execute(
+        "SELECT ip, hostname FROM ipam_addresses WHERE hostname IS NOT NULL")}
 
     def holds(m: str, ip: str | None) -> bool:
         return ip is not None and held.get(ip, (None,))[0] == m
@@ -527,15 +519,14 @@ def _address_rows(conn: sqlite3.Connection) -> list[dict]:
     for (m, ip), s in best.items():
         e = eps.get(m) or {}
         a = ipaddress.ip_address(ip)
-        documented, ipam_mac = ipam.get(ip, (None, None))
-        name = held[ip][1] or documented
+        name = held[ip][1] or ipam.get(ip)
         others.setdefault(m, set()).add(canonical_name(name or ""))
         keyed.append(((m, 1, (a.version, int(a))), {
             "mac": e.get("mac") or s["mac"], "ip": s["ip"],
             "hostname": name or e.get("hostname"),
             "names": [n for n in (None if e.get("lent") else e.get("drawn"),
                                   *sorted(dhcp.get((m, ip), ()))) if n],
-            "drawn": e.get("drawn"), "lent": e.get("lent"), "ipam_name": documented, "ipam_mac": ipam_mac,
+            "drawn": e.get("drawn"), "lent": e.get("lent"), "at": ip,
             "device": e.get("device"), "interface": e.get("interface"),
             "vlan": e.get("vlan"), "source": s["source"],
             "last_seen": s["last_seen"]}))
@@ -544,8 +535,8 @@ def _address_rows(conn: sqlite3.Connection) -> list[dict]:
         if not holds(m, ip):
             continue
         e["names"] += sorted(dhcp.get((m, ip), ()))
-        e["ipam_name"], e["ipam_mac"] = ipam.get(ip, (None, None))
-        name = held[ip][1] or e["ipam_name"]
+        e["at"] = ip
+        name = held[ip][1] or ipam.get(ip)
         if name and e["hostname"] and canonical_name(e["hostname"]) in (
                 others.get(m, set()) - {canonical_name(name)}):
             e["hostname"] = name
@@ -642,45 +633,15 @@ def _routed_outside(graph: dict) -> set[tuple[str, str]]:
                if d["device"] in routers for n in wan[i:i + 1] or wan[:1]})
 
 
-_NAMED = 5      # MAC addresses that a note names before it counts the rest
+_LISTED = 5      # MAC addresses that a note names before it counts the rest
 
 
-def _ipam_notes(kind: str, by_address: dict[str, set[str]],
-                by_record: dict[str, set[str]], other: str | None,
-                drawn: list[str]) -> list[str]:
-    """What rests on IPAM alone (#257): that a MAC in the answer is the one
-    asked for, and that the hosts in `drawn` are the MAC's. `other` is the
-    host that has IPAM's name for the address, when the MAC is another's."""
-    def listed(macs: dict[str, set[str]]) -> str:
-        pairs = [f"{_colons(m)} ({', '.join(sorted(a)[:_NAMED])})"
-                 for m, a in sorted(macs.items())]
-        more = len(pairs) - _NAMED
-        return ", ".join(pairs[:_NAMED]) + (f", and {more} more" if more > 0 else "")
-
-    notes = []
-    if by_address:
-        notes.append("The link between this name and its MAC address comes from IPAM: "
-                     "it gives the name to the address that the MAC address holds. No "
-                     "source reports the MAC address under this name. "
-                     "IPAM can be outdated. "
-                     f"MAC address: {listed(by_address)}.")
-    if by_record and kind == "ip":
-        notes.append("The link between this address and "
-                     f"{' and '.join(map(_colons, sorted(by_record)))} comes from IPAM, "
-                     "whose record for the address has that MAC address. No source has "
-                     "observed the address itself: the rest of the answer is about the "
-                     "MAC address.")
-    elif by_record:
-        notes.append("The link between this name and its MAC address comes from IPAM, "
-                     "whose record has both. No source reports the MAC address under "
-                     f"this name. IPAM can be outdated. MAC address: {listed(by_record)}.")
-    if other:
-        notes.append(f"IPAM's name for the address, {other}, is another host's, so the "
-                     "record may be outdated.")
-    if drawn:
-        notes.append("No source names the MAC address. The maps draw "
-                     f"{', '.join(drawn)}, the host that IPAM names for it.")
-    return notes
+def _listed(macs: dict[str, set[str]]) -> str:
+    """MACs for a note, each with the addresses that tie it to the query."""
+    each = [_colons(m) + (f" ({', '.join(sorted(ips)[:_LISTED])})" if ips else "")
+            for m, ips in sorted(macs.items())]
+    more = len(each) - _LISTED
+    return ", ".join(each[:_LISTED]) + (f", and {more} more" if more > 0 else "")
 
 
 def _notes(out: dict) -> list[str]:
