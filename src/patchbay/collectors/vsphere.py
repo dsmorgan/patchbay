@@ -203,14 +203,20 @@ class VsphereCollector:
             UniFi prunes match), and the name it was written under."""
             return {vc_name, canonical_name(vc_name), resolve(vc_name)}
 
+        # by canonical name, which several hosts can share: the ports they
+        # have, and the device rows they're on. None for a name with a host
+        # whose ports vCenter can't tell now.
+        host_ports: dict[str, tuple[set[str], set[str]] | None] = {}
         for host in inv["hosts"]:
             # pg_vlan and live_hosts stay keyed by vCenter's spelling: the
             # VMs below look them up by the name vCenter gives their host
             vc_name, config, hw = host["name"], host["config"], host["hardware"]
             name = resolve(vc_name)
             status = "up" if host["state"] == "connected" else str(host["state"])
-            vnics = (config.network.vnic or []) if config else []
-            for pg in ((config.network.portgroup or []) if config else []):
+            network = config.network if config else None
+            pnics = (network.pnic or []) if network else []
+            vnics = (network.vnic or []) if network else []
+            for pg in ((network.portgroup or []) if network else []):
                 if pg.spec:
                     pg_vlan[(vc_name, pg.spec.name)] = pg.spec.vlanId
             # cores and RAM ride along as identity (#44): a card's
@@ -240,7 +246,7 @@ class VsphereCollector:
             # omitted otherwise, and omitted means "no opinion", so the
             # last good values stand rather than being overwritten by
             # stale ones.
-            for pnic in (config.network.pnic or []) if config else []:
+            for pnic in pnics:
                 db.upsert_interface(
                     conn, device_id=dev_id, name=pnic.device, mac=pnic.mac,
                     speed_bps=(pnic.linkSpeed.speedMb * 1_000_000
@@ -270,6 +276,16 @@ class VsphereCollector:
                 elif vnic.portgroup:
                     tag(vnic.spec.mac if vnic.spec else None,
                         pg_vlan.get((vc_name, vnic.portgroup)), vnic.portgroup)
+            # a connected host has ports of both kinds, or vCenter couldn't
+            # reach it: an empty list is one that vCenter can't read. Another
+            # collector's row for the host can be apart from the one written
+            # above, until normalize merges the two.
+            known = host_ports.setdefault(canonical_name(vc_name), (set(), set()))
+            if not (live and pnics and vnics):
+                host_ports[canonical_name(vc_name)] = None
+            elif known:
+                known[0].update(p.device for p in (*pnics, *vnics))
+                known[1].update(names_of(vc_name))
 
             for hint in host["hints"]:   # empty unless the host is live
                 neighbor = None
@@ -286,6 +302,28 @@ class VsphereCollector:
                                    b_device=str(neighbor), b_interface=str(port),
                                    source="vsphere-hint")
                     n_hints += 1
+        # a port removed from its host leaves the model (#279), with its
+        # uplink hint, which would stay for a day. The table has no source
+        # column: a port with a value that this collector never writes is
+        # one that another collector reports too (LibreNMS over SNMP uses
+        # the same names), and stays.
+        for has, rows in filter(None, host_ports.values()):
+            for dev in rows:
+                for i in conn.execute(
+                        "SELECT id, name FROM interfaces "
+                        "WHERE (name GLOB 'vmnic[0-9]*' OR name GLOB 'vmk[0-9]*') "
+                        "AND COALESCE(ifindex, admin_status, description, ip6, "
+                        "             in_bps, out_bps) IS NULL "
+                        "AND device_id = (SELECT id FROM devices WHERE name = ?)",
+                        (dev,)).fetchall():
+                    if i["name"] in has:
+                        continue
+                    conn.execute("DELETE FROM interfaces WHERE id = ?", (i["id"],))
+                    conn.execute(
+                        "DELETE FROM links WHERE source = 'vsphere-hint' "
+                        "AND ((a_device = ? AND a_interface = ?) "
+                        "  OR (b_device = ? AND b_interface = ?))",
+                        (dev, i["name"]) * 2)
 
         vms = []
         # by canonical name, which several VMs can share: the adapters they

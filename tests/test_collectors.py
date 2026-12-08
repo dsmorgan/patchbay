@@ -4524,6 +4524,84 @@ def test_vsphere_firewall_vm_keeps_no_removed_adapter(conn, clean_env, monkeypat
     assert _vs_rows(conn, "fw1") == ["vmx0"]
 
 
+def _vs_esx(name="esx1", pnics=(0, 1), vmks=(0, 1), **kw):
+    """A host with vmnic<n> and vmk<n> for each number."""
+    return _vs_host(
+        name, portgroups=[("Storage", 20)],
+        pnic=[_vs_pnic(f"vmnic{n}", f"02:00:00:00:0a:0{n}", 10_000) for n in pnics],
+        vnic=[_vs_vmk(f"vmk{n}", f"02:00:00:00:0b:0{n}", f"192.0.2.1{n}", "Storage")
+              for n in vmks], **kw)
+
+
+_ESX_PORTS = ["vmk0", "vmk1", "vmnic0", "vmnic1"]
+
+
+@pytest.mark.parametrize("vc_name", ["esx1", "ESX1", "esx1.example.net"])
+@pytest.mark.parametrize("source", ["vsphere", "librenms"])
+def test_vsphere_removed_port_leaves_the_host(conn, clean_env, monkeypatch, vc_name, source):
+    """#279: with what refers to it, and also on another collector's row for
+    the host. Another host's ports, and any other port, stay."""
+    if source != "vsphere":
+        pdb.upsert_device(conn, name="esx1", source=source, status="up")
+    poll = lambda *hosts: _vs_poll(monkeypatch, clean_env, conn, hosts, [])
+    hints = [_vs_cdp("vmnic0", "sw1", "1/0/1"), _vs_cdp("vmnic1", "sw1", "1/0/2")]
+    other = _vs_esx("esx2")
+    ids = poll(_vs_esx(vc_name, hints=hints), other)
+    pdb.upsert_interface(conn, device_id=ids["esx1"], name="vSwitch0")
+    poll(_vs_esx(vc_name), other)
+    assert _vs_rows(conn, "esx1") == ["vSwitch0", *_ESX_PORTS]
+    tagged = lambda: [r[0] for r in conn.execute(
+        "SELECT interface FROM port_vlans WHERE device = 'esx1' ORDER BY interface")]
+    assert tagged() == ["vmk0", "vmk1"]
+    poll(_vs_esx(vc_name, pnics=[0], vmks=[0]), other)
+    assert _vs_rows(conn, "esx1") == ["vSwitch0", "vmk0", "vmnic0"]
+    assert _vs_rows(conn, "esx2") == _ESX_PORTS
+    assert _hints(conn) == [("esx1", "vmnic0", "sw1", "1/0/1")]
+    assert tagged() == ["vmk0"]
+
+
+def test_vsphere_keeps_the_host_ports_it_has_no_news_of(conn, clean_env, monkeypatch):
+    poll = lambda host: _vs_poll(monkeypatch, clean_env, conn, [host], [])
+    poll(_vs_esx())
+    unread = [_vs_esx(pnics=[0], vmks=[0], state="notResponding"),
+              _vs_esx(pnics=[0], vmks=[0], state="disconnected"),
+              _vs_esx(pnics=[]), _vs_esx(vmks=[]), _vs_esx(), _vs_esx()]
+    unread[-2].config.network = None
+    unread[-1].config = None
+    for host in unread:
+        poll(host)
+        assert _vs_rows(conn, "esx1") == _ESX_PORTS
+
+
+def test_vsphere_keeps_a_host_port_that_another_source_reports(
+        conn, clean_env, monkeypatch):
+    """LibreNMS names an ESXi host's ports as vCenter does."""
+    esx = pdb.upsert_device(conn, name="esx1", source="librenms", status="up")
+    pdb.upsert_interface(conn, device_id=esx, name="vmnic1", ifindex=2, admin_status="up")
+    for host in (_vs_esx("esx1.example.net"),
+                 *[_vs_esx("esx1.example.net", pnics=[0], vmks=[0])] * 2):
+        _vs_poll(monkeypatch, clean_env, conn, [host], [])
+    assert _vs_rows(conn, "esx1") == ["vmk0", "vmnic0", "vmnic1"]
+
+
+@pytest.mark.parametrize("stored", [None, "librenms"])
+@pytest.mark.parametrize("state", ["connected", "notResponding"])
+def test_vsphere_hosts_that_share_a_name_keep_each_others_ports(
+        conn, clean_env, monkeypatch, stored, state):
+    """Apart only by domain: one device."""
+    if stored:
+        pdb.upsert_device(conn, name="esx1", source=stored, status="up")
+    both = [_vs_esx("esx1.a.example.net"),
+            _vs_esx("esx1.b.example.net", pnics=[0], vmks=[0])]
+    _vs_poll(monkeypatch, clean_env, conn, both, [])
+    both[0].runtime.connectionState = state
+    if state != "connected":            # what vCenter last knew isn't news
+        both[0].config = None
+    for order in (1, -1) * 2:
+        _vs_poll(monkeypatch, clean_env, conn, both[::order], [])
+        assert _vs_rows(conn, "esx1") == _ESX_PORTS
+
+
 def test_oxidized_replaces_config_device_vlans_on_each_parse(conn, clean_env, monkeypatch):
     from patchbay.collectors.oxidized import OxidizedCollector
     monkeypatch.setattr(httpx, "Client", _OxClient)
