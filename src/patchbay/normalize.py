@@ -733,18 +733,27 @@ def _hung_behind(conn: sqlite3.Connection, ghost: str) -> set[str]:
         (ghost, ghost, ghost))}
 
 
-def unmanaged_feeds(conn: sqlite3.Connection) -> dict[str, tuple[str, str]]:
-    """Each unmanaged switch's feeding port, (device, interface), read from
-    its fdb-inference link, whose '?' end is the unmanaged switch. Read it
+def feeding_ports(conn: sqlite3.Connection) -> dict[str, list[tuple[str, str]]]:
+    """Each unmanaged switch's feeding ports, (device, interface), read from
+    its fdb-inference links, whose '?' end is the unmanaged switch: several
+    when the operator gave several ports' switches one name. Read them
     here, not from an `unmanaged@dev:port` name: a switch stored under its
     MAC puts colons on both sides of the port."""
-    return {r["node"]: (r["dev"], r["iface"]) for r in conn.execute(
-        "SELECT "
-        "  CASE WHEN a_interface='?' THEN a_device ELSE b_device END AS node, "
-        "  CASE WHEN a_interface='?' THEN b_device ELSE a_device END AS dev, "
-        "  CASE WHEN a_interface='?' THEN b_interface ELSE a_interface END AS iface "
-        "FROM links WHERE source = 'fdb-inference' "
-        "AND (a_interface = '?') != (b_interface = '?')")}
+    out: dict[str, list[tuple[str, str]]] = {}
+    for r in conn.execute(
+            "SELECT "
+            "  CASE WHEN a_interface='?' THEN a_device ELSE b_device END AS node, "
+            "  CASE WHEN a_interface='?' THEN b_device ELSE a_device END AS dev, "
+            "  CASE WHEN a_interface='?' THEN b_interface ELSE a_interface END AS iface "
+            "FROM links WHERE source = 'fdb-inference' "
+            "AND (a_interface = '?') != (b_interface = '?')"):
+        out.setdefault(r["node"], []).append((r["dev"], r["iface"]))
+    return out
+
+
+def unmanaged_feeds(conn: sqlite3.Connection) -> dict[str, tuple[str, str]]:
+    """One feeding port for each unmanaged switch (see feeding_ports)."""
+    return {node: ports[-1] for node, ports in feeding_ports(conn).items()}
 
 
 def _retract_uplinks(conn: sqlite3.Connection, dev: str, iface: str,

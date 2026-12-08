@@ -265,7 +265,10 @@ map positions); the MCP tools and `/healthz` open the database read-only.
   `unifi` > `vsphere-hint` > `fdb-uplink` supersede per port (one cable per port); `declared`
   comes from the `cables` setting and is pruned when undeclared; `fdb-inference`
   links lead to inferred unmanaged switches, whose device rows carry
-  `source = 'inference'`. The map's
+  `source = 'inference'`. Nothing reports an unmanaged switch, so its stored
+  status is always up: show a device's status and `last_seen` through
+  `device_view.as_shown`, which judges it by its feeding port. The alert
+  rules read the stored row. The map's
   `virtualized` edge (a firewall or router VM to its hypervisor) is never
   stored: `device_view.virtualized_links` derives it. The topology legend
   maps color = reporter, dash = stated vs inferred; the load view strips both.

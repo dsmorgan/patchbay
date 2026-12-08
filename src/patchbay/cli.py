@@ -15,7 +15,7 @@ import time
 from contextlib import contextmanager
 from typing import Iterator
 
-from . import __version__, db, poll, settings_store
+from . import __version__, db, device_view, poll, settings_store
 from .collectors import all_collectors, available
 from . import sources
 from .config import (POLL_INTERVAL_DEFAULT, environment, load_settings,
@@ -679,7 +679,8 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
 def cmd_show(args: argparse.Namespace) -> int:
     settings = load_settings()
     queries = {
-        "devices": "SELECT name, mgmt_ip, os, status, source FROM devices ORDER BY name",
+        "devices": "SELECT name, mgmt_ip, os, status, source, role, last_seen "
+                   "FROM devices ORDER BY name",
         "links": "SELECT a_device, a_interface, b_device, b_interface, source FROM links "
                  "ORDER BY a_device, a_interface",
         "subnets": "SELECT cidr, description, vlan, source FROM subnets ORDER BY cidr",
@@ -689,6 +690,9 @@ def cmd_show(args: argparse.Namespace) -> int:
     with db.connect(settings.db_path) as conn:
         db.init(conn)
         rows = conn.execute(queries[args.table]).fetchall()
+        if args.table == "devices":
+            rows = [(d["name"], d["mgmt_ip"], d["os"], d["status"], d["source"])
+                    for d in device_view.as_shown(conn, rows)]
     for row in rows:
         print("  ".join("-" if v is None else str(v) for v in row))
     print(f"({len(rows)} {args.table})", file=sys.stderr)

@@ -156,10 +156,18 @@ def freshness() -> Freshness:
 
 # --- find -------------------------------------------------------------------
 
+# how find, device, and links read an unmanaged switch (device_view.as_shown)
+UNMANAGED_STATUS = ("for an unmanaged switch, unknown while the port that feeds "
+                    "it reports anything but up, or that port's switch is down, "
+                    "stale, or not a device patchbay knows")
+UNMANAGED_LAST_SEEN = "Null for an unmanaged switch whose status is unknown"
+
+
 class DeviceHit(BaseModel):
     name: str
     role: str | None
-    status: str | None
+    status: str | None = Field(description="up, down, disabled, or unknown, "
+                               "from the freshest source; " + UNMANAGED_STATUS)
     mgmt_ip: str | None = Field(description="The management address, "
                                 "always an IP address; null when patchbay "
                                 "knows the device only by name")
@@ -170,7 +178,7 @@ class DeviceHit(BaseModel):
     parent: str | None = Field(description="The hypervisor a guest runs on")
     vendor: str | None
     model: str | None
-    last_seen: str | None
+    last_seen: str | None = Field(description=UNMANAGED_LAST_SEEN)
     matched: str = Field(description="What matched: name, alias, management "
                          "address, interface MAC, or interface address")
     interface: str | None = Field(description="The interface that matched, if one did")
@@ -505,11 +513,12 @@ class DeviceInfo(BaseModel):
     name: str
     role: str | None
     status: str | None = Field(description="up, down, disabled, or unknown, "
-                               "from the freshest source")
-    last_seen: str | None
+                               "from the freshest source; " + UNMANAGED_STATUS)
+    last_seen: str | None = Field(description=UNMANAGED_LAST_SEEN)
     last_seen_age_minutes: float | None
     stale: bool = Field(description="No source has refreshed it for 2 hours: "
-                        "the overview counts it as stale, whatever its status")
+                        "the overview counts it as stale, whatever its status. "
+                        "False for an unmanaged switch whose status is unknown")
     mgmt_ip: str | None = Field(description="The management address, "
                                 "always an IP address; null when patchbay "
                                 "knows the device only by name")
@@ -716,10 +725,8 @@ class TopologyLink(BaseModel):
     a_status: str = Field(
         description="The end's status as the map draws it: up, down, "
                     "unknown, ...; for a wired host, up only while a source "
-                    "still sees it on an up port of a live switch; for an "
-                    "unmanaged switch, unknown while the port that feeds it "
-                    "reports anything but up, or that port's switch is down, "
-                    "stale, or not a device patchbay knows")
+                    "still sees it on an up port of a live switch; "
+                    + UNMANAGED_STATUS)
     a_port_status: str | None = Field(
         description="The oper status of the end's port: up, down, "
                     "lowerLayerDown, ... as last reported: current only "

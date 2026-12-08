@@ -18,6 +18,7 @@ import sqlite3
 from datetime import datetime, timezone
 
 from . import db
+from .device_view import as_shown
 from .normalize import (ENDPOINT_TTL, canon_mac, canonical_name, moved_placements,
                         residue_ports)
 
@@ -121,9 +122,9 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
         return out
     alias_map = {a.lower(): c for a, c in conn.execute(
         "SELECT alias, canonical FROM aliases")}
-    devices = {r["name"]: r for r in conn.execute(
+    devices = {r["name"]: r for r in as_shown(conn, conn.execute(
         "SELECT name, role, status, mgmt_ip, parent, vendor, model, last_seen "
-        "FROM devices")}
+        "FROM devices"))}
 
     def host_of(hostname: str | None) -> str:
         hn = canonical_name(hostname or "")
