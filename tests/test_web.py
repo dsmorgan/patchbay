@@ -1240,6 +1240,75 @@ def test_an_alias_with_a_domain_folds_a_wired_host(clean_env, tmp_path, client, 
     assert "nas1" in names and not any(n.startswith("nas1-st") for n in names)
 
 
+@pytest.mark.parametrize("far", ["h-st", "H-ST", "h-st.example.net"])
+@pytest.mark.parametrize("polled", [True, False])
+def test_a_declared_cable_to_an_alias_stays_on_the_map(clean_env, tmp_path, far, polled):
+    # #257: the map reads h-st as hyp1, so the cable has to end there, also
+    # before the next poll resolves the end that the last one stored
+    from patchbay.config import load_settings
+    from patchbay.normalize import normalize
+    from patchbay.web import build_topology_graph
+    db_path = str(tmp_path / "test.db")
+    seed(db_path)
+    c = sqlite3.connect(db_path)
+    c.row_factory = sqlite3.Row
+    c.execute("INSERT INTO aliases (alias, canonical) VALUES ('h-st.example.net', 'hyp1')")
+    if polled:
+        normalize(c, {"h-st.example.net": "hyp1"},
+                  declared_links=[("sw1", "1/0/19", far, "vmnic7")])
+    else:
+        pdb.upsert_link(c, a_device="sw1", a_interface="1/0/19", b_device=far,
+                        b_interface="vmnic7", source="declared")
+    g = build_topology_graph(c, load_settings())
+    cables = [{e["source"]: e["a_interface"], e["target"]: e["b_interface"]}
+              for e in g["links"] if e["evidence"] == "declared"]
+    assert cables == [{"sw1": "1/0/19", "hyp1": "vmnic7"}]
+    assert not any(n["name"].lower().startswith("h-st") for n in g["nodes"])
+    c.close()
+
+
+def test_only_a_declared_cables_unknown_end_is_read_as_an_alias(clean_env, tmp_path):
+    from patchbay.config import load_settings
+    from patchbay.web import build_topology_graph
+    db_path = str(tmp_path / "test.db")
+    seed(db_path)
+    c = sqlite3.connect(db_path)
+    c.row_factory = sqlite3.Row
+    c.executemany("INSERT INTO aliases (alias, canonical) VALUES (?, ?)", [
+        ("h-st.example.net", "hyp1"), ("sw1", "fw1")])
+    for port, far, source in (("1/0/8", "hyp1", "declared"), ("1/0/9", "h-st", "lldp")):
+        pdb.upsert_link(c, a_device="sw1", a_interface=port, b_device=far,
+                        b_interface="vmnic8", source=source)
+    g = build_topology_graph(c, load_settings())
+    assert [{e["source"], e["target"]} for e in g["links"]
+            if "vmnic8" in (e["a_interface"], e["b_interface"])] == [{"sw1", "hyp1"}]
+    c.close()
+
+
+def test_declared_cables_and_components_read_an_alias_as_the_hosts_do(clean_env, tmp_path):
+    import dataclasses
+
+    from patchbay.config import load_settings
+    from patchbay.web import build_topology_graph
+    db_path = str(tmp_path / "test.db")
+    seed(db_path)
+    c = sqlite3.connect(db_path)
+    c.row_factory = sqlite3.Row
+    c.executemany("INSERT INTO aliases (alias, canonical) VALUES (?, ?)", [
+        ("nas9-st.example.net", "nas9"), ("h-st.example.net", "hyp1")])
+    # nas9 is no device: its box is the one that its MAC address has
+    pdb.upsert_endpoint(c, mac="02:00:00:00:08:11", source="fdb", device="sw1",
+                        interface="1/0/5", hostname="nas9")
+    pdb.upsert_link(c, a_device="sw1", a_interface="1/0/6", b_device="nas9-st",
+                    b_interface="lan2", source="declared")
+    for pair in (("nas9-st", "hyp1"), ("nas9", "h-st")):
+        g = build_topology_graph(c, dataclasses.replace(load_settings(), related=[pair]))
+        assert [n["name"] for n in g["nodes"] if n["name"].startswith("nas9")] == ["nas9"]
+        ties = [(e["source"], e["target"]) for e in g["links"] if e["evidence"] == "oob"]
+        assert ties == [("nas9", "hyp1")], pair
+    c.close()
+
+
 def test_the_short_form_of_an_alias_merges_no_two_wired_hosts(clean_env, tmp_path, client):
     db_path = str(tmp_path / "test.db")
     seed(db_path)

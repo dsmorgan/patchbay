@@ -579,7 +579,8 @@ class Known:
         own = self._resolve(name)
         if own in self._ids:
             return own
-        return next((n for n in (own, canonical_name(own)) if n in self._hosts), None)
+        return next((n for n in (own, canonical_name(own), canonical_name(name))
+                     if n in self._hosts), None)
 
     def ports(self, device: str) -> set[str]:
         """Every port of a device, by its own name."""
