@@ -1325,6 +1325,10 @@ def test_an_unmanaged_switch_is_up_while_any_port_that_feeds_it_is(
     c.execute("UPDATE interfaces SET oper_status = 'Up' WHERE name = 'p1'")
     down("1/0/9")
     assert status() == {"closet": "up", "shed": "up", **rest}
+    # and a port that reports no status isn't down
+    c.execute("UPDATE interfaces SET oper_status = NULL WHERE name = 'p1'")
+    c.commit()
+    assert status() == {"closet": "up", "shed": "up", **rest}
     down("1/0/8")
     down("p1")
     assert status() == {"closet": "unknown", "shed": "unknown", **rest}
