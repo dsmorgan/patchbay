@@ -631,6 +631,55 @@ def test_a_cloned_dhcp_name_makes_no_host_a_device(model, addresses, device):
     assert _macs(find.find(conn, settings, device)) == {CAM_MAC}
 
 
+@pytest.mark.parametrize("addresses", [1, 2])
+@pytest.mark.parametrize("by", ["management address", "interface address"])
+def test_a_device_is_found_by_a_mac_that_holds_its_address(model, addresses, by):
+    # a bond's MAC, which is no port's; UniFi calls the NAS something else
+    from patchbay import db
+    conn, settings = model
+    if by == "interface address":
+        conn.execute("UPDATE devices SET mgmt_ip = NULL WHERE name = 'nas1'")
+        conn.execute("UPDATE interfaces SET ip = '192.0.2.21/24' WHERE name = 'lan1' AND "
+                     "device_id = (SELECT id FROM devices WHERE name = 'nas1')")
+    conn.execute("UPDATE endpoints SET hostname = 'Closet NAS' WHERE mac = ?", (NAS_MAC,))
+    db.save_sightings(conn, source="opnsense", kind="lease", rows=[
+        (NAS_MAC, ip, "nas1") for ip in ("192.0.2.21", "192.0.2.22")[:addresses]])
+    r = find.find(conn, settings, "nas1")
+    assert [d["name"] for d in r["devices"]] == ["nas1"] and _macs(r) == {NAS_MAC}
+    assert [(f["interface"], f["toward"]) for f in r["mac_table"]
+            if f["mac"] == NAS_MAC] == [("e1/0/10", None)]
+    assert len(r["endpoints"]) == addresses and not r["notes"]
+    # its cable is its own, not one that leads to nas1
+    r = find.find(conn, settings, "Closet NAS")
+    assert [(f["interface"], f["toward"]) for f in r["mac_table"]] == [("e1/0/10", None)]
+    assert not any("rather than on a port of its own" in n for n in r["notes"])
+
+
+@pytest.mark.parametrize("query", [CAM_MAC, "192.0.2.160", "edge1"])
+def test_a_host_shown_under_a_devices_name_says_what_links_them(model, query):
+    # a VM cloned from the switch, as its lease names it; or another port
+    conn, settings = model
+    _host(conn, CAM_MAC, "192.0.2.160", "edge1", "edge1")
+    r = find.find(conn, settings, query)
+    assert _macs(r) == {CAM_MAC} and r["links"]
+    assert [n for n in r["notes"] if "hostname links" in n] == [
+        f"Only the hostname links {CAM_MAC} to the device edge1: it can be another port of "
+        "the device, or another host with the same name, such as a cloned VM. If it's "
+        "another host, the cables, IPAM records, and map labels of edge1 in this answer "
+        "aren't its own."]
+    # an alias says that the two are one
+    conn.execute("INSERT INTO aliases (alias, canonical) VALUES ('edge1-b', 'edge1')")
+    _host(conn, CAM_MAC, "192.0.2.160", "edge1-b", "edge1-b")
+    assert not find.find(conn, settings, query)["notes"]
+    # and so does the device's port, or its address
+    _host(conn, CAM_MAC, "192.0.2.160", "edge1", "edge1")
+    conn.execute("UPDATE devices SET mgmt_ip = '192.0.2.160' WHERE name = 'edge1'")
+    assert not any("hostname links" in n for n in find.find(conn, settings, query)["notes"])
+    conn.execute("UPDATE devices SET mgmt_ip = '192.0.2.3' WHERE name = 'edge1'")
+    _port(conn, "edge1", CAM_MAC)
+    assert not any("hostname links" in n for n in find.find(conn, settings, query)["notes"])
+
+
 def test_a_dhcp_name_that_two_hosts_report_joins_neither(model):
     conn, settings = model
     other = "02:d3:00:00:0d:13"
@@ -705,7 +754,7 @@ def test_a_name_that_ipam_lent_says_so(model):
     assert _macs(r) == {CAM_MAC, NAS_MAC} and NAS_MAC in _basis(r)[0]
 
 
-@pytest.mark.parametrize("other", ["device", "source", "dhcp", "ipam"])
+@pytest.mark.parametrize("other", ["device", "source", "dhcp", "ipam", "record"])
 def test_a_lent_name_that_another_host_has_says_so(model, other):
     # IPAM's outdated name for the camera, or the NAS's second port: the
     # two look the same, so the cable stays and a note warns
@@ -717,11 +766,11 @@ def test_a_lent_name_that_another_host_has_says_so(model, other):
     if other == "ipam":
         _lend(conn, NAS_MAC, "nas1")
         conn.execute("UPDATE address_sightings SET hostname = NULL WHERE mac = ?", (NAS_MAC,))
-    if other == "device":
+    if other in ("device", "record"):
         conn.execute("DELETE FROM endpoints WHERE mac = ?", (NAS_MAC,))
         conn.execute("DELETE FROM address_sightings WHERE mac = ?", (NAS_MAC,))
     _host(conn, CAM_MAC, "192.0.2.160")
-    _ipam(conn, "192.0.2.160", "nas1")
+    _ipam(conn, "192.0.2.160", "nas1", NAS_MAC if other == "record" else None)
     _lend(conn, CAM_MAC, "nas1")
     warning = f"Only IPAM links {CAM_MAC} to the name nas1, and a device or another"
     for q in (CAM_MAC, "192.0.2.160"):
@@ -731,11 +780,26 @@ def test_a_lent_name_that_another_host_has_says_so(model, other):
     # a search for the name says which MAC is IPAM's word
     r = find.find(conn, settings, "nas1")
     assert CAM_MAC in _macs(r) and f"{CAM_MAC} (192.0.2.160)" in _basis(r)[0]
-    assert len(r["notes"]) == 1 and (NAS_MAC in r["notes"][0]) == (other == "ipam")
+    assert len(r["notes"]) == 1 and (
+        NAS_MAC in r["notes"][0]) == (other in ("ipam", "record"))
     # the device's own port needs no warning
     if other == "device":
         _port(conn, "nas1", CAM_MAC)
         assert not find.find(conn, settings, "192.0.2.160")["notes"]
+
+
+@pytest.mark.parametrize("device", [True, False])
+def test_a_lent_name_that_a_lease_confirms_isnt_only_ipams(model, device):
+    conn, settings = model
+    if not device:
+        conn.execute("DELETE FROM devices WHERE name = 'nas1'")
+    _host(conn, CAM_MAC, "192.0.2.160", None, "nas1")
+    _ipam(conn, "192.0.2.160", "nas1")
+    _lend(conn, CAM_MAC, "nas1")
+    for q in (CAM_MAC, "192.0.2.160"):
+        notes = find.find(conn, settings, q)["notes"]
+        assert not any("IPAM links" in n for n in notes), q
+        assert any("Only the hostname links" in n for n in notes) == device, q
 
 
 def test_a_name_lent_by_mac_is_found_beside_the_host_that_reports_it(model):

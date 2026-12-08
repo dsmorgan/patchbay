@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from . import db
 from .device_view import as_shown
 from .normalize import (ENDPOINT_TTL, Aliases, canon_mac, canonical_name,
-                        moved_placements, residue_ports)
+                        moved_placements, real_mac, residue_ports)
 
 # Each list in a result stops at this many entries; `truncated` says so.
 FIND_LIMIT = 50
@@ -85,13 +85,6 @@ def iso_utc(ts: float | None) -> str | None:
     if ts is None:
         return None
     return datetime.fromtimestamp(ts, timezone.utc).isoformat(timespec="seconds")
-
-
-def _real_mac(stored: str | None) -> str | None:
-    """A MAC in canonical hex; None for a placeholder or anything else that
-    names no one adapter."""
-    m = canon_mac(stored or "")
-    return m if len(m) == 12 and m not in ("0" * 12, "f" * 12) else None
 
 
 def _colons(m: str) -> str:
@@ -203,6 +196,13 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
         "SELECT ip, hostname, mac, subnet_cidr, state, description "
         "FROM ipam_addresses ORDER BY ip").fetchall()
     ports = {(r["dev"], canon_mac(r["mac"])) for r in interfaces if r["mac"]}
+    # a device's own MACs: its ports', and those that hold its addresses,
+    # such as a bond's, which no source lists as a port's
+    holder = {r["at"]: canon_mac(r["mac"]) for r in every if r["at"]}
+    own = ports | {(dev, holder[ip]) for dev, ip in (
+        *((name, _bare_ip(d["mgmt_ip"])) for name, d in devices.items()),
+        *((r["dev"], _bare_ip(ip)) for r in interfaces for ip in (r["ip"], r["ip6"]) if ip),
+    ) if ip in holder}
     called: dict[str, set[str]] = {}        # host -> the MACs that sources call so
     shown: dict[str, set[str]] = {}         # host -> the MACs the maps draw as it
     for r in every:
@@ -211,7 +211,7 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
         for hn in map(host_of, r["names"]):
             # a cloned VM can have a device's DHCP hostname: that alone
             # doesn't make its MAC the device's
-            if hn == drawn or hn not in devices or (hn, m) in ports:
+            if hn == drawn or hn not in devices or (hn, m) in own:
                 called.setdefault(hn, set()).add(m)
     if kind == "name":
         # a hostname or a DHCP hostname, whichever the pages show
@@ -226,13 +226,12 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
     # records tie it; and the addresses where IPAM's name is another host's
     linked: dict[str, set[str]] = {m: set() for m in lent}
     disputed: dict[str, str] = {}
+    documented: dict[str, set[str]] = {}    # host -> the MACs IPAM records for it
+    for r in book:
+        if r["hostname"] and (m := real_mac(r["mac"])):
+            documented.setdefault(host_of(r["hostname"]), set()).add(m)
     unobserved = not (found or dev_hits)
     if kind == "name" or unobserved:
-        documented: dict[str, set[str]] = {}    # host -> the MACs IPAM records for it
-        for r in book:
-            if r["hostname"] and (m := _real_mac(r["mac"])):
-                documented.setdefault(host_of(r["hostname"]), set()).add(m)
-        holder = {r["at"]: canon_mac(r["mac"]) for r in every if r["at"]}
         seen = lent
         if unobserved:
             seen = {canon_mac(r["mac"]) for r in every} | {m for _, m in ports}
@@ -255,7 +254,7 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
                     disputed[ip] = m
             # the MAC in the record: no router resolves an address on an
             # isolated VLAN, but a switch learns the MAC there (#257)
-            m = _real_mac(r["mac"])
+            m = real_mac(r["mac"])
             if m in seen:
                 linked.setdefault(m, set()).add(ip)
         if unobserved:
@@ -337,7 +336,8 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
                         "mac": r["mac"], "vlan": r["vlan"] or None,
                         "source": r["source"],
                         # the subject's own cable is its port, not transit
-                        "toward": (None if far in names else far),
+                        "toward": (None if far in names
+                                   or (far, canon_mac(r["mac"])) in own else far),
                         "residue": residue.get((r["device"], r["interface"]))})
     # the switch a MAC is placed on now learns it only on other ports: the
     # placement is outdated even when another source (ARP, DHCP) keeps its
@@ -371,7 +371,7 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
     unseen = not (dev_hits or ep_rows or fdb)
     named = {m for _, m in ports} | {canon_mac(r["mac"]) for r in every if r["drawn"]}
     documented_as = [r["hostname"] for r in ipam_rows if r["hostname"] and (
-        unseen or (_real_mac(r["mac"]) in macs - named
+        unseen or (real_mac(r["mac"]) in macs - named
                    and (kind != "ip" or _same_ip(r["ip"], q))))]
     hosts = {host_of(n) for n in documented_as}
     ipam_labels = {n.lower() for n in (*hosts, *documented_as)}
@@ -396,15 +396,28 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
                   "gives the MAC address, so the record may be outdated."
                   for r in ipam_rows if r["hostname"] and _same_ip(r["ip"], q)
                   and known and host_of(r["hostname"]) not in known]
-    for m, hn in sorted({(canon_mac(r["mac"]), host_of(r["drawn"]))
-                         for r in ep_rows if r["lent"]}):
+    namesakes: dict[str, dict[str, set[str]]] = {}      # device -> MACs with its name
+    for m, drawn in sorted({(canon_mac(r["mac"]), r["drawn"]) for r in ep_rows if r["drawn"]}):
+        hn = host_of(drawn)
+        if (hn, m) in own:
+            continue
+        if m in called.get(hn, ()):
+            # a source gives it a device's name: another port of the device,
+            # or a clone. An alias is the operator's word instead.
+            if hn in devices and canonical_name(drawn) == hn:
+                namesakes.setdefault(hn, {})[m] = set()
         # the pages show IPAM's name for it, which can be outdated; or it is
         # a second port of the same host, which looks no different
-        if m not in lent and (hn, m) not in ports and (
-                hn in devices or (called.get(hn, set()) | shown[hn]) - {m}):
+        elif m not in lent and (hn in devices or (
+                called.get(hn, set()) | shown[hn] | documented.get(hn, set())) - {m}):
             basis.append(f"Only IPAM links {_colons(m)} to the name {hn}, and a device or "
                          "another MAC address has that name too. The cables, IPAM records, "
                          f"and map labels of {hn} in this answer can be that other host's.")
+    for hn, named_so in sorted(namesakes.items()):
+        basis.append(f"Only the hostname links {_listed(named_so)} to the device {hn}: it can "
+                     "be another port of the device, or another host with the same name, such "
+                     "as a cloned VM. If it's another host, the cables, IPAM records, and map "
+                     f"labels of {hn} in this answer aren't its own.")
     if not unseen and (drawn := sorted({
             canonical_name(n) for v in out["maps"].values() for n in v
             if n.lower() in ipam_labels})):
