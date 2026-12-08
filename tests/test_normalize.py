@@ -643,6 +643,22 @@ def test_one_rule_resolves_an_alias_with_or_without_its_domain(conn, name, host)
     assert Aliases(conn).host(name) == host
 
 
+@pytest.mark.parametrize("records, short_is_the_alias", [
+    ([("web.b.example.net", None)], False),                  # taken, whatever the MAC
+    ([("web", None)], True),                                 # may be the alias's host
+    ([("web", "02:00:00:00:0a:01")], True),
+    ([("web", "02:00:00:00:0a:01"), ("web.a.example.net", "02:00:00:00:0a:02")], False),
+    ([("web", "02:00:00:00:0a:01"), ("web.a.example.net", None)], True),
+    ([("web", "00:00:00:00:00:00"), ("web.a.example.net", "02:00:00:00:0a:02")], True),
+])
+def test_an_aliases_short_form_takes_no_host_that_ipam_records(conn, records, short_is_the_alias):
+    from patchbay.normalize import Aliases
+    conn.execute("INSERT INTO aliases (alias, canonical) VALUES ('web.a.example.net', 'nas1')")
+    conn.executemany("INSERT INTO ipam_addresses (ip, hostname, mac) VALUES (?, ?, ?)",
+                     [(f"203.0.113.{i}", *r) for i, r in enumerate(records)])
+    assert Aliases(conn).host("web") == ("nas1" if short_is_the_alias else "web")
+
+
 def test_aliases_that_differ_only_in_case(conn):
     from patchbay.normalize import Aliases
     conn.executemany("INSERT INTO aliases (alias, canonical) VALUES (?, ?)",

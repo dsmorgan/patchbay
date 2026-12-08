@@ -651,6 +651,17 @@ def test_a_bridge_takes_no_name_from_an_address_behind_it(model):
         assert _macs(find.find(conn, settings, q)) == {speaker}, q
 
 
+def test_a_name_that_ipam_has_in_another_domain_isnt_the_alias(model):
+    conn, settings = model
+    conn.execute("INSERT INTO aliases (alias, canonical) VALUES ('web.a.example.net', 'nas1')")
+    _ipam(conn, "203.0.113.92", "web")
+    assert [d["name"] for d in find.find(conn, settings, "web")["devices"]] == ["nas1"]
+    _ipam(conn, "203.0.113.91", "web.b.example.net")
+    r = find.find(conn, settings, "web")
+    assert not (r["devices"] or r["links"])
+    assert {i["ip"] for i in r["ipam"]} == {"203.0.113.91", "203.0.113.92"}
+
+
 def test_a_name_from_a_source_isnt_called_ipams_through_two_aliases(model):
     # cam-a is cam-b, and cam-b is cam-c: the source and IPAM mean one host
     conn, settings = model

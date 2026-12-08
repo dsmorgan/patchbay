@@ -589,6 +589,13 @@ def canon_mac(mac: str) -> str:
     return "".join(c for c in (mac or "").lower() if c in "0123456789abcdef")
 
 
+def real_mac(stored: str | None) -> str | None:
+    """A MAC in canonical hex; None for a placeholder or anything else that
+    names no one adapter."""
+    m = canon_mac(stored or "")
+    return m if len(m) == 12 and m not in ("0" * 12, "f" * 12) else None
+
+
 def _monitor_ports(conn: sqlite3.Connection) -> set[tuple[str, str]]:
     """Ports configured as a mirror/SPAN destination."""
     return {(r["device"], r["interface"]) for r in conn.execute(
@@ -1485,23 +1492,22 @@ class Aliases:
                        if short not in own and len(set(entries.values())) == 1}
         if not self._short:
             return
-        # or a host that sources know only by its MAC: one in another domain,
-        # or one with the short name while another MAC has the full one
+        # or a host that sources or IPAM know only by its MAC: one in another
+        # domain, or one with the short name while another MAC has the full one
         full_on: dict[str, set[str]] = {}
         short_on: dict[str, set[str]] = {}
         for name, mac in conn.execute(
                 "SELECT hostname, mac FROM endpoints WHERE hostname IS NOT NULL UNION "
-                "SELECT hostname, mac FROM address_sightings WHERE hostname IS NOT NULL"):
+                "SELECT hostname, mac FROM address_sightings WHERE hostname IS NOT NULL UNION "
+                "SELECT hostname, mac FROM ipam_addresses WHERE hostname IS NOT NULL"):
             written = self._fold(name)
             short = written.partition(".")[0]
             if short not in self._short or canonical_name(name) != short:
                 continue
-            if written == short:
-                short_on.setdefault(short, set()).add(canon_mac(mac))
-            elif written in with_domain[short]:
-                full_on.setdefault(short, set()).add(canon_mac(mac))
-            else:
+            if written != short and written not in with_domain[short]:
                 del self._short[short]
+            elif m := real_mac(mac):        # IPAM can have none, or a placeholder
+                (short_on if written == short else full_on).setdefault(short, set()).add(m)
         for short, macs in full_on.items():
             if short_on.get(short, set()) - macs:
                 self._short.pop(short, None)
