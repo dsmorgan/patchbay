@@ -711,6 +711,15 @@ def test_device_reads_a_name_the_way_find_does(mcp_client, demo_db, query):
     assert r.headers["location"] == "/device/fw1?all=1"
 
 
+@pytest.mark.parametrize("query", ["gw-main", "GW-main.example.net"])
+def test_device_takes_the_short_form_of_an_alias_with_a_domain(mcp_client, demo_db, query):
+    # #257, as find and the maps do
+    _seed(demo_db, ("INSERT INTO aliases (alias, canonical) VALUES (?, ?)",
+                    ("gw-main.example.net", "fw1")))
+    assert _call(mcp_client, "find", {"query": query})["devices"][0]["name"] == "fw1"
+    assert _call(mcp_client, "device", {"name": query})["alias_of"] == "fw1"
+
+
 @pytest.mark.parametrize("status, age_h", [("down", 72), ("up", 3)])
 def test_device_gives_no_current_rate_for_a_down_or_stale_device(
         mcp_client, demo_db, status, age_h):

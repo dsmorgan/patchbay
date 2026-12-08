@@ -36,7 +36,7 @@ from .attention import (CATEGORIES, DEVICE_STALE_S, EVENT_WINDOW_S, PORT_DOWN_ST
                         source_ages, speed_tier)
 from .config import (POLL_INTERVAL_DEFAULT, UNREADABLE, environment, load_settings,
                      stored_settings)
-from .normalize import canonical_name, resolve_declarations, unmanaged_feeds
+from .normalize import Aliases, resolve_declarations, unmanaged_feeds
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
 
@@ -1266,7 +1266,7 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
     # hostnames (e.g. nas1ten24 -> nas1) into one box, and every distinct
     # switch port it's seen on becomes its own edge (multi-homed NAS etc.)
     switch_names = {d["name"] for d in devs if d["role"] in ("switch",)}
-    alias_map = dict(conn.execute("SELECT alias, canonical FROM aliases").fetchall())
+    aliases = Aliases(conn)
     dev_names = {n["name"] for n in nodes}
     hosts: dict[str, dict] = {}
 
@@ -1317,8 +1317,7 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
         behind_unmanaged = r["device"] in unmanaged_names
         if not (on_switch or behind_unmanaged):
             continue
-        short = canonical_name(r["hostname"])
-        short = alias_map.get(short) or alias_map.get(r["hostname"]) or short
+        short = aliases.host(r["hostname"])
         if short in dev_names:
             continue  # already a first-class device on the map
         port = host_port(short, r["device"], r["interface"] if on_switch else "?")
@@ -1340,7 +1339,7 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
         for dv, di, hv, hi in ((r["a_device"], r["a_interface"], r["b_device"], r["b_interface"]),
                                (r["b_device"], r["b_interface"], r["a_device"], r["a_interface"])):
             if dv in switch_names and hv not in dev_names:
-                short = alias_map.get(hv, hv)
+                short = aliases.target(hv) or hv
                 if short in dev_names:
                     continue
                 port = host_port(short, dv, di)
@@ -1384,8 +1383,8 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
     # both must be nodes on the map for the tie to render
     node_names_final = {n["name"] for n in nodes}
     for comp, owner in settings.related:
-        comp = alias_map.get(comp, comp)
-        owner = alias_map.get(owner, owner)
+        comp = aliases.target(comp) or comp
+        owner = aliases.target(owner) or owner
         if comp in node_names_final and owner in node_names_final:
             raw_edges.append({"a_device": comp, "a_interface": "",
                               "b_device": owner, "b_interface": "",

@@ -860,7 +860,7 @@ import them from [a settings file](#the-settings-file).
 | On **Settings** | Meaning |
 |---|---|
 | Cables | A cable from a port to another device's port. If you don't know the port at the far end, leave it empty. If you delete the entry, the cable leaves the maps with the next poll |
-| Same device, different name | Maps a chassis serial or a full DNS name that some source uses onto the device's own name. The routed view fuses hostnames through these too: if an IPAM or ARP name such as `nas1ten24` is another name for `nas1`, it becomes another leg of nas1 instead of a host of its own. It doesn't merge two devices that your sources both report |
+| Same device, different name | Maps a chassis serial or a full DNS name that some source uses onto the device's own name. The routed view fuses hostnames through these too: if an IPAM or ARP name such as `nas1ten24` is another name for `nas1`, it becomes another leg of nas1 instead of a host of its own. A name you enter with its domain, such as `nas1-st.example.net`, also covers `nas1-st`, unless that is another device's name. It doesn't merge two devices that your sources both report |
 | Unmanaged switches | Ports you know lead to an unmanaged switch, which patchbay shows even when too few MACs are live to infer one. A device that patchbay sees on the port is behind the switch, even if it's the only one. A name labels the switch |
 | Management controllers | A BMC, CIMC, or iDRAC, and the server it manages |
 | Internet connections | Your providers, and the port where each line arrives. See [More than one internet connection](#more-than-one-internet-connection) |

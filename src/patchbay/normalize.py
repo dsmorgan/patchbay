@@ -1461,6 +1461,53 @@ def _retire_removed_seeds(conn: sqlite3.Connection, seeds: dict[str, str],
             conn.execute("DELETE FROM aliases WHERE alias = ?", (r[0],))
 
 
+class Aliases:
+    """The aliases as the maps, `find`, and the device page read a hostname:
+    one rule for an alias entered with its domain or without (#257)."""
+
+    def __init__(self, conn: sqlite3.Connection):
+        self._stored: dict[str, str] = {}
+        self._folded: dict[str, set[str]] = {}
+        self._short: dict[str, set[str]] = {}
+        for alias, canonical in conn.execute("SELECT alias, canonical FROM aliases"):
+            self._stored[alias] = canonical
+            self._folded.setdefault(alias.strip().rstrip(".").lower(), set()).add(canonical)
+            self._short.setdefault(canonical_name(alias), set()).add(canonical)
+        # names that are some host's own
+        self._own = {t.lower() for t in self._stored.values()}
+        self._own.update(r[0].lower() for r in conn.execute("SELECT name FROM devices"))
+
+    @staticmethod
+    def _only(targets: set[str] | None) -> str | None:
+        return next(iter(targets)) if targets and len(targets) == 1 else None
+
+    def as_written(self, name: str | None) -> str | None:
+        """What an alias entered as `name` stands for, whatever the case.
+        None when there is no such alias, or when several that differ only
+        in case disagree."""
+        n = (name or "").strip().rstrip(".")
+        return self._stored.get(n) or self._only(self._folded.get(n.lower()))
+
+    def target(self, name: str | None) -> str | None:
+        """What `name` is an alias for, or None. The alias entered as `name`
+        counts first, then the one for `name` without its domain. A name
+        that has no domain also matches an alias entered with one, unless
+        two such aliases disagree or the short name is a host's own:
+        "web.a.example.net" for "proxy1" doesn't take the device "web". A
+        name in another domain doesn't match it either: that can be another
+        host."""
+        n = canonical_name(name or "")
+        hit = self.as_written(name) or self.as_written(n)
+        if hit or n in self._own or n != (name or "").strip().rstrip(".").lower():
+            return hit
+        return self._only(self._short.get(n))
+
+    def host(self, name: str | None) -> str:
+        """The host that a source's `name` belongs to: the alias's target, or
+        else the canonical name."""
+        return self.target(name) or canonical_name(name or "")
+
+
 def declared_name_resolver(conn: sqlite3.Connection) -> Callable[[str], str]:
     """Resolve a device name an operator typed into a declaration the way
     discovered names resolve (#126): through the aliases table, then by

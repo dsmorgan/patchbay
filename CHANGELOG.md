@@ -21,6 +21,7 @@ put.
 - Netgear: more VLAN settings show as the switch applies them. A trunk that doesn't allow its native VLAN shows no untagged VLAN, because the switch discards untagged frames there. `except`, `remove`, and empty lists of allowed VLANs are read correctly. A port that's excluded from VLAN 1 doesn't show it. A member of a LAG shows the LAG's VLANs instead of its own. (#266)
 - An unmanaged switch has the same status everywhere. While the port that feeds it is down, or that port's switch is down or stale, its status is unknown on its device page, in snapshots, in the MCP `device` and `find` tools, and in `patchbay show devices`, as it already was on **Topology** and in the MCP `links` tool. They showed it as up, and the MCP tools as just seen. This raises no alert, and the counts on **Overview** still leave unmanaged switches out. (#256)
 - The MCP `device` tool no longer says that the port status of a down device is as old as the device's `last_seen`. It can be older, because a source can still report the device while it's down. (#256)
+- A name that you enter with its domain under **Same device, different name**, such as `nas1-st.example.net` for `nas1`, also works without the domain. **Routed**, **Topology**, the device page, and the MCP `find` and `device` tools all read it the same way. **Routed** ignored such a name, and `find nas1-st` didn't find the host. If the short name belongs to another device, or you use it for two devices in different domains, only the full name counts. (#257)
 
 ## [0.31.0] — 2026-12-07
 
