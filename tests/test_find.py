@@ -196,6 +196,16 @@ def test_an_alias_with_a_domain_takes_no_other_host(model):
     r = find.find(conn, settings, "web.a.example.net")
     assert {e["mac"] for e in r["endpoints"]} == {NAS_MAC}
     assert [(d["name"], d["matched"]) for d in r["devices"]] == [("nas1", "alias")]
+    # an alias without a domain can be a device's name, too: both are found
+    conn.execute("INSERT INTO aliases (alias, canonical) VALUES ('edge1', 'nas1')")
+    r = find.find(conn, settings, "edge1")
+    assert {(d["name"], d["matched"]) for d in r["devices"]} == {
+        ("edge1", "name"), ("nas1", "alias")}
+    conn.execute("DELETE FROM aliases WHERE alias = 'edge1'")
+    # a merge's alias is the device's own name with its domain
+    conn.execute("INSERT INTO aliases (alias, canonical) VALUES ('edge1.lan', 'edge1')")
+    r = find.find(conn, settings, "edge1.lan")
+    assert [(d["name"], d["matched"]) for d in r["devices"]] == [("edge1", "name")]
 
 
 def test_an_alias_of_a_host_no_source_observed_draws_nothing(model):
@@ -488,6 +498,23 @@ def _host(conn, mac, ip, shown=None, dhcp=None):
     db.save_sightings(conn, source="opnsense", kind="lease", rows=[(mac, ip, dhcp)])
 
 
+def _port(conn, device, mac, name="lan9"):
+    """Make the MAC one of the device's own, if the device is there."""
+    conn.execute("INSERT INTO interfaces (device_id, name, mac) "
+                 "SELECT id, ?, ? FROM devices WHERE name = ?", (name, mac, device))
+
+
+def _learned(conn, mac, port="e1/0/7"):
+    conn.execute("UPDATE interfaces SET oper_status = 'up' WHERE name = ?", (port,))
+    conn.execute("INSERT INTO fdb (device, interface, mac, vlan, source) "
+                 "VALUES ('edge1', ?, ?, 0, 'librenms')", (port, mac))
+
+
+def _lend(conn, mac, name):
+    conn.execute("UPDATE endpoints SET hostname = ?, hostname_lent = 1 WHERE mac = ?",
+                 (name, mac))
+
+
 def _macs(r):
     return {e["mac"] for e in r["endpoints"]}
 
@@ -527,8 +554,9 @@ def test_an_outdated_ipam_name_joins_no_two_hosts_with_one_address(
     _host(conn, NAS_MAC, "192.0.2.21", nas_shown, "nas1")
     _host(conn, CAM_MAC, "192.0.2.160", "Porch camera", "cam-5e10")
     _ipam(conn, "192.0.2.160", "nas1")
+    _port(conn, "nas1", NAS_MAC)
     r = find.find(conn, settings, "nas1")
-    assert _macs(r) == {NAS_MAC} and not _basis(r)
+    assert _macs(r) == {NAS_MAC} and not r["notes"]
     for q in ("cam-5e10", "Porch camera", CAM_MAC, "192.0.2.160"):
         r = find.find(conn, settings, q)
         assert _macs(r) == {CAM_MAC}, q
@@ -553,8 +581,7 @@ def test_a_name_that_ipam_gives_to_another_mac_is_not_the_holders(model, same_re
     # what was observed: the address, with another MAC
     assert f"192.0.2.160, but {CAM_MAC} holds that address" in held
     # the printer turns up on a switch: the answer is its MAC, not the camera's
-    conn.execute("INSERT INTO fdb (device, interface, mac, source) "
-                 "VALUES ('edge1', 'e1/0/7', ?, 'librenms')", (printer,))
+    _learned(conn, printer)
     r = find.find(conn, settings, "label-printer")
     assert {f["mac"] for f in r["mac_table"]} == {printer} and not r["endpoints"]
     assert printer in _basis(r)[0] and CAM_MAC not in _basis(r)[0]
@@ -571,6 +598,30 @@ def test_an_ipam_name_brings_nothing_to_a_host_with_its_own(model):
     r = find.find(conn, settings, "Porch camera")
     assert not r["links"] and [i["ip"] for i in r["ipam"]] == ["192.0.2.160"]
     assert r["maps"] == {"topology": [], "routed": ["Porch camera"]}
+
+
+@pytest.mark.parametrize("addresses", [1, 2])
+@pytest.mark.parametrize("device", ["edge1", "nas1"])
+def test_a_cloned_dhcp_name_makes_no_host_a_device(model, addresses, device):
+    # the VM was cloned from the device, and the device isn't in ARP
+    from patchbay import db
+    conn, settings = model
+    conn.execute("DELETE FROM endpoints WHERE hostname = 'nas1'")
+    conn.execute("DELETE FROM address_sightings WHERE ip = '192.0.2.21'")
+    ips = ["192.0.2.160", "192.0.2.161"][:addresses]
+    _host(conn, CAM_MAC, ips[0], "Test VM")
+    db.save_sightings(conn, source="opnsense", kind="lease",
+                      rows=[(CAM_MAC, ip, device) for ip in ips])
+    for q in ("Test VM", CAM_MAC, *ips):
+        r = find.find(conn, settings, q)
+        assert _macs(r) == {CAM_MAC}, q
+        assert not (r["devices"] or r["links"] or r["ipam"]), q
+        assert r["maps"] == {"topology": [], "routed": ["Test VM"]}, q
+    r = find.find(conn, settings, device)
+    assert [d["name"] for d in r["devices"]] == [device] and not r["endpoints"]
+    # the device's own port is the device
+    _port(conn, device, CAM_MAC)
+    assert _macs(find.find(conn, settings, device)) == {CAM_MAC}
 
 
 def test_a_dhcp_name_that_two_hosts_report_joins_neither(model):
@@ -600,6 +651,17 @@ def test_a_bridge_takes_no_name_from_an_address_behind_it(model):
         assert _macs(find.find(conn, settings, q)) == {speaker}, q
 
 
+def test_a_name_from_a_source_isnt_called_ipams_through_two_aliases(model):
+    # cam-a is cam-b, and cam-b is cam-c: the source and IPAM mean one host
+    conn, settings = model
+    conn.executemany("INSERT INTO aliases (alias, canonical) VALUES (?, ?)",
+                     [("cam-a", "cam-b"), ("cam-b", "cam-c")])
+    _host(conn, CAM_MAC, "192.0.2.160", "cam-a")
+    _ipam(conn, "192.0.2.160", "cam-b")
+    r = find.find(conn, settings, "cam-b")
+    assert _macs(r) == {CAM_MAC} and not r["notes"]
+
+
 def test_a_name_that_ipam_lent_says_so(model):
     # no source names the camera, so the pages show IPAM's name (#215)
     conn, settings = model
@@ -608,12 +670,96 @@ def test_a_name_that_ipam_lent_says_so(model):
     _ipam(conn, "192.0.2.160", "cam1")
     r = find.find(conn, settings, "cam1")
     assert _macs(r) == {CAM_MAC} and r["maps"]["routed"] == ["cam1"]
-    assert f"{CAM_MAC} (192.0.2.160)" in _basis(r)[0]
+    assert r["notes"] == [f"The link between this name and {CAM_MAC} (192.0.2.160) "
+                          "comes from IPAM, which can be outdated."]
+    # nothing else has the name
+    assert not find.find(conn, settings, CAM_MAC)["notes"]
+    # a second address doesn't make it a source's name
+    from patchbay import db
+    db.save_sightings(conn, source="opnsense", kind="arp",
+                      rows=[(CAM_MAC, "192.0.2.160", None), (CAM_MAC, "192.0.2.161", None)])
+    r = find.find(conn, settings, "cam1")
+    assert len(r["endpoints"]) == 2 and _basis(r)
     # it doesn't keep the name from a host that another record gives it to
     _host(conn, NAS_MAC, "192.0.2.21", "Closet NAS")
     _ipam(conn, "192.0.2.21", "cam1")
     r = find.find(conn, settings, "cam1")
     assert _macs(r) == {CAM_MAC, NAS_MAC} and NAS_MAC in _basis(r)[0]
+
+
+@pytest.mark.parametrize("other", ["device", "source", "dhcp", "ipam"])
+def test_a_lent_name_that_another_host_has_says_so(model, other):
+    # IPAM's outdated name for the camera, or the NAS's second port: the
+    # two look the same, so the cable stays and a note warns
+    conn, settings = model
+    if other != "device":
+        conn.execute("DELETE FROM devices WHERE name = 'nas1'")
+    if other == "dhcp":
+        _host(conn, NAS_MAC, "192.0.2.21", "Closet NAS", "nas1")
+    if other == "ipam":
+        _lend(conn, NAS_MAC, "nas1")
+        conn.execute("UPDATE address_sightings SET hostname = NULL WHERE mac = ?", (NAS_MAC,))
+    if other == "device":
+        conn.execute("DELETE FROM endpoints WHERE mac = ?", (NAS_MAC,))
+        conn.execute("DELETE FROM address_sightings WHERE mac = ?", (NAS_MAC,))
+    _host(conn, CAM_MAC, "192.0.2.160")
+    _ipam(conn, "192.0.2.160", "nas1")
+    _lend(conn, CAM_MAC, "nas1")
+    warning = f"Only IPAM links {CAM_MAC} to the name nas1, and a device or another"
+    for q in (CAM_MAC, "192.0.2.160"):
+        r = find.find(conn, settings, q)
+        assert r["links"] and _macs(r) == {CAM_MAC}, q
+        assert [n.startswith(warning) for n in r["notes"]] == [True], q
+    # a search for the name says which MAC is IPAM's word
+    r = find.find(conn, settings, "nas1")
+    assert CAM_MAC in _macs(r) and f"{CAM_MAC} (192.0.2.160)" in _basis(r)[0]
+    assert len(r["notes"]) == 1 and (NAS_MAC in r["notes"][0]) == (other == "ipam")
+    # the device's own port needs no warning
+    if other == "device":
+        _port(conn, "nas1", CAM_MAC)
+        assert not find.find(conn, settings, "192.0.2.160")["notes"]
+
+
+def test_a_name_lent_by_mac_is_found_beside_the_host_that_reports_it(model):
+    # the NAS's second port, at an address that IPAM doesn't have
+    conn, settings = model
+    _host(conn, CAM_MAC, "192.0.2.160")
+    _ipam(conn, "203.0.113.21", "nas1", CAM_MAC)
+    _lend(conn, CAM_MAC, "nas1")
+    r = find.find(conn, settings, "nas1")
+    assert _macs(r) == {NAS_MAC, CAM_MAC}
+    assert f"{CAM_MAC} (203.0.113.21)" in _basis(r)[0] and NAS_MAC not in _basis(r)[0]
+
+
+def test_a_lent_name_whose_address_another_mac_holds(model):
+    # the page shows the camera as cam1, so the name finds it, too
+    conn, settings = model
+    _host(conn, NAS_MAC, "192.0.2.160", "Closet NAS")
+    conn.execute("INSERT INTO endpoints (mac, ip, hostname, hostname_lent, source, last_seen) "
+                 "VALUES (?, '192.0.2.160', 'cam1', 1, 'opnsense', 1)", (CAM_MAC,))
+    _ipam(conn, "192.0.2.160", "cam1")
+    r = find.find(conn, settings, "cam1")
+    assert _macs(r) == {CAM_MAC, NAS_MAC}
+    assert f"{NAS_MAC} (192.0.2.160), {CAM_MAC} comes from IPAM" in _basis(r)[0]
+
+
+def test_a_note_names_five_macs_and_counts_the_rest(model):
+    conn, settings = model
+    for i in range(7):
+        _host(conn, f"02:d3:00:00:0e:{i:02x}", f"192.0.2.{170 + i}", f"Shown {i}")
+        _ipam(conn, f"192.0.2.{170 + i}", "pool")
+    r = find.find(conn, settings, "pool")
+    assert len(_macs(r)) == 7 and _basis(r)[0].count("02:d3:") == 5
+    assert "02:d3:00:00:0e:04 (192.0.2.174), and 2 more comes" in _basis(r)[0]
+    # no more than five notes about MACs that the answer leaves out
+    _learned(conn, STORAGE_MAC)
+    _ipam(conn, "203.0.113.22", "pool", STORAGE_MAC)
+    r = find.find(conn, settings, "pool")
+    assert not _macs(r) and sum("out, because" in n for n in r["notes"]) == 5
+    # nor more than five addresses for one MAC
+    for i in range(7):
+        _ipam(conn, f"203.0.113.{31 + i}", "vault", STORAGE_MAC)
+    assert _basis(find.find(conn, settings, "vault"))[0].count("203.0.113.") == 5
 
 
 STORAGE_MAC = "02:d3:00:00:0d:21"      # on an isolated VLAN, which has no ARP
@@ -622,8 +768,7 @@ STORAGE_MAC = "02:d3:00:00:0d:21"      # on an isolated VLAN, which has no ARP
 @pytest.fixture()
 def storage(model):
     conn, settings = model
-    conn.execute("INSERT INTO fdb (device, interface, mac, vlan, source) "
-                 "VALUES ('edge1', 'e1/0/7', ?, 0, 'librenms')", (STORAGE_MAC,))
+    _learned(conn, STORAGE_MAC)
     _ipam(conn, "203.0.113.21", "vault.example.net", STORAGE_MAC.upper().replace(":", "-"))
     return conn, settings
 
@@ -637,6 +782,7 @@ def test_what_only_ipam_records_leads_to_the_mac_in_its_record(storage, query):
     assert not any("Only IPAM records" in n or "no source gives it" in n for n in r["notes"])
     (basis,) = _basis(r)
     assert "comes from IPAM" in basis and STORAGE_MAC in basis
+    assert not any("isn't one that a source gives" in n for n in r["notes"])
     if query == "203.0.113.21":
         assert "No source has observed the address itself" in basis
 
@@ -649,15 +795,20 @@ def test_the_mac_in_an_ipam_record_brings_its_endpoint_or_device(storage):
                        hostname="vault")
     r = find.find(conn, settings, "203.0.113.21")
     assert [(e["mac"], e["ip"]) for e in r["endpoints"]] == [(STORAGE_MAC, "192.0.2.170")]
-    assert len(_basis(r)) == 1 and not any("another host's" in n for n in r["notes"])
+    assert len(_basis(r)) == 1 and not any("isn't one" in n for n in r["notes"])
+    # also when no switch reports the MAC
+    conn.execute("DELETE FROM fdb WHERE mac = ?", (STORAGE_MAC,))
+    assert _macs(find.find(conn, settings, "203.0.113.21")) == {STORAGE_MAC}
     # or a device's own port
     conn.execute("DELETE FROM endpoints WHERE mac = ?", (STORAGE_MAC,))
-    conn.execute("INSERT INTO interfaces (device_id, name, mac) "
-                 "SELECT id, 'lan9', ? FROM devices WHERE name = 'nas1'", (STORAGE_MAC,))
+    _port(conn, "nas1", STORAGE_MAC)
     r = find.find(conn, settings, "203.0.113.21")
     assert [(d["name"], d["interface"], d["matched"]) for d in r["devices"]] == [
         ("nas1", "lan9", "interface MAC, from IPAM")]
-    assert len(_basis(r)) == 1
+    assert len(_basis(r)) == 1 and any("vault.example.net, isn't one" in n for n in r["notes"])
+    _ipam(conn, "203.0.113.21", "nas1", STORAGE_MAC)
+    r = find.find(conn, settings, "203.0.113.21")
+    assert _basis(r) and not any("isn't one" in n for n in r["notes"])
 
 
 def test_an_unnamed_mac_is_the_host_that_ipam_names(storage):
@@ -667,8 +818,103 @@ def test_an_unnamed_mac_is_the_host_that_ipam_names(storage):
     for q in ("203.0.113.21", STORAGE_MAC):
         r = find.find(conn, settings, q)
         assert r["maps"] == {"topology": ["nas1"], "routed": ["nas1"]}, q
-        assert any("The maps draw nas1, the host that IPAM names for it" in n
+        assert any("The maps draw nas1: only IPAM gives the MAC address that name" in n
                    for n in r["notes"]), q
+    # an outdated second record isn't about the address
+    _host(conn, CAM_MAC, "192.0.2.160", "cam1", "cam1")
+    _ipam(conn, "203.0.113.9", "cam1", STORAGE_MAC)
+    r = find.find(conn, settings, "203.0.113.21")
+    assert r["maps"] == {"topology": ["nas1"], "routed": ["nas1"]}
+    assert not any("cam1" in n for n in r["notes"])
+
+
+def test_a_mac_that_a_device_owns_isnt_called_nameless(model):
+    conn, settings = model
+    _learned(conn, STORAGE_MAC)
+    nameless = "A switch learned the MAC, but no source gives it a hostname"
+    r = find.find(conn, settings, STORAGE_MAC)
+    assert any(n.startswith(nameless) for n in r["notes"])
+    # a guest that neither map draws
+    conn.execute("INSERT INTO devices (name, role, parent, source) "
+                 "VALUES ('vm7', 'vm', 'hyp1', 'vsphere')")
+    _port(conn, "vm7", STORAGE_MAC)
+    r = find.find(conn, settings, STORAGE_MAC)
+    assert r["devices"] and r["maps"] == {"topology": [], "routed": []}
+    assert not any(n.startswith(nameless) for n in r["notes"])
+
+
+def test_a_port_of_a_device_isnt_drawn_under_ipams_name(storage):
+    conn, settings = storage
+    _port(conn, "edge1", STORAGE_MAC)
+    _host(conn, CAM_MAC, "192.0.2.160", "vault")
+    r = find.find(conn, settings, STORAGE_MAC)
+    assert [d["name"] for d in r["devices"]] == ["edge1"]
+    assert r["maps"] == {"topology": ["edge1"], "routed": ["edge1"]}
+
+
+def test_the_maps_labels_in_a_sources_or_ipams_spelling(storage):
+    # Routed labels a host with a private MAC as it is spelled
+    conn, settings = storage
+    conn.execute("UPDATE fdb SET vlan = 1 WHERE mac = ?", (STORAGE_MAC,))
+    conn.execute("UPDATE ipam_addresses SET mac = ? WHERE ip = '203.0.113.21'", (STORAGE_MAC,))
+    for q in ("vault", STORAGE_MAC):
+        r = find.find(conn, settings, q)
+        assert r["maps"]["routed"] == ["vault.example.net"], q
+        # a search for the name needs no second note about it
+        assert any("The maps draw" in n for n in r["notes"]) == (q != "vault"), q
+    _host(conn, CAM_MAC, "192.0.2.160", "Vault.lan")
+    for q in ("vault", CAM_MAC):
+        r = find.find(conn, settings, q)
+        assert _macs(r) == {CAM_MAC}, q
+        assert r["maps"]["routed"] == ["Vault.lan", "vault.example.net"], q
+
+
+@pytest.mark.parametrize("query", ["nas1", "192.0.2.21"])
+def test_an_observed_device_ignores_the_mac_in_its_ipam_record(storage, query):
+    conn, settings = storage
+    conn.execute("DELETE FROM endpoints WHERE mac = ?", (NAS_MAC,))
+    conn.execute("DELETE FROM address_sightings WHERE mac = ?", (NAS_MAC,))
+    _ipam(conn, "192.0.2.21", "nas1", STORAGE_MAC)
+    r = find.find(conn, settings, query)
+    assert [d["name"] for d in r["devices"]] == ["nas1"]
+    assert not _basis(r) and not r["endpoints"]
+
+
+def test_ipams_name_for_a_device_isnt_the_holders(model):
+    # no MAC of the NAS is known, and the camera took its other address
+    conn, settings = model
+    conn.execute("DELETE FROM endpoints WHERE mac = ?", (NAS_MAC,))
+    conn.execute("DELETE FROM address_sightings WHERE mac = ?", (NAS_MAC,))
+    _host(conn, CAM_MAC, "192.0.2.160", "Porch camera")
+    _ipam(conn, "192.0.2.160", "nas1")
+    r = find.find(conn, settings, "nas1")
+    assert [d["name"] for d in r["devices"]] == ["nas1"]
+    assert not (r["endpoints"] or r["notes"])
+
+
+def test_two_macs_that_ipam_records_for_a_name_are_both_found(storage):
+    # one holds its address; a switch learns the other on an isolated VLAN
+    conn, settings = storage
+    _host(conn, CAM_MAC, "192.0.2.160", "Closet box")
+    _ipam(conn, "192.0.2.160", "vault", CAM_MAC)
+    r = find.find(conn, settings, "vault")
+    assert _macs(r) == {CAM_MAC} and {f["mac"] for f in r["mac_table"]} == {STORAGE_MAC}
+    assert (f"{CAM_MAC} (192.0.2.160), {STORAGE_MAC} (203.0.113.21) comes from IPAM"
+            in _basis(r)[0])
+
+
+def test_no_note_leaves_out_a_mac_that_the_answer_has(storage):
+    # both MACs are ports of one device: the record's, and the holder's
+    conn, settings = storage
+    _host(conn, CAM_MAC, "203.0.113.21", "Closet box")
+    r = find.find(conn, settings, "vault")
+    assert any(f"leaves {CAM_MAC} out" in n for n in r["notes"])
+    _port(conn, "nas1", STORAGE_MAC)
+    _port(conn, "nas1", CAM_MAC, "lan8")
+    _learned(conn, CAM_MAC, "e1/0/6")
+    r = find.find(conn, settings, "vault")
+    assert {f["mac"] for f in r["mac_table"]} == {STORAGE_MAC, CAM_MAC}
+    assert not any("out, because" in n for n in r["notes"])
 
 
 def test_an_ipam_record_with_the_mac_of_one_host_and_the_name_of_another(storage):
@@ -678,8 +924,17 @@ def test_an_ipam_record_with_the_mac_of_one_host_and_the_name_of_another(storage
     r = find.find(conn, settings, "203.0.113.21")
     assert _macs(r) == {STORAGE_MAC} and not (r["devices"] or r["links"])
     assert r["maps"] == {"topology": [], "routed": ["vault"]}
-    assert any("IPAM's name for the address, nas1, is another host's" in n
-               for n in r["notes"])
+    doubt = "IPAM's name for the address, nas1, isn't one that a source gives"
+    assert any(n.startswith(doubt) for n in r["notes"])
+    # the MAC's other records aren't about the address
+    _ipam(conn, "203.0.113.9", "cam1", STORAGE_MAC)
+    r = find.find(conn, settings, "203.0.113.21")
+    assert not any("cam1" in n for n in r["notes"])
+    # its DHCP hostname is one
+    conn.execute("DELETE FROM devices WHERE name = 'nas1'")
+    _host(conn, STORAGE_MAC, "192.0.2.170", "vault", "nas1")
+    r = find.find(conn, settings, "203.0.113.21")
+    assert _basis(r) and not any(n.startswith(doubt) for n in r["notes"])
 
 
 def test_an_observed_address_ignores_the_mac_in_its_ipam_record(storage):
@@ -688,6 +943,17 @@ def test_an_observed_address_ignores_the_mac_in_its_ipam_record(storage):
     _host(conn, CAM_MAC, "203.0.113.21", "Porch camera")
     r = find.find(conn, settings, "203.0.113.21")
     assert _macs(r) == {CAM_MAC} and not r["mac_table"] and not _basis(r)
+
+
+def test_a_devices_address_brings_no_other_address_of_the_port(storage):
+    # the address is on a port whose MAC is also an endpoint elsewhere
+    conn, settings = storage
+    _host(conn, STORAGE_MAC, "192.0.2.170", "vault")
+    _port(conn, "nas1", STORAGE_MAC)
+    conn.execute("UPDATE interfaces SET ip = '203.0.113.21/24' WHERE name = 'lan9'")
+    r = find.find(conn, settings, "203.0.113.21")
+    assert [d["matched"] for d in r["devices"]] == ["interface address"]
+    assert not (r["endpoints"] or _basis(r))
 
 
 @pytest.mark.parametrize("mac", [None, "", "00:00:00:00:00:00", "ff:ff:ff:ff:ff:ff",
