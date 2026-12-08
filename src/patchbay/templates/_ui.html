@@ -24,7 +24,7 @@
       <span style="color: var(--r-firewall)" title="{{ pr[1] }}">· mirrored</span>{% endif %}</td>
 {%- endmacro %}
 {% macro guest_cells(v) -%}
-<td><span class="dot {{ v.status }}"></span>{{ v.name }}</td>
+<td><span class="dot {{ v.status }}"></span><a href="/device/{{ v.name | urlencode }}">{{ v.name }}</a></td>
     <td class="mono">{{ v.mgmt_ip or '-' }}</td>
     <td class="muted">{{ v.os or '-' }}</td>
     <td>{{ v.status }}</td>
