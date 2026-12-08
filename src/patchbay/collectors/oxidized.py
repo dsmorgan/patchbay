@@ -121,6 +121,29 @@ def _netgear_monitor(text: str) -> list[tuple[str, str, str]]:
     return roles
 
 
+def _netgear_ports(line: str) -> list[str]:
+    """The ports that a line of an M4300 config opens a block for: one, a LAG,
+    or a range on one unit (`interface 1/0/1-1/0/4`)."""
+    m = re.fullmatch(r"interface (?:(lag \d+)|(\d+/\d+/)(\d+)(?:-(\d+/\d+/)(\d+))?)", line)
+    if not m:
+        return []
+    lag, unit, first, last_unit, last = m.groups()
+    if lag:
+        return [lag]
+    if last_unit not in (None, unit) or int(last or first) - int(first) > 999:
+        return []
+    return [f"{unit}{n}" for n in range(int(first), int(last or first) + 1)]
+
+
+def _netgear_auto_trunk(text: str) -> bool:
+    """Whether Auto-Trunk is on: a port in general mode, with default settings,
+    can then become a trunk for every VLAN, which the config doesn't show. It's
+    off by default on the M4300, and on by default on the M4250 and M4350."""
+    if m := re.search(r"^\s*(no )?switchport mode auto\s*$", text, re.M):
+        return not m.group(1)
+    return bool(re.search(r"^!.*\bM4[23]50\b", text, re.M))
+
+
 class _NetgearPort:
     """The VLAN settings in one interface block of an M4300, for every mode.
     What each line means is from Netgear's M4300 CLI manual."""
@@ -132,11 +155,25 @@ class _NetgearPort:
         self.member: set[int] = set()           # general: `include`
         self.out: set[int] = set()              # general: `exclude`, or `auto` (GVRP only)
         self.tagging: set[int] = set()          # general
+        self.private: dict[str, set[int]] = {}  # private VLAN mode -> its VLANs
+        self.plain = True       # False: not certain to be in VLAN 1 by default
         self.lag: str | None = None
 
     def read(self, s: str) -> None:
         if m := re.fullmatch(r"switchport mode (access|trunk|general)", s):
             self.mode = m.group(1)
+        elif m := re.fullmatch(r"switchport mode private-vlan (host|promiscuous)", s):
+            self.mode = m.group(1)
+        elif s == "routing" or s.startswith("switchport mode "):
+            self.plain = False      # a routed port, or a mode not read here
+        elif m := re.fullmatch(r"switchport private-vlan host-association (\d+) (\d+)", s):
+            self.private["host"] = {int(m.group(1)), int(m.group(2))}
+        elif m := re.fullmatch(r"switchport private-vlan mapping (\d+)(?: (add|remove))?(?: (.+))?", s):
+            vids = self.private.setdefault("promiscuous", set())
+            if m.group(2) == "remove":
+                vids -= _vids(m.group(3) or "")
+            else:
+                vids |= {int(m.group(1))} | _vids(m.group(3) or "")
         elif m := re.fullmatch(r"addport (lag \d+|[\d/]+)", s):
             self.lag = m.group(1)
         elif m := re.fullmatch(r"vlan participation (include|exclude|auto) (.+)", s):
@@ -164,6 +201,9 @@ class _NetgearPort:
     def vlans(self, existing: set[int], configured: bool = False) -> list[tuple[int, bool]]:
         """(VLAN, tagged) for the mode that's on. `existing` is the VLAN database.
         `configured` shows the default VLAN even if no line here sets a VLAN."""
+        if self.mode in ("host", "promiscuous"):
+            vids = self.private.get(self.mode, set())
+            return [(v, False) for v in (vids & existing if existing else vids)]
         member, tagged = set(), set()
         if self.mode == "general":
             member, tagged = self.member, self.tagging - self.out
@@ -175,10 +215,11 @@ class _NetgearPort:
             tagged = set()      # all but a few, and nothing says which exist
         untagged = self.pvid.get(self.mode)
         if untagged is None and 1 in existing and (
-                configured or self.mode == "access" or member or tagged):
-            # M4300 keeps untagged VLAN 1 by default; being a default it
-            # never appears in running-config, so imply it on any port
-            # that has VLAN config but no explicit pvid/access/native
+                configured or self.plain or self.mode == "access" or member or tagged):
+            # untagged VLAN 1 is the default in every mode, and the config
+            # doesn't print defaults (#278). Don't guess it, though: a port
+            # with rows passes only those VLANs on the map, one without any
+            # passes them all
             untagged = 1
         # the switch discards untagged frames on a trunk that doesn't allow its
         # native VLAN, and a general port is never in a VLAN it's excluded from
@@ -208,7 +249,8 @@ def parse_netgear(text: str) -> tuple[dict[int, str], list[tuple[str, int, bool]
     A port keeps the settings of all three modes (access, trunk, and general,
     the default, which the `vlan` lines configure), and the config prints them
     whichever mode is on. Only those of the port's mode count (#259), and a
-    member of a LAG has the LAG's VLANs, not its own (#266).
+    member of a LAG has the LAG's VLANs, not its own (#266). A private VLAN port
+    is untagged in its primary and secondary VLANs.
     """
     names: dict[int, str] = {}
     existing: set[int] = set()
@@ -222,18 +264,21 @@ def parse_netgear(text: str) -> tuple[dict[int, str], list[tuple[str, int, bool]
         names.setdefault(v, "")
 
     ports: dict[str, _NetgearPort] = {}     # and LAGs, as "lag 1"
-    port = None
+    block: list[_NetgearPort] = []
     for line in text.splitlines():
         s = line.strip()
         # M4300 blocks aren't indented; they close with `exit`
         if s == "exit" or s.startswith("interface "):
-            m = re.fullmatch(r"interface (\d+/\d+/\d+|lag \d+)", s)
-            port = ports.setdefault(m.group(1), _NetgearPort()) if m else None
-        elif port:
+            block = [ports.setdefault(p, _NetgearPort()) for p in _netgear_ports(s)]
+        for port in block:
             port.read(s)
 
+    stacking = set(re.findall(r"^\s*stack-port (\S+) stack\s*$", text, re.M))
+    auto_trunk = _netgear_auto_trunk(text)
     rows: list[tuple[str, int, bool]] = []
     for name, port in ports.items():
+        if auto_trunk or name in stacking:
+            port.plain = False
         if name.startswith("lag "):
             continue        # its VLANs show on its members
         if port.lag:

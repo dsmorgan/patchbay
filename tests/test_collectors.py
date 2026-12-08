@@ -173,8 +173,24 @@ def _netgear_port(*lines):
     (["vlan pvid 24", "vlan participation include 13,24", "vlan tagging 13",
       "switchport access vlan 99", "switchport trunk native vlan 99"],
      [(13, True), (24, False)]),
-    (["switchport access vlan 99"], []),
-    (["description 'spare'"], []),
+    # its untagged VLAN is 1 unless a line says otherwise (#278)
+    (["switchport access vlan 99"], [(1, False)]),
+    (["switchport access vlan 99", "switchport trunk native vlan 99"], [(1, False)]),
+    (["description 'spare'"], [(1, False)]),
+    # but nothing is assumed for a routed port, or in a mode that isn't read
+    (["routing", "ip address 192.0.2.1 255.255.255.0"], []),
+    (["switchport mode private-vlan trunk promiscuous"], []),
+    # private VLANs: untagged in the primary and the secondary ones
+    (["switchport mode private-vlan host", "switchport private-vlan host-association 13 24",
+      "vlan pvid 99"], [(13, False), (24, False)]),
+    (["switchport mode private-vlan promiscuous", "switchport private-vlan mapping 13 24,99",
+      "switchport private-vlan host-association 1 24"],
+     [(13, False), (24, False), (99, False)]),
+    (["switchport mode private-vlan promiscuous",
+      "switchport private-vlan mapping 13 add 24,500"], [(13, False), (24, False)]),
+    (["switchport mode private-vlan host", "switchport private-vlan mapping 13 24"], []),
+    (["switchport mode access", "switchport access vlan 99",
+      "switchport private-vlan host-association 13 24"], [(99, False)]),
 ])
 def test_parse_netgear_reads_only_the_settings_of_the_ports_mode(lines, want):
     # the switch prints the settings of every mode, whichever one is on (#259)
@@ -252,6 +268,12 @@ def test_parse_netgear_general_mode_exclusions(lines, want):
      "interface 1/0/5\nswitchport access vlan 24\nexit\n", [("1/0/5", 24, False)]),
     ("interface 1/0/5\nswitchport mode access\nswitchport mode general\n"
      "vlan pvid 24\nexit\n", [("1/0/5", 24, False)]),
+    # a range sets each of its ports, and a later block adds to one (#278)
+    ("interface 1/0/5-1/0/7\nswitchport mode access\nswitchport access vlan 24\nexit\n"
+     "interface 1/0/6\nswitchport access vlan 13\nexit\n",
+     [("1/0/5", 24, False), ("1/0/6", 13, False), ("1/0/7", 24, False)]),
+    # where a range ends on another unit, nothing says how many ports it has
+    ("interface 1/0/5-2/0/7\nvlan pvid 24\nexit\n", []),
 ])
 def test_parse_netgear_blocks(text, want):
     _, rows, _ = parse_netgear("vlan database\nvlan 13,24,99\nexit\n" + text)
@@ -290,6 +312,47 @@ exit
     assert not [r for r in rows if r[0].startswith("lag")]
 
 
+def test_parse_netgear_private_vlan_mapping_edits():
+    """#278. In a fixed order: `remove` takes from the lines before it."""
+    mode = "switchport mode private-vlan promiscuous"
+    edits = ["switchport private-vlan mapping 13 add 24,99",
+             "switchport private-vlan mapping 13 remove 99"]
+    assert _netgear_port(mode, *edits) == [(13, False), (24, False)]
+    _, rows, _ = parse_netgear("\n".join(["interface 1/0/5", mode, *edits, "exit"]))
+    assert sorted(rows) == [("1/0/5", 13, False), ("1/0/5", 24, False)]
+
+
+@pytest.mark.parametrize("head, want", [
+    ("", [("1/0/5", 1, False), ("1/0/6", 24, False)]),
+    # Auto-Trunk can make the port a trunk for every VLAN
+    ("switchport mode auto", [("1/0/6", 24, False)]),
+    ('!System Description "M4350-24X4V"', [("1/0/6", 24, False)]),
+    ('!System Description "M4350-24X4V"\nno switchport mode auto',
+     [("1/0/5", 1, False), ("1/0/6", 24, False)]),
+    ('!System Description "M4300-16X"', [("1/0/5", 1, False), ("1/0/6", 24, False)]),
+    # a stacking port has no VLANs
+    ("stack\nstack-port 1/0/5 stack\nexit", [("1/0/6", 24, False)]),
+    ("stack\nstack-port 1/0/5 ethernet\nexit",
+     [("1/0/5", 1, False), ("1/0/6", 24, False)]),
+])
+def test_parse_netgear_assumes_the_default_vlan_only_when_certain(head, want):
+    """#278"""
+    _, rows, _ = parse_netgear(f"""\
+{head}
+vlan database
+vlan 13,24
+exit
+interface 1/0/5
+description 'spare'
+exit
+interface 1/0/6
+switchport mode access
+switchport access vlan 24
+exit
+""")
+    assert rows == want
+
+
 def test_parse_netgear_settings_stay_with_their_port():
     _, rows, _ = parse_netgear("""\
 vlan database
@@ -312,7 +375,8 @@ switchport mode access
 exit
 """)
     assert sorted(rows) == [("1/0/5", 99, False), ("1/0/6", 13, True),
-                            ("1/0/6", 24, False), ("1/0/8", 1, False)]
+                            ("1/0/6", 24, False), ("1/0/7", 1, False),
+                            ("1/0/8", 1, False)]
 
 
 def test_parse_netgear_monitor_session():
