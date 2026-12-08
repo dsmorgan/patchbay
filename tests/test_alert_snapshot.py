@@ -441,7 +441,6 @@ def test_pages_state_the_flag(env, clean_env):
     client = TestClient(web.app)
     assert "at most one per 60 min" in client.get("/alerts?tab=rules").text
     assert "Snapshot on critical:\non · at most one per 60 min" in client.get("/snapshots").text
-    assert "Take a snapshot on a critical alert" in client.get("/ops").text
     assert 'href="/settings#alert-snapshots"' in client.get("/snapshots").text
     assert client.post("/alerts/snapshot", data={"cooldown": "1"}).status_code in (404, 405)
     clean_env.delenv("PATCHBAY_ALERT_SNAPSHOT")

@@ -172,8 +172,8 @@ and renders one navigable picture:
   discover, by picking from the devices and ports patchbay knows. Links on the
   maps and device pages open it with the port or name filled in. Each entry can
   have a note, and the page lists who changed what.
-- **Ops page** — the effective configuration with secrets redacted, and buttons to
-  poll a collector or trigger LibreNMS rediscovery after you recable something.
+- **Ops page** — buttons to poll a collector or trigger LibreNMS rediscovery after you
+  recable something, how the last poll went, and what your env file sets, without secrets.
 - **Break-glass snapshots** — `patchbay snapshot`, or the Snapshots page under
   Records (which also lists what is kept and where it is delivered), writes one
   self-contained HTML file: the interactive map, every device
