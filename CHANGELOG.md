@@ -13,6 +13,7 @@ put.
 - A host that you move to another VLAN leaves the old one about three days after LibreNMS first sees it in the new one. LibreNMS keeps old MAC table entries, for 10 days by default, and patchbay read them all as current, so **Routed** could show the host on both networks. If a host uses several VLANs, one where LibreNMS hasn't seen it for more than three days can leave **Routed** until LibreNMS sees it there again. (#276)
 - Netgear: a port in general mode with default VLAN settings shows VLAN 1, as on the switch. It showed no VLAN. patchbay shows VLAN 1 only where the config makes it certain. It still shows no VLAN if the config doesn't list the port or any VLAN, on a routed or stacking port, and while Auto-Trunk, GVRP, or MVRP can add VLANs to the port. (#278)
 - Netgear: a private VLAN port shows its primary and secondary VLANs, and settings for a range of ports, such as `interface 1/0/1-1/0/4`, count for each port in the range. (#278)
+- vSphere: a physical network port (`vmnic`) or VMkernel adapter (`vmk`) that you remove from an ESXi host leaves patchbay with the next poll. It stayed on the host's device page, its MAC address still counted as the host's, and the address of a VMkernel adapter could still put the host on a network in **Routed**. All ports stay while the host is disconnected or vCenter can't read its network configuration, and a port that another source has reported too, such as LibreNMS, stays. (#279)
 
 ## [0.32.0] — 2026-12-08
 
