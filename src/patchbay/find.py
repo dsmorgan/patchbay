@@ -184,6 +184,7 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
         exact = query.strip()
         if exact != q and exact in unmanaged:
             hit_device(exact, "name")
+            names.add(exact)
             if not target and q not in devices:
                 names.add(q)
             target = None
@@ -375,11 +376,14 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
     # last_seen fresh. The normalizer withdraws such a placement by the same
     # rule (#164), so this marks only one written since the last pass.
     moved = moved_placements(conn, macs=macs, residue=set(residue))
+    # placed by a MAC table that's left over from before, with every address
+    # the MAC holds
+    leftover = {r["mac"] for r in every if r["source"] == "fdb" and r["device"] in gone}
     for e in out["endpoints"]:
         if (e["mac"], e["device"], e["interface"]) in moved:
             e["stale"] = True
-        elif e["source"] == "fdb" and e["stale"] is False and e["device"] in gone:
-            e["stale"] = None       # it rests on a MAC table left over from before
+        elif e["stale"] is False and e["mac"] in leftover:
+            e["stale"] = None
     out["mac_table"] = _capped(fdb, out)
     out["devices"] = _capped(sorted(dev_hits.values(), key=lambda d: d["name"]), out)
 

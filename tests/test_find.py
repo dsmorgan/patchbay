@@ -151,6 +151,18 @@ def test_a_name_that_differs_in_case_comes_after_every_other_match(model):
     assert find.find(conn, settings, "odd")["devices"] == []
 
 
+def test_an_unmanaged_switch_brings_the_host_that_an_alias_makes_it(model):
+    conn, settings = model
+    _unmanaged(conn, "Rack-Switch")
+    conn.execute("INSERT INTO aliases (alias, canonical) VALUES ('rack-switch', 'Rack-Switch')")
+    db.upsert_endpoint(conn, mac="02:00:00:00:0c:03", source="opnsense",
+                       ip="192.0.2.78", hostname="rack-switch")
+    for q in ("rack-switch", "Rack-Switch"):
+        r = find.find(conn, settings, q)
+        assert ([d["name"] for d in r["devices"]], [e["ip"] for e in r["endpoints"]]) == (
+            ["Rack-Switch"], ["192.0.2.78"]), q
+
+
 @pytest.mark.parametrize("label", ["rack-switch", "Rack-Switch"])
 def test_a_host_with_an_unmanaged_switchs_name_is_not_the_switch(model, label):
     conn, settings = model
@@ -167,11 +179,13 @@ def test_a_placement_from_a_gone_switchs_mac_table_cant_be_judged(model):
     conn.execute("INSERT INTO fdb (device, interface, mac) VALUES ('edge1', 'e1/0/20', ?)",
                  (mac,))
     db.upsert_endpoint(conn, mac=mac, source="fdb", device="edge1", interface="e1/0/20")
-    placed = lambda: [(e["device"], e["stale"]) for e in
-                      find.find(conn, settings, mac)["endpoints"]]
-    before = placed()
+    # with an address that another source sees, which carries the placement
+    db.save_sightings(conn, source="opnsense", kind="arp", rows=[(mac, "198.51.100.41")])
+    placed = lambda q: {(e["device"], e["stale"]) for e in
+                        find.find(conn, settings, q)["endpoints"]}
+    assert placed(mac) == placed("198.51.100.41") == {("edge1", False)}
     conn.execute("UPDATE devices SET status = 'down' WHERE name = 'edge1'")
-    assert (before, placed()) == ([("edge1", False)], [("edge1", None)])
+    assert placed(mac) == placed("198.51.100.41") == {("edge1", None)}
 
 
 def test_an_inferred_switch_is_found_whatever_the_case_of_its_port(model):
