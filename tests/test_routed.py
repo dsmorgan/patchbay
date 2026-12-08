@@ -871,6 +871,190 @@ def test_powered_off_guests_and_down_devices_do_not_count(conn):
     assert "sw-off" not in by["v1"]["host_names"]
 
 
+# --- a VM adapter that only the switches can place (#265) --------------------
+
+NIC = "02:00:00:00:26:01"
+NIC2 = "02:00:00:00:26:02"
+
+
+def _untagged_vm(c, *, learned=((103, "1/0/1"),), **kw):
+    """hyp1 runs app1, whose one adapter has no known address and sits on an
+    untagged port group. sw1 learns its MAC as `learned` says: (VLAN, port),
+    VLAN 0 where the platform doesn't report one."""
+    seed_site(c)
+    # nothing but the adapter is on the iscsi VLAN
+    c.execute("DELETE FROM interfaces WHERE name = 'eth2'")
+    dev(c, "hyp1", role="hypervisor")
+    sw = dev(c, "sw1", role="switch")
+    vm = dev(c, "app1", role="vm", parent="hyp1", **kw)
+    iface(c, vm, "Network adapter 1", mac=NIC, oper_status="up")
+    for vid, port in learned:
+        iface(c, sw, port, oper_status="up")
+        _learn(c, "sw1", port, vid)
+    return vm
+
+
+def _learn(c, switch, port, vid, mac=NIC):
+    c.execute("INSERT INTO fdb (device, interface, mac, source, vlan) "
+              "VALUES (?, ?, ?, 'test', ?)", (switch, port, mac, vid))
+
+
+def _member(c, port, vid, tagged=0):
+    c.execute("INSERT INTO port_vlans (device, interface, vid, tagged, source) "
+              "VALUES ('sw1', ?, ?, ?, 'test')", (port, vid, tagged))
+
+
+def _places(c, name="app1"):
+    """The networks the virtualization box shows a guest on."""
+    on = set()
+    for hyp in build_routed_graph(c, _S())["hypervisors"]:
+        on |= {k for k, names in hyp["groups"].items() if name in names}
+        on |= {l["rail"] for h in hyp["guests"] if h["name"] == name
+               for l in h["legs"]}
+    return on
+
+
+def test_untagged_vm_adapter_is_placed_by_the_learned_vlan(conn):
+    """The physical port decides an untagged port group's VLAN, so only the
+    switches know it. A running VM there draws the network, as any host
+    does, and the evidence stays the switch's: no port group names it."""
+    _untagged_vm(conn)
+    conn.execute("INSERT INTO device_vlans (device, vid, source) "
+                 "VALUES ('sw1', 103, 'librenms')")
+    g = build_routed_graph(conn, _S())
+    hyp = g["hypervisors"][0]
+    assert hyp["groups"] == {"v103": ["app1"]} and hyp["legs"] == []
+    rail = next(r for r in g["rails"] if r["key"] == "v103")
+    assert "switch" in rail["evidence"] and "hypervisor" not in rail["evidence"]
+    assert not rail["routed"] and rail["unnamed"] == 0
+
+
+def test_vm_shows_on_its_known_network_and_the_learned_one(conn):
+    vm = _untagged_vm(conn)
+    iface(conn, vm, "Network adapter 2", mac=NIC2, oper_status="up")
+    conn.execute("INSERT INTO vnic_vlans (mac, vid, portgroup, source) "
+                 "VALUES (?, 20, 'servers', 'test')", (NIC2,))
+    guest = build_routed_graph(conn, _S())["hypervisors"][0]["guests"][0]
+    # the tooltip names the adapter, and no address it doesn't have
+    assert {l["rail"]: (l["iface"], l["ip"]) for l in guest["legs"]} == {
+        "v20": ("?", None), "v103": ("Network adapter 1", None)}
+
+
+def test_vm_adapter_takes_an_access_ports_vlan(conn):
+    _untagged_vm(conn, learned=[(0, "1/0/1")])
+    _member(conn, "1/0/1", 103)
+    assert _places(conn) == {"v103"}
+
+
+@pytest.mark.parametrize("members", [
+    [], [(103, 0), (20, 1)], [(103, 1)], [(103, 0), (20, 0)]])
+def test_vm_adapter_on_a_port_without_one_vlan_stays_out(conn, members):
+    """The platform reports no VLAN and the port is unknown, a trunk, or
+    untagged in two VLANs: the port can't say which one it was."""
+    _untagged_vm(conn, learned=[(0, "1/0/1")])
+    for vid, tagged in members:
+        _member(conn, "1/0/1", vid, tagged)
+    assert _places(conn) == set()
+
+
+@pytest.mark.parametrize("leftover", [
+    "UPDATE interfaces SET oper_status = 'down' WHERE name = '1/0/1'",
+    "INSERT INTO port_roles (device, interface, role, source) "
+    "VALUES ('sw1', '1/0/1', 'monitor-dst', 'test')",
+    "UPDATE devices SET status = 'down' WHERE name = 'sw1'",
+    "UPDATE devices SET last_seen = last_seen - 86400 WHERE name = 'sw1'",
+    "UPDATE interfaces SET oper_status = 'down' WHERE name = 'Network adapter 1'",
+    "UPDATE devices SET status = 'down' WHERE name = 'app1'",
+], ids=["port down", "mirror port", "switch down", "switch stale",
+        "adapter disconnected", "vm off"])
+def test_leftover_mac_entry_places_no_vm_and_draws_no_network(conn, leftover):
+    _untagged_vm(conn)
+    assert _places(conn) == {"v103"}
+    conn.execute(leftover)
+    g = build_routed_graph(conn, _S())
+    assert "v103" not in {r["key"] for r in g["rails"]}
+    assert g["hypervisors"] == []
+
+
+def test_leftover_mac_entry_never_lists_a_vm_as_off(conn):
+    """The box's list of powered-off VMs doesn't change while the switch
+    still holds an entry for one."""
+    _untagged_vm(conn)
+    conn.execute("UPDATE devices SET status = 'down' WHERE name = 'app1'")
+    hyp = conn.execute("SELECT id FROM devices WHERE name = 'hyp1'").fetchone()[0]
+    iface(conn, hyp, "vmk0", ip="192.0.2.60")
+    before = build_routed_graph(conn, _S())["hypervisors"]
+    conn.execute("DELETE FROM fdb")
+    assert build_routed_graph(conn, _S())["hypervisors"] == before
+
+
+def test_switches_along_a_trunk_path_agree_on_one_place(conn):
+    """A second switch that learned the MAC in another VLAN contradicts the
+    first: an untagged adapter is in one VLAN, so neither is guessed. A
+    leftover entry contradicts nothing."""
+    _untagged_vm(conn)
+    sw2 = dev(conn, "sw2", role="switch")
+    iface(conn, sw2, "0/48", oper_status="up")
+    _learn(conn, "sw2", "0/48", 103)
+    assert _places(conn) == {"v103"}
+    iface(conn, sw2, "0/9", oper_status="up")
+    _learn(conn, "sw2", "0/9", 20)
+    assert _places(conn) == set()
+    iface(conn, sw2, "0/9", oper_status="down")
+    assert _places(conn) == {"v103"}
+
+
+def test_guest_that_tags_its_own_frames_is_on_each_learned_vlan(conn):
+    _untagged_vm(conn, learned=[(20, "1/0/1"), (103, "1/0/1")])
+    assert _places(conn) == set()
+    conn.execute("INSERT INTO vnic_vlans (mac, vid, portgroup, source) "
+                 "VALUES (?, 4095, 'trunk', 'test')", (NIC,))
+    assert _places(conn) == {"v20", "v103"}
+
+
+@pytest.mark.parametrize("known", ["interface", "arp", "ipam", "mgmt", "tag"])
+def test_mac_table_never_moves_a_vm_adapter_that_has_a_place(conn, known):
+    vm = _untagged_vm(conn, mgmt_ip="198.51.100.71" if known == "mgmt" else None)
+    if known == "interface":
+        iface(conn, vm, "Network adapter 1", ip="198.51.100.71")
+    elif known == "arp":
+        pdb.upsert_endpoint(conn, mac=NIC, ip="198.51.100.71", source="test")
+    elif known == "ipam":
+        conn.execute("INSERT INTO ipam_addresses (ip, hostname, mac) "
+                     "VALUES ('198.51.100.71', 'app1', ?)", (NIC,))
+    elif known == "tag":
+        conn.execute("INSERT INTO vnic_vlans (mac, vid, portgroup, source) "
+                     "VALUES (?, 20, 'servers', 'test')", (NIC,))
+    assert _places(conn) == {"v20"}
+
+
+def test_vms_own_address_leaves_its_other_adapters_to_the_mac_table(conn):
+    """vCenter's guest address names no adapter. With two adapters left, the
+    one learned on the address's network holds it, and the other is placed
+    by its own VLAN."""
+    vm = _untagged_vm(conn, mgmt_ip="198.51.100.71")
+    iface(conn, vm, "Network adapter 2", mac=NIC2, oper_status="up")
+    _learn(conn, "sw1", "1/0/1", 20, NIC2)
+    assert _places(conn) == {"v20", "v103"}
+
+
+def test_mac_table_gives_routers_and_hypervisors_no_network(conn):
+    """A router routes what its own addresses say, also when vCenter knows
+    its VM by another name; a hypervisor's ports keep the places they had."""
+    _untagged_vm(conn)
+    fw = conn.execute("SELECT id FROM devices WHERE name = 'fw1'").fetchone()[0]
+    iface(conn, fw, "vmx2", mac=NIC)            # fw1 is the VM app1
+    hyp = conn.execute("SELECT id FROM devices WHERE name = 'hyp1'").fetchone()[0]
+    for n, name in enumerate(("vmk1", "vmnic0")):
+        mac = f"02:00:00:00:27:0{n}"
+        iface(conn, hyp, name, mac=mac, oper_status="up")
+        _learn(conn, "sw1", "1/0/1", 103, mac)
+    g = build_routed_graph(conn, _S())
+    assert "v103" not in {r["key"] for r in g["rails"]}
+    assert g["routers"][0]["rails"] == ["v1", "v20"]
+    assert g["hypervisors"] == []
+
+
 # --- typical sites: the builder must stay standing whatever shape a network
 # takes and whichever sources happen to be configured ------------------------
 

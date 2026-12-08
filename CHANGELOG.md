@@ -15,6 +15,7 @@ put.
 ### Fixed
 - OPNsense: a gateway that goes down raises an alert whatever language the firewall is set to. patchbay recognized only the English status. (#254)
 - **Routed**: the drop-downs in the **Load** and **Protocol** views match the rest of the toolbar, as they do on **Topology**. (#267)
+- **Routed** shows a VM adapter that has no known IP address and is on an untagged port group. It shows on the VLAN that your switches learn its MAC address in. Before, the adapter was missing, so a VM with two adapters could show on only one of its networks. An adapter stays out while it's disconnected, or while switches learn its MAC address in different VLANs. (#265)
 - The names of VMs link to their device pages on **Overview**, on **All guests**, and on the hypervisor's page. (#261)
 - Netgear: a port shows the VLANs of the mode it's in. The switch keeps a port's access, trunk, and general settings side by side, and patchbay mixed them. For example, an access port that you had moved to another VLAN could still show the old one. An access port on the default VLAN, which showed no VLAN, shows VLAN 1. (#259)
 - Netgear: more VLAN settings show as the switch applies them. A trunk that doesn't allow its native VLAN shows no untagged VLAN, because the switch discards untagged frames there. `except`, `remove`, and empty lists of allowed VLANs are read correctly. A port that's excluded from VLAN 1 doesn't show it. A member of a LAG shows the LAG's VLANs instead of its own. (#266)
