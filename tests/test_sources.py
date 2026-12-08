@@ -385,6 +385,10 @@ def test_without_sign_in_a_source_that_cant_be_listed_is_named(path, client, cle
     section = body.split('id="sourcesunlisted"')[1].split("</div>\n")[1]
     assert "LibreNMS. LIBRENMS_URL: not imported" in section and TOKEN not in body
     assert 'id="row-librenms"' not in body
+    settings_toml(path, "not toml")     # before the first start, nothing is polled
+    body = client.get("/settings").text
+    assert 'id="fileblocked"' in body and 'id="sourcesunlisted"' not in body
+    settings_toml(path, "config_keep = 5\n")
     env(clean_env, LIBRENMS)
     body = client.get("/settings").text
     assert 'id="sourcesunlisted"' not in body and 'id="row-librenms"' in body
