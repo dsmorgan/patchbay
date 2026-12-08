@@ -153,7 +153,7 @@
   <tr><th>VM</th><th>Host</th><th>IP</th><th>Guest OS</th><th>State</th></tr>
   {% for v in orphan_vms %}
   <tr>
-    <td><span class="dot {{ v.status }}"></span>{{ v.name }}</td>
+    <td><span class="dot {{ v.status }}"></span><a href="/device/{{ v.name | urlencode }}">{{ v.name }}</a></td>
     <td class="muted">{{ v.parent or '-' }}</td>
     <td class="mono">{{ v.mgmt_ip or '-' }}</td>
     <td class="muted">{{ v.os or '-' }}</td>

@@ -378,6 +378,18 @@ def test_a_source_in_use_that_cant_move_holds_the_rest_until_someone_decides(
     assert f"{var}: not imported" in body and TOKEN not in body and "<select data-kinds" in body
 
 
+def test_without_sign_in_a_source_that_cant_be_listed_is_named(path, client, clean_env):
+    """Ops has its poll button, so Settings must say what it is (#262)."""
+    env(clean_env, {**LIBRENMS, "LIBRENMS_URL": f"https://nms.example.net/?x={TOKEN}"})
+    body = client.get("/settings").text
+    section = body.split('id="sourcesunlisted"')[1].split("</div>\n")[1]
+    assert "LibreNMS. LIBRENMS_URL: not imported" in section and TOKEN not in body
+    assert 'id="row-librenms"' not in body
+    env(clean_env, LIBRENMS)
+    body = client.get("/settings").text
+    assert 'id="sourcesunlisted"' not in body and 'id="row-librenms"' in body
+
+
 def test_only_who_may_edit_can_decide_that(path, client, clean_env):
     env(clean_env, LIBRENMS)
     start(path)
