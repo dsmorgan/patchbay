@@ -426,6 +426,70 @@ def test_a_pnic_lldp_already_places_gets_no_second_cable(conn):
     assert on_vmnic0 == [("esx1", "vmnic0", "sw2", "5", "lldp")]
 
 
+def _moved_uplink(conn, *, old_oper, lldp_at, hint_at, host="up", claimed=False):
+    """hv1 vmnic3 was cabled to sw-a 1/0/7 (LLDP still reports it, last at
+    `lldp_at`); ESXi's hint, last at `hint_at`, places it on sw-b 0/3, where
+    the switch's MAC table had only guessed at an uplink from hv1."""
+    for name, iface, oper in (("sw-a", "1/0/7", old_oper), ("sw-b", "0/3", "up")):
+        sid = dev(conn, name, "librenms", last_seen=NOW, role="switch", status="up")
+        pdb.upsert_interface(conn, device_id=sid, name=iface, oper_status=oper)
+    hid = dev(conn, "hv1", "vsphere", last_seen=NOW, role="hypervisor", status=host)
+    for nic in ("vmnic2", "vmnic3"):
+        pdb.upsert_interface(conn, device_id=hid, name=nic, oper_status="up")
+    for row, at in ((("sw-a", "1/0/7", "hv1", "vmnic3", "lldp"), lldp_at),
+                    (("hv1", "vmnic3", "sw-b", "0/3", "vsphere-hint"), hint_at),
+                    (("sw-b", "0/3", "hv1", "?", "fdb-uplink"), NOW)):
+        if at is None:
+            continue
+        pdb.upsert_link(conn, a_device=row[0], a_interface=row[1], b_device=row[2],
+                        b_interface=row[3], source=row[4])
+        conn.execute("UPDATE links SET last_seen = ? WHERE source = ?", (at, row[4]))
+    if claimed:     # LLDP places another device on the hint's port
+        dev(conn, "nas1", "librenms", last_seen=NOW, role="server", status="up")
+        pdb.upsert_link(conn, a_device="sw-b", a_interface="0/3", b_device="nas1",
+                        b_interface="eth0", source="lldp")
+    normalize(conn)
+
+
+def test_a_moved_uplinks_fresher_hint_draws_the_new_cable(conn):
+    # #291: the old port is down and LLDP still reports its neighbor; the
+    # fresher hint wins, names the NIC, and replaces the fdb-uplink guess
+    _moved_uplink(conn, old_oper="down", lldp_at=NOW - 600, hint_at=NOW)
+    assert links(conn) == [("hv1", "vmnic3", "sw-b", "0/3", "vsphere-hint")]
+
+
+def test_without_a_hint_the_moved_uplinks_old_cable_stays(conn):
+    _moved_uplink(conn, old_oper="down", lldp_at=NOW, hint_at=None)
+    assert links(conn) == [("hv1", "?", "sw-b", "0/3", "fdb-uplink"),
+                           ("hv1", "vmnic3", "sw-a", "1/0/7", "lldp")]
+
+
+def test_lldp_beats_a_conflicting_hint_while_its_port_is_up(conn):
+    _moved_uplink(conn, old_oper="up", lldp_at=NOW - 600, hint_at=NOW)
+    assert links(conn) == [("hv1", "?", "sw-b", "0/3", "fdb-uplink"),
+                           ("hv1", "vmnic3", "sw-a", "1/0/7", "lldp")]
+
+
+def test_a_hint_older_than_the_lldp_row_moves_nothing(conn):
+    _moved_uplink(conn, old_oper="down", lldp_at=NOW, hint_at=NOW - 3600)
+    assert links(conn) == [("hv1", "?", "sw-b", "0/3", "fdb-uplink"),
+                           ("hv1", "vmnic3", "sw-a", "1/0/7", "lldp")]
+
+
+def test_a_hint_onto_a_port_another_cable_claims_moves_nothing(conn):
+    _moved_uplink(conn, old_oper="down", lldp_at=NOW - 600, hint_at=NOW,
+                  claimed=True)
+    assert links(conn) == [("hv1", "vmnic3", "sw-a", "1/0/7", "lldp"),
+                           ("nas1", "eth0", "sw-b", "0/3", "lldp")]
+
+
+def test_a_quiet_host_keeps_its_remembered_uplink(conn):
+    _moved_uplink(conn, old_oper="down", lldp_at=NOW - 3 * 3600, hint_at=NOW,
+                  host="down")
+    assert links(conn) == [("hv1", "?", "sw-b", "0/3", "fdb-uplink"),
+                           ("hv1", "vmnic3", "sw-a", "1/0/7", "lldp")]
+
+
 def test_discovered_link_end_resolves_by_canonical_name(conn):
     # LLDP can name a neighbor in a spelling no device row ever had, so no
     # alias exists for it; the end still resolves to the device (#181)

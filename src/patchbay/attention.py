@@ -898,8 +898,11 @@ def _link_down(conn, settings, checked: list[str]) -> list[dict]:
     pulled cable's LLDP or UniFi row expires at the evidence TTL, but its
     record holds the alert until the port comes back up, the operator
     retires the cable, or it ages out, when both ends are infrastructure. A retired cable is skipped unless a
-    declaration still states it."""
-    from . import known_cables
+    declaration still states it.
+
+    A cable that a fresher hypervisor hint shows has moved (#291,
+    normalize.moved_cables) is skipped too: it moved, it didn't fail."""
+    from . import known_cables, normalize
 
     cables = known_cables.stated(conn)
     retired = set()
@@ -921,13 +924,14 @@ def _link_down(conn, settings, checked: list[str]) -> list[dict]:
     if not cables:
         return []
     checked.append("no stated link down")
+    moved = normalize.moved_cables(conn)
     port = {(r["dev"], r["iface"]): r for r in conn.execute(
         "SELECT d.name AS dev, i.name AS iface, i.oper_status, i.admin_status "
         "FROM interfaces i JOIN devices d ON d.id = i.device_id")}
     out = []
     for ends in sorted(cables):
         declared = "declared" in cables[ends]
-        if ends in retired and not declared:
+        if (ends in retired and not declared) or ends in moved:
             continue
         # an admin-down port was shut on purpose; that is a change, not a fault
         down = [e for e in ends if e in port

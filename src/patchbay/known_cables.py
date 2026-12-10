@@ -17,6 +17,10 @@ Lifecycle, maintained by `record()` on every normalize:
               link row expires, as before this table existed
     supersede another stated cable claims one of its ports: a port has
               one cable, so the old record goes
+    moved     a fresher hypervisor hint places one end elsewhere while the
+              other end is down (normalize.moved_cables, #291): the record
+              stays, because its last_up is what makes the hint fresher,
+              but link-down skips it
     retire    the operator says the cable is gone (`retire()`): the row is
               kept as a tombstone, so a link row the source still reports
               cannot bring the alert back; the cable is live again (and the
@@ -64,7 +68,8 @@ def stated(conn: sqlite3.Connection) -> dict[Ends, set[str]]:
     return out
 
 
-def _down_ports(conn: sqlite3.Connection) -> set[tuple[str, str]]:
+def down_ports(conn: sqlite3.Connection) -> set[tuple[str, str]]:
+    """Ports reporting oper down, as link-down reads them."""
     return {(r["dev"], r["iface"]) for r in conn.execute(
         "SELECT d.name AS dev, i.name AS iface, i.oper_status FROM interfaces i "
         "JOIN devices d ON d.id = i.device_id")
@@ -75,7 +80,7 @@ def record(conn: sqlite3.Connection, now: float) -> None:
     """The normalize pass: record what is stated now, retire what another
     cable superseded, and age out what has been gone for retain_days."""
     current = stated(conn)
-    down = _down_ports(conn)
+    down = down_ports(conn)
     for (a, b) in current:
         up = None if a in down or b in down else now
         # a cable reported with no end down is live: last_up refreshes and

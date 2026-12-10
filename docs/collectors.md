@@ -96,8 +96,11 @@ stated vs inferred) and in supersede logic (`lldp` > `unifi` >
 `vsphere-hint` > `fdb-uplink`; `declared` is operator truth). Supersede
 matches on port; `unifi` rows are also matched to `lldp` rows by device
 pair, because a controller reports the operator's port label where SNMP
-reports the ifName. A new discovery protocol should reuse an existing
-tier or discuss a new one.
+reports the ifName. One exception: an `lldp` or `unifi` cable whose
+switch port is down yields to a fresher `vsphere-hint` that places its
+host NIC on another port, because the cable moved
+(`normalize.moved_cables`, #291). A new discovery protocol should reuse
+an existing tier or discuss a new one.
 
 The `fdb` table carries a `source` column: each collector that writes MAC-table
 rows owns them and refreshes with `DELETE FROM fdb WHERE source = '<name>'`
