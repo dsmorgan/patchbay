@@ -833,6 +833,24 @@ def test_device_ports_match_the_page_and_cap_endpoints(mcp_client, demo_db):
         f"cam{i}" for i in range(1, 16)}
 
 
+def test_device_reports_a_down_ports_last_and_rated_speed(demo_db, mcp_client):
+    """#298: a down port reports no speed; the answer carries the speed it
+    last ran at and the one its name rates it at, as the page shows them."""
+    _seed(demo_db, ("UPDATE interfaces SET oper_status = 'down', speed_bps = 0, "
+                    "last_speed_bps = ?, rated_speed_bps = ? WHERE name = ? AND "
+                    "device_id = (SELECT id FROM devices WHERE name = 'core1')",
+                    (10**9, 10**10, "1/0/20")))
+    ports = {p["name"]: p for p in _call(mcp_client, "device", {"name": "core1"})["ports"]}
+    down = ports["1/0/20"]
+    assert (down["speed_bps"], down["speed"]) == (0, "-")
+    assert (down["last_speed_bps"], down["rated_speed_bps"]) == (10**9, 10**10)
+    # an up port's last speed is its own; the demo names no rating
+    assert ports["1/0/1"]["last_speed_bps"] == ports["1/0/1"]["speed_bps"] == 10**10
+    assert ports["1/0/1"]["rated_speed_bps"] is None
+    page = mcp_client.get("/device/core1").text
+    assert "(was 1G)</span>" in page and "10G port</span>" in page
+
+
 def test_device_reports_vlans_and_mirror_ports(clean_env, mcp_client):
     # a declared capacity shows whenever it is set, as the page shows it
     clean_env.setenv("PATCHBAY_CAPACITY", "core1:1/0/1=10G")

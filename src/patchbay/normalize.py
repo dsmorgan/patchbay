@@ -355,7 +355,10 @@ def _merge_group(conn: sqlite3.Connection, rows: list[sqlite3.Row],
             if cur is None:
                 continue
             fresher = (dup["last_seen"] or 0) >= (cur["last_seen"] or 0)
-            fields = {f: dup[f] for f in ("ifindex", "mac", "description", "ip", "ip6")
+            # a port's last and rated speeds (#298) are facts about the
+            # port, not its present state: they fold like identity
+            fields = {f: dup[f] for f in ("ifindex", "mac", "description", "ip", "ip6",
+                                          "last_speed_bps", "rated_speed_bps")
                       if dup[f] is not None and (fresher or cur[f] is None)}
             if fresher:
                 fields.update({f: dup[f] for f in ("admin_status", "oper_status",
