@@ -137,7 +137,7 @@ map positions); the MCP tools and `/healthz` open the database read-only.
   write verb, every import of a raw network or process module (`socket`,
   `subprocess`, `urllib.request`, ...) in `src/patchbay` must be on a list
   with its reason; no `getattr` may compute its name; and the vSphere
-  collector may call only read methods; and only `cli.py` imports
+  collector may call only read methods. Only `cli.py` imports
   `pin_ips.py`. Adding an endpoint means adding it there, in the same change.
 - **Collectors are plugins** (`src/patchbay/collectors/`, registered via `register()`;
   third-party ones via the `patchbay.collectors` entry-point group —
