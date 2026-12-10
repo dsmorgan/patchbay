@@ -732,18 +732,23 @@ def cmd_pin_ips(args: argparse.Namespace) -> int:
     except pin_ips.Unavailable as e:
         print(f"{e}. Nothing checked.", file=sys.stderr)
         return 2
-    names = [str(d.get("hostname") or "") for d in devices]
-    if args.extra_hosts or compose is not None:
+    chosen = devices
+    if args.device:
+        chosen, problems = pin_ips.select(devices, args.device)
+        if problems:
+            print("\n".join(problems) + ". Nothing checked.", file=sys.stderr)
+            return 2
+    # the extra_hosts block and the compose check cover every device
+    whole = args.extra_hosts or compose is not None
+    names = [str(d.get("hostname") or "") for d in (devices if whole else chosen)]
+    if whole:
         names += pin_ips.source_hosts(settings)
     dns = pin_ips.resolve(names)
 
     if args.extra_hosts:
         print(pin_ips.extra_hosts(pin_ips.pins(settings, devices, book, dns)))
         return 0
-    rows = pin_ips.plan(devices, book, dns, args.device or ())
-    if args.device and not rows:
-        print(f"LibreNMS has no device called {', '.join(args.device)}", file=sys.stderr)
-        return 2
+    rows = pin_ips.plan(chosen, book, dns)
     print(pin_ips.table(rows))
     print(pin_ips.summary(rows), file=sys.stderr)
     failing = any(r.failing for r in rows)
@@ -862,6 +867,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if getattr(args, "compose", None) and (args.apply or args.extra_hosts):
         parser.error("--compose goes with a plan or --check")
+    if getattr(args, "device", None) and getattr(args, "extra_hosts", False):
+        parser.error("--extra-hosts covers every device: leave out --device")
     # The database holds the session secret, the redaction key, and alert
     # transport URLs, and SQLite gives its -wal and -shm files the database's
     # mode; snapshots describe the network. Everything patchbay creates is

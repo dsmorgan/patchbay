@@ -380,6 +380,11 @@ def test_only_the_cli_command_reaches_pin_ips():
     PATCH. In cli.py the import sits inside the command's own function."""
     found = {rel for rel, tree in _sources() if _imports_of(tree, "pin_ips")}
     assert found == {"cli.py"}
+    # nor by name, as importlib.import_module("patchbay.pin_ips") would
+    named = {rel for rel, tree in _sources() for n in ast.walk(tree)
+             if isinstance(n, ast.Constant) and isinstance(n.value, str)
+             and "pin_ips" in n.value}
+    assert named <= {"pin_ips.py"}
     tree = ast.parse((SRC / "cli.py").read_text(encoding="utf-8"))
     func = next(n for n in tree.body
                 if isinstance(n, ast.FunctionDef) and n.name == "cmd_pin_ips")
@@ -387,7 +392,10 @@ def test_only_the_cli_command_reaches_pin_ips():
 
 
 def test_only_pin_ips_names_the_write_token():
-    """The write token never reaches Settings, the poller, or the web UI."""
+    """No other module reads the write token: not Settings, the poller, or
+    the web UI. (load_settings still copies an env file's variables into
+    os.environ, this one too, which is why pin-ips ignores the env file's
+    copy and the docs say to pass it to the command alone.)"""
     named = {rel for rel, tree in _sources() for n in ast.walk(tree)
              if isinstance(n, ast.Constant) and isinstance(n.value, str)
              and "PATCHBAY_LIBRENMS_WRITE_TOKEN" in n.value}
