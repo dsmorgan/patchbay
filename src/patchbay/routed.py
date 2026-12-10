@@ -391,7 +391,8 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
     peak_of: dict[tuple[str, str], float] = {}
     for key, pk in (db.port_peaks(conn, db.now() - 86400) if peaks else {}).items():
         if key in cap_of:
-            peak_of[key] = round(pk / cap_of[key] * 100, 1)
+            # never above 100%, as on the topology (#302)
+            peak_of[key] = min(100.0, round(pk / cap_of[key] * 100, 1))
     for rt in routers:
         rt["load"] = {}
         for leg in legs.get(rt["name"], {}).values():

@@ -158,7 +158,8 @@ its devices nor its links.
 db.record_rates(conn, device, iface,
                 in_bps=…, out_bps=…,
                 in_errors=…, out_errors=…,
-                in_discards=…, out_discards=…)   # every figure optional
+                in_discards=…, out_discards=…,   # every figure optional
+                speed_bps=…)                     # the port's speed this poll
 ```
 
 Call it once per port per poll, inside `collect()`'s transaction like any
@@ -179,6 +180,17 @@ other write. It returns `False` and writes nothing when every figure is `None`.
   repeated error reading counts as a fresh sample. This is the same rule as
   speed and oper-status in [`upsert_interface`](#writing-into-the-model):
   rates are liveness. Zero is a measurement, not an omission.
+- **Pass the port's speed, and leave untrusted figures out.** `speed_bps` is
+  the port's physical speed as this poll reports it, never a provisioned
+  rate. `record_rates` stores `None` for a bit rate more than 10% above it,
+  and for an error rate or inbound discard rate above the most frames a
+  second that speed can carry, since no port carries them: they come from a
+  bad poll. Outbound discards stay, because other ports can offer a port
+  more than its line rate. A speed that isn't a real link rate bounds
+  nothing. If your source can tell that a poll returned partial data, pass
+  `None` for that poll's bit rates and for the next sample's, whose rates
+  span it. The LibreNMS collector does this when a port's `ifSpeed` reads
+  4294967295.
 - **Name things as you do everywhere else.** `device` and `iface` are the names
   you pass to `upsert_device` and `upsert_interface`. The views and the rules
   join on them, and the normalizer renames a device in `rate_history` when it
@@ -187,7 +199,9 @@ other write. It returns `False` and writes nothing when every figure is `None`.
   load view reads a port's current utilization from the `in_bps` and `out_bps`
   fields on `upsert_interface` and its 24-hour peak from `rate_history`. Both
   divide by the port's `speed_bps`, or by the real speed an operator declares on
-  `/settings`, so a port with no speed shows no load.
+  `/settings`, so a port with no speed shows no load. The peak ignores a
+  stored bit rate more than 10% above `speed_bps` and never shows above
+  100%.
 - **Samples age out after 7 days.** The normalizer prunes `rate_history` on
   every poll, so you never delete from it.
 

@@ -209,6 +209,17 @@ SPEED_COLUMNS = ("ifSpeed_prev", "ifDescr")
 
 POLL_TIMES_STATE_KEY = "librenms_port_poll_times"
 
+# A switch can answer one poll with only part of its interface data (#302):
+# every port's ifSpeed reads the 32-bit gauge's ceiling, and the counters
+# don't line up with the last poll. That poll's bit rates are untrusted, and
+# so are the next sample's, whose rates span it: LibreNMS reported 11.4G on
+# a 10G port and 2G on an idle 2.5G one the interval after. Their bit rates
+# are stored as None; their counters stay, bounded by the port's speed
+# (db.plausible_rates). The port_ids whose next sample spans such a poll
+# persist here between polls, like their poll_times.
+SPEED_CEILING = 2**32 - 1
+SUSPECT_STATE_KEY = "librenms_rate_suspect_ports"
+
 # The discard rates' per-port route (#83). One call per port, so it is
 # spent only on ports whose discards matter: a stated cable (the link-down
 # rule's sources) to another piece of infrastructure.
@@ -317,6 +328,26 @@ def _prev_poll_times(conn: sqlite3.Connection) -> dict:
     except ValueError:
         return {}
     return prev if isinstance(prev, dict) else {}
+
+
+def _prev_suspects(conn: sqlite3.Connection) -> set[str]:
+    """The port_ids whose next sample spans a bad poll (#302)."""
+    try:
+        prev = json.loads(db.get_state(conn, SUSPECT_STATE_KEY) or "[]")
+    except ValueError:
+        return set()
+    return {p for p in prev if isinstance(p, str)} if isinstance(prev, list) else set()
+
+
+def _bad_poll(raw: Any) -> bool:
+    """Whether ifSpeed reads the 32-bit ceiling: the mark of a poll that
+    returned only part of a switch's interface data (#302)."""
+    if raw is None or isinstance(raw, bool):
+        return False
+    try:
+        return int(raw) == SPEED_CEILING
+    except (TypeError, ValueError):
+        return False
 
 
 def _empty_envelope(r: httpx.Response) -> bool:
@@ -535,6 +566,9 @@ class LibreNmsCollector:
         seen_times: dict[str, float] = (
             {k: v for k, v in prev_times.items() if isinstance(v, (int, float))}
             if failed else {})
+        # ...and the same for the ports whose next sample spans a bad poll
+        prev_suspect = _prev_suspects(conn)
+        suspect = set(prev_suspect) if failed else set()
         failed_names: dict[str, str] = {}  # device name -> its error
         discards = fetched["discards"]
         n_devices = n_ports = n_links = 0
@@ -614,13 +648,27 @@ class LibreNmsCollector:
                 if pkey and (src_ts or last):
                     seen_times[pkey] = src_ts if src_ts is not None else last
                 sample = _rate_sample({**p, **discards.get(p.get("port_id"), {})})
-                if sample is None or (src_ts is not None and src_ts == last):
+                new = sample is not None and not (src_ts is not None and src_ts == last)
+                # a bad poll's bit rates, and the next sample's, are untrusted
+                # (#302). A poll that stores no new sample leaves the next one
+                # still spanning the bad poll.
+                bad = _bad_poll(p.get("ifSpeed"))
+                spans = bool(pkey) and pkey in prev_suspect
+                if pkey and (bad or (spans and not new)):
+                    suspect.add(pkey)
+                elif pkey:
+                    suspect.discard(pkey)
+                if not new:
                     continue
+                if bad or spans:
+                    sample = (None, None, *sample[2:])
                 db.record_rates(conn, name, p["ifName"],
+                                speed_bps=_speed(p.get("ifSpeed")),
                                 **dict(zip(("in_bps", "out_bps", *db.RATE_COUNTERS),
                                            sample)))
 
         db.set_state(conn, POLL_TIMES_STATE_KEY, json.dumps(seen_times))
+        db.set_state(conn, SUSPECT_STATE_KEY, json.dumps(sorted(suspect)))
         db.set_state(conn, STATISTICS_STATE_KEY, json.dumps({
             "ts": db.now(), "on": settings.librenms_discards,
             "calls": fetched["statistics_calls"],

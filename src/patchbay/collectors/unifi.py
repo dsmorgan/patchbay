@@ -117,14 +117,17 @@ def _sample(conn: sqlite3.Connection, device: str, iface: str,
             in_bps: int | None, out_bps: int | None,
             in_errors: float | None = None, out_errors: float | None = None,
             in_discards: float | None = None,
-            out_discards: float | None = None) -> None:
+            out_discards: float | None = None,
+            speed_bps: int | None = None) -> None:
     """One rate_history row when there is a rate to record: it feeds the
     load view's 24-hour peak, and the normalizer ages the table out. Error
     rates feed the port canaries; discard rates are only collected (#83,
-    #86)."""
+    #86). A figure the port can't have carried at `speed_bps` is dropped
+    (#302)."""
     db.record_rates(conn, device, iface, in_bps=in_bps, out_bps=out_bps,
                     in_errors=in_errors, out_errors=out_errors,
-                    in_discards=in_discards, out_discards=out_discards)
+                    in_discards=in_discards, out_discards=out_discards,
+                    speed_bps=speed_bps)
 
 
 def _temperature(d: dict) -> float | None:
@@ -255,7 +258,8 @@ class UnifiCollector:
                         prev_drop, err_ts, key, port, live, seen_drop,
                         DROP_FIELDS)
                     _sample(conn, dev_name, port_name, in_bps, out_bps,
-                            in_err, out_err, in_drop, out_drop)
+                            in_err, out_err, in_drop, out_drop,
+                            speed_bps=speed * 1_000_000)
                 sw_port_names[dev_name] = port_idx_map
                 # Switch-to-switch uplink (same LLDP data as APs). The
                 # remote port name isn't knowable yet — the upstream
@@ -306,7 +310,8 @@ class UnifiCollector:
             )
             if not live or _due(prev_sampled, err_ts,
                                 json.dumps([dev_name, iface_name]), seen_sampled):
-                _sample(conn, dev_name, iface_name, ap_in, ap_out)
+                _sample(conn, dev_name, iface_name, ap_in, ap_out,
+                        speed_bps=(uplink.get("speed") or 0) * 1_000_000)
             # Physical link to the upstream switch via LLDP-discovered
             # port. Buffered like the switch uplinks so a renamed port
             # on the upstream switch resolves to its stored name.
