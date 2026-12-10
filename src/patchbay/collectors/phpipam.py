@@ -34,22 +34,32 @@ def _mac(stored: str | None) -> str | None:
     return text or None
 
 
+def get(client: httpx.Client, settings: Settings, path: str) -> Any:
+    """The data of one phpIPAM API path, [] for its "no results"."""
+    url = f"{settings.ipam_url.rstrip('/')}/{settings.ipam_app_id}/{path.lstrip('/')}"
+    r = client.get(url, headers={"token": settings.ipam_token})
+    if r.status_code == 404:  # phpIPAM's "no results", not an error
+        return []
+    r.raise_for_status()
+    body = r.json()
+    if not body.get("success"):
+        raise RuntimeError(f"phpIPAM {path}: {body.get('message', 'unknown error')}")
+    return body.get("data") or []
+
+
+def fetch_addresses(client: httpx.Client, settings: Settings,
+                    subnets: list[dict]) -> list[tuple[dict, list]]:
+    """Each subnet in `subnets` that can hold addresses, with its addresses.
+    `patchbay pin-ips` reads the address book this way too."""
+    return [(s, get(client, settings, f"subnets/{s['id']}/addresses/"))
+            for s in subnets if s.get("subnet") and s.get("isFolder") != "1"]
+
+
 class PhpIpamCollector:
     name = NAME
 
     def configured(self, settings: Settings) -> bool:
         return bool(settings.ipam_url and settings.ipam_app_id and settings.ipam_token)
-
-    def _get(self, client: httpx.Client, settings: Settings, path: str) -> Any:
-        url = f"{settings.ipam_url.rstrip('/')}/{settings.ipam_app_id}/{path.lstrip('/')}"
-        r = client.get(url, headers={"token": settings.ipam_token})
-        if r.status_code == 404:  # phpIPAM's "no results", not an error
-            return []
-        r.raise_for_status()
-        body = r.json()
-        if not body.get("success"):
-            raise RuntimeError(f"phpIPAM {path}: {body.get('message', 'unknown error')}")
-        return body.get("data") or []
 
     def collect(self, settings: Settings, conn: sqlite3.Connection) -> str:
         n_subnets = n_vlans = n_addrs = 0
@@ -57,13 +67,9 @@ class PhpIpamCollector:
         # holds SQLite's write lock from then until it commits (#109), and
         # a timeout on subnet 40 of 50 must not leave a gutted address book
         with limits.poll_client(settings, NAME, timeout=15) as client:
-            vlans = self._get(client, settings, "vlan/")
-            subnets = self._get(client, settings, "subnets/")
-            fetched: list[tuple[dict, list]] = []
-            for s in subnets:
-                if not s.get("subnet") or s.get("isFolder") == "1":
-                    continue
-                fetched.append((s, self._get(client, settings, f"subnets/{s['id']}/addresses/")))
+            vlans = get(client, settings, "vlan/")
+            subnets = get(client, settings, "subnets/")
+            fetched = fetch_addresses(client, settings, subnets)
 
         # the write phase: no network I/O from here on
         db.save_raw(conn, source=NAME, endpoint="vlan/", payload=vlans)
