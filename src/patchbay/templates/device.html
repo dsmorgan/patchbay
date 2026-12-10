@@ -88,6 +88,7 @@
   {% for kind, n in hidden.items() %}{{ n }} {{ kind }}{{ ", " if not loop.last }}{% endfor %}
 </p>
 {% endif %}
+{{ ui.vlan_backup_note(vlan_backup) }}
 <div class="scroll">
 <table>
   <tr><th>Port</th><th>Oper</th><th>Admin</th><th>Speed</th><th>802.1Q</th><th>MAC</th><th>Description</th><th>Endpoints</th></tr>

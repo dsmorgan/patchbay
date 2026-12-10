@@ -141,6 +141,40 @@ def alias_target(conn: sqlite3.Connection, name: str) -> str | None:
     return folded[0] if len(folded) == 1 else None
 
 
+# a config backup older than this reads as old (#297): a port changed
+# since then still shows its old VLANs
+BACKUP_OLD_S = 86400
+
+
+def config_backups(conn: sqlite3.Connection, dev_name: str) -> dict[str, dict]:
+    """When each source last backed up the config that the device's VLAN
+    rows came from: source -> {"at" (epoch), "when" (UTC text), "age_min",
+    "old"}. A source that can't say has no entry."""
+    import time
+
+    from . import db
+
+    # the MCP server reads without migrating, maybe a file from before #297
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                        "AND name = 'config_backups'").fetchone():
+        return {}
+    now = db.now()
+    return {r["source"]: {"at": r["backed_up_at"],
+                          "when": time.strftime("%Y-%m-%d %H:%M UTC",
+                                                time.gmtime(r["backed_up_at"])),
+                          "age_min": max(0.0, (now - r["backed_up_at"]) / 60),
+                          "old": now - r["backed_up_at"] > BACKUP_OLD_S}
+            for r in conn.execute(
+                "SELECT source, backed_up_at FROM config_backups WHERE device = ?",
+                (dev_name,))}
+
+
+def oldest_backup(views) -> dict | None:
+    """The oldest config backup behind any of these VLAN views, or None."""
+    return min((v["backup"] for v in views if v and v.get("backup")),
+               key=lambda b: b["at"], default=None)
+
+
 def port_vlan_views(conn: sqlite3.Connection, dev_name: str,
                     ports: list) -> tuple[dict, dict]:
     """Per-port VLAN membership, and where the answer came from — a switch's
@@ -149,12 +183,15 @@ def port_vlan_views(conn: sqlite3.Connection, dev_name: str,
     you can act on. Shared by the device page and /ports (#26).
 
     Each VLAN view holds `mode` (access, trunk, or routed), the page's `text`, `why`
-    it is known, and the `untagged` and `tagged` VLAN ids behind the text."""
+    it is known, and the `untagged` and `tagged` VLAN ids behind the text.
+    `backup` is its source's `config_backups` entry, or None: only the
+    source the VLANs came from can say how old they are (#297)."""
     WHERE = {
         "oxidized": "from the device's backed-up running-config",
         "vsphere": "from the hypervisor port group carrying this NIC — "
                    "the vSwitch adds the tag, so the guest OS can't see it",
     }
+    backups = config_backups(conn, dev_name)
     pvrows: dict[str, dict] = {}
     for r in conn.execute(
             "SELECT interface, vid, tagged, source FROM port_vlans WHERE device = ?",
@@ -166,7 +203,8 @@ def port_vlan_views(conn: sqlite3.Connection, dev_name: str,
         u = ",".join(map(str, sorted(e["u"])))
         t = ",".join(map(str, sorted(e["t"])))
         where = WHERE.get(e["src"], f"reported by {e['src']}")
-        ids = {"untagged": sorted(e["u"]), "tagged": sorted(e["t"])}
+        ids = {"untagged": sorted(e["u"]), "tagged": sorted(e["t"]),
+               "backup": backups.get(e["src"])}
         if e["t"]:
             port_vlans[iface] = {"mode": "trunk", "why": where,
                                  "text": (f"{u}u {t}" if u else t), **ids}
@@ -179,7 +217,8 @@ def port_vlan_views(conn: sqlite3.Connection, dev_name: str,
             port_vlans[iface] = {"mode": "routed" if routed else "trunk",
                                  "text": "" if routed else "no VLANs",
                                  "why": f"{where}: {r['detail']}",
-                                 "untagged": [], "tagged": []}
+                                 "untagged": [], "tagged": [],
+                                 "backup": backups.get(r["source"])}
     port_roles: dict[str, str] = {
         r["interface"]: (r["role"], r["detail"]) for r in conn.execute(
             "SELECT interface, role, detail FROM port_roles "
@@ -207,7 +246,7 @@ def port_vlan_views(conn: sqlite3.Connection, dev_name: str,
                     "mode": "access", "text": ",".join(map(str, sorted(vids))),
                     "why": "inferred from the subnet this port's address "
                            "sits in, not read from a device",
-                    "untagged": sorted(vids), "tagged": []}
+                    "untagged": sorted(vids), "tagged": [], "backup": None}
     return port_vlans, port_roles
 
 
@@ -229,9 +268,11 @@ def device_page(conn: sqlite3.Connection, name: str, capacities: dict,
     `kernel_ports`. Endpoints fold onto the port they were learned on
     (`endpoints_by_port`); AP clients (interface = SSID) and MAC-only rows
     land in `endpoints_other`. `links_by_port` does the same for the
-    cables at the device. `d` is the row `as_shown`. `stale` and `live` are
-    `device_liveness`, but an unmanaged switch that is unknown isn't stale:
-    its feeding port may have gone down a minute ago.
+    cables at the device. `vlan_backup` is the oldest config backup
+    behind a listed port's VLANs (`oldest_backup`). `d` is the row
+    `as_shown`. `stale` and `live` are `device_liveness`, but an unmanaged
+    switch that is unknown isn't stale: its feeding port may have gone down
+    a minute ago.
     `capacities` is `settings.capacities`."""
     dev = conn.execute("SELECT * FROM devices WHERE name = ?", (name,)).fetchone()
     if dev is None:
@@ -260,6 +301,8 @@ def device_page(conn: sqlite3.Connection, name: str, capacities: dict,
         ports = [p for p in ports if port_kind(p["name"]) != "kernel"]
     port_vlans, port_roles = port_vlan_views(conn, dev["name"],
                                              ports + kernel_ports)
+    vlan_backup = oldest_backup(for_port(port_vlans, p["name"])
+                                for p in ports + kernel_ports)
     endpoints = conn.execute(
         "SELECT * FROM endpoints WHERE device = ? ORDER BY interface, hostname",
         (name,),
@@ -305,6 +348,7 @@ def device_page(conn: sqlite3.Connection, name: str, capacities: dict,
         "d": dev, "ports": ports, "kernel_ports": kernel_ports,
         "hidden": hidden, "show_all": show_all,
         "port_vlans": port_vlans, "caps": caps, "port_roles": port_roles,
+        "vlan_backup": vlan_backup,
         "endpoints_by_port": endpoints_by_port, "endpoints_other": endpoints_other,
         "links": links, "links_by_port": links_by_port, "children": children,
         "tunnels": tunnels, **liveness,

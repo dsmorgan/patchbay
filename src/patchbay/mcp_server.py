@@ -440,6 +440,12 @@ class PortVlans(BaseModel):
     known_from: str = Field(description="Where the membership comes from: the "
                             "device's config, a hypervisor port group, or the "
                             "subnet the port's address sits in")
+    config_backed_up_at: str | None = Field(
+        description="When the config the membership was read from was backed "
+                    "up; a change made on the device since doesn't show. Null "
+                    "when it comes from elsewhere or the backup has no time")
+    config_backup_old: bool = Field(
+        description="The backup is over a day old")
 
 
 class PortEndpoint(BaseModel):
@@ -698,7 +704,9 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
             description=p["description"],
             vlans=None if vp is None else PortVlans(
                 mode=vp["mode"], untagged=vp["untagged"], tagged=vp["tagged"],
-                known_from=vp["why"]),
+                known_from=vp["why"],
+                config_backed_up_at=vp["backup"] and iso_utc(vp["backup"]["at"]),
+                config_backup_old=bool(vp["backup"] and vp["backup"]["old"])),
             mirror=role[0] if role else None,
             mirror_detail=role[1] if role else None,
             cables=[_cable(link, dev_name)

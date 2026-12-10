@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>patchbay snapshot — {{ generated }}</title>
 <link rel="icon" href='data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -2 32 32"><g fill="%232b383c"><rect x="1" y="1" width="30" height="8" rx="2.2"/><rect x="1" y="19" width="30" height="8" rx="2.2"/></g><g fill="%2312191b"><rect x="3" y="2.5" width="4" height="5" rx="1.1"/><rect x="8.5" y="2.5" width="4" height="5" rx="1.1"/><rect x="14" y="2.5" width="4" height="5" rx="1.1"/><rect x="19.5" y="2.5" width="4" height="5" rx="1.1"/><rect x="25" y="2.5" width="4" height="5" rx="1.1"/><rect x="3" y="20.5" width="4" height="5" rx="1.1"/><rect x="8.5" y="20.5" width="4" height="5" rx="1.1"/><rect x="14" y="20.5" width="4" height="5" rx="1.1"/><rect x="19.5" y="20.5" width="4" height="5" rx="1.1"/><rect x="25" y="20.5" width="4" height="5" rx="1.1"/></g><g fill="none" stroke-width="2.1" stroke-linecap="round"><path stroke="%234db8c2" d="M5 7.5C5 14 27 14 27 20.5"/><path stroke="%2312191b" stroke-width="4.3" d="M21.5 7.5C21.5 14 10.5 14 10.5 20.5"/><path stroke="%23c792ea" d="M21.5 7.5C21.5 14 10.5 14 10.5 20.5"/></g><g fill="%234db8c2"><rect x="3" y="2.5" width="4" height="5" rx="1.1"/><rect x="25" y="20.5" width="4" height="5" rx="1.1"/></g><g fill="%23c792ea"><rect x="19.5" y="2.5" width="4" height="5" rx="1.1"/><rect x="8.5" y="20.5" width="4" height="5" rx="1.1"/></g></svg>'>
+{% import "_ui.html" as ui %}
 {% include "_style.html" %}
 <style>
   details { margin-bottom: 0.5rem; }
@@ -55,16 +56,14 @@ network.{% endif %}</p>
   </div>
   {% if d.ports %}
   <div class="scroll" style="margin-top: 0.5rem">
+  {{ ui.vlan_backup_note(d.vlan_backup, snapshot=true) }}
   <table>
-    <tr><th>Port</th><th>Oper</th><th>Admin</th><th>Speed</th><th>MAC</th><th>Description</th></tr>
-    {% for p in d.ports %}
+    <tr><th>Port</th><th>Oper</th><th>Admin</th><th>Speed</th><th>802.1Q</th><th>MAC</th><th>Description</th></tr>
+    {# the device page's cells (#294); a run of identical idle ports is one row (#296) #}
+    {% for r in d.port_rows %}
     <tr>
-      <td class="mono">{{ p.name }}</td>
-      <td><span class="dot {{ 'up' if p.oper_status == 'up' else 'down' }}"></span>{{ p.oper_status or '?' }}</td>
-      <td class="muted">{{ p.admin_status or '-' }}</td>
-      <td class="mono">{{ p.speed_bps | speed }}</td>
-      <td class="mono muted">{{ p.mac or '-' }}</td>
-      <td class="muted">{{ p.description or '' }}</td>
+      <td class="mono"{% if r.run %} title="{{ r.run }} ports alike but for name and MAC"{% endif %}>{{ r.label }}</td>
+      {{ ui.port_cells(r.p, r.vp, r.pr, r.cap) }}
     </tr>
     {% endfor %}
   </table>

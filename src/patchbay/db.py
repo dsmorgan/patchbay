@@ -196,6 +196,16 @@ CREATE TABLE IF NOT EXISTS port_vlans (
     source TEXT NOT NULL,
     PRIMARY KEY (device, interface, vid)
 );
+-- when the config that a device's port_vlans and port_roles rows came
+-- from was backed up (#297), per source: the oxidized collector writes
+-- Oxidized's last successful run. A source that can't say has no row,
+-- never the time patchbay read it.
+CREATE TABLE IF NOT EXISTS config_backups (
+    device TEXT NOT NULL,
+    source TEXT NOT NULL,
+    backed_up_at REAL NOT NULL,
+    PRIMARY KEY (device, source)
+);
 -- firewall config history pulled over the device API (#23). `text` is
 -- REDACTED before it gets here — secret-bearing elements are replaced with
 -- keyed content stamps, so a change stays diffable but no key/password is

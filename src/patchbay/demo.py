@@ -10,12 +10,13 @@ placement, and link precedence are exercised, not faked.
 What a viewer gets: a two-switch fabric with a firewall VM, two hypervisors
 and their guests, three APs with wireless clients, an inferred unmanaged
 switch, a declared cable to a NAS, a mirror port, a patch panel, IPAM drift
-findings of every kind, a firewall config change, and 24h of sine-wave rate
-history for the load view. Phase 6 shows too: an error-rate spike on one
-AP uplink that the port canary has flagged, a silence, a declared tunnel, a
-transport, and a few days of alert history, so every tab of /alerts has
-something on it. The canary reads samples under 15 minutes old, so it leaves
-the Active tab after that; running `patchbay demo` again restores it.
+findings of every kind, a firewall config change, a switch config backup
+three days old, and 24h of sine-wave rate history for the load view.
+Phase 6 shows too: an error-rate spike on one AP uplink that the port
+canary has flagged, a silence, a declared tunnel, a transport, and a few
+days of alert history, so every tab of /alerts has something on it. The
+canary reads samples under 15 minutes old, so it leaves the Active tab
+after that; running `patchbay demo` again restores it.
 """
 
 from __future__ import annotations
@@ -241,18 +242,22 @@ def seed(conn: sqlite3.Connection, *, rnd: random.Random | None = None) -> str:
                    ("edge1", "e1/0/1")]
     for dev, iface in trunk_ports:
         for vid_, _ in VLANS:
-            conn.execute("INSERT OR REPLACE INTO port_vlans VALUES (?, ?, ?, ?, 'config')",
+            conn.execute("INSERT OR REPLACE INTO port_vlans VALUES (?, ?, ?, ?, 'oxidized')",
                          (dev, iface, vid_, 0 if vid_ == 1 else 1))
     for dev, iface, vid_ in (("edge1", "e1/0/2", 40), ("edge1", "e1/0/3", 40),
                              ("edge1", "e1/0/4", 40), ("edge1", "e1/0/8", 30),
                              ("edge1", "e1/0/10", 20), ("core1", "1/0/12", 1)):
-        conn.execute("INSERT OR REPLACE INTO port_vlans VALUES (?, ?, ?, 0, 'config')",
+        conn.execute("INSERT OR REPLACE INTO port_vlans VALUES (?, ?, ?, 0, 'oxidized')",
                      (dev, iface, vid_))
     # the mirror port: configured as a SPAN destination, cabled to a probe
     conn.execute("INSERT OR REPLACE INTO port_roles VALUES "
-                 "('core1', '1/0/24', 'monitor-dst', 'session 1 mirrors 1/0/1', 'config')")
+                 "('core1', '1/0/24', 'monitor-dst', 'session 1 mirrors 1/0/1', 'oxidized')")
     conn.execute("INSERT OR REPLACE INTO port_roles VALUES "
-                 "('core1', '1/0/1', 'monitor-src', 'session 1 mirrored to 1/0/24', 'config')")
+                 "('core1', '1/0/1', 'monitor-src', 'session 1 mirrored to 1/0/24', 'oxidized')")
+    # when those configs were backed up (#297): edge1's backups have
+    # failed for three days, so its VLANs read as old
+    conn.executemany("INSERT OR REPLACE INTO config_backups VALUES (?, 'oxidized', ?)",
+                     [("core1", now - 2 * 3600), ("edge1", now - 3 * 86400)])
 
     for a_dev, a_if, b_dev, b_if in LLDP:
         db.upsert_link(conn, a_device=a_dev, a_interface=a_if,

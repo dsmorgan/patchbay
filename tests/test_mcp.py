@@ -843,9 +843,30 @@ def test_device_reports_vlans_and_mirror_ports(clean_env, mcp_client):
     trunk = ports["1/0/1"]["vlans"]
     assert trunk["mode"] == "trunk" and trunk["untagged"] == [1]
     assert {20, 30, 103} <= set(trunk["tagged"])
-    assert trunk["known_from"] == "reported by config"     # the page's tooltip
+    # the page's tooltip
+    assert trunk["known_from"] == "from the device's backed-up running-config"
     assert ports["1/0/24"]["mirror"] == "monitor-dst"
     assert ports["1/0/1"]["mirror"] == "monitor-src"
+
+
+def test_device_says_when_the_vlans_were_backed_up(mcp_client, demo_db):
+    """#297: the demo backed core1 up two hours ago and edge1 three days ago."""
+    def vlans(dev):
+        return {p["name"]: p["vlans"] for p in _call(mcp_client, "device", {"name": dev})["ports"]}
+
+    core1, edge1, fw1 = vlans("core1"), vlans("edge1"), vlans("fw1")
+    age_h = lambda v: (db.now() - datetime.fromisoformat(
+        v["config_backed_up_at"]).timestamp()) / 3600
+    assert round(age_h(core1["1/0/1"])) == 2 and not core1["1/0/1"]["config_backup_old"]
+    assert round(age_h(edge1["e1/0/2"])) == 72 and edge1["e1/0/2"]["config_backup_old"]
+    # VLANs from a port group or a subnet have no backup behind them
+    for port in ("vmx1", "vmx2"):
+        assert fw1[port]["config_backed_up_at"] is None, port
+        assert not fw1[port]["config_backup_old"], port
+    assert "over a day old" in mcp_client.get("/device/edge1").text
+    # a database from before the table: no time, no error
+    _seed(demo_db, ("DROP TABLE config_backups", ()))
+    assert vlans("core1")["1/0/1"]["config_backed_up_at"] is None
 
 
 @pytest.mark.parametrize("role, mode", [("routed", "routed"), ("no-vlan", "trunk")])
@@ -859,7 +880,10 @@ def test_device_and_links_tell_no_vlan_from_unknown(mcp_client, demo_db, role, m
     ports = {p["name"]: p for p in _call(mcp_client, "device", {"name": "core1"})["ports"]}
     assert ports["1/0/1"]["vlans"] == {
         "mode": mode, "untagged": [], "tagged": [],
-        "known_from": "from the device's backed-up running-config: the reason"}
+        "known_from": "from the device's backed-up running-config: the reason",
+        "config_backed_up_at": ports["1/0/1"]["vlans"]["config_backed_up_at"],
+        "config_backup_old": False}
+    assert ports["1/0/1"]["vlans"]["config_backed_up_at"]
     assert ports["1/0/1"]["mirror"] is ports["1/0/1"]["mirror_detail"] is None
     assert ports["1/0/2"]["vlans"] is None
     ends = [(e["vlans"], e[f"{x}_mode"]) for e in _call(mcp_client, "links", {})["links"]

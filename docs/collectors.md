@@ -283,7 +283,7 @@ In-tree collectors live in `src/patchbay/collectors/` and self-register with
   (`collectors/oxidized.py`), keyed by the Oxidized model name. A parser takes
   config text and returns `(vlan_names, port_vlan_rows, port_roles)`. Parse
   defensively: a parser that returns nothing keeps the last good data instead
-  of wiping it.
+  of wiping it, and the time of the backup it came from in `config_backups`.
 
 ## Testing
 
