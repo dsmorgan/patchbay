@@ -54,7 +54,10 @@ def parse_ironware(text: str) -> tuple[dict[int, str], list[tuple[str, int, bool
     `stacking` for a stack port, which carries the stack, not VLANs (#295).
     A VLAN can name a LAG by its id (`tagged lag 1`, FastIron 8.0.61 and
     later): its member ports carry the VLAN. A LAG member that no VLAN line
-    names is `vlans-hidden`, so the default-VLAN fill isn't taken as its VLANs.
+    names carries the VLANs of its LAG's primary port (`primary-port`, or
+    the first member listed), or of another member a VLAN line names; if no
+    VLAN line names any member, its members are `vlans-hidden`, so the
+    default-VLAN fill isn't taken as their VLANs.
     A standalone switch lists default `stack-port` lines that are data ports
     until stacking is on: they're stack ports only with `stack enable` or a
     second `stack unit`, and never one that a VLAN line names.
@@ -66,6 +69,7 @@ def parse_ironware(text: str) -> tuple[dict[int, str], list[tuple[str, int, bool
     stack: list[str] = []
     lag_ids: dict[int, str] = {}                # LAG id -> name
     lag_ports: dict[str, list[str]] = {}        # LAG name -> member ports
+    lag_primary: dict[str, str] = {}            # LAG name -> primary port
     lag_rows: list[tuple[int, int, bool]] = []  # (LAG id, VLAN, tagged)
     vid = None
     iface = None
@@ -96,8 +100,12 @@ def parse_ironware(text: str) -> tuple[dict[int, str], list[tuple[str, int, bool
             if m and m.group(2):
                 lag_ids[int(m.group(2))] = lag
             if m := re.match(r"^trunk\s+(?:switch\s+|server\s+)?(ethe.+)$", line):
-                roles += [(f"ethernet{p}", "lag-member", "member of a trunk group")
-                          for p in _ironware_ports(m.group(1))]
+                members = [f"ethernet{p}" for p in _ironware_ports(m.group(1))]
+                lag_ports[f"trunk {len(lag_ports)}"] = members
+                roles += [(p, "lag-member", "member of a trunk group") for p in members]
+            continue
+        if lag and (m := re.match(r"^\s+primary-port\s+(?:ethe(?:rnet)?\s+)?(\S+)", line)):
+            lag_primary[lag] = f"ethernet{m.group(1)}"
             continue
         if lag and (m := re.match(r"^\s+ports\s+(.+)$", line)):
             members = [f"ethernet{p}" for p in _ironware_ports(m.group(1))]
@@ -128,6 +136,14 @@ def parse_ironware(text: str) -> tuple[dict[int, str], list[tuple[str, int, bool
     rows = [(i, v, t and dual.get(i) != v) for i, v, t in rows]
     rows += [(i, v, False) for i, v in dual.items() if (i, v, False) not in rows]
     rows = list(dict.fromkeys(rows))
+    # a LAG's members carry the same VLANs; the config may name only one
+    by_port: dict[str, list[tuple[int, bool]]] = {}
+    for i, v, t in rows:
+        by_port.setdefault(i, []).append((v, t))
+    for lag, members in lag_ports.items():
+        src = next((p for p in (lag_primary.get(lag), *members) if p in by_port), None)
+        if src is not None:
+            rows += [(p, v, t) for p in members if p not in by_port for v, t in by_port[src]]
     named = {i for i, _, _ in rows}
     # stack ports only when stacking is on; a port a VLAN names is a data port
     if (re.search(r"^\s*stack enable\s*$", text, re.M)
@@ -135,7 +151,7 @@ def parse_ironware(text: str) -> tuple[dict[int, str], list[tuple[str, int, bool
         roles += [(p, "stacking", "a stack port") for p in stack if p not in named]
     # the default-VLAN fill would give a LAG member VLAN 1 alone, which may
     # not be what its LAG carries
-    roles += [(i, "vlans-hidden", "a LAG member that no VLAN line names")
+    roles += [(i, "vlans-hidden", "a member of a LAG that no VLAN line names")
               for i, r, _ in roles if r == "lag-member" and i not in named]
     return names, rows, list(dict.fromkeys(roles))
 

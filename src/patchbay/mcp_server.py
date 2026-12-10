@@ -795,10 +795,9 @@ class SpareCandidate(BaseModel):
         description="On the target's own switch and module while the target "
                     "is down, so it likely failed with it. Ranked last")
     vlan_reach_known: bool = Field(
-        description="False when no cable from its switch, or the target's, "
-                    "to another switch is known, or none of the target "
-                    "switch's is up, so patchbay can't walk a path to tell "
-                    "whether the target's VLANs reach it")
+        description="False when no cable from its switch, or from the "
+                    "target's, to another switch is known, so patchbay can't "
+                    "walk a path to tell whether the target's VLANs reach it")
     oper_status: str | None
     admin_status: str | None
     description: str | None
@@ -813,9 +812,11 @@ class ExcludedSpares(BaseModel):
     count: int = Field(description="Ports on it whose own VLANs match, left out")
     missing_vlans: list[int] = Field(
         description="Target VLANs that no path of up switch-to-switch cables "
-                    "carries from the target's switch to this one; every "
-                    "target VLAN when its uplinks are down; empty when its "
-                    "port list is stale")
+                    "carries from the target's switch (or, if it's dead or cut "
+                    "off, from the switches its cables carried them to) to this "
+                    "one, or that go no further than this switch; every target "
+                    "VLAN when its uplinks are down; empty when its port list "
+                    "is stale")
     reason: str
 
 
