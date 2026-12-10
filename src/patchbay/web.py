@@ -12,6 +12,7 @@ import dataclasses
 import functools
 import ipaddress
 import json
+import math
 import re
 import sqlite3
 import time
@@ -395,6 +396,18 @@ templates.env.globals["STALE_MIN"] = STALE_MIN   # the top bar uses the same thr
 templates.env.globals["EVENT_WINDOW_H"] = EVENT_WINDOW_S // 3600
 
 
+def _header(conn: sqlite3.Connection, settings) -> dict:
+    """What base.html's top bar shows (#290): each source's data age, and
+    apart from it, when the last poll finished. A poll is overdue past
+    STALE_MIN, or two poll intervals when the interval is longer, so a
+    long interval doesn't turn a healthy poller stale every cycle. Data
+    age stays on STALE_MIN."""
+    ts = db.last_poll_ts(conn)
+    return {"ages": source_ages(conn, settings), "poll_ts": ts,
+            "poll_age": poll_age(ts),
+            "poll_stale_min": max(STALE_MIN, 2 * settings.poll_interval / 60)}
+
+
 def _attention_summary(items: list[dict]) -> list[dict]:
     """Per-category counts for the strip, severity = the worst in the
     category, in CATEGORIES order so the strip is stable across polls."""
@@ -503,8 +516,7 @@ def dashboard(request: Request):
             "hypervisors": hypervisors, "vms_by_host": vms_by_host,
             "orphan_vms": orphan_vms, "exceptions": exceptions, "checked": checked,
             "attn_summary": attn_summary,
-            "counts": counts, "detail": detail, "sub": sub,
-            "ages": source_ages(conn, settings), "poll_age": poll_age(conn),
+            "counts": counts, "detail": detail, "sub": sub, **_header(conn, settings),
             "onboarding": onboarding,
         })
     finally:
@@ -548,8 +560,7 @@ def alerts(request: Request, category: str | None = None,
             "attn_summary": _attention_summary(items),
             "category": category, "severity": severity, "tab": tab,
             "history": history, "history_cap": alert_view.ALERT_HISTORY_ROWS,
-            "categories": CATEGORIES,
-            "ages": source_ages(conn, settings), "poll_age": poll_age(conn),
+            "categories": CATEGORIES, **_header(conn, settings),
             **({"expected": expected_tunnels.load(conn),
                 "tunnel_types": expected_tunnels.TYPES}
                if tab == "tunnels" else {}),
@@ -1542,7 +1553,7 @@ def routed_page(request: Request):
         return templates.TemplateResponse(request, "routed.html", {
             "graph_json": _script_safe_json(graph),
             "shortcuts_json": _script_safe_json(links and links.routed(graph)),
-            "ages": source_ages(conn, settings), "poll_age": poll_age(conn),
+            **_header(conn, settings),
         })
     finally:
         conn.close()
@@ -1560,7 +1571,7 @@ def topology(request: Request):
             "graph_json": topology_json(graph),
             "shortcuts_json": _script_safe_json(links and links.topology(graph)),
             "peak_ready": graph["peak_ready"],
-            "ages": source_ages(conn, settings), "poll_age": poll_age(conn),
+            **_header(conn, settings),
         })
     finally:
         conn.close()
@@ -1666,7 +1677,7 @@ def healthz():
         # never read yet: a held lock means a writer is running, so the clock
         # starts now, and a lock that never clears still turns stale
         ts = _HEALTHZ_SEEN.setdefault(settings.db_path, time.time())
-    elif isinstance(ts, (int, float)):
+    elif isinstance(ts, (int, float)) and not isinstance(ts, bool) and math.isfinite(ts):
         ts = _HEALTHZ_SEEN[settings.db_path] = max(ts, changed)
     else:
         ts = _STARTED  # never polled: the grace period runs from startup
@@ -1726,10 +1737,8 @@ def patchpanel(request: Request, panel: str | None = None):
                   "oper": None, "speed": None}
                  for n in range(1, top + 1) if n not in have]
         rows.sort(key=lambda r: (r["port"], r["dev"] or ""))
-        ages = source_ages(conn, load_settings())
         return templates.TemplateResponse(request, "patchpanel.html",
-                                          {"rows": rows, "ages": ages,
-                                           "poll_age": poll_age(conn),
+                                          {"rows": rows, **_header(conn, load_settings()),
                                            "panels": [p[0] for p in panels],
                                            "sel": sel, "size": size})
     finally:
@@ -1870,7 +1879,7 @@ def vlans(request: Request):
                                     "routed": routed_by(s["cidr"])})
         return templates.TemplateResponse(request, "vlans.html", {
             "vlans": rows, "orphans": orphans, "aggregates": aggregates,
-            "ages": source_ages(conn, load_settings()), "poll_age": poll_age(conn),
+            **_header(conn, load_settings()),
         })
     finally:
         conn.close()
@@ -1886,7 +1895,7 @@ def drift(request: Request):
         db.init(conn)
         report = drift_report(conn, settings)
         return templates.TemplateResponse(request, "drift.html", {
-            **report, "ages": source_ages(conn, settings), "poll_age": poll_age(conn),
+            **report, **_header(conn, settings),
         })
     finally:
         conn.close()
@@ -2056,7 +2065,7 @@ def _read_settings_page(view: dict) -> None:
             file=file, export=None if blocked else settings_store.to_toml(doc),
             changes=settings_store.history(conn, SETTINGS_HISTORY_SHOWN,
                                            settings_view.value_text),
-            ages=source_ages(conn, settings), poll_age=poll_age(conn))
+            **_header(conn, settings))
     finally:
         conn.close()
 
@@ -2080,8 +2089,7 @@ def ops(request: Request):
     settings = load_settings()
     readable = settings.declarations_readable
     last_poll = None
-    ages: dict = {}
-    polled = None
+    header: dict = {"ages": {}}
     poll_cost: list = []
     conn = None
     try:
@@ -2095,17 +2103,17 @@ def ops(request: Request):
                                           for l in last_poll["lines"])
             except (ValueError, KeyError, TypeError, AttributeError):
                 last_poll = None
-        ages, polled = source_ages(conn, settings), poll_age(conn)
+        header = _header(conn, settings)
         poll_cost = _poll_cost(conn, sorted(available(settings)))
     except sqlite3.Error:
         # corrupt or locked past the timeout: still render
         readable = False
-        last_poll, ages, polled, poll_cost = None, {}, None, []
+        last_poll, header, poll_cost = None, {"ages": {}}, []
     finally:
         if conn is not None:
             conn.close()
     return templates.TemplateResponse(request, "ops.html", {
-        "sources": sorted(available(settings)), "ages": ages, "poll_age": polled,
+        "sources": sorted(available(settings)), **header,
         "config": _env_config(settings),
         # Settings lists the values that the first start couldn't import
         "warnings": [w for w in settings.parse_warnings
@@ -2231,7 +2239,7 @@ def snapshots(request: Request):
     try:
         db.init(conn)
         is_demo = db.get_state(conn, demo.MARKER) == "1"
-        ages, polled = source_ages(conn, settings), poll_age(conn)
+        header = _header(conn, settings)
         # alert snapshots (#66) beside the tiers, not inside them: their own
         # list, each with the alerts that took it, from the sidecar record
         from .snapshot import alert_log
@@ -2266,7 +2274,7 @@ def snapshots(request: Request):
                                if w.startswith("PATCHBAY_SNAPSHOT_KEEP:") or w == UNREADABLE]},
         "alert_snapshots": alert_found, "alert_cfg": _alert_snapshot_view(settings),
         "is_demo": is_demo,
-        "ages": ages, "poll_age": polled,
+        **header,
     })
 
 

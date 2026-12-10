@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -994,8 +995,10 @@ def _last_poll_field(conn: sqlite3.Connection, key: str) -> float | None:
         value = json.loads(raw).get(key)
     except (ValueError, AttributeError):
         return None
+    # NaN or an infinity (json reads both) is as unreadable as a string:
+    # an infinite poll age would break every page that shows the header
     return value if isinstance(value, (int, float)) and not isinstance(
-        value, bool) else None
+        value, bool) and math.isfinite(value) else None
 
 
 def last_poll_ts(conn: sqlite3.Connection) -> float | None:
