@@ -59,7 +59,8 @@ else %}{% set spd = {"current": "runs at", "last": "last ran at", "reported": "r
 <p class="muted spnote">{% if r.via %}{{ r.via[1] }} is cabled to {{ r.target[0] }} {{ r.target[1] }}, which{% else %}{{ r.target[1] }}{% endif %}
   carries <span class="mono">{{ 'trunk' if r.vlans.mode == 'trunk' else 'access' }} {{ r.vlans.text }}</span>{%
   if r.speed_bps %} and {{ spd[r.speed_from] }} {{ r.speed_bps | speed }}{% endif %}.{% if not snapshot %}
-  Free ports that carry the same VLANs, best first; patchbay only suggests, and changes nothing on a switch.{% endif %}</p>
+  Free ports that carry the same VLANs, best first; patchbay only suggests, and changes nothing on a switch.{% endif %}{%
+  for n in r.notes %} <span{% if n.warn %} style="color: var(--warn)"{% endif %}>{{ n.text[0] | upper }}{{ n.text[1:] }}.</span>{% endfor %}</p>
 {% if r.candidates %}
 <table class="spares">
   <tr><th>Spare</th><th>802.1Q</th><th>Speed</th><th>Why</th><th>Description</th></tr>
@@ -75,5 +76,6 @@ else %}{% set spd = {"current": "runs at", "last": "last ran at", "reported": "r
 </table>
 {% if r.more %}<p class="muted spnote">and {{ r.more }} more, ranked lower</p>{% endif %}
 {% else %}<p class="muted spnote">No free port carries these VLANs.</p>{% endif %}
+{% for e in r.excluded %}<p class="muted spnote">Left out {{ e.count }} port{{ 's' if e.count != 1 }} on {{ e.device }}: {{ e.reason }}.</p>{% endfor %}
 {% endif %}
 {%- endmacro %}

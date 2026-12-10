@@ -20,6 +20,9 @@ from ..normalize import canonical_name, retire_source_names, stored_name_resolve
 from ..ports import port_kind
 
 NAME = "oxidized"
+# the roles that say what VLANs a port carries (none); the others (mirror,
+# LAG member, stacking, hidden VLANs) describe a port without saying it
+VLAN_ROLES = ("routed", "no-vlan")
 
 
 def _expand_range(a: str, b: str) -> list[str]:
@@ -30,35 +33,67 @@ def _expand_range(a: str, b: str) -> list[str]:
     return [f"{pa[0]}/{i}" for i in range(int(pa[1]), int(pb[1]) + 1)]
 
 
+def _ironware_ports(text: str, keyword: str = r"ethe(?:rnet)?\s+") -> list[str]:
+    """The ports a FastIron list names: `ethe 1/1/1 to 1/1/3 ethe 1/1/9`."""
+    ports: list[str] = []
+    for pm in re.finditer(keyword + r"(\d+/\d+/\d+)(?:\s+to\s+(\d+/\d+/\d+))?", text):
+        ports += _expand_range(pm.group(1), pm.group(2)) if pm.group(2) else [pm.group(1)]
+    return ports
+
+
 def parse_ironware(text: str) -> tuple[dict[int, str], list[tuple[str, int, bool]],
                                        list[tuple[str, str, str]]]:
     """FastIron vlan blocks -> ({vid: name}, [(interface, vid, tagged)],
     [(interface, role, detail)]).
 
     Ports untagged nowhere fall into the default VLAN implicitly, which the
-    caller resolves against the interface table.
+    caller resolves against the interface table. `dual-mode N` on a port
+    tagged in VLAN N makes N its untagged (native) VLAN. Roles beyond the
+    mirror ones: `lag-member` for a port in a LAG (`lag ... ports ethe ...`,
+    or an older `trunk ethe ...`), whose VLANs are the LAG's, and
+    `stacking` for a stack port, which carries the stack, not VLANs (#295).
     """
     names: dict[int, str] = {}
     rows: list[tuple[str, int, bool]] = []
     roles: list[tuple[str, str, str]] = []
+    dual: dict[str, int] = {}
     vid = None
     iface = None
+    lag = None
     for line in text.splitlines():
         m = re.match(r"^vlan (\d+)(?: name (\S+))?", line)
         if m:
             vid = int(m.group(1))
             names[vid] = m.group(2) or ""
-            iface = None
+            iface = lag = None
             continue
         # global mirror-port designates the destination a source port copies to
         m = re.match(r"^mirror-port ethe(?:rnet)?\s+(\S+)", line)
         if m:
             roles.append((f"ethernet{m.group(1)}", "monitor-dst", "mirror destination"))
             continue
+        m = re.match(r"^\s*stack-(?:port|trunk)\s+(.+)$", line)
+        if m:
+            roles += [(f"ethernet{p}", "stacking", "a stack port")
+                      for p in _ironware_ports(m.group(1), r"(?:ethe(?:rnet)?\s+)?")]
+            continue
         if not line.startswith(" "):
             vid = None
             m = re.match(r"^interface ethe(?:rnet)?\s+(\S+)", line)
             iface = f"ethernet{m.group(1)}" if m else None
+            m = re.match(r'^lag\s+"?([^"\s]+)"?', line)
+            lag = m.group(1) if m else None
+            if m := re.match(r"^trunk\s+(?:switch\s+|server\s+)?(ethe.+)$", line):
+                roles += [(f"ethernet{p}", "lag-member", "member of a trunk group")
+                          for p in _ironware_ports(m.group(1))]
+            continue
+        if lag and (m := re.match(r"^\s+ports\s+(.+)$", line)):
+            roles += [(f"ethernet{p}", "lag-member", f"member of lag {lag}")
+                      for p in _ironware_ports(m.group(1))]
+            continue
+        m = re.match(r"^ dual-mode\s+(\d+)\s*$", line)
+        if m and iface:
+            dual[iface] = int(m.group(1))
             continue
         m = re.match(r"^ monitor ethe(?:rnet)?\s+(\S+)(?:\s+(\S+))?", line)
         if m and iface:
@@ -68,11 +103,12 @@ def parse_ironware(text: str) -> tuple[dict[int, str], list[tuple[str, int, bool
             continue
         m = re.match(r"^ (tagged|untagged) (.+)$", line)
         if m and vid is not None:
-            ports: list[str] = []
-            for pm in re.finditer(r"ethe(?:rnet)?\s+(\S+)(?:\s+to\s+(\S+))?", m.group(2)):
-                ports += _expand_range(pm.group(1), pm.group(2)) if pm.group(2) else [pm.group(1)]
-            rows += [(f"ethernet{p}", vid, m.group(1) == "tagged") for p in ports]
-    return names, rows, roles
+            rows += [(f"ethernet{p}", vid, m.group(1) == "tagged")
+                     for p in _ironware_ports(m.group(2))]
+    # dual-mode: the port's native VLAN, untagged, among the ones it tags
+    rows = [(i, v, t and dual.get(i) != v) for i, v, t in rows]
+    rows += [(i, v, False) for i, v in dual.items() if (i, v, False) not in rows]
+    return names, rows, list(dict.fromkeys(roles))
 
 
 _ALL_VIDS = frozenset(range(1, 4094))      # what an M4300 trunk can allow
@@ -159,6 +195,7 @@ class _NetgearPort:
         self.private: dict[str, set[int]] = {}  # private VLAN mode -> its VLANs
         self.plain = True       # False: not certain to be in VLAN 1 by default
         self.hidden = False     # True: can be in VLANs that the config doesn't show
+        self.hidden_why = ""
         self.routing = False
         self.lag: str | None = None
 
@@ -172,6 +209,8 @@ class _NetgearPort:
         elif s in ("mvrp", "set gvrp interfacemode") or s.startswith("switchport mode "):
             # it learns VLANs from its neighbor, or is in a mode not read here
             self.hidden, self.plain = True, False
+            self.hidden_why = ("MVRP" if s == "mvrp" else "GVRP" if "gvrp" in s
+                               else f"in a mode patchbay doesn't read ({s})")
         elif m := re.fullmatch(r"switchport private-vlan host-association (\d+) (\d+)", s):
             self.private["host"] = {int(m.group(1)), int(m.group(2))}
         elif m := re.fullmatch(r"switchport private-vlan mapping (\d+)(?: (add|remove))?(?: (.+))?", s):
@@ -301,6 +340,8 @@ def parse_netgear(text: str) -> tuple[dict[int, str], list[tuple[str, int, bool]
     stacking = set(re.findall(r"^\s*stack-port (\S+) stack\s*$", text, re.M))
     auto_trunk = _netgear_auto_trunk(text)
     for name, port in ports.items():
+        if gvrp and not port.hidden:
+            port.hidden_why = "GVRP"
         port.hidden = port.hidden or gvrp or name in stacking
         port.plain = port.plain and not port.hidden and not auto_trunk
     ip_routing = bool(re.search(r"^\s*ip routing\s*$", text, re.M))
@@ -309,15 +350,28 @@ def parse_netgear(text: str) -> tuple[dict[int, str], list[tuple[str, int, bool]
     for name, port in ports.items():
         if name.startswith("lag "):
             continue        # its VLANs show on its members
+        physical = bool(re.fullmatch(r"\d+/0/\d+", name))     # slot 0
         lag = None
         if port.lag:
             # the LAG by the name in `addport`, or by its number: 0/3/1 is lag 1.
             # One without a block has only default settings: untagged VLAN 1.
-            lag = ports.get(port.lag) or ports.get(
-                f"lag {re.split('[ /]', port.lag)[-1]}") or _NetgearPort()
-        none = (lag or port).no_vlan(existing, ip_routing)
+            lag_name = port.lag if port.lag in ports else f"lag {re.split('[ /]', port.lag)[-1]}"
+            lag = ports.get(port.lag) or ports.get(lag_name) or _NetgearPort()
+            if physical:
+                # its VLANs are the LAG's: alone it's no spare (#295)
+                roles.append((name, "lag-member", f"member of {lag_name}"))
+        # the VLANs below may not be all it carries (#295)
+        own = lag or port
+        if physical and name in stacking:
+            roles.append((name, "stacking", "a stack port"))
+        elif physical and own.hidden:
+            roles.append((name, "vlans-hidden", own.hidden_why or "GVRP"))
+        elif (physical and auto_trunk and own.mode == "general"
+              and not (own.pvid or own.member or own.tagging or own.out)):
+            roles.append((name, "vlans-hidden", "Auto-Trunk"))
+        none = own.no_vlan(existing, ip_routing)
         if none:
-            if re.fullmatch(r"\d+/0/\d+", name):     # slot 0: a physical port
+            if physical:
                 roles.append((name, none[0], none[1] + (", set on its LAG" if lag else "")))
         elif lag:
             rows += [(name, v, tagged) for v, tagged in lag.vlans(existing, configured=True)]
@@ -394,7 +448,7 @@ class OxidizedCollector:
                 continue
             # config text parsed, then dropped
             names, rows, roles = parser(configs[full])
-            if not rows and not names and all(r.startswith("monitor-") for _, r, _ in roles):
+            if not rows and not names and all(r not in VLAN_ROLES for _, r, _ in roles):
                 # a fetched config that parses to nothing is a dialect the
                 # parser doesn't understand (firmware change, truncated
                 # backup) — keep the last good membership, don't wipe it.

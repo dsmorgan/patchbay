@@ -7,23 +7,36 @@ any switch, the same one included, whose VLANs cover the port's, best
 first. The Device page, the snapshot, and the MCP `spare_ports` tool all
 read it here, so the three can't disagree.
 
-A spare is a physical port on a switch that is up and not stale, oper
-down and admin up, in no use (`device_view.busy_ports`, the snapshot's
-own definition), not a mirror source or destination, and whose VLANs a
-switch reported (unknown ones match nothing). It covers the target's
-VLANs when
+A spare is a physical port on a switch that is up and not stale, which
+still lists the port; oper down and admin up; in no use
+(`device_view.busy_ports`, the snapshot's own definition); not a mirror
+port, a LAG member, a stack port, or one that can learn VLANs its config
+doesn't show (port_roles); and whose VLANs a switch reported (unknown
+ones match nothing). The operator's VLAN filters (PATCHBAY_VLAN_FILTER)
+narrow what a port carries, as they do for the map. It covers the
+target's VLANs when
   an access target:  it is an access port in the same VLAN (exact), or a
                      trunk with that VLAN untagged (ranked lower: it tags
                      more onto the cable);
   a trunk target:    it is a trunk with the same untagged VLAN and every
                      tagged one (exact), or more (a superset, which says
                      what it adds).
-Ranking: a spare at least as fast as the target first, then one of
-unknown speed, then a slower one (listed, and marked); within each, exact
-before superset before a trunk for an access port, fewer extra VLANs
-first, and VLANs from a recent backup before an old one. A rating comes
-from a port's name or its last speed, never its media: patchbay can't
-see which module or cable a port holds.
+A VLAN in a port's config doesn't reach the port unless it reaches the
+switch: a spare on another switch needs every target VLAN on one of that
+switch's cables to the rest of the fabric. One that clearly lacks one is
+left out and counted (`excluded`); a switch with no such cable known is
+kept, and marked. Nor is a spare on the device at the other end of the
+target's own cable: that would loop the cable back into it.
+
+Ranking, in tiers: ordinary spares; then ports that may not be free (a
+description, or up within RECENT_S); then, when the target is down, its
+own switch's ports on the same module, if none of its ports is up: they
+likely died with it. Within a tier, a spare at least as fast as the
+target first, then one of unknown speed, then a slower one (listed, and
+marked); then exact before superset before a trunk for an access port,
+fewer extra VLANs first, and VLANs from a recent backup before an old
+one. A rating comes from a port's name or its last speed, never its
+media: patchbay can't see which module or cable a port holds.
 
 A hypervisor NIC or any other port that isn't a switch's stands for the
 switch port at the far end of its cable: that port's VLANs are what the
@@ -34,18 +47,29 @@ from __future__ import annotations
 
 import sqlite3
 
-from . import device_view
-from .attention import PORT_DOWN_STATES, human_age, human_speed
+from . import db, device_view
+from .attention import DEVICE_STALE_S, PORT_DOWN_STATES, human_age, human_speed
 from .ports import best_speed, natural, port_kind
 
 # the roles whose ports a cable moves to, and whose VLANs say what a
 # port carries
 SWITCH_ROLES = frozenset({"switch"})
+# a cable to one of these carries VLANs into a switch
+FABRIC_ROLES = frozenset({"switch", "router", "firewall"})
+# port_roles that keep a port from being a spare: a mirror port, a LAG
+# member (its VLANs are the LAG's), a stack port, one that can learn VLANs
+NOT_SPARE = ("monitor-dst", "monitor-src", "lag-member", "stacking", "vlans-hidden")
+# a port that ran this recently had something plugged in
+RECENT_S = 7 * 86400
 # spares per port: a snapshot lists a few, the Device page more
 SNAPSHOT_LIMIT = 5
 PAGE_LIMIT = 20
-# link evidence by trust, for a NIC with more than one cable on record
-_SOURCE_ORDER = ("lldp", "unifi", "declared", "vsphere-hint", "fdb-uplink")
+# link evidence by trust, for a NIC with more than one cable on record: a
+# stated link, then a stated cable the link-down rule remembers, then
+# what hints and MAC tables suggest
+KNOWN_CABLE = "known-cable"
+_SOURCE_ORDER = ("lldp", "unifi", "declared", KNOWN_CABLE, "vsphere-hint",
+                 "fdb-uplink", "fdb-inference", "fdb", "inference")
 MATCH_RANK = {"exact": 0, "superset": 1, "trunk": 2}
 SPEED_RANK = {"fast_enough": 0, "unknown": 1, "slower": 2}
 
@@ -81,40 +105,59 @@ def target_speed(port) -> tuple[int | None, str | None]:
     return None, None
 
 
-def _vids(ids: list[int]) -> str:
-    return ", ".join(map(str, ids))
+def _vids(ids) -> str:
+    return ", ".join(map(str, sorted(ids)))
+
+
+def _module(name: str) -> str | None:
+    """A port's module: its name up to the last slash (1/2 of 1/2/1)."""
+    name = name.removeprefix("ethernet")
+    return name.rsplit("/", 1)[0] if "/" in name else None
+
+
+def _col(row, key: str):
+    return row[key] if row is not None and key in row.keys() else None
 
 
 class Spares:
     """One read of the database, answering for any number of ports: the
-    Device page and the snapshot ask for many at once."""
+    Device page and the snapshot ask for many at once. `settings` brings
+    the operator's VLAN filters."""
 
-    def __init__(self, conn: sqlite3.Connection):
+    def __init__(self, conn: sqlite3.Connection, settings=None):
+        from .normalize import resolve_declarations
+
         self.conn = conn
+        self.now = db.now()
         self.devices = {r["name"]: r for r in conn.execute("SELECT * FROM devices")}
         self.ports: dict[str, list] = {}
         for r in conn.execute(
                 "SELECT d.name AS dev, i.* FROM interfaces i "
                 "JOIN devices d ON d.id = i.device_id ORDER BY i.ifindex, i.name"):
             self.ports.setdefault(r["dev"], []).append(r)
+        self.roles: dict[str, dict[str, dict[str, str]]] = {}
+        for r in conn.execute("SELECT device, interface, role, detail FROM port_roles"):
+            self.roles.setdefault(r["device"], {}).setdefault(
+                r["interface"], {})[r["role"]] = r["detail"] or ""
+        filters = getattr(settings, "vlan_filters", None) or {}
+        self.filters = resolve_declarations(conn, None, None, filters)[2] if filters else {}
         self.busy = device_view.busy_ports(conn)
-        # each port's far ends, by trust: links rows, then the cables the
-        # link-down rule remembers after the links expired
+        # each port's far ends, most trusted first
         rank = {s: i for i, s in enumerate(_SOURCE_ORDER)}
-        rows = sorted(conn.execute(
-            "SELECT a_device, a_interface, b_device, b_interface, source FROM links"),
-            key=lambda r: rank.get(r["source"], len(rank)))
-        rows += list(conn.execute(
+        rows = [(rank.get(r["source"], len(rank)), r) for r in conn.execute(
+            "SELECT a_device, a_interface, b_device, b_interface, source FROM links")]
+        rows += [(rank[KNOWN_CABLE], r) for r in conn.execute(
             "SELECT a_device, a_interface, b_device, b_interface FROM known_cables "
-            "WHERE retired_at IS NULL"))
+            "WHERE retired_at IS NULL")]
         self.cables: dict[tuple[str, str], list[tuple[str, str]]] = {}
-        for r in rows:
+        for _, r in sorted(rows, key=lambda x: x[0]):
             a, b = (r["a_device"], r["a_interface"]), (r["b_device"], r["b_interface"])
             for near, far in ((a, b), (b, a)):
                 if near[1] and near[1] != "?":
                     self.cables.setdefault(near, []).append(far)
         self.link_down = set(device_view.alert_ports(conn, "link-down"))
         self._views: dict[str, tuple[dict, dict]] = {}
+        self._reach: dict[str, set[int] | None | bool] = {}
         self._pool: list[dict] | None = None
 
     # --- lookups ---------------------------------------------------------
@@ -124,6 +167,25 @@ class Spares:
             self._views[dev] = device_view.port_vlan_views(
                 self.conn, dev, self.ports.get(dev, []))
         return self._views[dev]
+
+    def view(self, dev: str, name: str) -> dict | None:
+        """A port's VLAN view with the operator's filter applied: a filter
+        names the only VLANs that pass the port."""
+        vp = device_view.for_port(self.views(dev)[0], name)
+        f = self.filters.get((dev, name)) or self.filters.get(
+            (dev, name.removeprefix("ethernet")))
+        if vp is None or f is None or vp["mode"] == "routed":
+            return vp
+        u = [v for v in vp["untagged"] if v in f]
+        t = [v for v in vp["tagged"] if v in f]
+        us, ts = ",".join(map(str, u)), ",".join(map(str, t))
+        return {**vp, "untagged": u, "tagged": t, "mode": "trunk" if t else "access",
+                "text": (f"{us}u {ts}" if us else ts) if t else us,
+                "why": vp["why"] + "; narrowed by a VLAN filter you set"}
+
+    def port_roles(self, dev: str, name: str) -> dict[str, str]:
+        roles = self.roles.get(dev, {})
+        return roles.get(name.removeprefix("ethernet")) or roles.get(name) or {}
 
     def port(self, dev: str, name: str):
         """The interface row `name` names on `dev`, by either name the
@@ -139,10 +201,13 @@ class Spares:
             if name.startswith("ethernet") else [])
         return list(dict.fromkeys(ends))
 
+    def alerting(self, dev: str, name: str) -> bool:
+        return any((dev, n) in self.link_down
+                   for n in (name, name.removeprefix("ethernet")))
+
     def cabled(self, dev: str, name: str) -> bool:
         """A cable is on record at the port, or link-down is about it."""
-        return bool(self.far_ends(dev, name)) or any(
-            (dev, n) in self.link_down for n in (name, name.removeprefix("ethernet")))
+        return bool(self.far_ends(dev, name)) or self.alerting(dev, name)
 
     def _role(self, dev: str) -> str:
         row = self.devices.get(dev)
@@ -153,6 +218,37 @@ class Spares:
         return next(((d, i) for d, i in self.far_ends(dev, name)
                      if i and i != "?" and self._role(d) in SWITCH_ROLES), None)
 
+    def _carried(self, dev: str, name: str) -> set[int] | None:
+        """The VLANs a fabric cable's end passes; None when unknown (all)."""
+        vp = self.view(dev, name)
+        if vp is None or vp.get("source") == "subnet":
+            return None
+        return set(vp["untagged"]) | set(vp["tagged"])
+
+    def reach(self, dev: str) -> set[int] | None | bool:
+        """The VLANs that reach a switch over its cables to the rest of the
+        fabric: a set; True when one such cable passes every VLAN (its
+        VLANs aren't known); None when no such cable is known."""
+        if dev in self._reach:
+            return self._reach[dev]
+        out: set[int] | None | bool = None
+        for (d, near), fars in self.cables.items():
+            if d != dev:
+                continue
+            for fd, fi in fars:
+                if fd == dev or not fi or fi == "?" or self._role(fd) not in FABRIC_ROLES:
+                    continue
+                a, b = self._carried(dev, near), self._carried(fd, fi)
+                if a is None and b is None:
+                    out = True
+                    break
+                passed = a & b if a is not None and b is not None else (a if b is None else b)
+                out = (out if isinstance(out, set) else set()) | passed
+            if out is True:
+                break
+        self._reach[dev] = out
+        return out
+
     # --- the spares ------------------------------------------------------
 
     def pool(self) -> list[dict]:
@@ -160,20 +256,22 @@ class Spares:
         if self._pool is not None:
             return self._pool
         self._pool = []
+        fresh = self.now - DEVICE_STALE_S
         for dev, drow in sorted(self.devices.items()):
             if self._role(dev) not in SWITCH_ROLES or device_view.device_gone(drow):
                 continue
-            views, roles = self.views(dev)
             busy = self.busy.get(dev, set())
             for p in self.ports.get(dev, []):
                 if (port_kind(p["name"]) != "physical"
+                        # the switch's last report no longer lists it
+                        or (_col(p, "last_seen") or 0) < fresh
                         or (p["oper_status"] or "").lower() not in PORT_DOWN_STATES
                         # an admin-down port needs a config change first
                         or (p["admin_status"] or "").lower() != "up"
                         or device_view.in_use(busy, p["name"])
-                        or device_view.for_port(roles, p["name"])):
+                        or set(self.port_roles(dev, p["name"])) & set(NOT_SPARE)):
                     continue
-                vp = device_view.for_port(views, p["name"])
+                vp = self.view(dev, p["name"])
                 # unknown, routed, a trunk that allows nothing, or a guess
                 # from an address: none says what the port carries
                 if (vp is None or vp["mode"] == "routed"
@@ -189,14 +287,16 @@ class Spares:
         first. Keys: `device` and `port` as resolved, `alias_of`,
         `device_found`, `port_found`; `target` (device, port) whose VLANs
         a spare must carry, `via` the asked (device, port) when the target
-        is the far end of its cable; the target's `vlans` view and its
-        `speed_bps` with `speed_from`; `reason` when no list can be made;
-        and `candidates`, each {device, port, p, vp, match, adds,
-        speed_bps, speed_fit, same_device, vlans_old, notes}."""
+        is the far end of its cable; the target's `vlans` view, its
+        `speed_bps` with `speed_from`, and `notes` about it; `reason` when
+        no list can be made; `candidates`, each {device, port, p, vp,
+        match, adds, speed_bps, speed_fit, tier, same_device, vlans_old,
+        notes}; and `excluded`, the spares left out because their switch
+        doesn't get a target VLAN: [{device, count, missing, reason}]."""
         out: dict = {"device": device, "port": port, "alias_of": None,
                      "device_found": False, "port_found": False, "target": None,
                      "via": None, "vlans": None, "speed_bps": None, "speed_from": None,
-                     "reason": None, "candidates": []}
+                     "notes": [], "reason": None, "candidates": [], "excluded": []}
         if device not in self.devices:
             canonical = device_view.alias_target(self.conn, device)
             if canonical is None or canonical not in self.devices:
@@ -223,46 +323,101 @@ class Spares:
             trow = self.port(tdev, tname)
             tname = trow["name"] if trow is not None else tname
         out["target"] = (tdev, tname)
-        views, roles = self.views(tdev)
-        vp = device_view.for_port(views, tname)
-        role = device_view.for_port(roles, tname)
+        vp = self.view(tdev, tname)
+        roles = self.port_roles(tdev, tname)
         speed, speed_from = target_speed(trow)
         if speed is None and out["via"]:
             speed, speed_from = target_speed(row)   # the NIC's own, then
         out.update(vlans=vp, speed_bps=speed, speed_from=speed_from)
-        if role and role[0] == "monitor-dst":
-            out["reason"] = (f"{tdev} {tname} is a mirror destination: it sends copies "
+        here = f"{tdev} {tname}"
+        if "monitor-dst" in roles:
+            out["reason"] = (f"{here} is a mirror destination: it sends copies "
                              "of other ports' traffic and carries no VLANs of its own")
+        elif "stacking" in roles:
+            out["reason"] = f"{here} is a stack port: it carries the stack, not VLANs"
+        elif "vlans-hidden" in roles:
+            out["reason"] = (f"{here} can carry VLANs that its config doesn't show "
+                             f"({roles['vlans-hidden']}), so what a spare must carry "
+                             "isn't known")
         elif vp is None or vp.get("source") == "subnet":
-            out["reason"] = (f"the VLANs on {tdev} {tname} aren't known: no config "
+            out["reason"] = (f"the VLANs on {here} aren't known: no config "
                              "backup or port group names them")
         elif vp["mode"] == "routed":
-            out["reason"] = f"{tdev} {tname} is routed: it carries no VLANs"
+            out["reason"] = f"{here} is routed: it carries no VLANs"
         elif not (vp["untagged"] or vp["tagged"]):
-            out["reason"] = f"{tdev} {tname} allows no VLANs"
+            out["reason"] = f"{here} allows no VLANs"
         if out["reason"]:
             return out
-        cands = []
+        notes = out["notes"]
+        if "monitor-src" in roles:
+            notes.append({"text": f"{tname} is mirrored ({roles['monitor-src']}); "
+                                  "a spare won't be", "warn": True})
+        if "lag-member" in roles:
+            notes.append({"text": f"{tname} is a {roles['lag-member']}; a spare "
+                                  "carries its VLANs but isn't in the LAG", "warn": True})
+        notes += self._backup_notes(vp, "its VLANs")
+        # a dead target's module siblings likely died with it, unless a
+        # port on the module is up: then the module works (one dead port
+        # on a fixed-port switch says nothing of the other 47)
+        dead = (trow is not None and (trow["oper_status"] or "").lower() in PORT_DOWN_STATES
+                or self.alerting(tdev, tname))
+        module = _module(tname) if dead else None
+        if module is not None and any(
+                _module(p["name"]) == module and (p["oper_status"] or "").lower() == "up"
+                for p in self.ports.get(tdev, [])):
+            module = None
+        need = set(vp["untagged"]) | set(vp["tagged"])
+        # the cable's other end is on these: a spare there would loop it
+        # back into the device it comes from
+        far = {d for d, _ in self.far_ends(tdev, tname)} - {tdev}
+        cands, excluded = [], {}
         for c in self.pool():
-            if (c["device"], c["port"]) == (tdev, tname):
+            if (c["device"], c["port"]) == (tdev, tname) or c["device"] in far:
                 continue
             m = covers(vp, c["vp"])
             if m is None:
                 continue
-            cands.append(self._candidate(c, m, tdev, speed))
+            reach = True if c["device"] == tdev else self.reach(c["device"])
+            if isinstance(reach, set) and need - reach:
+                e = excluded.setdefault(c["device"], {"device": c["device"], "count": 0,
+                                                      "missing": set()})
+                e["count"] += 1
+                e["missing"] |= need - reach
+                continue
+            sibling = (module is not None and c["device"] == tdev
+                       and _module(c["port"]) == module)
+            cands.append(self._candidate(c, m, tdev, tname, speed, sibling,
+                                         reach_known=reach is not None))
         cands.sort(key=lambda c: (
-            SPEED_RANK[c["speed_fit"]], MATCH_RANK[c["match"]], len(c["adds"]),
-            c["vlans_old"],
+            c["tier"], SPEED_RANK[c["speed_fit"]], MATCH_RANK[c["match"]],
+            len(c["adds"]), c["vlans_old"], not c["reach_known"],
             # a slower spare: the fastest of them first
             -(c["speed_bps"] or 0) if c["speed_fit"] == "slower" else 0,
             c["device"], natural(c["port"])))
         out["candidates"] = cands
+        for e in sorted(excluded.values(), key=lambda e: e["device"]):
+            miss = sorted(e["missing"])
+            e["missing"] = miss
+            e["reason"] = (f"VLAN{'s' if len(miss) > 1 else ''} {_vids(miss)} "
+                           f"{'aren' if len(miss) > 1 else 'isn'}'t on any of "
+                           f"{e['device']}'s uplinks to other switches")
+            out["excluded"].append(e)
         return out
 
-    def _candidate(self, c: dict, m: tuple[str, list[int]], tdev: str,
-                   speed: int | None) -> dict:
+    @staticmethod
+    def _backup_notes(vp: dict, what: str) -> list[dict]:
+        b = vp.get("backup")
+        if b and b["unknown"]:
+            return [{"text": f"{what} come from a backup of unknown time", "warn": True}]
+        if b and b["old"]:
+            return [{"text": f"{what} come from a backup {human_age(b['age_min'])} old",
+                     "warn": True}]
+        return []
+
+    def _candidate(self, c: dict, m: tuple[str, list[int]], tdev: str, tname: str,
+                   speed: int | None, sibling: bool, reach_known: bool) -> dict:
         match, adds = m
-        vp, cs = c["vp"], c["speed_bps"]
+        vp, cs, p = c["vp"], c["speed_bps"], c["p"]
         fit = ("unknown" if cs is None or speed is None
                else "fast_enough" if cs >= speed else "slower")
         notes = []
@@ -273,7 +428,12 @@ class Spares:
         else:
             notes.append({"text": "a trunk, untagged in this VLAN"
                           + (f", also tags {_vids(adds)}" if adds else ""), "warn": False})
-        if fit == "fast_enough":
+        last = _col(p, "last_speed_bps")
+        if fit == "fast_enough" and last and last < speed:
+            # rated for it, but what's in it ran slower: a module or cable
+            notes.append({"text": f"{human_speed(cs)} port, last ran at {human_speed(last)}",
+                          "warn": True})
+        elif fit == "fast_enough":
             notes.append({"text": f"fast enough for {human_speed(speed)}", "warn": False})
         elif fit == "slower":
             notes.append({"text": f"{human_speed(cs)}, slower than {human_speed(speed)}",
@@ -282,20 +442,34 @@ class Spares:
             notes.append({"text": "speed unknown" if cs is None
                           else f"{human_speed(cs)}; the cable's speed is unknown",
                           "warn": False})
-        b = vp.get("backup")
-        if b and b["unknown"]:
-            notes.append({"text": "VLANs from a backup of unknown time", "warn": True})
-        elif b and b["old"]:
-            notes.append({"text": f"VLANs from a backup {human_age(b['age_min'])} old",
+        notes += self._backup_notes(vp, "VLANs")
+        if not reach_known:
+            notes.append({"text": f"VLAN reach unknown: no cable from {c['device']} to "
+                                  "another switch is known", "warn": True})
+        # may not be free: someone labeled it, or something ran in it lately
+        doubt = False
+        if p["description"]:
+            notes.append({"text": f"described as '{p['description']}': check it's free",
                           "warn": True})
+            doubt = True
+        at = _col(p, "last_speed_at")
+        if at and self.now - at < RECENT_S:
+            notes.append({"text": f"was up {human_age((self.now - at) / 60)} ago",
+                          "warn": True})
+            doubt = True
+        if sibling:
+            notes.append({"text": f"on the same module as {tname}, which is down, "
+                                  "and no port on it is up", "warn": True})
+        b = vp.get("backup")
         return {**c, "match": match, "adds": adds, "speed_fit": fit,
-                "same_device": c["device"] == tdev,
+                "tier": 2 if sibling else 1 if doubt else 0,
+                "same_device": c["device"] == tdev, "reach_known": reach_known,
                 "vlans_old": bool(b and b["old"]), "notes": notes}
 
 
-def spare_ports(conn: sqlite3.Connection, device: str, port: str) -> dict:
+def spare_ports(conn: sqlite3.Connection, device: str, port: str, settings=None) -> dict:
     """`Spares.find` for one port."""
-    return Spares(conn).find(device, port)
+    return Spares(conn, settings).find(device, port)
 
 
 def capped(result: dict, limit: int) -> dict:
@@ -304,29 +478,27 @@ def capped(result: dict, limit: int) -> dict:
     return {**result, "candidates": cands[:limit], "more": max(0, len(cands) - limit)}
 
 
-def for_device(conn: sqlite3.Connection, page: dict) -> dict[str, dict]:
+def for_device(conn: sqlite3.Connection, page: dict, settings=None) -> dict[str, dict]:
     """The Device page's spares: each listed port with a cable on record
     or a link-down alert about it -> its capped result."""
-    spares = Spares(conn)
+    spares = Spares(conn, settings)
     dev = page["d"]["name"]
     return {p["name"]: capped(spares.find(dev, p["name"]), PAGE_LIMIT)
             for p in page["ports"] if spares.cabled(dev, p["name"])}
 
 
-def for_snapshot(conn: sqlite3.Connection) -> dict[str, list[dict]]:
+def for_snapshot(conn: sqlite3.Connection, settings=None) -> dict[str, list[dict]]:
     """The snapshot's spares, worked out ahead so they read offline: for
     each switch port with a cable on record, and each port anywhere that
     link-down is about, by device, in port order, capped."""
-    spares = Spares(conn)
+    spares = Spares(conn, settings)
     out: dict[str, list[dict]] = {}
     for dev in sorted(spares.devices):
         switch = spares._role(dev) in SWITCH_ROLES
         for p in sorted(spares.ports.get(dev, []), key=lambda p: natural(p["name"])):
             if port_kind(p["name"]) != "physical":
                 continue
-            alerting = any((dev, n) in spares.link_down
-                           for n in (p["name"], p["name"].removeprefix("ethernet")))
-            if alerting or (switch and spares.far_ends(dev, p["name"])):
+            if spares.alerting(dev, p["name"]) or (switch and spares.far_ends(dev, p["name"])):
                 out.setdefault(dev, []).append(
                     capped(spares.find(dev, p["name"]), SNAPSHOT_LIMIT))
     return out

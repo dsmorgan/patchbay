@@ -10,6 +10,7 @@ import sqlite3
 import pytest
 
 from patchbay import db, spare_ports
+from patchbay.collectors.oxidized import parse_ironware, parse_netgear
 from patchbay.spare_ports import Spares, covers
 
 G10, G1, G25 = 10_000_000_000, 1_000_000_000, 2_500_000_000
@@ -245,6 +246,18 @@ def test_ports_whose_vlans_say_nothing_are_left_out(net):
     assert found == [("sw-b", "1/0/7")]
 
 
+def test_an_uplinks_spare_is_never_on_the_switch_at_its_other_end(net):
+    """sw-a 1/0/48 is cabled to sw-b: the cable's sw-a end can't move to
+    a port on sw-b."""
+    _uplink(net)
+    net.port("sw-b", "1/0/7")
+    net.vlans("sw-b", "1/0/7", 1, ALL)
+    net.port("sw-a", "1/0/7")
+    net.vlans("sw-a", "1/0/7", 1, ALL)
+    assert _found(net.conn, "sw-a", "1/0/48")[1] == [("sw-a", "1/0/7")]
+    assert _found(net.conn, "sw-b", "1/0/48")[1] == [("sw-b", "1/0/7")]
+
+
 def test_a_spare_on_the_same_switch_counts(net):
     net.port("sw-a", "1/0/9", rated_speed_bps=G10)
     net.vlans("sw-a", "1/0/9", 1, ALL)
@@ -277,11 +290,11 @@ def test_an_old_backup_ranks_after_a_recent_one_and_says_so(net):
     r, found = _found(c)
     assert found == [("sw-a", "1/0/9"), ("sw-b", "1/0/2")]
     assert r["candidates"][1]["vlans_old"]
-    assert {"text": "VLANs from a backup 3 d old", "warn": True} in r["candidates"][1]["notes"]
+    assert {"text": "VLANs come from a backup 3 d old", "warn": True} in r["candidates"][1]["notes"]
     # a backed-up source without a time reads as old too
     c.execute("DELETE FROM config_backups WHERE device = 'sw-b'")
     notes = _found(c)[0]["candidates"][1]["notes"]
-    assert {"text": "VLANs from a backup of unknown time", "warn": True} in notes
+    assert {"text": "VLANs come from a backup of unknown time", "warn": True} in notes
 
 
 # --- the target -------------------------------------------------------------
@@ -388,6 +401,331 @@ def test_capped_says_how_many_more(net):
     assert [c["port"] for c in r["candidates"]] == [f"1/0/{n}" for n in range(10, 15)]
 
 
+# --- review of #301: where a confident wrong answer came out -------------------
+
+def _uplink(net, a="sw-a", b="sw-b", port="1/0/48", tagged=ALL):
+    """A trunk between two switches carrying 1u and `tagged`."""
+    for dev in (a, b):
+        net.port(dev, port, oper="up", speed=G10)
+        net.vlans(dev, port, 1, tagged)
+    db.upsert_link(net.conn, a_device=a, a_interface=port, b_device=b,
+                   b_interface=port, source="lldp")
+
+
+def test_a_described_port_ranks_after_unlabeled_ones_and_says_check(net):
+    """A down port labeled for a powered-off host: no LLDP, its endpoint
+    expired. It may still be taken."""
+    net.port("sw-b", "1/0/9", rated_speed_bps=G10, description="nas2 eth1 (powered off)")
+    net.vlans("sw-b", "1/0/9", 1, ALL)
+    net.port("sw-b", "1/0/12", rated_speed_bps=G1)
+    net.vlans("sw-b", "1/0/12", 1, ALL)
+    r, found = _found(net.conn)
+    # even a slower free port comes first
+    assert found == [("sw-b", "1/0/12"), ("sw-b", "1/0/9")]
+    c = r["candidates"][1]
+    assert c["tier"] == 1
+    assert {"text": "described as 'nas2 eth1 (powered off)': check it's free",
+            "warn": True} in c["notes"]
+
+
+def test_a_port_that_ran_lately_may_not_be_free(net):
+    net.port("sw-b", "1/0/9", rated_speed_bps=G10)
+    net.vlans("sw-b", "1/0/9", 1, ALL)
+    net.port("sw-b", "1/0/10", rated_speed_bps=G10)
+    net.vlans("sw-b", "1/0/10", 1, ALL)
+    now = db.now()
+    net.conn.execute("UPDATE interfaces SET last_speed_bps = ?, last_speed_at = ? "
+                     "WHERE name = '1/0/9'", (G10, now - 2 * 86400))
+    # a week and more ago is history
+    net.conn.execute("UPDATE interfaces SET last_speed_bps = ?, last_speed_at = ? "
+                     "WHERE name = '1/0/10'", (G10, now - 9 * 86400))
+    r, found = _found(net.conn)
+    assert found == [("sw-b", "1/0/10"), ("sw-b", "1/0/9")]
+    assert {"text": "was up 2 d ago", "warn": True} in r["candidates"][1]["notes"]
+
+
+def test_a_dead_targets_module_mates_rank_last(net):
+    """Module 1/2 died: the target 1/2/1 is down, and so is every port on
+    the module. Its idle mate 1/2/2 likely died too."""
+    c = net.conn
+    net.port("hv1", "vmnic1")
+    net.port("sw-a", "1/2/1", last_speed_bps=G10)
+    net.vlans("sw-a", "1/2/1", 1, ALL)
+    db.upsert_link(c, a_device="sw-a", a_interface="1/2/1", b_device="hv1",
+                   b_interface="vmnic1", source="declared")
+    for dev, name in (("sw-a", "1/2/2"), ("sw-a", "1/0/20"), ("sw-b", "1/0/20")):
+        net.port(dev, name, rated_speed_bps=G10)
+        net.vlans(dev, name, 1, ALL)
+    _uplink(net)
+    r, found = _found(c, "hv1", "vmnic1")
+    # another module on the same switch ranks as usual
+    assert found == [("sw-a", "1/0/20"), ("sw-b", "1/0/20"), ("sw-a", "1/2/2")]
+    last = r["candidates"][-1]
+    assert last["tier"] == 2
+    assert {"text": "on the same module as 1/2/1, which is down, and no port on it is up",
+            "warn": True} in last["notes"]
+    # a port up on the module says it works: one dead port is just that
+    net.port("sw-a", "1/2/3", oper="up", speed=G10)
+    assert _found(c, "hv1", "vmnic1")[1][0] == ("sw-a", "1/0/20")
+    assert _found(c, "hv1", "vmnic1")[0]["candidates"][1]["port"] == "1/2/2"
+
+
+def test_a_vlan_that_doesnt_reach_the_spares_switch_leaves_it_out(net):
+    """Storage VLAN 40 is local to sw-a: the trunk to sw-b carries 1, 20,
+    and 30, so a sw-b port configured for 40 can't carry it."""
+    _uplink(net, tagged=(20, 30))
+    net.port("sw-b", "1/0/7", rated_speed_bps=G10)
+    net.vlans("sw-b", "1/0/7", 1, ALL)
+    net.port("sw-b", "1/0/8", rated_speed_bps=G10)
+    net.vlans("sw-b", "1/0/8", 1, ALL)
+    r, found = _found(net.conn)
+    assert found == []
+    assert r["excluded"] == [{"device": "sw-b", "count": 2, "missing": [40],
+                              "reason": "VLAN 40 isn't on any of sw-b's uplinks "
+                                        "to other switches"}]
+    # the access port in VLAN 30 still finds its spare there
+    net.port("sw-b", "1/0/9")
+    net.vlans("sw-b", "1/0/9", 30)
+    r, found = _found(net.conn, "sw-a", "1/0/5")
+    assert found == [("sw-b", "1/0/9")] and r["excluded"] == []
+    assert r["candidates"][0]["reach_known"]
+
+
+def test_vlan_reach_takes_the_narrower_end_of_an_uplink(net):
+    _uplink(net)
+    net.conn.execute("DELETE FROM port_vlans WHERE device = 'sw-b' AND interface = '1/0/48'")
+    net.conn.execute("DELETE FROM port_vlans WHERE device = 'sw-a' AND interface = '1/0/48' "
+                     "AND vid = 40")
+    net.port("sw-b", "1/0/7")
+    net.vlans("sw-b", "1/0/7", 1, ALL)
+    r, found = _found(net.conn)
+    assert found == [] and r["excluded"][0]["missing"] == [40]
+    # neither end known: the uplink passes everything
+    net.conn.execute("DELETE FROM port_vlans WHERE interface = '1/0/48'")
+    assert _found(net.conn)[1] == [("sw-b", "1/0/7")]
+
+
+def test_unknown_vlan_reach_is_kept_and_marked(net):
+    net.port("sw-b", "1/0/7")
+    net.vlans("sw-b", "1/0/7", 1, ALL)
+    r, found = _found(net.conn)
+    assert found == [("sw-b", "1/0/7")] and not r["candidates"][0]["reach_known"]
+    assert {"text": "VLAN reach unknown: no cable from sw-b to another switch is known",
+            "warn": True} in r["candidates"][0]["notes"]
+
+
+def test_a_lag_member_is_no_spare(net):
+    net.port("sw-b", "1/0/23", rated_speed_bps=G10)
+    net.vlans("sw-b", "1/0/23", 1, ALL)       # the LAG's VLANs, on its member
+    net.conn.execute("INSERT INTO port_roles VALUES ('sw-b', '1/0/23', 'lag-member', "
+                     "'member of lag 1', 'oxidized')")
+    assert _found(net.conn)[1] == []
+
+
+@pytest.mark.parametrize("role, detail, reason", [
+    ("vlans-hidden", "GVRP", "sw-a 1/0/1 can carry VLANs that its config doesn't show (GVRP)"),
+    ("stacking", "a stack port", "sw-a 1/0/1 is a stack port"),
+])
+def test_a_target_whose_vlans_say_too_little_has_no_list(net, role, detail, reason):
+    net.port("sw-b", "1/0/7")
+    net.vlans("sw-b", "1/0/7", 1, ALL)
+    net.conn.execute("INSERT INTO port_roles VALUES ('sw-a', '1/0/1', ?, ?, 'oxidized')",
+                     (role, detail))
+    r, found = _found(net.conn)
+    assert found == [] and r["reason"].startswith(reason)
+
+
+@pytest.mark.parametrize("role, detail, note", [
+    ("monitor-src", "session 1 mirrored to 1/0/24",
+     "1/0/1 is mirrored (session 1 mirrored to 1/0/24); a spare won't be"),
+    ("lag-member", "member of lag 2",
+     "1/0/1 is a member of lag 2; a spare carries its VLANs but isn't in the LAG"),
+])
+def test_target_notes(net, role, detail, note):
+    net.conn.execute("INSERT INTO port_roles VALUES ('sw-a', '1/0/1', ?, ?, 'oxidized')",
+                     (role, detail))
+    assert {"text": note, "warn": True} in _found(net.conn)[0]["notes"]
+
+
+def test_a_port_the_switch_no_longer_lists_is_no_spare(net):
+    net.port("sw-b", "1/0/5", rated_speed_bps=G10)
+    net.vlans("sw-b", "1/0/5", 1, ALL)
+    assert _found(net.conn)[1] == [("sw-b", "1/0/5")]
+    net.conn.execute("UPDATE interfaces SET last_seen = last_seen - 86400 "
+                     "WHERE name = '1/0/5'")
+    assert _found(net.conn)[1] == []
+
+
+def test_a_remembered_stated_cable_outranks_a_mac_table_guess(net):
+    """The LLDP row expired; link-down remembers the cable. A MAC-table
+    uplink row elsewhere is a weaker answer."""
+    c = net.conn
+    net.port("hv1", "vmnic1")
+    net.port("sw-a", "1/0/2", last_speed_bps=G10)
+    net.vlans("sw-a", "1/0/2", 1, (20, 30))
+    net.port("sw-b", "1/0/9", oper="up", speed=G10)
+    net.vlans("sw-b", "1/0/9", 1, (20,))
+    c.execute("INSERT INTO known_cables VALUES ('hv1', 'vmnic1', 'sw-a', '1/0/2', 0, 0, NULL)")
+    db.upsert_link(c, a_device="sw-b", a_interface="1/0/9", b_device="hv1",
+                   b_interface="vmnic1", source="fdb-uplink")
+    assert _found(c, "hv1", "vmnic1")[0]["target"] == ("sw-a", "1/0/2")
+    assert spare_ports._SOURCE_ORDER.index(spare_ports.KNOWN_CABLE) == 3
+
+
+def test_the_vlan_filter_narrows_a_spare(net, clean_env):
+    """You say sw-b 1/0/7 passes only 1 and 20 (PATCHBAY_VLAN_FILTER); its
+    config says more."""
+    from types import SimpleNamespace
+    net.port("sw-b", "1/0/7", rated_speed_bps=G10)
+    net.vlans("sw-b", "1/0/7", 1, ALL)
+    assert _found(net.conn)[1] == [("sw-b", "1/0/7")]
+    settings = SimpleNamespace(vlan_filters={("sw-b", "1/0/7"): {1, 20}})
+    assert spare_ports.spare_ports(net.conn, "sw-a", "1/0/1", settings)["candidates"] == []
+    # and the target's own: then 1/0/7 covers it
+    settings.vlan_filters[("sw-a", "1/0/1")] = {1, 20}
+    r = spare_ports.spare_ports(net.conn, "sw-a", "1/0/1", settings)
+    assert r["vlans"]["tagged"] == [20] and r["vlans"]["text"] == "1u 20"
+    assert [(c["port"], c["match"]) for c in r["candidates"]] == [("1/0/7", "exact")]
+
+
+def test_speed_wording_says_when_a_port_last_ran_slower_than_its_rating(net):
+    net.port("sw-b", "1/0/7", rated_speed_bps=G10, last_speed_bps=G1)
+    net.vlans("sw-b", "1/0/7", 1, ALL)
+    c = _found(net.conn)[0]["candidates"][0]
+    assert c["speed_fit"] == "fast_enough"
+    assert {"text": "10G port, last ran at 1G", "warn": True} in c["notes"]
+
+
+# --- from real config text ----------------------------------------------------
+
+NETGEAR_CFG = """\
+vlan database
+vlan 20,30,40,103
+exit
+interface 1/0/1
+switchport mode trunk
+switchport trunk allowed vlan 1,20,30,40
+exit
+interface 1/0/2
+switchport mode trunk
+switchport trunk allowed vlan 1,20,30,40,103
+exit
+interface 1/0/3
+switchport mode trunk
+switchport trunk allowed vlan 1,20,30,40
+exit
+interface lag 1
+switchport mode trunk
+switchport trunk allowed vlan 1,20,30,40
+exit
+interface 1/0/23
+addport lag 1
+exit
+interface 1/0/24
+switchport mode trunk
+switchport trunk allowed vlan 1,20,30,40
+mvrp
+exit
+interface 1/0/48
+switchport mode trunk
+switchport trunk allowed vlan 1,20,30,40,103
+exit
+"""
+
+IRONWARE_CFG = """\
+stack unit 1
+  module 1 icx7250-48-port-management-module
+  module 2 icx7250-sfp-plus-8port-80g-module
+  stack-port 1/2/8
+!
+vlan 1 name DEFAULT-VLAN by port
+!
+vlan 20 name srv by port
+ tagged ethe 1/2/1 to 1/2/8
+!
+vlan 30 name iot by port
+ tagged ethe 1/2/1 to 1/2/8
+!
+vlan 40 name wifi by port
+ tagged ethe 1/2/1 to 1/2/8
+!
+vlan 103 name stor by port
+ tagged ethe 1/2/4
+!
+lag "hv9" dynamic id 1
+ ports ethe 1/2/6 to 1/2/7
+ deploy
+!
+interface ethernet 1/2/1
+ dual-mode 20
+!
+interface ethernet 1/2/2
+ dual-mode 20
+!
+interface ethernet 1/2/3
+ dual-mode 30
+!
+"""
+
+
+def _seed_from_config(conn, dev, ports, parser, text):
+    """Ports as LibreNMS lists them, and VLANs and roles as the Oxidized
+    collector stores what the parser read."""
+    names, rows, roles = parser(text)
+    if parser is parse_ironware:   # the collector's default-VLAN fill
+        untagged = {i for i, v, t in rows if not t and v != 1}
+        rows += [(p, 1, False) for p, *_ in ports if p not in untagged]
+    for i, v, t in rows:
+        conn.execute("INSERT OR REPLACE INTO port_vlans VALUES (?, ?, ?, ?, 'oxidized')",
+                     (dev, i, v, int(t)))
+    for i, role, detail in roles:
+        conn.execute("INSERT OR REPLACE INTO port_roles VALUES (?, ?, ?, ?, 'oxidized')",
+                     (dev, i, role, detail))
+    did = db.upsert_device(conn, name=dev, source="test", role="switch", status="up")
+    for name, oper in ports:
+        db.upsert_interface(conn, device_id=did, name=name, oper_status=oper,
+                            admin_status="up", speed_bps=G10 if oper == "up" else None,
+                            rated_speed_bps=G10)
+
+
+def test_spares_from_real_netgear_and_fastiron_configs(conn):
+    """The parsers' rows, not hand-seeded ones: an M4300 whose hypervisor
+    port 1/0/1 died, a FastIron whose dual-mode trunks carry VLAN 20
+    native, joined by 1/0/48 <-> 1/2/5. Neither config's LAG member,
+    MVRP port, or stack port is offered."""
+    _seed_from_config(conn, "sw-ng", [("1/0/1", "down"), ("1/0/2", "down"),
+                                      ("1/0/3", "down"), ("1/0/23", "down"),
+                                      ("1/0/24", "down"), ("1/0/48", "up")],
+                      parse_netgear, NETGEAR_CFG)
+    _seed_from_config(conn, "sw-fi", [(f"ethernet1/2/{n}", "up" if n == 5 else "down")
+                                      for n in range(1, 9)],
+                      parse_ironware, IRONWARE_CFG)
+    hv = db.upsert_device(conn, name="hv1", source="test", role="hypervisor", status="up")
+    db.upsert_interface(conn, device_id=hv, name="vmnic0", oper_status="down")
+    db.upsert_link(conn, a_device="sw-ng", a_interface="1/0/1", b_device="hv1",
+                   b_interface="vmnic0", source="declared")
+    db.upsert_link(conn, a_device="sw-ng", a_interface="1/0/48", b_device="sw-fi",
+                   b_interface="ethernet1/2/5", source="lldp")
+    conn.execute("UPDATE interfaces SET last_speed_bps = ? WHERE name = '1/0/1'", (G10,))
+    r = spare_ports.spare_ports(conn, "hv1", "vmnic0")
+    assert r["target"] == ("sw-ng", "1/0/1")
+    assert (r["vlans"]["untagged"], r["vlans"]["tagged"]) == ([1], [20, 30, 40])
+    # sw-fi's dual-mode trunks are native 20, not 1: only 1/2/4 is native 1
+    assert [(c["device"], c["port"], c["match"], c["adds"]) for c in r["candidates"]] == [
+        ("sw-ng", "1/0/3", "exact", []), ("sw-fi", "ethernet1/2/4", "superset", [103]),
+        ("sw-ng", "1/0/2", "superset", [103])]
+    assert r["excluded"] == []
+    # VLAN 103 is in 1/2/4's config, but the uplink to sw-fi doesn't carry it
+    r = spare_ports.spare_ports(conn, "sw-ng", "1/0/2")
+    assert r["candidates"] == []
+    assert [(e["device"], e["count"], e["missing"]) for e in r["excluded"]] == [
+        ("sw-fi", 1, [103])]
+    fi = spare_ports.spare_ports(conn, "sw-fi", "ethernet1/2/1")
+    assert (fi["vlans"]["untagged"], fi["vlans"]["tagged"]) == ([20], [30, 40])
+    # 1/2/2 is its twin; 1/2/4 is native 1; 1/2/6-7 are the LAG; 1/2/8 stacks
+    assert [(c["port"], c["match"]) for c in fi["candidates"]] == [("ethernet1/2/2", "exact")]
+
+
 # --- the demo network: Device page, snapshot, MCP -------------------------------
 
 @pytest.fixture()
@@ -467,7 +805,8 @@ def test_mcp_spare_ports_tool(clean_env, demo_db):
         "core1", "1/0/22", "exact", "fast_enough")
     assert sup.adds_tagged == [30, 40, 199] and sup.same_device
     assert slow.speed_fit == "slower" and slow.vlans.config_backup_old
-    assert "VLANs from a backup 3 d old" in slow.why
+    assert "VLANs come from a backup 3 d old" in slow.why
+    assert out.target_notes == [] and out.excluded == []
     none = mcp_server.spare_ports("core1", "1/0/9")
     assert none.candidates == [] and "aren't known" in none.reason
 

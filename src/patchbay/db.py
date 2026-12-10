@@ -229,7 +229,9 @@ CREATE TABLE IF NOT EXISTS config_revisions (
 -- traffic, so neither its MAC table nor its neighbor protocols describe
 -- what it's cabled to. 'routed' and 'no-vlan' (a trunk that allows none)
 -- are ports that carry no VLAN: a port without port_vlans rows is
--- otherwise one whose VLANs aren't known.
+-- otherwise one whose VLANs aren't known. 'lag-member', 'stacking', and
+-- 'vlans-hidden' (it can learn VLANs its config doesn't show) keep a port
+-- from being offered as a spare (#295).
 CREATE TABLE IF NOT EXISTS port_roles (
     device TEXT NOT NULL,
     interface TEXT NOT NULL,

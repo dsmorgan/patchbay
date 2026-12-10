@@ -12,7 +12,9 @@ MCP tool picks named fields out of them (ADR-0004 Decision 4).
 
 from __future__ import annotations
 
+import contextlib
 import ipaddress
+import json
 import sqlite3
 
 from .normalize import no_vlan_ports
@@ -198,9 +200,6 @@ def alert_ports(conn: sqlite3.Connection,
     """The (device, port) pairs that open alerts are about, from each
     alert's `about` and nothing else (the alert_* tables hold webhook
     URLs). With `rule`, only that rule's alerts."""
-    import contextlib
-    import json
-
     sql = "SELECT about FROM alerts WHERE state != 'cleared' AND about IS NOT NULL"
     out: list[tuple[str, str]] = []
     for (about,) in conn.execute(sql + (" AND rule = ?" if rule else ""),

@@ -360,7 +360,7 @@ def generate(settings: Settings) -> str:
         # ports a run can't swallow (#296) and no spare can be (#295): what
         # open alerts are about comes from `about` only, never a transport
         busy = device_view.busy_ports(conn)
-        spares = spare_ports.for_snapshot(conn)
+        spares = spare_ports.for_snapshot(conn, settings)
         vlans = [dict(r) for r in conn.execute(
             "SELECT v.vid, v.name, COUNT(dv.device) AS devices FROM vlans v "
             "LEFT JOIN device_vlans dv ON dv.vid = v.vid "
