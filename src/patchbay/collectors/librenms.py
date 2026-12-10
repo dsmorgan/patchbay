@@ -210,13 +210,17 @@ SPEED_COLUMNS = ("ifSpeed_prev", "ifDescr")
 POLL_TIMES_STATE_KEY = "librenms_port_poll_times"
 
 # A switch can answer one poll with only part of its interface data (#302):
-# every port's ifSpeed reads the 32-bit gauge's ceiling, and the counters
-# don't line up with the last poll. That poll's bit rates are untrusted, and
-# so are the next sample's, whose rates span it: LibreNMS reported 11.4G on
-# a 10G port and 2G on an idle 2.5G one the interval after. Their bit rates
-# are stored as None; their counters stay, bounded by the port's speed
-# (db.plausible_rates). The port_ids whose next sample spans such a poll
-# persist here between polls, like their poll_times.
+# its fast ports' ifSpeed reads the 32-bit gauge's ceiling, and the counters
+# don't line up with the last poll. That poll's bit rates are untrusted on
+# every port of the device, slower ones included, and so are each port's
+# next sample's, whose rates span it: LibreNMS reported 11.4G on a 10G port
+# and 2G on an idle 2.5G one the interval after. Their bit rates are stored
+# as None; their counters stay, bounded by the port's speed
+# (db.plausible_rates). The ceiling marks a bad poll only on a port whose
+# last poll read a real speed: an agent with no ifHighSpeed reads it on
+# every poll, and its rates are as good as any. The state below persists,
+# per port_id, the ports whose next sample spans a bad poll (`suspect`) and
+# those whose last poll read a real speed (`real`), like their poll_times.
 SPEED_CEILING = 2**32 - 1
 SUSPECT_STATE_KEY = "librenms_rate_suspect_ports"
 
@@ -330,13 +334,18 @@ def _prev_poll_times(conn: sqlite3.Connection) -> dict:
     return prev if isinstance(prev, dict) else {}
 
 
-def _prev_suspects(conn: sqlite3.Connection) -> set[str]:
-    """The port_ids whose next sample spans a bad poll (#302)."""
+def _prev_suspects(conn: sqlite3.Connection) -> tuple[set[str], set[str]]:
+    """(suspect, real) port_ids from the last poll (#302): those whose next
+    sample spans a bad poll, and those whose speed read a real one."""
     try:
-        prev = json.loads(db.get_state(conn, SUSPECT_STATE_KEY) or "[]")
+        prev = json.loads(db.get_state(conn, SUSPECT_STATE_KEY) or "{}")
     except ValueError:
-        return set()
-    return {p for p in prev if isinstance(p, str)} if isinstance(prev, list) else set()
+        return set(), set()
+    if not isinstance(prev, dict):
+        return set(), set()
+    return tuple({p for p in prev.get(k) or [] if isinstance(p, str)}
+                 if isinstance(prev.get(k), list) else set()
+                 for k in ("suspect", "real"))
 
 
 def _bad_poll(raw: Any) -> bool:
@@ -566,9 +575,10 @@ class LibreNmsCollector:
         seen_times: dict[str, float] = (
             {k: v for k, v in prev_times.items() if isinstance(v, (int, float))}
             if failed else {})
-        # ...and the same for the ports whose next sample spans a bad poll
-        prev_suspect = _prev_suspects(conn)
+        # ...and the same for the bad-poll state (#302)
+        prev_suspect, prev_real = _prev_suspects(conn)
         suspect = set(prev_suspect) if failed else set()
+        real = set(prev_real) if failed else set()
         failed_names: dict[str, str] = {}  # device name -> its error
         discards = fetched["discards"]
         n_devices = n_ports = n_links = 0
@@ -602,7 +612,12 @@ class LibreNmsCollector:
                 failed_names[name] = failed[d["device_id"]]
                 continue
 
-            for p in fetched["ports"][d["device_id"]]:
+            # a port whose speed went from a real one to the ceiling marks
+            # this poll of the whole device as bad (#302)
+            dev_ports = fetched["ports"][d["device_id"]]
+            bad = any(_bad_poll(p.get("ifSpeed")) and str(p.get("port_id")) in prev_real
+                      for p in dev_ports if p.get("port_id"))
+            for p in dev_ports:
                 if not p.get("ifName"):
                     continue
                 if p.get("port_id"):
@@ -648,16 +663,24 @@ class LibreNmsCollector:
                 if pkey and (src_ts or last):
                     seen_times[pkey] = src_ts if src_ts is not None else last
                 sample = _rate_sample({**p, **discards.get(p.get("port_id"), {})})
-                new = sample is not None and not (src_ts is not None and src_ts == last)
+                repeat = src_ts is not None and src_ts == last
+                new = sample is not None and not repeat
                 # a bad poll's bit rates, and the next sample's, are untrusted
-                # (#302). A poll that stores no new sample leaves the next one
-                # still spanning the bad poll.
-                bad = _bad_poll(p.get("ifSpeed"))
+                # (#302). The next sample is the next one LibreNMS took: a
+                # repoll of the same window, or a poll with no poll_time and
+                # no rate, leaves it still to come. Without poll_time, a
+                # repoll of the spanning window can't be told from the next
+                # one, so only its first read is dropped.
                 spans = bool(pkey) and pkey in prev_suspect
-                if pkey and (bad or (spans and not new)):
-                    suspect.add(pkey)
-                elif pkey:
-                    suspect.discard(pkey)
+                if pkey:
+                    if bad or (spans and not new and (repeat or src_ts is None)):
+                        suspect.add(pkey)
+                    else:
+                        suspect.discard(pkey)
+                    if link_rate(_speed(p.get("ifSpeed"))):
+                        real.add(pkey)
+                    else:
+                        real.discard(pkey)
                 if not new:
                     continue
                 if bad or spans:
@@ -668,7 +691,8 @@ class LibreNmsCollector:
                                            sample)))
 
         db.set_state(conn, POLL_TIMES_STATE_KEY, json.dumps(seen_times))
-        db.set_state(conn, SUSPECT_STATE_KEY, json.dumps(sorted(suspect)))
+        db.set_state(conn, SUSPECT_STATE_KEY, json.dumps(
+            {"suspect": sorted(suspect), "real": sorted(real)}))
         db.set_state(conn, STATISTICS_STATE_KEY, json.dumps({
             "ts": db.now(), "on": settings.librenms_discards,
             "calls": fetched["statistics_calls"],

@@ -187,10 +187,15 @@ other write. It returns `False` and writes nothing when every figure is `None`.
   second that speed can carry, since no port carries them: they come from a
   bad poll. Outbound discards stay, because other ports can offer a port
   more than its line rate. A speed that isn't a real link rate bounds
-  nothing. If your source can tell that a poll returned partial data, pass
-  `None` for that poll's bit rates and for the next sample's, whose rates
-  span it. The LibreNMS collector does this when a port's `ifSpeed` reads
-  4294967295.
+  nothing. The bound is the speed the port reports, so a virtual NIC that
+  reports less than it carries (an emulated 1G adapter moving several
+  Gbit/s) loses those samples. If your source can tell that a poll
+  returned partial data, pass `None` for that poll's bit rates and for the
+  next sample's, whose rates span it. The LibreNMS collector does this for
+  every port of a device when a port whose last poll read a real speed
+  reads 4294967295. Without LibreNMS's `poll_time` it can't tell a repeat
+  of the spanning sample from the next one, so it drops only the first
+  read.
 - **Name things as you do everywhere else.** `device` and `iface` are the names
   you pass to `upsert_device` and `upsert_interface`. The views and the rules
   join on them, and the normalizer renames a device in `rate_history` when it
@@ -200,8 +205,8 @@ other write. It returns `False` and writes nothing when every figure is `None`.
   fields on `upsert_interface` and its 24-hour peak from `rate_history`. Both
   divide by the port's `speed_bps`, or by the real speed an operator declares on
   `/settings`, so a port with no speed shows no load. The peak ignores a
-  stored bit rate more than 10% above `speed_bps` and never shows above
-  100%.
+  stored bit rate more than 10% above `speed_bps`, and neither figure shows
+  above 100%.
 - **Samples age out after 7 days.** The normalizer prunes `rate_history` on
   every poll, so you never delete from it.
 
