@@ -172,8 +172,11 @@ roles, so return them only where the config makes it certain. Three more keep a
 port from being offered as a spare (`spare_ports.py`): `lag-member` (detail: the
 LAG; its VLANs are the LAG's), `stacking` (a stack port), and `vlans-hidden`
 (detail: why; the port can learn VLANs its config doesn't show, such as through
-GVRP or MVRP that's on for the switch). Mark a stack port only where stacking is
-on: a standalone switch can list default stack ports that work as data ports.
+GVRP or MVRP that's on for the switch). The Netgear parser assumes that MVRP
+is on for a port only if the config has `mvrp` both for the switch and in the
+port's block; it doesn't assume a default for ports without the line. Mark a
+stack port only where stacking is on: a standalone switch can list default stack
+ports that work as data ports.
 Return an empty
 list if the dialect has no such concept. Cisco IOS is an afternoon of work
 (`switchport access vlan` and `trunk allowed vlan` are nearly identical to the

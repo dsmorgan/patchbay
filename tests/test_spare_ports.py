@@ -626,9 +626,9 @@ def test_an_uplink_through_a_switch_thats_down_carries_nothing(net, gone):
     assert found == [] and [e["reason"] for e in r["excluded"]] == ["sw-c's uplinks are down"]
 
 
-def test_the_target_switch_with_no_uplink_up_leaves_reach_unknown(net):
-    """The whole target switch is cut off (or dead): there's nowhere to
-    walk from, so a switch whose own uplinks are up is kept, marked."""
+def test_a_cut_off_target_switch_walks_from_its_neighbors(net):
+    """sw-a, the target's switch, is cut off (or dead). VLANs walk from the
+    switches its cables carried them to, over uplinks that are up."""
     _sw_c(net)
     _uplink(net)
     net.port("sw-a", "1/0/48", oper="down")
@@ -636,11 +636,71 @@ def test_the_target_switch_with_no_uplink_up_leaves_reach_unknown(net):
     net.port("sw-c", "1/0/7", rated_speed_bps=G10)
     net.vlans("sw-c", "1/0/7", 1, ALL)
     r, found = _found(net.conn)
-    assert ("sw-c", "1/0/7") in found
-    c = next(c for c in r["candidates"] if c["device"] == "sw-c")
-    assert not c["reach_known"]
-    assert {"text": "VLAN reach unknown: none of sw-a's uplinks to other switches is up",
-            "warn": True} in c["notes"]
+    assert found == [("sw-c", "1/0/7")] and r["candidates"][0]["reach_known"]
+    # sw-c <-> sw-b lacks VLAN 40, which got to sw-b alone
+    net.conn.execute("DELETE FROM port_vlans WHERE device = 'sw-c' AND interface = '1/0/47' "
+                     "AND vid = 40")
+    r, found = _found(net.conn)
+    assert found == [] and r["excluded"][0]["missing"] == [40]
+
+
+def _dead_core(net, island):
+    """sw-a is down. Its cable to sw-b carried 1u 20, 30, 40; sw-b's
+    uplink to sw-c, which is up, carries 40 unless it's an `island`."""
+    _sw_c(net)
+    _uplink(net)
+    _uplink(net, "sw-b", "sw-c", port="1/0/47", tagged=(20, 30) if island else ALL)
+    net.port("sw-b", "1/0/48", oper="down")
+    net.port("sw-b", "1/0/9", rated_speed_bps=G10)
+    net.vlans("sw-b", "1/0/9", 1, ALL)
+    net.conn.execute("UPDATE devices SET status = 'down' WHERE name = 'sw-a'")
+
+
+def test_a_dead_target_switch_leaves_out_a_vlan_confined_to_one_switch(net):
+    """The main outage: the target's whole switch is dead. VLAN 40 got to
+    sw-b only from it, and goes no further: a sw-b spare would put the
+    cable on an island. It was kept first, marked only as unknown reach."""
+    _dead_core(net, island=True)
+    r, found = _found(net.conn, "hv1", "vmnic0")
+    assert found == []
+    assert r["excluded"] == [{
+        "device": "sw-b", "count": 1, "missing": [40],
+        "reason": "sw-a's uplinks are down, and VLAN 40 goes no further than sw-b "
+                  "on uplinks that are up"}]
+
+
+def test_a_dead_target_switch_keeps_a_spare_its_vlans_reach(net):
+    _dead_core(net, island=False)
+    r, found = _found(net.conn, "hv1", "vmnic0")
+    assert found == [("sw-b", "1/0/9")] and r["candidates"][0]["reach_known"]
+    # a VLAN that sw-a's cable never carried to sw-b is no reach either
+    net.conn.execute("DELETE FROM port_vlans WHERE device = 'sw-a' AND interface = '1/0/48' "
+                     "AND vid = 40")
+    r, found = _found(net.conn, "hv1", "vmnic0")
+    assert found == []
+    assert r["excluded"] == [{
+        "device": "sw-b", "count": 1, "missing": [40],
+        "reason": "sw-a's uplinks are down, and VLAN 40 doesn't reach sw-b from the "
+                  "neighbors of sw-a that carried it"}]
+
+
+def test_with_no_cable_from_the_target_switch_a_vlan_must_leave_the_spares(net):
+    """Nothing says how sw-a connects: a spare's switch still has to send
+    each VLAN out on an uplink that's up, or the VLAN stays there."""
+    _sw_c(net)
+    _uplink(net, "sw-b", "sw-c", tagged=(20, 30))
+    net.port("sw-b", "1/0/9", rated_speed_bps=G10)
+    net.vlans("sw-b", "1/0/9", 1, ALL)
+    r, found = _found(net.conn)
+    assert found == []
+    assert r["excluded"][0]["reason"] == ("VLAN 40 goes no further than sw-b on "
+                                          "uplinks that are up")
+    net.vlans("sw-b", "1/0/48", tagged=(40,))
+    net.vlans("sw-c", "1/0/48", tagged=(40,))
+    r, found = _found(net.conn)
+    assert found == [("sw-b", "1/0/9")] and not r["candidates"][0]["reach_known"]
+    assert {"text": "VLAN reach unknown: no cable from sw-a to another switch is known",
+            "warn": True} in r["candidates"][0]["notes"]
 
 
 def test_a_vlan_filter_on_an_uplink_narrows_the_walk(net, clean_env):
@@ -945,7 +1005,7 @@ lag up2 dynamic id 2
     assert [(c["port"], c["match"]) for c in r["candidates"]] == [("ethernet1/2/5", "exact")]
     r = spare_ports.spare_ports(conn, "sw-fi", "ethernet1/2/3")
     assert r["reason"] == ("sw-fi ethernet1/2/3 can carry VLANs that its config doesn't "
-                           "show (a LAG member that no VLAN line names), so what a spare "
+                           "show (a member of a LAG that no VLAN line names), so what a spare "
                            "must carry isn't known")
 
 

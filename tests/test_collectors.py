@@ -225,7 +225,41 @@ lag up3 dynamic id 3
     assert ("ethernet1/2/1", "lag-member", "member of lag up1") in roles
     assert ("ethernet1/2/3", "lag-member", "member of lag up2") in roles
     assert [r for r in roles if r[1] == "vlans-hidden"] == [
-        ("ethernet1/2/4", "vlans-hidden", "a LAG member that no VLAN line names")]
+        ("ethernet1/2/4", "vlans-hidden", "a member of a LAG that no VLAN line names")]
+
+
+@pytest.mark.parametrize("primary, named, carried", [
+    # the VLAN lines name the primary port alone: its mates carry the same
+    (" primary-port 1/1/6\n", "1/1/6", [(20, True), (30, False)]),
+    # no primary-port line: the first member listed is the primary
+    ("", "1/1/5", [(20, True), (30, False)]),
+    # the primary isn't named, another member is
+    (" primary-port 1/1/5\n", "1/1/7", [(20, True), (30, False)]),
+])
+def test_parse_ironware_lag_members_share_their_lags_vlans(primary, named, carried):
+    """#295: an older FastIron lists a LAG's VLANs on its primary port, or
+    on some members only; every member carries them."""
+    names, rows, roles = parse_ironware(f"""\
+vlan 1 name DEFAULT-VLAN by port
+!
+vlan 20 name s by port
+ tagged ethe {named}
+!
+vlan 30 name t by port
+ untagged ethe {named}
+!
+lag "hv2" dynamic id 4
+ ports ethe 1/1/5 to 1/1/7
+{primary} deploy
+!
+trunk ethe 1/1/11 to 1/1/12
+!
+""")
+    for p in ("ethernet1/1/5", "ethernet1/1/6", "ethernet1/1/7"):
+        assert sorted((v, t) for i, v, t in rows if i == p) == carried, p
+    # a trunk group that no VLAN names: its members' VLANs aren't known
+    assert sorted(r[0] for r in roles if r[1] == "vlans-hidden") == [
+        "ethernet1/1/11", "ethernet1/1/12"]
 
 
 @pytest.mark.parametrize("head, block, role", [
