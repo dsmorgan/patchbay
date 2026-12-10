@@ -443,9 +443,13 @@ class PortVlans(BaseModel):
     config_backed_up_at: str | None = Field(
         description="When the config the membership was read from was backed "
                     "up; a change made on the device since doesn't show. Null "
-                    "when it comes from elsewhere or the backup has no time")
+                    "when the membership comes from elsewhere, or when its "
+                    "backup time is unknown (config_backup_old is then true)")
     config_backup_old: bool = Field(
-        description="The backup is over a day old")
+        description="True when the membership comes from a config backup "
+                    "over 36 hours old or of unknown time: treat it as "
+                    "possibly out of date. False for a recent backup, and "
+                    "for membership that comes from no backup")
 
 
 class PortEndpoint(BaseModel):

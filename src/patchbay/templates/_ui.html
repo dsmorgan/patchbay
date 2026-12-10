@@ -17,7 +17,8 @@
     <td class="mono">{{ p.speed_bps | speed }}{% if cap %} <span class="muted">({{ cap | speed }})</span>{% endif %}</td>
     <td class="mono">{% if pr and pr[0] == 'monitor-dst' %}<span
         style="color: var(--r-firewall)" title="{{ pr[1] }} — a mirror destination transmits copies of other ports' traffic, so its own MAC table and neighbor reports describe nothing">port mirror</span>{%
-      elif vp %}<span title="{{ vp.why }}{% if vp.backup %}; backed up {{ vp.backup.when }}{% if vp.backup.old %}, over a day old: a port changed since shows its old setting{% endif %}{% endif %}"{%
+      elif vp %}<span title="{{ vp.why }}{% if vp.backup and vp.backup.unknown %}; backup time unknown: a port changed since may show its old setting{%
+        elif vp.backup %}; backed up {{ vp.backup.when }}{% if vp.backup.old %}, over 36 hours old: a port changed since shows its old setting{% endif %}{% endif %}"{%
         if vp.backup and vp.backup.old %} style="color: var(--warn)"{% endif %}>{% if vp.mode == 'trunk' %}<span style="color: var(--accent)">trunk</span>{% else %}<span class="muted">{{ vp.mode }}</span>{% endif %} {{ vp.text }}</span>{%
       else %}<span class="muted" title="no VLAN configuration parsed for this port, and its address doesn't fall in a known subnet">-</span>{% endif %}</td>
     <td class="mono muted">{{ p.mac or '-' }}</td>
@@ -27,9 +28,11 @@
 {# when the config behind a port table's 802.1Q column was backed up
    (#297): the oldest backup, when a device's VLANs come from more than one #}
 {% macro vlan_backup_note(b, snapshot=false) -%}
-{% if b %}<p class="muted" style="font-size: 0.8rem; margin: 0 0 0.5rem">802.1Q as of the config backed up {{ b.when }},
+{% if b and b.unknown %}<p class="muted" style="font-size: 0.8rem; margin: 0 0 0.5rem">802.1Q as of a config backup,
+  <span style="color: var(--warn)">backup time unknown: a port changed since may show its old VLANs</span></p>{%
+elif b %}<p class="muted" style="font-size: 0.8rem; margin: 0 0 0.5rem">802.1Q as of the config backed up {{ b.when }},
   <span{% if b.old %} style="color: var(--warn)"{% endif %}>{{ b.age_min | age }} {{ 'before generation' if snapshot else 'ago' }}{%
-  if b.old %}: over a day old, so a port changed since shows its old VLANs{% endif %}</span></p>{% endif %}
+  if b.old %}: over 36 hours old, so a port changed since shows its old VLANs{% endif %}</span></p>{% endif %}
 {%- endmacro %}
 {% macro guest_cells(v) -%}
 <td><span class="dot {{ v.status }}"></span><a href="/device/{{ v.name | urlencode }}">{{ v.name }}</a></td>

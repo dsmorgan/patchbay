@@ -256,8 +256,9 @@ def seed(conn: sqlite3.Connection, *, rnd: random.Random | None = None) -> str:
                  "('core1', '1/0/1', 'monitor-src', 'session 1 mirrored to 1/0/24', 'oxidized')")
     # when those configs were backed up (#297): edge1's backups have
     # failed for three days, so its VLANs read as old
-    conn.executemany("INSERT OR REPLACE INTO config_backups VALUES (?, 'oxidized', ?)",
-                     [("core1", now - 2 * 3600), ("edge1", now - 3 * 86400)])
+    conn.executemany("INSERT OR REPLACE INTO config_backups "
+                     "(device, source, node, backed_up_at) VALUES (?, 'oxidized', ?, ?)",
+                     [("core1", "core1", now - 2 * 3600), ("edge1", "edge1", now - 3 * 86400)])
 
     for a_dev, a_if, b_dev, b_if in LLDP:
         db.upsert_link(conn, a_device=a_dev, a_interface=a_if,

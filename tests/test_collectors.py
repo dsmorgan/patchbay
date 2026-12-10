@@ -3394,8 +3394,11 @@ def test_oxidized_stores_the_routed_ports_of_a_switch_without_vlans(
 
 
 def _ox_backups(conn):
+    """Each device's backup time as the pages read it: its oldest node's,
+    None when a node's is unknown."""
     return sorted(tuple(r) for r in conn.execute(
-        "SELECT device, source, backed_up_at FROM config_backups"))
+        "SELECT device, source, CASE WHEN SUM(backed_up_at IS NULL) THEN NULL "
+        "ELSE MIN(backed_up_at) END FROM config_backups GROUP BY device, source"))
 
 
 def _ox_timed_poll(conn, clean_env, monkeypatch, *nodes, aliases=None):
@@ -3415,6 +3418,16 @@ def _ox_timed_poll(conn, clean_env, monkeypatch, *nodes, aliases=None):
     normalize(conn, aliases)
 
 
+_OX_D1, _OX_D2, _OX_D3 = ("2026-01-01 08:00:00 UTC", "2026-01-02 08:00:00 UTC",
+                          "2026-01-03 08:00:00 UTC")
+_OX_T1, _OX_T2, _OX_T3 = 1767254400.0, 1767340800.0, 1767427200.0
+_OX_FAILED = {"status": "no_connection", "end": _OX_D3}
+
+
+def _ox_ok(end=None):
+    return {"status": "success", **({"end": end} if end else {})}
+
+
 def test_oxidized_records_when_each_config_was_backed_up(conn, clean_env, monkeypatch):
     """#297: the VLANs are as old as the backup, Oxidized's last successful
     run, not as old as the poll that read it."""
@@ -3422,27 +3435,66 @@ def test_oxidized_records_when_each_config_was_backed_up(conn, clean_env, monkey
     text = _ox_netgear(("1/0/5", 13))
     poll = lambda *nodes, aliases=None: _ox_timed_poll(conn, clean_env, monkeypatch,
                                                       *nodes, aliases=aliases)
-    ok = lambda end: {"status": "success", "end": end}
-    day1, day2 = "2026-01-01 08:00:00 UTC", "2026-01-02 08:00:00 UTC"
-    t1, t2 = 1767254400.0, 1767340800.0
-    poll(("sw1", text, ok(day1)))
-    assert _ox_backups(conn) == [("sw1", "oxidized", t1)]
+    poll(("sw1", text, _ox_ok(_OX_D1)))
+    assert _ox_backups(conn) == [("sw1", "oxidized", _OX_T1)]
     # a failed run, or a config that doesn't parse, keeps the rows and their time
-    poll(("sw1", None, {"status": "no_connection", "end": day2}))
-    poll(("sw1", "nothing that parses\n", ok(day2)))
-    assert _ox_backups(conn) == [("sw1", "oxidized", t1)]
-    poll(("sw1", text, ok(day2)))
-    assert _ox_backups(conn) == [("sw1", "oxidized", t2)]
-    # a node list without a time: no time beats a wrong one
-    poll(("sw1", text, {"status": "success"}))
-    assert _ox_backups(conn) == []
+    poll(("sw1", None, _OX_FAILED))
+    poll(("sw1", "nothing that parses\n", _ox_ok(_OX_D2)))
+    assert _ox_backups(conn) == [("sw1", "oxidized", _OX_T1)]
+    poll(("sw1", text, _ox_ok(_OX_D2)))
+    assert _ox_backups(conn) == [("sw1", "oxidized", _OX_T2)]
+    # a node list without a time: unknown, never a guess
+    poll(("sw1", text, _ox_ok()))
+    assert _ox_backups(conn) == [("sw1", "oxidized", None)]
     # two nodes of one device read as old as the older backup
-    poll(("sw1", text, ok(day2)), ("switch-b", _ox_netgear(("2/0/5", 13)), ok(day1)),
+    poll(("sw1", text, _ox_ok(_OX_D2)),
+         ("switch-b", _ox_netgear(("2/0/5", 13)), _ox_ok(_OX_D1)),
          aliases={"switch-b": "sw1"})
-    assert _ox_backups(conn) == [("sw1", "oxidized", t1)]
+    assert _ox_backups(conn) == [("sw1", "oxidized", _OX_T1)]
+    # switch-b keeps failing: its kept rows keep its time, sw1's moves on
+    poll(("sw1", text, _ox_ok(_OX_D3)), ("switch-b", None, _OX_FAILED),
+         aliases={"switch-b": "sw1"})
+    assert _ox_backups(conn) == [("sw1", "oxidized", _OX_T1)]
+    assert sorted(tuple(r) for r in conn.execute(
+        "SELECT node, backed_up_at FROM config_backups")) == [
+        ("sw1", _OX_T3), ("switch-b", _OX_T1)]
+    # switch-b leaves Oxidized: its time goes
+    poll(("sw1", text, _ox_ok(_OX_D3)), aliases={"switch-b": "sw1"})
+    assert _ox_backups(conn) == [("sw1", "oxidized", _OX_T3)]
     # the device left Oxidized: its time goes with its rows
-    poll(("sw9", None, {"status": "no_connection"}), aliases={"switch-b": "sw1"})
+    poll(("sw9", None, _OX_FAILED), aliases={"switch-b": "sw1"})
     assert _ox_backups(conn) == [] and _port_vlans(conn) == []
+
+
+def test_oxidized_a_failing_node_without_rows_doesnt_freeze_the_time(
+        conn, clean_env, monkeypatch):
+    """One switch in Oxidized twice, by short name and FQDN; the second
+    entry never succeeds and never had rows. Every row is from the good
+    node's latest backup."""
+    pdb.upsert_device(conn, name="sw1", source="librenms", role="switch", status="up")
+    text = _ox_netgear(("1/0/5", 13))
+    for day in (_OX_D1, _OX_D2, _OX_D3):
+        _ox_timed_poll(conn, clean_env, monkeypatch, ("sw1", text, _ox_ok(day)),
+                       ("SW1.example.net", None, _OX_FAILED))
+    assert _ox_backups(conn) == [("sw1", "oxidized", _OX_T3)]
+
+
+def test_oxidized_kept_rows_without_a_time_make_it_unknown(conn, clean_env, monkeypatch):
+    """switch-b's rows are from before the table and its backups fail now:
+    sw1's fresh time isn't theirs."""
+    pdb.upsert_device(conn, name="sw1", source="librenms", role="switch", status="up")
+    poll = lambda *nodes: _ox_timed_poll(conn, clean_env, monkeypatch, *nodes,
+                                         aliases={"switch-b": "sw1"})
+    poll(("sw1", _ox_netgear(("1/0/5", 13)), _ox_ok(_OX_D1)),
+         ("switch-b", _ox_netgear(("2/0/5", 13)), _ox_ok(_OX_D1)))
+    conn.execute("DELETE FROM config_backups")      # as on a database from before #297
+    poll(("sw1", _ox_netgear(("1/0/5", 13)), _ox_ok(_OX_D3)), ("switch-b", None, _OX_FAILED))
+    assert _port_vlans(conn) == [("sw1", "1/0/5", 13), ("sw1", "2/0/5", 13)]
+    assert _ox_backups(conn) == [("sw1", "oxidized", None)]
+    # once switch-b backs up again, the time is known
+    poll(("sw1", _ox_netgear(("1/0/5", 13)), _ox_ok(_OX_D3)),
+         ("switch-b", _ox_netgear(("2/0/5", 13)), _ox_ok(_OX_D2)))
+    assert _ox_backups(conn) == [("sw1", "oxidized", _OX_T2)]
 
 
 def test_oxidized_fastiron_default_vlan_of_a_switch_known_by_an_alias(

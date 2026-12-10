@@ -77,6 +77,12 @@ def test_a_run_needs_consecutive_numbers_on_one_stem():
                               "1/2/4–1/2/6 (3)", "lag", "mgmt0"]
 
 
+def test_up_ports_never_join_a_run():
+    """Only idle ports fold: an up port is in use, whatever else it shows."""
+    ports = [_port(f"1/0/{n}", oper="up", speed=10**9) for n in range(1, 6)]
+    assert _labels(ports) == [f"1/0/{n}" for n in range(1, 6)]
+
+
 def test_a_run_keeps_a_shared_mac():
     ports = [_port(f"1/0/{n}", mac="02:00:00:00:00:01") for n in range(1, 4)]
     assert port_rows(ports, {}, {}, {}, set())[0]["p"]["mac"] == "02:00:00:00:00:01"
@@ -113,23 +119,41 @@ def _row(section: str, label: str) -> str:
     return section[i:section.index("</tr>", i)]
 
 
-def test_snapshot_port_tables_show_the_device_pages_8021q_cells(clean_env, tmp_path):
+def _backup(device, at, node=None):
+    return ("INSERT INTO config_backups (device, source, node, backed_up_at) "
+            "VALUES (?, 'oxidized', ?, ?)", (device, node or device, at))
+
+
+def _vlan_cell(row: str) -> str:
+    """The 802.1Q cell: port_cells' fourth <td>, after the port's own."""
+    return re.findall(r"<td.*?</td>", row[row.index("</td>") + 5:], re.S)[3]
+
+
+def test_snapshot_port_tables_show_the_device_pages_8021q_cells(
+        clean_env, tmp_path, client):
     vlan = ("INSERT INTO port_vlans (device, interface, vid, tagged, source) "
             "VALUES ('sw1', ?, ?, ?, 'oxidized')")
     t = _snapshot(clean_env, tmp_path,
                   (vlan, ("1/0/1", 1, 0)), (vlan, ("1/0/1", 24, 1)),
                   (vlan, ("1/0/5", 30, 0)),
                   ("INSERT INTO port_roles (device, interface, role, detail, source) "
-                   "VALUES ('sw1', '1/0/11', 'monitor-dst', 'session 1', 'oxidized')", ()))
+                   "VALUES ('sw1', '1/0/11', 'monitor-dst', 'session 1', 'oxidized')", ()),
+                  _backup("sw1", pdb.now() - 7200))
     sw1 = _section(t, "sw1")
     assert "<th>Speed</th><th>802.1Q</th><th>MAC</th>" in sw1
     trunk = _row(sw1, "1/0/1")
-    assert 'title="from the device&#39;s backed-up running-config"' in trunk
+    assert 'title="from the device&#39;s backed-up running-config; backed up ' in trunk
     assert 'var(--accent)">trunk</span> 1u 24' in trunk
     assert '<span class="muted">access</span> 30' in _row(sw1, "1/0/5")
     assert "port mirror" in _row(sw1, "1/0/11")
     # a port nothing says the VLANs of
     assert "no VLAN configuration parsed" in _row(sw1, "1/0/2–1/0/4 (3)")
+    # the same cell, character for character, as the Device page's
+    page = client.get("/device/sw1").text
+    for port in ("1/0/1", "1/0/5", "1/0/11"):
+        live = page[page.index(f'<tr id="port-{port}">'):]
+        live = live[:live.index("</tr>")]
+        assert _vlan_cell(_row(sw1, port)) == _vlan_cell(live), port
 
 
 def test_snapshot_collapses_idle_runs_and_the_device_page_does_not(
@@ -140,13 +164,49 @@ def test_snapshot_collapses_idle_runs_and_the_device_page_does_not(
                    "VALUES ('02:00:00:00:00:09', '192.0.2.9', 'sw1', '1/0/9', 'librenms', 1)",
                    ()))
     sw1 = _section(t, "sw1")
-    labels = re.findall(r'<td class="mono"(?: title="[^"]*")?>([^<]+)</td>\s*<td><span class="dot',
-                        sw1)
-    assert labels == ["1/0/1", "1/0/2–1/0/5 (4)", "1/0/6", "1/0/7", "1/0/8", "1/0/9",
-                      "1/0/10", "1/0/11"]
+    assert _labels_in(sw1) == ["1/0/1", "1/0/2–1/0/5 (4)", "1/0/6", "1/0/7", "1/0/8",
+                               "1/0/9", "1/0/10", "1/0/11"]
     assert 'title="4 ports alike but for name and MAC"' in sw1
     page = client.get("/device/sw1").text
     assert all(f'<tr id="port-1/0/{n}">' in page for n in range(1, 12))
+
+
+def _labels_in(section: str) -> list[str]:
+    return re.findall(r'<td class="mono"(?: title="[^"]*")?>([^<]+)</td>\s*<td><span class="dot',
+                      section)
+
+
+def test_snapshot_keeps_remembered_cables_and_alerted_ports_apart(clean_env, tmp_path):
+    """A pulled cable that link-down still remembers after the links row
+    expired, and a port an open alert names, each keep their own row."""
+    t = _snapshot(
+        clean_env, tmp_path,
+        ("INSERT INTO known_cables (a_device, a_interface, b_device, b_interface, "
+         "first_seen, last_up) VALUES ('sw1', '1/0/4', 'sw2', '1/0/1', 1, 1)", ()),
+        # a retired one is gone for good
+        ("INSERT INTO known_cables (a_device, a_interface, b_device, b_interface, "
+         "first_seen, last_up, retired_at) VALUES ('sw1', '1/0/9', 'sw2', '1/0/2', 1, 1, 2)",
+         ()),
+        ("INSERT INTO alerts (key, rule, category, severity, state, raised_at, about) "
+         "VALUES ('port-errors:sw1:1/0/7', 'port-errors', 'port', 'warn', 'active', 1, ?)",
+         ('{"devices": ["sw1"], "ports": [["sw1", "1/0/7"]]}',)),
+        ("INSERT INTO alerts (key, rule, category, severity, state, raised_at, about) "
+         "VALUES ('old', 'port-errors', 'port', 'warn', 'cleared', 1, ?)",
+         ('{"devices": ["sw1"], "ports": [["sw1", "1/0/10"]]}',)),
+        ("INSERT INTO alerts (key, rule, category, severity, state, raised_at, about) "
+         "VALUES ('odd', 'x', 'x', 'warn', 'active', 1, '{\"ports\": [[1, [2]], \"x\"]}')", ()))
+    assert _labels_in(_section(t, "sw1")) == [
+        "1/0/1", "1/0/2", "1/0/3", "1/0/4", "1/0/5", "1/0/6", "1/0/7",
+        "1/0/8–1/0/11 (4)"]
+
+
+def test_a_port_name_with_a_huge_number_doesnt_cost_the_snapshot():
+    """int() refuses more than 4,300 digits; a device names its own ports."""
+    huge = "9" * 5000
+    ports = [_port(f"1/0/{n}") for n in range(1, 4)] + [_port(huge), _port(huge + "0")]
+    assert _labels(ports) == ["1/0/1–1/0/3 (3)", huge, huge + "0"]
+    ports = [_port(f"{huge}{n}") for n in range(1, 4)]
+    assert _labels(ports) == [f"{huge}1–{huge}3 (3)"]
 
 
 def test_snapshot_says_when_the_vlans_were_backed_up(clean_env, tmp_path):
@@ -156,25 +216,42 @@ def test_snapshot_says_when_the_vlans_were_backed_up(clean_env, tmp_path):
     t = _snapshot(clean_env, tmp_path,
                   (vlan, ("sw1", "1/0/1", "oxidized")),
                   (vlan, ("hyp1", "vmnic0", "vsphere")),
-                  ("INSERT INTO config_backups VALUES ('sw1', 'oxidized', ?)",
-                   (now - 3 * 86400,)),
+                  _backup("sw1", now - 3 * 86400),
                   # another source's time is no time for an oxidized row
-                  ("INSERT INTO config_backups VALUES ('hyp1', 'oxidized', ?)", (now,)))
+                  _backup("hyp1", now))
     sw1 = _section(t, "sw1")
     assert "802.1Q as of the config backed up" in sw1
-    assert "3 d before generation: over a day old" in sw1
-    assert "over a day old: a port changed since shows its old setting" in _row(sw1, "1/0/1")
+    assert "3 d before generation: over 36 hours old" in sw1
+    assert "over 36 hours old: a port changed since shows its old setting" in _row(sw1, "1/0/1")
     hyp1 = _section(t, "hyp1")
     assert "backed up" not in hyp1 and "access</span> 24" in hyp1
 
 
-def test_snapshot_backup_note_is_plain_when_fresh(clean_env, tmp_path):
+@pytest.mark.parametrize("age_h, old", [(2, False), (30, False), (40, True)])
+def test_snapshot_backup_note_turns_old_after_36_hours(clean_env, tmp_path, age_h, old):
     t = _snapshot(clean_env, tmp_path,
                   ("INSERT INTO port_vlans (device, interface, vid, tagged, source) "
                    "VALUES ('sw1', '1/0/1', 24, 0, 'oxidized')", ()),
-                  ("INSERT INTO config_backups VALUES ('sw1', 'oxidized', ?)",
-                   (pdb.now() - 7200,)))
+                  _backup("sw1", pdb.now() - age_h * 3600))
     sw1 = _section(t, "sw1")
-    assert re.search(r"backed up \d{4}-\d\d-\d\d \d\d:\d\d UTC,\s*<span>2 h before generation</span>",
-                     sw1)
-    assert "over a day" not in sw1
+    style = ' style="color: var(--warn)"' if old else ""
+    assert re.search(r"backed up \d{4}-\d\d-\d\d \d\d:\d\d UTC,\s*"
+                     rf"<span{re.escape(style)}>{age_h} h before generation", sw1)
+    assert ("over 36 hours" in sw1) is old
+
+
+@pytest.mark.parametrize("backups", [
+    [],                                           # rows from before the table
+    [_backup("sw1", None)],                       # a node kept without a time
+    [_backup("sw1", 1e9, "sw1"), _backup("sw1", None, "switch-b")],
+], ids=["no-row", "null", "one-null"])
+def test_snapshot_says_when_the_backup_time_is_unknown(clean_env, tmp_path, backups):
+    t = _snapshot(clean_env, tmp_path,
+                  ("INSERT INTO port_vlans (device, interface, vid, tagged, source) "
+                   "VALUES ('sw1', '1/0/1', 24, 0, 'oxidized')", ()), *backups)
+    sw1 = _section(t, "sw1")
+    assert ('<span style="color: var(--warn)">backup time unknown: a port changed '
+            "since may show its old VLANs</span>") in sw1
+    cell = _vlan_cell(_row(sw1, "1/0/1"))
+    assert "; backup time unknown" in cell and 'style="color: var(--warn)"' in cell
+    assert "backed up 20" not in sw1

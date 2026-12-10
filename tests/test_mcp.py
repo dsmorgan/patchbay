@@ -863,10 +863,16 @@ def test_device_says_when_the_vlans_were_backed_up(mcp_client, demo_db):
     for port in ("vmx1", "vmx2"):
         assert fw1[port]["config_backed_up_at"] is None, port
         assert not fw1[port]["config_backup_old"], port
-    assert "over a day old" in mcp_client.get("/device/edge1").text
+    assert "over 36 hours old" in mcp_client.get("/device/edge1").text
+    # config VLANs whose backup time is unknown read as old, never fresh
+    _seed(demo_db, ("UPDATE config_backups SET backed_up_at = NULL WHERE device = 'core1'", ()))
+    unknown = vlans("core1")["1/0/1"]
+    assert unknown["config_backed_up_at"] is None and unknown["config_backup_old"]
     # a database from before the table: no time, no error
     _seed(demo_db, ("DROP TABLE config_backups", ()))
-    assert vlans("core1")["1/0/1"]["config_backed_up_at"] is None
+    unknown = vlans("edge1")["e1/0/2"]
+    assert unknown["config_backed_up_at"] is None and unknown["config_backup_old"]
+    assert not vlans("fw1")["vmx2"]["config_backup_old"]
 
 
 @pytest.mark.parametrize("role, mode", [("routed", "routed"), ("no-vlan", "trunk")])
@@ -2497,6 +2503,7 @@ def test_a_slow_oxidized_leaves_stored_history_its_answer(clean_env, demo_db, mo
     ("2026-11-28 10:00:00 UTC", 1795860000.0),      # Ruby Time#to_s: the node list
     ("2026-11-28 10:00:00 +0000", 1795860000.0),    # a version's date
     ("2026-11-28T10:00:00Z", 1795860000.0),
+    ("2026-11-28T10:00:00", 1795860000.0),          # no offset: UTC, not local
     ("2026-11-28 10:00:00 CET", None),
     ("", None),
 ])

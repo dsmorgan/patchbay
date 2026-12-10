@@ -197,14 +197,17 @@ CREATE TABLE IF NOT EXISTS port_vlans (
     PRIMARY KEY (device, interface, vid)
 );
 -- when the config that a device's port_vlans and port_roles rows came
--- from was backed up (#297), per source: the oxidized collector writes
--- Oxidized's last successful run. A source that can't say has no row,
--- never the time patchbay read it.
+-- from was backed up (#297), per source and per node of that source (the
+-- oxidized collector: Oxidized's last successful run of each node). A
+-- device's VLANs are as old as its oldest node's; backed_up_at NULL is a
+-- node whose rows patchbay keeps without knowing their time, never the
+-- time patchbay read them.
 CREATE TABLE IF NOT EXISTS config_backups (
     device TEXT NOT NULL,
     source TEXT NOT NULL,
-    backed_up_at REAL NOT NULL,
-    PRIMARY KEY (device, source)
+    node TEXT NOT NULL,
+    backed_up_at REAL,
+    PRIMARY KEY (device, source, node)
 );
 -- firewall config history pulled over the device API (#23). `text` is
 -- REDACTED before it gets here — secret-bearing elements are replaced with
