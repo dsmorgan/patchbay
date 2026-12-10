@@ -1262,6 +1262,80 @@ def _drop_flooded_neighbors(conn: sqlite3.Connection) -> None:
                     conn.execute("DELETE FROM links WHERE id=?", (r["id"],))
 
 
+def moved_cables(conn: sqlite3.Connection) -> set[known_cables.Ends]:
+    """Stated LLDP or UniFi cables that a fresher hypervisor hint shows
+    have moved, as known_cables.ends_of orders them (#291). The normalizer
+    drops their link rows, so the hint draws the cable, and link-down
+    skips them, so the two read one rule.
+
+    A source can keep reporting a neighbor on a port that is down: LibreNMS
+    until its next discovery, and the row then lives on for EVIDENCE_TTL.
+    Meanwhile the hint that places the NIC on its new port would be dropped
+    as the weaker report, and the old cable would raise link-down. So a
+    cable has moved when the freshest hint for one end (the NIC) places it
+    on another port, and:
+
+    - the cable's other end reports oper down, and neither the NIC nor its
+      new port does: while the old port is up, the reports disagree and
+      LLDP wins;
+    - the hint is within its TTL and fresher than the cable: seen after
+      the cable was last up (its known-cables record), or, with no record,
+      after its link row was last reported. A report on a down port is the
+      source's cache, not a sighting; the record's last_up is the cable's
+      last real evidence, and a hint older than that never wins;
+    - no device at either cable or the hint is quiet: a powered-off host
+      keeps its remembered cabling;
+    - no declaration states the cable, and no stated cable to another
+      device claims the new port: the hint would lose that port anyway."""
+    hints: dict[tuple[str, str], tuple[tuple[str, str], float]] = {}
+    for h in conn.execute(
+            "SELECT * FROM links WHERE source = 'vsphere-hint' "
+            "AND COALESCE(last_seen, 0) >= ? "
+            "ORDER BY COALESCE(last_seen, 0) DESC, id DESC",
+            (db.now() - SOURCE_TTL["vsphere-hint"],)):
+        a, b = (h["a_device"], h["a_interface"]), (h["b_device"], h["b_interface"])
+        if "?" in (a[1], b[1]):
+            continue
+        # only the freshest hint for each end speaks, as in keep_hint_port
+        hints.setdefault(a, (b, h["last_seen"] or 0))
+        hints.setdefault(b, (a, h["last_seen"] or 0))
+    if not hints:
+        return set()
+    reported: dict[known_cables.Ends, float] = {}
+    declared: set[known_cables.Ends] = set()
+    claims: dict[tuple[str, str], set[str]] = {}   # port -> far devices
+    for r in conn.execute(
+            "SELECT * FROM links WHERE source IN ('lldp', 'unifi', 'declared')"):
+        ends = known_cables.ends_of(r["a_device"], r["a_interface"],
+                                    r["b_device"], r["b_interface"])
+        for near, far in (ends, ends[::-1]):
+            claims.setdefault(near, set()).add(far[0])
+        if r["source"] == "declared":
+            declared.add(ends)
+        else:
+            reported[ends] = max(reported.get(ends, 0), r["last_seen"] or 0)
+    last_up = {
+        known_cables.ends_of(r["a_device"], r["a_interface"],
+                             r["b_device"], r["b_interface"]):
+            r["last_up"] if r["last_up"] is not None else r["first_seen"]
+        for r in conn.execute("SELECT * FROM known_cables")}
+    down = known_cables.down_ports(conn)
+    quiet = _quiet_devices(conn)
+    moved = set()
+    for ends in (reported.keys() | last_up.keys()) - declared:
+        since = last_up.get(ends, reported.get(ends, 0))
+        for nic, old in (ends, ends[::-1]):
+            new, seen = hints.get(nic, (None, 0))
+            if (new is None or new == old or nic[1] == "?" or old not in down
+                    or nic in down or new in down or seen <= since
+                    or {nic[0], old[0], new[0]} & quiet
+                    or claims.get(new, set()) - {nic[0]}):
+                continue
+            moved.add(ends)
+            break
+    return moved
+
+
 def _drop_superseded_inference(conn: sqlite3.Connection) -> None:
     """A port has one cable: keep the strongest report of it. A discovery-
     protocol link supersedes a hypervisor hint for the same port, and any
@@ -1333,6 +1407,16 @@ def _drop_superseded_inference(conn: sqlite3.Connection) -> None:
     # than a hypervisor's intermittent CDP hint, weaker than the device-level
     # protocol (when LibreNMS hears the same cable over LLDP, one cable wins)
     drop_where("unifi", port_set(("lldp",)))
+
+    # a cable that a fresher hint shows has moved is no longer the stronger
+    # report: its row goes, so the hint below survives and draws the cable
+    # with its NIC, and claims the new port from fdb-uplink inference (#291)
+    for (a, b) in moved_cables(conn):
+        conn.execute(
+            "DELETE FROM links WHERE source IN ('lldp', 'unifi') AND ("
+            "(a_device = ? AND a_interface = ? AND b_device = ? AND b_interface = ?) OR "
+            "(a_device = ? AND a_interface = ? AND b_device = ? AND b_interface = ?))",
+            (*a, *b, *b, *a))
 
     keep_hint_port(("lldp", "unifi"))
     drop_where("vsphere-hint", port_set(("lldp", "unifi")))

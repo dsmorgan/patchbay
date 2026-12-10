@@ -527,3 +527,106 @@ def test_far_end_role_change_applies_on_the_next_poll(conn, settings, clock):
     clock.t += 300
     notes = _host_cable_poll(conn, settings, clock, role=None, lldp=False, oper="down")
     assert [(n.kind, n.key) for n in notes] == [("clear", HOST_KEY)]
+
+
+# -- a moved hypervisor uplink (#291) ------------------------------------------
+
+MOVED_KEY = "link-down:hv1:vmnic3:sw-a:1/0/7"
+OLD_CABLE = ("hv1", "vmnic3", "sw-a", "1/0/7", "lldp")
+NEW_CABLE = ("hv1", "vmnic3", "sw-b", "0/3", "vsphere-hint")
+
+
+def _uplink_poll(conn, settings, clock, *, lldp=True, old="up", hint=False,
+                 hint_at=None, host="up"):
+    """hv1 vmnic3 is cabled to sw-a 1/0/7, which LLDP reports while `lldp`
+    and whose oper status is `old`. With `hint`, ESXi's hint places vmnic3
+    on sw-b 0/3 this poll, or at `hint_at`. Returns the notifications and
+    the links the map draws."""
+    for name, iface, oper in (("sw-a", "1/0/7", old), ("sw-b", "0/3", "up")):
+        did = pdb.upsert_device(conn, name=name, source="librenms", role="switch",
+                                status="up")
+        pdb.upsert_interface(conn, device_id=did, name=iface, oper_status=oper,
+                             admin_status="up")
+    did = pdb.upsert_device(conn, name="hv1", source="vsphere", role="hypervisor",
+                            status=host)
+    for nic in ("vmnic2", "vmnic3"):
+        pdb.upsert_interface(conn, device_id=did, name=nic, oper_status="up")
+    if lldp:
+        pdb.upsert_link(conn, a_device="sw-a", a_interface="1/0/7", b_device="hv1",
+                        b_interface="vmnic3", source="lldp")
+    if hint:
+        pdb.upsert_link(conn, a_device="hv1", a_interface="vmnic3", b_device="sw-b",
+                        b_interface="0/3", source="vsphere-hint")
+        conn.execute("UPDATE links SET last_seen = ? WHERE source = 'vsphere-hint'",
+                     (clock.t if hint_at is None else hint_at,))
+    normalize.normalize(conn)
+    items = attention.attention_items(conn, settings, now=clock.t)[0]
+    notes = alerting.evaluate(conn, items, now=clock.t)
+    drawn = [tuple(r) for r in conn.execute(
+        "SELECT a_device, a_interface, b_device, b_interface, source FROM links "
+        "ORDER BY source")]
+    return [(n.kind, n.key) for n in notes], drawn
+
+
+def test_a_moved_uplink_draws_the_new_cable_and_raises_nothing(conn, settings, clock):
+    assert _uplink_poll(conn, settings, clock) == ([], [OLD_CABLE])
+    # moved: the old port is down, LibreNMS still reports the old neighbor,
+    # and ESXi's hint places vmnic3 on sw-b
+    clock.t += 300
+    assert _uplink_poll(conn, settings, clock, old="down", hint=True) \
+        == ([], [NEW_CABLE])
+    # the hint is intermittent: a poll without it keeps the new cable
+    clock.t += 300
+    assert _uplink_poll(conn, settings, clock, old="down") == ([], [NEW_CABLE])
+    # LibreNMS's next discovery drops the old neighbor; the remembered
+    # cable stays silent past the evidence TTL
+    clock.t += normalize.EVIDENCE_TTL + 300
+    assert _uplink_poll(conn, settings, clock, lldp=False, old="down") \
+        == ([], [NEW_CABLE])
+    assert _open(conn) == {}
+
+
+def test_a_moved_uplinks_alert_clears_when_the_hint_arrives(conn, settings, clock):
+    _uplink_poll(conn, settings, clock)
+    clock.t += 300
+    # no hint yet: as far as anything knows, vmnic3's cable failed
+    assert _uplink_poll(conn, settings, clock, old="down") \
+        == ([("raise", MOVED_KEY)], [OLD_CABLE])
+    clock.t += 300
+    assert _uplink_poll(conn, settings, clock, old="down", hint=True) \
+        == ([("clear", MOVED_KEY)], [NEW_CABLE])
+
+
+def test_an_uplink_that_goes_dark_still_raises_link_down(conn, settings, clock):
+    _uplink_poll(conn, settings, clock)
+    clock.t += 300
+    assert _uplink_poll(conn, settings, clock, old="down") \
+        == ([("raise", MOVED_KEY)], [OLD_CABLE])
+    clock.t += normalize.EVIDENCE_TTL + 300
+    assert _uplink_poll(conn, settings, clock, lldp=False, old="down") == ([], [])
+    assert _open(conn) == {MOVED_KEY: "active"}
+
+
+def test_lldp_wins_a_conflicting_hint_while_its_port_is_up(conn, settings, clock):
+    _uplink_poll(conn, settings, clock)
+    clock.t += 300
+    assert _uplink_poll(conn, settings, clock, hint=True) == ([], [OLD_CABLE])
+
+
+def test_a_hint_older_than_the_cables_last_up_moves_nothing(conn, settings, clock):
+    _uplink_poll(conn, settings, clock)
+    clock.t += 300
+    # the hint predates the last poll that saw the cable up
+    assert _uplink_poll(conn, settings, clock, old="down", hint=True,
+                        hint_at=T0 - 600) == ([("raise", MOVED_KEY)], [OLD_CABLE])
+
+
+def test_a_quiet_hosts_remembered_uplink_is_not_moved(conn, settings, clock):
+    _uplink_poll(conn, settings, clock)
+    clock.t += 300
+    _, drawn = _uplink_poll(conn, settings, clock, old="down", hint=True,
+                            host="down")
+    assert drawn == [OLD_CABLE]
+    # the rule still sees the cable; device-down inhibition holds its alert
+    assert MOVED_KEY in [i["key"] for i in attention.attention_items(
+        conn, settings, now=clock.t)[0] if i["rule"] == "link-down"]
