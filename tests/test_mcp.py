@@ -844,9 +844,11 @@ def test_device_reports_a_down_ports_last_and_rated_speed(demo_db, mcp_client):
     down = ports["1/0/20"]
     assert (down["speed_bps"], down["speed"]) == (0, "-")
     assert (down["last_speed_bps"], down["rated_speed_bps"]) == (10**9, 10**10)
-    # an up port's last speed is its own; the demo names no rating
+    # an up port's last speed is its own
     assert ports["1/0/1"]["last_speed_bps"] == ports["1/0/1"]["speed_bps"] == 10**10
-    assert ports["1/0/1"]["rated_speed_bps"] is None
+    assert ports["1/0/1"]["rated_speed_bps"] == 10**10
+    # a port never seen up has no last speed
+    assert ports["1/0/21"]["last_speed_bps"] is None
     page = mcp_client.get("/device/core1").text
     assert "(was 1G)</span>" in page and "10G port</span>" in page
 

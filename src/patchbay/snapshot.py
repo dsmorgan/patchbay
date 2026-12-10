@@ -275,7 +275,9 @@ def port_rows(ports: list[dict], views: dict, roles: dict, caps: dict,
         if (not m or p["oper_status"] == "up" or p["description"] or r["pr"]
                 or {p["name"], p["name"].removeprefix("ethernet")} & busy):
             return None
+        # a down port's last and rated speeds (#298) are in its Speed cell
         return (m.group(1), p["oper_status"], p["admin_status"], p["speed_bps"],
+                p.get("last_speed_bps"), p.get("rated_speed_bps"),
                 r["cap"], vp and (vp["mode"], vp["text"], vp["why"]))
 
     out: list[dict] = []
