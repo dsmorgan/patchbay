@@ -212,6 +212,11 @@ def seed(conn: sqlite3.Connection, *, rnd: random.Random | None = None) -> str:
                 conn, device_id=ids[dev], name=iface, mac=mk_mac(f"{dev}:{iface}"),
                 oper_status="up" if up else "down",
                 speed_bps=speed if up else None,
+                # what each port's ifDescr rates it at, and one spare that
+                # last ran at 1G (#298)
+                rated_speed_bps=speed,
+                last_speed_bps=(1_000_000_000 if (dev, iface) == ("core1", "1/0/20")
+                                else None),
                 description=PANEL_RUNS.get(n) if dev == "core1" else None)
     # hypervisor NICs + vmkernel; vmk1 is the storage leg (multi-homed on
     # the routed view, home = the faster storage network)

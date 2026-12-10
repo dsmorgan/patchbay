@@ -56,6 +56,16 @@ def test_a_port_that_differs_breaks_the_run(change, kw):
     assert _labels(ports) == ["1/0/1–1/0/3 (3)", "1/0/4", "1/0/5–1/0/7 (3)"], change
 
 
+@pytest.mark.parametrize("field", ["last_speed_bps", "rated_speed_bps"])
+def test_a_down_ports_other_speed_breaks_the_run(field):
+    """#298: the Speed cell of a down port shows its last and rated speeds,
+    so ports that differ in one never share a row."""
+    ports = [_port(f"1/0/{n}") for n in range(1, 8)]
+    for p in ports:
+        p[field] = 10**10 if p["name"] == "1/0/4" else 10**9
+    assert _labels(ports) == ["1/0/1–1/0/3 (3)", "1/0/4", "1/0/5–1/0/7 (3)"]
+
+
 def test_vlans_role_cable_and_endpoints_break_the_run():
     ports = [_port(f"1/0/{n}") for n in range(1, 16)]
     views = {f"1/0/{n}": _access(22) for n in range(1, 16)}
@@ -255,3 +265,27 @@ def test_snapshot_says_when_the_backup_time_is_unknown(clean_env, tmp_path, back
     cell = _vlan_cell(_row(sw1, "1/0/1"))
     assert "; backup time unknown" in cell and 'style="color: var(--warn)"' in cell
     assert "backed up 20" not in sw1
+
+
+def _speed_cell(row: str) -> str:
+    """The Speed cell: port_cells' third <td>, after the port's own."""
+    return re.findall(r"<td.*?</td>", row[row.index("</td>") + 5:], re.S)[2]
+
+
+def test_snapshot_speed_cells_show_a_down_ports_speeds(clean_env, tmp_path, client):
+    """#298: the snapshot's Speed cell is the Device page's, last and rated
+    speeds included, on a port row and on a collapsed run."""
+    t = _snapshot(clean_env, tmp_path,
+                  ("UPDATE interfaces SET last_speed_bps = 1000000000, "
+                   "rated_speed_bps = 10000000000 WHERE name = '1/0/2'", ()),
+                  ("UPDATE interfaces SET rated_speed_bps = 10000000000 "
+                   "WHERE name IN ('1/0/3', '1/0/4', '1/0/5')", ()))
+    sw1 = _section(t, "sw1")
+    assert _labels_in(sw1)[:3] == ["1/0/1", "1/0/2", "1/0/3–1/0/5 (3)"]
+    one = _speed_cell(_row(sw1, "1/0/2"))
+    assert "(was 1G)</span>" in one and "10G port</span>" in one
+    run = _speed_cell(_row(sw1, "1/0/3–1/0/5 (3)"))
+    assert "10G port</span>" in run and "was" not in run
+    page = client.get("/device/sw1").text
+    live = page[page.index('<tr id="port-1/0/2">'):]
+    assert _speed_cell(_row(sw1, "1/0/2")) == _speed_cell(live[:live.index("</tr>")])
