@@ -26,7 +26,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -172,6 +172,7 @@ class Row:
     dns: frozenset[str]
     action: str
     note: str = ""
+    device_id: int | None = None
 
     @property
     def pinned(self) -> bool:
@@ -190,8 +191,12 @@ def plan_row(device: Mapping[str, Any], book: AddressBook,
     librenms_ip, override = _ip(device.get("ip")), _ip(device.get("overwrite_ip"))
     answers = dns.get(hostname, frozenset())
 
+    raw_id = device.get("device_id")
+    device_id = int(raw_id) if isinstance(raw_id, int) and not isinstance(raw_id, bool) \
+        or isinstance(raw_id, str) and raw_id.isdigit() else None
+
     def row(action: str, ipam: str | None = None, note: str = "") -> Row:
-        return Row(hostname, librenms_ip, override, ipam, answers, action, note)
+        return Row(hostname, librenms_ip, override, ipam, answers, action, note, device_id)
 
     if _ip(hostname):
         return row(OK, note="monitored by address: nothing to pin")
@@ -214,15 +219,30 @@ def plan_row(device: Mapping[str, Any], book: AddressBook,
         note, "neither DNS nor LibreNMS confirms IPAM"))))
 
 
-def plan(devices: list[dict], book: AddressBook, dns: Mapping[str, frozenset[str]],
-         only: Iterable[str] = ()) -> list[Row]:
-    wanted = {_name(n) for n in only}
-    rows = []
-    for d in devices:
-        h = _name(d.get("hostname"))
-        if not h or (wanted and h not in wanted and h.partition(".")[0] not in wanted):
-            continue
-        rows.append(plan_row(d, book, dns))
+def select(devices: list[dict], only: Iterable[str]) -> tuple[list[dict], list[str]]:
+    """The devices that --device names, and what's wrong with each name that
+    picks none or more than one. A name is the full hostname, or the short
+    name of exactly one device."""
+    names = [_name(d.get("hostname")) for d in devices]
+    picked: set[str] = set()
+    problems = []
+    for raw in only:
+        n = _name(raw)
+        hits = [h for h in names if h == n] or [
+            h for h in names if "." not in n and h.partition(".")[0] == n]
+        hits = list(dict.fromkeys(hits))
+        if not hits:
+            problems.append(f"LibreNMS has no device called {raw}")
+        elif len(hits) > 1:
+            problems.append(f"{raw} could be {', '.join(sorted(hits))}: give the full name")
+        else:
+            picked.add(hits[0])
+    return [d for d, h in zip(devices, names) if h in picked], problems
+
+
+def plan(devices: list[dict], book: AddressBook,
+         dns: Mapping[str, frozenset[str]]) -> list[Row]:
+    rows = [plan_row(d, book, dns) for d in devices if _name(d.get("hostname"))]
     return sorted(rows, key=lambda r: _name(r.hostname))
 
 
@@ -304,6 +324,8 @@ def address_book(settings: Any) -> AddressBook:
                         book.add(a.get("hostname"), a.get("ip"))
     except (httpx.HTTPError, ValueError, RuntimeError, sources.BadCA) as e:
         raise _failed("phpipam", e, settings) from None
+    except (AttributeError, KeyError, TypeError):
+        raise Unavailable("phpIPAM answered in a shape patchbay doesn't know") from None
     return book
 
 
@@ -337,8 +359,12 @@ def apply(rows: list[Row], settings: Any, token: str) -> list[tuple[Row, bool, s
             for row in rows:
                 if row.action not in WRITES or row.ipam is None:
                     continue
+                # by id: LibreNMS reads an all-digit name as an id, another device's
+                if row.device_id is None:
+                    results.append((row, False, "LibreNMS gave no device_id"))
+                    continue
                 try:
-                    r = client.patch(f"{base}/api/v0/devices/{quote(row.hostname, safe='')}",
+                    r = client.patch(f"{base}/api/v0/devices/{row.device_id}",
                                      json={"field": FIELD, "data": row.ipam})
                 except httpx.HTTPError as e:    # one device must not stop the rest
                     results.append((row, False, type(e).__name__))
@@ -406,17 +432,23 @@ def pins(settings: Any, devices: list[dict], book: AddressBook,
 
 
 def extra_hosts(found: list[Pin]) -> str:
-    lines = ["# patchbay pin-ips --extra-hosts: addresses from IPAM. Paste under each",
-             "# patchbay service (and LibreNMS's, for its devices) in your compose file.",
-             "extra_hosts:"]
-    for title, group in (("patchbay's sources", [p for p in found if p.source]),
-                         ("LibreNMS devices", [p for p in found if not p.source])):
-        if not group:
-            continue
-        lines.append(f"  # {title}")
-        for p in group:
-            lines.append(f'  {p.name}: "{p.ip}"' if p.ip else f"  # {p.name}: {p.note}")
-    return "\n".join(lines)
+    """Two blocks: the sources' names for patchbay's services, and the
+    devices' names for LibreNMS and Oxidized. A device's name pinned in
+    patchbay's services would answer pin-ips's own DNS lookup with IPAM's
+    address, and confirm IPAM by itself."""
+    def block(group: list[Pin]) -> list[str]:
+        return ["extra_hosts:"] + [f'  {p.name}: "{p.ip}"' if p.ip
+                                   else f"  # {p.name}: {p.note}" for p in group]
+
+    out = ["# patchbay pin-ips --extra-hosts: addresses from IPAM.",
+           "# For each patchbay service (patchbay, patchbay-poller): patchbay's sources.",
+           *block([p for p in found if p.source])]
+    devices = [p for p in found if not p.source]
+    if devices:
+        out += ["", "# For LibreNMS and Oxidized, never for patchbay's services: LibreNMS's",
+                "# devices. In patchbay's, a device's name would confirm IPAM by itself.",
+                *block(devices)]
+    return "\n".join(out)
 
 
 def _scalar(text: str) -> str:
@@ -449,19 +481,48 @@ def _entry(text: str) -> tuple[str, str] | None:
     return (name.strip(), ip.strip()) if sep else None
 
 
-def compose_blocks(text: str) -> tuple[list[dict[str, str]], list[str]]:
-    """Each `extra_hosts:` block in a compose file, as name to address, and
+@dataclass
+class Block:
+    """One `extra_hosts:` block, and the service it is in (None if unknown)."""
+    service: str | None
+    entries: list[tuple[str, str]] = field(default_factory=list)
+
+
+def _depth(line: str) -> int:
+    return len(line) - len(line.lstrip())
+
+
+def compose_blocks(text: str) -> tuple[list[str], list[Block], list[str]]:
+    """The services of a compose file, each `extra_hosts:` block in it, and
     what couldn't be read. Not a YAML parser: it reads the block forms Compose
     documents (a list of HOST=IP or HOST:IP, or a map), written out in the
     file. An anchor, a merge, or the flow style is reported, not guessed."""
-    blocks: list[dict[str, str]] = []
+    services: list[str] = []
+    blocks: list[Block] = []
     problems: list[str] = []
     lines = text.splitlines()
+    in_services, service_depth, service = False, None, None
     i = 0
     while i < len(lines):
         line = _uncomment(lines[i])
-        m = re.match(r"^(\s*)extra_hosts\s*:\s*(.*)$", line)
         i += 1
+        if not line.strip():
+            continue
+        depth = _depth(line)
+        if depth == 0:
+            in_services = bool(re.match(r"""^["']?services["']?\s*:\s*$""", line))
+            service_depth = service = None
+            continue
+        if in_services:
+            if service_depth is None:
+                service_depth = depth
+            if depth == service_depth:
+                key = re.match(r"""^\s*["']?([^"':\s]+)["']?\s*:""", line)
+                service = key[1] if key else None
+                if service:
+                    services.append(service)
+                continue
+        m = re.match(r"""^(\s*)["']?extra_hosts["']?\s*:\s*(.*)$""", line)
         if not m:
             continue
         indent, rest = len(m[1]), m[2].strip()
@@ -469,16 +530,15 @@ def compose_blocks(text: str) -> tuple[list[dict[str, str]], list[str]]:
             problems.append(f"line {i}: extra_hosts written as {rest[:40]!r}, which "
                             "this check can't read: write it as a block")
             continue
-        block: dict[str, str] = {}
+        block = Block(service if in_services else None)
         while i < len(lines):
             raw = _uncomment(lines[i])
             if not raw.strip():
                 i += 1
                 continue
-            depth = len(raw) - len(raw.lstrip())
             item = raw.strip()
             # a list may sit at the key's own depth; a map's entries sit deeper
-            if depth < indent or (depth == indent and not item.startswith("- ")):
+            if _depth(raw) < indent or (_depth(raw) == indent and not item.startswith("- ")):
                 break
             i += 1
             if item.startswith("- "):
@@ -489,13 +549,17 @@ def compose_blocks(text: str) -> tuple[list[dict[str, str]], list[str]]:
             if got is None or not got[0] or not _ip(got[1]):
                 problems.append(f"line {i}: can't read {item[:60]!r}")
                 continue
-            block[got[0].rstrip(".").lower()] = _ip(got[1]) or ""
+            block.entries.append((got[0].rstrip(".").lower(), _ip(got[1]) or ""))
         blocks.append(block)
-    return blocks, problems
+    return services, blocks, problems
+
+
+MISSING, MISPLACED, UNREADABLE = "missing", "misplaced", "unreadable"
 
 
 @dataclass
 class ComposeRow:
+    service: str
     name: str
     file_ip: str | None
     ipam: str | None
@@ -504,43 +568,56 @@ class ComposeRow:
 
     @property
     def failing(self) -> bool:
-        return self.action in (DRIFT, "missing", CONFLICT, "unreadable")
+        return self.action in (DRIFT, MISSING, CONFLICT, MISPLACED, UNREADABLE)
 
 
 def compare_compose(text: str, found: list[Pin], book: AddressBook) -> list[ComposeRow]:
-    """The file's entries against IPAM. Each source's hostname must be in a
-    block (patchbay itself resolves those); every entry must match IPAM."""
-    blocks, problems = compose_blocks(text)
-    rows = [ComposeRow("-", None, None, "unreadable", p) for p in problems]
-    if not blocks and not problems:
-        rows.append(ComposeRow("-", None, None, "missing", "the file has no extra_hosts block"))
+    """The file's entries against IPAM. Every entry IPAM has a record for must
+    match it, more than once if it repeats. Each patchbay service (a service
+    whose name starts with patchbay) must pin every source's hostname, and no
+    LibreNMS device's: there it would confirm IPAM by itself. A file whose
+    services this can't tell needs each source's name in some block."""
+    services, blocks, problems = compose_blocks(text)
+    rows = [ComposeRow("-", "-", None, None, UNREADABLE, p) for p in problems]
     expected = {p.name: p for p in found}
-    seen: dict[str, set[str]] = {}
-    for block in blocks:
-        for name, ip in block.items():
-            seen.setdefault(name, set()).add(ip)
-    for name in sorted(seen):
-        for ip in sorted(seen[name], key=_sort_key):
+    patchbay = [s for s in dict.fromkeys(services) if s.lower().startswith("patchbay")]
+    for b in blocks:
+        where = b.service or "-"
+        for name, ip in b.entries:
             p = expected.get(name)
             if p is None:
                 cand, note = choose(book.lookup(name), {ip})
                 p = Pin(name, cand, note or ("" if cand else "no IPAM record"))
-            if p.ip is None:
+            if b.service in patchbay and name in expected and not p.source:
+                rows.append(ComposeRow(where, name, ip, p.ip, MISPLACED,
+                                       "a LibreNMS device in a patchbay service: its "
+                                       "lookup there would confirm IPAM by itself"))
+            elif p.ip is None:
                 ambiguous = p.note.startswith("IPAM has")
-                rows.append(ComposeRow(name, ip, None, CONFLICT if ambiguous else NO_IPAM,
+                rows.append(ComposeRow(where, name, ip, None,
+                                       CONFLICT if ambiguous else NO_IPAM,
                                        p.note if ambiguous else ""))
             else:
-                rows.append(ComposeRow(name, ip, p.ip, OK if ip == p.ip else DRIFT, p.note))
-    for p in found:
-        if p.source and p.name not in seen:
-            rows.append(ComposeRow(p.name, None, p.ip, "missing", "; ".join(filter(None, (
-                "a source of patchbay's, not pinned in the file", p.note)))))
+                rows.append(ComposeRow(where, name, ip, p.ip,
+                                       OK if ip == p.ip else DRIFT, p.note))
+    sources_ = [p for p in found if p.source]
+    groups = ({s: {n for b in blocks if b.service == s for n, _ in b.entries}
+               for s in patchbay} if patchbay
+              else {"-": {n for b in blocks for n, _ in b.entries}})
+    for where, names in groups.items():
+        for p in sources_:
+            if p.name not in names:
+                rows.append(ComposeRow(where, p.name, None, p.ip, MISSING, "; ".join(
+                    filter(None, ("a source of patchbay's, not pinned here", p.note)))))
+    if not blocks and not problems and not sources_:
+        rows.append(ComposeRow("-", "-", None, None, MISSING,
+                               "the file has no extra_hosts block"))
     return rows
 
 
 def compose_table(rows: list[ComposeRow]) -> str:
-    head = ("COMPOSE NAME", "FILE", "IPAM", "ACTION", "NOTE")
-    cells = [head] + [(r.name, r.file_ip or "-", r.ipam or "-", r.action, r.note)
+    head = ("SERVICE", "COMPOSE NAME", "FILE", "IPAM", "ACTION", "NOTE")
+    cells = [head] + [(r.service, r.name, r.file_ip or "-", r.ipam or "-", r.action, r.note)
                       for r in rows]
     widths = [max(len(c[i]) for c in cells) for i in range(len(head))]
     return "\n".join("  ".join(c.ljust(w) for c, w in zip(line, widths)).rstrip()

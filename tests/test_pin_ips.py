@@ -176,9 +176,20 @@ def test_device_filter_takes_a_short_name(fake, capsys):
     assert code == 0 and _actions(out) == {"sw1.example.net": SET}
 
 
-def test_an_unknown_device_is_an_error(fake, capsys):
-    code, _, err = _run(capsys, "--device", "nope")
+def test_an_unknown_device_is_an_error_even_beside_a_known_one(fake, capsys, clean_env):
+    clean_env.setenv(pin_ips.WRITE_TOKEN_VAR, WRITE)
+    code, _, err = _run(capsys, "--apply", "--device", "sw1", "--device", "nope")
     assert code == 2 and "no device called nope" in err
+    assert fake.writes() == []
+
+
+def test_a_short_name_that_picks_several_devices_is_an_error():
+    devices = [{"hostname": "sw1.a.example.net"}, {"hostname": "sw1.b.example.net"},
+               {"hostname": "sw1"}]
+    assert pin_ips.select(devices, ["sw1"]) == ([{"hostname": "sw1"}], [])
+    picked, problems = pin_ips.select(devices[:2], ["sw1"])
+    assert picked == [] and "give the full name" in problems[0]
+    assert pin_ips.select(devices, ["SW1.B.example.net."])[0] == [devices[1]]
 
 
 def _device(**kw):
@@ -298,20 +309,26 @@ def test_apply_refuses_the_read_token(fake, capsys, clean_env):
     assert fake.writes() == []
 
 
+# every path pin-ips may request, and the one it may PATCH
+READS = r"/api/v0/devices|/api/app/subnets/|/api/app/subnets/\d+/addresses/"
+
+
 def test_apply_sends_exactly_the_planned_overrides(fake, capsys, clean_env):
+    import re
+
     clean_env.setenv(pin_ips.WRITE_TOKEN_VAR, WRITE)
     code, out, err = _run(capsys, "--apply")
     assert code == 0
     sent = [(r.method, r.url.path, json.loads(r.content), r.headers["X-Auth-Token"])
             for r in fake.writes()]
+    # by device_id, which LibreNMS can't mistake for another device
     assert sent == [
-        ("PATCH", "/api/v0/devices/sw1.example.net",
-         {"field": "overwrite_ip", "data": "192.0.2.11"}, WRITE),
-        ("PATCH", "/api/v0/devices/sw2.example.net",
-         {"field": "overwrite_ip", "data": "192.0.2.12"}, WRITE),
-        ("PATCH", "/api/v0/devices/sw4.example.net",
-         {"field": "overwrite_ip", "data": "192.0.2.14"}, WRITE),
+        ("PATCH", "/api/v0/devices/1", {"field": "overwrite_ip", "data": "192.0.2.11"}, WRITE),
+        ("PATCH", "/api/v0/devices/2", {"field": "overwrite_ip", "data": "192.0.2.12"}, WRITE),
+        ("PATCH", "/api/v0/devices/4", {"field": "overwrite_ip", "data": "192.0.2.14"}, WRITE),
     ]
+    for r in fake.seen:
+        assert r.method == "PATCH" or re.fullmatch(READS, r.url.path), r.url
     # the reads still go with the read token
     assert {r.headers["X-Auth-Token"] for r in fake.seen
             if r.method == "GET" and r.url.host == "librenms.example.net"} == {READ}
@@ -324,7 +341,16 @@ def test_apply_with_a_device_filter_writes_that_device_alone(fake, capsys, clean
     clean_env.setenv(pin_ips.WRITE_TOKEN_VAR, WRITE)
     code, _, _ = _run(capsys, "--apply", "--device", "sw2")
     assert code == 0
-    assert [r.url.path for r in fake.writes()] == ["/api/v0/devices/sw2.example.net"]
+    assert [r.url.path for r in fake.writes()] == ["/api/v0/devices/2"]
+
+
+def test_apply_writes_nothing_without_a_device_id(fake, capsys, clean_env, monkeypatch):
+    clean_env.setenv(pin_ips.WRITE_TOKEN_VAR, WRITE)
+    monkeypatch.setitem(DEVICES[0], "device_id", None)
+    code, out, _ = _run(capsys, "--apply", "--device", "sw1")
+    assert code == 1
+    assert "[fail] sw1.example.net: LibreNMS gave no device_id" in out
+    assert fake.writes() == []
 
 
 def test_a_refused_write_is_reported_without_the_token(fake, capsys, clean_env):
@@ -339,18 +365,17 @@ def test_a_refused_write_is_reported_without_the_token(fake, capsys, clean_env):
 
 # --- extra_hosts ------------------------------------------------------------------
 
-def test_extra_hosts_prints_sources_then_devices(fake, capsys):
+def test_extra_hosts_prints_a_block_for_patchbay_and_one_for_librenms(fake, capsys):
     code, out, _ = _run(capsys, "--extra-hosts")
     assert code == 0
     assert fake.writes() == []
-    lines = out.splitlines()
-    block = lines[lines.index("extra_hosts:"):]
-    assert block == [
+    lines = [line for line in out.splitlines() if not line.startswith("#")]
+    assert lines == [
         "extra_hosts:",
-        "  # patchbay's sources",
         '  librenms.example.net: "192.0.2.5"',
         '  ipam.example.net: "192.0.2.6"',
-        "  # LibreNMS devices",
+        "",
+        "extra_hosts:",
         '  ap1.example.net: "192.0.2.30"',
         "  # nas1.example.net: IPAM has 2, and nothing picks one: 192.0.2.20, 198.51.100.20",
         "  # printer.example.net: no IPAM record",
@@ -361,6 +386,11 @@ def test_extra_hosts_prints_sources_then_devices(fake, capsys):
     ]
 
 
+def test_extra_hosts_takes_no_device_filter(fake, capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["pin-ips", "--extra-hosts", "--device", "sw1"])
+
+
 COMPOSE = """\
 services:
   patchbay:
@@ -368,64 +398,114 @@ services:
     extra_hosts:   # pinned
       librenms.example.net: "192.0.2.5"
       ipam.example.net: 192.0.2.6
-  patchbay-poller:
+  "patchbay-poller":
     extra_hosts:
     - "librenms.example.net=192.0.2.5"
     - ipam.example.net:192.0.2.6
-    - "sw4.example.net:192.0.2.99"
-    - "other.example.net=[2001:db8::1]"
     restart: unless-stopped
+  librenms:
+    extra_hosts:
+      - "sw4.example.net:192.0.2.99"
+      - "other.example.net=[2001:db8::1]"
+volumes:
+  data:
 """
 
 
-def test_compose_blocks_read_list_and_map_forms():
-    blocks, problems = pin_ips.compose_blocks(COMPOSE)
+def test_compose_blocks_read_list_and_map_forms_by_service():
+    services, blocks, problems = pin_ips.compose_blocks(COMPOSE)
     assert problems == []
-    assert blocks == [
-        {"librenms.example.net": "192.0.2.5", "ipam.example.net": "192.0.2.6"},
-        {"librenms.example.net": "192.0.2.5", "ipam.example.net": "192.0.2.6",
-         "sw4.example.net": "192.0.2.99", "other.example.net": "2001:db8::1"},
+    assert services == ["patchbay", "patchbay-poller", "librenms"]
+    assert [(b.service, b.entries) for b in blocks] == [
+        ("patchbay", [("librenms.example.net", "192.0.2.5"), ("ipam.example.net", "192.0.2.6")]),
+        ("patchbay-poller", [("librenms.example.net", "192.0.2.5"),
+                             ("ipam.example.net", "192.0.2.6")]),
+        ("librenms", [("sw4.example.net", "192.0.2.99"), ("other.example.net", "2001:db8::1")]),
     ]
 
 
 def test_compose_blocks_report_what_they_cannot_read():
-    blocks, problems = pin_ips.compose_blocks(
+    _, blocks, problems = pin_ips.compose_blocks(
         "services:\n  a:\n    extra_hosts: [\"x=192.0.2.1\"]\n"
         "  b:\n    extra_hosts:\n      - *pins\n")
-    assert blocks == [{}]
+    assert [b.entries for b in blocks] == [[]]
     assert len(problems) == 2
+
+
+def _compose_rows(out: str) -> list[list[str]]:
+    return [line.split() for line in out[out.index("SERVICE"):].splitlines()]
 
 
 def test_check_compose_reports_drift_and_entries_without_a_record(fake, capsys, monkeypatch):
     monkeypatch.setattr("sys.stdin", io.StringIO(COMPOSE))
     code, out, _ = _run(capsys, "--check", "--compose", "-", "--device", "sw3")
     assert code == 1
-    table = [line.split() for line in out[out.index("COMPOSE NAME"):].splitlines()]
-    assert ["sw4.example.net", "192.0.2.99", "192.0.2.14", "drift"] in table
-    assert ["other.example.net", "2001:db8::1", "-", "no", "IPAM", "record"] in table
-    assert ["librenms.example.net", "192.0.2.5", "192.0.2.5", "ok"] in table
+    table = _compose_rows(out)
+    assert ["librenms", "sw4.example.net", "192.0.2.99", "192.0.2.14", "drift"] in table
+    assert ["librenms", "other.example.net", "2001:db8::1", "-", "no", "IPAM", "record"] in table
+    assert ["patchbay-poller", "librenms.example.net", "192.0.2.5", "192.0.2.5", "ok"] in table
     assert not any("missing" in row for row in table)
 
 
-def test_check_compose_passes_with_the_printed_block(fake, capsys, monkeypatch, tmp_path):
+def test_check_compose_passes_with_the_printed_blocks(fake, capsys, tmp_path):
     code, out, _ = _run(capsys, "--extra-hosts")
+    ours, theirs = out.split("\n\n")
+    indent = lambda text: "".join(f"    {line}\n" for line in text.splitlines())  # noqa: E731
     path = tmp_path / "compose.yml"
-    path.write_text("services:\n  patchbay:\n" + "".join(
-        f"    {line}\n" for line in out.splitlines()))
+    path.write_text(f"services:\n  patchbay:\n{indent(ours)}  patchbay-poller:\n"
+                    f"{indent(ours)}  librenms:\n{indent(theirs)}")
     code, out, _ = _run(capsys, "--check", "--compose", str(path), "--device", "sw3")
     assert code == 0, out
 
 
-def test_check_compose_fails_when_a_source_is_not_pinned(fake, capsys, tmp_path):
+def test_check_compose_needs_the_sources_in_each_patchbay_service(fake, capsys, tmp_path):
+    """Pinned in the web service is not pinned in the poller, which polls."""
     path = tmp_path / "compose.yml"
     path.write_text('services:\n  patchbay:\n    extra_hosts:\n'
-                    '      librenms.example.net: "192.0.2.5"\n')
+                    '      librenms.example.net: "192.0.2.5"\n'
+                    '      ipam.example.net: "192.0.2.6"\n'
+                    '  patchbay-poller:\n    image: x\n')
     code, out, _ = _run(capsys, "--check", "--compose", str(path), "--device", "sw3")
     assert code == 1
-    assert ["ipam.example.net", "-", "192.0.2.6", "missing"] in [
-        line.split()[:4] for line in out.splitlines()]
+    table = _compose_rows(out)
+    assert ["patchbay-poller", "ipam.example.net", "-", "192.0.2.6", "missing"] in [
+        row[:5] for row in table]
+    assert not any(row[0] == "patchbay" and "missing" in row for row in table)
+
+
+def test_check_compose_finds_a_wrong_entry_behind_a_right_one(fake, capsys, tmp_path):
+    path = tmp_path / "compose.yml"
+    path.write_text('services:\n  patchbay-poller:\n    extra_hosts:\n'
+                    '      - "librenms.example.net=203.0.113.9"\n'
+                    '      - "librenms.example.net=192.0.2.5"\n'
+                    '      - "ipam.example.net=192.0.2.6"\n')
+    code, out, _ = _run(capsys, "--check", "--compose", str(path), "--device", "sw3")
+    assert code == 1
+    assert ["patchbay-poller", "librenms.example.net", "203.0.113.9", "192.0.2.5",
+            "drift"] in _compose_rows(out)
+
+
+def test_check_compose_refuses_a_device_in_a_patchbay_service(fake, capsys, tmp_path):
+    """There, the device's name answers pin-ips's own lookup with IPAM's
+    address, so --apply would take IPAM as confirmed by itself."""
+    path = tmp_path / "compose.yml"
+    path.write_text('services:\n  patchbay-poller:\n    extra_hosts:\n'
+                    '      librenms.example.net: "192.0.2.5"\n'
+                    '      ipam.example.net: "192.0.2.6"\n'
+                    '      sw1.example.net: "192.0.2.11"\n')
+    code, out, _ = _run(capsys, "--check", "--compose", str(path), "--device", "sw3")
+    assert code == 1
+    assert ["patchbay-poller", "sw1.example.net", "192.0.2.11", "192.0.2.11",
+            "misplaced"] in [row[:5] for row in _compose_rows(out)]
 
 
 def test_compose_cannot_go_with_apply(fake, capsys):
     with pytest.raises(SystemExit):
         cli.main(["pin-ips", "--apply", "--compose", "x.yml"])
+
+
+def test_an_all_digit_hostname_is_written_by_its_id():
+    book = AddressBook()
+    book.add("1234", "192.0.2.77")
+    row = plan_row({"device_id": 9, "hostname": "1234", "ip": "192.0.2.77"}, book, {})
+    assert row.action == SET and row.device_id == 9
