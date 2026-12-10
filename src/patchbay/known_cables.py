@@ -17,10 +17,13 @@ Lifecycle, maintained by `record()` on every normalize:
               link row expires, as before this table existed
     supersede another stated cable claims one of its ports: a port has
               one cable, so the old record goes
-    moved     a fresher hypervisor hint places one end elsewhere while the
-              other end is down (normalize.moved_cables, #291): the record
-              stays, because its last_up is what makes the hint fresher,
-              but link-down skips it
+    moved     a hint newer than last_up places the hypervisor NIC on
+              another port while the old switch port is down (#291):
+              normalize drops the cable's rows and forgets the record in
+              the same pass, and keeps the move in app_state, which stands
+              in for last_up while the source still reports the old
+              neighbor. Nothing is left to raise link-down once the hint
+              lapses
     retire    the operator says the cable is gone (`retire()`): the row is
               kept as a tombstone, so a link row the source still reports
               cannot bring the alert back; the cable is live again (and the

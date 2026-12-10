@@ -900,8 +900,11 @@ def _link_down(conn, settings, checked: list[str]) -> list[dict]:
     retires the cable, or it ages out, when both ends are infrastructure. A retired cable is skipped unless a
     declaration still states it.
 
-    A cable that a fresher hypervisor hint shows has moved (#291,
-    normalize.moved_cables) is skipped too: it moved, it didn't fail."""
+    A cable that the last normalize found moved (#291,
+    normalize.moved_cables) is skipped too: it moved, it didn't fail.
+    Normalize has already dropped its rows and record; reading its result
+    covers a row a collector wrote again since, and keeps the alert in step
+    with the map."""
     from . import known_cables, normalize
 
     cables = known_cables.stated(conn)
