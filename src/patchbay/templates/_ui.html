@@ -14,7 +14,12 @@
 {% macro port_cells(p, vp, pr, cap) -%}
 <td><span class="dot {{ 'up' if p.oper_status == 'up' else 'down' }}"></span>{{ p.oper_status or '?' }}</td>
     <td class="muted">{{ p.admin_status or '-' }}</td>
-    <td class="mono">{{ p.speed_bps | speed }}{% if cap %} <span class="muted">({{ cap | speed }})</span>{% endif %}</td>
+    <td class="mono">{{ p.speed_bps | speed }}{% if cap %} <span class="muted">({{ cap | speed }})</span>{% endif %}{%
+      if p.oper_status != 'up' %}{# a down port reports no speed (#298) #}{%
+        set last, rated = p.last_speed_bps, p.rated_speed_bps %}{%
+        if last and last != p.speed_bps %} <span class="muted" title="the speed this port last ran at">(was {{ last | speed }})</span>{% endif %}{%
+        if rated and rated not in (last, p.speed_bps) %} <span class="muted" title="rated speed, read from the interface name: it says nothing of the module or cable in the port">{{ rated | speed }} port</span>{% endif %}{%
+      endif %}</td>
     <td class="mono">{% if pr and pr[0] == 'monitor-dst' %}<span
         style="color: var(--r-firewall)" title="{{ pr[1] }} — a mirror destination transmits copies of other ports' traffic, so its own MAC table and neighbor reports describe nothing">port mirror</span>{%
       elif vp %}<span title="{{ vp.why }}{% if vp.backup and vp.backup.unknown %}; backup time unknown: a port changed since may show its old setting{%

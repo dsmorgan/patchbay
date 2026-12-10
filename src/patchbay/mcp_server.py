@@ -489,6 +489,14 @@ class Port(BaseModel):
     admin_status: str | None
     speed_bps: int | None = Field(description="Negotiated speed in bit/s")
     speed: str = Field(description="The speed as the page shows it, such as 1G")
+    last_speed_bps: int | None = Field(
+        description="The speed the port last ran at while up, bit/s: on a "
+                    "down port, the speed it ran at before it went down. "
+                    "Null when it was never seen up")
+    rated_speed_bps: int | None = Field(
+        description="The speed the interface name rates the port at, bit/s "
+                    "(10G for TenGigabitEthernet1/0/1). Null when the name "
+                    "states none. Says nothing of the module or cable in it")
     capacity_bps: int | None = Field(
         description="The service capacity declared for the port, if any: "
                     "utilization divides by it instead of the port speed")
@@ -701,6 +709,8 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
             name=p["name"], kind=port_kind(p["name"]),
             oper_status=p["oper_status"], admin_status=p["admin_status"],
             speed_bps=p["speed_bps"], speed=attention.human_speed(p["speed_bps"]),
+            last_speed_bps=_col(p, "last_speed_bps") or None,
+            rated_speed_bps=_col(p, "rated_speed_bps") or None,
             capacity_bps=cap or None,
             in_bps=_col(p, "in_bps") if live else None,
             out_bps=_col(p, "out_bps") if live else None,

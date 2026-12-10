@@ -568,6 +568,11 @@ def init(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE interfaces ADD COLUMN ip TEXT")
     if "ip6" not in icols:  # ...and their IPv6 one (PD subnets are routed too)
         conn.execute("ALTER TABLE interfaces ADD COLUMN ip6 TEXT")
+    # #298: a down port reports no speed; keep the one it last ran at, and
+    # the one its interface name rates it at
+    for col in ("last_speed_bps", "rated_speed_bps"):
+        if col not in icols:
+            conn.execute(f"ALTER TABLE interfaces ADD COLUMN {col} INTEGER")
     hcols = {r[1] for r in conn.execute("PRAGMA table_info(rate_history)")}
     for col in RATE_COUNTERS:  # #64: port-counter canaries
         if col not in hcols:
@@ -1223,6 +1228,10 @@ def upsert_device(conn: sqlite3.Connection, *, name: str, source: str, **fields:
 
 def upsert_interface(conn: sqlite3.Connection, *, device_id: int, name: str, **fields: Any) -> None:
     fields = {k: v for k, v in fields.items() if v is not None}
+    # the speed a port last ran at (#298), from whichever collector saw it
+    # up: a down port's own speed is 0 or unknown
+    if fields.get("oper_status") == "up" and fields.get("speed_bps"):
+        fields["last_speed_bps"] = fields["speed_bps"]
     cols = ["device_id", "name", "last_seen", *fields]
     vals = [device_id, name, now(), *fields.values()]
     updates = ", ".join(f"{c}=excluded.{c}" for c in cols if c not in ("device_id", "name"))

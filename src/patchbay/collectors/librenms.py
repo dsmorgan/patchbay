@@ -17,6 +17,7 @@ import httpx
 
 from ..config import Settings
 from .. import db, limits
+from ..ports import rated_speed
 from . import register
 
 NAME = "librenms"
@@ -195,6 +196,12 @@ PORTS_COLUMNS = ("port_id,ifName,ifIndex,ifAdminStatus,ifOperStatus,ifSpeed,"
 # (#117). Requested separately so a LibreNMS that refuses it (an unknown
 # column fails the whole request) degrades to the old behavior.
 POLL_TIME_COLUMN = "poll_time"
+# A down port reports ifSpeed 0 or null (#298). `ifSpeed_prev` holds the
+# value before the last change, so the speed it ran at before it went down;
+# `ifDescr` often names the port's class ("TenGigabitEthernet1/0/1").
+# Requested on top of PORTS_COLUMNS like poll_time, for the same reason.
+# (`ifHighSpeed` is no column there: naming it refuses the listing.)
+SPEED_COLUMNS = "ifSpeed_prev,ifDescr"
 
 
 POLL_TIMES_STATE_KEY = "librenms_port_poll_times"
@@ -349,6 +356,20 @@ def _speed(raw: int | None) -> int | None:
     return WRAPPED_SPEED.get(raw, raw) if raw is not None else None
 
 
+def _last_speed(raw: Any) -> int | None:
+    """ifSpeed_prev as a speed the port ran at, or None. 0 or null is a
+    port never up; an up port may carry junk such as 4294967295 (the
+    32-bit ceiling), and a wrapped tier unwraps as ifSpeed does. A real
+    link rate is a whole number of Mbit/s, up to 800G."""
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        v = _speed(int(raw))
+    except (TypeError, ValueError):
+        return None
+    return v if 0 < v <= 800_000_000_000 and v % 1_000_000 == 0 else None
+
+
 def _descr(raw: str | None, ifname: str = "") -> str:
     # "" rather than None: upsert_interface drops None fields ("no opinion"),
     # so only an empty string can clear a stale or vendor-default description
@@ -401,21 +422,29 @@ class LibreNmsCollector:
                                     f"no {key!r} list")
         return [row for row in rows if isinstance(row, dict)]
 
-    def _ports(self, client: httpx.Client, settings: Settings,
-               device_id: int, with_poll_time: bool) -> tuple[list, bool]:
-        """One device's ports, and whether poll_time was in the answer. A 400
-        or 422 on the request that names poll_time means this LibreNMS
-        refuses the column: retry without it, and report False so the caller
-        stops asking."""
+    def _ports(self, client: httpx.Client, settings: Settings, device_id: int,
+               extras: tuple[str, ...]) -> tuple[list, tuple[str, ...]]:
+        """One device's ports, and which of the optional columns in `extras`
+        (POLL_TIME_COLUMN, SPEED_COLUMNS) the answer carried. A 400 or 422
+        on a request that names some means this LibreNMS refuses one of
+        them: retry without each in turn, in the order given, then without
+        any, and report the ones it took so the caller stops asking
+        for the rest."""
         path = f"devices/{device_id}/ports?columns={PORTS_COLUMNS}"
-        if with_poll_time:
+        tries = [extras]
+        if len(extras) > 1:
+            tries += [tuple(c for c in extras if c != drop) for drop in extras]
+        if extras:
+            tries.append(())
+        for cols in tries[:-1]:
             try:
-                return self._list(client, settings, f"{path},{POLL_TIME_COLUMN}",
-                                  "ports"), True
+                return self._list(client, settings, path + "".join(
+                    f",{c}" for c in cols), "ports"), cols
             except httpx.HTTPStatusError as e:
                 if e.response.status_code not in (400, 422):
                     raise
-        return self._list(client, settings, path, "ports"), False
+        return self._list(client, settings, path + "".join(
+            f",{c}" for c in tries[-1]), "ports"), tries[-1]
 
     def _statistics(self, client: httpx.Client, settings: Settings,
                     targets: list[int]) -> tuple[dict[int, dict], int, str | None]:
@@ -457,12 +486,12 @@ class LibreNmsCollector:
             failed: dict[Any, str] = {}
             last_error: Exception | None = None
             in_a_row = 0
-            with_poll_time = True
+            extras = (POLL_TIME_COLUMN, SPEED_COLUMNS)
             for d in devices:
                 if d.get("sysName") or d.get("hostname"):
                     try:
-                        ports[d["device_id"]], with_poll_time = self._ports(
-                            client, settings, d["device_id"], with_poll_time)
+                        ports[d["device_id"]], extras = self._ports(
+                            client, settings, d["device_id"], extras)
                         in_a_row = 0
                     except (httpx.HTTPError, ValueError) as e:
                         in_a_row += 1
@@ -549,6 +578,13 @@ class LibreNmsCollector:
                     admin_status=p.get("ifAdminStatus"),
                     oper_status=p.get("ifOperStatus"),
                     speed_bps=_speed(p.get("ifSpeed")),
+                    # an up port's own speed is its last (db.upsert_interface)
+                    last_speed_bps=(None if p.get("ifOperStatus") == "up"
+                                    else _last_speed(p.get("ifSpeed_prev"))),
+                    # 0, not None, clears a rating when ifDescr came back
+                    # stating none; without ifDescr the last one stands
+                    rated_speed_bps=(rated_speed(p.get("ifDescr"), p["ifName"])
+                                     or (0 if "ifDescr" in p else None)),
                     mac=_colon_mac(p.get("ifPhysAddress")),
                     description=_descr(p.get("ifAlias"), p["ifName"]),
                     # librenms rates are octets/sec from the 5-min poller
