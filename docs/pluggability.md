@@ -244,7 +244,11 @@ truth, add `parse_ios()` to the oxidized collector and dispatch on `model == "io
 ## Deliberate boundaries
 
 - **Read-only.** Collectors only ever read. patchbay never writes to a device, and
-  write operations are out of scope for good (#24).
+  write operations are out of scope for good (#24). Two operator actions ask
+  LibreNMS itself to act, and no device changes: the `/ops` rediscovery, and
+  `patchbay pin-ips --apply`, which sets LibreNMS's `overwrite_ip` device
+  setting from IPAM with a separate write token (#304). Only the CLI runs
+  `pin-ips`; no page, poll, or MCP tool can.
 - **Oxidized config text is never persisted.** The oxidized collector parses configs in
   memory and stores only the derived VLAN facts. Firewall config history is the
   exception: the opnsense collector stores each `config.xml` revision in
