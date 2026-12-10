@@ -15,6 +15,12 @@ to that.
 - The vSphere collector talks SOAP through pyVmomi, not httpx: its calls of
   vCenter methods must stay on a list of reads.
 
+patchbay never changes a network device. `patchbay pin-ips --apply` (#304)
+sets one LibreNMS device setting, `overwrite_ip`, the way `/ops/rediscover`
+asks LibreNMS to act. It is the one PATCH in the package, and the tests at
+the end keep it narrow: only the CLI reaches it, so the poller, the web UI,
+and the MCP server never do, and only it names the write token.
+
 A new endpoint means a new list entry here, in the same change, where a
 reviewer sees it.
 """
@@ -233,6 +239,9 @@ ALLOWED_WRITE_CALLS = Counter({
     ("alerting.py", "(dispatcher or NullDispatcher()).send"): 1,  # in-process
     ("web.py", "silences.delete"): 1,            # patchbay's own database
     ("limits.py", "super().send"): 1,            # pyVmomi's socket, to time its answers
+    # pin-ips --apply: LibreNMS's overwrite_ip, operator-run from the CLI
+    # only, with its own write token (#304; the tests below)
+    ("pin_ips.py", "client.patch"): 1,
 })
 
 
@@ -274,6 +283,7 @@ ALLOWED_RAW_IMPORTS = {
     ("web.py", "subprocess"),             # git rev-parse for the build label
     ("collectors/vsphere.py", "socket"),  # the default timeout for pyVmomi
     ("limits.py", "socket"),              # ends a request that takes too long
+    ("pin_ips.py", "socket"),             # name lookups, to compare with IPAM
 }
 
 
@@ -345,3 +355,55 @@ def test_the_vsphere_connection_test_only_signs_in_and_out():
         "SmartStubAdapter", "limits.bound_tls", "vsphere.tls_context", "s.verify_for",
         "vim.ServiceInstance('ServiceInstance', stub).RetrieveContent", "vim.ServiceInstance",
         "sessions.Login", "sessions.Logout"}
+
+
+# --- pin-ips: the one LibreNMS setting patchbay sets (#304) -------------------------
+
+def _imports_of(tree: ast.AST, module: str) -> list[int]:
+    lines = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            hit = any(a.name.split(".")[-1] == module for a in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            hit = (node.module or "").split(".")[-1] == module or any(
+                a.name == module for a in node.names)
+        else:
+            continue
+        if hit:
+            lines.append(node.lineno)
+    return lines
+
+
+def test_only_the_cli_command_reaches_pin_ips():
+    """The poller, the web UI, the MCP server, and the collectors never
+    import it, so nothing but an operator's `patchbay pin-ips` can send its
+    PATCH. In cli.py the import sits inside the command's own function."""
+    found = {rel for rel, tree in _sources() if _imports_of(tree, "pin_ips")}
+    assert found == {"cli.py"}
+    tree = ast.parse((SRC / "cli.py").read_text(encoding="utf-8"))
+    func = next(n for n in tree.body
+                if isinstance(n, ast.FunctionDef) and n.name == "cmd_pin_ips")
+    assert _imports_of(tree, "pin_ips") == _imports_of(func, "pin_ips")
+
+
+def test_only_pin_ips_names_the_write_token():
+    """The write token never reaches Settings, the poller, or the web UI."""
+    named = {rel for rel, tree in _sources() for n in ast.walk(tree)
+             if isinstance(n, ast.Constant) and isinstance(n.value, str)
+             and "PATCHBAY_LIBRENMS_WRITE_TOKEN" in n.value}
+    assert named <= {"pin_ips.py", "cli.py"}     # cli.py: its --help says so
+    from patchbay import pin_ips
+    assert pin_ips.WRITE_TOKEN_VAR == "PATCHBAY_LIBRENMS_WRITE_TOKEN"
+
+
+def test_pin_ips_patches_one_field():
+    """Its one PATCH sends `{"field": FIELD, "data": ...}`, and FIELD is
+    overwrite_ip: no other field, and no other verb."""
+    from patchbay import pin_ips
+
+    assert pin_ips.FIELD == "overwrite_ip"
+    tree = ast.parse((SRC / "pin_ips.py").read_text(encoding="utf-8"))
+    call = next(n for n in ast.walk(tree) if isinstance(n, ast.Call)
+                and ast.unparse(n.func) == "client.patch")
+    body = next(k.value for k in call.keywords if k.arg == "json")
+    assert ast.unparse(body) == "{'field': FIELD, 'data': row.ipam}"
