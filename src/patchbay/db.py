@@ -574,6 +574,8 @@ def init(conn: sqlite3.Connection) -> None:
     for col in ("last_speed_bps", "rated_speed_bps"):
         if col not in icols:
             conn.execute(f"ALTER TABLE interfaces ADD COLUMN {col} INTEGER")
+    if "last_speed_at" not in icols:  # when patchbay saw it; null = seeded
+        conn.execute("ALTER TABLE interfaces ADD COLUMN last_speed_at REAL")
     hcols = {r[1] for r in conn.execute("PRAGMA table_info(rate_history)")}
     for col in RATE_COUNTERS:  # #64: port-counter canaries
         if col not in hcols:
@@ -1232,11 +1234,12 @@ def upsert_interface(conn: sqlite3.Connection, *, device_id: int, name: str, **f
     # the speed a port last ran at (#298): what patchbay saw it run at, from
     # whichever collector reported it up. A down port's own speed is 0 or
     # unknown, so a last_speed_bps passed for one (LibreNMS's ifSpeed_prev)
-    # only fills a gap: patchbay's own observation wins.
+    # only fills a gap: patchbay's own observation wins. last_speed_at
+    # says when patchbay saw it, and stays null for a seeded one.
     seen = (link_rate(fields.get("speed_bps"))
             if fields.get("oper_status") == "up" else None)
     if seen:
-        fields["last_speed_bps"] = seen
+        fields["last_speed_bps"], fields["last_speed_at"] = seen, now()
     cols = ["device_id", "name", "last_seen", *fields]
     vals = [device_id, name, now(), *fields.values()]
     updates = ", ".join(
