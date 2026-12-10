@@ -455,18 +455,20 @@ override, and what DNS answers now, and prints a plan:
 |---|---|
 | `ok` | The override matches IPAM, or LibreNMS monitors the device by address. |
 | `set` | No override yet. IPAM's address is confirmed by DNS or by LibreNMS's last address. |
-| `drift` | The override no longer matches IPAM, and DNS confirms IPAM's new address. |
+| `drift` | The override no longer matches IPAM, and DNS or LibreNMS's last address confirms IPAM's new address. |
 | `conflict` | The sources disagree, or IPAM has several addresses for the name and nothing picks one. |
 | `unconfirmed` | Only IPAM has an address: DNS has no answer and LibreNMS has none. |
 | `no IPAM record` | IPAM has no address for the name. |
 
 IPAM matches a full name, such as `sw1.example.net`, to the same name or to a
 bare `sw1`, and a short name to every full name that starts with it. A full
-name never matches one in another domain. DNS lookups stop after 3 seconds
-in all, and a name that doesn't resolve has no answer, so the command works
-during the outage itself. The DNS answer is the host's resolver, so inside a
-container it includes the container's `extra_hosts`, where a name you
-pinned from IPAM agrees with IPAM by construction.
+name never matches one in another domain. The device lookups in DNS stop
+after 3 seconds in all, and a name that doesn't resolve has no answer. The
+command first reads LibreNMS and phpIPAM, though, so to run it during the
+outage itself, their addresses on **Settings** must be IP addresses or their
+names pinned as in [Pin the sources' names in Compose](#pin-the-sources-names-in-compose).
+The DNS answer is the host's resolver, `/etc/hosts` and a container's
+`extra_hosts` included.
 
 Run the commands in the poller container, which has the data sources:
 
@@ -474,6 +476,8 @@ Run the commands in the poller container, which has the data sources:
 docker compose exec patchbay-poller patchbay pin-ips             # the plan; changes nothing
 docker compose exec patchbay-poller patchbay pin-ips --device sw1 # one device
 ```
+
+`--device` takes a full hostname, or a short name that only one device has.
 
 ### Set the overrides
 
@@ -501,28 +505,36 @@ act and changes no network device.
 
 ### Pin the sources' names in Compose
 
-patchbay and Oxidized resolve their sources' names too. `--extra-hosts`
-prints a Compose `extra_hosts:` block that maps the hostnames of patchbay's
-sources, and LibreNMS's devices, to their IPAM addresses. Names that
-IPAM can't settle print as comments. Pinning names this way, rather than
-writing addresses into the source settings, keeps certificate checks working
-against certificates issued for the hostname.
+patchbay resolves its sources' names, and Oxidized its devices' names, the
+same way. `--extra-hosts` prints two Compose `extra_hosts:` blocks with
+addresses from IPAM. Names that IPAM can't settle print as comments. Pinning
+names this way, rather than writing addresses into the source settings,
+keeps certificate checks working against certificates issued for the
+hostname.
 
 ```sh
 docker compose exec patchbay-poller patchbay pin-ips --extra-hosts
 ```
 
-Paste the block under both patchbay services, and under LibreNMS's and
-Oxidized's if you run the [stack](#1-prepare-the-directory), then
-`docker compose up -d`.
+1. Paste the first block, the hostnames of patchbay's sources, under both
+   patchbay services.
+2. If you run the [stack](#1-prepare-the-directory), paste the second block,
+   the hostnames of LibreNMS's devices, under the LibreNMS and Oxidized
+   services. Never paste it under patchbay's: there a device's name would
+   answer `pin-ips`'s own DNS lookup with IPAM's address, so `--apply` would
+   take IPAM as confirmed by itself.
+3. Run `docker compose up -d`.
 
 ### Check it on a schedule
 
 `--check` prints the same plan and exits 1 on any `set`, `drift`,
 `conflict`, or `unconfirmed` row, or a device with no IPAM record and no
 override. `--compose FILE` also compares each `extra_hosts:` block in a
-compose file with IPAM: every entry must match IPAM, and every source's
-hostname must be in a block. `-` reads the file from standard input, so the
+compose file with IPAM. Every entry that IPAM has a record for must match
+it; one that IPAM doesn't know is listed, and doesn't fail the check. Each
+service whose name starts with `patchbay` must pin every source's hostname,
+and no LibreNMS device's. In a file without such a service, each source's
+hostname must be in some block. `-` reads the file from standard input, so the
 container doesn't need it mounted. The check reads block-style lists
 (`HOST=IP` or `HOST:IP`) and maps; it reports an anchor or a one-line list
 instead of guessing. The command exits 2 when LibreNMS or phpIPAM doesn't
