@@ -506,20 +506,55 @@ def backup(src_path: str, dest_path: str, *, force: bool = False) -> int:
 # the port-canary rule reports them
 RATE_COUNTERS = ("in_errors", "out_errors", "in_discards", "out_discards")
 
+# A bit rate this far above the port's speed is a bad poll, not traffic
+# (#302): a switch that answers one poll with half its counters reports
+# 11.4G on a 10G port. A little over is kept, since a rate's interval is the
+# poller's clock and a saturated port can read a few percent over its
+# speed; the load views show such a sample as 100%.
+RATE_SLACK = 1.1
+# the fewest bits one Ethernet frame takes on the wire: 64 bytes, its 8-byte
+# preamble, and the 12-byte gap. A port can't receive, or send, more frames
+# a second than its speed over this, so it can't count more errors either.
+MIN_FRAME_BITS = 84 * 8
+
+
+def plausible_rates(speed_bps: Any, in_bps: int | None, out_bps: int | None,
+                    in_errors: float | None = None, out_errors: float | None = None,
+                    in_discards: float | None = None,
+                    out_discards: float | None = None) -> tuple:
+    """The six rate_history figures, with None for each one the port can't
+    have carried at `speed_bps`, its physical speed this poll (#302): a bit
+    rate above RATE_SLACK times the speed, or an error or inbound discard
+    rate above as many frames a second. Outbound discards are frames other
+    ports offered this one, which can exceed its own line rate, so they
+    stay. A speed that isn't a link's rate (none, 0, or junk such as
+    4294967295) bounds nothing."""
+    vals = (in_bps, out_bps, in_errors, out_errors, in_discards, out_discards)
+    line = link_rate(speed_bps)
+    if not line:
+        return vals
+    bits, frames = line * RATE_SLACK, line * RATE_SLACK / MIN_FRAME_BITS
+    limits = (bits, bits, frames, frames, frames, None)
+    return tuple(None if v is not None and cap is not None and v > cap else v
+                 for v, cap in zip(vals, limits))
+
 
 def record_rates(conn: sqlite3.Connection, device: str, iface: str, *,
                  in_bps: int | None = None, out_bps: int | None = None,
                  in_errors: float | None = None, out_errors: float | None = None,
                  in_discards: float | None = None, out_discards: float | None = None,
-                 ts: float | None = None) -> bool:
+                 speed_bps: int | None = None, ts: float | None = None) -> bool:
     """Append one rate_history sample for a port: the load view's peak and
     the port canaries read it (docs/collectors.md). Rates are per second,
     bits for `*_bps`; pass None for a figure the source did not report, and
     for all of them when the port is not live, so a stale reading is never
-    written as current. Returns False, writing nothing, when every figure
-    is None. `ts` defaults to now. Never commits: the caller owns the
-    transaction, like every collector write."""
-    vals = (in_bps, out_bps, in_errors, out_errors, in_discards, out_discards)
+    written as current. `speed_bps` is the port's physical speed this poll,
+    never a provisioned rate: a figure the port can't have carried at that
+    speed is stored as None (plausible_rates). Returns False, writing
+    nothing, when every figure is None. `ts` defaults to now. Never
+    commits: the caller owns the transaction, like every collector write."""
+    vals = plausible_rates(speed_bps, in_bps, out_bps, in_errors, out_errors,
+                           in_discards, out_discards)
     if all(v is None for v in vals):
         return False
     conn.execute(
@@ -535,15 +570,21 @@ def port_peaks(conn: sqlite3.Connection, since: float) -> dict[tuple[str, str], 
     direction of its busiest sample: (device, interface) -> bit/s. Only
     ports with a known speed (the load views' denominator), and only those
     with a sample that has a bit rate: one with counters only is no 0 peak.
+    A bit rate above RATE_SLACK times the port's speed is a bad poll stored
+    before record_rates dropped them, and counts for nothing (#302).
     It seeks each port's run of idx_rate_port, which covers the rates, so
     it reads the window asked for, not the whole retained week (#208)."""
     return {(r[0], r[1]): r[2] for r in conn.execute(
         "SELECT d.name, i.name, ("
-        "  SELECT MAX(MAX(COALESCE(r.in_bps, 0), COALESCE(r.out_bps, 0))) "
+        "  SELECT MAX(MAX(CASE WHEN r.in_bps <= ?1 * i.speed_bps "
+        "                      THEN r.in_bps ELSE 0 END, "
+        "                 CASE WHEN r.out_bps <= ?1 * i.speed_bps "
+        "                      THEN r.out_bps ELSE 0 END)) "
         "  FROM rate_history r WHERE r.device = d.name AND r.interface = i.name "
-        "  AND r.ts > ? AND (r.in_bps IS NOT NULL OR r.out_bps IS NOT NULL)) "
+        "  AND r.ts > ?2 AND (r.in_bps <= ?1 * i.speed_bps "
+        "                     OR r.out_bps <= ?1 * i.speed_bps)) "
         "FROM interfaces i JOIN devices d ON d.id = i.device_id "
-        "WHERE i.speed_bps > 0", (since,)) if r[2] is not None}
+        "WHERE i.speed_bps > 0", (RATE_SLACK, since)) if r[2] is not None}
 
 
 def init(conn: sqlite3.Connection) -> None:

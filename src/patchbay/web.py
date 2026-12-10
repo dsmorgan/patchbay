@@ -1071,7 +1071,9 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
     for key, pk in (db.port_peaks(conn, db.now() - 86400) if peaks else {}).items():
         spd = speed_of.get(key)
         if spd:
-            peak_of[key] = round(pk / cap_of(key, spd) * 100, 1)
+            # never above 100%: a provisioned rate below the port's speed,
+            # or a sample a little over the speed, is a full link (#302)
+            peak_of[key] = min(100.0, round(pk / cap_of(key, spd) * 100, 1))
 
     import math
 
