@@ -575,27 +575,41 @@ def test_a_firewall_doesnt_carry_vlans_between_switches(fabric):
             "warn": True} in r["candidates"][0]["notes"]
 
 
-def test_vlan_reach_skips_uplinks_that_are_down(net):
-    """Module 1/2 of sw-a died with hv1's uplink and the one to sw-b: sw-b
-    is cut off, and sw-a's own spares say that sw-a is."""
+def test_a_dead_module_with_the_only_uplink_still_offers_the_other_switch(net):
+    """Module 1/2 of sw-a died with hv1's trunk uplink and the only cable to
+    sw-b. sw-b's free trunk port is what the operator needs: the dead cable
+    carried every VLAN there, so it's offered first, with the context."""
     c = net.conn
     net.port("hv1", "vmnic1")
     net.port("sw-a", "1/2/1", last_speed_bps=G10)
     net.vlans("sw-a", "1/2/1", 1, ALL)
     db.upsert_link(c, a_device="sw-a", a_interface="1/2/1", b_device="hv1",
                    b_interface="vmnic1", source="declared")
-    for dev in ("sw-a", "sw-b"):
-        net.port(dev, "1/2/2" if dev == "sw-a" else "1/0/48", last_speed_bps=G10)
-        net.vlans(dev, "1/2/2" if dev == "sw-a" else "1/0/48", 1, ALL)
-        net.port(dev, "1/0/9", rated_speed_bps=G10)
-        net.vlans(dev, "1/0/9", 1, ALL)
+    for dev, uplink in (("sw-a", "1/2/2"), ("sw-b", "1/0/48")):
+        net.port(dev, uplink, last_speed_bps=G10)
+        net.vlans(dev, uplink, 1, ALL)
     c.execute("INSERT INTO known_cables VALUES ('sw-a', '1/2/2', 'sw-b', '1/0/48', 0, 0, NULL)")
+    net.port("sw-b", "1/0/9", rated_speed_bps=G10)
+    net.vlans("sw-b", "1/0/9", 1, ALL)
+    r, found = _found(c, "hv1", "vmnic1")
+    assert found == [("sw-b", "1/0/9")] and r["excluded"] == []
+    b = r["candidates"][0]
+    assert b["tier"] == 0 and b["reach_known"] and b["match"] == "exact"
+    assert {"text": "sw-a's uplinks are down", "warn": True} in b["notes"]
+    # sw-a's own spare on a working module says so too
+    net.port("sw-a", "1/0/9", rated_speed_bps=G10)
+    net.vlans("sw-a", "1/0/9", 1, ALL)
+    r, found = _found(c, "hv1", "vmnic1")
+    assert found == [("sw-a", "1/0/9"), ("sw-b", "1/0/9")]
+    assert {"text": "sw-a's uplinks are down", "warn": True} in r["candidates"][0]["notes"]
+    # a VLAN the dead cable didn't carry has no way to sw-b
+    c.execute("DELETE FROM port_vlans WHERE device = 'sw-a' AND interface = '1/2/2' "
+              "AND vid = 40")
     r, found = _found(c, "hv1", "vmnic1")
     assert found == [("sw-a", "1/0/9")]
-    assert {"text": "sw-a's uplinks are down", "warn": True} in r["candidates"][0]["notes"]
-    assert r["excluded"] == [{"device": "sw-b", "count": 1, "missing": [1, 20, 30, 40],
+    assert r["excluded"] == [{"device": "sw-b", "count": 1, "missing": [40],
                               "reason": "sw-b's uplinks are down"}]
-    # a second uplink that's up: sw-b is reached again
+    # with an uplink that's up, the target's switch walks as usual
     _uplink(net, port="1/0/47")
     r, found = _found(c, "hv1", "vmnic1")
     assert found == [("sw-a", "1/0/9"), ("sw-b", "1/0/9")] and r["excluded"] == []
@@ -656,17 +670,14 @@ def _dead_core(net, island):
     net.conn.execute("UPDATE devices SET status = 'down' WHERE name = 'sw-a'")
 
 
-def test_a_dead_target_switch_leaves_out_a_vlan_confined_to_one_switch(net):
-    """The main outage: the target's whole switch is dead. VLAN 40 got to
-    sw-b only from it, and goes no further: a sw-b spare would put the
-    cable on an island. It was kept first, marked only as unknown reach."""
+def test_a_dead_target_switchs_neighbor_takes_a_vlan_that_goes_no_further(net):
+    """The main outage: the target's whole switch is dead. Its cable carried
+    VLAN 40 to sw-b, where 40 ends: the VLAN's other ports may be there, so
+    a sw-b spare is kept, with reach known."""
     _dead_core(net, island=True)
     r, found = _found(net.conn, "hv1", "vmnic0")
-    assert found == []
-    assert r["excluded"] == [{
-        "device": "sw-b", "count": 1, "missing": [40],
-        "reason": "sw-a's uplinks are down, and VLAN 40 goes no further than sw-b "
-                  "on uplinks that are up"}]
+    assert found == [("sw-b", "1/0/9")] and r["excluded"] == []
+    assert r["candidates"][0]["reach_known"] and r["candidates"][0]["tier"] == 0
 
 
 def test_a_dead_target_switch_keeps_a_spare_its_vlans_reach(net):
