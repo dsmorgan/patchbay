@@ -29,7 +29,8 @@ end whose VLANs aren't known passes it; VLAN filters narrow it). A switch
 that no path reaches is left out and counted (`excluded`), and so is one
 whose cables to other switches are all down, or whose port list is stale.
 From a target switch that is dead or cut off, each VLAN walks from the
-switches its cables carried the VLAN to. With no cable known from the
+switches its cables carried the VLAN to, and a spare on one of those
+takes the VLAN there, even if it goes no further. With no cable known from the
 target's switch, each VLAN must at least leave the spare's switch on an
 uplink that's up, and the spare is kept with its reach unknown, and
 marked; so is a spare on a switch with no cable to another switch known. Nor is a spare on the device at
@@ -301,48 +302,50 @@ class Spares:
     def reach(self, start: str, dev: str, need: set[int]) -> tuple[str, set[int], str | None]:
         """Whether the VLANs `need` reach switch `dev` from the target's
         switch `start`: (how, the VLANs that don't, why). `how` is "same",
-        "known", "unknown" (kept, `why` says what's missing), or "out" (left
-        out, `why` says why).
+        "known" (`why` can add context), "unknown" (kept, `why` says what's
+        missing), or "out" (left out, `why` says why).
 
         From a switch with an uplink that's up, each VLAN walks the uplinks
         that are up. From one whose uplinks are all down (dead, or cut off:
         the outage this is for), it starts at the neighbors that its cables
-        carried the VLAN to, by their config. A switch with no cable to
-        another known still needs each VLAN to leave the spare's switch on
-        an uplink that's up: one that doesn't is confined to that switch."""
+        carried the VLAN to, by their config: a spare on one of them takes
+        the VLAN where it went, even if the cable it came by is down and
+        the VLAN goes no further. A switch with no cable to another known
+        still needs each VLAN to leave the spare's switch on an uplink
+        that's up: one that doesn't is confined to that switch."""
         if dev == start:
             return "same", set(), None
         links = self.uplinks(dev)
         if not links:
             return "unknown", set(), f"no cable from {dev} to another switch is known"
-        if not any(up for *_, up in links):
-            return "out", set(need), f"{dev}'s uplinks are down"
+        dev_up = any(up for *_, up in links)
         own = self.uplinks(start)
-        if any(up for *_, up in own):
+        if own and not any(up for *_, up in own):
+            miss = set()
+            for v in need:
+                seeds = tuple(sorted({fd for near, fd, fi, _ in own
+                                      if not device_view.device_gone(self.devices[fd])
+                                      and self._passes(start, near, fd, fi, v)}))
+                if dev not in seeds and not (dev_up and dev in self.walk(seeds, v)):
+                    miss.add(v)
+            if not miss:
+                return "known", set(), f"{start}'s uplinks are down"
+            if not dev_up:
+                return "out", miss, f"{dev}'s uplinks are down"
+            return "out", miss, (
+                f"{start}'s uplinks are down, and {_vlans(miss, 'doesn', 'don')}'t reach "
+                f"{dev} from the neighbors of {start} that carried "
+                f"{'it' if len(miss) == 1 else 'them'}")
+        if not dev_up:
+            return "out", set(need), f"{dev}'s uplinks are down"
+        if own:
             miss = {v for v in need if dev not in self.walk((start,), v)}
             return (("out", miss, f"{_vlans(miss, 'doesn', 'don')}'t reach {dev} from "
                      f"{start} over uplinks that are up") if miss else ("known", set(), None))
         island = {v for v in need if not self._leaves(dev, v)}
-        if not own:
-            return (("out", island, f"{_vlans(island, 'goes', 'go')} no further than {dev} "
-                     "on uplinks that are up") if island else
-                    ("unknown", set(), f"no cable from {start} to another switch is known"))
-        miss = set()
-        for v in need:
-            seeds = tuple(sorted({fd for near, fd, fi, _ in own
-                                  if not device_view.device_gone(self.devices[fd])
-                                  and self._passes(start, near, fd, fi, v)}))
-            if v in island or dev not in self.walk(seeds, v):
-                miss.add(v)
-        if not miss:
-            return "known", set(), None
-        parts = [f"{_vlans(miss & island, 'goes', 'go')} no further than {dev} on "
-                 "uplinks that are up"] if miss & island else []
-        if miss - island:
-            rest = miss - island
-            parts.append(f"{_vlans(rest, 'doesn', 'don')}'t reach {dev} from the "
-                         f"neighbors of {start} that carried {'it' if len(rest) == 1 else 'them'}")
-        return "out", miss, f"{start}'s uplinks are down, and " + "; ".join(parts)
+        return (("out", island, f"{_vlans(island, 'goes', 'go')} no further than {dev} "
+                 "on uplinks that are up") if island else
+                ("unknown", set(), f"no cable from {start} to another switch is known"))
 
     # --- the spares ------------------------------------------------------
 
@@ -499,7 +502,7 @@ class Spares:
                        and _module(c["port"]) == module)
             cands.append(self._candidate(
                 c, m, tdev, tname, speed, sibling,
-                reach_note=why if how == "unknown" else
+                reach_note=why if how in ("unknown", "known") else
                 f"{tdev}'s uplinks are down" if how == "same" and isolated
                 else None, reach_known=how != "unknown"))
         for c in self._stale:
