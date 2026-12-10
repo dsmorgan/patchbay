@@ -1207,12 +1207,13 @@ def test_auto_refresh_toggle_and_readable_age(clean_env, tmp_path, client):
     c = sqlite3.connect(str(tmp_path / "test.db"))
     pdb.init(c)
     pdb.save_raw(c, source="librenms", endpoint="devices", payload=[])
+    pdb.save_last_poll(c, [])
     c.commit(); c.close()
     body = client.get("/").text
     assert 'id="autoref"' in body
     assert 'aria-pressed' in body
     assert '"patchbay.autorefresh"' in body
-    assert "0 min</span> ago" in body        # humanized server render
+    assert "polled <span id=\"pollmin\">0 min</span> ago" in body   # humanized server render
     assert "min ago</span>" not in body      # the raw form is gone
 
 
@@ -2362,7 +2363,7 @@ def test_routed_page_renders_graph(clean_env, tmp_path, client):
     c = sqlite3.connect(str(tmp_path / "test.db"))
     pdb.save_raw(c, source="opnsense", endpoint="arp", payload=[])
     c.commit(); c.close()
-    assert "last polled" in client.get("/routed").text
+    assert 'id="agespan"' in client.get("/routed").text
     # the seeded VLAN reaches the page's graph as a rail, and the firewall
     # as a router; page text alone can't show it ("lab" is in "labels")
     import json

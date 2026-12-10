@@ -191,6 +191,19 @@ def source_ages(conn: sqlite3.Connection, settings=None) -> dict[str, float | No
     return {s: f.age_minutes for s, f in source_freshness(conn, settings).items()}
 
 
+def poll_age(conn: sqlite3.Connection, now: float | None = None) -> float | None:
+    """Minutes since the last poll finished, None before the first poll.
+    The header shows it beside the data age (#290): a poll that keeps
+    running while a source fails is a working poller with stale data,
+    not a dead one. Older than STALE_MIN, the poll itself is overdue."""
+    ts = db.last_poll_ts(conn)
+    if ts is None:
+        return None
+    now = db.now() if now is None else now
+    # a record from ahead of a clock stepped back reads as just now
+    return round(max(0.0, now - ts) / 60, 1)
+
+
 # The stale-source rule's key: `source:stale:<source>`, one item per source
 # (#183). Before that, one item keyed `source:stale` named every stale
 # source; alerting.evaluate retires an alert still open under it.
