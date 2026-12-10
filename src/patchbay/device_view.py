@@ -193,6 +193,51 @@ def _backup(backups: dict, source: str) -> dict | None:
     return backups.get(source) or (UNKNOWN_BACKUP if source in BACKED_UP_SOURCES else None)
 
 
+def alert_ports(conn: sqlite3.Connection,
+                rule: str | None = None) -> list[tuple[str, str]]:
+    """The (device, port) pairs that open alerts are about, from each
+    alert's `about` and nothing else (the alert_* tables hold webhook
+    URLs). With `rule`, only that rule's alerts."""
+    import contextlib
+    import json
+
+    sql = "SELECT about FROM alerts WHERE state != 'cleared' AND about IS NOT NULL"
+    out: list[tuple[str, str]] = []
+    for (about,) in conn.execute(sql + (" AND rule = ?" if rule else ""),
+                                 (rule,) if rule else ()):
+        with contextlib.suppress(ValueError, TypeError, AttributeError):
+            out += [tuple(p) for p in json.loads(about).get("ports") or ()
+                    if isinstance(p, list) and len(p) == 2
+                    and all(isinstance(x, str) for x in p)]
+    return out
+
+
+def busy_ports(conn: sqlite3.Connection) -> dict[str, set[str]]:
+    """The ports in use, by device: a cable (any links row), one the
+    link-down rule still remembers past the links' TTL (an unretired
+    known cable), an endpoint learned on it, or an open alert about it.
+    A snapshot never folds one into a run of idle ports (#296), and none
+    is a spare (#295). Match a port with `in_use`."""
+    busy: dict[str, set[str]] = {}
+    for r in conn.execute(
+            "SELECT a_device, a_interface, b_device, b_interface FROM links "
+            "UNION ALL SELECT a_device, a_interface, b_device, b_interface "
+            "FROM known_cables WHERE retired_at IS NULL"):
+        for dev, iface in ((r[0], r[1]), (r[2], r[3])):
+            busy.setdefault(dev, set()).add(iface)
+    eps = [(r[0], r[1]) for r in conn.execute("SELECT device, interface FROM endpoints")]
+    for dev, iface in eps + alert_ports(conn):
+        if dev and iface:
+            busy.setdefault(dev, set()).add(iface)
+    return busy
+
+
+def in_use(busy: set[str], port_name: str) -> bool:
+    """Whether a port is in one device's `busy_ports` set, by either name
+    the device template looks a port up by (`for_port`)."""
+    return bool({port_name, port_name.removeprefix("ethernet")} & busy)
+
+
 def port_vlan_views(conn: sqlite3.Connection, dev_name: str,
                     ports: list) -> tuple[dict, dict]:
     """Per-port VLAN membership, and where the answer came from — a switch's
@@ -202,7 +247,8 @@ def port_vlan_views(conn: sqlite3.Connection, dev_name: str,
 
     Each VLAN view holds `mode` (access, trunk, or routed), the page's `text`, `why`
     it is known, and the `untagged` and `tagged` VLAN ids behind the text.
-    `backup` is its source's `config_backups` entry, `UNKNOWN_BACKUP` for
+    `source` names who said so: a collector, or "subnet" for the inference
+    from an address. `backup` is its source's `config_backups` entry, `UNKNOWN_BACKUP` for
     a backed-up source without one, or None: only the source the VLANs
     came from can say how old they are (#297)."""
     WHERE = {
@@ -223,7 +269,7 @@ def port_vlan_views(conn: sqlite3.Connection, dev_name: str,
         t = ",".join(map(str, sorted(e["t"])))
         where = WHERE.get(e["src"], f"reported by {e['src']}")
         ids = {"untagged": sorted(e["u"]), "tagged": sorted(e["t"]),
-               "backup": _backup(backups, e["src"])}
+               "source": e["src"], "backup": _backup(backups, e["src"])}
         if e["t"]:
             port_vlans[iface] = {"mode": "trunk", "why": where,
                                  "text": (f"{u}u {t}" if u else t), **ids}
@@ -236,7 +282,7 @@ def port_vlan_views(conn: sqlite3.Connection, dev_name: str,
             port_vlans[iface] = {"mode": "routed" if routed else "trunk",
                                  "text": "" if routed else "no VLANs",
                                  "why": f"{where}: {r['detail']}",
-                                 "untagged": [], "tagged": [],
+                                 "untagged": [], "tagged": [], "source": r["source"],
                                  "backup": _backup(backups, r["source"])}
     port_roles: dict[str, str] = {
         r["interface"]: (r["role"], r["detail"]) for r in conn.execute(
@@ -265,7 +311,8 @@ def port_vlan_views(conn: sqlite3.Connection, dev_name: str,
                     "mode": "access", "text": ",".join(map(str, sorted(vids))),
                     "why": "inferred from the subnet this port's address "
                            "sits in, not read from a device",
-                    "untagged": sorted(vids), "tagged": [], "backup": None}
+                    "untagged": sorted(vids), "tagged": [], "source": "subnet",
+                    "backup": None}
     return port_vlans, port_roles
 
 

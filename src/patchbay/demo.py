@@ -9,8 +9,9 @@ placement, and link precedence are exercised, not faked.
 
 What a viewer gets: a two-switch fabric with a firewall VM, two hypervisors
 and their guests, three APs with wireless clients, an inferred unmanaged
-switch, a declared cable to a NAS, a mirror port, a patch panel, IPAM drift
-findings of every kind, a firewall config change, a switch config backup
+switch, a declared cable to a NAS, a mirror port, a patch panel, spare
+ports that carry the hypervisor uplinks' VLANs, IPAM drift findings of
+every kind, a firewall config change, a switch config backup
 three days old, and 24h of sine-wave rate history for the load view.
 Phase 6 shows too: an error-rate spike on one AP uplink that the port
 canary has flagged, a silence, a declared tunnel, a transport, and a few
@@ -210,7 +211,7 @@ def seed(conn: sqlite3.Connection, *, rnd: random.Random | None = None) -> str:
                                                         ("core1", "1/0/24")}
             db.upsert_interface(
                 conn, device_id=ids[dev], name=iface, mac=mk_mac(f"{dev}:{iface}"),
-                oper_status="up" if up else "down",
+                oper_status="up" if up else "down", admin_status="up",
                 speed_bps=speed if up else None,
                 # what each port's ifDescr rates it at, and one spare that
                 # last ran at 1G (#298)
@@ -243,17 +244,26 @@ def seed(conn: sqlite3.Connection, *, rnd: random.Random | None = None) -> str:
                             description="uplink")
 
     # config-parsed VLAN membership: trunks between fabric, access at the edge
+    # ...and spares (#295): core1 1/0/21 carries every VLAN like the
+    # hypervisor uplinks, edge1 e1/0/11 too at 2.5G, from edge1's old backup
     trunk_ports = [("core1", "1/0/1"), ("core1", "1/0/2"), ("core1", "1/0/3"),
-                   ("edge1", "e1/0/1")]
+                   ("edge1", "e1/0/1"), ("core1", "1/0/21"), ("edge1", "e1/0/11")]
     for dev, iface in trunk_ports:
         for vid_, _ in VLANS:
             conn.execute("INSERT OR REPLACE INTO port_vlans VALUES (?, ?, ?, ?, 'oxidized')",
                          (dev, iface, vid_, 0 if vid_ == 1 else 1))
     for dev, iface, vid_ in (("edge1", "e1/0/2", 40), ("edge1", "e1/0/3", 40),
                              ("edge1", "e1/0/4", 40), ("edge1", "e1/0/8", 30),
-                             ("edge1", "e1/0/10", 20), ("core1", "1/0/12", 1)):
+                             ("edge1", "e1/0/10", 20), ("core1", "1/0/12", 1),
+                             ("edge1", "e1/0/6", 40)):
         conn.execute("INSERT OR REPLACE INTO port_vlans VALUES (?, ?, ?, 0, 'oxidized')",
                      (dev, iface, vid_))
+    # hyp2's dark storage uplink (vmnic1 to core1 1/0/4) and an exact spare
+    # for it; 1/0/21 is a superset of it
+    for iface in ("1/0/4", "1/0/22"):
+        for vid_ in (1, 20, 103):
+            conn.execute("INSERT OR REPLACE INTO port_vlans VALUES "
+                         "('core1', ?, ?, ?, 'oxidized')", (iface, vid_, int(vid_ != 1)))
     # the mirror port: configured as a SPAN destination, cabled to a probe
     conn.execute("INSERT OR REPLACE INTO port_roles VALUES "
                  "('core1', '1/0/24', 'monitor-dst', 'session 1 mirrors 1/0/1', 'oxidized')")

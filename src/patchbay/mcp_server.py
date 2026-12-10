@@ -615,6 +615,17 @@ class DeviceDetail(BaseModel):
     truncated: bool = Field(description="A list stopped at its limit")
 
 
+def _port_vlans(vp: dict | None) -> PortVlans | None:
+    """A `device_view.port_vlan_views` entry, by its named fields."""
+    if vp is None:
+        return None
+    return PortVlans(
+        mode=vp["mode"], untagged=vp["untagged"], tagged=vp["tagged"],
+        known_from=vp["why"],
+        config_backed_up_at=vp["backup"] and iso_utc(vp["backup"]["at"]),
+        config_backup_old=bool(vp["backup"] and vp["backup"]["old"]))
+
+
 def _endpoint(e) -> dict:
     return {"mac": e["mac"], "ip": e["ip"], "hostname": e["hostname"],
             "vlan": e["vlan"], "source": e["source"],
@@ -716,11 +727,7 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
             out_bps=_col(p, "out_bps") if live else None,
             mac=p["mac"], ip=_col(p, "ip"), ip6=_col(p, "ip6"),
             description=p["description"],
-            vlans=None if vp is None else PortVlans(
-                mode=vp["mode"], untagged=vp["untagged"], tagged=vp["tagged"],
-                known_from=vp["why"],
-                config_backed_up_at=vp["backup"] and iso_utc(vp["backup"]["at"]),
-                config_backup_old=bool(vp["backup"] and vp["backup"]["old"])),
+            vlans=_port_vlans(vp),
             mirror=role[0] if role else None,
             mirror_detail=role[1] if role else None,
             cables=[_cable(link, dev_name)
@@ -751,6 +758,117 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
 # the limits the description names are the ones the code applies
 device.__doc__ = device.__doc__.format(port_named=find_mod.FIND_LIMIT,
                                        per_port=PORT_ENDPOINT_LIMIT)
+
+
+# --- spare ports ------------------------------------------------------------
+
+# Spares per answer: the best of them; candidate_count says how many match
+SPARE_LIMIT = 25
+
+
+class SpareCandidate(BaseModel):
+    device: str
+    port: str
+    same_device: bool = Field(description="On the same switch as the target port")
+    match: Literal["exact", "superset", "trunk"] = Field(
+        description="exact: the same mode and VLANs. superset: a trunk with the "
+                    "same untagged VLAN and every tagged one, and more "
+                    "(adds_tagged). trunk: an access target's VLAN, untagged "
+                    "on a trunk that also tags adds_tagged onto the cable")
+    adds_tagged: list[int] = Field(description="Tagged VLANs it carries "
+                                   "that the target doesn't")
+    vlans: PortVlans
+    speed_bps: int | None = Field(
+        description="The fastest the port is known to run, bit/s: the most of "
+                    "its reported, last, and rated speeds. A rating comes from "
+                    "the interface name and says nothing of the module or "
+                    "cable in the port. Null when none is known")
+    speed_fit: Literal["fast_enough", "unknown", "slower"] = Field(
+        description="fast_enough: speed_bps is at least the target's. unknown: "
+                    "either speed is unknown. slower: listed, but the link "
+                    "would run slower")
+    oper_status: str | None
+    admin_status: str | None
+    description: str | None
+    why: list[str] = Field(description="The match, the speed, and any doubt "
+                           "about the VLANs (an old backup), as the Device page "
+                           "words them")
+
+
+class SparePorts(BaseModel):
+    query_device: str
+    query_port: str
+    device_found: bool
+    alias_of: str | None = Field(
+        description="The device name the query resolved to, when it wasn't "
+                    "that name exactly")
+    port_found: bool
+    target_device: str | None = Field(
+        description="The switch whose port's VLANs a spare must carry: the "
+                    "asked device, or for a hypervisor NIC or another port "
+                    "that isn't a switch's, the switch at its cable's far end")
+    target_port: str | None
+    via_cable: bool = Field(
+        description="True when the target is the far end of the asked port's "
+                    "cable rather than the asked port")
+    target_vlans: PortVlans | None
+    target_speed_bps: int | None = Field(
+        description="The speed the spare should match, bit/s")
+    target_speed_from: Literal["current", "last", "reported", "rated"] | None = Field(
+        description="current: the target is up at that speed. last: it last "
+                    "ran at it. reported: a down port still reports it. "
+                    "rated: its interface name rates it so")
+    reason: str | None = Field(
+        description="Why there's no list: an unknown device or port, no cable "
+                    "to a switch, or a target whose VLANs aren't known, that is "
+                    "routed, or that is a mirror destination. Null when the "
+                    "list was worked out, even an empty one")
+    candidate_count: int = Field(description="Every spare that matches, "
+                                 "before the limit")
+    candidates: list[SpareCandidate] = Field(
+        description=f"Best first, at most {SPARE_LIMIT}: fast enough, then "
+                    "unknown speed, then slower; within each, exact before "
+                    "superset before trunk, fewer extra VLANs first, and "
+                    "VLANs from a recent backup before an old one")
+    truncated: bool
+
+
+def spare_ports(device: str, port: str) -> SparePorts:
+    """Free ports that could take a cable from `port` on `device`, and
+    carry the same VLANs: for when a switch port or module fails and the
+    cable has to move. A spare is a physical switch port, oper down and
+    admin up, with no cable, remembered cable, endpoint, or open alert on
+    it, not a mirror port, on a switch that is up, whose VLANs a switch
+    reported. It covers an access port with the same VLAN, as an access
+    port or untagged on a trunk, and a trunk with the same untagged VLAN
+    and every tagged VLAN (exact) or more (superset).
+
+    `device` is a device name or an alias, as `device` takes it. `port`
+    can be a hypervisor NIC (vmnic0) or another port that isn't a
+    switch's: the answer then matches the switch port at the far end of
+    its cable. Read-only: this only suggests where a cable could go."""
+    from . import spare_ports as spare_mod
+
+    settings = load_settings()
+    with _read_only(settings) as conn:
+        r = spare_mod.spare_ports(conn, device, port)
+    cands = r["candidates"]
+    target = r["target"] or (None, None)
+    return SparePorts(
+        query_device=device, query_port=port, device_found=r["device_found"],
+        alias_of=r["alias_of"], port_found=r["port_found"],
+        target_device=target[0], target_port=target[1], via_cable=bool(r["via"]),
+        target_vlans=_port_vlans(r["vlans"]),
+        target_speed_bps=r["speed_bps"], target_speed_from=r["speed_from"],
+        reason=r["reason"], candidate_count=len(cands),
+        candidates=[SpareCandidate(
+            device=c["device"], port=c["port"], same_device=c["same_device"],
+            match=c["match"], adds_tagged=c["adds"], vlans=_port_vlans(c["vp"]),
+            speed_bps=c["speed_bps"], speed_fit=c["speed_fit"],
+            oper_status=c["p"]["oper_status"], admin_status=c["p"]["admin_status"],
+            description=c["p"]["description"], why=[n["text"] for n in c["notes"]])
+            for c in cands[:SPARE_LIMIT]],
+        truncated=len(cands) > SPARE_LIMIT)
 
 
 # --- links ------------------------------------------------------------------
@@ -1665,7 +1783,8 @@ config_diff.__doc__ = config_diff.__doc__.format(
     lines=DIFF_LINE_LIMIT, chars=DIFF_LINE_CHARS, min_lines=DIFF_MIN_FILE_LINES)
 
 
-TOOLS = (freshness, find, alerts, device, links, drift, routed, config_changes)
+TOOLS = (freshness, find, alerts, device, spare_ports, links, drift, routed,
+         config_changes)
 # the one tool that returns config text: registered only with
 # PATCHBAY_MCP_CONFIG_DIFFS=on, so an assistant never plans around a tool
 # it can't call (Decision 4)

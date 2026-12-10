@@ -91,7 +91,7 @@
 {{ ui.vlan_backup_note(vlan_backup) }}
 <div class="scroll">
 <table>
-  <tr><th>Port</th><th>Oper</th><th>Admin</th><th>Speed</th><th>802.1Q</th><th>MAC</th><th>Description</th><th>Endpoints</th></tr>
+  <tr><th>Port</th><th>Oper</th><th>Admin</th><th>Speed</th><th>802.1Q</th><th>MAC</th><th>Description</th><th>Endpoints</th>{% if spares %}<th title="free ports elsewhere that carry a cabled port's VLANs">Spares</th>{% endif %}</tr>
   {% for p in ports %}
   {% set vp = port_vlans.get(p.name.removeprefix("ethernet")) or port_vlans.get(p.name) %}
   {% set pr = port_roles.get(p.name.removeprefix("ethernet")) or port_roles.get(p.name) %}
@@ -101,6 +101,9 @@
       {%- if shortcuts and p.name in shortcuts.ports %} data-shortcuts='{{ shortcuts.ports[p.name] | tojson }}'{% endif %} title="toggle 24h traffic graph">{{ p.name }}</a></td>
     {{ ui.port_cells(p, vp, pr, caps.get(p.name)) }}
     <td class="mono">{% if eps %}<a href="#" class="ep" data-if="{{ p.name }}" title="toggle endpoints seen on this port">{{ eps | length }}</a>{% else %}<span class="muted">·</span>{% endif %}</td>
+    {% if spares %}{% set sp = spares.get(p.name) %}
+    <td class="mono">{% if sp %}<a href="#" class="sp" data-if="{{ p.name }}" title="toggle the free ports that carry this cable's VLANs">{% if sp.reason %}?{% else %}{{ sp.candidates | length + sp.more }}{% endif %}</a>{% else %}<span class="muted">·</span>{% endif %}</td>
+    {% endif %}
   </tr>
   {% endfor %}
 </table>
@@ -149,6 +152,18 @@
     </td>
   </tr>
   {% endif %}{% endfor %}
+</template>
+{% endif %}
+
+{% if spares %}
+{# hidden fragments for the Spares toggle (#295), cloned beneath a cabled
+   port on click like the endpoints above: worked out with the page #}
+<template id="sptemplates">
+  {% for name, sp in spares.items() %}
+  <tr class="sprow" data-if="{{ name }}">
+    <td>{{ ui.spare_list(sp) }}</td>
+  </tr>
+  {% endfor %}
 </template>
 {% endif %}
 
@@ -227,7 +242,8 @@
 </div>
 {% endif %}
 
-<style>.short { font-size: 0.78rem; white-space: nowrap; }</style>
+<style>.short { font-size: 0.78rem; white-space: nowrap; }
+  .spnote { font-size: 0.8rem; margin: 0.3rem 0; max-width: 90ch; }</style>
 <script>
 // port name click -> toggle a row with the LibreNMS graphs (traffic wide,
 // errors narrow beside it), proxied by /graph. Long windows come from
@@ -237,7 +253,7 @@ document.querySelectorAll("a.pg").forEach(a => a.addEventListener("click", e => 
   const tr = a.closest("tr");
   const next = tr.nextElementSibling;
   if (next && next.classList.contains("graphrow")) { next.remove(); return; }
-  if (next && next.classList.contains("eprow")) next.remove();  // opening one closes the other
+  if (next && next.matches(".eprow, .sprow")) next.remove();  // opening one closes the other
   const row = document.createElement("tr");
   row.className = "graphrow";
   const td = document.createElement("td");
@@ -323,29 +339,33 @@ document.querySelectorAll("a.pg").forEach(a => a.addEventListener("click", e => 
   row.appendChild(td); tr.after(row);
 }));
 
-// endpoints-column click -> toggle a row of what's been seen on this port,
-// cloned from the hidden <template> above (the data is already on the page,
-// so nothing to fetch). Same open/close mechanism as the graph toggle, and
-// opening one closes the other so the two never stack under one port.
-document.querySelectorAll("a.ep").forEach(a => a.addEventListener("click", e => {
-  e.preventDefault();
-  const tr = a.closest("tr");
-  const next = tr.nextElementSibling;
-  if (next && next.classList.contains("eprow")) { next.remove(); return; }
-  if (next && next.classList.contains("graphrow")) next.remove();  // opening one closes the other
-  const tpl = document.getElementById("eptemplates")?.content
-    .querySelector(`tr[data-if="${CSS.escape(a.dataset.if)}"]`);
-  if (!tpl) return;
-  const row = tpl.cloneNode(true);
-  row.querySelector("td").colSpan = tr.children.length;
-  tr.after(row);
-}));
+// endpoints- and spares-column clicks -> toggle a row of what's been seen
+// on this port, or of the free ports that carry its VLANs (#295), cloned
+// from a hidden <template> above (the data is already on the page, so
+// nothing to fetch). Same open/close mechanism as the graph toggle, and
+// opening one closes the others so they never stack under one port.
+for (const [link, cls, tplId] of [["a.ep", "eprow", "eptemplates"],
+                                  ["a.sp", "sprow", "sptemplates"]]) {
+  document.querySelectorAll(link).forEach(a => a.addEventListener("click", e => {
+    e.preventDefault();
+    const tr = a.closest("tr");
+    const next = tr.nextElementSibling;
+    if (next && next.classList.contains(cls)) { next.remove(); return; }
+    if (next && next.matches(".graphrow, .eprow, .sprow")) next.remove();
+    const tpl = document.getElementById(tplId)?.content
+      .querySelector(`tr[data-if="${CSS.escape(a.dataset.if)}"]`);
+    if (!tpl) return;
+    const row = tpl.cloneNode(true);
+    row.querySelector("td").colSpan = tr.children.length;
+    tr.after(row);
+  }));
+}
 
 // the base shell's poll-driven refresh asks before reloading: never while a
 // graph, endpoint row, or the health panel is open — a reload would close it
 window.patchbayHold = () => {
   const healthOpen = document.getElementById("health")?.style.display === "";
-  return !!(document.querySelector(".graphrow, .eprow") || healthOpen || window._hold);
+  return !!(document.querySelector(".graphrow, .eprow, .sprow") || healthOpen || window._hold);
 };
 </script>
 

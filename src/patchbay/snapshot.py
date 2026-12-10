@@ -23,7 +23,7 @@ from pathlib import Path
 
 import httpx
 
-from . import db, device_view
+from . import db, device_view, spare_ports
 from . import routed
 from .attention import DEVICE_STALE_S
 from .config import Settings
@@ -273,7 +273,7 @@ def port_rows(ports: list[dict], views: dict, roles: dict, caps: dict,
         p, vp = r["p"], r["vp"]
         m = _NUMBERED.fullmatch(p["name"])
         if (not m or p["oper_status"] == "up" or p["description"] or r["pr"]
-                or {p["name"], p["name"].removeprefix("ethernet")} & busy):
+                or device_view.in_use(busy, p["name"])):
             return None
         # a down port's last and rated speeds (#298) are in its Speed cell
         return (m.group(1), p["oper_status"], p["admin_status"], p["speed_bps"],
@@ -357,17 +357,10 @@ def generate(settings: Settings) -> str:
         # builder (#294, #297)
         vlan_views = {dev: device_view.port_vlan_views(conn, dev, ports)
                       for dev, ports in ports_by_dev.items()}
-        cables_known = [dict(r) for r in conn.execute(
-            "SELECT a_device, a_interface, b_device, b_interface FROM known_cables "
-            "WHERE retired_at IS NULL")]
-        # what open alerts are about: only `about`, never a transport (above)
-        alert_ports = []
-        for (about,) in conn.execute(
-                "SELECT about FROM alerts WHERE state != 'cleared' AND about IS NOT NULL"):
-            with contextlib.suppress(ValueError, TypeError, AttributeError):
-                alert_ports += [tuple(p) for p in json.loads(about).get("ports") or ()
-                                if isinstance(p, list) and len(p) == 2
-                                and all(isinstance(x, str) for x in p)]
+        # ports a run can't swallow (#296) and no spare can be (#295): what
+        # open alerts are about comes from `about` only, never a transport
+        busy = device_view.busy_ports(conn)
+        spares = spare_ports.for_snapshot(conn)
         vlans = [dict(r) for r in conn.execute(
             "SELECT v.vid, v.name, COUNT(dv.device) AS devices FROM vlans v "
             "LEFT JOIN device_vlans dv ON dv.vid = v.vid "
@@ -453,16 +446,6 @@ def generate(settings: Settings) -> str:
         except (httpx.HTTPError, OSError, TypeError, AttributeError, ValueError) as e:
             configs_error = config_view.ox_problem(e)
 
-    # ports a run can't swallow (#296): a cable, one the link-down rule
-    # still remembers past the links' TTL, an endpoint, or an open alert
-    busy: dict[str, set[str]] = {}
-    for l in links + cables_known:
-        for dev, iface in ((l["a_device"], l["a_interface"]),
-                           (l["b_device"], l["b_interface"])):
-            busy.setdefault(dev, set()).add(iface)
-    for dev, iface in [(e["device"], e["interface"]) for e in endpoints] + alert_ports:
-        if dev and iface:
-            busy.setdefault(dev, set()).add(iface)
     for d in devices:
         d["ports"] = ports_by_dev.get(d["name"], [])
         views, roles = vlan_views.get(d["name"], ({}, {}))
@@ -471,6 +454,7 @@ def generate(settings: Settings) -> str:
             {i: c for (dev, i), c in settings.capacities.items() if dev == d["name"]},
             busy.get(d["name"], set()))
         d["vlan_backup"] = device_view.oldest_backup(r["vp"] for r in d["port_rows"])
+        d["spares"] = spares.get(d["name"], [])
         d["tunnels"] = tunnels_by_dev.get(d["name"], [])
         d["graphs"] = graphs_by_dev.get(d["name"], [])
         d["graphs_missing"] = bool(graphs_error) and not d["graphs"] and any(

@@ -36,8 +36,8 @@ def _rpc(method, params=None, id_=1):
 
 # every tool, in registration order; config_diff joins them only with
 # PATCHBAY_MCP_CONFIG_DIFFS=on
-TOOL_NAMES = ["freshness", "find", "alerts", "device", "links", "drift",
-              "routed", "config_changes"]
+TOOL_NAMES = ["freshness", "find", "alerts", "device", "spare_ports", "links",
+              "drift", "routed", "config_changes"]
 DIFF_TOOL_NAMES = [*TOOL_NAMES, "config_diff"]
 
 INIT = _rpc("initialize", {"protocolVersion": PROTO, "capabilities": {},
@@ -555,6 +555,7 @@ def test_no_tool_returns_a_secret(clean_env, demo_db):
         outputs.append(c.post("/mcp", headers=HEADERS, json=INIT).text)
         outputs.append(c.post("/mcp", headers=HEADERS, json=_rpc("tools/list")).text)
         calls = [("freshness", {}), ("alerts", {"history": True}),
+                 ("spare_ports", {"device": "core1", "port": "1/0/1"}),
                  *[("find", {"query": q}) for q in (
                      "fw1", "core1", "hyp1", "nas1", "192.0.2.1", "ap-den",
                      "02:d3:00:00:02:c7", "demo-webhook", "librenms")]]
@@ -580,7 +581,8 @@ def test_tools_never_write_the_database(clean_env, demo_db):
             for name, args in (("freshness", {}), ("alerts", {"history": True}),
                                ("find", {"query": "nas1"}),
                                ("find", {"query": "02d3.0000.02c7"}),
-                               ("find", {"query": "198.51.100.11"})):
+                               ("find", {"query": "198.51.100.11"}),
+                               ("spare_ports", {"device": "hyp2", "port": "vmnic1"})):
                 _call(c, name, args)
     finally:
         demo_db.chmod(stat.S_IRUSR | stat.S_IWUSR)

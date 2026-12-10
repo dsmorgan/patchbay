@@ -159,6 +159,9 @@ how much each source can actually know:
   ports that aren't up and match in everything but name and MAC address, with no
   description, cable (including one the link-down rule remembers), endpoint, or open
   alert, is one row, such as `1/0/6–1/0/23 (18)`; the live pages keep a row per port.
+- Each cabled switch port, and each port with a link-down alert, lists its best five spare
+  ports (`spare_ports.py`): free ports that carry its VLANs, as the **Device** page's
+  **Spares** toggle shows them, worked out at generation so the list reads offline.
 - Three triggers:
   - Daily, at the time set on `/settings`, run by the poller.
   - On demand: `patchbay snapshot`, or the button on `/snapshots`.

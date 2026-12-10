@@ -110,7 +110,8 @@ map positions); the MCP tools and `/healthz` open the database read-only.
 - `web.py` — the FastAPI app: routes, nav, the `/graph` proxy, `/healthz`,
   and the `/mcp` mount. Most pages build their data in framework-free
   modules (`device_view.py`, `alert_view.py`, `config_view.py`, `find.py`,
-  `routed.py`); the topology graph's `build_topology_graph` lives in `web.py`
+  `routed.py`, `spare_ports.py`, which the snapshot and the MCP
+  `spare_ports` tool share with the device page); the topology graph's `build_topology_graph` lives in `web.py`
   itself, and the snapshot and the MCP `links` tool import it from there.
 - `mcp_server.py` — the read-only MCP tools (ADR-0004), on those same builders.
 - `snapshot.py` (break-glass HTML, `scrub_config`), `retention.py` (tiered

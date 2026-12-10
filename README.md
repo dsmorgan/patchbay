@@ -149,7 +149,9 @@ and renders one navigable picture:
   LibreNMS graphs (traffic and errors per port; CPU, memory, storage, and
   temperature per device; 24-hour to 1-year windows) through a server-side
   proxy, so the API token never reaches the browser. The graphs are recolored
-  to the patchbay palette in transit.
+  to the patchbay palette in transit. For each cabled port, a device page
+  lists spare ports: free ports elsewhere that carry the same VLANs at the
+  same speed, for when a switch port or module fails.
 - **VLAN overlay** — select a VLAN to highlight it across the fabric: which
   trunks carry it, which access ports sit in it, and its gateway and subnets,
   with deep links into your IPAM. The drift page reports where IPAM records and

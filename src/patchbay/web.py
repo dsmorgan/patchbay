@@ -30,7 +30,7 @@ from fastapi.templating import Jinja2Templates
 
 from . import alert_view, alerting, db, expected_tunnels, known_cables, silences, transports
 from . import config_view, device_view, limits, routed, settings_store, settings_view, shortcuts
-from . import source_check, source_view, sources
+from . import source_check, source_view, sources, spare_ports
 from .attention import (CATEGORIES, DEVICE_STALE_S, EVENT_WINDOW_S, PORT_DOWN_STATES, STALE_MIN,
                         device_totals, drift_report,
                         gateway_state, human_age, human_speed, ip_sort_key, ipam_link,
@@ -3197,6 +3197,7 @@ def device(request: Request, name: str):
         links = shortcuts.for_page(conn, environment())
         return templates.TemplateResponse(request, "device.html", {
             **page, "shortcuts": links and links.device(page), "tunnel_labels": TUNNEL_TYPE_LABEL, "now": db.now(),
+            "spares": spare_ports.for_device(conn, page),
         })
     finally:
         conn.close()

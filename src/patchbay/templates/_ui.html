@@ -50,3 +50,30 @@ elif b %}<p class="muted" style="font-size: 0.8rem; margin: 0 0 0.5rem">802.1Q a
     <td class="mono">{{ e.ip or '-' }}</td>
     <td class="mono muted">{{ e.mac }}</td>
 {%- endmacro %}
+{# the spare ports for one cabled port (#295), from spare_ports.find: the
+   Device page's toggle and the snapshot render the same list. On the live
+   page a spare links to its device page; in a snapshot, to its section. #}
+{% macro spare_list(r, snapshot=false) -%}
+{% if r.reason %}<p class="muted spnote">{{ r.reason }}</p>{%
+else %}{% set spd = {"current": "runs at", "last": "last ran at", "reported": "reports", "rated": "is rated"} %}
+<p class="muted spnote">{% if r.via %}{{ r.via[1] }} is cabled to {{ r.target[0] }} {{ r.target[1] }}, which{% else %}{{ r.target[1] }}{% endif %}
+  carries <span class="mono">{{ 'trunk' if r.vlans.mode == 'trunk' else 'access' }} {{ r.vlans.text }}</span>{%
+  if r.speed_bps %} and {{ spd[r.speed_from] }} {{ r.speed_bps | speed }}{% endif %}.{% if not snapshot %}
+  Free ports that carry the same VLANs, best first; patchbay only suggests, and changes nothing on a switch.{% endif %}</p>
+{% if r.candidates %}
+<table class="spares">
+  <tr><th>Spare</th><th>802.1Q</th><th>Speed</th><th>Why</th><th>Description</th></tr>
+  {% for c in r.candidates %}
+  <tr>
+    <td class="mono">{% if snapshot %}<a href="#dev-{{ c.device }}">{{ c.device }}</a>{% else %}<a href="/device/{{ c.device | urlencode }}#port-{{ c.port | urlencode }}">{{ c.device }}</a>{% endif %} {{ c.port }}</td>
+    <td class="mono">{% if c.vp.mode == 'trunk' %}<span style="color: var(--accent)">trunk</span>{% else %}<span class="muted">access</span>{% endif %} {{ c.vp.text }}</td>
+    <td class="mono"{% if c.speed_fit == 'slower' %} style="color: var(--warn)"{% endif %}>{{ c.speed_bps | speed }}</td>
+    <td>{% for n in c.notes %}<span{% if n.warn %} style="color: var(--warn)"{% endif %}>{{ n.text }}</span>{{ " · " if not loop.last }}{% endfor %}</td>
+    <td class="muted">{{ c.p.description or '' }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% if r.more %}<p class="muted spnote">and {{ r.more }} more, ranked lower</p>{% endif %}
+{% else %}<p class="muted spnote">No free port carries these VLANs.</p>{% endif %}
+{% endif %}
+{%- endmacro %}

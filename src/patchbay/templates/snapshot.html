@@ -20,6 +20,9 @@
                            font-family: ui-monospace, Menlo, monospace; }
   .snapnote { font-size: 0.8rem; margin: 0.5rem 0 0; }
   .snapgraphs img { max-width: 640px; width: 100%; border-radius: 6px; }
+  details.spares { margin-top: 0.5rem; }
+  details.spares h4 { margin: 0.8rem 0 0.2rem; font-size: 0.85rem; }
+  .spnote { font-size: 0.8rem; margin: 0.3rem 0; max-width: 90ch; }
 </style>
 </head>
 <body>
@@ -68,6 +71,18 @@ network.{% endif %}</p>
     {% endfor %}
   </table>
   </div>
+  {% endif %}
+  {% if d.spares %}
+  {# worked out at generation (#295), so they read with the network down #}
+  <details class="spares">
+    <summary>Spare ports for {{ d.spares | length }} cabled port{{ 's' if d.spares | length != 1 }}: free ports that carry the same VLANs, best first; patchbay only suggests</summary>
+    {% for r in d.spares %}
+    <div class="scroll">
+    <h4 class="mono">{{ r.port }}</h4>
+    {{ ui.spare_list(r, snapshot=true) }}
+    </div>
+    {% endfor %}
+  </details>
   {% endif %}
   {% if d.tunnels %}
   <div class="scroll" style="margin-top: 0.5rem">
