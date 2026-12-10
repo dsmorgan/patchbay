@@ -142,14 +142,22 @@ def alias_target(conn: sqlite3.Connection, name: str) -> str | None:
 
 
 # a config backup older than this reads as old (#297): a port changed
-# since then still shows its old VLANs
-BACKUP_OLD_S = 86400
+# since then still shows its old VLANs. A day and a half, so a daily
+# backup schedule doesn't flicker in and out of it.
+BACKUP_OLD_S = 36 * 3600
+# sources whose VLANs come from a config backup: without a time, theirs
+# is unknown, and reads as old
+BACKED_UP_SOURCES = ("oxidized",)
+# a backup whose time patchbay doesn't know
+UNKNOWN_BACKUP = {"at": None, "when": None, "age_min": None, "old": True,
+                  "unknown": True}
 
 
 def config_backups(conn: sqlite3.Connection, dev_name: str) -> dict[str, dict]:
-    """When each source last backed up the config that the device's VLAN
-    rows came from: source -> {"at" (epoch), "when" (UTC text), "age_min",
-    "old"}. A source that can't say has no entry."""
+    """When each source backed up the config that the device's VLAN rows
+    came from: source -> {"at" (epoch), "when" (UTC text), "age_min",
+    "old", "unknown"}. A device is as old as its oldest node's backup, and
+    a node without a time makes it unknown (`UNKNOWN_BACKUP`)."""
     import time
 
     from . import db
@@ -159,20 +167,30 @@ def config_backups(conn: sqlite3.Connection, dev_name: str) -> dict[str, dict]:
                         "AND name = 'config_backups'").fetchone():
         return {}
     now = db.now()
-    return {r["source"]: {"at": r["backed_up_at"],
-                          "when": time.strftime("%Y-%m-%d %H:%M UTC",
-                                                time.gmtime(r["backed_up_at"])),
-                          "age_min": max(0.0, (now - r["backed_up_at"]) / 60),
-                          "old": now - r["backed_up_at"] > BACKUP_OLD_S}
-            for r in conn.execute(
-                "SELECT source, backed_up_at FROM config_backups WHERE device = ?",
-                (dev_name,))}
+    out = {}
+    for r in conn.execute(
+            "SELECT source, MIN(backed_up_at) AS at, "
+            "SUM(backed_up_at IS NULL) AS unknown FROM config_backups "
+            "WHERE device = ? GROUP BY source", (dev_name,)):
+        if r["unknown"] or r["at"] is None:
+            out[r["source"]] = UNKNOWN_BACKUP
+            continue
+        out[r["source"]] = {"at": r["at"],
+                            "when": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(r["at"])),
+                            "age_min": max(0.0, (now - r["at"]) / 60),
+                            "old": now - r["at"] > BACKUP_OLD_S, "unknown": False}
+    return out
 
 
 def oldest_backup(views) -> dict | None:
-    """The oldest config backup behind any of these VLAN views, or None."""
+    """The oldest config backup behind any of these VLAN views, an unknown
+    one first, or None."""
     return min((v["backup"] for v in views if v and v.get("backup")),
-               key=lambda b: b["at"], default=None)
+               key=lambda b: float("-inf") if b["unknown"] else b["at"], default=None)
+
+
+def _backup(backups: dict, source: str) -> dict | None:
+    return backups.get(source) or (UNKNOWN_BACKUP if source in BACKED_UP_SOURCES else None)
 
 
 def port_vlan_views(conn: sqlite3.Connection, dev_name: str,
@@ -184,8 +202,9 @@ def port_vlan_views(conn: sqlite3.Connection, dev_name: str,
 
     Each VLAN view holds `mode` (access, trunk, or routed), the page's `text`, `why`
     it is known, and the `untagged` and `tagged` VLAN ids behind the text.
-    `backup` is its source's `config_backups` entry, or None: only the
-    source the VLANs came from can say how old they are (#297)."""
+    `backup` is its source's `config_backups` entry, `UNKNOWN_BACKUP` for
+    a backed-up source without one, or None: only the source the VLANs
+    came from can say how old they are (#297)."""
     WHERE = {
         "oxidized": "from the device's backed-up running-config",
         "vsphere": "from the hypervisor port group carrying this NIC — "
@@ -204,7 +223,7 @@ def port_vlan_views(conn: sqlite3.Connection, dev_name: str,
         t = ",".join(map(str, sorted(e["t"])))
         where = WHERE.get(e["src"], f"reported by {e['src']}")
         ids = {"untagged": sorted(e["u"]), "tagged": sorted(e["t"]),
-               "backup": backups.get(e["src"])}
+               "backup": _backup(backups, e["src"])}
         if e["t"]:
             port_vlans[iface] = {"mode": "trunk", "why": where,
                                  "text": (f"{u}u {t}" if u else t), **ids}
@@ -218,7 +237,7 @@ def port_vlan_views(conn: sqlite3.Connection, dev_name: str,
                                  "text": "" if routed else "no VLANs",
                                  "why": f"{where}: {r['detail']}",
                                  "untagged": [], "tagged": [],
-                                 "backup": backups.get(r["source"])}
+                                 "backup": _backup(backups, r["source"])}
     port_roles: dict[str, str] = {
         r["interface"]: (r["role"], r["detail"]) for r in conn.execute(
             "SELECT interface, role, detail FROM port_roles "

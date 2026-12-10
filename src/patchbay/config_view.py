@@ -115,9 +115,12 @@ def ox_ts(date: str | None) -> float | None:
     except ValueError:
         pass
     try:
-        return datetime.fromisoformat(date).timestamp()
+        parsed = datetime.fromisoformat(date)
     except ValueError:
         return None
+    # a time without an offset is UTC, as Oxidized's others are, never
+    # this host's local time: the collector stores it (#297)
+    return (parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)).timestamp()
 
 
 def _ox_author(v: dict):

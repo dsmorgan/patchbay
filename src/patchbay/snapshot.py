@@ -247,19 +247,21 @@ def _data_uri(body: bytes | str, ctype: str) -> str:
 # a run of at least this many ports that differ only by name and MAC reads
 # as one row (#296): the port that differs is what an outage needs to find
 COLLAPSE_RUN = 3
-_NUMBERED = re.compile(r"(.*?)(\d+)")
+# a port name's last number, at most nine digits so int() stays cheap and
+# can't refuse a device-reported name; longer digits stay in the stem
+_NUMBERED = re.compile(r"(.*?)(\d{1,9})")
 
 
 def port_rows(ports: list[dict], views: dict, roles: dict, caps: dict,
               busy: set[str]) -> list[dict]:
     """One device's port table in the snapshot, in natural port order:
     rows of {label, p, vp, pr, cap} for `_ui.port_cells`. A run of
-    COLLAPSE_RUN or more consecutive ports (same name stem, numbers one
-    apart) that agree on status, speed, and VLANs, with no description,
-    role, cable, or endpoint (`busy` holds the port names with either),
-    becomes one row labeled `first–last (n)`. Each port has its own MAC, so
-    a run shows one only when they share it. The live pages keep a row
-    per port."""
+    COLLAPSE_RUN or more consecutive idle ports (not up; same name stem,
+    numbers one apart) that agree on status, speed, and VLANs, with no
+    description or role, and not in `busy` (a cable, a remembered cable,
+    an endpoint, or an open alert is on it), becomes one row labeled
+    `first–last (n)`. Each port has its own MAC, so a run shows one only
+    when they share it. The live pages keep a row per port."""
     def row(p: dict) -> dict:
         return {"label": p["name"], "p": p,
                 "vp": device_view.for_port(views, p["name"]),
@@ -270,7 +272,7 @@ def port_rows(ports: list[dict], views: dict, roles: dict, caps: dict,
         """What a run must share, or None for a port that can't join one."""
         p, vp = r["p"], r["vp"]
         m = _NUMBERED.fullmatch(p["name"])
-        if (not m or p["description"] or r["pr"]
+        if (not m or p["oper_status"] == "up" or p["description"] or r["pr"]
                 or {p["name"], p["name"].removeprefix("ethernet")} & busy):
             return None
         return (m.group(1), p["oper_status"], p["admin_status"], p["speed_bps"],
@@ -353,6 +355,17 @@ def generate(settings: Settings) -> str:
         # builder (#294, #297)
         vlan_views = {dev: device_view.port_vlan_views(conn, dev, ports)
                       for dev, ports in ports_by_dev.items()}
+        cables_known = [dict(r) for r in conn.execute(
+            "SELECT a_device, a_interface, b_device, b_interface FROM known_cables "
+            "WHERE retired_at IS NULL")]
+        # what open alerts are about: only `about`, never a transport (above)
+        alert_ports = []
+        for (about,) in conn.execute(
+                "SELECT about FROM alerts WHERE state != 'cleared' AND about IS NOT NULL"):
+            with contextlib.suppress(ValueError, TypeError, AttributeError):
+                alert_ports += [tuple(p) for p in json.loads(about).get("ports") or ()
+                                if isinstance(p, list) and len(p) == 2
+                                and all(isinstance(x, str) for x in p)]
         vlans = [dict(r) for r in conn.execute(
             "SELECT v.vid, v.name, COUNT(dv.device) AS devices FROM vlans v "
             "LEFT JOIN device_vlans dv ON dv.vid = v.vid "
@@ -438,15 +451,16 @@ def generate(settings: Settings) -> str:
         except (httpx.HTTPError, OSError, TypeError, AttributeError, ValueError) as e:
             configs_error = config_view.ox_problem(e)
 
-    # ports a run can't swallow: a cable or an endpoint is on them (#296)
+    # ports a run can't swallow (#296): a cable, one the link-down rule
+    # still remembers past the links' TTL, an endpoint, or an open alert
     busy: dict[str, set[str]] = {}
-    for l in links:
+    for l in links + cables_known:
         for dev, iface in ((l["a_device"], l["a_interface"]),
                            (l["b_device"], l["b_interface"])):
             busy.setdefault(dev, set()).add(iface)
-    for e in endpoints:
-        if e["device"] and e["interface"]:
-            busy.setdefault(e["device"], set()).add(e["interface"])
+    for dev, iface in [(e["device"], e["interface"]) for e in endpoints] + alert_ports:
+        if dev and iface:
+            busy.setdefault(dev, set()).add(iface)
     for d in devices:
         d["ports"] = ports_by_dev.get(d["name"], [])
         views, roles = vlan_views.get(d["name"], ({}, {}))

@@ -436,15 +436,12 @@ def _rename_refs(conn: sqlite3.Connection) -> None:
         conn.execute("UPDATE OR IGNORE port_roles SET device=? WHERE device=?", (canon, alias))
         conn.execute("DELETE FROM port_roles WHERE device=?", (alias,))
         # the backup time of the config those rows came from goes with them;
-        # two configs of one device read as old as the older one
-        conn.execute("UPDATE config_backups SET backed_up_at = MIN(backed_up_at, ("
-                     "SELECT a.backed_up_at FROM config_backups a WHERE a.device = ? "
-                     "AND a.source = config_backups.source)) WHERE device = ? AND EXISTS ("
+        # a node's row under the alias is the one its collector just wrote
+        conn.execute("DELETE FROM config_backups WHERE device = ? AND EXISTS ("
                      "SELECT 1 FROM config_backups a WHERE a.device = ? "
-                     "AND a.source = config_backups.source)", (alias, canon, alias))
-        conn.execute("UPDATE OR IGNORE config_backups SET device=? WHERE device=?",
+                     "AND a.source = config_backups.source AND a.node = config_backups.node)",
                      (canon, alias))
-        conn.execute("DELETE FROM config_backups WHERE device=?", (alias,))
+        conn.execute("UPDATE config_backups SET device=? WHERE device=?", (canon, alias))
         conn.execute("UPDATE config_revisions SET device=? WHERE device=?", (canon, alias))
         conn.execute("UPDATE OR IGNORE tunnels SET device=? WHERE device=?", (canon, alias))
         conn.execute("DELETE FROM tunnels WHERE device=?", (alias,))

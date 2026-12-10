@@ -367,9 +367,13 @@ class OxidizedCollector:
         retire_source_names(conn, NAME, renames)
         resolve = stored_name_resolver(conn)
         found = []
-        # dev -> when each of its parsed configs was backed up (#297): the
-        # last successful run, which the config fetched is the result of
-        backed_up: dict[str, list[float | None]] = {}
+        # when each parsed node's config was backed up (#297): the end of
+        # Oxidized's last successful run, which the config fetched is the
+        # result of. Keyed by node, as a device's VLANs are as old as the
+        # oldest of its nodes' configs.
+        backed_up: dict[str, tuple[str, float | None]] = {}   # node -> (dev, time)
+        unread_nodes: dict[str, str] = {}                     # node -> dev
+        listed_nodes: set[str] = set()
         listed: set[str] = set()    # every node's name, and its device's
         unread: set[str] = set()    # the same, of the nodes without news
         for node in nodes:
@@ -383,8 +387,10 @@ class OxidizedCollector:
             if parser is None:
                 continue
             full = node.get("full_name") or node.get("name")
+            listed_nodes.add(full)
             if status != "success" or full not in configs:
                 unread |= {dev, resolve(dev)}
+                unread_nodes[full] = dev
                 continue
             # config text parsed, then dropped
             names, rows, roles = parser(configs[full])
@@ -394,6 +400,7 @@ class OxidizedCollector:
                 # backup) — keep the last good membership, don't wipe it.
                 # A switch whose ports are all routed can have no VLAN.
                 unread |= {dev, resolve(dev)}
+                unread_nodes[full] = dev
                 continue
             if model == "ironware" and 1 in names:
                 # FastIron: ports untagged in no VLAN sit in the default VLAN
@@ -407,7 +414,7 @@ class OxidizedCollector:
                          and not any(r0 == p and v0 == 1 for r0, v0, _ in rows)]
             found.append((dev, names, rows, roles))
             raw = ox_node_time(node)
-            backed_up.setdefault(dev, []).append(ox_ts(str(raw)) if raw else None)
+            backed_up[full] = (dev, ox_ts(str(raw)) if raw else None)
         # what the last poll left is under the name that normalize moved it
         # to, if `dev` is an alias (#284). Every delete comes before the first
         # write: two nodes can be one device. If one of them has no news, its
@@ -449,6 +456,12 @@ class OxidizedCollector:
                          "OR source = 'config' AND vid NOT IN "
                          "(SELECT vid FROM port_vlans WHERE device = ? AND source = ?))",
                          (dev, dev, NAME))
+        # a node without news whose rows outlived the deletes above keeps
+        # them, and so its backup time; one whose rows all went has none
+        kept = {n for n, dev in unread_nodes.items() if conn.execute(
+            "SELECT 1 FROM port_vlans WHERE source = ? AND device IN (?, ?) "
+            "UNION ALL SELECT 1 FROM port_roles WHERE source = ? AND device IN (?, ?) "
+            "LIMIT 1", (NAME, dev, resolve(dev), NAME, dev, resolve(dev))).fetchone()}
         for dev, names, rows, roles in found:
             for iface, role, detail in roles:
                 conn.execute(
@@ -472,18 +485,26 @@ class OxidizedCollector:
             monitors = sum(role.startswith("monitor-") for _, role, _ in roles)
             parsed.append(f"{dev}: {len(rows)} port/vlan rows"
                           + (f", {monitors} monitor ports" if monitors else ""))
-        for dev, times in backed_up.items():
-            if None in times:
-                # a backup Oxidized gives no time for: no time beats a wrong one
-                conn.execute("DELETE FROM config_backups WHERE device = ? AND source = ?",
-                             (dev, NAME))
-                continue
-            # the oldest wins: rows a node without news kept are older still
-            conn.execute(
-                "INSERT INTO config_backups (device, source, backed_up_at) VALUES (?, ?, ?) "
-                "ON CONFLICT(device, source) DO UPDATE SET "
-                "backed_up_at = MIN(backed_up_at, excluded.backed_up_at)",
-                (dev, NAME, min(times)))
+        if nodes:       # an empty list isn't news
+            conn.executemany("DELETE FROM config_backups WHERE source = ? AND node = ?",
+                             [(NAME, r[0]) for r in conn.execute(
+                                 "SELECT DISTINCT node FROM config_backups WHERE source = ?",
+                                 (NAME,)).fetchall() if r[0] not in listed_nodes])
+        for node, (dev, at) in backed_up.items():
+            # a time Oxidized doesn't give is stored as unknown, never guessed
+            conn.execute("DELETE FROM config_backups WHERE source = ? AND node = ?",
+                         (NAME, node))
+            conn.execute("INSERT INTO config_backups (device, source, node, backed_up_at) "
+                         "VALUES (?, ?, ?, ?)", (dev, NAME, node, at))
+        for node, dev in unread_nodes.items():
+            if node not in kept:
+                conn.execute("DELETE FROM config_backups WHERE source = ? AND node = ?",
+                             (NAME, node))
+            elif not conn.execute("SELECT 1 FROM config_backups WHERE source = ? "
+                                  "AND node = ?", (NAME, node)).fetchone():
+                # rows from before #297: how old they are is unknown
+                conn.execute("INSERT INTO config_backups (device, source, node, "
+                             "backed_up_at) VALUES (?, ?, ?, NULL)", (dev, NAME, node))
         # prune VLANs no parsed config defines any more: this source's rows
         # only, never one something still claims (a skipped or unparseable
         # device keeps its port_vlans rows, and those claims protect its
