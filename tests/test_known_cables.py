@@ -537,13 +537,14 @@ NEW_CABLE = ("hv1", "vmnic3", "sw-b", "0/3", "vsphere-hint")
 
 
 def _uplink_poll(conn, settings, clock, *, lldp=True, lldp_if="vmnic3", old="up",
-                 hint=False, hint_at=None, host="up", nic="up", extra=None):
+                 hint=False, hint_at=None, host="up", nic="up", extra=None,
+                 seeds=None):
     """hv1 vmnic3 is cabled to sw-a 1/0/7, which LLDP reports while `lldp`
     (with `lldp_if` for the host's port) and whose oper status is `old`.
     With `hint`, ESXi's hint places vmnic3 on sw-b 0/3 (or on the switch
     port `hint` names) this poll, or at `hint_at`. `nic` is vmnic3's oper
-    status; `extra(conn)` adds rows. Returns the notifications and the
-    cables the map draws."""
+    status; `extra(conn)` adds rows, and `seeds` are aliases to seed.
+    Returns the notifications and the cables the map draws."""
     for name, iface, oper in (("sw-a", "1/0/7", old), ("sw-b", "0/3", "up")):
         did = pdb.upsert_device(conn, name=name, source="librenms", role="switch",
                                 status="up")
@@ -566,7 +567,7 @@ def _uplink_poll(conn, settings, clock, *, lldp=True, lldp_if="vmnic3", old="up"
                      (clock.t if hint_at is None else hint_at, *port))
     if extra:
         extra(conn)
-    normalize.normalize(conn)
+    normalize.normalize(conn, seed_aliases=seeds)
     items = attention.attention_items(conn, settings, now=clock.t)[0]
     notes = alerting.evaluate(conn, items, now=clock.t)
     drawn = [tuple(r) for r in conn.execute(
@@ -734,6 +735,27 @@ def test_a_hint_naming_a_switch_port_moves_no_switch_cable(conn, settings, clock
     assert notes == [("raise", "link-down:sw-a:1/0/7:sw-c:0/9")]
 
 
+def test_a_nic_moved_on_the_same_unifi_switch_keeps_its_new_row(conn, settings, clock):
+    # vmnic3 moves from sw-a 1/0/7 to sw-a 1/0/9; the controller already
+    # reports the new port under its label, and that row is the new cable
+    def port9(c):
+        did = pdb.upsert_device(c, name="sw-a", source="librenms", role="switch",
+                                status="up")
+        pdb.upsert_interface(c, device_id=did, name="1/0/9", oper_status="up",
+                             admin_status="up")
+    _uplink_poll(conn, settings, clock, extra=port9)
+    clock.t += 300
+
+    def moved(c):
+        port9(c)
+        pdb.upsert_link(c, a_device="sw-a", a_interface="Port 9", b_device="hv1",
+                        b_interface="vmnic3", source="unifi")
+    _, drawn = _uplink_poll(conn, settings, clock, old="down", hint=("sw-a", "1/0/9"),
+                            extra=moved)
+    assert ("hv1", "vmnic3", "sw-a", "Port 9", "unifi") in drawn
+    assert OLD_CABLE not in drawn
+
+
 @pytest.mark.parametrize("label", ["1/0/7", "Port 7"])
 def test_a_moved_uplinks_unifi_row_goes_with_it(conn, settings, clock, label):
     # the controller reports the same cable, under the port's name or its
@@ -748,3 +770,21 @@ def test_a_moved_uplinks_unifi_row_goes_with_it(conn, settings, clock, label):
     clock.t += 300
     assert _uplink_poll(conn, settings, clock, lldp=False, old="down", extra=unifi) \
         == ([], [NEW_CABLE])
+
+
+def test_a_moved_uplink_survives_an_alias_for_its_host(conn, settings, clock):
+    # the move is stored by name: an alias added mid-move (vCenter's hv1 is
+    # LibreNMS's hv-one) renames the host's rows, and the stored move must
+    # follow them, or the cached LLDP row comes back and raises link-down
+    def hv_one(c):
+        pdb.upsert_device(c, name="hv-one", source="librenms", role="hypervisor",
+                          status="up")
+    _uplink_poll(conn, settings, clock, extra=hv_one)
+    clock.t += 300
+    _uplink_poll(conn, settings, clock, old="down", hint=True, extra=hv_one)
+    for _ in range(2):
+        clock.t += 300
+        assert _uplink_poll(conn, settings, clock, old="down", extra=hv_one,
+                            seeds={"hv1": "hv-one"}) \
+            == ([], [("hv-one", "vmnic3", "sw-b", "0/3", "vsphere-hint")])
+    assert _open(conn) == {}
