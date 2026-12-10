@@ -437,6 +437,105 @@ restarts the container for it, so a stale poller can't cause a restart loop.
 To change how often patchbay polls, set **Time between polls** on
 **Settings**. Both services use it without a restart.
 
+## Keep monitoring through a DNS outage
+
+LibreNMS resolves each device's hostname for every ping and SNMP check,
+unless the device has an IP override (`overwrite_ip`). When your DNS server
+sits behind the part of the network that failed, every name stops
+resolving, LibreNMS marks every device down, and patchbay reports the whole
+site down. patchbay's own sources resolve names the same way.
+
+`patchbay pin-ips` pins monitoring to addresses, with phpIPAM as the source
+of truth. It needs LibreNMS and phpIPAM set up as data sources. For each
+LibreNMS device, it compares the address IPAM records for the device's
+hostname with the address LibreNMS last resolved, the device's current
+override, and what DNS answers now, and prints a plan:
+
+| Action | Meaning |
+|---|---|
+| `ok` | The override matches IPAM, or LibreNMS monitors the device by address. |
+| `set` | No override yet. IPAM's address is confirmed by DNS or by LibreNMS's last address. |
+| `drift` | The override no longer matches IPAM, and DNS confirms IPAM's new address. |
+| `conflict` | The sources disagree, or IPAM has several addresses for the name and nothing picks one. |
+| `unconfirmed` | Only IPAM has an address: DNS has no answer and LibreNMS has none. |
+| `no IPAM record` | IPAM has no address for the name. |
+
+IPAM matches a full name, such as `sw1.example.net`, to the same name or to a
+bare `sw1`, and a short name to every full name that starts with it. A full
+name never matches one in another domain. DNS lookups stop after 3 seconds
+in all, and a name that doesn't resolve has no answer, so the command works
+during the outage itself. The DNS answer is the host's resolver, so inside a
+container it includes the container's `extra_hosts`, where a name you
+pinned from IPAM agrees with IPAM by construction.
+
+Run the commands in the poller container, which has the data sources:
+
+```sh
+docker compose exec patchbay-poller patchbay pin-ips             # the plan; changes nothing
+docker compose exec patchbay-poller patchbay pin-ips --device sw1 # one device
+```
+
+### Set the overrides
+
+`--apply` sets `overwrite_ip` through the LibreNMS API for each `set` and
+`drift` row, and changes nothing else: no other field, and nothing on any
+network device. A `conflict` or `unconfirmed` row is skipped and reported,
+never guessed; fix IPAM or DNS, then run it again.
+
+patchbay polls LibreNMS with a read-only token, and `--apply` never uses it.
+Create a second token for a LibreNMS user that may edit devices (the
+**Admin** role in a default install), and pass it to the command alone in
+`PATCHBAY_LIBRENMS_WRITE_TOKEN`. patchbay reads it only from the command's
+environment: never from the env file, which the web UI and poller read, and
+never from the database. Without it, `--apply` refuses and sends nothing.
+
+```sh
+read -rs PATCHBAY_LIBRENMS_WRITE_TOKEN && export PATCHBAY_LIBRENMS_WRITE_TOKEN
+docker compose exec -e PATCHBAY_LIBRENMS_WRITE_TOKEN patchbay-poller patchbay pin-ips --apply
+unset PATCHBAY_LIBRENMS_WRITE_TOKEN
+```
+
+Only the command line runs `pin-ips`. The poller, the web UI, and the MCP
+server never do. Like the **/ops** rediscovery request, it asks LibreNMS to
+act and changes no network device.
+
+### Pin the sources' names in Compose
+
+patchbay and Oxidized resolve their sources' names too. `--extra-hosts`
+prints a Compose `extra_hosts:` block that maps the hostnames of patchbay's
+sources, and LibreNMS's devices, to their IPAM addresses. Names that
+IPAM can't settle print as comments. Pinning names this way, rather than
+writing addresses into the source settings, keeps certificate checks working
+against certificates issued for the hostname.
+
+```sh
+docker compose exec patchbay-poller patchbay pin-ips --extra-hosts
+```
+
+Paste the block under both patchbay services, and under LibreNMS's and
+Oxidized's if you run the [stack](#1-prepare-the-directory), then
+`docker compose up -d`.
+
+### Check it on a schedule
+
+`--check` prints the same plan and exits 1 on any `set`, `drift`,
+`conflict`, or `unconfirmed` row, or a device with no IPAM record and no
+override. `--compose FILE` also compares each `extra_hosts:` block in a
+compose file with IPAM: every entry must match IPAM, and every source's
+hostname must be in a block. `-` reads the file from standard input, so the
+container doesn't need it mounted. The check reads block-style lists
+(`HOST=IP` or `HOST:IP`) and maps; it reports an anchor or a one-line list
+instead of guessing. The command exits 2 when LibreNMS or phpIPAM doesn't
+answer.
+
+To hear about drift from Uptime Kuma, add a **Push** monitor with a
+**Heartbeat Interval** longer than the schedule, and push only when the
+check passes. For example, every hour from cron on the Docker host:
+
+```sh
+0 * * * * cd /srv/patchbay && docker compose exec -T patchbay-poller patchbay pin-ips --check --compose - < docker-compose.yml > /dev/null 2>&1 && curl -fsS -m 10 'https://kuma.example.com/api/push/<token>?status=up&msg=pinned' > /dev/null
+```
+
 ## Container user and upgrading
 
 The image runs as an unprivileged user, uid/gid `10001`, and never changes

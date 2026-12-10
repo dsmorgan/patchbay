@@ -126,14 +126,19 @@ map positions); the MCP tools and `/healthz` open the database read-only.
   POST, and OPNsense's `search*` endpoints are read with GET even though
   they accept POST. The one action patchbay asks of a source is
   `/ops/rediscover`, which queues a LibreNMS rediscovery: LibreNMS then
-  reads the devices again, and nothing on them changes.
+  reads the devices again, and nothing on them changes. In the same way,
+  the operator-run `patchbay pin-ips --apply` (`pin_ips.py`, #304) sets one
+  LibreNMS device setting, `overwrite_ip`, so LibreNMS monitors by address;
+  no network device changes. Only the CLI imports `pin_ips.py`, never the
+  poller, the web UI, or the MCP server, and it sends that change with its
+  own write token from the command's environment, never the read token.
   `tests/test_read_only.py` enforces the rule: each collector's requests,
   answered or refused, must be GETs to paths on its list; every call of a
   write verb, every import of a raw network or process module (`socket`,
   `subprocess`, `urllib.request`, ...) in `src/patchbay` must be on a list
   with its reason; no `getattr` may compute its name; and the vSphere
-  collector may call only read methods. Adding an endpoint means adding it
-  there, in the same change.
+  collector may call only read methods; and only `cli.py` imports
+  `pin_ips.py`. Adding an endpoint means adding it there, in the same change.
 - **Collectors are plugins** (`src/patchbay/collectors/`, registered via `register()`;
   third-party ones via the `patchbay.collectors` entry-point group —
   docs/collectors.md is the contract). They write raw observations; they never
