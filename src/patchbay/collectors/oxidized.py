@@ -52,11 +52,21 @@ def parse_ironware(text: str) -> tuple[dict[int, str], list[tuple[str, int, bool
     mirror ones: `lag-member` for a port in a LAG (`lag ... ports ethe ...`,
     or an older `trunk ethe ...`), whose VLANs are the LAG's, and
     `stacking` for a stack port, which carries the stack, not VLANs (#295).
+    A VLAN can name a LAG by its id (`tagged lag 1`, FastIron 8.0.61 and
+    later): its member ports carry the VLAN. A LAG member that no VLAN line
+    names is `vlans-hidden`, so the default-VLAN fill isn't taken as its VLANs.
+    A standalone switch lists default `stack-port` lines that are data ports
+    until stacking is on: they're stack ports only with `stack enable` or a
+    second `stack unit`, and never one that a VLAN line names.
     """
     names: dict[int, str] = {}
     rows: list[tuple[str, int, bool]] = []
     roles: list[tuple[str, str, str]] = []
     dual: dict[str, int] = {}
+    stack: list[str] = []
+    lag_ids: dict[int, str] = {}                # LAG id -> name
+    lag_ports: dict[str, list[str]] = {}        # LAG name -> member ports
+    lag_rows: list[tuple[int, int, bool]] = []  # (LAG id, VLAN, tagged)
     vid = None
     iface = None
     lag = None
@@ -74,22 +84,25 @@ def parse_ironware(text: str) -> tuple[dict[int, str], list[tuple[str, int, bool
             continue
         m = re.match(r"^\s*stack-(?:port|trunk)\s+(.+)$", line)
         if m:
-            roles += [(f"ethernet{p}", "stacking", "a stack port")
+            stack += [f"ethernet{p}"
                       for p in _ironware_ports(m.group(1), r"(?:ethe(?:rnet)?\s+)?")]
             continue
         if not line.startswith(" "):
             vid = None
             m = re.match(r"^interface ethe(?:rnet)?\s+(\S+)", line)
             iface = f"ethernet{m.group(1)}" if m else None
-            m = re.match(r'^lag\s+"?([^"\s]+)"?', line)
+            m = re.match(r'^lag\s+"?([^"\s]+)"?(?:.*\bid\s+(\d+))?', line)
             lag = m.group(1) if m else None
+            if m and m.group(2):
+                lag_ids[int(m.group(2))] = lag
             if m := re.match(r"^trunk\s+(?:switch\s+|server\s+)?(ethe.+)$", line):
                 roles += [(f"ethernet{p}", "lag-member", "member of a trunk group")
                           for p in _ironware_ports(m.group(1))]
             continue
         if lag and (m := re.match(r"^\s+ports\s+(.+)$", line)):
-            roles += [(f"ethernet{p}", "lag-member", f"member of lag {lag}")
-                      for p in _ironware_ports(m.group(1))]
+            members = [f"ethernet{p}" for p in _ironware_ports(m.group(1))]
+            lag_ports.setdefault(lag, []).extend(members)
+            roles += [(p, "lag-member", f"member of lag {lag}") for p in members]
             continue
         m = re.match(r"^ dual-mode\s+(\d+)\s*$", line)
         if m and iface:
@@ -103,11 +116,27 @@ def parse_ironware(text: str) -> tuple[dict[int, str], list[tuple[str, int, bool
             continue
         m = re.match(r"^ (tagged|untagged) (.+)$", line)
         if m and vid is not None:
-            rows += [(f"ethernet{p}", vid, m.group(1) == "tagged")
-                     for p in _ironware_ports(m.group(2))]
+            tagged = m.group(1) == "tagged"
+            rows += [(f"ethernet{p}", vid, tagged) for p in _ironware_ports(m.group(2))]
+            for lm in re.finditer(r"\blag\s+(\d+)(?:\s+to\s+(\d+))?", m.group(2)):
+                first = int(lm.group(1))
+                lag_rows += [(n, vid, tagged)
+                             for n in range(first, int(lm.group(2) or first) + 1)]
+    # a VLAN that names a LAG by id is on the LAG's member ports
+    rows += [(p, v, t) for n, v, t in lag_rows for p in lag_ports.get(lag_ids.get(n, ""), [])]
     # dual-mode: the port's native VLAN, untagged, among the ones it tags
     rows = [(i, v, t and dual.get(i) != v) for i, v, t in rows]
     rows += [(i, v, False) for i, v in dual.items() if (i, v, False) not in rows]
+    rows = list(dict.fromkeys(rows))
+    named = {i for i, _, _ in rows}
+    # stack ports only when stacking is on; a port a VLAN names is a data port
+    if (re.search(r"^\s*stack enable\s*$", text, re.M)
+            or len(set(re.findall(r"^stack unit (\d+)", text, re.M))) > 1):
+        roles += [(p, "stacking", "a stack port") for p in stack if p not in named]
+    # the default-VLAN fill would give a LAG member VLAN 1 alone, which may
+    # not be what its LAG carries
+    roles += [(i, "vlans-hidden", "a LAG member that no VLAN line names")
+              for i, r, _ in roles if r == "lag-member" and i not in named]
     return names, rows, list(dict.fromkeys(roles))
 
 
@@ -196,6 +225,7 @@ class _NetgearPort:
         self.plain = True       # False: not certain to be in VLAN 1 by default
         self.hidden = False     # True: can be in VLANs that the config doesn't show
         self.hidden_why = ""
+        self.learns = ""        # "GVRP" or "MVRP": on if the switch has it on
         self.routing = False
         self.lag: str | None = None
 
@@ -206,11 +236,13 @@ class _NetgearPort:
             self.mode = m.group(1)
         elif s == "routing":
             self.routing, self.plain = True, False
-        elif s in ("mvrp", "set gvrp interfacemode") or s.startswith("switchport mode "):
-            # it learns VLANs from its neighbor, or is in a mode not read here
+        elif s in ("mvrp", "set gvrp interfacemode"):
+            # it learns VLANs from its neighbor, if the protocol is on globally
+            self.learns = "MVRP" if s == "mvrp" else "GVRP"
+        elif s.startswith("switchport mode "):
+            # in a mode not read here
             self.hidden, self.plain = True, False
-            self.hidden_why = ("MVRP" if s == "mvrp" else "GVRP" if "gvrp" in s
-                               else f"in a mode patchbay doesn't read ({s})")
+            self.hidden_why = f"in a mode patchbay doesn't read ({s})"
         elif m := re.fullmatch(r"switchport private-vlan host-association (\d+) (\d+)", s):
             self.private["host"] = {int(m.group(1)), int(m.group(2))}
         elif m := re.fullmatch(r"switchport private-vlan mapping (\d+)(?: (add|remove))?(?: (.+))?", s):
@@ -326,23 +358,27 @@ def parse_netgear(text: str) -> tuple[dict[int, str], list[tuple[str, int, bool]
 
     ports: dict[str, _NetgearPort] = {}     # and LAGs, as "lag 1"
     block: list[_NetgearPort] = []
-    gvrp = False
+    every = ""          # a protocol set outside a block is for every port
+    on: set[str] = set()    # GVRP and MVRP do nothing until they're on globally
     for line in text.splitlines():
         s = line.strip()
         # M4300 blocks aren't indented; they close with `exit`
         if s == "exit" or s.startswith("interface "):
             block = [ports.setdefault(p, _NetgearPort()) for p in _netgear_ports(s)]
         elif not block and s == "set gvrp interfacemode":
-            gvrp = True         # outside a block, it's for every port
+            every = "GVRP"
+        elif not block and s in ("set gvrp adminmode", "mvrp"):
+            on.add("GVRP" if "gvrp" in s else "MVRP")
         for port in block:
             port.read(s)
 
     stacking = set(re.findall(r"^\s*stack-port (\S+) stack\s*$", text, re.M))
     auto_trunk = _netgear_auto_trunk(text)
     for name, port in ports.items():
-        if gvrp and not port.hidden:
-            port.hidden_why = "GVRP"
-        port.hidden = port.hidden or gvrp or name in stacking
+        learns = port.learns or every
+        if learns in on and not port.hidden:
+            port.hidden, port.hidden_why = True, learns
+        port.hidden = port.hidden or name in stacking
         port.plain = port.plain and not port.hidden and not auto_trunk
     ip_routing = bool(re.search(r"^\s*ip routing\s*$", text, re.M))
     rows: list[tuple[str, int, bool]] = []
