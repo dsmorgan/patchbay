@@ -787,12 +787,31 @@ class SpareCandidate(BaseModel):
         description="fast_enough: speed_bps is at least the target's. unknown: "
                     "either speed is unknown. slower: listed, but the link "
                     "would run slower")
+    may_be_in_use: bool = Field(
+        description="It has a description, or ran within the last 7 days: "
+                    "check that it's free. Ranked after spares without either")
+    same_module_as_target: bool = Field(
+        description="On the target's own switch and module while the target "
+                    "is down, so it likely failed with it. Ranked last")
+    vlan_reach_known: bool = Field(
+        description="False when no cable from its switch to another switch "
+                    "is known, so patchbay can't tell whether the target's "
+                    "VLANs reach that switch")
     oper_status: str | None
     admin_status: str | None
     description: str | None
-    why: list[str] = Field(description="The match, the speed, and any doubt "
-                           "about the VLANs (an old backup), as the Device page "
-                           "words them")
+    why: list[str] = Field(description="The match, the speed, and any doubt: "
+                           "an old backup, a description, a recent link, the "
+                           "same module, unknown VLAN reach. As the Device "
+                           "page words them")
+
+
+class ExcludedSpares(BaseModel):
+    device: str
+    count: int = Field(description="Ports on it whose own VLANs match, left out")
+    missing_vlans: list[int] = Field(description="Target VLANs that none of "
+                                     "the switch's uplinks to other switches carry")
+    reason: str
 
 
 class SparePorts(BaseModel):
@@ -818,18 +837,27 @@ class SparePorts(BaseModel):
         description="current: the target is up at that speed. last: it last "
                     "ran at it. reported: a down port still reports it. "
                     "rated: its interface name rates it so")
+    target_notes: list[str] = Field(
+        description="Caveats about the target: its VLANs come from an old "
+                    "backup, it is mirrored, or it is a LAG member")
     reason: str | None = Field(
         description="Why there's no list: an unknown device or port, no cable "
-                    "to a switch, or a target whose VLANs aren't known, that is "
-                    "routed, or that is a mirror destination. Null when the "
-                    "list was worked out, even an empty one")
+                    "to a switch, or a target whose VLANs aren't known (including "
+                    "a port that can learn VLANs its config doesn't show), that "
+                    "is routed, or that is a mirror destination or stack port. "
+                    "Null when the list was worked out, even an empty one")
+    excluded: list[ExcludedSpares] = Field(
+        description="Switches whose matching ports were left out because a "
+                    "target VLAN doesn't reach them")
     candidate_count: int = Field(description="Every spare that matches, "
                                  "before the limit")
     candidates: list[SpareCandidate] = Field(
-        description=f"Best first, at most {SPARE_LIMIT}: fast enough, then "
-                    "unknown speed, then slower; within each, exact before "
-                    "superset before trunk, fewer extra VLANs first, and "
-                    "VLANs from a recent backup before an old one")
+        description=f"Best first, at most {SPARE_LIMIT}: ordinary spares, then "
+                    "ones that may be in use, then the target's module mates; "
+                    "within each, fast enough, then unknown speed, then "
+                    "slower; then exact before superset before trunk, fewer "
+                    "extra VLANs first, and VLANs from a recent backup before "
+                    "an old one")
     truncated: bool
 
 
@@ -838,10 +866,13 @@ def spare_ports(device: str, port: str) -> SparePorts:
     carry the same VLANs: for when a switch port or module fails and the
     cable has to move. A spare is a physical switch port, oper down and
     admin up, with no cable, remembered cable, endpoint, or open alert on
-    it, not a mirror port, on a switch that is up, whose VLANs a switch
-    reported. It covers an access port with the same VLAN, as an access
-    port or untagged on a trunk, and a trunk with the same untagged VLAN
-    and every tagged VLAN (exact) or more (superset).
+    it, not a mirror port, LAG member, or stack port, on a switch that is
+    up, whose VLANs a switch reported, after any VLAN filter you set. It
+    covers an access port with the same VLAN, as an access port or
+    untagged on a trunk, and a trunk with the same untagged VLAN and every
+    tagged VLAN (exact) or more (superset). A spare on another switch
+    needs the target's VLANs on that switch's uplinks; one that lacks one
+    is left out and counted in `excluded`.
 
     `device` is a device name or an alias, as `device` takes it. `port`
     can be a hypervisor NIC (vmnic0) or another port that isn't a
@@ -851,7 +882,7 @@ def spare_ports(device: str, port: str) -> SparePorts:
 
     settings = load_settings()
     with _read_only(settings) as conn:
-        r = spare_mod.spare_ports(conn, device, port)
+        r = spare_mod.spare_ports(conn, device, port, settings)
     cands = r["candidates"]
     target = r["target"] or (None, None)
     return SparePorts(
@@ -860,11 +891,17 @@ def spare_ports(device: str, port: str) -> SparePorts:
         target_device=target[0], target_port=target[1], via_cable=bool(r["via"]),
         target_vlans=_port_vlans(r["vlans"]),
         target_speed_bps=r["speed_bps"], target_speed_from=r["speed_from"],
+        target_notes=[n["text"] for n in r["notes"]],
         reason=r["reason"], candidate_count=len(cands),
+        excluded=[ExcludedSpares(device=e["device"], count=e["count"],
+                                 missing_vlans=e["missing"], reason=e["reason"])
+                  for e in r["excluded"]],
         candidates=[SpareCandidate(
             device=c["device"], port=c["port"], same_device=c["same_device"],
             match=c["match"], adds_tagged=c["adds"], vlans=_port_vlans(c["vp"]),
             speed_bps=c["speed_bps"], speed_fit=c["speed_fit"],
+            may_be_in_use=c["tier"] == 1, same_module_as_target=c["tier"] == 2,
+            vlan_reach_known=c["reach_known"],
             oper_status=c["p"]["oper_status"], admin_status=c["p"]["admin_status"],
             description=c["p"]["description"], why=[n["text"] for n in c["notes"]])
             for c in cands[:SPARE_LIMIT]],

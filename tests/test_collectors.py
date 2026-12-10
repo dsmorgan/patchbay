@@ -10,7 +10,7 @@ import pytest
 
 from patchbay import db as pdb
 from patchbay.collectors.librenms import WRAPPED_SPEED, _descr, _speed
-from patchbay.collectors.oxidized import parse_ironware, parse_netgear
+from patchbay.collectors.oxidized import VLAN_ROLES, parse_ironware, parse_netgear
 
 
 # --- librenms helpers --------------------------------------------------------
@@ -116,6 +116,68 @@ def test_parse_ironware():
     assert ("ethernet1/1/9", "monitor-dst", "mirror destination") in roles
     assert [r for r in roles if r[1] == "monitor-src"] == [
         ("ethernet1/1/5", "monitor-src", "mirrored to ethernet1/1/9 (both)")]
+
+
+def test_parse_ironware_dual_mode_lag_and_stack_ports():
+    """#295: dual-mode's VLAN is the port's native one; LAG members and
+    stack ports are marked."""
+    names, rows, roles = parse_ironware("""\
+stack unit 1
+  module 1 icx7250-48p-poe-port-management-module
+  module 2 icx7250-sfp-plus-8port-80g-module
+  stack-trunk 1/2/1 to 1/2/2
+  stack-port 1/2/1
+!
+vlan 1 name DEFAULT-VLAN by port
+!
+vlan 24 name srv by port
+ tagged ethe 1/1/1 ethe 1/1/3 to 1/1/4
+!
+vlan 30 name iot by port
+ tagged ethe 1/1/1
+!
+lag "hv1" dynamic id 1
+ ports ethe 1/1/3 to 1/1/4
+ primary-port 1/1/3
+ deploy
+!
+trunk ethe 1/1/7 to 1/1/8
+!
+interface ethernet 1/1/1
+ dual-mode 24
+!
+interface ethernet 1/1/2
+ dual-mode 40
+!
+""")
+    assert sorted(r for r in rows if r[0] in ("ethernet1/1/1", "ethernet1/1/2")) == [
+        ("ethernet1/1/1", 24, False), ("ethernet1/1/1", 30, True),
+        ("ethernet1/1/2", 40, False)]
+    assert sorted(roles) == [
+        ("ethernet1/1/3", "lag-member", "member of lag hv1"),
+        ("ethernet1/1/4", "lag-member", "member of lag hv1"),
+        ("ethernet1/1/7", "lag-member", "member of a trunk group"),
+        ("ethernet1/1/8", "lag-member", "member of a trunk group"),
+        ("ethernet1/2/1", "stacking", "a stack port"),
+        ("ethernet1/2/2", "stacking", "a stack port")]
+
+
+@pytest.mark.parametrize("head, block, role", [
+    ("", "addport lag 1", ("lag-member", "member of lag 1")),
+    ("set gvrp interfacemode", "", ("vlans-hidden", "GVRP")),
+    ("", "mvrp", ("vlans-hidden", "MVRP")),
+    ("switchport mode auto", "", ("vlans-hidden", "Auto-Trunk")),
+    # Auto-Trunk leaves a port with its own VLAN settings alone
+    ("switchport mode auto", "vlan pvid 24\nvlan participation include 24", None),
+    ("stack\nstack-port 1/0/5 stack\nexit", "", ("stacking", "a stack port")),
+])
+def test_parse_netgear_marks_ports_whose_vlans_say_too_little(head, block, role):
+    """#295: a LAG member has the LAG's VLANs, and a port can learn VLANs
+    the config doesn't show; neither is a spare."""
+    _, _, roles = parse_netgear(f"{head}\nvlan database\nvlan 24\nexit\n"
+                                f"interface lag 1\nswitchport mode trunk\nexit\n"
+                                f"interface 1/0/5\n{block}\nexit\n")
+    assert [r for r in roles if r[1] not in VLAN_ROLES] == ([("1/0/5", *role)] if role else [])
 
 
 NETGEAR = """\
@@ -400,7 +462,8 @@ def test_parse_netgear_ports_that_carry_no_vlan(head, lines, roles, rows):
     it has none."""
     _, got, got_roles = parse_netgear("\n".join(
         ["vlan database", "vlan 13,24", "exit", head, "interface 1/0/5", *lines, "exit"]))
-    assert (got_roles, sorted((v, t) for _, v, t in got)) == (roles, rows)
+    assert ([r for r in got_roles if r[1] in VLAN_ROLES],
+            sorted((v, t) for _, v, t in got)) == (roles, rows)
 
 
 def test_parse_netgear_an_empty_trunk_without_a_vlan_database():
@@ -429,8 +492,13 @@ def test_parse_netgear_a_lag_member_carries_no_vlan_if_its_lag_doesnt(
     _, rows, roles = parse_netgear(
         f"vlan database\nvlan 24\nexit\n{head}\n"
         + "".join(blocks if first == "lag" else blocks[::-1]))
-    assert roles == ([("1/0/5", *role)] if role else [])     # none for the LAG itself
+    # none for the LAG itself
+    assert [r for r in roles if r[1] in VLAN_ROLES] == ([("1/0/5", *role)] if role else [])
     assert rows == []
+    # #295: the member is marked, so it is never offered as a spare alone
+    lag = header if header == addport else "lag 1"
+    assert ("1/0/5", "lag-member", f"member of {lag}") in roles
+    assert (("1/0/5", "vlans-hidden", "GVRP") in roles) == (role is None)
 
 
 def test_parse_netgear_settings_stay_with_their_port():
@@ -3436,6 +3504,23 @@ def _ox_netgear(*ports, extra=""):
 def _port_vlans(conn):
     return sorted(tuple(r) for r in conn.execute(
         "SELECT device, interface, vid FROM port_vlans"))
+
+
+def test_oxidized_stores_the_roles_that_keep_a_port_from_being_a_spare(
+        conn, clean_env, monkeypatch):
+    """#295: LAG members and ports with hidden VLANs are stored as roles,
+    and a config with only such roles still reads as unparsed."""
+    text = ("vlan database\nvlan 24\nexit\ninterface lag 1\nswitchport mode trunk\n"
+            "exit\ninterface 1/0/7\naddport lag 1\nexit\ninterface 1/0/8\nmvrp\nexit\n")
+    _ox_poll(conn, clean_env, monkeypatch, ("sw1", "netgear", text))
+    assert sorted(tuple(r) for r in conn.execute(
+        "SELECT interface, role, detail FROM port_roles WHERE device = 'sw1'")) == [
+        ("1/0/7", "lag-member", "member of lag 1"), ("1/0/8", "vlans-hidden", "MVRP")]
+    # nothing but roles that say nothing of VLANs: a dialect not read, so
+    # the last good rows stay
+    _ox_poll(conn, clean_env, monkeypatch, ("sw1", "netgear", "interface 1/0/9\nmvrp\nexit\n"))
+    assert ("1/0/7", 24) in {(r[0], r[1]) for r in conn.execute(
+        "SELECT interface, vid FROM port_vlans WHERE device = 'sw1'")}
 
 
 @pytest.mark.parametrize("name, aliases", [

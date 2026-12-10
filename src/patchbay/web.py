@@ -3183,7 +3183,8 @@ def device(request: Request, name: str):
     conn = _conn()
     try:
         db.init(conn)  # a fresh DB must 404 cleanly, not "no such table"
-        page = device_view.device_page(conn, name, load_settings().capacities,
+        settings = load_settings()
+        page = device_view.device_page(conn, name, settings.capacities,
                                        show_all=request.query_params.get("all") == "1")
         if page is None:
             canonical = device_view.alias_target(conn, name)
@@ -3197,7 +3198,7 @@ def device(request: Request, name: str):
         links = shortcuts.for_page(conn, environment())
         return templates.TemplateResponse(request, "device.html", {
             **page, "shortcuts": links and links.device(page), "tunnel_labels": TUNNEL_TYPE_LABEL, "now": db.now(),
-            "spares": spare_ports.for_device(conn, page),
+            "spares": spare_ports.for_device(conn, page, settings),
         })
     finally:
         conn.close()

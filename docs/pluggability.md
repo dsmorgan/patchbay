@@ -80,7 +80,7 @@ same object:
 | `fdb` | raw MAC→port learning table, keyed with the VLAN each MAC was learned in (0 when the platform doesn't say) | NMS |
 | `subnets`, `vlans`, `device_vlans`, `port_vlans` | L3/L2 definitions and per-device / per-port VLAN membership (tagged/untagged), each row tagged with its evidence source | IPAM, NMS, config parser, normalizer |
 | `config_backups` | when the config behind a device's `port_vlans` and `port_roles` rows was backed up, per source and node (null: rows kept without a known time); the device reads as old as its oldest node | config parser |
-| `port_roles` | ports whose job changes how their evidence reads — `monitor-dst` / `monitor-src` (mirror ports), and `routed` / `no-vlan` (ports that carry no VLAN: a routed port, or a trunk that allows none) | config parser |
+| `port_roles` | ports whose job changes how their evidence reads — `monitor-dst` / `monitor-src` (mirror ports), `routed` / `no-vlan` (ports that carry no VLAN: a routed port, or a trunk that allows none), and `lag-member` / `stacking` / `vlans-hidden` (ports never offered as spares) | config parser |
 | `vnic_vlans` | virtual NIC MAC → its port group VLAN, which the guest OS cannot see | hypervisor |
 | `ipam_addresses` | the IPAM address book verbatim (for drift comparison) | IPAM |
 | `gateways` | WAN/gateway state | firewall |
@@ -168,7 +168,11 @@ The third element is `port_roles` — ports whose job changes how their evidence
 reads: mirror sources and destinations (`monitor-src`, `monitor-dst`), and ports
 that carry no VLAN (`routed`, or `no-vlan` for a trunk that allows none). The map
 lets every VLAN pass on a port with neither VLAN rows nor one of the last two
-roles, so return them only where the config makes it certain. Return an empty
+roles, so return them only where the config makes it certain. Three more keep a
+port from being offered as a spare (`spare_ports.py`): `lag-member` (detail: the
+LAG; its VLANs are the LAG's), `stacking` (a stack port), and `vlans-hidden`
+(detail: why; the port can learn VLANs its config doesn't show, such as through
+GVRP or MVRP). Return an empty
 list if the dialect has no such concept. Cisco IOS is an afternoon of work
 (`switchport access vlan` and `trunk allowed vlan` are nearly identical to the
 M4300's second dialect). A vendor with no parser breaks nothing; its ports fall
