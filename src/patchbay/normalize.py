@@ -1262,31 +1262,64 @@ def _drop_flooded_neighbors(conn: sqlite3.Connection) -> None:
                     conn.execute("DELETE FROM links WHERE id=?", (r["id"],))
 
 
+# app_state key: the cables the last normalize found moved, as
+# [nic device, nic port, old device, old port] (#291)
+MOVED_STATE = "moved_cables"
+
+Move = tuple[tuple[str, str], tuple[str, str]]   # (nic, old switch port)
+
+
+def _stored_moves(conn: sqlite3.Connection) -> set[Move]:
+    try:
+        rows = json.loads(db.get_state(conn, MOVED_STATE) or "[]")
+        return {((r[0], r[1]), (r[2], r[3])) for r in rows}
+    except (TypeError, ValueError, IndexError):
+        return set()
+
+
 def moved_cables(conn: sqlite3.Connection) -> set[known_cables.Ends]:
-    """Stated LLDP or UniFi cables that a fresher hypervisor hint shows
-    have moved, as known_cables.ends_of orders them (#291). The normalizer
-    drops their link rows, so the hint draws the cable, and link-down
-    skips them, so the two read one rule.
+    """The cables the last normalize found moved (_find_moves), as
+    known_cables.ends_of orders them. Link-down skips them: normalize
+    already dropped their rows and records, and reading its result rather
+    than working it out again keeps the map and the alert in agreement."""
+    return {known_cables.ends_of(*nic, *old) for nic, old in _stored_moves(conn)}
+
+
+def _find_moves(conn: sqlite3.Connection, before: set[Move]) -> set[Move]:
+    """Stated LLDP or UniFi cables from a hypervisor NIC that a fresher
+    ESXi hint shows have moved, as {(nic, old switch port)} (#291).
 
     A source can keep reporting a neighbor on a port that is down: LibreNMS
     until its next discovery, and the row then lives on for EVIDENCE_TTL.
     Meanwhile the hint that places the NIC on its new port would be dropped
     as the weaker report, and the old cable would raise link-down. So a
-    cable has moved when the freshest hint for one end (the NIC) places it
-    on another port, and:
+    cable has moved when the freshest hint for its hypervisor end (the NIC)
+    places the NIC on another switch port, and:
 
-    - the cable's other end reports oper down, and neither the NIC nor its
-      new port does: while the old port is up, the reports disagree and
-      LLDP wins;
-    - the hint is within its TTL and fresher than the cable: seen after
-      the cable was last up (its known-cables record), or, with no record,
+    - the old switch port reports oper down, and neither the NIC nor its
+      new port does. While the old port is up the reports disagree, and
+      LLDP wins: a device without LLDP plugged into the vacated port
+      brings the old cable back until the source forgets the neighbor;
+    - the new port is one of its switch's ports, when patchbay knows that
+      switch's ports: a hint that spells the old port another way is the
+      same port flapping, not a move;
+    - the hint is within its TTL and fresher than the cable: seen after the
+      cable was last up (its known-cables record), or, with no record,
       after its link row was last reported. A report on a down port is the
       source's cache, not a sighting; the record's last_up is the cable's
-      last real evidence, and a hint older than that never wins;
+      last real evidence, and a hint older than that never wins. A cable
+      `before` holds (moved at the last normalize, its record since
+      forgotten) needs no new proof;
     - no device at either cable or the hint is quiet: a powered-off host
       keeps its remembered cabling;
-    - no declaration states the cable, and no stated cable to another
-      device claims the new port: the hint would lose that port anyway."""
+    - no declaration states the cable, and no stated cable claims the new
+      port unless it is this NIC's (with its port, or as '?').
+
+    A row whose NIC end is '?' (LLDP from a host whose port id is a MAC)
+    is the cable that a record or `before` names for the same host and
+    switch port."""
+    hyper = {r["name"] for r in conn.execute(
+        "SELECT name FROM devices WHERE LOWER(role) = 'hypervisor'")}
     hints: dict[tuple[str, str], tuple[tuple[str, str], float]] = {}
     for h in conn.execute(
             "SELECT * FROM links WHERE source = 'vsphere-hint' "
@@ -1294,45 +1327,56 @@ def moved_cables(conn: sqlite3.Connection) -> set[known_cables.Ends]:
             "ORDER BY COALESCE(last_seen, 0) DESC, id DESC",
             (db.now() - SOURCE_TTL["vsphere-hint"],)):
         a, b = (h["a_device"], h["a_interface"]), (h["b_device"], h["b_interface"])
-        if "?" in (a[1], b[1]):
+        if "?" in (a[1], b[1]) or (a[0] in hyper) == (b[0] in hyper):
             continue
-        # only the freshest hint for each end speaks, as in keep_hint_port
-        hints.setdefault(a, (b, h["last_seen"] or 0))
-        hints.setdefault(b, (a, h["last_seen"] or 0))
+        nic, port = (a, b) if a[0] in hyper else (b, a)
+        # only the freshest hint for each NIC speaks, as in keep_hint_port
+        hints.setdefault(nic, (port, h["last_seen"] or 0))
     if not hints:
         return set()
-    reported: dict[known_cables.Ends, float] = {}
-    declared: set[known_cables.Ends] = set()
-    claims: dict[tuple[str, str], set[str]] = {}   # port -> far devices
+    records = {}
+    for r in conn.execute("SELECT * FROM known_cables"):
+        a, b = (r["a_device"], r["a_interface"]), (r["b_device"], r["b_interface"])
+        records[(a, b)] = records[(b, a)] = (
+            r["last_up"] if r["last_up"] is not None else r["first_seen"])
+    # the NIC a record or the last normalize names for (host, switch port)
+    named = {(old, nic[0]): nic for nic, old in (*records, *before)
+             if nic[0] in hyper and nic[1] != "?"}
+    reported: dict[Move, float] = {}
+    declared: set[Move] = set()
+    claims: dict[tuple[str, str], set[tuple[str, str]]] = {}   # port -> far ends
     for r in conn.execute(
             "SELECT * FROM links WHERE source IN ('lldp', 'unifi', 'declared')"):
-        ends = known_cables.ends_of(r["a_device"], r["a_interface"],
-                                    r["b_device"], r["b_interface"])
-        for near, far in (ends, ends[::-1]):
-            claims.setdefault(near, set()).add(far[0])
+        a, b = (r["a_device"], r["a_interface"]), (r["b_device"], r["b_interface"])
+        claims.setdefault(a, set()).add(b)
+        claims.setdefault(b, set()).add(a)
+        if (a[0] in hyper) == (b[0] in hyper):
+            continue
+        nic, old = (a, b) if a[0] in hyper else (b, a)
+        if nic[1] == "?":
+            nic = named.get((old, nic[0]), nic)
         if r["source"] == "declared":
-            declared.add(ends)
+            declared.add((nic, old))
         else:
-            reported[ends] = max(reported.get(ends, 0), r["last_seen"] or 0)
-    last_up = {
-        known_cables.ends_of(r["a_device"], r["a_interface"],
-                             r["b_device"], r["b_interface"]):
-            r["last_up"] if r["last_up"] is not None else r["first_seen"]
-        for r in conn.execute("SELECT * FROM known_cables")}
+            reported[(nic, old)] = max(reported.get((nic, old), 0), r["last_seen"] or 0)
+    ports: dict[str, set[str]] = {}
+    for r in conn.execute("SELECT d.name AS dev, i.name AS iface FROM interfaces i "
+                          "JOIN devices d ON d.id = i.device_id"):
+        ports.setdefault(r["dev"], set()).add(r["iface"])
     down = known_cables.down_ports(conn)
     quiet = _quiet_devices(conn)
     moved = set()
-    for ends in (reported.keys() | last_up.keys()) - declared:
-        since = last_up.get(ends, reported.get(ends, 0))
-        for nic, old in (ends, ends[::-1]):
-            new, seen = hints.get(nic, (None, 0))
-            if (new is None or new == old or nic[1] == "?" or old not in down
-                    or nic in down or new in down or seen <= since
-                    or {nic[0], old[0], new[0]} & quiet
-                    or claims.get(new, set()) - {nic[0]}):
-                continue
-            moved.add(ends)
-            break
+    candidates = set(reported) | before | {k for k in records if k[0][0] in hyper}
+    for nic, old in candidates - declared:
+        new, seen = hints.get(nic, (None, 0))
+        since = records.get((nic, old), reported.get((nic, old), 0))
+        if (new is None or new == old or old not in down or nic in down
+                or new in down or {nic[0], old[0], new[0]} & quiet
+                or (new[0] in ports and new[1] not in ports[new[0]])
+                or claims.get(new, set()) - {nic, (nic[0], "?")}
+                or (seen <= since and (nic, old) not in before)):
+            continue
+        moved.add((nic, old))
     return moved
 
 
@@ -1409,14 +1453,29 @@ def _drop_superseded_inference(conn: sqlite3.Connection) -> None:
     drop_where("unifi", port_set(("lldp",)))
 
     # a cable that a fresher hint shows has moved is no longer the stronger
-    # report: its row goes, so the hint below survives and draws the cable
-    # with its NIC, and claims the new port from fdb-uplink inference (#291)
-    for (a, b) in moved_cables(conn):
+    # report: its rows go, so the hint below survives and draws the cable
+    # with its NIC, and claims the new port from fdb-uplink inference (#291).
+    # So does its known-cables record: the stored result stands in for the
+    # record's last_up while the source still reports the old neighbor, and
+    # nothing is left to raise link-down once the hint lapses
+    moves = _find_moves(conn, _stored_moves(conn))
+    for nic, old in moves:
+        for host_end in (nic, (nic[0], "?")):
+            conn.execute(
+                "DELETE FROM links WHERE source IN ('lldp', 'unifi') AND ("
+                "(a_device = ? AND a_interface = ? AND b_device = ? AND b_interface = ?) OR "
+                "(a_device = ? AND a_interface = ? AND b_device = ? AND b_interface = ?))",
+                (*host_end, *old, *old, *host_end))
+        # a controller labels the switch port its own way ("Port 7"): its row
+        # of the cable joins the NIC to the old switch under another name
         conn.execute(
-            "DELETE FROM links WHERE source IN ('lldp', 'unifi') AND ("
-            "(a_device = ? AND a_interface = ? AND b_device = ? AND b_interface = ?) OR "
-            "(a_device = ? AND a_interface = ? AND b_device = ? AND b_interface = ?))",
-            (*a, *b, *b, *a))
+            "DELETE FROM links WHERE source = 'unifi' AND ("
+            "(a_device = ? AND a_interface = ? AND b_device = ?) OR "
+            "(b_device = ? AND b_interface = ? AND a_device = ?))",
+            (*nic, old[0], *nic, old[0]))
+        for host_end in (nic, (nic[0], "?")):
+            known_cables.forget(conn, known_cables.ends_of(*host_end, *old))
+    db.set_state(conn, MOVED_STATE, json.dumps(sorted([*n, *o] for n, o in moves)))
 
     keep_hint_port(("lldp", "unifi"))
     drop_where("vsphere-hint", port_set(("lldp", "unifi")))

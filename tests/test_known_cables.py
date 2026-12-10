@@ -536,12 +536,14 @@ OLD_CABLE = ("hv1", "vmnic3", "sw-a", "1/0/7", "lldp")
 NEW_CABLE = ("hv1", "vmnic3", "sw-b", "0/3", "vsphere-hint")
 
 
-def _uplink_poll(conn, settings, clock, *, lldp=True, old="up", hint=False,
-                 hint_at=None, host="up"):
+def _uplink_poll(conn, settings, clock, *, lldp=True, lldp_if="vmnic3", old="up",
+                 hint=False, hint_at=None, host="up", nic="up", extra=None):
     """hv1 vmnic3 is cabled to sw-a 1/0/7, which LLDP reports while `lldp`
-    and whose oper status is `old`. With `hint`, ESXi's hint places vmnic3
-    on sw-b 0/3 this poll, or at `hint_at`. Returns the notifications and
-    the links the map draws."""
+    (with `lldp_if` for the host's port) and whose oper status is `old`.
+    With `hint`, ESXi's hint places vmnic3 on sw-b 0/3 (or on the switch
+    port `hint` names) this poll, or at `hint_at`. `nic` is vmnic3's oper
+    status; `extra(conn)` adds rows. Returns the notifications and the
+    cables the map draws."""
     for name, iface, oper in (("sw-a", "1/0/7", old), ("sw-b", "0/3", "up")):
         did = pdb.upsert_device(conn, name=name, source="librenms", role="switch",
                                 status="up")
@@ -549,22 +551,28 @@ def _uplink_poll(conn, settings, clock, *, lldp=True, old="up", hint=False,
                              admin_status="up")
     did = pdb.upsert_device(conn, name="hv1", source="vsphere", role="hypervisor",
                             status=host)
-    for nic in ("vmnic2", "vmnic3"):
-        pdb.upsert_interface(conn, device_id=did, name=nic, oper_status="up")
+    for pnic in ("vmnic2", "vmnic3"):
+        pdb.upsert_interface(conn, device_id=did, name=pnic,
+                             oper_status=nic if pnic == "vmnic3" else "up")
     if lldp:
         pdb.upsert_link(conn, a_device="sw-a", a_interface="1/0/7", b_device="hv1",
-                        b_interface="vmnic3", source="lldp")
+                        b_interface=lldp_if, source="lldp")
     if hint:
-        pdb.upsert_link(conn, a_device="hv1", a_interface="vmnic3", b_device="sw-b",
-                        b_interface="0/3", source="vsphere-hint")
-        conn.execute("UPDATE links SET last_seen = ? WHERE source = 'vsphere-hint'",
-                     (clock.t if hint_at is None else hint_at,))
+        port = ("sw-b", "0/3") if hint is True else hint
+        pdb.upsert_link(conn, a_device="hv1", a_interface="vmnic3", b_device=port[0],
+                        b_interface=port[1], source="vsphere-hint")
+        conn.execute("UPDATE links SET last_seen = ? WHERE source = 'vsphere-hint' "
+                     "AND b_device = ? AND b_interface = ?",
+                     (clock.t if hint_at is None else hint_at, *port))
+    if extra:
+        extra(conn)
     normalize.normalize(conn)
     items = attention.attention_items(conn, settings, now=clock.t)[0]
     notes = alerting.evaluate(conn, items, now=clock.t)
     drawn = [tuple(r) for r in conn.execute(
         "SELECT a_device, a_interface, b_device, b_interface, source FROM links "
-        "ORDER BY source")]
+        "WHERE source IN ('lldp', 'unifi', 'vsphere-hint', 'declared') "
+        "ORDER BY a_device, a_interface, source")]
     return [(n.kind, n.key) for n in notes], drawn
 
 
@@ -630,3 +638,113 @@ def test_a_quiet_hosts_remembered_uplink_is_not_moved(conn, settings, clock):
     # the rule still sees the cable; device-down inhibition holds its alert
     assert MOVED_KEY in [i["key"] for i in attention.attention_items(
         conn, settings, now=clock.t)[0] if i["rule"] == "link-down"]
+
+
+def test_a_moved_uplink_stays_quiet_after_its_hint_lapses(conn, settings, clock):
+    # the record is forgotten with the move: once no hint is left (vCenter
+    # down, the new switch quiet), nothing raises link-down for a cable
+    # that moved a day earlier
+    _uplink_poll(conn, settings, clock)
+    clock.t += 300
+    _uplink_poll(conn, settings, clock, old="down", hint=True)
+    clock.t += 7 * HOUR
+    assert _uplink_poll(conn, settings, clock, lldp=False, old="down") \
+        == ([], [NEW_CABLE])
+    clock.t += normalize.SOURCE_TTL["vsphere-hint"]
+    assert _uplink_poll(conn, settings, clock, lldp=False, old="down") == ([], [])
+    assert _known(conn) == [] and _open(conn) == {}
+
+
+def test_a_moved_uplink_whose_lldp_port_id_is_a_mac(conn, settings, clock):
+    # LibreNMS reports hv1's end as '?'; the hint named it vmnic3 while the
+    # cable was on sw-a. After the move the bare '?' row is the same cable
+    _uplink_poll(conn, settings, clock, lldp_if="?", hint=("sw-a", "1/0/7"))
+    clock.t += 300
+    assert _uplink_poll(conn, settings, clock, lldp_if="?") == ([], [OLD_CABLE])
+    clock.t += 300
+    assert _uplink_poll(conn, settings, clock, lldp_if="?", old="down", hint=True) \
+        == ([], [NEW_CABLE])
+    for _ in range(3):
+        clock.t += 300
+        assert _uplink_poll(conn, settings, clock, lldp_if="?", old="down") \
+            == ([], [NEW_CABLE])
+    assert _known(conn) == [] and _open(conn) == {}
+
+
+def test_a_down_nic_with_a_fresh_hint_elsewhere_still_raises(conn, settings, clock):
+    _uplink_poll(conn, settings, clock)
+    clock.t += 300
+    assert _uplink_poll(conn, settings, clock, old="down", nic="down", hint=True) \
+        == ([("raise", MOVED_KEY)], [OLD_CABLE])
+
+
+def test_a_hint_spelling_the_old_port_another_way_is_no_move(conn, settings, clock):
+    # sw-a's ports are known, and the raw CDP port id isn't one of them:
+    # the port is flapping, the cable didn't move
+    _uplink_poll(conn, settings, clock)
+    clock.t += 300
+    assert _uplink_poll(conn, settings, clock, old="down",
+                        hint=("sw-a", "GigabitEthernet1/0/7")) \
+        == ([("raise", MOVED_KEY)], [OLD_CABLE])
+
+
+def test_the_old_port_coming_up_brings_the_old_cable_back(conn, settings, clock):
+    # a device without LLDP in the vacated port, while LibreNMS still
+    # reports hv1 there: the reports disagree and LLDP wins until LibreNMS
+    # forgets the neighbor
+    _uplink_poll(conn, settings, clock)
+    clock.t += 300
+    _uplink_poll(conn, settings, clock, old="down", hint=True)
+    clock.t += 300
+    assert _uplink_poll(conn, settings, clock) == ([], [OLD_CABLE])
+
+
+def test_another_nic_on_the_new_port_keeps_map_and_alert_in_step(conn, settings, clock):
+    # stale LLDP puts hv1's vmnic2 on sw-b 0/3: the hint would lose that
+    # port, so nothing moves, and the map and link-down agree
+    def vmnic2(c):
+        pdb.upsert_link(c, a_device="sw-b", a_interface="0/3", b_device="hv1",
+                        b_interface="vmnic2", source="lldp")
+    _uplink_poll(conn, settings, clock, extra=vmnic2)
+    clock.t += 300
+    notes, drawn = _uplink_poll(conn, settings, clock, old="down", hint=True,
+                                extra=vmnic2)
+    assert OLD_CABLE in drawn and NEW_CABLE not in drawn
+    assert notes == [("raise", MOVED_KEY)]
+    assert normalize.moved_cables(conn) == set()
+
+
+def test_a_hint_naming_a_switch_port_moves_no_switch_cable(conn, settings, clock):
+    # sw-a 1/0/7 to sw-c 0/9, and sw-c's end goes down; a hint that names
+    # sw-a 1/0/7 is about hv1's NIC, not about the switch port
+    state = {"c": "up"}
+
+    def isl(c):
+        did = pdb.upsert_device(c, name="sw-c", source="librenms", role="switch",
+                                status="up")
+        pdb.upsert_interface(c, device_id=did, name="0/9", oper_status=state["c"],
+                             admin_status="up")
+        pdb.upsert_link(c, a_device="sw-a", a_interface="1/0/7", b_device="sw-c",
+                        b_interface="0/9", source="lldp")
+    _uplink_poll(conn, settings, clock, lldp=False, extra=isl)
+    clock.t += 300
+    state["c"] = "down"
+    notes, _ = _uplink_poll(conn, settings, clock, lldp=False, extra=isl,
+                            hint=("sw-a", "1/0/7"))
+    assert notes == [("raise", "link-down:sw-a:1/0/7:sw-c:0/9")]
+
+
+@pytest.mark.parametrize("label", ["1/0/7", "Port 7"])
+def test_a_moved_uplinks_unifi_row_goes_with_it(conn, settings, clock, label):
+    # the controller reports the same cable, under the port's name or its
+    # own label for it; neither may keep the old cable on the map
+    def unifi(c):
+        pdb.upsert_link(c, a_device="sw-a", a_interface=label, b_device="hv1",
+                        b_interface="vmnic3", source="unifi")
+    _uplink_poll(conn, settings, clock, extra=unifi)
+    clock.t += 300
+    assert _uplink_poll(conn, settings, clock, old="down", hint=True, extra=unifi) \
+        == ([], [NEW_CABLE])
+    clock.t += 300
+    assert _uplink_poll(conn, settings, clock, lldp=False, old="down", extra=unifi) \
+        == ([], [NEW_CABLE])
