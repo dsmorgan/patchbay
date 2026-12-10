@@ -383,6 +383,33 @@ def test_port_tables_say_that_a_port_carries_no_vlan(clean_env, tmp_path, client
     assert "the reason" not in client.get("/device/fw1").text    # another device's port
 
 
+@pytest.mark.parametrize("age_h, old", [(2, False), (30, True)])
+def test_port_tables_say_when_the_vlans_were_backed_up(clean_env, tmp_path, client,
+                                                       age_h, old):
+    """#297: the backup's time on the device page and in each 802.1Q
+    cell's tooltip, marked once it's over a day old; never on a port whose
+    VLANs another source reported."""
+    seed(str(tmp_path / "test.db"))
+    c = sqlite3.connect(tmp_path / "test.db")
+    c.execute("INSERT INTO port_vlans (device, interface, vid, tagged, source) "
+              "VALUES ('sw1', '1/0/1', 24, 0, 'oxidized')")
+    c.execute("INSERT INTO port_vlans (device, interface, vid, tagged, source) "
+              "VALUES ('hyp1', 'vmnic0', 24, 0, 'vsphere')")
+    c.executemany("INSERT INTO config_backups VALUES (?, 'oxidized', ?)",
+                  [("sw1", pdb.now() - age_h * 3600), ("hyp1", pdb.now() - 5 * 86400)])
+    c.commit(); c.close()
+    page = client.get("/device/sw1").text
+    assert "802.1Q as of the config backed up" in page
+    assert f"{age_h} h ago" in page
+    assert ("over a day old, so a port changed since shows its old VLANs" in page) is old
+    cell = "running-config; backed up "
+    for text in (page, client.get("/ports").text):
+        assert cell in text
+        assert ("a port changed since shows its old setting" in text) is old
+    hyp1 = client.get("/device/hyp1").text
+    assert "backed up" not in hyp1 and "802.1Q as of" not in hyp1
+
+
 def test_dashboard_says_what_it_counted(clean_env, tmp_path, client):
     seed(str(tmp_path / "test.db"))
     body = client.get("/").text

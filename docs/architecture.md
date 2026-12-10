@@ -154,6 +154,11 @@ how much each source can actually know:
   links, VLANs, subnets, endpoints (from ARP, leases, the MAC table, and IPAM), gateways,
   tunnels, 24-hour traffic graphs for linked ports, and the latest stored config of each
   device, including an OPNsense firewall's.
+- A device's port table has the **Device** page's columns, 802.1Q included, and says
+  when the config its VLANs come from was backed up. A run of three or more consecutive
+  ports that match in everything but name and MAC address, with no description, cable,
+  or endpoint, is one row, such as `1/0/6–1/0/23 (18)`; the live pages keep a row per
+  port.
 - Three triggers:
   - Daily, at the time set on `/settings`, run by the poller.
   - On demand: `patchbay snapshot`, or the button on `/snapshots`.

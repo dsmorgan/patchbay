@@ -29,7 +29,7 @@ from .attention import human_speed
 from .config import (ALERT_SNAPSHOT_COOLDOWN_DEFAULT, ALERT_SNAPSHOT_KEEP_DEFAULT,
                      CONFIG_KEEP_DEFAULT, POLL_INTERVAL_DEFAULT)
 from .normalize import canonical_name, declared_name_resolver
-from .ports import port_kind
+from .ports import natural, port_kind
 from .retention import DEFAULT_SPEC, parse_keep_spec
 
 TEXT_MAX = 10_000       # characters in one input
@@ -547,13 +547,6 @@ def save_value(doc: Mapping[str, Any], name: str, was: str,
 
 
 # --- what patchbay knows -----------------------------------------------------------
-
-def natural(text: str) -> list:
-    """A sort key that puts 1/0/9 before 1/0/10."""
-    # a number by its length and digits: int() refuses a very long one
-    return [(len(t.lstrip("0")), t.lstrip("0")) if i % 2 else t.lower()
-            for i, t in enumerate(re.split(r"(\d+)", text))]
-
 
 # which devices a picker offers first: those that have ports to name
 ROLE_ORDER = ("switch", "router", "firewall", "hypervisor", "ap", "host")

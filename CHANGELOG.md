@@ -8,7 +8,12 @@ put.
 
 ## [Unreleased]
 
+### Added
+- The port tables in a snapshot have the **802.1Q** column of the **Device** page: access or trunk with the untagged and tagged VLANs, routed, and the mirror marker. During an outage the snapshot can be the only copy you can read, and it showed which ports were free but not which VLANs they carry. (#294)
+- patchbay shows when the config that a port's VLANs come from was backed up: above the ports on the **Device** page and in each port table of a snapshot, in the tooltip of each **802.1Q** cell, and in the MCP `device` tool as `config_backed_up_at` next to `known_from`. A port you change after the backup shows its old setting until the next one. The time is the end of Oxidized's last successful backup of the switch, and it turns the warning color once it's more than a day old, with `config_backup_old` set in the MCP answer. VLANs that come from a hypervisor's port group or a subnet show no backup time. (#297)
+
 ### Changed
+- A snapshot shows three or more consecutive ports that match in every column but name and MAC address, and have no description, cable, or endpoint, as one row, such as `1/0/6–1/0/23 (18)`, so the port that differs is easy to find. Ports are listed in their natural order, 1/0/9 before 1/0/10. The live pages still show a row for each port. (#296)
 - Several symbols are easier to read at their real size. A wired host is a plain network jack, an unmanaged switch is a box with ports instead of the arrows of a managed switch, and the dot of an access point is centered. In the navigation rail, **Drift**, **Ops**, **Routed**, and **Settings** have new symbols. **Topology** shows the symbols of wired hosts and unmanaged switches at full strength. (#288)
 
 ### Fixed

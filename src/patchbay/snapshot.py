@@ -29,7 +29,7 @@ from .attention import DEVICE_STALE_S
 from .config import Settings
 from .redact import redact_xml, strip_stamps
 from .retention import alert_prunable, classify, year_of
-from .ports import port_kind
+from .ports import natural, port_kind
 
 log = logging.getLogger(__name__)
 
@@ -244,6 +244,69 @@ def _data_uri(body: bytes | str, ctype: str) -> str:
     return f"data:{ctype.split(';')[0]};base64,{base64.b64encode(raw).decode()}"
 
 
+# a run of at least this many ports that differ only by name and MAC reads
+# as one row (#296): the port that differs is what an outage needs to find
+COLLAPSE_RUN = 3
+_NUMBERED = re.compile(r"(.*?)(\d+)")
+
+
+def port_rows(ports: list[dict], views: dict, roles: dict, caps: dict,
+              busy: set[str]) -> list[dict]:
+    """One device's port table in the snapshot, in natural port order:
+    rows of {label, p, vp, pr, cap} for `_ui.port_cells`. A run of
+    COLLAPSE_RUN or more consecutive ports (same name stem, numbers one
+    apart) that agree on status, speed, and VLANs, with no description,
+    role, cable, or endpoint (`busy` holds the port names with either),
+    becomes one row labeled `first–last (n)`. Each port has its own MAC, so
+    a run shows one only when they share it. The live pages keep a row
+    per port."""
+    def row(p: dict) -> dict:
+        return {"label": p["name"], "p": p,
+                "vp": device_view.for_port(views, p["name"]),
+                "pr": device_view.for_port(roles, p["name"]),
+                "cap": caps.get(p["name"])}
+
+    def key(r: dict):
+        """What a run must share, or None for a port that can't join one."""
+        p, vp = r["p"], r["vp"]
+        m = _NUMBERED.fullmatch(p["name"])
+        if (not m or p["description"] or r["pr"]
+                or {p["name"], p["name"].removeprefix("ethernet")} & busy):
+            return None
+        return (m.group(1), p["oper_status"], p["admin_status"], p["speed_bps"],
+                r["cap"], vp and (vp["mode"], vp["text"], vp["why"]))
+
+    out: list[dict] = []
+    run: list[dict] = []
+
+    def flush() -> None:
+        if len(run) < COLLAPSE_RUN:
+            out.extend(run)
+        else:
+            first, last = run[0]["p"], run[-1]["p"]
+            macs = {r["p"]["mac"] for r in run}
+            out.append({**run[0], "label": f"{first['name']}–{last['name']} ({len(run)})",
+                        "p": {**first, "mac": macs.pop() if len(macs) == 1 else "varies"},
+                        "run": len(run)})
+        run.clear()
+
+    for p in sorted(ports, key=lambda p: natural(p["name"])):
+        r = row(p)
+        k = key(r)
+        if run and k is not None and k == key(run[-1]) and (
+                int(_NUMBERED.fullmatch(p["name"]).group(2))
+                == int(_NUMBERED.fullmatch(run[-1]["p"]["name"]).group(2)) + 1):
+            run.append(r)
+            continue
+        flush()
+        if k is not None:
+            run.append(r)
+        else:
+            out.append(r)
+    flush()
+    return out
+
+
 # A LibreNMS that doesn't answer must not hold a break-glass snapshot hostage:
 # an unreachable host fails in 3 s and the first failure ends graph fetching,
 # while the 15 s read leaves room for a slow-rendering LibreNMS (a 24 h graph
@@ -286,6 +349,10 @@ def generate(settings: Settings) -> str:
                 ports_by_dev.setdefault(r["dev"], []).append(dict(r))
         links = [dict(r) for r in conn.execute(
             "SELECT * FROM links ORDER BY a_device, a_interface")]
+        # the 802.1Q column and its backup time, from the device page's own
+        # builder (#294, #297)
+        vlan_views = {dev: device_view.port_vlan_views(conn, dev, ports)
+                      for dev, ports in ports_by_dev.items()}
         vlans = [dict(r) for r in conn.execute(
             "SELECT v.vid, v.name, COUNT(dv.device) AS devices FROM vlans v "
             "LEFT JOIN device_vlans dv ON dv.vid = v.vid "
@@ -371,8 +438,23 @@ def generate(settings: Settings) -> str:
         except (httpx.HTTPError, OSError, TypeError, AttributeError, ValueError) as e:
             configs_error = config_view.ox_problem(e)
 
+    # ports a run can't swallow: a cable or an endpoint is on them (#296)
+    busy: dict[str, set[str]] = {}
+    for l in links:
+        for dev, iface in ((l["a_device"], l["a_interface"]),
+                           (l["b_device"], l["b_interface"])):
+            busy.setdefault(dev, set()).add(iface)
+    for e in endpoints:
+        if e["device"] and e["interface"]:
+            busy.setdefault(e["device"], set()).add(e["interface"])
     for d in devices:
         d["ports"] = ports_by_dev.get(d["name"], [])
+        views, roles = vlan_views.get(d["name"], ({}, {}))
+        d["port_rows"] = port_rows(
+            d["ports"], views, roles,
+            {i: c for (dev, i), c in settings.capacities.items() if dev == d["name"]},
+            busy.get(d["name"], set()))
+        d["vlan_backup"] = device_view.oldest_backup(r["vp"] for r in d["port_rows"])
         d["tunnels"] = tunnels_by_dev.get(d["name"], [])
         d["graphs"] = graphs_by_dev.get(d["name"], [])
         d["graphs_missing"] = bool(graphs_error) and not d["graphs"] and any(

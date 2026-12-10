@@ -20,3 +20,10 @@ def port_kind(name: str) -> str:
         if pat.match(name or ""):
             return kind
     return "physical"
+
+
+def natural(text: str) -> list:
+    """A sort key that puts 1/0/9 before 1/0/10."""
+    # a number by its length and digits: int() refuses a very long one
+    return [(len(t.lstrip("0")), t.lstrip("0")) if i % 2 else t.lower()
+            for i, t in enumerate(re.split(r"(\d+)", text))]

@@ -120,7 +120,7 @@ _NAME_KEYED = (("endpoints", "device"), ("positions", "name"),
                ("device_vlans", "device"), ("port_vlans", "device"),
                ("fdb", "device"), ("rate_history", "device"),
                ("routes", "device"), ("port_roles", "device"),
-               ("tunnels", "device"))
+               ("tunnels", "device"), ("config_backups", "device"))
 
 
 def pick_heir(old_ip: str | None,
@@ -435,6 +435,16 @@ def _rename_refs(conn: sqlite3.Connection) -> None:
         conn.execute("DELETE FROM routes WHERE device=?", (alias,))
         conn.execute("UPDATE OR IGNORE port_roles SET device=? WHERE device=?", (canon, alias))
         conn.execute("DELETE FROM port_roles WHERE device=?", (alias,))
+        # the backup time of the config those rows came from goes with them;
+        # two configs of one device read as old as the older one
+        conn.execute("UPDATE config_backups SET backed_up_at = MIN(backed_up_at, ("
+                     "SELECT a.backed_up_at FROM config_backups a WHERE a.device = ? "
+                     "AND a.source = config_backups.source)) WHERE device = ? AND EXISTS ("
+                     "SELECT 1 FROM config_backups a WHERE a.device = ? "
+                     "AND a.source = config_backups.source)", (alias, canon, alias))
+        conn.execute("UPDATE OR IGNORE config_backups SET device=? WHERE device=?",
+                     (canon, alias))
+        conn.execute("DELETE FROM config_backups WHERE device=?", (alias,))
         conn.execute("UPDATE config_revisions SET device=? WHERE device=?", (canon, alias))
         conn.execute("UPDATE OR IGNORE tunnels SET device=? WHERE device=?", (canon, alias))
         conn.execute("DELETE FROM tunnels WHERE device=?", (alias,))

@@ -15,6 +15,7 @@ import sqlite3
 from ..config import Settings
 from .. import db, limits
 from . import register
+from ..config_view import ox_node_time, ox_ts
 from ..normalize import canonical_name, retire_source_names, stored_name_resolver
 from ..ports import port_kind
 
@@ -366,6 +367,9 @@ class OxidizedCollector:
         retire_source_names(conn, NAME, renames)
         resolve = stored_name_resolver(conn)
         found = []
+        # dev -> when each of its parsed configs was backed up (#297): the
+        # last successful run, which the config fetched is the result of
+        backed_up: dict[str, list[float | None]] = {}
         listed: set[str] = set()    # every node's name, and its device's
         unread: set[str] = set()    # the same, of the nodes without news
         for node in nodes:
@@ -402,6 +406,8 @@ class OxidizedCollector:
                          if p not in untagged_elsewhere
                          and not any(r0 == p and v0 == 1 for r0, v0, _ in rows)]
             found.append((dev, names, rows, roles))
+            raw = ox_node_time(node)
+            backed_up.setdefault(dev, []).append(ox_ts(str(raw)) if raw else None)
         # what the last poll left is under the name that normalize moved it
         # to, if `dev` is an alias (#284). Every delete comes before the first
         # write: two nodes can be one device. If one of them has no news, its
@@ -418,12 +424,16 @@ class OxidizedCollector:
         if nodes:
             stale.update((r[0], None) for r in conn.execute(
                 "SELECT device FROM port_vlans WHERE source = ? "
-                "UNION SELECT device FROM port_roles WHERE source = ?",
-                (NAME, NAME)).fetchall() if r[0] not in listed)
+                "UNION SELECT device FROM port_roles WHERE source = ? "
+                "UNION SELECT device FROM config_backups WHERE source = ?",
+                (NAME, NAME, NAME)).fetchall() if r[0] not in listed)
         for dev, ports in stale.items():
             # source-scoped: a device-only delete could remove rows another
             # writer owns if parsers and firewall/vsphere sources ever
             # overlap on a device name
+            if ports is None:
+                conn.execute("DELETE FROM config_backups WHERE device = ? AND source = ?",
+                             (dev, NAME))
             for table in ("port_vlans", "port_roles"):
                 if ports is None:
                     conn.execute(f"DELETE FROM {table} WHERE device = ? AND source = ?",
@@ -462,6 +472,18 @@ class OxidizedCollector:
             monitors = sum(role.startswith("monitor-") for _, role, _ in roles)
             parsed.append(f"{dev}: {len(rows)} port/vlan rows"
                           + (f", {monitors} monitor ports" if monitors else ""))
+        for dev, times in backed_up.items():
+            if None in times:
+                # a backup Oxidized gives no time for: no time beats a wrong one
+                conn.execute("DELETE FROM config_backups WHERE device = ? AND source = ?",
+                             (dev, NAME))
+                continue
+            # the oldest wins: rows a node without news kept are older still
+            conn.execute(
+                "INSERT INTO config_backups (device, source, backed_up_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(device, source) DO UPDATE SET "
+                "backed_up_at = MIN(backed_up_at, excluded.backed_up_at)",
+                (dev, NAME, min(times)))
         # prune VLANs no parsed config defines any more: this source's rows
         # only, never one something still claims (a skipped or unparseable
         # device keeps its port_vlans rows, and those claims protect its
