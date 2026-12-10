@@ -1851,10 +1851,11 @@ def test_librenms_poll_time_refusal_is_only_for_400_and_422(conn, clean_env, mon
 
 class _LnmsSpeedClient(_LnmsRatesClient):
     """_LnmsRatesClient whose port answers what's asked of `row`; it answers
-    422 to a request naming any column in `refuse`, as LibreNMS refuses a
-    listing that names a column it doesn't take."""
+    `status` to a request naming any column in `refuse`, as LibreNMS
+    refuses a listing that names a column it doesn't take."""
     row: dict = {}
     refuse: frozenset = frozenset()
+    status = 400                # what LibreNMS answers an unknown column
 
     def get(self, url, **kw):
         if "/ports?columns=" in url:
@@ -1864,10 +1865,10 @@ class _LnmsSpeedClient(_LnmsRatesClient):
         if "/ports?columns=" in url:
             cols = set(url.split("columns=", 1)[1].split(","))
             if cols & type(self).refuse:
-                r.status_code = 422
+                r.status_code = code = type(self).status
                 def boom(): raise httpx.HTTPStatusError(
-                    "422", request=httpx.Request("GET", url),
-                    response=httpx.Response(422))
+                    str(code), request=httpx.Request("GET", url),
+                    response=httpx.Response(code))
                 r.raise_for_status = boom
         return r
 
@@ -1914,50 +1915,78 @@ def test_librenms_down_port_without_a_previous_speed_keeps_patchbays(
     assert (port["last_speed_bps"], port["rated_speed_bps"]) == (1_000_000_000, 0)
 
 
+def test_librenms_previous_speed_only_fills_a_gap(conn, clean_env, monkeypatch):
+    """patchbay's own sighting wins: ifSpeed_prev is the value before
+    ifSpeed last changed, which needn't be the speed the port went down
+    at, so it never replaces a speed patchbay saw the port run at."""
+    _speed_poll(conn, clean_env, monkeypatch, {"ifSpeed": 10_000_000_000})
+    port, _ = _speed_poll(conn, clean_env, monkeypatch, {
+        "ifOperStatus": "down", "ifSpeed": 0, "ifSpeed_prev": 1_000_000_000})
+    assert port["last_speed_bps"] == 10_000_000_000
+
+
+def test_librenms_stale_previous_speed_on_a_port_that_keeps_its_speed(
+        conn, clean_env, monkeypatch):
+    """A port that went 1G -> 10G holds ifSpeed_prev 1G. Down, it keeps
+    reporting its nominal 10G, so ifSpeed never changed and ifSpeed_prev
+    is still the old 1G: no "(was 1G)" from it."""
+    port, _ = _speed_poll(conn, clean_env, monkeypatch, {
+        "ifOperStatus": "down", "ifSpeed": 10_000_000_000,
+        "ifSpeed_prev": 1_000_000_000})
+    assert port["last_speed_bps"] is None
+
+
 def test_librenms_rating_clears_only_when_ifdescr_answers(conn, clean_env, monkeypatch):
     _speed_poll(conn, clean_env, monkeypatch, {"ifDescr": "TenGigabitEthernet1/0/5"})
-    # refused: no word on the rating, so the last one stands
-    port, _ = _speed_poll(conn, clean_env, monkeypatch, {"ifDescr": "Management"},
-                          refuse={"ifDescr"})
+    # refused: no word on the rating, so the last one stands; ifSpeed_prev,
+    # asked for on its own, still comes
+    port, asked = _speed_poll(conn, clean_env, monkeypatch, {"ifDescr": "Management"},
+                              refuse={"ifDescr"})
     assert port["rated_speed_bps"] == 10_000_000_000
+    assert "ifDescr" not in asked[-1] and "ifSpeed_prev" in asked[-1]
     # answered, stating none: cleared
     port, _ = _speed_poll(conn, clean_env, monkeypatch, {"ifDescr": "Management"})
     assert port["rated_speed_bps"] == 0
 
 
 @pytest.mark.parametrize("refuse, then", [
-    # each refused column costs retries on the first device only
-    ({"ifSpeed_prev"}, [{"poll_time"}]),
-    ({"poll_time"}, [{"ifSpeed_prev", "ifDescr"}]),
-    ({"ifSpeed_prev", "poll_time"}, [set()]),
+    ({"ifSpeed_prev"}, {"poll_time", "ifDescr"}),
+    ({"ifDescr"}, {"poll_time", "ifSpeed_prev"}),
+    ({"poll_time"}, {"ifSpeed_prev", "ifDescr"}),
+    ({"ifSpeed_prev", "poll_time"}, {"ifDescr"}),
+    ({"ifSpeed_prev", "ifDescr", "poll_time"}, set()),
 ])
+@pytest.mark.parametrize("status", [400, 422])
 def test_librenms_refused_speed_columns_degrade_to_the_old_listing(
-        conn, clean_env, monkeypatch, refuse, then):
-    """A LibreNMS that refuses a column refuses the whole listing (422),
-    without saying which here: patchbay asks again without poll_time, then
-    without the speed columns, then without either, and keeps what was
-    accepted. The ports are stored as before."""
+        conn, clean_env, monkeypatch, refuse, then, status):
+    """A LibreNMS that refuses a column refuses the whole listing (400; 422
+    from some versions), without saying which here: patchbay asks again
+    with fewer, and keeps every column it takes. The ports are stored as
+    before."""
     from patchbay.collectors.librenms import PORTS_COLUMNS
+    monkeypatch.setattr(_LnmsSpeedClient, "status", status)
     port, asked = _speed_poll(conn, clean_env, monkeypatch, {
         "ifOperStatus": "down", "ifSpeed": 0, "ifSpeed_prev": 10_000_000_000,
         "ifDescr": "TenGigabitEthernet1/0/5"}, refuse=refuse)
     extras = [set(a) - set(PORTS_COLUMNS.split(",")) for a in asked]
     assert extras[0] == {"poll_time", "ifSpeed_prev", "ifDescr"}
-    assert extras[-1:] == then
+    assert extras[-1] == then
     assert all(e & refuse for e in extras[:-1])
     assert port["oper_status"] == "down"
     assert port["last_speed_bps"] == (None if "ifSpeed_prev" in refuse
                                       else 10_000_000_000)
+    assert port["rated_speed_bps"] == (None if "ifDescr" in refuse
+                                       else 10_000_000_000)
 
 
 def test_librenms_speed_columns_are_requested_on_top():
-    """Like poll_time, never inside PORTS_COLUMNS; and no ifHighSpeed, which
-    the ports listing doesn't take."""
+    """Like poll_time, never inside PORTS_COLUMNS, and each on its own; no
+    ifHighSpeed, which the ports listing doesn't take."""
     from patchbay.collectors import librenms
     cols = librenms.PORTS_COLUMNS.split(",")
-    assert librenms.SPEED_COLUMNS == "ifSpeed_prev,ifDescr"
-    assert not set(librenms.SPEED_COLUMNS.split(",")) & set(cols)
-    assert "ifHighSpeed" not in cols + librenms.SPEED_COLUMNS.split(",")
+    assert librenms.SPEED_COLUMNS == ("ifSpeed_prev", "ifDescr")
+    assert not set(librenms.SPEED_COLUMNS) & set(cols)
+    assert "ifHighSpeed" not in cols + list(librenms.SPEED_COLUMNS)
 
 
 # --- LibreNMS: discard rates from per-port statistics (#83) -------------------

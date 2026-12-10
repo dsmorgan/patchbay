@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from patchbay import db as pdb
 from patchbay.collectors.librenms import _last_speed
 from patchbay.normalize import normalize
-from patchbay.ports import LINK_TIERS, best_speed, rated_speed
+from patchbay.ports import LINK_TIERS, best_speed, link_rate, rated_speed
 
 M, G = 1_000_000, 1_000_000_000
 
@@ -28,6 +28,16 @@ M, G = 1_000_000, 1_000_000_000
     ("Unit: 1 Slot: 0 Port: 25 Gigabit - Level", G),
     ("Unit: 2 Slot: 0 Port: 10 10G - Level", 10 * G),
     ("Unit: 1 Slot: 0 Port: 15", None),
+    ("Slot:0 Port:10 Gigabit - Level", G),
+    ("Port 10 Gigabit Ethernet", G),
+    ("Port 25 Gigabit Ethernet", G),
+    # Extreme EXOS and D-Link: a model, then the port. The model's figures
+    # are no rating
+    ("X440G2-48p-10G4 Port 1", None),
+    ("X460G2-24t-10G4 Port 25", None),
+    ("X450-G2-48p-10G4 Port 3", None),
+    ("D-Link DGS-1210-28 Port 10", None),
+    ("CPU Interface for Slot: 5 Port: 1", None),
     ("1/0/15", None),
     # Cisco IOS / IOS XR / NX-OS long names
     ("TenGigabitEthernet1/0/1", 10 * G),
@@ -44,6 +54,14 @@ M, G = 1_000_000, 1_000_000_000
     ("Ethernet1/1", None),
     # HPE Comware and Huawei
     ("Ten-GigabitEthernet1/0/49", 10 * G),
+    ("ten-gigabitEthernet 1/0/25 : fiber", 10 * G),
+    # the Five of Twenty-Five is no rating of its own
+    ("Twenty-FiveGigE1/0/1", 25 * G),
+    ("Twenty-FiveGigE1/0/1.100", 25 * G),
+    ("Forty-GigE1/0/53", 40 * G),
+    ("Hundred-GigE1/0/1", 100 * G),
+    ("Two-HundredGigE1/0/1", 200 * G),
+    ("Four-HundredGigE1/0/1", 400 * G),
     ("M-GigabitEthernet0/0/0", G),
     ("XGigabitEthernet0/0/1", 10 * G),
     ("25GE1/0/1", 25 * G),
@@ -51,7 +69,13 @@ M, G = 1_000_000, 1_000_000_000
     # generic tokens and NIC descriptions
     ("10G", 10 * G),
     ("SFP+ 10GbE", 10 * G),
-    ("2.5GbE port 3", 2_500 * M),
+    ("Realtek PCIe 2.5GbE Family Controller", 2_500 * M),
+    ("Mellanox ConnectX-4 Lx 25GbE", 25 * G),
+    ("Broadcom BCM57416 NetXtreme-E 10GBase-T RDMA Ethernet Controller", 10 * G),
+    ("10/100/1000BASE-T", G),
+    ("10/100BaseTX", 100 * M),
+    ("1000M", G),
+    ("40G-QSFP", 40 * G),
     ("5G", 5 * G),
     ("25Gbps", 25 * G),
     ("10GBASE-T", 10 * G),
@@ -88,7 +112,20 @@ M, G = 1_000_000, 1_000_000_000
     ("gigantic", None),
     ("", None),
     (None, None),
+    # labels someone chose: a figure in one is no rating
+    ("ether2-10G-uplink", None),
+    ("Adaptive Security Appliance 'GigabitEthernet0/0' interface", None),
+    ("Adaptive Security Appliance 'inside-10G' interface", None),
+    ("Quectel 5G modem", None),
+    ("wwan0 5G", None),
+    ("LAN 2.5G", None),
+    ("eth1 (10Gbps)", None),
+    ("AppGigabitEthernet1/0/1", None),         # Cisco's virtual app port
+    ("MultiGE0/0/1", None),
+    ("QLogic 1/10GbE Server Adapter", None),   # two rates: no rating
     # digits that look like a rate but aren't a link tier
+    ("16G FC", None),
+    ("8 Gb FC", None),
     ("3G", None),
     ("7 Gigabit", None),
 ])
@@ -129,6 +166,21 @@ def test_every_rating_is_a_link_tier():
 ])
 def test_last_speed_keeps_only_a_plausible_link_rate(raw, bps):
     assert _last_speed(raw) == bps
+
+
+@pytest.mark.parametrize("bps, rate", [
+    (10 * G, 10 * G), (G, G), (20 * G, 20 * G), (800 * G, 800 * G),
+    (4_294_967_295, None), (1_544_000, None), (0, None), (-G, None),
+    (None, None), (True, None), ("1000000000", None), (801 * G, None),
+    (1e9, G), (1.5e6, None),
+])
+def test_link_rate(bps, rate):
+    assert link_rate(bps) == rate
+
+
+def test_best_speed_takes_no_rating_from_a_model_string():
+    assert best_speed({"speed_bps": 0, "last_speed_bps": G,
+                       "rated_speed_bps": rated_speed("X440G2-48p-10G4 Port 1")}) == G
 
 
 def test_best_speed_is_the_most_a_port_is_known_to_run():
@@ -190,6 +242,28 @@ def test_an_up_port_records_the_speed_it_runs_at():
     # an up port that reports no speed leaves it alone
     pdb.upsert_interface(c, device_id=sid, name="1/0/1", oper_status="up")
     assert _port(c)["last_speed_bps"] == G
+    # ...and so does one whose speed can't be a link's: never "(was 4.3G)"
+    pdb.upsert_interface(c, device_id=sid, name="1/0/1", oper_status="up",
+                         speed_bps=4_294_967_295)
+    assert _port(c)["last_speed_bps"] == G
+
+
+def test_a_last_speed_passed_for_a_down_port_only_fills_a_gap():
+    """A source's word on what a down port ran at (LibreNMS's ifSpeed_prev)
+    seeds the last speed; it never replaces one patchbay saw."""
+    c = _conn()
+    sid = pdb.upsert_device(c, name="sw-a", source="librenms", role="switch")
+    pdb.upsert_interface(c, device_id=sid, name="1/0/1", oper_status="down",
+                         last_speed_bps=G)
+    assert _port(c)["last_speed_bps"] == G
+    pdb.upsert_interface(c, device_id=sid, name="1/0/1", oper_status="down",
+                         last_speed_bps=10 * G)
+    assert _port(c)["last_speed_bps"] == G
+    pdb.upsert_interface(c, device_id=sid, name="1/0/2", oper_status="up",
+                         speed_bps=10 * G)
+    pdb.upsert_interface(c, device_id=sid, name="1/0/2", oper_status="down",
+                         speed_bps=0, last_speed_bps=G)
+    assert _port(c, "1/0/2")["last_speed_bps"] == 10 * G
 
 
 def test_merge_keeps_the_speeds_from_the_duplicate():

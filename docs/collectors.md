@@ -83,7 +83,7 @@ Use the `db` helpers — they upsert by natural key so repeated polls converge:
 | Helper | Key | Notes |
 |---|---|---|
 | `db.upsert_device(conn, name=…, source=…, **fields)` | name | returns device id; `None` fields mean "no opinion" and never overwrite |
-| `db.upsert_interface(conn, device_id=…, name=…, **fields)` | (device, name) | speeds in bps; use `""` (not `None`) to clear a text field. An `up` port's `speed_bps` also sets `last_speed_bps`, which a down port keeps; pass `last_speed_bps` for a down port only when your source reports the speed it ran at, and `rated_speed_bps` when the port's name states its class (`ports.rated_speed`), `0` to clear it |
+| `db.upsert_interface(conn, device_id=…, name=…, **fields)` | (device, name) | speeds in bps; use `""` (not `None`) to clear a text field. An `up` port's `speed_bps`, if it can be a link's rate (`ports.link_rate`), also sets `last_speed_bps`, which a down port keeps. Pass `last_speed_bps` for a down port only when your source reports the speed it ran at: it fills only a gap, and what patchbay saw wins. Pass `rated_speed_bps` when the port's name states its class (`ports.rated_speed`), `0` to clear it |
 | `db.upsert_link(conn, a_device=…, a_interface=…, b_device=…, b_interface=…, source=…)` | whole row | stored direction-normalized; `"?"` = unknown port |
 | `db.upsert_endpoint(conn, mac=…, source=…, **fields)` | mac | MAC lowercased; `None` fields never overwrite; a `hostname` you pass replaces a name IPAM lent, and IPAM stops refreshing it |
 | `db.save_sightings(conn, source=…, kind=…, rows=[(mac, ip, hostname), …])` | (mac, ip, kind, source) | one call per listing; `hostname` is optional; see [Address sightings](#address-sightings) |

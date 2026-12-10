@@ -39,36 +39,48 @@ LINK_TIERS = frozenset({10 * _M, 100 * _M, _G, 2_500 * _M, 5 * _G, 10 * _G,
                         400 * _G, 800 * _G})
 
 _SPELLED = {"fourhundred": 400 * _G, "twohundred": 200 * _G,
-            "hundred": 100 * _G, "fifty": 50 * _G, "forty": 40 * _G,
-            "twentyfive": 25 * _G, "ten": 10 * _G, "x": 10 * _G,
+            "hundred": 100 * _G, "twentyfive": 25 * _G, "fifty": 50 * _G,
+            "forty": 40 * _G, "ten": 10 * _G, "x": 10 * _G,
             "five": 5 * _G, "two": 2_500 * _M}
 # "Gig", "Gigabit", "GigE", "GigabitEthernet", but not "gigantic"
 _GIG = r"gig(?:abit)?(?:e|ethernet)?(?![a-z])"
-# rules in precedence order; the first that matches a name rates it
+# a figure that starts a word: not glued to a word, a decimal point, or a
+# label's hyphen ("ether2-10G-uplink") or slash
+_NUM = r"(?<![\w.\-/])(\d+(?:\.\d+)?)"
+# rules in precedence order; the first that matches a name decides
 _RATED: list[tuple[re.Pattern[str], Any]] = [
     # Cisco/Comware/Huawei words: TenGigabitEthernet1/0/1, TwentyFiveGigE1/0/1,
-    # Ten-GigabitEthernet1/0/49, XGigabitEthernet0/0/1 (Huawei's 10G).
-    # Cisco's TwoGigabitEthernet is a 2.5G multigigabit port.
-    (re.compile(r"(?<![a-z])(fourhundred|twohundred|hundred|fifty|forty|"
-                r"twentyfive|ten|five|two|x)-?" + _GIG, re.I),
-     lambda m: _SPELLED[m.group(1).lower()]),
+    # Comware's Ten-GigabitEthernet1/0/49 and Twenty-FiveGigE1/0/1, Huawei's
+    # XGigabitEthernet0/0/1 (10G). Cisco's TwoGigabitEthernet is 2.5G. Longest
+    # first, and never a word a hyphen joins to the one before: the Five of
+    # Twenty-Five is no rating of its own.
+    (re.compile(r"(?<![a-z])(?<![a-z]-)(four-?hundred|two-?hundred|hundred|"
+                r"twenty-?five|fifty|forty|ten|five|two|x)-?" + _GIG, re.I),
+     lambda m: _SPELLED[m.group(1).lower().replace("-", "")]),
     # 10GigabitEthernet1/2/2 (FastIron), "82599 10 Gigabit Network Connection"
-    (re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s?-?" + _GIG, re.I),
-     lambda m: float(m.group(1)) * _G),
+    (re.compile(_NUM + r"\s?-?" + _GIG, re.I), lambda m: float(m.group(1)) * _G),
     (re.compile(r"(?<![a-z])fast-?ethernet", re.I), lambda m: 100 * _M),
     # the bare word, after the numbered forms: GigabitEthernet1/1/1,
-    # "Unit: 1 Slot: 0 Port: 1 Gigabit - Level", "I210 Gigabit Network"
-    (re.compile(r"(?<![\w.])" + _GIG, re.I), lambda m: _G),
-    # tokens: "Port: 15 10G - Level" (M4300), 25GE1/0/1 (Huawei), 2.5GbE,
-    # 10GBASE-T
-    (re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s?g(?:bps|be|b|e)?(?:base[\w-]*)?"
-                r"(?![a-z])", re.I),
+    # "Slot: 0 Port: 1 Gigabit - Level", "I210 Gigabit Network", Comware's
+    # M-GigabitEthernet0/0/0; not Cisco's virtual AppGigabitEthernet
+    (re.compile(r"(?:^m-|(?<![\w.\-]))" + _GIG, re.I), lambda m: _G),
+    # media terms, which hand-written labels rarely use: 2.5GbE, 1/10GbE,
+    # 10GBase-T
+    (re.compile(_NUM + r"\s?g(?:be|base-?[a-z]\w*)(?![a-z\d])", re.I),
      lambda m: float(m.group(1)) * _G),
-    (re.compile(r"(?<![\w.])(\d+)\s?m(?:bps|b)?(?:base[\w-]*)?(?![a-z])", re.I),
+    # 1000BASE-T, 10/100/1000BASE-T, 100BaseTX: the figure is Mbit/s
+    (re.compile(r"(?<![\w.\-])(\d+)base-?[a-z]", re.I),
      lambda m: int(m.group(1)) * _M),
-    # 1000BASE-T, 100BASE-TX: the figure is Mbit/s
-    (re.compile(r"(?<![\w.])(\d+)base-?[a-z]", re.I),
+    # bare figures ("10G", "100M") only where a label can't have put them:
+    # the whole name or its start (Huawei's 25GE1/0/1), or FASTPATH's
+    # "... 10G - Level". Elsewhere they're a label's ("ether2-10G-uplink",
+    # "wwan0 5G") or a model's ("X460G2-24x-10G4").
+    (re.compile(r"^\s*(\d+(?:\.\d+)?)\s?(?:ge(?=\d)|(?:gbps|gb|ge|g)(?![a-z\d]))",
+                re.I), lambda m: float(m.group(1)) * _G),
+    (re.compile(r"^\s*(\d+)\s?(?:mbps|mb|m)(?![a-z\d])", re.I),
      lambda m: int(m.group(1)) * _M),
+    (re.compile(_NUM + r"\s?([gm])\s*-\s*level\b", re.I),
+     lambda m: float(m.group(1)) * (_G if m.group(2) in "gG" else _M)),
     # abbreviations, only where a name starts with one: Cisco's Te1/0/1 and
     # Juniper's xe-0/0/0. Juniper's et- (25G to 400G) and Cisco's Tw
     # (2.5G) vs Twe (25G) say too little or too easily mislead: left out.
@@ -79,9 +91,26 @@ _RATED: list[tuple[re.Pattern[str], Any]] = [
      lambda m: {"fe": 100 * _M, "ge": _G, "xe": 10 * _G}[m.group(1).lower()]),
 ]
 
-# a position, not a rate: Netgear's "Unit: 1 Slot: 0 Port: 10 Gigabit -
-# Level" is port 10 at 1G, never 10 Gigabit
-_POSITION = re.compile(r"\b(?:unit|slot|port):\s*\d+", re.I)
+# a position, not a rate: "Unit: 1 Slot: 0 Port: 10 Gigabit - Level" and
+# "Port 10 Gigabit Ethernet" are port 10 at 1G, never 10 Gigabit
+_POSITION = re.compile(r"\b(?:unit|slot|port)\s*:?\s*\d+(?:/\d+)*", re.I)
+# names that state no rating whatever words they hold: a model and a port
+# number (Extreme EXOS's "X460G2-24x-10G4 Port 2", D-Link's "DGS-1210-28
+# Port 10"), and Cisco ASA's "Adaptive Security Appliance '<nameif>'
+# interface", whose nameif is a label someone chose
+_STATES_NONE = re.compile(r"\bport\s*:?\s*\d+(?:/\d+)*\s*$|^adaptive security "
+                          r"appliance '", re.I)
+
+
+def link_rate(bps: Any) -> int | None:
+    """`bps` if it can be a link's rate, else None: a whole number of
+    Mbit/s, up to 800G. Turns away 0, junk such as 4294967295 (the 32-bit
+    ceiling), and anything that isn't a number."""
+    if isinstance(bps, float) and bps.is_integer():
+        bps = int(bps)  # a JSON source's 1e9
+    if not isinstance(bps, int) or isinstance(bps, bool):
+        return None
+    return bps if 0 < bps <= 800 * _G and bps % _M == 0 else None
 
 
 def rated_speed(*names: str | None) -> int | None:
@@ -90,9 +119,12 @@ def rated_speed(*names: str | None) -> int | None:
     Level", or None when the name states none ("Management", "1/0/15",
     "ethernet1/1/10"). Takes the names in order of trust (ifDescr, then
     ifName) and answers from the first that states one. A rating is the
-    port's class, not the module or cable in it (#298)."""
+    port's class, not the module or cable in it (#298). A wrong rating is
+    worse than none, so anything doubtful states none."""
     for name in names:
-        name = _POSITION.sub(" ", name or "")
+        if not name or _STATES_NONE.search(name):
+            continue
+        name = _POSITION.sub(" ", name)
         # the first rule that matches decides: "7 Gigabit" is no rating,
         # not a bare "Gigabit"
         v = next((round(bps(m)) for pat, bps in _RATED

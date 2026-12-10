@@ -20,6 +20,7 @@ from contextlib import contextmanager
 from typing import Any, Iterable, Iterator
 
 from . import redact
+from .ports import link_rate
 
 log = logging.getLogger(__name__)
 
@@ -1228,13 +1229,20 @@ def upsert_device(conn: sqlite3.Connection, *, name: str, source: str, **fields:
 
 def upsert_interface(conn: sqlite3.Connection, *, device_id: int, name: str, **fields: Any) -> None:
     fields = {k: v for k, v in fields.items() if v is not None}
-    # the speed a port last ran at (#298), from whichever collector saw it
-    # up: a down port's own speed is 0 or unknown
-    if fields.get("oper_status") == "up" and fields.get("speed_bps"):
-        fields["last_speed_bps"] = fields["speed_bps"]
+    # the speed a port last ran at (#298): what patchbay saw it run at, from
+    # whichever collector reported it up. A down port's own speed is 0 or
+    # unknown, so a last_speed_bps passed for one (LibreNMS's ifSpeed_prev)
+    # only fills a gap: patchbay's own observation wins.
+    seen = (link_rate(fields.get("speed_bps"))
+            if fields.get("oper_status") == "up" else None)
+    if seen:
+        fields["last_speed_bps"] = seen
     cols = ["device_id", "name", "last_seen", *fields]
     vals = [device_id, name, now(), *fields.values()]
-    updates = ", ".join(f"{c}=excluded.{c}" for c in cols if c not in ("device_id", "name"))
+    updates = ", ".join(
+        "last_speed_bps=COALESCE(interfaces.last_speed_bps, excluded.last_speed_bps)"
+        if c == "last_speed_bps" and not seen else f"{c}=excluded.{c}"
+        for c in cols if c not in ("device_id", "name"))
     conn.execute(
         f"INSERT INTO interfaces ({', '.join(cols)}) VALUES ({', '.join('?' * len(vals))}) "
         f"ON CONFLICT(device_id, name) DO UPDATE SET {updates}",

@@ -6,6 +6,7 @@ LibreNMS is the SNMP data plane; this collector never talks SNMP itself.
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import re
@@ -17,7 +18,7 @@ import httpx
 
 from ..config import Settings
 from .. import db, limits
-from ..ports import rated_speed
+from ..ports import link_rate, rated_speed
 from . import register
 
 NAME = "librenms"
@@ -197,11 +198,13 @@ PORTS_COLUMNS = ("port_id,ifName,ifIndex,ifAdminStatus,ifOperStatus,ifSpeed,"
 # column fails the whole request) degrades to the old behavior.
 POLL_TIME_COLUMN = "poll_time"
 # A down port reports ifSpeed 0 or null (#298). `ifSpeed_prev` holds the
-# value before the last change, so the speed it ran at before it went down;
-# `ifDescr` often names the port's class ("TenGigabitEthernet1/0/1").
-# Requested on top of PORTS_COLUMNS like poll_time, for the same reason.
-# (`ifHighSpeed` is no column there: naming it refuses the listing.)
-SPEED_COLUMNS = "ifSpeed_prev,ifDescr"
+# value before ifSpeed last changed: for a port whose ifSpeed fell to 0,
+# the speed it ran at before it went down. `ifDescr` often names the
+# port's class ("TenGigabitEthernet1/0/1"). Each is requested on top of
+# PORTS_COLUMNS like poll_time, for the same reason, and on its own, so a
+# LibreNMS that refuses one keeps the other. (`ifHighSpeed` is no column
+# there: naming it refuses the listing.)
+SPEED_COLUMNS = ("ifSpeed_prev", "ifDescr")
 
 
 POLL_TIMES_STATE_KEY = "librenms_port_poll_times"
@@ -359,15 +362,13 @@ def _speed(raw: int | None) -> int | None:
 def _last_speed(raw: Any) -> int | None:
     """ifSpeed_prev as a speed the port ran at, or None. 0 or null is a
     port never up; an up port may carry junk such as 4294967295 (the
-    32-bit ceiling), and a wrapped tier unwraps as ifSpeed does. A real
-    link rate is a whole number of Mbit/s, up to 800G."""
+    32-bit ceiling), and a wrapped tier unwraps as ifSpeed does."""
     if raw is None or isinstance(raw, bool):
         return None
     try:
-        v = _speed(int(raw))
+        return link_rate(_speed(int(raw)))
     except (TypeError, ValueError):
         return None
-    return v if 0 < v <= 800_000_000_000 and v % 1_000_000 == 0 else None
 
 
 def _descr(raw: str | None, ifname: str = "") -> str:
@@ -427,15 +428,15 @@ class LibreNmsCollector:
         """One device's ports, and which of the optional columns in `extras`
         (POLL_TIME_COLUMN, SPEED_COLUMNS) the answer carried. A 400 or 422
         on a request that names some means this LibreNMS refuses one of
-        them: retry without each in turn, in the order given, then without
-        any, and report the ones it took so the caller stops asking
-        for the rest."""
+        them: retry with fewer, down to none, and report the ones it took
+        so the caller stops asking for the rest."""
         path = f"devices/{device_id}/ports?columns={PORTS_COLUMNS}"
-        tries = [extras]
-        if len(extras) > 1:
-            tries += [tuple(c for c in extras if c != drop) for drop in extras]
-        if extras:
-            tries.append(())
+        # fewest dropped first, and of those the earliest named first, so
+        # a refused poll_time costs one retry. Only the first device of a
+        # poll pays: the caller asks the rest for what this one took.
+        tries = [tuple(c for c in extras if c not in drop)
+                 for k in range(len(extras) + 1)
+                 for drop in itertools.combinations(extras, k)]
         for cols in tries[:-1]:
             try:
                 return self._list(client, settings, path + "".join(
@@ -486,7 +487,7 @@ class LibreNmsCollector:
             failed: dict[Any, str] = {}
             last_error: Exception | None = None
             in_a_row = 0
-            extras = (POLL_TIME_COLUMN, SPEED_COLUMNS)
+            extras = (POLL_TIME_COLUMN, *SPEED_COLUMNS)
             for d in devices:
                 if d.get("sysName") or d.get("hostname"):
                     try:
@@ -578,9 +579,15 @@ class LibreNmsCollector:
                     admin_status=p.get("ifAdminStatus"),
                     oper_status=p.get("ifOperStatus"),
                     speed_bps=_speed(p.get("ifSpeed")),
-                    # an up port's own speed is its last (db.upsert_interface)
-                    last_speed_bps=(None if p.get("ifOperStatus") == "up"
-                                    else _last_speed(p.get("ifSpeed_prev"))),
+                    # ifSpeed_prev is the value before the last change of
+                    # ifSpeed, so it is the speed before the port went down
+                    # only while ifSpeed reads 0 or null: a port that keeps
+                    # a nominal speed while down leaves a stale one there.
+                    # It only fills a gap (db.upsert_interface); an up
+                    # port's own speed is its last.
+                    last_speed_bps=(_last_speed(p.get("ifSpeed_prev"))
+                                    if p.get("ifOperStatus") != "up"
+                                    and not p.get("ifSpeed") else None),
                     # 0, not None, clears a rating when ifDescr came back
                     # stating none; without ifDescr the last one stands
                     rated_speed_bps=(rated_speed(p.get("ifDescr"), p["ifName"])
