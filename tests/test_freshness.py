@@ -5,6 +5,8 @@ collection, which the top bar, /ops, the stale-source rule, and MCP
 from __future__ import annotations
 
 import argparse
+import json
+import re
 import sqlite3
 
 import pytest
@@ -282,6 +284,90 @@ def test_the_header_names_a_source_that_never_collected(clean_env, sources, tmp_
     assert "1 source never collected" in html
     assert "oxidized never" in html            # the per-source tooltip
     assert 'data-never="1"' in html
+    # with a poll on record, the poll time leads and the count stays
+    c = sqlite3.connect(tmp_path / "test.db")
+    _polled(c, db.now() - 60)
+    c.commit()
+    c.close()
+    html = TestClient(web.app).get("/alerts").text
+    assert _header(html) == "polled 1 min ago · 1 source never collected"
+
+
+# --- the header: poll time and data age apart (#290) ------------------------
+
+def _polled(conn, at):
+    """A last-poll record that finished at `at`, as save_last_poll writes it."""
+    db.set_state(conn, "last_poll", json.dumps({"ts": at, "lines": [], "complete": False}))
+
+
+def _header(html):
+    """The header's age readout as the operator reads it: text only."""
+    seg = html[html.index('<span id="agespan"'):html.index('<button type="button" id="autoref"')]
+    return " ".join(re.sub(r"<[^>]+>", " ", seg).split())
+
+
+def _part(html, id_):
+    """The opening tag of one part of the readout."""
+    m = re.search(r'<[^>]*id="%s"[^>]*>' % id_, html)
+    return m and m.group(0)
+
+
+def _header_page(tmp_path, polled_ago_s, ages_s):
+    import patchbay.web as web
+    c = sqlite3.connect(tmp_path / "test.db")
+    c.row_factory = sqlite3.Row
+    db.init(c)
+    now = db.now()
+    for name, ago in ages_s.items():
+        _succeeded(c, name, now - ago)
+    if polled_ago_s is not None:
+        _polled(c, now - polled_ago_s)
+    c.commit()
+    c.close()
+    return TestClient(web.app).get("/alerts").text
+
+
+def test_a_recent_poll_with_a_stale_source_reads_as_stale_data(clean_env, sources, tmp_path):
+    """The outage #290 came from: the poller keeps polling, one source
+    keeps failing. The poll time is recent and not stale; the data age is."""
+    sources(_Source("a-down"), _Source("b-up"))
+    html = _header_page(tmp_path, 120, {"a-down": 3600, "b-up": 120})
+    assert _header(html) == "polled 2 min ago · 1 source stale · oldest 1 h"
+    assert "last polled" not in html
+    assert 'class=""' in _part(html, "pollspan")
+    data = _part(html, "dataspan")
+    assert 'href="/ops"' in data and 'class="stale"' in data
+    assert "a-down 1 h" in html and "b-up 2 min" in html   # the per-source tooltip
+
+
+def test_an_overdue_poll_reads_as_stale(clean_env, sources, tmp_path):
+    """A poller that stopped: the poll time itself is stale, and so is the
+    data it last brought."""
+    sources(_Source("a"), _Source("b"))
+    late = (attention.STALE_MIN + 25) * 60
+    html = _header_page(tmp_path, late, {"a": late, "b": late + 300})
+    assert _header(html) == "polled 40 min ago · 2 sources stale · oldest 45 min"
+    assert 'class="stale"' in _part(html, "pollspan")
+    assert 'class="stale"' in _part(html, "dataspan")
+
+
+def test_all_sources_fresh_keeps_the_header_compact(clean_env, sources, tmp_path):
+    sources(_Source("a"), _Source("b"))
+    html = _header_page(tmp_path, 180, {"a": 180, "b": 300})
+    assert _header(html) == "polled 3 min ago"
+    assert 'class=""' in _part(html, "pollspan")
+    assert _part(html, "dataspan") is None
+    # the live tick between reloads keeps the same wording
+    assert 'getElementById("pollmin")' in html and 'data-poll="3.0"' in html
+
+
+def test_the_poll_age_reads_the_last_poll_record(conn):
+    now = db.now()
+    assert attention.poll_age(conn, now=now) is None    # before the first poll
+    _polled(conn, now - 90)
+    assert attention.poll_age(conn, now=now) == 1.5
+    _polled(conn, now + 600)                               # a clock stepped back
+    assert attention.poll_age(conn, now=now) == 0.0
 
 
 def test_unreadable_records_are_ignored(conn):

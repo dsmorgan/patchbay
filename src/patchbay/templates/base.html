@@ -19,19 +19,33 @@
 <body class="{{ 'bare' if bare else 'shell' }}">
 <header>
   <h1><a href="/">{% include "_mark.html" %}patchbay</a><span class="ver" title="running build">{{ BUILD }}</span></h1>
-  {# one honest number: how stale the freshest full picture is. The oldest
-     source sets it, so a stuck collector shows up instead of hiding behind
-     a healthy one; per-source detail is in the tooltip and on /ops. #}
+  {# two facts, kept apart (#290): when the poller last finished, and how
+     old the data is. One number used to stand for both, the oldest
+     source's age labeled "last polled", so a source that kept failing
+     made a working poller look dead. The poll time always shows, stale
+     only when the poll itself is overdue. The data age shows only when a
+     source is stale, as a count and the oldest age, linked to /ops; the
+     oldest source sets it, so a stuck collector shows up instead of
+     hiding behind a healthy one. Per-source detail is in the tooltip.
+     With no poll on record, the data age stands in on its own. #}
   {# a configured source that has never succeeded (age none, #183) is the
      stalest of all: the header says so instead of a number, and stays
      stale until it does #}
   <span class="ages">{%- if ages %}{% set known = ages.values() | reject("none") | list %}
     {%- set never = ages.values() | select("none") | list | length %}
     {%- set oldest = known | max if known else none %}
-    <span id="agespan" class="{{ 'stale' if never or oldest > STALE_MIN }}"
+    {%- set stale_n = known | select(">", STALE_MIN) | list | length %}
+    {%- set polled = poll_age if poll_age is defined else none %}
+    <span id="agespan"
+          data-poll="{{ polled if polled is not none }}"
           data-mins="{{ oldest if oldest is not none }}" data-never="{{ never or '' }}"
-          title="time since each source last returned data — {% for s, m in ages.items() %}{{ s }} {{ m | age }}{{ ' · ' if not loop.last }}{% endfor %}"
-      >{% if never %}{{ never }} source{{ 's' if never > 1 }} never collected{% else %}last polled <span id="agemin">{{ oldest | age }}</span> ago{% endif %}</span>
+          title="time since each source last returned data — {% for s, m in ages.items() %}{{ s }} {{ m | age }}{{ ' · ' if not loop.last }}{% endfor %}">
+      {%- if polled is not none %}<span id="pollspan" class="{{ 'stale' if polled > STALE_MIN }}">polled <span id="pollmin">{{ polled | age }}</span> ago</span>{% endif %}
+      {%- if never or stale_n %}{{ ' · ' if polled is not none }}<a href="/ops" id="dataspan" class="stale">
+        {%- if never %}{{ never }} source{{ 's' if never > 1 }} never collected
+        {%- else %}{{ stale_n }} source{{ 's' if stale_n > 1 }} stale · oldest <span id="agemin">{{ oldest | age }}</span>{% endif %}</a>
+      {%- elif polled is none %}<span id="dataspan">data <span id="agemin">{{ oldest | age }}</span> old</span>{% endif -%}
+    </span>
     <button type="button" id="autoref" class="autoref" aria-pressed="true"
             title="Reload this page automatically when a new poll lands">auto-refresh</button>
     {%- endif %}</span>
@@ -211,14 +225,22 @@ document.addEventListener("submit", e => {
                 : m < 2880 ? `${Math.round(m / 60)} h`
                 : `${Math.round(m / 1440)} d`;
 
-  // the header age keeps time on its own between reloads
+  // the header's ages keep time on their own between reloads: the poll
+  // time turns stale once the poll is overdue, and the data age, when it
+  // shows, keeps counting (#290)
   const span = document.getElementById("agespan");
-  if (span && !span.dataset.never) {
-    const base = parseFloat(span.dataset.mins), t0 = Date.now();
-    setInterval(() => {
+  if (span) {
+    const t0 = Date.now();
+    const tick = (base, num, part) => {
+      if (isNaN(base) || !num) return;
       const mins = base + (Date.now() - t0) / 60000;
-      document.getElementById("agemin").textContent = fmt(mins);
-      span.classList.toggle("stale", mins > STALE);
+      num.textContent = fmt(mins);
+      part.classList.toggle("stale", mins > STALE);
+    };
+    const poll = parseFloat(span.dataset.poll), data = parseFloat(span.dataset.mins);
+    setInterval(() => {
+      tick(poll, document.getElementById("pollmin"), document.getElementById("pollspan"));
+      tick(data, document.getElementById("agemin"), document.getElementById("dataspan"));
     }, 30000);
   }
 

@@ -33,7 +33,7 @@ from . import source_check, source_view, sources
 from .attention import (CATEGORIES, DEVICE_STALE_S, EVENT_WINDOW_S, PORT_DOWN_STATES, STALE_MIN,
                         device_totals, drift_report,
                         gateway_state, human_age, human_speed, ip_sort_key, ipam_link,
-                        source_ages, speed_tier)
+                        poll_age, source_ages, speed_tier)
 from .config import (POLL_INTERVAL_DEFAULT, UNREADABLE, environment, load_settings,
                      stored_settings)
 from .normalize import Aliases, no_vlan_ports, resolve_declarations, unmanaged_feeds
@@ -503,7 +503,8 @@ def dashboard(request: Request):
             "hypervisors": hypervisors, "vms_by_host": vms_by_host,
             "orphan_vms": orphan_vms, "exceptions": exceptions, "checked": checked,
             "attn_summary": attn_summary,
-            "counts": counts, "detail": detail, "sub": sub, "ages": source_ages(conn, settings),
+            "counts": counts, "detail": detail, "sub": sub,
+            "ages": source_ages(conn, settings), "poll_age": poll_age(conn),
             "onboarding": onboarding,
         })
     finally:
@@ -547,7 +548,8 @@ def alerts(request: Request, category: str | None = None,
             "attn_summary": _attention_summary(items),
             "category": category, "severity": severity, "tab": tab,
             "history": history, "history_cap": alert_view.ALERT_HISTORY_ROWS,
-            "categories": CATEGORIES, "ages": source_ages(conn, settings),
+            "categories": CATEGORIES,
+            "ages": source_ages(conn, settings), "poll_age": poll_age(conn),
             **({"expected": expected_tunnels.load(conn),
                 "tunnel_types": expected_tunnels.TYPES}
                if tab == "tunnels" else {}),
@@ -1540,7 +1542,7 @@ def routed_page(request: Request):
         return templates.TemplateResponse(request, "routed.html", {
             "graph_json": _script_safe_json(graph),
             "shortcuts_json": _script_safe_json(links and links.routed(graph)),
-            "ages": source_ages(conn, settings),
+            "ages": source_ages(conn, settings), "poll_age": poll_age(conn),
         })
     finally:
         conn.close()
@@ -1558,7 +1560,7 @@ def topology(request: Request):
             "graph_json": topology_json(graph),
             "shortcuts_json": _script_safe_json(links and links.topology(graph)),
             "peak_ready": graph["peak_ready"],
-            "ages": source_ages(conn, settings),
+            "ages": source_ages(conn, settings), "poll_age": poll_age(conn),
         })
     finally:
         conn.close()
@@ -1727,6 +1729,7 @@ def patchpanel(request: Request, panel: str | None = None):
         ages = source_ages(conn, load_settings())
         return templates.TemplateResponse(request, "patchpanel.html",
                                           {"rows": rows, "ages": ages,
+                                           "poll_age": poll_age(conn),
                                            "panels": [p[0] for p in panels],
                                            "sel": sel, "size": size})
     finally:
@@ -1867,7 +1870,7 @@ def vlans(request: Request):
                                     "routed": routed_by(s["cidr"])})
         return templates.TemplateResponse(request, "vlans.html", {
             "vlans": rows, "orphans": orphans, "aggregates": aggregates,
-            "ages": source_ages(conn, load_settings()),
+            "ages": source_ages(conn, load_settings()), "poll_age": poll_age(conn),
         })
     finally:
         conn.close()
@@ -1883,7 +1886,7 @@ def drift(request: Request):
         db.init(conn)
         report = drift_report(conn, settings)
         return templates.TemplateResponse(request, "drift.html", {
-            **report, "ages": source_ages(conn, settings),
+            **report, "ages": source_ages(conn, settings), "poll_age": poll_age(conn),
         })
     finally:
         conn.close()
@@ -2053,7 +2056,7 @@ def _read_settings_page(view: dict) -> None:
             file=file, export=None if blocked else settings_store.to_toml(doc),
             changes=settings_store.history(conn, SETTINGS_HISTORY_SHOWN,
                                            settings_view.value_text),
-            ages=source_ages(conn, settings))
+            ages=source_ages(conn, settings), poll_age=poll_age(conn))
     finally:
         conn.close()
 
@@ -2078,6 +2081,7 @@ def ops(request: Request):
     readable = settings.declarations_readable
     last_poll = None
     ages: dict = {}
+    polled = None
     poll_cost: list = []
     conn = None
     try:
@@ -2091,17 +2095,17 @@ def ops(request: Request):
                                           for l in last_poll["lines"])
             except (ValueError, KeyError, TypeError, AttributeError):
                 last_poll = None
-        ages = source_ages(conn, settings)
+        ages, polled = source_ages(conn, settings), poll_age(conn)
         poll_cost = _poll_cost(conn, sorted(available(settings)))
     except sqlite3.Error:
         # corrupt or locked past the timeout: still render
         readable = False
-        last_poll, ages, poll_cost = None, {}, []
+        last_poll, ages, polled, poll_cost = None, {}, None, []
     finally:
         if conn is not None:
             conn.close()
     return templates.TemplateResponse(request, "ops.html", {
-        "sources": sorted(available(settings)), "ages": ages,
+        "sources": sorted(available(settings)), "ages": ages, "poll_age": polled,
         "config": _env_config(settings),
         # Settings lists the values that the first start couldn't import
         "warnings": [w for w in settings.parse_warnings
@@ -2227,7 +2231,7 @@ def snapshots(request: Request):
     try:
         db.init(conn)
         is_demo = db.get_state(conn, demo.MARKER) == "1"
-        ages = source_ages(conn, settings)
+        ages, polled = source_ages(conn, settings), poll_age(conn)
         # alert snapshots (#66) beside the tiers, not inside them: their own
         # list, each with the alerts that took it, from the sidecar record
         from .snapshot import alert_log
@@ -2262,7 +2266,7 @@ def snapshots(request: Request):
                                if w.startswith("PATCHBAY_SNAPSHOT_KEEP:") or w == UNREADABLE]},
         "alert_snapshots": alert_found, "alert_cfg": _alert_snapshot_view(settings),
         "is_demo": is_demo,
-        "ages": ages,
+        "ages": ages, "poll_age": polled,
     })
 
 
