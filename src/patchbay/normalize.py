@@ -274,6 +274,12 @@ def _retire_merge_survivors(conn: sqlite3.Connection) -> None:
         conn.execute("DELETE FROM interfaces WHERE device_id = ?", (c["id"],))
 
 
+def _last_speed_key(r) -> tuple[bool, float]:
+    """How much a port row's last speed (#298) counts: patchbay's own
+    sighting over a seeded one, then the later sighting."""
+    return (r["last_speed_at"] is not None, r["last_speed_at"] or 0.0)
+
+
 def _merge_group(conn: sqlite3.Connection, rows: list[sqlite3.Row],
                  canon: str) -> None:
     # freshest row within a source wins ties — a stable sort on priority alone
@@ -355,11 +361,19 @@ def _merge_group(conn: sqlite3.Connection, rows: list[sqlite3.Row],
             if cur is None:
                 continue
             fresher = (dup["last_seen"] or 0) >= (cur["last_seen"] or 0)
-            # a port's last and rated speeds (#298) are facts about the
-            # port, not its present state: they fold like identity
+            # a port's rated speed (#298) is a fact about the port, not its
+            # present state: it folds like identity
             fields = {f: dup[f] for f in ("ifindex", "mac", "description", "ip", "ip6",
-                                          "last_speed_bps", "rated_speed_bps")
+                                          "rated_speed_bps")
                       if dup[f] is not None and (fresher or cur[f] is None)}
+            # its last speed too, but patchbay's own sighting (last_speed_at
+            # set) beats a source's word (ifSpeed_prev, which only seeds a
+            # gap), whichever row is fresher; of two sightings, the later
+            if dup["last_speed_bps"] is not None and (
+                    cur["last_speed_bps"] is None
+                    or _last_speed_key(dup) > _last_speed_key(cur)):
+                fields["last_speed_bps"] = dup["last_speed_bps"]
+                fields["last_speed_at"] = dup["last_speed_at"]
             if fresher:
                 fields.update({f: dup[f] for f in ("admin_status", "oper_status",
                                                    "speed_bps", "in_bps", "out_bps")

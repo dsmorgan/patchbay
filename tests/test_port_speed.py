@@ -29,8 +29,6 @@ M, G = 1_000_000, 1_000_000_000
     ("Unit: 2 Slot: 0 Port: 10 10G - Level", 10 * G),
     ("Unit: 1 Slot: 0 Port: 15", None),
     ("Slot:0 Port:10 Gigabit - Level", G),
-    ("Port 10 Gigabit Ethernet", G),
-    ("Port 25 Gigabit Ethernet", G),
     # Extreme EXOS and D-Link: a model, then the port. The model's figures
     # are no rating
     ("X440G2-48p-10G4 Port 1", None),
@@ -75,7 +73,7 @@ M, G = 1_000_000, 1_000_000_000
     ("10/100/1000BASE-T", G),
     ("10/100BaseTX", 100 * M),
     ("1000M", G),
-    ("40G-QSFP", 40 * G),
+    ("40G-QSFP", None),
     ("5G", 5 * G),
     ("25Gbps", 25 * G),
     ("10GBASE-T", 10 * G),
@@ -95,6 +93,30 @@ M, G = 1_000_000, 1_000_000_000
     ("xe-0/0/0", 10 * G),
     ("ge-0/0/0", G),
     ("fe-0/0/0", 100 * M),
+    # NIC descriptions: a count before "port" makes it no position
+    ("Broadcom P210P Dual-port 10 Gigabit Ethernet Adapter", 10 * G),
+    ("QLogic Dual Port 10 Gigabit Ethernet CNA", 10 * G),
+    ("Cisco 2-Port 10 Gigabit Ethernet Modular Port Adapter with XFP", 10 * G),
+    ("Chelsio T520 2 port 10 Gigabit Ethernet", 10 * G),
+    ("Intel(R) Ethernet Server Adapter X520 Dual Port 10 Gigabit", 10 * G),
+    # ...while without one, "Port 10 Gigabit" is port 10 at 1G or a 10G
+    # port: doubt states none
+    ("Port 10 Gigabit Ethernet", None),
+    ("Port 25 Gigabit Ethernet", None),
+    ("Slot 1 Port 10 Gigabit", None),
+    ("Port1 Gigabit", None),
+    ("Port 10 10G - Level", 10 * G),
+    # a count's x is not Huawei's X (10G)
+    ("4xGigabit", None),
+    ("2xGigabitEthernet", None),
+    ("Quad 1xGigE", None),
+    # a figure starting a label
+    ("5G NR modem", None),
+    ("10G uplink", None),
+    ("10G-to-core", None),
+    ("1G-uplink", None),
+    ("25G1/0/1", 25 * G),
+    ("10 Gbps", 10 * G),
     # names that state nothing
     ("et-0/0/0", None),                         # Juniper: 25G to 400G
     ("Tw1/0/1", None),                          # Cisco: 2.5G, but Twe is 25G
@@ -212,9 +234,9 @@ def test_init_adds_the_speed_columns_to_an_older_database():
     c.execute("INSERT INTO interfaces (device_id, name, speed_bps) VALUES (1, '1/0/1', 0)")
     pdb.init(c)
     cols = {r[1] for r in c.execute("PRAGMA table_info(interfaces)")}
-    assert {"last_speed_bps", "rated_speed_bps"} <= cols
-    assert c.execute("SELECT last_speed_bps, rated_speed_bps FROM interfaces"
-                     ).fetchone() == (None, None)
+    assert {"last_speed_bps", "rated_speed_bps", "last_speed_at"} <= cols
+    assert c.execute("SELECT last_speed_bps, rated_speed_bps, last_speed_at "
+                     "FROM interfaces").fetchone() == (None, None, None)
 
 
 def _port(c, name="1/0/1"):
@@ -284,6 +306,53 @@ def test_merge_keeps_the_speeds_from_the_duplicate():
                     "JOIN devices d ON d.id = i.device_id WHERE d.name = 'sw-a'"
                     ).fetchone()
     assert tuple(row) == (10 * G, 10 * G)
+
+
+def _merged_last_speed(c):
+    normalize(c)
+    rows = c.execute("SELECT d.name, i.last_speed_bps FROM interfaces i "
+                     "JOIN devices d ON d.id = i.device_id").fetchall()
+    assert [r[0] for r in rows] == ["sw-a"]
+    return rows[0][1]
+
+
+@pytest.mark.parametrize("fresher_device", ["sw-a", "sw-a.example.net"])
+def test_merge_keeps_patchbays_own_last_speed_over_a_seeded_one(fresher_device):
+    """One copy saw the port run at 10G; a fresher copy of the down port
+    carries LibreNMS's ifSpeed_prev of 1G. The sighting wins, whichever
+    device row the merge keeps."""
+    c = _conn()
+    seen = pdb.upsert_device(c, name="sw-a", source="librenms", role="switch",
+                             status="up")
+    pdb.upsert_interface(c, device_id=seen, name="1/0/1", oper_status="up",
+                         speed_bps=10 * G)
+    c.execute("UPDATE interfaces SET last_seen = last_seen - 600, "
+              "last_speed_at = last_speed_at - 600")
+    seeded = pdb.upsert_device(c, name="sw-a.example.net", source="librenms",
+                               role="switch", status="up")
+    pdb.upsert_interface(c, device_id=seeded, name="1/0/1", oper_status="down",
+                         speed_bps=0, last_speed_bps=G)
+    c.execute("UPDATE devices SET last_seen = last_seen - 900 WHERE name != ?",
+              (fresher_device,))
+    assert _merged_last_speed(c) == 10 * G
+
+
+def test_merge_takes_the_later_of_two_sightings():
+    c = _conn()
+    old = pdb.upsert_device(c, name="sw-a", source="librenms", role="switch",
+                            status="up")
+    pdb.upsert_interface(c, device_id=old, name="1/0/1", oper_status="up",
+                         speed_bps=G)
+    c.execute("UPDATE interfaces SET last_seen = last_seen - 600, "
+              "last_speed_at = last_speed_at - 600")
+    c.execute("UPDATE devices SET last_seen = last_seen + 60")   # the primary
+    new = pdb.upsert_device(c, name="sw-a.example.net", source="librenms",
+                            role="switch", status="up")
+    pdb.upsert_interface(c, device_id=new, name="1/0/1", oper_status="up",
+                         speed_bps=10 * G)
+    pdb.upsert_interface(c, device_id=new, name="1/0/1", oper_status="down",
+                         speed_bps=0)
+    assert _merged_last_speed(c) == 10 * G
 
 
 @pytest.fixture()
