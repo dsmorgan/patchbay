@@ -1270,11 +1270,15 @@ Move = tuple[tuple[str, str], tuple[str, str]]   # (nic, old switch port)
 
 
 def _stored_moves(conn: sqlite3.Connection) -> set[Move]:
+    """The stored moves, under the names devices have now: an alias added
+    since renamed the cables' rows, and must rename the moves with them."""
     try:
         rows = json.loads(db.get_state(conn, MOVED_STATE) or "[]")
-        return {((r[0], r[1]), (r[2], r[3])) for r in rows}
+        stored = {((r[0], r[1]), (r[2], r[3])) for r in rows}
     except (TypeError, ValueError, IndexError):
         return set()
+    name = stored_name_resolver(conn)
+    return {((name(n[0]), n[1]), (name(o[0]), o[1])) for n, o in stored}
 
 
 def moved_cables(conn: sqlite3.Connection) -> set[known_cables.Ends]:
@@ -1285,9 +1289,11 @@ def moved_cables(conn: sqlite3.Connection) -> set[known_cables.Ends]:
     return {known_cables.ends_of(*nic, *old) for nic, old in _stored_moves(conn)}
 
 
-def _find_moves(conn: sqlite3.Connection, before: set[Move]) -> set[Move]:
+def _find_moves(conn: sqlite3.Connection,
+                before: set[Move]) -> dict[Move, tuple[str, str]]:
     """Stated LLDP or UniFi cables from a hypervisor NIC that a fresher
-    ESXi hint shows have moved, as {(nic, old switch port)} (#291).
+    ESXi hint shows have moved, as {(nic, old switch port): new port}
+    (#291).
 
     A source can keep reporting a neighbor on a port that is down: LibreNMS
     until its next discovery, and the row then lives on for EVIDENCE_TTL.
@@ -1333,7 +1339,7 @@ def _find_moves(conn: sqlite3.Connection, before: set[Move]) -> set[Move]:
         # only the freshest hint for each NIC speaks, as in keep_hint_port
         hints.setdefault(nic, (port, h["last_seen"] or 0))
     if not hints:
-        return set()
+        return {}
     records = {}
     for r in conn.execute("SELECT * FROM known_cables"):
         a, b = (r["a_device"], r["a_interface"]), (r["b_device"], r["b_interface"])
@@ -1365,7 +1371,7 @@ def _find_moves(conn: sqlite3.Connection, before: set[Move]) -> set[Move]:
         ports.setdefault(r["dev"], set()).add(r["iface"])
     down = known_cables.down_ports(conn)
     quiet = _quiet_devices(conn)
-    moved = set()
+    moved = {}
     candidates = set(reported) | before | {k for k in records if k[0][0] in hyper}
     for nic, old in candidates - declared:
         new, seen = hints.get(nic, (None, 0))
@@ -1376,7 +1382,7 @@ def _find_moves(conn: sqlite3.Connection, before: set[Move]) -> set[Move]:
                 or claims.get(new, set()) - {nic, (nic[0], "?")}
                 or (seen <= since and (nic, old) not in before)):
             continue
-        moved.add((nic, old))
+        moved[(nic, old)] = new
     return moved
 
 
@@ -1447,19 +1453,15 @@ def _drop_superseded_inference(conn: sqlite3.Connection) -> None:
                     _rewrite_link_field(conn, row["id"], row["col"], pnic)
                     stronger.add((host, pnic))
 
-    # 'unifi' is the controller relaying its own LLDP discovery — stronger
-    # than a hypervisor's intermittent CDP hint, weaker than the device-level
-    # protocol (when LibreNMS hears the same cable over LLDP, one cable wins)
-    drop_where("unifi", port_set(("lldp",)))
-
     # a cable that a fresher hint shows has moved is no longer the stronger
     # report: its rows go, so the hint below survives and draws the cable
     # with its NIC, and claims the new port from fdb-uplink inference (#291).
     # So does its known-cables record: the stored result stands in for the
     # record's last_up while the source still reports the old neighbor, and
-    # nothing is left to raise link-down once the hint lapses
+    # nothing is left to raise link-down once the hint lapses. First, so
+    # the old LLDP row can't drop a UniFi row of the new cable below
     moves = _find_moves(conn, _stored_moves(conn))
-    for nic, old in moves:
+    for (nic, old), new in moves.items():
         for host_end in (nic, (nic[0], "?")):
             conn.execute(
                 "DELETE FROM links WHERE source IN ('lldp', 'unifi') AND ("
@@ -1467,15 +1469,23 @@ def _drop_superseded_inference(conn: sqlite3.Connection) -> None:
                 "(a_device = ? AND a_interface = ? AND b_device = ? AND b_interface = ?))",
                 (*host_end, *old, *old, *host_end))
         # a controller labels the switch port its own way ("Port 7"): its row
-        # of the cable joins the NIC to the old switch under another name
-        conn.execute(
-            "DELETE FROM links WHERE source = 'unifi' AND ("
-            "(a_device = ? AND a_interface = ? AND b_device = ?) OR "
-            "(b_device = ? AND b_interface = ? AND a_device = ?))",
-            (*nic, old[0], *nic, old[0]))
+        # of the cable joins the NIC to the old switch under another name.
+        # Not when the NIC moved to another port of the same switch, where
+        # such a row can be the new cable
+        if new[0] != old[0]:
+            conn.execute(
+                "DELETE FROM links WHERE source = 'unifi' AND ("
+                "(a_device = ? AND a_interface = ? AND b_device = ?) OR "
+                "(b_device = ? AND b_interface = ? AND a_device = ?))",
+                (*nic, old[0], *nic, old[0]))
         for host_end in (nic, (nic[0], "?")):
             known_cables.forget(conn, known_cables.ends_of(*host_end, *old))
     db.set_state(conn, MOVED_STATE, json.dumps(sorted([*n, *o] for n, o in moves)))
+
+    # 'unifi' is the controller relaying its own LLDP discovery — stronger
+    # than a hypervisor's intermittent CDP hint, weaker than the device-level
+    # protocol (when LibreNMS hears the same cable over LLDP, one cable wins)
+    drop_where("unifi", port_set(("lldp",)))
 
     keep_hint_port(("lldp", "unifi"))
     drop_where("vsphere-hint", port_set(("lldp", "unifi")))
