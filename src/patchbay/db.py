@@ -571,20 +571,22 @@ def port_peaks(conn: sqlite3.Connection, since: float) -> dict[tuple[str, str], 
     ports with a known speed (the load views' denominator), and only those
     with a sample that has a bit rate: one with counters only is no 0 peak.
     A bit rate above RATE_SLACK times the port's speed is a bad poll stored
-    before record_rates dropped them, and counts for nothing (#302).
+    before record_rates dropped them, and counts for nothing (#302); a
+    stored speed that is no link's rate (link_rate: 4294967295 from a bad
+    poll, say) bounds nothing.
     It seeks each port's run of idx_rate_port, which covers the rates, so
     it reads the window asked for, not the whole retained week (#208)."""
     return {(r[0], r[1]): r[2] for r in conn.execute(
         "SELECT d.name, i.name, ("
-        "  SELECT MAX(MAX(CASE WHEN r.in_bps <= ?1 * i.speed_bps "
-        "                      THEN r.in_bps ELSE 0 END, "
-        "                 CASE WHEN r.out_bps <= ?1 * i.speed_bps "
-        "                      THEN r.out_bps ELSE 0 END)) "
+        "  SELECT MAX(MAX(CASE WHEN r.in_bps <= lim THEN r.in_bps ELSE 0 END, "
+        "                 CASE WHEN r.out_bps <= lim THEN r.out_bps ELSE 0 END)) "
         "  FROM rate_history r WHERE r.device = d.name AND r.interface = i.name "
-        "  AND r.ts > ?2 AND (r.in_bps <= ?1 * i.speed_bps "
-        "                     OR r.out_bps <= ?1 * i.speed_bps)) "
-        "FROM interfaces i JOIN devices d ON d.id = i.device_id "
-        "WHERE i.speed_bps > 0", (RATE_SLACK, since)) if r[2] is not None}
+        "  AND r.ts > ?2 AND (r.in_bps <= lim OR r.out_bps <= lim)) "
+        "FROM (SELECT i.*, CASE WHEN i.speed_bps % ?3 = 0 AND i.speed_bps <= ?4 "
+        "                       THEN ?1 * i.speed_bps ELSE 9e18 END AS lim "
+        "      FROM interfaces i WHERE i.speed_bps > 0) i "
+        "JOIN devices d ON d.id = i.device_id",
+        (RATE_SLACK, since, 1_000_000, 800_000_000_000)) if r[2] is not None}
 
 
 def init(conn: sqlite3.Connection) -> None:

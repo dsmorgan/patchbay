@@ -373,7 +373,8 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
     # view with counters — its VLAN interfaces, when the firewall is a
     # polled device. Utilization is the busier direction over capacity (a
     # declared service capacity beats the port speed), now and as the 24h
-    # peak of poll samples: the topology's own arithmetic.
+    # peak of poll samples: the topology's own arithmetic, never above 100%
+    # (#302).
     caps = getattr(settings, "capacities", None) or {}
     cap_of: dict[tuple[str, str], int] = {}
     util_of: dict[tuple[str, str], float] = {}
@@ -387,11 +388,10 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
         cap_of[key] = caps.get(key) or r["speed_bps"]
         vals = [v for v in (r["in_bps"], r["out_bps"]) if v is not None]
         if vals and device_liveness(r)["live"]:
-            util_of[key] = round(max(vals) / cap_of[key] * 100, 1)
+            util_of[key] = min(100.0, round(max(vals) / cap_of[key] * 100, 1))
     peak_of: dict[tuple[str, str], float] = {}
     for key, pk in (db.port_peaks(conn, db.now() - 86400) if peaks else {}).items():
         if key in cap_of:
-            # never above 100%, as on the topology (#302)
             peak_of[key] = min(100.0, round(pk / cap_of[key] * 100, 1))
     for rt in routers:
         rt["load"] = {}

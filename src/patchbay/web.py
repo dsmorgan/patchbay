@@ -1048,7 +1048,9 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
     # utilization divides by the declared service capacity where one
     # exists (a 10G port carrying a 3G circuit), else the port speed;
     # in either case it's the busier direction — full duplex gives each
-    # direction the whole capacity, so a link maxes at 100%, not 200%
+    # direction the whole capacity, so a link maxes at 100%, not 200%. A
+    # reading over the capacity (a burst past a provisioned rate, a poll's
+    # clock jitter) shows as 100% (#302)
     def cap_of(key: tuple[str, str], spd: int) -> int:
         return settings.capacities.get(key) or spd
 
@@ -1065,14 +1067,16 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
         speed_of[key] = r["speed_bps"]
         rates = [v for v in (r["in_bps"], r["out_bps"]) if v is not None]
         if rates and device_view.device_liveness(r)["live"]:
-            util_of[key] = round(max(rates) / cap_of(key, r["speed_bps"]) * 100, 1)
+            util_of[key] = min(100.0, round(
+                max(rates) / cap_of(key, r["speed_bps"]) * 100, 1))
     # peak over the last 24h of poll samples (only as good as poll cadence)
     peak_of: dict[tuple[str, str], float] = {}
     for key, pk in (db.port_peaks(conn, db.now() - 86400) if peaks else {}).items():
         spd = speed_of.get(key)
         if spd:
-            # never above 100%: a provisioned rate below the port's speed,
-            # or a sample a little over the speed, is a full link (#302)
+            # never above 100%, like the current figure: a provisioned rate
+            # below the port's speed, or a sample a little over the speed,
+            # is a full link (#302)
             peak_of[key] = min(100.0, round(pk / cap_of(key, spd) * 100, 1))
 
     import math
