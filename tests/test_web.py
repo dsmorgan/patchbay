@@ -1217,6 +1217,25 @@ def test_auto_refresh_toggle_and_readable_age(clean_env, tmp_path, client):
     assert "min ago</span>" not in body      # the raw form is gone
 
 
+# every page that renders the top bar's ages passes the poll time with them (#290)
+HEADER_PAGES = ["/", "/alerts", "/routed", "/topology", "/patchpanel", "/vlans",
+                "/drift", "/settings", "/ops", "/snapshots"]
+
+
+@pytest.mark.parametrize("page", HEADER_PAGES)
+def test_every_page_with_the_header_shows_the_poll_time(clean_env, tmp_path, client, page):
+    seed(str(tmp_path / "test.db"))
+    c = sqlite3.connect(str(tmp_path / "test.db"))
+    pdb.init(c)
+    pdb.record_source_success(c, "librenms", pdb.now() - 65, pdb.now() - 60)
+    pdb.save_last_poll(c, [])
+    c.commit(); c.close()
+    r = client.get(page)
+    assert r.status_code == 200, (page, r.text[:300])
+    assert 'id="pollspan"' in r.text, page
+    assert "polled <span id=\"pollmin\">0 min</span> ago" in r.text, page
+
+
 def test_port_graphs_carry_readable_captions(client, tmp_path):
     """Issue #5: rrdtool's legend is illegible vector paths, so the graph row
     names each series in HTML with the image's exact colors and spells out

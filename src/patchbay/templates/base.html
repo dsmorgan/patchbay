@@ -23,11 +23,14 @@
      old the data is. One number used to stand for both, the oldest
      source's age labeled "last polled", so a source that kept failing
      made a working poller look dead. The poll time always shows, stale
-     only when the poll itself is overdue. The data age shows only when a
-     source is stale, as a count and the oldest age, linked to /ops; the
+     only when the poll itself is overdue (poll_stale_min: STALE_MIN, or
+     two poll intervals when that's longer). The data age shows only when
+     a source is stale, as a count and the oldest age, linked to /ops; the
      oldest source sets it, so a stuck collector shows up instead of
      hiding behind a healthy one. Per-source detail is in the tooltip.
-     With no poll on record, the data age stands in on its own. #}
+     With no poll on record, the data age stands in on its own. The data
+     part renders hidden while every source is fresh, so the script below
+     can show it once a source turns stale between reloads. #}
   {# a configured source that has never succeeded (age none, #183) is the
      stalest of all: the header says so instead of a number, and stays
      stale until it does #}
@@ -36,15 +39,19 @@
     {%- set oldest = known | max if known else none %}
     {%- set stale_n = known | select(">", STALE_MIN) | list | length %}
     {%- set polled = poll_age if poll_age is defined else none %}
+    {%- set poll_late = poll_stale_min if poll_stale_min is defined else STALE_MIN %}
+    {%- set shown = never or stale_n %}
     <span id="agespan"
           data-poll="{{ polled if polled is not none }}"
-          data-mins="{{ oldest if oldest is not none }}" data-never="{{ never or '' }}"
+          data-poll-ts="{{ poll_ts if polled is not none }}"
+          data-poll-stale="{{ poll_late }}"
+          data-ages='{{ known | tojson }}' data-never="{{ never or '' }}"
           title="time since each source last returned data — {% for s, m in ages.items() %}{{ s }} {{ m | age }}{{ ' · ' if not loop.last }}{% endfor %}">
-      {%- if polled is not none %}<span id="pollspan" class="{{ 'stale' if polled > STALE_MIN }}">polled <span id="pollmin">{{ polled | age }}</span> ago</span>{% endif %}
-      {%- if never or stale_n %}{{ ' · ' if polled is not none }}<a href="/ops" id="dataspan" class="stale">
+      {%- if polled is not none %}<span id="pollspan" class="{{ 'stale' if polled > poll_late }}">polled <span id="pollmin">{{ polled | age }}</span> ago</span>
+      {%- elif not shown %}<span id="datafresh">data <span id="freshmin">{{ oldest | age }}</span> old</span>{% endif %}
+      {#- the data part #}<span id="datapart"{{ ' hidden' if not shown }}>{{ ' · ' if polled is not none }}<a href="/ops" id="dataspan" class="stale">
         {%- if never %}{{ never }} source{{ 's' if never > 1 }} never collected
-        {%- else %}{{ stale_n }} source{{ 's' if stale_n > 1 }} stale · oldest <span id="agemin">{{ oldest | age }}</span>{% endif %}</a>
-      {%- elif polled is none %}<span id="dataspan">data <span id="agemin">{{ oldest | age }}</span> old</span>{% endif -%}
+        {%- else %}<span id="stalecount">{{ stale_n }} source{{ 's' if stale_n != 1 }} stale</span> (oldest <span id="agemin">{{ oldest | age }}</span>){% endif %}</a></span>
     </span>
     <button type="button" id="autoref" class="autoref" aria-pressed="true"
             title="Reload this page automatically when a new poll lands">auto-refresh</button>
@@ -210,9 +217,11 @@ document.addEventListener("submit", e => {
    The header's auto-refresh toggle is the operator's own hold: off means
    "I'm studying this page — don't move it," stored per browser and honored
    on every page. It replaced the topology map's first-touch-holds-forever
-   rule, which quietly left a browser showing 16-hour-old data. The age
-   ticks client-side either way, so what's on screen always says how old it
-   is — that number is the toggle's conscience. #}
+   rule, which quietly left a browser showing 16-hour-old data. The ages
+   tick client-side either way, so what's on screen always says how old it
+   is — that number is the toggle's conscience. Off or held, the check
+   still asks, so the poll time follows the poller instead of reading as
+   overdue (#290). #}
 <script>
 (() => {
   const STALE = {{ STALE_MIN }};
@@ -225,23 +234,44 @@ document.addEventListener("submit", e => {
                 : m < 2880 ? `${Math.round(m / 60)} h`
                 : `${Math.round(m / 1440)} d`;
 
-  // the header's ages keep time on their own between reloads: the poll
-  // time turns stale once the poll is overdue, and the data age, when it
-  // shows, keeps counting (#290)
+  // the header's ages keep time on their own between reloads (#290). The
+  // poll time counts from the last poll /api/freshness reported, on the
+  // server's clock (skew: the server's minus this browser's), and turns
+  // stale once the poll is overdue. The data age counts from the render,
+  // since the data on screen doesn't change until a reload, and the data
+  // part shows once a source crosses STALE. Once a later poll lands on a
+  // page that doesn't reload (pending), the data age stops: the sources
+  // aren't that old, only this page is, and the pill says so.
   const span = document.getElementById("agespan");
+  const $ = id => document.getElementById(id);
+  const t0 = Date.now();
+  let pollTs = NaN, skew = 0, ages = [], POLL_STALE = STALE, pending = false;
+  const tick = () => {
+    if (!span) return;
+    if (!isNaN(pollTs) && $("pollmin")) {
+      const p = Math.max(0, (Date.now() / 1000 + skew - pollTs) / 60);
+      $("pollmin").textContent = fmt(p);
+      $("pollspan").classList.toggle("stale", p > POLL_STALE);
+    }
+    if (ages.length && !span.dataset.never && !pending) {
+      const dt = (Date.now() - t0) / 60000, oldest = Math.max(...ages) + dt;
+      const n = ages.filter(a => a + dt > STALE).length;
+      if ($("freshmin")) $("freshmin").textContent = fmt(oldest);
+      if (n) {
+        $("stalecount").textContent = `${n} source${n > 1 ? "s" : ""} stale`;
+        $("agemin").textContent = fmt(oldest);
+        $("datapart").hidden = false;
+        if ($("datafresh")) $("datafresh").hidden = true;
+      }
+    }
+  };
   if (span) {
-    const t0 = Date.now();
-    const tick = (base, num, part) => {
-      if (isNaN(base) || !num) return;
-      const mins = base + (Date.now() - t0) / 60000;
-      num.textContent = fmt(mins);
-      part.classList.toggle("stale", mins > STALE);
-    };
-    const poll = parseFloat(span.dataset.poll), data = parseFloat(span.dataset.mins);
-    setInterval(() => {
-      tick(poll, document.getElementById("pollmin"), document.getElementById("pollspan"));
-      tick(data, document.getElementById("agemin"), document.getElementById("dataspan"));
-    }, 30000);
+    try { ages = JSON.parse(span.dataset.ages || "[]"); } catch (e) {}
+    POLL_STALE = parseFloat(span.dataset.pollStale) || STALE;
+    pollTs = parseFloat(span.dataset.pollTs);
+    const age0 = parseFloat(span.dataset.poll);
+    if (!isNaN(pollTs) && !isNaN(age0)) skew = pollTs + age0 * 60 - t0 / 1000;
+    setInterval(tick, 30000);
   }
 
   const held = () => {
@@ -250,23 +280,30 @@ document.addEventListener("submit", e => {
     return !!(window.patchbayHold && window.patchbayHold());
   };
 
-  let last, pending = false;
+  // The baseline is the poll the page rendered, so a poll that lands
+  // before the first check still counts as new. A page without the header
+  // takes its baseline from the first check. Off or held, the check still
+  // runs: a new poll doesn't reload the page, but the poll time counts
+  // from it, so a healthy poller never reads as overdue.
+  let last = span ? (isNaN(pollTs) ? null : pollTs) : undefined;
   async function check() {
-    if (document.hidden || !auto()) return;
-    if (pending && !held()) { location.reload(); return; }
+    if (document.hidden) return;
+    if (pending && auto() && !held()) { location.reload(); return; }
     try {
       const r = await fetch("/api/freshness", {cache: "no-store"});
       if (!r.ok) return;
       const ts = (await r.json()).last_poll;
       if (last === undefined) { last = ts; return; }   // baseline
       if (ts !== null && ts !== last) {
-        last = ts;
-        if (held()) { pending = true; } else { location.reload(); }
+        last = pollTs = ts;
+        if (!auto() || held()) { pending = true; cue(); tick(); } else { location.reload(); }
       }
     } catch (e) {}   // transient network trouble — next tick tries again
   }
 
+  // with auto-refresh off, the pill says a later poll is waiting to load
   const btn = document.getElementById("autoref");
+  const cue = () => { if (btn && !auto()) btn.title = "A new poll landed: turn auto-refresh on to load it"; };
   if (btn) {
     btn.setAttribute("aria-pressed", String(auto()));
     btn.addEventListener("click", () => {

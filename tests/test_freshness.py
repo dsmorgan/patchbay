@@ -301,9 +301,11 @@ def _polled(conn, at):
 
 
 def _header(html):
-    """The header's age readout as the operator reads it: text only."""
+    """The header's age readout as the operator reads it: text only,
+    without the data part the page renders hidden for the live tick."""
     seg = html[html.index('<span id="agespan"'):html.index('<button type="button" id="autoref"')]
-    return " ".join(re.sub(r"<[^>]+>", " ", seg).split())
+    seg = re.sub(r'<span id="datapart" hidden>.*?</a></span>', "", seg, flags=re.S)
+    return " ".join(re.sub(r"<[^>]+>", " ", seg).split()).replace("( ", "(").replace(" )", ")")
 
 
 def _part(html, id_):
@@ -312,7 +314,7 @@ def _part(html, id_):
     return m and m.group(0)
 
 
-def _header_page(tmp_path, polled_ago_s, ages_s):
+def _header_page(tmp_path, polled_ago_s, ages_s, record=None):
     import patchbay.web as web
     c = sqlite3.connect(tmp_path / "test.db")
     c.row_factory = sqlite3.Row
@@ -322,9 +324,13 @@ def _header_page(tmp_path, polled_ago_s, ages_s):
         _succeeded(c, name, now - ago)
     if polled_ago_s is not None:
         _polled(c, now - polled_ago_s)
+    if record is not None:
+        db.set_state(c, "last_poll", record)
     c.commit()
     c.close()
-    return TestClient(web.app).get("/alerts").text
+    r = TestClient(web.app).get("/alerts")
+    assert r.status_code == 200, r.text
+    return r.text
 
 
 def test_a_recent_poll_with_a_stale_source_reads_as_stale_data(clean_env, sources, tmp_path):
@@ -332,7 +338,7 @@ def test_a_recent_poll_with_a_stale_source_reads_as_stale_data(clean_env, source
     keeps failing. The poll time is recent and not stale; the data age is."""
     sources(_Source("a-down"), _Source("b-up"))
     html = _header_page(tmp_path, 120, {"a-down": 3600, "b-up": 120})
-    assert _header(html) == "polled 2 min ago · 1 source stale · oldest 1 h"
+    assert _header(html) == "polled 2 min ago · 1 source stale (oldest 1 h)"
     assert "last polled" not in html
     assert 'class=""' in _part(html, "pollspan")
     data = _part(html, "dataspan")
@@ -346,9 +352,22 @@ def test_an_overdue_poll_reads_as_stale(clean_env, sources, tmp_path):
     sources(_Source("a"), _Source("b"))
     late = (attention.STALE_MIN + 25) * 60
     html = _header_page(tmp_path, late, {"a": late, "b": late + 300})
-    assert _header(html) == "polled 40 min ago · 2 sources stale · oldest 45 min"
+    assert _header(html) == "polled 40 min ago · 2 sources stale (oldest 45 min)"
     assert 'class="stale"' in _part(html, "pollspan")
     assert 'class="stale"' in _part(html, "dataspan")
+
+
+def test_a_long_poll_interval_moves_the_overdue_line(clean_env, sources, tmp_path):
+    """Polling every 20 min, a poll 25 min ago is on time: overdue is two
+    intervals then, not STALE_MIN. The data age keeps STALE_MIN."""
+    clean_env.setenv("PATCHBAY_POLL_INTERVAL", "1200")
+    sources(_Source("a"))
+    html = _header_page(tmp_path, 25 * 60, {"a": 25 * 60})
+    assert _header(html) == "polled 25 min ago · 1 source stale (oldest 25 min)"
+    assert 'class=""' in _part(html, "pollspan")
+    assert 'data-poll-stale="40.0"' in html
+    html = _header_page(tmp_path, 41 * 60, {"a": 41 * 60})
+    assert 'class="stale"' in _part(html, "pollspan")
 
 
 def test_all_sources_fresh_keeps_the_header_compact(clean_env, sources, tmp_path):
@@ -356,18 +375,56 @@ def test_all_sources_fresh_keeps_the_header_compact(clean_env, sources, tmp_path
     html = _header_page(tmp_path, 180, {"a": 180, "b": 300})
     assert _header(html) == "polled 3 min ago"
     assert 'class=""' in _part(html, "pollspan")
-    assert _part(html, "dataspan") is None
-    # the live tick between reloads keeps the same wording
-    assert 'getElementById("pollmin")' in html and 'data-poll="3.0"' in html
+    assert 'data-poll-stale="15"' in html
+    # the data part waits hidden for the live tick, with the ages it needs
+    assert '<span id="datapart" hidden>' in html
+    assert "data-ages='[3.0, 5.0]'" in html
+    # the live tick between reloads keeps the same wording, and the refresh
+    # check takes its baseline from the rendered poll
+    assert '$("pollmin")' in html and 'data-poll="3.0"' in html
+    assert "data-poll-ts=" in html and "span.dataset.pollTs" in html
 
 
-def test_the_poll_age_reads_the_last_poll_record(conn):
+def test_the_poll_ts_in_the_page_is_the_one_the_refresh_check_reads(
+        clean_env, sources, tmp_path):
+    import patchbay.web as web
+    sources(_Source("a"))
+    html = _header_page(tmp_path, 60, {"a": 60})
+    ts = TestClient(web.app).get("/api/freshness").json()["last_poll"]
+    assert f'data-poll-ts="{ts!r}"' in html
+
+
+def test_with_no_poll_on_record_the_data_age_stands_in(clean_env, sources, tmp_path):
+    sources(_Source("a"), _Source("b"))
+    html = _header_page(tmp_path, None, {"a": 120, "b": 300})
+    assert _header(html) == "data 5 min old"
+    assert _part(html, "pollspan") is None
+    html = _header_page(tmp_path, None, {"a": 120, "b": 3600})
+    assert _header(html) == "1 source stale (oldest 1 h)"
+
+
+@pytest.mark.parametrize("record", [
+    "[1]", json.dumps({"ts": "x"}), "not json", json.dumps({"ts": True}),
+    '{"ts": -Infinity}', '{"ts": Infinity}', '{"ts": NaN}'])
+def test_an_unreadable_poll_record_falls_back_to_the_data_age(
+        clean_env, sources, tmp_path, record):
+    sources(_Source("a"))
+    html = _header_page(tmp_path, None, {"a": 120}, record=record)
+    assert _header(html) == "data 2 min old"
+
+
+@pytest.mark.parametrize("raw", ['{"ts": -Infinity}', '{"ts": Infinity}', '{"ts": NaN}'])
+def test_a_non_finite_poll_time_is_unreadable(conn, raw):
+    db.set_state(conn, "last_poll", raw)
+    assert db.last_poll_ts(conn) is None
+    assert db.last_poll_started(conn) is None
+
+
+def test_the_poll_age_reads_the_last_poll_time(conn):
     now = db.now()
-    assert attention.poll_age(conn, now=now) is None    # before the first poll
-    _polled(conn, now - 90)
-    assert attention.poll_age(conn, now=now) == 1.5
-    _polled(conn, now + 600)                               # a clock stepped back
-    assert attention.poll_age(conn, now=now) == 0.0
+    assert attention.poll_age(None, now=now) is None    # before the first poll
+    assert attention.poll_age(now - 90, now=now) == 1.5
+    assert attention.poll_age(now + 600, now=now) == 0.0   # a clock stepped back
 
 
 def test_unreadable_records_are_ignored(conn):
