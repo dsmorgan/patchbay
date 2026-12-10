@@ -789,14 +789,16 @@ class SpareCandidate(BaseModel):
                     "would run slower")
     may_be_in_use: bool = Field(
         description="It has a description, or ran within the last 7 days: "
-                    "check that it's free. Ranked after spares without either")
+                    "check that it's free. Ranked after spares without either, "
+                    "unless it's a module mate, which ranks last either way")
     same_module_as_target: bool = Field(
         description="On the target's own switch and module while the target "
                     "is down, so it likely failed with it. Ranked last")
     vlan_reach_known: bool = Field(
-        description="False when no cable from its switch to another switch "
-                    "is known, so patchbay can't tell whether the target's "
-                    "VLANs reach that switch")
+        description="False when no cable from its switch, or the target's, "
+                    "to another switch is known, or none of the target "
+                    "switch's is up, so patchbay can't walk a path to tell "
+                    "whether the target's VLANs reach it")
     oper_status: str | None
     admin_status: str | None
     description: str | None
@@ -809,8 +811,11 @@ class SpareCandidate(BaseModel):
 class ExcludedSpares(BaseModel):
     device: str
     count: int = Field(description="Ports on it whose own VLANs match, left out")
-    missing_vlans: list[int] = Field(description="Target VLANs that none of "
-                                     "the switch's uplinks to other switches carry")
+    missing_vlans: list[int] = Field(
+        description="Target VLANs that no path of up switch-to-switch cables "
+                    "carries from the target's switch to this one; every "
+                    "target VLAN when its uplinks are down; empty when its "
+                    "port list is stale")
     reason: str
 
 
@@ -847,8 +852,9 @@ class SparePorts(BaseModel):
                     "is routed, or that is a mirror destination or stack port. "
                     "Null when the list was worked out, even an empty one")
     excluded: list[ExcludedSpares] = Field(
-        description="Switches whose matching ports were left out because a "
-                    "target VLAN doesn't reach them")
+        description="Switches whose matching ports were left out: a target "
+                    "VLAN doesn't reach them, their uplinks are down, or "
+                    "their port list is stale")
     candidate_count: int = Field(description="Every spare that matches, "
                                  "before the limit")
     candidates: list[SpareCandidate] = Field(
@@ -871,8 +877,11 @@ def spare_ports(device: str, port: str) -> SparePorts:
     covers an access port with the same VLAN, as an access port or
     untagged on a trunk, and a trunk with the same untagged VLAN and every
     tagged VLAN (exact) or more (superset). A spare on another switch
-    needs the target's VLANs on that switch's uplinks; one that lacks one
-    is left out and counted in `excluded`.
+    needs a path for each target VLAN from the target's switch, over
+    switch-to-switch cables that are up and carry it at both ends; one
+    without, or whose uplinks are down, is left out and counted in
+    `excluded`. Never on the switch at the far end of the target's own
+    stated cable.
 
     `device` is a device name or an alias, as `device` takes it. `port`
     can be a hypervisor NIC (vmnic0) or another port that isn't a
@@ -900,7 +909,7 @@ def spare_ports(device: str, port: str) -> SparePorts:
             device=c["device"], port=c["port"], same_device=c["same_device"],
             match=c["match"], adds_tagged=c["adds"], vlans=_port_vlans(c["vp"]),
             speed_bps=c["speed_bps"], speed_fit=c["speed_fit"],
-            may_be_in_use=c["tier"] == 1, same_module_as_target=c["tier"] == 2,
+            may_be_in_use=c["may_be_in_use"], same_module_as_target=c["tier"] == 2,
             vlan_reach_known=c["reach_known"],
             oper_status=c["p"]["oper_status"], admin_status=c["p"]["admin_status"],
             description=c["p"]["description"], why=[n["text"] for n in c["notes"]])

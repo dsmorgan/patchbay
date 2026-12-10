@@ -127,6 +127,7 @@ stack unit 1
   module 2 icx7250-sfp-plus-8port-80g-module
   stack-trunk 1/2/1 to 1/2/2
   stack-port 1/2/1
+  stack enable
 !
 vlan 1 name DEFAULT-VLAN by port
 !
@@ -134,7 +135,7 @@ vlan 24 name srv by port
  tagged ethe 1/1/1 ethe 1/1/3 to 1/1/4
 !
 vlan 30 name iot by port
- tagged ethe 1/1/1
+ tagged ethe 1/1/1 ethe 1/1/7 to 1/1/8
 !
 lag "hv1" dynamic id 1
  ports ethe 1/1/3 to 1/1/4
@@ -162,10 +163,80 @@ interface ethernet 1/1/2
         ("ethernet1/2/2", "stacking", "a stack port")]
 
 
+_ICX_STACK = """\
+stack unit 1
+  module 1 icx7150-24p-poe-port-management-module
+  module 3 icx7150-4-sfp-plus-port-40g-module
+  stack-port 1/3/1
+  stack-port 1/3/3
+{extra}!
+vlan 1 name DEFAULT-VLAN by port
+!
+vlan 20 name servers by port
+ tagged ethe 1/3/1
+!
+"""
+
+
+@pytest.mark.parametrize("extra, stacking", [
+    # a standalone switch lists its default stack ports: they're data ports
+    ("", set()),
+    # with stacking on they're stack ports, but not one that a VLAN names
+    ("  stack enable\n", {"ethernet1/3/3"}),
+    ("!\nstack unit 2\n  stack-port 2/3/1\n", {"ethernet1/3/3", "ethernet2/3/1"}),
+], ids=["standalone", "stack-enable", "two-units"])
+def test_parse_ironware_stack_ports_only_when_stacking_is_on(extra, stacking):
+    """#295: an ICX lists `stack-port` lines before it's in a stack."""
+    names, rows, roles = parse_ironware(_ICX_STACK.format(extra=extra))
+    assert {r[0] for r in roles if r[1] == "stacking"} == stacking
+    assert ("ethernet1/3/1", 20, True) in rows
+
+
+def test_parse_ironware_vlans_that_name_a_lag_by_id():
+    """#295: FastIron 8.0.61 and later name a LAG in a VLAN by its id; its
+    members carry the VLAN. A member no VLAN names isn't left to the
+    default-VLAN fill."""
+    names, rows, roles = parse_ironware("""\
+vlan 1 name DEFAULT-VLAN by port
+!
+vlan 20 name s by port
+ tagged ethe 1/1/9 lag 1 to 2
+!
+vlan 30 name t by port
+ untagged lag 1
+!
+lag up1 dynamic id 1
+ ports ethe 1/2/1 to 1/2/2
+ primary-port 1/2/1
+ deploy
+!
+lag "up2" static id 2
+ ports ethe 1/2/3
+ deploy
+!
+lag up3 dynamic id 3
+ ports ethe 1/2/4
+ deploy
+!
+""")
+    assert sorted(rows) == [
+        ("ethernet1/1/9", 20, True), ("ethernet1/2/1", 20, True), ("ethernet1/2/1", 30, False),
+        ("ethernet1/2/2", 20, True), ("ethernet1/2/2", 30, False), ("ethernet1/2/3", 20, True)]
+    assert ("ethernet1/2/1", "lag-member", "member of lag up1") in roles
+    assert ("ethernet1/2/3", "lag-member", "member of lag up2") in roles
+    assert [r for r in roles if r[1] == "vlans-hidden"] == [
+        ("ethernet1/2/4", "vlans-hidden", "a LAG member that no VLAN line names")]
+
+
 @pytest.mark.parametrize("head, block, role", [
     ("", "addport lag 1", ("lag-member", "member of lag 1")),
-    ("set gvrp interfacemode", "", ("vlans-hidden", "GVRP")),
-    ("", "mvrp", ("vlans-hidden", "MVRP")),
+    ("set gvrp adminmode\nset gvrp interfacemode", "", ("vlans-hidden", "GVRP")),
+    ("set gvrp adminmode", "set gvrp interfacemode", ("vlans-hidden", "GVRP")),
+    ("mvrp", "mvrp", ("vlans-hidden", "MVRP")),
+    # GVRP and MVRP do nothing while they're off for the switch
+    ("set gvrp interfacemode", "", None),
+    ("", "set gvrp interfacemode", None),
+    ("", "mvrp", None),
     ("switchport mode auto", "", ("vlans-hidden", "Auto-Trunk")),
     # Auto-Trunk leaves a port with its own VLAN settings alone
     ("switchport mode auto", "vlan pvid 24\nvlan participation include 24", None),
@@ -242,8 +313,8 @@ def _netgear_port(*lines):
     # but nothing is assumed for a routed port, or in a mode that isn't read
     (["routing", "ip address 192.0.2.1 255.255.255.0"], []),
     (["switchport mode private-vlan trunk promiscuous"], []),
-    # or for one that learns VLANs from its neighbor
-    (["mvrp"], []), (["set gvrp interfacemode"], []),
+    # a port's own GVRP or MVRP line does nothing while the switch has it off
+    (["mvrp"], [(1, False)]), (["set gvrp interfacemode"], [(1, False)]),
     # private VLANs: untagged in the primary and the secondary ones
     (["switchport mode private-vlan host", "switchport private-vlan host-association 13 24",
       "vlan pvid 99"], [(13, False), (24, False)]),
@@ -395,8 +466,9 @@ def test_parse_netgear_private_vlan_mapping_edits():
      [("1/0/5", 1, False), ("1/0/6", 24, False)]),
     ('!System Description "M4300-16X"', [("1/0/5", 1, False), ("1/0/6", 24, False)]),
     ('!System Description "M4250-10G2F-PoE+"', [("1/0/6", 24, False)]),
-    # GVRP on every port; MVRP needs a line in the port's block too
-    ("set gvrp interfacemode", [("1/0/6", 24, False)]),
+    # GVRP on every port once it's on; MVRP needs a line in the port's block too
+    ("set gvrp adminmode\nset gvrp interfacemode", [("1/0/6", 24, False)]),
+    ("set gvrp interfacemode", [("1/0/5", 1, False), ("1/0/6", 24, False)]),
     ("mvrp", [("1/0/5", 1, False), ("1/0/6", 24, False)]),
     # a stacking port has no VLANs
     ("stack\nstack-port 1/0/5 stack\nexit", [("1/0/6", 24, False)]),
@@ -448,13 +520,15 @@ _NO_VLAN = [("1/0/5", "no-vlan", "a trunk that allows no VLAN")]
     ("switchport mode auto", ["switchport mode trunk", "switchport trunk allowed vlan"],
      _NO_VLAN, []),
     # the port can get VLANs that the config doesn't show
-    ("", ["switchport mode trunk", "switchport trunk allowed vlan", "mvrp"], [], []),
-    ("set gvrp interfacemode", ["switchport mode trunk", "switchport trunk allowed vlan"],
+    ("mvrp", ["switchport mode trunk", "switchport trunk allowed vlan", "mvrp"], [], []),
+    ("set gvrp adminmode\nset gvrp interfacemode", ["switchport mode trunk", "switchport trunk allowed vlan"],
      [], []),
+    # unless the protocol is off
+    ("", ["switchport mode trunk", "switchport trunk allowed vlan", "mvrp"], _NO_VLAN, []),
     ("stack\nstack-port 1/0/5 stack\nexit",
      ["switchport mode trunk", "switchport trunk allowed vlan"], [], []),
     # nothing is known of these
-    ("", ["mvrp"], [], []),
+    ("mvrp", ["mvrp"], [], []),
     ("", ["switchport mode private-vlan host"], [], []),
 ])
 def test_parse_netgear_ports_that_carry_no_vlan(head, lines, roles, rows):
@@ -480,7 +554,7 @@ def test_parse_netgear_an_empty_trunk_without_a_vlan_database():
     ("routing", "ip routing", ("routed", "routing is on, set on its LAG")),
     ("switchport mode trunk\nswitchport trunk allowed vlan", "",
      ("no-vlan", "a trunk that allows no VLAN, set on its LAG")),
-    ("switchport mode trunk\nswitchport trunk allowed vlan", "set gvrp interfacemode", None),
+    ("switchport mode trunk\nswitchport trunk allowed vlan", "set gvrp adminmode\nset gvrp interfacemode", None),
 ], ids=["routed", "no-vlan", "gvrp"])
 def test_parse_netgear_a_lag_member_carries_no_vlan_if_its_lag_doesnt(
         first, header, addport, lines, head, role):
@@ -3510,7 +3584,7 @@ def test_oxidized_stores_the_roles_that_keep_a_port_from_being_a_spare(
         conn, clean_env, monkeypatch):
     """#295: LAG members and ports with hidden VLANs are stored as roles,
     and a config with only such roles still reads as unparsed."""
-    text = ("vlan database\nvlan 24\nexit\ninterface lag 1\nswitchport mode trunk\n"
+    text = ("mvrp\nvlan database\nvlan 24\nexit\ninterface lag 1\nswitchport mode trunk\n"
             "exit\ninterface 1/0/7\naddport lag 1\nexit\ninterface 1/0/8\nmvrp\nexit\n")
     _ox_poll(conn, clean_env, monkeypatch, ("sw1", "netgear", text))
     assert sorted(tuple(r) for r in conn.execute(
@@ -3518,7 +3592,7 @@ def test_oxidized_stores_the_roles_that_keep_a_port_from_being_a_spare(
         ("1/0/7", "lag-member", "member of lag 1"), ("1/0/8", "vlans-hidden", "MVRP")]
     # nothing but roles that say nothing of VLANs: a dialect not read, so
     # the last good rows stay
-    _ox_poll(conn, clean_env, monkeypatch, ("sw1", "netgear", "interface 1/0/9\nmvrp\nexit\n"))
+    _ox_poll(conn, clean_env, monkeypatch, ("sw1", "netgear", "mvrp\ninterface 1/0/9\nmvrp\nexit\n"))
     assert ("1/0/7", 24) in {(r[0], r[1]) for r in conn.execute(
         "SELECT interface, vid FROM port_vlans WHERE device = 'sw1'")}
 

@@ -172,7 +172,9 @@ roles, so return them only where the config makes it certain. Three more keep a
 port from being offered as a spare (`spare_ports.py`): `lag-member` (detail: the
 LAG; its VLANs are the LAG's), `stacking` (a stack port), and `vlans-hidden`
 (detail: why; the port can learn VLANs its config doesn't show, such as through
-GVRP or MVRP). Return an empty
+GVRP or MVRP that's on for the switch). Mark a stack port only where stacking is
+on: a standalone switch can list default stack ports that work as data ports.
+Return an empty
 list if the dialect has no such concept. Cisco IOS is an afternoon of work
 (`switchport access vlan` and `trunk allowed vlan` are nearly identical to the
 M4300's second dialect). A vendor with no parser breaks nothing; its ports fall
