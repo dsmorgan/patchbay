@@ -624,41 +624,48 @@ def drift_report(conn: sqlite3.Connection, settings) -> dict:
 
 
 def _unpinned(conn: sqlite3.Connection, settings) -> tuple[bool, list[dict], float | None]:
-    """Whether the setting "Keep LibreNMS devices pinned to IPAM addresses"
-    is on (#307), each LibreNMS device the last pin step couldn't pin, with
-    why, and when that step ran. Nothing while the setting is off."""
-    if not getattr(settings, "librenms_pin_ips", False):
+    """Whether the mode "Pin LibreNMS devices to their DNS addresses" isn't
+    off and LibreNMS is set up (#307, #309), each LibreNMS pin to fix from
+    the last pin step, with why, and when that step ran. Ops lists every
+    device; this is only what needs a fix. Nothing while it's off."""
+    from . import pins
+
+    if getattr(settings, "librenms_pin_ips", pins.OFF) not in pins.WRITING:
         return False, [], None
     state = db.pin_state(conn)
     if state is None:
-        return True, [], None
+        # a poll without LibreNMS deletes the state: a site without it
+        # hears nothing about pins
+        librenms = getattr(settings, "librenms_url", None) and getattr(
+            settings, "librenms_token", None)
+        return (True, [], None) if librenms else (False, [], None)
     at = state.get("at")
-    return True, state["stuck"], at if isinstance(at, (int, float)) else None
+    return True, pins.fix_list(state["devices"]), at if isinstance(at, (int, float)) else None
 
 
 def _pin_item(report: dict) -> dict | None:
-    """librenms-pin: one item while the pin step leaves devices unpinned;
-    /drift lists them with the reasons."""
+    """librenms-pin: one item while LibreNMS pins need a fix; /drift lists
+    them with the reasons, and Ops lists every device."""
     stuck = report["unpinned"]
     if not stuck:
         return None
     n = len(stuck)
-    # the actions alone, never the reasons: a failed write's reason quotes
+    # the problems alone, never the reasons: a failed write's reason quotes
     # LibreNMS's answer, which only /drift and the MCP drift tool show, and
     # this text leaves patchbay for the alert receivers
     if n == 1:
-        why = f"{stuck[0]['hostname']}: {stuck[0].get('action')}"
+        why = f"{stuck[0]['hostname']}: {stuck[0].get('problem')}"
     else:
         counts: dict[str, int] = {}
         for e in stuck:
-            counts[str(e.get("action"))] = counts.get(str(e.get("action")), 0) + 1
+            counts[str(e.get("problem"))] = counts.get(str(e.get("problem")), 0) + 1
         why = ", ".join(f"{v} {k}" for k, v in sorted(counts.items()))
     return {
         "rule": "librenms-pin",
         "key": "ipam:librenms-pin",
         "category": "ipam",
         "severity": "warn",
-        "text": f"{n} LibreNMS device{'' if n == 1 else 's'} not pinned to IPAM ({why})",
+        "text": f"{n} LibreNMS pin{'' if n == 1 else 's'} to fix ({why})",
         "href": "/drift#unpinned",
     }
 
@@ -724,7 +731,7 @@ def attention_items(conn: sqlite3.Connection, settings, *,
                 "href": "/drift",
             })
     if report["pinning"] and report["pin_checked_at"] is not None:
-        checked.append("LibreNMS devices pinned to IPAM")
+        checked.append("LibreNMS pins match DNS")
         if (item := _pin_item(report)) is not None:
             items.append(item)
 

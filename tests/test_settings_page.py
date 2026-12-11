@@ -249,15 +249,40 @@ def test_one_value_settings_save_and_go_back_to_the_default(path, client):
     for name, typed, value in (("poll_interval", "90", 90), ("snapshot_at", "03:30", "03:30"),
                                ("alert_snapshot", "on", True), ("config_keep", "0", 0),
                                ("librenms_discards", "", False),
-                               ("librenms_pin_ips", "on", True)):
+                               ("librenms_pin_ips", "follow", "follow")):
         assert set_value(client, name, typed).status_code == 200
         assert stored(path).doc[name] == value
     assert 'value="90"' in client.get("/settings").text
-    assert load_settings().librenms_pin_ips is True
+    assert load_settings().librenms_pin_ips == "follow"
     for name in list(stored(path).doc):
         assert set_value(client, name, None).status_code == 200
     assert stored(path).doc == {}
     assert load_settings().poll_interval == 300
+    assert load_settings().librenms_pin_ips == "once"       # the default (#309)
+
+
+def test_the_pin_mode_is_a_choice_of_three(path, client):
+    """#309: once by default, picked from a list; anything else is refused."""
+    page = client.get("/settings").text
+    assert '<option value="once" selected>Once</option>' in page
+    assert '<option value="follow" >Follow DNS</option>' in page
+    assert '<option value="off" >Off</option>' in page
+    r = set_value(client, "librenms_pin_ips", "on")
+    assert r.status_code == 400 and "Pick one" in r.json()["detail"]["errors"]["value"]
+    assert set_value(client, "librenms_pin_ips", "off").status_code == 200
+    assert '<option value="off" selected>Off</option>' in client.get("/settings").text
+
+
+@pytest.mark.parametrize("written, mode", [("true", "once"), ("false", "off"),
+                                          ('"follow"', "follow")])
+def test_a_settings_file_from_307_reads_as_a_mode(written, mode):
+    """A build of #307 wrote true or false: they read as once and off."""
+    import tomllib
+
+    doc = tomllib.loads(f"librenms_pin_ips = {written}\n")
+    assert store.SETTINGS["librenms_pin_ips"].check(doc["librenms_pin_ips"]) == mode
+    with pytest.raises(ValueError, match="once, follow, or off"):
+        store.SETTINGS["librenms_pin_ips"].check("sometimes")
 
 
 def test_snapshots_to_keep_reads_as_numbers(path, client):

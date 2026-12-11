@@ -19,18 +19,19 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from importlib import resources
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote
 
 import httpx
 from markupsafe import Markup, escape
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Body, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from fastapi.templating import Jinja2Templates
 
 from . import alert_view, alerting, db, expected_tunnels, known_cables, silences, transports
 from . import config_view, device_view, dns_fallback, limits, routed, settings_store, settings_view, shortcuts
-from . import source_check, source_view, sources, spare_ports
+from . import pins, source_check, source_view, sources, spare_ports
 from .attention import (CATEGORIES, DEVICE_STALE_S, EVENT_WINDOW_S, PORT_DOWN_STATES, STALE_MIN,
                         device_totals, drift_report,
                         gateway_state, human_age, human_speed, ip_sort_key, ipam_link,
@@ -2100,6 +2101,7 @@ def ops(request: Request):
     header: dict = {"ages": {}}
     poll_cost: list = []
     reached: list = []
+    pin_panel = None
     conn = None
     try:
         conn = _conn()
@@ -2119,10 +2121,12 @@ def ops(request: Request):
                 last_poll = None
         header = _header(conn, settings)
         poll_cost = _poll_cost(conn, sorted(available(settings)))
+        pin_panel = _pins_view(conn, settings)
     except sqlite3.Error:
         # corrupt or locked past the timeout: still render
         readable = False
         last_poll, header, poll_cost, reached = None, {"ages": {}}, [], []
+        pin_panel = None
     finally:
         if conn is not None:
             conn.close()
@@ -2136,11 +2140,55 @@ def ops(request: Request):
         "last_poll": last_poll,
         "poll_cost": poll_cost,
         "reached": reached,
+        "pins": pin_panel,
         # open UI + any Host accepted: a web page the operator visits can
         # rebind its own name to this address and drive the UI
         "host_exposed": settings.auth_mode == "none" and settings.allowed_hosts is None,
         "oidc_tls_unverified": auth.oidc_tls_unverified(settings),
     })
+
+
+PIN_MODE_TEXT = {
+    pins.ONCE: "each device without an override gets one, once; patchbay never changes a "
+               "pin by itself after that",
+    pins.FOLLOW: "a pin patchbay set follows its DNS address when that changes",
+    pins.OFF: "patchbay never writes to LibreNMS",
+}
+
+
+def _pins_view(conn: sqlite3.Connection, settings) -> dict | None:
+    """The LibreNMS pins panel on /ops (#309): the mode, the last run, a
+    refusal, and every device the last pin step saw. None without LibreNMS
+    and without a saved list."""
+    mode = settings.librenms_pin_ips
+    librenms = bool(settings.librenms_url and settings.librenms_token)
+    state = db.pin_state(conn)
+    if not librenms and state is None:
+        return None
+    now = db.now()
+
+    def ago(at) -> str | None:
+        return human_age(max(0, (now - at) / 60)) if isinstance(at, (int, float)) else None
+
+    on = mode in pins.WRITING
+    devices = []
+    for d in (state or {}).get("devices", []) if on else []:
+        problems = {p["problem"] for p in pins.to_fix(d)}
+        devices.append({**d, "sync": pins.can_sync(d, replace_operator=True),
+                        "fix": bool(problems), "status_fix": d.get("status") in problems,
+                        "ipam_differs": pins.DNS_IPAM in problems})
+    ref = pins.refusal(conn) if on else None
+    refused = None
+    if ref is not None:
+        left = ref["at"] + pins.RETRY_S - now
+        refused = {"ago": ago(ref["at"]), "status": ref.get("status"),
+                   "retry": human_age(left / 60) if left > 0 else None}
+    return {"mode": mode, "mode_text": PIN_MODE_TEXT.get(mode, ""), "on": on,
+            "librenms": librenms, "can_sync": librenms and on,
+            "age": ago((state or {}).get("at")) if on else None,
+            "ipam": bool((state or {}).get("ipam")), "devices": devices,
+            "pending": sum(pins.can_sync(d) for d in devices),
+            "fix": sum(d["fix"] for d in devices), "refused": refused}
 
 
 @app.post("/ops/snapshot")
@@ -2753,6 +2801,140 @@ def ops_rediscover():
     finally:
         _ops_lock.release()
     return {"lines": lines}
+
+
+# --- LibreNMS pins (#309): Sync all, a device's Sync, and Don't pin ---------------
+
+def _pin_request(body) -> tuple[int | None, list]:
+    """A Sync request's device (None: Sync all) and the changes it confirms."""
+    if not isinstance(body, dict):
+        raise HTTPException(400, "Nothing was written: the request isn't one Ops sends.")
+    device_id, changes = body.get("device_id"), body.get("changes", [])
+    if device_id is not None and (not isinstance(device_id, int) or isinstance(device_id, bool)):
+        raise HTTPException(400, "Nothing was written: no such device.")
+    if not isinstance(changes, list) or not all(isinstance(c, dict) for c in changes):
+        raise HTTPException(400, "Nothing was written: the request isn't one Ops sends.")
+    return device_id, changes
+
+
+def _pins_open(settings) -> None:
+    """A Sync is refused while the mode is off, as for every write."""
+    if settings.librenms_pin_ips not in pins.WRITING:
+        raise HTTPException(409, "Pin LibreNMS devices to their DNS addresses is off on "
+                                 "Settings, so patchbay writes nothing to LibreNMS.")
+    if "librenms" in settings.unusable:
+        raise HTTPException(409, "patchbay can't read the saved credential for LibreNMS: "
+                                 "enter it again on Settings")
+    if not (settings.librenms_url and settings.librenms_token):
+        raise HTTPException(404, "librenms not configured")
+
+
+@app.post("/ops/pins/plan")
+def ops_pins_plan(body: Any = Body(None)):
+    """What a Sync would write, read live from LibreNMS and DNS: shown for
+    you to confirm, and nothing written."""
+    from . import pin_ips
+
+    device_id, _ = _pin_request(body)
+    settings = load_settings()
+    _pins_open(settings)
+    if not _ops_lock.acquire(blocking=False):
+        raise HTTPException(409, "an ops action is already running — wait for it")
+    try:
+        devices = pin_ips.librenms_devices(settings)
+        conn = _conn()
+        try:
+            db.init(conn)
+            _, chosen = pin_ips.sync_plan(conn, settings, devices, device_id)
+        finally:
+            conn.close()
+    except pin_ips.Unavailable as e:
+        raise HTTPException(502, sources.hide(str(e), settings, "librenms"))
+    finally:
+        _ops_lock.release()
+    return {"changes": [pin_ips.change(r) for r in chosen]}
+
+
+@app.post("/ops/pins/sync")
+def ops_pins_sync(body: Any = Body(None)):
+    """Write the changes you confirmed that still hold: the same device,
+    override, and DNS address, read live again. Sync all never replaces an
+    operator's override; a device's own Sync does, and the pin becomes
+    patchbay's. Holds the poll lease, so a poll's pin step never runs
+    beside it."""
+    from contextlib import ExitStack
+
+    from . import pin_ips
+
+    device_id, confirmed = _pin_request(body)
+    wanted = {(c.get("device_id"), c.get("from"), c.get("to")) for c in confirmed}
+    settings = load_settings()
+    _pins_open(settings)
+    if not _ops_lock.acquire(blocking=False):
+        raise HTTPException(409, "an ops action is already running — wait for it")
+    owner = db.lease_owner("web")
+    heartbeat = ExitStack()
+    claimed = False
+    conn = _conn()
+    try:
+        db.init(conn)
+        answer = db.claim_poll_lease(conn, owner)
+        if answer == db.LEASE_HELD:
+            raise HTTPException(409, "a poll is running — wait for it, then sync")
+        if answer == db.LEASE_BUSY:
+            raise HTTPException(503, BUSY_TEXT, headers={"Retry-After": "5"})
+        claimed = True
+        heartbeat.enter_context(db.lease_heartbeat(settings.db_path, owner))
+        try:
+            devices = pin_ips.librenms_devices(settings)
+            rows, chosen = pin_ips.sync_plan(conn, settings, devices, device_id)
+            todo = [r for r in chosen
+                    if (r.device_id, r.override, r.target) in wanted]
+            results = pin_ips.sync(conn, settings, rows, todo)
+        except pin_ips.Unavailable as e:
+            raise HTTPException(502, sources.hide(str(e), settings, "librenms"))
+    finally:
+        try:
+            heartbeat.close()
+            if claimed:
+                db.release_poll_lease(conn, owner)
+        finally:
+            conn.close()
+            _ops_lock.release()
+    lines = []
+    for r in results:
+        if r.skipped:
+            lines.append(f"[skip] {r.row.hostname}: marked Don't pin")
+        elif r.ok:
+            lines.append(f"[ok]   {r.row.hostname}: overwrite_ip set to {r.row.target}")
+        else:
+            lines.append(f"[fail] {r.row.hostname}: {r.why}")
+    stale = len(wanted) - len(todo)
+    if stale:
+        lines.append(f"[skip] {stale} changed since you confirmed: nothing written for "
+                     f"{'it' if stale == 1 else 'them'}. Sync again to see them.")
+    return {"lines": lines or ["Nothing to write."]}
+
+
+@app.post("/ops/pins/dont-pin")
+def ops_pins_dont_pin(body: Any = Body(None)):
+    """Mark a LibreNMS device Don't pin, or clear it: patchbay never writes
+    to a marked device, in any mode or Sync. Changes nothing in LibreNMS."""
+    if not isinstance(body, dict):
+        raise HTTPException(400, "Nothing was saved: the request isn't one Ops sends.")
+    device_id, hostname, on = body.get("device_id"), body.get("hostname"), body.get("on")
+    if (not isinstance(device_id, int) or isinstance(device_id, bool)
+            or not isinstance(hostname, str) or not hostname or len(hostname) > 300
+            or not isinstance(on, bool)):
+        raise HTTPException(400, "Nothing was saved: the request isn't one Ops sends.")
+    conn = _conn()
+    try:
+        db.init(conn)
+        pins.set_dont_pin(conn, device_id, hostname, on)
+        conn.commit()
+    finally:
+        conn.close()
+    return {"lines": [f"{hostname}: {'marked' if on else 'no longer'} Don't pin"]}
 
 
 # --- LibreNMS graph proxy (phase 4.5): the token stays server-side, so ------

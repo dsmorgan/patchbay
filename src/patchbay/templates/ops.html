@@ -100,6 +100,129 @@ poll.</p>
 {% endif %}
 </div>
 
+{% if pins %}
+{# #309: every LibreNMS device the last pin step saw. The buttons are inside
+   the live region, so one listener on this static wrapper handles them #}
+<section id="pinpanel">
+<h2>LibreNMS pins</h2>
+<p class="muted" style="max-width: 70ch; margin-top: 0.2rem">patchbay sets each LibreNMS
+device's IP override to the address DNS gives for its name, so a DNS outage doesn't mark
+every device down. It never changes an override that it didn't set, and never writes a
+device marked Don't pin.</p>
+<div id="pins" data-live>
+<p style="font-size: 0.85rem; margin: 0.3rem 0">Mode:
+  <a href="/settings#polling" class="mono">{{ pins.mode }}</a>
+  <span class="muted">· {{ pins.mode_text }}</span></p>
+{% if pins.on %}
+<p class="muted" style="font-size: 0.8rem; margin: 0.3rem 0">{% if pins.age %}Last run
+  {{ pins.age }} ago · {{ pins.devices | length }} {{ "device" if pins.devices | length == 1 else "devices" }}{% if pins.fix %}
+  · <a href="/drift#unpinned">{{ pins.fix }} to fix</a>{% endif %}{% elif pins.librenms %}The
+  next poll with LibreNMS checks each device.{% endif %}</p>
+{% if pins.refused %}
+<div id="pinrefused" style="border: 1px solid var(--warn); border-radius: 8px;
+            padding: 0.6rem 1rem; margin: 0.4rem 0; max-width: 700px">
+  <div style="color: var(--warn); font-weight: 600; font-size: 0.85rem">
+    LibreNMS refused patchbay's writes</div>
+  <div class="muted" style="font-size: 0.78rem; margin-top: 0.3rem">
+    {{ pins.refused.ago }} ago{% if pins.refused.status %} (HTTP {{ pins.refused.status }}){% endif %}:
+    the LibreNMS API token on Settings may not edit devices. patchbay sends no automatic
+    write {% if pins.refused.retry %}for {{ pins.refused.retry }}{% else %}until the next
+    poll{% endif %}, then tries once a day. A Sync tries now.</div>
+</div>
+{% endif %}
+{% if pins.can_sync and pins.devices %}
+<p style="margin: 0.5rem 0"><button class="pinact" data-pin-sync
+  {{ "disabled" if not pins.pending }}>Sync all ({{ pins.pending }})</button>
+  <span class="muted" style="font-size: 0.78rem">Pins each unpinned device, and each pin
+  patchbay set that differs from DNS. Leaves overrides that patchbay didn't set.</span></p>
+{% endif %}
+{% if pins.devices %}
+<div class="scroll" style="max-width: 1100px"><table style="font-size: 0.8rem">
+  <tr><th>device</th><th>DNS</th>{% if pins.ipam %}<th>IPAM</th>{% endif %}<th>override</th>
+    <th>owner</th><th>status</th><th></th><th>don't pin</th></tr>
+  {% for d in pins.devices %}
+  <tr>
+    <td>{{ d.hostname }}</td>
+    <td class="mono muted">{{ d.dns | join(", ") or "no answer" }}</td>
+    {% if pins.ipam %}<td class="mono{{ '' if d.ipam_differs else ' muted' }}"{% if d.ipam_differs %} style="color: var(--warn)" title="DNS and IPAM disagree"{% endif %}>{{ (d.ipam or []) | join(", ") }}</td>{% endif %}
+    <td class="mono">{{ d.override or "" }}</td>
+    <td class="muted">{{ d.owner or "" }}</td>
+    <td{% if d.status_fix %} style="color: var(--warn)"{% endif %}>{{ d.status }}{% if d.note %}<div class="muted">{{ d.note }}</div>{% endif %}</td>
+    <td>{% if pins.can_sync and d.sync %}<button class="pinact" data-pin-sync="{{ d.device_id }}">Sync</button>{% endif %}</td>
+    <td>{% if d.device_id is not none %}<input type="checkbox" data-dont-pin="{{ d.device_id }}"
+      data-host="{{ d.hostname }}" aria-label="Don't pin {{ d.hostname }}" {{ "checked" if d.dont_pin }}>{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table></div>
+{% endif %}
+{% endif %}
+</div>
+</section>
+<style>
+  button.pinact { background: var(--card); color: var(--ink); border: 1px solid var(--accent);
+                  border-radius: 999px; padding: 0.2rem 0.8rem; font-size: 0.8rem; cursor: pointer; }
+  button.pinact:hover { background: var(--line); }
+  button.pinact:disabled { opacity: 0.5; cursor: default; }
+  #pinpanel input[type=checkbox] { accent-color: var(--accent); }
+</style>
+<script>
+(() => {
+  const panel = document.getElementById("pinpanel");
+  const out = document.getElementById("out");
+  const say = text => { out.style.display = ""; out.textContent = text; };
+  const post = async (url, body) => {
+    const r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"},
+                                body: JSON.stringify(body)});
+    const answer = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(answer.detail || r.statusText);
+    return answer;
+  };
+  const busy = on => panel.querySelectorAll("button, input").forEach(x => x.disabled = on);
+  panel.addEventListener("click", async e => {
+    const b = e.target.closest("button[data-pin-sync]");
+    if (!b) return;
+    const one = b.dataset.pinSync ? Number(b.dataset.pinSync) : null;
+    busy(true);
+    say("checking LibreNMS and DNS…");
+    try {
+      const plan = await post("/ops/pins/plan", {device_id: one});
+      if (!plan.changes.length) { say("Nothing to sync: every pin already matches DNS."); return; }
+      const list = plan.changes.map(c => `${c.hostname}: ${c.from || "no override"} → ${c.to}` +
+        (c.owner === "operator" ? " (replaces an override patchbay didn't set)" : "")).join("\n");
+      const n = plan.changes.length;
+      if (!confirm(`Set LibreNMS's IP override on ${n} ${n === 1 ? "device" : "devices"}?\n\n${list}`)) {
+        say("Nothing written."); return;
+      }
+      say("writing…");
+      const done = await post("/ops/pins/sync", {device_id: one, changes: plan.changes});
+      say(done.lines.join("\n"));
+    } catch (err) {
+      say(`failed: ${err.message}`);
+    } finally {
+      busy(false);
+      await window.patchbayRefreshLive();
+    }
+  });
+  panel.addEventListener("change", async e => {
+    const box = e.target.closest("input[data-dont-pin]");
+    if (!box) return;
+    busy(true);
+    try {
+      const done = await post("/ops/pins/dont-pin", {device_id: Number(box.dataset.dontPin),
+                                                    hostname: box.dataset.host, on: box.checked});
+      say(done.lines.join("\n"));
+    } catch (err) {
+      box.checked = !box.checked;
+      say(`failed: ${err.message}`);
+    } finally {
+      busy(false);
+      await window.patchbayRefreshLive();
+    }
+  });
+})();
+</script>
+{% endif %}
+
 {% if unreadable %}
 <div style="border: 1px solid var(--warn); border-radius: 8px; padding: 0.6rem 1rem;
             margin-bottom: 0.8rem; max-width: 700px">

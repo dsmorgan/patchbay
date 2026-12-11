@@ -1096,12 +1096,15 @@ class Unseen(BaseModel):
 
 class Unpinned(BaseModel):
     hostname: str = Field(description="The LibreNMS device")
-    action: str = Field(description="conflict, unconfirmed, no IPAM record, "
-                        "or write refused")
-    reason: str | None = Field(description="Why patchbay left it as it is")
-    ipam: str | None = Field(description="The address IPAM records for it, if one")
-    librenms_ip: str | None = Field(description="The address LibreNMS last used")
+    problem: str = Field(description="differs from DNS, no DNS answer, write "
+                         "refused, write failed, or DNS and IPAM disagree")
+    reason: str | None = Field(description="Why, in words")
+    dns: list[str] = Field(description="The addresses DNS gave for its name")
+    ipam: list[str] | None = Field(description="The addresses IPAM records for "
+                                   "it; null when phpIPAM isn't set up")
     override: str | None = Field(description="Its IP override in LibreNMS, if any")
+    owner: str | None = Field(description="Who set the override: patchbay or "
+                              "operator; null when it has none")
 
 
 class DriftCounts(BaseModel):
@@ -1135,11 +1138,14 @@ class Drift(BaseModel):
                     "address: gear that is gone, or powered off")
     dhcp_quiet: int = Field(description="Quiet DHCP-pool records, left out "
                             "because pool churn isn't drift")
-    pinning: bool = Field(description="Whether Keep LibreNMS devices pinned to "
-                          "IPAM addresses is on; unpinned is empty while it's off")
+    pinning: bool = Field(description="Whether patchbay pins LibreNMS devices to "
+                          "their DNS addresses: the mode is once or follow. "
+                          "unpinned is empty while it's off")
+    pin_mode: str = Field(description="Pin LibreNMS devices to their DNS addresses: "
+                          "once, follow, or off")
     unpinned: list[Unpinned] = Field(
-        description="LibreNMS devices the last poll couldn't pin to their IPAM "
-                    "address, each with why: patchbay left them as they are")
+        description="LibreNMS pins to fix after the last poll, one entry for "
+                    "each problem: Ops lists every device")
     truncated: bool = Field(description=f"A list stopped at {find_mod.FIND_LIMIT} entries")
 
 
@@ -1148,9 +1154,9 @@ def drift() -> Drift:
     addresses live on the network but missing from IPAM, fixed addresses
     IPAM documents that nothing observes, and addresses whose hostname or
     MAC differs between the two. IPAM is identity, never liveness: an
-    unseen address may be powered off, not gone. While Keep LibreNMS devices
-    pinned to IPAM addresses is on, also the LibreNMS devices the last poll
-    couldn't pin to IPAM's address, and why. Call `find` with an address for
+    unseen address may be powered off, not gone. While patchbay pins
+    LibreNMS devices to their DNS addresses, also the LibreNMS pins to fix,
+    and why. Call `find` with an address for
     everything else patchbay knows about it."""
     settings = load_settings()
     with _read_only(settings) as conn:
@@ -1177,16 +1183,21 @@ def drift() -> Drift:
                        description=a["description"])
                 for a in _cap(report["unseen"], find_mod.FIND_LIMIT, flags)],
         dhcp_quiet=report["n_dhcp_quiet"], pinning=report["pinning"],
-        unpinned=[Unpinned(hostname=u["hostname"], action=str(u.get("action") or ""),
-                           reason=_text(u.get("reason")), ipam=_text(u.get("ipam")),
-                           librenms_ip=_text(u.get("librenms_ip")),
-                           override=_text(u.get("override")))
+        pin_mode=str(settings.librenms_pin_ips),
+        unpinned=[Unpinned(hostname=u["hostname"], problem=str(u.get("problem") or ""),
+                           reason=_text(u.get("reason")), dns=_texts(u.get("dns")),
+                           ipam=None if u.get("ipam") is None else _texts(u["ipam"]),
+                           override=_text(u.get("override")), owner=_text(u.get("owner")))
                   for u in _cap(report["unpinned"], find_mod.FIND_LIMIT, flags)],
         truncated=flags["truncated"])
 
 
 def _text(value: Any) -> str | None:
     return value if isinstance(value, str) and value else None
+
+
+def _texts(value: Any) -> list[str]:
+    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
 
 
 # --- routed -----------------------------------------------------------------

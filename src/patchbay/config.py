@@ -225,9 +225,10 @@ class Settings:
     # Discard rates from LibreNMS's per-port statistics (#83): one extra API
     # call per port on a stated cable to infrastructure, so off by default.
     librenms_discards: bool = False
-    # Keep LibreNMS devices pinned to IPAM addresses (#307): the poll sets
-    # LibreNMS's overwrite_ip from IPAM where DNS or LibreNMS confirms it
-    librenms_pin_ips: bool = False
+    # Pin LibreNMS devices to their DNS addresses (#307, #309): once,
+    # follow, or off (pins.MODES). The poll sets LibreNMS's overwrite_ip
+    # from DNS while it isn't off.
+    librenms_pin_ips: str = "once"
     # Hostnames the UI answers to (PATCHBAY_ALLOWED_HOSTS, each optionally
     # with :port). None = unset: any Host, the pre-#94 behavior. An empty
     # tuple = set, but no entry was usable: loopback only, never open.
@@ -320,7 +321,7 @@ def _declared(doc: dict[str, Any]) -> dict[str, Any]:
                                         ALERT_SNAPSHOT_COOLDOWN_DEFAULT),
         alert_snapshot_keep=doc.get("alert_snapshot_keep", ALERT_SNAPSHOT_KEEP_DEFAULT),
         librenms_discards=doc.get("librenms_discards", False),
-        librenms_pin_ips=doc.get("librenms_pin_ips", False),
+        librenms_pin_ips=doc.get("librenms_pin_ips", "once"),
         poll_interval=float(doc.get("poll_interval", POLL_INTERVAL_DEFAULT)),
     )
 

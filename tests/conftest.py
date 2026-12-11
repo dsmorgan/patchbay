@@ -85,6 +85,15 @@ def _no_dns_fallback():
     dns_fallback.uninstall()
 
 
+@pytest.fixture(autouse=True)
+def _no_pin_dns(monkeypatch):
+    """The pin step runs in every poll with LibreNMS (#309) and looks up each
+    device's name: no test may ask the real resolver. Tests that need answers
+    set pin_ips._lookup themselves."""
+    from patchbay import pin_ips
+    monkeypatch.setattr(pin_ips, "_lookup", lambda name: frozenset())
+
+
 @pytest.fixture()
 def clean_env(tmp_path, monkeypatch):
     """A hermetic environment: no site .env, throwaway DB, and every

@@ -189,8 +189,9 @@ def scope_for(settings: Any, source: str) -> Scope | None:
 
 def lookup(name: str) -> frozenset[str]:
     """What DNS (and /etc/hosts) answers for `name` now, never a remembered
-    address: pin_ips compares this answer with IPAM, and an answer that came
-    from IPAM would confirm IPAM by itself. No answer is an empty set."""
+    address: pin_ips pins LibreNMS devices to this answer (#309), and an
+    answer from IPAM or from before an outage would become a pin. No answer
+    is an empty set."""
     resolve = _original if _original is not None else socket.getaddrinfo
     if resolve is _getaddrinfo:
         resolve = _SYSTEM
