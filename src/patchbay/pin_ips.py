@@ -30,6 +30,7 @@ patchbay polls with, the way `/ops/rediscover` asks LibreNMS to act.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import sqlite3
 import threading
@@ -58,6 +59,15 @@ class Unavailable(Exception):
 _ip = dns_fallback.ip_text
 _name = dns_fallback.name_key
 _sort_key = pins.sort_key
+
+
+def usable(ip: str) -> bool:
+    """Whether a DNS answer can be a device's address. A resolver that
+    blocks a name answers 0.0.0.0, and a hosts file can give 127.0.0.1: a
+    pin to either would have LibreNMS check itself, and the device would
+    look up for good."""
+    a = ipaddress.ip_address(ip)
+    return not (a.is_loopback or a.is_unspecified or a.is_link_local or a.is_multicast)
 
 
 def choose(answers: Iterable[str], current: str | None) -> str | None:
@@ -163,28 +173,33 @@ def plan_row(device: Mapping[str, Any], dns: Mapping[str, frozenset[str]],
     answers = sorted(dns.get(hostname, frozenset()), key=_sort_key)
     ipam = None if book is None else sorted(book.lookup(hostname), key=_sort_key)
     mine = owned.get(device_id) if device_id is not None else None
-    target = choose(answers, override or librenms_ip)
+    target = choose([a for a in answers if usable(a)], override or librenms_ip)
+    dont = bool(mine and mine.dont_pin)
 
+    # a device marked Don't pin adopts nothing: unmarked later, an override
+    # the operator set must still be theirs
     adopted = False
     if override is None:
         owner = None
     elif mine is not None and mine.ip == override:
         owner = PATCHBAY
-    elif override == target:
+    elif override == target and not dont:
         owner, adopted = PATCHBAY, True
     else:
         owner = OPERATOR
 
     def row(status: str, write: bool = False, note: str = "") -> Row:
         return Row(hostname, device_id, librenms_ip, override, answers, ipam, target, owner,
-                   bool(mine and mine.dont_pin), status, write, note, adopted)
+                   dont, status, write, note, adopted)
 
-    if mine is not None and mine.dont_pin:
+    if dont:
         return row(DONT_PIN)
     if _ip(hostname):
         return row(BY_ADDRESS, note="LibreNMS monitors it by address")
     if target is None:
-        return row(NO_DNS, note="the pin stays as it is" if override else "")
+        why = [f"DNS gives only {', '.join(answers)}, which can't be a device's"
+               if answers else "", "the pin stays as it is" if override else ""]
+        return row(NO_DNS, note="; ".join(filter(None, why)))
     if override is None:
         return row(NOT_PINNED, write=mode in pins.WRITING)
     if override == target:

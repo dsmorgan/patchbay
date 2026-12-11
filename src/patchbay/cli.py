@@ -731,11 +731,20 @@ def cmd_pin_ips(args: argparse.Namespace) -> int:
             print("Pin LibreNMS devices to their DNS addresses is off on Settings, "
                   "so patchbay writes nothing to LibreNMS. Nothing written.", file=sys.stderr)
             return 2
+        # the poll lease, as a Sync on Ops takes it: the poll's pin step
+        # never runs beside this
+        owner = db.lease_owner("cli")
+        if db.claim_poll_lease(conn, owner) != db.LEASE_CLAIMED:
+            print("A poll is running: try again after it. Nothing written.", file=sys.stderr)
+            return 2
         try:
-            results = pin_ips.sync(conn, settings, rows, todo)
+            with db.lease_heartbeat(settings.db_path, owner):
+                results = pin_ips.sync(conn, settings, rows, todo)
         except pin_ips.Unavailable as e:
             print(f"{e}. Nothing written.", file=sys.stderr)
             return 2
+        finally:
+            db.release_poll_lease(conn, owner)
     for r in results:
         if r.skipped:
             print(f"[skip] {r.row.hostname}: marked Don't pin")
