@@ -8,6 +8,8 @@ put.
 
 ## [Unreleased]
 
+## [0.33.0] — 2026-12-11
+
 ### Added
 - `patchbay pin-ips` pins LibreNMS's monitoring to IPAM's addresses, so a DNS outage doesn't mark every device down. It prints, for each LibreNMS device, the address IPAM records for its name beside LibreNMS's last address, its IP override, and the DNS answer, and plans what to pin. `--check` exits 1 on drift, a conflict, or an unpinned device, for cron or a push monitor. `--apply` sets LibreNMS's `overwrite_ip` device setting where IPAM and DNS or LibreNMS agree, skips every conflict, and needs a separate write token in `PATCHBAY_LIBRENMS_WRITE_TOKEN`. patchbay still changes no network device, and only the command line runs it. `--extra-hosts` prints Compose `extra_hosts:` blocks for the sources' names and the devices' names, and `--check --compose FILE` compares a compose file's blocks with IPAM. See [docs/deployment.md](docs/deployment.md#keep-monitoring-through-a-dns-outage). (#304)
 - The port tables in a snapshot have the **802.1Q** column of the **Device** page: access or trunk with the untagged and tagged VLANs, routed, and the mirror marker. During an outage the snapshot can be the only copy you can read, and it showed which ports were free but not which VLANs they carry. (#294)
