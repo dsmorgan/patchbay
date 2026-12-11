@@ -17,7 +17,7 @@ import ssl
 from typing import Any
 
 from ..config import Settings
-from .. import db, limits
+from .. import db, dns_fallback, limits
 from . import register
 
 NAME = "vsphere"
@@ -156,7 +156,9 @@ class VsphereCollector:
     def collect(self, settings: Settings, conn: sqlite3.Connection) -> str:
         from ..normalize import canonical_name, stored_name_resolver
 
-        inv = self._fetch(settings)
+        # the DNS fallback, for pyVmomi's connections to vCenter (#307)
+        with dns_fallback.connecting(dns_fallback.scope_for(settings, NAME)):
+            inv = self._fetch(settings)
         # the write phase: vCenter is disconnected, nothing below is network
         n_hosts = n_vms = n_hints = n_tags = 0
         # port group -> VLAN, the map that gives every virtual NIC its tag.

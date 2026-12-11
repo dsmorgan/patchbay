@@ -27,6 +27,8 @@ from typing import Any, Callable, Iterator
 
 import httpx
 
+from . import dns_fallback
+
 ANSWER_S = 60.0             # one answer, during a poll
 POLL_S = 600.0              # all of one source's answers, during a poll
 POLL_MAX = 50_000_000       # bytes, uncompressed: a large MAC table is a few million
@@ -94,8 +96,11 @@ class _Watch:
     each read. So a timer shuts the connection down, which ends the read that
     waits on it. A client sends one request at a time."""
 
-    def __init__(self, clock: Clock, most: int) -> None:
+    def __init__(self, clock: Clock, most: int,
+                 scope: dns_fallback.Scope | None = None) -> None:
         self.clock, self.most = clock, most
+        # the DNS fallback, for this client's own connections only (#307)
+        self.scope, self.https, self.reach = scope, False, None
         self.lock = threading.Lock()
         self.timer: threading.Timer | None = None
         self.sock: Any = None           # of the latest connection, which httpx may reuse
@@ -109,6 +114,7 @@ class _Watch:
         request.extensions["timeout"] = {**timeout, "connect": min(
             left, timeout.get("connect") or left)}
         request.extensions["trace"] = self.trace
+        self.https = request.url.scheme == "https"
         timer = threading.Timer(left, lambda: self.stop(timer))
         timer.daemon = True
         with self.lock:
@@ -116,6 +122,12 @@ class _Watch:
         timer.start()
 
     def trace(self, event: str, info: dict[str, Any]) -> None:
+        if event.endswith(".connect_tcp.started"):
+            self.reach = dns_fallback.enter(self.scope, self.https)
+            return
+        if event.endswith((".connect_tcp.complete", ".connect_tcp.failed")):
+            dns_fallback.leave(self.reach)
+            self.reach = None
         if event.endswith((".connect_tcp.complete", ".start_tls.complete")):
             with self.lock:
                 self.sock = info["return_value"].get_extra_info("socket")
@@ -199,7 +211,7 @@ class _Body(httpx.SyncByteStream):
 
 def _client(settings: Any, name: str, timeout: float | httpx.Timeout, clock: Clock,
             most: int, **more: Any) -> httpx.Client:
-    watch = _Watch(clock, most)
+    watch = _Watch(clock, most, dns_fallback.scope_for(settings, name))
     return httpx.Client(
         verify=settings.verify_for(name), timeout=timeout,
         headers={"Accept-Encoding": "gzip", **more.pop("headers", {})},

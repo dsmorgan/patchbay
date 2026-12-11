@@ -73,9 +73,10 @@ poll.</p>
     address for it{% else %}the address it last resolved to{% endif %}{% if r.ago %}
     ({{ r.ago }} ago){% endif %}.</div>
   {% endfor %}
-  <div class="muted" style="font-size: 0.72rem; margin-top: 0.4rem">A source falls back to
-    the address patchbay last resolved for it, or, only over HTTPS with its certificate
-    checked, to the one address IPAM records under exactly its name.</div>
+  <div class="muted" style="font-size: 0.72rem; margin-top: 0.4rem">Only a source's own
+    connections fall back: to the address patchbay last resolved for it, or, only over
+    HTTPS with its certificate checked, to the one address IPAM records under exactly
+    its name.</div>
 </div>
 {% endif %}
 {% if poll_cost %}

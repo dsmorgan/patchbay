@@ -53,15 +53,39 @@ def dns(monkeypatch, tmp_path):
         pdb.init(c)
     dns_fallback.install()
     monkeypatch.setattr(dns_fallback, "_original", fake)
-    settings = SimpleNamespace(librenms_url=f"https://{SRC}/", db_path=path,
-                               oxidized_url="http://oxidized:8888",
-                               ipam_url="https://192.0.2.6/api")
-    dns_fallback.track(settings)
+    settings = _settings(path, librenms_url=f"https://{SRC}/",
+                         oxidized_url="http://oxidized:8888",
+                         ipam_url="https://192.0.2.6/api")
     return SimpleNamespace(answers=answers, asked=asked, path=path, settings=settings)
 
 
-def _addresses(host, port=443) -> list[str]:
+def _settings(path, check=True, **addresses) -> SimpleNamespace:
+    return SimpleNamespace(db_path=path, check_for=lambda source: check,
+                           verify_for=lambda source: check, **addresses)
+
+
+def _lookup(host, port=443) -> list[str]:
+    """A lookup outside any source's connection: a webhook's, say."""
     return [i[4][0] for i in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)]
+
+
+def _addresses(host, port=443, settings=None, source="librenms") -> list[str]:
+    """A lookup as `source`'s client makes it while connecting."""
+    settings = settings or _DNS[0].settings
+    with dns_fallback.connecting(dns_fallback.scope_for(settings, source)):
+        return _lookup(host, port)
+
+
+_DNS: list = []
+
+
+@pytest.fixture(autouse=True)
+def _current(request):
+    """The `dns` fixture's settings, for `_addresses`' default."""
+    if "dns" in request.fixturenames:
+        _DNS[:] = [request.getfixturevalue("dns")]
+    yield
+    _DNS.clear()
 
 
 def _save(dns, settings=None) -> list[str]:
@@ -97,8 +121,12 @@ def test_only_the_sources_full_names_are_looked_after(clean_env):
     settings = load_settings()
     assert dns_fallback.source_hosts(settings) == {
         "librenms": SRC, "vsphere": "vc.example.net"}
-    # load_settings tracks them; IPAM may stand in only where TLS is checked
-    assert dns_fallback._hosts == {SRC: True, "vc.example.net": True}
+    # IPAM may stand in only where TLS is checked, on the source's own port
+    assert dns_fallback.scope_for(settings, "librenms") == dns_fallback.Scope(
+        "librenms", SRC, 443, True, settings.db_path)
+    assert dns_fallback.scope_for(settings, "vsphere").ipam is True
+    assert dns_fallback.scope_for(settings, "oxidized") is None
+    assert dns_fallback.scope_for(settings, "opnsense") is None
 
 
 # --- when it serves -------------------------------------------------------------------
@@ -135,10 +163,39 @@ def test_other_names_are_never_recorded_or_served(dns):
     with pytest.raises(socket.gaierror):
         _addresses("sw1.example.net")
     with pytest.raises(socket.gaierror):       # a compose service name
-        _addresses("oxidized")
-    assert _addresses("192.0.2.6") == ["192.0.2.6"]
+        _addresses("oxidized", source="oxidized")
+    assert _addresses("192.0.2.6", source="phpipam") == ["192.0.2.6"]
     _save(dns)
     assert _state(dns.path) == {"answers": {}, "used": {}}
+
+
+def test_only_the_sources_own_connections_get_the_fallback(dns):
+    """An alert webhook, sign-in, or a Settings Test connection to the same
+    host, on any port, gets DNS's answer or nothing: never a remembered or
+    IPAM address, which a URL with a token in it would otherwise follow
+    over plain HTTP."""
+    _ipam(dns, ("192.0.2.99", SRC))
+    dns.answers[SRC] = ["192.0.2.5"]
+    assert _lookup(SRC, 8080) == ["192.0.2.5"]      # DNS answers anyone
+    _save(dns)
+    assert _state(dns.path)["answers"] == {}        # not a source's lookup
+    _addresses(SRC)
+    del dns.answers[SRC]
+    for port in (443, 8080):
+        with pytest.raises(socket.gaierror):
+            _lookup(SRC, port)
+    assert _addresses(SRC) == ["192.0.2.5"]         # the source's own connection
+    _save(dns)
+    assert _state(dns.path)["used"][SRC]["ip"] == "192.0.2.5"
+    assert dns_fallback._scope.get() is None        # nothing left behind
+
+
+def test_ipam_stands_in_only_on_the_sources_own_port(dns):
+    _ipam(dns, ("192.0.2.99", SRC))
+    with pytest.raises(socket.gaierror):
+        _addresses(SRC, 8080)
+    assert _addresses(SRC, 443) == ["192.0.2.99"]
+    assert _addresses(SRC, "443") == ["192.0.2.99"]     # http.client's spelling
 
 
 def test_a_compose_service_name_that_resolves_is_left_alone(dns):
@@ -190,34 +247,56 @@ def test_ipam_must_record_exactly_the_name(dns, name):
         _addresses(SRC)
 
 
-@pytest.mark.parametrize("settings", [
-    {"librenms_url": f"http://{SRC}"},                          # plain HTTP
-    {"librenms_url": f"{SRC}"},                                 # no scheme: not known HTTPS
-    {"librenms_url": f"https://{SRC}", "check": False},        # the check is off
-    {"librenms_url": f"https://{SRC}", "oxidized_url": f"http://{SRC}:8888"},  # one is HTTP
+@pytest.mark.parametrize("address,check,port", [
+    (f"http://{SRC}", True, 80),                    # plain HTTP
+    (f"{SRC}", True, 443),                          # no scheme: not known to be HTTPS
+    (f"https://{SRC}", False, 443),                 # the check is off
 ])
-def test_without_checked_tls_ipam_never_stands_in(dns, settings):
+def test_without_checked_tls_ipam_never_stands_in(dns, address, check, port):
     """Over plain HTTP, or with the certificate check off, an address from
     IPAM would get the source's credentials whoever answers there: only an
     address patchbay itself resolved may stand in."""
-    check = settings.pop("check", True)
-    s = SimpleNamespace(db_path=dns.path, check_for=lambda source: check, **settings)
-    dns_fallback.track(s)
-    assert dns_fallback._hosts == {SRC: False}
+    s = _settings(dns.path, check, librenms_url=address)
+    assert dns_fallback.scope_for(s, "librenms").ipam is False
     _ipam(dns, ("192.0.2.5", SRC))
     with pytest.raises(socket.gaierror):
-        _addresses(SRC)
+        _addresses(SRC, port, s)
     dns.answers[SRC] = ["192.0.2.7"]                # what DNS itself said earlier
-    _addresses(SRC)
+    _addresses(SRC, port, s)
     del dns.answers[SRC]
-    assert _addresses(SRC) == ["192.0.2.7"]
+    assert _addresses(SRC, port, s) == ["192.0.2.7"]
+
+
+def test_a_source_over_http_on_a_shared_host_gets_no_ipam(dns):
+    """Each source's connections follow its own address: Oxidized over HTTP
+    on LibreNMS's host gets no IPAM address, though LibreNMS over HTTPS
+    does."""
+    s = _settings(dns.path, librenms_url=f"https://{SRC}", oxidized_url=f"http://{SRC}:8888")
+    _ipam(dns, ("192.0.2.5", SRC))
+    with pytest.raises(socket.gaierror):
+        _addresses(SRC, 8888, s, "oxidized")
+    assert _addresses(SRC, 443, s, "librenms") == ["192.0.2.5"]
+
+
+def test_a_ca_file_counts_as_checked(dns):
+    s = _settings(dns.path, "/certs/site-ca.pem", librenms_url=f"https://{SRC}")
+    assert dns_fallback.scope_for(s, "librenms").ipam is True
+
+
+def test_settings_without_a_check_are_unchecked(dns):
+    s = SimpleNamespace(db_path=dns.path, librenms_url=f"https://{SRC}")
+    assert dns_fallback.scope_for(s, "librenms").ipam is False
 
 
 def test_a_firewall_or_vcenter_by_bare_name_is_https(dns):
-    s = SimpleNamespace(db_path=dns.path, opnsense_host="fw1.example.net",
-                        vsphere_host="vc.example.net:443", pfsense_host="http://fw2.example.net")
-    assert dns_fallback.hosts_for(s) == {"fw1.example.net": True, "vc.example.net": True,
-                                         "fw2.example.net": False}
+    s = _settings(dns.path, opnsense_host="fw1.example.net", vsphere_host="vc.example.net:443",
+                  pfsense_host="fw2.example.net", unifi_url="unifi.example.net")
+    scopes = {n: dns_fallback.scope_for(s, n) for n in ("opnsense", "vsphere", "pfsense", "unifi")}
+    assert {n: (sc.ipam, sc.port) for n, sc in scopes.items()} == {
+        "opnsense": (True, 443), "vsphere": (True, 443), "pfsense": (True, 443),
+        "unifi": (False, None)}                     # a bare UniFi address isn't a URL
+    s.pfsense_host = "http://fw2.example.net"
+    assert dns_fallback.scope_for(s, "pfsense").ipam is False
 
 
 def test_the_remembered_address_survives_a_restart(dns, monkeypatch):
@@ -229,7 +308,6 @@ def test_the_remembered_address_survives_a_restart(dns, monkeypatch):
     assert dns_fallback._answers == {}
     dns_fallback.install()
     monkeypatch.setattr(dns_fallback, "_original", fake)
-    dns_fallback.track(dns.settings)            # the new process reads its settings
     del dns.answers[SRC]
     assert _addresses(SRC) == ["192.0.2.5"]     # from the database
 
@@ -238,31 +316,28 @@ def test_a_name_that_is_no_longer_a_source_is_forgotten(dns):
     dns.answers[SRC] = ["192.0.2.5"]
     _addresses(SRC)
     _save(dns)
-    moved = SimpleNamespace(librenms_url="https://nms2.example.net", db_path=dns.path)
-    dns_fallback.track(moved)
+    moved = _settings(dns.path, librenms_url="https://nms2.example.net")
     del dns.answers[SRC]
     with pytest.raises(socket.gaierror):
-        _addresses(SRC)
+        _addresses(SRC, settings=moved)
     _save(dns, moved)
     assert _state(dns.path)["answers"] == {}
 
 
-def test_a_settings_read_without_the_sources_keeps_them_tracked(dns, clean_env):
-    """The auth gate reads the settings on every request with read_db=False,
-    which has no sources: that must neither stop the fallback nor make the
-    next save forget what it remembered."""
-    clean_env.setenv("PATCHBAY_DB", dns.path)
-    clean_env.setenv("LIBRENMS_URL", f"https://{SRC}")
-    clean_env.setenv("LIBRENMS_TOKEN", "t")
-    full = load_settings()
-    dns.answers[SRC] = ["192.0.2.5"]
-    _addresses(SRC)
-    _save(dns, full)
-    load_settings(read_db=False)
-    del dns.answers[SRC]
-    assert _addresses(SRC) == ["192.0.2.5"]
-    _save(dns, full)
-    assert _state(dns.path)["answers"][SRC]["ips"] == ["192.0.2.5"]
+def test_each_client_keeps_the_settings_it_was_made_with(dns):
+    """Settings saved while a poll runs change nothing for the clients that
+    poll already made: their scope came with them, not from whatever the
+    process read last."""
+    from patchbay import limits
+
+    old = _settings(dns.path, librenms_url=f"http://{SRC}")
+    new = _settings(dns.path, librenms_url=f"https://{SRC}")
+    _ipam(dns, ("127.0.0.1", SRC))
+    with limits.page_client(old, "librenms", timeout=5) as client:
+        assert dns_fallback.scope_for(new, "librenms").ipam is True
+        with pytest.raises(httpx.ConnectError):
+            client.get(f"http://{SRC}:1/")
+    assert SRC not in dns_fallback._events          # nothing was served
 
 
 def test_a_newer_saved_answer_beats_this_process_older_one(dns):
@@ -301,8 +376,9 @@ def test_the_pin_lookups_never_get_a_remembered_address(dns):
 def test_uninstalled_nothing_changes(monkeypatch):
     calls = []
     monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: calls.append(a) or [])
-    dns_fallback.track(SimpleNamespace(librenms_url=f"https://{SRC}", db_path=None))
-    assert socket.getaddrinfo(SRC, 443) == [] and calls
+    s = _settings(None, librenms_url=f"https://{SRC}")
+    with dns_fallback.connecting(dns_fallback.scope_for(s, "librenms")):
+        assert socket.getaddrinfo(SRC, 443) == [] and calls
 
 
 # --- TLS keeps the hostname -------------------------------------------------------------
@@ -361,45 +437,92 @@ def tls_server(tmp_path):
     server.server_close()
 
 
-def _remember(dns, ip="127.0.0.1"):
+def _remember(dns, settings, ip="127.0.0.1", source="librenms"):
     dns.answers[SRC] = [ip]
-    _addresses(SRC)
+    _addresses(SRC, settings=settings, source=source)
     del dns.answers[SRC]
 
 
+def _tls_settings(dns, server, cafile=None):
+    context = ssl.create_default_context(cafile=cafile or server.cert)
+    return SimpleNamespace(db_path=dns.path, librenms_url=f"https://{SRC}:{server.port}",
+                           vsphere_host=f"{SRC}:{server.port}",
+                           check_for=lambda source: True, verify_for=lambda source: context)
+
+
 def test_httpx_keeps_the_hostname_for_tls_and_host(dns, tls_server):
-    """What every collector but vSphere's sends through (httpcore)."""
-    _remember(dns)
-    with httpx.Client(verify=ssl.create_default_context(cafile=tls_server.cert)) as client:
+    """What every collector but vSphere's sends through (limits' client)."""
+    from patchbay import limits
+
+    s = _tls_settings(dns, tls_server)
+    _remember(dns, s)
+    with limits.poll_client(s, "librenms", timeout=10) as client:
         r = client.get(f"https://{SRC}:{tls_server.port}/api/v0/system")
     assert r.json() == {"status": "ok"}
     assert tls_server.seen["sni"] == [SRC]
     assert tls_server.seen["host"] == [f"{SRC}:{tls_server.port}"]
+    assert dns_fallback._scope.get() is None
+
+
+def test_ipam_through_the_sources_client_but_no_other(dns, tls_server):
+    """IPAM's address reaches the source's own HTTPS connection; a client
+    patchbay makes for something else (a webhook, a Test connection) gets
+    nothing, and so does the source's client asking over plain HTTP."""
+    from patchbay import limits
+
+    s = _tls_settings(dns, tls_server)
+    _ipam(dns, ("127.0.0.1", SRC))
+    with limits.poll_client(s, "librenms", timeout=10) as client:
+        assert client.get(f"https://{SRC}:{tls_server.port}/").status_code == 200
+        with pytest.raises(httpx.ConnectError):
+            client.get(f"http://{SRC}:{tls_server.port}/")
+    with httpx.Client(verify=s.verify_for("librenms")) as other:
+        with pytest.raises(httpx.ConnectError):
+            other.get(f"https://{SRC}:{tls_server.port}/")
+    assert tls_server.seen["sni"] == [SRC]
 
 
 def test_the_certificate_is_still_checked_against_the_hostname(dns, tls_server):
     """A certificate for another name fails, though the address is right:
     the check is the hostname's, never the address's."""
+    from patchbay import limits
+
     other, _ = _certificate(tls_server.folder, "other.example.net")
-    _remember(dns)
-    with httpx.Client(verify=ssl.create_default_context(cafile=other)) as client:
+    s = _tls_settings(dns, tls_server, cafile=other)
+    _remember(dns, s)
+    with limits.poll_client(s, "librenms", timeout=10) as client:
         with pytest.raises(httpx.ConnectError, match="CERTIFICATE_VERIFY_FAILED"):
             client.get(f"https://{SRC}:{tls_server.port}/")
 
 
 def test_http_client_keeps_the_hostname_too(dns, tls_server):
-    """pyVmomi's path to vCenter (http.client)."""
-    _remember(dns)
+    """pyVmomi's path to vCenter (http.client), inside vSphere's scope."""
+    s = _tls_settings(dns, tls_server)
+    _remember(dns, s, source="vsphere")
     conn = http.client.HTTPSConnection(
         SRC, tls_server.port, timeout=10,
         context=ssl.create_default_context(cafile=tls_server.cert))
     try:
-        conn.request("GET", "/sdk")
+        with dns_fallback.connecting(dns_fallback.scope_for(s, "vsphere")):
+            conn.request("GET", "/sdk")
         assert conn.getresponse().status == 200
     finally:
         conn.close()
     assert tls_server.seen["sni"] == [SRC]
     assert tls_server.seen["host"] == [f"{SRC}:{tls_server.port}"]
+
+
+def test_vsphere_fetches_inside_its_scope(monkeypatch):
+    from patchbay.collectors import vsphere
+
+    seen = []
+    monkeypatch.setattr(vsphere.VsphereCollector, "_fetch",
+                        lambda self, settings: seen.append(dns_fallback._scope.get())
+                        or (_ for _ in ()).throw(RuntimeError("stop")))
+    s = _settings(None, vsphere_host="vc.example.net")
+    with pytest.raises(RuntimeError):
+        vsphere.VsphereCollector().collect(s, None)
+    assert seen == [dns_fallback.scope_for(s, "vsphere")] and seen[0].ipam
 
 
 # --- Ops ------------------------------------------------------------------------------
@@ -451,7 +574,8 @@ def test_a_poll_saves_the_answers(dns, clean_env, monkeypatch):
             return True
 
         def collect(self, settings, conn):
-            socket.getaddrinfo(SRC, 443)
+            with dns_fallback.connecting(dns_fallback.scope_for(settings, "librenms")):
+                socket.getaddrinfo(SRC, 443)
             return "read"
 
     clean_env.setenv("PATCHBAY_DB", dns.path)

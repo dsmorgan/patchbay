@@ -19,7 +19,7 @@ from typing import Any, Mapping
 
 from dotenv.main import DotEnv
 
-from . import dns_fallback, settings_store, sources
+from . import settings_store, sources
 from .retention import DEFAULT_SPEC, KeepSpec, parse_keep_spec
 from .settings_store import DeclarationReadError
 from .vault import KeyProblem, Vault
@@ -473,9 +473,4 @@ def load_settings(*, read_db: bool = True) -> Settings:
         mcp_token=(env("PATCHBAY_MCP_TOKEN") or "").strip() or None,
         mcp_config_diffs=mcp_config_diffs,
     )
-    # the sources' hostnames, as they are now, for the DNS fallback (#307).
-    # Only from a complete read: the auth gate's read_db=False, or a locked
-    # database, has no sources, and would stop the fallback mid-poll
-    if read_db and readable:
-        dns_fallback.track(settings)
     return settings

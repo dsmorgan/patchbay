@@ -420,8 +420,7 @@ def poll_step(conn: sqlite3.Connection, settings: Any, since: float) -> Step:
         raise Unavailable("skipped, because LibreNMS's device list isn't from this poll")
     book_at = conn.execute("SELECT MAX(last_seen) FROM ipam_addresses").fetchone()[0]
     if book_at is None or book_at < since:
-        raise Unavailable("skipped, because phpIPAM's address book isn't from this poll: "
-                          "it answered with no subnets, and patchbay kept the last one")
+        raise Unavailable("skipped, because phpIPAM's address book isn't from this poll")
     devices = stored_devices(conn)
     book = dns_fallback.ipam_book(conn)
     dns = resolve(str(d.get("hostname") or "") for d in devices)
