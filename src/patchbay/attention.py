@@ -643,8 +643,9 @@ def _pin_item(report: dict) -> dict | None:
     if not stuck:
         return None
     n = len(stuck)
-    # the actions alone, never the reasons: a refused write's reason quotes
-    # LibreNMS's answer, which only /drift shows
+    # the actions alone, never the reasons: a failed write's reason quotes
+    # LibreNMS's answer, which only /drift and the MCP drift tool show, and
+    # this text leaves patchbay for the alert receivers
     if n == 1:
         why = f"{stuck[0]['hostname']}: {stuck[0].get('action')}"
     else:

@@ -1900,8 +1900,10 @@ def drift(request: Request):
     try:
         db.init(conn)
         report = drift_report(conn, settings)
+        at = report["pin_checked_at"]
         return templates.TemplateResponse(request, "drift.html", {
             **report, **_header(conn, settings),
+            "pin_age": human_age(max(0, (db.now() - at) / 60)) if at is not None else None,
         })
     finally:
         conn.close()

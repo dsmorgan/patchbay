@@ -35,17 +35,12 @@ import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Mapping
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import sources
 
 STATE_KEY = "remembered_addresses"
-
-# the field of Settings that holds each built-in source's address
-SOURCE_ADDRESSES = {"librenms": "librenms_url", "oxidized": "oxidized_url",
-                    "phpipam": "ipam_url", "unifi": "unifi_url",
-                    "opnsense": "opnsense_host", "pfsense": "pfsense_host",
-                    "vsphere": "vsphere_host"}
 
 REMEMBERED, IPAM = "remembered", "IPAM"
 
@@ -108,18 +103,49 @@ def source_hosts(settings: Any) -> dict[str, str]:
     """Each configured source's hostname, by source: the names this module
     looks after. A literal address and a name without a dot are left out."""
     out, have = {}, vars(settings)
-    for source, attr in SOURCE_ADDRESSES.items():
-        value = have.get(attr)
-        if not value:
-            continue
-        address = sources.split_login(value)[0]
-        try:
-            host = urlsplit(address if "//" in address else f"//{address}").hostname or ""
-        except ValueError:
-            continue
-        host = name_key(host)
+    for source, spec in sources.SOURCES.items():
+        host = _host(have.get(spec.address))
         if host and "." in host and not ip_text(host):
             out[source] = host
+    return out
+
+
+def _host(value: Any) -> str:
+    if not isinstance(value, str) or not value:
+        return ""
+    address = sources.split_login(value)[0]
+    try:
+        return name_key(urlsplit(address if "//" in address else f"//{address}").hostname)
+    except ValueError:
+        return ""
+
+
+# a bare host means HTTPS to these collectors (opnsense.base_and_name,
+# pfsense's collect, pyVmomi); the others' addresses are URLs
+BARE_IS_HTTPS = frozenset({"opnsense", "pfsense", "vsphere"})
+
+
+def _checked_tls(settings: Any, source: str) -> bool:
+    """Whether patchbay reaches `source` over HTTPS with its certificate
+    checked: then only a server that holds a certificate for the name can
+    answer, whatever address the name led to."""
+    address = sources.split_login(vars(settings).get(sources.SOURCES[source].address) or "")[0]
+    scheme = address.partition("://")[0].lower() if "://" in address else (
+        "https" if source in BARE_IS_HTTPS else "")
+    check = settings.check_for(source) if hasattr(settings, "check_for") else True
+    return scheme == "https" and check is not False
+
+
+def hosts_for(settings: Any) -> dict[str, bool]:
+    """Each looked-after hostname, and whether IPAM's address may stand in
+    for it. Only for a name that every source using it reaches over HTTPS
+    with its certificate checked: whoever can edit an IPAM record could
+    otherwise point a source's name, and its credentials, at a host of
+    their own. Over plain HTTP, or with the check off, a source falls back
+    only to an address patchbay itself resolved through DNS earlier."""
+    out: dict[str, bool] = {}
+    for source, host in source_hosts(settings).items():
+        out[host] = out.get(host, True) and _checked_tls(settings, source)
     return out
 
 
@@ -144,17 +170,18 @@ def lookup(name: str) -> frozenset[str]:
 _SYSTEM = socket.getaddrinfo        # as this module found it
 _lock = threading.Lock()
 _original: Any = None               # socket.getaddrinfo, while installed
-_hosts: frozenset[str] = frozenset()
+_hosts: dict[str, bool] = {}        # host -> whether IPAM may stand in (hosts_for)
 _db_path: str | None = None
 _answers: dict[str, dict] = {}      # host -> {"ips": [...], "at": ts}, this process's
 _events: dict[str, dict] = {}       # host -> the last lookup: answered, or served
 
 
 def track(settings: Any) -> None:
-    """Look after `settings`' sources from now on: load_settings calls this,
-    so an address changed on Settings counts at the next lookup."""
+    """Look after `settings`' sources from now on. load_settings calls this
+    with every complete, readable read of the settings, so an address
+    changed on Settings counts at the next lookup."""
     global _hosts, _db_path
-    hosts = frozenset(source_hosts(settings).values())
+    hosts = hosts_for(settings)
     with _lock:
         _hosts, _db_path = hosts, getattr(settings, "db_path", None)
 
@@ -170,7 +197,7 @@ def install() -> None:
 
 
 def uninstall() -> None:
-    global _original
+    global _original, _hosts, _db_path
     with _lock:
         if _original is not None:
             if socket.getaddrinfo is _getaddrinfo:     # not something patched over it
@@ -178,6 +205,7 @@ def uninstall() -> None:
             _original = None
         _answers.clear()
         _events.clear()
+        _hosts, _db_path = {}, None
 
 
 def _tracked(host: Any) -> str | None:
@@ -189,6 +217,11 @@ def _tracked(host: Any) -> str | None:
     name = name_key(host)
     with _lock:
         return name if name in _hosts else None
+
+
+def _addresses(infos: list) -> list[str]:
+    """The addresses in a getaddrinfo answer, an IPv6 scope kept."""
+    return sorted({str(info[4][0]) for info in infos if ip_text(str(info[4][0]))})
 
 
 def _getaddrinfo(host: Any, port: Any, family: int = 0, type: int = 0,
@@ -204,8 +237,7 @@ def _getaddrinfo(host: Any, port: Any, family: int = 0, type: int = 0,
         if served is None:
             raise
         return served
-    ips = sorted({a for info in infos if (a := ip_text(str(info[4][0])))})
-    now = time.time()
+    ips, now = _addresses(infos), time.time()
     with _lock:
         if ips:
             _answers[name] = {"ips": ips, "at": now}
@@ -213,18 +245,29 @@ def _getaddrinfo(host: Any, port: Any, family: int = 0, type: int = 0,
     return infos
 
 
+def _newer(a: Mapping | None, b: Mapping | None) -> Mapping | None:
+    """Of two remembered answers, the one resolved last."""
+    def at(e: Mapping | None) -> float:
+        v = e.get("at") if isinstance(e, Mapping) else None
+        return float(v) if isinstance(v, (int, float)) else float("-inf")
+    if not isinstance(a, Mapping):
+        return b if isinstance(b, Mapping) else None
+    return b if isinstance(b, Mapping) and at(b) > at(a) else a
+
+
 def _serve(real, name: str, port, family, type, proto, flags) -> list | None:
-    """The remembered address for `name`, or IPAM's, as getaddrinfo would
-    answer for it; None when patchbay has neither."""
+    """The remembered address for `name`, or IPAM's where it may stand in,
+    as getaddrinfo would answer; None when patchbay has neither."""
     with _lock:
-        mine = _answers.get(name)
-    candidates = [(ip, REMEMBERED) for ip in (mine or {}).get("ips", [])]
-    if not candidates:
-        stored, book = _stored(name)
-        candidates = [(ip, REMEMBERED) for ip in stored]
-        ipam = book.lookup(name) if book else set()
-        if not candidates and len(ipam) == 1:      # several: nothing picks one
-            candidates = [(next(iter(ipam)), IPAM)]
+        mine, ipam_ok = _answers.get(name), _hosts.get(name, False)
+    stored, ipam = _stored(name, ipam_ok)
+    # another process may have saved a newer answer than this one's own
+    last = _newer(mine, stored) or {}
+    ips = last.get("ips")
+    candidates = [(ip, REMEMBERED) for ip in ips if isinstance(ip, str) and ip_text(ip)] \
+        if isinstance(ips, list) else []
+    if not candidates and ipam_ok and len(ipam) == 1:     # several: nothing picks one
+        candidates = [(ipam[0], IPAM)]
     for ip, where in candidates:
         try:
             infos = real(ip, port, family, type, proto, flags | socket.AI_NUMERICHOST)
@@ -236,24 +279,29 @@ def _serve(real, name: str, port, family, type, proto, flags) -> list | None:
     return None
 
 
-def _stored(name: str) -> tuple[list[str], AddressBook | None]:
-    """The saved answer for `name`, and IPAM's address book, from the
-    database. Read only after a lookup fails, on a connection of its own."""
+def _stored(name: str, ipam_ok: bool) -> tuple[dict | None, list[str]]:
+    """The saved answer for `name`, and, if IPAM may stand in, the addresses
+    IPAM records under exactly that name: never a short name's or another
+    domain's. Read only after a lookup fails, on a connection of its own."""
     with _lock:
         path = _db_path
     if not path:
-        return [], None
+        return None, []
     try:
-        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=1.0)
-    except sqlite3.Error:
-        return [], None
+        conn = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True,
+                               timeout=1.0)
+    except (sqlite3.Error, ValueError, OSError):
+        return None, []
     try:
         row = conn.execute("SELECT value FROM app_state WHERE key = ?",
                            (STATE_KEY,)).fetchone()
-        entry = _parse(row[0] if row else None)["answers"].get(name) or {}
-        return [ip for ip in entry.get("ips", []) if ip_text(ip)], ipam_book(conn)
+        entry = _parse(row[0] if row else None)["answers"].get(name)
+        ipam = sorted({a for (ip,) in conn.execute(
+            "SELECT ip FROM ipam_addresses WHERE lower(rtrim(trim(hostname), '.')) = ?",
+            (name,)) if (a := ip_text(ip))}) if ipam_ok else []
+        return (entry if isinstance(entry, dict) else None), ipam
     except sqlite3.Error:
-        return [], None
+        return None, []
     finally:
         conn.close()
 
@@ -277,15 +325,19 @@ def load(conn: sqlite3.Connection) -> dict[str, dict]:
     return _parse(row[0] if row else None)
 
 
-def save(conn: sqlite3.Connection) -> list[str]:
+def save(conn: sqlite3.Connection, settings: Any) -> list[str]:
     """Merge this process's answers into the saved state, inside the
     caller's transaction, and say which sources were reached through a
-    remembered address. Hosts no longer tracked are dropped."""
+    remembered address. Hosts that aren't `settings`' sources (the cycle's
+    own, never whatever another thread loaded last) are dropped, and an
+    answer saved since this process resolved the name stays."""
     state = load(conn)
+    hosts = hosts_for(settings)
     with _lock:
-        hosts, answers, events = _hosts, dict(_answers), dict(_events)
+        answers, events = dict(_answers), dict(_events)
         _events.clear()         # each lookup is reported once
-    state["answers"].update(answers)
+    for host, answer in answers.items():
+        state["answers"][host] = _newer(state["answers"].get(host), answer)
     for host, event in events.items():
         if event.get("ok"):
             state["used"].pop(host, None)

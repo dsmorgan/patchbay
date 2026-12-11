@@ -53,19 +53,20 @@ def dns(monkeypatch, tmp_path):
         pdb.init(c)
     dns_fallback.install()
     monkeypatch.setattr(dns_fallback, "_original", fake)
-    dns_fallback.track(SimpleNamespace(librenms_url=f"https://{SRC}/", db_path=path,
-                                       oxidized_url="http://oxidized:8888",
-                                       ipam_url="https://192.0.2.6/api"))
-    return SimpleNamespace(answers=answers, asked=asked, path=path)
+    settings = SimpleNamespace(librenms_url=f"https://{SRC}/", db_path=path,
+                               oxidized_url="http://oxidized:8888",
+                               ipam_url="https://192.0.2.6/api")
+    dns_fallback.track(settings)
+    return SimpleNamespace(answers=answers, asked=asked, path=path, settings=settings)
 
 
 def _addresses(host, port=443) -> list[str]:
     return [i[4][0] for i in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)]
 
 
-def _save(path) -> list[str]:
-    with pdb.connect(path) as c:
-        lines = dns_fallback.save(c)
+def _save(dns, settings=None) -> list[str]:
+    with pdb.connect(dns.path) as c:
+        lines = dns_fallback.save(c, settings or dns.settings)
         c.commit()
     return lines
 
@@ -96,7 +97,8 @@ def test_only_the_sources_full_names_are_looked_after(clean_env):
     settings = load_settings()
     assert dns_fallback.source_hosts(settings) == {
         "librenms": SRC, "vsphere": "vc.example.net"}
-    assert dns_fallback._hosts == {SRC, "vc.example.net"}     # load_settings tracks them
+    # load_settings tracks them; IPAM may stand in only where TLS is checked
+    assert dns_fallback._hosts == {SRC: True, "vc.example.net": True}
 
 
 # --- when it serves -------------------------------------------------------------------
@@ -106,7 +108,7 @@ def test_dns_answers_win_and_are_remembered(dns):
     assert _addresses(SRC) == ["192.0.2.5"]
     dns.answers[SRC] = ["198.51.100.5"]         # it moved: DNS is believed
     assert _addresses(SRC) == ["198.51.100.5"]
-    assert _save(dns.path) == []
+    assert _save(dns) == []
     assert _state(dns.path)["answers"][SRC]["ips"] == ["198.51.100.5"]
 
 
@@ -115,14 +117,14 @@ def test_a_failed_lookup_is_served_the_remembered_address(dns):
     _addresses(SRC)
     del dns.answers[SRC]
     assert _addresses(SRC) == ["192.0.2.5"]
-    lines = _save(dns.path)
+    lines = _save(dns)
     assert lines == [f"[warn] DNS didn't answer for {SRC}: connected to 192.0.2.5, "
                      "the address it last resolved to"]
     assert _state(dns.path)["used"][SRC]["ip"] == "192.0.2.5"
     # DNS is back: the next lookup asks it, and the source leaves Ops
     dns.answers[SRC] = ["192.0.2.5"]
     _addresses(SRC)
-    _save(dns.path)
+    _save(dns)
     assert _state(dns.path)["used"] == {}
 
 
@@ -135,14 +137,14 @@ def test_other_names_are_never_recorded_or_served(dns):
     with pytest.raises(socket.gaierror):       # a compose service name
         _addresses("oxidized")
     assert _addresses("192.0.2.6") == ["192.0.2.6"]
-    _save(dns.path)
+    _save(dns)
     assert _state(dns.path) == {"answers": {}, "used": {}}
 
 
 def test_a_compose_service_name_that_resolves_is_left_alone(dns):
     dns.answers["oxidized"] = ["172.18.0.4"]
     assert _addresses("oxidized", 8888) == ["172.18.0.4"]
-    _save(dns.path)
+    _save(dns)
     assert _state(dns.path)["answers"] == {}
 
 
@@ -160,33 +162,74 @@ def test_other_errors_are_not_dns_failures(dns, monkeypatch):
         _addresses(SRC)
 
 
-def test_ipam_fills_in_when_nothing_was_remembered(dns):
+def _ipam(dns, *rows):
     with pdb.connect(dns.path) as c:
-        c.execute("INSERT INTO ipam_addresses (ip, hostname) VALUES ('192.0.2.5', 'librenms')")
+        c.executemany("INSERT INTO ipam_addresses (ip, hostname) VALUES (?, ?)", rows)
         c.commit()
+
+
+def test_ipam_fills_in_when_nothing_was_remembered(dns):
+    _ipam(dns, ("192.0.2.5", "LibreNMS.Example.NET."))
     assert _addresses(SRC) == ["192.0.2.5"]
-    assert _save(dns.path) == [f"[warn] DNS didn't answer for {SRC}: connected to 192.0.2.5, "
+    assert _save(dns) == [f"[warn] DNS didn't answer for {SRC}: connected to 192.0.2.5, "
                                "IPAM's address for it"]
 
 
 def test_ipam_with_several_addresses_picks_none(dns):
-    with pdb.connect(dns.path) as c:
-        c.executemany("INSERT INTO ipam_addresses (ip, hostname) VALUES (?, ?)",
-                      [("192.0.2.5", SRC), ("198.51.100.5", SRC)])
-        c.commit()
+    _ipam(dns, ("192.0.2.5", SRC), ("198.51.100.5", SRC))
     with pytest.raises(socket.gaierror):
         _addresses(SRC)
+
+
+@pytest.mark.parametrize("name", ["librenms", "librenms.other.example.net"])
+def test_ipam_must_record_exactly_the_name(dns, name):
+    """Never a short name's record, or another domain's: whoever can edit
+    IPAM must not be able to steer a source with a near match."""
+    _ipam(dns, ("192.0.2.5", name))
+    with pytest.raises(socket.gaierror):
+        _addresses(SRC)
+
+
+@pytest.mark.parametrize("settings", [
+    {"librenms_url": f"http://{SRC}"},                          # plain HTTP
+    {"librenms_url": f"{SRC}"},                                 # no scheme: not known HTTPS
+    {"librenms_url": f"https://{SRC}", "check": False},        # the check is off
+    {"librenms_url": f"https://{SRC}", "oxidized_url": f"http://{SRC}:8888"},  # one is HTTP
+])
+def test_without_checked_tls_ipam_never_stands_in(dns, settings):
+    """Over plain HTTP, or with the certificate check off, an address from
+    IPAM would get the source's credentials whoever answers there: only an
+    address patchbay itself resolved may stand in."""
+    check = settings.pop("check", True)
+    s = SimpleNamespace(db_path=dns.path, check_for=lambda source: check, **settings)
+    dns_fallback.track(s)
+    assert dns_fallback._hosts == {SRC: False}
+    _ipam(dns, ("192.0.2.5", SRC))
+    with pytest.raises(socket.gaierror):
+        _addresses(SRC)
+    dns.answers[SRC] = ["192.0.2.7"]                # what DNS itself said earlier
+    _addresses(SRC)
+    del dns.answers[SRC]
+    assert _addresses(SRC) == ["192.0.2.7"]
+
+
+def test_a_firewall_or_vcenter_by_bare_name_is_https(dns):
+    s = SimpleNamespace(db_path=dns.path, opnsense_host="fw1.example.net",
+                        vsphere_host="vc.example.net:443", pfsense_host="http://fw2.example.net")
+    assert dns_fallback.hosts_for(s) == {"fw1.example.net": True, "vc.example.net": True,
+                                         "fw2.example.net": False}
 
 
 def test_the_remembered_address_survives_a_restart(dns, monkeypatch):
     dns.answers[SRC] = ["192.0.2.5"]
     _addresses(SRC)
-    _save(dns.path)
+    _save(dns)
     fake = dns_fallback._original
     dns_fallback.uninstall()                    # the process ends: memory is gone
     assert dns_fallback._answers == {}
     dns_fallback.install()
     monkeypatch.setattr(dns_fallback, "_original", fake)
+    dns_fallback.track(dns.settings)            # the new process reads its settings
     del dns.answers[SRC]
     assert _addresses(SRC) == ["192.0.2.5"]     # from the database
 
@@ -194,14 +237,55 @@ def test_the_remembered_address_survives_a_restart(dns, monkeypatch):
 def test_a_name_that_is_no_longer_a_source_is_forgotten(dns):
     dns.answers[SRC] = ["192.0.2.5"]
     _addresses(SRC)
-    _save(dns.path)
-    dns_fallback.track(SimpleNamespace(librenms_url="https://nms2.example.net",
-                                       db_path=dns.path))
+    _save(dns)
+    moved = SimpleNamespace(librenms_url="https://nms2.example.net", db_path=dns.path)
+    dns_fallback.track(moved)
     del dns.answers[SRC]
     with pytest.raises(socket.gaierror):
         _addresses(SRC)
-    _save(dns.path)
+    _save(dns, moved)
     assert _state(dns.path)["answers"] == {}
+
+
+def test_a_settings_read_without_the_sources_keeps_them_tracked(dns, clean_env):
+    """The auth gate reads the settings on every request with read_db=False,
+    which has no sources: that must neither stop the fallback nor make the
+    next save forget what it remembered."""
+    clean_env.setenv("PATCHBAY_DB", dns.path)
+    clean_env.setenv("LIBRENMS_URL", f"https://{SRC}")
+    clean_env.setenv("LIBRENMS_TOKEN", "t")
+    full = load_settings()
+    dns.answers[SRC] = ["192.0.2.5"]
+    _addresses(SRC)
+    _save(dns, full)
+    load_settings(read_db=False)
+    del dns.answers[SRC]
+    assert _addresses(SRC) == ["192.0.2.5"]
+    _save(dns, full)
+    assert _state(dns.path)["answers"][SRC]["ips"] == ["192.0.2.5"]
+
+
+def test_a_newer_saved_answer_beats_this_process_older_one(dns):
+    """Another process (the poller) saved a newer answer after DNS changed:
+    an outage here serves that one, and this process's save keeps it."""
+    dns.answers[SRC] = ["192.0.2.5"]
+    _addresses(SRC)                                  # this process: the old one
+    with pdb.connect(dns.path) as c:
+        pdb.set_state(c, dns_fallback.STATE_KEY, json.dumps({"answers": {
+            SRC: {"ips": ["198.51.100.5"], "at": pdb.now() + 60}}, "used": {}}))
+        c.commit()
+    del dns.answers[SRC]
+    assert _addresses(SRC) == ["198.51.100.5"]
+    _save(dns)
+    assert _state(dns.path)["answers"][SRC]["ips"] == ["198.51.100.5"]
+
+
+def test_a_damaged_saved_answer_is_no_answer(dns):
+    with pdb.connect(dns.path) as c:
+        pdb.set_state(c, dns_fallback.STATE_KEY, json.dumps({"answers": {SRC: ["x"]}}))
+        c.commit()
+    with pytest.raises(socket.gaierror):
+        _addresses(SRC)
 
 
 def test_the_pin_lookups_never_get_a_remembered_address(dns):
