@@ -637,7 +637,10 @@ def test_ops_lists_every_device_with_its_status(fake, monkeypatch, web):
         assert f">{status}<" in page, status
     assert "Sync all (1)" in page                       # sw3, patchbay's
     assert 'data-pin-sync="4"' in page                  # sw4's own Sync
-    assert 'data-dont-pin="9"' in page and "checked" in page
+    import re
+    assert re.search(r'data-dont-pin="9"\s+data-host="printer.example.net"\s+'
+                     r'aria-label="[^"]*"\s+checked>', page)
+    assert not re.search(r'data-dont-pin="1"[^>]*checked>', page)
     assert "<th>IPAM</th>" in page
     assert "refused" not in page.lower().replace("write refused", "")
 
@@ -877,3 +880,42 @@ def test_a_site_without_librenms_hears_nothing_about_pins(clean_env):
     assert not [i for i in items if i["rule"] == "librenms-pin"]
     assert "LibreNMS pins" not in TestClient(web.app).get("/drift").text
     assert mcp_server.drift().pinning is False
+
+
+def test_a_device_marked_dont_pin_adopts_nothing():
+    """Unmarked later, an override the operator set stays theirs."""
+    row = _row({"overwrite_ip": "192.0.2.1"}, ["192.0.2.1"], owned=Owned(None, True),
+               mode="follow")
+    assert row.status == DONT_PIN and row.owner == OPERATOR and not row.adopted
+
+
+@pytest.mark.parametrize("answer", ["127.0.0.1", "0.0.0.0", "169.254.1.1", "::1",
+                                    "fe80::1", "224.0.0.1"])
+def test_an_answer_that_cant_be_a_device_is_no_answer(answer):
+    row = _row({}, [answer])
+    assert row.status == NO_DNS and row.target is None and not row.write
+    assert answer in row.note
+    assert _row({}, [answer, "192.0.2.9"]).target == "192.0.2.9"
+
+
+def test_ops_shows_dont_pin_as_the_database_has_it(fake, monkeypatch, web):
+    """A poll running when the switch changed saved its list from before."""
+    _poll(monkeypatch, fake)
+    with _db() as c:
+        pins.set_dont_pin(c, 2, "sw2.example.net", True)
+        state = pdb.pin_state(c)
+        for d in state["devices"]:
+            if d["device_id"] == 2:
+                d["dont_pin"], d["status"] = False, PINNED      # the poll's older list
+        pdb.set_state(c, pdb.PIN_STATE_KEY, json.dumps(state))
+    page = html.unescape(web.get("/ops").text)
+    import re
+    assert re.search(r'data-dont-pin="2"[^>]*checked>', page)
+
+
+def test_apply_waits_for_a_running_poll(fake, capsys):
+    with _db() as c:
+        assert pdb.claim_poll_lease(c, pdb.lease_owner("poller")) == pdb.LEASE_CLAIMED
+    code, _, err = _run(capsys, "--apply")
+    assert code == 2 and "A poll is running" in err
+    assert fake.writes() == []

@@ -461,8 +461,21 @@ effect with the next poll.
 
 patchbay writes with the LibreNMS API token it already polls with, so that
 token's user must be allowed to edit devices, such as the **Admin** role in a
-default LibreNMS install. If you don't want that, set the mode to `off`
-before you upgrade.
+default LibreNMS install. With a token that may only read, LibreNMS refuses
+the first write, and **Drift** and **Alerts** say so until you give the
+token edit rights or set the mode to `off`.
+
+The first poll after you upgrade from 0.33.0 or earlier pins in `once` mode,
+since the setting is new. To choose another mode first, stop the poller,
+upgrade and start the web service alone, set the mode on **Settings**, and
+then start the poller:
+
+```sh
+docker compose stop patchbay-poller
+docker compose pull && docker compose up -d patchbay   # the web service alone: no poll
+# choose the mode on Settings > Polling
+docker compose up -d patchbay-poller
+```
 
 ### How patchbay picks the address
 
@@ -472,6 +485,9 @@ before you upgrade.
   it is among them, and otherwise picks the lowest, IPv4 before IPv6.
 - IPAM never changes or blocks a pin. With phpIPAM set up, **Ops** shows its
   address beside DNS's, and **Drift** lists a device where they disagree.
+- An answer that can't be a device's address, such as `0.0.0.0` from a
+  resolver that blocks the name, or a loopback, link-local, or multicast
+  address, doesn't count: a device with no other answer has no DNS answer.
 - The DNS lookups stop after 3 seconds in all, so a DNS server that doesn't
   answer can't hold up the poll: a name it doesn't answer in time has no
   answer.
@@ -516,7 +532,8 @@ The panel also shows the mode and when the pin step last ran.
   The pin is patchbay's from then on.
 
 Each Sync reads LibreNMS and DNS again, and writes only the changes you
-confirmed that still hold. A Sync waits while a poll runs.
+confirmed that still hold. While a poll runs, a Sync says so and writes
+nothing: try again after the poll.
 
 ### When LibreNMS refuses the writes
 
@@ -591,7 +608,8 @@ for example with `extra_hosts:` on its service.
 it, its DNS and IPAM addresses, its status, and what `--apply` would set,
 without changing anything. With `--apply`, it writes what **Sync all**
 would, with the same address choice and ownership rules and the same token,
-and records what it wrote. It writes nothing while the mode is `off`.
+and records what it wrote. It writes nothing while the mode is `off`, or
+while a poll runs.
 `--device` limits either to one device; it takes a full hostname, or a short
 name that only one device has. It reads LibreNMS live. Run it in the poller
 container:

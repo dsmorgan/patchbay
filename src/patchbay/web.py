@@ -2171,8 +2171,15 @@ def _pins_view(conn: sqlite3.Connection, settings) -> dict | None:
         return human_age(max(0, (now - at) / 60)) if isinstance(at, (int, float)) else None
 
     on = mode in pins.WRITING
+    # Don't pin as the database has it now: a poll that was running when it
+    # changed saved its list from before
+    marked = {i for i, o in pins.owned(conn).items() if o.dont_pin}
     devices = []
     for d in (state or {}).get("devices", []) if on else []:
+        if (d.get("device_id") in marked) != bool(d.get("dont_pin")):
+            d = {**d, "dont_pin": d.get("device_id") in marked}
+            if d["dont_pin"]:
+                d["status"], d["note"] = pins.DONT_PIN, ""
         problems = {p["problem"] for p in pins.to_fix(d)}
         devices.append({**d, "sync": pins.can_sync(d, replace_operator=True),
                         "fix": bool(problems), "status_fix": d.get("status") in problems,
