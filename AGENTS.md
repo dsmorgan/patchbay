@@ -127,20 +127,24 @@ map positions); the MCP tools and `/healthz` open the database read-only.
   they accept POST. The one action patchbay asks of a source is
   `/ops/rediscover`, which queues a LibreNMS rediscovery: LibreNMS then
   reads the devices again, and nothing on them changes. In the same way,
-  pinning (`pin_ips.py`, #304, #307) sets one LibreNMS device setting,
-  `overwrite_ip`, so LibreNMS monitors by address; no network device
-  changes. Only the poll's pin step (`poll._pin`, called only while the
-  setting `librenms_pin_ips` is on, from the poller or the /ops Poll
-  button) and `patchbay pin-ips` import
-  `pin_ips.py`, never a collector, the web UI, or the MCP server, and they
-  send it with the LibreNMS token patchbay polls with.
+  pinning (`pin_ips.py`, #304, #307, #309) sets one LibreNMS device
+  setting, `overwrite_ip`, to the device's DNS address, so LibreNMS
+  monitors by address; no network device changes. Only the poll's pin step
+  (`poll._pin`, called only while the mode `librenms_pin_ips` is `once` or
+  `follow`, from the poller or the /ops Poll button), the two /ops pin
+  requests (`web.ops_pins_plan`, `web.ops_pins_sync`, each refused while
+  the mode is `off`), and `patchbay pin-ips` import `pin_ips.py`, never a
+  collector, another page, or the MCP server, and they send it with the
+  LibreNMS token patchbay polls with. `pins.py` holds the words, the saved
+  state, ownership (`librenms_pins`), and Don't pin, and sends nothing.
   `tests/test_read_only.py` enforces the rule: each collector's requests,
   answered or refused, must be GETs to paths on its list; every call of a
   write verb, every import of a raw network or process module (`socket`,
   `subprocess`, `urllib.request`, ...) in `src/patchbay` must be on a list
   with its reason; no `getattr` may compute its name; and the vSphere
-  collector may call only read methods. Only `cli.py` and `poll.py` import
-  `pin_ips.py`. Adding an endpoint means adding it there, in the same change.
+  collector may call only read methods. Only `cli.py`, `poll.py`, and
+  `web.py` import `pin_ips.py`, each inside the functions listed there.
+  Adding an endpoint means adding it there, in the same change.
 - **DNS fallback** (`dns_fallback.py`, #307): `patchbay poll`, `web`, and
   `pin-ips` wrap `socket.getaddrinfo`. It acts only inside a source's own
   connection (`dns_fallback.Scope`, entered by limits' clients while they
@@ -151,7 +155,8 @@ map positions); the MCP tools and `/healthz` open the database read-only.
   IPAM's one address under exactly that name. Clients keep the hostname for
   TLS and `Host`. Webhooks, sign-in, the Settings Test connection, and every
   other lookup get DNS alone, and pin_ips's own lookups bypass it
-  (`dns_fallback.lookup`), or IPAM would confirm itself.
+  (`dns_fallback.lookup`), or a remembered or IPAM address would pass for
+  DNS's answer and become a pin.
 - **Collectors are plugins** (`src/patchbay/collectors/`, registered via `register()`;
   third-party ones via the `patchbay.collectors` entry-point group —
   docs/collectors.md is the contract). They write raw observations; they never
