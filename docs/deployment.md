@@ -104,10 +104,13 @@ broken.
    gear supports it.
 3. Enable LLDP (or CDP) on your switches — neighbor discovery is where the
    topology map's strongest evidence comes from.
-4. Create a user for patchbay with the **Global Read** role. Sign in as
-   that user and generate an API token at
-   http://localhost:8000/api-access. Don't mint patchbay's token from the
-   admin account: patchbay only reads.
+4. Signed in as the admin account, generate an API token at
+   http://localhost:8000/api-access. patchbay uses this one token for
+   everything it does in LibreNMS: it reads devices, ports, and links, and
+   it sets each device's IP override so monitoring survives a DNS outage
+   (see [Keep monitoring through a DNS outage](#keep-monitoring-through-a-dns-outage)).
+   patchbay never changes your network devices; its only writes go to
+   LibreNMS.
 
 Give LibreNMS two poll cycles (about 10 minutes) before judging the results;
 port graphs and LLDP links populate on its schedule, not patchbay's.
@@ -459,10 +462,11 @@ effect with the next poll.
 | `follow` | Also, each pin that patchbay set follows its DNS address when that changes. For management addresses that DHCP assigns. |
 | `off` | patchbay never writes to LibreNMS, from a poll, **Ops**, or `pin-ips`. |
 
-patchbay writes with the LibreNMS API token it already polls with, so that
-token's user must be allowed to edit devices, such as the **Admin** role in a
-default LibreNMS install. With a token that may only read, such as one for
-the **Global Read** role, LibreNMS refuses the first write. **Drift** then
+patchbay writes with the LibreNMS API token it already polls with. The
+admin account's token, from [step 4](#4-set-up-librenms-and-onboard-devices),
+can edit devices. If you gave patchbay a token from a user that may only
+read, such as one with the **Global Read** role, LibreNMS refuses the first
+write. **Drift** then
 has one entry for the refusal, and **Alerts** one `librenms-pin` item, until
 you give the token edit rights and press **Sync all**, or set the mode to
 `off`.
