@@ -46,7 +46,7 @@ patchbay poll                                 # run every configured collector
 patchbay show devices|links|subnets|vlans|endpoints
 patchbay web                                  # dashboard on :8080 (the app default)
 patchbay backup patchbay-backup.db            # consistent, private copy of the database
-patchbay pin-ips                              # pin LibreNMS's monitoring to IPAM's addresses
+patchbay pin-ips                              # plan LibreNMS IP overrides from IPAM; --apply writes them
 ```
 
 Same code either way — the difference is what runs it. The container starts

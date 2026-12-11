@@ -207,11 +207,14 @@ client. [deployment.md](deployment.md#back-up-and-restore) covers scheduling and
 
 - Read-only everywhere, permanently: SNMPv3 auth+priv RO users, read-only API
   roles/tokens per source. patchbay never changes a device. Like the `/ops`
-  rediscovery request, which asks LibreNMS to act, the operator-run
-  `patchbay pin-ips --apply` sets one LibreNMS device setting, `overwrite_ip`,
-  so a DNS outage doesn't stop monitoring ([#304](https://github.com/dsmorgan/patchbay/issues/304)).
-  It runs from the CLI only, never from the poller, the web UI, or the MCP
-  server, with a separate LibreNMS write token that patchbay never stores.
+  rediscovery request, which asks LibreNMS to act, the setting **Keep
+  LibreNMS devices pinned to IPAM addresses**, off by default, and
+  `patchbay pin-ips --apply` set one LibreNMS device setting, `overwrite_ip`,
+  so a DNS outage doesn't stop monitoring ([#304](https://github.com/dsmorgan/patchbay/issues/304),
+  [#307](https://github.com/dsmorgan/patchbay/issues/307)). Only the poll's
+  pin step, while the setting is on, and that command send it, never a page
+  or the MCP server. With the setting on, the LibreNMS token must be allowed
+  to edit devices.
 - UI is LAN-only. Secrets stay on the host, never in the repo or snapshots. Source
   credentials and webhook URLs live in the database, encrypted with a key in a separate
   file, and are kept out of the UI, snapshots, and logs. While sign-in is off, source

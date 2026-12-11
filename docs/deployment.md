@@ -445,108 +445,111 @@ sits behind the part of the network that failed, every name stops
 resolving, LibreNMS marks every device down, and patchbay reports the whole
 site down. patchbay's own sources resolve names the same way.
 
-`patchbay pin-ips` pins monitoring to addresses, with phpIPAM as the source
-of truth. It needs LibreNMS and phpIPAM set up as data sources. For each
-LibreNMS device, it compares the address IPAM records for the device's
-hostname with the address LibreNMS last resolved, the device's current
-override, and what DNS answers now, and prints a plan:
+To keep monitoring through it, turn on **Keep LibreNMS devices pinned to
+IPAM addresses** on **Settings**, under **Polling**. It needs LibreNMS and
+phpIPAM as data sources, and it takes effect with the next poll. Nothing
+else to set up: no second token, no command to run, and no compose edits.
+
+### What the setting does
+
+After each poll collects from LibreNMS and phpIPAM, patchbay compares, for
+each LibreNMS device, the address IPAM records for the device's hostname with
+the address LibreNMS last resolved, the device's current override, and what
+DNS answers now:
 
 | Action | Meaning |
 |---|---|
 | `ok` | The override matches IPAM, or LibreNMS monitors the device by address. |
 | `set` | No override yet. IPAM's address is confirmed by DNS or by LibreNMS's last address. |
-| `drift` | The override no longer matches IPAM, and DNS or LibreNMS's last address confirms IPAM's new address. |
+| `drift` | The override doesn't match IPAM, and DNS or LibreNMS's last address confirms IPAM's address. |
 | `conflict` | The sources disagree, or IPAM has several addresses for the name and nothing picks one. |
 | `unconfirmed` | Only IPAM has an address: DNS has no answer and LibreNMS has none. |
 | `no IPAM record` | IPAM has no address for the name. |
 
+For each `set` and `drift` device, patchbay sets `overwrite_ip` to IPAM's
+address through the LibreNMS API. It writes only when the value differs, so
+a device stays as it is from one poll to the next until IPAM changes. IPAM
+wins: an override that someone set by hand is replaced once DNS or LibreNMS's
+last address confirms IPAM's address. To keep a hand-set override, fix the
+device's record in IPAM.
+
 IPAM matches a full name, such as `sw1.example.net`, to the same name or to a
 bare `sw1`, and a short name to every full name that starts with it. A full
-name never matches one in another domain. The device lookups in DNS stop
-after 3 seconds in all, and a name that doesn't resolve has no answer. The
-command first reads LibreNMS and phpIPAM, though, so to run it during the
-outage itself, their addresses on **Settings** must be IP addresses or their
-names pinned as in [Pin the sources' names in Compose](#pin-the-sources-names-in-compose).
-The DNS answer is the host's resolver, `/etc/hosts` and a container's
-`extra_hosts` included.
+name never matches one in another domain. The DNS lookups stop after 3
+seconds in all, so a DNS server that doesn't answer can't hold up the poll:
+a name it doesn't answer in time has no answer, and LibreNMS's last address
+still confirms where it can.
 
-Run the commands in the poller container, which has the data sources:
+patchbay writes with the LibreNMS API token it already polls with, so that
+token's user must be allowed to edit devices, such as the **Admin** role in a
+default LibreNMS install. If LibreNMS refuses the write, patchbay stops
+sending it for that poll, and **Drift** says so.
 
-```sh
-docker compose exec patchbay-poller patchbay pin-ips             # the plan; changes nothing
-docker compose exec patchbay-poller patchbay pin-ips --device sw1 # one device
-```
+### What it never does
 
-`--device` takes a full hostname, or a short name that only one device has.
+- It never changes a network device. It sets one LibreNMS device setting,
+  the way the **/ops** rediscovery request asks LibreNMS to act.
+- It never writes a `conflict`, `unconfirmed`, or `no IPAM record` device,
+  and never guesses between addresses.
+- It never pins from old data: a poll without new data from both LibreNMS
+  and phpIPAM, such as a poll of one source, skips it.
+- It never removes an override. Turning the setting off leaves every
+  override in place. To remove one, clear the device's IP override in
+  LibreNMS.
 
-### Set the overrides
+### Devices it can't pin
 
-`--apply` sets `overwrite_ip` through the LibreNMS API for each `set` and
-`drift` row, and changes nothing else: no other field, and nothing on any
-network device. A `conflict` or `unconfirmed` row is skipped and reported,
-never guessed; fix IPAM or DNS, then run it again.
+While the setting is on, **Drift** lists each LibreNMS device that the last
+poll couldn't pin, with why: a conflict, nothing confirms IPAM's address, no
+IPAM record, or LibreNMS refused the write. A device with no IPAM record that
+already has an override, which someone set by hand, isn't listed: it's
+pinned. The same poll raises one `librenms-pin` item on **Alerts**, and the
+MCP `drift` tool returns the list as `unpinned`. Fix the record in IPAM or
+DNS, and the next poll pins the device.
 
-patchbay polls LibreNMS with a read-only token, and `--apply` never uses it.
-Create a second token for a LibreNMS user that may edit devices (the
-**Admin** role in a default install), and pass it to the command alone in
-`PATCHBAY_LIBRENMS_WRITE_TOKEN`. patchbay reads it only from the command's
-environment: never from the env file, which the web UI and poller read, and
-never from the database. Without it, `--apply` refuses and sends nothing.
+### How patchbay reaches its own sources
 
-```sh
-read -rs PATCHBAY_LIBRENMS_WRITE_TOKEN && export PATCHBAY_LIBRENMS_WRITE_TOKEN
-docker compose exec -e PATCHBAY_LIBRENMS_WRITE_TOKEN patchbay-poller patchbay pin-ips --apply
-unset PATCHBAY_LIBRENMS_WRITE_TOKEN
-```
+patchbay remembers the address that each source's hostname resolves to.
+When DNS doesn't answer for that hostname, patchbay connects to the address
+it last resolved, or, if it never resolved the name, to the one address IPAM
+records for it. It keeps the hostname for TLS, so the certificate is still
+checked against the name, and for the `Host` header. patchbay keeps these
+addresses in its database, so a restart during an outage still has them.
 
-Only the command line runs `pin-ips`. The poller, the web UI, and the MCP
-server never do. Like the **/ops** rediscovery request, it asks LibreNMS to
-act and changes no network device.
+- When DNS answers, patchbay always uses that answer.
+- A source given by address, and a source given by a name without a dot,
+  such as a Compose service name (`http://librenms:8000`), work as before:
+  Docker answers service names itself, whatever your DNS server does. Give a
+  source on another host by its full name, such as `librenms.example.net`.
+- **Ops** shows which source the last poll reached through a remembered
+  address, and the poll's report says so too.
 
-### Pin the sources' names in Compose
+### Oxidized
 
-patchbay resolves its sources' names, and Oxidized its devices' names, the
-same way. `--extra-hosts` prints two Compose `extra_hosts:` blocks with
-addresses from IPAM. Names that IPAM can't settle print as comments. Pinning
-names this way, rather than writing addresses into the source settings,
-keeps certificate checks working against certificates issued for the
-hostname.
+Oxidized resolves each device's name itself, for each backup, so its backups
+fail until DNS answers again. patchbay keeps the VLANs from the last
+backup, and **Ops** shows Oxidized's errors as usual. If backups during an
+outage matter to you, have Oxidized connect by address: give it each
+device's address in its source, or pin the device names on Oxidized's host,
+for example with `extra_hosts:` on its service.
 
-```sh
-docker compose exec patchbay-poller patchbay pin-ips --extra-hosts
-```
+### Pin once from the command line
 
-1. Paste the first block, the hostnames of patchbay's sources, under both
-   patchbay services.
-2. If you run the [stack](#1-prepare-the-directory), paste the second block,
-   the hostnames of LibreNMS's devices, under the LibreNMS and Oxidized
-   services. Never paste it under patchbay's: there a device's name would
-   answer `pin-ips`'s own DNS lookup with IPAM's address, so `--apply` would
-   take IPAM as confirmed by itself.
-3. Run `docker compose up -d`.
-
-### Check it on a schedule
-
-`--check` prints the same plan and exits 1 on any `set`, `drift`,
-`conflict`, or `unconfirmed` row, or a device with no IPAM record and no
-override. `--compose FILE` also compares each `extra_hosts:` block in a
-compose file with IPAM. Every entry that IPAM has a record for must match
-it; one that IPAM doesn't know is listed, and doesn't fail the check. Each
-service whose name starts with `patchbay` must pin every source's hostname,
-and no LibreNMS device's. In a file without such a service, each source's
-hostname must be in some block. `-` reads the file from standard input, so the
-container doesn't need it mounted. The check reads block-style lists
-(`HOST=IP` or `HOST:IP`) and maps; it reports an anchor or a one-line list
-instead of guessing. The command exits 2 when LibreNMS or phpIPAM doesn't
-answer.
-
-To hear about drift from Uptime Kuma, add a **Push** monitor with a
-**Heartbeat Interval** longer than the schedule, and push only when the
-check passes. For example, every hour from cron on the Docker host:
+`patchbay pin-ips` prints the same plan without changing anything. With
+`--apply`, it writes it once, with the same rules and the same token.
+`--device` limits either to one device; it takes a full hostname, or a short
+name that only one device has. It reads LibreNMS and phpIPAM live. Run it in
+the poller container:
 
 ```sh
-0 * * * * cd /srv/patchbay && docker compose exec -T patchbay-poller patchbay pin-ips --check --compose - < docker-compose.yml > /dev/null 2>&1 && curl -fsS -m 10 'https://kuma.example.com/api/push/<token>?status=up&msg=pinned' > /dev/null
+docker compose exec patchbay-poller patchbay pin-ips                   # the plan; changes nothing
+docker compose exec patchbay-poller patchbay pin-ips --device sw1      # one device
+docker compose exec patchbay-poller patchbay pin-ips --apply           # write the plan
 ```
+
+If you set up 0.33.0's `pin-ips`, you can remove what it needed: the
+`PATCHBAY_LIBRENMS_WRITE_TOKEN` variable, the `extra_hosts:` blocks for the
+patchbay services, and the cron job with its push monitor.
 
 ## Container user and upgrading
 

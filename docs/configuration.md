@@ -70,6 +70,7 @@ variable. [Data sources](#data-sources) has the variables of each source:
 | Order on the Routed map | `[[routed_order]]` | `network` | `PATCHBAY_ROUTED_ORDER` |
 | Time between polls | `poll_interval` | a number of seconds | `PATCHBAY_POLL_INTERVAL` |
 | Collect discard rates from LibreNMS | `librenms_discards` | `true` or `false` | `PATCHBAY_LIBRENMS_DISCARDS` |
+| Keep LibreNMS devices pinned to IPAM addresses | `librenms_pin_ips` | `true` or `false` | None. See [Keep monitoring through a DNS outage](deployment.md#keep-monitoring-through-a-dns-outage) |
 | Daily snapshot at | `snapshot_at` | `"03:30"` | `PATCHBAY_SNAPSHOT_AT` |
 | Snapshots to keep | `snapshot_keep` | `"30,12m,3y,first"` | `PATCHBAY_SNAPSHOT_KEEP` |
 | Take a snapshot on a critical alert | `alert_snapshot` | `true` or `false` | `PATCHBAY_ALERT_SNAPSHOT` |
@@ -714,7 +715,7 @@ read what it needs. Never reuse an admin account or token.
 
 | Source | Least-privilege account |
 |---|---|
-| LibreNMS | A user with the **Global Read** role; generate the API token for that user. It covers every read and the **/ops** rediscovery request, which LibreNMS allows any user who can view devices. `patchbay pin-ips --apply` takes a separate write token, `PATCHBAY_LIBRENMS_WRITE_TOKEN`, only in that command's environment: see [Keep monitoring through a DNS outage](deployment.md#keep-monitoring-through-a-dns-outage) |
+| LibreNMS | A user with the **Global Read** role; generate the API token for that user. It covers every read and the **/ops** rediscovery request, which LibreNMS allows any user who can view devices. With **Keep LibreNMS devices pinned to IPAM addresses** on, or for `patchbay pin-ips --apply`, the same token must also be allowed to edit devices, such as the **Admin** role in a default install: see [Keep monitoring through a DNS outage](deployment.md#keep-monitoring-through-a-dns-outage) |
 | Oxidized | No account: its REST API has no authentication, so reach it only over a network you trust. If a proxy in front of it asks for a user name and password, enter them on **Settings**, or write them in the variable as `http://user:password@host:8888` |
 | phpIPAM | An API app with **App permissions** set to **Read** and **App security** set to **SSL with App code token** |
 | UniFi Network app | A local admin with **View Only** access to the Network application |
