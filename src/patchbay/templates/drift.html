@@ -92,28 +92,30 @@
 {% endif %}
 
 {% if pinning %}
-<h2 id="unpinned">LibreNMS devices patchbay can't pin</h2>
-<p class="muted" style="max-width: 70ch; margin-top: 0.2rem">With
-<a href="/settings#polling">Keep LibreNMS devices pinned to IPAM addresses</a> on,
-each poll sets a LibreNMS device's IP override to the address IPAM records for it,
-once DNS confirms it, or LibreNMS's last address while DNS has no answer. These devices are left as they are.
+<h2 id="unpinned">LibreNMS pins to fix</h2>
+<p class="muted" style="max-width: 70ch; margin-top: 0.2rem">patchbay pins each
+LibreNMS device to the address DNS gives for its name (<a href="/settings#polling">Pin
+LibreNMS devices to their DNS addresses</a>). These need a look: a pin that differs from
+DNS and that nothing changes by itself, a name DNS doesn't answer for, a write that
+LibreNMS refused, or DNS and IPAM giving different addresses. <a href="/ops#pins">Ops</a>
+lists every device, with Sync and Don't pin.
 {% if pin_checked_at is none %}The next poll checks them.{% else %}Checked
 {{ pin_age }} ago.{% endif %}</p>
 {% if unpinned %}
 <div class="scroll"><table>
-  <tr><th>device</th><th>why</th><th>IPAM</th><th>LibreNMS</th><th>override</th></tr>
+  <tr><th>device</th><th>problem</th><th>DNS</th><th>IPAM</th><th>override</th></tr>
   {% for u in unpinned %}
   <tr>
     <td>{{ u.hostname }}</td>
-    <td>{{ u.action }}{% if u.reason and u.reason != u.action %}<div class="muted">{{ u.reason }}</div>{% endif %}</td>
-    <td class="mono muted">{{ u.ipam or "" }}</td>
-    <td class="mono muted">{{ u.librenms_ip or "" }}</td>
-    <td class="mono muted">{{ u.override or "" }}</td>
+    <td>{{ u.problem }}{% if u.reason %}<div class="muted">{{ u.reason }}</div>{% endif %}</td>
+    <td class="mono muted">{{ u.dns | join(", ") }}</td>
+    <td class="mono muted">{{ (u.ipam or []) | join(", ") }}</td>
+    <td class="mono muted">{{ u.override or "" }}{% if u.owner %} <span class="muted">({{ u.owner }})</span>{% endif %}</td>
   </tr>
   {% endfor %}
 </table></div>
 {% elif pin_checked_at is not none %}
-<p class="muted">None: each LibreNMS device is pinned or monitored by address.</p>
+<p class="muted">None: each LibreNMS pin matches DNS, or is marked Don't pin.</p>
 {% endif %}
 {% endif %}
 

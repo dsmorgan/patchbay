@@ -364,8 +364,8 @@ def test_a_damaged_saved_answer_is_no_answer(dns):
 
 
 def test_the_pin_lookups_never_get_a_remembered_address(dns):
-    """pin_ips compares DNS's answer with IPAM: an answer that came from
-    IPAM, or from before the outage, would confirm IPAM by itself."""
+    """pin_ips pins LibreNMS devices to DNS's answer (#309): an answer that
+    came from IPAM, or from before the outage, would become a pin."""
     dns.answers[SRC] = ["192.0.2.5"]
     assert dns_fallback.lookup(SRC) == frozenset({"192.0.2.5"})
     _addresses(SRC)

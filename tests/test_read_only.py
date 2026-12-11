@@ -15,13 +15,14 @@ to that.
 - The vSphere collector talks SOAP through pyVmomi, not httpx: its calls of
   vCenter methods must stay on a list of reads.
 
-patchbay never changes a network device. The setting "Keep LibreNMS
-devices pinned to IPAM addresses" and `patchbay pin-ips --apply` (#304,
-#307) set one LibreNMS device setting, `overwrite_ip`, the way
-`/ops/rediscover` asks LibreNMS to act. It is the one PATCH in the package,
-and the tests at the end keep it narrow: only the poll's pin step, while the
-setting is on, and the CLI command reach it, never a collector, a page, or
-the MCP server, and it sends that one field.
+patchbay never changes a network device. The setting "Pin LibreNMS devices
+to their DNS addresses", the Ops Sync requests, and `patchbay pin-ips
+--apply` (#304, #307, #309) set one LibreNMS device setting, `overwrite_ip`,
+the way `/ops/rediscover` asks LibreNMS to act. It is the one PATCH in the
+package, and the tests at the end keep it narrow: only the poll's pin step,
+while the mode isn't off, the two Ops pin requests, and the CLI command reach
+it, never a collector, another page, or the MCP server, and it sends that one
+field.
 
 A new endpoint means a new list entry here, in the same change, where a
 reviewer sees it.
@@ -241,8 +242,9 @@ ALLOWED_WRITE_CALLS = Counter({
     ("alerting.py", "(dispatcher or NullDispatcher()).send"): 1,  # in-process
     ("web.py", "silences.delete"): 1,            # patchbay's own database
     ("limits.py", "super().send"): 1,            # pyVmomi's socket, to time its answers
-    # LibreNMS's overwrite_ip, from the poll's pin step while its setting is
-    # on, and from pin-ips --apply (#304, #307; the tests below)
+    # LibreNMS's overwrite_ip, from the poll's pin step while its mode isn't
+    # off, a Sync on Ops, and pin-ips --apply (#304, #307, #309; the tests
+    # below)
     ("pin_ips.py", "client.patch"): 1,
 })
 
@@ -382,31 +384,75 @@ def _function(tree: ast.Module, name: str) -> ast.FunctionDef:
     return next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name)
 
 
-def test_only_the_pin_step_and_the_cli_command_reach_pin_ips():
-    """The collectors, the web UI, and the MCP server never import it. In
-    poll.py the import sits inside the pin step, `_pin`; in cli.py inside the
-    command's own function."""
+# where pin_ips may be imported: each function, by file
+PIN_IMPORTERS = {"cli.py": {"cmd_pin_ips"}, "poll.py": {"_pin"},
+                 # Ops: the plan you confirm, and the Sync that writes it (#309)
+                 "web.py": {"ops_pins_plan", "ops_pins_sync"}}
+# the calls that write to LibreNMS, outside pin_ips itself: each function
+# that may make one, by file
+PIN_WRITES = {"pin_ips.poll_step", "pin_ips.sync", "pin_ips.apply"}
+PIN_WRITERS = {("cli.py", "cmd_pin_ips"), ("poll.py", "_pin"), ("web.py", "ops_pins_sync")}
+
+
+def _functions(tree: ast.Module) -> list[ast.FunctionDef]:
+    return [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+
+
+def test_only_the_pin_step_the_ops_sync_and_the_cli_command_reach_pin_ips():
+    """The collectors, the pages that only read, and the MCP server never
+    import it. Each file on the list imports it only inside the functions on
+    it."""
     found = {rel for rel, tree in _sources() if _imports_of(tree, "pin_ips")}
-    assert found == {"cli.py", "poll.py"}
+    assert found == set(PIN_IMPORTERS)
     # nor by name, as importlib.import_module("patchbay.pin_ips") would
     named = {rel for rel, tree in _sources() for n in ast.walk(tree)
              if isinstance(n, ast.Constant) and isinstance(n.value, str)
              and re.search(r"(^|[./])pin_ips($|[./])", n.value)}
     assert named <= {"pin_ips.py"}
-    for rel, func in (("cli.py", "cmd_pin_ips"), ("poll.py", "_pin")):
+    for rel, funcs in PIN_IMPORTERS.items():
         tree = ast.parse((SRC / rel).read_text(encoding="utf-8"))
-        assert _imports_of(tree, "pin_ips") == _imports_of(_function(tree, func), "pin_ips")
+        inside = sorted(line for f in _functions(tree) if f.name in funcs
+                        for line in _imports_of(f, "pin_ips"))
+        assert _imports_of(tree, "pin_ips") == inside, rel
+        assert {f.name for f in _functions(tree) if _imports_of(f, "pin_ips")} == funcs
 
 
-def test_the_poll_pins_only_while_the_setting_is_on():
+def test_only_listed_functions_write_through_pin_ips():
+    """A write reaches LibreNMS through `poll_step`, `sync`, or `apply`:
+    only the pin step, the Ops Sync, and the CLI command call one."""
+    calls = set()
+    for rel, tree in _sources():
+        if rel == "pin_ips.py":
+            continue
+        for f in _functions(tree):
+            if any(isinstance(n, ast.Call) and ast.unparse(n.func) in PIN_WRITES
+                   for n in ast.walk(f)):
+                calls.add((rel, f.name))
+    assert calls == PIN_WRITERS
+
+
+def test_the_ops_pin_requests_are_gated_by_the_mode():
+    """Each Ops pin request that reads or writes LibreNMS refuses first while
+    the mode is off (`_pins_open`); tests/test_pin_ips.py checks it answers
+    409 and sends nothing."""
+    tree = ast.parse((SRC / "web.py").read_text(encoding="utf-8"))
+    for f in _functions(tree):
+        if f.name in PIN_IMPORTERS["web.py"]:
+            called = [ast.unparse(n.func) for n in ast.walk(f) if isinstance(n, ast.Call)]
+            assert "_pins_open" in called, f.name
+    gate = next(f for f in _functions(tree) if f.name == "_pins_open")
+    assert "pins.WRITING" in ast.unparse(gate)
+
+
+def test_the_poll_pins_only_while_the_mode_is_not_off():
     """`_pin` is called once, from the cycle, under a test of the setting."""
     tree = ast.parse((SRC / "poll.py").read_text(encoding="utf-8"))
     calls = [(n, parents) for n, parents in _with_parents(tree)
              if isinstance(n, ast.Call) and ast.unparse(n.func) == "_pin"]
     assert len(calls) == 1
     _, parents = calls[0]
-    assert any(isinstance(p, ast.If) and "settings.librenms_pin_ips" in ast.unparse(p.test)
-               for p in parents)
+    assert any(isinstance(p, ast.If) and "settings.librenms_pin_ips in ('once', 'follow')"
+               in ast.unparse(p.test) for p in parents)
     assert any(isinstance(p, ast.FunctionDef) and p.name == "_run" for p in parents)
 
 
@@ -435,4 +481,4 @@ def test_pin_ips_patches_one_field():
     call = next(n for n in ast.walk(tree) if isinstance(n, ast.Call)
                 and ast.unparse(n.func) == "client.patch")
     body = next(k.value for k in call.keywords if k.arg == "json")
-    assert ast.unparse(body) == "{'field': FIELD, 'data': row.ipam}"
+    assert ast.unparse(body) == "{'field': FIELD, 'data': row.target}"

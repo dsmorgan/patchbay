@@ -59,6 +59,10 @@
 {% set label = v.single.title %}
 {% if v.kind == "flag" %}
   <label class="check"><input type="checkbox" data-f="value" aria-describedby="e-{{ v.name }}-" {{ "checked" if v.inputs[""] }}> On</label>
+{% elif v.kind == "choice" %}
+  <select data-f="value" aria-labelledby="l-{{ v.name }}" aria-describedby="e-{{ v.name }}-">
+  {% for value, words in v.single.input.options %}<option value="{{ value }}" {{ "selected" if v.inputs[""] == value }}>{{ words }}</option>{% endfor %}
+  </select>
 {% elif v.kind == "clock" %}
   <input type="time" data-f="value" value="{{ v.inputs[''] }}" aria-labelledby="l-{{ v.name }}" aria-describedby="e-{{ v.name }}-">
 {% elif v.kind == "keep" %}

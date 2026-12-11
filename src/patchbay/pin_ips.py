@@ -1,83 +1,73 @@
-"""Keep LibreNMS's monitoring pinned to IPAM's addresses (#304, #307).
+"""Pin LibreNMS's monitoring to DNS's addresses (#304, #307, #309).
 
 LibreNMS resolves each device's hostname for every ping and SNMP check unless
 the device has an IP override (`overwrite_ip`). When the site's DNS server sits
 behind the failure, every name stops resolving, and LibreNMS marks every device
-down. This module compares, for each LibreNMS device, the address IPAM records
-for its name with the address LibreNMS last resolved, its override, and what
-DNS answers now, plans what to pin, and pins it.
+down. This module looks up each LibreNMS device's name in DNS while DNS works,
+plans which overrides to set to that address, and sets them.
 
-Two callers, one plan: the poll's pin step (`poll_step`), which runs only
-while the setting "Keep LibreNMS devices pinned to IPAM addresses" is on, and
-`patchbay pin-ips`, which prints the plan and with `--apply` writes it once.
+The rules (pins.py has the words):
+
+- DNS is the only source of an address. No answer: nothing is written, and
+  an existing pin stays. Several: LibreNMS's current address if it is among
+  them, else the lowest. IPAM's address is only shown beside it.
+- An override that patchbay didn't write is the operator's: nothing
+  automatic, and no Sync all, changes it. One that equals the DNS address is
+  adopted as patchbay's. A device marked Don't pin is never written.
+- `once`: a device without an override gets one; a pin is never changed by
+  itself after that. `follow`: a pin that patchbay owns follows DNS. `off`:
+  nothing is written, from anywhere.
+
+Three callers, one plan: the poll's pin step (`poll_step`), the Ops Sync
+requests (web.py), and `patchbay pin-ips`. Only they import this module:
+never a collector, a page that only reads, or the MCP server
+(tests/test_read_only.py).
 
 patchbay never changes a network device, and neither does this. It sets one
 LibreNMS device setting, `overwrite_ip`, through LibreNMS's API, with the token
-patchbay polls with, the way `/ops/rediscover` asks LibreNMS to act. Only those
-two callers import this module: never a collector, a page, or the MCP server
-(tests/test_read_only.py).
+patchbay polls with, the way `/ops/rediscover` asks LibreNMS to act.
 """
 
 from __future__ import annotations
 
-import ipaddress
 import json
 import sqlite3
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any, Callable, Iterable, Mapping
 
 import httpx
 
-from . import db, dns_fallback, limits, sources
-from .collectors import phpipam
+from . import db, dns_fallback, limits, pins, sources
 from .dns_fallback import AddressBook
+from .pins import (BY_ADDRESS, DIFFERS, DONT_PIN, FAILED, FOLLOW, NO_DNS, NOT_PINNED,
+                   OPERATOR, PATCHBAY, PINNED, PINNED_NOW, REFUSED, Owned)
 
 # the only LibreNMS field this module writes
 FIELD = "overwrite_ip"
-# all name lookups together: the pin must work while DNS is down, which is
-# when it matters, and a poll must not wait on a resolver that hangs
+# all name lookups together: a poll must not wait on a resolver that hangs
 DNS_TIMEOUT_S = 3.0
 DNS_WORKERS = 16
-
-# actions: what a write sends, and what can't be pinned
-SET, OK, DRIFT, CONFLICT, UNCONFIRMED, NO_IPAM = (
-    "set", "ok", "drift", "conflict", "unconfirmed", "no IPAM record")
-WRITES = (SET, DRIFT)
-# a write LibreNMS refused (401, 403), or that failed otherwise: the row's
-# action when the poll step saves it
-REFUSED, FAILED = "write refused", "write failed"
 
 
 class Unavailable(Exception):
     """A source the pin needs isn't set up or didn't answer."""
 
 
-# --- addresses and names ------------------------------------------------------
-
 _ip = dns_fallback.ip_text
 _name = dns_fallback.name_key
+_sort_key = pins.sort_key
 
 
-def choose(candidates: set[str], confirming: set[str]) -> tuple[str | None, str]:
-    """The one IPAM address for a name, and a note. With several (a host
-    with a NIC on each of several networks), the one LibreNMS or DNS also
-    gives; if none or more than one is, None: a conflict, never a guess."""
-    if len(candidates) == 1:
-        return next(iter(candidates)), ""
-    if not candidates:
-        return None, ""
-    agreed = candidates & confirming
-    listed = ", ".join(sorted(candidates, key=_sort_key))
-    if len(agreed) == 1:
-        return next(iter(agreed)), f"IPAM has {len(candidates)}: {listed}"
-    return None, f"IPAM has {len(candidates)}, and nothing picks one: {listed}"
-
-
-def _sort_key(ip: str) -> tuple[int, int]:
-    a = ipaddress.ip_address(ip)
-    return a.version, int(a)
+def choose(answers: Iterable[str], current: str | None) -> str | None:
+    """The address to pin from DNS's answers: LibreNMS's current one if it
+    is among them, so a host with several doesn't flap, else the lowest.
+    None when DNS has no answer."""
+    answers = set(answers)
+    if not answers:
+        return None
+    return current if current in answers else min(answers, key=_sort_key)
 
 
 # --- DNS ------------------------------------------------------------------------
@@ -127,65 +117,85 @@ def resolve(names: Iterable[str], timeout: float | None = None,
 @dataclass
 class Row:
     hostname: str
+    device_id: int | None
     librenms_ip: str | None
-    override: str | None
-    ipam: str | None
-    dns: frozenset[str]
-    action: str
+    override: str | None        # LibreNMS's override: an address, or its text if not one
+    dns: list[str]
+    ipam: list[str] | None      # None: phpIPAM isn't set up
+    target: str | None          # the DNS address to pin
+    owner: str | None           # PATCHBAY, OPERATOR, or None: no override
+    dont_pin: bool
+    status: str
+    write: bool                 # the poll's step writes it, in this mode
     note: str = ""
-    device_id: int | None = None
+    adopted: bool = False       # an override equal to DNS, now patchbay's
+
+    def state(self) -> dict:
+        d = asdict(self)
+        d.pop("write")
+        d.pop("adopted")
+        return d
 
     @property
-    def pinned(self) -> bool:
-        return self.override is not None
+    def syncable(self) -> bool:
+        """Sync all, and pin-ips --apply, write it."""
+        return pins.can_sync(self.state())
 
     @property
-    def stuck(self) -> bool:
-        """A device that can't be pinned: its sources disagree, nothing
-        confirms IPAM, or IPAM has no record and nobody pinned it by hand.
-        Each is left alone and listed on Drift while the setting is on."""
-        return self.action in (CONFLICT, UNCONFIRMED) or (
-            self.action == NO_IPAM and not self.pinned)
+    def resyncable(self) -> bool:
+        """The device's own Sync writes it, an operator's override included."""
+        return pins.can_sync(self.state(), replace_operator=True)
 
 
-def plan_row(device: Mapping[str, Any], book: AddressBook,
-             dns: Mapping[str, frozenset[str]]) -> Row:
+def _device_id(raw: Any) -> int | None:
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        return raw
+    return int(raw) if isinstance(raw, str) and raw.isdigit() else None
+
+
+def plan_row(device: Mapping[str, Any], dns: Mapping[str, frozenset[str]],
+             book: AddressBook | None, owned: Mapping[int, Owned], mode: str) -> Row:
     hostname = str(device.get("hostname") or "")
-    librenms_ip, override = _ip(device.get("ip")), _ip(device.get("overwrite_ip"))
-    answers = dns.get(hostname, frozenset())
+    device_id = _device_id(device.get("device_id"))
+    librenms_ip = _ip(device.get("ip"))
+    raw = device.get("overwrite_ip")
+    override = _ip(raw) or (str(raw).strip() if isinstance(raw, str) and raw.strip() else None)
+    answers = sorted(dns.get(hostname, frozenset()), key=_sort_key)
+    ipam = None if book is None else sorted(book.lookup(hostname), key=_sort_key)
+    mine = owned.get(device_id) if device_id is not None else None
+    target = choose(answers, override or librenms_ip)
 
-    raw_id = device.get("device_id")
-    device_id = int(raw_id) if isinstance(raw_id, int) and not isinstance(raw_id, bool) \
-        or isinstance(raw_id, str) and raw_id.isdigit() else None
+    adopted = False
+    if override is None:
+        owner = None
+    elif mine is not None and mine.ip == override:
+        owner = PATCHBAY
+    elif override == target:
+        owner, adopted = PATCHBAY, True
+    else:
+        owner = OPERATOR
 
-    def row(action: str, ipam: str | None = None, note: str = "") -> Row:
-        return Row(hostname, librenms_ip, override, ipam, answers, action, note, device_id)
+    def row(status: str, write: bool = False, note: str = "") -> Row:
+        return Row(hostname, device_id, librenms_ip, override, answers, ipam, target, owner,
+                   bool(mine and mine.dont_pin), status, write, note, adopted)
 
+    if mine is not None and mine.dont_pin:
+        return row(DONT_PIN)
     if _ip(hostname):
-        return row(OK, note="monitored by address: nothing to pin")
-    if device.get("overwrite_ip") and override is None:
-        return row(CONFLICT, note="the override isn't an address")
-    confirming = set(answers) | ({librenms_ip} if librenms_ip else set())
-    ipam, note = choose(book.lookup(hostname), confirming)
-    if ipam is None:
-        return row(CONFLICT, note=note) if note else row(NO_IPAM)
-    if override == ipam:
-        return row(OK, ipam, note)
-    if answers and ipam not in answers:
-        # DNS answers, and not with IPAM's address. LibreNMS agreeing isn't
-        # enough: its last address can be an override echoed back
-        why = ("DNS gives another address, though LibreNMS agrees with IPAM"
-               if librenms_ip == ipam else
-               "LibreNMS and DNS give other addresses" if librenms_ip else
-               "DNS gives another address")
-        return row(CONFLICT, ipam, "; ".join(filter(None, (note, why))))
-    if ipam in confirming:
-        return row(DRIFT if override else SET, ipam, note)
-    if librenms_ip:
-        return row(CONFLICT, ipam, "; ".join(filter(None, (
-            note, "LibreNMS gives another address, and DNS has no answer"))))
-    return row(UNCONFIRMED, ipam, "; ".join(filter(None, (
-        note, "neither DNS nor LibreNMS confirms IPAM"))))
+        return row(BY_ADDRESS, note="LibreNMS monitors it by address")
+    if target is None:
+        return row(NO_DNS, note="the pin stays as it is" if override else "")
+    if override is None:
+        return row(NOT_PINNED, write=mode in pins.WRITING)
+    if override == target:
+        return row(PINNED)
+    if owner == PATCHBAY:
+        if mode == FOLLOW:
+            return row(NOT_PINNED, write=True, note=f"DNS now gives {target}")
+        return row(DIFFERS, note="patchbay set it; in once mode it stays until you Sync")
+    why = "the override isn't an address" if _ip(override) is None else \
+        "an override patchbay didn't set"
+    return row(DIFFERS, note=why)
 
 
 def select(devices: list[dict], only: Iterable[str]) -> tuple[list[dict], list[str]]:
@@ -209,17 +219,20 @@ def select(devices: list[dict], only: Iterable[str]) -> tuple[list[dict], list[s
     return [d for d, h in zip(devices, names) if h in picked], problems
 
 
-def plan(devices: list[dict], book: AddressBook,
-         dns: Mapping[str, frozenset[str]]) -> list[Row]:
-    rows = [plan_row(d, book, dns) for d in devices if _name(d.get("hostname"))]
+def plan(devices: list[dict], dns: Mapping[str, frozenset[str]], book: AddressBook | None,
+         owned: Mapping[int, Owned], mode: str) -> list[Row]:
+    rows = [plan_row(d, dns, book, owned, mode) for d in devices if _name(d.get("hostname"))]
     return sorted(rows, key=lambda r: _name(r.hostname))
 
 
 def table(rows: list[Row]) -> str:
-    head = ("DEVICE", "LIBRENMS IP", "OVERRIDE", "IPAM", "DNS", "ACTION", "NOTE")
-    cells = [head] + [(r.hostname, r.librenms_ip or "-", r.override or "-", r.ipam or "-",
-                       ", ".join(sorted(r.dns, key=_sort_key)) or "no answer",
-                       r.action, r.note) for r in rows]
+    """The plan, for pin-ips: APPLY is what --apply writes."""
+    head = ("DEVICE", "OVERRIDE", "OWNER", "DNS", "IPAM", "STATUS", "APPLY", "NOTE")
+    cells = [head] + [(r.hostname, r.override or "-", r.owner or "-",
+                       ", ".join(r.dns) or "no answer",
+                       "-" if r.ipam is None else ", ".join(r.ipam) or "no record",
+                       r.status, f"set {r.target}" if r.syncable else "-", r.note)
+                      for r in rows]
     widths = [max(len(c[i]) for c in cells) for i in range(len(head))]
     return "\n".join("  ".join(c.ljust(w) for c, w in zip(line, widths)).rstrip()
                      for line in cells)
@@ -228,13 +241,13 @@ def table(rows: list[Row]) -> str:
 def summary(rows: list[Row]) -> str:
     counts: dict[str, int] = {}
     for r in rows:
-        counts[r.action] = counts.get(r.action, 0) + 1
+        counts[r.status] = counts.get(r.status, 0) + 1
     n = len(rows)
     return f"{n} {'device' if n == 1 else 'devices'}" + (
         ": " + ", ".join(f"{v} {k}" for k, v in sorted(counts.items())) if counts else "")
 
 
-# --- the sources, for the command ----------------------------------------------------
+# --- the sources ------------------------------------------------------------------
 
 def _check_librenms(settings: Any) -> None:
     if "librenms" in settings.unusable:
@@ -242,14 +255,6 @@ def _check_librenms(settings: Any) -> None:
                           "enter it again on Settings")
     if not (settings.librenms_url and settings.librenms_token):
         raise Unavailable("LibreNMS isn't set up")
-
-
-def _check_ipam(settings: Any) -> None:
-    if "phpipam" in settings.unusable:
-        raise Unavailable("patchbay can't read the saved credential for phpIPAM: "
-                          "enter it again on Settings")
-    if not (settings.ipam_url and settings.ipam_app_id and settings.ipam_token):
-        raise Unavailable("phpIPAM isn't set up: it is the source of truth for the addresses")
 
 
 def _failed(name: str, e: Exception, settings: Any) -> Unavailable:
@@ -263,7 +268,7 @@ def _failed(name: str, e: Exception, settings: Any) -> Unavailable:
 
 
 def librenms_devices(settings: Any) -> list[dict]:
-    """LibreNMS's devices, read live."""
+    """LibreNMS's devices, read live: a Sync writes what LibreNMS has now."""
     _check_librenms(settings)
     try:
         with limits.poll_client(settings, "librenms", timeout=30) as client:
@@ -279,97 +284,13 @@ def librenms_devices(settings: Any) -> list[dict]:
     return [d for d in devices if isinstance(d, dict)]
 
 
-def address_book(settings: Any) -> AddressBook:
-    """IPAM's address book, read live: --apply writes what IPAM says now, not
-    what it said at the last poll, and a broken poller mustn't feed it."""
-    _check_ipam(settings)
-    book = AddressBook()
-    try:
-        with limits.poll_client(settings, "phpipam", timeout=15) as client:
-            subnets = phpipam.get(client, settings, "subnets/")
-            for _subnet, addresses in phpipam.fetch_addresses(client, settings, subnets):
-                for a in addresses:
-                    if isinstance(a, dict):
-                        book.add(a.get("hostname"), a.get("ip"))
-    except (httpx.HTTPError, ValueError, RuntimeError, sources.BadCA) as e:
-        raise _failed("phpipam", e, settings) from None
-    except (AttributeError, KeyError, TypeError):
-        raise Unavailable("phpIPAM answered in a shape patchbay doesn't know") from None
-    return book
+def ipam_book(conn: sqlite3.Connection, settings: Any) -> AddressBook | None:
+    """IPAM's address book as the last phpIPAM poll stored it, only to show
+    beside DNS. None when phpIPAM isn't set up."""
+    if not (settings.ipam_url and settings.ipam_app_id and settings.ipam_token):
+        return None
+    return dns_fallback.ipam_book(conn)
 
-
-# --- the one write ------------------------------------------------------------------
-
-REFUSING = (401, 403)
-
-
-@dataclass
-class Result:
-    row: Row
-    ok: bool
-    why: str = ""
-    refused: bool = False       # LibreNMS refused the token (401, 403)
-
-
-def _refused(status: int) -> str:
-    return (f"LibreNMS refused the write (HTTP {status}): its API token may not "
-            "edit devices")
-
-
-def apply(rows: list[Row], settings: Any) -> list[Result]:
-    """Set `overwrite_ip` on each device whose row writes, with the token
-    patchbay polls with. Nothing else is sent: no read, no other field, no
-    other device. A device that LibreNMS answers with an error doesn't stop
-    the rest. Once LibreNMS refuses the token (401 or 403), or doesn't
-    answer at all, the rest aren't sent: it would refuse each of them too,
-    or keep the poll waiting on each."""
-    todo = [row for row in rows if row.action in WRITES and row.ipam is not None]
-    if not todo:
-        return []
-    _check_librenms(settings)
-    token = settings.librenms_token
-    base = settings.librenms_url.rstrip("/")
-    results: list[Result] = []
-    refusal, halt = "", ""
-    try:
-        with limits.poll_client(settings, "librenms", timeout=30) as client:
-            for row in todo:
-                if refusal or halt:
-                    results.append(Result(row, False, refusal or halt, bool(refusal)))
-                    continue
-                # by id: LibreNMS reads an all-digit name as an id, another device's
-                if row.device_id is None:
-                    results.append(Result(row, False, "LibreNMS gave no device_id"))
-                    continue
-                try:
-                    r = client.patch(f"{base}/api/v0/devices/{row.device_id}",
-                                     json={"field": FIELD, "data": row.ipam},
-                                     headers={"X-Auth-Token": token})
-                except httpx.HTTPError as e:
-                    halt = f"LibreNMS didn't answer: {type(e).__name__}"
-                    results.append(Result(row, False, halt))
-                    continue
-                if r.status_code in REFUSING:
-                    refusal = _refused(r.status_code)
-                    results.append(Result(row, False, refusal, True))
-                    continue
-                try:
-                    body = r.json()
-                except ValueError:
-                    body = {}
-                ok = r.status_code == 200 and isinstance(body, dict) \
-                    and body.get("status") == "ok"
-                why = "" if ok else f"LibreNMS answered HTTP {r.status_code}: " + \
-                    sources.hide(str(body.get("message") if isinstance(body, dict)
-                                     and body.get("message") else r.text),
-                                 settings, "librenms")[:120]
-                results.append(Result(row, ok, why))
-    except sources.BadCA as e:
-        raise Unavailable(str(e)) from None
-    return results
-
-
-# --- the poll's pin step ------------------------------------------------------------
 
 def stored_devices(conn: sqlite3.Connection) -> list[dict]:
     """LibreNMS's device list as this poll's LibreNMS collection stored it:
@@ -384,56 +305,199 @@ def stored_devices(conn: sqlite3.Connection) -> list[dict]:
     return [d for d in devices if isinstance(d, dict)] if isinstance(devices, list) else []
 
 
-def stuck_entry(row: Row, why: str = "", refused: bool = False) -> dict:
-    """A device that can't be pinned, as the pin state keeps it for Drift."""
-    reason = why or row.note or {
-        CONFLICT: "the sources disagree",
-        UNCONFIRMED: "neither DNS nor LibreNMS confirms IPAM",
-        NO_IPAM: "IPAM has no record for the name",
-    }.get(row.action, "")
-    return {"hostname": row.hostname,
-            "action": (REFUSED if refused else FAILED) if why else row.action,
-            "reason": reason, "ipam": row.ipam, "librenms_ip": row.librenms_ip,
-            "override": row.override}
+# --- the one write ------------------------------------------------------------------
 
+REFUSING = (401, 403)
+
+
+@dataclass
+class Result:
+    row: Row
+    ok: bool
+    why: str = ""
+    refused: bool = False       # LibreNMS refused the token (401, 403)
+    status: int | None = None   # LibreNMS's HTTP status
+    skipped: bool = False       # marked Don't pin while the write waited
+
+
+def _refused(status: int) -> str:
+    return (f"LibreNMS refused the write (HTTP {status}): its API token may not "
+            "edit devices")
+
+
+def apply(rows: list[Row], settings: Any,
+          skip: Callable[[Row], bool] | None = None) -> list[Result]:
+    """Set `overwrite_ip` to the DNS address on each of `rows`, which the
+    caller picked, with the token patchbay polls with. Nothing else is sent:
+    no read, no other field, no other device. `skip`, asked just before each
+    write, leaves out a device marked Don't pin meanwhile. A device that
+    LibreNMS answers with an error doesn't stop the rest. Once LibreNMS
+    refuses the token (401 or 403), or doesn't answer at all, the rest
+    aren't sent: it would refuse each of them too, or keep the poll waiting
+    on each."""
+    todo = [row for row in rows if row.target is not None and not row.dont_pin]
+    if not todo:
+        return []
+    _check_librenms(settings)
+    token = settings.librenms_token
+    base = settings.librenms_url.rstrip("/")
+    results: list[Result] = []
+    refusal, halt, code = "", "", None
+    try:
+        with limits.poll_client(settings, "librenms", timeout=30) as client:
+            for row in todo:
+                if refusal or halt:
+                    results.append(Result(row, False, refusal or halt, bool(refusal), code))
+                    continue
+                # by id: LibreNMS reads an all-digit name as an id, another device's
+                if row.device_id is None:
+                    results.append(Result(row, False, "LibreNMS gave no device_id"))
+                    continue
+                if skip is not None and skip(row):
+                    results.append(Result(row, False, skipped=True))
+                    continue
+                try:
+                    r = client.patch(f"{base}/api/v0/devices/{row.device_id}",
+                                     json={"field": FIELD, "data": row.target},
+                                     headers={"X-Auth-Token": token})
+                except httpx.HTTPError as e:
+                    halt = f"LibreNMS didn't answer: {type(e).__name__}"
+                    results.append(Result(row, False, halt))
+                    continue
+                if r.status_code in REFUSING:
+                    refusal, code = _refused(r.status_code), r.status_code
+                    results.append(Result(row, False, refusal, True, code))
+                    continue
+                try:
+                    body = r.json()
+                except ValueError:
+                    body = {}
+                ok = r.status_code == 200 and isinstance(body, dict) \
+                    and body.get("status") == "ok"
+                why = "" if ok else f"LibreNMS answered HTTP {r.status_code}: " + \
+                    sources.hide(str(body.get("message") if isinstance(body, dict)
+                                     and body.get("message") else r.text),
+                                 settings, "librenms")[:120]
+                results.append(Result(row, ok, why, status=r.status_code))
+    except sources.BadCA as e:
+        raise Unavailable(str(e)) from None
+    return results
+
+
+def record(conn: sqlite3.Connection, rows: list[Row], results: list[Result],
+           written: str) -> None:
+    """Keep what a plan and its writes leave: each adopted override and
+    each written one as patchbay's, each row's new status (`written` for a
+    write that LibreNMS took), and whether LibreNMS refuses the writes. A
+    write it took clears a refusal; a refusal starts the day's wait again."""
+    for r in rows:
+        if r.adopted and r.device_id is not None and r.override:
+            pins.record(conn, r.device_id, r.hostname, r.override)
+    for res in results:
+        row = res.row
+        if res.skipped:
+            row.dont_pin, row.status, row.note = True, DONT_PIN, ""
+        elif res.ok:
+            pins.record(conn, row.device_id, row.hostname, row.target)
+            row.override, row.owner, row.status, row.note = row.target, PATCHBAY, written, ""
+        else:
+            row.status, row.note = (REFUSED if res.refused else FAILED), res.why
+    refused = next((r for r in results if r.refused), None)
+    if refused is not None:
+        pins.note_refusal(conn, refused.status, refused.why)
+    elif any(r.ok for r in results):
+        pins.clear_refusal(conn)
+
+
+# --- the poll's pin step ------------------------------------------------------------
 
 @dataclass
 class Step:
     """What one pin step did: the lines for the poll report, and the state
-    that Drift and the attention item read (db.PIN_STATE_KEY)."""
+    that Ops, Drift, and the attention item read (db.PIN_STATE_KEY)."""
     lines: list[str]
     state: dict
 
 
+def _hours(seconds: float) -> str:
+    h = max(1, round(seconds / 3600))
+    return f"{h} {'hour' if h == 1 else 'hours'}"
+
+
 def poll_step(conn: sqlite3.Connection, settings: Any, since: float) -> Step:
-    """Pin LibreNMS's devices to IPAM, from what this poll collected: the
-    device list from LibreNMS's collection, and IPAM's address book from
-    phpIPAM's, both stored at or after `since`, the poll's start. The caller
-    runs it only while the setting is on, after both collections landed,
-    with no transaction open: it waits on DNS and LibreNMS. Unavailable when
-    either collection kept older data; nothing for a refused or failed
-    write, each of which is in the state."""
+    """Pin LibreNMS's devices to DNS, from the device list that this poll's
+    LibreNMS collection stored at or after `since`, the poll's start. The
+    caller runs it only while the mode isn't off, after the collection
+    landed, with no transaction open: it waits on DNS and on LibreNMS. It
+    commits what it records. Unavailable when the collection kept older
+    data; a refused or failed write is in the state, never an exception.
+    After LibreNMS refuses a write, the step sends none for a day."""
     newest = conn.execute(
         "SELECT MAX(fetched_at) FROM raw_payloads "
         "WHERE source = 'librenms' AND endpoint = 'devices'").fetchone()[0]
     if newest is None or newest < since:
         raise Unavailable("skipped, because LibreNMS's device list isn't from this poll")
-    book_at = conn.execute("SELECT MAX(last_seen) FROM ipam_addresses").fetchone()[0]
-    if book_at is None or book_at < since:
-        raise Unavailable("skipped, because phpIPAM's address book isn't from this poll")
+    mode = settings.librenms_pin_ips
     devices = stored_devices(conn)
-    book = dns_fallback.ipam_book(conn)
+    book = ipam_book(conn, settings)
     dns = resolve(str(d.get("hostname") or "") for d in devices)
-    rows = plan(devices, book, dns)
-    results = apply(rows, settings)
-    failed = {id(r.row): r for r in results if not r.ok}
-    stuck = [stuck_entry(r) for r in rows if r.stuck]
-    stuck += [stuck_entry(r, failed[id(r)].why, failed[id(r)].refused)
-              for r in rows if id(r) in failed]
-    stuck.sort(key=lambda e: _name(e["hostname"]))
+    rows = plan(devices, dns, book, pins.owned(conn), mode)
+    todo = [r for r in rows if r.write]
+    now = db.now()
+    ref = pins.refusal(conn)
+    results: list[Result] = []
+    lines: list[str] = []
+    if todo and pins.paused(ref, now):
+        wait = _hours(ref["at"] + pins.RETRY_S - now)
+        for r in todo:
+            r.status, r.note = REFUSED, f"writes paused for {wait}: LibreNMS refused them"
+        lines.append(f"[ok]   pin: {len(todo)} waiting, since LibreNMS refused the last "
+                     f"write: next try in {wait} (see Ops)")
+    elif todo:
+        results = apply(todo, settings, skip=lambda r: pins.dont_pin(conn, r.device_id))
+    record(conn, rows, results, PINNED_NOW)
+    conn.commit()
     wrote = sum(r.ok for r in results)
-    lines = [f"[ok]   pin: {len(rows)} LibreNMS devices, {wrote} pinned now, "
-             f"{len(stuck)} left as they are (see Drift)"]
-    refusals = sorted({r.why for r in results if not r.ok})
-    lines += [f"[warn] pin: {why}" for why in refusals]
-    return Step(lines, {"at": db.now(), "devices": len(rows), "stuck": stuck})
+    fix = pins.fix_list(r.state() for r in rows)
+    lines.insert(0, f"[ok]   pin: {len(rows)} LibreNMS devices, {wrote} pinned now, "
+                    f"{len(fix)} to fix (see Drift)")
+    refusals = sorted({r.why for r in results if not r.ok and r.why})
+    lines += [f"[warn] pin: {why}" + ("; patchbay tries again in a day (see Ops)"
+                                      if why.startswith("LibreNMS refused") else "")
+              for why in refusals]
+    return Step(lines, {"at": now, "mode": mode, "ipam": book is not None,
+                        "devices": [r.state() for r in rows]})
+
+
+# --- a Sync from Ops, and pin-ips --apply -----------------------------------------------
+
+def sync_plan(conn: sqlite3.Connection, settings: Any, devices: list[dict],
+              device_id: int | None = None) -> tuple[list[Row], list[Row]]:
+    """Every row, read live, and the ones a Sync would write: for Sync all
+    (`device_id` None), each unpinned device and each patchbay pin that
+    differs from DNS; for one device, that device, replacing an operator's
+    override too. Never one marked Don't pin, or without a DNS answer."""
+    dns = resolve(str(d.get("hostname") or "") for d in devices)
+    rows = plan(devices, dns, ipam_book(conn, settings), pins.owned(conn),
+                settings.librenms_pin_ips)
+    if device_id is None:
+        return rows, [r for r in rows if r.syncable]
+    return rows, [r for r in rows if r.device_id == device_id and r.resyncable]
+
+
+def change(row: Row) -> dict:
+    """One write as Ops shows it before you confirm it."""
+    return {"device_id": row.device_id, "hostname": row.hostname, "from": row.override,
+            "to": row.target, "owner": row.owner}
+
+
+def sync(conn: sqlite3.Connection, settings: Any, rows: list[Row], chosen: list[Row]
+         ) -> list[Result]:
+    """Write `chosen` now, whatever a refusal's wait, and keep what that
+    leaves, committed: the owners, the refusal, and the rows in the saved
+    list."""
+    results = apply(chosen, settings, skip=lambda r: pins.dont_pin(conn, r.device_id))
+    record(conn, rows, results, PINNED)
+    pins.update_state(conn, [r.row.state() for r in results])
+    conn.commit()
+    return results

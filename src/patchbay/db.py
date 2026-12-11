@@ -150,6 +150,16 @@ CREATE TABLE IF NOT EXISTS vlans (
     source TEXT NOT NULL,
     last_seen REAL
 );
+-- LibreNMS pins (#309): the IP override patchbay wrote or adopted for each
+-- LibreNMS device, so an override it didn't write stays the operator's, and
+-- the devices the operator marked Don't pin. Keyed by LibreNMS's device_id.
+CREATE TABLE IF NOT EXISTS librenms_pins (
+    device_id INTEGER PRIMARY KEY,
+    hostname TEXT NOT NULL,
+    pinned_ip TEXT,            -- the override patchbay wrote or adopted; NULL: none
+    pinned_at REAL,
+    dont_pin INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS positions (
     name TEXT PRIMARY KEY,     -- topology node pinned by the user
     x REAL NOT NULL,
@@ -877,9 +887,11 @@ def get_state(conn: sqlite3.Connection, key: str) -> str | None:
     return row["value"] if row else None
 
 
-# What the poll's pin step (pin_ips.poll_step, #307) last found: when, how
-# many LibreNMS devices, and each one it couldn't pin, with why. Drift, the
-# librenms-pin rule, and the MCP drift tool read it while the setting is on.
+# What the poll's pin step (pin_ips.poll_step, #307, #309) last found: when,
+# in which mode, whether phpIPAM was set up, and each LibreNMS device with
+# its DNS and IPAM addresses, override, owner, and status (pins.py). Ops
+# lists them; Drift, the librenms-pin rule, and the MCP drift tool read the
+# ones to fix while the mode isn't off.
 PIN_STATE_KEY = "librenms_pin"
 
 
@@ -890,10 +902,10 @@ def pin_state(conn: sqlite3.Connection) -> dict | None:
         state = json.loads(raw) if raw else None
     except ValueError:
         return None
-    if not isinstance(state, dict) or not isinstance(state.get("stuck"), list):
+    if not isinstance(state, dict) or not isinstance(state.get("devices"), list):
         return None
-    state["stuck"] = [e for e in state["stuck"]
-                      if isinstance(e, dict) and isinstance(e.get("hostname"), str)]
+    state["devices"] = [e for e in state["devices"]
+                        if isinstance(e, dict) and isinstance(e.get("hostname"), str)]
     return state
 
 

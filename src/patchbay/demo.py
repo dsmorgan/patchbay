@@ -12,7 +12,8 @@ and their guests, three APs with wireless clients, an inferred unmanaged
 switch, a declared cable to a NAS, a mirror port, a patch panel, spare
 ports that carry the hypervisor uplinks' VLANs, IPAM drift findings of
 every kind, a firewall config change, a switch config backup
-three days old, and 24h of sine-wave rate history for the load view.
+three days old, 24h of sine-wave rate history for the load view, and
+LibreNMS pins with each status the Ops panel shows.
 Phase 6 shows too: an error-rate spike on one AP uplink that the port
 canary has flagged, a silence, a declared tunnel, a transport, and a few
 days of alert history, so every tab of /alerts has something on it. The
@@ -418,12 +419,63 @@ def seed(conn: sqlite3.Connection, *, rnd: random.Random | None = None) -> str:
     # the real engine derives the rest: endpoint placement from fdb, the
     # unmanaged-switch inference, declared links, guest VLAN resolution
     summary = normalize(conn, declared_links=DECLARED_LINKS)
+    _seed_pins(conn, now)
     _seed_alerts(conn, now)
     db.save_last_poll(conn, [
         "[ok]   demo: fictional network seeded — nothing here is real",
         f"[ok]   normalize: {summary}"], started=now)
     db.set_state(conn, MARKER, "1")
     return summary
+
+
+# LibreNMS pins (#309), as the last pin step left them: (hostname, DNS,
+# IPAM, override, owner, status, note). Every status the Ops panel shows
+# but "pinned this poll", which a refusal in the same run rules out: an
+# override the operator set, a name DNS doesn't answer, a device marked
+# Don't pin, DNS and IPAM giving different addresses, and writes LibreNMS
+# refused 3 hours ago.
+PINS = [
+    ("ap-attic.example.net", ["192.0.2.31"], [], "192.0.2.31", "patchbay", "pinned", ""),
+    ("ap-den.example.net", [], [], None, None, "no DNS answer", ""),
+    ("ap-garage.example.net", ["192.0.2.33"], [], None, None, "write refused",
+     "writes paused for 21 hours: LibreNMS refused them"),
+    ("core1.example.net", ["192.0.2.2"], ["192.0.2.2"], "192.0.2.2", "patchbay", "pinned", ""),
+    ("edge1.example.net", ["192.0.2.3"], ["192.0.2.3"], "192.0.2.3", "patchbay", "pinned", ""),
+    ("fw1.example.net", ["192.0.2.1"], ["192.0.2.1"], "192.0.2.1", "patchbay", "pinned", ""),
+    ("hyp1.example.net", ["192.0.2.10"], ["192.0.2.10"], "198.51.100.10", "operator",
+     "differs from DNS", "an override patchbay didn't set"),
+    ("hyp2.example.net", ["192.0.2.11"], ["192.0.2.11"], "192.0.2.11", "patchbay", "pinned", ""),
+    ("nas1.example.net", ["192.0.2.21", "198.51.100.21"], ["192.0.2.21"], "192.0.2.21",
+     "patchbay", "pinned", ""),
+    ("printer.example.net", ["192.0.2.61"], [], "192.0.2.61", "operator", "don't pin", ""),
+    ("web-staging.example.net", ["198.51.100.24"], ["198.51.100.14"], "198.51.100.24",
+     "patchbay", "pinned", ""),
+    ("192.0.2.62", [], [], None, None, "monitored by address",
+     "LibreNMS monitors it by address"),
+]
+
+
+def _seed_pins(conn: sqlite3.Connection, now: float) -> None:
+    import json
+
+    from . import pins
+
+    devices = []
+    for i, (host, dns, ipam, override, owner, status, note) in enumerate(PINS, 1):
+        dont = status == pins.DONT_PIN
+        target = dns[0] if dns else None
+        devices.append({"hostname": host, "device_id": i, "librenms_ip": dns[0] if dns else None,
+                        "override": override, "dns": dns, "ipam": ipam, "target": target,
+                        "owner": owner, "dont_pin": dont, "status": status, "note": note})
+        if owner == pins.PATCHBAY:
+            pins.record(conn, i, host, override)
+        if dont:
+            pins.set_dont_pin(conn, i, host, True)
+    db.set_state(conn, db.PIN_STATE_KEY, json.dumps(
+        {"at": now - 240, "mode": pins.ONCE, "ipam": True, "devices": devices}))
+    db.set_state(conn, pins.REFUSAL_KEY, json.dumps(
+        {"at": now - 3 * H, "status": 403,
+         "why": "LibreNMS refused the write (HTTP 403): its API token may not edit devices"}))
 
 
 def _seed_alerts(conn: sqlite3.Connection, now: float) -> None:

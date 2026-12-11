@@ -49,8 +49,7 @@ def get(client: httpx.Client, settings: Settings, path: str) -> Any:
 
 def fetch_addresses(client: httpx.Client, settings: Settings,
                     subnets: list[dict]) -> list[tuple[dict, list]]:
-    """Each subnet in `subnets` that can hold addresses, with its addresses.
-    `patchbay pin-ips` reads the address book this way too."""
+    """Each subnet in `subnets` that can hold addresses, with its addresses."""
     return [(s, get(client, settings, f"subnets/{s['id']}/addresses/"))
             for s in subnets if s.get("subnet") and s.get("isFolder") != "1"]
 

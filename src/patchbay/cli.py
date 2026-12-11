@@ -15,7 +15,7 @@ import time
 from contextlib import contextmanager
 from typing import Iterator
 
-from . import __version__, db, device_view, dns_fallback, poll, settings_store
+from . import __version__, db, device_view, dns_fallback, pins, poll, settings_store
 from .collectors import all_collectors, available
 from . import sources
 from .config import (POLL_INTERVAL_DEFAULT, environment, load_settings,
@@ -702,16 +702,15 @@ def cmd_show(args: argparse.Namespace) -> int:
 
 
 def cmd_pin_ips(args: argparse.Namespace) -> int:
-    """Plan or apply LibreNMS IP overrides from IPAM, once (#304, #307): the
-    same plan and write as the poll's pin step, from LibreNMS and phpIPAM
-    read live."""
+    """Plan or apply LibreNMS IP overrides from DNS, once (#304, #307, #309):
+    the same address choice and ownership rules as Sync all on Ops, from
+    LibreNMS read live."""
     from . import pin_ips
 
-    dns_fallback.install()      # it reads LibreNMS and phpIPAM, also during an outage
+    dns_fallback.install()      # it reads LibreNMS, also during an outage
     settings = load_settings()
     try:
         devices = pin_ips.librenms_devices(settings)
-        book = pin_ips.address_book(settings)
     except pin_ips.Unavailable as e:
         print(f"{e}. Nothing checked.", file=sys.stderr)
         return 2
@@ -721,26 +720,34 @@ def cmd_pin_ips(args: argparse.Namespace) -> int:
         if problems:
             print("\n".join(problems) + ". Nothing checked.", file=sys.stderr)
             return 2
-    dns = pin_ips.resolve(str(d.get("hostname") or "") for d in chosen)
-    rows = pin_ips.plan(chosen, book, dns)
-    print(pin_ips.table(rows))
-    print(pin_ips.summary(rows), file=sys.stderr)
-    if not args.apply:
-        return 0
-
-    try:
-        results = pin_ips.apply(rows, settings)
-    except pin_ips.Unavailable as e:
-        print(f"{e}. Nothing written.", file=sys.stderr)
-        return 2
+    with db.connect(settings.db_path) as conn:
+        db.init(conn)
+        rows, todo = pin_ips.sync_plan(conn, settings, chosen)
+        print(pin_ips.table(rows))
+        print(pin_ips.summary(rows), file=sys.stderr)
+        if not args.apply:
+            return 0
+        if settings.librenms_pin_ips not in pins.WRITING:
+            print("Pin LibreNMS devices to their DNS addresses is off on Settings, "
+                  "so patchbay writes nothing to LibreNMS. Nothing written.", file=sys.stderr)
+            return 2
+        try:
+            results = pin_ips.sync(conn, settings, rows, todo)
+        except pin_ips.Unavailable as e:
+            print(f"{e}. Nothing written.", file=sys.stderr)
+            return 2
     for r in results:
-        print(f"[ok]   {r.row.hostname}: overwrite_ip set to {r.row.ipam}" if r.ok
-              else f"[fail] {r.row.hostname}: {r.why}")
-    skipped = [r for r in rows if r.stuck]
+        if r.skipped:
+            print(f"[skip] {r.row.hostname}: marked Don't pin")
+        elif r.ok:
+            print(f"[ok]   {r.row.hostname}: overwrite_ip set to {r.row.target}")
+        else:
+            print(f"[fail] {r.row.hostname}: {r.why}")
     wrote = sum(r.ok for r in results)
-    print(f"{wrote} set, {len(results) - wrote} failed, {len(skipped)} left as they are "
-          "(conflict, unconfirmed, or no IPAM record)", file=sys.stderr)
-    return 1 if wrote < len(results) else 0
+    failed = sum(not r.ok and not r.skipped for r in results)
+    print(f"{wrote} set, {failed} failed, {len(rows) - len(todo)} left as they are",
+          file=sys.stderr)
+    return 1 if failed else 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -810,12 +817,13 @@ def main(argv: list[str] | None = None) -> int:
     p_demo.set_defaults(func=cmd_demo)
 
     p_pin = sub.add_parser(
-        "pin-ips", help="pin LibreNMS's monitoring to IPAM's addresses once, as the "
-        "setting Keep LibreNMS devices pinned to IPAM addresses does each poll "
-        "(prints a plan by default)")
+        "pin-ips", help="pin LibreNMS devices to their DNS addresses, as Sync all on "
+        "Ops does (prints a plan by default)")
     p_pin.add_argument("--apply", action="store_true",
-                       help="set LibreNMS's overwrite_ip where IPAM and DNS or LibreNMS "
-                       "agree, with patchbay's LibreNMS token")
+                       help="set LibreNMS's overwrite_ip to the DNS address on each "
+                       "unpinned device and each pin patchbay set that differs from DNS, "
+                       "with patchbay's LibreNMS token; never an override patchbay "
+                       "didn't set, or a device marked Don't pin")
     p_pin.add_argument("--device", action="append", metavar="NAME",
                        help="only this LibreNMS device (repeatable)")
     p_pin.set_defaults(func=cmd_pin_ips)

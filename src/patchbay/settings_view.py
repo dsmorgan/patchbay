@@ -190,6 +190,22 @@ class Flag(Text):
         return t[""] == "on"
 
 
+class Choice(Text):
+    """One of a few values, picked from a list: (value, words) pairs. With no
+    value set, the default is the one picked."""
+
+    def __init__(self, options: tuple[tuple[str, str], ...], default: str) -> None:
+        self.options, self.default = options, default
+
+    def fill(self, v):
+        return {"": v or self.default}
+
+    def read(self, t):
+        if t[""] not in {v for v, _ in self.options}:
+            raise BadInput("", "Pick one of the choices.")
+        return t[""]
+
+
 class Clock(Text):
     def fill(self, v):
         return {"": (v or "").zfill(5) if v else ""}      # "3:30" is a valid setting
@@ -337,14 +353,17 @@ SINGLES: dict[str, Single] = {
         "source. patchbay only stores the rates: no page or alert uses them yet.",
         Flag(), "off"),
     "librenms_pin_ips": Single(
-        "Keep LibreNMS devices pinned to IPAM addresses",
-        "So a DNS outage doesn't mark every device down. Each poll sets a LibreNMS device's IP "
-        "override to the address phpIPAM records for its name, once DNS confirms it (or "
-        "LibreNMS's last address, while DNS has no answer), and updates it when IPAM changes. IPAM wins: it replaces an "
-        "override set by hand once its own address is confirmed. A device that can't be pinned "
-        "is left alone and listed on Drift. Uses the LibreNMS token on this page, which must be "
-        "allowed to edit devices, and changes no network device. Turning this off leaves the "
-        "overrides in place.", Flag(), "off"),
+        "Pin LibreNMS devices to their DNS addresses",
+        "So a DNS outage doesn't mark every device down. Each poll sets the IP override of each "
+        "LibreNMS device that has none to the address DNS gives for its name. Once: patchbay "
+        "never changes a pin by itself after that. Follow DNS: a pin that patchbay set follows "
+        "its DNS address when that changes, for management addresses that DHCP assigns. Off: "
+        "patchbay never writes to LibreNMS. patchbay never changes an override that it didn't "
+        "set, and never writes a device without a DNS answer. Ops lists each device, with "
+        "Sync and Don't pin. Uses the LibreNMS token on this page, which must be allowed to edit "
+        "devices, and changes no network device. Turning this off leaves the overrides in "
+        "place.", Choice((("once", "Once"), ("follow", "Follow DNS"), ("off", "Off")), "once"),
+        "once"),
     "snapshot_at": Single(
         "Daily snapshot at",
         "Local time where patchbay runs. If you leave it empty, patchbay takes no daily "

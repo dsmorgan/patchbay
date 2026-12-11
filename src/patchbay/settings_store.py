@@ -39,7 +39,7 @@ from collections import ChainMap, Counter
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping
 
-from . import db, sources as src
+from . import db, pins, sources as src
 from .retention import parse_keep_spec
 from .sources import FALSE, SOURCES, TRUE
 from .vault import KeyProblem, Scratch, Vault, holds_sealed
@@ -306,7 +306,9 @@ SETTINGS: dict[str, Value | Rows] = {
     "config_keep": Value("PATCHBAY_CONFIG_KEEP", _whole, _number),
     "librenms_discards": Value("PATCHBAY_LIBRENMS_DISCARDS", _flag, _onoff,
                                lambda v: "on" if v else "off"),
-    "librenms_pin_ips": Value("", _flag, _onoff, lambda v: "on" if v else "off"),
+    # once, follow, or off (#309); true and false from a build of #307 read
+    # as once and off
+    "librenms_pin_ips": Value("", pins.mode_of),
     "sources": Rows(
         (), {"source": src.check_source, "address": src.check_address,
              "app_id": src.check_app_id, "verify_certificate": src.check_verify},
