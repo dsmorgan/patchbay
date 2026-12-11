@@ -445,70 +445,111 @@ sits behind the part of the network that failed, every name stops
 resolving, LibreNMS marks every device down, and patchbay reports the whole
 site down. patchbay's own sources resolve names the same way.
 
-To keep monitoring through it, turn on **Keep LibreNMS devices pinned to
-IPAM addresses** on **Settings**, under **Polling**. It needs LibreNMS and
-phpIPAM as data sources, and it takes effect with the next poll. Nothing
-else to set up: no second token, no command to run, and no compose edits.
-To see what the first poll will write, run the plan first, as in
-[Pin once from the command line](#pin-once-from-the-command-line).
+patchbay pins each LibreNMS device to the address DNS gives for its name
+while DNS works, so LibreNMS keeps monitoring by address when it doesn't.
+It's on by default once LibreNMS is a data source: you choose how it
+behaves with **Pin LibreNMS devices to their DNS addresses** on
+**Settings**, under **Polling**, or `librenms_pin_ips` in `settings.toml`.
+It needs only LibreNMS and DNS; phpIPAM is optional. Every change takes
+effect with the next poll.
 
-### What the setting does
-
-After each poll collects from LibreNMS and phpIPAM, patchbay compares, for
-each LibreNMS device, the address IPAM records for the device's hostname with
-the address LibreNMS last resolved, the device's current override, and what
-DNS answers now:
-
-| Action | Meaning |
+| Mode | What each poll does |
 |---|---|
-| `ok` | The override matches IPAM, or LibreNMS monitors the device by address. |
-| `set` | No override yet. DNS confirms IPAM's address, or, when DNS has no answer, LibreNMS's last address does. |
-| `drift` | The override doesn't match IPAM, and IPAM's address is confirmed the same way. |
-| `conflict` | DNS gives another address (even if LibreNMS agrees with IPAM: its last address can be an old override), LibreNMS gives another address while DNS has no answer, or IPAM has several addresses for the name and nothing picks one. |
-| `unconfirmed` | Only IPAM has an address: DNS has no answer and LibreNMS has none. |
-| `no IPAM record` | IPAM has no address for the name. |
-
-For each `set` and `drift` device, patchbay sets `overwrite_ip` to IPAM's
-address through the LibreNMS API. It writes only when the value differs, so
-a device stays as it is from one poll to the next until IPAM changes. IPAM
-wins: an override that someone set by hand is replaced once IPAM's address
-is confirmed. To keep a hand-set override, fix the device's record in IPAM.
-The Poll button on **Ops** runs the same step as the poller.
-
-IPAM matches a full name, such as `sw1.example.net`, to the same name or to a
-bare `sw1`, and a short name to every full name that starts with it. A full
-name never matches one in another domain. The DNS lookups stop after 3
-seconds in all, so a DNS server that doesn't answer can't hold up the poll:
-a name it doesn't answer in time has no answer, and LibreNMS's last address
-still confirms where it can.
+| `once` (the default) | Each LibreNMS device without an override gets one, set to its DNS address. patchbay never changes a pin by itself after that. A device you add to LibreNMS later gets its pin on the next poll. |
+| `follow` | Also, each pin that patchbay set follows its DNS address when that changes. For management addresses that DHCP assigns. |
+| `off` | patchbay never writes to LibreNMS, from a poll, **Ops**, or `pin-ips`. |
 
 patchbay writes with the LibreNMS API token it already polls with, so that
 token's user must be allowed to edit devices, such as the **Admin** role in a
-default LibreNMS install. If LibreNMS refuses the write, or doesn't answer,
-patchbay sends no more writes in that poll, and **Drift** says so.
+default LibreNMS install. If you don't want that, set the mode to `off`
+before you upgrade.
+
+### How patchbay picks the address
+
+- DNS is the only source. A device whose name DNS doesn't answer gets no
+  write, and a pin it already has stays.
+- When DNS gives several addresses, patchbay keeps LibreNMS's current one if
+  it is among them, and otherwise picks the lowest, IPv4 before IPv6.
+- IPAM never changes or blocks a pin. With phpIPAM set up, **Ops** shows its
+  address beside DNS's, and **Drift** lists a device where they disagree.
+- The DNS lookups stop after 3 seconds in all, so a DNS server that doesn't
+  answer can't hold up the poll: a name it doesn't answer in time has no
+  answer.
+
+### Whose override it is
+
+patchbay records each override it writes. An override it didn't write is
+yours: no poll and no **Sync all** changes it, in any mode. An existing
+override that equals the device's DNS address is adopted as patchbay's, so
+in `follow` mode it then follows DNS. If you change an override that
+patchbay wrote, it's yours from then on.
+
+To keep patchbay away from a device altogether, turn on its **Don't pin**
+switch on **Ops**: patchbay then never writes to that device, in any mode or
+sync.
+
+### The LibreNMS pins panel on Ops
+
+**Ops** lists each LibreNMS device that the last poll saw, with its DNS
+address, its IPAM address (with phpIPAM set up), its current override, who
+set the override (patchbay or operator), and its status:
+
+| Status | Meaning |
+|---|---|
+| `pinned` | The override matches DNS. |
+| `pinned this poll` | The last poll set the override. |
+| `differs from DNS` | The override doesn't match DNS, and nothing changes it by itself: it's yours, or patchbay's in `once` mode. |
+| `no DNS answer` | DNS didn't answer for the name. Nothing was written. |
+| `don't pin` | Its **Don't pin** switch is on. |
+| `write refused` | LibreNMS refused the write, or writes are paused after a refusal. |
+| `write failed` | LibreNMS answered the write with another error, or didn't answer. |
+| `monitored by address` | LibreNMS has the device by address, so it needs no pin. |
+
+The panel also shows the mode and when the pin step last ran.
+
+- **Sync all** shows the pending changes, then, once you confirm, sets each
+  unpinned device and each pin patchbay set that differs from DNS to its DNS
+  address. It skips overrides patchbay didn't set and devices marked
+  **Don't pin**.
+- A device's own **Sync** shows its change, then, once you confirm, sets
+  that device's DNS address, even replacing an override patchbay didn't set.
+  The pin is patchbay's from then on.
+
+Each Sync reads LibreNMS and DNS again, and writes only the changes you
+confirmed that still hold. A Sync waits while a poll runs.
+
+### When LibreNMS refuses the writes
+
+When LibreNMS refuses a write (HTTP 401 or 403), usually because the token
+may not edit devices, patchbay stops writing, records it, and sends no
+automatic write for a day. Then it tries once a day until LibreNMS takes a
+write. **Ops** shows one line about it instead of a failure in each poll,
+and a **Sync** from **Ops** tries at once. Give the token's user the right
+to edit devices, then press **Sync all**.
 
 ### What it never does
 
 - It never changes a network device. It sets one LibreNMS device setting,
   the way the **/ops** rediscovery request asks LibreNMS to act.
-- It never writes a `conflict`, `unconfirmed`, or `no IPAM record` device,
-  and never guesses between addresses.
+- It never writes a device without a DNS answer, an override it didn't set
+  (except through that device's own **Sync**), or a device marked **Don't
+  pin**.
 - It never pins from old data: a poll without a new device list from
-  LibreNMS and a new address book from phpIPAM, such as a poll of one
-  source, or one where phpIPAM answered with no subnets, skips it.
-- It never removes an override. Turning the setting off leaves every
+  LibreNMS, such as a poll of another source alone, skips it.
+- It never removes an override. Turning the mode to `off` leaves every
   override in place. To remove one, clear the device's IP override in
-  LibreNMS.
+  LibreNMS; in `once` or `follow` mode, mark the device **Don't pin** first,
+  or the next poll pins it again.
 
-### Devices it can't pin
+### Pins to fix
 
-While the setting is on, **Drift** lists each LibreNMS device that the last
-poll couldn't pin, with why: a conflict, nothing confirms IPAM's address, no
-IPAM record, or a write that LibreNMS refused or that failed. A device with no IPAM record that
-already has an override, which someone set by hand, isn't listed: it's
-pinned. The same poll raises one `librenms-pin` item on **Alerts**, and the
-MCP `drift` tool returns the list as `unpinned`. Fix the record in IPAM or
-DNS, and the next poll pins the device.
+**Drift** lists only what needs a look: a pin that differs from DNS and
+that nothing changes by itself, a device DNS has no answer for, a write
+that LibreNMS refused or that failed, and a device whose DNS and IPAM
+addresses disagree. A device marked **Don't pin** is left out, except for a
+DNS and IPAM disagreement. The same poll raises one `librenms-pin` item on
+**Alerts**, and the MCP `drift` tool returns the list as `unpinned`, with
+`pin_mode` and `pinning`.
 
 ### How patchbay reaches its own sources
 
@@ -544,13 +585,16 @@ outage matter to you, have Oxidized connect by address: give it each
 device's address in its source, or pin the device names on Oxidized's host,
 for example with `extra_hosts:` on its service.
 
-### Pin once from the command line
+### Pin from the command line
 
-`patchbay pin-ips` prints the same plan without changing anything. With
-`--apply`, it writes it once, with the same rules and the same token.
+`patchbay pin-ips` prints, for each LibreNMS device, its override, who set
+it, its DNS and IPAM addresses, its status, and what `--apply` would set,
+without changing anything. With `--apply`, it writes what **Sync all**
+would, with the same address choice and ownership rules and the same token,
+and records what it wrote. It writes nothing while the mode is `off`.
 `--device` limits either to one device; it takes a full hostname, or a short
-name that only one device has. It reads LibreNMS and phpIPAM live. Run it in
-the poller container:
+name that only one device has. It reads LibreNMS live. Run it in the poller
+container:
 
 ```sh
 docker compose exec patchbay-poller patchbay pin-ips                   # the plan; changes nothing
@@ -558,12 +602,12 @@ docker compose exec patchbay-poller patchbay pin-ips --device sw1      # one dev
 docker compose exec patchbay-poller patchbay pin-ips --apply           # write the plan
 ```
 
-If you set up 0.33.0's `pin-ips`, remove what it needed before you turn the
-setting on: the `extra_hosts:` blocks under the patchbay services, the
+If you set up 0.33.0's `pin-ips`, remove what it needed before you upgrade:
+the `extra_hosts:` blocks under the patchbay services, the
 `PATCHBAY_LIBRENMS_WRITE_TOKEN` variable, and the cron job with its push
 monitor. The `extra_hosts:` blocks must go: there they answer patchbay's DNS
-lookups with IPAM's own addresses, so for a source that is also a LibreNMS
-device, such as the firewall, IPAM would confirm itself.
+lookups with IPAM's addresses instead of your DNS server's, so pins would
+follow IPAM.
 
 ## Container user and upgrading
 
