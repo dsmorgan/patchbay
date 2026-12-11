@@ -255,7 +255,9 @@ def test_drift_lists_only_what_to_fix():
     assert problems(hostname="a", status=PINNED, dns=["192.0.2.1"]) == []
     assert problems(hostname="a", status=DIFFERS, dns=["192.0.2.1"]) == [DIFFERS]
     assert problems(hostname="a", status=NO_DNS) == [NO_DNS]
-    assert problems(hostname="a", status=REFUSED, dns=["192.0.2.1"]) == [REFUSED]
+    # a refusal is one entry for every device (pins.refusal_entry), never one each
+    assert problems(hostname="a", status=REFUSED, dns=["192.0.2.1"]) == []
+    assert problems(hostname="a", status=pin_ips.FAILED, dns=["192.0.2.1"]) == [pin_ips.FAILED]
     assert problems(hostname="a", status=DONT_PIN, dont_pin=True, dns=["192.0.2.1"]) == []
     assert problems(hostname="a", status=PINNED, dns=["192.0.2.1"],
                     ipam=["198.51.100.1"]) == [DNS_IPAM]
@@ -543,9 +545,9 @@ def test_drift_lists_the_pins_to_fix(fake, monkeypatch):
 def test_the_item_names_problems_never_what_librenms_said():
     from patchbay.attention import _pin_item
 
-    item = _pin_item({"unpinned": [{"hostname": "sw1.example.net", "problem": REFUSED,
+    item = _pin_item({"unpinned": [{"hostname": "sw1.example.net", "problem": pin_ips.FAILED,
                                     "reason": "LibreNMS answered HTTP 500: secret detail"}]})
-    assert item["text"] == "1 LibreNMS pin to fix (sw1.example.net: write refused)"
+    assert item["text"] == "1 LibreNMS pin to fix (sw1.example.net: write failed)"
 
 
 def test_the_drift_page_and_the_mcp_tool_list_them(fake, monkeypatch):
@@ -584,8 +586,15 @@ def test_a_refused_write_stops_and_waits_a_day(fake, monkeypatch):
     assert len(fake.writes()) == 1
     assert "[warn]" not in out and "next try in 24 hours" in out
     assert {h for h, d in _state().items() if d["status"] == REFUSED} == refused
+    # Drift and Alerts: one entry and one item for the refusal, not one a device
     report, items = _drift()
-    assert {u["hostname"] for u in report["unpinned"] if u["problem"] == REFUSED} == refused
+    assert REFUSED not in {u["problem"] for u in report["unpinned"]}
+    r = report["pin_refusal"]
+    assert r["status"] == 403 and r["waiting"] == sorted(refused)
+    assert "edit devices" in r["fix"] and "off" in r["fix"]
+    [item] = [i for i in items if i["rule"] == "librenms-pin"]
+    assert item["text"].startswith("LibreNMS refuses the pin writes (HTTP 403): "
+                                   "3 devices waiting; ")
 
     # a day later it tries again, and a write LibreNMS takes clears it
     fake.patch_status, fake.patch_body = 200, {"status": "ok"}
@@ -594,6 +603,38 @@ def test_a_refused_write_stops_and_waits_a_day(fake, monkeypatch):
     assert len(fake.writes()) == 4
     with _db() as c:
         assert pins.refusal(c) is None
+    report, items = _drift()
+    assert report["pin_refusal"] is None
+    assert "refuses" not in next(i for i in items if i["rule"] == "librenms-pin")["text"]
+
+
+def test_one_drift_entry_and_one_alert_for_a_refusal(fake, monkeypatch, clean_env):
+    """The issue's one status line: the page, the MCP tool, and the alert each
+    say it once, and it clears with the mode off."""
+    from patchbay import alerting, mcp_server
+    import patchbay.web as web
+
+    fake.patch_status = 403
+    fake.patch_body = {"status": "error", "message": f"token {TOKEN} may not write"}
+    _poll(monkeypatch, fake)
+    page = html.unescape(TestClient(web.app).get("/drift").text)
+    assert page.count("LibreNMS refuses patchbay's writes") == 1
+    assert ">write refused<" not in page and "Sync all" in page
+    assert TOKEN not in page
+    out = mcp_server.drift()
+    assert out.pin_refusal.status == 403 and len(out.pin_refusal.waiting) == 3
+    assert REFUSED not in {u.problem for u in out.unpinned}
+    with _db() as c:
+        alerts = c.execute("SELECT key, text FROM alerts WHERE rule = 'librenms-pin' "
+                           "AND state != 'cleared'").fetchall()
+    assert len(alerts) == 1 and "refuses the pin writes" in alerts[0][1]
+    assert TOKEN not in alerts[0][1]
+    _mode("off")
+    _poll(monkeypatch, fake)
+    assert mcp_server.drift().pin_refusal is None
+    with _db() as c:
+        assert c.execute("SELECT COUNT(*) FROM alerts WHERE rule = 'librenms-pin' "
+                         "AND state != 'cleared'").fetchone()[0] == 0
 
 
 def test_a_failed_write_is_not_called_refused(fake, monkeypatch):

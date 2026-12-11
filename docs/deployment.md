@@ -461,9 +461,11 @@ effect with the next poll.
 
 patchbay writes with the LibreNMS API token it already polls with, so that
 token's user must be allowed to edit devices, such as the **Admin** role in a
-default LibreNMS install. With a token that may only read, LibreNMS refuses
-the first write, and **Drift** and **Alerts** say so until you give the
-token edit rights or set the mode to `off`.
+default LibreNMS install. With a token that may only read, such as one for
+the **Global Read** role, LibreNMS refuses the first write. **Drift** then
+has one entry for the refusal, and **Alerts** one `librenms-pin` item, until
+you give the token edit rights and press **Sync all**, or set the mode to
+`off`.
 
 The first poll after you upgrade from 0.33.0 or earlier pins in `once` mode,
 since the setting is new. To choose another mode first, stop the poller,
@@ -540,9 +542,13 @@ nothing: try again after the poll.
 When LibreNMS refuses a write (HTTP 401 or 403), usually because the token
 may not edit devices, patchbay stops writing, records it, and sends no
 automatic write for a day. Then it tries once a day until LibreNMS takes a
-write. **Ops** shows one line about it instead of a failure in each poll,
-and a **Sync** from **Ops** tries at once. Give the token's user the right
-to edit devices, then press **Sync all**.
+write. **Ops** and **Drift** each show one entry about it, with the HTTP
+status, when it happened, when a poll next tries, and the devices waiting,
+instead of a failure in each poll or one for each device; the devices on
+**Ops** still say `write refused`. A **Sync** from **Ops** tries at once.
+Give the token's user the right to edit devices, then press **Sync all**, or
+set the mode to `off`. The entry, and its `librenms-pin` alert, clear when a
+write succeeds, when no device waits for a pin, or with the mode `off`.
 
 ### What it never does
 
@@ -562,11 +568,12 @@ to edit devices, then press **Sync all**.
 
 **Drift** lists only what needs a look: a pin that differs from DNS and
 that nothing changes by itself, a device DNS has no answer for, a write
-that LibreNMS refused or that failed, and a device whose DNS and IPAM
-addresses disagree. A device marked **Don't pin** is left out, except for a
-DNS and IPAM disagreement. The same poll raises one `librenms-pin` item on
-**Alerts**, and the MCP `drift` tool returns the list as `unpinned`, with
-`pin_mode` and `pinning`.
+that failed, and a device whose DNS and IPAM addresses disagree, one entry
+each, and LibreNMS refusing patchbay's writes as one entry for every device
+waiting. A device marked **Don't pin** is left out, except for a DNS and
+IPAM disagreement. The same poll raises one `librenms-pin` item on
+**Alerts**, and the MCP `drift` tool returns the list as `unpinned` and the
+refusal as `pin_refusal`, with `pin_mode` and `pinning`.
 
 ### How patchbay reaches its own sources
 

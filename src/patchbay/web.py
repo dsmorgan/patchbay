@@ -1902,8 +1902,13 @@ def drift(request: Request):
         db.init(conn)
         report = drift_report(conn, settings)
         at = report["pin_checked_at"]
+        refusal = report["pin_refusal"]
+        if refusal is not None:
+            left = refusal["retry_at"] - db.now()
+            refusal = {**refusal, "ago": human_age(max(0, (db.now() - refusal["at"]) / 60)),
+                       "retry": human_age(left / 60) if left > 0 else None}
         return templates.TemplateResponse(request, "drift.html", {
-            **report, **_header(conn, settings),
+            **report, **_header(conn, settings), "pin_refusal": refusal,
             "pin_age": human_age(max(0, (db.now() - at) / 60)) if at is not None else None,
         })
     finally:
@@ -2182,7 +2187,9 @@ def _pins_view(conn: sqlite3.Connection, settings) -> dict | None:
                 d["status"], d["note"] = pins.DONT_PIN, ""
         problems = {p["problem"] for p in pins.to_fix(d)}
         devices.append({**d, "sync": pins.can_sync(d, replace_operator=True),
-                        "fix": bool(problems), "status_fix": d.get("status") in problems,
+                        "fix": bool(problems),
+                        "status_fix": d.get("status") in problems
+                        or d.get("status") == pins.REFUSED,
                         "ipam_differs": pins.DNS_IPAM in problems})
     ref = pins.refusal(conn) if on else None
     refused = None

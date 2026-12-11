@@ -122,8 +122,10 @@ RULES: dict[str, Rule] = {
         category="ipam",
         summary="While LibreNMS devices are pinned to their DNS addresses, the last poll "
                 "left LibreNMS pins to fix: a pin that differs from DNS, a device DNS has no "
-                "answer for, a write that LibreNMS refused or that failed, or DNS and IPAM "
-                "giving different addresses. Drift lists them with the reasons."),
+                "answer for, a write that failed, or DNS and IPAM giving different addresses; "
+                "or LibreNMS refuses patchbay's writes, said once for every device waiting. "
+                "Drift lists them with the reasons. It clears when a write succeeds and "
+                "nothing is left to fix, or with the mode off."),
     "expected-tunnel-missing": Rule(
         category="tunnel", params={"for": 1, "remind": 0, "idle_is_down": True},
         summary="A tunnel declared on the Tunnels tab is absent, not up, or "
