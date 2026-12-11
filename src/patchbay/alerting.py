@@ -118,6 +118,12 @@ RULES: dict[str, Rule] = {
                 "leaves on its own."),
     "ipam-drift": Rule(
         category="ipam", summary="IPAM records and the network disagree."),
+    "librenms-pin": Rule(
+        category="ipam",
+        summary="With Keep LibreNMS devices pinned to IPAM addresses on, the last poll "
+                "left LibreNMS devices unpinned: their sources disagree, nothing confirms "
+                "IPAM's address, IPAM has no record, or LibreNMS refused the write. Drift "
+                "lists them with the reasons."),
     "expected-tunnel-missing": Rule(
         category="tunnel", params={"for": 1, "remind": 0, "idle_is_down": True},
         summary="A tunnel declared on the Tunnels tab is absent, not up, or "

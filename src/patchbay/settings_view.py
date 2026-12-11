@@ -336,6 +336,15 @@ SINGLES: dict[str, Single] = {
         "switch, access point, firewall, or hypervisor. Ops shows the cost under Poll time per "
         "source. patchbay only stores the rates: no page or alert uses them yet.",
         Flag(), "off"),
+    "librenms_pin_ips": Single(
+        "Keep LibreNMS devices pinned to IPAM addresses",
+        "So a DNS outage doesn't mark every device down. Each poll sets a LibreNMS device's IP "
+        "override to the address phpIPAM records for its name, once DNS or LibreNMS's last "
+        "address confirms it, and updates it when IPAM changes. IPAM wins: it replaces an "
+        "override set by hand once its own address is confirmed. A device that can't be pinned "
+        "is left alone and listed on Drift. Uses the LibreNMS token on this page, which must be "
+        "allowed to edit devices, and changes no network device. Turning this off leaves the "
+        "overrides in place.", Flag(), "off"),
     "snapshot_at": Single(
         "Daily snapshot at",
         "Local time where patchbay runs. If you leave it empty, patchbay takes no daily "
@@ -365,7 +374,7 @@ SINGLES: dict[str, Single] = {
 
 # the anchor and heading of each block of one-value settings
 GROUPS = (
-    ("polling", "Polling", ("poll_interval", "librenms_discards")),
+    ("polling", "Polling", ("poll_interval", "librenms_discards", "librenms_pin_ips")),
     ("snapshots", "Snapshots", ("snapshot_at", "snapshot_keep")),
     ("alert-snapshots", "Alert snapshots",
      ("alert_snapshot", "alert_snapshot_cooldown", "alert_snapshot_keep")),

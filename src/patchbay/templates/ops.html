@@ -60,6 +60,21 @@ poll.</p>
   >{{ last_poll.lines | join("\n") | settings_link("sources") }}</pre>
 </details>
 {% endif %}
+{% if reached %}
+{# #307: a source reached while DNS didn't answer for its name #}
+<div id="remembered" style="border: 1px solid var(--warn); border-radius: 8px;
+            padding: 0.6rem 1rem; margin: 0.4rem 0; max-width: 700px">
+  <div style="color: var(--warn); font-weight: 600; font-size: 0.85rem">
+    Reached through a remembered address</div>
+  {% for r in reached %}
+  <div class="muted" style="font-size: 0.78rem; margin-top: 0.3rem">
+    {{ r.title }}: DNS didn't answer for <span class="mono">{{ r.host }}</span>, so the
+    last poll connected to <span class="mono">{{ r.ip }}</span>, {% if r["from"] == "IPAM" %}IPAM's
+    address for it{% else %}the address it last resolved to{% endif %}{% if r.ago %}
+    ({{ r.ago }} ago){% endif %}.</div>
+  {% endfor %}
+</div>
+{% endif %}
 {% if poll_cost %}
 {# #83: what each source costs per poll; #86 weighs the LibreNMS
    statistics calls against it #}

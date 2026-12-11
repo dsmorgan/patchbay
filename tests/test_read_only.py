@@ -15,11 +15,13 @@ to that.
 - The vSphere collector talks SOAP through pyVmomi, not httpx: its calls of
   vCenter methods must stay on a list of reads.
 
-patchbay never changes a network device. `patchbay pin-ips --apply` (#304)
-sets one LibreNMS device setting, `overwrite_ip`, the way `/ops/rediscover`
-asks LibreNMS to act. It is the one PATCH in the package, and the tests at
-the end keep it narrow: only the CLI reaches it, so the poller, the web UI,
-and the MCP server never do, and only it names the write token.
+patchbay never changes a network device. The setting "Keep LibreNMS
+devices pinned to IPAM addresses" and `patchbay pin-ips --apply` (#304,
+#307) set one LibreNMS device setting, `overwrite_ip`, the way
+`/ops/rediscover` asks LibreNMS to act. It is the one PATCH in the package,
+and the tests at the end keep it narrow: only the poll's pin step, while the
+setting is on, and the CLI command reach it, never a collector, a page, or
+the MCP server, and it sends that one field.
 
 A new endpoint means a new list entry here, in the same change, where a
 reviewer sees it.
@@ -239,8 +241,8 @@ ALLOWED_WRITE_CALLS = Counter({
     ("alerting.py", "(dispatcher or NullDispatcher()).send"): 1,  # in-process
     ("web.py", "silences.delete"): 1,            # patchbay's own database
     ("limits.py", "super().send"): 1,            # pyVmomi's socket, to time its answers
-    # pin-ips --apply: LibreNMS's overwrite_ip, operator-run from the CLI
-    # only, with its own write token (#304; the tests below)
+    # LibreNMS's overwrite_ip, from the poll's pin step while its setting is
+    # on, and from pin-ips --apply (#304, #307; the tests below)
     ("pin_ips.py", "client.patch"): 1,
 })
 
@@ -283,7 +285,9 @@ ALLOWED_RAW_IMPORTS = {
     ("web.py", "subprocess"),             # git rev-parse for the build label
     ("collectors/vsphere.py", "socket"),  # the default timeout for pyVmomi
     ("limits.py", "socket"),              # ends a request that takes too long
-    ("pin_ips.py", "socket"),             # name lookups, to compare with IPAM
+    ("dns_fallback.py", "socket"),        # name lookups: the sources' remembered
+                                          # addresses (#307), and DNS's answer to
+                                          # compare with IPAM
 }
 
 
@@ -357,7 +361,7 @@ def test_the_vsphere_connection_test_only_signs_in_and_out():
         "sessions.Login", "sessions.Logout"}
 
 
-# --- pin-ips: the one LibreNMS setting patchbay sets (#304) -------------------------
+# --- the pin: the one LibreNMS setting patchbay sets (#304, #307) ------------------
 
 def _imports_of(tree: ast.AST, module: str) -> list[int]:
     lines = []
@@ -374,34 +378,51 @@ def _imports_of(tree: ast.AST, module: str) -> list[int]:
     return lines
 
 
-def test_only_the_cli_command_reaches_pin_ips():
-    """The poller, the web UI, the MCP server, and the collectors never
-    import it, so nothing but an operator's `patchbay pin-ips` can send its
-    PATCH. In cli.py the import sits inside the command's own function."""
+def _function(tree: ast.Module, name: str) -> ast.FunctionDef:
+    return next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name)
+
+
+def test_only_the_pin_step_and_the_cli_command_reach_pin_ips():
+    """The collectors, the web UI, and the MCP server never import it. In
+    poll.py the import sits inside the pin step, `_pin`; in cli.py inside the
+    command's own function."""
     found = {rel for rel, tree in _sources() if _imports_of(tree, "pin_ips")}
-    assert found == {"cli.py"}
+    assert found == {"cli.py", "poll.py"}
     # nor by name, as importlib.import_module("patchbay.pin_ips") would
     named = {rel for rel, tree in _sources() for n in ast.walk(tree)
              if isinstance(n, ast.Constant) and isinstance(n.value, str)
-             and "pin_ips" in n.value}
+             and re.search(r"(^|[./])pin_ips($|[./])", n.value)}
     assert named <= {"pin_ips.py"}
-    tree = ast.parse((SRC / "cli.py").read_text(encoding="utf-8"))
-    func = next(n for n in tree.body
-                if isinstance(n, ast.FunctionDef) and n.name == "cmd_pin_ips")
-    assert _imports_of(tree, "pin_ips") == _imports_of(func, "pin_ips")
+    for rel, func in (("cli.py", "cmd_pin_ips"), ("poll.py", "_pin")):
+        tree = ast.parse((SRC / rel).read_text(encoding="utf-8"))
+        assert _imports_of(tree, "pin_ips") == _imports_of(_function(tree, func), "pin_ips")
 
 
-def test_only_pin_ips_names_the_write_token():
-    """No other module reads the write token: not Settings, the poller, or
-    the web UI. (load_settings still copies an env file's variables into
-    os.environ, this one too, which is why pin-ips ignores the env file's
-    copy and the docs say to pass it to the command alone.)"""
+def test_the_poll_pins_only_while_the_setting_is_on():
+    """`_pin` is called once, from the cycle, under a test of the setting."""
+    tree = ast.parse((SRC / "poll.py").read_text(encoding="utf-8"))
+    calls = [(n, parents) for n, parents in _with_parents(tree)
+             if isinstance(n, ast.Call) and ast.unparse(n.func) == "_pin"]
+    assert len(calls) == 1
+    _, parents = calls[0]
+    assert any(isinstance(p, ast.If) and "settings.librenms_pin_ips" in ast.unparse(p.test)
+               for p in parents)
+    assert any(isinstance(p, ast.FunctionDef) and p.name == "_run" for p in parents)
+
+
+def _with_parents(tree: ast.AST, parents: tuple = ()):
+    yield tree, parents
+    for child in ast.iter_child_nodes(tree):
+        yield from _with_parents(child, (*parents, tree))
+
+
+def test_no_write_token_is_left():
+    """#307 dropped PATCHBAY_LIBRENMS_WRITE_TOKEN: the pin writes with the
+    token patchbay polls with."""
     named = {rel for rel, tree in _sources() for n in ast.walk(tree)
              if isinstance(n, ast.Constant) and isinstance(n.value, str)
-             and "PATCHBAY_LIBRENMS_WRITE_TOKEN" in n.value}
-    assert named <= {"pin_ips.py", "cli.py"}     # cli.py: its --help says so
-    from patchbay import pin_ips
-    assert pin_ips.WRITE_TOKEN_VAR == "PATCHBAY_LIBRENMS_WRITE_TOKEN"
+             and "WRITE_TOKEN" in n.value}
+    assert named == set()
 
 
 def test_pin_ips_patches_one_field():

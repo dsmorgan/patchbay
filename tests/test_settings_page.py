@@ -248,10 +248,12 @@ def test_a_field_from_a_newer_release_survives_an_edit(path, client):
 def test_one_value_settings_save_and_go_back_to_the_default(path, client):
     for name, typed, value in (("poll_interval", "90", 90), ("snapshot_at", "03:30", "03:30"),
                                ("alert_snapshot", "on", True), ("config_keep", "0", 0),
-                               ("librenms_discards", "", False)):
+                               ("librenms_discards", "", False),
+                               ("librenms_pin_ips", "on", True)):
         assert set_value(client, name, typed).status_code == 200
         assert stored(path).doc[name] == value
     assert 'value="90"' in client.get("/settings").text
+    assert load_settings().librenms_pin_ips is True
     for name in list(stored(path).doc):
         assert set_value(client, name, None).status_code == 200
     assert stored(path).doc == {}

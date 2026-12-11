@@ -227,7 +227,8 @@ def _onoff(text: str) -> bool:
 @dataclass(frozen=True)
 class Value:
     """A setting with one value. `read` takes its text in an old env file;
-    `show` is the value as history and differences give it."""
+    `show` is the value as history and differences give it. A setting added
+    after 0.30.0 has no variable: `var` is empty."""
     var: str
     check: Callable[[Any], Any]
     read: Callable[[str], Any] = str
@@ -235,7 +236,7 @@ class Value:
 
     @property
     def vars(self) -> tuple[str, ...]:
-        return (self.var,)
+        return (self.var,) if self.var else ()
 
 
 @dataclass(frozen=True)
@@ -305,6 +306,7 @@ SETTINGS: dict[str, Value | Rows] = {
     "config_keep": Value("PATCHBAY_CONFIG_KEEP", _whole, _number),
     "librenms_discards": Value("PATCHBAY_LIBRENMS_DISCARDS", _flag, _onoff,
                                lambda v: "on" if v else "off"),
+    "librenms_pin_ips": Value("", _flag, _onoff, lambda v: "on" if v else "off"),
     "sources": Rows(
         (), {"source": src.check_source, "address": src.check_address,
              "app_id": src.check_app_id, "verify_certificate": src.check_verify},

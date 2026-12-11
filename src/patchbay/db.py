@@ -877,6 +877,26 @@ def get_state(conn: sqlite3.Connection, key: str) -> str | None:
     return row["value"] if row else None
 
 
+# What the poll's pin step (pin_ips.poll_step, #307) last found: when, how
+# many LibreNMS devices, and each one it couldn't pin, with why. Drift, the
+# librenms-pin rule, and the MCP drift tool read it while the setting is on.
+PIN_STATE_KEY = "librenms_pin"
+
+
+def pin_state(conn: sqlite3.Connection) -> dict | None:
+    """The pin step's last state, or None if it never ran or is unreadable."""
+    raw = get_state(conn, PIN_STATE_KEY)
+    try:
+        state = json.loads(raw) if raw else None
+    except ValueError:
+        return None
+    if not isinstance(state, dict) or not isinstance(state.get("stuck"), list):
+        return None
+    state["stuck"] = [e for e in state["stuck"]
+                      if isinstance(e, dict) and isinstance(e.get("hostname"), str)]
+    return state
+
+
 # The poll lease (#109): one poll at a time across processes. The web app's
 # Poll button and the scheduled poller are separate processes (separate
 # containers, usually), so an in-process lock can't keep them apart, and a

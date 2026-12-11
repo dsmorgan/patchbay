@@ -1,99 +1,62 @@
-"""`patchbay pin-ips`: pin LibreNMS's monitoring to IPAM's addresses (#304).
+"""Keep LibreNMS's monitoring pinned to IPAM's addresses (#304, #307).
 
 LibreNMS resolves each device's hostname for every ping and SNMP check unless
 the device has an IP override (`overwrite_ip`). When the site's DNS server sits
 behind the failure, every name stops resolving, and LibreNMS marks every device
-down. This command compares, for each LibreNMS device, the address IPAM records
+down. This module compares, for each LibreNMS device, the address IPAM records
 for its name with the address LibreNMS last resolved, its override, and what
-DNS answers now, and plans what to pin.
+DNS answers now, plans what to pin, and pins it.
 
-patchbay never changes a network device, and this command doesn't either.
-`--apply` sets one LibreNMS device setting, `overwrite_ip`, through LibreNMS's
-API, the way `/ops/rediscover` asks LibreNMS to act. Only the CLI runs it: the
-poller, the web UI, and the MCP server never import this module
-(tests/test_read_only.py). It sends the change with a token of its own, which
-it reads from the command's environment alone, never from the env file or the
-database, and it never falls back to the read token patchbay polls with.
+Two callers, one plan: the poll's pin step (`poll_step`), which runs only
+while the setting "Keep LibreNMS devices pinned to IPAM addresses" is on, and
+`patchbay pin-ips`, which prints the plan and with `--apply` writes it once.
+
+patchbay never changes a network device, and neither does this. It sets one
+LibreNMS device setting, `overwrite_ip`, through LibreNMS's API, with the token
+patchbay polls with, the way `/ops/rediscover` asks LibreNMS to act. Only those
+two callers import this module: never a collector, a page, or the MCP server
+(tests/test_read_only.py).
 """
 
 from __future__ import annotations
 
 import ipaddress
-import os
-import re
-import socket
+import json
+import sqlite3
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping
-from urllib.parse import urlsplit
 
 import httpx
 
-from . import limits, sources
+from . import db, dns_fallback, limits, sources
 from .collectors import phpipam
+from .dns_fallback import AddressBook
 
-# the only setting that holds the write token: the command's environment
-WRITE_TOKEN_VAR = "PATCHBAY_LIBRENMS_WRITE_TOKEN"
-# the only LibreNMS field this command writes
+# the only LibreNMS field this module writes
 FIELD = "overwrite_ip"
-# all name lookups together: the command must work while DNS is down, which
-# is when it is most useful
+# all name lookups together: the pin must work while DNS is down, which is
+# when it matters, and a poll must not wait on a resolver that hangs
 DNS_TIMEOUT_S = 3.0
 DNS_WORKERS = 16
 
-# actions: what --apply writes, and what --check fails on
+# actions: what a write sends, and what can't be pinned
 SET, OK, DRIFT, CONFLICT, UNCONFIRMED, NO_IPAM = (
     "set", "ok", "drift", "conflict", "unconfirmed", "no IPAM record")
 WRITES = (SET, DRIFT)
+# a write LibreNMS refused: the row's action when the poll step saves it
+REFUSED = "write refused"
 
 
 class Unavailable(Exception):
-    """A source the command needs isn't set up or didn't answer."""
+    """A source the pin needs isn't set up or didn't answer."""
 
 
 # --- addresses and names ------------------------------------------------------
 
-def _ip(value: Any) -> str | None:
-    """`value` as an address in its usual spelling, or None."""
-    if not isinstance(value, str) or not value.strip():
-        return None
-    try:
-        return str(ipaddress.ip_address(value.strip().strip("[]")))
-    except ValueError:
-        return None
-
-
-def _name(value: Any) -> str:
-    return value.strip().rstrip(".").lower() if isinstance(value, str) else ""
-
-
-@dataclass
-class AddressBook:
-    """IPAM's addresses by hostname, case and a trailing dot ignored."""
-    by_name: dict[str, set[str]] = field(default_factory=dict)
-
-    def add(self, hostname: Any, ip: Any) -> None:
-        name, addr = _name(hostname), _ip(ip)
-        if name and addr:
-            self.by_name.setdefault(name, set()).add(addr)
-
-    def lookup(self, hostname: str) -> set[str]:
-        """The addresses IPAM records for `hostname`. A full name matches
-        itself, or failing that a bare short name in IPAM; a short name
-        matches itself, or failing that every full name that starts with it.
-        A full name never matches another domain's: sw1.a.example.net and
-        sw1.b.example.net are different hosts."""
-        name = _name(hostname)
-        if not name:
-            return set()
-        if name in self.by_name:
-            return set(self.by_name[name])
-        short, dot, _ = name.partition(".")
-        if dot:
-            return set(self.by_name.get(short, ()))
-        return {a for n, addrs in self.by_name.items()
-                if n.partition(".")[0] == name for a in addrs}
+_ip = dns_fallback.ip_text
+_name = dns_fallback.name_key
 
 
 def choose(candidates: set[str], confirming: set[str]) -> tuple[str | None, str]:
@@ -119,22 +82,19 @@ def _sort_key(ip: str) -> tuple[int, int]:
 # --- DNS ------------------------------------------------------------------------
 
 def _lookup(name: str) -> frozenset[str]:
-    try:
-        infos = socket.getaddrinfo(name, None, type=socket.SOCK_STREAM)
-    except (OSError, UnicodeError):     # gaierror is an OSError: no answer
-        return frozenset()
-    return frozenset(a for info in infos if (a := _ip(str(info[4][0]).split("%")[0])))
+    return dns_fallback.lookup(name)
 
 
-def resolve(names: Iterable[str], timeout: float = DNS_TIMEOUT_S,
+def resolve(names: Iterable[str], timeout: float | None = None,
             lookup: Callable[[str], frozenset[str]] | None = None
             ) -> dict[str, frozenset[str]]:
     """What the host's resolver answers for each name, /etc/hosts included,
     within `timeout` seconds for all of them. A name that fails or takes
     longer has no answer: an empty set, never an error. A resolver can't be
     interrupted, so a lookup still waiting is left to a daemon thread, which
-    doesn't hold up the command's exit."""
+    doesn't hold up the poll or the command's exit."""
     lookup = lookup or _lookup
+    timeout = DNS_TIMEOUT_S if timeout is None else timeout
     names = list(dict.fromkeys(n for n in names if n))
     found: dict[str, frozenset[str]] = {}
     lock = threading.Lock()
@@ -179,9 +139,11 @@ class Row:
         return self.override is not None
 
     @property
-    def failing(self) -> bool:
-        """What --check reports: drift, a conflict, or a device left unpinned."""
-        return self.action in (SET, DRIFT, CONFLICT, UNCONFIRMED) or (
+    def stuck(self) -> bool:
+        """A device that can't be pinned: its sources disagree, nothing
+        confirms IPAM, or IPAM has no record and nobody pinned it by hand.
+        Each is left alone and listed on Drift while the setting is on."""
+        return self.action in (CONFLICT, UNCONFIRMED) or (
             self.action == NO_IPAM and not self.pinned)
 
 
@@ -265,7 +227,7 @@ def summary(rows: list[Row]) -> str:
         ": " + ", ".join(f"{v} {k}" for k, v in sorted(counts.items())) if counts else "")
 
 
-# --- the sources ------------------------------------------------------------------
+# --- the sources, for the command ----------------------------------------------------
 
 def _check_librenms(settings: Any) -> None:
     if "librenms" in settings.unusable:
@@ -294,7 +256,7 @@ def _failed(name: str, e: Exception, settings: Any) -> Unavailable:
 
 
 def librenms_devices(settings: Any) -> list[dict]:
-    """LibreNMS's devices, read with the read token."""
+    """LibreNMS's devices, read live."""
     _check_librenms(settings)
     try:
         with limits.poll_client(settings, "librenms", timeout=30) as client:
@@ -331,43 +293,56 @@ def address_book(settings: Any) -> AddressBook:
 
 # --- the one write ------------------------------------------------------------------
 
-def write_token(environ: Mapping[str, str] | None = None) -> str | None:
-    """The write token, from the command's own environment only."""
-    value = ((os.environ if environ is None else environ).get(WRITE_TOKEN_VAR) or "").strip()
-    return value or None
+REFUSING = (401, 403)
 
 
-def _hide(text: str, settings: Any, token: str) -> str:
-    text = sources.hide(text, settings, "librenms")
-    return text.replace(token, "•••") if len(token) > 2 else text
+@dataclass
+class Result:
+    row: Row
+    ok: bool
+    why: str = ""
 
 
-def apply(rows: list[Row], settings: Any, token: str) -> list[tuple[Row, bool, str]]:
-    """Set `overwrite_ip` on each device whose row writes. Nothing else is
-    sent: no read, no other field, no other device."""
+def _refused(status: int) -> str:
+    return (f"LibreNMS refused the write (HTTP {status}): its API token may not "
+            "edit devices")
+
+
+def apply(rows: list[Row], settings: Any) -> list[Result]:
+    """Set `overwrite_ip` on each device whose row writes, with the token
+    patchbay polls with. Nothing else is sent: no read, no other field, no
+    other device. A device that fails doesn't stop the rest, but once
+    LibreNMS refuses the token (401 or 403), the rest aren't sent: it would
+    refuse each of them too."""
+    todo = [row for row in rows if row.action in WRITES and row.ipam is not None]
+    if not todo:
+        return []
     _check_librenms(settings)
-    if not token:
-        raise Unavailable(f"--apply needs {WRITE_TOKEN_VAR}")
-    if token == settings.librenms_token:
-        raise Unavailable(f"{WRITE_TOKEN_VAR} is the token patchbay polls with: "
-                          "keep that one read-only, and give this command its own")
+    token = settings.librenms_token
     base = settings.librenms_url.rstrip("/")
-    results = []
+    results: list[Result] = []
+    refusal = ""
     try:
-        with limits.page_client(settings, "librenms", timeout=30,
-                                headers={"X-Auth-Token": token}) as client:
-            for row in rows:
-                if row.action not in WRITES or row.ipam is None:
+        with limits.poll_client(settings, "librenms", timeout=30) as client:
+            for row in todo:
+                if refusal:
+                    results.append(Result(row, False, refusal))
                     continue
                 # by id: LibreNMS reads an all-digit name as an id, another device's
                 if row.device_id is None:
-                    results.append((row, False, "LibreNMS gave no device_id"))
+                    results.append(Result(row, False, "LibreNMS gave no device_id"))
                     continue
                 try:
                     r = client.patch(f"{base}/api/v0/devices/{row.device_id}",
-                                     json={"field": FIELD, "data": row.ipam})
+                                     json={"field": FIELD, "data": row.ipam},
+                                     headers={"X-Auth-Token": token})
                 except httpx.HTTPError as e:    # one device must not stop the rest
-                    results.append((row, False, type(e).__name__))
+                    results.append(Result(row, False, f"LibreNMS didn't answer: "
+                                                      f"{type(e).__name__}"))
+                    continue
+                if r.status_code in REFUSING:
+                    refusal = _refused(r.status_code)
+                    results.append(Result(row, False, refusal))
                     continue
                 try:
                     body = r.json()
@@ -375,250 +350,72 @@ def apply(rows: list[Row], settings: Any, token: str) -> list[tuple[Row, bool, s
                     body = {}
                 ok = r.status_code == 200 and isinstance(body, dict) \
                     and body.get("status") == "ok"
-                why = "" if ok else f"HTTP {r.status_code}: " + _hide(
-                    str(body.get("message") if isinstance(body, dict) and body.get("message")
-                        else r.text), settings, token)[:120]
-                results.append((row, ok, why))
+                why = "" if ok else f"LibreNMS answered HTTP {r.status_code}: " + \
+                    sources.hide(str(body.get("message") if isinstance(body, dict)
+                                     and body.get("message") else r.text),
+                                 settings, "librenms")[:120]
+                results.append(Result(row, ok, why))
     except sources.BadCA as e:
         raise Unavailable(str(e)) from None
     return results
 
 
-# --- compose extra_hosts ------------------------------------------------------------
+# --- the poll's pin step ------------------------------------------------------------
 
-SOURCE_ADDRESSES = ("librenms_url", "oxidized_url", "ipam_url", "unifi_url",
-                    "opnsense_host", "pfsense_host", "vsphere_host")
-
-
-def source_hosts(settings: Any) -> list[str]:
-    """The hostnames of patchbay's configured sources, addresses left out."""
-    out, have = [], vars(settings)
-    for f in SOURCE_ADDRESSES:
-        value = have.get(f)
-        if not value:
-            continue
-        address = sources.split_login(value)[0]
-        host = urlsplit(address if "//" in address else f"//{address}").hostname or ""
-        if host and not _ip(host):
-            out.append(host.rstrip(".").lower())
-    return list(dict.fromkeys(out))
+def stored_devices(conn: sqlite3.Connection) -> list[dict]:
+    """LibreNMS's device list as this poll's LibreNMS collection stored it:
+    the pin step reads what the collector fetched, not LibreNMS again."""
+    row = conn.execute(
+        "SELECT payload FROM raw_payloads WHERE source = 'librenms' AND endpoint = 'devices' "
+        "ORDER BY fetched_at DESC, rowid DESC LIMIT 1").fetchone()
+    try:
+        devices = json.loads(row[0]) if row else []
+    except ValueError:
+        devices = []
+    return [d for d in devices if isinstance(d, dict)] if isinstance(devices, list) else []
 
 
-@dataclass
-class Pin:
-    name: str
-    ip: str | None
-    note: str = ""
-    source: bool = False
-
-
-def pins(settings: Any, devices: list[dict], book: AddressBook,
-         dns: Mapping[str, frozenset[str]]) -> list[Pin]:
-    """An address for each source's hostname, then each LibreNMS device's."""
-    out: dict[str, Pin] = {}
-    lib = {_name(d.get("hostname")): _ip(d.get("ip")) for d in devices}
-    for name in source_hosts(settings):
-        ip, note = choose(book.lookup(name), set(dns.get(name, ())))
-        out[name] = Pin(name, ip, note or ("" if ip else "no IPAM record"), True)
-    for d in sorted(devices, key=lambda d: _name(d.get("hostname"))):
-        name = _name(d.get("hostname"))
-        if not name or name in out or _ip(name):
-            continue
-        confirming = set(dns.get(str(d.get("hostname")), ())) | (
-            {lib[name]} if lib.get(name) else set())
-        ip, note = choose(book.lookup(name), confirming)
-        out[name] = Pin(name, ip, note or ("" if ip else "no IPAM record"))
-    return list(out.values())
-
-
-def extra_hosts(found: list[Pin]) -> str:
-    """Two blocks: the sources' names for patchbay's services, and the
-    devices' names for LibreNMS and Oxidized. A device's name pinned in
-    patchbay's services would answer pin-ips's own DNS lookup with IPAM's
-    address, and confirm IPAM by itself."""
-    def block(group: list[Pin]) -> list[str]:
-        return ["extra_hosts:"] + [f'  {p.name}: "{p.ip}"' if p.ip
-                                   else f"  # {p.name}: {p.note}" for p in group]
-
-    out = ["# patchbay pin-ips --extra-hosts: addresses from IPAM.",
-           "# For each patchbay service (patchbay, patchbay-poller): patchbay's sources.",
-           *block([p for p in found if p.source])]
-    devices = [p for p in found if not p.source]
-    if devices:
-        out += ["", "# For LibreNMS and Oxidized, never for patchbay's services: LibreNMS's",
-                "# devices. In patchbay's, a device's name would confirm IPAM by itself.",
-                *block(devices)]
-    return "\n".join(out)
-
-
-def _scalar(text: str) -> str:
-    text = text.strip()
-    if len(text) >= 2 and text[0] == text[-1] and text[0] in "'\"":
-        return text[1:-1]
-    return text
-
-
-def _uncomment(line: str) -> str:
-    """`line` without a trailing comment, outside quotes."""
-    quote_char = None
-    for i, c in enumerate(line):
-        if quote_char:
-            if c == quote_char:
-                quote_char = None
-        elif c in "'\"":
-            quote_char = c
-        elif c == "#" and (i == 0 or line[i - 1].isspace()):
-            return line[:i].rstrip()
-    return line.rstrip()
-
-
-def _entry(text: str) -> tuple[str, str] | None:
-    """A list entry: HOST=IP or HOST:IP, with an IPv6 address in brackets or not."""
-    text = _scalar(text)
-    name, sep, ip = text.partition("=")
-    if not sep:
-        name, sep, ip = text.partition(":")
-    return (name.strip(), ip.strip()) if sep else None
+def stuck_entry(row: Row, why: str = "") -> dict:
+    """A device that can't be pinned, as the pin state keeps it for Drift."""
+    reason = why or row.note or {
+        CONFLICT: "the sources disagree",
+        UNCONFIRMED: "neither DNS nor LibreNMS confirms IPAM",
+        NO_IPAM: "IPAM has no record for the name",
+    }.get(row.action, "")
+    return {"hostname": row.hostname, "action": REFUSED if why else row.action,
+            "reason": reason, "ipam": row.ipam, "librenms_ip": row.librenms_ip,
+            "override": row.override}
 
 
 @dataclass
-class Block:
-    """One `extra_hosts:` block, and the service it is in (None if unknown)."""
-    service: str | None
-    entries: list[tuple[str, str]] = field(default_factory=list)
+class Step:
+    """What one pin step did: the lines for the poll report, and the state
+    that Drift and the attention item read (db.PIN_STATE_KEY)."""
+    lines: list[str]
+    state: dict
 
 
-def _depth(line: str) -> int:
-    return len(line) - len(line.lstrip())
-
-
-def compose_blocks(text: str) -> tuple[list[str], list[Block], list[str]]:
-    """The services of a compose file, each `extra_hosts:` block in it, and
-    what couldn't be read. Not a YAML parser: it reads the block forms Compose
-    documents (a list of HOST=IP or HOST:IP, or a map), written out in the
-    file. An anchor, a merge, or the flow style is reported, not guessed."""
-    services: list[str] = []
-    blocks: list[Block] = []
-    problems: list[str] = []
-    lines = text.splitlines()
-    in_services, service_depth, service = False, None, None
-    i = 0
-    while i < len(lines):
-        line = _uncomment(lines[i])
-        i += 1
-        if not line.strip():
-            continue
-        depth = _depth(line)
-        if depth == 0:
-            in_services = bool(re.match(r"""^["']?services["']?\s*:\s*$""", line))
-            service_depth = service = None
-            continue
-        if in_services:
-            if service_depth is None:
-                service_depth = depth
-            if depth == service_depth:
-                key = re.match(r"""^\s*["']?([^"':\s]+)["']?\s*:""", line)
-                service = key[1] if key else None
-                if service:
-                    services.append(service)
-                continue
-        m = re.match(r"""^(\s*)["']?extra_hosts["']?\s*:\s*(.*)$""", line)
-        if not m:
-            continue
-        indent, rest = len(m[1]), m[2].strip()
-        if rest:
-            problems.append(f"line {i}: extra_hosts written as {rest[:40]!r}, which "
-                            "this check can't read: write it as a block")
-            continue
-        block = Block(service if in_services else None)
-        while i < len(lines):
-            raw = _uncomment(lines[i])
-            if not raw.strip():
-                i += 1
-                continue
-            item = raw.strip()
-            # a list may sit at the key's own depth; a map's entries sit deeper
-            if _depth(raw) < indent or (_depth(raw) == indent and not item.startswith("- ")):
-                break
-            i += 1
-            if item.startswith("- "):
-                got = _entry(item[2:])
-            else:       # a map: HOST: IP. A hostname has no colon in it
-                key, sep, value = item.partition(":")
-                got = (_scalar(key), _scalar(value)) if sep else None
-            if got is None or not got[0] or not _ip(got[1]):
-                problems.append(f"line {i}: can't read {item[:60]!r}")
-                continue
-            block.entries.append((got[0].rstrip(".").lower(), _ip(got[1]) or ""))
-        blocks.append(block)
-    return services, blocks, problems
-
-
-MISSING, MISPLACED, UNREADABLE = "missing", "misplaced", "unreadable"
-
-
-@dataclass
-class ComposeRow:
-    service: str
-    name: str
-    file_ip: str | None
-    ipam: str | None
-    action: str
-    note: str = ""
-
-    @property
-    def failing(self) -> bool:
-        return self.action in (DRIFT, MISSING, CONFLICT, MISPLACED, UNREADABLE)
-
-
-def compare_compose(text: str, found: list[Pin], book: AddressBook) -> list[ComposeRow]:
-    """The file's entries against IPAM. Every entry IPAM has a record for must
-    match it, more than once if it repeats. Each patchbay service (a service
-    whose name starts with patchbay) must pin every source's hostname, and no
-    LibreNMS device's: there it would confirm IPAM by itself. A file whose
-    services this can't tell needs each source's name in some block."""
-    services, blocks, problems = compose_blocks(text)
-    rows = [ComposeRow("-", "-", None, None, UNREADABLE, p) for p in problems]
-    expected = {p.name: p for p in found}
-    patchbay = [s for s in dict.fromkeys(services) if s.lower().startswith("patchbay")]
-    for b in blocks:
-        where = b.service or "-"
-        for name, ip in b.entries:
-            p = expected.get(name)
-            if p is None:
-                cand, note = choose(book.lookup(name), {ip})
-                p = Pin(name, cand, note or ("" if cand else "no IPAM record"))
-            if b.service in patchbay and name in expected and not p.source:
-                rows.append(ComposeRow(where, name, ip, p.ip, MISPLACED,
-                                       "a LibreNMS device in a patchbay service: its "
-                                       "lookup there would confirm IPAM by itself"))
-            elif p.ip is None:
-                ambiguous = p.note.startswith("IPAM has")
-                rows.append(ComposeRow(where, name, ip, None,
-                                       CONFLICT if ambiguous else NO_IPAM,
-                                       p.note if ambiguous else ""))
-            else:
-                rows.append(ComposeRow(where, name, ip, p.ip,
-                                       OK if ip == p.ip else DRIFT, p.note))
-    sources_ = [p for p in found if p.source]
-    groups = ({s: {n for b in blocks if b.service == s for n, _ in b.entries}
-               for s in patchbay} if patchbay
-              else {"-": {n for b in blocks for n, _ in b.entries}})
-    for where, names in groups.items():
-        for p in sources_:
-            if p.name not in names:
-                rows.append(ComposeRow(where, p.name, None, p.ip, MISSING, "; ".join(
-                    filter(None, ("a source of patchbay's, not pinned here", p.note)))))
-    if not blocks and not problems and not sources_:
-        rows.append(ComposeRow("-", "-", None, None, MISSING,
-                               "the file has no extra_hosts block"))
-    return rows
-
-
-def compose_table(rows: list[ComposeRow]) -> str:
-    head = ("SERVICE", "COMPOSE NAME", "FILE", "IPAM", "ACTION", "NOTE")
-    cells = [head] + [(r.service, r.name, r.file_ip or "-", r.ipam or "-", r.action, r.note)
-                      for r in rows]
-    widths = [max(len(c[i]) for c in cells) for i in range(len(head))]
-    return "\n".join("  ".join(c.ljust(w) for c, w in zip(line, widths)).rstrip()
-                     for line in cells)
+def poll_step(conn: sqlite3.Connection, settings: Any,
+              resolve_names: Callable[[Iterable[str]], Mapping[str, frozenset[str]]]
+              | None = None) -> Step:
+    """Pin LibreNMS's devices to IPAM, from what this poll collected: the
+    device list from LibreNMS's collection, and IPAM's address book from
+    phpIPAM's. The caller runs it only while the setting is on, after both
+    collections landed, with no transaction open: it waits on DNS and
+    LibreNMS. Raises nothing for a refused or failed write; each one is in
+    the state."""
+    devices = stored_devices(conn)
+    book = dns_fallback.ipam_book(conn)
+    dns = (resolve_names or resolve)(str(d.get("hostname") or "") for d in devices)
+    rows = plan(devices, book, dns)
+    results = apply(rows, settings)
+    failed = {id(r.row): r.why for r in results if not r.ok}
+    stuck = [stuck_entry(r) for r in rows if r.stuck]
+    stuck += [stuck_entry(r, failed[id(r)]) for r in rows if id(r) in failed]
+    stuck.sort(key=lambda e: _name(e["hostname"]))
+    wrote = sum(r.ok for r in results)
+    lines = [f"[ok]   pin: {len(rows)} LibreNMS devices, {wrote} pinned now, "
+             f"{len(stuck)} left as they are (see Drift)"]
+    refusals = sorted({r.why for r in results if not r.ok})
+    lines += [f"[warn] pin: {why}" for why in refusals]
+    return Step(lines, {"at": db.now(), "devices": len(rows), "stuck": stuck})

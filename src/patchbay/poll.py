@@ -8,13 +8,14 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import json
 import sqlite3
 import sys
 import time
 from dataclasses import dataclass, field
 from typing import Callable, Mapping
 
-from . import alerting, db, settings_store
+from . import alerting, db, dns_fallback, settings_store
 from .collectors import poll_mode
 from .config import Settings, environment, load_settings
 from .sources import hide
@@ -133,8 +134,36 @@ def run_cycle(conn: sqlite3.Connection, settings, collectors: Mapping[str, objec
             conn.execute(f"PRAGMA busy_timeout = {int(prior)}")
 
 
+# the collections the pin step reads (#307): LibreNMS's device list and
+# IPAM's address book, both from this cycle
+PIN_NEEDS = ("librenms", "phpipam")
+
+
+def _pin(conn: sqlite3.Connection, settings, report: Report) -> dict | None:
+    """The pin step (#307): set LibreNMS's overwrite_ip from IPAM, from what
+    this cycle collected. Runs only while "Keep LibreNMS devices pinned to
+    IPAM addresses" is on, between the closing normalize's commit and the
+    poll record, so no transaction is open while it waits on DNS and on
+    LibreNMS. Returns the state to save, or None to keep the last one. A
+    refused or failed write never fails the poll."""
+    from . import pin_ips
+
+    try:
+        step = pin_ips.poll_step(conn, settings)
+    except (pin_ips.Unavailable, sqlite3.Error) as e:
+        report.say(f"[warn] pin: {hide(str(e), settings, 'librenms')}", err=True)
+        return None
+    except Exception as e:      # a bug in the pin step must not fail the poll
+        report.say(f"[warn] pin: {type(e).__name__}", err=True)
+        return None
+    for line in step.lines:
+        report.say(line, err=line.startswith("[warn]"))
+    return step.state
+
+
 def _run(conn, settings, collectors, report, configured, full, normalize) -> Cycle:
     ok = True
+    landed: set[str] = set()
     # every row this poll refreshes has a last_seen at or after this, so a
     # reader can tell what the poll didn't see again
     poll_started = db.now()
@@ -200,6 +229,7 @@ def _run(conn, settings, collectors, report, configured, full, normalize) -> Cyc
                 continue
             report.say(f"[warn] normalize after {name}: {e}", err=True)
         if _commit(conn, report, name):   # each source lands atomically
+            landed.add(name)
             report.say(f"[ok]   {name}: {hide(str(summary), settings, name)}")
         else:
             # no failed-run record: its commit would wait out the same lock
@@ -216,9 +246,28 @@ def _run(conn, settings, collectors, report, configured, full, normalize) -> Cyc
         report.say(f"[fail] normalize: {e}", err=True)
         ok = False
 
+    pinned = None
+    if settings.librenms_pin_ips:
+        absent = [n for n in PIN_NEEDS if n not in configured]
+        if absent:
+            report.say("[warn] pin: keeping LibreNMS devices pinned to IPAM addresses needs "
+                       "LibreNMS and phpIPAM as data sources", err=True)
+        elif set(PIN_NEEDS) <= landed:
+            pinned = _pin(conn, settings, report)
+        elif set(PIN_NEEDS) & set(collectors):
+            missing = [n for n in PIN_NEEDS if n not in landed]
+            report.say(f"[warn] pin: skipped, because this poll has no new data from "
+                       f"{' or '.join(missing)}", err=True)
+
     notes: list[alerting.Notification] = []
     try:
         db.save_configured_sources(conn, configured)
+        if pinned is not None:
+            db.set_state(conn, db.PIN_STATE_KEY, json.dumps(pinned))
+        elif not settings.librenms_pin_ips:
+            conn.execute("DELETE FROM app_state WHERE key = ?", (db.PIN_STATE_KEY,))
+        for line in dns_fallback.save(conn):
+            report.say(line, err=True)
         # the alert lifecycle (ADR-0003): the poll is when patchbay notices,
         # so the poll is what raises, clears, and timestamps
         try:
