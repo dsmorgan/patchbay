@@ -1097,7 +1097,8 @@ class Unseen(BaseModel):
 class Unpinned(BaseModel):
     hostname: str = Field(description="The LibreNMS device")
     problem: str = Field(description="differs from DNS, no DNS answer, write "
-                         "refused, write failed, or DNS and IPAM disagree")
+                         "failed, or DNS and IPAM disagree. A write LibreNMS "
+                         "refused is in pin_refusal instead, once")
     reason: str | None = Field(description="Why, in words")
     dns: list[str] = Field(description="The addresses DNS gave for its name")
     ipam: list[str] | None = Field(description="The addresses IPAM records for "
@@ -1105,6 +1106,16 @@ class Unpinned(BaseModel):
     override: str | None = Field(description="Its IP override in LibreNMS, if any")
     owner: str | None = Field(description="Who set the override: patchbay or "
                               "operator; null when it has none")
+
+
+class PinRefusal(BaseModel):
+    status: int | None = Field(description="LibreNMS's HTTP status: 401 or 403")
+    since: float = Field(description="When LibreNMS last refused a write (Unix time)")
+    next_try: float = Field(description="When a poll next tries a write (Unix time); "
+                            "a Sync on Ops or pin-ips --apply tries at once")
+    waiting: list[str] = Field(description="The LibreNMS devices waiting for a pin")
+    reason: str
+    fix: str = Field(description="What to do about it")
 
 
 class DriftCounts(BaseModel):
@@ -1146,6 +1157,9 @@ class Drift(BaseModel):
     unpinned: list[Unpinned] = Field(
         description="LibreNMS pins to fix after the last poll, one entry for "
                     "each problem: Ops lists every device")
+    pin_refusal: PinRefusal | None = Field(
+        description="LibreNMS refuses patchbay's writes, as one entry for every "
+                    "device waiting for a pin; null when it doesn't, or none waits")
     truncated: bool = Field(description=f"A list stopped at {find_mod.FIND_LIMIT} entries")
 
 
@@ -1189,11 +1203,20 @@ def drift() -> Drift:
                            ipam=None if u.get("ipam") is None else _texts(u["ipam"]),
                            override=_text(u.get("override")), owner=_text(u.get("owner")))
                   for u in _cap(report["unpinned"], find_mod.FIND_LIMIT, flags)],
+        pin_refusal=_pin_refusal(report.get("pin_refusal")),
         truncated=flags["truncated"])
 
 
 def _text(value: Any) -> str | None:
     return value if isinstance(value, str) and value else None
+
+
+def _pin_refusal(r: dict | None) -> PinRefusal | None:
+    if r is None:
+        return None
+    return PinRefusal(status=r["status"], since=r["at"], next_try=r["retry_at"],
+                      waiting=r["waiting"][:find_mod.FIND_LIMIT], reason=r["reason"],
+                      fix=r["fix"])
 
 
 def _texts(value: Any) -> list[str]:

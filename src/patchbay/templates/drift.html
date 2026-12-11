@@ -97,10 +97,23 @@
 LibreNMS device to the address DNS gives for its name (<a href="/settings#polling">Pin
 LibreNMS devices to their DNS addresses</a>). These need a look: a pin that differs from
 DNS and that nothing changes by itself, a name DNS doesn't answer for, a write that
-LibreNMS refused, or DNS and IPAM giving different addresses. <a href="/ops#pins">Ops</a>
+failed, DNS and IPAM giving different addresses, or LibreNMS refusing patchbay's writes. <a href="/ops#pins">Ops</a>
 lists every device, with Sync and Don't pin.
 {% if pin_checked_at is none %}The next poll checks them.{% else %}Checked
 {{ pin_age }} ago.{% endif %}</p>
+{% if pin_refusal %}
+<div id="pinrefused" style="border: 1px solid var(--warn); border-radius: 8px;
+            padding: 0.6rem 1rem; margin: 0.4rem 0 0.8rem; max-width: 700px">
+  <div style="color: var(--warn); font-weight: 600; font-size: 0.85rem">
+    LibreNMS refuses patchbay's writes</div>
+  <div class="muted" style="font-size: 0.78rem; margin-top: 0.3rem">
+    {{ pin_refusal.reason }}, {{ pin_refusal.ago }} ago.
+    {{ pin_refusal.waiting | length }} {{ "device waits" if pin_refusal.waiting | length == 1 else "devices wait" }}
+    for a pin: {{ pin_refusal.waiting | join(", ") }}. {% if pin_refusal.retry %}The next poll
+    to try a write is in {{ pin_refusal.retry }}.{% else %}The next poll tries a write.{% endif %}</div>
+  <div style="font-size: 0.78rem; margin-top: 0.3rem">{{ pin_refusal.fix }}</div>
+</div>
+{% endif %}
 {% if unpinned %}
 <div class="scroll"><table>
   <tr><th>device</th><th>problem</th><th>DNS</th><th>IPAM</th><th>override</th></tr>
@@ -114,7 +127,7 @@ lists every device, with Sync and Don't pin.
   </tr>
   {% endfor %}
 </table></div>
-{% elif pin_checked_at is not none %}
+{% elif pin_checked_at is not none and not pin_refusal %}
 <p class="muted">None: each LibreNMS pin matches DNS, or is marked Don't pin.</p>
 {% endif %}
 {% endif %}

@@ -614,58 +614,73 @@ def drift_report(conn: sqlite3.Connection, settings) -> dict:
         else:
             unseen.append({**dict(ipam[ip]), "link": ipam_link(settings, ipam[ip])})
     have_ipam = bool(ipam)
-    pinning, unpinned, pin_checked_at = _unpinned(conn, settings)
+    pinning, unpinned, pin_checked_at, pin_refusal = _unpinned(conn, settings)
     return {
         "undocumented": undocumented, "external": external, "unseen": unseen,
         "n_dhcp_quiet": n_dhcp_quiet, "conflicts": conflicts,
         "in_sync": in_sync, "have_ipam": have_ipam,
         "pinning": pinning, "unpinned": unpinned, "pin_checked_at": pin_checked_at,
+        "pin_refusal": pin_refusal,
     }
 
 
-def _unpinned(conn: sqlite3.Connection, settings) -> tuple[bool, list[dict], float | None]:
+def _unpinned(conn: sqlite3.Connection, settings
+              ) -> tuple[bool, list[dict], float | None, dict | None]:
     """Whether the mode "Pin LibreNMS devices to their DNS addresses" isn't
     off and LibreNMS is set up (#307, #309), each LibreNMS pin to fix from
-    the last pin step, with why, and when that step ran. Ops lists every
+    the last pin step, with why, when that step ran, and LibreNMS refusing
+    patchbay's writes, as one entry (pins.refusal_entry). Ops lists every
     device; this is only what needs a fix. Nothing while it's off."""
     from . import pins
 
     if getattr(settings, "librenms_pin_ips", pins.OFF) not in pins.WRITING:
-        return False, [], None
+        return False, [], None, None
     state = db.pin_state(conn)
     if state is None:
         # a poll without LibreNMS deletes the state: a site without it
         # hears nothing about pins
         librenms = getattr(settings, "librenms_url", None) and getattr(
             settings, "librenms_token", None)
-        return (True, [], None) if librenms else (False, [], None)
+        return (True, [], None, None) if librenms else (False, [], None, None)
     at = state.get("at")
-    return True, pins.fix_list(state["devices"]), at if isinstance(at, (int, float)) else None
+    return (True, pins.fix_list(state["devices"]),
+            at if isinstance(at, (int, float)) else None,
+            pins.refusal_entry(pins.refusal(conn), state["devices"]))
 
 
 def _pin_item(report: dict) -> dict | None:
-    """librenms-pin: one item while LibreNMS pins need a fix; /drift lists
-    them with the reasons, and Ops lists every device."""
+    """librenms-pin: one item while LibreNMS pins need a fix or LibreNMS
+    refuses patchbay's writes; /drift lists them with the reasons, and Ops
+    lists every device."""
     stuck = report["unpinned"]
-    if not stuck:
+    refusal = report.get("pin_refusal")
+    if not stuck and refusal is None:
         return None
-    n = len(stuck)
+    parts = []
+    if refusal is not None:
+        n = len(refusal["waiting"])
+        parts.append("LibreNMS refuses the pin writes"
+                     + (f" (HTTP {refusal['status']})" if refusal.get("status") else "")
+                     + f": {n} device{'' if n == 1 else 's'} waiting")
     # the problems alone, never the reasons: a failed write's reason quotes
     # LibreNMS's answer, which only /drift and the MCP drift tool show, and
     # this text leaves patchbay for the alert receivers
-    if n == 1:
-        why = f"{stuck[0]['hostname']}: {stuck[0].get('problem')}"
-    else:
-        counts: dict[str, int] = {}
-        for e in stuck:
-            counts[str(e.get("problem"))] = counts.get(str(e.get("problem")), 0) + 1
-        why = ", ".join(f"{v} {k}" for k, v in sorted(counts.items()))
+    if stuck:
+        n = len(stuck)
+        if n == 1:
+            why = f"{stuck[0]['hostname']}: {stuck[0].get('problem')}"
+        else:
+            counts: dict[str, int] = {}
+            for e in stuck:
+                counts[str(e.get("problem"))] = counts.get(str(e.get("problem")), 0) + 1
+            why = ", ".join(f"{v} {k}" for k, v in sorted(counts.items()))
+        parts.append(f"{n} LibreNMS pin{'' if n == 1 else 's'} to fix ({why})")
     return {
         "rule": "librenms-pin",
         "key": "ipam:librenms-pin",
         "category": "ipam",
         "severity": "warn",
-        "text": f"{n} LibreNMS pin{'' if n == 1 else 's'} to fix ({why})",
+        "text": "; ".join(parts),
         "href": "/drift#unpinned",
     }
 

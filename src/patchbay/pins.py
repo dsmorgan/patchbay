@@ -43,8 +43,9 @@ BY_ADDRESS = "monitored by address"
 # a problem, not a status: a device can have it beside any status
 DNS_IPAM = "DNS and IPAM disagree"
 
-# the statuses Drift lists, for a device not marked Don't pin
-TO_FIX = (DIFFERS, NO_DNS, REFUSED, FAILED)
+# the statuses Drift lists one by one, for a device not marked Don't pin. A
+# refused write is one entry for LibreNMS's refusal instead (refusal_entry)
+TO_FIX = (DIFFERS, NO_DNS, FAILED)
 
 # who set a device's override
 PATCHBAY, OPERATOR = "patchbay", "operator"
@@ -150,10 +151,33 @@ def clear_refusal(conn: sqlite3.Connection) -> None:
 
 # --- what to fix --------------------------------------------------------------------
 
+REFUSAL_FIX = ("Give the LibreNMS API token's user the right to edit devices, then "
+               "press Sync all on Ops, or set Pin LibreNMS devices to their DNS addresses "
+               "to off on Settings.")
+
+
+def refusal_entry(ref: Mapping | None, devices: Iterable[Mapping[str, Any]]) -> dict | None:
+    """The one Drift entry for LibreNMS refusing patchbay's writes: while a
+    refusal stands and a device still waits for its pin. It goes when a
+    write succeeds, when nothing waits any more, or with the mode off."""
+    waiting = sorted(str(d.get("hostname")) for d in devices
+                     if d.get("status") == REFUSED and not d.get("dont_pin"))
+    if ref is None or not waiting:
+        return None
+    status = ref.get("status")
+    return {"status": status if isinstance(status, int) else None, "at": ref["at"],
+            "retry_at": ref["at"] + RETRY_S, "waiting": waiting,
+            "reason": "LibreNMS refused patchbay's write"
+                      + (f" (HTTP {status})" if isinstance(status, int) else "")
+                      + ": its API token may not edit devices",
+            "fix": REFUSAL_FIX}
+
+
 def to_fix(device: Mapping[str, Any]) -> list[dict]:
     """A device's problems for Drift, each with why: its pin differs from
-    DNS and nothing changes it by itself, DNS has no answer, LibreNMS refused
-    or failed the write, or DNS and IPAM give different addresses."""
+    DNS and nothing changes it by itself, DNS has no answer, LibreNMS failed
+    the write, or DNS and IPAM give different addresses. A write LibreNMS
+    refused isn't one: refusal_entry says it once for every device."""
     out = []
     status = device.get("status")
     if status in TO_FIX and not device.get("dont_pin"):
