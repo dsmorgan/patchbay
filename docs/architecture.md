@@ -212,8 +212,8 @@ client. [deployment.md](deployment.md#back-up-and-restore) covers scheduling and
   `patchbay pin-ips --apply` set one LibreNMS device setting, `overwrite_ip`,
   so a DNS outage doesn't stop monitoring ([#304](https://github.com/dsmorgan/patchbay/issues/304),
   [#307](https://github.com/dsmorgan/patchbay/issues/307)). Only the poll's
-  pin step, while the setting is on, and that command send it, never a page
-  or the MCP server. With the setting on, the LibreNMS token must be allowed
+  pin step, while the setting is on (from the poller or the **Ops** Poll
+  button), and that command send it, never another page or the MCP server. With the setting on, the LibreNMS token must be allowed
   to edit devices.
 - UI is LAN-only. Secrets stay on the host, never in the repo or snapshots. Source
   credentials and webhook URLs live in the database, encrypted with a key in a separate

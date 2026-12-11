@@ -339,8 +339,8 @@ SINGLES: dict[str, Single] = {
     "librenms_pin_ips": Single(
         "Keep LibreNMS devices pinned to IPAM addresses",
         "So a DNS outage doesn't mark every device down. Each poll sets a LibreNMS device's IP "
-        "override to the address phpIPAM records for its name, once DNS or LibreNMS's last "
-        "address confirms it, and updates it when IPAM changes. IPAM wins: it replaces an "
+        "override to the address phpIPAM records for its name, once DNS confirms it (or "
+        "LibreNMS's last address, while DNS has no answer), and updates it when IPAM changes. IPAM wins: it replaces an "
         "override set by hand once its own address is confirmed. A device that can't be pinned "
         "is left alone and listed on Drift. Uses the LibreNMS token on this page, which must be "
         "allowed to edit devices, and changes no network device. Turning this off leaves the "

@@ -130,7 +130,8 @@ map positions); the MCP tools and `/healthz` open the database read-only.
   pinning (`pin_ips.py`, #304, #307) sets one LibreNMS device setting,
   `overwrite_ip`, so LibreNMS monitors by address; no network device
   changes. Only the poll's pin step (`poll._pin`, called only while the
-  setting `librenms_pin_ips` is on) and `patchbay pin-ips` import
+  setting `librenms_pin_ips` is on, from the poller or the /ops Poll
+  button) and `patchbay pin-ips` import
   `pin_ips.py`, never a collector, the web UI, or the MCP server, and they
   send it with the LibreNMS token patchbay polls with.
   `tests/test_read_only.py` enforces the rule: each collector's requests,
@@ -143,8 +144,9 @@ map positions); the MCP tools and `/healthz` open the database read-only.
 - **DNS fallback** (`dns_fallback.py`, #307): `patchbay poll`, `web`, and
   `pin-ips` wrap `socket.getaddrinfo`. For a configured source's hostname
   with a dot, and only on `socket.gaierror`, it serves the address that name
-  last resolved to (saved in `app_state` after each poll), else IPAM's one
-  address for it. Clients keep the hostname for TLS and `Host`. Nothing is
+  last resolved to (saved in `app_state` after each poll), else, only for a
+  source reached over HTTPS with its certificate checked, IPAM's one address
+  under exactly that name. Clients keep the hostname for TLS and `Host`. Nothing is
   recorded or served for another name, and pin_ips's own lookups bypass it
   (`dns_fallback.lookup`), or IPAM would confirm itself.
 - **Collectors are plugins** (`src/patchbay/collectors/`, registered via `register()`;

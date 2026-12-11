@@ -139,7 +139,8 @@ def run_cycle(conn: sqlite3.Connection, settings, collectors: Mapping[str, objec
 PIN_NEEDS = ("librenms", "phpipam")
 
 
-def _pin(conn: sqlite3.Connection, settings, report: Report) -> dict | None:
+def _pin(conn: sqlite3.Connection, settings, report: Report,
+         since: float) -> dict | None:
     """The pin step (#307): set LibreNMS's overwrite_ip from IPAM, from what
     this cycle collected. Runs only while "Keep LibreNMS devices pinned to
     IPAM addresses" is on, between the closing normalize's commit and the
@@ -149,7 +150,7 @@ def _pin(conn: sqlite3.Connection, settings, report: Report) -> dict | None:
     from . import pin_ips
 
     try:
-        step = pin_ips.poll_step(conn, settings)
+        step = pin_ips.poll_step(conn, settings, since)
     except (pin_ips.Unavailable, sqlite3.Error) as e:
         report.say(f"[warn] pin: {hide(str(e), settings, 'librenms')}", err=True)
         return None
@@ -253,7 +254,7 @@ def _run(conn, settings, collectors, report, configured, full, normalize) -> Cyc
             report.say("[warn] pin: keeping LibreNMS devices pinned to IPAM addresses needs "
                        "LibreNMS and phpIPAM as data sources", err=True)
         elif set(PIN_NEEDS) <= landed:
-            pinned = _pin(conn, settings, report)
+            pinned = _pin(conn, settings, report, poll_started)
         elif set(PIN_NEEDS) & set(collectors):
             missing = [n for n in PIN_NEEDS if n not in landed]
             report.say(f"[warn] pin: skipped, because this poll has no new data from "
@@ -266,7 +267,7 @@ def _run(conn, settings, collectors, report, configured, full, normalize) -> Cyc
             db.set_state(conn, db.PIN_STATE_KEY, json.dumps(pinned))
         elif not settings.librenms_pin_ips:
             conn.execute("DELETE FROM app_state WHERE key = ?", (db.PIN_STATE_KEY,))
-        for line in dns_fallback.save(conn):
+        for line in dns_fallback.save(conn, settings):
             report.say(line, err=True)
         # the alert lifecycle (ADR-0003): the poll is when patchbay notices,
         # so the poll is what raises, clears, and timestamps

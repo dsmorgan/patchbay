@@ -247,9 +247,10 @@ truth, add `parse_ios()` to the oxidized collector and dispatch on `model == "io
   write operations are out of scope for good (#24). Two features ask
   LibreNMS itself to act, and no device changes: the `/ops` rediscovery, and
   pinning LibreNMS devices to IPAM addresses, which sets LibreNMS's
-  `overwrite_ip` device setting from IPAM (#304, #307). Only the poll, while
-  the setting **Keep LibreNMS devices pinned to IPAM addresses** is on, and
-  `patchbay pin-ips --apply` send it; no page or MCP tool can.
+  `overwrite_ip` device setting from IPAM (#304, #307). Only a poll (the
+  poller's, or the **Ops** Poll button's), while the setting **Keep LibreNMS
+  devices pinned to IPAM addresses** is on, and `patchbay pin-ips --apply`
+  send it; no other page or MCP tool can.
 - **Oxidized config text is never persisted.** The oxidized collector parses configs in
   memory and stores only the derived VLAN facts. Firewall config history is the
   exception: the opnsense collector stores each `config.xml` revision in

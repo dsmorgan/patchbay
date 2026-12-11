@@ -473,6 +473,9 @@ def load_settings(*, read_db: bool = True) -> Settings:
         mcp_token=(env("PATCHBAY_MCP_TOKEN") or "").strip() or None,
         mcp_config_diffs=mcp_config_diffs,
     )
-    # the sources' hostnames, as they are now, for the DNS fallback (#307)
-    dns_fallback.track(settings)
+    # the sources' hostnames, as they are now, for the DNS fallback (#307).
+    # Only from a complete read: the auth gate's read_db=False, or a locked
+    # database, has no sources, and would stop the fallback mid-poll
+    if read_db and readable:
+        dns_fallback.track(settings)
     return settings

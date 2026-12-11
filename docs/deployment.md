@@ -449,6 +449,8 @@ To keep monitoring through it, turn on **Keep LibreNMS devices pinned to
 IPAM addresses** on **Settings**, under **Polling**. It needs LibreNMS and
 phpIPAM as data sources, and it takes effect with the next poll. Nothing
 else to set up: no second token, no command to run, and no compose edits.
+To see what the first poll will write, run the plan first, as in
+[Pin once from the command line](#pin-once-from-the-command-line).
 
 ### What the setting does
 
@@ -460,18 +462,18 @@ DNS answers now:
 | Action | Meaning |
 |---|---|
 | `ok` | The override matches IPAM, or LibreNMS monitors the device by address. |
-| `set` | No override yet. IPAM's address is confirmed by DNS or by LibreNMS's last address. |
-| `drift` | The override doesn't match IPAM, and DNS or LibreNMS's last address confirms IPAM's address. |
-| `conflict` | The sources disagree, or IPAM has several addresses for the name and nothing picks one. |
+| `set` | No override yet. DNS confirms IPAM's address, or, when DNS has no answer, LibreNMS's last address does. |
+| `drift` | The override doesn't match IPAM, and IPAM's address is confirmed the same way. |
+| `conflict` | DNS gives another address (even if LibreNMS agrees with IPAM: its last address can be an old override), LibreNMS gives another address while DNS has no answer, or IPAM has several addresses for the name and nothing picks one. |
 | `unconfirmed` | Only IPAM has an address: DNS has no answer and LibreNMS has none. |
 | `no IPAM record` | IPAM has no address for the name. |
 
 For each `set` and `drift` device, patchbay sets `overwrite_ip` to IPAM's
 address through the LibreNMS API. It writes only when the value differs, so
 a device stays as it is from one poll to the next until IPAM changes. IPAM
-wins: an override that someone set by hand is replaced once DNS or LibreNMS's
-last address confirms IPAM's address. To keep a hand-set override, fix the
-device's record in IPAM.
+wins: an override that someone set by hand is replaced once IPAM's address
+is confirmed. To keep a hand-set override, fix the device's record in IPAM.
+The Poll button on **Ops** runs the same step as the poller.
 
 IPAM matches a full name, such as `sw1.example.net`, to the same name or to a
 bare `sw1`, and a short name to every full name that starts with it. A full
@@ -482,8 +484,8 @@ still confirms where it can.
 
 patchbay writes with the LibreNMS API token it already polls with, so that
 token's user must be allowed to edit devices, such as the **Admin** role in a
-default LibreNMS install. If LibreNMS refuses the write, patchbay stops
-sending it for that poll, and **Drift** says so.
+default LibreNMS install. If LibreNMS refuses the write, or doesn't answer,
+patchbay sends no more writes in that poll, and **Drift** says so.
 
 ### What it never does
 
@@ -491,8 +493,9 @@ sending it for that poll, and **Drift** says so.
   the way the **/ops** rediscovery request asks LibreNMS to act.
 - It never writes a `conflict`, `unconfirmed`, or `no IPAM record` device,
   and never guesses between addresses.
-- It never pins from old data: a poll without new data from both LibreNMS
-  and phpIPAM, such as a poll of one source, skips it.
+- It never pins from old data: a poll without a new device list from
+  LibreNMS and a new address book from phpIPAM, such as a poll of one
+  source, or one where phpIPAM answered with no subnets, skips it.
 - It never removes an override. Turning the setting off leaves every
   override in place. To remove one, clear the device's IP override in
   LibreNMS.
@@ -501,7 +504,7 @@ sending it for that poll, and **Drift** says so.
 
 While the setting is on, **Drift** lists each LibreNMS device that the last
 poll couldn't pin, with why: a conflict, nothing confirms IPAM's address, no
-IPAM record, or LibreNMS refused the write. A device with no IPAM record that
+IPAM record, or a write that LibreNMS refused or that failed. A device with no IPAM record that
 already has an override, which someone set by hand, isn't listed: it's
 pinned. The same poll raises one `librenms-pin` item on **Alerts**, and the
 MCP `drift` tool returns the list as `unpinned`. Fix the record in IPAM or
@@ -511,11 +514,16 @@ DNS, and the next poll pins the device.
 
 patchbay remembers the address that each source's hostname resolves to.
 When DNS doesn't answer for that hostname, patchbay connects to the address
-it last resolved, or, if it never resolved the name, to the one address IPAM
-records for it. It keeps the hostname for TLS, so the certificate is still
+it last resolved. It keeps the hostname for TLS, so the certificate is still
 checked against the name, and for the `Host` header. patchbay keeps these
 addresses in its database, so a restart during an outage still has them.
 
+- If patchbay never resolved the name, it uses the one address IPAM records
+  under exactly that name, never a short name's or another domain's, and
+  only for a source it reaches over HTTPS with the certificate checked.
+  Over plain HTTP, or with the check off, whoever can edit IPAM could send
+  the source's credentials to a host of their own, so such a source falls
+  back only to an address patchbay resolved itself.
 - When DNS answers, patchbay always uses that answer.
 - A source given by address, and a source given by a name without a dot,
   such as a Compose service name (`http://librenms:8000`), work as before:
@@ -547,9 +555,12 @@ docker compose exec patchbay-poller patchbay pin-ips --device sw1      # one dev
 docker compose exec patchbay-poller patchbay pin-ips --apply           # write the plan
 ```
 
-If you set up 0.33.0's `pin-ips`, you can remove what it needed: the
-`PATCHBAY_LIBRENMS_WRITE_TOKEN` variable, the `extra_hosts:` blocks for the
-patchbay services, and the cron job with its push monitor.
+If you set up 0.33.0's `pin-ips`, remove what it needed before you turn the
+setting on: the `extra_hosts:` blocks under the patchbay services, the
+`PATCHBAY_LIBRENMS_WRITE_TOKEN` variable, and the cron job with its push
+monitor. The `extra_hosts:` blocks must go: there they answer patchbay's DNS
+lookups with IPAM's own addresses, so for a source that is also a LibreNMS
+device, such as the firewall, IPAM would confirm itself.
 
 ## Container user and upgrading
 

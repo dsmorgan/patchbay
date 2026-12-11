@@ -96,8 +96,9 @@
 <p class="muted" style="max-width: 70ch; margin-top: 0.2rem">With
 <a href="/settings#polling">Keep LibreNMS devices pinned to IPAM addresses</a> on,
 each poll sets a LibreNMS device's IP override to the address IPAM records for it,
-once DNS or LibreNMS's last address confirms it. These devices are left as they are.
-{% if pin_checked_at is none %}The next poll checks them.{% endif %}</p>
+once DNS confirms it, or LibreNMS's last address while DNS has no answer. These devices are left as they are.
+{% if pin_checked_at is none %}The next poll checks them.{% else %}Checked
+{{ pin_age }} ago.{% endif %}</p>
 {% if unpinned %}
 <div class="scroll"><table>
   <tr><th>device</th><th>why</th><th>IPAM</th><th>LibreNMS</th><th>override</th></tr>
