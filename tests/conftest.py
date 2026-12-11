@@ -75,6 +75,16 @@ def _forget_oxidized_caches():
     config_view.forget_shown_texts()
 
 
+@pytest.fixture(autouse=True)
+def _no_dns_fallback():
+    """`patchbay poll`, `web`, and `pin-ips` wrap socket.getaddrinfo for the
+    process (dns_fallback, #307): no test may leave it wrapped for the next."""
+    from patchbay import dns_fallback
+    dns_fallback.uninstall()
+    yield
+    dns_fallback.uninstall()
+
+
 @pytest.fixture()
 def clean_env(tmp_path, monkeypatch):
     """A hermetic environment: no site .env, throwaway DB, and every

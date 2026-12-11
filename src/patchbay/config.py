@@ -19,7 +19,7 @@ from typing import Any, Mapping
 
 from dotenv.main import DotEnv
 
-from . import settings_store, sources
+from . import dns_fallback, settings_store, sources
 from .retention import DEFAULT_SPEC, KeepSpec, parse_keep_spec
 from .settings_store import DeclarationReadError
 from .vault import KeyProblem, Vault
@@ -225,6 +225,9 @@ class Settings:
     # Discard rates from LibreNMS's per-port statistics (#83): one extra API
     # call per port on a stated cable to infrastructure, so off by default.
     librenms_discards: bool = False
+    # Keep LibreNMS devices pinned to IPAM addresses (#307): the poll sets
+    # LibreNMS's overwrite_ip from IPAM where DNS or LibreNMS confirms it
+    librenms_pin_ips: bool = False
     # Hostnames the UI answers to (PATCHBAY_ALLOWED_HOSTS, each optionally
     # with :port). None = unset: any Host, the pre-#94 behavior. An empty
     # tuple = set, but no entry was usable: loopback only, never open.
@@ -317,6 +320,7 @@ def _declared(doc: dict[str, Any]) -> dict[str, Any]:
                                         ALERT_SNAPSHOT_COOLDOWN_DEFAULT),
         alert_snapshot_keep=doc.get("alert_snapshot_keep", ALERT_SNAPSHOT_KEEP_DEFAULT),
         librenms_discards=doc.get("librenms_discards", False),
+        librenms_pin_ips=doc.get("librenms_pin_ips", False),
         poll_interval=float(doc.get("poll_interval", POLL_INTERVAL_DEFAULT)),
     )
 
@@ -434,7 +438,7 @@ def load_settings(*, read_db: bool = True) -> Settings:
         warnings.append("PATCHBAY_ALLOWED_HOSTS: no usable entry — only "
                         "localhost and loopback addresses are allowed")
 
-    return Settings(
+    settings = Settings(
         **declared,
         db_path=env("PATCHBAY_DB", "patchbay.db"),
         tls_verify=tls_verify,
@@ -469,3 +473,6 @@ def load_settings(*, read_db: bool = True) -> Settings:
         mcp_token=(env("PATCHBAY_MCP_TOKEN") or "").strip() or None,
         mcp_config_diffs=mcp_config_diffs,
     )
+    # the sources' hostnames, as they are now, for the DNS fallback (#307)
+    dns_fallback.track(settings)
+    return settings

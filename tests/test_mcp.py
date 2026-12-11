@@ -1389,7 +1389,7 @@ def test_drift_matches_the_drift_page(mcp_client):
     out = _call(mcp_client, "drift")
     assert out["have_ipam"] and not out["truncated"]
     assert out["counts"] == {k: len(out[k]) for k in (
-        "conflicts", "undocumented", "external", "unseen")}
+        "conflicts", "undocumented", "external", "unseen", "unpinned")}
     assert out["conflicts"] and out["undocumented"] and out["unseen"]
     page = html.unescape(mcp_client.get("/drift").text)
     assert f'<div class="n">{out["in_sync"]}</div><div class="l">in sync' in page

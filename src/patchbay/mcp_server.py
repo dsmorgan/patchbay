@@ -18,7 +18,7 @@ import sqlite3
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 import httpx
 from mcp.server.mcpserver import MCPServer
@@ -1094,11 +1094,22 @@ class Unseen(BaseModel):
     description: str | None
 
 
+class Unpinned(BaseModel):
+    hostname: str = Field(description="The LibreNMS device")
+    action: str = Field(description="conflict, unconfirmed, no IPAM record, "
+                        "or write refused")
+    reason: str | None = Field(description="Why patchbay left it as it is")
+    ipam: str | None = Field(description="The address IPAM records for it, if one")
+    librenms_ip: str | None = Field(description="The address LibreNMS last used")
+    override: str | None = Field(description="Its IP override in LibreNMS, if any")
+
+
 class DriftCounts(BaseModel):
     conflicts: int
     undocumented: int
     external: int
     unseen: int
+    unpinned: int
 
 
 class Drift(BaseModel):
@@ -1124,6 +1135,11 @@ class Drift(BaseModel):
                     "address: gear that is gone, or powered off")
     dhcp_quiet: int = Field(description="Quiet DHCP-pool records, left out "
                             "because pool churn isn't drift")
+    pinning: bool = Field(description="Whether Keep LibreNMS devices pinned to "
+                          "IPAM addresses is on; unpinned is empty while it's off")
+    unpinned: list[Unpinned] = Field(
+        description="LibreNMS devices the last poll couldn't pin to their IPAM "
+                    "address, each with why: patchbay left them as they are")
     truncated: bool = Field(description=f"A list stopped at {find_mod.FIND_LIMIT} entries")
 
 
@@ -1132,8 +1148,10 @@ def drift() -> Drift:
     addresses live on the network but missing from IPAM, fixed addresses
     IPAM documents that nothing observes, and addresses whose hostname or
     MAC differs between the two. IPAM is identity, never liveness: an
-    unseen address may be powered off, not gone. Call `find` with an
-    address for everything else patchbay knows about it."""
+    unseen address may be powered off, not gone. While Keep LibreNMS devices
+    pinned to IPAM addresses is on, also the LibreNMS devices the last poll
+    couldn't pin to IPAM's address, and why. Call `find` with an address for
+    everything else patchbay knows about it."""
     settings = load_settings()
     with _read_only(settings) as conn:
         report = attention.drift_report(conn, settings)
@@ -1148,7 +1166,7 @@ def drift() -> Drift:
     return Drift(
         have_ipam=report["have_ipam"], in_sync=report["in_sync"],
         counts=DriftCounts(**{k: len(report[k]) for k in (
-            "conflicts", "undocumented", "external", "unseen")}),
+            "conflicts", "undocumented", "external", "unseen", "unpinned")}),
         conflicts=[Conflict(ip=c["ip"], field=c["kind"], ipam=c["ipam"], live=c["live"])
                    for c in _cap(report["conflicts"], find_mod.FIND_LIMIT, flags)],
         undocumented=[seen(e) for e in _cap(report["undocumented"],
@@ -1158,7 +1176,17 @@ def drift() -> Drift:
                        mac=a["mac"], subnet=a["subnet_cidr"],
                        description=a["description"])
                 for a in _cap(report["unseen"], find_mod.FIND_LIMIT, flags)],
-        dhcp_quiet=report["n_dhcp_quiet"], truncated=flags["truncated"])
+        dhcp_quiet=report["n_dhcp_quiet"], pinning=report["pinning"],
+        unpinned=[Unpinned(hostname=u["hostname"], action=str(u.get("action") or ""),
+                           reason=_text(u.get("reason")), ipam=_text(u.get("ipam")),
+                           librenms_ip=_text(u.get("librenms_ip")),
+                           override=_text(u.get("override")))
+                  for u in _cap(report["unpinned"], find_mod.FIND_LIMIT, flags)],
+        truncated=flags["truncated"])
+
+
+def _text(value: Any) -> str | None:
+    return value if isinstance(value, str) and value else None
 
 
 # --- routed -----------------------------------------------------------------

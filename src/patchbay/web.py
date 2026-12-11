@@ -29,7 +29,7 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from fastapi.templating import Jinja2Templates
 
 from . import alert_view, alerting, db, expected_tunnels, known_cables, silences, transports
-from . import config_view, device_view, limits, routed, settings_store, settings_view, shortcuts
+from . import config_view, device_view, dns_fallback, limits, routed, settings_store, settings_view, shortcuts
 from . import source_check, source_view, sources, spare_ports
 from .attention import (CATEGORIES, DEVICE_STALE_S, EVENT_WINDOW_S, PORT_DOWN_STATES, STALE_MIN,
                         device_totals, drift_report,
@@ -2097,11 +2097,17 @@ def ops(request: Request):
     last_poll = None
     header: dict = {"ages": {}}
     poll_cost: list = []
+    reached: list = []
     conn = None
     try:
         conn = _conn()
         db.init(conn)
         last_poll = _json_state(conn, "last_poll")
+        # the sources the last poll reached by a remembered address (#307)
+        reached = [{**r, "ago": human_age(max(0, round((db.now() - r["at"]) / 60)))
+                    if isinstance(r["at"], (int, float)) else None,
+                    "title": sources.SOURCES[r["source"]].title}
+                   for r in dns_fallback.reached(dns_fallback.load(conn), settings)]
         if last_poll:
             try:
                 last_poll["ago"] = round((db.now() - last_poll["ts"]) / 60)
@@ -2114,7 +2120,7 @@ def ops(request: Request):
     except sqlite3.Error:
         # corrupt or locked past the timeout: still render
         readable = False
-        last_poll, header, poll_cost = None, {"ages": {}}, []
+        last_poll, header, poll_cost, reached = None, {"ages": {}}, [], []
     finally:
         if conn is not None:
             conn.close()
@@ -2127,6 +2133,7 @@ def ops(request: Request):
         "unreadable": not readable,
         "last_poll": last_poll,
         "poll_cost": poll_cost,
+        "reached": reached,
         # open UI + any Host accepted: a web page the operator visits can
         # rebind its own name to this address and drive the UI
         "host_exposed": settings.auth_mode == "none" and settings.allowed_hosts is None,

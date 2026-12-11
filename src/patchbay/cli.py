@@ -15,7 +15,7 @@ import time
 from contextlib import contextmanager
 from typing import Iterator
 
-from . import __version__, db, device_view, poll, settings_store
+from . import __version__, db, device_view, dns_fallback, poll, settings_store
 from .collectors import all_collectors, available
 from . import sources
 from .config import (POLL_INTERVAL_DEFAULT, environment, load_settings,
@@ -96,6 +96,7 @@ def _poll_lease(conn: sqlite3.Connection, path: str, owner: str) -> Iterator[str
 
 
 def cmd_poll(args: argparse.Namespace) -> int:
+    dns_fallback.install()      # reach the sources while DNS is down (#307)
     settings = load_settings()
     collectors = available(settings)
     if args.source and settings.declarations_readable:
@@ -408,6 +409,7 @@ def cmd_web(args: argparse.Namespace) -> int:
         print("[warn] PATCHBAY_EXPECT is no longer supported and is ignored: "
               "silences replaced it in 0.24.0", file=sys.stderr)
     _start_settings()
+    dns_fallback.install()      # the /graph proxy, /configs, and the Poll button (#307)
 
     if settings.tls_mode == "off":
         uvicorn.run("patchbay.web:app", host=args.host, port=args.port)
@@ -700,31 +702,12 @@ def cmd_show(args: argparse.Namespace) -> int:
 
 
 def cmd_pin_ips(args: argparse.Namespace) -> int:
-    """Plan, check, or apply LibreNMS IP overrides from IPAM (#304)."""
+    """Plan or apply LibreNMS IP overrides from IPAM, once (#304, #307): the
+    same plan and write as the poll's pin step, from LibreNMS and phpIPAM
+    read live."""
     from . import pin_ips
 
-    # before load_settings, which copies the env file into os.environ: the
-    # write token counts only in the command's own environment
-    token = pin_ips.write_token()
-    if pin_ips.WRITE_TOKEN_VAR in environment().maps[1]:
-        print(f"[warn] {pin_ips.WRITE_TOKEN_VAR} in the env file is ignored: remove it "
-              "from there, and pass it to this command alone", file=sys.stderr)
-    if args.apply and not token:
-        print(f"--apply needs {pin_ips.WRITE_TOKEN_VAR}, a LibreNMS token that may change "
-              "devices, in this command's environment. patchbay never uses the token it "
-              "polls with to change anything. Nothing written.", file=sys.stderr)
-        return 2
-    compose = None
-    if args.compose:
-        try:
-            if args.compose == "-":
-                compose = sys.stdin.read()
-            else:
-                with open(args.compose, encoding="utf-8") as f:
-                    compose = f.read()
-        except (OSError, UnicodeError) as e:
-            print(f"can't read {args.compose}: {e}", file=sys.stderr)
-            return 2
+    dns_fallback.install()      # it reads LibreNMS and phpIPAM, also during an outage
     settings = load_settings()
     try:
         devices = pin_ips.librenms_devices(settings)
@@ -738,39 +721,23 @@ def cmd_pin_ips(args: argparse.Namespace) -> int:
         if problems:
             print("\n".join(problems) + ". Nothing checked.", file=sys.stderr)
             return 2
-    # the extra_hosts block and the compose check cover every device
-    whole = args.extra_hosts or compose is not None
-    names = [str(d.get("hostname") or "") for d in (devices if whole else chosen)]
-    if whole:
-        names += pin_ips.source_hosts(settings)
-    dns = pin_ips.resolve(names)
-
-    if args.extra_hosts:
-        print(pin_ips.extra_hosts(pin_ips.pins(settings, devices, book, dns)))
-        return 0
+    dns = pin_ips.resolve(str(d.get("hostname") or "") for d in chosen)
     rows = pin_ips.plan(chosen, book, dns)
     print(pin_ips.table(rows))
     print(pin_ips.summary(rows), file=sys.stderr)
-    failing = any(r.failing for r in rows)
-    if compose is not None:
-        found = pin_ips.compare_compose(compose, pin_ips.pins(settings, devices, book, dns),
-                                        book)
-        print()
-        print(pin_ips.compose_table(found))
-        failing = failing or any(r.failing for r in found)
     if not args.apply:
-        return 1 if args.check and failing else 0
+        return 0
 
     try:
-        results = pin_ips.apply(rows, settings, token or "")
+        results = pin_ips.apply(rows, settings)
     except pin_ips.Unavailable as e:
         print(f"{e}. Nothing written.", file=sys.stderr)
         return 2
-    for row, ok, why in results:
-        print(f"[ok]   {row.hostname}: overwrite_ip set to {row.ipam}" if ok
-              else f"[fail] {row.hostname}: {why}")
-    skipped = [r for r in rows if r.action not in pin_ips.WRITES and r.failing]
-    wrote = sum(ok for _, ok, _ in results)
+    for r in results:
+        print(f"[ok]   {r.row.hostname}: overwrite_ip set to {r.row.ipam}" if r.ok
+              else f"[fail] {r.row.hostname}: {r.why}")
+    skipped = [r for r in rows if r.stuck]
+    wrote = sum(r.ok for r in results)
     print(f"{wrote} set, {len(results) - wrote} failed, {len(skipped)} left as they are "
           "(conflict, unconfirmed, or no IPAM record)", file=sys.stderr)
     return 1 if wrote < len(results) else 0
@@ -843,21 +810,14 @@ def main(argv: list[str] | None = None) -> int:
     p_demo.set_defaults(func=cmd_demo)
 
     p_pin = sub.add_parser(
-        "pin-ips", help="pin LibreNMS's monitoring to IPAM's addresses, so a DNS "
-        "outage doesn't mark every device down (prints a plan by default)")
-    mode = p_pin.add_mutually_exclusive_group()
-    mode.add_argument("--check", action="store_true",
-                      help="exit 1 on drift, a conflict, or an unpinned device")
-    mode.add_argument("--apply", action="store_true",
-                      help="set LibreNMS's overwrite_ip where IPAM and DNS or LibreNMS "
-                      "agree; needs PATCHBAY_LIBRENMS_WRITE_TOKEN")
-    mode.add_argument("--extra-hosts", action="store_true",
-                      help="print a Compose extra_hosts block from IPAM")
+        "pin-ips", help="pin LibreNMS's monitoring to IPAM's addresses once, as the "
+        "setting Keep LibreNMS devices pinned to IPAM addresses does each poll "
+        "(prints a plan by default)")
+    p_pin.add_argument("--apply", action="store_true",
+                       help="set LibreNMS's overwrite_ip where IPAM and DNS or LibreNMS "
+                       "agree, with patchbay's LibreNMS token")
     p_pin.add_argument("--device", action="append", metavar="NAME",
                        help="only this LibreNMS device (repeatable)")
-    p_pin.add_argument("--compose", metavar="FILE",
-                       help="also compare this compose file's extra_hosts with IPAM "
-                       "(- reads standard input)")
     p_pin.set_defaults(func=cmd_pin_ips)
 
     p_hash = sub.add_parser("hash-password",
@@ -865,10 +825,6 @@ def main(argv: list[str] | None = None) -> int:
     p_hash.set_defaults(func=cmd_hash_password)
 
     args = parser.parse_args(argv)
-    if getattr(args, "compose", None) and (args.apply or args.extra_hosts):
-        parser.error("--compose goes with a plan or --check")
-    if getattr(args, "device", None) and getattr(args, "extra_hosts", False):
-        parser.error("--extra-hosts covers every device: leave out --device")
     # The database holds the session secret, the redaction key, and alert
     # transport URLs, and SQLite gives its -wal and -shm files the database's
     # mode; snapshots describe the network. Everything patchbay creates is

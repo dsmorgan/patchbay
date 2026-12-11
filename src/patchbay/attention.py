@@ -614,10 +614,51 @@ def drift_report(conn: sqlite3.Connection, settings) -> dict:
         else:
             unseen.append({**dict(ipam[ip]), "link": ipam_link(settings, ipam[ip])})
     have_ipam = bool(ipam)
+    pinning, unpinned, pin_checked_at = _unpinned(conn, settings)
     return {
         "undocumented": undocumented, "external": external, "unseen": unseen,
         "n_dhcp_quiet": n_dhcp_quiet, "conflicts": conflicts,
         "in_sync": in_sync, "have_ipam": have_ipam,
+        "pinning": pinning, "unpinned": unpinned, "pin_checked_at": pin_checked_at,
+    }
+
+
+def _unpinned(conn: sqlite3.Connection, settings) -> tuple[bool, list[dict], float | None]:
+    """Whether the setting "Keep LibreNMS devices pinned to IPAM addresses"
+    is on (#307), each LibreNMS device the last pin step couldn't pin, with
+    why, and when that step ran. Nothing while the setting is off."""
+    if not getattr(settings, "librenms_pin_ips", False):
+        return False, [], None
+    state = db.pin_state(conn)
+    if state is None:
+        return True, [], None
+    at = state.get("at")
+    return True, state["stuck"], at if isinstance(at, (int, float)) else None
+
+
+def _pin_item(report: dict) -> dict | None:
+    """librenms-pin: one item while the pin step leaves devices unpinned;
+    /drift lists them with the reasons."""
+    stuck = report["unpinned"]
+    if not stuck:
+        return None
+    n = len(stuck)
+    # the actions alone, never the reasons: a refused write's reason quotes
+    # LibreNMS's answer, which only /drift shows
+    if n == 1:
+        why = f"{stuck[0]['hostname']}: {stuck[0].get('action')}"
+    else:
+        counts: dict[str, int] = {}
+        for e in stuck:
+            counts[str(e.get("action"))] = counts.get(str(e.get("action")), 0) + 1
+        why = ", ".join(f"{v} {k}" for k, v in sorted(counts.items()))
+    return {
+        "rule": "librenms-pin",
+        "key": "ipam:librenms-pin",
+        "category": "ipam",
+        "severity": "warn",
+        "text": f"{n} LibreNMS device{'' if n == 1 else 's'} not pinned to IPAM ({why})",
+        "href": "/drift#unpinned",
     }
 
 
@@ -681,6 +722,10 @@ def attention_items(conn: sqlite3.Connection, settings, *,
                         f"records and the network disagree",
                 "href": "/drift",
             })
+    if report["pinning"] and report["pin_checked_at"] is not None:
+        checked.append("LibreNMS devices pinned to IPAM")
+        if (item := _pin_item(report)) is not None:
+            items.append(item)
 
     # stale-source: one item per source (#183) whose last successful
     # collection is older than STALE_MIN, or that has never succeeded: the
@@ -1102,7 +1147,7 @@ DETAIL_ELSEWHERE = "(error detail on the /alerts page)"
 NO_RECORDED_DETAIL = frozenset({
     "device-down", "link-down", "gateway-degraded", "slow-link",
     "config-changed", "ipam-drift", "expected-tunnel-missing", "stale-source",
-    "port-canary",
+    "port-canary", "librenms-pin",
 })
 
 
