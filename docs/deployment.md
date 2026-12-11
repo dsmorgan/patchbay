@@ -520,10 +520,13 @@ addresses in its database, so a restart during an outage still has them.
 
 - If patchbay never resolved the name, it uses the one address IPAM records
   under exactly that name, never a short name's or another domain's, and
-  only for a source it reaches over HTTPS with the certificate checked.
-  Over plain HTTP, or with the check off, whoever can edit IPAM could send
-  the source's credentials to a host of their own, so such a source falls
-  back only to an address patchbay resolved itself.
+  only for a source it reaches over HTTPS with the certificate checked, on
+  the source's own port. Over plain HTTP, or with the check off, whoever
+  can edit IPAM could send the source's credentials to a host of their own,
+  so such a source falls back only to an address patchbay resolved itself.
+- Only the sources' own connections fall back. Anything else patchbay sends
+  to the same host, such as an alert webhook, single sign-on, or **Test
+  connection** on **Settings**, uses DNS alone, so it fails while DNS does.
 - When DNS answers, patchbay always uses that answer.
 - A source given by address, and a source given by a name without a dot,
   such as a Compose service name (`http://librenms:8000`), work as before:

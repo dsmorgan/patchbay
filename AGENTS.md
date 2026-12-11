@@ -142,12 +142,15 @@ map positions); the MCP tools and `/healthz` open the database read-only.
   collector may call only read methods. Only `cli.py` and `poll.py` import
   `pin_ips.py`. Adding an endpoint means adding it there, in the same change.
 - **DNS fallback** (`dns_fallback.py`, #307): `patchbay poll`, `web`, and
-  `pin-ips` wrap `socket.getaddrinfo`. For a configured source's hostname
-  with a dot, and only on `socket.gaierror`, it serves the address that name
-  last resolved to (saved in `app_state` after each poll), else, only for a
-  source reached over HTTPS with its certificate checked, IPAM's one address
-  under exactly that name. Clients keep the hostname for TLS and `Host`. Nothing is
-  recorded or served for another name, and pin_ips's own lookups bypass it
+  `pin-ips` wrap `socket.getaddrinfo`. It acts only inside a source's own
+  connection (`dns_fallback.Scope`, entered by limits' clients while they
+  connect and around vSphere's fetch), for that source's hostname with a
+  dot, and only on `socket.gaierror`: it serves the address that name last
+  resolved to (saved in `app_state` after each poll), else, only for an
+  HTTPS request with the certificate checked on the source's own port,
+  IPAM's one address under exactly that name. Clients keep the hostname for
+  TLS and `Host`. Webhooks, sign-in, the Settings Test connection, and every
+  other lookup get DNS alone, and pin_ips's own lookups bypass it
   (`dns_fallback.lookup`), or IPAM would confirm itself.
 - **Collectors are plugins** (`src/patchbay/collectors/`, registered via `register()`;
   third-party ones via the `patchbay.collectors` entry-point group —
