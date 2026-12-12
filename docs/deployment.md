@@ -433,10 +433,16 @@ To monitor it from Uptime Kuma:
 3. Set **Heartbeat Interval** to 60 seconds, attach your notification
    providers, and save. Kuma treats a `503` as down.
 
-The compose files also give the web service a healthcheck that requests
-`/healthz` from inside the container every 60 seconds. `docker ps` then
-shows `(unhealthy)` when polling stops. Compose only reports this and never
-restarts the container for it, so a stale poller can't cause a restart loop.
+The image carries a health check that runs `patchbay healthcheck` every 60
+seconds, so the compose files need no `healthcheck:` block. In the web
+container, it requests `/healthz` on the port and with the scheme the web
+service uses: plain HTTP, or HTTPS without certificate verification when
+`PATCHBAY_TLS=direct`. `docker ps` then shows `(unhealthy)` when polling
+stops. The poller container has no listener, so its check passes without a
+request. Compose only reports this and never restarts the container for it,
+so a stale poller can't cause a restart loop. A `healthcheck:` block of your
+own in compose replaces the image's.
+
 To change how often patchbay polls, set **Time between polls** on
 **Settings**. Both services use it without a restart.
 

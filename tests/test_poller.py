@@ -233,3 +233,60 @@ def test_a_leased_poll_ignores_the_give_up_signal(tmp_path):
                        text=True, timeout=30)
     assert r.returncode == 0, r.stderr
     assert "[ok]   slow: survived" in r.stdout
+
+
+# the LibreNMS wait comes from the settings (#329)
+
+def _wait_targets(monkeypatch):
+    seen = []
+    monkeypatch.setattr(cli, "_wait_for", lambda targets, stop: seen.append(list(targets)))
+    return seen
+
+
+def run_one_poll(fake_polls):
+    after(0.1, lambda: fake_polls.instances[0].released.set())
+    after(0.3, term)
+    assert run_poller()[0] == 0
+
+
+@pytest.mark.parametrize("url, target", [
+    ("http://librenms.example.net:8000", "librenms.example.net:8000"),
+    ("http://librenms.example.net", "librenms.example.net:80"),
+    ("https://librenms.example.net/", "librenms.example.net:443"),
+    ("https://198.51.100.7:8443/x", "198.51.100.7:8443"),
+])
+def test_poller_waits_for_the_librenms_source_in_the_settings(
+        fake_polls, monkeypatch, url, target):
+    seen = _wait_targets(monkeypatch)
+    monkeypatch.setenv("LIBRENMS_URL", url)
+    monkeypatch.setenv("LIBRENMS_TOKEN", "t")
+    run_one_poll(fake_polls)
+    assert seen == [[target]]
+
+
+def test_poller_without_a_librenms_source_does_not_wait(fake_polls, monkeypatch):
+    seen = _wait_targets(monkeypatch)
+    run_one_poll(fake_polls)
+    assert seen == [[]]
+
+
+def test_wait_flag_still_works_and_is_not_doubled(fake_polls, monkeypatch):
+    seen = _wait_targets(monkeypatch)
+    monkeypatch.setenv("LIBRENMS_URL", "http://librenms.example.net:8000")
+    after(0.1, lambda: fake_polls.instances[0].released.set())
+    after(0.3, term)
+    cli.main(["poller", "--wait", "librenms.example.net:8000", "--wait", "db.example.net:5432"])
+    assert seen == [["librenms.example.net:8000", "db.example.net:5432"]]
+
+
+def test_the_settings_wait_has_the_wait_flags_bound(fake_polls, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "WAIT_STEP", 0.01)
+    monkeypatch.setattr(cli, "WAIT_TRIES", 3)
+    monkeypatch.setattr(cli.socket, "create_connection",
+                        lambda *a, **k: (_ for _ in ()).throw(OSError("down")))
+    monkeypatch.setenv("LIBRENMS_URL", "http://librenms.example.net:8000")
+    after(0.1, lambda: fake_polls.instances[0].released.set())
+    after(0.3, term)
+    assert run_poller()[0] == 0
+    assert "still down after" in capsys.readouterr().out
+    assert len(fake_polls.instances) == 1      # polled anyway

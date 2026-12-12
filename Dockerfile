@@ -50,6 +50,12 @@ VOLUME /data
 EXPOSE 8080
 USER 10001:10001
 
+# Reads /healthz in the web container and passes in the poller's, which has
+# no listener (src/patchbay/healthcheck.py). Reports, never restarts. A
+# compose healthcheck: block overrides it.
+HEALTHCHECK --interval=60s --timeout=10s --start-period=30s --retries=3 \
+    CMD ["patchbay", "healthcheck"]
+
 ENTRYPOINT ["docker-entrypoint.sh"]
 # the web UI by default; the poller service overrides the command
 CMD ["patchbay", "web", "--host", "0.0.0.0", "--port", "8080"]
