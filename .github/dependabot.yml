@@ -1,7 +1,8 @@
 # Weekly, one grouped PR per ecosystem. The image installs from uv.lock
 # with --locked, so the uv group is the only path by which a library
 # version reaches the container; the docker group covers the Python base
-# image and the uv binary stage; the actions group keeps the commit-SHA
+# image and the uv binary stage, and the two engine images under images/
+# (one grouped PR each, so an engine update is its own change); the actions group keeps the commit-SHA
 # pins in .github/workflows/ current (it bumps the SHA and the version comment).
 version: 2
 updates:
@@ -35,3 +36,23 @@ updates:
     ignore:
       - dependency-name: "python"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
+  # The engine images (#336): the tag and the digest in each FROM move
+  # together. Dependabot compares versions, so the pinned tag must stay a
+  # plain version number. A merged update ships in the next release, and a
+  # security fix gets a patch release.
+  - package-ecosystem: "docker"
+    directory: "/images/monitor"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    groups:
+      monitor-engine:
+        patterns: ["*"]
+  - package-ecosystem: "docker"
+    directory: "/images/config-backup"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    groups:
+      config-backup-engine:
+        patterns: ["*"]
