@@ -422,6 +422,7 @@ tfoot td { font-weight: 680; border-top: 1px solid var(--edge); }
 .issue-grid summary { cursor: pointer; font-weight: 650; }
 .issue-grid ul { margin: 8px 0 4px; padding-left: 1.1em; color: var(--ink-2); font-size: 14.5px; }
 .issue-grid li { margin-bottom: .3em; }
+.issue-grid .trk { margin: 8px 0 0; color: var(--ink-2); font-size: 14.5px; }
 .hb { display: inline-block; vertical-align: middle; height: 12px; width: calc(var(--f) * 76px); margin-right: 8px; border-radius: 0 4px 4px 0; background: var(--target); }
 .bx { display: inline-flex; gap: 2px; vertical-align: middle; margin-right: 8px; }
 .bx i { width: 11px; height: 11px; border-radius: 2px; background: var(--target); }
@@ -1780,63 +1781,63 @@ patchbay  | Open http://&lt;this host&gt;:8113/setup and enter the setup code </
       </div>
     </figure>
     <h3 style="margin-bottom:6px">Follow-up issues, by phase</h3>
-    <p class="note">Proposed titles, with a rough size in parentheses: 47 issues in all. The <a href="https://github.com/dsmorgan/patchbay/blob/main/docs/plan/install-lifecycle.md#phases">written plan</a> has the same list.</p>
+    <p class="note">Titles, with a rough size in parentheses: 47 items in all. Each phase has a tracking issue. Each item of phases 1 to 4 and 2b has an issue in the <a href="https://github.com/dsmorgan/patchbay/milestone/1">1.0 milestone</a>. The items of phases 5 and 6 are tasks in the tracking issues of those phases, until the phases start. The <a href="https://github.com/dsmorgan/patchbay/blob/main/docs/plan/install-lifecycle.md#phases">written plan</a> has the same list.</p>
     <div class="issue-grid">
-      <details><summary>Phase 1, safe upgrades in one line: 9 issues</summary><ul>
-        <li>Back up the database before a migration, and restore it if the migration fails (M)</li>
-        <li>Record the release that last migrated the database, and refuse unsupported moves (M)</li>
-        <li>Show upgrade notes as review items on Ops (M)</li>
-        <li>Report what an upgrade changed in the model (M)</li>
-        <li><code>patchbay restore</code>: restore a backup with one command (S)</li>
-        <li>Move the healthcheck and the wait for LibreNMS into the image (S)</li>
-        <li>Fix file modes at startup instead of in upgrade notes (S)</li>
-        <li>Show the running version and newer releases on Ops, with the command to run (S)</li>
-        <li>Publish a major image tag from 1.0, and keep <code>latest</code> from crossing a major (S)</li>
+      <details><summary>Phase 1, safe upgrades in one line: 9 issues</summary><p class="trk">Tracking issue: <a href="https://github.com/dsmorgan/patchbay/issues/317">#317</a>.</p><ul>
+        <li>Back up the database before a migration, and restore it if the migration fails (M, <a href="https://github.com/dsmorgan/patchbay/issues/325">#325</a>)</li>
+        <li>Record the release that last migrated the database, and refuse unsupported moves (M, <a href="https://github.com/dsmorgan/patchbay/issues/324">#324</a>)</li>
+        <li>Show upgrade notes as review items on Ops (M, <a href="https://github.com/dsmorgan/patchbay/issues/326">#326</a>)</li>
+        <li>Report what an upgrade changed in the model (M, <a href="https://github.com/dsmorgan/patchbay/issues/327">#327</a>)</li>
+        <li><code>patchbay restore</code>: restore a backup with one command (S, <a href="https://github.com/dsmorgan/patchbay/issues/328">#328</a>)</li>
+        <li>Move the healthcheck and the wait for LibreNMS into the image (S, <a href="https://github.com/dsmorgan/patchbay/issues/329">#329</a>)</li>
+        <li>Fix file modes at startup instead of in upgrade notes (S, <a href="https://github.com/dsmorgan/patchbay/issues/330">#330</a>)</li>
+        <li>Show the running version and newer releases on Ops, with the command to run (S, <a href="https://github.com/dsmorgan/patchbay/issues/331">#331</a>)</li>
+        <li>Publish a major image tag from 1.0, and keep <code>latest</code> from crossing a major (S, <a href="https://github.com/dsmorgan/patchbay/issues/332">#332</a>)</li>
       </ul></details>
-      <details><summary>Phase 2, one stack file: 11 issues</summary><ul>
-        <li>Amend ADR-0005: the first password comes from a setup code, and new installs have sign-in on (S)</li>
-        <li>Amend ADR-0006: the stack file and the engine images are part of the upgrade contract (S)</li>
-        <li>First-run setup with a setup code, and <code>patchbay access</code> to set or reset the password (M)</li>
-        <li>Ship <code>compose.yaml</code> and <code>compose.app.yaml</code> as release assets (M)</li>
-        <li>Publish engine images pinned to each release (M)</li>
-        <li>Test the whole stack in CI for every release and every engine update (M)</li>
-        <li>Reach engine UIs on localhost through a debug profile (S)</li>
-        <li>Create and revoke the MCP token on Settings (S)</li>
-        <li>Scheduled backups with retention, and a download (M)</li>
-        <li>Deliver snapshots to the share without an env variable (S)</li>
-        <li>Migration guide and <code>patchbay stack check</code> for the three existing layouts (M)</li>
+      <details><summary>Phase 2, one stack file: 11 issues</summary><p class="trk">Tracking issue: <a href="https://github.com/dsmorgan/patchbay/issues/318">#318</a>.</p><ul>
+        <li>Amend ADR-0005: the first password comes from a setup code, and new installs have sign-in on (S, <a href="https://github.com/dsmorgan/patchbay/issues/333">#333</a>)</li>
+        <li>Amend ADR-0006: the stack file and the engine images are part of the upgrade contract (S, <a href="https://github.com/dsmorgan/patchbay/issues/334">#334</a>)</li>
+        <li>First-run setup with a setup code, and <code>patchbay access</code> to set or reset the password (M, <a href="https://github.com/dsmorgan/patchbay/issues/335">#335</a>)</li>
+        <li>Ship <code>compose.yaml</code> and <code>compose.app.yaml</code> as release assets (M, <a href="https://github.com/dsmorgan/patchbay/issues/337">#337</a>)</li>
+        <li>Publish engine images pinned to each release (M, <a href="https://github.com/dsmorgan/patchbay/issues/336">#336</a>)</li>
+        <li>Test the whole stack in CI for every release and every engine update (M, <a href="https://github.com/dsmorgan/patchbay/issues/338">#338</a>)</li>
+        <li>Reach engine UIs on localhost through a debug profile (S, <a href="https://github.com/dsmorgan/patchbay/issues/339">#339</a>)</li>
+        <li>Create and revoke the MCP token on Settings (S, <a href="https://github.com/dsmorgan/patchbay/issues/340">#340</a>)</li>
+        <li>Scheduled backups with retention, and a download (M, <a href="https://github.com/dsmorgan/patchbay/issues/341">#341</a>)</li>
+        <li>Deliver snapshots to the share without an env variable (S, <a href="https://github.com/dsmorgan/patchbay/issues/342">#342</a>)</li>
+        <li>Migration guide and <code>patchbay stack check</code> for the three existing layouts (M, <a href="https://github.com/dsmorgan/patchbay/issues/343">#343</a>)</li>
       </ul></details>
-      <details><summary>Phase 2b, Podman with Quadlet: 5 issues</summary><ul>
-        <li>Generate the unit bundle from the stack file template, and ship it as a release asset (M)</li>
-        <li>CI: check the bundle against <code>docker compose config</code>: images, volumes, mounts, environment, port, and aliases (S)</li>
-        <li>CI: boot the bundle rootless on a GitHub Ubuntu runner, read the setup code, and then upgrade from the previous release's bundle (M)</li>
-        <li>Extend phase 2's ADR-0006 amendment to cover the unit bundle (S)</li>
-        <li>Podman guide: install, upgrade, go back, rootful, and the minimum version (S)</li>
+      <details><summary>Phase 2b, Podman with Quadlet: 5 issues</summary><p class="trk">Tracking issue: <a href="https://github.com/dsmorgan/patchbay/issues/319">#319</a>.</p><ul>
+        <li>Generate the unit bundle from the stack file template, and ship it as a release asset (M, <a href="https://github.com/dsmorgan/patchbay/issues/344">#344</a>)</li>
+        <li>CI: check the bundle against <code>docker compose config</code>: images, volumes, mounts, environment, port, and aliases (S, <a href="https://github.com/dsmorgan/patchbay/issues/345">#345</a>)</li>
+        <li>CI: boot the bundle rootless on a GitHub Ubuntu runner, read the setup code, and then upgrade from the previous release's bundle (M, <a href="https://github.com/dsmorgan/patchbay/issues/346">#346</a>)</li>
+        <li>Extend phase 2's ADR-0006 amendment to cover the unit bundle (S, <a href="https://github.com/dsmorgan/patchbay/issues/347">#347</a>)</li>
+        <li>Podman guide: install, upgrade, go back, rootful, and the minimum version (S, <a href="https://github.com/dsmorgan/patchbay/issues/348">#348</a>)</li>
       </ul></details>
-      <details><summary>Phase 3, patchbay sets up its engines: 5 issues</summary><ul>
-        <li>ADR-0007: managed engines, and what patchbay may write to (S)</li>
-        <li>Set up the monitoring engine on first start: service account, API token, and discovery interval (M)</li>
-        <li>Use built-in engines without a source entry, and show them as managed on Settings (M)</li>
-        <li>Stack health on Ops, and a support bundle (M)</li>
-        <li>Rotate the engines' token and database password from Ops (S)</li>
+      <details><summary>Phase 3, patchbay sets up its engines: 5 issues</summary><p class="trk">Tracking issue: <a href="https://github.com/dsmorgan/patchbay/issues/320">#320</a>.</p><ul>
+        <li>ADR-0007: managed engines, and what patchbay may write to (S, <a href="https://github.com/dsmorgan/patchbay/issues/349">#349</a>)</li>
+        <li>Set up the monitoring engine on first start: service account, API token, and discovery interval (M, <a href="https://github.com/dsmorgan/patchbay/issues/350">#350</a>)</li>
+        <li>Use built-in engines without a source entry, and show them as managed on Settings (M, <a href="https://github.com/dsmorgan/patchbay/issues/351">#351</a>)</li>
+        <li>Stack health on Ops, and a support bundle (M, <a href="https://github.com/dsmorgan/patchbay/issues/352">#352</a>)</li>
+        <li>Rotate the engines' token and database password from Ops (S, <a href="https://github.com/dsmorgan/patchbay/issues/353">#353</a>)</li>
       </ul></details>
-      <details><summary>Phase 4, devices in patchbay: 7 issues</summary><ul>
-        <li>Devices and SNMP credentials on Settings, added to the monitoring engine through its API (L)</li>
-        <li>Suggest LLDP neighbors that aren't monitored yet (M)</li>
-        <li>Config backup logins on Settings, and a device list that patchbay writes for the engine (M)</li>
-        <li>Read config history from the engine's repository, and turn off its web listener (M)</li>
-        <li>Setup wizard: first device, neighbors, platform sources, and key file (M)</li>
-        <li>Adopt devices from an existing LibreNMS and <code>router.db</code> (M)</li>
-        <li>Restore from a backup on the setup page (M)</li>
+      <details><summary>Phase 4, devices in patchbay: 7 issues</summary><p class="trk">Tracking issue: <a href="https://github.com/dsmorgan/patchbay/issues/321">#321</a>.</p><ul>
+        <li>Devices and SNMP credentials on Settings, added to the monitoring engine through its API (L, <a href="https://github.com/dsmorgan/patchbay/issues/354">#354</a>)</li>
+        <li>Suggest LLDP neighbors that aren't monitored yet (M, <a href="https://github.com/dsmorgan/patchbay/issues/355">#355</a>)</li>
+        <li>Config backup logins on Settings, and a device list that patchbay writes for the engine (M, <a href="https://github.com/dsmorgan/patchbay/issues/356">#356</a>)</li>
+        <li>Read config history from the engine's repository, and turn off its web listener (M, <a href="https://github.com/dsmorgan/patchbay/issues/357">#357</a>)</li>
+        <li>Setup wizard: first device, neighbors, platform sources, and key file (M, <a href="https://github.com/dsmorgan/patchbay/issues/358">#358</a>)</li>
+        <li>Adopt devices from an existing LibreNMS and <code>router.db</code> (M, <a href="https://github.com/dsmorgan/patchbay/issues/359">#359</a>)</li>
+        <li>Restore from a backup on the setup page (M, <a href="https://github.com/dsmorgan/patchbay/issues/360">#360</a>)</li>
       </ul></details>
-      <details><summary>Phase 5, native config backup: 5 issues</summary><ul>
+      <details><summary>Phase 5, native config backup: 5 tasks</summary><p class="trk">Tracking issue: <a href="https://github.com/dsmorgan/patchbay/issues/322">#322</a>. These items are tasks in it until the phase starts.</p><ul>
         <li>Spike: collect configs over SSH from both reference switch families, legacy key exchange included (S)</li>
         <li>Native config backup collector with a list of allowed read commands for each platform (L)</li>
         <li>Store config text encrypted, and show it redacted (M)</li>
         <li>Import Oxidized's git history (M)</li>
         <li>Replace the config backup engine image with a placeholder, and drop the service in the next major (S)</li>
       </ul></details>
-      <details><summary>Phase 6, native SNMP collection: 5 issues</summary><ul>
+      <details><summary>Phase 6, native SNMP collection: 5 tasks</summary><p class="trk">Tracking issue: <a href="https://github.com/dsmorgan/patchbay/issues/323">#323</a>. These items are tasks in it until the phase starts.</p><ul>
         <li>Spike: walk IF-MIB, LLDP-MIB, and Q-BRIDGE-MIB on the reference switches (M)</li>
         <li>Native SNMP collector: inventory, ports, neighbors, MAC tables, and VLANs (XL)</li>
         <li>Rate history with rollups, and graphs that patchbay draws (L)</li>
@@ -1960,7 +1961,7 @@ patchbay  | Open http://&lt;this host&gt;:8113/setup and enter the setup code </
     </div>
 
     <footer>
-      <p>Evidence: the public deployment guide and stack file at release 0.34.0, and 14 upgrade guides from one real NAS install. The written plan, with the decisions, the phases, the follow-up issues, and the risks, is <a href="https://github.com/dsmorgan/patchbay/blob/main/docs/plan/install-lifecycle.md">docs/plan/install-lifecycle.md</a> in the patchbay repository. The tracking issue is <a href="https://github.com/dsmorgan/patchbay/issues/311">#311</a>.</p>
+      <p>Evidence: the public deployment guide and stack file at release 0.34.0, and 14 upgrade guides from one real NAS install. The written plan, with the decisions, the phases, the follow-up issues, and the risks, is <a href="https://github.com/dsmorgan/patchbay/blob/main/docs/plan/install-lifecycle.md">docs/plan/install-lifecycle.md</a> in the patchbay repository. The plan answers issue <a href="https://github.com/dsmorgan/patchbay/issues/311">#311</a>, and links the tracking issue of each phase.</p>
       <p>The stack file, the unit bundle, the engine images, the setup pages, and the <code>patchbay stack</code>, <code>patchbay access</code>, and <code>patchbay restore</code> commands in this deck are planned. None of them exists yet.</p>
     </footer>
   </div>

@@ -14,6 +14,9 @@ architecture today, at the target, and at the north star.
 - Two [open questions](#open-questions) need evidence, not a decision: an
   acceptance check in phase 2 answers one, and a spike in phase 4 answers
   the other.
+- The follow-up work is filed: a tracking issue for each [phase](#phases),
+  and an issue for each item of phases 1 to 4 and 2b, in the
+  [1.0 milestone](https://github.com/dsmorgan/patchbay/milestone/1).
 - Nothing in this plan is built yet. The stack file, the unit bundle, the
   engine images, the setup pages, and the `patchbay stack`,
   `patchbay access`, and `patchbay restore` commands don't exist.
@@ -386,14 +389,14 @@ The maintainer made these nine decisions on December 12, 2026.
 Two questions need evidence, not a decision. The work answers them.
 
 10. **Which Compose version does a NAS bundle?** The first acceptance check
-    of phase 2 answers it: run `docker compose version` on a Synology NAS,
-    and then run `docker compose config` on the stack file there. This
-    plan's draft of the stack file passes on Compose 5.8, and no older
-    version has run it.
-11. **How do SNMP credentials rotate?** A spike in phase 4 decides. The
-    LibreNMS API can't change the SNMP credential of a device that exists.
-    The options are to remove the device and add it again, or to put a
-    helper in the engine image.
+    of phase 2 answers it ([#337]): run `docker compose version` on a
+    Synology NAS, and then run `docker compose config` on the stack file
+    there. This plan's draft of the stack file passes on Compose 5.8, and no
+    older version has run it.
+11. **How do SNMP credentials rotate?** A spike in phase 4 decides
+    ([#354]). The LibreNMS API can't change the SNMP credential of a device
+    that exists. The options are to remove the device and add it again, or
+    to put a helper in the engine image.
 
 ## Phases
 
@@ -442,85 +445,106 @@ Phases 1 and 2 touch different code and can overlap. Phase 2b needs phase
 images, phase 4 needs phase 3's service account, and phases 5 and 6 each
 need phase 4's device list.
 
-The lists that follow propose 47 follow-up issues, each with a rough size.
+The lists that follow have the 47 follow-up items, each with a rough size.
+Each phase has a tracking issue. Each item of phases 1 to 4 and 2b has an
+issue in the [1.0 milestone](https://github.com/dsmorgan/patchbay/milestone/1).
+The items of phases 5 and 6 are tasks in the tracking issues of those
+phases, and they get issues of their own when the phases start.
 
 ### Phase 1: safe upgrades in one line (M to L)
 
-Phase 1 changes no layout, so it helps every existing install at once.
+Tracking issue: [#317].
+
+Phase 1 changes no layout, so it helps every existing install at once. Two
+of its issues also carry the items under "Before 1.0 ships" in
+[ADR-0006](../adr/0006-upgrades.md): [#324] and [#332].
 
 - Back up the database before a migration, and restore it if the migration
-  fails (M)
+  fails (M, [#325])
 - Record the release that last migrated the database, and refuse unsupported
-  moves (M)
-- Show upgrade notes as review items on **Ops** (M)
-- Report what an upgrade changed in the model (M)
-- `patchbay restore`: restore a backup with one command (S)
-- Move the healthcheck and the wait for LibreNMS into the image (S)
-- Fix file modes at startup instead of in upgrade notes (S)
+  moves (M, [#324])
+- Show upgrade notes as review items on **Ops** (M, [#326])
+- Report what an upgrade changed in the model (M, [#327])
+- `patchbay restore`: restore a backup with one command (S, [#328])
+- Move the healthcheck and the wait for LibreNMS into the image (S, [#329])
+- Fix file modes at startup instead of in upgrade notes (S, [#330])
 - Show the running version and newer releases on **Ops**, with the command
-  to run (S)
+  to run (S, [#331])
 - Publish a major image tag from 1.0, and keep `latest` from crossing a
-  major (S)
+  major (S, [#332])
 
 ### Phase 2: one stack file (L)
+
+Tracking issue: [#318].
 
 Phase 2 freezes the layout that 1.0 commits to.
 
 - Amend ADR-0005: the first password comes from a setup code, and new
-  installs have sign-in on (S)
+  installs have sign-in on (S, [#333])
 - Amend ADR-0006: the stack file and the engine images are part of the
-  upgrade contract (S)
+  upgrade contract (S, [#334])
 - First-run setup with a setup code, and `patchbay access` to set or reset
-  the password (M)
-- Ship `compose.yaml` and `compose.app.yaml` as release assets (M)
-- Publish engine images pinned to each release (M)
-- Test the whole stack in CI for every release and every engine update (M)
-- Reach engine UIs on localhost through a debug profile (S)
-- Create and revoke the MCP token on **Settings** (S)
-- Scheduled backups with retention, and a download (M)
-- Deliver snapshots to the share without an env variable (S)
-- Migration guide and `patchbay stack check` for the three existing
-  layouts (M)
+  the password (M, [#335])
+- Ship `compose.yaml` and `compose.app.yaml` as release assets (M, [#337])
+- Publish engine images pinned to each release (M, [#336])
+- Test the whole stack in CI for every release and every engine update (M,
+  [#338])
+- Reach engine UIs on localhost through a debug profile (S, [#339])
+- Create and revoke the MCP token on **Settings** (S, [#340])
+- Scheduled backups with retention, and a download (M, [#341])
+- Deliver snapshots to the share without an env variable (S, [#342])
+- Migration guide and `patchbay stack check` for the three existing layouts
+  (M, [#343])
 
 ### Phase 2b: Podman with Quadlet (M)
+
+Tracking issue: [#319].
 
 Phase 2b is mostly packaging, CI, and docs. It lands before 1.0, because 1.0
 freezes the layout, and the unit bundle is part of the layout.
 
 - Generate the unit bundle from the stack file template, and ship it as a
-  release asset (M)
+  release asset (M, [#344])
 - CI: check the bundle against `docker compose config`: images, volumes,
-  mounts, environment, port, and aliases (S)
+  mounts, environment, port, and aliases (S, [#345])
 - CI: boot the bundle rootless on a GitHub Ubuntu runner, read the setup
-  code, and then upgrade from the previous release's bundle (M)
-- Extend phase 2's ADR-0006 amendment to cover the unit bundle (S)
-- Podman guide: install, upgrade, go back, rootful, and the minimum
-  version (S)
+  code, and then upgrade from the previous release's bundle (M, [#346])
+- Extend phase 2's ADR-0006 amendment to cover the unit bundle (S, [#347])
+- Podman guide: install, upgrade, go back, rootful, and the minimum version
+  (S, [#348])
 
 ### Phase 3: patchbay sets up its engines (L)
 
-- ADR-0007: managed engines, and what patchbay may write to (S)
+Tracking issue: [#320].
+
+- ADR-0007: managed engines, and what patchbay may write to (S, [#349])
 - Set up the monitoring engine on first start: service account, API token,
-  and discovery interval (M)
+  and discovery interval (M, [#350])
 - Use built-in engines without a source entry, and show them as managed on
-  **Settings** (M)
-- Stack health on **Ops**, and a support bundle (M)
-- Rotate the engines' token and database password from **Ops** (S)
+  **Settings** (M, [#351])
+- Stack health on **Ops**, and a support bundle (M, [#352])
+- Rotate the engines' token and database password from **Ops** (S, [#353])
 
 ### Phase 4: devices in patchbay (L to XL)
 
+Tracking issue: [#321].
+
 - Devices and SNMP credentials on **Settings**, added to the monitoring
-  engine through its API (L)
-- Suggest LLDP neighbors that aren't monitored yet (M)
+  engine through its API (L, [#354])
+- Suggest LLDP neighbors that aren't monitored yet (M, [#355])
 - Config backup logins on **Settings**, and a device list that patchbay
-  writes for the engine (M)
+  writes for the engine (M, [#356])
 - Read config history from the engine's repository, and turn off its web
-  listener (M)
-- Setup wizard: first device, neighbors, platform sources, and key file (M)
-- Adopt devices from an existing LibreNMS and `router.db` (M)
-- Restore from a backup on the setup page (M)
+  listener (M, [#357])
+- Setup wizard: first device, neighbors, platform sources, and key file (M,
+  [#358])
+- Adopt devices from an existing LibreNMS and `router.db` (M, [#359])
+- Restore from a backup on the setup page (M, [#360])
 
 ### Phase 5: native config backup (L)
+
+Tracking issue: [#322]. This phase comes after 1.0, so its items are tasks
+in the tracking issue until the phase starts.
 
 - Spike: collect configs over SSH from both reference switch families,
   legacy key exchange included (S)
@@ -532,6 +556,9 @@ freezes the layout, and the unit bundle is part of the layout.
   service in the next major (S)
 
 ### Phase 6: native SNMP collection (XL)
+
+Tracking issue: [#323]. This phase comes after 1.0, so its items are tasks
+in the tracking issue until the phase starts.
 
 - Spike: walk IF-MIB, LLDP-MIB, and Q-BRIDGE-MIB on the reference
   switches (M)
@@ -561,3 +588,50 @@ freezes the layout, and the unit bundle is part of the layout.
 | The Docker and Podman paths drift apart | CI generates the unit bundle from the stack file template, checks it against `docker compose config`, and boots it for every release |
 | Rootless Podman maps container users into a subordinate uid range, and the stack runs as 10001, 30000, 1000, and 999 | Podman, like Docker, copies the image's ownership into a new named volume. The acceptance check of phase 2b boots the stack rootless with the default `--userns`, and confirms that each container writes its volumes |
 | Quadlet needs Podman 4.4, its keys grew in later releases, and Debian 12 ships 4.3 | The stated minimum is Podman 4.9, which Ubuntu 24.04 and RHEL 9.4 ship. CI tests 4.9 on the Ubuntu runner, and the acceptance check runs once on a 5.x host. Older hosts use the Docker path |
+
+<!-- Issue links for the phases. -->
+
+[#317]: https://github.com/dsmorgan/patchbay/issues/317
+[#318]: https://github.com/dsmorgan/patchbay/issues/318
+[#319]: https://github.com/dsmorgan/patchbay/issues/319
+[#320]: https://github.com/dsmorgan/patchbay/issues/320
+[#321]: https://github.com/dsmorgan/patchbay/issues/321
+[#322]: https://github.com/dsmorgan/patchbay/issues/322
+[#323]: https://github.com/dsmorgan/patchbay/issues/323
+[#324]: https://github.com/dsmorgan/patchbay/issues/324
+[#325]: https://github.com/dsmorgan/patchbay/issues/325
+[#326]: https://github.com/dsmorgan/patchbay/issues/326
+[#327]: https://github.com/dsmorgan/patchbay/issues/327
+[#328]: https://github.com/dsmorgan/patchbay/issues/328
+[#329]: https://github.com/dsmorgan/patchbay/issues/329
+[#330]: https://github.com/dsmorgan/patchbay/issues/330
+[#331]: https://github.com/dsmorgan/patchbay/issues/331
+[#332]: https://github.com/dsmorgan/patchbay/issues/332
+[#333]: https://github.com/dsmorgan/patchbay/issues/333
+[#334]: https://github.com/dsmorgan/patchbay/issues/334
+[#335]: https://github.com/dsmorgan/patchbay/issues/335
+[#336]: https://github.com/dsmorgan/patchbay/issues/336
+[#337]: https://github.com/dsmorgan/patchbay/issues/337
+[#338]: https://github.com/dsmorgan/patchbay/issues/338
+[#339]: https://github.com/dsmorgan/patchbay/issues/339
+[#340]: https://github.com/dsmorgan/patchbay/issues/340
+[#341]: https://github.com/dsmorgan/patchbay/issues/341
+[#342]: https://github.com/dsmorgan/patchbay/issues/342
+[#343]: https://github.com/dsmorgan/patchbay/issues/343
+[#344]: https://github.com/dsmorgan/patchbay/issues/344
+[#345]: https://github.com/dsmorgan/patchbay/issues/345
+[#346]: https://github.com/dsmorgan/patchbay/issues/346
+[#347]: https://github.com/dsmorgan/patchbay/issues/347
+[#348]: https://github.com/dsmorgan/patchbay/issues/348
+[#349]: https://github.com/dsmorgan/patchbay/issues/349
+[#350]: https://github.com/dsmorgan/patchbay/issues/350
+[#351]: https://github.com/dsmorgan/patchbay/issues/351
+[#352]: https://github.com/dsmorgan/patchbay/issues/352
+[#353]: https://github.com/dsmorgan/patchbay/issues/353
+[#354]: https://github.com/dsmorgan/patchbay/issues/354
+[#355]: https://github.com/dsmorgan/patchbay/issues/355
+[#356]: https://github.com/dsmorgan/patchbay/issues/356
+[#357]: https://github.com/dsmorgan/patchbay/issues/357
+[#358]: https://github.com/dsmorgan/patchbay/issues/358
+[#359]: https://github.com/dsmorgan/patchbay/issues/359
+[#360]: https://github.com/dsmorgan/patchbay/issues/360
