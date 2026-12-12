@@ -8,6 +8,14 @@ put.
 
 ## [Unreleased]
 
+## [0.35.0] — 2026-12-12
+
+### Upgrade notes
+- An upgrade backs up the database first, into `data/backups/pre-upgrade-<from>-to-<to>-<time>.db`, and keeps the last three, so a backup by hand is optional. To go back, stop both services, run `patchbay restore --pre-upgrade`, pin the earlier tag, and start them again.
+- Your Compose file can drop the `healthcheck:` blocks of the patchbay and poller services, and `--wait librenms:8000` from the poller's command: the image carries both. Leaving them in works too.
+- The one-time step that tightened the modes of an existing data directory is no longer needed: patchbay sets them on each start.
+- Once a day, the poller asks GitHub's public releases address for the latest release. To turn it off, clear **Check for new releases** on **Settings**, under **Updates**.
+
 ### Added
 - The project publishes two engine images with every release, `ghcr.io/dsmorgan/patchbay-monitor` (LibreNMS 26.11.0) and `ghcr.io/dsmorgan/patchbay-config-backup` (Oxidized 0.38.1), under the same tags as patchbay, for amd64 and arm64. Each is the upstream image, pinned by version and digest, plus one startup script, and keeps its upstream licenses; `NOTICE` names the projects. The config backup image waits for a device in `router.db` before it starts Oxidized, so an install with no devices doesn't restart in a loop; it waits only when the Oxidized `config` is missing or selects the `csv` source. Dependabot proposes engine updates, and a patch release carries a security update. The compose files don't use the images yet. See [docs/deployment.md](docs/deployment.md#engine-images). (#336)
 - You create and revoke the MCP token on **Settings**, under **MCP token**, with no env file and no restart. **Create a token** shows the token once; patchbay keeps only a SHA-256 hash of it and when you created it, compares in constant time, and never shows the token again in a page, export, snapshot, log, or MCP answer. **Revoke the token** turns `/mcp` off (`404`) at once. Creating and revoking need a signed-in session and the existing cross-origin check; with sign-in off, **Settings** has no controls and says to set `PATCHBAY_MCP_TOKEN` in the env file. `PATCHBAY_MCP_TOKEN` still works and wins: while it is set, only it opens `/mcp`, **Settings** says that the env file sets the token, and the controls are off. **Recent changes** records each create and revoke with the time, and never the token or its hash. See [docs/configuration.md](docs/configuration.md#mcp-endpoint). (#340)
