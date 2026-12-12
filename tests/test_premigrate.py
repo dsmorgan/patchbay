@@ -217,14 +217,36 @@ def test_a_lock_that_outlasts_the_wait_stops_with_an_explanation(home, capsys):
     os.close(fd)
 
 
-def test_repeated_failed_migrations_keep_at_most_three_backups(home, monkeypatch):
+def test_repeated_failed_migrations_reuse_one_backup_and_keep_older_ones(home, monkeypatch):
     tmp, path = home
     make(path, "0.1.0")
+    d = tmp / "backups"
+    d.mkdir()
+    old = [d / f"pre-upgrade-0.0.{n}-to-0.1.0-2026010{n + 1}T000000Z.db" for n in range(2)]
+    for f in old:
+        f.write_bytes(b"x")
     monkeypatch.setattr(db, "_drop_replaced_indexes",
                         lambda conn: (_ for _ in ()).throw(sqlite3.OperationalError("boom")))
     for _ in range(6):
         assert premigrate.prepare(path, "web") == 1
-    assert len(backups(tmp)) == 3
+    assert len(backups(tmp)) == 3 and all(f.exists() for f in old)
+    assert sum(os.path.basename(b).startswith("pre-upgrade-0.1.0-to-") for b in backups(tmp)) == 1
+
+
+def test_a_backup_that_cannot_be_written_leaves_the_older_ones(home):
+    tmp, path = home
+    make(path, "0.1.0")
+    d = tmp / "backups"
+    d.mkdir()
+    old = [d / f"pre-upgrade-0.0.{n}-to-0.1.0-2026010{n + 1}T000000Z.db" for n in range(3)]
+    for f in old:
+        f.write_bytes(b"x")
+    os.chmod(d, 0o500)
+    try:
+        assert premigrate.prepare(path, "web") == 1
+    finally:
+        os.chmod(d, 0o700)
+    assert all(f.exists() for f in old)
 
 
 def test_a_failed_restore_says_where_the_backup_is(home, capsys, monkeypatch):

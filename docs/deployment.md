@@ -923,7 +923,8 @@ pre-upgrade-0.34.0-to-0.35.0-20261212T214146Z.db
 ```
 
 `<from>` is `unrecorded` for a database from before the record. patchbay keeps
-the last three of these and removes older ones. It never removes a file that
+the last three of these and removes older ones. It prunes only after a migration succeeds, and a restart after a failed migration
+reuses the backup for the same releases instead of writing another. It never removes a file that
 `patchbay backup` or your own schedule wrote: only names that start with
 `pre-upgrade-` and match this pattern.
 
