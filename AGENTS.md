@@ -374,7 +374,10 @@ map positions); the MCP tools and `/healthz` open the database read-only.
 ## Releasing and deployment
 
 The version lives only in `src/patchbay/__init__.py`. A release is one
-commit on `main`, `Release X.Y.Z`, that:
+commit, `Release X.Y.Z`, that reaches `main` through a pull request like any
+other change: the `required checks` ruleset rejects a direct push to `main`
+until `pytest`, `build`, and `upgrade` pass, and nobody bypasses it. The
+commit:
 
 1. Bumps `__version__`.
 2. Renames `## [Unreleased]` in `CHANGELOG.md` to `## [X.Y.Z] — YYYY-MM-DD`
@@ -390,7 +393,11 @@ commit on `main`, `Release X.Y.Z`, that:
    its changelog entry. The image ships the data, and **Ops** lists the
    notes of every release an upgrade crossed.
 
-Then push the tag `vX.Y.Z`: `container.yml` publishes
+Open the pull request, wait for the three checks, and merge it with
+`gh pr merge --rebase`. A rebase merge rewrites the commit, so tag the
+commit on `main`, not the branch: `git pull --ff-only`, check that the head
+is `Release X.Y.Z`, then `git tag vX.Y.Z && git push origin vX.Y.Z`.
+The tag push publishes the image: `container.yml` publishes
 `ghcr.io/dsmorgan/patchbay` as `X.Y.Z`, `X.Y`, and `latest` for amd64 and
 arm64, and from 1.0.0 also the major tag `X` (a push to `main` publishes
 `main` and the short SHA). After the build, check each tag, including the
