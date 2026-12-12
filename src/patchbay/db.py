@@ -19,7 +19,7 @@ import time
 from contextlib import contextmanager
 from typing import Any, Iterable, Iterator
 
-from . import redact
+from . import redact, release
 from .ports import link_rate
 
 log = logging.getLogger(__name__)
@@ -691,6 +691,7 @@ def init(conn: sqlite3.Connection) -> None:
     _drop_removed_expect(conn)
     _drop_replaced_indexes(conn)
     _reredact_config_revisions(conn)
+    release.record(conn)   # last: only a database that migrated has a record (#324)
 
 
 def endpoints_have_lent_mark(conn: sqlite3.Connection) -> bool:
