@@ -24,12 +24,13 @@ after that; running `patchbay demo` again restores it.
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import random
 import sqlite3
 from types import SimpleNamespace
 
-from . import alerting, db, expected_tunnels, silences, transports
+from . import __version__, alerting, db, expected_tunnels, silences, transports, update_check
 from .attention import attention_items
 from .normalize import normalize
 
@@ -425,6 +426,9 @@ def seed(conn: sqlite3.Connection, *, rnd: random.Random | None = None) -> str:
         "[ok]   demo: fictional network seeded — nothing here is real",
         f"[ok]   normalize: {summary}"], started=now)
     db.set_state(conn, MARKER, "1")
+    # the demo never asks GitHub: Ops shows an install that is up to date
+    db.set_state(conn, update_check.STATE_KEY, json.dumps(
+        {"checked": db.now(), "latest": __version__, "error": None}))
     return summary
 
 

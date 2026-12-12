@@ -29,6 +29,28 @@
 </div>
 {% endif %}
 
+{% if update %}
+<div id="version" style="margin: 0.8rem 0; max-width: 62ch">
+  <h2 style="margin-bottom: 0.2rem">Version</h2>
+  <div>patchbay <span class="mono">{{ update.running }}</span> is running.
+  {% if update.newer %}
+  <strong style="color: var(--warn)">Release <span class="mono">{{ update.latest }}</span> is available.</strong>
+  Read its release notes, then run this where patchbay's Compose file is:</div>
+  <pre class="mono" style="background: var(--card); border: 1px solid var(--line);
+    border-radius: 8px; padding: 0.5rem 1rem; font-size: 0.8rem">{{ update.command }}</pre>
+  {% else %}</div>{% endif %}
+  {% if update.enabled %}
+  <div class="muted" style="font-size: 0.78rem">
+    {% if update.checked_ago is none %}patchbay hasn't checked for a newer release yet.
+    {% else %}Last check for a newer release: {{ update.checked_ago }} min ago{% if update.error %},
+    <span style="color: var(--warn)">and it failed: {{ update.error }}</span>{% elif not update.newer %}: you run the latest release{% endif %}.
+    {% endif %}
+    {% if update.error and update.newer %}That check failed; the release above is from an earlier one.{% endif %}
+  </div>
+  {% endif %}
+</div>
+{% endif %}
+
 <h2>Collect now</h2>
 <p class="muted" style="max-width: 62ch; margin-top: 0.2rem">Run the collectors now
 instead of waiting for the next poll. Each source button runs that source alone.

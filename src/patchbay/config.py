@@ -229,6 +229,10 @@ class Settings:
     # follow, or off (pins.MODES). The poll sets LibreNMS's overwrite_ip
     # from DNS while it isn't off.
     librenms_pin_ips: str = "once"
+    # The poller's daily check for a newer release (#331): one GET of a
+    # public URL, which sends nothing about the install. On unless the
+    # operator turns it off; unreadable settings leave it off for the cycle.
+    update_check: bool = True
     # Hostnames the UI answers to (PATCHBAY_ALLOWED_HOSTS, each optionally
     # with :port). None = unset: any Host, the pre-#94 behavior. An empty
     # tuple = set, but no entry was usable: loopback only, never open.
@@ -322,6 +326,7 @@ def _declared(doc: dict[str, Any]) -> dict[str, Any]:
         alert_snapshot_keep=doc.get("alert_snapshot_keep", ALERT_SNAPSHOT_KEEP_DEFAULT),
         librenms_discards=doc.get("librenms_discards", False),
         librenms_pin_ips=doc.get("librenms_pin_ips", "once"),
+        update_check=doc.get("update_check", True),
         poll_interval=float(doc.get("poll_interval", POLL_INTERVAL_DEFAULT)),
     )
 

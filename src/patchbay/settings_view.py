@@ -183,8 +183,13 @@ class Pattern(Text):
 
 
 class Flag(Text):
+    """A checkbox. `default` is what it shows while the setting isn't set."""
+
+    def __init__(self, default: bool = False) -> None:
+        self.default = default
+
     def fill(self, v):
-        return {"": "on" if v else ""}
+        return {"": "on" if (self.default if v is None else v) else ""}
 
     def read(self, t):
         return t[""] == "on"
@@ -364,6 +369,12 @@ SINGLES: dict[str, Single] = {
         "devices, and changes no network device. Turning this off leaves the overrides in "
         "place.", Choice((("once", "Once"), ("follow", "Follow DNS"), ("off", "Off")), "once"),
         "once"),
+    "update_check": Single(
+        "Check for new releases",
+        "Once a day, the poller asks GitHub for the latest patchbay release, and Ops says when "
+        "it is newer than the one you run, with the command that upgrades. The request is one "
+        "GET of a public address, and sends nothing about your install: no identifier and no "
+        "version. When this is off, patchbay sends no request.", Flag(default=True), "on"),
     "snapshot_at": Single(
         "Daily snapshot at",
         "Local time where patchbay runs. If you leave it empty, patchbay takes no daily "
@@ -394,6 +405,7 @@ SINGLES: dict[str, Single] = {
 # the anchor and heading of each block of one-value settings
 GROUPS = (
     ("polling", "Polling", ("poll_interval", "librenms_discards", "librenms_pin_ips")),
+    ("updates", "Updates", ("update_check",)),
     ("snapshots", "Snapshots", ("snapshot_at", "snapshot_keep")),
     ("alert-snapshots", "Alert snapshots",
      ("alert_snapshot", "alert_snapshot_cooldown", "alert_snapshot_keep")),
