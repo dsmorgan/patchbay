@@ -19,6 +19,9 @@ put.
 - `patchbay pin-ips` pins from DNS with the same rules as **Sync all** on **Ops**: it prints each device's override, who set it, its DNS and IPAM addresses, and its status, and `--apply` writes what **Sync all** would and records it. It writes nothing while the mode is `off`. It writes with the LibreNMS token patchbay polls with: `PATCHBAY_LIBRENMS_WRITE_TOKEN` is gone, and that token must be allowed to edit devices. `--device` still picks devices. When LibreNMS refuses the token or doesn't answer, it stops sending the rest. (#307, #309)
 - `patchbay pin-ips` no longer has `--check`, `--extra-hosts`, or `--compose`: the setting and its **Drift** list replace the check, and the remembered addresses replace the `extra_hosts:` blocks for patchbay's services. This also ends #306, where `--check --compose` reported Compose service names as unpinned sources. (#307)
 
+### Fixed
+- **Drift** no longer lists a MAC conflict for a host with bonded NICs that answers ARP with another NIC's MAC, such as a Synology NAS in **Adaptive Load Balancing** mode (Linux balance-alb). When the switches learn the live MAC only on ports cabled to the host IPAM names (a declared cable, LLDP, the wireless controller, or another collector's interface MAC), and still learn the MAC that IPAM records, the address counts as in sync and appears in a quiet **Same host, another port** group, and the `ipam-drift` alert doesn't count it. A name IPAM lent to the MAC, or the reverse-DNS name beside an ARP entry, doesn't tie it to the host. The MAC learned on a port cabled to another device or to an unmanaged switch, on a port with no cable, or on an uplink to a switch whose MAC table patchbay doesn't have stays a conflict, and hostname conflicts are unchanged. The MCP `drift` tool returns the group as `same_host`. (#313)
+
 ## [0.33.0] — 2026-12-11
 
 ### Added
