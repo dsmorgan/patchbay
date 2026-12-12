@@ -323,3 +323,13 @@ def test_the_demo_shows_an_install_that_is_up_to_date(clean_env, tmp_path, updat
         view = uc.view(c, load_settings())
     assert not view["newer"] and view["error"] is None and view["checked_ago"] == 0
     assert update_requests == []
+
+
+def test_a_slow_answer_is_cut_off(monkeypatch):
+    real = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda *a, **k: real(
+        *a, **{**k, "transport": httpx.MockTransport(
+            lambda r: httpx.Response(200, json={"tag_name": "v9.9.9"}))}))
+    monkeypatch.setattr(uc, "DEADLINE_S", -1.0)
+    with pytest.raises(uc.BadAnswer, match="too slowly"):
+        real_fetch()

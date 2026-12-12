@@ -506,8 +506,28 @@ def test_the_update_check_is_one_get_and_only_the_poller_runs_it():
                   and ast.unparse(n.func) == "client.stream")
     assert [ast.unparse(a) for a in stream.args] == ["'GET'", "URL"]
     assert not stream.keywords
-    callers = {(rel, f.name) for rel, t in _sources() if rel != "update_check.py"
+    # who may reach the module, by file: the poller's command runs the check,
+    # and the pages and the demo only read what it stored
+    used = set()
+    for rel, t in _sources():
+        if rel == "update_check.py":
+            continue
+        for n in ast.walk(t):
+            if isinstance(n, ast.ImportFrom) and (n.module or "").split(".")[-1] == "update_check":
+                used |= {(rel, a.name) for a in n.names}
+            elif (isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name)
+                    and n.value.id == "update_check"):
+                used.add((rel, n.attr))
+            elif isinstance(n, ast.Import) and any(
+                    a.name.endswith("update_check") for a in n.names):
+                used.add((rel, "import"))
+    assert used == {("cli.py", "run"), ("web.py", "view"), ("demo.py", "STATE_KEY")}
+    callers = {(rel, f.name) for rel, t in _sources() if rel == "cli.py"
                for f in _functions(t)
-               if any(isinstance(n, ast.Call) and ast.unparse(n.func).startswith(
-                   ("update_check.run", "update_check.fetch")) for n in ast.walk(f))}
+               if any(isinstance(n, ast.Call) and ast.unparse(n.func) == "update_check.run"
+                      for n in ast.walk(f))}
     assert callers == {("cli.py", "cmd_poll")}
+    # inside the module, only `run` reaches `fetch`
+    assert {f.name for f in _functions(tree) if any(
+        isinstance(n, ast.Name) and n.id == "fetch" and isinstance(n.ctx, ast.Load)
+        for n in ast.walk(f))} == {"run"}
