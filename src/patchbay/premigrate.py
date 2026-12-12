@@ -18,7 +18,6 @@ The web service and the poller start together. They share one lock, an
 containers that share the data bind mount. The one that gets it backs up and
 migrates; the other waits (bounded), looks again, sees nothing to migrate,
 and goes on. If the wait runs out, it stops with status 1 and changes nothing.
-A new database takes the same lock, with no backup.
 
 The backups are a contract with `patchbay restore` (#328), which an earlier
 or a later release may run, so the folder and the name stay stable:
@@ -171,21 +170,13 @@ def prepare(path: str, what: str, *, wait: float = LOCK_WAIT) -> int | None:
         return _fail(what, start.refusal)
     path = os.path.abspath(path)
     directory = os.path.dirname(path)
-    if not (start.is_upgrade or unreadable or (start.kind == "new" and os.path.isdir(directory))):
+    if not (start.is_upgrade or unreadable):
         return None
-    # A new database takes the lock too: a peer that starts mid-creation must
-    # not mistake a half-built schema for an old database.
     try:
         with _locked(directory, what, wait):
             start = release.assess(path)    # a peer may have migrated meanwhile
             if start.refusal:
                 return _fail(what, start.refusal)
-            if start.kind == "new":
-                with contextlib.suppress(Exception):    # the caller's own init reports it
-                    with db.connect(path) as conn:
-                        conn.execute("PRAGMA busy_timeout = 30000")
-                        db.init(conn)
-                return None
             if not start.is_upgrade:
                 return None
             return _backup_and_migrate(path, what, start)
@@ -195,19 +186,19 @@ def prepare(path: str, what: str, *, wait: float = LOCK_WAIT) -> int | None:
 
 def _backup_and_migrate(path: str, what: str, start: release.Start) -> int | None:
     directory = backup_dir(path)
-    now = time.time()
-    while os.path.exists(dest := os.path.join(
-            directory, backup_name(start.recorded, start.running, now))):
-        now += 1    # a restart in the same second: never overwrite a backup
-    prune(directory, KEEP - 1)  # room for this one; a failing migration can't pile them up
-    try:
-        size = db.backup(path, dest)
-    except (OSError, sqlite3.Error) as e:
-        return _fail(what, f"can't write the backup before the upgrade, so the "
-                           f"database was not migrated: {e}")
-    print(f"[info]  {what}: backed up the database before migrating it from "
-          f"{start.recorded or 'an unrecorded release'} to {start.running}: "
-          f"{dest} ({size:,} bytes)", file=sys.stderr, flush=True)
+    last = newest(directory)
+    m = _NAME.match(os.path.basename(last)) if last else None
+    if m and (m["frm"], m["to"]) == (start.recorded or "unrecorded", start.running):
+        # an earlier start took this backup, and its migration failed and was
+        # restored (or was cut off): that backup is still the right state, and
+        # a restart loop must not rotate older backups out with copies of it
+        dest, size = last, os.path.getsize(last)
+        print(f"[info]  {what}: reusing the backup {dest}, taken before an earlier "
+              f"attempt to migrate from the same release", file=sys.stderr, flush=True)
+    else:
+        dest, size = _write_backup(path, what, start, directory)
+        if dest is None:
+            return 1
     try:
         with db.connect(path) as conn:
             conn.execute("PRAGMA busy_timeout = 30000")
@@ -224,3 +215,21 @@ def _backup_and_migrate(path: str, what: str, start: release.Start) -> int | Non
         print(f"[info]  {what}: removed the older upgrade backup {gone}",
               file=sys.stderr, flush=True)
     return None
+
+
+def _write_backup(path, what, start, directory):
+    """Write the backup under a name no file has; (None, 0) after logging why not."""
+    now = time.time()
+    while os.path.exists(dest := os.path.join(
+            directory, backup_name(start.recorded, start.running, now))):
+        now += 1    # a restart in the same second: never overwrite a backup
+    try:
+        size = db.backup(path, dest)
+    except (OSError, sqlite3.Error) as e:
+        _fail(what, f"can't write the backup before the upgrade, so the "
+                    f"database was not migrated: {e}")
+        return None, 0
+    print(f"[info]  {what}: backed up the database before migrating it from "
+          f"{start.recorded or 'an unrecorded release'} to {start.running}: "
+          f"{dest} ({size:,} bytes)", file=sys.stderr, flush=True)
+    return dest, size
