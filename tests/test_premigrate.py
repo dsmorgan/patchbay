@@ -275,3 +275,45 @@ def test_an_unreadable_database_is_looked_at_again_under_the_lock(home, monkeypa
     monkeypatch.setattr(release, "assess", assess)
     assert premigrate.prepare(path, "web") is None
     assert len(calls) == 2 and len(backups(tmp)) == 1
+
+
+def test_a_restored_then_modified_database_gets_a_fresh_backup(home, monkeypatch):
+    tmp, path = home
+    make(path, "0.1.0")
+    real = db._drop_replaced_indexes
+    monkeypatch.setattr(db, "_drop_replaced_indexes",
+                        lambda conn: (_ for _ in ()).throw(sqlite3.OperationalError("boom")))
+    assert premigrate.prepare(path, "web") == 1
+    (first,) = backups(tmp)
+    assert premigrate.prepare(path, "web") == 1      # untouched: the backup is reused
+    assert backups(tmp) == [first]
+    with db.connect(path) as conn:                    # weeks of use on the older release
+        conn.execute("UPDATE app_state SET value = 'weeks later' WHERE key = 'marker'")
+    assert premigrate.prepare(path, "web") == 1
+    assert len(backups(tmp)) == 2 and backups(tmp)[1] == first
+    assert "weeks later" in fingerprint(path)         # restored from the fresh backup
+
+
+def test_a_new_database_is_made_under_the_lock_with_no_backup(home):
+    tmp, path = home
+    assert premigrate.prepare(path, "web") is None
+    assert release.assess(path).kind == "same" and backups(tmp) == []
+    assert premigrate.prepare(str(tmp / "other.db"), "show", create=False) is None
+    assert not (tmp / "other.db").exists()
+
+
+def _fresh(path, out):
+    out.put(premigrate.prepare(path, "p"))
+
+
+def test_two_processes_starting_on_a_fresh_volume_see_no_upgrade(home):
+    tmp, path = home
+    ctx = multiprocessing.get_context("fork")
+    out = ctx.Queue()
+    procs = [ctx.Process(target=_fresh, args=(path, out)) for _ in range(2)]
+    for p in procs:
+        p.start()
+    assert [out.get(timeout=60) for _ in procs] == [None, None]
+    for p in procs:
+        p.join(30)
+    assert backups(tmp) == [] and release.assess(path).kind == "same"

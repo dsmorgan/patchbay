@@ -241,7 +241,8 @@ def _prepare_database(what: str) -> int | None:
     refuse a move between releases it doesn't support, and before a release
     migrates it, back it up (restoring it if the migration fails). Returns
     the exit status to stop with, or None to go on."""
-    return premigrate.prepare(environment().get("PATCHBAY_DB", "patchbay.db"), what)
+    return premigrate.prepare(environment().get("PATCHBAY_DB", "patchbay.db"), what,
+                              create=what in ("web", "poller", "poll"))
 
 
 def _start_settings() -> None:

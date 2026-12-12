@@ -18,6 +18,7 @@ The web service and the poller start together. They share one lock, an
 containers that share the data bind mount. The one that gets it backs up and
 migrates; the other waits (bounded), looks again, sees nothing to migrate,
 and goes on. If the wait runs out, it stops with status 1 and changes nothing.
+A new database takes the same lock, with no backup, so a peer never sees it half made.
 
 The backups are a contract with `patchbay restore` (#328), which an earlier
 or a later release may run, so the folder and the name stay stable:
@@ -34,6 +35,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import hashlib
 import os
 import re
 import shutil
@@ -160,8 +162,11 @@ def _fail(what: str, message: str) -> int:
     return 1
 
 
-def prepare(path: str, what: str, *, wait: float = LOCK_WAIT) -> int | None:
-    """See the module doc. Returns None to go on, or the exit status."""
+def prepare(path: str, what: str, *, create: bool = True,
+            wait: float = LOCK_WAIT) -> int | None:
+    """See the module doc. Returns None to go on, or the exit status.
+    `create`: the caller creates a missing database, so a new one is made
+    here, under the lock (commands that only read leave it to their own code)."""
     start = release.assess(path)
     # A refusal with no recorded release is "can't read it": a peer may be
     # migrating right now. Look again under the lock, which waits for it.
@@ -170,13 +175,22 @@ def prepare(path: str, what: str, *, wait: float = LOCK_WAIT) -> int | None:
         return _fail(what, start.refusal)
     path = os.path.abspath(path)
     directory = os.path.dirname(path)
-    if not (start.is_upgrade or unreadable):
+    new = create and start.kind == "new" and os.path.isdir(directory)
+    if not (start.is_upgrade or unreadable or new):
         return None
+    # A new database takes the lock too: a peer that starts mid-creation must
+    # not mistake a half-built schema for an old database.
     try:
         with _locked(directory, what, wait):
             start = release.assess(path)    # a peer may have migrated meanwhile
             if start.refusal:
                 return _fail(what, start.refusal)
+            if start.kind == "new" and create:
+                with contextlib.suppress(Exception):    # the caller's own init reports it
+                    with db.connect(path) as conn:
+                        conn.execute("PRAGMA busy_timeout = 30000")
+                        db.init(conn)
+                return None
             if not start.is_upgrade:
                 return None
             return _backup_and_migrate(path, what, start)
@@ -188,10 +202,11 @@ def _backup_and_migrate(path: str, what: str, start: release.Start) -> int | Non
     directory = backup_dir(path)
     last = newest(directory)
     m = _NAME.match(os.path.basename(last)) if last else None
-    if m and (m["frm"], m["to"]) == (start.recorded or "unrecorded", start.running):
+    if (m and (m["frm"], m["to"]) == (start.recorded or "unrecorded", start.running)
+            and _unchanged_since(last, path)):
         # an earlier start took this backup, and its migration failed and was
-        # restored (or was cut off): that backup is still the right state, and
-        # a restart loop must not rotate older backups out with copies of it
+        # restored: the database is still that backup, byte for byte, so a
+        # restart loop must not rotate older backups out with copies of it
         dest, size = last, os.path.getsize(last)
         print(f"[info]  {what}: reusing the backup {dest}, taken before an earlier "
               f"attempt to migrate from the same release", file=sys.stderr, flush=True)
@@ -215,6 +230,30 @@ def _backup_and_migrate(path: str, what: str, start: release.Start) -> int | Non
         print(f"[info]  {what}: removed the older upgrade backup {gone}",
               file=sys.stderr, flush=True)
     return None
+
+
+def _digest(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _unchanged_since(backup_path: str, db_path: str) -> bool:
+    """The database is still the restored backup: a restore is a byte copy,
+    so any write since (even one still in a -wal file) shows."""
+    try:
+        if os.path.getsize(db_path + "-wal") > 0:
+            return False
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return False
+    try:
+        return _digest(backup_path) == _digest(db_path)
+    except OSError:
+        return False
 
 
 def _write_backup(path, what, start, directory):
