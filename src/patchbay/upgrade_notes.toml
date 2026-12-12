@@ -33,3 +33,14 @@ body = """The one-time step that tightened the modes of an existing data directo
 `find` commands is no longer needed: on each start, patchbay sets 600 on the database, \
 the key file, the backups, and the snapshots, and 700 on their directories, for entries \
 its user owns. The delivery directory is never touched."""
+
+[[note]]
+id = "automatic-backup"
+release = "0.35.0"
+kind = "confirm"
+title = "An upgrade backs up the database first, and `patchbay restore` goes back"
+body = """Before a release migrates the database, patchbay writes a backup to \
+`data/backups/pre-upgrade-<from>-to-<to>-<time>.db` and keeps the last three, so a \
+backup by hand before an upgrade is optional. If a migration fails or is cut off, the \
+next start restores that backup. To go back after an upgrade, stop both services, run \
+`patchbay restore --pre-upgrade`, pin the earlier tag, and start them again."""
