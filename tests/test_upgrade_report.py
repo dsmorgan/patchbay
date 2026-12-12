@@ -76,7 +76,7 @@ def test_the_report_lists_what_changed(tmp_path, monkeypatch):
     assert "Port VLANs: 0 added, 1 removed, 1 changed" in b
     assert "- s1:1 VLAN 10 (untagged)" in b
     assert "~ s1:2 VLAN 20 (tagged -> untagged)" in b
-    assert "Alerts: 1 added, 0 removed, 1 changed" in b and "k1 (warn -> crit)" in b
+    assert "Alerts: 1 added, 0 removed, 1 changed" in b and "k1 (warn, active -> crit, active)" in b
 
 
 def test_it_appears_once_and_stays_dismissed(tmp_path, monkeypatch):
@@ -172,3 +172,16 @@ def test_ops_shows_the_report_escaped(clean_env, tmp_path, monkeypatch):
     page = TestClient(web.app).get("/ops").text
     assert "What the upgrade to 0.35.0 changed" in page
     assert "<b>boom</b>" not in page and "&lt;b&gt;boom&lt;/b&gt;" in page
+
+
+def test_an_old_schema_backup_loses_only_the_section(tmp_path, monkeypatch):
+    path = upgraded(tmp_path, monkeypatch)
+    [name] = os.listdir(premigrate.backup_dir(path))
+    old = sqlite3.connect(os.path.join(premigrate.backup_dir(path), name))
+    old.execute("DROP TABLE alerts")
+    old.execute("CREATE TABLE alerts (key TEXT, severity TEXT)")
+    old.commit(); old.close()
+    with db.connect(path) as conn:
+        ur.report_once(conn, path)
+    b = items(path)[0]["body"]
+    assert "Alerts: not in the backup" in b and "Links: 1 added" in b and "gone" not in b
