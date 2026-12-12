@@ -53,7 +53,9 @@ def test_bad_notes_are_refused():
     base = {"id": "x", "release": "1.0.0", "kind": "confirm", "title": "t", "body": "b"}
     for bad in ({**base, "kind": "other"}, {**base, "release": "soon"},
                 {**base, "body": ""}, {**base, "applies": "nope"},
-                {**base, "choice": "x"}):
+                {**base, "choice": "x"},
+                {**base, "choice": "x", "options": [{"id": "a", "label": "A"}],
+                 "applies": "update_check_on"}):
         with pytest.raises(ValueError):
             un.parse({"note": [bad]})
     with pytest.raises(ValueError):
@@ -95,6 +97,8 @@ def test_a_restart_and_a_step_back_add_nothing(tmp_path, notes, monkeypatch):
 def test_an_unrecorded_database_counts_as_0_34_0(tmp_path, notes, monkeypatch):
     path = str(tmp_path / "a.db")
     start(path, "0.34.0", monkeypatch)
+    with db.connect(path) as conn:      # an install that has polled
+        conn.execute("INSERT INTO devices (name) VALUES ('sw1.example.net')")
     start(path, "0.35.0", monkeypatch, recorded=None)   # from before the record
     assert titles(path) == ["A"]
     with db.connect(path) as conn:
@@ -200,3 +204,14 @@ def test_the_shipped_update_check_note_follows_the_setting(clean_env, tmp_path, 
         s = load_settings()
         assert check(conn, s) is True
         assert check(conn, type("S", (), {"update_check": False})()) is False
+
+
+def test_a_first_start_in_progress_is_not_an_upgrade(tmp_path, notes, monkeypatch):
+    """Tables but no record and no devices (web and poller starting together,
+    or a crash before the record) is still a new install."""
+    path = str(tmp_path / "a.db")
+    start(path, "0.36.0", monkeypatch)
+    with db.connect(path) as conn:
+        conn.execute("DELETE FROM app_state WHERE key = ?", (release.STATE_KEY,))
+    start(path, "0.36.0", monkeypatch)
+    assert titles(path) == []
