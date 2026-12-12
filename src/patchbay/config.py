@@ -233,6 +233,12 @@ class Settings:
     # public URL, which sends nothing about the install. On unless the
     # operator turns it off; unreadable settings leave it off for the cycle.
     update_check: bool = True
+    # Scheduled backups (#341): on unless turned off, at "HH:MM" local time
+    # (None = 03:00), keeping this many (0 = all; None = the stored value
+    # couldn't be read, so prune nothing).
+    backup_schedule: bool = True
+    backup_at: str | None = None
+    backup_keep: int | None = 7
     # Hostnames the UI answers to (PATCHBAY_ALLOWED_HOSTS, each optionally
     # with :port). None = unset: any Host, the pre-#94 behavior. An empty
     # tuple = set, but no entry was usable: loopback only, never open.
@@ -327,6 +333,9 @@ def _declared(doc: dict[str, Any]) -> dict[str, Any]:
         librenms_discards=doc.get("librenms_discards", False),
         librenms_pin_ips=doc.get("librenms_pin_ips", "once"),
         update_check=doc.get("update_check", True),
+        backup_schedule=doc.get("backup_schedule", True),
+        backup_at=doc.get("backup_at"),
+        backup_keep=doc.get("backup_keep", 7),
         poll_interval=float(doc.get("poll_interval", POLL_INTERVAL_DEFAULT)),
     )
 

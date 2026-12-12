@@ -77,6 +77,17 @@ document.getElementById("review").addEventListener("click", async e => {
 </script>
 {% endif %}
 
+{% if backup and backup.tried and not backup.ok %}
+<div id="backup-failed" role="alert" style="margin: 0.8rem 0; max-width: 70ch; border: 1px solid var(--warn);
+     border-radius: 8px; padding: 0.5rem 1rem">
+  <strong style="color: var(--warn)">The last scheduled backup failed</strong>
+  <span class="muted">{{ backup.ago_text }} ago</span>
+  <div class="mono" style="font-size: 0.8rem">{{ backup.error }}</div>
+  <div class="muted" style="font-size: 0.78rem">patchbay tries again an hour later.
+    <a href="/settings#backups">Backups on Settings</a></div>
+</div>
+{% endif %}
+
 {% if update %}
 <div id="version" style="margin: 0.8rem 0; max-width: 62ch">
   <h2 style="margin-bottom: 0.2rem">Version</h2>

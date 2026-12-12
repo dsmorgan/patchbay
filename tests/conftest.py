@@ -126,3 +126,13 @@ def clean_env(tmp_path, monkeypatch):
     monkeypatch.setenv("PATCHBAY_ENV", os.devnull)
     monkeypatch.setenv("PATCHBAY_DB", str(tmp_path / "test.db"))
     return monkeypatch
+
+
+@pytest.fixture(autouse=True)
+def _no_scheduled_backup(monkeypatch):
+    """The poller takes a scheduled backup once a day (#341), by the clock of
+    the machine that runs the suite: no other test may depend on it. A test
+    of the backup keeps the real step: `real_run = scheduled_backup.run` at import."""
+    from patchbay import scheduled_backup
+
+    monkeypatch.setattr(scheduled_backup, "run", lambda settings, now=None: [])

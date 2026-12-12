@@ -375,6 +375,22 @@ SINGLES: dict[str, Single] = {
         "it is newer than the one you run, with the command that upgrades. The request is one "
         "GET of a public address, and sends nothing about your install: no identifier and no "
         "version. When this is off, patchbay sends no request.", Flag(default=True), "on"),
+    "backup_schedule": Single(
+        "Back up the database every day",
+        "The poller backs up the database once a day, with the method of patchbay backup, "
+        "into the backups folder in the data directory, and keeps the newest ones. The file "
+        "holds your settings, your credentials encrypted with the key file, and the config "
+        "history, so it never goes to the snapshot delivery directory.",
+        Flag(default=True), "on"),
+    "backup_at": Single(
+        "Daily backup at",
+        "Local time where patchbay runs, from its TZ. If you leave it empty, the backup runs "
+        "at 03:00. A backup that fails is tried again an hour later.", Clock(), "03:00"),
+    "backup_keep": Single(
+        "Scheduled backups to keep",
+        "patchbay removes the oldest scheduled backups past this number. It never removes a "
+        "backup that an upgrade took or one that you wrote with patchbay backup. 0 keeps all "
+        "of them.", Whole(), "7", "backups"),
     "snapshot_at": Single(
         "Daily snapshot at",
         "Local time where patchbay runs. If you leave it empty, patchbay takes no daily "
@@ -406,6 +422,7 @@ SINGLES: dict[str, Single] = {
 GROUPS = (
     ("polling", "Polling", ("poll_interval", "librenms_discards", "librenms_pin_ips")),
     ("updates", "Updates", ("update_check",)),
+    ("backups", "Backups", ("backup_schedule", "backup_at", "backup_keep")),
     ("snapshots", "Snapshots", ("snapshot_at", "snapshot_keep")),
     ("alert-snapshots", "Alert snapshots",
      ("alert_snapshot", "alert_snapshot_cooldown", "alert_snapshot_keep")),

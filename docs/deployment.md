@@ -806,21 +806,27 @@ A backup of `patchbay.db` doesn't cover everything. Also back up
 sign-in is off), and `oxidized/repo/` (device config
 history), per [Where the state lives](#where-the-state-lives).
 
-To schedule backups, run `exec` from the host's cron or a systemd timer and
-prune old files yourself. Give it the directory form, which supplies the
-timestamped name. A `%` has a special meaning in a crontab, so the dated
-filename above doesn't work there:
-
-```sh
-0 4 * * * docker compose -f /srv/patchbay/docker-compose.stack.yml exec -T patchbay patchbay backup /data/backups/
-```
-
-A trailing slash makes `backup` treat the path as a directory and create it
-if needed. Use `-T` because cron has no terminal.
-
 If you use `docker-compose.example.yml` (patchbay alone), drop the `-f ...`
 flag from the commands in this section; run them from the directory that holds
 the compose file.
+
+### Scheduled backups
+
+patchbay backs up its database every day, so you need no cron job. The poller
+writes `scheduled-<UTC time>.db` into `data/backups/` at 03:00 in the container's
+`TZ`, keeps the newest seven, and never removes a backup that an upgrade took or
+one that you wrote with `patchbay backup`. A new install has it on. On an
+upgraded install, **Ops** asks "Turn on scheduled backups?" first. **Settings**,
+under **Backups**, sets the time and the number to keep, shows when the last
+backup ran and how big it was, and, when you sign in, links to **Download a
+backup**. A failed backup shows on **Settings** and **Ops**, and the next try
+comes an hour later. [Scheduled backups](configuration.md#scheduled-backups) has
+the details.
+
+A scheduled backup is a file on the same disk as the database. Copy
+`data/backups/` to another machine, and the key file separately, as above. If
+you used a cron line that ran `patchbay backup /data/backups/`, remove it: its
+files stay, and patchbay never prunes them.
 
 ### Back up the key file
 
@@ -971,7 +977,7 @@ pre-upgrade-0.34.0-to-0.35.0-20261212T214146Z.db
 is behind the newest backup's time, the name takes the second after it, so the
 names sort in the order the backups were taken. patchbay keeps the last three
 of these after a migration succeeds, and removes older ones. It never removes
-a file that `patchbay backup` or your own schedule wrote: only names that
+a file that `patchbay backup` or the daily schedule wrote: only names that
 start with `pre-upgrade-` and match this pattern.
 
 If patchbay can't write the backup, it doesn't migrate: the service logs
