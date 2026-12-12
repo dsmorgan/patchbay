@@ -69,8 +69,8 @@ the settings file and the key file from ADR-0005.
 - The CI test must run against the last 0.x release for the upgrade, and
   in both directions from 1.1.
 - The example compose files use the `latest` tag, which can cross a major.
-  They must use a major tag, such as `1`, which the image build doesn't
-  publish yet.
+  They must use a major tag, such as `1`, which the image build publishes
+  from 1.0.0. The 1.0.0 release switches the shipped files to it.
 - The upgrade section in `docs/deployment.md` must describe these moves.
 
 ## Consequences

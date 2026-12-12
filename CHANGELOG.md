@@ -8,6 +8,9 @@ put.
 
 ## [Unreleased]
 
+### Added
+- The image build publishes a major tag, such as `1`, for every release from 1.0.0, for amd64 and arm64, beside `X.Y.Z` and `X.Y`; releases before 1.0 publish no `0` tag. The build still publishes `latest`, which can cross a major, and docs/deployment.md says so: the compose files that patchbay ships switch to the major tag with the 1.0.0 release. (#332)
+
 ## [0.34.0] — 2026-12-12
 
 ### Added
