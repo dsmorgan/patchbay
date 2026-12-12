@@ -1,0 +1,16 @@
+# patchbay-monitor: the monitoring engine (LibreNMS today) at the version this
+# release was tested with, plus one startup script. Nothing else in the
+# upstream image changes: its user, files, licenses, health check, and
+# service layout stay as shipped.
+#
+# The tag AND the digest pin the engine. Dependabot proposes both together
+# (.github/dependabot.yml); a merged bump ships in the next release.
+FROM librenms/librenms:26.11.0@sha256:5c630444fb305d3f45a7855d33c5eb73a61449aed4b6bc6c2dcd99651f727515
+
+# the script keeps its executable bit from git
+COPY entrypoint.sh /usr/local/bin/patchbay-entrypoint
+
+# Upstream's ENTRYPOINT is /init (s6-overlay) with no CMD. The script passes
+# every argument and the whole environment through to it, so the web service
+# and the dispatcher role (SIDECAR_DISPATCHER=1) behave exactly as upstream.
+ENTRYPOINT ["/usr/local/bin/patchbay-entrypoint"]
