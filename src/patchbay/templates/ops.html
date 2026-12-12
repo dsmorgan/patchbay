@@ -38,7 +38,7 @@
     <div><strong>{{ it.title }}</strong>
       <span class="muted" style="font-size: 0.75rem">
         {{ {"decide": "choose", "outside": "outside patchbay", "confirm": "confirm", "report": "report"}.get(it.kind, it.kind) }}{% if it.release %} · {{ it.release }}{% endif %}</span></div>
-    <div style="font-size: 0.85rem; margin: 0.3rem 0; white-space: pre-line">{{ it.body }}</div>
+    <div style="font-size: 0.85rem; margin: 0.3rem 0; white-space: pre-wrap">{{ it.body }}</div>
     {% if it.choice and it.options %}
     <div style="display: flex; gap: 0.5rem; flex-wrap: wrap">
       {% for o in it.options %}<button class="reviewact" data-url="/ops/review/choose"
