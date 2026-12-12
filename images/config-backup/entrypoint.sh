@@ -46,7 +46,7 @@ if gated; then
     n=0
     until usable; do
         if [ $((n % log_every)) -eq 0 ]; then
-            echo "patchbay-config-backup: waiting for a device list: $list $(why). Add a device on patchbay's Settings page, or one name:ip:model line to that file; checking every ${wait_s}s."
+            echo "patchbay-config-backup: waiting for a device list: $list $(why). Add one name:ip:model line to that file (see docs/deployment.md); checking every ${wait_s}s."
         fi
         n=$((n + 1))
         sleep "$wait_s" &
