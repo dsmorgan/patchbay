@@ -131,9 +131,11 @@ revision changes only when the layout changes.
    volume, or an `.env` key with a default. It doesn't remove, rename, or
    change the meaning of anything the previous minor uses. This is rule 2,
    applied to the stack.
-3. **A release supports the current revision and the one before it.** After
-   a revision changes, an operator who hasn't refreshed the file keeps a
-   working install, and **Ops** says that the file is behind.
+3. **A release supports every stack revision of its major.** A minor only
+   adds to the file (rule 2), so an older revision lacks newer services and
+   nothing else. An operator who hasn't refreshed the file keeps a working
+   install, and **Ops** says that the file is behind and shows the commands
+   that refresh it. This matches "any later minor" in the table above.
 4. **Removing a service takes two steps.** A minor first replaces its image
    with a placeholder that does nothing, behind the same name, once the
    previous minor no longer needs the service (rule 5). The next major then
@@ -158,8 +160,8 @@ revision changes only when the layout changes.
 - Phases 5 and 6 replace the engines with native collectors. The placeholder
   step lets that happen without an operator editing the file, and the major
   removes the leftover service on a schedule that you can plan for.
-- Two revisions of overlap let an operator refresh the file after the
-  upgrade instead of before it.
+- Supporting every revision of a major lets an operator refresh the file
+  after the upgrade, at any time within the major, instead of before it.
 
 ### Consequences
 
