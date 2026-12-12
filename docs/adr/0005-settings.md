@@ -1,6 +1,6 @@
 # ADR-0005 — Settings live in the database and change in the UI
 
-*Status: accepted (2026-12-06) · Issue: [#229](https://github.com/dsmorgan/patchbay/issues/229)*
+*Status: accepted (2026-12-06), amended (2026-12-12) · Issue: [#229](https://github.com/dsmorgan/patchbay/issues/229) · Amendment: [#333](https://github.com/dsmorgan/patchbay/issues/333)*
 
 ## Context
 
@@ -120,3 +120,51 @@ the earlier release brings back the settings from before the upgrade.
 - **Credentials only in the env file.** Adding a source would still mean a
   file edit and a restart, and the split would have no simple rule.
 - **Sign-in settings in the UI.** See the decision above.
+
+## Amendment — 2026-12-12: the first password comes from a setup code (#333)
+
+A new install from the stack file has no env file, so the decision above
+leaves it nowhere to keep a first password. This amendment lets the database
+hold the password and the MCP token, and it makes sign-in on for a new
+install. The
+[install and lifecycle plan](../plan/install-lifecycle.md#decisions) (decision
+2) has the reasoning for the install. The rest of this ADR stands.
+
+- **Sign-in is on for a new install.** The first start has no password, so
+  patchbay is in setup mode until someone sets one.
+- **The password hash can live in the database.** You set the first one in
+  the browser, with a setup code that patchbay prints in the container log.
+- **The env file still wins.** If it sets `PATCHBAY_AUTH`, the database's
+  sign-in settings don't apply and the UI can't change them. The password and
+  the MCP token follow the same rule: a value in the env file beats one in
+  the database.
+- **The UI can change the password for a signed-in session. It can never
+  turn sign-in off.** Turning it off stays an edit to the env file.
+- **The MCP token moves the same way.** You create it on **Settings**,
+  patchbay shows it once, and the database stores only a hash.
+- **An install that already has a database keeps its sign-in mode,**
+  including `none`. The new default applies only where no database exists.
+
+The decision above gave two reasons to keep sign-in out of the UI. Both still
+hold, and each has an answer:
+
+- **Lockout.** `patchbay access`, run on the host, sets or resets the
+  password. Anyone who can run it can already read the database, so it adds
+  no new access. A locked-out owner doesn't need the env file.
+- **An open UI rewriting its own gate.** Setup mode serves only the setup
+  page, and that page needs the setup code, which only someone who can read
+  the container log has. After setup, the UI changes the password only for a
+  signed-in session, and it has no way to weaken the gate.
+
+The env file keeps OIDC, sessions, allowed hosts, TLS and certificate
+verification, the paths, whether MCP may return config text, and the override
+in rule 4. These can still lock you out or open the gate, and nothing about
+a first password needs them in the UI.
+
+The "Sign-in settings in the UI" entry under Rejected no longer applies to
+the password and the MCP token. It still applies to the sign-in mode, OIDC,
+and everything else in the list above.
+
+The endpoints, the code's format and lifetime, and the screens belong to the
+implementation issues ([#335](https://github.com/dsmorgan/patchbay/issues/335),
+[#340](https://github.com/dsmorgan/patchbay/issues/340)).
