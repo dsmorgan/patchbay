@@ -10,9 +10,10 @@ architecture today, at the target, and at the north star.
 
 **Status on December 12, 2026:**
 
-- [Decisions](#decisions) 1 to 5 are accepted.
-- [Recommendations](#recommendations-pending-confirmation) 6 to 11 are
-  pending confirmation.
+- [Decisions](#decisions) 1 to 9 are made.
+- Two [open questions](#open-questions) need evidence, not a decision: an
+  acceptance check in phase 2 answers one, and a spike in phase 4 answers
+  the other.
 - Nothing in this plan is built yet. The stack file, the unit bundle, the
   engine images, the setup pages, and the `patchbay stack`,
   `patchbay access`, and `patchbay restore` commands don't exist.
@@ -332,7 +333,7 @@ Some of this isn't verified yet:
 
 ## Decisions
 
-The maintainer accepted these five decisions on December 12, 2026.
+The maintainer made these nine decisions on December 12, 2026.
 
 1. **patchbay may hold device credentials, and write to the engines that it
    runs.** It may hold SNMP and device login credentials, under a new
@@ -364,36 +365,35 @@ The maintainer accepted these five decisions on December 12, 2026.
    config backup when Oxidized leaves. This decision commits phase 5 to
    store config text encrypted, show it redacted, and import the git history
    that Oxidized kept.
-
-## Recommendations pending confirmation
-
-Recommendations 6 to 11 keep this plan's answer until the maintainer
-confirms them. Until then, the rest of this plan describes them as if they
-were confirmed.
-
-6. **Service names: role names, with aliases for the old names.** Services
+6. **Services get role names, with aliases for the old names.** Services
    become `monitor`, `monitor-poller`, `monitor-db`, `monitor-cache`, and
    `config-backup`. Network aliases keep `librenms` and `oxidized`
    resolving, so saved addresses keep working. The cost is a one-time change
-   to scripts that name services.
+   to scripts that name services, and this decision commits the migration
+   guide of phase 2 to list the names that change.
 7. **patchbay stays two services, the web UI and the poller.** A poller
    crash then doesn't take the UI down, and the stack file hides the
    duplication behind a shared block.
-8. **The update check runs by default,** once a day, with a setting that
-   turns it off. It reads one public URL and sends nothing about the
-   install.
-9. **The last setup screen shows the command that saves the key file, and
-   asks you to confirm.** A download button would be more convenient, and
-   would send the key over HTTP on installs without TLS.
-10. **The first acceptance check of phase 2 runs on a Synology NAS.** This
-    plan's draft of the stack file passes `docker compose config` on Compose
-    5.8, and no older version has run it. The Compose version that Synology
-    bundles isn't confirmed. The check runs `docker compose version` there,
-    and then `docker compose config` on the draft.
-11. **The phase 4 spike decides how SNMP credentials rotate.** The LibreNMS
-    API can't change the SNMP credential of a device that exists. The
-    options are to remove the device and add it again, or to put a helper in
-    the engine image.
+8. **The update check runs by default,** once a day. It reads one public URL
+   and sends nothing about the install. This decision commits phase 1 to a
+   setting that turns the check off.
+9. **The last setup screen shows the command that copies the key file, and
+   asks you to confirm.** The UI has no download button for the key file,
+   because a download would send the key over HTTP on installs without TLS.
+
+## Open questions
+
+Two questions need evidence, not a decision. The work answers them.
+
+10. **Which Compose version does a NAS bundle?** The first acceptance check
+    of phase 2 answers it: run `docker compose version` on a Synology NAS,
+    and then run `docker compose config` on the stack file there. This
+    plan's draft of the stack file passes on Compose 5.8, and no older
+    version has run it.
+11. **How do SNMP credentials rotate?** A spike in phase 4 decides. The
+    LibreNMS API can't change the SNMP credential of a device that exists.
+    The options are to remove the device and add it again, or to put a
+    helper in the engine image.
 
 ## Phases
 
@@ -451,7 +451,7 @@ Phase 1 changes no layout, so it helps every existing install at once.
 - Back up the database before a migration, and restore it if the migration
   fails (M)
 - Record the release that last migrated the database, and refuse unsupported
-  moves, which is ADR-0006 rule 4 (M)
+  moves (M)
 - Show upgrade notes as review items on **Ops** (M)
 - Report what an upgrade changed in the model (M)
 - `patchbay restore`: restore a backup with one command (S)
@@ -472,8 +472,7 @@ Phase 2 freezes the layout that 1.0 commits to.
   upgrade contract (S)
 - First-run setup with a setup code, and `patchbay access` to set or reset
   the password (M)
-- Ship `compose.yaml` and `compose.app.yaml` as release assets: named
-  volumes, a generated database password, and one published port (M)
+- Ship `compose.yaml` and `compose.app.yaml` as release assets (M)
 - Publish engine images pinned to each release (M)
 - Test the whole stack in CI for every release and every engine update (M)
 - Reach engine UIs on localhost through a debug profile (S)

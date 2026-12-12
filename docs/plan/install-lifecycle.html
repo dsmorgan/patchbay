@@ -441,13 +441,13 @@ tfoot td { font-weight: 680; border-top: 1px solid var(--edge); }
 .dec .ans p.alt { color: var(--ink-2); }
 @media screen and (max-width: 860px) { .dec > li { grid-template-columns: 40px minmax(0, 1fr); } .dec .ans { grid-column: 2; } .dec > li::before { font-size: 30px; } }
 .todo { margin-top: 28px; }
-/* Status: what is decided, and what waits for confirmation */
+/* Status: what is decided, and what stays open */
 .status { display: flex; flex-wrap: wrap; gap: 8px 10px; margin: -8px 0 26px; max-width: none; }
 .status .chip { white-space: normal; text-decoration: none; font-size: 14px; border-radius: 14px; }
 .status a.chip:hover { border-color: var(--edge); }
 .dec-h { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 0 0 14px; }
 .dec + .dec-h { margin-top: 44px; }
-.dec.pend { counter-reset: d 5; }
+.dec.pend { counter-reset: d 9; }
 .road td.side { color: var(--ink-2); font-size: 14.5px; }
 footer { margin-top: 56px; padding-top: 20px; border-top: 1px solid var(--seam); color: var(--ink-2); font-size: 14px; }
 footer p { max-width: 86ch; }
@@ -525,7 +525,7 @@ footer p { max-width: 86ch; }
 
   <div class="cover-body">
     <p class="lede">This plan makes patchbay one managed stack: a stack file that you never edit, engines that patchbay sets up, and upgrade checks that run inside the image. It adds no host script, and it gives no container the Docker socket.</p>
-    <p class="status"><a class="chip yes" href="#decisions"><svg aria-hidden="true"><use href="#i-yes"/></svg>Decisions 1 to 5: accepted</a><a class="chip part" href="#decisions"><svg aria-hidden="true"><use href="#i-part"/></svg>Recommendations 6 to 11: pending confirmation</a></p>
+    <p class="status"><a class="chip yes" href="#decisions"><svg aria-hidden="true"><use href="#i-yes"/></svg>Decisions 1 to 9: made</a><a class="chip part" href="#decisions"><svg aria-hidden="true"><use href="#i-part"/></svg>Questions 10 and 11: a check in phase 2, and a spike in phase 4</a></p>
 
 <pre class="term" aria-label="The target quick start and the log line that ends it"><span class="p">$ </span>mkdir patchbay &amp;&amp; cd patchbay
 <span class="p">$ </span>curl -fsSLO https://github.com/dsmorgan/patchbay/releases/latest/download/compose.yaml
@@ -1308,7 +1308,7 @@ patchbay  | Open http://&lt;this host&gt;:8113/setup and enter the setup code </
         <rect class="box" x="744" y="602" width="208" height="62" rx="4"/><text class="nm" x="756" y="619" data-r="944">Image registries</text><text class="fn sm" x="756" y="636" data-r="822.55">HTTPS 443</text><text class="sub" x="825.55" y="636" data-r="944">image pulls</text><text class="sub" x="756" y="654" data-r="944">ghcr.io 3, pinned; Docker Hub 2</text>
       </svg>
       </div>
-      <p class="fignote">Both engines keep their own connections to your devices, so nothing on the network sees a change. patchbay still writes to no network device. Its new writes go to the monitoring engine's API and to the config backup engine's files, and ADR-0007 sets that boundary. The daily update check is a pending recommendation, and this view draws it from the poller. On Podman, phase 2b runs the same containers.</p>
+      <p class="fignote">Both engines keep their own connections to your devices, so nothing on the network sees a change. patchbay still writes to no network device. Its new writes go to the monitoring engine's API and to the config backup engine's files, and ADR-0007 sets that boundary. The daily update check is on by default, and this view draws it from the poller. On Podman, phase 2b runs the same containers.</p>
     </figure>
 
     <figure class="plate wide archview" aria-labelledby="arch3-h">
@@ -1809,13 +1809,13 @@ patchbay  | Open http://&lt;this host&gt;:8113/setup and enter the setup code </
       <details><summary>Phase 2b, Podman with Quadlet: 5 issues</summary><ul>
         <li>Generate the unit bundle from the stack file template, and ship it as a release asset (M)</li>
         <li>CI: check the bundle against <code>docker compose config</code>: images, volumes, mounts, environment, port, and aliases (S)</li>
-        <li>CI: boot the bundle rootless on a GitHub Ubuntu runner, read the setup code, and then upgrade from the bundle of the previous release (M)</li>
-        <li>Extend the ADR-0006 amendment of phase 2 to cover the unit bundle (S)</li>
+        <li>CI: boot the bundle rootless on a GitHub Ubuntu runner, read the setup code, and then upgrade from the previous release's bundle (M)</li>
+        <li>Extend phase 2's ADR-0006 amendment to cover the unit bundle (S)</li>
         <li>Podman guide: install, upgrade, go back, rootful, and the minimum version (S)</li>
       </ul></details>
       <details><summary>Phase 3, patchbay sets up its engines: 5 issues</summary><ul>
         <li>ADR-0007: managed engines, and what patchbay may write to (S)</li>
-        <li>Set up the monitoring engine on first start: service account, API token, discovery interval (M)</li>
+        <li>Set up the monitoring engine on first start: service account, API token, and discovery interval (M)</li>
         <li>Use built-in engines without a source entry, and show them as managed on Settings (M)</li>
         <li>Stack health on Ops, and a support bundle (M)</li>
         <li>Rotate the engines' token and database password from Ops (S)</li>
@@ -1825,7 +1825,7 @@ patchbay  | Open http://&lt;this host&gt;:8113/setup and enter the setup code </
         <li>Suggest LLDP neighbors that aren't monitored yet (M)</li>
         <li>Config backup logins on Settings, and a device list that patchbay writes for the engine (M)</li>
         <li>Read config history from the engine's repository, and turn off its web listener (M)</li>
-        <li>Setup wizard: first device, neighbors, platform sources, key file (M)</li>
+        <li>Setup wizard: first device, neighbors, platform sources, and key file (M)</li>
         <li>Adopt devices from an existing LibreNMS and <code>router.db</code> (M)</li>
         <li>Restore from a backup on the setup page (M)</li>
       </ul></details>
@@ -1838,7 +1838,7 @@ patchbay  | Open http://&lt;this host&gt;:8113/setup and enter the setup code </
       </ul></details>
       <details><summary>Phase 6, native SNMP collection: 5 issues</summary><ul>
         <li>Spike: walk IF-MIB, LLDP-MIB, and Q-BRIDGE-MIB on the reference switches (M)</li>
-        <li>Native SNMP collector: inventory, ports, neighbors, MAC tables, VLANs (XL)</li>
+        <li>Native SNMP collector: inventory, ports, neighbors, MAC tables, and VLANs (XL)</li>
         <li>Rate history with rollups, and graphs that patchbay draws (L)</li>
         <li>Reachability checks without LibreNMS (M)</li>
         <li>Replace the monitoring engine images with placeholders, and drop them and their storage in the next major (S)</li>
@@ -1863,11 +1863,11 @@ patchbay  | Open http://&lt;this host&gt;:8113/setup and enter the setup code </
 <section class="panel" id="decisions">
   <header>
     <span class="num">12</span>
-    <h2>Five decisions are made, and six recommendations are pending</h2>
-    <p class="lede">The maintainer accepted decisions 1 to 5 on December 12, 2026, and each one commits the project to follow-up work. Recommendations 6 to 11 keep this plan's answer until the maintainer confirms them. Until then, this deck draws them as if they were confirmed.</p>
+    <h2>Nine decisions are made, and two questions wait for evidence</h2>
+    <p class="lede">The maintainer made decisions 1 to 9 on December 12, 2026. Questions 10 and 11 need evidence, not a decision: an acceptance check in phase 2 answers the first, and a spike in phase 4 answers the second.</p>
   </header>
   <div class="body">
-    <h3 class="dec-h wide">Decisions 1 to 5<span class="chip yes"><svg aria-hidden="true"><use href="#i-yes"/></svg>Accepted December 12, 2026</span></h3>
+    <h3 class="dec-h wide">Decisions 1 to 9<span class="chip yes"><svg aria-hidden="true"><use href="#i-yes"/></svg>Decided December 12, 2026</span></h3>
     <ol class="dec wide">
       <li>
         <h4>May patchbay hold device credentials, and write to the engines that it runs?</h4>
@@ -1904,45 +1904,47 @@ patchbay  | Open http://&lt;this host&gt;:8113/setup and enter the setup code </
           <p><b>Commits to:</b> in phase 5, patchbay stores config text encrypted, shows it redacted, and imports the git history that Oxidized kept.</p>
         </div>
       </li>
-    </ol>
-    <h3 class="dec-h wide">Recommendations 6 to 11<span class="chip part"><svg aria-hidden="true"><use href="#i-part"/></svg>Recommended, pending confirmation</span></h3>
-    <ol class="dec pend wide" start="6">
       <li>
         <h4>Do services get role names, or keep the names that they have today?</h4>
         <div class="ans">
-          <p><strong>Recommended: role names, with aliases for the old names.</strong> Services become <code>monitor</code>, <code>monitor-poller</code>, <code>monitor-db</code>, <code>monitor-cache</code>, and <code>config-backup</code>, and saved addresses keep working.</p>
-          <p class="alt">The cost is a one-time change to scripts that name services.</p>
+          <p><strong>Role names, with aliases for the old names.</strong> Services become <code>monitor</code>, <code>monitor-poller</code>, <code>monitor-db</code>, <code>monitor-cache</code>, and <code>config-backup</code>, and saved addresses keep working.</p>
+          <p><b>Commits to:</b> a one-time change to scripts that name services. The migration guide of phase 2 lists the names that change.</p>
         </div>
       </li>
       <li>
         <h4>Is patchbay one service or two?</h4>
         <div class="ans">
-          <p><strong>Recommended: keep two, the web UI and the poller.</strong> A poller crash then doesn't take the UI down, and the stack file hides the duplication behind a shared block.</p>
+          <p><strong>Two: the web UI and the poller.</strong> A poller crash then doesn't take the UI down, and the stack file hides the duplication behind a shared block.</p>
+          <p><b>Commits to:</b> two patchbay services in the stack file, and two units in the Podman bundle.</p>
         </div>
       </li>
       <li>
         <h4>Does the update check run by default?</h4>
         <div class="ans">
-          <p><strong>Recommended: yes, once a day, with a setting that turns it off.</strong> The check reads one public URL and sends nothing about the install.</p>
+          <p><strong>Yes, once a day.</strong> The check reads one public URL and sends nothing about the install.</p>
+          <p><b>Commits to:</b> a setting that turns the check off, in phase 1.</p>
         </div>
       </li>
       <li>
         <h4>How do you get the key file out?</h4>
         <div class="ans">
-          <p><strong>Recommended: the last setup screen shows the command, and asks you to confirm.</strong></p>
-          <p class="alt">A download button would be more convenient, and would send the key over HTTP on installs without TLS.</p>
+          <p><strong>The last setup screen shows the command that copies it, and asks you to confirm.</strong> The UI has no download button, because a download would send the key over HTTP on installs without TLS.</p>
+          <p><b>Commits to:</b> the setup wizard of phase 4 shows the command, and no page serves the key file.</p>
         </div>
       </li>
+    </ol>
+    <h3 class="dec-h wide">Questions 10 and 11<span class="chip part"><svg aria-hidden="true"><use href="#i-part"/></svg>Open until the work answers them</span></h3>
+    <ol class="dec pend wide" start="10">
       <li>
         <h4>Which Compose version does the container UI of a NAS bundle?</h4>
         <div class="ans">
-          <p><strong>Recommended: check it on a NAS, as the first acceptance check of phase 2.</strong> Run <code>docker compose version</code> there, and then run <code>docker compose config</code> on a draft of the stack file. This plan's draft passes on Compose 5.8, and no older version has run it.</p>
+          <p><strong>The first acceptance check of phase 2 answers it.</strong> Run <code>docker compose version</code> on the NAS, and then run <code>docker compose config</code> on the stack file there. This plan's draft of the stack file passes on Compose 5.8, and no older version has run it.</p>
         </div>
       </li>
       <li>
         <h4>How do SNMP credentials rotate?</h4>
         <div class="ans">
-          <p><strong>Recommended: the phase 4 spike decides.</strong> The LibreNMS API can't change the SNMP credential of a device that exists. The options are to remove the device and add it again, or to put a helper in the engine image.</p>
+          <p><strong>A spike in phase 4 decides.</strong> The LibreNMS API can't change the SNMP credential of a device that exists. The options are to remove the device and add it again, or to put a helper in the engine image.</p>
         </div>
       </li>
     </ol>
