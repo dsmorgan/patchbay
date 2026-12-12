@@ -238,6 +238,10 @@ guarded write operations, was dropped
 ([#24](https://github.com/dsmorgan/patchbay/issues/24)): patchbay stays
 read-only.
 
+The plan for what comes next, a one-step install with managed upgrades, is in
+[plan/install-lifecycle.md](plan/install-lifecycle.md)
+([#311](https://github.com/dsmorgan/patchbay/issues/311)).
+
 | Phase | Scope | Done when |
 |---|---|---|
 | 0 ✅ | SNMPv3 + LLDP enabled everywhere; RO credentials for all APIs; DNS names | every device answers `snmpwalk` and every API answers a smoke test from the host |

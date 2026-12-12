@@ -7,7 +7,7 @@ IPAM overlay, config history, patch panels, and self-contained HTML snapshots
 you can open with the network down.
 
 For what's in the current release, see the [changelog](CHANGELOG.md). For
-what's planned, see the [roadmap](docs/architecture.md#phased-roadmap).
+what's planned, see the [roadmap](#roadmap).
 
 ## Quick start
 
@@ -272,6 +272,21 @@ destination transmits copies of other ports' traffic, so its MAC table
 describes the rest of the fabric instead of what it's cabled to. patchbay finds
 these in the device config, excludes them from inference, and labels them on
 the map. Only a declaration can say where such a port leads.
+
+## Roadmap
+
+The next goal is a one-step install with managed upgrades
+([#311](https://github.com/dsmorgan/patchbay/issues/311)): one stack file
+that you never edit, supporting tools that patchbay sets up for you, and
+upgrade checks inside the image. The
+[install and lifecycle plan](docs/plan/install-lifecycle.md) has the target
+experience, the decisions, and the phases. A
+[slide deck](https://dsmorgan.github.io/patchbay/plan/install-lifecycle.html)
+draws the architecture today, at the target, and at the north star. None of
+it is built yet.
+
+For the earlier phases and their status, see the
+[phased roadmap](docs/architecture.md#phased-roadmap).
 
 ## Site configuration is never in this repo
 
