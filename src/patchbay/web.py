@@ -31,7 +31,8 @@ from fastapi.templating import Jinja2Templates
 
 from . import alert_view, alerting, db, expected_tunnels, known_cables, silences, transports
 from . import config_view, device_view, dns_fallback, limits, routed, settings_store, settings_view, shortcuts
-from . import pins, source_check, source_view, sources, spare_ports, update_check
+from . import (pins, review, source_check, source_view, sources, spare_ports,
+               update_check, upgrade_notes)
 from .attention import (CATEGORIES, DEVICE_STALE_S, EVENT_WINDOW_S, PORT_DOWN_STATES, STALE_MIN,
                         device_totals, drift_report,
                         gateway_state, human_age, human_speed, ip_sort_key, ipam_link,
@@ -2108,11 +2109,14 @@ def ops(request: Request):
     reached: list = []
     pin_panel = None
     update = None
+    review_items: list = []
     conn = None
     try:
         conn = _conn()
         db.init(conn)
+        conn.commit()   # init may have added review items for this upgrade
         update = update_check.view(conn, settings)
+        review_items = review.active(conn, settings, upgrade_notes.CHECKS)
         last_poll = _json_state(conn, "last_poll")
         # the sources the last poll reached by a remembered address (#307)
         reached = [{**r, "ago": human_age(max(0, round((db.now() - r["at"]) / 60)))
@@ -2149,6 +2153,7 @@ def ops(request: Request):
         "reached": reached,
         "pins": pin_panel,
         "update": update,
+        "review_items": review_items,
         # open UI + any Host accepted: a web page the operator visits can
         # rebind its own name to this address and drive the UI
         "host_exposed": settings.auth_mode == "none" and settings.allowed_hosts is None,
@@ -2931,6 +2936,47 @@ def ops_pins_sync(body: Any = Body(None)):
         lines.append(f"[skip] {stale} changed since you confirmed: nothing written for "
                      f"{'it' if stale == 1 else 'them'}. Sync again to see them.")
     return {"lines": lines or ["Nothing to write."]}
+
+
+@app.post("/ops/review/dismiss")
+def ops_review_dismiss(body: Any = Body(None)):
+    """Dismiss a review item for good. An item that waits for a choice stays
+    until you choose. Writes only to patchbay's own database."""
+    item_id = body.get("id") if isinstance(body, dict) else None
+    if not isinstance(item_id, int) or isinstance(item_id, bool):
+        raise HTTPException(400, "Nothing was saved: the request isn't one Ops sends.")
+    conn = _conn()
+    try:
+        db.init(conn)
+        if not review.dismiss(conn, item_id):
+            raise HTTPException(409, "That item is already dismissed, is gone, or waits for "
+                                     "a choice.")
+        conn.commit()
+    finally:
+        conn.close()
+    return {"lines": ["Dismissed."]}
+
+
+@app.post("/ops/review/choose")
+def ops_review_choose(body: Any = Body(None)):
+    """Answer a review item that waits for a choice: the behavior it holds
+    back starts. Writes only to patchbay's own database."""
+    item_id = body.get("id") if isinstance(body, dict) else None
+    option = body.get("option") if isinstance(body, dict) else None
+    if (not isinstance(item_id, int) or isinstance(item_id, bool)
+            or not isinstance(option, str) or len(option) > 100):
+        raise HTTPException(400, "Nothing was saved: the request isn't one Ops sends.")
+    conn = _conn()
+    try:
+        db.init(conn)
+        name = review.choose(conn, item_id, option)
+        if name is None:
+            raise HTTPException(409, "That choice isn't open: the item is closed, is gone, "
+                                     "or doesn't offer that option.")
+        conn.commit()
+    finally:
+        conn.close()
+    return {"lines": [f"Saved: {option}."]}
 
 
 @app.post("/ops/pins/dont-pin")

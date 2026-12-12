@@ -898,7 +898,10 @@ rebuild.
    Restart them with `up -d` in step 3.
 1. Read the **Upgrade notes** in the [CHANGELOG](../CHANGELOG.md) for every
    release between your version and the new one. Some releases change the
-   container user or migrate stored data on first start.
+   container user or migrate stored data on first start. From the release
+   that adds them, **Ops** also lists the notes of each release an upgrade
+   crossed, in a **To review** panel, until you dismiss them. A database
+   from before the release record counts as coming from 0.34.0.
 1. Pull the new image and recreate the containers:
 
    ```sh

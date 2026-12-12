@@ -383,6 +383,12 @@ commit on `main`, `Release X.Y.Z`, that:
    `PATCHBAY_ENV=/dev/null patchbay demo --db /tmp/demo.db &&
    PATCHBAY_ENV=/dev/null PATCHBAY_DB=/tmp/demo.db patchbay snapshot --out docs/demo-snapshot.html`
 4. Updates the test count above.
+5. Checks the upgrade notes: each change that asks the operator to do
+   something (a setting to choose, work in another system, a thing to
+   confirm) has a `[[note]]` in `src/patchbay/upgrade_notes.toml` with
+   `release = "X.Y.Z"`, and says the same thing as the **Upgrade notes** in
+   its changelog entry. The image ships the data, and **Ops** lists the
+   notes of every release an upgrade crossed.
 
 Then push the tag `vX.Y.Z`: `container.yml` publishes
 `ghcr.io/dsmorgan/patchbay` as `X.Y.Z`, `X.Y`, and `latest` for amd64 and
