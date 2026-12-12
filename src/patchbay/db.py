@@ -616,9 +616,13 @@ def port_peaks(conn: sqlite3.Connection, since: float) -> dict[tuple[str, str], 
 
 def init(conn: sqlite3.Connection) -> None:
     # what this start came from, before the migrations and the record change it (#326)
-    existed = conn.execute(
+    came_from = release.recorded_release(conn)
+    # a database counts as existing when it records a release or holds devices: a
+    # first start in progress (web and poller together, or a crash before the
+    # record) has the tables and neither
+    existed = came_from is not None or (conn.execute(
         "SELECT 1 FROM sqlite_master WHERE name = 'devices'").fetchone() is not None
-    came_from = release.recorded_release(conn) if existed else None
+        and conn.execute("SELECT 1 FROM devices LIMIT 1").fetchone() is not None)
     conn.executescript(SCHEMA)
     # lightweight migration: add columns that predate an existing db file
     cols = {r[1] for r in conn.execute("PRAGMA table_info(devices)")}

@@ -78,6 +78,9 @@ def parse(doc: dict, checks: dict | None = None) -> list[dict]:
             raise ValueError(f"upgrade note {n['id']!r}: kind must be one of {NOTE_KINDS}")
         if n.get("applies") is not None and n["applies"] not in checks:
             raise ValueError(f"upgrade note {n['id']!r}: no check named {n['applies']!r}")
+        if n.get("choice") is not None and n.get("applies") is not None:
+            raise ValueError(f"upgrade note {n['id']!r}: a note that waits for a choice "
+                             "can't have an applies check")
         if (n.get("choice") is None) != (n.get("options") is None):
             raise ValueError(f"upgrade note {n['id']!r}: choice and options go together")
         if n.get("options") is not None and not all(
