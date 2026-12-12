@@ -919,7 +919,7 @@ that record before it changes anything, in the web service and in the poller.
 |---|---|
 | Any earlier release to this one, before 1.0 | yes, and you can skip releases |
 | An earlier release to a later one: a patch, or any later minor, from 1.0 | yes |
-| Back to an earlier patch release of the same minor | yes |
+| Back to an earlier patch release of the same minor, from 1.0 | yes |
 | Back to the previous minor, from 1.0 | yes: after 1.3 to 1.6, that's 1.5 |
 | Back to an earlier release, before 1.0 | no: restore your backup |
 | Back two or more minors, or across a major | no: restore your backup |
@@ -940,7 +940,7 @@ and exit with status 1, for example:
 Install the release the message names (set the image tag back to it), or
 [restore](#restore) the database and the env file that you backed up in
 step 1. If Compose restarts the service, the line repeats; `docker compose logs
-patchbay` shows the line.
+patchbay patchbay-poller` shows the line.
 
 ### Image tags
 
