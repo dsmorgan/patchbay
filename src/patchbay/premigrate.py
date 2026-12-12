@@ -17,7 +17,8 @@ The web service and the poller start together. They share one lock, an
 `flock` on `.migrate.lock` in the data directory, which works across
 containers that share the data bind mount. The one that gets it backs up and
 migrates; the other waits (bounded), looks again, sees nothing to migrate,
-and goes on.
+and goes on. If the wait runs out, it stops with status 1 and changes nothing.
+A new database takes the same lock, with no backup.
 
 The backups are a contract with `patchbay restore` (#328), which an earlier
 or a later release may run, so the folder and the name stay stable:
@@ -55,7 +56,7 @@ _NAME = re.compile(r"^pre-upgrade-(?P<frm>[^/]+?)-to-(?P<to>[^/]+?)-"
 
 
 class LockTimeout(Exception):
-    pass
+    """The lock wasn't taken: a peer held it too long, or it can't be opened."""
 
 
 def backup_dir(db_path: str) -> str:
@@ -125,7 +126,10 @@ def restore(backup_path: str, db_path: str) -> None:
 
 @contextlib.contextmanager
 def _locked(directory: str, what: str, wait: float) -> Iterator[None]:
-    fd = os.open(os.path.join(directory, LOCK_NAME), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fd = os.open(os.path.join(directory, LOCK_NAME), os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError as e:    # an unwritable data directory
+        raise LockTimeout(f"can't take the migration lock in {directory}: {e}")
     try:
         deadline = time.monotonic() + wait
         told = False
@@ -160,24 +164,33 @@ def _fail(what: str, message: str) -> int:
 def prepare(path: str, what: str, *, wait: float = LOCK_WAIT) -> int | None:
     """See the module doc. Returns None to go on, or the exit status."""
     start = release.assess(path)
-    if start.refusal:
+    # A refusal with no recorded release is "can't read it": a peer may be
+    # migrating right now. Look again under the lock, which waits for it.
+    unreadable = start.refusal is not None and start.recorded is None
+    if start.refusal and not unreadable:
         return _fail(what, start.refusal)
-    if not start.is_upgrade:
-        return None
     path = os.path.abspath(path)
+    directory = os.path.dirname(path)
+    if not (start.is_upgrade or unreadable or (start.kind == "new" and os.path.isdir(directory))):
+        return None
+    # A new database takes the lock too: a peer that starts mid-creation must
+    # not mistake a half-built schema for an old database.
     try:
-        with _locked(os.path.dirname(path), what, wait):
+        with _locked(directory, what, wait):
             start = release.assess(path)    # a peer may have migrated meanwhile
             if start.refusal:
                 return _fail(what, start.refusal)
+            if start.kind == "new":
+                with contextlib.suppress(Exception):    # the caller's own init reports it
+                    with db.connect(path) as conn:
+                        conn.execute("PRAGMA busy_timeout = 30000")
+                        db.init(conn)
+                return None
             if not start.is_upgrade:
                 return None
             return _backup_and_migrate(path, what, start)
     except LockTimeout as e:
         return _fail(what, f"{e}. Nothing was changed; start again once it finishes.")
-    except OSError as e:    # the lock file itself: an unwritable data directory
-        return _fail(what, f"can't take the migration lock in "
-                           f"{os.path.dirname(path)}: {e}. Nothing was changed.")
 
 
 def _backup_and_migrate(path: str, what: str, start: release.Start) -> int | None:
@@ -186,6 +199,7 @@ def _backup_and_migrate(path: str, what: str, start: release.Start) -> int | Non
     while os.path.exists(dest := os.path.join(
             directory, backup_name(start.recorded, start.running, now))):
         now += 1    # a restart in the same second: never overwrite a backup
+    prune(directory, KEEP - 1)  # room for this one; a failing migration can't pile them up
     try:
         size = db.backup(path, dest)
     except (OSError, sqlite3.Error) as e:
