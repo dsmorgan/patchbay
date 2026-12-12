@@ -1,0 +1,25 @@
+# Upgrade notes that ship in the image. After an upgrade, Ops lists the notes
+# of every release you crossed. See upgrade_notes.py for the fields. Keep each
+# note and the changelog's "Upgrade notes" for the same change saying the same
+# thing.
+
+[[note]]
+id = "compose-health-check"
+release = "0.35.0"
+kind = "outside"
+title = "Your Compose file can drop the health check and the LibreNMS wait"
+body = """The image now carries both. In your Compose file, you can delete the \
+`healthcheck:` block from the patchbay and poller services, and `--wait librenms:8000` \
+from the poller's command. patchbay waits for LibreNMS when a LibreNMS source is set. \
+Leaving them in works too."""
+
+[[note]]
+id = "update-check"
+release = "0.35.0"
+kind = "confirm"
+title = "patchbay checks once a day for a newer release"
+body = """Once a day, the poller asks GitHub's public releases address for the latest \
+release, and Ops says when a newer one exists. The request carries nothing that names \
+your install. To turn it off, clear Check for new releases on Settings, under Updates; \
+then patchbay sends no request."""
+applies = "update_check_on"

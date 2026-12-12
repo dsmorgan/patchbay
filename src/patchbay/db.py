@@ -19,7 +19,7 @@ import time
 from contextlib import contextmanager
 from typing import Any, Iterable, Iterator
 
-from . import redact, release
+from . import redact, release, upgrade_notes
 from .ports import link_rate
 
 log = logging.getLogger(__name__)
@@ -323,6 +323,21 @@ CREATE TABLE IF NOT EXISTS app_state (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+-- things for the operator to review on Ops: upgrade notes, the upgrade report (#326)
+CREATE TABLE IF NOT EXISTS review_items (
+    id INTEGER PRIMARY KEY,
+    key TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    release TEXT,
+    applies TEXT,
+    choice TEXT,
+    options TEXT,
+    chosen TEXT,
+    created REAL NOT NULL,
+    dismissed REAL
+);
 CREATE TABLE IF NOT EXISTS raw_payloads (
     id INTEGER PRIMARY KEY,
     source TEXT NOT NULL,
@@ -600,6 +615,10 @@ def port_peaks(conn: sqlite3.Connection, since: float) -> dict[tuple[str, str], 
 
 
 def init(conn: sqlite3.Connection) -> None:
+    # what this start came from, before the migrations and the record change it (#326)
+    existed = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE name = 'devices'").fetchone() is not None
+    came_from = release.recorded_release(conn) if existed else None
     conn.executescript(SCHEMA)
     # lightweight migration: add columns that predate an existing db file
     cols = {r[1] for r in conn.execute("PRAGMA table_info(devices)")}
@@ -691,6 +710,7 @@ def init(conn: sqlite3.Connection) -> None:
     _drop_removed_expect(conn)
     _drop_replaced_indexes(conn)
     _reredact_config_revisions(conn)
+    upgrade_notes.on_migrated(conn, existed, came_from)
     release.record(conn)   # last: only a database that migrated has a record (#324)
 
 

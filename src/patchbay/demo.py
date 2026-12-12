@@ -30,7 +30,7 @@ import random
 import sqlite3
 from types import SimpleNamespace
 
-from . import __version__, alerting, db, expected_tunnels, silences, transports, update_check
+from . import __version__, alerting, db, expected_tunnels, review, silences, transports, update_check
 from .attention import attention_items
 from .normalize import normalize
 
@@ -136,6 +136,10 @@ def _mac(n: int) -> str:
 def seed(conn: sqlite3.Connection, *, rnd: random.Random | None = None) -> str:
     rnd = rnd or random.Random(11)   # deterministic: same demo every run
     db.init(conn)
+    # one item, so the demo's Ops page shows the To review panel
+    review.add(conn, "demo:upgrade-note", "outside", "Example upgrade note",
+               "A note about an upgrade appears here until you dismiss it.",
+               release=__version__)
     now = db.now()
     macs = iter(range(0x100, 0x2000, 7))
     mac_of: dict[str, str] = {}

@@ -29,6 +29,54 @@
 </div>
 {% endif %}
 
+{% if review_items %}
+<section id="review" style="margin: 0.8rem 0; max-width: 70ch">
+  <h2 style="margin-bottom: 0.2rem">To review</h2>
+  {% for it in review_items %}
+  <div class="reviewitem" style="border: 1px solid var(--line); border-radius: 8px;
+       padding: 0.5rem 1rem; margin: 0.5rem 0; background: var(--card)">
+    <div><strong>{{ it.title }}</strong>
+      <span class="muted" style="font-size: 0.75rem">
+        {{ {"decide": "choose", "outside": "outside patchbay", "confirm": "confirm", "report": "report"}[it.kind] }}{% if it.release %} · {{ it.release }}{% endif %}</span></div>
+    <div style="font-size: 0.85rem; margin: 0.3rem 0; white-space: pre-line">{{ it.body }}</div>
+    {% if it.choice and it.options %}
+    <div style="display: flex; gap: 0.5rem; flex-wrap: wrap">
+      {% for o in it.options %}<button class="reviewact" data-url="/ops/review/choose"
+        data-id="{{ it.id }}" data-option="{{ o.id }}">{{ o.label }}</button>{% endfor %}
+    </div>
+    {% else %}
+    <button class="reviewact" data-url="/ops/review/dismiss" data-id="{{ it.id }}">Dismiss</button>
+    {% endif %}
+  </div>
+  {% endfor %}
+</section>
+<style>
+  button.reviewact { background: var(--card); color: var(--ink); border: 1px solid var(--accent);
+                     border-radius: 999px; padding: 0.2rem 0.8rem; font-size: 0.8rem; cursor: pointer; }
+  button.reviewact:hover { background: var(--line); }
+  button.reviewact:disabled { opacity: 0.5; cursor: default; }
+</style>
+<script>
+document.getElementById("review").addEventListener("click", async e => {
+  const b = e.target.closest("button.reviewact");
+  if (!b) return;
+  b.disabled = true;
+  const body = {id: Number(b.dataset.id)};
+  if (b.dataset.option) body.option = b.dataset.option;
+  try {
+    const r = await fetch(b.dataset.url, {method: "POST",
+      headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+    b.closest(".reviewitem").remove();
+    if (!document.querySelector(".reviewitem")) document.getElementById("review").remove();
+  } catch (err) {
+    b.disabled = false;
+    alert(`Failed: ${err.message}`);
+  }
+});
+</script>
+{% endif %}
+
 {% if update %}
 <div id="version" style="margin: 0.8rem 0; max-width: 62ch">
   <h2 style="margin-bottom: 0.2rem">Version</h2>
