@@ -869,7 +869,7 @@ restored, and for a pre-upgrade backup the release that took it and the one
 that upgraded the database. Before it replaces anything, it checks that the
 file is a patchbay database: it opens it read-only, runs SQLite's integrity
 check, and looks for the tables. It refuses, and changes nothing, while the
-web service or the poller has the database open,
+web service, the poller, or a `patchbay poll` has the database open,
 including a container that shares the `data` folder, and it says to run
 `docker compose stop patchbay patchbay-poller`. A service of a release from
 before this command doesn't mark the database as open, so stop it yourself

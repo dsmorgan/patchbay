@@ -98,7 +98,7 @@ def _poll_lease(conn: sqlite3.Connection, path: str, owner: str) -> Iterator[str
 
 
 def cmd_poll(args: argparse.Namespace) -> int:
-    refused = _prepare_database("poll")
+    refused = _hold_database("poll") or _prepare_database("poll")
     if refused:
         return refused
     dns_fallback.install()      # reach the sources while DNS is down (#307)
