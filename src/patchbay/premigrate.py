@@ -10,8 +10,15 @@ to go on, or the exit status to stop with:
 * An upgrade, or a database from before the release record, takes a lock,
   writes a backup with `db.backup` (the method of `patchbay backup`), runs the
   migration itself (`db.init`), and prunes. If the backup can't be written,
-  the migration doesn't run. If the migration fails, the backup replaces the
-  database. Either way the start stops with status 1.
+  the migration doesn't run. If the migration fails, the backup goes back.
+  Either way the start stops with status 1.
+
+`restore` puts a backup back with SQLite's backup API, into the database file
+itself: it takes SQLite's locks and journals the copy, so a process of an
+older release that still has the file open (`docker compose up -d` replaces
+both services at once) waits for it and then reads the restored pages, and a
+kill partway rolls it back. Only a database that SQLite can't open is
+replaced as a file.
 
 A migration can also be cut off: `docker stop` past its grace period, the
 OOM killer, a power loss. So before the migration starts, `prepare` writes a
@@ -20,8 +27,12 @@ and syncs it to disk; it removes the marker once the migration has
 committed. A start that finds the marker restores the named backup first,
 whatever it would do next, so a database that a migration left half done is
 never backed up, migrated further, or used. Then it goes on as usual, and an
-upgrade reuses that backup. `restore` removes the marker too, so a backup that
-`patchbay restore` (#328) puts back is never replaced at the next start.
+upgrade reuses that backup. Two cases don't restore: a database that records
+the marker's release finished its migration, and the marker just goes; a
+database that a poll used after the migration started (a release from before
+the marker ran on it) stops the start, for the operator to choose. `restore`
+removes the marker too, so a backup that `patchbay restore` (#328) puts back is
+never replaced at the next start.
 
 The web service and the poller start together. They share one lock, an
 `flock` on `.migrate.lock` in the data directory, which works across
@@ -31,17 +42,20 @@ and goes on. If the wait runs out, it stops with status 1 and changes nothing.
 A new database takes the same lock, with no backup, so a peer never sees it
 half made.
 
-The backups are a contract with `patchbay restore` (#328), which an earlier
-or a later release may run, so the folder and the name stay stable:
+The backups and the marker are a contract between releases, since an earlier
+or a later release may run `patchbay restore` (#328) or find the marker, so
+the folder, the name, and the marker's `backup` key stay stable:
 
     <data dir>/backups/pre-upgrade-<from>-to-<to>-<YYYYmmddTHHMMSSZ>.db
+    <database>.migrating    {"backup": "<that file name>", "to": "<to>", "at": <epoch>, ...}
 
 `<from>` is the release that last migrated the database, or `unrecorded` for
 a database from before the record; `<to>` is the release that took the backup;
-the time is UTC. Use `newest(directory)` to find the one to restore, and
-`restore(backup, database)` to put it back. Only files with this name are ever
-removed, and only the oldest ones beyond `KEEP`; a backup that `patchbay
-backup` or a schedule wrote never matches.
+the time is UTC. Use `newest(directory, recorded)` to find the one to
+restore, and `restore(backup, database)` to put it back. Only files with this
+name are ever removed: after a success, the oldest beyond `KEEP`; after a
+failure, the oldest beyond `KEEP` of the same `<from>` and `<to>`. A backup
+that `patchbay backup` or a schedule wrote never matches.
 """
 from __future__ import annotations
 
@@ -57,6 +71,7 @@ import sys
 import time
 from datetime import datetime, timezone
 from typing import Iterator
+from urllib.parse import quote
 
 try:
     import fcntl
@@ -72,6 +87,10 @@ LOCK_NAME = ".migrate.lock"
 BACKUP_DIR = "backups"
 PREFIX = "pre-upgrade-"
 MARKER_SUFFIX = ".migrating"
+RESTORED_SUFFIX = ".restored"   # which backup a restore left, and its digest
+# a poll that finished this long after the migration started was not one an
+# older release's poller had under way at the upgrade: the database was used
+USED_AFTER = 300.0
 _NAME = re.compile(r"^pre-upgrade-(?P<frm>[^/\\]+?)-to-(?P<to>[^/\\]+?)-"
                    r"(?P<at>\d{8}T\d{6}Z)\.db$")
 _BUSY = {errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES}
@@ -115,17 +134,28 @@ def listing(directory: str) -> list[str]:
     return [os.path.join(directory, n) for _, n in sorted(found, reverse=True)]
 
 
-def newest(directory: str) -> str | None:
-    """The newest pre-upgrade backup in `directory`, or None. For #328."""
+def newest(directory: str, recorded: str | None = None) -> str | None:
+    """The pre-upgrade backup to go back to, or None. For #328. With
+    `recorded`, the release the database records, the newest backup taken by
+    that release comes first: a host clock that was wrong at the upgrade gave
+    that backup a time older than the backups of earlier upgrades."""
     found = listing(directory)
+    if recorded is not None:
+        mine = [p for p in found
+                if _NAME.match(os.path.basename(p))["to"] == _label(recorded)]
+        found = mine or found
     return found[0] if found else None
 
 
-def prune(directory: str, keep: int = KEEP, *, spare: str | None = None) -> list[str]:
+def prune(directory: str, keep: int = KEEP, *, spare: str | None = None,
+          pair: tuple[str, str] | None = None) -> list[str]:
     """Remove all but the newest `keep` pre-upgrade backups, never `spare`
-    (the one just taken, whatever a wrong clock put in its name); returns
-    what it removed."""
+    (the one just taken, whatever a wrong clock put in its name), and with
+    `pair`, only among those of that (from, to); returns what it removed."""
     found = listing(directory)
+    if pair is not None:
+        found = [p for p in found
+                 if (m := _NAME.match(os.path.basename(p))) and (m["frm"], m["to"]) == pair]
     if spare in found:
         found.remove(spare)
         keep -= 1
@@ -159,13 +189,28 @@ def _clear_marker(db_path: str) -> None:
     _sync_dir(os.path.dirname(os.path.abspath(db_path)))
 
 
-def restore(backup_path: str, db_path: str) -> None:
-    """Replace the database with a copy of the backup: remove the -wal, -shm,
-    and -journal leftovers, then swap the file in, mode 600, and remove the
-    marker of an unfinished migration, which would otherwise restore its own
-    backup over this one at the next start. The backup stays. The caller makes
-    sure nothing has the database open. Raises OSError."""
-    db_path = os.path.abspath(db_path)
+def _restore_live(backup_path: str, db_path: str) -> None:
+    """Copy the backup into the database with SQLite's backup API. Raises
+    sqlite3.Error when the database can't be opened or written."""
+    # not mode=ro: a backup of a WAL database is a WAL database, and only a
+    # connection that may write cleans up the -wal and -shm it opens with
+    src = sqlite3.connect(backup_path, timeout=30)
+    try:
+        src.execute("PRAGMA query_only = ON")
+        dst = sqlite3.connect(db_path, timeout=30)
+        try:
+            dst.execute("PRAGMA synchronous = FULL")
+            src.backup(dst)
+        finally:
+            dst.close()
+    finally:
+        src.close()
+
+
+def _restore_file(backup_path: str, db_path: str) -> None:
+    """Replace the database file with a copy of the backup, for a database
+    that SQLite can't open: remove its -wal, -shm, and -journal leftovers,
+    then swap the copy in. Raises OSError."""
     tmp = f"{db_path}.restoring"
     with contextlib.suppress(FileNotFoundError):
         os.remove(tmp)
@@ -181,14 +226,31 @@ def restore(backup_path: str, db_path: str) -> None:
             with contextlib.suppress(FileNotFoundError):
                 os.remove(db_path + suffix)
         os.replace(tmp, db_path)
-        os.chmod(db_path, 0o600)
     except BaseException:
         with contextlib.suppress(FileNotFoundError):
             os.remove(tmp)
         raise
-    # the restored file is in place for good before the marker that would
-    # restore it again goes
     _sync_dir(os.path.dirname(db_path))
+
+
+def restore(backup_path: str, db_path: str) -> None:
+    """Put the backup back into the database, mode 600, and remove the
+    marker of an unfinished migration, which would otherwise restore its own
+    backup over this one at the next start. The backup stays.
+
+    The copy goes through SQLite (see the module doc), so a process that has
+    the database open is safe; a database SQLite can't open is replaced as a
+    file, and then nothing may have it open. Raises OSError."""
+    db_path = os.path.abspath(db_path)
+    if not os.path.isfile(backup_path):
+        raise FileNotFoundError(f"no backup at {backup_path}")
+    try:
+        _restore_live(backup_path, db_path)
+    except sqlite3.Error:
+        _restore_file(backup_path, db_path)
+    os.chmod(db_path, 0o600)
+    # the restored pages are on disk (synchronous=FULL, or the synced swap)
+    # before the marker that would restore them again goes
     _clear_marker(db_path)
 
 
@@ -259,6 +321,13 @@ def _info(what: str, message: str) -> None:
     print(f"[info]  {what}: {message}", file=sys.stderr, flush=True)
 
 
+def refusal(path: str, what: str) -> int | None:
+    """Only the check of ADR-0006 rule 4, for a command that reads: refuse a
+    move between releases it doesn't support. Writes nothing."""
+    start = release.assess(path)
+    return _fail(what, start.refusal) if start.refusal else None
+
+
 def prepare(path: str, what: str, *, create: bool = True,
             wait: float = LOCK_WAIT) -> int | None:
     """See the module doc. Returns None to go on, or the exit status.
@@ -282,9 +351,8 @@ def prepare(path: str, what: str, *, create: bool = True,
     # not mistake a half-built schema for an old database.
     try:
         with _locked(directory, what, wait):
-            reuse = None
             if os.path.exists(marker_path(path)):   # still there under the lock
-                code, reuse = _recover(path, what)
+                code = _recover(path, what)
                 if code is not None:
                     return code
             start = release.assess(path)    # a peer may have migrated meanwhile
@@ -298,52 +366,95 @@ def prepare(path: str, what: str, *, create: bool = True,
                 return None
             if not start.is_upgrade:
                 return None
-            return _backup_and_migrate(path, what, start, reuse)
+            return _backup_and_migrate(path, what, start)
     except LockTimeout as e:
         return _fail(what, f"{e}. Nothing was changed; start again once it finishes.")
 
 
-def _recover(path: str, what: str) -> tuple[int | None, str | None]:
-    """A migration was cut off: put back the backup that its marker names.
-    Returns (exit status or None, the backup restored). Under the lock."""
+def _read_marker(path: str) -> tuple[dict | None, str | None]:
+    """The marker and the backup it names, or (None, what is wrong)."""
     marker = marker_path(path)
+    try:
+        with open(marker, encoding="utf-8") as f:
+            info = json.load(f)
+        name = info["backup"]
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        return None, f"{marker} can't be read ({e})"
+    if not (isinstance(name, str) and _NAME.match(name)):
+        return None, f"{marker} names no upgrade backup"
+    if not os.path.isfile(os.path.join(backup_dir(path), name)):
+        return None, f"the backup it took, {os.path.join(backup_dir(path), name)}, is missing"
+    return info, None
+
+
+def _state(path: str) -> tuple[str | None, float | None]:
+    """The release the database records and when its last poll finished."""
+    with contextlib.closing(sqlite3.connect(
+            f"file:{quote(path)}?mode=ro", uri=True, timeout=30)) as conn:
+        conn.row_factory = sqlite3.Row
+        recorded = release.recorded_release(conn)
+        try:
+            polled = db.last_poll_ts(conn)
+        except sqlite3.OperationalError:    # no app_state table
+            polled = None
+    return recorded, polled
+
+
+def _recover(path: str, what: str) -> int | None:
+    """A migration was cut off: put back the backup that its marker names.
+    Returns None to go on, or the exit status. Under the lock."""
+    marker = marker_path(path)
+    cut = "an earlier start was cut off while it migrated the database"
     if not os.path.exists(path):
         # a restore never leaves the database missing: someone removed it to
         # start again, and a fresh database is what they get
         try:
             _clear_marker(path)
         except OSError as e:
-            return _fail(what, f"can't remove {marker}: {e}"), None
+            return _fail(what, f"can't remove {marker}: {e}")
         _info(what, f"removed {marker}: the database it was for is gone")
-        return None, None
-    try:
-        with open(marker, encoding="utf-8") as f:
-            name = json.load(f)["backup"]
-    except (OSError, ValueError, KeyError, TypeError) as e:
-        name, problem = None, f"{marker} can't be read ({e})"
-    else:
-        problem = None
-        if not (isinstance(name, str) and _NAME.match(name)):
-            name, problem = None, f"{marker} names no upgrade backup"
-    backup = os.path.join(backup_dir(path), name) if name else None
-    if backup and not os.path.isfile(backup):
-        problem = f"the backup it took, {backup}, is missing"
+        return None
+    info, problem = _read_marker(path)
     if problem:
         return _fail(what, (
-            f"an earlier start was cut off while it migrated the database, so "
-            f"it may be half migrated, and {problem}. Nothing was changed. "
-            f"Restore a backup of your own, or remove {marker} to start on "
-            f"the database as it is.")), None
+            f"{cut}, so it may be half migrated, and {problem}. Nothing was "
+            f"changed. Restore a backup of your own, or remove {marker} to start "
+            f"on the database as it is."))
+    backup = os.path.join(backup_dir(path), info["backup"])
+    try:
+        recorded, polled = _state(path)
+    except sqlite3.Error as e:
+        recorded, polled = None, None   # restore: that is what it's for
+        _info(what, f"can't read the database ({e})")
+    finished = release.parse(recorded or "")
+    goal = release.parse(str(info.get("to") or ""))
+    if finished and goal and finished >= goal:
+        # the record is the migration's last write: it committed, and only
+        # the marker's removal was cut off. A peer may already run on it.
+        try:
+            _clear_marker(path)
+        except OSError as e:
+            return _fail(what, f"can't remove {marker}: {e}")
+        _info(what, f"{cut} after it finished; removed {marker}")
+        return None
+    began = info.get("at")
+    if (isinstance(began, (int, float)) and polled is not None
+            and polled > began + USED_AFTER):
+        when = datetime.fromtimestamp(polled, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        return _fail(what, (
+            f"{cut}, and a release that doesn't know {marker} has polled with it "
+            f"since (last at {when}). Nothing was changed. To go back to the "
+            f"database as it was before that upgrade, restore {backup}; to keep "
+            f"the database as it is now, remove {marker}. Then start again."))
     try:
         restore(backup, path)
     except OSError as e:
         return _fail(what, (
-            f"an earlier start was cut off while it migrated the database, and "
-            f"restoring the backup it took ({backup}) failed: {e}. The next "
-            f"start tries again.")), None
-    _info(what, f"an earlier start was cut off while it migrated the database; "
-                f"restored it from {backup}")
-    return None, backup
+            f"{cut}, and restoring the backup it took ({backup}) failed: {e}. "
+            f"The next start tries again."))
+    _note_restored(path, backup)
+    _info(what, f"{cut}; restored it from {backup}")
+    return None
 
 
 def _write_marker(path: str, backup: str, start: release.Start) -> None:
@@ -360,28 +471,76 @@ def _write_marker(path: str, backup: str, start: release.Start) -> None:
     with contextlib.suppress(FileNotFoundError):
         os.remove(tmp)
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    now = time.time()
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump({"backup": os.path.basename(backup),
-                   "from": start.recorded, "to": start.running,
-                   "started": datetime.now(timezone.utc).isoformat(timespec="seconds")}, f)
+                   "from": start.recorded, "to": start.running, "at": now,
+                   "started": datetime.fromtimestamp(now, timezone.utc)
+                   .isoformat(timespec="seconds")}, f)
         f.flush()
         os.fsync(f.fileno())
     os.replace(tmp, marker)
     _sync_dir(os.path.dirname(marker))
 
 
-def _backup_and_migrate(path: str, what: str, start: release.Start,
-                        reuse: str | None = None) -> int | None:
+def _restored_path(db_path: str) -> str:
+    return os.path.abspath(db_path) + RESTORED_SUFFIX
+
+
+def _db_digest(db_path: str) -> str | None:
+    """The digest of the database file, or None while a -wal holds writes."""
+    try:
+        if os.path.getsize(db_path + "-wal") > 0:
+            return None
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return None
+    try:
+        return _digest(db_path)
+    except OSError:
+        return None
+
+
+def _note_restored(db_path: str, backup: str) -> None:
+    """Remember which backup a restore left the database as, and the digest
+    of the file then, so a restart that finds it unchanged reuses the backup
+    instead of writing a copy. Best effort: without it, a restart takes a
+    fresh backup."""
+    digest = _db_digest(db_path)
+    if digest is None:
+        return
+    with contextlib.suppress(OSError):
+        with open(_restored_path(db_path), "w", encoding="utf-8") as f:
+            json.dump({"backup": os.path.basename(backup), "sha256": digest}, f)
+
+
+def _reusable(db_path: str, start: release.Start) -> str | None:
+    """The backup that a restore left this database as, if nothing has
+    written to it since and it is for this same move."""
+    try:
+        with open(_restored_path(db_path), encoding="utf-8") as f:
+            info = json.load(f)
+        name, digest = info["backup"], info["sha256"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    m = _NAME.match(name) if isinstance(name, str) else None
+    if not m or (m["frm"], m["to"]) != (_label(start.recorded), _label(start.running)):
+        return None
+    backup = os.path.join(backup_dir(db_path), name)
+    if not os.path.isfile(backup) or _db_digest(db_path) != digest:
+        return None
+    return backup
+
+
+def _backup_and_migrate(path: str, what: str, start: release.Start) -> int | None:
     directory = backup_dir(path)
-    last = reuse or newest(directory)
-    m = _NAME.match(os.path.basename(last)) if last else None
-    if (m and (m["frm"], m["to"]) == (_label(start.recorded), _label(start.running))
-            and _unchanged_since(last, path)):
+    pair = (_label(start.recorded), _label(start.running))
+    dest = _reusable(path, start)
+    if dest:
         # an earlier start took this backup, and its migration failed or was
-        # cut off and restored: the database is still that backup, byte for
-        # byte, so a restart loop must not rotate older backups out with
-        # copies of it
-        dest = last
+        # cut off and restored: nothing has written since, so a restart loop
+        # must not rotate older backups out with copies of it
         _info(what, f"reusing the backup {dest}, taken before an earlier attempt "
                     f"to migrate from the same release")
     else:
@@ -406,6 +565,11 @@ def _backup_and_migrate(path: str, what: str, start: release.Start,
             return _fail(what, f"the migration failed ({e}) and restoring the "
                                f"backup failed too ({e2}). The backup is {dest}; "
                                f"the next start tries the restore again.")
+        _note_restored(path, dest)
+        # a restart loop while something keeps writing takes a backup each
+        # time: keep the newest few of this move, and every other move's
+        for gone in prune(directory, spare=dest, pair=pair):
+            _info(what, f"removed the older backup {gone} of the same upgrade")
         return _fail(what, f"the migration failed ({e}); restored the database "
                            f"from {dest}. Nothing changed.")
     try:
@@ -415,6 +579,8 @@ def _backup_and_migrate(path: str, what: str, start: release.Start,
         # this start writes, at the next one: don't start
         return _fail(what, f"the migration finished, but {marker_path(path)} "
                            f"can't be removed ({e}). Remove it, then start again.")
+    with contextlib.suppress(OSError):
+        os.remove(_restored_path(path))
     for gone in prune(directory, spare=dest):
         _info(what, f"removed the older upgrade backup {gone}")
     return None
@@ -428,22 +594,6 @@ def _digest(path: str) -> str:
     return h.hexdigest()
 
 
-def _unchanged_since(backup_path: str, db_path: str) -> bool:
-    """The database is still the restored backup: a restore is a byte copy,
-    so any write since (even one still in a -wal file) shows."""
-    try:
-        if os.path.getsize(db_path + "-wal") > 0:
-            return False
-    except FileNotFoundError:
-        pass
-    except OSError:
-        return False
-    try:
-        return _digest(backup_path) == _digest(db_path)
-    except OSError:
-        return False
-
-
 def _write_backup(path: str, what: str, start: release.Start,
                   directory: str) -> str | None:
     """Write the backup under a name no file has; None after logging why not."""
@@ -453,7 +603,13 @@ def _write_backup(path: str, what: str, start: release.Start,
             if (name.endswith((".db.partial", ".db.partial-journal"))
                     and _NAME.match(name.split(".partial")[0])):
                 os.remove(os.path.join(directory, name))
+    # names sort in the order the backups were taken, even when the clock
+    # stepped back or a same-second restart already took the next second
     now = time.time()
+    if (last := newest(directory)) is not None:
+        stamp = _NAME.match(os.path.basename(last))["at"]
+        now = max(now, datetime.strptime(stamp, "%Y%m%dT%H%M%SZ")
+                  .replace(tzinfo=timezone.utc).timestamp() + 1)
     while os.path.exists(dest := os.path.join(
             directory, backup_name(start.recorded, start.running, now))):
         now += 1    # a restart in the same second: never overwrite a backup

@@ -7,3 +7,7 @@ docs
 *.db
 *.key
 .env*
+.migrate.lock
+*.db.migrating
+*.db.restoring
+*.db.restored

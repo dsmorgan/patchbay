@@ -651,7 +651,11 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
     The credentials of the sources in it come from the environment, and only
     of those in it: anyone who may edit sources can change the address of one
     that the file doesn't settle."""
-    refused = _prepare_database("settings import")
+    if args.dry_run:    # reads only: no backup, no migration
+        refused = premigrate.refusal(
+            environment().get("PATCHBAY_DB", "patchbay.db"), "settings import")
+    else:
+        refused = _prepare_database("settings import")
     if refused:
         return refused
     env = environment()
