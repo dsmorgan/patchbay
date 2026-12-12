@@ -806,3 +806,26 @@ def test_the_restore_command_leaves_the_key_file_alone(home, monkeypatch, clean_
     monkeypatch.setenv("PATCHBAY_DB", path)
     assert cli.main(["restore", b]) == 0
     assert key.read_bytes() == b"k" * 44
+
+
+def test_restore_into_a_wal_database_keeps_the_restored_pages(home):
+    tmp, path = home
+    make(path, "0.1.0")
+    b = str(tmp / "mine.db")
+    db.backup(path, b)
+    want = fingerprint(b)
+    # the target is in WAL mode, with writes still in its -wal, and a reader
+    # (another connection) alive across the restore
+    live = sqlite3.connect(path)
+    live.execute("PRAGMA journal_mode = WAL")
+    live.execute("PRAGMA wal_autocheckpoint = 0")
+    live.execute("UPDATE app_state SET value = 'changed' WHERE key = 'marker'")
+    live.commit()
+    assert os.path.getsize(path + "-wal") > 0
+    live.close()
+    assert premigrate.run_restore(path, b, False) == 0
+    assert fingerprint(path) == want
+    assert not os.path.exists(path + "-wal")
+    conn = sqlite3.connect(path)
+    assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    conn.close()
