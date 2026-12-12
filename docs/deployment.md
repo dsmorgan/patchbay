@@ -915,8 +915,10 @@ When a start would migrate the database forward, patchbay first writes a
 backup with the method of `patchbay backup` (SQLite's backup API, mode 600),
 before it changes anything. That is the first start of a release on a database
 that an earlier release migrated, or a database from before the release
-record. A new database, a restart of the same release, and a step back that
-the table below allows take no backup.
+record, by the web service, the poller, or a command that migrates the
+database (`poll`, `show`, `snapshot`, `pin-ips`, `settings import`). A new
+database, a restart of the same release, a step back that the table below
+allows, and `settings import --dry-run` take no backup.
 
 The backup lands in `data/backups/` (`/data/backups` in the container), named
 for the releases it spans and the UTC time:
@@ -925,27 +927,43 @@ for the releases it spans and the UTC time:
 pre-upgrade-0.34.0-to-0.35.0-20261212T214146Z.db
 ```
 
-`<from>` is `unrecorded` for a database from before the record. patchbay keeps
-the last three of these and removes older ones, only after a migration
-succeeds. It never removes a file that `patchbay backup` or your own schedule
-wrote: only names that start with `pre-upgrade-` and match this pattern.
+`<from>` is `unrecorded` for a database from before the record. If the clock
+is behind the newest backup's time, the name takes the second after it, so the
+names sort in the order the backups were taken. patchbay keeps the last three
+of these after a migration succeeds, and removes older ones. It never removes
+a file that `patchbay backup` or your own schedule wrote: only names that
+start with `pre-upgrade-` and match this pattern.
 
 If patchbay can't write the backup, it doesn't migrate: the service logs
 `[fail]` with the reason and exits with status 1. If the migration fails,
-patchbay puts the backup back (replacing the database file, removing its
-`-wal`, `-shm`, and `-journal` files, mode 600), logs the reason, and exits
-with status 1, so the database is as it was before the start. A restart then
-tries the migration again, and reuses the same backup while the database is
-still byte for byte that backup.
+patchbay copies the backup back into the database, logs the reason, and exits
+with status 1, so the database is as it was before the start. The copy goes
+through SQLite, so a service of the earlier release that `docker compose up -d`
+hasn't stopped yet can't damage it, but what that service wrote while the
+migration ran is lost. A restart then tries the migration again, and reuses
+the same backup while nothing has written to the database since. When
+something does keep writing, each attempt takes a new backup, and patchbay
+keeps the last three of that upgrade.
 
 A migration can also be cut off: `docker compose stop` that outlasts its
 grace period, the out-of-memory killer, or a power loss. Before it migrates,
 patchbay writes `data/patchbay.db.migrating`, which names the backup, and it
 removes the file once the migration is done. A start that finds the file puts
 that backup back first, logs `[info]` that an earlier start was cut off, and
-then goes on: a start of the new release migrates again, with the same
-backup, and a start of the release you came from runs on the database as it
-was. If the named backup is gone, patchbay doesn't start: it logs `[fail]`
+then goes on: a start of the new release migrates again, with the same backup.
+patchbay doesn't put the backup back, and logs why, in two cases:
+
+- The database records the new release: the migration finished and only the
+  removal of the file was cut off. patchbay removes it.
+- A release from before 0.35.0, which doesn't know the file, polled with the
+  database after the migration started. patchbay logs `[fail]`, exits with
+  status 1, and changes nothing: restore the named backup to go back to the
+  database as it was before the upgrade, or remove the `.migrating` file to
+  keep the database as it is. To go back to such a release after a cut-off
+  migration without this choice later, start the new release once first, so
+  it puts the backup back, then pin the earlier tag.
+
+If the named backup is gone, patchbay doesn't start either: it logs `[fail]`
 and leaves the database alone, for you to restore a backup of your own or to
 remove the `.migrating` file and start on the database as it is.
 
@@ -954,12 +972,11 @@ start together, one takes the backup and migrates, and the other waits up to
 two minutes, then sees nothing to migrate and goes on. If the wait runs out,
 it exits with status 1 and changes nothing; Compose restarts it. The lock
 needs a file system that supports `flock`, as a local disk does; on one that
-doesn't, an upgrade start logs `[fail]` and exits with status 1.
+doesn't, a start that needs the lock (an upgrade, a new database, or a
+cut-off migration) logs `[fail]` and exits with status 1.
 
-Stop both services before you upgrade by hand: a service of an older release
-that keeps writing during a failed migration loses those writes when patchbay
-restores the backup. Settings that the first start seeds, and stored webhook
-URLs it encrypts, come after the migration and aren't restored.
+Settings that the first start seeds, and stored webhook URLs it encrypts, come
+after the migration and aren't restored.
 
 The backup contains secrets, like any other: treat `data/backups/` like `data/.env`.
 
