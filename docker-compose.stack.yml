@@ -116,23 +116,8 @@ services:
       - TZ=${TZ:-UTC}
     volumes:
       - ./data:/data                          # .env, patchbay.db, patchbay.key, and settings.toml if you use one
-    # Reports, never restarts: compose leaves an unhealthy container running.
-    # /healthz answers 503 when the poller has not finished a poll in three
-    # poll intervals, so `docker ps` shows (unhealthy) when polling stops.
-    # urlopen raises on a 503, which is what fails the check. The probe
-    # connects to 127.0.0.1, which PATCHBAY_ALLOWED_HOSTS always allows. Change
-    # the port to match --port under host networking, and the scheme to
-    # https if PATCHBAY_TLS=direct (the probe must then skip verification).
-    healthcheck:
-      test:
-        - CMD
-        - python
-        - -c
-        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=5)"
-      interval: 60s
-      timeout: 10s
-      retries: 3
-      start_period: 30s
+    # The image checks /healthz itself (`patchbay healthcheck`): `docker ps`
+    # shows (unhealthy) when polling stops, and compose never restarts for it.
     # Defense in depth: patchbay needs no Linux capabilities and never
     # gains privileges (it runs as uid 10001). Keep both on the poller too.
     security_opt:
@@ -143,21 +128,15 @@ services:
 
   patchbay-poller:
     image: ghcr.io/dsmorgan/patchbay:latest   # same image, different command
-    # Wait for LibreNMS before the FIRST poll, then give up and poll anyway.
-    # LibreNMS needs a few minutes of database work on a cold start before
-    # it listens, so without this the first cycle always logs
-    # "[fail] librenms: Connection refused" — harmless but noisy, and a
-    # failure that is always there is a failure nobody reads.
-    # Deliberately NOT depends_on: {condition: service_healthy}: that would
-    # block the poller until LibreNMS is healthy, so a genuinely broken
-    # LibreNMS would also stop every other source from being collected —
-    # one outage becoming a blackout. The bound is the point: wait for the
-    # common case, never depend on it. `--wait` is that bound: it checks
-    # librenms:8000 every 5 seconds for up to 5 minutes, then polls anyway.
+    # The poller waits for LibreNMS before the FIRST poll, then gives up and
+    # polls anyway: it checks the LibreNMS source's address every 5 seconds for
+    # up to 5 minutes. Deliberately NOT depends_on: {condition: service_healthy}:
+    # that would block the poller until LibreNMS is healthy, so a genuinely
+    # broken LibreNMS would also stop every other source from being collected.
     # `patchbay poller` polls, sleeps the interval set on Settings, and repeats, and
     # exits within a second of SIGTERM between polls. A stop during a poll lets
     # it finish, so stop_grace_period covers a long one; a second signal aborts.
-    command: ["patchbay", "poller", "--wait", "librenms:8000"]
+    command: ["patchbay", "poller"]
     stop_grace_period: 1m
     environment:
       - TZ=${TZ:-UTC}

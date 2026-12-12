@@ -11,6 +11,9 @@ put.
 ### Added
 - The image build publishes a major tag, such as `1`, for every release from 1.0.0, for amd64 and arm64, beside `X.Y.Z` and `X.Y`. Releases before 1.0 publish no `0` tag. The build still publishes `latest`, which can cross a major; the compose files switch to the major tag with the 1.0.0 release. (#332)
 
+### Changed
+- The image carries the health check and the wait for LibreNMS that the compose files used to carry. The image's health check runs `patchbay healthcheck`: in the web container it requests `/healthz` on the port and with the scheme the web service uses, over plain HTTP or, with `PATCHBAY_TLS=direct`, HTTPS without certificate verification; in the poller container, which has no listener, it passes. `patchbay poller` waits for the LibreNMS source in the settings before its first poll, checking every 5 seconds for up to 5 minutes and then polling anyway; with no LibreNMS source it doesn't wait. `--wait` and a `healthcheck:` block of your own keep working, and the example compose files drop both. (#329)
+
 ## [0.34.0] — 2026-12-12
 
 ### Added

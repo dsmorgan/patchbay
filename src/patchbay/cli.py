@@ -212,6 +212,22 @@ def _wait_for(targets: list[str], stop: threading.Event) -> None:
                   " — polling without it", flush=True)
 
 
+def _librenms_target(settings) -> str | None:
+    """HOST:PORT of the LibreNMS source in the settings, or None without
+    one (#329). The URL's own port, else the scheme's."""
+    if not settings.librenms_url:
+        return None
+    from urllib.parse import urlsplit
+    try:
+        parts = urlsplit(settings.librenms_url if "//" in settings.librenms_url
+                         else f"//{settings.librenms_url}")
+        host = parts.hostname
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+    except ValueError:
+        return None
+    return f"{host}:{port}" if host else None
+
+
 def _start_settings() -> None:
     """What both services do before they serve or poll: seed the settings on
     the first start (ADR-0005), make the key file, encrypt what an earlier
@@ -344,7 +360,16 @@ def cmd_poller(args: argparse.Namespace) -> int:
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
     _start_settings()
-    _wait_for(args.wait or [], stop)
+    targets = list(args.wait or [])
+    try:
+        lnms = _librenms_target(load_settings())
+    except Exception as e:      # the wait is a courtesy: never block a poll on it
+        print(f"[warn] poller: not waiting for LibreNMS: {e}", file=sys.stderr,
+              flush=True)
+        lnms = None
+    if lnms and lnms not in targets:
+        targets.append(lnms)
+    _wait_for(targets, stop)
     interval = POLL_INTERVAL_DEFAULT
     while not stop.is_set():
         try:
@@ -362,6 +387,11 @@ def cmd_poller(args: argparse.Namespace) -> int:
         return 1   # the second signal cut a poll short
     print("[ok]   poller: stopped", flush=True)
     return 0
+
+
+def cmd_healthcheck(args: argparse.Namespace) -> int:
+    from . import healthcheck
+    return healthcheck.run()
 
 
 def cmd_mcp(args: argparse.Namespace) -> int:
@@ -775,6 +805,11 @@ def main(argv: list[str] | None = None) -> int:
                           help="before the first poll, wait up to 5 minutes "
                           "for this address to accept connections (repeatable)")
     p_poller.set_defaults(func=cmd_poller)
+
+    p_health = sub.add_parser(
+        "healthcheck", help="the image's health check: asks /healthz in the web "
+        "container, and passes in the poller's")
+    p_health.set_defaults(func=cmd_healthcheck)
 
     p_show = sub.add_parser("show", help="print a table from the model")
     p_show.add_argument("table", choices=["devices", "links", "subnets", "vlans", "endpoints"])
