@@ -850,14 +850,17 @@ patchbay services first, so nothing holds the database open:
 ```sh
 docker compose -f docker-compose.stack.yml stop patchbay patchbay-poller
 sudo cp /safe/place/patchbay-2026-01-01.db data/patchbay.db
-sudo rm -f data/patchbay.db-wal data/patchbay.db-shm data/patchbay.db-journal
+sudo rm -f data/patchbay.db-wal data/patchbay.db-shm data/patchbay.db-journal \
+  data/patchbay.db.migrating
 sudo chown 10001:10001 data/patchbay.db
 sudo chmod 600 data/patchbay.db
 docker compose -f docker-compose.stack.yml start patchbay patchbay-poller
 ```
 
 Removing the `-wal`, `-shm`, and `-journal` files matters: a leftover one
-from the replaced database can corrupt the restored file. If you run
+from the replaced database can corrupt the restored file. A leftover
+`patchbay.db.migrating`, from a migration that was cut off, would put its own
+backup back over yours at the next start. If you run
 as your own user instead of 10001, use that uid in the `chown`
 ([Container user](#container-user-and-upgrading)).
 
@@ -923,23 +926,40 @@ pre-upgrade-0.34.0-to-0.35.0-20261212T214146Z.db
 ```
 
 `<from>` is `unrecorded` for a database from before the record. patchbay keeps
-the last three of these and removes older ones. It prunes only after a migration succeeds, and a restart after a failed migration
-reuses the backup for the same releases, only when the database is byte for byte that backup, instead of writing another. It never removes a file that
-`patchbay backup` or your own schedule wrote: only names that start with
-`pre-upgrade-` and match this pattern.
+the last three of these and removes older ones, only after a migration
+succeeds. It never removes a file that `patchbay backup` or your own schedule
+wrote: only names that start with `pre-upgrade-` and match this pattern.
 
 If patchbay can't write the backup, it doesn't migrate: the service logs
-`[fail]` with the reason and exits with status 1. If the migration fails, patchbay
-puts the backup back (replacing the database file, removing its `-wal`, `-shm`,
-and `-journal` files, mode 600), logs the reason, and exits with status 1, so
-the database is as it was before the start. The web service and the poller share a lock
-(`data/.migrate.lock`): when they start together, one takes the backup and
-migrates, and the other waits up to two minutes, then sees nothing to migrate and goes on.
-If the wait runs out, it exits with status 1 and changes nothing; Compose restarts it.
-Stop both services before you upgrade by hand: a service of an older release that
-keeps writing during a failed migration loses those writes when patchbay restores the backup.
-Settings that the first start seeds, and stored webhook URLs it encrypts, come after the
-migration and aren't restored.
+`[fail]` with the reason and exits with status 1. If the migration fails,
+patchbay puts the backup back (replacing the database file, removing its
+`-wal`, `-shm`, and `-journal` files, mode 600), logs the reason, and exits
+with status 1, so the database is as it was before the start. A restart then
+tries the migration again, and reuses the same backup while the database is
+still byte for byte that backup.
+
+A migration can also be cut off: `docker compose stop` that outlasts its
+grace period, the out-of-memory killer, or a power loss. Before it migrates,
+patchbay writes `data/patchbay.db.migrating`, which names the backup, and it
+removes the file once the migration is done. A start that finds the file puts
+that backup back first, logs `[info]` that an earlier start was cut off, and
+then goes on: a start of the new release migrates again, with the same
+backup, and a start of the release you came from runs on the database as it
+was. If the named backup is gone, patchbay doesn't start: it logs `[fail]`
+and leaves the database alone, for you to restore a backup of your own or to
+remove the `.migrating` file and start on the database as it is.
+
+The web service and the poller share a lock (`data/.migrate.lock`): when they
+start together, one takes the backup and migrates, and the other waits up to
+two minutes, then sees nothing to migrate and goes on. If the wait runs out,
+it exits with status 1 and changes nothing; Compose restarts it. The lock
+needs a file system that supports `flock`, as a local disk does; on one that
+doesn't, an upgrade start logs `[fail]` and exits with status 1.
+
+Stop both services before you upgrade by hand: a service of an older release
+that keeps writing during a failed migration loses those writes when patchbay
+restores the backup. Settings that the first start seeds, and stored webhook
+URLs it encrypts, come after the migration and aren't restored.
 
 The backup contains secrets, like any other: treat `data/backups/` like `data/.env`.
 
