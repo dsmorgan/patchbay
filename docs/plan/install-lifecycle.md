@@ -581,7 +581,7 @@ in the tracking issue until the phase starts.
 | The project ships engine images, which adds license notices, registry storage, and slower security updates | The images add one script to an unchanged upstream image. Dependabot proposes updates, and a patch release carries them. `compose.override.yaml` can name a newer upstream image in an emergency |
 | Containers with different users share a volume: 10001, 30000, 1000, and 999 | The volumes are private to the stack, and the files are readable inside them. The phase 3 spike confirms it |
 | Named volumes are invisible to a NAS's folder backup | Snapshots go to the share, which is a folder that you choose. Backups stay in `/data/backups`, and `PATCHBAY_DATA` puts that folder where the NAS's backup sees it. A backup never goes to the share, because the share is meant for a sync client |
-| MariaDB 10.11 reaches the end of its support in 2028 | Phase 6 removes it. If phase 6 is late, one stack revision moves it, with a dump first |
+| MariaDB 10.11 reaches the end of its support in 2028 | Phase 6 removes it. If phase 6 is late, a major moves it, with a dump first |
 | Native collectors support fewer devices than LibreNMS and Oxidized | An external LibreNMS or Oxidized stays a supported source |
 | Native reachability checks need ping from a container that has no capabilities | The phase 6 spike confirms unprivileged ICMP sockets on an old Docker engine. The fallback is an SNMP reachability check |
 | Two stack files diverge | CI generates both from one template and tests both |
