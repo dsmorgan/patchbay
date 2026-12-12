@@ -1153,7 +1153,7 @@ class Drift(BaseModel):
                     "a MAC conflict: the switches learn that MAC only on ports "
                     "cabled to the host that carry no other host's MAC, by a "
                     "declared cable, or a cable to a device a collector polls "
-                    "that lists the MAC as its own NIC, and still have IPAM's "
+                    "whose own NICs include both MACs, and still have IPAM's "
                     "MAC in a table. LLDP and DHCP names tie nothing. A bond "
                     "in balance-alb mode answers ARP this way")
     undocumented: list[Undocumented] = Field(

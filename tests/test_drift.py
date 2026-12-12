@@ -607,8 +607,8 @@ def _managed_nas(conn, *, slave_mac=SLAVE):
 @pytest.mark.parametrize("source", ["lldp", "unifi", "fdb-uplink"])
 def test_a_cable_to_a_polled_device_that_lists_the_mac_counts(conn, clock, source):
     """A discovered cable counts when its far end is a device a collector
-    inventories under the host's name, and that collector lists the live
-    MAC as one of the device's own NICs."""
+    polls under the host's name, whose own NICs hold both IPAM's MAC and
+    the live one."""
     _bonded(conn, cable=(source, "nas1", "lan2"))
     _managed_nas(conn)
     assert _mac_conflicts(conn) == []
@@ -620,10 +620,16 @@ def test_an_impostor_sending_lldp_with_the_hosts_name_stays_a_conflict(conn, clo
     """LLDP's system name is whatever the far end says it is. A device
     taking the address and advertising the documented host's name ties
     nothing: not to a host no collector polls, nor to a polled device that
-    doesn't list the MAC as its own."""
+    doesn't list both MACs as its own."""
     _bonded(conn, cable=("lldp", "nas1", "lan2"))
     assert _mac_conflicts(conn) == [(NAS_IP, BOND, SLAVE)]
     _managed_nas(conn, slave_mac="02:00:00:00:00:2e")
+    assert _mac_conflicts(conn) == [(NAS_IP, BOND, SLAVE)]
+    # nor a polled device with the host's name that lists the live MAC but
+    # not IPAM's: a device's name can be its own claim (SNMP sysName)
+    conn.execute("DELETE FROM devices WHERE name = 'nas1'")
+    nas = db.upsert_device(conn, name="nas1", source="librenms", role="server")
+    db.upsert_interface(conn, device_id=nas, name="lan2", mac=SLAVE, oper_status="up")
     assert _mac_conflicts(conn) == [(NAS_IP, BOND, SLAVE)]
     # nor does a name another collector writes for a device it infers
     conn.execute("DELETE FROM devices WHERE name = 'nas1'")

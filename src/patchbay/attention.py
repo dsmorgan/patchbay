@@ -528,8 +528,9 @@ def same_host_judge(conn: sqlite3.Connection):
       the host, and on no port that leads elsewhere. A port leads to the
       host when the operator declared its cable to the host, or when a
       cable (LLDP, the controller, fdb-uplink) joins it to a device that
-      a collector inventories under the host's name and that collector
-      lists the live MAC as one of the device's own interfaces. A port
+      a collector polls under the host's name, whose own interfaces hold
+      both IPAM's MAC and the live one: the device's name can be
+      self-reported, its interface table ties the two MACs together. A port
       whose cable leads to a switch with its own MAC table is transit:
       that switch's table says where the MAC lives. Any other cable (an
       unmanaged switch, an access point, another host, a switch without a
@@ -583,6 +584,7 @@ def same_host_judge(conn: sqlite3.Connection):
     # device's host name; inferred and declared switches list none
     owner: dict[str, set[str]] = {}
     own_macs: dict[str, set[str]] = {}
+    dev_macs: dict[str, set[str]] = {}
     for r in conn.execute(
             "SELECT d.name AS dev, i.mac FROM interfaces i JOIN devices d "
             "ON d.id = i.device_id WHERE i.mac IS NOT NULL "
@@ -591,6 +593,7 @@ def same_host_judge(conn: sqlite3.Connection):
             h = aliases.host(r["dev"])
             owner.setdefault(m, set()).add(h)
             own_macs.setdefault(h, set()).add(m)
+            dev_macs.setdefault(r["dev"], set()).add(m)
     aps = {r[0] for r in conn.execute("SELECT name FROM devices WHERE role = 'ap'")}
     wireless = {canon_mac(r[0]) for r in conn.execute(
         "SELECT mac FROM address_sightings WHERE kind = 'client'")}
@@ -601,13 +604,18 @@ def same_host_judge(conn: sqlite3.Connection):
                           "WHERE hostname IS NOT NULL AND hostname != ''"):
         dhcp_names.setdefault(canon_mac(r["mac"]), set()).add(aliases.host(r["hostname"]))
 
-    def leads_to_host(port: tuple[str, str], host: str, live: str) -> bool | None:
+    def leads_to_host(port: tuple[str, str], host: str, doc: str,
+                      live: str) -> bool | None:
         """True: the port's cable leads to the host; None: it's transit;
-        False: it leads elsewhere, or nowhere known."""
+        False: it leads elsewhere, or nowhere known. A discovered cable's
+        far end is the host only when that device's own interfaces hold
+        both IPAM's MAC and the live one: a polled device's name can be
+        what it says it is (SNMP sysName), its interface table is not."""
         ends = far.get(port, set())
         hosts = {aliases.host(e) for e, _ in ends}
         if hosts == {host}:
-            return any(stated for _, stated in ends) or live in own_macs.get(host, ())
+            return any(stated or {doc, live} <= dev_macs.get(e, set())
+                       for e, stated in ends)
         if ends and {e for e, _ in ends} <= tables:
             return None
         return False
@@ -627,7 +635,7 @@ def same_host_judge(conn: sqlite3.Connection):
         mine = {live, doc} | own_macs.get(host, set())
         ours = []
         for port in sorted(learned.get(live, ())):
-            lead = leads_to_host(port, host, live)
+            lead = leads_to_host(port, host, doc, live)
             if lead is False or (lead and not on_port.get(port, set()) <= mine):
                 return None
             if lead:
