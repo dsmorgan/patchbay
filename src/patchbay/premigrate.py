@@ -743,6 +743,11 @@ def run_restore(db_path: str, file: str | None, pre_upgrade: bool) -> int:
                     restore(backup, db_path)
                 except (OSError, sqlite3.Error) as e:
                     return _fail(what, f"restoring {backup} failed: {e}")
+                # restored pages still only in a -wal must reach the file
+                # before the -wal goes
+                with contextlib.suppress(sqlite3.Error), contextlib.closing(
+                        sqlite3.connect(db_path, timeout=30)) as conn:
+                    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
                 for suffix in ("-wal", "-shm", "-journal"):
                     with contextlib.suppress(FileNotFoundError):
                         os.remove(db_path + suffix)
