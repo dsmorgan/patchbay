@@ -23,3 +23,13 @@ release, and Ops says when a newer one exists. The request carries nothing that 
 your install. To turn it off, clear Check for new releases on Settings, under Updates; \
 then patchbay sends no request."""
 applies = "update_check_on"
+
+[[note]]
+id = "file-modes"
+release = "0.35.0"
+kind = "confirm"
+title = "patchbay sets owner-only modes on its data directory at start"
+body = """The one-time step that tightened the modes of an existing data directory with two \
+`find` commands is no longer needed: on each start, patchbay sets 600 on the database, \
+the key file, the backups, and the snapshots, and 700 on their directories, for entries \
+its user owns. The delivery directory is never touched."""

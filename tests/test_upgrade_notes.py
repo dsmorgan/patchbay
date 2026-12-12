@@ -98,7 +98,7 @@ def test_an_unrecorded_database_counts_as_0_34_0(tmp_path, notes, monkeypatch):
     path = str(tmp_path / "a.db")
     start(path, "0.34.0", monkeypatch)
     with db.connect(path) as conn:      # an install that has polled
-        conn.execute("INSERT INTO devices (name) VALUES ('sw1.example.net')")
+        conn.execute("INSERT INTO devices (name, source) VALUES ('sw1.example.net', 'librenms')")
     start(path, "0.35.0", monkeypatch, recorded=None)   # from before the record
     assert titles(path) == ["A"]
     with db.connect(path) as conn:
