@@ -26,7 +26,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from . import db
+from . import db, mcp_token
 from .config import Settings
 
 PBKDF2_ITERATIONS = 260_000
@@ -299,23 +299,36 @@ def is_mcp(path: str) -> bool:
     return path == MCP_PATH or path.startswith(MCP_PATH + "/")
 
 
+def mcp_token_source(settings: Settings) -> str | None:
+    """Which token opens /mcp: "env" while PATCHBAY_MCP_TOKEN is set, which
+    wins over a stored token (ADR-0005 amendment), else "stored" for the one
+    created on Settings, else None. Reads the database on each request, so a
+    new or revoked token applies at once."""
+    if settings.mcp_token:
+        return "env"
+    return "stored" if mcp_token.stored(settings.db_path) else None
+
+
 def bearer_ok(settings: Settings, header: str | None) -> bool:
-    """Whether an Authorization header carries PATCHBAY_MCP_TOKEN, compared
-    in constant time like check_password. False when no token is set."""
-    if not settings.mcp_token or not header:
+    """Whether an Authorization header carries the MCP token, compared in
+    constant time like check_password. False when no token is set."""
+    if not header:
         return False
     scheme, _, candidate = header.strip().partition(" ")
     if scheme.lower() != "bearer":
         return False
-    return hmac.compare_digest(candidate.strip().encode(),
-                               settings.mcp_token.encode())
+    candidate = candidate.strip()
+    if settings.mcp_token:
+        return hmac.compare_digest(candidate.encode(), settings.mcp_token.encode())
+    held = mcp_token.stored(settings.db_path)
+    return held is not None and mcp_token.matches(candidate, held[0])
 
 
 def mcp_gate(request: Request, settings: Settings) -> Response | None:
-    """404 while PATCHBAY_MCP_TOKEN is unset, so an install that never
-    turned the endpoint on shows no sign of it; 401 for a missing or wrong
-    token. Never logs the header."""
-    if not settings.mcp_token:
+    """404 while no token is set, so an install that never turned the
+    endpoint on shows no sign of it; 401 for a missing or wrong token. Never
+    logs the header."""
+    if mcp_token_source(settings) is None:
         return Response("Not Found", status_code=404)
     if not bearer_ok(settings, request.headers.get("authorization")):
         return Response("authentication required", status_code=401,

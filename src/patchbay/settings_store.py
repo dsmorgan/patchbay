@@ -594,6 +594,8 @@ def describe(name: str, value: Any) -> str:
         return "; ".join(value)
     if isinstance(spec, Value):
         return spec.show(value)
+    if name == "mcp_token":     # "created", "revoked", or "set": never the token
+        return str(value)
     if name == CREDENTIAL:
         return f"{SOURCES[value['source']].title}: credential {value['what']}"
     if spec is None or not isinstance(value, dict):

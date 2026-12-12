@@ -417,6 +417,8 @@ def title(name: str) -> str:
     """A setting's name on the page; anything else as it is."""
     if name in ("sources", store.CREDENTIAL):       # source_view.py has their inputs
         return "Data sources"
+    if name == "mcp_token":
+        return "MCP token"
     known = TABLES.get(name) or SINGLES.get(name)
     return known.title if known else name
 

@@ -365,6 +365,33 @@ and HTTPS stay in your env file.</p>
 </section>
 {% endfor %}
 
+<h2>Access for assistants</h2>
+<section class="set" id="mcp" aria-labelledby="h-mcp">
+  <h3 id="h-mcp">MCP token</h3>
+  <p class="help">An AI assistant opens <span class="mono">/mcp</span> with this token as a bearer token.
+  patchbay shows the token once, when you create it, and keeps only a hash. Without a token,
+  <span class="mono">/mcp</span> answers 404.</p>
+  {% if mcp.env %}
+  <p class="help">The env file sets the token (<span class="mono">PATCHBAY_MCP_TOKEN</span> in
+  <span class="mono">{{ env_file }}</span>), and it wins, so these controls are off. Remove the variable and
+  restart to manage the token here.{% if mcp.exists %} A token created here is kept but unused while the
+  variable is set.{% endif %}</p>
+  {% elif not mcp.signed_in %}
+  <p class="help">Sign-in is off, so the token can't be created here. Set
+  <span class="mono">PATCHBAY_MCP_TOKEN</span> in <span class="mono">{{ env_file }}</span> and restart.</p>
+  {% elif mcp.exists %}
+  <p>A token exists{% if mcp.created %}, created <span class="mono">{{ mcp.created }}</span>{% endif %}.</p>
+  <form method="post" action="/settings/mcp-token/revoke" style="display:inline">
+    <button type="submit">Revoke the token</button></form>
+  <form method="post" action="/settings/mcp-token" style="display:inline"
+        onsubmit="return confirm('Replace the token? The current one stops working.')">
+    <button type="submit">Create a new token</button></form>
+  {% else %}
+  <p>No token is set.</p>
+  <form method="post" action="/settings/mcp-token"><button type="submit">Create a token</button></form>
+  {% endif %}
+</section>
+
 <h2>Files and history</h2>
 <section class="set" id="file">
   <h3>Settings file</h3>

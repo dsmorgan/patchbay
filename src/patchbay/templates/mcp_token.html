@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}MCP token — patchbay{% endblock %}
+{% block main %}
+<h1>MCP token created</h1>
+<p>Copy the token now. patchbay keeps only a hash, so it can't show it again.</p>
+<p><input class="mono" readonly size="50" value="{{ token }}" onfocus="this.select()"
+          aria-label="MCP token" autocomplete="off" spellcheck="false"></p>
+<p class="help">Send it as <span class="mono">Authorization: Bearer &lt;token&gt;</span> to
+<span class="mono">/mcp</span>. It works now, with no restart.</p>
+<p><a href="/settings#mcp">Back to Settings</a></p>
+{% endblock %}

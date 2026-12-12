@@ -2011,7 +2011,7 @@ class HTTPEndpoint:
         from starlette.datastructures import Headers
         from starlette.responses import Response
 
-        from .auth import bearer_ok
+        from .auth import bearer_ok, mcp_token_source
 
         manager = self._manager
         if manager is None:
@@ -2023,10 +2023,11 @@ class HTTPEndpoint:
         settings = await run_in_threadpool(load_settings, read_db=False)
         # auth.mcp_gate already ran; checking again here means nothing
         # reaches the SDK without the token, however the request was routed
-        if not settings.mcp_token:
+        if await run_in_threadpool(mcp_token_source, settings) is None:
             await Response("Not Found", status_code=404)(scope, receive, send)
             return
-        if not bearer_ok(settings, Headers(scope=scope).get("authorization")):
+        if not await run_in_threadpool(bearer_ok, settings,
+                                       Headers(scope=scope).get("authorization")):
             await Response("authentication required", status_code=401, headers={
                 "WWW-Authenticate": 'Bearer realm="patchbay"'})(scope, receive, send)
             return
