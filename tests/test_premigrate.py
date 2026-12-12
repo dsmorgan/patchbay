@@ -507,3 +507,25 @@ def test_a_file_system_without_locks_fails_at_once(home, capsys, monkeypatch):
     assert premigrate.prepare(path, "web") == 1
     assert time.monotonic() - began < 5
     assert "can't lock" in capsys.readouterr().err and backups(tmp) == []
+
+
+@pytest.mark.parametrize("where", ["mid-migration", "after-commit"])
+def test_a_retried_migration_after_a_kill_adds_the_upgrade_notes_once(home, monkeypatch, where):
+    import json
+    from patchbay import upgrade_notes
+    tmp, path = home
+    make(path, "0.1.0")
+    note = {"id": "n1", "release": release.__version__, "kind": "confirm",
+            "title": "Check it", "body": "Once."}
+    monkeypatch.setattr(upgrade_notes, "load", lambda: (note,))
+    kill_partway(path, where)                             # the child inherits the note
+    assert premigrate.prepare(path, "web") is None
+    conn = sqlite3.connect(path)
+    try:
+        items = conn.execute("SELECT key FROM review_items").fetchall()
+        last = json.loads(conn.execute("SELECT value FROM app_state WHERE key = ?",
+                                       (upgrade_notes.STATE_KEY,)).fetchone()[0])
+    finally:
+        conn.close()
+    assert items == [("upgrade-note:n1",)]
+    assert last["from"] == "0.1.0" and last["to"] == release.__version__
