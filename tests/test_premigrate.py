@@ -1,0 +1,217 @@
+"""Back up before a migration, restore it when the migration fails (#325)."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import multiprocessing
+import os
+import sqlite3
+import time
+
+import pytest
+
+from patchbay import cli, db, premigrate, release
+
+
+def fingerprint(path):
+    conn = sqlite3.connect(path)
+    try:
+        return "\n".join(conn.iterdump())
+    finally:
+        conn.close()
+
+
+def make(path, recorded=None):
+    with db.connect(path) as conn:
+        db.init(conn)
+        conn.execute("INSERT INTO app_state (key, value) VALUES ('marker', 'kept')")
+        conn.execute("DELETE FROM app_state WHERE key = ?", (release.STATE_KEY,))
+        if recorded:
+            db.set_state(conn, release.STATE_KEY, recorded)
+
+
+@pytest.fixture()
+def home(clean_env, tmp_path):
+    path = str(tmp_path / "test.db")
+    return tmp_path, path
+
+
+def backups(tmp_path):
+    return premigrate.listing(str(tmp_path / "backups"))
+
+
+def test_an_upgrade_takes_a_private_named_backup_then_migrates(home, capsys):
+    tmp, path = home
+    make(path, "0.1.0")
+    before = fingerprint(path)
+    assert premigrate.prepare(path, "web") is None
+    (b,) = backups(tmp)
+    name = os.path.basename(b)
+    assert name.startswith("pre-upgrade-0.1.0-to-") and name.endswith("Z.db")
+    assert os.stat(b).st_mode & 0o777 == 0o600
+    assert fingerprint(b) == before                      # the state before the migration
+    assert release.assess(path).kind == "same"           # and it migrated
+    assert "backed up the database" in capsys.readouterr().err
+
+
+def test_a_database_with_no_record_is_backed_up_as_unrecorded(home):
+    tmp, path = home
+    make(path, None)
+    assert premigrate.prepare(path, "web") is None
+    assert os.path.basename(backups(tmp)[0]).startswith("pre-upgrade-unrecorded-to-")
+
+
+@pytest.mark.parametrize("recorded", [None, "same", "later"])
+def test_a_start_with_nothing_to_migrate_takes_no_backup(home, recorded):
+    tmp, path = home
+    if recorded is None:
+        pass                                              # no file at all
+    else:
+        make(path, release.__version__ if recorded == "same" else "99.0.0")
+    code = premigrate.prepare(path, "web")
+    assert code == (1 if recorded == "later" else None)
+    assert backups(tmp) == [] and not (tmp / "backups").exists()
+
+
+def test_a_supported_step_back_takes_no_backup(home, monkeypatch):
+    tmp, path = home
+    make(path, "1.5.0")
+    monkeypatch.setattr(release, "__version__", "1.4.2")
+    assert release.assess(path).kind == "back"
+    assert premigrate.prepare(path, "web") is None and backups(tmp) == []
+
+
+def test_only_three_upgrade_backups_are_kept_and_others_never_removed(home):
+    tmp, path = home
+    d = tmp / "backups"
+    d.mkdir()
+    mine = [d / "patchbay-20260101-000000.db", d / "nightly.db",
+            d / "pre-upgrade-notes.txt"]
+    for f in mine:
+        f.write_bytes(b"x")
+    for n in range(5):
+        (d / f"pre-upgrade-0.{n}.0-to-0.{n + 1}.0-2026010{n + 1}T000000Z.db").write_bytes(b"x")
+    make(path, "0.1.0")
+    assert premigrate.prepare(path, "web") is None
+    kept = [os.path.basename(b) for b in backups(tmp)]
+    assert len(kept) == 3 and kept[0].startswith("pre-upgrade-0.1.0-to-")
+    assert kept[1:] == ["pre-upgrade-0.4.0-to-0.5.0-20260105T000000Z.db",
+                        "pre-upgrade-0.3.0-to-0.4.0-20260104T000000Z.db"]
+    assert all(f.exists() for f in mine)
+
+
+def test_newest_finds_the_latest(home):
+    tmp, path = home
+    d = tmp / "backups"
+    d.mkdir()
+    for stamp in ("20260101T000000Z", "20261231T235959Z", "20260601T000000Z"):
+        (d / f"pre-upgrade-unrecorded-to-0.35.0-{stamp}.db").write_bytes(b"x")
+    assert premigrate.newest(str(d)).endswith("20261231T235959Z.db")
+    assert premigrate.newest(str(tmp / "none")) is None
+
+
+def test_a_backup_that_cannot_be_written_stops_before_migrating(home, capsys, monkeypatch):
+    tmp, path = home
+    make(path, "0.1.0")
+    before = fingerprint(path)
+    (tmp / "backups").write_text("a file where the folder goes")
+    monkeypatch.setattr(db, "init", lambda conn: pytest.fail("migrated without a backup"))
+    assert premigrate.prepare(path, "web") == 1
+    err = capsys.readouterr().err
+    assert "[fail] web: can't write the backup" in err and "not migrated" in err
+    assert fingerprint(path) == before
+
+
+@pytest.mark.parametrize("journal", ["wal", "delete"])
+def test_a_migration_that_fails_partway_restores_the_database(home, capsys, monkeypatch, journal):
+    tmp, path = home
+    make(path, "0.1.0")
+    with db.connect(path) as conn:
+        conn.execute(f"PRAGMA journal_mode = {journal}")
+    before = fingerprint(path)
+    os.chmod(path, 0o644)
+    real = db._drop_replaced_indexes
+
+    def partway(conn):      # after the DDL above it ran; before the record
+        conn.execute("ALTER TABLE devices ADD COLUMN half_done TEXT")
+        conn.commit()
+        raise sqlite3.OperationalError("disk I/O error")
+    monkeypatch.setattr(db, "_drop_replaced_indexes", partway)
+    assert premigrate.prepare(path, "web") == 1
+    err = capsys.readouterr().err
+    assert "the migration failed (disk I/O error)" in err and "restored the database" in err
+    assert fingerprint(path) == before
+    assert os.stat(path).st_mode & 0o777 == 0o600
+    assert not any(os.path.exists(path + s) for s in ("-wal", "-shm", "-journal"))
+    assert len(backups(tmp)) == 1                         # the backup stays
+    monkeypatch.setattr(db, "_drop_replaced_indexes", real)
+    assert premigrate.prepare(path, "web") is None        # the next start can try again
+    assert release.assess(path).kind == "same"
+
+
+def test_restore_replaces_the_file_and_removes_leftovers(home):
+    tmp, path = home
+    make(path, "0.1.0")
+    b = str(tmp / "b.db")
+    db.backup(path, b)
+    with db.connect(path) as conn:
+        conn.execute("UPDATE app_state SET value = 'changed' WHERE key = 'marker'")
+    for s in ("-wal", "-shm", "-journal"):
+        open(path + s, "wb").write(b"stale")
+    premigrate.restore(b, path)
+    assert fingerprint(path) == fingerprint(b)
+    assert os.stat(path).st_mode & 0o777 == 0o600
+    assert not any(os.path.exists(path + s) for s in ("-wal", "-shm", "-journal"))
+    assert os.path.exists(b)
+
+
+def test_every_migrating_command_goes_through_the_backup(home):
+    tmp, path = home
+    make(path, "0.1.0")
+    assert cli.cmd_show(argparse.Namespace(table="vlans")) == 0
+    assert len(backups(tmp)) == 1
+
+
+def _contender(path, out):
+    import io
+    import contextlib
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        code = premigrate.prepare(path, "p")
+    out.put((code, err.getvalue()))
+
+
+def test_two_processes_starting_together_take_one_backup(home, monkeypatch):
+    tmp, path = home
+    make(path, "0.1.0")
+    ctx = multiprocessing.get_context("fork")
+    out = ctx.Queue()
+    lock = os.open(str(tmp / premigrate.LOCK_NAME), os.O_RDWR | os.O_CREAT, 0o600)
+    import fcntl
+    fcntl.flock(lock, fcntl.LOCK_EX)    # hold the lock so both are waiting at once
+    procs = [ctx.Process(target=_contender, args=(path, out)) for _ in range(2)]
+    for p in procs:
+        p.start()
+    time.sleep(1)
+    fcntl.flock(lock, fcntl.LOCK_UN)
+    results = [out.get(timeout=60) for _ in procs]
+    for p in procs:
+        p.join(30)
+    assert [r[0] for r in results] == [None, None]
+    assert len(backups(tmp)) == 1
+    assert any("waiting up to" in r[1] for r in results)
+    assert release.assess(path).kind == "same"
+
+
+def test_a_lock_that_outlasts_the_wait_stops_with_an_explanation(home, capsys):
+    tmp, path = home
+    make(path, "0.1.0")
+    import fcntl
+    fd = os.open(str(tmp / premigrate.LOCK_NAME), os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    before = fingerprint(path)
+    assert premigrate.prepare(path, "web", wait=0.5) == 1
+    err = capsys.readouterr().err
+    assert "waiting up to" in err and "migration lock" in err
+    assert fingerprint(path) == before and backups(tmp) == []
+    os.close(fd)

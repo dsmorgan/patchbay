@@ -15,7 +15,7 @@ import time
 from contextlib import contextmanager
 from typing import Iterator
 
-from . import (__version__, db, device_view, dns_fallback, pins, poll, release,
+from . import (__version__, db, device_view, dns_fallback, pins, poll, premigrate,
                settings_store, update_check)
 from .collectors import all_collectors, available
 from . import sources
@@ -98,7 +98,7 @@ def _poll_lease(conn: sqlite3.Connection, path: str, owner: str) -> Iterator[str
 
 
 def cmd_poll(args: argparse.Namespace) -> int:
-    refused = _refuse_unsupported_move("poll")
+    refused = _prepare_database("poll")
     if refused:
         return refused
     dns_fallback.install()      # reach the sources while DNS is down (#307)
@@ -236,15 +236,12 @@ def _librenms_target(settings) -> str | None:
     return f"{host}:{port}" if host else None
 
 
-def _refuse_unsupported_move(what: str) -> int | None:
-    """ADR-0006 rule 4: before anything writes to the database, migrations
-    included, refuse a move between releases it doesn't support. Returns the
-    exit status to stop with, or None to go on. Writes nothing."""
-    start = release.assess(environment().get("PATCHBAY_DB", "patchbay.db"))
-    if start.refusal:
-        print(f"[fail] {what}: {start.refusal}", file=sys.stderr, flush=True)
-        return 1
-    return None
+def _prepare_database(what: str) -> int | None:
+    """ADR-0006 rule 4 and #325: before anything writes to the database,
+    refuse a move between releases it doesn't support, and before a release
+    migrates it, back it up (restoring it if the migration fails). Returns
+    the exit status to stop with, or None to go on."""
+    return premigrate.prepare(environment().get("PATCHBAY_DB", "patchbay.db"), what)
 
 
 def _start_settings() -> None:
@@ -355,7 +352,7 @@ def cmd_poller(args: argparse.Namespace) -> int:
 
     Each cycle is its own process, so the env file is re-read every poll
     and a crashed poll cannot take the loop down, as before."""
-    refused = _refuse_unsupported_move("poller")
+    refused = _prepare_database("poller")
     if refused:
         return refused
     stop = threading.Event()
@@ -435,7 +432,7 @@ def cmd_mcp(args: argparse.Namespace) -> int:
 def cmd_web(args: argparse.Namespace) -> int:
     import uvicorn
 
-    refused = _refuse_unsupported_move("web")
+    refused = _prepare_database("web")
     if refused:
         return refused
     settings = load_settings()
@@ -520,7 +517,7 @@ def cmd_web(args: argparse.Namespace) -> int:
 
 
 def cmd_snapshot(args: argparse.Namespace) -> int:
-    refused = _refuse_unsupported_move("snapshot")
+    refused = _prepare_database("snapshot")
     if refused:
         return refused
     settings = load_settings()
@@ -653,7 +650,7 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
     The credentials of the sources in it come from the environment, and only
     of those in it: anyone who may edit sources can change the address of one
     that the file doesn't settle."""
-    refused = _refuse_unsupported_move("settings import")
+    refused = _prepare_database("settings import")
     if refused:
         return refused
     env = environment()
@@ -743,7 +740,7 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
 
 
 def cmd_show(args: argparse.Namespace) -> int:
-    refused = _refuse_unsupported_move("show")
+    refused = _prepare_database("show")
     if refused:
         return refused
     settings = load_settings()
@@ -772,7 +769,7 @@ def cmd_pin_ips(args: argparse.Namespace) -> int:
     """Plan or apply LibreNMS IP overrides from DNS, once (#304, #307, #309):
     the same address choice and ownership rules as Sync all on Ops, from
     LibreNMS read live."""
-    refused = _refuse_unsupported_move("pin-ips")
+    refused = _prepare_database("pin-ips")
     if refused:
         return refused
     from . import pin_ips
