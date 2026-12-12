@@ -159,14 +159,16 @@ def assess(path: str, running: str | None = None) -> Start:
     own = parse(running)
     try:
         conn = sqlite3.connect(f"file:{quote(path)}?mode=ro", uri=True, timeout=10)
-    except sqlite3.Error:
+    except sqlite3.Error:       # no file yet (a read-only open creates none)
         return Start("new", running)
     try:
         if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'devices'").fetchone():
             return Start("new", running)
         text = recorded_release(conn)
-    except sqlite3.Error:       # not a database patchbay can judge: let the start say so
-        return Start("new", running)
+    except sqlite3.Error as e:  # locked past the timeout, or not a database:
+        # never guess "new" and migrate on a database that can't be judged
+        return Start("refused", running, refusal=f"can't read the database "
+                     f"to check which release migrated it ({e}); nothing was changed.")
     finally:
         conn.close()
     if text is None:

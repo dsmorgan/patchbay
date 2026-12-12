@@ -168,3 +168,32 @@ def test_a_poll_refuses_too(later, capsys):
 def test_the_database_is_still_there_after_a_refusal(later):
     assert sqlite3.connect(later).execute(
         "SELECT value FROM app_state WHERE key = 'db_release'").fetchone() == ("99.0.0",)
+
+
+def test_a_file_that_is_not_a_database_is_refused_not_migrated(tmp_path):
+    path = tmp_path / "junk.db"
+    path.write_bytes(b"not a database" * 100)
+    start = assess(str(path))
+    assert start.kind == "refused" and "can't read" in start.refusal
+
+
+def test_a_lock_that_outlasts_the_wait_is_refused(tmp_path, monkeypatch):
+    path = str(tmp_path / "locked.db")
+    make(path, "0.30.0")
+    real = sqlite3.connect
+    monkeypatch.setattr(release.sqlite3, "connect",
+                        lambda *a, **k: real(*a, **{**k, "timeout": 0.1}))
+    holder = sqlite3.connect(path, isolation_level=None)
+    holder.execute("PRAGMA locking_mode = EXCLUSIVE")
+    holder.execute("BEGIN EXCLUSIVE")
+    try:
+        assert assess(path).kind == "refused"
+    finally:
+        holder.close()
+
+
+def test_other_commands_that_migrate_refuse_too(later, capsys):
+    before = fingerprint(later)
+    assert cli.cmd_show(argparse.Namespace()) == 1
+    assert "99.0.0" in capsys.readouterr().err
+    assert fingerprint(later) == before

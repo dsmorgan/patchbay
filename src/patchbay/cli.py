@@ -516,6 +516,9 @@ def cmd_web(args: argparse.Namespace) -> int:
 
 
 def cmd_snapshot(args: argparse.Namespace) -> int:
+    refused = _refuse_unsupported_move("snapshot")
+    if refused:
+        return refused
     settings = load_settings()
     try:
         from .snapshot import write_snapshot
@@ -642,6 +645,9 @@ def cmd_settings_export(args: argparse.Namespace) -> int:
 
 
 def cmd_settings_import(args: argparse.Namespace) -> int:
+    refused = _refuse_unsupported_move("settings import")
+    if refused:
+        return refused
     """Make the database's settings what the file says, removals included.
     The credentials of the sources in it come from the environment, and only
     of those in it: anyone who may edit sources can change the address of one
@@ -733,6 +739,9 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
 
 
 def cmd_show(args: argparse.Namespace) -> int:
+    refused = _refuse_unsupported_move("show")
+    if refused:
+        return refused
     settings = load_settings()
     queries = {
         "devices": "SELECT name, mgmt_ip, os, status, source, role, last_seen "
@@ -756,6 +765,9 @@ def cmd_show(args: argparse.Namespace) -> int:
 
 
 def cmd_pin_ips(args: argparse.Namespace) -> int:
+    refused = _refuse_unsupported_move("pin-ips")
+    if refused:
+        return refused
     """Plan or apply LibreNMS IP overrides from DNS, once (#304, #307, #309):
     the same address choice and ownership rules as Sync all on Ops, from
     LibreNMS read live."""
