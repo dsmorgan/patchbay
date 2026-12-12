@@ -409,7 +409,8 @@ def load_settings(*, read_db: bool = True) -> Settings:
     if not readable:
         # the stored value may keep more than the default does, so prune and
         # trim nothing until it can be read
-        declared |= dict(snapshot_keep=None, config_keep=None, alert_snapshot_keep=None)
+        declared |= dict(snapshot_keep=None, config_keep=None, alert_snapshot_keep=None,
+                      backup_keep=None)
     unplaced = dict.fromkeys(e["provider"] for e in doc.get("internet", [])
                              if e["provider"] not in declared["wan_names"])
     if unplaced:
