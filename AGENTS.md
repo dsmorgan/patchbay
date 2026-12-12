@@ -386,7 +386,19 @@ commit on `main`, `Release X.Y.Z`, that:
 
 Then push the tag `vX.Y.Z`: `container.yml` publishes
 `ghcr.io/dsmorgan/patchbay` as `X.Y.Z`, `X.Y`, and `latest` for amd64 and
-arm64 (a push to `main` publishes `main` and the short SHA). Create the
+arm64, and from 1.0.0 also the major tag `X` (a push to `main` publishes
+`main` and the short SHA). After the build, check each tag, including the
+major tag from 1.0, with `docker buildx imagetools inspect
+ghcr.io/dsmorgan/patchbay:<tag>`: the digest must match `X.Y.Z` and both
+platforms must be listed. Create the
 GitHub release `X.Y.Z` with the changelog section as its body. The image
 runs as uid 10001; docs/deployment.md covers the compose services,
 permissions, upgrades, and backups.
+
+For the 1.0.0 release only, also switch every shipped compose file
+(`docker-compose.example.yml`, `docker-compose.stack.yml`, and the phase-2
+stack file if it exists) and every doc that names the image from `latest`
+(or a pinned tag) to the major tag `1`, in the same release commit. Don't
+merge it before the tag exists: `1` doesn't resolve until the 1.0.0 build
+finishes, so build, then verify `imagetools inspect ...:1`, then announce.
+Then `grep -rn 'patchbay:latest'` must find nothing that ships.

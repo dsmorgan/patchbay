@@ -50,6 +50,9 @@ jobs:
             type=ref,event=branch
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
+            # the major tag (`1`) starts at 1.0.0: major zero has no stable
+            # contract, and `0` must never exist as a tag
+            type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
             type=sha,prefix=,format=short
 
       # arm64 rides along for the Raspberry Pi / Apple Silicon crowd —
