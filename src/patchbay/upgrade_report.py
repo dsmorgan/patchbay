@@ -13,8 +13,8 @@ nothing is computed.
 
 The report holds the results of each source, and the links, port VLANs, and
 alerts added, removed, or changed. It names devices, ports, VLAN ids, and
-alert keys, never config text, and a source's line is the one the poll already
-passed through `sources.hide`. Each section is capped (`CAP` rows per kind of
+alert keys, never config text, and a source's line is the one the poll saved
+for Ops (truncated). Each section is capped (`CAP` rows per kind of
 change), so a large model makes a bounded item.
 
 The backup is opened read-only and never written. The report never fails a
@@ -66,21 +66,38 @@ def model(conn: sqlite3.Connection) -> dict:
         for line in lines:
             m = _LINE.match(str(line))
             if m and (m[2] in names if names is not None else m[2] not in _NOT_SOURCES):
-                sources[m[2]] = (m[1], _clean(m[3]))
+                sources[m[2]] = (m[1], _clean(m[3]))     # the poll hid credentials as it said it
         out["sources"] = sources
+    for name, read in (("links", _links), ("vlans", _vlans), ("alerts", _alerts)):
+        try:
+            out[name] = read(conn)
+        except sqlite3.Error:       # an older schema lacks a column: section unknown
+            out[name] = None
+    return out
+
+
+def _links(conn: sqlite3.Connection) -> dict | None:
     if _table_exists(conn, "links"):
         links: dict[tuple, set] = {}
         for a, ai, b, bi, src in conn.execute(
                 "SELECT a_device, a_interface, b_device, b_interface, source FROM links"):
             links.setdefault((a, ai, b, bi), set()).add(src)
-        out["links"] = {k: ",".join(sorted(v)) for k, v in links.items()}
+        return {k: ",".join(sorted(v)) for k, v in links.items()}
+    return None
+
+
+def _vlans(conn: sqlite3.Connection) -> dict | None:
     if _table_exists(conn, "port_vlans"):
-        out["vlans"] = {(d, i, v): ("tagged" if t else "untagged") for d, i, v, t in
-                        conn.execute("SELECT device, interface, vid, tagged FROM port_vlans")}
+        return {(d, i, v): ("tagged" if t else "untagged") for d, i, v, t in
+                conn.execute("SELECT device, interface, vid, tagged FROM port_vlans")}
+    return None
+
+
+def _alerts(conn: sqlite3.Connection) -> dict | None:
     if _table_exists(conn, "alerts"):
-        out["alerts"] = {k: s for k, s in conn.execute(
-            "SELECT key, severity FROM alerts WHERE state != 'cleared'")}
-    return out
+        return {k: f"{s}, {st}" for k, s, st in conn.execute(
+            "SELECT key, severity, state FROM alerts WHERE state != 'cleared'")}
+    return None
 
 
 def diff(before: dict | None, after: dict) -> dict:
@@ -143,7 +160,8 @@ def render(d: dict, came_from: str, to: str, backup: str | None) -> tuple[str, s
         return title, (head + " The backup of the model from before the upgrade is gone "
                        "(patchbay keeps the newest few), so there is nothing to compare.")
     out = [head, f"Compared the model in {_clean(os.path.basename(backup))} with the "
-           "first complete poll after the upgrade.", ""]
+           "first complete poll after the upgrade. Changes in the network between the two "
+           "show up here too.", ""]
     src = d["sources"]
     if src["before"] is None or src["after"] is None:
         out.append("Sources: no poll results to compare")
@@ -214,6 +232,9 @@ def report_once(conn: sqlite3.Connection, db_path: str) -> bool:
     try:
         title, body = build(conn, db_path, info)
     except Exception as e:          # never fail a poll, and don't retry forever
+        if isinstance(e, sqlite3.OperationalError) and db.is_busy(e):
+            print("[warn] upgrade report: database busy", file=sys.stderr, flush=True)
+            return False            # try again on the next poll
         print(f"[warn] upgrade report: {type(e).__name__}", file=sys.stderr, flush=True)
         title, body = (f"What the upgrade to {_clean(info.get('to'))} changed",
                        "patchbay couldn't compare the model before and after this upgrade.")
