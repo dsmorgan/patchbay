@@ -228,6 +228,12 @@ def test_a_leased_poll_ignores_the_give_up_signal(tmp_path):
         "        time.sleep(0.2)\n"
         "        return 'survived'\n"
         "cli.available = lambda s: {'slow': Slow()}\n"
+        # the update check would ask GitHub: no test may (conftest.py can't
+        # reach into this process)
+        "from patchbay import update_check\n"
+        "def no_network():\n"
+        "    raise OSError('no network in tests')\n"
+        "update_check.fetch = no_network\n"
         "sys.exit(cli.main(['poll']))\n")
     r = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True,
                        text=True, timeout=30)

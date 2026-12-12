@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import time
 from typing import Any, Callable
 
 import httpx
@@ -32,6 +33,7 @@ HEADERS = {"User-Agent": "patchbay", "Accept": "application/vnd.github+json"}
 STATE_KEY = "update_check"
 EVERY_S = 86400.0           # a check, failed or not, waits this long for the next
 TIMEOUT_S = 10.0
+DEADLINE_S = 30.0           # for the whole answer: a slow drip can't hold the poller
 MAX_BYTES = 256 * 1024      # of the answer, after any decompression
 UPGRADE_LINE = "docker compose pull && docker compose up -d"
 
@@ -69,11 +71,13 @@ def fetch() -> Any:
         with client.stream("GET", URL) as response:
             if response.status_code != 200:
                 raise BadAnswer(f"GitHub answered {response.status_code}")
-            body = b""
+            body, until = b"", time.monotonic() + DEADLINE_S
             for chunk in response.iter_bytes():
                 body += chunk
                 if len(body) > MAX_BYTES:
                     raise BadAnswer("the answer was too large")
+                if time.monotonic() > until:
+                    raise BadAnswer("the answer came too slowly")
     return json.loads(body)
 
 
