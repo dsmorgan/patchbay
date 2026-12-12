@@ -16,3 +16,22 @@ relicense them:
 - D3 (https://d3js.org) — ISC License, Copyright 2010-2023 Mike Bostock.
   src/patchbay/static/d3.v7.min.js is the v7.9.0 build, unmodified; generated
   snapshots inline it so the topology map works offline.
+
+The engine images the project publishes, ghcr.io/dsmorgan/patchbay-monitor
+and ghcr.io/dsmorgan/patchbay-config-backup, are not part of this
+repository's code. Each is an unmodified upstream image plus one startup
+script (images/), and keeps the licenses it arrived under. The files stay in
+the image, and the image's license label names them:
+
+- LibreNMS (https://www.librenms.org, image librenms/librenms) — GNU General
+  Public License v3.0 or later for LibreNMS, and the MIT License for the image
+  packaging (https://github.com/librenms/docker). The licenses are in
+  /opt/librenms/LICENSE.txt and /opt/librenms/licenses/.
+- Oxidized (https://github.com/ytti/oxidized, image oxidized/oxidized) —
+  Apache License 2.0. The license is in the oxidized gem's directory, under
+  /var/lib/gems.
+
+Anyone who receives an image also has the right to the source of the GPL
+parts: the LibreNMS source is at https://github.com/librenms/librenms, at the
+version in images/monitor/Dockerfile. The startup scripts are under patchbay's
+MIT License.

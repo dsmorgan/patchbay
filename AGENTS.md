@@ -403,7 +403,16 @@ arm64, and from 1.0.0 also the major tag `X` (a push to `main` publishes
 `main` and the short SHA). After the build, check each tag, including the
 major tag from 1.0, with `docker buildx imagetools inspect
 ghcr.io/dsmorgan/patchbay:<tag>`: the digest must match `X.Y.Z` and both
-platforms must be listed. Create the GitHub release `X.Y.Z` with the changelog section as its body. The image
+platforms must be listed. The same tag push publishes the two engine images, `ghcr.io/dsmorgan/patchbay-monitor` and
+`ghcr.io/dsmorgan/patchbay-config-backup` (the `engine-images` jobs in
+`container.yml`, built from `images/`), with the same tags for amd64 and
+arm64. Run the same `imagetools inspect` for both images on every tag, and
+check that `X.Y.Z` and `latest` (and `X` from 1.0) show one digest and both
+platforms. The first publish of each package is private on GitHub: make it
+public once, in the package settings. Before tagging, look at the pinned
+engine versions in `images/*/Dockerfile` and merge or decline Dependabot's
+open engine updates: an engine's security update ships as a patch release,
+even when patchbay's own code didn't change. Create the GitHub release `X.Y.Z` with the changelog section as its body. The image
 runs as uid 10001; docs/deployment.md covers the compose services,
 permissions, upgrades, and backups.
 
@@ -415,4 +424,4 @@ that names the image from `latest` (or a pinned tag) to `1`. A `1` that
 doesn't resolve yet would break anyone who copies the files from `main`.
 Check with `grep -rn 'patchbay:latest' docker-compose*.yml README.md docs`,
 which must find nothing. The engine images in the stack file keep their own
-tags until #318 pins them.
+tags until #337 moves the stack file to the images above.

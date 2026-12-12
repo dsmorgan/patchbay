@@ -1031,6 +1031,33 @@ the last 1.x minor only. Before 1.0.0, the compose files use `latest`, and the
 run `latest` or copied an older compose file, change the tag to `1` when
 1.0.0 is out.
 
+### Engine images
+
+The project publishes two more images with every release, under the same
+tags as patchbay (`X.Y.Z`, `X.Y`, `latest`, and from 1.0.0 the major tag):
+
+| Image | Engine today | Upstream image it adds one script to |
+|---|---|---|
+| `ghcr.io/dsmorgan/patchbay-monitor` | LibreNMS 26.11.0 | `librenms/librenms` |
+| `ghcr.io/dsmorgan/patchbay-config-backup` | Oxidized 0.38.1 | `oxidized/oxidized` |
+
+Each is the upstream image at a pinned version and digest, plus one startup
+script (`images/` in the repository); nothing else in the upstream image
+changes, and the upstream license files stay in it. Both are published for
+`linux/amd64` and `linux/arm64`: both upstream images list both platforms (checked
+2026-12-12), so there is no gap. The names and tags are stable from 1.0.
+
+The config backup image waits for a usable device list before it starts
+Oxidized: `router.db` must exist, be readable, and have at least one line that
+isn't blank or a comment. Until then the container stays up and logs one line
+every minute that names the file and what is wrong with it, instead of
+exiting and restarting. If your Oxidized config reads its devices from another
+source, set `PATCHBAY_DEVICE_LIST=` (empty) on the container, and the image
+starts Oxidized without waiting.
+
+The stack file doesn't use these images yet; it moves to them in a later
+release (#337).
+
 ## Where the state lives
 
 | Data | Where | Survives `compose down`? |
