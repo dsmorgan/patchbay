@@ -933,7 +933,12 @@ puts the backup back (replacing the database file, removing its `-wal`, `-shm`,
 and `-journal` files, mode 600), logs the reason, and exits with status 1, so
 the database is as it was before the start. The web service and the poller share a lock
 (`data/.migrate.lock`): when they start together, one takes the backup and
-migrates, and the other waits up to two minutes and then goes on.
+migrates, and the other waits up to two minutes, then sees nothing to migrate and goes on.
+If the wait runs out, it exits with status 1 and changes nothing; Compose restarts it.
+Stop both services before you upgrade by hand: a service of an older release that
+keeps writing during a failed migration loses those writes when patchbay restores the backup.
+Settings that the first start seeds, and stored webhook URLs it encrypts, come after the
+migration and aren't restored.
 
 The backup contains secrets, like any other: treat `data/backups/` like `data/.env`.
 

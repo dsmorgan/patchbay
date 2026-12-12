@@ -215,3 +215,41 @@ def test_a_lock_that_outlasts_the_wait_stops_with_an_explanation(home, capsys):
     assert "waiting up to" in err and "migration lock" in err
     assert fingerprint(path) == before and backups(tmp) == []
     os.close(fd)
+
+
+def test_repeated_failed_migrations_keep_at_most_three_backups(home, monkeypatch):
+    tmp, path = home
+    make(path, "0.1.0")
+    monkeypatch.setattr(db, "_drop_replaced_indexes",
+                        lambda conn: (_ for _ in ()).throw(sqlite3.OperationalError("boom")))
+    for _ in range(6):
+        assert premigrate.prepare(path, "web") == 1
+    assert len(backups(tmp)) == 3
+
+
+def test_a_failed_restore_says_where_the_backup_is(home, capsys, monkeypatch):
+    tmp, path = home
+    make(path, "0.1.0")
+    monkeypatch.setattr(db, "_drop_replaced_indexes",
+                        lambda conn: (_ for _ in ()).throw(sqlite3.OperationalError("boom")))
+    monkeypatch.setattr(premigrate, "restore",
+                        lambda b, p: (_ for _ in ()).throw(OSError("read-only")))
+    assert premigrate.prepare(path, "web") == 1
+    err = capsys.readouterr().err
+    assert "restoring the backup failed too (read-only)" in err and "pre-upgrade-0.1.0" in err
+
+
+def test_an_unreadable_database_is_looked_at_again_under_the_lock(home, monkeypatch):
+    tmp, path = home
+    make(path, "0.1.0")
+    real = release.assess
+    calls = []
+
+    def assess(p, *a):      # the first look meets a peer's exclusive lock
+        calls.append(1)
+        if len(calls) == 1:
+            return release.Start("refused", "x", refusal="can't read the database")
+        return real(p, *a)
+    monkeypatch.setattr(release, "assess", assess)
+    assert premigrate.prepare(path, "web") is None
+    assert len(calls) == 2 and len(backups(tmp)) == 1
