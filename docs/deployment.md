@@ -885,17 +885,11 @@ rebuild.
 
 ## Upgrade
 
-1. Back up the database, as in [Back up](#back-up), and keep a copy of `data/.env`
-   with it. If the running image predates
-   `patchbay backup` (0.22.0 and earlier), stop both services and copy the
-   file instead, keeping its mode:
-
-   ```sh
-   docker compose -f docker-compose.stack.yml stop patchbay patchbay-poller
-   sudo cp -p data/patchbay.db /safe/place/patchbay-before-upgrade.db
-   ```
-
-   Restart them with `up -d` in step 3.
+1. Optional: keep your own copy of `data/.env` and the key file
+   ([Back up the key file](#back-up-the-key-file)). patchbay backs up the
+   database itself before it migrates it, as [described below](#the-automatic-backup),
+   so you no longer back it up first. A backup of your own, as in
+   [Back up](#back-up), is still worth having if you want one off the host.
 1. Read the **Upgrade notes** in the [CHANGELOG](../CHANGELOG.md) for every
    release between your version and the new one. Some releases change the
    container user or migrate stored data on first start. From the release
@@ -911,6 +905,37 @@ rebuild.
 
 1. Open `/ops`: the header shows the running version, and every source
    should report `[ok]` after the first poll.
+
+### The automatic backup
+
+When a start would migrate the database forward, patchbay first writes a
+backup with the method of `patchbay backup` (SQLite's backup API, mode 600),
+before it changes anything. That is the first start of a release on a database
+that an earlier release migrated, or a database from before the release
+record. A new database, a restart of the same release, and a step back that
+the table below allows take no backup.
+
+The backup lands in `data/backups/` (`/data/backups` in the container), named
+for the releases it spans and the UTC time:
+
+```
+pre-upgrade-0.34.0-to-0.35.0-20261212T214146Z.db
+```
+
+`<from>` is `unrecorded` for a database from before the record. patchbay keeps
+the last three of these and removes older ones. It never removes a file that
+`patchbay backup` or your own schedule wrote: only names that start with
+`pre-upgrade-` and match this pattern.
+
+If patchbay can't write the backup, it doesn't migrate: the service logs
+`[fail]` with the reason and exits with status 1. If the migration fails, patchbay
+puts the backup back (replacing the database file, removing its `-wal`, `-shm`,
+and `-journal` files, mode 600), logs the reason, and exits with status 1, so
+the database is as it was before the start. The web service and the poller share a lock
+(`data/.migrate.lock`): when they start together, one takes the backup and
+migrates, and the other waits up to two minutes and then goes on.
+
+The backup contains secrets, like any other: treat `data/backups/` like `data/.env`.
 
 ### Supported moves
 
@@ -940,8 +965,8 @@ and exit with status 1, for example:
 ```
 
 Install the release the message names (set the image tag back to it), or
-[restore](#restore) the database and the env file that you backed up in
-step 1. If Compose restarts the service, the line repeats; `docker compose logs
+[restore](#restore) the database from the newest `pre-upgrade-` file in
+`data/backups/`, and the env file that you kept. If Compose restarts the service, the line repeats; `docker compose logs
 patchbay patchbay-poller` shows the line.
 
 ### Image tags
