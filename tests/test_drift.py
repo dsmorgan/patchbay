@@ -585,17 +585,50 @@ def _mac_conflicts(conn):
             for c in drift_report(conn, SETTINGS)["conflicts"] if c["kind"] == "mac"]
 
 
-@pytest.mark.parametrize("source", ["declared", "lldp", "unifi", "fdb-uplink"])
-def test_a_bonds_other_nic_is_the_same_host_not_a_conflict(conn, clock, source):
-    """The switches learn the second NIC's MAC on a port whose cable leads
-    to the host IPAM names: the address is in sync, listed as answered by
-    another port of the same host."""
-    _bonded(conn, cable=(source, "nas1", "lan2"))
+def test_a_bonds_other_nic_is_the_same_host_not_a_conflict(conn, clock):
+    """The switches learn the second NIC's MAC on a port whose declared
+    cable leads to the host IPAM names: the address is in sync, listed as
+    answered by another port of the same host."""
+    _bonded(conn)
     report = drift_report(conn, SETTINGS)
     assert report["conflicts"] == [] and report["in_sync"] == 1
     assert [(s["ip"], s["hostname"], s["ipam"], s["live"], s["seen_at"])
             for s in report["same_host"]] == [
         (NAS_IP, "nas1", BOND, SLAVE, "sw1 1/1/36")]
+
+
+def _managed_nas(conn, *, slave_mac=SLAVE):
+    """nas1 as a device a collector polls, with its NICs' own MACs."""
+    nas = db.upsert_device(conn, name="nas1", source="librenms", role="server", status="up")
+    db.upsert_interface(conn, device_id=nas, name="lan1", mac=BOND, oper_status="up")
+    db.upsert_interface(conn, device_id=nas, name="lan2", mac=slave_mac, oper_status="up")
+
+
+@pytest.mark.parametrize("source", ["lldp", "unifi", "fdb-uplink"])
+def test_a_cable_to_a_polled_device_that_lists_the_mac_counts(conn, clock, source):
+    """A discovered cable counts when its far end is a device a collector
+    inventories under the host's name, and that collector lists the live
+    MAC as one of the device's own NICs."""
+    _bonded(conn, cable=(source, "nas1", "lan2"))
+    _managed_nas(conn)
+    assert _mac_conflicts(conn) == []
+    assert [s["seen_at"] for s in drift_report(conn, SETTINGS)["same_host"]] == [
+        "sw1 1/1/36"]
+
+
+def test_an_impostor_sending_lldp_with_the_hosts_name_stays_a_conflict(conn, clock):
+    """LLDP's system name is whatever the far end says it is. A device
+    taking the address and advertising the documented host's name ties
+    nothing: not to a host no collector polls, nor to a polled device that
+    doesn't list the MAC as its own."""
+    _bonded(conn, cable=("lldp", "nas1", "lan2"))
+    assert _mac_conflicts(conn) == [(NAS_IP, BOND, SLAVE)]
+    _managed_nas(conn, slave_mac="02:00:00:00:00:2e")
+    assert _mac_conflicts(conn) == [(NAS_IP, BOND, SLAVE)]
+    # nor does a name another collector writes for a device it infers
+    conn.execute("DELETE FROM devices WHERE name = 'nas1'")
+    db.upsert_device(conn, name="nas1", source="inference", role="unmanaged-switch")
+    assert _mac_conflicts(conn) == [(NAS_IP, BOND, SLAVE)]
 
 
 def test_the_host_matches_by_canonical_name_and_alias(conn, clock):
@@ -624,18 +657,16 @@ def test_a_name_ipam_lent_ties_nothing(conn, clock):
     assert drift_report(conn, SETTINGS)["same_host"] == []
 
 
-def test_a_wired_host_placement_named_by_its_own_dhcp_counts(conn, clock):
-    """A MAC placed alone on a port (the map's fdb-host cable) and named by
-    its own DHCP hostname, from another address, is the host's."""
+def test_an_impostor_with_the_hosts_dhcp_hostname_stays_a_conflict(conn, clock):
+    """A DHCP hostname is whatever the client sends. A device placed alone
+    on a port (the map's fdb-host cable) that calls itself nas1 over DHCP
+    and takes nas1's address is not nas1."""
     _bonded(conn, cable=None)
     db.upsert_endpoint(conn, mac=SLAVE, source="fdb", device="sw1", interface="1/1/36")
-    _see(conn, clock, "lease", SLAVE, "198.51.100.10", hostname="nas1")
-    assert _mac_conflicts(conn) == []
-    assert [s["seen_at"] for s in drift_report(conn, SETTINGS)["same_host"]] == [
-        "sw1 1/1/36"]
-    # placed elsewhere, the name alone ties nothing
-    db.upsert_endpoint(conn, mac=SLAVE, source="fdb", device="sw1", interface="1/1/40")
+    _see(conn, clock, "lease", SLAVE, NAS_IP, hostname="nas1")
+    _see(conn, clock, "static", SLAVE, "198.51.100.10", hostname="nas1")
     assert _mac_conflicts(conn) == [(NAS_IP, BOND, SLAVE)]
+    assert drift_report(conn, SETTINGS)["same_host"] == []
 
 
 def test_a_mac_learned_behind_a_switch_with_its_own_table_still_counts(conn, clock):
@@ -719,15 +750,75 @@ def test_the_documented_mac_must_still_be_on_the_network(conn, clock):
     assert _mac_conflicts(conn) == [(NAS_IP, BOND, SLAVE)]
 
 
-def test_a_hostname_conflict_is_unchanged(conn, clock):
-    """The MAC goes to the quiet group; a DHCP hostname that differs from
-    IPAM's still conflicts."""
+def test_a_live_mac_that_names_another_host_stays_a_conflict(conn, clock):
+    """A DHCP hostname can only keep a conflict: one naming another host
+    keeps the MAC conflict beside the hostname conflict, which is
+    unchanged. A clipped one still agrees."""
     _bonded(conn)
     _see(conn, clock, "lease", SLAVE, NAS_IP, hostname="scanner-7")
     report = drift_report(conn, SETTINGS)
-    assert [(c["kind"], c["live"]) for c in report["conflicts"]] == [
-        ("hostname", "scanner-7")]
-    assert report["same_host"] and report["in_sync"] == 0
+    assert sorted((c["kind"], c["live"]) for c in report["conflicts"]) == [
+        ("hostname", "scanner-7"), ("mac", SLAVE)]
+    assert report["same_host"] == [] and report["in_sync"] == 0
+    _see(conn, clock, "lease", SLAVE, NAS_IP, hostname="nas")
+    report = drift_report(conn, SETTINGS)
+    assert report["conflicts"] == [] and report["same_host"]
+
+
+def test_a_vm_or_wireless_client_behind_the_host_stays_a_conflict(conn, clock):
+    """A cable to the host carries every MAC behind it. A VM's vNIC, which
+    a hypervisor lists as the VM's, a Wi-Fi client, and any port that also
+    learns a MAC that isn't the host's own may be another device holding
+    the address."""
+    want = [(NAS_IP, BOND, SLAVE)]
+    _bonded(conn)
+    vm = db.upsert_device(conn, name="vm7", source="vsphere", role="vm", parent="nas1")
+    db.upsert_interface(conn, device_id=vm, name="eth0", mac=SLAVE)
+    assert _mac_conflicts(conn) == want
+    conn.execute("DELETE FROM devices WHERE name = 'vm7'")
+    assert _mac_conflicts(conn) == []
+    _see(conn, clock, "client", SLAVE, "203.0.113.70")
+    assert _mac_conflicts(conn) == want
+    conn.execute("DELETE FROM address_sightings WHERE kind = 'client'")
+    db.upsert_device(conn, name="ap1", source="unifi", role="ap", status="up")
+    db.upsert_endpoint(conn, mac=SLAVE, source="unifi", device="ap1", interface="HouseNet")
+    assert _mac_conflicts(conn) == want
+    conn.execute("DELETE FROM endpoints")
+    assert _mac_conflicts(conn) == []
+    _learn(conn, "sw1", "1/1/36", "02:00:00:00:00:99")   # a guest on the bond
+    assert _mac_conflicts(conn) == want
+    conn.execute("DELETE FROM fdb WHERE mac = '02:00:00:00:00:99'")
+    # the polled host's own NICs on the port are its own
+    _managed_nas(conn)
+    db.upsert_interface(conn, device_id=conn.execute(
+        "SELECT id FROM devices WHERE name = 'nas1'").fetchone()[0],
+        name="lan3", mac="02:00:00:00:00:2e")
+    _learn(conn, "sw1", "1/1/36", "02:00:00:00:00:2e")
+    assert _mac_conflicts(conn) == []
+
+
+def test_lldp_by_port_description_needs_a_description_that_names_one_port(conn, clock):
+    """LLDP can store a port by its description. One shared by two ports
+    names neither, so it doesn't make the other port lead to the host."""
+    _bonded(conn, cable=None)
+    _managed_nas(conn)
+    sw = conn.execute("SELECT id FROM devices WHERE name = 'sw1'").fetchone()[0]
+    db.upsert_interface(conn, device_id=sw, name="1/1/36", description="nas lan2")
+    db.upsert_link(conn, a_device="sw1", a_interface="nas lan2",
+                   b_device="nas1", b_interface="lan2", source="lldp")
+    assert _mac_conflicts(conn) == []
+    db.upsert_interface(conn, device_id=sw, name="1/1/40", description="nas lan2")
+    assert _mac_conflicts(conn) == [(NAS_IP, BOND, SLAVE)]
+
+
+def test_a_port_cabled_to_the_host_and_a_switch_leads_elsewhere(conn, clock):
+    _bonded(conn)
+    core = db.upsert_device(conn, name="core1", source="test", role="switch", status="up")
+    db.upsert_interface(conn, device_id=core, name="1/0/1", oper_status="up")
+    _learn(conn, "core1", "1/0/9", "02:00:00:00:00:77")    # core1 has a table
+    db.upsert_link(conn, a_device="sw1", a_interface="1/1/36",
+                   b_device="core1", b_interface="1/0/1", source="lldp")
+    assert _mac_conflicts(conn) == [(NAS_IP, BOND, SLAVE)]
 
 
 def test_the_ipam_drift_alert_leaves_the_same_host_out(conn, clean_env, clock):

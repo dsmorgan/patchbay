@@ -512,57 +512,105 @@ def same_host_judge(conn: sqlite3.Connection):
     when it may be another device.
 
     A bond in balance-alb mode answers ARP with another NIC's MAC than the
-    one IPAM records. The live MAC counts as the host's when:
+    one IPAM records. Only evidence that the device taking the address
+    can't forge ties the live MAC to the host: a name in LLDP or DHCP is
+    whatever that device says it is, and the IPAM record under test is
+    the claim being checked (IPAM lends its name to whichever MAC holds
+    the address; an ARP entry's name is the address's reverse DNS). So the
+    live MAC counts as the host's when:
 
-    - IPAM names a host for the address, and its MAC is still learned on
-      some switch port: another port means the documented one is there
-      too, where a replaced NIC leaves IPAM's MAC outdated;
+    - IPAM names a host for the address, and its MAC is in some switch
+      port's MAC table: another port means the documented one is there
+      too. A weak check only: LibreNMS keeps an entry for days after the
+      switch drops it, so a NIC replaced on the same cable reads as
+      another port until then;
     - the switches learn the live MAC on at least one port that leads to
-      that host, and on no port that leads elsewhere. A port leads to the
-      host when its cable's far end is the host by name or alias: a
-      declared cable, LLDP, the controller, or a link another collector's
-      interface MAC identifies (fdb-uplink). A port without a cable leads
-      there when the live MAC is placed on it alone (the map's fdb-host
-      cable) and its own DHCP hostname names the host. The endpoint row's
-      name doesn't count: IPAM lends the name of the record under test to
-      whichever MAC holds its address, and an ARP entry's name is the
-      address's reverse DNS;
-    - a port whose cable leads to a switch with its own MAC table is
-      transit: that switch's table says where the MAC lives. A cable to
-      anything else (an unmanaged switch, an access point, another host,
-      a switch without a table) leads elsewhere.
+      the host, and on no port that leads elsewhere. A port leads to the
+      host when the operator declared its cable to the host, or when a
+      cable (LLDP, the controller, fdb-uplink) joins it to a device that
+      a collector inventories under the host's name and that collector
+      lists the live MAC as one of the device's own interfaces. A port
+      whose cable leads to a switch with its own MAC table is transit:
+      that switch's table says where the MAC lives. Any other cable (an
+      unmanaged switch, an access point, another host, a switch without a
+      table) or none leads elsewhere;
+    - every port that leads to the host learns only the host's MACs: the
+      live one, IPAM's, and the device's own interfaces. A port that also
+      carries a VM's or a Wi-Fi client's MAC carries hosts other than
+      this one, and any of them could hold the address;
+    - nothing says the live MAC is someone else: it isn't another
+      device's interface (a VM's vNIC is the VM's), nor a wireless
+      client's, and no DHCP hostname it reported names another host.
+      These only ever keep a conflict, so a forged name can't hide one.
 
-    Entries on a down or mirror port say nothing (residue_ports)."""
+    Entries on a down or mirror port say nothing (residue_ports). A
+    declared cable is the operator's word, kept until they change it."""
     from .normalize import Aliases, canon_mac, real_mac, residue_ports
 
     aliases = Aliases(conn)
     residue = set(residue_ports(conn))
     learned: dict[str, set[tuple[str, str]]] = {}
+    on_port: dict[tuple[str, str], set[str]] = {}
     tables: set[str] = set()
     for r in conn.execute("SELECT DISTINCT device, interface, mac FROM fdb"):
         tables.add(r["device"])
-        if (r["device"], r["interface"]) not in residue:
-            learned.setdefault(canon_mac(r["mac"]), set()).add(
-                (r["device"], r["interface"]))
-    far: dict[tuple[str, str], set[str]] = {}
+        port, m = (r["device"], r["interface"]), canon_mac(r["mac"])
+        if port not in residue:
+            learned.setdefault(m, set()).add(port)
+            on_port.setdefault(port, set()).add(m)
+    # what each end of a cable is, by link source; declared is the
+    # operator's word, every other source names a device
+    far: dict[tuple[str, str], set[tuple[str, bool]]] = {}
     for r in conn.execute(
-            "SELECT a_device, a_interface, b_device, b_interface FROM links"):
-        far.setdefault((r["a_device"], r["a_interface"]), set()).add(r["b_device"])
-        far.setdefault((r["b_device"], r["b_interface"]), set()).add(r["a_device"])
-    # LLDP can store a port by its description, the MAC table by its ifName
+            "SELECT a_device, a_interface, b_device, b_interface, source FROM links"):
+        stated = r["source"] == "declared"
+        far.setdefault((r["a_device"], r["a_interface"]), set()).add((r["b_device"], stated))
+        far.setdefault((r["b_device"], r["b_interface"]), set()).add((r["a_device"], stated))
+    # LLDP can store a port by its description, the MAC table by its ifName.
+    # Only a description that names one port, and no port by name, says which
+    by_descr: dict[tuple[str, str], list[str]] = {}
+    names: set[tuple[str, str]] = set()
     for r in conn.execute(
             "SELECT d.name AS dev, i.name AS ifname, i.description AS descr "
-            "FROM interfaces i JOIN devices d ON d.id = i.device_id "
-            "WHERE i.description IS NOT NULL AND i.description != ''"):
-        if (r["dev"], r["descr"]) in far and r["descr"] != r["ifname"]:
-            far.setdefault((r["dev"], r["ifname"]), set()).update(
-                far[(r["dev"], r["descr"])])
-    placed = {canon_mac(r["mac"]): (r["device"], r["interface"]) for r in conn.execute(
-        "SELECT mac, device, interface FROM endpoints WHERE device IS NOT NULL")}
+            "FROM interfaces i JOIN devices d ON d.id = i.device_id"):
+        names.add((r["dev"], r["ifname"]))
+        if r["descr"]:
+            by_descr.setdefault((r["dev"], r["descr"]), []).append(r["ifname"])
+    for (dev, descr), ifnames in by_descr.items():
+        if (len(ifnames) == 1 and (dev, descr) in far and (dev, descr) not in names):
+            far.setdefault((dev, ifnames[0]), set()).update(far[(dev, descr)])
+    # each MAC a collector lists as a device's own interface, and the
+    # device's host name; inferred and declared switches list none
+    owner: dict[str, set[str]] = {}
+    own_macs: dict[str, set[str]] = {}
+    for r in conn.execute(
+            "SELECT d.name AS dev, i.mac FROM interfaces i JOIN devices d "
+            "ON d.id = i.device_id WHERE i.mac IS NOT NULL "
+            "AND d.source NOT IN ('declared', 'inference')"):
+        if m := real_mac(r["mac"]):
+            h = aliases.host(r["dev"])
+            owner.setdefault(m, set()).add(h)
+            own_macs.setdefault(h, set()).add(m)
+    aps = {r[0] for r in conn.execute("SELECT name FROM devices WHERE role = 'ap'")}
+    wireless = {canon_mac(r[0]) for r in conn.execute(
+        "SELECT mac FROM address_sightings WHERE kind = 'client'")}
+    wireless |= {canon_mac(r["mac"]) for r in conn.execute(
+        "SELECT mac, device FROM endpoints WHERE device IS NOT NULL") if r["device"] in aps}
     dhcp_names: dict[str, set[str]] = {}
     for r in conn.execute("SELECT mac, hostname FROM address_sightings "
                           "WHERE hostname IS NOT NULL AND hostname != ''"):
         dhcp_names.setdefault(canon_mac(r["mac"]), set()).add(aliases.host(r["hostname"]))
+
+    def leads_to_host(port: tuple[str, str], host: str, live: str) -> bool | None:
+        """True: the port's cable leads to the host; None: it's transit;
+        False: it leads elsewhere, or nowhere known."""
+        ends = far.get(port, set())
+        hosts = {aliases.host(e) for e, _ in ends}
+        if hosts == {host}:
+            return any(stated for _, stated in ends) or live in own_macs.get(host, ())
+        if ends and {e for e, _ in ends} <= tables:
+            return None
+        return False
 
     def judge(hostname: str | None, ipam_mac: str | None,
               live_mac: str | None) -> list[tuple[str, str]] | None:
@@ -570,17 +618,20 @@ def same_host_judge(conn: sqlite3.Connection):
         doc, live = real_mac(ipam_mac), real_mac(live_mac)
         if not host or not doc or not live or not learned.get(doc):
             return None
+        if owner.get(live, {host}) != {host} or live in wireless:
+            return None
+        # a clipped DHCP name still agrees, as drift's hostname check has it
+        if any(not (n.startswith(host) or host.startswith(n))
+               for n in dhcp_names.get(live, ())):
+            return None
+        mine = {live, doc} | own_macs.get(host, set())
         ours = []
         for port in sorted(learned.get(live, ())):
-            ends = far.get(port, set())
-            if not ends:
-                if placed.get(live) != port or host not in dhcp_names.get(live, ()):
-                    return None
-                ours.append(port)
-            elif {aliases.host(e) for e in ends} == {host}:
-                ours.append(port)
-            elif not ends <= tables or host in {aliases.host(e) for e in ends}:
+            lead = leads_to_host(port, host, live)
+            if lead is False or (lead and not on_port.get(port, set()) <= mine):
                 return None
+            if lead:
+                ours.append(port)
         return ours or None
 
     return judge

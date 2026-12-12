@@ -1081,8 +1081,8 @@ class SameHost(BaseModel):
     ipam: str = Field(description="The MAC IPAM records")
     live: str = Field(description="The MAC that holds the address: another "
                       "port of the same host, such as a bond's other NIC")
-    seen_at: str = Field(description="The switch ports that learn the live MAC, "
-                         "each cabled to the host")
+    seen_at: str = Field(description="The switch ports cabled to the host that "
+                         "learn the live MAC")
 
 
 class Undocumented(BaseModel):
@@ -1151,11 +1151,11 @@ class Drift(BaseModel):
     same_host: list[SameHost] = Field(
         description="Addresses held by another MAC of the host IPAM names, not "
                     "a MAC conflict: the switches learn that MAC only on ports "
-                    "cabled to the host (a declared cable, LLDP, the wireless "
-                    "controller, or another collector's interface MAC; a MAC "
-                    "placed alone on a port counts when its own DHCP hostname "
-                    "names the host), and still learn IPAM's MAC. A bond in "
-                    "balance-alb mode answers ARP this way")
+                    "cabled to the host that carry no other host's MAC, by a "
+                    "declared cable, or a cable to a device a collector polls "
+                    "that lists the MAC as its own NIC, and still have IPAM's "
+                    "MAC in a table. LLDP and DHCP names tie nothing. A bond "
+                    "in balance-alb mode answers ARP this way")
     undocumented: list[Undocumented] = Field(
         description="Live inside a documented subnet, missing from IPAM")
     external: list[Undocumented] = Field(
