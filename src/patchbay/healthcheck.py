@@ -80,8 +80,10 @@ def listen_address(words: list[str]) -> tuple[str, int]:
 
 
 def check(cmds: list[list[str]], tls_mode: str) -> tuple[bool, str]:
-    """(healthy, why). A role this check doesn't know passes: it has nothing
-    to ask, and a new way to fail would be a new way to be wrong."""
+    """(healthy, why). A container whose command isn't `patchbay web` or
+    `patchbay poller` (a shell wrapper, a custom entry) passes: this check
+    has nothing it can ask, and a new way to fail would be a new way to be
+    wrong. Give such a container a `healthcheck:` of its own."""
     kind, words = role(cmds)
     if kind != "web":
         return True, f"{kind or 'no web service'}: nothing listens here"
@@ -95,8 +97,11 @@ def check(cmds: list[list[str]], tls_mode: str) -> tuple[bool, str]:
         context = ssl.create_default_context()
         context.check_hostname = False
         context.verify_mode = ssl.CERT_NONE
+    # PATCHBAY_ALLOWED_HOSTS always allows loopback names, so send one even
+    # when the service is bound to another address
+    request = urllib.request.Request(url, headers={"Host": f"127.0.0.1:{port}"})
     try:
-        with urllib.request.urlopen(url, timeout=TIMEOUT_S, context=context):
+        with urllib.request.urlopen(request, timeout=TIMEOUT_S, context=context):
             return True, f"{url}: ok"
     except urllib.error.HTTPError as e:     # a 503 is the poller's silence
         return False, f"{url}: HTTP {e.code}"
