@@ -390,15 +390,16 @@ arm64, and from 1.0.0 also the major tag `X` (a push to `main` publishes
 `main` and the short SHA). After the build, check each tag, including the
 major tag from 1.0, with `docker buildx imagetools inspect
 ghcr.io/dsmorgan/patchbay:<tag>`: the digest must match `X.Y.Z` and both
-platforms must be listed. Create the
-GitHub release `X.Y.Z` with the changelog section as its body. The image
+platforms must be listed. Create the GitHub release `X.Y.Z` with the changelog section as its body. The image
 runs as uid 10001; docs/deployment.md covers the compose services,
 permissions, upgrades, and backups.
 
-For the 1.0.0 release only, also switch every shipped compose file
-(`docker-compose.example.yml`, `docker-compose.stack.yml`, and the phase-2
-stack file if it exists) and every doc that names the image from `latest`
-(or a pinned tag) to the major tag `1`, in the same release commit. Don't
-merge it before the tag exists: `1` doesn't resolve until the 1.0.0 build
-finishes, so build, then verify `imagetools inspect ...:1`, then announce.
-Then `grep -rn 'patchbay:latest'` must find nothing that ships.
+For the 1.0.0 release only, switch the shipped files to the major tag in a
+follow-up commit, after the build: tag 1.0.0 with the compose files
+unchanged, verify `imagetools inspect ghcr.io/dsmorgan/patchbay:1`, then
+change `docker-compose.example.yml`, `docker-compose.stack.yml`, and every doc
+that names the image from `latest` (or a pinned tag) to `1`. A `1` that
+doesn't resolve yet would break anyone who copies the files from `main`.
+Check with `grep -rn 'patchbay:latest' docker-compose*.yml README.md docs`,
+which must find nothing. The engine images in the stack file keep their own
+tags until #318 pins them.
