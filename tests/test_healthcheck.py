@@ -56,9 +56,11 @@ def test_listen_address_is_what_the_web_service_was_given(words, want):
 class Health(http.server.BaseHTTPRequestHandler):
     code = 200
     paths: list = []
+    hosts: list = []
 
     def do_GET(self):
         Health.paths.append(self.path)
+        Health.hosts.append(self.headers["Host"])
         self.send_response(Health.code)
         self.end_headers()
         self.wfile.write(b"ok" if Health.code == 200 else b"stale")
@@ -69,7 +71,7 @@ class Health(http.server.BaseHTTPRequestHandler):
 
 @pytest.fixture()
 def server(tmp_path):
-    Health.code, Health.paths = 200, []
+    Health.code, Health.paths, Health.hosts = 200, [], []
     servers = []
 
     def start(tls=False):
@@ -98,6 +100,7 @@ def web(port):
 def test_plain_http_web_is_healthy(server):
     ok, _ = healthcheck.check(web(server()), "off")
     assert ok and Health.paths == ["/healthz"]
+    assert Health.hosts[0].startswith("127.0.0.1:")     # always on the allowlist
 
 
 def test_a_stale_poller_makes_the_web_container_unhealthy(server):

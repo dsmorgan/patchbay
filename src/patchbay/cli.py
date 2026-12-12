@@ -367,7 +367,7 @@ def cmd_poller(args: argparse.Namespace) -> int:
         print(f"[warn] poller: not waiting for LibreNMS: {e}", file=sys.stderr,
               flush=True)
         lnms = None
-    if lnms and lnms not in targets:
+    if lnms and lnms.lower() not in (t.lower() for t in targets):
         targets.append(lnms)
     _wait_for(targets, stop)
     interval = POLL_INTERVAL_DEFAULT
