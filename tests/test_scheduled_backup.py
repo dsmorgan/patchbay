@@ -379,9 +379,9 @@ def test_the_page_has_no_tls_warning_behind_a_proxy_that_says_https(signed_in):
 def test_a_request_from_another_site_is_refused(signed_in):
     c, settings = signed_in
     _files(settings)
-    for path in ("/backups", "/backups/download?name=patchbay-20261201-030000.db"):
-        assert c.get(path, headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
-        assert c.get(path, headers={"Sec-Fetch-Site": "same-origin"}).status_code == 200
+    path = "/backups/download?name=patchbay-20261201-030000.db"
+    assert c.get(path, headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+    assert c.get(path, headers={"Sec-Fetch-Site": "same-origin"}).status_code == 200
 
 
 def test_without_a_session_the_download_asks_for_sign_in(signed_in):
@@ -419,3 +419,54 @@ def test_a_backup_is_never_in_the_snapshot_delivery_directory(settings, tmp_path
     s = dataclasses.replace(settings, snapshot_deliver_dir=str(share))
     sb.take(s, at(3))
     assert os.listdir(share) == []
+
+
+# --- review findings -------------------------------------------------------------------
+
+def test_two_overlapping_steps_take_one_backup(settings):
+    real_run(settings, at(4))
+    # a second poller that read the state before the first one wrote it
+    with pdb.connect(settings.db_path) as c:
+        c.execute("DELETE FROM app_state WHERE key = ?", (sb.STATE_KEY,))
+        c.commit()
+    first = real_run(settings, at(4))
+    second = real_run(settings, at(4))
+    assert first and second == []
+
+
+def test_a_failed_save_of_the_result_doesnt_repeat_the_backup(settings, monkeypatch):
+    calls = []
+    real_take = sb.take
+
+    def take_then_break(s, now=None):
+        calls.append(1)
+        monkeypatch.setattr(pdb, "set_state", lambda *a: (_ for _ in ()).throw(
+            sqlite3.OperationalError("database is locked")))
+        return real_take(s, now)
+
+    monkeypatch.setattr(sb, "take", take_then_break)
+    real_run(settings, at(4))
+    monkeypatch.undo()
+    assert real_run(settings, at(4, 30)) == []      # claimed: an hour's wait
+    assert len(calls) == 1
+
+
+def test_a_nul_in_a_pre_upgrade_name_is_a_404(signed_in):
+    c, _ = signed_in
+    r = c.get("/backups/download", params={"name": "pre-upgrade-a\x00b-to-c-20261201T000000Z.db"})
+    assert r.status_code == 404
+
+
+def test_the_page_opens_from_another_site_but_the_download_does_not(signed_in):
+    c, _ = signed_in
+    assert c.get("/backups", headers={"Sec-Fetch-Site": "cross-site"}).status_code == 200
+
+
+def test_ops_hides_a_failure_while_the_schedule_is_off(settings, monkeypatch):
+    import patchbay.web as web
+
+    monkeypatch.setattr(pdb, "backup", lambda *a, **k: (_ for _ in ()).throw(OSError("full")))
+    real_run(settings, at(4))
+    monkeypatch.undo()
+    set_doc(settings, backup_schedule=False)
+    assert "backup failed" not in TestClient(web.app).get("/ops").text

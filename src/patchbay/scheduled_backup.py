@@ -54,9 +54,9 @@ DEFAULT_KEEP = 7
 RETRY_S = 3600.0                    # a failed backup is tried again this much later
 PARTIAL_AGE_S = 3600.0              # a .partial this old is a crashed run's
 
-_NAME = re.compile(r"^scheduled-(?P<at>\d{8}T\d{6}Z)\.db$")
-_PARTIAL = re.compile(r"^scheduled-\d{8}T\d{6}Z\.db\.partial$")
-_MANUAL = re.compile(r"^patchbay-[A-Za-z0-9._-]{1,100}\.db$")
+_NAME = re.compile(r"scheduled-(?P<at>\d{8}T\d{6}Z)\.db\Z")
+_PARTIAL = re.compile(r"scheduled-\d{8}T\d{6}Z\.db\.partial\Z")
+_MANUAL = re.compile(r"patchbay-[A-Za-z0-9._-]{1,100}\.db\Z")
 
 
 def backup_name(now: float | None = None) -> str:
@@ -105,9 +105,11 @@ def prune(directory: str, keep: int, *, spare: str | None = None,
 
 def kind_of(name: str) -> str | None:
     """`scheduled`, `upgrade`, or `manual` for a name that may be downloaded."""
+    if "\x00" in name:
+        return None
     if _NAME.match(name):
         return "scheduled"
-    if premigrate._NAME.match(name) and len(name) <= 200:
+    if premigrate._NAME.match(name) and "\n" not in name and len(name) <= 200:
         return "upgrade"
     if _MANUAL.match(name):
         return "manual"
@@ -145,7 +147,7 @@ def path_for(directory: str, name: Any) -> str | None:
     try:
         if not stat.S_ISREG(os.lstat(path).st_mode):
             return None
-    except OSError:
+    except (OSError, ValueError):
         return None
     if os.path.dirname(os.path.realpath(path)) != os.path.realpath(directory):
         return None
@@ -239,12 +241,22 @@ def run(settings: Any, now: float | None = None) -> list[str]:
     try:
         if not settings.declarations_readable:
             return []
+        when = time.time() if now is None else now
         with db.connect(settings.db_path) as conn:
             if mode(conn, settings) != "on":
                 return []
-            stored = state(conn)
-        if not due(stored, settings, now):
-            return []
+            # claim the day first, under the write lock: an overlapping poller
+            # sees the claim and waits, and a failed save of the result leaves
+            # a failure to retry in an hour, not a backup on every poll
+            conn.execute("BEGIN IMMEDIATE")
+            if not due(state(conn), settings, now):
+                conn.rollback()
+                return []
+            db.set_state(conn, STATE_KEY, json.dumps({
+                "day": time.strftime("%Y-%m-%d", time.localtime(when)), "at": when,
+                "ok": False, "name": None, "size": None,
+                "error": "a backup started and didn't finish"}))
+            conn.commit()
         result = take(settings, now)
         with db.connect(settings.db_path) as conn:
             db.set_state(conn, STATE_KEY, json.dumps(result))

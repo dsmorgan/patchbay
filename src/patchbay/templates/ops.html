@@ -77,7 +77,7 @@ document.getElementById("review").addEventListener("click", async e => {
 </script>
 {% endif %}
 
-{% if backup and backup.tried and not backup.ok %}
+{% if backup and backup.mode == "on" and backup.tried and not backup.ok %}
 <div id="backup-failed" role="alert" style="margin: 0.8rem 0; max-width: 70ch; border: 1px solid var(--warn);
      border-radius: 8px; padding: 0.5rem 1rem">
   <strong style="color: var(--warn)">The last scheduled backup failed</strong>

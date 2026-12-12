@@ -2198,6 +2198,9 @@ def _backup_download_gate(request: Request) -> None:
     if not sources.signed_in(environment()):
         raise HTTPException(403, "Sign-in is off, so patchbay offers no download. The backups "
                                  "are in the backups folder of the data directory.")
+
+
+def _backup_same_site(request: Request) -> None:
     if request.headers.get("sec-fetch-site") not in (None, "same-origin", "none"):
         raise HTTPException(403, "The request came from another site.")
 
@@ -2218,7 +2221,8 @@ def backups_page(request: Request, _: None = Depends(_backup_download_gate)):
 
 
 @app.get("/backups/download")
-def backups_download(request: Request, name: str = "", _: None = Depends(_backup_download_gate)):
+def backups_download(request: Request, name: str = "", _: None = Depends(_backup_download_gate),
+                     __: None = Depends(_backup_same_site)):
     """Send one backup from the backup folder, by its name alone. Only the
     names `scheduled_backup.kind_of` accepts, as regular files in the folder."""
     path = scheduled_backup.path_for(
@@ -3085,7 +3089,9 @@ def ops_review_choose(request: Request, body: Any = Body(None)):
         item = review.get(conn, item_id)
         if (item and item["choice"] == scheduled_backup.CHOICE and item["dismissed"] is None
                 and option in ("on", "off")):
-            # the answer is the setting, so Settings shows what the poller does
+            # the answer is the setting, so Settings shows what the poller does.
+            # Written first, on its own connection: a setting that fails leaves
+            # the item open to answer again, and answering twice is harmless.
             _change_settings(request, lambda doc: {**doc, "backup_schedule": option == "on"})
         name = review.choose(conn, item_id, option)
         if name is None:
