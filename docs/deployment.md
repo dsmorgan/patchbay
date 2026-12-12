@@ -910,9 +910,37 @@ rebuild.
 1. Open `/ops`: the header shows the running version, and every source
    should report `[ok]` after the first poll.
 
-patchbay doesn't support running an earlier release on an upgraded database. To go
-back, pin the previous image tag, and [restore](#restore) the database and the env
-file that you backed up in step 1.
+### Supported moves
+
+The database records the release that last migrated it, and patchbay checks
+that record before it changes anything, in the web service and in the poller.
+
+| Move | Supported |
+|---|---|
+| Any earlier release to this one, before 1.0 | yes, and you can skip releases |
+| An earlier release to a later one: a patch, or any later minor, from 1.0 | yes |
+| Back to an earlier patch release of the same minor | yes |
+| Back to the previous minor, from 1.0 | yes: after 1.3 to 1.6, that's 1.5 |
+| Back to an earlier release, before 1.0 | no: restore your backup |
+| Back two or more minors, or across a major | no: restore your backup |
+| To the next major | yes, from the last minor of the current major only |
+
+A database from before 0.35.0 has no record. The first start of 0.35.0 or
+later records it.
+
+### When patchbay refuses
+
+A refused move changes nothing in the database. Both services log one line
+and exit with status 1, for example:
+
+```
+[fail] web: the database was last migrated by patchbay 0.36.0, and this release (0.35.0) can't go back to it. Install patchbay 0.36.0 or a later release, or restore a backup of the database made before that upgrade.
+```
+
+Install the release the message names (set the image tag back to it), or
+[restore](#restore) the database and the env file that you backed up in
+step 1. If Compose restarts the service, the line repeats; `docker compose logs
+patchbay` shows the line.
 
 ### Image tags
 
