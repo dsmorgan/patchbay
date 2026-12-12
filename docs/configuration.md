@@ -385,11 +385,22 @@ read-only and can't change settings, silences, or devices.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `PATCHBAY_MCP_TOKEN` | — | Bearer token for `/mcp`. Unset, `/mcp` answers `404`. Treat it like a password: patchbay never shows, logs, or returns it, and `/ops` says only whether it's set |
+| `PATCHBAY_MCP_TOKEN` | — | Bearer token for `/mcp`, set in the env file. It wins over a token created on **Settings**. With no token anywhere, `/mcp` answers `404`. Treat it like a password: patchbay never shows, logs, or returns it, and `/ops` says only whether it's set |
 | `PATCHBAY_MCP_CONFIG_DIFFS` | off | Register the `config_diff` tool, the only tool that returns config text (`on`/`off`; also `true`/`false`, `yes`/`no`, `1`/`0`). Off, the tool is absent from the tool list and no config text leaves patchbay. An unreadable value warns and stays off. Restart the web UI, or `patchbay mcp`, after you change it. `/ops` shows whether it's on |
 
-To turn the endpoint on, generate a long random token, set it in the env
-file, and restart the web UI:
+To turn the endpoint on, create a token on **Settings**, under **MCP token**,
+with **Create a token**. patchbay shows the token once, on the page that
+answers, and keeps only a SHA-256 hash of it and the time you created it;
+copy the token before you leave that page. The token works at once, with no
+restart. **Revoke the token** turns `/mcp` off again, and **Create a new
+token** replaces the current one, which stops working. **Recent changes** on
+**Settings** records each create and each revoke, with the time and who did
+it, and never the token or its hash. The token appears in no page, export,
+snapshot, log, or MCP answer.
+
+Creating and revoking take a signed-in session. With `PATCHBAY_AUTH=none`,
+**Settings** has no controls and says why. Set the token in the env file
+instead: generate a long random token, set it, and restart the web UI.
 
 ```sh
 python3 -c "import secrets; print(secrets.token_urlsafe(32))"
@@ -398,6 +409,11 @@ python3 -c "import secrets; print(secrets.token_urlsafe(32))"
 ```sh
 PATCHBAY_MCP_TOKEN=<token>
 ```
+
+The env file wins. While `PATCHBAY_MCP_TOKEN` is set, only that token opens
+`/mcp`, **Settings** says that the env file sets the token, and the controls
+are off. A token you created on **Settings** stays in the database, unused,
+and opens `/mcp` again if you remove the variable.
 
 The endpoint is Streamable HTTP at `/mcp` on the web UI's port. Each request
 needs the header `Authorization: Bearer <token>`; a missing or wrong token

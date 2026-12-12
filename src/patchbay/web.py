@@ -30,6 +30,7 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from fastapi.templating import Jinja2Templates
 
 from . import alert_view, alerting, db, expected_tunnels, known_cables, silences, transports
+from . import mcp_token
 from . import config_view, device_view, dns_fallback, limits, routed, settings_store, settings_view, shortcuts
 from . import (pins, review, source_check, source_view, sources, spare_ports,
                update_check, upgrade_notes)
@@ -2016,7 +2017,9 @@ def _env_config(s) -> list[tuple[str, list[tuple[str, str]]]]:
             ("PATCHBAY_ALLOWED_HOSTS", "any host" if s.allowed_hosts is None
              else ", ".join(s.allowed_hosts) or "loopback only (no usable entry)"),
             # whether the endpoint is on, never the token
-            ("PATCHBAY_MCP_TOKEN", "set · /mcp answers" if s.mcp_token else "— · /mcp off"),
+            ("PATCHBAY_MCP_TOKEN", {"env": "set · /mcp answers",
+                                    "stored": "created on Settings · /mcp answers",
+                                    None: "— · /mcp off"}[auth.mcp_token_source(s)]),
             ("PATCHBAY_MCP_CONFIG_DIFFS", "on · config_diff returns scrubbed diffs"
              if s.mcp_config_diffs else "off · no config text leaves"),
         ]),
@@ -2051,6 +2054,16 @@ def _settings_file_view(conn: sqlite3.Connection, doc: dict, env) -> dict:
 SETTINGS_HISTORY_SHOWN = 20
 
 
+def _mcp_token_view(conn: sqlite3.Connection, settings, env) -> dict:
+    """The MCP token control (#340): who sets the token, and when a token
+    made here was created. Never the token or its hash."""
+    held = mcp_token.read(conn)
+    return {"env": bool(settings.mcp_token), "signed_in": sources.signed_in(env),
+            "exists": held is not None,
+            "created": time.strftime("%Y-%m-%d %H:%M", time.localtime(held[1]))
+            if held and held[1] else None}
+
+
 def _read_settings_page(view: dict) -> None:
     """Fill the Settings page's context from the database. Raises when it
     can't all be read: half the settings would pass for all of them."""
@@ -2077,6 +2090,7 @@ def _read_settings_page(view: dict) -> None:
             unused_sources=settings_store.unused_lines(env, sources.VARS)
             if "sources" in stored.doc else [],
             env_file=env.get("PATCHBAY_ENV", ".env"),
+            mcp=_mcp_token_view(conn, settings, env),
             file=file, export=None if blocked else settings_store.to_toml(doc),
             changes=settings_store.history(conn, SETTINGS_HISTORY_SHOWN,
                                            settings_view.value_text),
@@ -2638,6 +2652,35 @@ def settings_source_test(sent: tuple = Depends(_source_body)):
     except source_check.Busy:
         raise HTTPException(429, "Other tests are still running. Try again in a few seconds.")
     return {"ok": True, "connected": ok, "message": text}
+
+
+def _mcp_token_editor() -> None:
+    """Create and revoke take a signed-in session: with sign-in off, nobody
+    is known, and the env variable stays the way (ADR-0005 amendment)."""
+    env = environment()
+    if not sources.signed_in(env):
+        raise HTTPException(403, "Sign-in is off, so the MCP token can't be changed here. "
+                                 "Set PATCHBAY_MCP_TOKEN in the env file.")
+    if load_settings(read_db=False).mcp_token:
+        raise HTTPException(409, "The env file sets the MCP token, so Settings can't change it.")
+
+
+@app.post("/settings/mcp-token", response_class=HTMLResponse)
+def settings_mcp_token_create(request: Request, _: None = Depends(_mcp_token_editor)):
+    """Make a token and show it, once, on this response. The page that
+    shows it is never cached and can't be opened again."""
+    with _saving_settings() as (conn, _env):
+        token = mcp_token.create(conn, _author(request, load_settings(read_db=False)))
+    response = templates.TemplateResponse(request, "mcp_token.html", {"token": token})
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.post("/settings/mcp-token/revoke")
+def settings_mcp_token_revoke(request: Request, _: None = Depends(_mcp_token_editor)):
+    with _saving_settings() as (conn, _env):
+        mcp_token.revoke(conn, _author(request, load_settings(read_db=False)))
+    return Response(status_code=303, headers={"Location": "/settings#mcp"})
 
 
 @app.post("/settings/dismiss")
