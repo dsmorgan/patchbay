@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from typing import Iterator
 
 from . import (__version__, db, device_view, dns_fallback, pins, poll, premigrate,
-               settings_store, update_check)
+               settings_store, update_check, upgrade_report)
 from .collectors import all_collectors, available
 from . import sources
 from .data_modes import tighten_at_start
@@ -151,6 +151,8 @@ def cmd_poll(args: argparse.Namespace) -> int:
     # notifications leave after the poll transaction commits, so a slow or
     # unreachable receiver never holds the database
     poll.deliver(settings, cycle.notes, report)
+    # after an upgrade, the first full poll adds the report (#327)
+    upgrade_report.run(settings, cycle, full=not args.source)
     # the daily check for a newer release (#331): here, in the poller's own
     # process, and never in the web app. No connection is open while it asks.
     update_check.run(settings)
