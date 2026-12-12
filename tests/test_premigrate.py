@@ -966,3 +966,19 @@ def test_restoring_a_file_drops_an_earlier_restores_note(home):
     db.backup(path, b)
     assert premigrate.run_restore(path, b, False) == 0
     assert not os.path.exists(path + premigrate.RESTORED_SUFFIX)
+
+
+def test_a_one_off_poll_waits_out_a_running_restore(home, monkeypatch, capsys):
+    tmp, path = home
+    make(path, release.__version__)
+    monkeypatch.setenv("PATCHBAY_DB", path)
+    real = premigrate.hold
+    monkeypatch.setattr(premigrate, "hold", lambda p, w: real(p, w, wait=0.3))
+    fd = os.open(os.path.join(tmp, premigrate.IN_USE_NAME), os.O_RDWR | os.O_CREAT)
+    try:
+        assert premigrate._try_lock(fd)
+        assert cli.main(["poll"]) == 1
+        assert "`patchbay restore` has held the database" in capsys.readouterr().err
+    finally:
+        os.close(fd)
+        premigrate._HELD.clear()
