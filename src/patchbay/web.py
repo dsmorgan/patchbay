@@ -2059,7 +2059,7 @@ def _mcp_token_view(conn: sqlite3.Connection, settings, env) -> dict:
     made here was created. Never the token or its hash."""
     held = mcp_token.read(conn)
     return {"env": bool(settings.mcp_token), "signed_in": sources.signed_in(env),
-            "exists": held is not None,
+            "exists": held is not None, "version": mcp_token.version(held),
             "created": time.strftime("%Y-%m-%d %H:%M", time.localtime(held[1]))
             if held and held[1] else None}
 
@@ -2654,7 +2654,7 @@ def settings_source_test(sent: tuple = Depends(_source_body)):
     return {"ok": True, "connected": ok, "message": text}
 
 
-def _mcp_token_editor() -> None:
+def _mcp_token_editor(request: Request, expect: str = "") -> None:
     """Create and revoke take a signed-in session: with sign-in off, nobody
     is known, and the env variable stays the way (ADR-0005 amendment)."""
     env = environment()
@@ -2663,6 +2663,22 @@ def _mcp_token_editor() -> None:
                                  "Set PATCHBAY_MCP_TOKEN in the env file.")
     if load_settings(read_db=False).mcp_token:
         raise HTTPException(409, "The env file sets the MCP token, so Settings can't change it.")
+    # a form post carries Origin or Sec-Fetch-Site from every browser; the
+    # global check lets a post with neither through, and these two don't
+    if not request.headers.get("origin") \
+            and request.headers.get("sec-fetch-site") not in ("same-origin", "none"):
+        raise HTTPException(403, "The request doesn't say where it came from.")
+    conn = _conn()
+    try:
+        seen = mcp_token.version(mcp_token.read(conn)) if _has_app_state(conn) else ""
+    finally:
+        conn.close()
+    if expect != seen:
+        raise HTTPException(409, "The token changed since you opened Settings. Reload it and try again.")
+
+
+def _has_app_state(conn: sqlite3.Connection) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'app_state'").fetchone() is not None
 
 
 @app.post("/settings/mcp-token", response_class=HTMLResponse)

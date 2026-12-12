@@ -23,6 +23,7 @@ import os
 import secrets
 import sqlite3
 import time
+from urllib.parse import quote
 
 from . import settings_store
 
@@ -54,13 +55,20 @@ def read(conn: sqlite3.Connection) -> tuple[str, float] | None:
     return rows[HASH_KEY], created
 
 
+def version(held: tuple[str, float] | None) -> str:
+    """A short name for the token that exists, for a form to say which one it
+    saw: a create or revoke that saw another one is refused, so a reload or a
+    second tab can't replace a token that was just shown."""
+    return held[0][:16] if held else ""
+
+
 def stored(db_path: str) -> tuple[str, float] | None:
     """`read` for a request: its own short, read-only connection. A missing
     or unreadable database holds no token, so `/mcp` stays closed."""
     if not os.path.exists(db_path):
         return None
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5)
+        conn = sqlite3.connect(f"file:{quote(os.path.abspath(db_path))}?mode=ro", uri=True, timeout=5)
         try:
             return read(conn)
         finally:

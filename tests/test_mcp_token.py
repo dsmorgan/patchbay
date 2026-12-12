@@ -32,8 +32,20 @@ def signed_in(clean_env):
         yield c
 
 
+SAME = {"Origin": "http://testserver"}
+
+
+def _expect(c):
+    from patchbay import web
+    conn = web._conn()
+    try:
+        return mcp_token.version(mcp_token.read(conn))
+    finally:
+        conn.close()
+
+
 def _create(c):
-    r = c.post("/settings/mcp-token")
+    r = c.post(f"/settings/mcp-token?expect={_expect(c)}", headers=SAME)
     assert r.status_code == 200, r.text
     assert r.headers["cache-control"] == "no-store"
     start = r.text.index('value="') + len('value="')
@@ -56,7 +68,7 @@ def test_created_token_opens_mcp_at_once_and_revoking_closes_it(signed_in):
     assert len(token) >= 43
     assert c.post("/mcp", headers=_bearer(token), json=INIT).status_code == 200
     assert c.post("/mcp", headers=_bearer(token + "x"), json=INIT).status_code == 401
-    r = c.post("/settings/mcp-token/revoke")
+    r = c.post(f"/settings/mcp-token/revoke?expect={_expect(c)}", headers=SAME)
     assert r.status_code == 303 and r.headers["location"] == "/settings#mcp"
     assert c.post("/mcp", headers=_bearer(token), json=INIT).status_code == 404
 
@@ -111,7 +123,7 @@ def test_the_token_is_in_no_other_output(signed_in, clean_env, tmp_path, caplog,
 
 def test_history_records_create_and_revoke_without_the_token(signed_in):
     token = _create(signed_in)
-    signed_in.post("/settings/mcp-token/revoke")
+    signed_in.post(f"/settings/mcp-token/revoke?expect={_expect(signed_in)}", headers=SAME)
     html = signed_in.get("/settings").text
     assert "MCP token" in html and "created" in html and "revoked" in html
     assert token not in html and mcp_token.digest(token) not in html
@@ -132,8 +144,8 @@ def test_env_token_wins_and_disables_the_controls(signed_in, clean_env):
     assert signed_in.post("/mcp", headers=_bearer(token), json=INIT).status_code == 401
     html = signed_in.get("/settings").text
     assert "The env file sets the token" in html and "Revoke the token" not in html
-    assert signed_in.post("/settings/mcp-token").status_code == 409
-    assert signed_in.post("/settings/mcp-token/revoke").status_code == 409
+    assert signed_in.post("/settings/mcp-token", headers=SAME).status_code == 409
+    assert signed_in.post(f"/settings/mcp-token/revoke?expect={_expect(signed_in)}", headers=SAME).status_code == 409
     clean_env.delenv("PATCHBAY_MCP_TOKEN")
     assert signed_in.post("/mcp", headers=_bearer(token), json=INIT).status_code == 200
 
@@ -144,8 +156,8 @@ def test_sign_in_off_has_no_controls(clean_env):
         html = c.get("/settings").text
         assert "Sign-in is off, so the token can't be created here" in html
         assert "Create a token" not in html
-        assert c.post("/settings/mcp-token").status_code == 403
-        assert c.post("/settings/mcp-token/revoke").status_code == 403
+        assert c.post("/settings/mcp-token", headers=SAME).status_code == 403
+        assert c.post(f"/settings/mcp-token/revoke?expect={_expect(c)}", headers=SAME).status_code == 403
 
 
 def test_create_needs_a_session_and_the_csrf_check(signed_in):
@@ -159,6 +171,20 @@ def test_create_needs_a_session_and_the_csrf_check(signed_in):
 
 
 def test_revoke_without_a_token_is_harmless(signed_in):
-    assert signed_in.post("/settings/mcp-token/revoke").status_code == 303
+    assert signed_in.post(f"/settings/mcp-token/revoke?expect={_expect(signed_in)}", headers=SAME).status_code == 303
     html = signed_in.get("/settings").text
     assert "revoked" not in html
+
+
+def test_a_reload_cannot_replace_the_token_that_was_shown(signed_in):
+    token = _create(signed_in)
+    # the form that made it said "no token yet": posting it again is refused
+    r = signed_in.post("/settings/mcp-token?expect=", headers=SAME)
+    assert r.status_code == 409
+    assert signed_in.post("/mcp", headers=_bearer(token), json=INIT).status_code == 200
+
+
+def test_a_post_that_names_no_origin_is_refused(signed_in):
+    assert signed_in.post("/settings/mcp-token?expect=").status_code == 403
+    r = signed_in.post("/settings/mcp-token?expect=", headers={"Sec-Fetch-Site": "same-origin"})
+    assert r.status_code == 200

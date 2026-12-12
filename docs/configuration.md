@@ -398,7 +398,7 @@ token** replaces the current one, which stops working. **Recent changes** on
 it, and never the token or its hash. The token appears in no page, export,
 snapshot, log, or MCP answer.
 
-Creating and revoking take a signed-in session. With `PATCHBAY_AUTH=none`,
+Creating and revoking take a signed-in session; with OIDC, every identity that may sign in can do it, because patchbay has one role. With `PATCHBAY_AUTH=none`,
 **Settings** has no controls and says why. Set the token in the env file
 instead: generate a long random token, set it, and restart the web UI.
 

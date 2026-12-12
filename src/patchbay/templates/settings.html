@@ -381,14 +381,14 @@ and HTTPS stay in your env file.</p>
   <span class="mono">PATCHBAY_MCP_TOKEN</span> in <span class="mono">{{ env_file }}</span> and restart.</p>
   {% elif mcp.exists %}
   <p>A token exists{% if mcp.created %}, created <span class="mono">{{ mcp.created }}</span>{% endif %}.</p>
-  <form method="post" action="/settings/mcp-token/revoke" style="display:inline">
+  <form method="post" action="/settings/mcp-token/revoke?expect={{ mcp.version }}" style="display:inline">
     <button type="submit">Revoke the token</button></form>
-  <form method="post" action="/settings/mcp-token" style="display:inline"
+  <form method="post" action="/settings/mcp-token?expect={{ mcp.version }}" style="display:inline"
         onsubmit="return confirm('Replace the token? The current one stops working.')">
     <button type="submit">Create a new token</button></form>
   {% else %}
   <p>No token is set.</p>
-  <form method="post" action="/settings/mcp-token"><button type="submit">Create a token</button></form>
+  <form method="post" action="/settings/mcp-token?expect={{ mcp.version }}"><button type="submit">Create a token</button></form>
   {% endif %}
 </section>
 
