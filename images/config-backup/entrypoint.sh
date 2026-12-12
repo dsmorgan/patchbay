@@ -5,23 +5,25 @@
 # restart policy turns that into a crash loop.
 #
 # Usable means the file exists, is readable, and has at least one line that is
-# not blank and not a comment. The script checks again every WAIT seconds and
-# logs that it is waiting, then hands over to upstream's own entrypoint with
-# the original command.
+# not blank and not a comment. The script checks again every 10 seconds and
+# logs that it is waiting about once a minute, then hands over to upstream's
+# own entrypoint with the original command.
 #
-# Two image-level settings, both optional (not patchbay settings):
-#   PATCHBAY_DEVICE_LIST  the file to check. Default: Oxidized's router.db.
-#                         Set it empty when the Oxidized config reads devices
-#                         from somewhere else (an http or sql source): the
-#                         script then starts the engine without waiting.
-#   PATCHBAY_WAIT_SECONDS seconds between checks. Default 10.
+# The script gates only when Oxidized reads its devices from that file: the
+# config beside it is missing (a new install), or has a line `default: csv`
+# (the source Oxidized's CSV reader uses, as in docs/deployment.md). Any other
+# source (http, sql) starts the engine at once.
 set -eu
 
-list=${PATCHBAY_DEVICE_LIST-/home/oxidized/.config/oxidized/router.db}
-wait_s=${PATCHBAY_WAIT_SECONDS:-10}
-case $wait_s in ''|*[!0-9]*|0) wait_s=10 ;; esac   # a bad value falls back, never spins
-log_every=$((60 / wait_s))   # one "waiting" line about every minute, not one per check
-[ "$log_every" -ge 1 ] || log_every=1
+dir=/home/oxidized/.config/oxidized
+list=$dir/router.db
+config=$dir/config
+wait_s=10
+log_every=6   # one "waiting" line per this many checks
+
+gated() {
+    [ ! -e "$config" ] || grep -q -E '^[[:space:]]*default:[[:space:]]*csv([[:space:]]|$)' "$config" 2>/dev/null
+}
 
 usable() {
     [ -f "$list" ] && [ -r "$list" ] || return 1
@@ -37,7 +39,7 @@ why() {
     fi
 }
 
-if [ -n "$list" ]; then
+if gated; then
     # leave at once on a stop signal; `wait` lets the trap run mid-sleep
     trap 'kill "$sleeper" 2>/dev/null; echo "patchbay-config-backup: stopped while waiting for devices"; exit 0' TERM INT
     sleeper=0

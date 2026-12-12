@@ -18,41 +18,54 @@ MONITOR = ROOT / "images" / "monitor" / "entrypoint.sh"
 
 @pytest.fixture
 def engine(tmp_path):
-    """A fake `dumb-init` first on PATH: it records how it was called."""
+    """A fake `dumb-init` first on PATH, and a copy of the script that points
+    at a scratch directory and checks every second (the paths and the interval
+    are constants in the image)."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     fake = bin_dir / "dumb-init"
     fake.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$ENGINE_ARGS"\n')
     fake.chmod(0o755)
+    conf = tmp_path / "conf"
+    conf.mkdir()
+    script = tmp_path / "entrypoint.sh"
+    text = BACKUP.read_text()
+    assert "dir=/home/oxidized/.config/oxidized\n" in text and "wait_s=10\n" in text
+    script.write_text(text.replace("dir=/home/oxidized/.config/oxidized\n", f"dir={conf}\n")
+                      .replace("wait_s=10\n", "wait_s=1\n"))
     env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}",
-           "ENGINE_ARGS": str(tmp_path / "args"), "PATCHBAY_WAIT_SECONDS": "1"}
-    env.pop("PATCHBAY_DEVICE_LIST", None)
-    return env, tmp_path / "args"
+           "ENGINE_ARGS": str(tmp_path / "args")}
+    return env, tmp_path / "args", script, conf
 
 
-def start(env, list_path):
+def start(env, script):
     return subprocess.Popen(
-        ["sh", str(BACKUP), "runsvdir", "-P", "/etc/service"],
-        env={**env, "PATCHBAY_DEVICE_LIST": str(list_path)},
+        ["sh", str(script), "runsvdir", "-P", "/etc/service"], env=env,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
 
-def test_starts_the_engine_when_a_device_line_exists(engine, tmp_path):
-    env, args = engine
-    router = tmp_path / "router.db"
-    router.write_text("# header\n\nsw1.example.net:192.0.2.1:ios\n")
-    out, _ = start(env, router).communicate(timeout=10)
+CSV = "source:\n  default: csv\n  csv:\n    file: router.db\n"
+
+
+def test_starts_the_engine_when_a_device_line_exists(engine):
+    env, args, script, conf = engine
+    (conf / "config").write_text(CSV)
+    (conf / "router.db").write_text("# header\n\nsw1.example.net:192.0.2.1:ios\n")
+    out, _ = start(env, script).communicate(timeout=10)
     assert args.read_text().split() == ["--", "runsvdir", "-P", "/etc/service"]
     assert "starting Oxidized" in out
 
 
+@pytest.mark.parametrize("with_config", [True, False])
 @pytest.mark.parametrize("content", [None, "", "\n   \n", "# only a comment\n  # another\n"])
-def test_waits_while_the_list_is_missing_or_empty_then_starts(engine, tmp_path, content):
-    env, args = engine
-    router = tmp_path / "router.db"
+def test_waits_while_the_list_is_missing_or_empty_then_starts(engine, content, with_config):
+    env, args, script, conf = engine
+    if with_config:   # no config at all is a new install: gated too
+        (conf / "config").write_text(CSV)
+    router = conf / "router.db"
     if content is not None:
         router.write_text(content)
-    p = start(env, router)
+    p = start(env, script)
     time.sleep(2.5)
     assert p.poll() is None, "the script must wait, not exit"
     assert not args.exists(), "the engine must not start without a device"
@@ -64,55 +77,47 @@ def test_waits_while_the_list_is_missing_or_empty_then_starts(engine, tmp_path, 
     assert str(router) in out
 
 
-def test_names_an_unreadable_list(engine, tmp_path):
-    env, args = engine
+@pytest.mark.parametrize("source", ["http", "sql"])
+def test_another_source_starts_the_engine_without_waiting(engine, source):
+    env, args, script, conf = engine
+    (conf / "config").write_text(f"source:\n  default: {source}\n")
+    out, _ = start(env, script).communicate(timeout=5)
+    assert args.read_text().split() == ["--", "runsvdir", "-P", "/etc/service"]
+    assert "waiting" not in out
+
+
+def test_names_an_unreadable_list(engine):
+    env, args, script, conf = engine
     if os.getuid() == 0:
         pytest.skip("root reads everything")
-    router = tmp_path / "router.db"
+    router = conf / "router.db"
     router.write_text("sw1.example.net:192.0.2.1:ios\n")
     router.chmod(0)
-    p = start(env, router)
+    p = start(env, script)
     time.sleep(1.5)
     router.chmod(0o600)
     out, _ = p.communicate(timeout=10)
     assert "is not readable" in out
 
 
-def test_names_a_directory_at_the_list_path(engine, tmp_path):
-    env, args = engine
-    (tmp_path / "router.db").mkdir()
-    p = start(env, tmp_path / "router.db")
+def test_names_a_directory_at_the_list_path(engine):
+    env, args, script, conf = engine
+    (conf / "router.db").mkdir()
+    p = start(env, script)
     time.sleep(1.5)
     p.send_signal(signal.SIGTERM)
     out, _ = p.communicate(timeout=5)
     assert "is a directory" in out
 
 
-def test_a_bad_wait_setting_falls_back_instead_of_spinning(engine, tmp_path):
-    env, args = engine
-    p = start({**env, "PATCHBAY_WAIT_SECONDS": "abc"}, tmp_path / "router.db")
-    time.sleep(2)
-    p.send_signal(signal.SIGTERM)
-    out, _ = p.communicate(timeout=5)
-    assert out.count("waiting for a device list") == 1
-
-
-def test_a_stop_signal_ends_the_wait_quickly(engine, tmp_path):
-    env, args = engine
-    p = start(env, tmp_path / "router.db")
+def test_a_stop_signal_ends_the_wait_quickly(engine):
+    env, args, script, conf = engine
+    p = start(env, script)
     time.sleep(1)
     p.send_signal(signal.SIGTERM)
     out, _ = p.communicate(timeout=5)
     assert p.returncode == 0
     assert not args.exists()
-
-
-def test_an_empty_device_list_setting_skips_the_wait(engine):
-    env, args = engine
-    p = subprocess.run(["sh", str(BACKUP), "runsvdir"], text=True, timeout=10,
-                       env={**env, "PATCHBAY_DEVICE_LIST": ""}, capture_output=True)
-    assert p.returncode == 0
-    assert args.read_text().split() == ["--", "runsvdir"]
 
 
 def test_the_monitor_script_only_hands_over_to_upstream_init(tmp_path):

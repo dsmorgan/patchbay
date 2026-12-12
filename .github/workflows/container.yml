@@ -94,9 +94,11 @@ jobs:
           - image: monitor
             title: patchbay-monitor (LibreNMS)
             licenses: GPL-3.0-or-later AND MIT
+            upstream: '["/init"] null'
           - image: config-backup
             title: patchbay-config-backup (Oxidized)
             licenses: Apache-2.0 AND MIT
+            upstream: '["/usr/bin/dumb-init","--"] ["runsvdir","-P","/etc/service"]'
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -127,6 +129,18 @@ jobs:
             org.opencontainers.image.title=${{ matrix.title }}
             org.opencontainers.image.description=The ${{ matrix.title }} engine image for patchbay: the upstream image at a pinned version plus one startup script
             org.opencontainers.image.licenses=${{ matrix.licenses }}
+
+      # The Dockerfiles assume upstream's ENTRYPOINT and CMD (config-backup
+      # repeats the CMD; its script ends in `dumb-init --`; monitor's script
+      # ends in `/init`). A Dependabot bump that changes either fails here.
+      - name: Check the upstream entrypoint and command
+        env:
+          EXPECT: ${{ matrix.upstream }}
+        run: |
+          base=$(sed -n 's/^FROM //p' images/${{ matrix.image }}/Dockerfile)
+          docker pull -q "$base" > /dev/null
+          got=$(docker inspect --format '{{json .Config.Entrypoint}} {{json .Config.Cmd}}' "$base")
+          [ "$got" = "$EXPECT" ] || { echo "::error::upstream entrypoint and command changed: $got"; exit 1; }
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
