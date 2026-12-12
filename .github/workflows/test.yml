@@ -36,3 +36,38 @@ jobs:
 
       - name: Test
         run: uv run --no-sync pytest -q
+
+  # Upgrade a database that the last 0.x release wrote (ADR-0006 rule 6, #324).
+  # The previous release's own code builds the database; this checkout then
+  # starts on it. From 1.1 this job grows into the full rule 6: the previous
+  # minor's code (PREVIOUS below becomes the previous minor's tag) also gets
+  # this release's database back, and then upgrades it again; and a matrix runs
+  # it for the first and the last release of each earlier minor of the major.
+  # scripts/check_upgrade.py holds the upgrade side; the way back goes there too.
+  upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PREVIOUS: v0.34.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.PREVIOUS }}
+          path: previous
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.13"
+
+      - name: Install
+        run: uv sync --locked --extra web
+
+      - name: Write a database with the previous release
+        run: |
+          PYTHONPATH=previous/src uv run --no-sync python -m patchbay demo --db "$RUNNER_TEMP/previous.db"
+
+      - name: Upgrade it with this checkout
+        run: |
+          PYTHONPATH=src uv run --no-sync python scripts/check_upgrade.py "$RUNNER_TEMP/previous.db"
