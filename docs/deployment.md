@@ -907,7 +907,14 @@ rebuild.
    ```
 
 1. Open `/ops`: the header shows the running version, and every source
-   should report `[ok]` after the first poll.
+   should report `[ok]` after the first poll. After the first full poll on
+   the new release, the **To review** panel also holds a report of what the
+   upgrade changed: each source's last result before and after, and the links,
+   port VLANs, and alerts that were added, removed, or changed (ten rows of
+   each, then a count). patchbay takes the "before" from the backup that the
+   upgrade wrote; if it has been pruned or deleted, the report says so.
+   Dismiss it when you have read it. A new install, or a restart without an
+   upgrade, shows no report.
 
 ### The automatic backup
 
