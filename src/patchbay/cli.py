@@ -19,6 +19,7 @@ from . import (__version__, db, device_view, dns_fallback, pins, poll, release,
                settings_store, update_check)
 from .collectors import all_collectors, available
 from . import sources
+from .data_modes import tighten_at_start
 from .config import (POLL_INTERVAL_DEFAULT, environment, load_settings,
                      read_poll_interval, stored_settings, unusable_sources)
 from .vault import KeyProblem, Vault, clean_up, key_file, locked_webhooks, protect_webhooks
@@ -255,6 +256,9 @@ def _start_settings() -> None:
     tries again."""
     env = environment()
     held, locked, webhooks = None, {}, {}
+    # first, so the database is already owner-only when it opens (#330).
+    # Not load_settings, which would copy the env file into os.environ
+    tighten_at_start(env)
     try:
         with db.connect(env.get("PATCHBAY_DB", "patchbay.db")) as conn:
             db.init(conn)

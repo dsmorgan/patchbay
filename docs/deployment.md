@@ -680,13 +680,12 @@ URLs. The key file decrypts them. A snapshot describes your network.
 The copies in `PATCHBAY_SNAPSHOT_DELIVER_DIR` are 644, in folders patchbay
 creates at 755, because a sync client often runs as another user, so point
 a host-side job that reads snapshots at that directory. A `./data` from an
-earlier release keeps the modes its files already have. Tighten them once,
-from the folder that holds your data directory; the stack can keep running:
-
-```sh
-sudo find data -type d -exec chmod 700 {} \;
-sudo find data -type f -exec chmod 600 {} \;
-```
+earlier release keeps the modes its files already have, so on each start
+patchbay sets 600 on the database and its `-wal` and `-shm` files, the key
+file, the backups, and the snapshots, and 700 on `data` and the folders
+patchbay keeps in it. It changes only what its own user owns, never an
+owner, and never the delivery folder. If it can't change a mode, it logs one
+line and starts anyway.
 
 Keep `PATCHBAY_SNAPSHOT_DELIVER_DIR` outside `data`, on its own mount as in
 [step 7](#7-verify-snapshot-delivery): with `data` at 700, a sync
