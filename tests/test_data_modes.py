@@ -22,7 +22,7 @@ def data(tmp_path):
     (d / "snapshots" / "2026").mkdir(parents=True)
     (d / "backups").mkdir()
     files = [d / "test.db", d / "test.db-wal", d / "test.db-shm", d / "test.key",
-             d / "snapshots" / "2026" / "a.html", d / "snapshots" / "patchbay-latest.html",
+             d / "snapshots" / "2026" / "patchbay-a.html", d / "snapshots" / "patchbay-latest.html",
              d / "backups" / "b.db"]
     for f in files:
         f.write_text("x")
@@ -135,3 +135,29 @@ def test_start_tightens_and_prints_one_line_for_failures(clean_env, data, capsys
     cli._start_settings()
     lines = [x for x in capsys.readouterr().err.splitlines() if "owner-only" in x]
     assert len(lines) == 1 and "more" in lines[0]
+
+
+def test_a_sticky_shared_directory_keeps_its_mode(tmp_path):
+    d = tmp_path / "shared"
+    d.mkdir()
+    (d / "test.db").write_text("x")
+    (d / "test.db").chmod(0o644)
+    d.chmod(0o1777)
+    data_modes.tighten(str(d / "test.db"), None, None, None)
+    assert mode(d) == 0o1777 and mode(d / "test.db") == 0o600
+
+
+def test_a_snapshot_folder_outside_data_keeps_what_isnt_patchbays(tmp_path, data):
+    d, _ = data
+    share = tmp_path / "share"
+    (share / "2026").mkdir(parents=True)
+    (share / "mine.txt").write_text("x")
+    (share / "patchbay-latest.html").write_text("x")
+    (share / "2026" / "patchbay-1.html").write_text("x")
+    for p in (share, share / "2026", share / "mine.txt", share / "patchbay-latest.html",
+              share / "2026" / "patchbay-1.html"):
+        p.chmod(0o755 if p.is_dir() else 0o644)
+    data_modes.tighten(str(d / "test.db"), None, str(share), None)
+    assert mode(share) == 0o755 and mode(share / "mine.txt") == 0o644
+    assert mode(share / "patchbay-latest.html") == 0o600
+    assert mode(share / "2026") == 0o700 and mode(share / "2026" / "patchbay-1.html") == 0o600

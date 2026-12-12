@@ -68,9 +68,20 @@ class _Tightener:
                 return None     # a directory still gets its contents done
         return st if stat.S_ISDIR(st.st_mode) else None
 
-    def tree(self, root: str) -> None:
-        """`root` and everything under it, on one filesystem."""
-        top = self.one(root)
+    def tree(self, root: str, *, snapshots: bool = False, own_root: bool = True) -> None:
+        """`root` and everything under it, on one filesystem. For snapshots,
+        only what patchbay names: patchbay-* files and year folders, since
+        PATCHBAY_SNAPSHOT_DIR may be a folder others share. Without
+        `own_root`, the folder itself keeps its mode."""
+        if own_root:
+            top = self.one(root)
+        else:
+            try:
+                top = os.lstat(root)
+            except OSError:
+                return
+            if not stat.S_ISDIR(top.st_mode) or top.st_uid != self.uid:
+                return
         if top is None:
             return
         stack = [root]
@@ -91,6 +102,10 @@ class _Tightener:
                     continue
                 if st.st_dev != top.st_dev:
                     continue    # another mount, such as a share
+                if snapshots and not (
+                        entry.name.isdigit() and len(entry.name) == 4
+                        if stat.S_ISDIR(st.st_mode) else entry.name.startswith("patchbay-")):
+                    continue
                 if self.one(entry.path, st) is not None:
                     stack.append(entry.path)
 
@@ -110,10 +125,19 @@ def tighten(db_path: str, key_path: str | None, snapshot_dir: str | None,
         t.one(p)
     if key_path:
         t.one(os.path.abspath(key_path))
-    for sub in (snapshot_dir, os.path.join(data, "backups"), *extra_dirs):
-        if sub:
-            t.tree(os.path.abspath(sub))
-    t.one(data)     # last: a directory that closed on us would hide the rest
+    if snapshot_dir:
+        snap = os.path.abspath(snapshot_dir)
+        t.tree(snap, snapshots=True, own_root=_under(os.path.realpath(snap),
+                                                    os.path.realpath(data)))
+    for sub in (os.path.join(data, "backups"), *extra_dirs):
+        t.tree(os.path.abspath(sub))
+    # a shared directory (/tmp is sticky) isn't patchbay's to close
+    try:
+        shared = os.lstat(data).st_mode & stat.S_ISVTX or data == os.sep
+    except OSError:
+        shared = True
+    if not shared and os.path.exists(db_path):
+        t.one(data)
     return t.failed
 
 

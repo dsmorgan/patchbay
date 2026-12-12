@@ -684,7 +684,7 @@ earlier release keeps the modes its files already have, so on each start
 patchbay sets 600 on the database and its `-wal` and `-shm` files, the key
 file, the backups, and the snapshots, and 700 on `data` and the folders
 patchbay keeps in it. It changes only what its own user owns, never an
-owner, and never the delivery folder. If it can't change a mode, it logs one
+owner, never the delivery folder, and in a snapshot folder only its own `patchbay-*` files and year folders. If it can't change a mode, it logs one
 line and starts anyway.
 
 Keep `PATCHBAY_SNAPSHOT_DELIVER_DIR` outside `data`, on its own mount as in
