@@ -311,6 +311,10 @@ SETTINGS: dict[str, Value | Rows] = {
     "librenms_pin_ips": Value("", pins.mode_of),
     # the daily check for a newer release (#331); on unless turned off
     "update_check": Value("", _flag, show=lambda v: "on" if v else "off"),
+    # scheduled backups (#341): a daily time, and how many to keep
+    "backup_schedule": Value("", _flag, show=lambda v: "on" if v else "off"),
+    "backup_at": Value("", _clock),
+    "backup_keep": Value("", _whole, _number),
     "sources": Rows(
         (), {"source": src.check_source, "address": src.check_address,
              "app_id": src.check_app_id, "verify_certificate": src.check_verify},

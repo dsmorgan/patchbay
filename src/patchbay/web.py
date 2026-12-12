@@ -26,13 +26,13 @@ import httpx
 from markupsafe import Markup, escape
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, PlainTextResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Response
 from fastapi.templating import Jinja2Templates
 
 from . import alert_view, alerting, db, expected_tunnels, known_cables, silences, transports
 from . import mcp_token
 from . import config_view, device_view, dns_fallback, limits, routed, settings_store, settings_view, shortcuts
-from . import (pins, review, source_check, source_view, sources, spare_ports,
+from . import (pins, premigrate, review, scheduled_backup, source_check, source_view, sources, spare_ports,
                update_check, upgrade_notes)
 from .attention import (CATEGORIES, DEVICE_STALE_S, EVENT_WINDOW_S, PORT_DOWN_STATES, STALE_MIN,
                         device_totals, drift_report,
@@ -2064,6 +2064,18 @@ def _mcp_token_view(conn: sqlite3.Connection, settings, env) -> dict:
             if held and held[1] else None}
 
 
+def _backup_ago(view: dict) -> dict:
+    return {**view, "ago_text": None if view["ago"] is None else human_age(view["ago"])}
+
+
+def _backups_view(conn: sqlite3.Connection, settings, env) -> dict:
+    """The Backups section's status (#341): the schedule, the last backup,
+    and whether this page offers a download."""
+    return {**_backup_ago(scheduled_backup.view(conn, settings)),
+            "signed_in": sources.signed_in(env),
+            "count": len(scheduled_backup.downloadable(premigrate.backup_dir(settings.db_path)))}
+
+
 def _read_settings_page(view: dict) -> None:
     """Fill the Settings page's context from the database. Raises when it
     can't all be read: half the settings would pass for all of them."""
@@ -2091,6 +2103,7 @@ def _read_settings_page(view: dict) -> None:
             if "sources" in stored.doc else [],
             env_file=env.get("PATCHBAY_ENV", ".env"),
             mcp=_mcp_token_view(conn, settings, env),
+            backups=_backups_view(conn, settings, env),
             file=file, export=None if blocked else settings_store.to_toml(doc),
             changes=settings_store.history(conn, SETTINGS_HISTORY_SHOWN,
                                            settings_view.value_text),
@@ -2123,6 +2136,7 @@ def ops(request: Request):
     reached: list = []
     pin_panel = None
     update = None
+    backup = None
     review_items: list = []
     conn = None
     try:
@@ -2130,6 +2144,7 @@ def ops(request: Request):
         db.init(conn)
         conn.commit()   # init may have added review items for this upgrade
         update = update_check.view(conn, settings)
+        backup = _backup_ago(scheduled_backup.view(conn, settings))
         review_items = review.active(conn, settings, upgrade_notes.CHECKS)
         last_poll = _json_state(conn, "last_poll")
         # the sources the last poll reached by a remembered address (#307)
@@ -2167,12 +2182,51 @@ def ops(request: Request):
         "reached": reached,
         "pins": pin_panel,
         "update": update,
+        "backup": backup,
         "review_items": review_items,
         # open UI + any Host accepted: a web page the operator visits can
         # rebind its own name to this address and drive the UI
         "host_exposed": settings.auth_mode == "none" and settings.allowed_hosts is None,
         "oidc_tls_unverified": auth.oidc_tls_unverified(settings),
     })
+
+
+def _backup_download_gate(request: Request) -> None:
+    """The backup pages and the download take a signed-in session (#341): with
+    sign-in off, nobody is known, and the file holds secrets. A browser says
+    where a request came from; a link from another site is refused."""
+    if not sources.signed_in(environment()):
+        raise HTTPException(403, "Sign-in is off, so patchbay offers no download. The backups "
+                                 "are in the backups folder of the data directory.")
+    if request.headers.get("sec-fetch-site") not in (None, "same-origin", "none"):
+        raise HTTPException(403, "The request came from another site.")
+
+
+@app.get("/backups", response_class=HTMLResponse)
+def backups_page(request: Request, _: None = Depends(_backup_download_gate)):
+    settings = load_settings(read_db=False)
+    found = scheduled_backup.downloadable(premigrate.backup_dir(settings.db_path))
+    secure = (settings.tls_mode == "direct" or request.url.scheme == "https"
+              or request.headers.get("x-forwarded-proto", "").split(",")[0].strip() == "https")
+    response = templates.TemplateResponse(request, "backups.html", {
+        "backups": [{**b, "when": time.strftime("%Y-%m-%d %H:%M", time.localtime(b["mtime"])),
+                     "kind_text": {"scheduled": "scheduled", "upgrade": "before an upgrade",
+                                   "manual": "patchbay backup"}[b["kind"]]} for b in found],
+        "secure": secure, "key_file": key_file(environment())})
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.get("/backups/download")
+def backups_download(request: Request, name: str = "", _: None = Depends(_backup_download_gate)):
+    """Send one backup from the backup folder, by its name alone. Only the
+    names `scheduled_backup.kind_of` accepts, as regular files in the folder."""
+    path = scheduled_backup.path_for(
+        premigrate.backup_dir(load_settings(read_db=False).db_path), name)
+    if path is None:
+        raise HTTPException(404, "That isn't a backup patchbay offers.")
+    return FileResponse(path, media_type="application/octet-stream", filename=name,
+                        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 
 PIN_MODE_TEXT = {
@@ -3017,7 +3071,7 @@ def ops_review_dismiss(body: Any = Body(None)):
 
 
 @app.post("/ops/review/choose")
-def ops_review_choose(body: Any = Body(None)):
+def ops_review_choose(request: Request, body: Any = Body(None)):
     """Answer a review item that waits for a choice: the behavior it holds
     back starts. Writes only to patchbay's own database."""
     item_id = body.get("id") if isinstance(body, dict) else None
@@ -3028,6 +3082,11 @@ def ops_review_choose(body: Any = Body(None)):
     conn = _conn()
     try:
         db.init(conn)
+        item = review.get(conn, item_id)
+        if (item and item["choice"] == scheduled_backup.CHOICE and item["dismissed"] is None
+                and option in ("on", "off")):
+            # the answer is the setting, so Settings shows what the poller does
+            _change_settings(request, lambda doc: {**doc, "backup_schedule": option == "on"})
         name = review.choose(conn, item_id, option)
         if name is None:
             raise HTTPException(409, "That choice isn't open: the item is closed, is gone, "

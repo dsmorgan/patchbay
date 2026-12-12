@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from typing import Iterator
 
 from . import (__version__, db, device_view, dns_fallback, pins, poll, premigrate,
-               settings_store, update_check, upgrade_report)
+               scheduled_backup, settings_store, update_check, upgrade_report)
 from .collectors import all_collectors, available
 from . import sources
 from .data_modes import tighten_at_start
@@ -156,6 +156,10 @@ def cmd_poll(args: argparse.Namespace) -> int:
     # the daily check for a newer release (#331): here, in the poller's own
     # process, and never in the web app. No connection is open while it asks.
     update_check.run(settings)
+    # the daily backup (#341): its own connection, after the poll committed;
+    # a failure is a line in the report and on Ops, never a failed poll
+    for line in scheduled_backup.run(settings):
+        say(line, err=line.startswith("[warn]"))
     # the daily snapshot runs after the poll transaction commits: it opens its
     # own connection and would otherwise contend with this one
     if due:

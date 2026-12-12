@@ -72,6 +72,9 @@ variable. [Data sources](#data-sources) has the variables of each source:
 | Collect discard rates from LibreNMS | `librenms_discards` | `true` or `false` | `PATCHBAY_LIBRENMS_DISCARDS` |
 | Pin LibreNMS devices to their DNS addresses | `librenms_pin_ips` | `"once"` (the default), `"follow"`, or `"off"` | None. See [Keep monitoring through a DNS outage](deployment.md#keep-monitoring-through-a-dns-outage) |
 | Check for new releases | `update_check` | `true` (the default) or `false` | None. See [Update check](#update-check) |
+| Back up the database every day | `backup_schedule` | `true` (the default) or `false` | None. See [Scheduled backups](#scheduled-backups) |
+| Daily backup at | `backup_at` | `"03:00"` (the default) | None |
+| Scheduled backups to keep | `backup_keep` | a whole number, 7 by default; 0 keeps all | None |
 | Daily snapshot at | `snapshot_at` | `"03:30"` | `PATCHBAY_SNAPSHOT_AT` |
 | Snapshots to keep | `snapshot_keep` | `"30,12m,3y,first"` | `PATCHBAY_SNAPSHOT_KEEP` |
 | Take a snapshot on a critical alert | `alert_snapshot` | `true` or `false` | `PATCHBAY_ALERT_SNAPSHOT` |
@@ -238,6 +241,43 @@ To replace an exported file with a newer export, add `--force`.
 poll before the next one starts: 300 seconds by default, and from 1 second to a
 day (86400). A sleeping poller notices a change within 15 seconds. `/healthz`
 reports the poller stale after three intervals.
+
+### Scheduled backups
+
+The poller backs up the database once a day, with the method of `patchbay backup`
+(SQLite's backup API, mode 600), into `backups/` in the data directory
+(`/data/backups` in the container). The file is named `scheduled-<UTC time>.db`,
+such as `scheduled-20261212T030000Z.db`. A new install has this on. On an upgraded
+install, a review item on **Ops**, "Turn on scheduled backups?", holds it back until
+you choose, so an upgrade doesn't start writing a copy of the database every day
+without being asked; **Turn on** and **Leave off** set **Back up the database every
+day**.
+
+Three settings, under **Backups** on **Settings**:
+
+- **Back up the database every day** (`backup_schedule`) is on by default.
+- **Daily backup at** (`backup_at`) is a 24-hour time, `03:00` by default, in the
+  poller's local time, which is the container's `TZ`: patchbay has no time zone
+  setting of its own. The first poll at or after that time takes the backup. A
+  backup that fails is tried again an hour later, until one works.
+- **Scheduled backups to keep** (`backup_keep`) is 7 by default. After a backup
+  succeeds, patchbay removes the oldest `scheduled-*` backups past this number. 0
+  keeps all of them. Each backup is as large as the database.
+
+The pruning removes only files with the `scheduled-<time>.db` name. It never removes
+a backup that an upgrade took (`pre-upgrade-*`) or a file that you wrote with
+`patchbay backup`. A backup never goes to `PATCHBAY_SNAPSHOT_DELIVER_DIR`, because
+that directory is meant for a sync client: if the delivery directory holds the
+backup folder, the backup fails and says so.
+
+**Settings** shows when the last backup ran, its size, and whether it failed. A
+failed backup also shows on **Ops**, and never fails a poll. With sign-in on,
+**Settings** links to **Download a backup**, which lists the scheduled backups, the
+ones an upgrade took, and the files that `patchbay backup` named itself
+(`patchbay-*.db`), and says what the file holds, that you need the key file to restore
+the credentials, and when TLS is off. With sign-in off, patchbay offers no download:
+copy the files from `data/backups/`. See
+[Back up and restore](deployment.md#back-up-and-restore).
 
 ### Update check
 
