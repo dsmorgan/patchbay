@@ -869,14 +869,22 @@ restored, and for a pre-upgrade backup the release that took it and the one
 that upgraded the database. Before it replaces anything, it checks that the
 file is a patchbay database: it opens it read-only, runs SQLite's integrity
 check, and looks for the tables. It refuses, and changes nothing, while the
-web service or the poller has the database open, including a container that
-shares the `data` folder, and it says to run
+web service or the poller has the database open,
+including a container that shares the `data` folder, and it says to run
 `docker compose stop patchbay patchbay-poller`. A service of a release from
-before this command doesn't mark the database as open, so stop it yourself first. The
+before this command doesn't mark the database as open, so stop it yourself
+first. If one still has the database open, the restore still completes
+safely, but the command exits with status 1 and says to stop that process.
+Don't run the restore again in that case. The
 restored database has mode 600, the leftover `-wal`, `-shm`, and `-journal`
 files and `patchbay.db.migrating` are gone, and the key file stays as it is.
 The command runs on a database that the running release refuses to start on
 ([When patchbay refuses](#when-patchbay-refuses)).
+
+`--pre-upgrade` picks the newest backup that the release your database
+records took, so it goes back over the upgrade to that release. If you run
+it a second time before anything writes to the database, it changes nothing,
+and prints the command that goes back one more upgrade.
 
 Either image can run it: the release that you go back to, or the release that
 you leave. A release from before this command doesn't have it. Restore with

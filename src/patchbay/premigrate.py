@@ -43,14 +43,20 @@ A new database takes the same lock, with no backup, so a peer never sees it
 half made.
 
 `patchbay restore` (#328) refuses while the web service or the poller has the
-database open. Both hold a shared `flock` on `.in-use.lock` in the data
-directory for their lifetime (`hold`), and the command takes it exclusive
-without waiting (`run_restore`), so it sees a service in another container
-that shares the data bind mount, and a service that dies releases it with
-its process. A release from before this lock isn't seen: stop its services
-first, as the docs say. The command also takes the migration lock, so no
-start migrates the database under it. It never calls `prepare`: it must run
-on a database that this release refuses to start on.
+database open. Both, and `patchbay poll`, hold a shared `flock` on
+`.in-use.lock` in the data directory for their lifetime (`hold`), and the
+command takes it exclusive without waiting (`run_restore`), so it sees a
+service in another container that shares the data bind mount, and a service
+that dies releases it with its process. A release from before this lock
+isn't seen: stop its services first, as the docs say. The command also takes
+the migration lock, so no start migrates the database under it. It never
+calls `prepare`: it must run on a database that this release refuses to
+start on. A process the lock doesn't see is still safe: the copy goes
+through SQLite, and the command never removes a -wal or -shm (SQLite does,
+when the last connection closes); it reports that the database is still
+open instead. Run twice, `--pre-upgrade` changes nothing while the database
+is as the first run left it (`.restored`), rather than go back one more
+upgrade.
 
 The backups and the marker are a contract between releases, since an earlier
 or a later release may run `patchbay restore` (#328) or find the marker, so
@@ -222,6 +228,9 @@ def _restore_file(backup_path: str, db_path: str) -> None:
     """Replace the database file with a copy of the backup, for a database
     that SQLite can't open: remove its -wal, -shm, and -journal leftovers,
     then swap the copy in. Raises OSError."""
+    # a symlinked database: swap the file it points to, not the link, where
+    # SQLite keeps the -wal, -shm, and -journal too
+    db_path = os.path.realpath(db_path)
     tmp = f"{db_path}.restoring"
     with contextlib.suppress(FileNotFoundError):
         os.remove(tmp)
@@ -232,7 +241,10 @@ def _restore_file(backup_path: str, db_path: str) -> None:
             out.flush()
             os.fsync(out.fileno())
         # leftovers of the database being replaced must not replay onto the
-        # restored file; remove them before it takes the name
+        # restored file; remove them before it takes the name. Not after: a
+        # -wal names no database, so a crash between the swap and the
+        # removal would replay the old one's frames onto the backup. A crash
+        # here costs only the replaced database's -wal, and the backup stays.
         for suffix in ("-wal", "-shm", "-journal"):
             with contextlib.suppress(FileNotFoundError):
                 os.remove(db_path + suffix)
@@ -244,24 +256,49 @@ def _restore_file(backup_path: str, db_path: str) -> None:
     _sync_dir(os.path.dirname(db_path))
 
 
+def _busy(e: sqlite3.Error) -> bool:
+    return "locked" in str(e) or "busy" in str(e)
+
+
+def _opens(db_path: str) -> bool:
+    """Whether SQLite can open, read, and write the database, so a restore
+    copies into it. A database in use opens: it is never swapped."""
+    if not os.path.exists(db_path):
+        return True     # SQLite makes it
+    if not os.access(db_path, os.W_OK):
+        return False
+    try:
+        with contextlib.closing(sqlite3.connect(db_path, timeout=30)) as conn:
+            conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
+    except sqlite3.Error as e:
+        return _busy(e)
+    return True
+
+
 def restore(backup_path: str, db_path: str) -> None:
     """Put the backup back into the database, mode 600, and remove the
     marker of an unfinished migration, which would otherwise restore its own
     backup over this one at the next start. The backup stays.
 
     The copy goes through SQLite (see the module doc), so a process that has
-    the database open is safe; a database SQLite can't open is replaced as a
-    file, and then nothing may have it open. Raises OSError."""
+    the database open is safe, and SQLite itself replays or removes the
+    -wal, -shm, and -journal it finds. Only a database that SQLite can't
+    open, or that this process can't write, is replaced as a file, and then
+    nothing may have it open. Raises OSError."""
     db_path = os.path.abspath(db_path)
     if not os.path.isfile(backup_path):
         raise FileNotFoundError(f"no backup at {backup_path}")
-    try:
-        _restore_live(backup_path, db_path)
-    except sqlite3.OperationalError as e:
-        if "locked" in str(e) or "busy" in str(e):  # a live process: never swap the file
-            raise OSError(f"the database is in use ({e})")
-        _restore_file(backup_path, db_path)
-    except sqlite3.Error:
+    # decided by the database alone, before the copy: an error that comes
+    # from the backup (a read-only folder, say) must never swap the file,
+    # and its -wal and -shm, out from under a process that has it open
+    if _opens(db_path):
+        try:
+            _restore_live(backup_path, db_path)
+        except sqlite3.Error as e:
+            if _busy(e):
+                raise OSError(f"the database is in use ({e})") from e
+            raise OSError(f"can't copy {backup_path} into the database ({e})") from e
+    else:
         _restore_file(backup_path, db_path)
     os.chmod(db_path, 0o600)
     # the restored pages are on disk (synchronous=FULL, or the synced swap)
@@ -523,27 +560,37 @@ def _note_restored(db_path: str, backup: str) -> None:
     instead of writing a copy. Best effort: without it, a restart takes a
     fresh backup."""
     digest = _db_digest(db_path)
-    if digest is None:
-        return
     with contextlib.suppress(OSError):
+        if digest is None:  # an older note must not stand for this restore
+            os.remove(_restored_path(db_path))
+            return
         with open(_restored_path(db_path), "w", encoding="utf-8") as f:
             json.dump({"backup": os.path.basename(backup), "sha256": digest}, f)
 
 
-def _reusable(db_path: str, start: release.Start) -> str | None:
-    """The backup that a restore left this database as, if nothing has
-    written to it since and it is for this same move."""
+def _restored(db_path: str) -> str | None:
+    """The pre-upgrade backup that a restore left this database as, if
+    nothing has written to it since, or None."""
     try:
         with open(_restored_path(db_path), encoding="utf-8") as f:
             info = json.load(f)
         name, digest = info["backup"], info["sha256"]
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    m = _NAME.match(name) if isinstance(name, str) else None
-    if not m or (m["frm"], m["to"]) != (_label(start.recorded), _label(start.running)):
+    if not (isinstance(name, str) and _NAME.match(name) and isinstance(digest, str)):
         return None
     backup = os.path.join(backup_dir(db_path), name)
     if not os.path.isfile(backup) or _db_digest(db_path) != digest:
+        return None
+    return backup
+
+
+def _reusable(db_path: str, start: release.Start) -> str | None:
+    """The backup that a restore left this database as, if nothing has
+    written to it since and it is for this same move."""
+    backup = _restored(db_path)
+    m = _NAME.match(os.path.basename(backup)) if backup else None
+    if not m or (m["frm"], m["to"]) != (_label(start.recorded), _label(start.running)):
         return None
     return backup
 
@@ -648,19 +695,25 @@ _TABLES = ("devices", "interfaces", "links")    # in every release's schema
 
 def hold(db_path: str, what: str, wait: float = LOCK_WAIT) -> int | None:
     """Mark the database in use for the life of this process, for the web
-    service and the poller: a shared lock that `patchbay restore` can't take
-    exclusive. Call it before `prepare`. Returns None to go on, or the exit
-    status (a restore is running; wait for it). A data directory that can't
-    hold a lock file doesn't stop the start: the service can't write there
-    anyway, and `prepare` reports it."""
+    service, the poller, and `patchbay poll`: a shared lock that `patchbay
+    restore` can't take exclusive. Call it before `prepare`. Returns None to
+    go on, or the exit status (a restore is running; wait for it). A lock
+    that can't be taken doesn't stop the start: an unwritable data directory
+    stops it at `prepare`, and a file system without locks at the migration
+    lock."""
     if fcntl is None:
         return None
     directory = os.path.dirname(os.path.abspath(db_path))
     if directory in _HELD:
         return None
+    lock = os.path.join(directory, IN_USE_NAME)
     try:
-        fd = os.open(os.path.join(directory, IN_USE_NAME), os.O_RDWR | os.O_CREAT, 0o600)
-    except OSError:
+        fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError as e:
+        if os.path.isdir(directory):    # else the database can't be made either
+            print(f"[warn] {what}: can't open {lock} ({e.strerror or e}), so "
+                  f"`patchbay restore` can't see that this process has the "
+                  f"database open", file=sys.stderr, flush=True)
         return None
     deadline = time.monotonic() + wait
     try:
@@ -690,7 +743,8 @@ def not_a_database(path: str) -> str | None:
             have = {r[0] for r in conn.execute(
                 "SELECT name FROM sqlite_master WHERE type = 'table'")}
     except sqlite3.Error as e:
-        return f"{path} is not a SQLite database that can be read ({e})"
+        return (f"{path} is not a SQLite database that can be read ({e}). If it "
+                f"is on a read-only mount, copy it into the data directory first")
     missing = [t for t in _TABLES if t not in have]
     if missing:
         return f"{path} is a SQLite database, but not a patchbay one (no {', '.join(missing)} table)"
@@ -703,6 +757,22 @@ def _recorded(db_path: str) -> str | None:
         return _state(db_path)[0]
     except sqlite3.Error:
         return None
+
+
+def _left_open(db_path: str) -> bool:
+    """After a restore: whether another process still has the database open.
+    Writes what a -wal holds into the file first. Never removes a file: SQLite
+    removes the -wal and -shm itself when the last connection closes, and
+    only it can tell that it is the last. A process that doesn't hold the
+    in-use lock (a release from before it, `patchbay mcp`) may have them
+    open, idle, and removed under it they lose its writes and corrupt the
+    database."""
+    if not os.path.exists(db_path + "-wal"):
+        return False    # not a WAL database, or no one else has it open
+    with contextlib.suppress(sqlite3.Error):
+        with contextlib.closing(sqlite3.connect(db_path, timeout=3)) as conn:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+    return os.path.exists(db_path + "-wal")
 
 
 def run_restore(db_path: str, file: str | None, pre_upgrade: bool) -> int:
@@ -719,6 +789,16 @@ def run_restore(db_path: str, file: str | None, pre_upgrade: bool) -> int:
         if backup is None:
             return _fail(what, f"no pre-upgrade backup in {backup_dir(db_path)}. "
                                f"Restore a backup of your own with `patchbay restore FILE`.")
+        # Run twice, the newest backup of the release that the database now
+        # records would take it back one more upgrade. Not while the
+        # database is still as the last restore left it.
+        done = _restored(db_path)
+        if done is not None and done != backup:
+            print(f"{db_path} is still as {done} left it: a restore put that "
+                  f"backup back, and nothing has written to the database since. "
+                  f"Nothing was changed. To go back one more upgrade, run "
+                  f"`patchbay restore {backup}`.")
+            return 0
     else:
         backup = os.path.abspath(file)
     problem = not_a_database(backup)
@@ -751,27 +831,20 @@ def run_restore(db_path: str, file: str | None, pre_upgrade: bool) -> int:
                             f"before you start the services."
                             if os.path.exists(marker_path(db_path)) else "")
                     return _fail(what, f"restoring {backup} failed: {e}.{left}")
-                # restored pages still only in a -wal must reach the file
-                # before the -wal goes; a busy checkpoint means a process
-                # that doesn't hold the in-use lock (an older release, `mcp`)
-                # still has the database open: leave its files alone
-                try:
-                    with contextlib.closing(sqlite3.connect(db_path, timeout=3)) as conn:
-                        busy, log, done = conn.execute(
-                            "PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
-                except sqlite3.Error as e:
-                    busy, log, done = 1, 0, 0
-                    print(f"[info]  {what}: can't checkpoint ({e})", file=sys.stderr)
-                if busy or (log >= 0 and done != log):
-                    return _fail(what, f"{db_path} is restored, but another process "
-                                       f"still has it open. Stop every patchbay "
-                                       f"process, and run the restore again.")
-                for suffix in ("-wal", "-shm", "-journal"):
-                    with contextlib.suppress(FileNotFoundError):
-                        os.remove(db_path + suffix)
+                still_open = _left_open(db_path)
                 if os.path.dirname(backup) == backup_dir(db_path) and _NAME.match(
                         os.path.basename(backup)):
                     _note_restored(db_path, backup)
+                else:   # an earlier restore's note doesn't describe this one
+                    with contextlib.suppress(OSError):
+                        os.remove(_restored_path(db_path))
+                if still_open:
+                    return _fail(what, (
+                        f"{db_path} is restored, but another process still has it "
+                        f"open: a patchbay service of a release from before "
+                        f"`patchbay restore`, or `patchbay mcp`. Stop it before you "
+                        f"start the services. The restore is done: don't run it "
+                        f"again."))
         except LockTimeout as e:
             return _fail(what, f"{e}. Nothing was changed.")
         finally:

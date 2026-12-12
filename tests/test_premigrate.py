@@ -852,3 +852,117 @@ def test_restore_keeps_the_wal_when_a_process_still_has_the_database_open(home, 
     finally:
         reader.close()
         live.close()
+
+
+def test_restore_never_removes_the_wal_of_a_process_the_lock_does_not_see(home, capsys):
+    # an older release's service, idle with the WAL database open: a
+    # checkpoint succeeds under it, but its -wal and -shm must stay
+    tmp, path = home
+    make(path, "0.1.0")
+    b = str(tmp / "mine.db")
+    db.backup(path, b)
+    idle = sqlite3.connect(path)
+    idle.execute("PRAGMA journal_mode = WAL")
+    idle.execute("SELECT count(*) FROM app_state").fetchone()
+    try:
+        assert premigrate.run_restore(path, b, False) == 1
+        err = capsys.readouterr().err
+        assert "is restored, but another process still has it open" in err
+        assert "don't run it again" in err
+        assert os.path.exists(path + "-wal")
+        idle.execute("UPDATE app_state SET value = 'later' WHERE key = 'marker'")
+        idle.commit()
+        other = sqlite3.connect(path)
+        assert other.execute("SELECT value FROM app_state WHERE key = 'marker'"
+                             ).fetchone() == ("later",)
+        other.close()
+    finally:
+        idle.close()
+    conn = sqlite3.connect(path)
+    assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    conn.close()
+
+
+def test_a_backup_that_fails_to_copy_never_swaps_the_database(home, monkeypatch):
+    tmp, path = home
+    make(path, "0.1.0")
+    b = str(tmp / "mine.db")
+    db.backup(path, b)
+    open(path + "-journal", "wb").close()
+    inode = os.stat(path).st_ino
+
+    def fail(backup_path, db_path):
+        raise sqlite3.OperationalError("unable to open database file")
+    monkeypatch.setattr(premigrate, "_restore_live", fail)
+    with pytest.raises(OSError, match="can't copy"):
+        premigrate.restore(b, path)
+    assert os.stat(path).st_ino == inode and os.path.exists(path + "-journal")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes any file")
+def test_restore_replaces_a_database_this_process_cannot_write(home):
+    tmp, path = home
+    make(path, "0.1.0")
+    b = str(tmp / "mine.db")
+    db.backup(path, b)
+    with db.connect(path) as conn:
+        conn.execute("UPDATE app_state SET value = 'changed' WHERE key = 'marker'")
+    os.chmod(path, 0o400)
+    assert premigrate.run_restore(path, b, False) == 0
+    assert fingerprint(path) == fingerprint(b)
+    assert os.stat(path).st_mode & 0o777 == 0o600
+
+
+def test_restore_swaps_the_target_of_a_symlinked_database(home):
+    tmp, path = home
+    real = str(tmp / "real.db")
+    make(real, "0.1.0")
+    b = str(tmp / "mine.db")
+    db.backup(real, b)
+    os.symlink(real, path)
+    open(real, "wb").write(b"garbage" * 1000)
+    assert premigrate.run_restore(path, b, False) == 0
+    assert os.path.islink(path) and fingerprint(real) == fingerprint(b)
+
+
+def _old_backup(tmp, frm, to, stamp):
+    """A pre-upgrade backup as an earlier upgrade took it."""
+    d = tmp / "backups"
+    d.mkdir(exist_ok=True)
+    p = str(d / f"pre-upgrade-{frm}-to-{to}-{stamp}.db")
+    make(p, frm)
+    return p
+
+
+def test_restore_pre_upgrade_twice_does_not_go_back_a_second_upgrade(home, capsys):
+    tmp, path = home
+    older = _old_backup(tmp, "0.0.9", "0.1.0", "20200101T000000Z")
+    make(path, "0.1.0")
+    assert premigrate.prepare(path, "web") is None      # 0.1.0 -> running
+    newer = premigrate.newest(str(tmp / "backups"))
+    assert newer != older
+    assert premigrate.run_restore(path, None, True) == 0
+    assert release.assess(path).recorded == "0.1.0"
+    once = fingerprint(path)
+    capsys.readouterr()
+    assert premigrate.run_restore(path, None, True) == 0     # again: nothing
+    out = capsys.readouterr().out
+    assert "Nothing was changed" in out and older in out
+    assert fingerprint(path) == once
+    # once the database has changed, the next run goes back one more
+    with db.connect(path) as conn:
+        conn.execute("UPDATE app_state SET value = 'used' WHERE key = 'marker'")
+    assert premigrate.run_restore(path, None, True) == 0
+    assert release.assess(path).recorded == "0.0.9"
+
+
+def test_restoring_a_file_drops_an_earlier_restores_note(home):
+    tmp, path = home
+    make(path, "0.1.0")
+    assert premigrate.prepare(path, "web") is None
+    assert premigrate.run_restore(path, None, True) == 0
+    assert os.path.exists(path + premigrate.RESTORED_SUFFIX)
+    b = str(tmp / "mine.db")
+    db.backup(path, b)
+    assert premigrate.run_restore(path, b, False) == 0
+    assert not os.path.exists(path + premigrate.RESTORED_SUFFIX)
