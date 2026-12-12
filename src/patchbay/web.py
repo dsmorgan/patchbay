@@ -31,7 +31,7 @@ from fastapi.templating import Jinja2Templates
 
 from . import alert_view, alerting, db, expected_tunnels, known_cables, silences, transports
 from . import config_view, device_view, dns_fallback, limits, routed, settings_store, settings_view, shortcuts
-from . import pins, source_check, source_view, sources, spare_ports
+from . import pins, source_check, source_view, sources, spare_ports, update_check
 from .attention import (CATEGORIES, DEVICE_STALE_S, EVENT_WINDOW_S, PORT_DOWN_STATES, STALE_MIN,
                         device_totals, drift_report,
                         gateway_state, human_age, human_speed, ip_sort_key, ipam_link,
@@ -2107,10 +2107,12 @@ def ops(request: Request):
     poll_cost: list = []
     reached: list = []
     pin_panel = None
+    update = None
     conn = None
     try:
         conn = _conn()
         db.init(conn)
+        update = update_check.view(conn, settings)
         last_poll = _json_state(conn, "last_poll")
         # the sources the last poll reached by a remembered address (#307)
         reached = [{**r, "ago": human_age(max(0, round((db.now() - r["at"]) / 60)))
@@ -2146,6 +2148,7 @@ def ops(request: Request):
         "poll_cost": poll_cost,
         "reached": reached,
         "pins": pin_panel,
+        "update": update,
         # open UI + any Host accepted: a web page the operator visits can
         # rebind its own name to this address and drive the UI
         "host_exposed": settings.auth_mode == "none" and settings.allowed_hosts is None,

@@ -1,0 +1,176 @@
+"""The update check (#331, decision 8 of the install plan): once a day, the
+poller reads the latest release from one public URL, and **Ops** says when it
+is newer than the running version.
+
+What leaves the machine: one unauthenticated GET of `URL`, with no query
+string, no cookie, and these headers only: `User-Agent: patchbay` (no
+version), `Accept`, and httpx's transport defaults (`Accept-Encoding`,
+`Connection`). Nothing names the install. What comes back is one small JSON
+document, of which patchbay keeps the tag.
+
+Only the poller's own process asks (`patchbay poll`, which the poller runs
+for each cycle). The web process, including its Poll button, only reads what
+was stored, and a setting turns the check off: then no request leaves.
+
+A failed check raises no alert and fails no poll. It stores when it ran and
+why it failed, and keeps the last release it found.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from typing import Any, Callable
+
+import httpx
+
+from . import __version__, db
+
+URL = "https://api.github.com/repos/dsmorgan/patchbay/releases/latest"
+HEADERS = {"User-Agent": "patchbay", "Accept": "application/vnd.github+json"}
+STATE_KEY = "update_check"
+EVERY_S = 86400.0           # a check, failed or not, waits this long for the next
+TIMEOUT_S = 10.0
+MAX_BYTES = 256 * 1024      # of the answer, after any decompression
+UPGRADE_LINE = "docker compose pull && docker compose up -d"
+
+_VERSION = re.compile(r"v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})")
+
+
+class BadAnswer(Exception):
+    """An answer that isn't a usable release. The text is safe to show."""
+
+
+def parse_version(text: Any) -> tuple[int, int, int] | None:
+    """`0.40.0` or `v0.40.0` as numbers, so 0.40.0 sorts above 0.4.0. None for
+    anything else, including a pre-release such as `0.41.0-rc1`."""
+    m = _VERSION.fullmatch(text.strip()) if isinstance(text, str) else None
+    return tuple(int(g) for g in m.groups()) if m else None   # type: ignore[return-value]
+
+
+def release_tag(answer: Any) -> str:
+    """The version, such as `0.41.0`, of a release in GitHub's answer."""
+    if not isinstance(answer, dict):
+        raise BadAnswer("the answer wasn't a release")
+    if answer.get("draft") is True or answer.get("prerelease") is True:
+        raise BadAnswer("the answer was a draft or a pre-release")
+    tag = answer.get("tag_name")
+    parsed = parse_version(tag)
+    if parsed is None:
+        raise BadAnswer("the release's version wasn't in the form 1.2.3")
+    return ".".join(map(str, parsed))
+
+
+def fetch() -> Any:
+    """The one request. The answer's JSON; raises httpx.HTTPError, ValueError,
+    or BadAnswer. Redirects aren't followed: the URL answers directly."""
+    with httpx.Client(timeout=TIMEOUT_S, headers=HEADERS, follow_redirects=False) as client:
+        with client.stream("GET", URL) as response:
+            if response.status_code != 200:
+                raise BadAnswer(f"GitHub answered {response.status_code}")
+            body = b""
+            for chunk in response.iter_bytes():
+                body += chunk
+                if len(body) > MAX_BYTES:
+                    raise BadAnswer("the answer was too large")
+    return json.loads(body)
+
+
+def state(conn: sqlite3.Connection) -> dict:
+    """What the last checks stored: `checked` (when the latest ran), `latest`
+    (the newest release found, or None), `error` (why the last one failed, or
+    None). Empty when none ran or the row is unreadable."""
+    try:
+        raw = json.loads(db.get_state(conn, STATE_KEY) or "null")
+    except ValueError:
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    checked, latest, error = raw.get("checked"), raw.get("latest"), raw.get("error")
+    return {"checked": checked if isinstance(checked, (int, float)) else None,
+            "latest": latest if isinstance(latest, str) and parse_version(latest) else None,
+            "error": error if isinstance(error, str) else None}
+
+
+def due(stored: dict, now: float) -> bool:
+    checked = stored.get("checked")
+    return checked is None or not (0 <= now - checked < EVERY_S)
+
+
+def run(settings: Any, get: Callable[[], Any] | None = None) -> None:
+    """The poller's step: ask if the setting is on, the settings were read,
+    and a day has passed since the last check. Never raises."""
+    if not settings.declarations_readable:
+        return
+    if not settings.update_check:
+        _forget(settings)       # turned on again, the next poll checks
+        return
+    try:
+        with db.connect(settings.db_path) as conn:
+            stored = state(conn)
+        now = db.now()
+        if not due(stored, now):
+            return
+        latest, error = stored.get("latest"), None
+        if not _on_now(settings):       # turned off since this poll began
+            return
+        try:        # no connection is open while the request is
+            latest = release_tag((get or fetch)())
+        except BadAnswer as e:
+            error = str(e)
+        except httpx.TimeoutException:
+            error = "GitHub didn't answer in time"
+        except httpx.HTTPError:
+            error = "patchbay couldn't reach GitHub"
+        except ValueError:
+            error = "the answer wasn't JSON"
+        except Exception as e:      # whatever it is, it never fails the poll
+            error = f"the check failed ({type(e).__name__})"
+        if not _on_now(settings):       # ...or while the request was out
+            return
+        with db.connect(settings.db_path) as conn:
+            db.set_state(conn, STATE_KEY, json.dumps(
+                {"checked": now, "latest": latest, "error": error}))
+    except Exception:       # a database that is busy or unreadable: try next poll
+        return
+
+
+def _on_now(settings: Any) -> bool:
+    """The setting as it is now, not as the poll read it: someone may have
+    turned the check off since. Unreadable settings count as off."""
+    from .config import load_settings
+
+    try:
+        now = load_settings()
+    except Exception:
+        return False
+    return bool(now.declarations_readable and now.update_check)
+
+
+def _forget(settings: Any) -> None:
+    """With the check off, Ops shows no past check, and turning it on again
+    doesn't wait out the day since the last one."""
+    try:
+        with db.connect(settings.db_path) as conn:
+            conn.execute("DELETE FROM app_state WHERE key = ?", (STATE_KEY,))
+    except Exception:
+        return
+
+
+def view(conn: sqlite3.Connection, settings: Any, now: float | None = None) -> dict:
+    """What Ops shows: `running`, whether the check is `enabled`, and, from the
+    stored check, `latest`, `newer` (a release above the running version,
+    with the `command` that upgrades), `checked_ago` (minutes), and `error`."""
+    stored = state(conn) if settings.update_check else {}   # off: the version alone
+    ran, latest = parse_version(__version__), parse_version(stored.get("latest"))
+    checked = stored.get("checked")
+    now = db.now() if now is None else now
+    return {
+        "running": __version__, "enabled": settings.update_check,
+        "latest": stored.get("latest"),
+        "newer": bool(ran and latest and latest > ran),
+        "command": UPGRADE_LINE,
+        "checked_ago": None if checked is None else max(0, round((now - checked) / 60)),
+        "error": stored.get("error"),
+    }

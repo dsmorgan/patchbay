@@ -94,6 +94,27 @@ def _no_pin_dns(monkeypatch):
     monkeypatch.setattr(pin_ips, "_lookup", lambda name: frozenset())
 
 
+@pytest.fixture(autouse=True)
+def update_requests(monkeypatch):
+    """The poller's daily check for a newer release (#331) asks GitHub: no
+    test may. Every poll in the suite runs with the check on, so `fetch` is
+    replaced for all of them by a stub that records the attempt and fails like
+    a machine with no network (the check then stores a failure and goes on).
+    A test of the check hands it a fake answer, or its own transport, and a
+    test of the setting reads this list."""
+    import httpx
+    from patchbay import update_check
+
+    asked: list[str] = []
+
+    def no_network():
+        asked.append(update_check.URL)
+        raise httpx.ConnectError("no network in tests")
+
+    monkeypatch.setattr(update_check, "fetch", no_network)
+    return asked
+
+
 @pytest.fixture()
 def clean_env(tmp_path, monkeypatch):
     """A hermetic environment: no site .env, throwaway DB, and every

@@ -15,7 +15,8 @@ import time
 from contextlib import contextmanager
 from typing import Iterator
 
-from . import __version__, db, device_view, dns_fallback, pins, poll, settings_store
+from . import (__version__, db, device_view, dns_fallback, pins, poll, settings_store,
+               update_check)
 from .collectors import all_collectors, available
 from . import sources
 from .config import (POLL_INTERVAL_DEFAULT, environment, load_settings,
@@ -146,6 +147,9 @@ def cmd_poll(args: argparse.Namespace) -> int:
     # notifications leave after the poll transaction commits, so a slow or
     # unreachable receiver never holds the database
     poll.deliver(settings, cycle.notes, report)
+    # the daily check for a newer release (#331): here, in the poller's own
+    # process, and never in the web app. No connection is open while it asks.
+    update_check.run(settings)
     # the daily snapshot runs after the poll transaction commits: it opens its
     # own connection and would otherwise contend with this one
     if due:

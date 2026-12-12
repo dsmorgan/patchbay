@@ -246,6 +246,10 @@ ALLOWED_WRITE_CALLS = Counter({
     # off, a Sync on Ops, and pin-ips --apply (#304, #307, #309; the tests
     # below)
     ("pin_ips.py", "client.patch"): 1,
+    # the update check (#331): one GET of GitHub's latest-release address,
+    # which sends nothing about the install, once a day from the poller (the
+    # tests at the end)
+    ("update_check.py", "client.stream"): 1,
 })
 
 
@@ -352,7 +356,8 @@ def test_every_request_to_a_source_has_limits():
     assert found == {"limits.py",
                      "source_check.py",     # its own limits, in its own process
                      "transports.py",       # alert webhooks, with their own limits
-                     "auth.py"}             # the identity provider
+                     "auth.py",             # the identity provider
+                     "update_check.py"}     # GitHub's latest release: 10 s, 256 KiB
 
 
 def test_the_vsphere_connection_test_only_signs_in_and_out():
@@ -483,3 +488,26 @@ def test_pin_ips_patches_one_field():
                 and ast.unparse(n.func) == "client.patch")
     body = next(k.value for k in call.keywords if k.arg == "json")
     assert ast.unparse(body) == "{'field': FIELD, 'data': row.target}"
+
+
+# --- the update check: the one request that leaves for no source (#331) -------
+
+def test_the_update_check_is_one_get_and_only_the_poller_runs_it():
+    """It reads GitHub's latest-release address, so it is no write to a network
+    device. Only `patchbay poll` (the poller's cycle, never the web app) calls
+    it, and `fetch` makes the one request, with a GET."""
+    from patchbay import update_check
+
+    assert update_check.URL == ("https://api.github.com/repos/dsmorgan/patchbay"
+                                "/releases/latest")
+    tree = ast.parse((SRC / "update_check.py").read_text(encoding="utf-8"))
+    fetch = _function(tree, "fetch")
+    stream = next(n for n in ast.walk(fetch) if isinstance(n, ast.Call)
+                  and ast.unparse(n.func) == "client.stream")
+    assert [ast.unparse(a) for a in stream.args] == ["'GET'", "URL"]
+    assert not stream.keywords
+    callers = {(rel, f.name) for rel, t in _sources() if rel != "update_check.py"
+               for f in _functions(t)
+               if any(isinstance(n, ast.Call) and ast.unparse(n.func).startswith(
+                   ("update_check.run", "update_check.fetch")) for n in ast.walk(f))}
+    assert callers == {("cli.py", "cmd_poll")}
