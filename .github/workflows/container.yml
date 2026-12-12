@@ -92,8 +92,10 @@ jobs:
       matrix:
         include:
           - image: monitor
+            title: patchbay-monitor (LibreNMS)
             licenses: GPL-3.0-or-later AND MIT
           - image: config-backup
+            title: patchbay-config-backup (Oxidized)
             licenses: Apache-2.0 AND MIT
 
     steps:
@@ -122,6 +124,8 @@ jobs:
             type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
             type=sha,prefix=,format=short
           labels: |
+            org.opencontainers.image.title=${{ matrix.title }}
+            org.opencontainers.image.description=The ${{ matrix.title }} engine image for patchbay: the upstream image at a pinned version plus one startup script
             org.opencontainers.image.licenses=${{ matrix.licenses }}
 
       - name: Set up QEMU
