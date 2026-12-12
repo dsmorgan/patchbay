@@ -1048,12 +1048,14 @@ changes, and the upstream license files stay in it. Both are published for
 2026-12-12), so there is no gap. The names and tags are stable from 1.0.
 
 The config backup image waits for a usable device list before it starts
-Oxidized: `router.db` must exist, be readable, and have at least one line that
-isn't blank or a comment. Until then the container stays up and logs one line
-about every minute that names the file and what is wrong with it, instead of
-exiting and restarting. If your Oxidized config reads its devices from another
-source, set `PATCHBAY_DEVICE_LIST=` (empty) on the container, and the image
-starts Oxidized without waiting.
+Oxidized: `router.db` in Oxidized's config directory must exist, be readable,
+and have at least one line that isn't blank or a comment. Until then the
+container stays up, checks every 10 seconds, and about every minute logs one
+line that names the file and what is wrong with it, instead of exiting and
+restarting. The wait applies when Oxidized reads its devices from that file:
+the `config` beside it is missing (a new install), or has a `default: csv`
+line under `source:`, as in step 2 of the setup. If your `config` selects
+another source, such as `http` or `sql`, the image starts Oxidized at once.
 
 The stack file doesn't use these images yet; it moves to them in a later
 release (#337).
