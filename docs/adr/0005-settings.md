@@ -134,14 +134,15 @@ install. The
   patchbay is in setup mode until someone sets one.
 - **The password hash can live in the database.** You set the first one in
   the browser, with a setup code that patchbay prints in the container log.
-- **The env file still wins.** If it sets `PATCHBAY_AUTH`, the database's
-  sign-in settings don't apply and the UI can't change them. The password and
-  the MCP token follow the same rule: a value in the env file beats one in
-  the database.
+- **The env file still wins.** If it sets `PATCHBAY_AUTH`, the UI can't
+  change the sign-in mode or the password. A password hash or MCP token in
+  the env file likewise beats one in the database.
 - **The UI can change the password for a signed-in session. It can never
   turn sign-in off.** Turning it off stays an edit to the env file.
 - **The MCP token moves the same way.** You create it on **Settings**,
-  patchbay shows it once, and the database stores only a hash.
+  patchbay shows it once, and the database stores only a hash. The gate in
+  [ADR-0004](0004-mcp-server.md) then accepts the env token or the stored
+  one, and the env token wins.
 - **An install that already has a database keeps its sign-in mode,**
   including `none`. The new default applies only where no database exists.
 
@@ -153,15 +154,17 @@ hold, and each has an answer:
   no new access. A locked-out owner doesn't need the env file.
 - **An open UI rewriting its own gate.** Setup mode serves only the setup
   page, and that page needs the setup code, which only someone who can read
-  the container log has. After setup, the UI changes the password only for a
+  the container log has. The code stays in the log until someone uses it.
+  After setup, the UI changes the password only for a
   signed-in session, and it has no way to weaken the gate.
 
 The env file keeps OIDC, sessions, allowed hosts, TLS and certificate
 verification, the paths, whether MCP may return config text, and the override
-in rule 4. These can still lock you out or open the gate, and nothing about
-a first password needs them in the UI.
+in rule 4. Nothing about a first password needs them in the UI, and a mistake in
+the sign-in ones could lock you out or open the gate.
 
-The "Sign-in settings in the UI" entry under Rejected no longer applies to
+In the Decision list, "sign-in" and "the MCP token" now mean the mode and
+the override, not the two secrets. The "Sign-in settings in the UI" entry under Rejected no longer applies to
 the password and the MCP token. It still applies to the sign-in mode, OIDC,
 and everything else in the list above.
 
