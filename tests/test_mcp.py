@@ -1389,7 +1389,7 @@ def test_drift_matches_the_drift_page(mcp_client):
     out = _call(mcp_client, "drift")
     assert out["have_ipam"] and not out["truncated"]
     assert out["counts"] == {k: len(out[k]) for k in (
-        "conflicts", "undocumented", "external", "unseen", "unpinned")}
+        "conflicts", "same_host", "undocumented", "external", "unseen", "unpinned")}
     assert out["conflicts"] and out["undocumented"] and out["unseen"]
     page = html.unescape(mcp_client.get("/drift").text)
     assert f'<div class="n">{out["in_sync"]}</div><div class="l">in sync' in page
@@ -1531,6 +1531,38 @@ def test_drift_judges_a_held_address_by_its_device_not_an_old_row(
     out = _call(mcp_client, "drift")
     assert [c["live"] for c in out["conflicts"] if c["ip"] == "192.0.2.10"] == [
         "old-box"]
+
+
+def test_drift_lists_another_port_of_the_same_host(mcp_client, demo_db):
+    """#313: a bond's other NIC holding the address, on a port cabled to the
+    host IPAM names, is in same_host on the tool and the page, not a
+    conflict, and the alert doesn't count it."""
+    ip, bond, slave, now = "192.0.2.25", "02:00:00:00:00:2c", "02:00:00:00:00:2d", db.now()
+    _seed(demo_db,
+          ("INSERT INTO ipam_addresses (ip, hostname, mac, state) "
+           "VALUES (?, 'nas2', ?, 'used')", (ip, bond)),
+          ("INSERT INTO fdb (device, interface, mac) VALUES ('edge1', 'e1/0/14', ?)",
+           (bond,)),
+          ("INSERT INTO fdb (device, interface, mac) VALUES ('edge1', 'e1/0/15', ?)",
+           (slave,)),
+          ("INSERT INTO links (a_device, a_interface, b_device, b_interface, source, "
+           "last_seen) VALUES ('edge1', 'e1/0/15', 'nas2', 'lan2', 'declared', ?)", (now,)),
+          ("INSERT INTO address_sightings (mac, ip, kind, source, last_seen) "
+           "VALUES (?, ?, 'arp', 'opnsense', ?)", (slave, ip, now)))
+    out = _call(mcp_client, "drift")
+    assert not [c for c in out["conflicts"] if c["ip"] == ip]
+    assert out["same_host"] == [{"ip": ip, "hostname": "nas2", "ipam": bond,
+                                 "live": slave, "seen_at": "edge1 e1/0/15"}]
+    assert out["counts"]["same_host"] == 1
+    page = html.unescape(mcp_client.get("/drift").text)
+    assert "Same host, another port: 1 address held" in " ".join(page.split())
+    assert f">{ip}</td>" in page and ">edge1 e1/0/15</td>" in page
+    conflicts = out["counts"]["conflicts"]
+    # without the cable it's a conflict again
+    _seed(demo_db, ("DELETE FROM links WHERE b_device = 'nas2'", ()))
+    out = _call(mcp_client, "drift")
+    assert out["same_host"] == [] and out["counts"]["conflicts"] == conflicts + 1
+    assert "Same host, another port" not in mcp_client.get("/drift").text
 
 
 def test_drift_caps_each_list(mcp_client, demo_db):

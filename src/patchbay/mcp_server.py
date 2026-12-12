@@ -1075,6 +1075,16 @@ class Conflict(BaseModel):
     live: str | None = Field(description="What the network reports")
 
 
+class SameHost(BaseModel):
+    ip: str
+    hostname: str | None = Field(description="IPAM's hostname for the address")
+    ipam: str = Field(description="The MAC IPAM records")
+    live: str = Field(description="The MAC that holds the address: another "
+                      "port of the same host, such as a bond's other NIC")
+    seen_at: str = Field(description="The switch ports that learn the live MAC, "
+                         "each cabled to the host")
+
+
 class Undocumented(BaseModel):
     ip: str
     hostname: str | None
@@ -1120,6 +1130,7 @@ class PinRefusal(BaseModel):
 
 class DriftCounts(BaseModel):
     conflicts: int
+    same_host: int
     undocumented: int
     external: int
     unseen: int
@@ -1131,11 +1142,20 @@ class Drift(BaseModel):
                             "addresses; every list is then empty")
     in_sync: int = Field(description="Live addresses whose IPAM record "
                          "agrees, plus documented addresses an up device "
-                         "holds, whose hostname and MAC aren't compared")
+                         "holds, whose hostname and MAC aren't compared, "
+                         "and the same_host addresses whose hostname agrees")
     counts: DriftCounts = Field(description="Each list's full length")
     conflicts: list[Conflict] = Field(
         description="IPAM and the network disagree about an address's "
                     "hostname or MAC (a hostname truncated by DHCP still agrees)")
+    same_host: list[SameHost] = Field(
+        description="Addresses held by another MAC of the host IPAM names, not "
+                    "a MAC conflict: the switches learn that MAC only on ports "
+                    "cabled to the host (a declared cable, LLDP, the wireless "
+                    "controller, or another collector's interface MAC; a MAC "
+                    "placed alone on a port counts when its own DHCP hostname "
+                    "names the host), and still learn IPAM's MAC. A bond in "
+                    "balance-alb mode answers ARP this way")
     undocumented: list[Undocumented] = Field(
         description="Live inside a documented subnet, missing from IPAM")
     external: list[Undocumented] = Field(
@@ -1167,7 +1187,9 @@ def drift() -> Drift:
     """Where IPAM and the network disagree, as the /drift page shows it:
     addresses live on the network but missing from IPAM, fixed addresses
     IPAM documents that nothing observes, and addresses whose hostname or
-    MAC differs between the two. IPAM is identity, never liveness: an
+    MAC differs between the two. An address held by another port of the
+    host IPAM names, such as a bond's other NIC, is in same_host instead
+    of a MAC conflict. IPAM is identity, never liveness: an
     unseen address may be powered off, not gone. While patchbay pins
     LibreNMS devices to their DNS addresses, also the LibreNMS pins to fix,
     and why. Call `find` with an address for
@@ -1186,9 +1208,13 @@ def drift() -> Drift:
     return Drift(
         have_ipam=report["have_ipam"], in_sync=report["in_sync"],
         counts=DriftCounts(**{k: len(report[k]) for k in (
-            "conflicts", "undocumented", "external", "unseen", "unpinned")}),
+            "conflicts", "same_host", "undocumented", "external", "unseen",
+            "unpinned")}),
         conflicts=[Conflict(ip=c["ip"], field=c["kind"], ipam=c["ipam"], live=c["live"])
                    for c in _cap(report["conflicts"], find_mod.FIND_LIMIT, flags)],
+        same_host=[SameHost(ip=s["ip"], hostname=s["hostname"], ipam=s["ipam"],
+                            live=s["live"], seen_at=s["seen_at"])
+                   for s in _cap(report["same_host"], find_mod.FIND_LIMIT, flags)],
         undocumented=[seen(e) for e in _cap(report["undocumented"],
                                             find_mod.FIND_LIMIT, flags)],
         external=[seen(e) for e in _cap(report["external"], find_mod.FIND_LIMIT, flags)],
