@@ -19,7 +19,9 @@ set -eu
 
 list=${PATCHBAY_DEVICE_LIST-/home/oxidized/.config/oxidized/router.db}
 wait_s=${PATCHBAY_WAIT_SECONDS:-10}
-log_every=6   # one "waiting" line per this many checks, not one per check
+case $wait_s in ''|*[!0-9]*|0) wait_s=10 ;; esac   # a bad value falls back, never spins
+log_every=$((60 / wait_s))   # one "waiting" line about every minute, not one per check
+[ "$log_every" -ge 1 ] || log_every=1
 
 usable() {
     [ -f "$list" ] && [ -r "$list" ] || return 1
@@ -29,6 +31,7 @@ usable() {
 
 why() {
     if [ ! -e "$list" ]; then echo "does not exist"
+    elif [ -d "$list" ]; then echo "is a directory, not a file"
     elif [ ! -r "$list" ]; then echo "is not readable by uid $(id -u)"
     else echo "has no device lines"
     fi
@@ -36,7 +39,8 @@ why() {
 
 if [ -n "$list" ]; then
     # leave at once on a stop signal; `wait` lets the trap run mid-sleep
-    trap 'echo "patchbay-config-backup: stopped while waiting for devices"; exit 0' TERM INT
+    trap 'kill "$sleeper" 2>/dev/null; echo "patchbay-config-backup: stopped while waiting for devices"; exit 0' TERM INT
+    sleeper=0
     n=0
     until usable; do
         if [ $((n % log_every)) -eq 0 ]; then
@@ -44,7 +48,8 @@ if [ -n "$list" ]; then
         fi
         n=$((n + 1))
         sleep "$wait_s" &
-        wait $! || true
+        sleeper=$!
+        wait "$sleeper" || true
     done
     trap - TERM INT
     echo "patchbay-config-backup: device list found, starting Oxidized"

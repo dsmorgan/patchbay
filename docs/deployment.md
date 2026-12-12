@@ -1050,7 +1050,7 @@ changes, and the upstream license files stay in it. Both are published for
 The config backup image waits for a usable device list before it starts
 Oxidized: `router.db` must exist, be readable, and have at least one line that
 isn't blank or a comment. Until then the container stays up and logs one line
-every minute that names the file and what is wrong with it, instead of
+about every minute that names the file and what is wrong with it, instead of
 exiting and restarting. If your Oxidized config reads its devices from another
 source, set `PATCHBAY_DEVICE_LIST=` (empty) on the container, and the image
 starts Oxidized without waiting.

@@ -78,6 +78,25 @@ def test_names_an_unreadable_list(engine, tmp_path):
     assert "is not readable" in out
 
 
+def test_names_a_directory_at_the_list_path(engine, tmp_path):
+    env, args = engine
+    (tmp_path / "router.db").mkdir()
+    p = start(env, tmp_path / "router.db")
+    time.sleep(1.5)
+    p.send_signal(signal.SIGTERM)
+    out, _ = p.communicate(timeout=5)
+    assert "is a directory" in out
+
+
+def test_a_bad_wait_setting_falls_back_instead_of_spinning(engine, tmp_path):
+    env, args = engine
+    p = start({**env, "PATCHBAY_WAIT_SECONDS": "abc"}, tmp_path / "router.db")
+    time.sleep(2)
+    p.send_signal(signal.SIGTERM)
+    out, _ = p.communicate(timeout=5)
+    assert out.count("waiting for a device list") == 1
+
+
 def test_a_stop_signal_ends_the_wait_quickly(engine, tmp_path):
     env, args = engine
     p = start(env, tmp_path / "router.db")
