@@ -325,9 +325,13 @@ def _killed_partway(path, where):
     """In a child process: start the upgrade, and die by SIGKILL partway."""
     import signal
 
-    def die():
+    def die(*a):
         os.kill(os.getpid(), signal.SIGKILL)
-    if where == "mid-migration":
+    if where == "before-marker":
+        premigrate._write_marker = die
+    elif where == "recovering":     # the backup is back, the marker not yet gone
+        premigrate._clear_marker = die
+    elif where == "mid-migration":
         def partway(conn):      # some DDL committed, the record not yet
             conn.execute("ALTER TABLE devices ADD COLUMN half_done TEXT")
             conn.commit()
@@ -386,7 +390,7 @@ def test_a_kill_after_the_migration_committed_still_ends_migrated(home, capsys):
     assert fingerprint(taken) == before and release.assess(path).kind == "same"
 
 
-def test_going_back_to_the_earlier_release_after_a_kill_gets_the_old_database(
+def test_a_release_with_the_marker_going_back_after_a_kill_gets_the_old_database(
         home, monkeypatch):
     tmp, path = home
     make(path, "0.1.0")
@@ -481,7 +485,7 @@ def test_a_record_cannot_put_a_path_into_the_backup_name(home, recorded, label):
     assert os.path.basename(b).startswith(f"pre-upgrade-{label}-to-")
 
 
-def test_a_backup_dated_by_a_wrong_clock_is_not_pruned_at_once(home, monkeypatch):
+def test_a_backup_taken_with_a_clock_behind_still_sorts_newest(home, monkeypatch):
     tmp, path = home
     make(path, "0.1.0")
     d = tmp / "backups"
@@ -491,7 +495,8 @@ def test_a_backup_dated_by_a_wrong_clock_is_not_pruned_at_once(home, monkeypatch
     monkeypatch.setattr(premigrate.time, "time", lambda: 86400.0)   # 1970
     assert premigrate.prepare(path, "web") is None
     kept = [os.path.basename(b) for b in backups(tmp)]
-    assert len(kept) == 3 and any("19700102T" in k for k in kept)
+    assert len(kept) == 3 and kept[0] == "pre-upgrade-0.1.0-to-%s-20260103T000001Z.db" % (
+        release.__version__)
 
 
 def test_a_file_system_without_locks_fails_at_once(home, capsys, monkeypatch):
@@ -529,3 +534,116 @@ def test_a_retried_migration_after_a_kill_adds_the_upgrade_notes_once(home, monk
         conn.close()
     assert items == [("upgrade-note:n1",)]
     assert last["from"] == "0.1.0" and last["to"] == release.__version__
+
+
+def test_a_kill_before_the_marker_leaves_the_database_as_it_was(home):
+    tmp, path = home
+    make(path, "0.1.0")
+    before = fingerprint(path)
+    kill_partway(path, "before-marker")
+    assert fingerprint(path) == before
+    assert not os.path.exists(premigrate.marker_path(path))
+    assert premigrate.prepare(path, "web") is None
+    assert fingerprint(premigrate.newest(str(tmp / "backups"))) == before
+    assert release.assess(path).kind == "same"
+
+
+def test_a_kill_while_recovering_recovers_at_the_next_start(home):
+    tmp, path = home
+    make(path, "0.1.0")
+    before = fingerprint(path)
+    kill_partway(path)
+    kill_partway(path, "recovering")
+    assert os.path.exists(premigrate.marker_path(path))
+    assert premigrate.prepare(path, "web") is None
+    assert len(backups(tmp)) == 1 and fingerprint(backups(tmp)[0]) == before
+    assert release.assess(path).kind == "same"
+
+
+def test_a_database_polled_by_an_older_release_after_a_kill_is_not_restored(home, capsys):
+    import json
+    tmp, path = home
+    make(path, "0.1.0")
+    kill_partway(path)
+    began = json.load(open(premigrate.marker_path(path)))["at"]
+    with db.connect(path) as conn:      # weeks on a release that ignores the marker
+        db.set_state(conn, "last_poll", json.dumps({"ts": began + 86400 * 14,
+                                                    "lines": [], "complete": True}))
+        conn.execute("UPDATE app_state SET value = 'weeks later' WHERE key = 'marker'")
+    used = fingerprint(path)
+    assert premigrate.prepare(path, "web") == 1
+    err = capsys.readouterr().err
+    assert "has polled with it since" in err and "restore" in err and "remove" in err
+    assert fingerprint(path) == used and os.path.exists(premigrate.marker_path(path))
+
+
+def test_a_failed_migration_restores_under_an_open_connection(home, monkeypatch):
+    tmp, path = home
+    make(path, "0.1.0")
+    before = fingerprint(path)
+    inode = os.stat(path).st_ino
+    other = sqlite3.connect(path)       # an older release's service, still running
+    try:
+        assert other.execute("SELECT value FROM app_state WHERE key = 'marker'").fetchone()
+        monkeypatch.setattr(db, "_drop_replaced_indexes",
+                            lambda conn: (_ for _ in ()).throw(sqlite3.OperationalError("boom")))
+        assert premigrate.prepare(path, "web") == 1
+        assert os.stat(path).st_ino == inode            # the same file, not a swapped one
+        assert other.execute("SELECT value FROM app_state WHERE key = 'marker'"
+                             ).fetchone() == ("kept",)
+        other.execute("UPDATE app_state SET value = 'kept' WHERE key = 'marker'")
+        other.commit()                                  # its writes land in the restored file
+    finally:
+        other.close()
+    assert fingerprint(path) == before
+
+
+def test_a_database_sqlite_cannot_open_is_replaced_as_a_file(home):
+    tmp, path = home
+    make(path, "0.1.0")
+    b = str(tmp / "b.db")
+    db.backup(path, b)
+    open(path, "wb").write(b"not a database" * 100)
+    open(path + "-journal", "wb").write(b"stale")
+    premigrate.restore(b, path)
+    assert fingerprint(path) == fingerprint(b)
+    assert os.stat(path).st_mode & 0o777 == 0o600 and not os.path.exists(path + "-journal")
+
+
+def test_a_failure_loop_while_something_writes_keeps_few_backups(home, monkeypatch):
+    tmp, path = home
+    make(path, "0.1.0")
+    d = tmp / "backups"
+    d.mkdir()
+    other = [d / f"pre-upgrade-0.0.{n}-to-0.1.0-2026010{n + 1}T000000Z.db" for n in range(3)]
+    for f in other:
+        f.write_bytes(b"x")
+    monkeypatch.setattr(db, "_drop_replaced_indexes",
+                        lambda conn: (_ for _ in ()).throw(sqlite3.OperationalError("boom")))
+    for n in range(6):
+        with db.connect(path) as conn:
+            conn.execute("UPDATE app_state SET value = ? WHERE key = 'marker'", (f"w{n}",))
+        assert premigrate.prepare(path, "web") == 1
+    mine = [b for b in backups(tmp) if os.path.basename(b).startswith("pre-upgrade-0.1.0-to-")]
+    assert len(mine) == premigrate.KEEP and all(f.exists() for f in other)
+    assert "w5" in fingerprint(mine[0])
+
+
+def test_newest_prefers_the_backup_of_the_recorded_release():
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        for name in ("pre-upgrade-0.1.0-to-0.2.0-20261201T000000Z.db",
+                     "pre-upgrade-0.2.0-to-0.3.0-19700102T000000Z.db"):    # a wrong clock
+            open(os.path.join(d, name), "wb").close()
+        assert premigrate.newest(d).endswith("20261201T000000Z.db")
+        assert premigrate.newest(d, "0.3.0").endswith("19700102T000000Z.db")
+        assert premigrate.newest(d, "0.9.0").endswith("20261201T000000Z.db")
+
+
+def test_a_dry_run_settings_import_neither_backs_up_nor_migrates(home, tmp_path):
+    tmp, path = home
+    make(path, "0.1.0")
+    f = tmp / "settings.toml"
+    f.write_text("")
+    cli.cmd_settings_import(argparse.Namespace(path=str(f), dry_run=True))
+    assert backups(tmp) == [] and release.assess(path).kind == "upgrade"

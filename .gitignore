@@ -41,3 +41,10 @@ docker-compose.yaml
 
 # screenshot harness output (evidence lives in worktrees / PR descriptions)
 artifacts/
+
+# patchbay's own files beside a development database (#325)
+.migrate.lock
+*.db.migrating
+*.db.migrating.tmp
+*.db.restoring
+*.db.restored
