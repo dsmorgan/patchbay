@@ -73,6 +73,8 @@ def test_every_setting_has_its_words_and_inputs(client):
     main = body.split('<div class="settings">')[1].split("<style>")[0]
     # ... except to open the sources to everyone, which only the env file can do
     main = main.replace("PATCHBAY_OPEN_SOURCE_EDITING=on", "")
+    # ... and to set the MCP token with sign-in off, or to see the env file win
+    main = main.replace("PATCHBAY_MCP_TOKEN", "")
     assert "PATCHBAY_" not in main and "device:interface" not in main
 
 
