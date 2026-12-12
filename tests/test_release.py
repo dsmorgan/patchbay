@@ -197,3 +197,13 @@ def test_other_commands_that_migrate_refuse_too(later, capsys):
     assert cli.cmd_show(argparse.Namespace()) == 1
     assert "99.0.0" in capsys.readouterr().err
     assert fingerprint(later) == before
+
+
+def test_an_unparseable_record_is_unrecorded_and_the_next_init_replaces_it(tmp_path):
+    path = str(tmp_path / "odd.db")
+    make(path, "not-a-release")
+    start = assess(path)
+    assert (start.kind, start.recorded, start.supported) == ("unrecorded", "not-a-release", True)
+    with db.connect(path) as conn:
+        db.init(conn)
+        assert release.recorded_release(conn) == ".".join(map(str, parse(release.__version__)))
