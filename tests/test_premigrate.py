@@ -317,3 +317,193 @@ def test_two_processes_starting_on_a_fresh_volume_see_no_upgrade(home):
     for p in procs:
         p.join(30)
     assert backups(tmp) == [] and release.assess(path).kind == "same"
+
+
+# A migration cut off by SIGKILL, `docker stop`, or a power loss (#325)
+
+def _killed_partway(path, where):
+    """In a child process: start the upgrade, and die by SIGKILL partway."""
+    import signal
+
+    def die():
+        os.kill(os.getpid(), signal.SIGKILL)
+    if where == "mid-migration":
+        def partway(conn):      # some DDL committed, the record not yet
+            conn.execute("ALTER TABLE devices ADD COLUMN half_done TEXT")
+            conn.commit()
+            die()
+        db._drop_replaced_indexes = partway
+    else:                       # the migration committed, the marker not yet removed
+        real = release.record
+
+        def recorded(conn, *a):
+            real(conn, *a)
+            die()
+        release.record = recorded
+    premigrate.prepare(path, "web")
+    os._exit(0)                 # not reached
+
+
+def kill_partway(path, where="mid-migration"):
+    ctx = multiprocessing.get_context("fork")
+    p = ctx.Process(target=_killed_partway, args=(path, where))
+    p.start()
+    p.join(60)
+    assert p.exitcode == -9
+
+
+def test_a_migration_killed_partway_is_restored_at_the_next_start(home, capsys):
+    tmp, path = home
+    make(path, "0.1.0")
+    before = fingerprint(path)
+    kill_partway(path)
+    marker = premigrate.marker_path(path)
+    assert os.path.exists(marker)
+    assert "half_done" in fingerprint(path)               # left half migrated
+    (taken,) = backups(tmp)
+    capsys.readouterr()
+    assert premigrate.prepare(path, "web") is None
+    err = capsys.readouterr().err
+    assert "cut off while it migrated" in err and "reusing the backup" in err
+    assert not os.path.exists(marker)
+    assert backups(tmp) == [taken]                        # no copy of the half-done state
+    assert fingerprint(taken) == before                   # still the state before the upgrade
+    assert premigrate.newest(str(tmp / "backups")) == taken
+    assert "half_done" not in fingerprint(path)
+    assert release.assess(path).kind == "same"
+
+
+def test_a_kill_after_the_migration_committed_still_ends_migrated(home, capsys):
+    tmp, path = home
+    make(path, "0.1.0")
+    before = fingerprint(path)
+    kill_partway(path, "after-commit")
+    assert release.assess(path).kind == "same"            # it looks done, with the marker left
+    assert premigrate.prepare(path, "show", create=False) is None
+    assert "cut off" in capsys.readouterr().err
+    assert not os.path.exists(premigrate.marker_path(path))
+    (taken,) = backups(tmp)
+    assert fingerprint(taken) == before and release.assess(path).kind == "same"
+
+
+def test_going_back_to_the_earlier_release_after_a_kill_gets_the_old_database(
+        home, monkeypatch):
+    tmp, path = home
+    make(path, "0.1.0")
+    before = fingerprint(path)
+    kill_partway(path)
+    monkeypatch.setattr(release, "__version__", "0.1.0")
+    assert release.assess(path).kind == "same"            # half migrated, but "same"
+    assert premigrate.prepare(path, "poller") is None
+    assert fingerprint(path) == before
+    assert not os.path.exists(premigrate.marker_path(path))
+
+
+def test_a_marker_whose_backup_is_gone_stops_and_changes_nothing(home, capsys):
+    tmp, path = home
+    make(path, "0.1.0")
+    kill_partway(path)
+    half = fingerprint(path)
+    for b in backups(tmp):
+        os.remove(b)
+    assert premigrate.prepare(path, "web") == 1
+    err = capsys.readouterr().err
+    assert "is missing" in err and "remove" in err and premigrate.MARKER_SUFFIX in err
+    assert fingerprint(path) == half and os.path.exists(premigrate.marker_path(path))
+
+
+@pytest.mark.parametrize("content", ["not json", '{"backup": "../../patchbay.key"}'])
+def test_a_marker_that_names_no_backup_stops(home, capsys, content):
+    tmp, path = home
+    make(path, "0.1.0")
+    open(premigrate.marker_path(path), "w").write(content)
+    before = fingerprint(path)
+    assert premigrate.prepare(path, "web") == 1
+    assert "cut off" in capsys.readouterr().err
+    assert fingerprint(path) == before and backups(tmp) == []
+
+
+def test_a_marker_for_a_removed_database_is_dropped(home):
+    tmp, path = home
+    make(path, "0.1.0")
+    kill_partway(path)
+    os.remove(path)
+    assert premigrate.prepare(path, "web") is None
+    assert not os.path.exists(premigrate.marker_path(path))
+    assert release.assess(path).kind == "same"            # a new database
+
+
+def test_restore_removes_the_marker(home):
+    tmp, path = home
+    make(path, "0.1.0")
+    b = str(tmp / "mine.db")
+    db.backup(path, b)
+    open(premigrate.marker_path(path), "w").write("{}")
+    premigrate.restore(b, path)
+    assert not os.path.exists(premigrate.marker_path(path))
+
+
+def test_a_marker_that_cannot_be_removed_stops_the_start(home, capsys, monkeypatch):
+    tmp, path = home
+    make(path, "0.1.0")
+    real = premigrate._clear_marker
+
+    def stuck(p):
+        raise PermissionError("read-only file system")
+    monkeypatch.setattr(premigrate, "_clear_marker", stuck)
+    assert premigrate.prepare(path, "web") == 1
+    assert "can't be removed" in capsys.readouterr().err
+    monkeypatch.setattr(premigrate, "_clear_marker", real)
+    assert premigrate.prepare(path, "web") is None        # restored, then migrated again
+    assert len(backups(tmp)) == 1 and release.assess(path).kind == "same"
+
+
+def test_a_backup_cut_off_midway_is_cleaned_up(home):
+    tmp, path = home
+    make(path, "0.1.0")
+    d = tmp / "backups"
+    d.mkdir()
+    left = d / "pre-upgrade-0.1.0-to-0.2.0-20260101T000000Z.db.partial"
+    left.write_bytes(b"x")
+    mine = d / "nightly.db.partial"
+    mine.write_bytes(b"x")
+    assert premigrate.prepare(path, "web") is None
+    assert not left.exists() and mine.exists()
+
+
+@pytest.mark.parametrize("recorded, label", [("0.1.0/../../x", "0.1.0"),
+                                             ("../../x", "unrecorded")])
+def test_a_record_cannot_put_a_path_into_the_backup_name(home, recorded, label):
+    tmp, path = home
+    make(path, recorded)
+    assert premigrate.prepare(path, "web") is None
+    (b,) = backups(tmp)
+    assert os.path.basename(b).startswith(f"pre-upgrade-{label}-to-")
+
+
+def test_a_backup_dated_by_a_wrong_clock_is_not_pruned_at_once(home, monkeypatch):
+    tmp, path = home
+    make(path, "0.1.0")
+    d = tmp / "backups"
+    d.mkdir()
+    for n in range(3):
+        (d / f"pre-upgrade-0.0.{n}-to-0.1.0-2026010{n + 1}T000000Z.db").write_bytes(b"x")
+    monkeypatch.setattr(premigrate.time, "time", lambda: 86400.0)   # 1970
+    assert premigrate.prepare(path, "web") is None
+    kept = [os.path.basename(b) for b in backups(tmp)]
+    assert len(kept) == 3 and any("19700102T" in k for k in kept)
+
+
+def test_a_file_system_without_locks_fails_at_once(home, capsys, monkeypatch):
+    import errno
+    import fcntl
+    tmp, path = home
+    make(path, "0.1.0")
+
+    def nolock(fd, op):
+        raise OSError(errno.ENOLCK, "No locks available")
+    monkeypatch.setattr(fcntl, "flock", nolock)
+    began = time.monotonic()
+    assert premigrate.prepare(path, "web") == 1
+    assert time.monotonic() - began < 5
+    assert "can't lock" in capsys.readouterr().err and backups(tmp) == []
