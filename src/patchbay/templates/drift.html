@@ -36,7 +36,9 @@
   <p class="muted" style="font-size: 0.8rem; max-width: 70ch">A bond in
     balance-alb mode (Adaptive Load Balancing) answers ARP with any of its
     NICs' MACs. The switches learn the MAC that holds the address only on
-    ports cabled to the host, and still learn the MAC that IPAM records.</p>
+    ports cabled to the host, by a cable you declared or one to a device a
+    collector polls that lists the MAC as its own, and those ports carry no
+    other host's MAC.</p>
   <div class="scroll"><table>
     <tr><th>ip</th><th>hostname</th><th>IPAM says</th><th>network says</th><th>seen at</th></tr>
     {% for s in same_host %}
