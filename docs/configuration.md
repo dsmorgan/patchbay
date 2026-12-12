@@ -71,6 +71,7 @@ variable. [Data sources](#data-sources) has the variables of each source:
 | Time between polls | `poll_interval` | a number of seconds | `PATCHBAY_POLL_INTERVAL` |
 | Collect discard rates from LibreNMS | `librenms_discards` | `true` or `false` | `PATCHBAY_LIBRENMS_DISCARDS` |
 | Pin LibreNMS devices to their DNS addresses | `librenms_pin_ips` | `"once"` (the default), `"follow"`, or `"off"` | None. See [Keep monitoring through a DNS outage](deployment.md#keep-monitoring-through-a-dns-outage) |
+| Check for new releases | `update_check` | `true` (the default) or `false` | None. See [Update check](#update-check) |
 | Daily snapshot at | `snapshot_at` | `"03:30"` | `PATCHBAY_SNAPSHOT_AT` |
 | Snapshots to keep | `snapshot_keep` | `"30,12m,3y,first"` | `PATCHBAY_SNAPSHOT_KEEP` |
 | Take a snapshot on a critical alert | `alert_snapshot` | `true` or `false` | `PATCHBAY_ALERT_SNAPSHOT` |
@@ -237,6 +238,40 @@ To replace an exported file with a newer export, add `--force`.
 poll before the next one starts: 300 seconds by default, and from 1 second to a
 day (86400). A sleeping poller notices a change within 15 seconds. `/healthz`
 reports the poller stale after three intervals.
+
+### Update check
+
+Once a day, the poller asks GitHub for the latest patchbay release. **Ops** then
+shows the version that runs, says when a newer release exists, and shows the
+line that upgrades: `docker compose pull && docker compose up -d`. It also says
+when the last check ran, and when that check failed. A failed check raises no
+alert and fails no poll.
+
+The check is on by default. **Check for new releases** on **Settings**, under
+**Updates** (`update_check` in `settings.toml`), turns it off. When it is off,
+patchbay sends no request, and **Ops** shows the version alone. The poller reads
+the setting again just before each request, so turning it off stops the next
+one at once. Turning it on again lets the next poll check, however long ago the
+last check ran. There is no environment variable.
+
+The check sends one request, and nothing else:
+
+- `GET https://api.github.com/repos/dsmorgan/patchbay/releases/latest`, with no
+  query string, no body, no cookie, and no credential.
+- The headers `User-Agent: patchbay` (without a version), and
+  `Accept: application/vnd.github+json`, and the headers of the HTTP library
+  (`Accept-Encoding`, `Connection`). Nothing in the request names your install,
+  its version, its address, or its sources. GitHub still sees the address that
+  the request comes from, as any web server does.
+- A proxy that the poller's environment names (`HTTPS_PROXY`) carries the request.
+
+patchbay reads the release's tag from the answer, ignores a draft or a
+pre-release, and compares the tag with the running version as numbers, so 0.40.0
+is newer than 0.4.0. It keeps the tag, when the check ran, and the reason a
+check failed, in its database. Only the poller makes the request: the web
+service and its **Poll** button never do, and `patchbay demo` and the test suite
+never do either. patchbay asks at most once a day, whether the last check
+succeeded or not.
 
 ## Serving the UI
 
