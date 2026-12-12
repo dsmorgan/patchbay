@@ -829,3 +829,26 @@ def test_restore_into_a_wal_database_keeps_the_restored_pages(home):
     conn = sqlite3.connect(path)
     assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     conn.close()
+
+
+def test_restore_keeps_the_wal_when_a_process_still_has_the_database_open(home, capsys):
+    tmp, path = home
+    make(path, "0.1.0")
+    b = str(tmp / "mine.db")
+    db.backup(path, b)
+    live = sqlite3.connect(path)    # no in-use lock: like an older release
+    live.execute("PRAGMA journal_mode = WAL")
+    live.execute("PRAGMA wal_autocheckpoint = 0")
+    live.execute("UPDATE app_state SET value = 'changed' WHERE key = 'marker'")
+    live.commit()
+    reader = sqlite3.connect(path)
+    reader.execute("BEGIN")
+    reader.execute("SELECT count(*) FROM app_state").fetchone()
+    try:
+        assert premigrate.run_restore(path, b, False) == 1
+        assert "still has it open" in capsys.readouterr().err
+        assert os.path.exists(path + "-wal")
+        assert sqlite3.connect(path).execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    finally:
+        reader.close()
+        live.close()

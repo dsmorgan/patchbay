@@ -257,6 +257,10 @@ def restore(backup_path: str, db_path: str) -> None:
         raise FileNotFoundError(f"no backup at {backup_path}")
     try:
         _restore_live(backup_path, db_path)
+    except sqlite3.OperationalError as e:
+        if "locked" in str(e) or "busy" in str(e):  # a live process: never swap the file
+            raise OSError(f"the database is in use ({e})")
+        _restore_file(backup_path, db_path)
     except sqlite3.Error:
         _restore_file(backup_path, db_path)
     os.chmod(db_path, 0o600)
@@ -742,12 +746,26 @@ def run_restore(db_path: str, file: str | None, pre_upgrade: bool) -> int:
                 try:
                     restore(backup, db_path)
                 except (OSError, sqlite3.Error) as e:
-                    return _fail(what, f"restoring {backup} failed: {e}")
+                    left = (f" The database may already be replaced, and {marker_path(db_path)} "
+                            f"would restore an older backup over it: remove that file "
+                            f"before you start the services."
+                            if os.path.exists(marker_path(db_path)) else "")
+                    return _fail(what, f"restoring {backup} failed: {e}.{left}")
                 # restored pages still only in a -wal must reach the file
-                # before the -wal goes
-                with contextlib.suppress(sqlite3.Error), contextlib.closing(
-                        sqlite3.connect(db_path, timeout=30)) as conn:
-                    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                # before the -wal goes; a busy checkpoint means a process
+                # that doesn't hold the in-use lock (an older release, `mcp`)
+                # still has the database open: leave its files alone
+                try:
+                    with contextlib.closing(sqlite3.connect(db_path, timeout=3)) as conn:
+                        busy, log, done = conn.execute(
+                            "PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+                except sqlite3.Error as e:
+                    busy, log, done = 1, 0, 0
+                    print(f"[info]  {what}: can't checkpoint ({e})", file=sys.stderr)
+                if busy or (log >= 0 and done != log):
+                    return _fail(what, f"{db_path} is restored, but another process "
+                                       f"still has it open. Stop every patchbay "
+                                       f"process, and run the restore again.")
                 for suffix in ("-wal", "-shm", "-journal"):
                     with contextlib.suppress(FileNotFoundError):
                         os.remove(db_path + suffix)
