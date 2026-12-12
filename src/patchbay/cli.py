@@ -247,6 +247,11 @@ def _prepare_database(what: str) -> int | None:
                               create=what in ("web", "poller", "poll"))
 
 
+def _hold_database(what: str) -> int | None:
+    """Mark the database in use, so `patchbay restore` refuses (#328)."""
+    return premigrate.hold(environment().get("PATCHBAY_DB", "patchbay.db"), what)
+
+
 def _start_settings() -> None:
     """What both services do before they serve or poll: seed the settings on
     the first start (ADR-0005), make the key file, encrypt what an earlier
@@ -355,7 +360,7 @@ def cmd_poller(args: argparse.Namespace) -> int:
 
     Each cycle is its own process, so the env file is re-read every poll
     and a crashed poll cannot take the loop down, as before."""
-    refused = _prepare_database("poller")
+    refused = _hold_database("poller") or _prepare_database("poller")
     if refused:
         return refused
     stop = threading.Event()
@@ -435,7 +440,7 @@ def cmd_mcp(args: argparse.Namespace) -> int:
 def cmd_web(args: argparse.Namespace) -> int:
     import uvicorn
 
-    refused = _prepare_database("web")
+    refused = _hold_database("web") or _prepare_database("web")
     if refused:
         return refused
     settings = load_settings()
@@ -615,6 +620,13 @@ def cmd_backup(args: argparse.Namespace) -> int:
     print(f"the key file isn't in it: keep a copy of {key_file(environment())} "
           "somewhere else", file=sys.stderr)
     return 0
+
+
+def cmd_restore(args: argparse.Namespace) -> int:
+    # Never `_prepare_database`: this runs on a database that the release
+    # refuses to start on (#324), and it must not back up or migrate it.
+    return premigrate.run_restore(environment().get("PATCHBAY_DB", "patchbay.db"),
+                                  args.file, args.pre_upgrade)
 
 
 def cmd_settings_export(args: argparse.Namespace) -> int:
@@ -881,6 +893,14 @@ def main(argv: list[str] | None = None) -> int:
     p_backup.add_argument("--force", action="store_true",
                           help="overwrite PATH if it exists")
     p_backup.set_defaults(func=cmd_backup)
+
+    p_restore = sub.add_parser(
+        "restore", help="replace the database with a backup; stop the web service "
+        "and the poller first")
+    p_restore.add_argument("file", nargs="?", help="the backup to restore")
+    p_restore.add_argument("--pre-upgrade", action="store_true",
+                           help="restore the newest backup that an upgrade took")
+    p_restore.set_defaults(func=cmd_restore)
 
     p_settings = sub.add_parser("settings", help="import or export the settings file")
     which = p_settings.add_subparsers(dest="action", required=True)

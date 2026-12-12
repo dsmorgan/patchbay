@@ -42,6 +42,16 @@ and goes on. If the wait runs out, it stops with status 1 and changes nothing.
 A new database takes the same lock, with no backup, so a peer never sees it
 half made.
 
+`patchbay restore` (#328) refuses while the web service or the poller has the
+database open. Both hold a shared `flock` on `.in-use.lock` in the data
+directory for their lifetime (`hold`), and the command takes it exclusive
+without waiting (`run_restore`), so it sees a service in another container
+that shares the data bind mount, and a service that dies releases it with
+its process. A release from before this lock isn't seen: stop its services
+first, as the docs say. The command also takes the migration lock, so no
+start migrates the database under it. It never calls `prepare`: it must run
+on a database that this release refuses to start on.
+
 The backups and the marker are a contract between releases, since an earlier
 or a later release may run `patchbay restore` (#328) or find the marker, so
 the folder, the name, and the marker's `backup` key stay stable:
@@ -84,6 +94,7 @@ from . import db, release
 KEEP = 3
 LOCK_WAIT = 120.0           # seconds to wait for a peer that is migrating
 LOCK_NAME = ".migrate.lock"
+IN_USE_NAME = ".in-use.lock"    # held shared by a running web service or poller
 BACKUP_DIR = "backups"
 PREFIX = "pre-upgrade-"
 MARKER_SUFFIX = ".migrating"
@@ -254,12 +265,12 @@ def restore(backup_path: str, db_path: str) -> None:
     _clear_marker(db_path)
 
 
-def _try_lock(fd: int) -> bool:
+def _try_lock(fd: int, shared: bool = False) -> bool:
     """Take the lock without waiting: True, or False when a peer holds it.
     Raises OSError when the file system can't lock at all."""
     try:
         if fcntl is not None:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fd, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
         else:
             msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
         return True
@@ -623,3 +634,132 @@ def _write_backup(path: str, what: str, start: release.Start,
                 f"{start.recorded or 'an unrecorded release'} to {start.running}: "
                 f"{dest} ({size:,} bytes)")
     return dest
+
+
+# --- `patchbay restore` (#328) ------------------------------------------
+
+_HELD: dict[str, int] = {}      # in-use locks this process holds, by data directory
+_TABLES = ("devices", "interfaces", "links")    # in every release's schema
+
+
+def hold(db_path: str, what: str, wait: float = LOCK_WAIT) -> int | None:
+    """Mark the database in use for the life of this process, for the web
+    service and the poller: a shared lock that `patchbay restore` can't take
+    exclusive. Call it before `prepare`. Returns None to go on, or the exit
+    status (a restore is running; wait for it). A data directory that can't
+    hold a lock file doesn't stop the start: the service can't write there
+    anyway, and `prepare` reports it."""
+    if fcntl is None:
+        return None
+    directory = os.path.dirname(os.path.abspath(db_path))
+    if directory in _HELD:
+        return None
+    try:
+        fd = os.open(os.path.join(directory, IN_USE_NAME), os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError:
+        return None
+    deadline = time.monotonic() + wait
+    try:
+        while not _try_lock(fd, shared=True):
+            if time.monotonic() >= deadline:
+                os.close(fd)
+                return _fail(what, f"`patchbay restore` has held the database for "
+                                   f"{wait:.0f}s. Start again once it finishes.")
+            time.sleep(0.2)
+    except OSError:     # no locks on this file system: the migration lock says so
+        os.close(fd)
+        return None
+    _HELD[directory] = fd   # never closed: the lock ends with the process
+    return None
+
+
+def not_a_database(path: str) -> str | None:
+    """Why `path` isn't a patchbay database, or None when it is. Reads only."""
+    if not os.path.isfile(path):
+        return f"{path} is not a file"
+    try:
+        with contextlib.closing(sqlite3.connect(
+                f"file:{quote(os.path.abspath(path))}?mode=ro", uri=True, timeout=30)) as conn:
+            verdict = conn.execute("PRAGMA integrity_check").fetchone()[0]
+            if verdict != "ok":
+                return f"{path} failed its integrity check: {verdict}"
+            have = {r[0] for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'")}
+    except sqlite3.Error as e:
+        return f"{path} is not a SQLite database that can be read ({e})"
+    missing = [t for t in _TABLES if t not in have]
+    if missing:
+        return f"{path} is a SQLite database, but not a patchbay one (no {', '.join(missing)} table)"
+    return None
+
+
+def _recorded(db_path: str) -> str | None:
+    """The release the database records; None when it can't be read."""
+    try:
+        return _state(db_path)[0]
+    except sqlite3.Error:
+        return None
+
+
+def run_restore(db_path: str, file: str | None, pre_upgrade: bool) -> int:
+    """`patchbay restore`: put `file`, or the newest pre-upgrade backup, back
+    as the database. Returns the exit status. See the module doc."""
+    what = "restore"
+    db_path = os.path.abspath(db_path)
+    directory = os.path.dirname(db_path)
+    if bool(file) == pre_upgrade:
+        return _fail(what, "give a backup FILE, or --pre-upgrade, not both and not neither")
+    if pre_upgrade:
+        backup = newest(backup_dir(db_path),
+                        _recorded(db_path) if os.path.exists(db_path) else None)
+        if backup is None:
+            return _fail(what, f"no pre-upgrade backup in {backup_dir(db_path)}. "
+                               f"Restore a backup of your own with `patchbay restore FILE`.")
+    else:
+        backup = os.path.abspath(file)
+    problem = not_a_database(backup)
+    if problem:
+        return _fail(what, f"{problem}. Nothing was changed.")
+    if os.path.exists(db_path) and os.path.samefile(backup, db_path):
+        return _fail(what, f"{backup} is the database itself")
+    stop = ("Stop the web service and the poller, then run it again: "
+            "`docker compose stop patchbay patchbay-poller`.")
+    try:
+        fd = os.open(os.path.join(directory, IN_USE_NAME), os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError as e:
+        return _fail(what, f"can't open the lock in {directory}: {e}. Nothing was changed.")
+    try:
+        try:
+            free = _try_lock(fd)
+        except OSError as e:
+            return _fail(what, f"can't lock {IN_USE_NAME} ({e.strerror or e}); keep "
+                               f"the data directory on a local file system")
+        if not free:
+            return _fail(what, f"the web service or the poller has the database "
+                               f"open. {stop} Nothing was changed.")
+        try:
+            with _locked(directory, what, 30.0):
+                try:
+                    restore(backup, db_path)
+                except (OSError, sqlite3.Error) as e:
+                    return _fail(what, f"restoring {backup} failed: {e}")
+                for suffix in ("-wal", "-shm", "-journal"):
+                    with contextlib.suppress(FileNotFoundError):
+                        os.remove(db_path + suffix)
+                if os.path.dirname(backup) == backup_dir(db_path) and _NAME.match(
+                        os.path.basename(backup)):
+                    _note_restored(db_path, backup)
+        except LockTimeout as e:
+            return _fail(what, f"{e}. Nothing was changed.")
+        finally:
+            _unlock(fd)
+    finally:
+        os.close(fd)
+    print(f"restored {db_path} from {backup}")
+    m = _NAME.match(os.path.basename(backup))
+    if m:
+        print(f"that is the database as release {m['frm']} left it, before "
+              f"{m['to']} migrated it")
+    print("the key file was not touched. After the start, Settings lists any "
+          "credential that the key can't read.")
+    return 0

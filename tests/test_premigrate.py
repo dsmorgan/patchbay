@@ -647,3 +647,162 @@ def test_a_dry_run_settings_import_neither_backs_up_nor_migrates(home, tmp_path)
     f.write_text("")
     cli.cmd_settings_import(argparse.Namespace(path=str(f), dry_run=True))
     assert backups(tmp) == [] and release.assess(path).kind == "upgrade"
+
+
+# --- patchbay restore (#328) ---------------------------------------------
+
+_HOLDER = """
+import sys, time
+from patchbay import premigrate
+assert premigrate.hold(sys.argv[1], "web") is None
+print("held", flush=True)
+time.sleep(60)
+"""
+
+
+def _hold_in_subprocess(path):
+    import subprocess
+    import sys
+    proc = subprocess.Popen([sys.executable, "-c", _HOLDER, path],
+                            stdout=subprocess.PIPE, text=True,
+                            env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)})
+    assert proc.stdout.readline().strip() == "held"
+    return proc
+
+
+def test_restore_pre_upgrade_puts_the_backup_back(home, capsys):
+    tmp, path = home
+    make(path, "0.1.0")
+    before = fingerprint(path)
+    assert premigrate.prepare(path, "web") is None      # takes the backup, migrates
+    for s in ("-wal", "-shm", "-journal"):
+        open(path + s, "wb").write(b"stale")
+    open(premigrate.marker_path(path), "w").write("{}")
+    os.chmod(path, 0o644)
+    capsys.readouterr()
+    assert premigrate.run_restore(path, None, True) == 0
+    assert fingerprint(path) == before
+    assert os.stat(path).st_mode & 0o777 == 0o600
+    assert not any(os.path.exists(path + s) for s in ("-wal", "-shm", "-journal"))
+    assert not os.path.exists(premigrate.marker_path(path))
+    out = capsys.readouterr().out
+    assert "0.1.0" in out and "restored" in out
+    assert len(backups(tmp)) == 1                       # the backup stays
+
+
+def test_restore_a_file(home):
+    tmp, path = home
+    make(path, "0.1.0")
+    b = str(tmp / "mine.db")
+    db.backup(path, b)
+    with db.connect(path) as conn:
+        conn.execute("UPDATE app_state SET value = 'changed' WHERE key = 'marker'")
+    assert premigrate.run_restore(path, b, False) == 0
+    assert fingerprint(path) == fingerprint(b)
+
+
+def test_restore_without_a_pre_upgrade_backup_fails_clearly(home, capsys):
+    tmp, path = home
+    make(path, "0.1.0")
+    before = fingerprint(path)
+    assert premigrate.run_restore(path, None, True) == 1
+    assert "no pre-upgrade backup" in capsys.readouterr().err
+    assert fingerprint(path) == before
+
+
+@pytest.mark.parametrize("file, pre", [(None, False), ("x.db", True)])
+def test_restore_needs_exactly_one_of_file_and_pre_upgrade(home, file, pre):
+    tmp, path = home
+    make(path, "0.1.0")
+    assert premigrate.run_restore(path, file, pre) == 1
+
+
+def test_restore_refuses_what_is_not_a_patchbay_database(home, capsys):
+    tmp, path = home
+    make(path, "0.1.0")
+    before = fingerprint(path)
+    other = str(tmp / "other.db")
+    conn = sqlite3.connect(other)
+    conn.execute("CREATE TABLE t (x)")
+    conn.commit()
+    conn.close()
+    text = str(tmp / "text.db")
+    open(text, "w").write("not a database " * 100)
+    broken = str(tmp / "broken.db")
+    db.backup(path, broken)
+    with open(broken, "r+b") as f:
+        f.seek(4096)
+        f.write(os.urandom(4096))
+    for bad in (other, text, broken, str(tmp / "missing.db")):
+        assert premigrate.run_restore(path, bad, False) == 1, bad
+    assert fingerprint(path) == before
+    assert not os.path.exists(path + "-wal")
+
+
+def test_restore_refuses_while_a_service_holds_the_database(home, capsys):
+    tmp, path = home
+    make(path, "0.1.0")
+    b = str(tmp / "mine.db")
+    db.backup(path, b)
+    with db.connect(path) as conn:
+        conn.execute("UPDATE app_state SET value = 'changed' WHERE key = 'marker'")
+    changed = fingerprint(path)
+    proc = _hold_in_subprocess(path)
+    try:
+        assert premigrate.run_restore(path, b, False) == 1
+        err = capsys.readouterr().err
+        assert "docker compose stop patchbay patchbay-poller" in err
+        assert fingerprint(path) == changed
+    finally:
+        proc.kill()
+        proc.wait()
+    assert premigrate.run_restore(path, b, False) == 0  # the lock went with the process
+
+
+def test_a_service_start_waits_out_a_running_restore(home, capsys):
+    tmp, path = home
+    make(path, "0.1.0")
+    fd = os.open(os.path.join(tmp, premigrate.IN_USE_NAME), os.O_RDWR | os.O_CREAT)
+    assert premigrate._try_lock(fd)
+    try:
+        assert premigrate.hold(path, "web", wait=0.5) == 1
+    finally:
+        os.close(fd)
+    assert premigrate.hold(path, "web") is None
+    premigrate._HELD.clear()
+
+
+def test_restore_runs_on_a_database_the_release_refuses(home, capsys):
+    tmp, path = home
+    make(path, "0.1.0")
+    b = str(tmp / "mine.db")
+    db.backup(path, b)
+    with db.connect(path) as conn:
+        db.set_state(conn, release.STATE_KEY, "99.0.0")
+    assert premigrate.prepare(path, "web") == 1         # refused
+    assert premigrate.run_restore(path, b, False) == 0
+    assert release.assess(path).recorded == "0.1.0"
+
+
+def test_restore_replaces_a_database_sqlite_cannot_open(home):
+    tmp, path = home
+    make(path, "0.1.0")
+    b = str(tmp / "mine.db")
+    db.backup(path, b)
+    open(path, "wb").write(b"garbage" * 1000)
+    open(path + "-wal", "wb").write(b"stale")
+    assert premigrate.run_restore(path, b, False) == 0
+    assert fingerprint(path) == fingerprint(b)
+    assert not os.path.exists(path + "-wal")
+
+
+def test_the_restore_command_leaves_the_key_file_alone(home, monkeypatch, clean_env):
+    tmp, path = home
+    make(path, "0.1.0")
+    b = str(tmp / "mine.db")
+    db.backup(path, b)
+    key = tmp / "patchbay.key"
+    key.write_bytes(b"k" * 44)
+    monkeypatch.setenv("PATCHBAY_DB", path)
+    assert cli.main(["restore", b]) == 0
+    assert key.read_bytes() == b"k" * 44
