@@ -904,17 +904,21 @@ rebuild.
 1. Open `/ops`: the header shows the running version, and every source
    should report `[ok]` after the first poll.
 
-The image build publishes `X.Y.Z`, `X.Y`, and `latest` for every release, and
-from 1.0.0 also the major tag, such as `1`. The tag `latest` can cross a
-major: a `pull` of `latest` can take you from 1.x to 2.0, which supports
-upgrades from the last 1.x minor only. From 1.0.0, the compose files that
-patchbay ships use the major tag, so a pull stays within the major. If you
-run `latest` or copied an older compose file, change the tag to the major
-tag when 1.0.0 is out.
-
 patchbay doesn't support running an earlier release on an upgraded database. To go
 back, pin the previous image tag, and [restore](#restore) the database and the env
 file that you backed up in step 1.
+
+### Image tags
+
+Each release publishes `X.Y.Z` and `X.Y`; from 1.0.0 it also publishes the
+major tag, such as `1`. A prerelease publishes only `X.Y.Z`.
+
+The tag `latest` is the most recent non-prerelease build, and it can cross a
+major: pulling it can take you from 1.x to 2.0, which supports upgrades from
+the last 1.x minor only. Before 1.0.0, the compose files use `latest`, and the
+1.0.0 release switches them to `1`, so a pull stays within the major. If you
+run `latest` or copied an older compose file, change the tag to `1` when
+1.0.0 is out.
 
 ## Where the state lives
 
