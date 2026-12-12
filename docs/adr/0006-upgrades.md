@@ -93,3 +93,79 @@ the settings file and the key file from ADR-0005.
   the number of paths to test would grow with every release.
 - **Forward only after 1.0, too.** A bad release would leave you waiting for
   a fix, or losing every change since your backup.
+
+## Amendment (2026-12-12): the stack file and the engine images, issue #334
+
+From phase 2, an install also keeps a stack file (`compose.yaml`, or
+`compose.app.yaml` without the engines) and runs engine images that the
+project publishes: `ghcr.io/dsmorgan/patchbay-monitor` and
+`ghcr.io/dsmorgan/patchbay-config-backup`. 1.0 promises to keep that layout,
+so the rules above cover it, as the closing paragraph of "Rules from 1.0"
+says. This amendment states what that means. Revision 1 freezes with 1.0.0,
+and the rules bind from there (see the
+[plan](../plan/install-lifecycle.md#phase-2-one-stack-file-l)).
+
+### The layout
+
+The layout is what an install, or a script around it, can depend on:
+
+- the service names `patchbay`, `poller`, `monitor`, `monitor-poller`,
+  `monitor-db`, `monitor-cache`, and `config-backup`, and the network
+  aliases `librenms` and `oxidized`
+- the volume names
+- the keys of the optional `.env` file: `PATCHBAY_VERSION`,
+  `PATCHBAY_ENGINES`, `PATCHBAY_PORT`, `PATCHBAY_BIND`, `PATCHBAY_DATA`,
+  `PATCHBAY_CONFIGS`, `PATCHBAY_SHARE`, and `TZ`
+- the one published port, which belongs to `patchbay`
+- the image names, and the tags that they share with patchbay, including the
+  major tag from 1.0.0
+
+The file carries a **stack revision**, which it passes to the image. The
+revision changes only when the layout changes.
+
+### Rules from 1.0
+
+1. **A patch release doesn't change the stack revision.** It can change what
+   an image contains, such as an engine's security update, but not the file.
+2. **A minor release only adds to the revision.** It can add a service, a
+   volume, or an `.env` key with a default. It doesn't remove, rename, or
+   change the meaning of anything the previous minor uses. This is rule 2,
+   applied to the stack.
+3. **A release supports the current revision and the one before it.** After
+   a revision changes, an operator who hasn't refreshed the file keeps a
+   working install, and **Ops** says that the file is behind.
+4. **Removing a service takes two steps.** A minor first replaces its image
+   with a placeholder that does nothing, behind the same name, once the
+   previous minor no longer needs the service (rule 5). The next major then
+   removes the service from the stack file. This is rule 3, applied to the
+   stack, with the second step in a major because removing a service from
+   the file is a revision change that a minor can't make (rule 2).
+5. **The previous minor runs against the current minor's engines, and CI
+   tests it.** An upgrade moves the engines with `patchbay`, and going back
+   one minor leaves them on the newer version, so the test makes "back one
+   minor" true for the stack.
+6. **The engines' own database changes version only in a major.** A minor
+   can't move the monitoring database to a version that the previous minor's
+   engine can't read, because going back would then fail.
+
+### Why
+
+- An install keeps the stack file and never edits it, so the file is as
+  public a promise as the database schema. A change to a name or a volume
+  breaks scripts and loses data, and an operator can't see it coming.
+- The engines are part of the release: CI tests the stack as a unit, and one
+  pull moves it. Rule 5 keeps that and still allows a way back.
+- Phases 5 and 6 replace the engines with native collectors. The placeholder
+  step lets that happen without an operator editing the file, and the major
+  removes the leftover service on a schedule that you can plan for.
+- Two revisions of overlap let an operator refresh the file after the
+  upgrade instead of before it.
+
+### Consequences
+
+- **Phase 2 freezes revision 1** before 1.0.0, so it must hold what phases 3
+  and 4 need.
+- **The CI job for rule 5 is new work.** It runs the previous minor's image
+  against the current minor's engines, as part of the stack test of #338.
+- **Engine database upgrades wait for a major**, which can make an engine's
+  upstream version lag.
