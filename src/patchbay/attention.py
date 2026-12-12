@@ -506,10 +506,92 @@ def address_holders(conn: sqlite3.Connection) -> dict[str, dict]:
     return out
 
 
+def same_host_judge(conn: sqlite3.Connection):
+    """A function (hostname, ipam_mac, live_mac) -> the switch ports where
+    the live MAC is another port of the host IPAM names (#313), or None
+    when it may be another device.
+
+    A bond in balance-alb mode answers ARP with another NIC's MAC than the
+    one IPAM records. The live MAC counts as the host's when:
+
+    - IPAM names a host for the address, and its MAC is still learned on
+      some switch port: another port means the documented one is there
+      too, where a replaced NIC leaves IPAM's MAC outdated;
+    - the switches learn the live MAC on at least one port that leads to
+      that host, and on no port that leads elsewhere. A port leads to the
+      host when its cable's far end is the host by name or alias: a
+      declared cable, LLDP, the controller, or a link another collector's
+      interface MAC identifies (fdb-uplink). A port without a cable leads
+      there when the live MAC is placed on it alone (the map's fdb-host
+      cable) and its own DHCP hostname names the host. The endpoint row's
+      name doesn't count: IPAM lends the name of the record under test to
+      whichever MAC holds its address, and an ARP entry's name is the
+      address's reverse DNS;
+    - a port whose cable leads to a switch with its own MAC table is
+      transit: that switch's table says where the MAC lives. A cable to
+      anything else (an unmanaged switch, an access point, another host,
+      a switch without a table) leads elsewhere.
+
+    Entries on a down or mirror port say nothing (residue_ports)."""
+    from .normalize import Aliases, canon_mac, real_mac, residue_ports
+
+    aliases = Aliases(conn)
+    residue = set(residue_ports(conn))
+    learned: dict[str, set[tuple[str, str]]] = {}
+    tables: set[str] = set()
+    for r in conn.execute("SELECT DISTINCT device, interface, mac FROM fdb"):
+        tables.add(r["device"])
+        if (r["device"], r["interface"]) not in residue:
+            learned.setdefault(canon_mac(r["mac"]), set()).add(
+                (r["device"], r["interface"]))
+    far: dict[tuple[str, str], set[str]] = {}
+    for r in conn.execute(
+            "SELECT a_device, a_interface, b_device, b_interface FROM links"):
+        far.setdefault((r["a_device"], r["a_interface"]), set()).add(r["b_device"])
+        far.setdefault((r["b_device"], r["b_interface"]), set()).add(r["a_device"])
+    # LLDP can store a port by its description, the MAC table by its ifName
+    for r in conn.execute(
+            "SELECT d.name AS dev, i.name AS ifname, i.description AS descr "
+            "FROM interfaces i JOIN devices d ON d.id = i.device_id "
+            "WHERE i.description IS NOT NULL AND i.description != ''"):
+        if (r["dev"], r["descr"]) in far and r["descr"] != r["ifname"]:
+            far.setdefault((r["dev"], r["ifname"]), set()).update(
+                far[(r["dev"], r["descr"])])
+    placed = {canon_mac(r["mac"]): (r["device"], r["interface"]) for r in conn.execute(
+        "SELECT mac, device, interface FROM endpoints WHERE device IS NOT NULL")}
+    dhcp_names: dict[str, set[str]] = {}
+    for r in conn.execute("SELECT mac, hostname FROM address_sightings "
+                          "WHERE hostname IS NOT NULL AND hostname != ''"):
+        dhcp_names.setdefault(canon_mac(r["mac"]), set()).add(aliases.host(r["hostname"]))
+
+    def judge(hostname: str | None, ipam_mac: str | None,
+              live_mac: str | None) -> list[tuple[str, str]] | None:
+        host = aliases.host(hostname) if hostname else ""
+        doc, live = real_mac(ipam_mac), real_mac(live_mac)
+        if not host or not doc or not live or not learned.get(doc):
+            return None
+        ours = []
+        for port in sorted(learned.get(live, ())):
+            ends = far.get(port, set())
+            if not ends:
+                if placed.get(live) != port or host not in dhcp_names.get(live, ()):
+                    return None
+                ours.append(port)
+            elif {aliases.host(e) for e in ends} == {host}:
+                ours.append(port)
+            elif not ends <= tables or host in {aliases.host(e) for e in ends}:
+                return None
+        return ours or None
+
+    return judge
+
+
 def drift_report(conn: sqlite3.Connection, settings) -> dict:
     """Shared by /drift and the IPAM check, so "is IPAM in sync?" is one
     query. /drift renders this dict unchanged (plus its own `ages`); the
-    check uses only `len(conflicts)` and `have_ipam`."""
+    check uses only `len(conflicts)` and `have_ipam`. `same_host` lists the
+    addresses whose live MAC is another port of the host IPAM names
+    (#313): they count as in sync, never as conflicts."""
     from .normalize import canon_mac
 
     nets = []
@@ -552,6 +634,11 @@ def drift_report(conn: sqlite3.Connection, settings) -> dict:
             a.version == n.version and a in n for n in wan_nets))
 
     undocumented, external, conflicts, in_sync = [], [], [], 0
+    # addresses answered by another port of the host IPAM names (#313); the
+    # judge reads the MAC tables and cables, so only a MAC conflict builds it
+    same_host: list[dict] = []
+    judge = None
+
     def held_by_device(ip: str) -> bool:
         a = _addr_of(ip)
         return a is not None and str(a) in held
@@ -594,9 +681,18 @@ def drift_report(conn: sqlite3.Connection, settings) -> dict:
                               "ipam": doc["hostname"], "live": e["reported_hostname"]})
             clean = False
         if doc["mac"] and e["mac"] and canon_mac(doc["mac"]) != canon_mac(e["mac"]):
-            conflicts.append({"ip": ip, "kind": "mac", "link": ipam_link(settings, doc),
-                              "ipam": doc["mac"], "live": e["mac"]})
-            clean = False
+            if judge is None:
+                judge = same_host_judge(conn)
+            ports = judge(doc["hostname"], doc["mac"], e["mac"])
+            if ports:
+                same_host.append({"ip": ip, "link": ipam_link(settings, doc),
+                                  "hostname": doc["hostname"], "ipam": doc["mac"],
+                                  "live": e["mac"],
+                                  "seen_at": ", ".join(f"{d} {p}" for d, p in ports)})
+            else:
+                conflicts.append({"ip": ip, "kind": "mac", "link": ipam_link(settings, doc),
+                                  "ipam": doc["mac"], "live": e["mac"]})
+                clean = False
         in_sync += clean
     # "documented but quiet" only matters for addresses IPAM claims are
     # fixed assets — DHCP-pool rows going quiet is normal, not drift
@@ -617,7 +713,7 @@ def drift_report(conn: sqlite3.Connection, settings) -> dict:
     pinning, unpinned, pin_checked_at, pin_refusal = _unpinned(conn, settings)
     return {
         "undocumented": undocumented, "external": external, "unseen": unseen,
-        "n_dhcp_quiet": n_dhcp_quiet, "conflicts": conflicts,
+        "n_dhcp_quiet": n_dhcp_quiet, "conflicts": conflicts, "same_host": same_host,
         "in_sync": in_sync, "have_ipam": have_ipam,
         "pinning": pinning, "unpinned": unpinned, "pin_checked_at": pin_checked_at,
         "pin_refusal": pin_refusal,

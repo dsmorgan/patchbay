@@ -27,6 +27,31 @@
 </table></div>
 {% endif %}
 
+{% if same_host %}
+<details id="same-host" style="margin-top: 1rem">
+  <summary class="muted" style="cursor: pointer">
+    Same host, another port: {{ same_host | length }}
+    {{ "address" if same_host | length == 1 else "addresses" }} held by another MAC
+    of the host IPAM names (in sync, not a conflict)</summary>
+  <p class="muted" style="font-size: 0.8rem; max-width: 70ch">A bond in
+    balance-alb mode (Adaptive Load Balancing) answers ARP with any of its
+    NICs' MACs. The switches learn the MAC that holds the address only on
+    ports cabled to the host, and still learn the MAC that IPAM records.</p>
+  <div class="scroll"><table>
+    <tr><th>ip</th><th>hostname</th><th>IPAM says</th><th>network says</th><th>seen at</th></tr>
+    {% for s in same_host %}
+    <tr>
+      <td class="mono">{% if s.link %}<a href="{{ s.link }}" target="_blank" title="open in IPAM">{{ s.ip }}</a>{% else %}{{ s.ip }}{% endif %}</td>
+      <td>{{ s.hostname or "" }}</td>
+      <td class="mono muted">{{ s.ipam }}</td>
+      <td class="mono muted">{{ s.live }}</td>
+      <td class="muted">{{ s.seen_at }}</td>
+    </tr>
+    {% endfor %}
+  </table></div>
+</details>
+{% endif %}
+
 <h2>Live on the network, missing from IPAM</h2>
 {% if undocumented %}
 <div class="scroll"><table>
