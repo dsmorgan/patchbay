@@ -844,25 +844,50 @@ plain text. Delete them when you no longer need them, or replace the URLs.
 
 ### Restore
 
-These steps assume the bind-mounted `./data` of the quickstart. Stop **both**
-patchbay services first, so nothing holds the database open:
+`patchbay restore` replaces the database with a backup. To go back after an
+upgrade, pin the earlier image tag, then run these three commands. The
+poller service is still named `patchbay-poller`; phase 2 of the
+[lifecycle plan](plan/install-lifecycle.md) renames it to `poller`.
 
 ```sh
-docker compose -f docker-compose.stack.yml stop patchbay patchbay-poller
-sudo cp /safe/place/patchbay-2026-01-01.db data/patchbay.db
-sudo rm -f data/patchbay.db-wal data/patchbay.db-shm data/patchbay.db-journal \
-  data/patchbay.db.migrating
-sudo chown 10001:10001 data/patchbay.db
-sudo chmod 600 data/patchbay.db
-docker compose -f docker-compose.stack.yml start patchbay patchbay-poller
+docker compose stop patchbay patchbay-poller
+docker compose run --rm patchbay patchbay restore --pre-upgrade
+docker compose up -d
 ```
 
-Removing the `-wal`, `-shm`, and `-journal` files matters: a leftover one
-from the replaced database can corrupt the restored file. A leftover
-`patchbay.db.migrating`, from a migration that was cut off, would put its own
-backup back over yours at the next start. If you run
-as your own user instead of 10001, use that uid in the `chown`
-([Container user](#container-user-and-upgrading)).
+`--pre-upgrade` restores the newest backup that an upgrade took, in
+`data/backups/` ([the automatic backup](#the-automatic-backup)). To restore a
+backup of your own, give its path as the container sees it, for example a
+file in `./data`:
+
+```sh
+docker compose run --rm patchbay patchbay restore /data/patchbay-2026-01-01.db
+```
+
+Use one of `FILE` and `--pre-upgrade`. The command prints the file it
+restored, and for a pre-upgrade backup the release that took it and the one
+that upgraded the database. Before it replaces anything, it checks that the
+file is a patchbay database: it opens it read-only, runs SQLite's integrity
+check, and looks for the tables. It refuses, and changes nothing, while the
+web service or the poller has the database open, including a container that
+shares the `data` folder, and it says to run
+`docker compose stop patchbay patchbay-poller`. A service of a release from
+before this command doesn't mark the database as open, so stop it yourself first. The
+restored database has mode 600, the leftover `-wal`, `-shm`, and `-journal`
+files and `patchbay.db.migrating` are gone, and the key file stays as it is.
+The command runs on a database that the running release refuses to start on
+([When patchbay refuses](#when-patchbay-refuses)).
+
+Either image can run it: the release that you go back to, or the release that
+you leave. A release from before this command doesn't have it. Restore with
+the newer image first, and then pin the earlier tag:
+
+```sh
+docker compose stop patchbay patchbay-poller
+docker compose run --rm patchbay patchbay restore --pre-upgrade   # the newer image
+# set the earlier image tag, then:
+docker compose up -d
+```
 
 If `data/patchbay.key` isn't the file that patchbay used when you made the backup, as on a
 new host, restore your copy of it before you start the services:
@@ -1015,8 +1040,7 @@ and exit with status 1, for example:
 ```
 
 Install the release the message names (set the image tag back to it), or
-[restore](#restore) the database from the newest `pre-upgrade-` file in
-`data/backups/`, and the env file that you kept. If Compose restarts the service, the line repeats; `docker compose logs
+[restore](#restore) the database with `patchbay restore --pre-upgrade`, and the env file that you kept. If Compose restarts the service, the line repeats; `docker compose logs
 patchbay patchbay-poller` shows the line.
 
 ### Image tags
