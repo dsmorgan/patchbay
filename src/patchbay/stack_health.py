@@ -24,7 +24,8 @@ from typing import Any
 
 import httpx
 
-from . import __version__, config_view, limits, managed, redact, rotation, sources, stack
+from . import (__version__, config_backup, config_repo, config_view, limits, managed, redact,
+               rotation, sources, stack)
 from .attention import human_age
 
 BUNDLE_FORMAT = 1
@@ -159,8 +160,20 @@ def _monitor(settings: Any, now: float) -> dict:
 
 def _config_backup(settings: Any, now: float) -> dict:
     """The config backup engine, through Oxidized's REST API: its version and
-    its nodes, whose newest successful run is its last work."""
+    its nodes, whose newest successful run is its last work. When patchbay
+    writes the engine's config, its web listener is off, and the nodes come
+    from the engine's files (#357), which don't say its version."""
     out: dict = {"version": None, "parts": [], "last_work": None, "problems": []}
+    if config_backup.reads_repo(settings):
+        try:
+            with config_repo.RepoReader() as reader:
+                nodes = reader.nodes()
+        except config_repo.RepoProblem as e:
+            out["problems"].append(str(e))
+            out["parts"].append(_part("Nodes", "fail", "not known: patchbay can't read the "
+                                                       "engine's files"))
+            return out
+        return _config_backup_nodes(out, nodes)
     try:
         with _client(settings, "oxidized", settings.oxidized_url) as client:
             nodes = _json(client, "/nodes.json")
@@ -175,6 +188,11 @@ def _config_backup(settings: Any, now: float) -> dict:
         out["problems"].append(_problem(e, settings, "oxidized"))
         out["parts"].append(_part("Nodes", "fail", "not known: the API didn't answer"))
         return out
+    return _config_backup_nodes(out, nodes)
+
+
+def _config_backup_nodes(out: dict, nodes: Any) -> dict:
+    """The Nodes part and the last work, from the engine's node list."""
     nodes = [n for n in nodes if isinstance(n, dict)] if isinstance(nodes, list) else []
     if not nodes:
         out["parts"].append(_part("Nodes", "ok", "no devices yet, so nothing to back up"))

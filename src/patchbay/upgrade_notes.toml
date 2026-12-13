@@ -80,3 +80,19 @@ kind = "confirm"
 title = "patchbay can write the config backup engine's device list"
 body = """On Settings, under Config backup logins, a signed-in session can give devices a login, and patchbay then writes the config backup engine's `router.db` and `config` for you. It never writes over files that you wrote yourself. To move to the list that patchbay writes, add the logins on Settings, and then move your `router.db` and `config` out of the engine's `configs` volume. Pull the new config backup image too: it picks up each change to the list without a restart (#356)."""
 applies = "managed_config_backup"
+
+[[note]]
+id = "oxidized-entry-managed"
+release = "0.38.0"
+kind = "confirm"
+title = "Your Oxidized source now reads the managed config backup engine"
+body = """Settings has an Oxidized source that points at the config backup engine of the stack file by one of its names. patchbay now reads that engine as a managed engine and doesn't use the source: when patchbay writes the engine's config, the engine's web listener is off, and patchbay reads its files instead. To tidy up, remove the source on Settings (#357)."""
+applies = "oxidized_entry_managed"
+
+[[note]]
+id = "config-backup-no-listener"
+release = "0.38.0"
+kind = "confirm"
+title = "The config backup engine's web listener is off when patchbay writes its config"
+body = """Oxidized's web API has no authentication. When patchbay writes the config backup engine's config, that config now turns the web listener off, and patchbay reads the device list, the versions, and the config text from the engine's files instead. The debug proxy opens only the monitoring engine. Pull the new config backup image with patchbay's: it records each device's last run for patchbay. An engine with a config that you wrote keeps its listener, and patchbay keeps reading its web API (#357)."""
+applies = "managed_config_backup"

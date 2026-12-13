@@ -1,0 +1,44 @@
+#!/bin/sh
+# patchbay-config-backup: Oxidized's exec hook for node_success and
+# node_fail (#357), which the config that patchbay writes names. It records
+# each device's last run in the engine's folder, where patchbay reads it:
+# the config that patchbay writes turns Oxidized's web listener off, and the
+# web API was the only place that said how each device's last run went.
+#
+# One file for each device, status/<name>, one line of fields separated by
+# tabs: the format (1), the name, the run's status (success, no_connection,
+# ...), when it ended (epoch seconds, UTC), and the model's name in Oxidized.
+# Written whole to a temporary file, then renamed, as Oxidized's user: the
+# folder's group, which patchbay is in, can read it.
+#
+# Oxidized runs it with only the OX_* variables, so PATH is set here. It
+# reads no login, writes nothing else, and sends nothing over the network.
+# It always exits 0: a hook that fails would only add an error to the log.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+dir=/home/oxidized/.config/oxidized/status
+
+name=${OX_NODE_NAME:-}
+case $name in
+    ''|.*|*[!A-Za-z0-9._:-]*) exit 0 ;;   # patchbay's names: a hostname or an address
+esac
+case ${OX_EVENT:-} in
+    node_success|node_fail) ;;
+    *) exit 0 ;;
+esac
+status=${OX_JOB_STATUS:-}
+case $status in
+    ''|*[!a-z_]*) status=fail ;;
+esac
+model=${OX_NODE_MODEL:-}
+case $model in
+    *[!A-Za-z0-9_:]*) model= ;;
+esac
+
+mkdir -p "$dir" 2> /dev/null
+tmp="$dir/.$name.$$"
+if printf '1\t%s\t%s\t%s\t%s\n' "$name" "$status" "$(date -u +%s)" "$model" > "$tmp" 2> /dev/null; then
+    mv -f "$tmp" "$dir/$name" 2> /dev/null || rm -f "$tmp"
+else
+    rm -f "$tmp"
+fi
+exit 0

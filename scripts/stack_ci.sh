@@ -600,17 +600,50 @@ for f in config router.db; do
 done
 dc exec -T config-backup grep -qF "$login_pw" "$cbdir/router.db" || fail "the list lacks the login"
 ! dc exec -T config-backup grep -qF "$login_pw" "$cbdir/config" || fail "the config holds the password"
-node_listed() {
-    dc exec -T poller python -c "
-import json, sys, urllib.request as u
-nodes = json.load(u.urlopen('http://oxidized:8888/nodes.json', timeout=5))
-sys.exit(0 if [(n['name'], n['ip']) for n in nodes] == [('sim2', '192.0.2.2')] else 1)" 2> /dev/null
-}
-until_ok 120 "the engine to load patchbay's device list" node_listed
+# patchbay's config has no web listener (#357): the engine loads the list,
+# tries the device (192.0.2.2 doesn't answer), and its hook records the run
+run_recorded() { dc exec -T config-backup test -s "$cbdir/status/sim2"; }
+until_ok 300 "the engine's hook to record the device's run" run_recorded
+[ "$(dc exec -T config-backup cut -f1,2 "$cbdir/status/sim2" | tr -d '\r')" = "$(printf '1\tsim2')" ] \
+    || fail "the hook's record of the run says: $(dc exec -T config-backup cat "$cbdir/status/sim2")"
 [ "$(docker inspect --format '{{.State.StartedAt}}' "$(dc ps -q config-backup)")" = "$cb_started" ] \
     || fail "the config backup engine's container restarted"
 ! dc exec -T config-backup grep -rqF "$login_pw" /home/oxidized/.config/oxidized/logs 2> /dev/null \
     || fail "the engine's log holds the login's password"
+
+step "the config backup engine has no listener, and patchbay reads its repository (#357)"
+# no socket listens on 8888 (0x22B8) in the engine's container, and nothing answers there
+listens() { dc exec -T config-backup sh -c "awk '\$4 == \"0A\" && \$2 ~ /:22B8\$/' /proc/net/tcp /proc/net/tcp6 2> /dev/null" | grep -q .; }
+! listens || fail "the config backup engine listens on 8888 with patchbay's config"
+if dc exec -T poller python -c "import socket; socket.create_connection(('config-backup', 8888), 5)" 2> /dev/null; then
+    fail "something answers at config-backup:8888 with patchbay's config"
+fi
+# a commit as Oxidized's git output writes one (Rugged, as the engine's user),
+# since no device answers in CI: patchbay reads it as group 30000
+dc exec -T -u oxidized -e HOME=/home/oxidized config-backup ruby - <<'EOF_RUBY' || fail "the commit by Rugged failed"
+require "rugged"
+path = "/home/oxidized/.config/oxidized/repo/configs.git"
+repo = File.directory?(path) ? Rugged::Repository.new(path) : Rugged::Repository.init_at(path, :bare)
+index = repo.index
+index.read_tree(repo.head.target.tree) unless repo.empty?
+text = "hostname sim2\nsnmp-server community ci-community-secret RO\ninterface Gi1\n"
+index.add(path: "sim2", oid: repo.write(text, :blob), mode: 0100644)
+who = {name: "oxidized", email: "oxidized@example.net", time: Time.now}
+Rugged::Commit.create(repo, tree: index.write_tree(repo), author: who, committer: who,
+                      message: "update sim2\n", parents: repo.empty? ? [] : [repo.head.target],
+                      update_ref: "HEAD")
+index.write
+EOF_RUBY
+poll=$(dc exec -T poller patchbay poll 2>&1) || true     # another source's trouble is checked elsewhere
+grep -q '^\[ok\]   oxidized: ' <<< "$poll" || { echo "$poll"; fail "the poll didn't read the engine's files"; }
+configs=$(curl -s --max-time 20 -b "$jar" "$base/configs") || fail "Configs didn't answer"
+grep -q 'sim2' <<< "$configs" || fail "Configs doesn't list the engine's device"
+! grep -q 'Oxidized unreachable' <<< "$configs" || fail "Configs says that Oxidized is unreachable"
+current=$(curl -s --max-time 20 -b "$jar" "$base/configs/sim2?v=current") || fail "the device's config page didn't answer"
+grep -q 'hostname sim2' <<< "$current" || fail "the device's page doesn't show its config from the repository"
+! grep -qF ci-community-secret <<< "$current" || fail "the device's page shows the community, unredacted"
+! dc exec -T poller sh -c 'find /run/patchbay/configs/repo -newer /run/patchbay/configs/router.db -user 10001' | grep -q . \
+    || fail "patchbay wrote into the engine's repository"
 
 step "config backup logins: an emptied list stops the engine, without a restart loop (#356)"
 # removed on Settings, by a signed-in session: patchbay writes the list at once

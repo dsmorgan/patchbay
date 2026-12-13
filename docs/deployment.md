@@ -78,11 +78,15 @@ can put other software behind the same name:
 | `monitor-db` | The monitoring engine's database, MariaDB |
 | `monitor-cache` | The monitoring engine's cache, Redis |
 | `config-backup` | The config backup engine, Oxidized today. Also answers as `oxidized` |
-| `debug-proxy` | Off unless you start it: opens the engines' UIs on `127.0.0.1` of the Docker host. See [Troubleshoot](#troubleshoot) |
+| `debug-proxy` | Off unless you start it: opens the monitoring engine's UI on `127.0.0.1` of the Docker host. See [Troubleshoot](#troubleshoot) |
 
 `monitor-db` and `monitor-cache` sit on an internal network, with no route
-in or out. The engines' web UIs aren't published (unless you start `debug-proxy`): patchbay reaches them at
-`http://librenms:8000` and `http://oxidized:8888` on the Compose network.
+in or out. The monitoring engine's web UI isn't published (unless you start `debug-proxy`): patchbay reaches it at
+`http://librenms:8000` on the Compose network. The config backup engine has
+no web listener while patchbay writes its config: patchbay reads its git
+repository, its device list, and the record of each device's last run from
+the `configs` volume, which the two share. See [Config history from the
+engine's files](configuration.md#config-history-from-the-engines-files).
 The engine images, `ghcr.io/dsmorgan/patchbay-monitor` and
 `ghcr.io/dsmorgan/patchbay-config-backup`, share patchbay's tags, so one
 `docker compose pull` moves the whole stack to versions that were tested
@@ -242,9 +246,11 @@ the first and go down only as far as you need.
    **Settings** shows them, as one JSON file. It holds no credential, token,
    or config text, so you can attach it to an issue after you read it.
 2. **Logs.** `docker compose logs monitor` (or `config-backup`, `poller`).
-3. **The engines' own UIs on localhost.** The `debug-proxy` service publishes
-   LibreNMS on `127.0.0.1:8000` and Oxidized's REST API on `127.0.0.1:8888`
-   of the Docker host, and nothing else. It belongs to the `debug` profile,
+3. **The monitoring engine's own UI on localhost.** The `debug-proxy` service
+   publishes LibreNMS on `127.0.0.1:8000` of the Docker host, and nothing
+   else. The config backup engine has no web listener to open while patchbay
+   writes its config (#357); read its history on **Configs**, or its files with
+   `docker compose exec config-backup ls /home/oxidized/.config/oxidized`. It belongs to the `debug` profile,
    so a plain `docker compose up -d` doesn't start it. Open and close it:
 
    ```sh
@@ -271,12 +277,12 @@ holds each start's line: use the last one.
 debug-proxy: sign in as user debug with password 3qV0sXbJ1kTn8yH2fWcLzA (a new password at each start)
 ```
 
-Your browser asks for it the first time that you open each port: enter the
+Your browser asks for it the first time that you open the port: enter the
 user `debug` and that password. From the command line, use `curl -u debug`,
 which asks for the password:
 
 ```sh
-curl -u debug http://127.0.0.1:8888/nodes.json
+curl -u debug http://127.0.0.1:8000/login
 ```
 
 The proxy forwards nothing without the password. It removes the password
@@ -288,8 +294,7 @@ another system, such as syslog or a log server, the password goes there too:
 close the proxy when you finish.
 
 The password keeps out anyone who reaches the port from outside the Docker
-host: they get neither Oxidized, whose web API has no authentication and
-serves your device configs, nor LibreNMS's login page. A loopback port isn't
+host: they don't get LibreNMS's login page. A loopback port isn't
 private on every engine: on Docker Engine before 28, a host on the same
 network segment as the Docker host can reach a port that Docker publishes
 on `127.0.0.1`. **Docker Engine 28 or later is still recommended**, because
@@ -299,7 +304,7 @@ host out.
 ### What else the proxy refuses
 
 The proxy is a plain forwarder in the patchbay image. It forwards only to
-`librenms:8000` and `oxidized:8888`, and runs with `no-new-privileges` and
+`librenms:8000`, and runs with `no-new-privileges` and
 no Linux capabilities. It doesn't go around patchbay's sign-in, because
 patchbay isn't behind it.
 
@@ -324,7 +329,7 @@ The port is on the loopback address, so another machine doesn't see it. Use
 an SSH tunnel from the machine where you want the browser:
 
 ```sh
-ssh -L 8000:127.0.0.1:8000 -L 8888:127.0.0.1:8888 user@docker-host
+ssh -L 8000:127.0.0.1:8000 user@docker-host
 ```
 
 Then open `http://127.0.0.1:8000` there, and sign in with the proxy's
@@ -361,7 +366,8 @@ Then run `docker compose up -d`. Remove the lines and run it again to close
 the port. A port that you publish this way has no proxy password in front of
 it, and on Docker Engine before 28 a host on the same network segment can
 reach it even on the loopback address. Don't publish Oxidized's port 8888
-this way: its API has no authentication. Open it through the proxy instead. Or use your own LibreNMS and Oxidized, which you
+this way: its API has no authentication, and while patchbay writes the
+engine's config, nothing listens there. Or use your own LibreNMS and Oxidized, which you
 reach as you reach any other service, with `compose.app.yaml`.
 
 ## The earlier compose files

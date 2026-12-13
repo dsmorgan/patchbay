@@ -80,6 +80,19 @@ if [ -d "$dir" ]; then
         || echo "patchbay-config-backup: couldn't make $dir writable by the engine's group: patchbay can't write the device list there"
 fi
 
+# patchbay reads the engine's git repository and the hook's status files
+# (#357), as group 30000, and never writes to them. What Oxidized writes is
+# readable by its group with the usual umask, which this keeps for group
+# read. A repository from before, or from a stricter umask, gets group read
+# here, as its owner (no CAP_FOWNER), at each start. Owner and others keep
+# what they have.
+umask g+rx 2>/dev/null || true
+for sub in "$dir/repo" "$dir/status"; do
+    [ -d "$sub" ] || continue
+    chpst -u oxidized:oxidized chmod -R g+rX "$sub" 2>/dev/null \
+        || echo "patchbay-config-backup: couldn't make $sub readable by the engine's group: patchbay can't read the config history there"
+done
+
 if gated; then
     # leave at once on a stop signal; `wait` lets the trap run mid-sleep
     trap 'kill "$sleeper" 2>/dev/null || true; echo "patchbay-config-backup: stopped while waiting for devices"; exit 0' TERM INT

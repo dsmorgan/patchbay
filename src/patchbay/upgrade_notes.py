@@ -59,11 +59,17 @@ def _managed_config_backup(conn: sqlite3.Connection, settings: Any) -> bool:
     return config_backup.engine_managed(settings)
 
 
+def _oxidized_entry_managed(conn: sqlite3.Connection, settings: Any) -> bool:
+    from . import managed
+    return managed.entry_taken_over(settings)
+
+
 # Named checks that notes can use. A check answers: does this note apply here?
 CHECKS: dict[str, review.Check] = {
     "update_check_on": _update_check_on,
     "managed_monitor": _managed_monitor,
     "managed_config_backup": _managed_config_backup,
+    "oxidized_entry_managed": _oxidized_entry_managed,
 }
 
 

@@ -3,8 +3,13 @@ that the stack file runs for patchbay.
 
 An engine is managed when the stack wrote its address (and token) into the
 `link` volume, which patchbay mounts read-only. patchbay then polls it with
-no source entry. A source entry that you type is always external: it takes
-the place of the managed engine, so one engine is never polled twice.
+no source entry. A source entry that you type is external: it takes the
+place of the managed engine, so one engine is never polled twice. The one
+exception (#357) is an Oxidized entry that points at the stack's own config
+backup engine through one of its names: that engine is managed all the
+same, and patchbay writes its config, which turns its web listener off, so
+the entry would reach nothing. The entry stays on Settings, unused, and an
+upgrade note on Ops says so.
 
 The link file `monitor.json` (format 1, written by images/monitor/setup.sh):
 
@@ -210,6 +215,18 @@ def resolve(typed: Mapping[str, str | None], link_dir: str | None = None,
         if source in typed:
             there = typed[source]
             kind = "built-in" if there and points_at_built_in(source, there) else "other"
+            if role == "config-backup" and kind == "built-in":
+                # the stack's own engine through its alias: managed all the
+                # same, while its link file is good (#357)
+                try:
+                    address = read_config_backup_link(dirs[role])
+                except LinkProblem:
+                    pass
+                else:
+                    fields["oxidized_url"] = address
+                    out.append(Managed(role, source, title, "polled", address=address,
+                                       typed=kind))
+                    continue
             out.append(Managed(role, source, title, "shadowed", typed=kind))
         elif role == "monitor":
             try:
@@ -239,10 +256,19 @@ def warnings(states: tuple[Managed, ...]) -> list[str]:
 # --- an entry that points at the built-in engine -----------------------------------
 
 def _typed_built_in(source: str):
+    """The entry still takes the engine's place: an Oxidized entry that the
+    engine took over (#357) has nothing left to switch."""
     def check(conn: sqlite3.Connection, settings: Any) -> bool:
-        return any(m.source == source and m.typed == "built-in"
+        return any(m.source == source and m.typed == "built-in" and m.state == "shadowed"
                    for m in getattr(settings, "managed", ()))
     return check
+
+
+def entry_taken_over(settings: Any) -> bool:
+    """Whether an Oxidized entry that points at the stack's own config backup
+    engine is unused, because that engine is managed (#357)."""
+    return any(m.role == "config-backup" and m.typed == "built-in" and m.state == "polled"
+               for m in getattr(settings, "managed", ()))
 
 
 CHECKS: dict[str, review.Check] = {f"managed:{s}": _typed_built_in(s) for s in BUILT_IN}
@@ -254,7 +280,7 @@ def offer(conn: sqlite3.Connection, settings: Any) -> bool:
     added again. Doesn't commit. Returns whether it added one."""
     added = False
     for m in getattr(settings, "managed", ()):
-        if m.typed != "built-in":
+        if m.typed != "built-in" or m.state != "shadowed":
             continue
         title = sources.SOURCES[m.source].title
         added |= review.add(

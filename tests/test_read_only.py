@@ -773,3 +773,60 @@ def test_the_device_writes_go_only_to_the_managed_engine():
                     {"name": "c", "version": "v2c"}, {"community": "x"})
     with pytest.raises(devices.Unavailable):
         devices.remove(Unmanaged(), "sw1")
+
+
+# --- the managed config backup engine's repository (#357, ADR-0007) ----------
+
+# patchbay reads the engine's git repository, its device list, and its
+# hook's status files with dulwich, a git library, from one module. No
+# process is spawned for it: no `git` binary runs, so nothing can refresh an
+# index or take a lock (what GIT_OPTIONAL_LOCKS=0 would guard against), and
+# RAW_MODULES above stays without a new entry. These are dulwich's modules
+# that config_repo may import: the object store, objects, refs, the walker,
+# and tree diffs, which read files and never write or run a program. Never
+# dulwich.porcelain, dulwich.client, dulwich.repo (hooks), or anything that
+# fetches, packs, or commits.
+REPO_READER = "config_repo.py"
+DULWICH_READS = {"dulwich.object_store", "dulwich.objects", "dulwich.diff_tree",
+                 "dulwich.refs", "dulwich.walk"}
+# the calls that would write a file, link, or folder, or change its mode
+FILE_WRITES = {"open", "os.write", "os.rename", "os.replace", "os.unlink", "os.remove",
+               "os.mkdir", "os.makedirs", "os.rmdir", "os.chmod", "os.fchmod", "os.chown",
+               "os.fchown", "os.symlink", "os.link", "os.truncate", "os.ftruncate",
+               "os.utime", "shutil.rmtree", "shutil.move", "shutil.copy", "tempfile.mkstemp"}
+
+
+def test_only_the_repository_reader_imports_dulwich_and_only_to_read():
+    found: dict[str, set[str]] = {}
+    for rel, tree in _sources():
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("dulwich"):
+                found.setdefault(rel, set()).add(node.module)
+            elif isinstance(node, ast.Import):
+                for a in node.names:
+                    if a.name.startswith("dulwich"):
+                        found.setdefault(rel, set()).add(a.name)
+    assert set(found) == {REPO_READER}
+    assert found[REPO_READER] <= DULWICH_READS
+
+
+def test_the_repository_reader_writes_nothing():
+    """It opens files read-only, and calls nothing that writes, renames,
+    removes, or changes a mode. tests/test_config_repo.py checks the same by
+    reading a locked repository and comparing every file before and after."""
+    tree = ast.parse((SRC / REPO_READER).read_text(encoding="utf-8"))
+    calls = [ast.unparse(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)]
+    assert not FILE_WRITES & set(calls)
+    flags = [ast.unparse(n) for n in ast.walk(tree) if isinstance(n, ast.Attribute)
+             and isinstance(n.value, ast.Name) and n.value.id == "os" and n.attr.startswith("O_")]
+    assert set(flags) <= {"os.O_RDONLY", "os.O_NOFOLLOW", "os.O_NONBLOCK", "os.O_DIRECTORY"}
+    assert not any(c.startswith(("httpx", "subprocess", "socket", "urllib")) for c in calls)
+    # the folder's path comes from config_backup, the one module that names it
+    assert "config_backup.CONFIGS_DIR" in ast.unparse(tree)
+    # and dulwich is only ever asked to read
+    used = {ast.unparse(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    assert {"DiskObjectStore", "DiskRefsContainer", "Walker", "tree_changes",
+            "tree_lookup_path"} <= used
+    assert not {c for c in used if c.endswith((".add_object", ".add_objects", ".set_symbolic_ref",
+                                               ".set_if_equals", ".add_if_new", ".remove_if_equals",
+                                               ".pack_loose_objects", ".repack", ".add_pack"))}

@@ -51,7 +51,10 @@ stack file shares with patchbay. A source entry that you type is external,
 however it is named. **Settings** shows managed engines by role, with no
 credential to enter and nothing to delete, and shows external ones as
 sources, as today. Where a saved entry points at the built-in engine through
-its alias, **Ops** offers to switch it to managed. Device sections on
+its alias, **Ops** offers to switch it to managed. An Oxidized entry is the
+exception ([#357](https://github.com/dsmorgan/patchbay/issues/357)): the
+engine's web listener goes off when patchbay writes its config, so the entry
+becomes the managed engine, and **Ops** says so. Device sections on
 **Settings** are read-only toward external engines.
 
 ### Credentials

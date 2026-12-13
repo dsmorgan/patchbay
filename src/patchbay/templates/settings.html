@@ -192,6 +192,8 @@ and HTTPS stay in your env file.</p>
         <td>{% if m.address %}<span class="mono">{{ m.address }}</span>{% else %}<span class="muted">none</span>{% endif %}</td>
         <td class="muted">from the stack, nothing to enter</td>
         <td>{% if m.state == "polled" %}managed by the stack file
+          {%- if m.typed %}<span class="muted">: the {{ m.engine }} source below points at this engine,
+          and patchbay doesn't use it</span>{% endif %}
           {%- elif m.state == "shadowed" %}<span class="tag warn">not used: a {{ m.engine }} source below takes its place</span>
           {%- else %}<span class="tag warn">not polled: {{ m.why }}</span>{% endif %}</td>
       </tr>

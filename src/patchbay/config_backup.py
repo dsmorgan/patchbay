@@ -8,7 +8,10 @@ only then, patchbay writes two files there:
 - `config`: Oxidized's config. It names no secret: the logins are in the
   device list. It reads the list with tab-separated fields, connects by
   address (no DNS, so backups go on through a DNS outage), and keeps its
-  history in the git repository where docs/deployment.md has it.
+  history in the git repository where docs/deployment.md has it. Its web
+  listener is off (#357): it has no authentication, and patchbay reads the
+  repository instead (config_repo.py, chosen by `reads_repo`). A hook that
+  the image ships records each device's last run beside it.
 - `router.db`: one line for each device that has a login and a model, with
   its name, address, model, user, and password.
 
@@ -61,9 +64,13 @@ input:
   default: ssh
 extensions:
   oxidized-web:
-    load: true
-    listen: 0.0.0.0
-    port: 8888
+    load: false
+hooks:
+  patchbay_status:
+    type: exec
+    events: [node_success, node_fail]
+    cmd: /usr/local/lib/patchbay/status.sh
+    timeout: 10
 output:
   default: git
   git:
@@ -176,6 +183,27 @@ def engine_managed(settings: Any) -> bool:
     place. patchbay writes for no other engine."""
     return any(m.role == "config-backup" and m.state == "polled"
                for m in getattr(settings, "managed", ()))
+
+
+def reads_repo(settings: Any, configs_dir: str | None = None) -> bool:
+    """Whether patchbay reads the engine's history from its folder
+    (config_repo.py) rather than from Oxidized's web API: the engine is
+    managed, and its config is patchbay's, which turns the web listener off,
+    or isn't written yet. A hand-written config keeps its listener, and
+    patchbay keeps reading the web API, as it does from an Oxidized that you
+    run yourself. A folder that patchbay can't reach can't be read either."""
+    if not engine_managed(settings):
+        return False
+    try:
+        folder = _open_folder(configs_dir or CONFIGS_DIR)
+    except OSError:
+        return False
+    try:
+        return _ours(_read(folder, CONFIG))
+    except OSError:
+        return False
+    finally:
+        os.close(folder)
 
 
 def _read(folder: int, name: str) -> bytes | None:

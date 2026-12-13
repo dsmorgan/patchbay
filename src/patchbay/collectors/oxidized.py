@@ -2,9 +2,10 @@
 
 The running configs Oxidized backs up are the authoritative record of access
 and trunk membership — richer than anything SNMP exposes on these switches.
-Configs are fetched over the REST API, parsed in memory, and DISCARDED: they
-contain secrets and must never land in patchbay's database. Only the derived
-port/VLAN facts are stored.
+Configs are read through `config_view.poll_reader`: the REST API, or the
+managed engine's own files when patchbay writes its config (#357). They are
+parsed in memory and DISCARDED: they contain secrets and must never land in
+patchbay's database. Only the derived port/VLAN facts are stored.
 """
 
 from __future__ import annotations
@@ -13,9 +14,9 @@ import re
 import sqlite3
 
 from ..config import Settings
-from .. import db, limits
+from .. import db
 from . import register
-from ..config_view import ox_node_time, ox_ts
+from ..config_view import ox_current, ox_node_time, ox_ts, poll_reader
 from ..normalize import canonical_name, retire_source_names, stored_name_resolver
 from ..ports import port_kind
 
@@ -442,25 +443,22 @@ class OxidizedCollector:
         return bool(settings.oxidized_url)
 
     def collect(self, settings: Settings, conn: sqlite3.Connection) -> str:
-        base = settings.oxidized_url.rstrip("/")
         parsed = []
         seen_vids: set[int] = set()
         # every config is fetched before the first write: the caller's
         # transaction holds SQLite's write lock from then on (#109)
         configs: dict[str, str] = {}
-        with limits.poll_client(settings, NAME, timeout=20) as client:
-            r = client.get(f"{base}/nodes.json")
-            r.raise_for_status()
-            nodes = r.json()
+        with poll_reader(settings) as reader:
+            nodes = reader.nodes()
             for node in nodes:
                 model = (node.get("model") or "").lower()
                 status = (node.get("last") or {}).get("status") or node.get("status")
                 if model not in PARSERS or status != "success":
                     continue
                 full = node.get("full_name") or node.get("name")
-                cr = client.get(f"{base}/node/fetch/{full}")
-                if cr.status_code == 200:
-                    configs[full] = cr.text
+                text = ox_current(reader, full)
+                if text is not None:
+                    configs[full] = text
 
         # the write phase: no network I/O from here on
         # before #98 an IP-named node was cut to its first octet; hand

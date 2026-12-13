@@ -259,6 +259,41 @@ def test_a_typed_entry_for_the_oxidized_in_the_stack_wins_too(link, opened, clie
     assert state(load_settings(), "config-backup").state == "shadowed"
 
 
+def test_an_oxidized_entry_for_the_stack_engine_gives_way_to_it(link, opened, client, path):
+    """#357: patchbay's config turns the engine's web listener off, so an
+    entry that reaches it through an alias would reach nothing. The engine is
+    managed all the same; the entry stays on Settings, unused, and an upgrade
+    note says so instead of the offer to switch."""
+    from patchbay import upgrade_notes
+    link()
+    add_before_the_stack(client, "oxidized", address="http://oxidized:8888")
+    s = load_settings()
+    m = state(s, "config-backup")
+    assert (m.state, m.typed, m.address) == ("polled", "built-in", "http://config-backup:8888")
+    assert s.oxidized_url == "http://config-backup:8888"
+    assert "oxidized" not in s.unusable and "oxidized" not in s.source_verify
+    assert list(available(s)).count("oxidized") == 1
+    assert upgrade_notes.CHECKS["oxidized_entry_managed"](None, s)
+    assert not managed.CHECKS["managed:oxidized"](None, s)
+    client.get("/ops")
+    assert not any(i["key"] == "managed:oxidized" for i in ops_items(path))
+    page = client.get("/settings").text
+    section = page.split('id="managed-config-backup"')[1].split("</tr>")[0]
+    assert "points at this engine" in section and "use it" in section
+    assert "oxidized" in shown(client)                  # the entry stays, to remove
+
+
+def test_an_oxidized_entry_wins_while_the_link_file_cant_be_used(link, opened, client):
+    link()
+    link.backup(raw="{ no")
+    add_before_the_stack(client, "oxidized", address="http://oxidized:8888")
+    s = load_settings()
+    assert (state(s, "config-backup").state, state(s, "config-backup").typed) == ("shadowed", "built-in")
+    assert s.oxidized_url == "http://oxidized:8888"
+    from patchbay import upgrade_notes
+    assert not upgrade_notes.CHECKS["oxidized_entry_managed"](None, s)
+
+
 def test_an_env_file_entry_wins_as_well(link, clean_env, path):
     link()
     clean_env.setenv("LIBRENMS_URL", "http://librenms:8000")

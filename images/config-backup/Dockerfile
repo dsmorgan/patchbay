@@ -10,6 +10,9 @@ FROM oxidized/oxidized:0.38.1@sha256:bc73a214316c18ab50a3021a34ab99eb72eb9845e13
 # the scripts keep their executable bits from git
 COPY entrypoint.sh /usr/local/bin/patchbay-entrypoint
 COPY devices.sh /usr/local/lib/patchbay/devices.sh
+# Oxidized's hook for each device's run (#357): the config that patchbay
+# writes names it, and patchbay reads what it records
+COPY status.sh /usr/local/lib/patchbay/status.sh
 # one more runit service beside upstream's (#356): picks up patchbay's changes
 # to the device list and the config, and stops Oxidized while the list is
 # empty instead of letting runit restart it in a loop
