@@ -1,6 +1,7 @@
 """The engine images' startup scripts (#336): the config backup script holds
 the engine back until the device list is usable, and hands over to upstream's
-entrypoint with the original command; the monitor script is a pass-through."""
+entrypoint with the original command. The monitor script starts the setup of
+#350 (tests/test_engine_setup.py) and hands over to upstream's /init."""
 
 import os
 import re
@@ -120,17 +121,22 @@ def test_a_stop_signal_ends_the_wait_quickly(engine):
     assert not args.exists()
 
 
-def test_the_monitor_script_only_hands_over_to_upstream_init(tmp_path):
+def test_the_monitor_script_ends_by_handing_over_to_upstream_init(tmp_path):
     body = [ln for ln in MONITOR.read_text().splitlines()
             if ln.strip() and not ln.lstrip().startswith("#")]
-    assert body == ["set -eu", 'exec /init "$@"']
+    assert body[0] == "set -eu" and body[-1] == 'exec /init "$@"'
+    assert body.count('exec /init "$@"') == 1
 
 
 @pytest.mark.parametrize("name,upstream", [
     ("monitor", "librenms/librenms"), ("config-backup", "oxidized/oxidized")])
-def test_each_image_is_one_pinned_upstream_plus_one_script(name, upstream):
+def test_each_image_is_one_pinned_upstream_plus_its_scripts(name, upstream):
     text = (ROOT / "images" / name / "Dockerfile").read_text()
     lines = [ln for ln in text.splitlines() if ln.strip() and not ln.startswith("#")]
     assert re.fullmatch(rf"FROM {upstream}:[0-9][^@\s]*@sha256:[0-9a-f]{{64}}", lines[0])
-    assert sum(ln.startswith("COPY ") for ln in lines) == 1
+    copies = [ln.split()[1:] for ln in lines if ln.startswith("COPY ")]
+    scripts = {"monitor": [["entrypoint.sh", "/usr/local/bin/patchbay-entrypoint"],
+                           ["setup.sh", "/usr/local/bin/patchbay-setup"]],
+               "config-backup": [["entrypoint.sh", "/usr/local/bin/patchbay-entrypoint"]]}
+    assert copies == scripts[name]
     assert not any(ln.split()[0] in {"RUN", "ADD", "USER", "ENV"} for ln in lines)

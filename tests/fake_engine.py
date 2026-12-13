@@ -1,0 +1,145 @@
+"""A fake monitoring engine for tests/test_engine_setup.py: one script that
+acts as `lnms`, `mariadb`, `curl`, `chown`, `stat`, and `flock`, by the name
+its wrapper passes first, over a JSON state file named by $FAKE_ENGINE. It answers only
+the commands and statements that images/monitor/setup.sh sends, and fails
+loudly on anything else, so a new command in the script needs a fake here."""
+
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+STATE = Path(os.environ["FAKE_ENGINE"])
+
+
+def load():
+    return json.loads(STATE.read_text())
+
+
+def save(s):
+    STATE.write_text(json.dumps(s))
+
+
+def call(s, *what):
+    s["calls"].append(list(what))
+
+
+def lnms(args):
+    s = load()
+    call(s, "lnms", *args)
+    cmd = args[0]
+    if s.get("fail") == cmd:
+        # a failing command: say something, including a token-shaped line
+        print("Exception: something broke 9|Leakedsecretleakedsecret0000")
+        save(s)
+        return 1
+    if cmd == "config:set":
+        rest = [a for a in args[1:] if not a.startswith("-")]
+        s["config"][rest[0]] = rest[1]
+    elif cmd == "user:add":
+        name = args[1]
+        opts = dict(zip(args[2::2], args[3::2]))
+        uid = max([u["user_id"] for u in s["users"]] + [0]) + 1
+        s["users"].append({"user_id": uid, "username": name, "descr": opts.get("-s", ""),
+                           "role": opts.get("-r"), "password": opts.get("-p")})
+        print(f"User {name} created")
+    elif cmd == "api:token-create":
+        user = next((u for u in s["users"] if u["username"] == args[1]), None)
+        if user is None:
+            print(f"User {args[1]} not found")
+            save(s)
+            return 1
+        s["next"] += 1
+        tid = s["next"]
+        secret = f"Secret{tid:04d}" + "x" * 30
+        s["tokens"].append({"id": tid, "uid": user["user_id"], "secret": secret})
+        print("API token created\n")
+        print(f"{tid}|{secret}" if not s.get("garbled") else "no token here")
+        print("\nSave this token")
+    elif cmd == "api:token-revoke":
+        tid = int(args[2])
+        user = next(u for u in s["users"] if u["username"] == args[1])
+        keep = [t for t in s["tokens"] if not (t["id"] == tid and t["uid"] == user["user_id"])]
+        if len(keep) == len(s["tokens"]):
+            save(s)
+            return 1
+        s["tokens"] = keep
+    else:
+        raise SystemExit(f"fake lnms: unexpected command {args}")
+    save(s)
+    return 0
+
+
+def mariadb(args):
+    s = load()
+    sql = sys.stdin.read().strip()
+    assert os.environ.get("MYSQL_PWD") == s["db_password"], "the password goes in MYSQL_PWD"
+    assert not any(s["db_password"] in a for a in args), "the password is in the arguments"
+    call(s, "sql", sql)
+    save(s)
+    if m := re.fullmatch(r"select 1 from config where config_name = '(\w+)'", sql):
+        if m[1] in s["config"]:
+            print(1)
+    elif m := re.fullmatch(r"select user_id, ifnull\(descr, ''\) from users "
+                           r"where username = '(\w+)' and auth_type = 'mysql'", sql):
+        for u in s["users"]:
+            if u["username"] == m[1]:
+                print(f"{u['user_id']}\t{u['descr']}")
+    elif m := re.fullmatch(r"select id from personal_access_tokens where tokenable_id = (\d+) "
+                           r"and tokenable_type like '%User' and id <> (\d+)", sql):
+        for t in s["tokens"]:
+            if t["uid"] == int(m[1]) and t["id"] != int(m[2]):
+                print(t["id"])
+    else:
+        raise SystemExit(f"fake mariadb: unexpected statement {sql!r}")
+    return 0
+
+
+def curl(args):
+    s = load()
+    header = Path(args[args.index("-H") + 1].lstrip("@")).read_text()
+    assert not any("Secret" in a for a in args), "the token is in curl's arguments"
+    m = re.match(r"X-Auth-Token: (\d+)\|(\S+)", header)
+    call(s, "curl", "token" if m else "none")
+    save(s)
+    api = s["api"]
+    if api == "down":
+        print("000", end="")
+        return 7
+    if not m:
+        print("401", end="")
+    elif api == "error":
+        print("500", end="")
+    else:
+        ok = any(t["id"] == int(m[1]) and t["secret"] == m[2] for t in s["tokens"])
+        print("200" if ok else "401", end="")
+    return 0
+
+
+def chown(args):
+    s = load()
+    owner, path = args
+    s["owners"][str(os.stat(path).st_ino)] = owner.replace(":", " ")
+    call(s, "chown", owner, Path(path).name)
+    save(s)
+    return 0
+
+
+def stat(args):
+    s = load()
+    assert args[:2] == ["-c", "%u %g %a"], args
+    st = os.stat(args[2])
+    owner = s["owners"].get(str(st.st_ino), f"{st.st_uid} {st.st_gid}")
+    print(f"{owner} {st.st_mode & 0o777:o}")
+    return 0
+
+
+def flock(args):
+    return 1 if load().get("locked") else 0
+
+
+if __name__ == "__main__":
+    # each fake on PATH is `exec python fake_engine.py <name> "$@"`
+    sys.exit({"lnms": lnms, "mariadb": mariadb, "curl": curl, "chown": chown,
+              "stat": stat, "flock": flock}[sys.argv[1]](sys.argv[2:]))
