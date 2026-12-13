@@ -143,3 +143,17 @@ def test_an_alerts_table_from_before_receivers_gains_the_column():
     pdb.init(c)
     assert "receivers" in {r[1] for r in c.execute("PRAGMA table_info(alerts)")}
     assert c.execute("SELECT receivers FROM alerts").fetchone()[0] is None
+
+
+def test_an_fdb_table_from_before_entry_ages_gains_the_columns():
+    """#429: rows from before the poller stored an entry's age read as not
+    aged, with no time, until the next poll."""
+    c = sqlite3.connect(":memory:")
+    pdb.init(c)
+    c.execute("ALTER TABLE fdb DROP COLUMN seen_at")
+    c.execute("ALTER TABLE fdb DROP COLUMN aged")
+    c.execute("INSERT INTO fdb (device, interface, mac, source, vlan) "
+              "VALUES ('sw1', '1/0/1', '02:00:00:00:00:01', 'librenms', 20)")
+    pdb.init(c)
+    assert {"seen_at", "aged"} <= {r[1] for r in c.execute("PRAGMA table_info(fdb)")}
+    assert c.execute("SELECT seen_at, aged FROM fdb").fetchone() == (None, 0)

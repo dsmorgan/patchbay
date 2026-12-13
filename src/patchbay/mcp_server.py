@@ -216,6 +216,16 @@ class MacTableHit(BaseModel):
     toward: str | None = Field(
         description="The device at the far end when this port carries a cable: "
                     "a transit port, not the host's own")
+    last_seen: str | None = Field(
+        description="When the source last saw this entry (UTC); null when it "
+                    "doesn't say")
+    age_days: int | None = Field(
+        description="Whole days since last_seen; null when unknown")
+    aged: bool = Field(
+        description="The source kept the entry after the switch stopped "
+                    "reporting it (the source read the switch again, more than "
+                    "3 days after it last saw the entry). It places the MAC in "
+                    "no VLAN on the routed view")
     residue: Literal["port_down", "mirror_port", "switch_gone"] | None = Field(
         description="Set when the entry is no sighting: port_down (the port is "
                     "down; the entry is left over), mirror_port (a SPAN "
@@ -477,7 +487,11 @@ class Cable(BaseModel):
 class Port(BaseModel):
     name: str
     kind: str = Field(description="physical, kernel (a hypervisor vmk port: "
-                      "no cable ends on one), lag, vlan, or virtual")
+                      "no cable ends on one), vnic (a VM's network adapter, "
+                      "attached to a port group: no cable ends on one; its "
+                      "vlans come from the port group, or from the VLAN the "
+                      "switches learn its MAC in, which known_from says), "
+                      "lag, vlan, or virtual")
     oper_status: str | None = Field(description="up, down, lowerLayerDown, ... "
                                     "as last reported: current only while "
                                     "the device is up and not stale. A stale "
@@ -704,7 +718,7 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
         cpus=_col(d, "cpus"), mem_bytes=_col(d, "mem_bytes"), source=d["source"])
     out["hidden_ports"] = page["hidden"]
 
-    ports = page["ports"] + page["kernel_ports"]
+    ports = page["ports"] + page["vnic_ports"] + page["kernel_ports"]
     if port is not None:
         ports = [p for p in ports
                  if port in (p["name"], p["name"].removeprefix("ethernet"))]
@@ -717,7 +731,8 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
         eps = page["endpoints_by_port"].get(p["name"], [])
         cap = page["caps"].get(p["name"])
         built.append(Port(
-            name=p["name"], kind=port_kind(p["name"]),
+            name=p["name"],
+            kind="vnic" if device_view.is_vnic(p["name"]) else port_kind(p["name"]),
             oper_status=p["oper_status"], admin_status=p["admin_status"],
             speed_bps=p["speed_bps"], speed=attention.human_speed(p["speed_bps"]),
             last_speed_bps=_col(p, "last_speed_bps") or None,

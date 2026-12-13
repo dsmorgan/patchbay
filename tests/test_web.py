@@ -1648,8 +1648,56 @@ def test_vm_device_page_lists_its_vnic(clean_env, tmp_path, client):
     c.commit(); c.close()
     r = client.get("/device/vm-web1")
     assert r.status_code == 200
-    assert "Kernel interfaces" in r.text
+    assert "Virtual NICs" in r.text and "Kernel interfaces" not in r.text
+    assert "vmk" not in r.text
     assert "Network adapter 1" in r.text and "02:d3:00:00:01:00" in r.text
+
+
+@pytest.mark.parametrize("vid, pg, shown", [
+    (20, "pg-servers", "VLAN 20 · port group pg-servers"),
+    (4095, "pg-trunk", "all VLANs (trunk) · port group pg-trunk"),
+    (0, "pg-plain", "untagged · port group pg-plain"),
+])
+def test_vm_device_page_shows_the_port_groups_vlan(
+        clean_env, tmp_path, client, vid, pg, shown):
+    """#430: the adapter's 802.1Q is its port group's, tagged, trunk, or
+    untagged, and names the port group."""
+    db_path = str(tmp_path / "test.db")
+    seed(db_path)
+    c = sqlite3.connect(db_path)
+    c.row_factory = sqlite3.Row
+    did = pdb.upsert_device(c, name="vm-web1", source="vsphere", role="vm",
+                            status="up")
+    pdb.upsert_interface(c, device_id=did, name="Network adapter 1",
+                         oper_status="up", mac="02:d3:00:00:01:00")
+    c.execute("INSERT INTO vnic_vlans (mac, vid, portgroup, source) "
+              "VALUES ('02:d3:00:00:01:00', ?, ?, 'vsphere')", (vid, pg))
+    c.commit(); c.close()
+    assert shown in client.get("/device/vm-web1").text
+
+
+def test_vm_device_page_shows_the_learned_vlan_without_a_port_group(
+        clean_env, tmp_path, client):
+    """#430: no port group row, so the VLAN the switches learn the MAC in,
+    marked learned; an aged entry says nothing (#429)."""
+    db_path = str(tmp_path / "test.db")
+    seed(db_path)
+    c = sqlite3.connect(db_path)
+    c.row_factory = sqlite3.Row
+    did = pdb.upsert_device(c, name="vm-web1", source="vsphere", role="vm",
+                            status="up")
+    pdb.upsert_interface(c, device_id=did, name="Network adapter 1",
+                         oper_status="up", mac="02:d3:00:00:01:00")
+    sw = c.execute("SELECT name FROM devices WHERE role = 'switch' LIMIT 1").fetchone()[0]
+    c.execute("INSERT INTO fdb (device, interface, mac, source, vlan, aged) "
+              "VALUES (?, 'x1', '02:d3:00:00:01:00', 'librenms', 299, 0)", (sw,))
+    c.execute("INSERT INTO interfaces (device_id, name, oper_status) "
+              "SELECT id, 'x1', 'up' FROM devices WHERE name = ?", (sw,))
+    c.commit()
+    assert "VLAN 299 (learned)" in client.get("/device/vm-web1").text
+    c.execute("UPDATE fdb SET aged = 1")
+    c.commit(); c.close()
+    assert "299" not in client.get("/device/vm-web1").text
 
 
 def test_confignode_shows_firewall_revision_and_diff(clean_env, tmp_path, client):

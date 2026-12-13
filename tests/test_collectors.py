@@ -1612,7 +1612,7 @@ def test_fdb_pk_migration_rebuilds_old_table(tmp_path):
     pk = {r[1]: r[5] for r in c.execute("PRAGMA table_info(fdb)")}
     assert pk["source"] > 0 and pk["vlan"] > 0, pk
     row = c.execute("SELECT * FROM fdb").fetchone()
-    assert row == ("sw1", "1/0/2", "02:00:00:00:07:01", "librenms", 0)
+    assert row[:5] == ("sw1", "1/0/2", "02:00:00:00:07:01", "librenms", 0)
     pdb.init(c)  # idempotent
     assert c.execute("SELECT COUNT(*) FROM fdb").fetchone()[0] == 1
 
@@ -3538,6 +3538,32 @@ def test_librenms_fdb_skips_the_vlan_a_host_left(
     """LibreNMS keeps MAC-table entries for days after the switch dropped
     them (#276)."""
     assert _lnms_fdb_rows(conn, clean_env, monkeypatch, entries) == kept
+
+
+def test_librenms_fdb_marks_entries_the_switch_stopped_reporting(
+        conn, clean_env, monkeypatch):
+    """#429: an adapter last seen in VLAN 299 on two switches five and six
+    days ago, then in VLAN 999 three days ago, while both switches keep
+    reporting other MACs. Every row is stored with when LibreNMS saw it and
+    marked aged; a quiet host that the switch still reports isn't."""
+    z = lambda d, h=0: f"2026-01-{d:02d}T{h:02d}:00:00.000000Z"
+    _lnms_fdb_rows(conn, clean_env, monkeypatch, [
+        _fdb_entry(1, 1, "2025-12-30T00:00:00.000000Z", vlan=299),
+        _fdb_entry(2, 1, "2025-12-31T00:00:00.000000Z", vlan=299),
+        _fdb_entry(2, 1, z(1, 23), vlan=999),
+        _fdb_entry(1, 2, z(5), vlan=20),           # sw1 read at NOW
+        _fdb_entry(2, 2, z(5), vlan=20),
+        _fdb_entry(1, 3, z(4, 12), vlan=20),       # quiet, still reported
+    ])
+    rows = {(r["device"], r["mac"][-2:], r["vlan"]): (r["seen_at"], r["aged"])
+            for r in conn.execute("SELECT * FROM fdb")}
+    assert rows == {
+        ("sw1", "01", 299): ("2025-12-30T00:00:00+00:00", 1),
+        ("sw2", "01", 299): ("2025-12-31T00:00:00+00:00", 1),
+        ("sw2", "01", 999): ("2026-01-01T23:00:00+00:00", 1),
+        ("sw1", "02", 20): ("2026-01-05T00:00:00+00:00", 0),
+        ("sw2", "02", 20): ("2026-01-05T00:00:00+00:00", 0),
+        ("sw1", "03", 20): ("2026-01-04T12:00:00+00:00", 0)}
 
 
 class _OxClient:

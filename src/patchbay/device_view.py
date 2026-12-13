@@ -322,6 +322,66 @@ def for_port(views: dict, port_name: str):
     return views.get(port_name.removeprefix("ethernet")) or views.get(port_name)
 
 
+def is_vnic(name: str) -> bool:
+    """A VM's virtual NIC, as vCenter labels it: the attachment to a port
+    group on the hypervisor. `port_kind` calls it "kernel" so that no
+    cable ends on it, but it isn't the hypervisor's own vmk port."""
+    return (name or "").startswith("Network adapter ")
+
+
+def vnic_vlan_views(conn: sqlite3.Connection, vnics: list,
+                    port_vlans: dict) -> None:
+    """Put each virtual NIC's VLAN into `port_vlans` (#430): its port
+    group's, which the hypervisor reports in `vnic_vlans` (a tag, 4095 for
+    a guest that tags its own frames, 0 for untagged), else the VLAN that
+    the switches' MAC tables learn its MAC in now (`routed._learned_vlans`),
+    marked learned. A NIC that neither says keeps what it has."""
+    from .routed import _learned_vlans
+
+    groups = {(r["mac"] or "").lower(): r for r in conn.execute(
+        "SELECT mac, vid, portgroup FROM vnic_vlans")}
+    learned = None
+    for p in vnics:
+        mac = (p["mac"] or "").lower()
+        old = port_vlans.get(p["name"]) or {}
+        g = groups.get(mac)
+        if g is not None:
+            vid, name = g["vid"], g["portgroup"]
+            tag = f" · port group {name}" if name else ""
+            if vid == 4095:
+                mode, text = "trunk", f"all VLANs (trunk){tag}"
+            elif vid == 0:
+                mode, text = "access", f"untagged{tag}"
+            else:
+                mode, text = "access", f"VLAN {vid}{tag}"
+            port_vlans[p["name"]] = {
+                **{"untagged": [], "tagged": [], "source": "vsphere",
+                   "backup": None}, **old, "mode": mode, "text": text,
+                "why": WHERE_VSPHERE}
+            if vid not in (0, 4095):
+                port_vlans[p["name"]].update(
+                    untagged=[vid], tagged=[], mode="access")
+            continue
+        if old or not mac:
+            continue
+        if learned is None:
+            learned = _learned_vlans(conn)
+        vids = sorted(learned.get(mac, ()))
+        if vids:
+            port_vlans[p["name"]] = {
+                "mode": "access", "untagged": vids, "tagged": [],
+                "text": (f"VLAN {vids[0]} (learned)" if len(vids) == 1 else
+                         f"VLANs {', '.join(map(str, vids))} (learned)"),
+                "why": "learned: the VLAN that the switches' MAC tables "
+                       "have the adapter's MAC in now; its port group "
+                       "doesn't say",
+                "source": "fdb", "backup": None}
+
+
+WHERE_VSPHERE = ("from the hypervisor port group carrying this NIC — "
+                 "the vSwitch adds the tag, so the guest OS can't see it")
+
+
 def device_page(conn: sqlite3.Connection, name: str, capacities: dict,
                 *, show_all: bool = False) -> dict | None:
     """Everything the device page shows for the device named exactly
@@ -330,8 +390,8 @@ def device_page(conn: sqlite3.Connection, name: str, capacities: dict,
     Ports follow the page's rule: physical and hypervisor kernel ports
     always, other logical ports only while up unless `show_all`; `hidden`
     counts the rest by kind. Kernel ports (vmk*) come apart in
-    `kernel_ports`. Endpoints fold onto the port they were learned on
-    (`endpoints_by_port`); AP clients (interface = SSID) and MAC-only rows
+    `kernel_ports`, and a VM's virtual NICs in `vnic_ports`. Endpoints fold
+    onto the port they were learned on (`endpoints_by_port`); AP clients (interface = SSID) and MAC-only rows
     land in `endpoints_other`. `links_by_port` does the same for the
     cables at the device. `vlan_backup` is the oldest config backup
     behind a listed port's VLANs (`oldest_backup`). `d` is the row
@@ -361,13 +421,18 @@ def device_page(conn: sqlite3.Connection, name: str, capacities: dict,
     # hypervisor kernel ports (vmk*) carry the management addresses but
     # ride the vSwitch — no cable ends on one. Their own section keeps
     # the Ports table reading as the physical NICs it is.
-    kernel_ports = [p for p in ports if port_kind(p["name"]) == "kernel"]
-    if kernel_ports:
+    # A VM's virtual NICs come apart from them (#430): each attaches to a
+    # port group, and has a VLAN to show.
+    kernel_ports = [p for p in ports if port_kind(p["name"]) == "kernel"
+                    and not is_vnic(p["name"])]
+    vnic_ports = [p for p in ports if is_vnic(p["name"])]
+    if kernel_ports or vnic_ports:
         ports = [p for p in ports if port_kind(p["name"]) != "kernel"]
-    port_vlans, port_roles = port_vlan_views(conn, dev["name"],
-                                             ports + kernel_ports)
+    port_vlans, port_roles = port_vlan_views(
+        conn, dev["name"], ports + vnic_ports + kernel_ports)
+    vnic_vlan_views(conn, vnic_ports, port_vlans)
     vlan_backup = oldest_backup(for_port(port_vlans, p["name"])
-                                for p in ports + kernel_ports)
+                                for p in ports + vnic_ports + kernel_ports)
     endpoints = conn.execute(
         "SELECT * FROM endpoints WHERE device = ? ORDER BY interface, hostname",
         (name,),
@@ -377,9 +442,9 @@ def device_page(conn: sqlite3.Connection, name: str, capacities: dict,
     # port_vlans/port_roles, so all three line up on one port identity.
     # AP clients (interface = SSID) and MAC-only rows land in "other".
     port_by_ifname: dict[str, str] = {}
-    for p in ports + kernel_ports:
+    for p in ports + vnic_ports + kernel_ports:
         port_by_ifname.setdefault(p["name"], p["name"])
-    for p in ports + kernel_ports:
+    for p in ports + vnic_ports + kernel_ports:
         port_by_ifname.setdefault(p["name"].removeprefix("ethernet"), p["name"])
     endpoints_by_port: dict[str, list] = {}
     endpoints_other: list = []
@@ -411,6 +476,7 @@ def device_page(conn: sqlite3.Connection, name: str, capacities: dict,
     ).fetchall()
     return {
         "d": dev, "ports": ports, "kernel_ports": kernel_ports,
+        "vnic_ports": vnic_ports,
         "hidden": hidden, "show_all": show_all,
         "port_vlans": port_vlans, "caps": caps, "port_roles": port_roles,
         "vlan_backup": vlan_backup,

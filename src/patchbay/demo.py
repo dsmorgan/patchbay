@@ -289,6 +289,10 @@ def seed(conn: sqlite3.Connection, *, rnd: random.Random | None = None) -> str:
     db.upsert_link(conn, a_device="hyp2", a_interface="vmnic1",
                    b_device="core1", b_interface="1/0/4", source="vsphere-hint")
 
+    # each VM's adapter sits on the servers port group
+    for vm in VMS:
+        conn.execute("INSERT OR REPLACE INTO vnic_vlans (mac, vid, portgroup, source) "
+                     "VALUES (?, 20, 'pg-servers', 'vsphere')", (mac_of[vm],))
     # switch learning tables: VMs behind their hypervisor uplinks, the
     # basement crowd behind one quiet port (5 MACs + no LLDP -> inferred
     # unmanaged switch), wired NAS behind its declared port

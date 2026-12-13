@@ -2565,3 +2565,16 @@ def test_a_slow_oxidized_leaves_stored_history_its_answer(clean_env, demo_db, mo
 def test_ox_ts_reads_oxidized_time_formats(raw, epoch):
     from patchbay import config_view
     assert config_view.ox_ts(raw) == epoch
+
+
+def test_device_gives_a_vms_adapters_their_port_groups_vlan(mcp_client, demo_db):
+    """#430: a VM's adapters are kind vnic, and their vlans come from the
+    port group (the demo's VMs sit on VLAN 20)."""
+    out = _call(mcp_client, "device", {"name": "vm-web1"})
+    nic = out["ports"][0]
+    assert (nic["name"], nic["kind"]) == ("Network adapter 1", "vnic")
+    assert nic["vlans"]["untagged"] == [20]
+    assert "port group" in nic["vlans"]["known_from"]
+    page = mcp_client.get("/device/vm-web1").text
+    assert "Virtual NICs" in page and "VLAN 20 · port group pg-servers" in page
+    assert "vmk" not in page
