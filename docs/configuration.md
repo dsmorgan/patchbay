@@ -870,8 +870,8 @@ user = "monitor"
 level = "authPriv"
 auth_protocol = "SHA"
 privacy_protocol = "AES"
-auth_password_env = "CORE_SNMP_AUTH"
-privacy_password_env = "CORE_SNMP_PRIVACY"
+auth_password_env = "CORE_SNMP_AUTH_PASSWORD"
+privacy_password_env = "CORE_SNMP_PRIVACY_PASSWORD"
 
 [[devices]]
 name = "sw1.example.net"
@@ -885,6 +885,10 @@ that doesn't mention them leaves them alone. The import adds a device to patchba
 list, and the next poll adds it to the engine. A device that the file removes leaves
 patchbay's list, and the engine keeps it. A new secret for a credential that devices
 use makes the import refuse the whole file.
+
+The import reads each secret from the variable that `community_env`,
+`auth_password_env`, or `privacy_password_env` names. The name must end in
+`_PASSWORD`, `_SECRET`, or `_COMMUNITY`, and can't be one of patchbay's own variables.
 
 ### Config backup logins
 

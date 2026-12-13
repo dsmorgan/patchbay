@@ -392,6 +392,21 @@ grep -q '^\[ok\]   devices: added 1 that the monitoring engine lacked: snmp-sim'
 lnms device:discover snmp-sim > /dev/null
 lnms device:poll snmp-sim > /dev/null
 
+step "a device whose IP override someone cleared: the poll pins it again"
+# the pin step's own write (#307): the service account's token may edit devices
+dc exec -T monitor sh -c 'MYSQL_PWD=$(cat "$DB_PASSWORD_FILE") mariadb -N -B -h "$DB_HOST" -u "$DB_USER" "$DB_NAME" \
+    -e "update devices set overwrite_ip = NULL where hostname = '"'snmp-sim'"'"'
+poll=$(dc exec -T poller patchbay poll) || { echo "$poll"; fail "the poll after clearing the override failed"; }
+echo "$poll"
+grep -q '^\[ok\]   pin: 1 LibreNMS devices, 1 pinned now' <<< "$poll" \
+    || fail "the poll didn't pin the device: the service account's token may not edit devices"
+! grep -q '^\[warn\] pin' <<< "$poll" || fail "the pin step warned"
+override=$(dc exec -T poller python -c "
+import json, sys, urllib.request as u
+r = u.Request(sys.argv[1] + '/api/v0/devices/snmp-sim', headers={'X-Auth-Token': sys.argv[2]})
+print(json.load(u.urlopen(r, timeout=10))['devices'][0]['overwrite_ip'])" "$address" "$token" | tr -d '\r')
+[ "$override" = "$sim_ip" ] || fail "the pin set the IP override to '$override', not the device's address"
+
 step "a restart keeps the token; a token that stops working is replaced at the next start"
 setup_lines() { dc logs --no-color monitor | grep -c "patchbay-setup: $1" || true; }
 before=$(dc exec -T monitor sha256sum /run/patchbay/link/monitor.json | tr -d '\r')
