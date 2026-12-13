@@ -120,7 +120,9 @@ The layout is what an install, or a script around it, can depend on:
 - the files in the `link` and `requests` volumes, through which the engines
   and patchbay pass addresses, tokens, and requests: their names and keys.
   Each carries a `format` number, which only a major changes; a minor only
-  adds keys (#350; the link file's format is in
+  adds keys (#350, #353: the link file, the rotation requests and the
+  poller's acknowledgment in `requests`, and the engine's rotation state
+  files in `link`; their formats are in
   [the deployment guide](../deployment.md#what-the-engines-share-with-patchbay))
 - the image names, and the tags that they share with patchbay, including the
   major tag from 1.0.0
