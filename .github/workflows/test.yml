@@ -71,3 +71,24 @@ jobs:
       - name: Upgrade it with this checkout
         run: |
           PYTHONPATH=src uv run --no-sync python scripts/check_upgrade.py "$RUNNER_TEMP/previous.db"
+
+  # The stack files (#337): compose.yaml and compose.app.yaml must match
+  # stack/compose.template.yaml, and Compose must read both with no .env.
+  # The release workflow runs the same checks before it attaches them.
+  stack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check that the files match their template
+        run: PYTHONPATH=src python3 scripts/stack_file.py --check
+
+      - name: Check that Compose reads them
+        run: |
+          docker compose version
+          scratch=$(mktemp -d)
+          cp compose.yaml compose.app.yaml "$scratch"
+          cd "$scratch"
+          docker compose -f compose.yaml config -q
+          docker compose -f compose.app.yaml config -q

@@ -1,0 +1,60 @@
+# patchbay stack file, revision 1: patchbay alone, for an install that
+# uses a LibreNMS and an Oxidized of its own. Save it as compose.yaml.
+#
+# Don't edit this file. To refresh it, download it again. Put local values in
+# an optional .env beside it, and local changes in compose.override.yaml: both
+# survive a refresh. Every key of the .env is optional:
+#
+#   PATCHBAY_VERSION   patchbay's image tag (default: latest)
+#   PATCHBAY_PORT      the host port of the web UI (default: 8113)
+#   PATCHBAY_BIND      the host address that the port listens on (default:
+#                      0.0.0.0, every IPv4 address)
+#   PATCHBAY_DATA      the database, key file, backups, and snapshots (default:
+#                      the volume "data")
+#   PATCHBAY_SHARE     the folder for copies that leave the host (default: the
+#                      volume "share")
+#   TZ                 the time zone of every container (default: UTC)
+#
+# A path such as ./data in PATCHBAY_DATA or PATCHBAY_SHARE puts that volume in
+# a folder on the host instead.
+#
+# Needs Docker Engine 24.0 and Docker Compose 2.20.1, or later. The guide:
+# https://github.com/dsmorgan/patchbay/blob/main/docs/deployment.md
+#
+# Generated from stack/compose.template.yaml by scripts/stack_file.py.
+
+x-patchbay: &patchbay
+  image: ghcr.io/dsmorgan/patchbay:${PATCHBAY_VERSION:-latest}
+  environment:
+    TZ: ${TZ:-UTC}
+    PATCHBAY_STACK: "1"   # this file's revision
+  volumes:
+    - ${PATCHBAY_DATA:-data}:/data                       # patchbay.db, patchbay.key, backups, snapshots
+    - ${PATCHBAY_SHARE:-share}:/share                    # copies that leave the host
+  # patchbay runs as uid 10001, needs no Linux capability, and never gains a
+  # privilege
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  restart: unless-stopped
+
+services:
+  # The web UI, and the only service that publishes a port. The image checks
+  # its own health.
+  patchbay:
+    <<: *patchbay
+    ports:
+      - target: 8080
+        published: "${PATCHBAY_PORT:-8113}"
+        host_ip: "${PATCHBAY_BIND:-0.0.0.0}"
+        protocol: tcp
+
+  # Polls every source. A stop during a poll lets the poll finish. When a
+  # LibreNMS source is set, the image waits for it before the first poll.
+  poller:
+    <<: *patchbay
+    command: ["patchbay", "poller"]
+    stop_grace_period: 1m
+
+volumes:
+  data:
+  share:

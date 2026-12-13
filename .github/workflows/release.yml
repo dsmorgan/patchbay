@@ -1,0 +1,50 @@
+name: Release assets
+
+# Attaches the stack files (#337), compose.yaml and compose.app.yaml, to a
+# GitHub release when it's published. The quick start downloads them from
+# releases/latest/download/. The files are the ones in the tag's commit,
+# after the same checks as the `stack` job in test.yml. To attach them to a
+# release again, run this workflow by hand with the release's tag.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The release's tag, such as v0.36.0"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  stack-files:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Check that the tag is this commit's release
+        run: |
+          version=$(PYTHONPATH=src python3 -c 'import patchbay; print(patchbay.__version__)')
+          [ "v$version" = "$TAG" ] || { echo "::error::$TAG isn't release $version"; exit 1; }
+
+      - name: Check that the files match their template
+        run: PYTHONPATH=src python3 scripts/stack_file.py --check
+
+      - name: Check that Compose reads them
+        run: |
+          scratch=$(mktemp -d)
+          cp compose.yaml compose.app.yaml "$scratch"
+          cd "$scratch"
+          docker compose -f compose.yaml config -q
+          docker compose -f compose.app.yaml config -q
+
+      - name: Attach them to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" compose.yaml compose.app.yaml --clobber
