@@ -545,8 +545,8 @@ def test_every_image_names_the_release_except_the_database_and_cache():
         assert _unit(f"{name}.container")["Container"]["Image"] == [f"{PATCHBAY_IMAGE}-monitor:{TAG}"]
     assert _unit("patchbay-config-backup.container")["Container"]["Image"] == \
         [f"{PATCHBAY_IMAGE}-config-backup:{TAG}"]
-    assert _unit("patchbay-monitor-db.container")["Container"]["Image"] == ["mariadb:10.11"]
-    assert _unit("patchbay-monitor-cache.container")["Container"]["Image"] == ["redis:7-alpine"]
+    assert _unit("patchbay-monitor-db.container")["Container"]["Image"] == ["docker.io/library/mariadb:10.11"]
+    assert _unit("patchbay-monitor-cache.container")["Container"]["Image"] == ["docker.io/library/redis:7-alpine"]
 
 
 def test_one_unit_starts_stops_and_restarts_the_stack():
@@ -647,6 +647,8 @@ def test_the_bundle_matches_what_compose_reads(full):
         u = _unit(f"{stem}.container")["Container"]
         image = c["image"]
         want = image.rsplit(":", 1)[0] + ":" + TAG if image.startswith(PATCHBAY_IMAGE) else image
+        if "/" not in want:
+            want = f"docker.io/library/{want}"      # Podman 4.9 needs a full name
         assert u["Image"] == [want], service
         mounts = sorted(f"patchbay-{v['source']}.volume:{v['target']}" + (":ro" if v.get("read_only") else "")
                         for v in c.get("volumes", []) if v["type"] == "volume")
@@ -670,3 +672,11 @@ def test_the_bundle_matches_what_compose_reads(full):
         sorted(f"patchbay-{v}.volume" for v in full["volumes"])
     assert _unit("patchbay-engines.network")["Network"]["Internal"] == ["true"]
     assert "Internal" not in _unit("patchbay-default.network")["Network"]
+
+
+def test_a_unit_makes_the_env_file_it_reads_and_claims_no_4_9_drop_ins():
+    for name, text in UNITS.items():
+        if name.endswith(".container"):
+            assert 'touch "%E/patchbay/.env"' in _ini(text)["Service"]["ExecStartPre"][0], name
+        header = text.split("[")[0]
+        assert "Podman 5.0 and later read a" in header and "Podman 4.9" in header

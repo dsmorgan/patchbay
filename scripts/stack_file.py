@@ -118,7 +118,7 @@ CONTAINER_KEYS = frozenset({
     "Image", "Network", "NoNewPrivileges", "PodmanArgs", "PublishPort", "Tmpfs", "Volume",
 })
 UNIT_KEYS = frozenset({"After", "Description", "PartOf", "Requires", "Wants"})
-SERVICE_KEYS = frozenset({"RemainAfterExit", "Restart", "RestartSec", "TimeoutStartSec",
+SERVICE_KEYS = frozenset({"ExecStartPre", "RemainAfterExit", "Restart", "RestartSec", "TimeoutStartSec",
                           "TimeoutStopSec", "Type"})
 INSTALL_KEYS = frozenset({"WantedBy"})
 VOLUME_KEYS = frozenset({"VolumeName"})
@@ -373,7 +373,13 @@ def unit_for(name: str, svc: dict, desc: str, version: str, revision: int,
     image = svc["image"]
     if "${" in image:                       # patchbay's own tags: the release's
         image = image.split(":${", 1)[0] + ":" + version
-    cont.append(("Image", _resolve(image, name)))
+    image = _resolve(image, name)
+    first = image.split("/")[0]
+    if "/" not in image:                    # Podman 4.9 resolves a short name
+        image = f"docker.io/library/{image}"      # through shortnames.conf: spell it out
+    elif "." not in first and ":" not in first and first != "localhost":
+        image = f"docker.io/{image}"
+    cont.append(("Image", image))
 
     entry = svc.get("entrypoint")
     command = list(svc.get("command") or [])
@@ -468,6 +474,9 @@ def unit_for(name: str, svc: dict, desc: str, version: str, revision: int,
         serv += [("Restart", "always"), ("RestartSec", "5s")]
     elif restart != "no":
         raise ValueError(f"{name}: restart {restart!r}")
+    # Podman stops with an error when --env-file names a missing file, and the
+    # .env is optional: make it before the container starts
+    serv.append(("ExecStartPre", "/bin/sh -c 'mkdir -p \"%E/patchbay\" && touch \"%E/patchbay/.env\"'"))
     serv.append(("TimeoutStartSec", START_TIMEOUT))
     if "stop_grace_period" in svc:
         grace = _seconds(svc["stop_grace_period"], name)
@@ -484,8 +493,9 @@ def unit_for(name: str, svc: dict, desc: str, version: str, revision: int,
 
 def _file(filename: str, revision: int, version: str, groups: list) -> str:
     out = [f"# patchbay stack revision {revision}, release {version}, for Podman {MIN_PODMAN} or later.",
-           "# Don't edit this file: a release replaces it. Put local changes in a drop-in,",
-           f"# such as {filename}.d/local.conf, which an upgrade keeps.",
+           "# Don't edit this file: a release replaces it. Podman 5.0 and later read a",
+           f"# drop-in, {filename}.d/local.conf, which an upgrade keeps. Podman 4.9",
+           "# has no drop-ins: copy this file to a directory that Quadlet reads first.",
            "# Generated from stack/compose.template.yaml by scripts/stack_file.py.", ""]
     for group, pairs, allowed in groups:
         bad = [k for k, _ in pairs if k not in allowed]
@@ -560,7 +570,8 @@ def main(argv: list[str] | None = None) -> int:
     wanted: dict[Path, str] = {path: render(variant, template) for variant, path in OUTPUTS.items()}
     units = render_bundle(template)
     wanted.update({QUADLET_DIR / fname: text for fname, text in units.items()})
-    extra = sorted(p for p in QUADLET_DIR.glob("*") if p.is_file() and p not in wanted) \
+    extra = sorted(p for p in QUADLET_DIR.glob("*")
+                   if p.suffix in (".container", ".volume", ".network") and p not in wanted) \
         if QUADLET_DIR.is_dir() else []
     stale = []
     for path, text in wanted.items():
