@@ -587,3 +587,50 @@ def test_the_web_start_removes_a_key_files_temporary_copy(tmp_path):
     other.write_bytes(b"x")
     setup_restore.sweep(str(tmp_path / "patchbay.db"), str(key))
     assert not left.exists() and key.exists() and other.exists()
+
+
+# --- what an upload may send before its code is right ------------------------------------
+
+def _raw_part(headers: list[str], data: bytes) -> bytes:
+    return (f"--{BOUNDARY}\r\n" + "".join(h + "\r\n" for h in headers) + "\r\n").encode() \
+        + data + b"\r\n"
+
+
+def test_an_oversized_header_before_the_code_is_a_wrong_code(tmp_path, new, monkeypatch):
+    backup, key = _old_install(tmp_path, new.env)
+    code = new.start()
+    spy = SpyLock()
+    monkeypatch.setattr(setup_restore, "BUSY", spy)
+    huge = 'form-data; name="code"; x="' + "a" * 5000 + '"'
+    body = _raw_part([f"Content-Disposition: {huge}"], code.encode()) \
+        + _part("backup", backup.read_bytes(), "b.db")
+    r, pulled = _send(body)
+    assert r.status_code == 403 and pulled < 8 * 1024 and spy.taken == 0
+
+
+def test_too_many_headers_before_the_code_is_a_wrong_code(tmp_path, new):
+    backup, key = _old_install(tmp_path, new.env)
+    code = new.start()
+    headers = ['Content-Disposition: form-data; name="code"'] + [f"X-{i}: y" for i in range(20)]
+    r, pulled = _send(_raw_part(headers, code.encode()) + _part("backup", backup.read_bytes()))
+    assert r.status_code == 403 and pulled < 8 * 1024
+
+
+def test_a_long_preamble_before_the_code_is_a_wrong_code(tmp_path, new):
+    backup, key = _old_install(tmp_path, new.env)
+    code = new.start()
+    body = b"x" * (64 * 1024) + b"\r\n" + _form(code, backup.read_bytes(), key)
+    r, pulled = _send(body)
+    assert r.status_code == 403 and pulled <= setup_restore.PRE_CODE_MAX + 1024
+    assert load_settings(read_db=False).setup
+
+
+def test_an_oversized_header_after_the_code_is_refused(tmp_path, new):
+    backup, key = _old_install(tmp_path, new.env)
+    code = new.start()
+    big = 'form-data; name="backup"; filename="' + "b" * 5000 + '"'
+    body = _part("code", code.encode()) + _raw_part([f"Content-Disposition: {big}"],
+                                                     backup.read_bytes())
+    r, _ = _send(body)
+    assert r.status_code == 400 and _leftovers(new.root) == []
+    assert load_settings(read_db=False).setup
