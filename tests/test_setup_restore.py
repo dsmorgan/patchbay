@@ -1,0 +1,470 @@
+"""Restore from a backup on the setup page (#360).
+
+An earlier install's backup and key file, uploaded with the setup code of a
+new install from the stack file. Every name, address, and secret is invented,
+and the secrets are canaries: no page or log may hold them, nor the key."""
+
+import html
+import json
+import logging
+import os
+import sqlite3
+import stat
+import threading
+import time
+import types
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from patchbay import (__version__, access, auth, config_backup as cb, db, devices, managed,
+                      poll, premigrate, settings_store as store, setup_restore, vault)
+from patchbay.config import environment, load_settings
+
+SAME = {"Origin": "http://testserver"}
+OLD_PASSWORD = "0ldPasswordCANARY"
+COMMUNITY = "c0mmunityCANARY"
+LOGIN_PW = "l0ginCANARYpass"
+TOKEN = "7|FAKErestoreTOKENcanary0123456789"
+LINK = {"format": 1, "role": "monitor", "engine": "librenms", "address": "http://monitor:8000",
+        "account": "patchbay", "token_id": 7, "token": TOKEN, "created": "2026-12-13T04:53:12Z"}
+CB_LINK = {"format": 1, "role": "config-backup", "engine": "oxidized",
+           "address": "http://config-backup:8888", "created": "2026-12-13T00:00:00Z"}
+V2C = {"name": "switches", "version": "v2c"}
+DEVICE = {"name": "sw1.example.net", "address": "192.0.2.10", "snmp": "switches"}
+
+
+def _web():
+    from patchbay import web
+    return web
+
+
+def _state(path):
+    with sqlite3.connect(path) as c:
+        return dict(c.execute("SELECT key, value FROM app_state"))
+
+
+class Engine:
+    """The managed monitoring engine's device list, as far as an add goes."""
+
+    def __init__(self):
+        self.devices: dict[str, dict] = {}
+        self.posts: list[dict] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        assert request.headers["X-Auth-Token"] == TOKEN
+        if request.method == "POST":
+            body = json.loads(request.content)
+            self.posts.append(body)
+            self.devices[body["hostname"]] = {"device_id": len(self.devices) + 1,
+                                              "hostname": body["hostname"], "status": 1}
+            return httpx.Response(200, json={"status": "ok",
+                                             "devices": [self.devices[body["hostname"]]]})
+        return httpx.Response(405)
+
+
+class FakeLibreNMS:
+    def __init__(self, engine):
+        self.engine = engine
+
+    def collect(self, settings, conn):
+        db.save_raw(conn, source="librenms", endpoint="devices",
+                    payload=list(self.engine.devices.values()))
+        return "ok"
+
+
+def _old_install(tmp_path, env, *, password=True, secrets=True):
+    """An earlier install: a password, a device with its SNMP credential, and
+    a config backup login, then `patchbay backup`. Returns the backup's path
+    and the key file's bytes."""
+    old = tmp_path / "old"
+    old.mkdir()
+    env.setenv("PATCHBAY_DB", str(old / "patchbay.db"))
+    with db.connect(str(old / "patchbay.db")) as c:
+        db.init(c)
+        if password:
+            access.set_password(c, "test", auth.hash_password(OLD_PASSWORD))
+        if secrets:
+            store.change_devices(c, environment(), "test", lambda d: {
+                **d, "snmp_credentials": [store.check_entry("snmp_credentials", V2C)],
+                "devices": [DEVICE]}, {"switches": {"community": COMMUNITY}})
+            store.change_logins(c, environment(), "test", lambda doc, saved: ({
+                **doc, "logins": [{"name": "core", "user": "backup"}],
+                "device_logins": [{"device": DEVICE["name"], "login": "core", "model": "ios"}]},
+                {"core": LOGIN_PW}))
+        c.commit()
+    backup = tmp_path / "backup.db"
+    db.backup(str(old / "patchbay.db"), str(backup))
+    key = (old / "patchbay.key").read_bytes() if (old / "patchbay.key").exists() else None
+    return backup, key
+
+
+@pytest.fixture()
+def new(tmp_path, clean_env):
+    """A new install from the stack file, in setup mode, with both engines
+    managed, and a key file of its own."""
+    root = tmp_path / "new"
+    root.mkdir()
+    link, cb_link, configs = tmp_path / "link", tmp_path / "link-cb", tmp_path / "configs"
+    for d in (link, cb_link, configs):
+        d.mkdir()
+    (link / managed.MONITOR_FILE).write_text(json.dumps(LINK))
+    (cb_link / managed.CONFIG_BACKUP_FILE).write_text(json.dumps(CB_LINK))
+    clean_env.setattr(managed, "LINK_DIR", str(link))
+    clean_env.setattr(managed, "CONFIG_BACKUP_DIR", str(cb_link))
+    clean_env.setattr(cb, "CONFIGS_DIR", str(configs))
+    engine = Engine()
+    clean_env.setattr(devices, "_client", lambda settings, poll: httpx.Client(
+        transport=httpx.MockTransport(engine)))
+    clean_env.setattr(poll, "_pin", lambda *a, **k: None)
+    clean_env.setattr(poll, "_acknowledge", lambda *a, **k: None)
+    clean_env.setattr(auth, "LOGIN_DELAY", 0.05)
+    clean_env.setattr(auth, "_login_next_slot", 0.0)
+
+    def start():
+        clean_env.setenv("PATCHBAY_STACK", "1")
+        clean_env.setenv("PATCHBAY_DB", str(root / "patchbay.db"))
+        assert premigrate.prepare(str(root / "patchbay.db"), "web") is None
+        vault.Vault(environment()).create()
+        with db.connect(str(root / "patchbay.db")) as c:
+            return access.issue_code(c)
+    return types.SimpleNamespace(root=root, db=str(root / "patchbay.db"),
+                                 key=root / "patchbay.key", configs=configs, engine=engine,
+                                 start=start, env=clean_env)
+
+
+def _post(client, code, backup: bytes | None, key: bytes | None, headers=SAME):
+    files = {}
+    if backup is not None:
+        files["backup"] = ("patchbay-2026-12-01.db", backup, "application/octet-stream")
+    files["key"] = ("patchbay.key", key or b"", "application/octet-stream")
+    return client.post("/setup/restore", headers=headers, data={"code": code}, files=files)
+
+
+def _client():
+    return TestClient(_web().app, follow_redirects=False)
+
+
+def _leftovers(root):
+    return [n for n in os.listdir(root) if n.startswith(setup_restore.PREFIX)]
+
+
+def _poll():
+    settings = load_settings()
+    report = poll.Report()
+    with db.connect(settings.db_path) as c:
+        poll.run_cycle(c, settings, {"librenms": FakeLibreNMS(_ENGINE[0])}, report,
+                       configured=["librenms"], full=True)
+    return report.lines
+
+
+_ENGINE: list = []
+
+
+# --- the restore -----------------------------------------------------------------------
+
+def test_a_restore_brings_back_the_install_and_its_engines(tmp_path, new, caplog):
+    caplog.set_level(logging.DEBUG)
+    backup, key = _old_install(tmp_path, new.env)
+    code = new.start()
+    before = new.key.read_bytes()
+    assert before != key
+    with _client() as c:
+        page = c.get("/setup").text
+        assert 'action="/setup/restore"' in page and 'enctype="multipart/form-data"' in page
+        assert "graphs" in page and "config history" in page        # what a backup lacks
+        r = _post(c, code, backup.read_bytes(), key)
+        assert r.status_code == 200, r.text
+        assert "Backup restored" in r.text and r.headers["cache-control"] == "no-store"
+        assert "1 device on <b>Settings</b>" in r.text
+        assert "device list is written (1 device)" in r.text
+        assert "all 2" in r.text                    # the SNMP secret and the login password
+        # the backup's sign-in: setup is over, and the backup's password signs in
+        s = load_settings(read_db=False)
+        assert s.auth_mode == "password" and not s.setup
+        assert c.get("/").headers["location"].startswith("/login")
+        assert c.post("/login", headers=SAME,
+                      data={"password": OLD_PASSWORD}).headers["location"] == "/"
+    # the key file is the backup's, owner-only, and the upload is gone
+    assert new.key.read_bytes() == key.strip() + b"\n"
+    assert stat.S_IMODE(os.stat(new.key).st_mode) == 0o600
+    assert stat.S_IMODE(os.stat(new.db).st_mode) == 0o600
+    assert _leftovers(new.root) == [] and not list(new.root.glob("*.tmp"))
+    state = _state(new.db)
+    assert db.POLL_LEASE not in state and access.CODE_KEY not in state
+    # the config backup engine's list, and the next poll adds the device
+    assert DEVICE["name"] in (new.configs / "router.db").read_text()
+    _ENGINE[:] = [new.engine]
+    lines = _poll()
+    assert any("devices: added 1" in ln for ln in lines), lines
+    assert new.engine.posts[0]["community"] == COMMUNITY
+    # no secret, and never the key, on the page or in the log
+    for text in (r.text, caplog.text):
+        for secret in (COMMUNITY, LOGIN_PW, key.strip().decode(), OLD_PASSWORD):
+            assert secret not in text
+
+
+def test_an_older_backup_is_migrated_on_the_way_in(tmp_path, new):
+    backup, key = _old_install(tmp_path, new.env)
+    with sqlite3.connect(backup) as c:
+        c.execute("UPDATE app_state SET value = '0.30.0' WHERE key = 'db_release'")
+    code = new.start()
+    with _client() as c:
+        r = _post(c, code, backup.read_bytes(), key)
+    assert r.status_code == 200 and "release 0.30.0" in r.text
+    assert _state(new.db)["db_release"] == __version__
+
+
+def test_the_upload_is_private_and_in_the_data_directory(tmp_path, new, monkeypatch):
+    backup, key = _old_install(tmp_path, new.env)
+    code = new.start()
+    seen = {}
+    real = setup_restore.run
+
+    def spy(settings, upload, env):
+        seen["dir"] = os.path.dirname(upload.path)
+        seen["mode"] = stat.S_IMODE(os.stat(upload.path).st_mode)
+        return real(settings, upload, env)
+    monkeypatch.setattr(setup_restore, "run", spy)
+    with _client() as c:
+        assert _post(c, code, backup.read_bytes(), key).status_code == 200
+    assert seen == {"dir": str(new.root), "mode": 0o600}
+
+
+def test_a_backup_without_a_password_keeps_setup_mode(tmp_path, new):
+    backup, _ = _old_install(tmp_path, new.env, password=False, secrets=False)
+    code = new.start()
+    key = new.key.read_bytes()
+    with _client() as c:
+        r = _post(c, code, backup.read_bytes(), None)
+        assert r.status_code == 200
+        assert "holds no password of its own" in r.text and 'action="/setup"' in r.text
+        assert load_settings(read_db=False).setup
+        assert new.key.read_bytes() == key          # nothing sealed: no key needed or taken
+        # the same code sets the password
+        r = c.post("/setup", headers=SAME, data={"code": code, "password": "a new password",
+                                                 "again": "a new password"})
+        assert r.headers["location"] == "/"
+
+
+# --- the checks, before anything is replaced ---------------------------------------------
+
+def _unchanged(new, key_before, db_before):
+    assert new.key.read_bytes() == key_before
+    assert _state(new.db) == db_before
+    assert _leftovers(new.root) == []
+
+
+@pytest.mark.parametrize("make,why", [
+    (lambda b: b"not a database at all" * 100, "isn't a SQLite database"),
+    (lambda b: b[:100], "is not a SQLite database that can be read"),
+    (lambda b: "foreign", "not a patchbay one"),
+    (lambda b: "newer", "can't open this backup"),
+])
+def test_a_backup_this_release_cant_use_changes_nothing(tmp_path, new, make, why):
+    backup, key = _old_install(tmp_path, new.env)
+    body = make(backup.read_bytes())
+    if body == "foreign":
+        other = tmp_path / "other.db"
+        with sqlite3.connect(other) as c:
+            c.execute("CREATE TABLE t (x)")
+        body = other.read_bytes()
+    elif body == "newer":
+        with sqlite3.connect(backup) as c:
+            c.execute("UPDATE app_state SET value = '99.0.0' WHERE key = 'db_release'")
+        body = backup.read_bytes()
+    code = new.start()
+    key_before, db_before = new.key.read_bytes(), _state(new.db)
+    with _client() as c:
+        r = _post(c, code, body, key)
+    assert r.status_code in (400, 409) and why in html.unescape(r.text), r.text
+    assert "read-only mount" not in r.text
+    assert "Restore from a backup" in r.text            # the form again, with the error
+    _unchanged(new, key_before, db_before)
+
+
+def test_the_key_must_open_the_backups_credentials(tmp_path, new):
+    backup, key = _old_install(tmp_path, new.env)
+    code = new.start()
+    key_before, db_before = new.key.read_bytes(), _state(new.db)
+    with _client() as c:
+        r = _post(c, code, backup.read_bytes(), key_before)        # the new install's own key
+        assert r.status_code == 409
+        assert "doesn't open the backup's saved credentials" in html.unescape(r.text)
+        r = _post(c, code, backup.read_bytes(), None)
+        assert r.status_code == 409 and "choose the key file too" in r.text
+        r = _post(c, code, backup.read_bytes(), b"not a key")
+        assert r.status_code == 409 and "isn't a patchbay key file" in html.unescape(r.text)
+        assert key_before.strip().decode() not in r.text
+    _unchanged(new, key_before, db_before)
+
+
+def test_a_wrong_code_keeps_nothing_and_meets_the_brake(tmp_path, new, monkeypatch):
+    backup, key = _old_install(tmp_path, new.env)
+    new.start()
+    key_before, db_before = new.key.read_bytes(), _state(new.db)
+    opened = []
+    real_open = os.open
+    monkeypatch.setattr(setup_restore.os, "open", lambda p, *a, **k: (
+        opened.append(p), real_open(p, *a, **k))[1])
+    started = time.monotonic()
+    with _client() as c:
+        for _ in range(2):
+            r = _post(c, "AAAA-AAAA", backup.read_bytes(), key)
+            assert r.status_code == 403 and "setup code is wrong" in r.text
+    assert time.monotonic() - started >= 2 * 0.05
+    assert not any(setup_restore.PREFIX in str(p) for p in opened)    # never a byte kept
+    _unchanged(new, key_before, db_before)
+    monkeypatch.setattr(auth, "LOGIN_QUEUE_MAX", 0.0)
+    monkeypatch.setattr(auth, "_login_next_slot", time.monotonic() + 60)
+    with _client() as c:
+        assert _post(c, "AAAA-AAAA", backup.read_bytes(), key).status_code == 429
+
+
+def test_the_code_comes_before_the_backup(tmp_path, new):
+    backup, key = _old_install(tmp_path, new.env)
+    code = new.start()
+    with _client() as c:
+        r = c.post("/setup/restore", headers=SAME, files=[
+            ("backup", ("b.db", backup.read_bytes(), "application/octet-stream")),
+            ("code", (None, code)), ("key", ("k", key, "application/octet-stream"))])
+    assert r.status_code == 403 and _leftovers(new.root) == []
+    assert load_settings(read_db=False).setup
+
+
+def test_the_upload_has_a_size_limit(tmp_path, new, monkeypatch):
+    backup, key = _old_install(tmp_path, new.env)
+    code = new.start()
+    with _client() as c:
+        monkeypatch.setattr(setup_restore, "BACKUP_MAX", 1024)
+        r = _post(c, code, backup.read_bytes(), key)
+        assert r.status_code == 400 and "larger than" in r.text
+        monkeypatch.setattr(setup_restore, "BODY_MAX", 1024)
+        r = _post(c, code, backup.read_bytes(), key)
+        assert r.status_code == 413 and "patchbay restore" in r.text
+    assert _leftovers(new.root) == [] and load_settings(read_db=False).setup
+
+
+def test_a_running_poll_holds_the_restore_off(tmp_path, new, monkeypatch):
+    backup, key = _old_install(tmp_path, new.env)
+    code = new.start()
+    with sqlite3.connect(new.db) as c:
+        assert db.claim_poll_lease(c, "cli:1:poll") == db.LEASE_CLAIMED
+    monkeypatch.setattr(setup_restore, "LEASE_WAIT", 0.2)
+    key_before, db_before = new.key.read_bytes(), _state(new.db)
+    with _client() as c:
+        r = _post(c, code, backup.read_bytes(), key)
+    assert r.status_code == 409 and "A poll is still running" in r.text
+    _unchanged(new, key_before, db_before)
+
+
+def test_the_poll_lease_is_held_across_the_swap(tmp_path, new, monkeypatch):
+    backup, key = _old_install(tmp_path, new.env)
+    code = new.start()
+    seen = []
+    real = premigrate.restore
+
+    def watch(src, dst, **kw):
+        with sqlite3.connect(dst) as c:
+            seen.append(db.claim_poll_lease(c, "cli:2:poll"))
+        out = real(src, dst, **kw)
+        with sqlite3.connect(dst) as c:
+            seen.append(db.claim_poll_lease(c, "cli:2:poll"))
+        return out
+    monkeypatch.setattr(premigrate, "restore", watch)
+    with _client() as c:
+        assert _post(c, code, backup.read_bytes(), key).status_code == 200
+    assert seen == [db.LEASE_HELD, db.LEASE_HELD]
+
+
+def test_a_failed_copy_puts_the_key_back(tmp_path, new, monkeypatch):
+    backup, key = _old_install(tmp_path, new.env)
+    code = new.start()
+    key_before, db_before = new.key.read_bytes(), _state(new.db)
+
+    def fail(*a, **k):
+        raise premigrate.Unchanged("the disk is full")
+    monkeypatch.setattr(premigrate, "restore", fail)
+    with _client() as c:
+        r = _post(c, code, backup.read_bytes(), key)
+    assert r.status_code == 409 and "the disk is full" in r.text
+    _unchanged(new, key_before, db_before)
+
+
+def test_setup_ending_meanwhile_stops_the_restore(tmp_path, new, monkeypatch):
+    backup, key = _old_install(tmp_path, new.env)
+    code = new.start()
+    real = setup_restore._stage
+
+    def and_then_a_password(*a, **k):
+        out = real(*a, **k)
+        with db.connect(new.db) as c:
+            access.set_password(c, "cli", auth.hash_password("set from the host"))
+        return out
+    monkeypatch.setattr(setup_restore, "_stage", and_then_a_password)
+    key_before = new.key.read_bytes()
+    with _client() as c:
+        r = _post(c, code, backup.read_bytes(), key)
+    assert r.status_code == 409 and "Setup ended" in r.text
+    assert new.key.read_bytes() == key_before and _leftovers(new.root) == []
+
+
+def test_the_restore_is_only_for_setup_mode_and_same_site(tmp_path, new):
+    backup, key = _old_install(tmp_path, new.env)
+    code = new.start()
+    with _client() as c:
+        assert _post(c, code, backup.read_bytes(), key, headers={}).status_code == 403
+        assert _post(c, code, backup.read_bytes(), key,
+                     headers={"Origin": "http://evil.example"}).status_code == 403
+        with db.connect(new.db) as conn:
+            access.set_password(conn, "cli", auth.hash_password("set from the host"))
+        assert _post(c, code, backup.read_bytes(), key).status_code in (401, 403)
+
+
+def test_the_page_warns_when_the_key_would_cross_plain_http(new):
+    new.start()
+    with _client() as c:
+        assert "TLS is off" in c.get("/setup").text
+        assert "TLS is off" not in c.get("/setup", headers={"X-Forwarded-Proto": "https"}).text
+
+
+def test_one_restore_at_a_time(tmp_path, new):
+    backup, key = _old_install(tmp_path, new.env)
+    code = new.start()
+    assert setup_restore.BUSY.acquire(blocking=False)
+    try:
+        with _client() as c:
+            assert _post(c, code, backup.read_bytes(), key).status_code == 409
+            r = c.post("/setup", headers=SAME, data={"code": code, "password": "long enough",
+                                                     "again": "long enough"})
+            assert r.headers["location"] == "/setup?error=busy"
+    finally:
+        setup_restore.BUSY.release()
+
+
+def test_the_web_start_removes_what_a_kill_left(tmp_path):
+    leftover = tmp_path / f"{setup_restore.PREFIX}0123456789abcdef.db"
+    leftover.write_bytes(b"x")
+    (tmp_path / "patchbay.db").write_bytes(b"")
+    setup_restore.sweep(str(tmp_path / "patchbay.db"))
+    assert not leftover.exists() and (tmp_path / "patchbay.db").exists()
+
+
+def test_the_key_is_checked_and_written_whole(tmp_path):
+    from cryptography.fernet import Fernet
+    good = Fernet.generate_key()
+    with pytest.raises(vault.KeyProblem):
+        vault.parse_key(b"nope")
+    assert vault.parse_key(b"  " + good + b"\n") == good
+    path = tmp_path / "patchbay.key"
+    vault.replace_key(str(path), good + b"\n")
+    assert path.read_bytes() == good + b"\n" and stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert [p.name for p in tmp_path.iterdir()] == ["patchbay.key"]
+    with pytest.raises(vault.KeyProblem):
+        vault.replace_key(str(path), b"junk")
+    assert path.read_bytes() == good + b"\n"
+
+
+def test_the_engine_state_names_match_the_device_module():
+    assert setup_restore.ENGINE_STATE == (devices.STATE_KEY, devices.BUSY_KEY)

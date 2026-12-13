@@ -1,0 +1,473 @@
+"""Restore from a backup on the setup page (#360).
+
+A new install in setup mode (#335) can take a backup of an earlier install
+and its key file instead of a first password. The setup page uploads both
+with the setup code; patchbay checks them, copies the backup into the new
+database, and puts the key file in its place. The install then has the
+backup's sign-in state, its password and MCP token, as
+`patchbay restore --with-backup-signin` takes them, and patchbay brings the
+engines that the stack runs up to date (ADR-0007): the config backup
+engine's device list is written at once (config_backup.write), and the next
+poll adds each device on Settings that the monitoring engine lacks
+(devices.restore_step), as on any new host. An engine that you run yourself
+is left alone.
+
+Nothing is replaced until every check has passed:
+
+- the backup is a SQLite file that passes its integrity check and has
+  patchbay's tables (premigrate.not_a_database), from a release that this
+  one can open (ADR-0006, release.assess);
+- the key file is a patchbay key, and it opens the backup's saved
+  credentials (vault.readable). A backup with none needs no key file;
+- the database can be copied into (premigrate._opens), and the key file's
+  place can take a new file.
+
+The upload goes to a file of mode 600 in the data directory, never the
+system's temporary folder, and is removed on every path; a kill leaves one
+that the web service's next start removes (`sweep`). The key file stays in
+memory until it is written to the install's key file, and no other copy is
+kept. Nothing here logs either one.
+
+The swap. The web service and the poller hold the in-use lock for as long
+as they run, so this restore can't take it exclusive as `patchbay restore`
+does. Instead:
+
+1. It takes the poll lease (db.claim_poll_lease, as the Poll button does),
+   waiting for a running poll to finish, and keeps it fresh
+   (db.lease_heartbeat), so no poll runs during the swap.
+2. It migrates the upload itself (db.init), so that the database is never at
+   an older schema than the processes that have it open, and writes the same
+   lease into it, so that the lease holds across the swap.
+3. Under the migration lock, so that no start migrates the database
+   meanwhile, it checks the setup code again, puts the key file in place, and
+   copies the upload into the database with premigrate.restore, which goes
+   through SQLite and is safe while the poller has the file open. A failed
+   copy puts the earlier key file back.
+4. It does what a start does with a database (cli._start_settings), writes
+   the config backup engine's list, and gives the lease back.
+
+A backup with no stored password (its install kept the password in the env
+file, or ran with sign-in off) keeps setup mode and the same code, so that a
+restore never leaves the install open: the page then asks for a password.
+"""
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import secrets
+import shutil
+import sqlite3
+import threading
+import time
+from dataclasses import dataclass
+from typing import Callable
+from urllib.parse import quote
+
+from python_multipart.multipart import MultipartParseError, MultipartParser, parse_options_header
+
+from . import access, config_backup, db, premigrate, release, settings_store, vault
+
+BACKUP_MAX = 4 * 1024 ** 3          # the largest backup the page takes
+KEY_MAX = 1000                      # vault reads no more of a key file
+CODE_MAX = 64
+BODY_MAX = BACKUP_MAX + KEY_MAX + 64 * 1024     # the form around them
+SPARE = 64 * 1024 ** 2              # free space to leave beyond the copies
+LEASE_WAIT = 120.0                  # seconds to wait for a running poll
+PREFIX = ".setup-restore-"          # the upload's name in the data directory
+SUFFIXES = ("", "-journal", "-wal", "-shm")
+SQLITE_MAGIC = b"SQLite format 3\x00"
+# the restore step's state about the engine that the backup's install had
+# (devices.STATE_KEY and devices.BUSY_KEY; this module mustn't import devices,
+# tests/test_read_only.py): a refusal by that engine says nothing about this one
+ENGINE_STATE = ("devices_restore", "devices_busy")
+
+# one restore at a time, and no password set during one (auth's setup routes)
+BUSY = threading.Lock()
+
+
+class Refused(Exception):
+    """The restore stopped before it replaced anything. The text is a
+    sentence for the page, which names no secret."""
+
+
+class WrongCode(Refused):
+    def __init__(self) -> None:
+        super().__init__("that setup code is wrong")
+
+
+def data_dir(db_path: str) -> str:
+    return os.path.dirname(os.path.abspath(db_path))
+
+
+def sweep(db_path: str) -> None:
+    """Remove uploads that a kill left behind. The web service calls it at its
+    start, before it serves the page; nothing else makes these files."""
+    with contextlib.suppress(OSError):
+        for name in os.listdir(data_dir(db_path)):
+            if name.startswith(PREFIX):
+                with contextlib.suppress(OSError):
+                    os.remove(os.path.join(data_dir(db_path), name))
+
+
+def code_ok(db_path: str, code: str) -> bool:
+    """Whether the database is in setup mode and `code` is its pending code.
+    Spends nothing: the restore checks it again just before the swap."""
+    try:
+        with contextlib.closing(sqlite3.connect(db_path, timeout=10)) as conn:
+            return _code_ok(conn, code)
+    except sqlite3.Error:
+        return False
+
+
+def _code_ok(conn: sqlite3.Connection, code: str) -> bool:
+    row = conn.execute("SELECT value FROM app_state WHERE key = ?", (access.CODE_KEY,)).fetchone()
+    return access.read(conn).setup and row is not None and access.code_matches(code, row[0])
+
+
+# --- the upload ------------------------------------------------------------------
+
+class Upload:
+    """The setup page's multipart form, read as it arrives: the setup code
+    first, which must be right before a byte of the backup is kept, then the
+    backup, written to a file of mode 600 in the data directory, and the key
+    file, kept in memory. Call `feed` with each chunk, then `finish`, and
+    `discard` on every path."""
+
+    def __init__(self, db_path: str, content_type: str,
+                 check_code: Callable[[str], bool]) -> None:
+        kind, params = parse_options_header(content_type or "")
+        boundary = params.get(b"boundary")
+        if kind != b"multipart/form-data" or not boundary:
+            raise Refused("The upload isn't the setup page's form.")
+        self.db_path = os.path.abspath(db_path)
+        self.path = os.path.join(data_dir(db_path), f"{PREFIX}{secrets.token_hex(8)}.db")
+        self.code: str | None = None
+        self.key: bytes | None = None
+        self.size = 0
+        self._check = check_code
+        self._fd: int | None = None
+        self._seen: set[str] = set()
+        self._name: str | None = None
+        self._field, self._value = bytearray(), bytearray()
+        self._headers: dict[str, bytes] = {}
+        self._text = bytearray()
+        self._parser = MultipartParser(boundary, {
+            "on_part_begin": self._begin,
+            "on_header_field": lambda d, s, e: self._field.extend(d[s:e]),
+            "on_header_value": lambda d, s, e: self._value.extend(d[s:e]),
+            "on_header_end": self._header,
+            "on_headers_finished": self._headers_done,
+            "on_part_data": self._data,
+            "on_part_end": self._end,
+        }, max_size=BODY_MAX)
+
+    def room(self, length: int) -> None:
+        """Refuse an upload that the data directory has no room for: the upload,
+        and the database that it becomes."""
+        free = shutil.disk_usage(data_dir(self.db_path)).free
+        if free < 2 * length + SPARE:
+            raise Refused(f"The data directory has {free // 1024 ** 2} MiB free, and a restore "
+                          f"of this upload needs about {(2 * length + SPARE) // 1024 ** 2} MiB.")
+
+    def feed(self, chunk: bytes) -> None:
+        try:
+            self._parser.write(chunk)
+        except MultipartParseError:
+            raise Refused("The upload isn't the setup page's form.") from None
+        except OSError as e:
+            raise Refused(f"patchbay couldn't write the upload in the data directory: "
+                          f"{e.strerror or type(e).__name__}.") from None
+
+    def finish(self) -> None:
+        try:
+            self._parser.finalize()
+        except MultipartParseError:
+            raise Refused("The upload isn't the setup page's form.") from None
+        except OSError as e:
+            raise Refused(f"patchbay couldn't write the upload in the data directory: "
+                          f"{e.strerror or type(e).__name__}.") from None
+        if self._name is not None:
+            raise Refused("The upload ended early. Try again.")
+        if self.code is None or not self._check(self.code):
+            raise WrongCode()
+        if not self.size:
+            raise Refused("Choose the backup to restore.")
+
+    def discard(self) -> None:
+        self._close()
+        for suffix in SUFFIXES:
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(self.path + suffix)
+        self.key = None
+
+    def _close(self) -> None:
+        if self._fd is not None:
+            os.close(self._fd)
+            self._fd = None
+
+    # the parser's callbacks
+    def _begin(self) -> None:
+        self._headers, self._name = {}, None
+        self._text = bytearray()
+
+    def _header(self) -> None:
+        self._headers[bytes(self._field).decode("latin-1").strip().lower()] = bytes(self._value)
+        self._field, self._value = bytearray(), bytearray()
+
+    def _headers_done(self) -> None:
+        kind, params = parse_options_header(self._headers.get("content-disposition", b""))
+        name = params.get(b"name", b"").decode("utf-8", "replace")
+        if kind != b"form-data" or name not in ("code", "backup", "key") or name in self._seen:
+            raise Refused("The upload isn't the setup page's form.")
+        if name != "code":
+            # the code comes first, and must be right before anything is kept
+            if self.code is None or not self._check(self.code):
+                raise WrongCode()
+        if name == "backup":
+            self._fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                               | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            os.fchmod(self._fd, 0o600)      # whatever the umask did
+        self._seen.add(name)
+        self._name = name
+
+    def _data(self, data: bytes, start: int, end: int) -> None:
+        if self._name == "backup":
+            self.size += end - start
+            if self.size > BACKUP_MAX:
+                raise Refused(f"The backup is larger than {BACKUP_MAX // 1024 ** 3} GiB. "
+                              "Restore it from the host with `patchbay restore` instead.")
+            view = memoryview(data)[start:end]
+            while view:
+                view = view[os.write(self._fd, view):]
+            return
+        self._text.extend(data[start:end])
+        if len(self._text) > (KEY_MAX if self._name == "key" else CODE_MAX):
+            if self._name == "key":
+                raise Refused("That isn't a patchbay key file: choose the patchbay.key "
+                              "that you copied from the install that made the backup.")
+            raise WrongCode()
+
+    def _end(self) -> None:
+        if self._name == "code":
+            self.code = bytes(self._text).decode("utf-8", "replace")
+        elif self._name == "key":
+            self.key = bytes(self._text) or None    # no file chosen: an empty part
+        elif self._name == "backup":
+            os.fsync(self._fd)
+            self._close()
+        self._text = bytearray()
+        self._name = None
+
+
+# --- the checks ------------------------------------------------------------------
+
+def _check_backup(path: str) -> release.Start:
+    """Refuse a file that isn't a patchbay database this release can open."""
+    with open(path, "rb") as f:
+        if f.read(len(SQLITE_MAGIC)) != SQLITE_MAGIC:
+            raise Refused("The backup isn't a SQLite database. Choose a file that "
+                          "`patchbay backup` or a scheduled backup wrote.")
+    problem = premigrate.not_a_database(path)
+    if problem:
+        # the hint about a read-only mount is for `patchbay restore`, not an upload
+        raise Refused(problem.replace(path, "The backup").split(" If it is on a read-only")[0]
+                      .rstrip(".") + ".")
+    start = release.assess(path)
+    if start.refusal:
+        raise Refused(f"patchbay can't open this backup: {start.refusal}")
+    return start
+
+
+def _check_key(path: str, raw: bytes | None) -> tuple[bytes | None, int, int]:
+    """The key to install, and how many of the backup's saved values it opens
+    out of how many there are. A backup with saved values needs a key that
+    opens at least one; one with none needs no key."""
+    key = None
+    if raw is not None:
+        try:
+            key = vault.parse_key(raw)
+        except vault.KeyProblem:
+            raise Refused("That isn't a patchbay key file: choose the patchbay.key "
+                          "that you copied from the install that made the backup.") from None
+    with contextlib.closing(sqlite3.connect(
+            f"file:{quote(path)}?mode=ro", uri=True, timeout=10)) as conn:
+        opened, total = vault.readable(conn, key)
+    if total and key is None:
+        raise Refused(f"The backup holds {total} saved credential{'s' if total > 1 else ''} "
+                      "that only its key file opens: choose the key file too.")
+    if total and not opened:
+        raise Refused("This key file doesn't open the backup's saved credentials: it is "
+                      "from another install, or from before the key file was replaced.")
+    return key, opened, total
+
+
+def _check_key_place(key_path: str) -> None:
+    folder = os.path.dirname(os.path.abspath(key_path))
+    if os.path.islink(key_path):
+        raise Refused(f"The key file {key_path} is a link, so patchbay doesn't replace "
+                      "it. Restore from the host with `patchbay restore` instead.")
+    if not os.access(folder, os.W_OK | os.X_OK):
+        raise Refused(f"patchbay can't write the key file in {folder}. Restore from the "
+                      "host with `patchbay restore` instead.")
+
+
+# --- the swap --------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Done:
+    """What the restore did, for the page. Names no secret."""
+    recorded: str | None        # the release that last migrated the backup
+    setup_kept: bool            # the backup had no password: still in setup mode
+    opened: int                 # saved values that the key opens
+    sealed: int                 # saved values in the backup
+    monitor: str | None         # managed, waiting (for the stack's link), yours, or None
+    devices: int                # devices on Settings with an SNMP credential
+    config: config_backup.Status | None
+
+
+def _claim(db_path: str, owner: str, wait: float) -> None:
+    deadline = time.monotonic() + wait
+    with contextlib.closing(sqlite3.connect(db_path, timeout=5)) as conn:
+        while db.claim_poll_lease(conn, owner) != db.LEASE_CLAIMED:
+            if time.monotonic() >= deadline:
+                raise Refused("A poll is still running. Try again in a minute.")
+            time.sleep(1.0)
+
+
+def _release(db_path: str, owner: str) -> None:
+    with contextlib.suppress(sqlite3.Error):
+        with contextlib.closing(sqlite3.connect(db_path, timeout=5)) as conn:
+            db.release_poll_lease(conn, owner)
+
+
+def _stage(path: str, owner: str, live_code: str) -> bool:
+    """Make the upload the database to copy in: migrated to this release, with
+    this restore's poll lease, none of the old engine's restore state, and a
+    pending setup code when it has no password. Returns whether setup stays."""
+    with contextlib.closing(sqlite3.connect(path, timeout=10)) as conn:
+        db.init(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        keys = (db.POLL_LEASE, *ENGINE_STATE)
+        conn.execute(f"DELETE FROM app_state WHERE key IN ({','.join('?' * len(keys))})", keys)
+        db.set_state(conn, db.POLL_LEASE, json.dumps(
+            {"owner": owner, "until": db.now() + db.POLL_LEASE_TTL}))
+        has_password = bool((conn.execute("SELECT value FROM app_state WHERE key = ?",
+                                          (access.HASH_KEY,)).fetchone() or [""])[0])
+        if has_password:
+            conn.execute("DELETE FROM app_state WHERE key = ?", (access.CODE_KEY,))
+        else:
+            conn.execute("DELETE FROM app_state WHERE key IN (?, ?, ?)",
+                         (access.HASH_KEY, access.SET_KEY, access.CODE_KEY))
+            db.set_state(conn, access.CODE_KEY, live_code)
+        conn.commit()
+    return not has_password
+
+
+def _put_key(key_path: str, key: bytes) -> bytes | None:
+    """Put `key` in the install's key file; return what was there, to put
+    back if the copy fails (in memory only)."""
+    old = None
+    with contextlib.suppress(FileNotFoundError):
+        with open(key_path, "rb") as f:
+            old = f.read(KEY_MAX + 1)
+    try:
+        vault.replace_key(key_path, key)
+    except OSError as e:
+        raise Refused(f"patchbay can't write the key file {key_path}: "
+                      f"{e.strerror or type(e).__name__}. Nothing was changed.") from None
+    return old
+
+
+def _take_back_key(key_path: str, old: bytes | None) -> None:
+    with contextlib.suppress(OSError):
+        if old is None:
+            os.remove(key_path)
+        else:
+            vault.replace_key(key_path, old, check=False)
+
+
+def run(settings, upload: Upload, env) -> Done:
+    """Check the upload, then swap it in (see the module doc). Raises Refused
+    when nothing was replaced."""
+    db_path = os.path.abspath(settings.db_path)
+    key_path = vault.key_file(env)
+    start = _check_backup(upload.path)
+    key, opened, total = _check_key(upload.path, upload.key)
+    if key is not None:
+        _check_key_place(key_path)
+    if not premigrate._opens(db_path):
+        raise Refused("patchbay can't open its own database to copy the backup into. "
+                      "Restore from the host with `patchbay restore` instead.")
+    owner = db.lease_owner("setup-restore")
+    _claim(db_path, owner, LEASE_WAIT)
+    try:
+        with db.lease_heartbeat(db_path, owner):
+            with contextlib.closing(sqlite3.connect(db_path, timeout=10)) as conn:
+                row = conn.execute("SELECT value FROM app_state WHERE key = ?",
+                                   (access.CODE_KEY,)).fetchone()
+            if row is None or not row[0]:
+                raise Refused("Setup is over: sign in instead.")
+            try:
+                setup_kept = _stage(upload.path, owner, row[0])
+            except sqlite3.Error as e:
+                raise Refused(f"patchbay can't prepare the backup ({e}). Nothing was "
+                              "changed.") from None
+            try:
+                with premigrate._locked(data_dir(db_path), "setup restore", 30.0, ceiling=30.0):
+                    _swap(db_path, key_path, key, upload)
+            except premigrate.LockTimeout as e:
+                raise Refused(f"{e}. Nothing was changed; try again.") from None
+            # replaced: from here on, nothing may raise Refused
+            monitor, devices, config = _after(db_path, env)
+    finally:
+        _release(db_path, owner)
+    return Done(start.recorded, setup_kept, opened, total, monitor, devices, config)
+
+
+def _swap(db_path: str, key_path: str, key: bytes | None, upload: Upload) -> None:
+    """Under the migration lock: the code again, the key, then the copy."""
+    with contextlib.closing(sqlite3.connect(db_path, timeout=10)) as conn:
+        if not _code_ok(conn, upload.code or ""):
+            raise Refused("Setup ended while the backup uploaded: sign in instead.")
+    old = _put_key(key_path, key) if key is not None else None
+    try:
+        premigrate.restore(upload.path, db_path)
+    except (OSError, sqlite3.Error) as e:
+        if key is not None:
+            _take_back_key(key_path, old)
+        raise Refused(f"patchbay couldn't copy the backup into its database ({e}). "
+                      "Nothing was changed.") from None
+    # an earlier restore's note doesn't describe this one (premigrate.run_restore)
+    with contextlib.suppress(OSError):
+        os.remove(premigrate._restored_path(db_path))
+
+
+def _after(db_path: str, env) -> tuple[str | None, int, config_backup.Status | None]:
+    """What the services do with a database at their start (modes, the
+    settings' seeding, old webhook URLs encrypted), then the config backup
+    engine's list. Never raises: the backup is in place. Returns the
+    monitoring engine (managed, waiting, yours, or None), the devices that the next
+    poll adds to it, and what happened to the config backup engine's list."""
+    from .cli import _start_settings
+    from .config import load_settings
+    access.forget()
+    _start_settings()
+    monitor, devices, config = None, 0, None
+    try:
+        settings = load_settings()
+        for m in settings.managed:
+            if m.role == "monitor":
+                monitor = {"polled": "managed", "waiting": "waiting"}.get(m.state)
+        if monitor is None and settings.librenms_url:
+            monitor = "yours"
+        with contextlib.closing(sqlite3.connect(db_path, timeout=30)) as conn:
+            conn.row_factory = sqlite3.Row
+            devices = sum(1 for d in settings_store.read(conn).doc.get("devices", ())
+                          if "snmp" in d)
+            if config_backup.engine_managed(settings):
+                config = config_backup.write(conn, env, settings)
+    except (sqlite3.Error, settings_store.DeclarationReadError) as e:
+        config = config_backup.Status("unreachable", f"patchbay couldn't read its settings "
+                                      f"({e}); the next poll tries again.")
+    return monitor, devices, config

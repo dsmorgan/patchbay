@@ -428,6 +428,12 @@ must have at least 8 characters. When the code and the password are right, the
 password's hash goes in the database, sign-in is on (`password` mode), and
 that browser is signed in.
 
+The setup page also offers **Restore from a backup**, for an install that
+moves to a new host: it takes the setup code, a backup of the database, and
+the key file, instead of a password. The install then has the backup's
+password. [Restore on a new host from the setup
+page](deployment.md#restore-on-a-new-host-from-the-setup-page) has the details.
+
 `patchbay access set-password` does the same from the host, and is the fix for
 a forgotten password:
 

@@ -1407,6 +1407,56 @@ Open `/ops`. The next poll refreshes the device model, so the restored
 database is only as old as its backup for the state that polling can't
 rebuild.
 
+### Restore on a new host from the setup page
+
+A new install from the stack file starts in setup mode, and its setup page
+offers **Restore from a backup**: enter the setup code from the log, choose
+the backup, and choose the key file. patchbay doesn't need the services
+stopped for this. A backup that `patchbay backup` or a scheduled backup wrote
+works, from this release or an earlier one, up to 4 GiB.
+
+Before it replaces anything, patchbay checks both files:
+
+- The backup is a SQLite database that passes its integrity check, has
+  patchbay's tables, and comes from a release that this one can open, as in
+  [Supported moves](#supported-moves).
+- The key file is a patchbay key file and opens the credentials that the
+  backup holds. A backup with no saved credentials needs no key file.
+
+A wrong setup code has the same brake as sign-in, and patchbay keeps no byte
+of the backup until the code is right. The upload goes to a private file
+(mode 600) in the data directory, never to `/tmp`, and patchbay removes it
+when it is done, whatever the outcome. The key file isn't written anywhere but
+the install's key file (`data/patchbay.key`, or `PATCHBAY_KEY_FILE`), mode 600.
+patchbay never logs either one.
+
+While it replaces the database, patchbay holds the poll lease, so no poll
+runs, and the migration lock. It migrates the backup to this release first,
+then copies it into the database as `patchbay restore` does.
+
+After the restore, the install has the backup's data, settings, password,
+and MCP token, as `patchbay restore --with-backup-signin` takes them. A backup
+that holds no password (its install kept the password in the env file, or ran
+with sign-in off) leaves the install in setup mode, and the page asks for a
+password with the same code. patchbay then brings the engines that the stack
+runs up to date: it writes the config backup engine's device list at once,
+and the next poll adds each device on **Settings** to the monitoring engine.
+**Ops** shows that poll, and its **Poll** button starts one now. An engine
+that you run yourself is left as it is.
+
+A backup doesn't hold the engines' own history: the monitoring engine's
+graphs, port history, event log, and alert history, and the config history in
+the config backup engine's repository (`oxidized/repo/` with the earlier
+compose files). Restore those from backups of the engines' volumes, if you
+kept them.
+
+When patchbay serves plain HTTP (TLS off, and no proxy in front that serves
+HTTPS), the page warns that the upload sends the key file across the network as
+plain text. On a network that you don't trust, restore from the host instead:
+copy the backup and the key file into the data directory, stop the services,
+and run `patchbay restore --with-backup-signin`, as in [Restore](#restore).
+Do the same for a backup larger than 4 GiB.
+
 ## Upgrade
 
 1. Optional: keep your own copy of `data/.env` and the key file

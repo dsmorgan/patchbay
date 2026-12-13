@@ -11,7 +11,9 @@ Three rules:
 
 - A key is created only where there is no file, and only by `create`, which
   its callers run under the database's write lock. A file that is there but
-  can't be used is never replaced.
+  can't be used is never replaced. The one exception is a restore on the
+  setup page (#360, `replace_key`): it replaces the whole install, the
+  database with the key file that opens it.
 - Nothing here removes or rewrites what it can't decrypt.
 - A `KeyProblem` says what to do about the file. It never holds a secret.
 """
@@ -149,6 +151,70 @@ class Vault:
             raise KeyProblem(f"The key in {self.path} isn't the one that encrypted "
                              "it.") from None
         return was_for, value
+
+
+def parse_key(raw: bytes) -> bytes:
+    """The key in a key file's bytes, as `create` writes it, or KeyProblem."""
+    key = raw.strip()
+    try:
+        Fernet(key)
+    except (ValueError, TypeError):
+        raise KeyProblem("That isn't a patchbay key file, or it's damaged.") from None
+    return key
+
+
+def readable(conn: sqlite3.Connection, key: bytes | None) -> tuple[int, int]:
+    """How many of the database's encrypted values `key` opens, and how many
+    there are. Reads only; the tables may be missing."""
+    fernet = Fernet(key) if key is not None else None
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    opened = total = 0
+    for table, query in (
+            ("source_credentials", "SELECT sealed FROM source_credentials"),
+            ("login_secrets", "SELECT sealed FROM login_secrets"),
+            ("snmp_secrets", "SELECT sealed FROM snmp_secrets"),
+            ("alert_transports", f"SELECT url FROM alert_transports WHERE url LIKE '{SEALED}%'")):
+        if table not in tables:
+            continue
+        for (stored,) in conn.execute(query):
+            total += 1
+            if fernet is None or not isinstance(stored, str):
+                continue
+            try:
+                fernet.decrypt(stored.removeprefix(SEALED))
+                opened += 1
+            except InvalidToken:
+                pass
+    return opened, total
+
+
+def replace_key(path: str, data: bytes, *, check: bool = True) -> None:
+    """Put `data` in the key file at `path`, owner-only and whole: a new file
+    renamed over the old one, then the folder synced. Only the setup page's
+    restore calls it (#360). With `check`, `data` must be a key, and the file
+    gets it as `create` writes one. Raises OSError, or KeyProblem."""
+    if check:
+        data = parse_key(data) + b"\n"
+    folder = os.path.dirname(os.path.abspath(path))
+    tmp = f"{path}.{secrets.token_hex(8)}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            os.fchmod(f.fileno(), 0o600)    # whatever the umask did
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+        raise
+    with contextlib.suppress(OSError):      # not every filesystem can
+        dirfd = os.open(folder, os.O_RDONLY)
+        try:
+            os.fsync(dirfd)
+        finally:
+            os.close(dirfd)
 
 
 class Scratch(Vault):
