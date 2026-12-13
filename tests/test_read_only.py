@@ -256,6 +256,9 @@ ALLOWED_WRITE_CALLS = Counter({
     # Settings, and the poll's restore step's add (the tests at the end)
     ("devices.py", "client.post"): 1,
     ("devices.py", "client.delete"): 1,
+    # reads the setup page's upload of a backup (#360): the request's own
+    # body, which sends nothing
+    ("auth.py", "request.stream"): 1,
 })
 
 
