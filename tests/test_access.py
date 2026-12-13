@@ -481,6 +481,17 @@ def test_reads_of_the_sign_in_state_are_shared_for_a_moment(clean_env, tmp_path,
     assert auth.check_password(load_settings(read_db=False), "second password")
 
 
+def test_an_env_password_without_a_mode_keeps_sign_in_on(clean_env, tmp_path):
+    """The env file's password beats the stored one, and adding only the
+    hash to the env file doesn't turn sign-in off."""
+    path = str(tmp_path / "test.db")
+    _with_password(path, "stored password")
+    clean_env.setenv("PATCHBAY_PASSWORD_HASH", auth.hash_password("env password"))
+    s = load_settings(read_db=False)
+    assert s.auth_mode == "password"
+    assert auth.check_password(s, "env password") and not auth.check_password(s, "stored password")
+
+
 def test_a_crash_before_the_first_start_finishes_still_leaves_setup_mode(clean_env, tmp_path,
                                                                          monkeypatch):
     from patchbay import db

@@ -435,7 +435,9 @@ The env file wins. While the environment or the env file sets
 `PATCHBAY_AUTH`, `PATCHBAY_PASSWORD_HASH`, or `PATCHBAY_PASSWORD`, the
 database's password is unused, **Settings** says that the env file owns sign-in
 and has no controls, `patchbay access set-password` refuses, and
-`patchbay hash-password` and the variables work as before. OIDC stays in the
+`patchbay hash-password` and the variables work as before. A
+`PATCHBAY_PASSWORD_HASH` or `PATCHBAY_PASSWORD` without `PATCHBAY_AUTH`
+replaces the stored password and leaves sign-in on. OIDC stays in the
 env file.
 
 Whether the database holds a password decides whether sign-in is on, so
