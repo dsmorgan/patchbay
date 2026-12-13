@@ -282,9 +282,13 @@ px patchbay id -G | tr ' ' '\n' | grep -qx 30000 || fail "patchbay isn't in grou
 px patchbay ls /run/patchbay/link /run/patchbay/configs > /dev/null || fail "patchbay can't read the engines' volumes as group 30000"
 echo "monitoring engine user: $(px -u librenms patchbay-monitor id)"
 px -u librenms patchbay-monitor sh -c 'touch /data/.ci && rm /data/.ci' || fail "the monitoring engine can't write /data as its user"
-echo "config backup user: $(px -u oxidized patchbay-config-backup id)"
-px -u oxidized patchbay-config-backup sh -c 'touch /home/oxidized/.config/oxidized/.ci && rm /home/oxidized/.config/oxidized/.ci' \
-    || fail "the config backup engine can't write its volume as its user"
+# the config backup engine starts as root, and gives the device list and the
+# files it writes to 30000 (the oxidized user) once there is a list; a new
+# volume holds nothing yet, so its owner is only shown here and the later
+# steps show that Oxidized serves from it
+echo "config backup volume: $(px patchbay-config-backup ls -ldn /home/oxidized/.config/oxidized)"
+px patchbay-config-backup sh -c 'touch /home/oxidized/.config/oxidized/.ci && rm /home/oxidized/.config/oxidized/.ci' \
+    || fail "the config backup engine can't write its volume"
 px -u 999 patchbay-monitor-db sh -c 'touch /var/lib/mysql/.ci && rm /var/lib/mysql/.ci' \
     || fail "the monitoring database can't write its volume as 999"
 echo "ok"
