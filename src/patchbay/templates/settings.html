@@ -179,6 +179,26 @@ and HTTPS stay in your env file.</p>
     <p>Fix that in your env file, <span class="mono">{{ env_file }}</span>, and restart patchbay.</p>
   {% endcall %}
   {% endif %}
+  {% if sources.managed %}
+    <table class="rows managed" aria-label="Engines the stack manages">
+      <thead><tr><th scope="col">Role</th><th scope="col">Engine</th><th scope="col">Address</th>
+        <th scope="col">Credential</th><th scope="col">State</th></tr></thead>
+      <tbody>
+      {% for m in sources.managed %}
+      <tr id="managed-{{ m.role }}">
+        <td>{{ m.title }}</td><td>{{ m.engine }}</td>
+        <td>{% if m.address %}<span class="mono">{{ m.address }}</span>{% else %}<span class="muted">none</span>{% endif %}</td>
+        <td class="muted">from the stack, nothing to enter</td>
+        <td>{% if m.state == "polled" %}managed by the stack file
+          {%- elif m.state == "shadowed" %}<span class="tag warn">not used: a {{ m.engine }} source below takes its place</span>
+          {%- else %}<span class="tag warn">not polled: {{ m.why }}</span>{% endif %}</td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    <p class="help">The stack file runs these engines and tells patchbay where they are, so there is
+      nothing to add, edit, or remove here.</p>
+  {% endif %}
   {% if sources.rows %}
     <table class="rows">
       <thead><tr><th scope="col">Source</th><th scope="col">Address</th><th scope="col">Credential</th>
@@ -204,7 +224,7 @@ and HTTPS stay in your env file.</p>
       {% endfor %}
       </tbody>
     </table>
-  {% elif not sources.unlisted %}
+  {% elif not sources.unlisted and not sources.managed %}
     <p class="none">None yet.</p>
   {% endif %}
   </div>

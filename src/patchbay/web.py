@@ -32,7 +32,7 @@ from fastapi.templating import Jinja2Templates
 from . import alert_view, alerting, db, expected_tunnels, known_cables, silences, transports
 from . import access, config, mcp_token
 from . import config_view, device_view, dns_fallback, limits, routed, settings_store, settings_view, shortcuts
-from . import (pins, premigrate, review, scheduled_backup, source_check, source_view, sources, spare_ports,
+from . import (managed, pins, premigrate, review, scheduled_backup, source_check, source_view, sources, spare_ports,
                stack, update_check, upgrade_notes)
 from .attention import (CATEGORIES, DEVICE_STALE_S, EVENT_WINDOW_S, PORT_DOWN_STATES, STALE_MIN,
                         device_totals, drift_report,
@@ -2173,7 +2173,9 @@ def ops(request: Request):
         conn.commit()   # init may have added review items for this upgrade
         update = update_check.view(conn, settings)
         backup = _backup_ago(scheduled_backup.view(conn, settings))
-        review_items = review.active(conn, settings, upgrade_notes.CHECKS)
+        if managed.offer(conn, settings):
+            conn.commit()
+        review_items = review.active(conn, settings, {**upgrade_notes.CHECKS, **managed.CHECKS})
         last_poll = _json_state(conn, "last_poll")
         # the sources the last poll reached by a remembered address (#307)
         reached = [{**r, "ago": human_age(max(0, round((db.now() - r["at"]) / 60)))
@@ -2687,8 +2689,9 @@ def settings_source(request: Request, sent: tuple = Depends(_source_body)):
     """Add a source, or with an `id`, change it. An empty credential input
     keeps the saved one, where rule 5 allows that."""
     name, rid, typed = sent
+    held = [m.source for m in load_settings().managed if m.state == "polled"]
     with _rule_5(name):
-        _edit_settings(request, lambda doc, saved: source_view.save(doc, saved, name, rid, typed),
+        _edit_settings(request, lambda doc, saved: source_view.save(doc, saved, name, rid, typed, held),
                        change=settings_store.change_sources)
     return {"ok": True}
 
@@ -3183,6 +3186,9 @@ def ops_review_choose(request: Request, body: Any = Body(None)):
             # Written first, on its own connection: a setting that fails leaves
             # the item open to answer again, and answering twice is harmless.
             _change_settings(request, lambda doc: {**doc, "backup_schedule": option == "on"})
+        source = managed.choice_source(item["choice"] if item else None)
+        if (source and item["dismissed"] is None and option == managed.SWITCH):
+            _switch_to_managed(request, source)
         name = review.choose(conn, item_id, option)
         if name is None:
             raise HTTPException(409, "That choice isn't open: the item is closed, is gone, "
@@ -3191,6 +3197,22 @@ def ops_review_choose(request: Request, body: Any = Body(None)):
     finally:
         conn.close()
     return {"lines": [f"Saved: {option}."]}
+
+
+def _switch_to_managed(request: Request, name: str) -> None:
+    """Remove a source entry that points at a built-in engine, so patchbay
+    reads the engine from the link volume. Written first, like the backup
+    choice: a refusal leaves the item open. An entry that is already gone is
+    what the operator asked for."""
+    _source_editor()
+
+    def edit(doc, saved):
+        entry = next((e for e in doc.get("sources", ()) if e["source"] == name), None)
+        if entry is None:
+            return doc, {}
+        return source_view.remove(doc, saved, name, source_view.source_id(entry, saved))
+
+    _edit_settings(request, edit, change=settings_store.change_sources)
 
 
 @app.post("/ops/pins/dont-pin")

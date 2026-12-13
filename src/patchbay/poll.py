@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Mapping
 
-from . import alerting, db, dns_fallback, settings_store
+from . import alerting, db, dns_fallback, managed, settings_store
 from .collectors import poll_mode
 from .config import Settings, environment, load_settings
 from .sources import hide
@@ -83,6 +83,9 @@ def current_settings(conn: sqlite3.Connection, report: Report) -> Settings:
     with contextlib.suppress(sqlite3.Error, KeyProblem):    # each start says why it can't
         protect_webhooks(conn, environment())
     settings = load_settings()
+    with contextlib.suppress(sqlite3.Error):    # Ops adds it too, when someone opens it
+        if managed.offer(conn, settings):
+            conn.commit()
     for w in settings.parse_warnings:
         report.say(f"[warn] {w}", err=True)
     if any(w.endswith(settings_store.BLOCKED) for w in settings.parse_warnings):

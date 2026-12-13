@@ -1,0 +1,235 @@
+"""Managed engines (#351, ADR-0007): the monitoring and config backup engines
+that the stack file runs for patchbay.
+
+An engine is managed when the stack wrote its address (and token) into the
+`link` volume, which patchbay mounts read-only. patchbay then polls it with
+no source entry. A source entry that you type is always external: it takes
+the place of the managed engine, so one engine is never polled twice.
+
+The link file `monitor.json` (format 1, written by images/monitor/setup.sh):
+
+    {"format": 1, "role": "monitor", "engine": "librenms",
+     "address": "http://monitor:8000", "account": "patchbay",
+     "token_id": 1, "token": "1|<secret>", "created": "..."}
+
+A reader ignores keys it doesn't know. The token is never a setting. It lives
+in the fields of `config.Settings` for the length of one load, which is read
+again for every poll and every page, so a new token needs no restart. The
+text this module hands out for display (`Managed`, the reasons, the review
+item) never holds it.
+
+The config backup engine has no secret and writes no file yet. It counts as
+managed, at the stack's own address, while the link volume is mounted.
+
+This module only reads.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sqlite3
+import stat
+from dataclasses import dataclass
+from typing import Any, Mapping
+from urllib.parse import urlsplit
+
+from . import review, sources
+
+LINK_DIR = "/run/patchbay/link"        # where the stack file mounts the link volume
+MONITOR_FILE = "monitor.json"
+FORMAT = 1
+LINK_MAX = 16_384
+OXIDIZED_ADDRESS = "http://oxidized:8888"
+
+# role -> (source it fills, what Settings calls it)
+ROLES = {"monitor": ("librenms", "Monitoring engine"),
+         "config-backup": ("oxidized", "Config backup engine")}
+# the names and ports through which a saved entry reaches the built-in engines
+# (the public stack called the monitoring engine `librenms`)
+BUILT_IN = {"librenms": {("monitor", 8000), ("librenms", 8000)},
+            "oxidized": {("oxidized", 8888), ("config-backup", 8888)}}
+CHOICE = "managed-engine"      # the review items' behavior name prefix
+SWITCH, KEEP = "switch", "keep"
+
+
+class LinkProblem(Exception):
+    """Why the link file can't be used, in words that name no secret."""
+
+
+@dataclass(frozen=True)
+class Link:
+    address: str
+    token: str = ""
+    token_id: int | None = None
+
+    def __repr__(self) -> str:          # the token never reaches a log through a repr
+        return f"Link(address={self.address!r}, token_id={self.token_id!r})"
+
+
+@dataclass(frozen=True)
+class Managed:
+    """One managed engine as the pages show it. Holds no secret.
+    `state`: polled, waiting (the stack hasn't given patchbay what it needs;
+    `why` says what), or shadowed (a source entry that you typed takes its
+    place). `typed` says whether that entry points at the built-in engine."""
+    role: str
+    source: str
+    title: str
+    state: str
+    address: str | None = None
+    why: str | None = None
+    typed: str | None = None            # None, "built-in", or "other"
+
+
+def dir_present(link_dir: str | None = None) -> bool:
+    """Whether this install runs the stack file's volume. Without it nothing
+    is managed, and an install with its own engines works as before."""
+    return os.path.isdir(link_dir or LINK_DIR)
+
+
+def _port(parts) -> int | None:
+    try:
+        return parts.port or {"http": 80, "https": 443}.get(parts.scheme)
+    except ValueError:
+        return None
+
+
+def points_at_built_in(source: str, address: str) -> bool:
+    """Whether a typed address reaches the built-in engine of this source
+    through one of its names."""
+    try:
+        parts = urlsplit(address if "//" in address else f"//{address}", scheme="http")
+        return ((parts.hostname or "").lower(), _port(parts)) in BUILT_IN.get(source, ())
+    except ValueError:
+        return False
+
+
+def read_link(link_dir: str | None = None) -> Link:
+    """The monitoring engine's address and token, or LinkProblem."""
+    path = os.path.join(link_dir or LINK_DIR, MONITOR_FILE)
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+                     | getattr(os, "O_NOFOLLOW", 0))
+    except FileNotFoundError:
+        raise LinkProblem("the monitoring engine hasn't written its link file yet") from None
+    except OSError:
+        raise LinkProblem("patchbay can't open the link file: check that the link volume is "
+                          "mounted, and that the file belongs to patchbay's user") from None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            raise LinkProblem("the link file isn't a regular file")
+        with os.fdopen(fd, "rb") as f:
+            raw = f.read(LINK_MAX + 1)
+    except OSError:
+        raise LinkProblem("patchbay can't read the link file: check that the file belongs "
+                          "to patchbay's user") from None
+    if len(raw) > LINK_MAX:
+        raise LinkProblem("the link file is too large")
+    try:
+        doc = json.loads(raw)
+    except ValueError:
+        raise LinkProblem("the link file isn't valid JSON") from None
+    if not isinstance(doc, dict):
+        raise LinkProblem("the link file isn't a JSON object")
+    version = doc.get("format")
+    if isinstance(version, bool) or not isinstance(version, int):
+        raise LinkProblem("the link file has no format number")
+    if version != FORMAT:
+        raise LinkProblem(f"the link file is format {version}, which this release of patchbay "
+                          "doesn't read")
+    if doc.get("role") != "monitor" or doc.get("engine") != "librenms":
+        raise LinkProblem("the link file isn't for a LibreNMS monitoring engine")
+    address, token, token_id = doc.get("address"), doc.get("token"), doc.get("token_id")
+    try:
+        if not isinstance(address, str):
+            raise ValueError
+        sources.check_address(address)
+        parts = urlsplit(address)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ValueError
+    except ValueError:
+        raise LinkProblem("the link file has no usable address") from None
+    if not isinstance(token, str) or not re.fullmatch(r"[\x21-\x7e]{1,512}", token):
+        raise LinkProblem("the link file has no usable token")
+    if isinstance(token_id, bool) or not isinstance(token_id, (int, type(None))):
+        token_id = None
+    return Link(address, token, token_id)
+
+
+def resolve(typed: Mapping[str, str | None], link_dir: str | None = None
+            ) -> tuple[dict[str, str | None], tuple[Managed, ...]]:
+    """The fields of Settings that managed engines fill, and how each engine
+    stands. `typed` maps each source that has an entry to its address (None
+    when unknown): that entry wins, so an engine never has two. Nothing is
+    managed without the link volume."""
+    if not dir_present(link_dir):
+        return {}, ()
+    fields: dict[str, str | None] = {}
+    out = []
+    for role, (source, title) in ROLES.items():
+        if source in typed:
+            there = typed[source]
+            kind = "built-in" if there and points_at_built_in(source, there) else "other"
+            out.append(Managed(role, source, title, "shadowed", typed=kind))
+        elif role == "monitor":
+            try:
+                link = read_link(link_dir)
+            except LinkProblem as e:
+                out.append(Managed(role, source, title, "waiting", why=str(e)))
+            else:
+                fields |= {"librenms_url": link.address, "librenms_token": link.token}
+                out.append(Managed(role, source, title, "polled", address=link.address))
+        else:
+            fields["oxidized_url"] = OXIDIZED_ADDRESS
+            out.append(Managed(role, source, title, "polled", address=OXIDIZED_ADDRESS))
+    return fields, tuple(out)
+
+
+def warnings(states: tuple[Managed, ...]) -> list[str]:
+    """What Ops and the poll say about an engine that patchbay can't read."""
+    return [f"{m.title.lower()}: {m.why}, so patchbay doesn't poll {sources.SOURCES[m.source].title}"
+            for m in states if m.why]
+
+
+# --- an entry that points at the built-in engine -----------------------------------
+
+def _typed_built_in(source: str):
+    def check(conn: sqlite3.Connection, settings: Any) -> bool:
+        return any(m.source == source and m.typed == "built-in"
+                   for m in getattr(settings, "managed", ()))
+    return check
+
+
+CHECKS: dict[str, review.Check] = {f"managed:{s}": _typed_built_in(s) for s in BUILT_IN}
+
+
+def offer(conn: sqlite3.Connection, settings: Any) -> bool:
+    """Add the review item for each saved entry that reaches a built-in
+    engine through its name. Once an item exists (open or dismissed) it isn't
+    added again. Doesn't commit. Returns whether it added one."""
+    added = False
+    for m in getattr(settings, "managed", ()):
+        if m.typed != "built-in":
+            continue
+        title = sources.SOURCES[m.source].title
+        added |= review.add(
+            conn, f"managed:{m.source}", "decide",
+            f"Switch {title} to the managed {m.title.lower()}",
+            f"Settings has a {title} source that points at the {m.title.lower()} of the "
+            "stack file by its older name. It works, and patchbay polls the engine once. "
+            "Switching removes that source, with the credential saved for it, and "
+            "patchbay reads the engine's address and token from the stack's link volume "
+            "instead. Keep the source to leave things as they are.",
+            applies=f"managed:{m.source}", choice=f"{CHOICE}:{m.source}",
+            options=[{"id": SWITCH, "label": "Switch to managed"},
+                     {"id": KEEP, "label": "Keep the source"}])
+    return added
+
+
+def choice_source(choice: str | None) -> str | None:
+    """The source that a review item's behavior name is about."""
+    if choice and choice.startswith(f"{CHOICE}:") and choice[len(CHOICE) + 1:] in BUILT_IN:
+        return choice[len(CHOICE) + 1:]
+    return None
