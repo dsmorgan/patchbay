@@ -501,7 +501,9 @@ login_pw="ci-login-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
 echo "::add-mask::$login_pw"
 cbdir=/home/oxidized/.config/oxidized
 # the hand-written files above aren't patchbay's: out of the way
-px patchbay-config-backup sh -c "mkdir -p /tmp/hand && mv $cbdir/config $cbdir/router.db /tmp/hand/"
+# (a rename within the volume: across filesystems, mv can't keep the owner)
+px patchbay-config-backup sh -c "mkdir -p $cbdir/hand && mv $cbdir/config $cbdir/router.db $cbdir/hand/" \
+    || fail "the hand-written files didn't move"
 px -i -e "CI_LOGIN_PASSWORD=$login_pw" patchbay-poller sh -c \
     'patchbay settings export > /tmp/ci.toml && cat >> /tmp/ci.toml && patchbay settings import /tmp/ci.toml > /dev/null && rm /tmp/ci.toml' <<'EOF_TOML' \
     || fail "the settings import of a login failed"
@@ -519,7 +521,11 @@ device = "sim2"
 login = "ci"
 model = "ios"
 EOF_TOML
-poll=$(px patchbay-poller patchbay poll) || { echo "$poll"; fail "the poll that writes the list failed"; }
+# with the hand-written list gone, the engine stops Oxidized until patchbay's
+# list is there, so this poll may find Oxidized down: that source alone may fail
+poll=$(px patchbay-poller patchbay poll 2>&1) || true
+! grep -v '^\[fail\] oxidized: ' <<< "$poll" | grep -q '^\[fail\]' \
+    || { echo "$poll"; fail "the poll that writes the list has a source error"; }
 grep -q '^\[ok\]   config backup engine: wrote its device list (1 device)' <<< "$poll" \
     || { echo "$poll"; fail "patchbay didn't write the engine's device list"; }
 for f in config router.db; do

@@ -533,9 +533,15 @@ grep -q "^\[warn\] config backup engine: The config backup engine's config and r
 [ "$(sums)" = "$hand" ] || fail "patchbay changed a hand-written config or device list"
 
 step "config backup logins: patchbay writes the list, and the engine picks it up by itself (#356)"
-dc exec -T config-backup sh -c "mkdir -p /tmp/hand && mv $cbdir/config $cbdir/router.db /tmp/hand/"
+# (a rename within the volume: across filesystems, mv can't keep the owner)
+dc exec -T config-backup sh -c "mkdir -p $cbdir/hand && mv $cbdir/config $cbdir/router.db $cbdir/hand/" \
+    || fail "the hand-written files didn't move"
 cb_started=$(docker inspect --format '{{.State.StartedAt}}' "$(dc ps -q config-backup)")
-poll=$(dc exec -T poller patchbay poll) || { echo "$poll"; fail "the poll that writes the list failed"; }
+# with the hand-written list gone, the engine stops Oxidized until patchbay's
+# list is there, so this poll may find Oxidized down: that source alone may fail
+poll=$(dc exec -T poller patchbay poll 2>&1) || true
+! grep -v '^\[fail\] oxidized: ' <<< "$poll" | grep -q '^\[fail\]' \
+    || { echo "$poll"; fail "the poll that writes the list has a source error"; }
 grep -q '^\[ok\]   config backup engine: wrote its device list (1 device)' <<< "$poll" \
     || { echo "$poll"; fail "patchbay didn't write the engine's device list"; }
 for f in config router.db; do
