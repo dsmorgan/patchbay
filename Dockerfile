@@ -38,11 +38,13 @@ ENV PATH="/app/.venv/bin:$PATH"
 # /run/patchbay. Each exists here, owned by that user, so a new volume
 # inherits the owner too, and the quick start needs no chown. The link and
 # configs mount points are left out on purpose: the engines write those.
+# /share is 755: what patchbay copies there is for a sync client, which often
+# runs as another user.
 RUN groupadd --gid 10001 patchbay \
  && useradd --uid 10001 --gid patchbay --no-create-home \
     --shell /usr/sbin/nologin patchbay \
- && mkdir -m 755 /run/patchbay \
- && mkdir -m 700 /data /share /run/patchbay/requests /run/patchbay/engine \
+ && mkdir -m 755 /run/patchbay /share \
+ && mkdir -m 700 /data /run/patchbay/requests /run/patchbay/engine \
  && chown patchbay:patchbay /data /share /run/patchbay/requests /run/patchbay/engine
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 

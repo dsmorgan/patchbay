@@ -182,6 +182,15 @@ def test_every_patchbay_service_names_the_revision_and_drops_privileges(which, r
         assert s["environment"]["TZ"] == "UTC", name
 
 
+def test_patchbay_joins_the_config_backup_engines_group(full, app):
+    """The engine gives the configs volume back to 30000:30000 (mode 770) at
+    every start, so the group is how patchbay reaches it in phase 4."""
+    for name in ("patchbay", "poller"):
+        assert full["services"][name]["group_add"] == ["30000"], name
+        assert "group_add" not in app["services"][name], name
+    assert "group_add" not in full["services"]["init"]
+
+
 def test_the_images_share_one_default_tag(full):
     tag = gen.default_tag(__version__)
     s = full["services"]
@@ -280,10 +289,11 @@ def test_the_image_owns_the_mount_points_that_patchbay_writes():
     """A new named volume takes the owner of the image's directory: without
     these, the quick start would need a chown."""
     text = (ROOT / "Dockerfile").read_text()
-    for path in ("/data", "/share", "/run/patchbay/requests", "/run/patchbay/engine"):
-        assert re.search(rf"mkdir -m 700 [^\n]*{re.escape(path)}( |$)", text, re.M), path
+    for path, mode in (("/data", 700), ("/run/patchbay/requests", 700),
+                       ("/run/patchbay/engine", 700), ("/share", 755)):   # a sync client reads it
+        assert re.search(rf"mkdir -m {mode} [^\n]*{re.escape(path)}( |$)", text, re.M), path
         assert re.search(rf"chown patchbay:patchbay [^\n]*{re.escape(path)}( |$)", text, re.M), path
-    assert "mkdir -m 755 /run/patchbay" in text
+    assert "mkdir -m 755 /run/patchbay " in text
     for path in ("/run/patchbay/link", "/run/patchbay/configs"):    # the engines write these
         assert path not in text
 
@@ -307,10 +317,14 @@ def test_view_says_when_the_file_is_behind(monkeypatch):
     monkeypatch.setattr(stack, "REVISION", 3)
     v = stack.view({"PATCHBAY_STACK": "2"})
     assert v["behind"] and not v["newer"] and not v["unknown"]
+    # the running release's file: the latest release's could name the next major
     assert v["commands"].splitlines() == [
-        "curl -fsSLO https://github.com/dsmorgan/patchbay/releases/latest/download/compose.yaml",
+        f"curl -fsSLO https://github.com/dsmorgan/patchbay/releases/download/v{__version__}"
+        "/compose.yaml",
         "docker compose up -d"]
-    assert "-o compose.yaml" in v["commands_app"] and "compose.app.yaml" in v["commands_app"]
+    assert v["commands_app"].splitlines()[0] == (
+        f"curl -fsSL -o compose.yaml https://github.com/dsmorgan/patchbay/releases/download/"
+        f"v{__version__}/compose.app.yaml")
     assert not stack.view({"PATCHBAY_STACK": "3"})["behind"]
     assert stack.view({"PATCHBAY_STACK": "4"})["newer"]
     assert stack.view({"PATCHBAY_STACK": "x"})["unknown"]
@@ -340,7 +354,7 @@ def test_ops_shows_the_commands_when_the_file_is_behind(settings, clean_env, mon
     page = _ops()
     assert "Your stack file is behind." in page
     assert "It is revision <span class=\"mono\">1</span>" in page
-    assert stack.REFRESH[0] in page and stack.REFRESH_APP[0] in page
+    assert stack.refresh()[0] in page and stack.refresh(app=True)[0] in page
     assert "docker compose up -d" in page
 
 
