@@ -1,0 +1,398 @@
+#!/usr/bin/env bash
+# Boot the Podman unit bundle rootless, as the guide's commands do, and check
+# it from the setup code to a good poll (#346). Then, when a previous
+# release's bundle is given, upgrade from it.
+#
+#   scripts/podman_ci.sh NEW_BUNDLE [PREVIOUS_BUNDLE [PREVIOUS_VERSION]]
+#
+# NEW_BUNDLE is patchbay-quadlet.tar.gz built from this checkout
+# (scripts/stack_file.py --bundle). The caller has loaded the three images into
+# the user's Podman storage with the tag "ci":
+#
+#   ghcr.io/dsmorgan/patchbay:ci
+#   ghcr.io/dsmorgan/patchbay-monitor:ci
+#   ghcr.io/dsmorgan/patchbay-config-backup:ci
+#
+# The only change to the new bundle's units is the image tag, from the
+# release to "ci", so the units boot this checkout's images. The previous
+# bundle runs as released, with images pulled from the registry.
+#
+# The script must run as an unprivileged user with sudo. It turns on lingering
+# for that user (no login session exists on a CI runner), uses the default
+# user namespace, and removes everything it made, volumes included, on exit.
+set -euo pipefail
+
+new_bundle=$(readlink -f "${1:?usage: $0 NEW_BUNDLE [PREVIOUS_BUNDLE [PREVIOUS_VERSION]]}")
+old_bundle=${2:+$(readlink -f "$2")}
+old_version=${3:-}
+here=$(cd "$(dirname "$0")/.." && pwd)
+
+port=8113
+base=http://127.0.0.1:$port
+units=$HOME/.config/containers/systemd
+env_dir=$HOME/.config/patchbay
+password="ci-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+admin_password="ci-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+echo "::add-mask::$password"
+echo "::add-mask::$admin_password"
+
+scratch=$(mktemp -d)
+jar=$scratch/cookies
+uid=$(id -u)
+override_dir=/etc/containers/systemd/users/$uid
+
+step() { printf '\n== %s\n' "$*"; }
+fail() { echo "::error::$*"; exit 1; }
+sctl() { systemctl --user "$@"; }
+
+# lingering starts the user's systemd manager and keeps it, with no login
+step "the user session"
+sudo loginctl enable-linger "$USER"
+export XDG_RUNTIME_DIR=/run/user/$uid
+export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+for _ in $(seq 1 30); do
+    [ -S "$XDG_RUNTIME_DIR/bus" ] && sctl is-system-running --wait > /dev/null 2>&1 && break
+    sleep 1
+done
+[ -S "$XDG_RUNTIME_DIR/bus" ] || fail "the user's systemd manager has no bus at $XDG_RUNTIME_DIR/bus"
+sctl is-system-running || true
+
+step "Podman and the rootless setup"
+podman --version
+version=$(podman version --format '{{.Client.Version}}')
+echo "podman $version"
+# a rootless user needs a subordinate range (the default user namespace)
+grep -q "^$USER:" /etc/subuid && grep -q "^$USER:" /etc/subgid || {
+    sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 "$USER"
+}
+grep "^$USER:" /etc/subuid /etc/subgid
+backend=$(podman info --format '{{.Host.NetworkBackend}}')
+echo "network backend: $backend"
+[ "$backend" = netavark ] || fail "Podman's network backend is $backend, and the bundle needs netavark (aliases)"
+echo "user namespace: $(podman unshare cat /proc/self/uid_map | tr -s ' ' | tr '\n' ';')"
+for image in patchbay patchbay-monitor patchbay-config-backup; do
+    podman image exists "ghcr.io/dsmorgan/$image:ci" || fail "ghcr.io/dsmorgan/$image:ci isn't in Podman's storage"
+done
+
+diagnose() {
+    echo "::group::the stack's state at the failure"
+    sctl list-units 'patchbay*' --all --no-pager || true
+    podman ps -a || true
+    for name in $(podman ps -a --format '{{.Names}}' 2> /dev/null); do
+        echo "---- $name"
+        podman logs --tail 60 "$name" 2>&1 || true
+    done
+    journalctl --user --no-pager -n 120 2> /dev/null || true
+    echo "::endgroup::"
+}
+
+# stop and remove everything the bundle made, volumes included
+remove() {
+    sctl stop 'patchbay*' > /dev/null 2>&1 || true
+    sctl reset-failed > /dev/null 2>&1 || true
+    podman rm -f $(podman ps -aq 2> /dev/null) > /dev/null 2>&1 || true
+    rm -f "$units"/patchbay*
+    sudo rm -rf "$override_dir"
+    sctl daemon-reload > /dev/null 2>&1 || true
+    podman volume rm -f $(podman volume ls -q --filter name=patchbay 2> /dev/null) > /dev/null 2>&1 || true
+    podman network rm -f patchbay-default patchbay-engines > /dev/null 2>&1 || true
+    rm -rf "$env_dir"
+}
+
+cleanup() {
+    rc=$?
+    [ "$rc" -eq 0 ] || diagnose
+    remove > /dev/null 2>&1 || true
+    rm -rf "$scratch"
+    exit "$rc"
+}
+trap cleanup EXIT
+
+until_ok() { # until_ok <seconds> <what> <command...>
+    local limit=$1 what=$2
+    shift 2
+    local end=$((SECONDS + limit))
+    until "$@" > /dev/null 2>&1; do
+        [ "$SECONDS" -lt "$end" ] || fail "timed out after ${limit}s waiting for $what"
+        sleep 3
+    done
+}
+
+health() { podman inspect --format '{{.State.Health.Status}}' "$1" 2> /dev/null; }
+is_healthy() { [ "$(health "$1")" = healthy ]; }
+code() { curl -s --max-time 20 -o /dev/null -w '%{http_code}' "$@"; }
+post() { curl -s --max-time 20 -o /dev/null -w '%{http_code} %{redirect_url}' -H "Origin: $base" "$@"; }
+px() { podman exec "$@"; }
+running() {
+    [ "$(podman inspect --format '{{.State.Status}} {{.State.Restarting}}' "$1" 2> /dev/null)" = "running false" ]
+}
+
+# install <bundle> <retag>: the guide's commands. retag=1 points the units at
+# this checkout's images.
+install_bundle() {
+    local bundle=$1 retag=$2
+    rm -f "$units"/patchbay*
+    mkdir -p "$units" "$env_dir" && touch "$env_dir/.env"
+    tar -xz -C "$units" -f "$bundle"
+    if [ "$retag" = 1 ]; then
+        sed -i -E 's#^(Image=ghcr\.io/dsmorgan/patchbay[a-z-]*):[^:]+$#\1:ci#' "$units"/patchbay*.container
+    fi
+    sctl daemon-reload
+    sctl cat patchbay.service > /dev/null || fail "systemd didn't generate patchbay.service from the bundle"
+}
+
+# until patchbay answers, signed out: the unit start waits for the image's
+# own waits, not for health
+wait_for_patchbay() {
+    until_ok 600 "patchbay to answer /healthz" test "$(code "$base/healthz")" = 200
+    until_ok 60 "patchbay's container" running patchbay
+}
+
+setup_code() {
+    local logs code
+    logs=$(podman logs patchbay 2>&1)
+    code=$(sed -n 's/.*enter the setup code \([A-Z0-9-]*\).*/\1/p' <<< "$logs" | tail -1)
+    [[ "$code" =~ ^[A-Z0-9]{4}-[A-Z0-9]{4}$ ]] || return 1
+    echo "$code"
+}
+
+# set_password: the setup page, with the code from the log; returns after
+# sign-in works
+set_password() {
+    local code wrong right
+    code=$(setup_code) || fail "no setup code in podman logs patchbay"
+    echo "::add-mask::$code"
+    # the journal is the guide's other place to look; it needs the user to
+    # read their own journal, so a miss is a note, not a failure
+    if journalctl --user -u patchbay --no-pager 2> /dev/null | grep -q "setup code $code"; then
+        echo "the setup code is in journalctl --user -u patchbay too"
+    else
+        echo "::notice::the setup code isn't in journalctl --user -u patchbay; podman logs patchbay has it"
+    fi
+    [ "$(code "$base/")" = 303 ] || fail "setup mode doesn't send the home page to /setup"
+    [ "$(code "$base/setup")" = 200 ] || fail "the setup page isn't served"
+    wrong=$(post -d "code=ZZZZ-ZZZZ&password=$password&again=$password" "$base/setup")
+    case "$wrong" in
+        "303 "*"error=code") ;;
+        *) fail "a wrong setup code gave: $wrong" ;;
+    esac
+    rm -f "$jar"
+    right=$(post -c "$jar" -d "code=$code&password=$password&again=$password" "$base/setup")
+    [ "$right" = "303 $base/" ] || fail "the setup code gave: $right"
+    [ "$(code -b "$jar" "$base/")" = 200 ] || fail "the browser that set the password isn't signed in"
+    [ "$(code "$base/")" = 303 ] || fail "sign-in isn't required after setup"
+    rm -f "$jar"
+    [ "$(post -c "$jar" -d "password=$password" "$base/login")" = "303 $base/" ] || fail "sign-in failed"
+    [ "$(code -b "$jar" "$base/")" = 200 ] || fail "the sign-in cookie isn't accepted"
+}
+
+signed_in() {
+    rm -f "$jar"
+    [ "$(post -c "$jar" -d "password=$password" "$base/login")" = "303 $base/" ] \
+        && [ "$(code -b "$jar" "$base/")" = 200 ]
+}
+
+# ---------------------------------------------------------------------------
+# The upgrade, when there is a previous bundle
+# ---------------------------------------------------------------------------
+if [ -n "$old_bundle" ]; then
+    step "upgrade: the previous release's bundle ($old_version) starts, and sets a password"
+    install_bundle "$old_bundle" 0
+    sctl start patchbay
+    wait_for_patchbay
+    set_password
+    px patchbay sh -c 'echo marker > /data/ci-upgrade-marker'
+
+    step "upgrade: the new bundle goes over it, and patchbay restarts"
+    # a later release can drop a unit, so the old ones go first (#344)
+    install_bundle "$new_bundle" 1
+    sctl restart patchbay
+    wait_for_patchbay
+    until_ok 120 "the stack to settle" running patchbay-poller
+
+    step "upgrade: the image took its backup and migrated; the data and the password came through"
+    now=$(px patchbay python -c "import patchbay; print(patchbay.__version__)" | tr -d '\r')
+    backups=$(px patchbay sh -c 'ls /data/backups' | tr -d '\r')
+    echo "$backups"
+    grep -q "^pre-upgrade-.*-to-$now-.*\.db$" <<< "$backups" || fail "no pre-upgrade backup to $now in /data/backups"
+    recorded=$(px patchbay python -c "
+import sqlite3
+from patchbay import release
+c = sqlite3.connect('file:/data/patchbay.db?mode=ro', uri=True)
+print(release.recorded_release(c))" | tr -d '\r')
+    [ "$recorded" = "$now" ] || fail "the database records release $recorded, and the image is $now"
+    [ "$(px patchbay cat /data/ci-upgrade-marker | tr -d '\r')" = marker ] || fail "the data volume lost a file"
+    signed_in || fail "the password from before the upgrade doesn't sign in"
+    [ "$(code "$base/setup")" != 200 ] || fail "the upgrade put patchbay back in setup mode"
+    echo "upgraded from $old_version to $now"
+
+    step "upgrade: down -v leaves nothing"
+    remove
+    left=$( { podman ps -aq; podman volume ls -q --filter name=patchbay; } | grep -c . || true)
+    [ "$left" = 0 ] || fail "the upgrade run left $left containers or volumes"
+fi
+
+# ---------------------------------------------------------------------------
+# A fresh install of the new bundle
+# ---------------------------------------------------------------------------
+step "install the bundle, as the guide does, and start patchbay"
+install_bundle "$new_bundle" 1
+ls "$units"
+sctl start patchbay
+
+step "patchbay answers, and its units are up"
+wait_for_patchbay
+for unit in patchbay-init patchbay-poller patchbay-monitor-db patchbay-monitor-cache patchbay-monitor patchbay-monitor-poller patchbay-config-backup; do
+    until_ok 300 "$unit.service to be active" sctl is-active --quiet "$unit.service"
+done
+until_ok 600 "the monitoring database to be healthy" is_healthy patchbay-monitor-db
+
+step "the image's HEALTHCHECK under Podman (information for #348)"
+echo "health: $(health patchbay)"
+if podman healthcheck run patchbay; then
+    echo "podman healthcheck run patchbay: healthy"
+else
+    echo "::notice::podman healthcheck run patchbay failed or isn't defined; health only reports, so nothing depends on it"
+fi
+
+step "one published port"
+published=$(podman ps --format '{{.Names}} {{.Ports}}' | grep -- '->' || true)
+echo "$published"
+[ "$(printf '%s\n' "$published" | grep -o -- '->' | wc -l)" -eq 1 ] || fail "the host publishes more than one port"
+case "$published" in
+    "patchbay "*":$port->8080/tcp"*) ;;
+    *) fail "the one published port isn't patchbay's" ;;
+esac
+
+step "the setup code, from the log; the password; sign-in; /healthz"
+logs=$(podman logs patchbay 2>&1)
+grep -q '^patchbay .*, stack revision 1$' <<< "$logs" || fail "the log doesn't name the stack revision"
+set_password
+[ "$(code "$base/healthz")" = 200 ] || fail "/healthz isn't 200 after setup"
+
+step "each container writes its volumes, as its own user (10001, 30000, 1000, 999)"
+for d in /data /share /run/patchbay/requests /run/patchbay/configs; do
+    px -u 10001 patchbay sh -c "touch $d/.ci && rm $d/.ci" || fail "patchbay can't write $d as 10001"
+done
+px -u 10001 patchbay-poller sh -c 'touch /data/.ci && rm /data/.ci' || fail "the poller can't write /data as 10001"
+[ "$(px patchbay id -u | tr -d '\r')" = 10001 ] || fail "patchbay isn't uid 10001"
+px patchbay id -G | tr ' ' '\n' | grep -qx 30000 || fail "patchbay isn't in group 30000"
+px patchbay ls /run/patchbay/link > /dev/null || fail "patchbay can't read the link volume as group 30000"
+px -u 1000 patchbay-monitor sh -c 'touch /data/.ci && rm /data/.ci' || fail "the monitoring engine can't write /data as 1000"
+px -u 1000 patchbay-config-backup sh -c 'touch /home/oxidized/.config/oxidized/.ci && rm /home/oxidized/.config/oxidized/.ci' \
+    || fail "the config backup engine can't write its volume as 1000"
+px -u 999 patchbay-monitor-db sh -c 'touch /var/lib/mysql/.ci && rm /var/lib/mysql/.ci' \
+    || fail "the monitoring database can't write its volume as 999"
+echo "ok"
+
+step "the layout: the monitoring database and cache are on the internal network only"
+[ "$(podman network inspect --format '{{.Internal}}' patchbay-engines)" = true ] || fail "the engines network isn't internal"
+resolves() { px patchbay python -c "import socket,sys; socket.gethostbyname(sys.argv[1])" "$1" > /dev/null 2>&1; }
+resolves poller || fail "the control name doesn't resolve from patchbay"
+resolves librenms || fail "the librenms alias doesn't resolve from patchbay"
+resolves oxidized || fail "the oxidized alias doesn't resolve from patchbay"
+for c in patchbay-monitor-db patchbay-monitor-cache; do
+    nets=$(podman inspect --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$c")
+    [ "$nets" = "patchbay-engines " ] || fail "$c is on: $nets"
+done
+for name in monitor-db monitor-cache; do
+    if resolves "$name"; then fail "patchbay resolves $name, which is on the internal network only"; fi
+done
+
+step "the monitoring engine: an admin and an API token"
+until_ok 600 "the monitoring engine's web service" \
+    px patchbay-monitor curl -fsS -o /dev/null http://localhost:8000/login
+lnms() { px -u librenms patchbay-monitor lnms "$@"; }
+lnms user:add -p "$admin_password" -r admin -e ci@example.net --no-interaction ciadmin > /dev/null
+token=$(lnms api:token-create ciadmin --name patchbay-ci | sed -n '/^[0-9][0-9]*|/p' | tr -d '\r')
+[ -n "$token" ] || fail "no API token"
+echo "::add-mask::$token"
+
+step "the config backup engine serves its API once it has a device list"
+px patchbay-config-backup sh -c 'd=/home/oxidized/.config/oxidized
+cat > $d/config <<EOF
+username: ci
+password: ci
+model: ios
+interval: 3600
+rest: 0.0.0.0:8888
+input:
+  default: ssh
+output:
+  default: git
+  git:
+    user: oxidized
+    email: oxidized@example.net
+    repo: "$d/repo/configs.git"
+source:
+  default: csv
+  csv:
+    file: "$d/router.db"
+    delimiter: !!str ":"
+    map:
+      name: 0
+      ip: 1
+      model: 2
+EOF
+echo "sim1:192.0.2.1:ios" > $d/router.db
+chown oxidized:oxidized $d/config $d/router.db'
+until_ok 180 "Oxidized to serve its API through the alias" \
+    px patchbay-poller python -c "import urllib.request as u; u.urlopen('http://oxidized:8888/nodes.json', timeout=5)"
+
+step "sources: patchbay saves both engines' addresses, and a poll reaches both through the aliases"
+save() {
+    local status
+    status=$(curl -s --max-time 20 -o "$scratch/answer" -w '%{http_code}' -H "Origin: $base" \
+        -H 'Content-Type: application/json' -b "$jar" -d "$1" "$base/settings/source")
+    [ "$status" = 200 ] || { cat "$scratch/answer"; echo; fail "Settings answered $status"; }
+}
+signed_in
+save "{\"source\":\"librenms\",\"inputs\":{\"address\":\"http://librenms:8000\",\"token\":\"$token\"}}"
+save '{"source":"oxidized","inputs":{"address":"http://oxidized:8888"}}'
+poll=$(px patchbay-poller patchbay poll) || { echo "$poll"; fail "the poll failed"; }
+echo "$poll"
+grep -q '^\[ok\]   librenms: ' <<< "$poll" || fail "the poll didn't read LibreNMS"
+grep -q '^\[ok\]   oxidized: ' <<< "$poll" || fail "the poll didn't read Oxidized"
+! grep -q '^\[fail\]' <<< "$poll" || fail "the poll has a source error"
+
+step "everything is up"
+[ "$(code "$base/healthz")" = 200 ] || fail "/healthz isn't 200 after the poll"
+# a unit may restart while it waits for its database (Restart=always), so
+# the restarts are shown, and the end state is what counts
+for c in patchbay patchbay-poller patchbay-monitor patchbay-monitor-poller patchbay-monitor-db patchbay-monitor-cache patchbay-config-backup; do
+    echo "$c: restarts $(sctl show --property=NRestarts --value "$c.service" 2> /dev/null)"
+    running "$c" || fail "$c isn't running"
+done
+
+step "Podman 4.9's override: a full copy in a directory Quadlet reads first survives an upgrade"
+# the bundle goes where a root-installed bundle goes, and a copy of one unit,
+# with a change, stays in the user's own directory
+sudo mkdir -p "$override_dir"
+sudo cp -a "$units"/patchbay* "$override_dir"/
+rm -f "$units"/patchbay*
+cp "$override_dir/patchbay-poller.container" "$units/patchbay-poller.container"
+sed -i 's/^Environment=PATCHBAY_STACK=1$/Environment=PATCHBAY_STACK=1\nEnvironment=PATCHBAY_CI_OVERRIDE=kept/' "$units/patchbay-poller.container"
+grep -q PATCHBAY_CI_OVERRIDE "$units/patchbay-poller.container" || fail "the override copy didn't change"
+sctl daemon-reload
+sctl restart patchbay-poller
+until_ok 120 "the poller" running patchbay-poller
+px patchbay-poller printenv PATCHBAY_CI_OVERRIDE | grep -qx kept || fail "the copy in the user's directory didn't win"
+# an upgrade: the old units go, the new ones go in
+sudo rm -f "$override_dir"/patchbay*
+sudo tar -xz -C "$override_dir" -f "$new_bundle"
+sudo sed -i -E 's#^(Image=ghcr\.io/dsmorgan/patchbay[a-z-]*):[^:]+$#\1:ci#' "$override_dir"/patchbay*.container
+sctl daemon-reload
+sctl restart patchbay-poller
+until_ok 120 "the poller" running patchbay-poller
+px patchbay-poller printenv PATCHBAY_CI_OVERRIDE | grep -qx kept || fail "the override didn't survive the upgrade"
+[ "$(code "$base/healthz")" = 200 ] || fail "/healthz isn't 200 after the override test"
+
+step "stop, remove, and leave nothing"
+remove
+left=$( { podman ps -aq; podman volume ls -q --filter name=patchbay; podman network ls -q --filter name=patchbay; } | grep -c . || true)
+[ "$left" = 0 ] || fail "stop and remove left $left containers, volumes, or networks"
+[ -z "$(ls "$units" 2> /dev/null | grep '^patchbay' || true)" ] || fail "units are left in $units"
+[ -z "$(sctl list-units 'patchbay*' --all --no-legend 2> /dev/null)" ] || fail "units are still loaded"
+trap - EXIT
+rm -rf "$scratch"
+echo "ok: podman $version, bundle booted${old_bundle:+, upgraded from $old_version}"

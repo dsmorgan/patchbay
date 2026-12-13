@@ -12,7 +12,7 @@ name: Stack test
 # into the one check: it passes when the matrix passed or was skipped because
 # no relevant path changed, and fails when any leg failed or was cancelled.
 #
-# The matrix runs for:
+# The matrix and the Podman boot job (podman-boot, #346) run for:
 #   - a pull request or push to main that changes an engine image (so
 #     Dependabot's engine updates run it), the stack file or its template, the
 #     patchbay image, or this job (the path list is in `changes`). A release
@@ -78,7 +78,7 @@ jobs:
             exit 0
           fi
           echo "Changed files:"; echo "$files"
-          pattern='^(images/|stack/|compose\.yaml$|compose\.app\.yaml$|scripts/stack_file\.py$|scripts/stack_ci\.sh$|Dockerfile$|\.dockerignore$|pyproject\.toml$|uv\.lock$|src/|docker-entrypoint\.sh$|\.github/workflows/stack-test\.yml$)'
+          pattern='^(images/|stack/|compose\.yaml$|compose\.app\.yaml$|scripts/stack_file\.py$|scripts/stack_ci\.sh$|scripts/podman_ci\.sh$|quadlet/|Dockerfile$|\.dockerignore$|pyproject\.toml$|uv\.lock$|src/|docker-entrypoint\.sh$|\.github/workflows/stack-test\.yml$)'
           if grep -Eq "$pattern" <<<"$files"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
@@ -155,11 +155,109 @@ jobs:
       - name: Patchbay alone, compose.app.yaml
         run: scripts/stack_ci.sh app
 
+  # The Podman unit bundle, booted rootless the way the guide says (#346):
+  # scripts/podman_ci.sh holds the checks. ubuntu-24.04 ships Podman 4.9, the
+  # stated minimum; the job fails if the runner's Podman moves off 4.9, so the
+  # minimum stays tested until someone changes one or the other on purpose.
+  podman-boot:
+    name: podman-boot
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Podman and the network backend
+        run: |
+          podman --version
+          v=$(podman version --format '{{.Client.Version}}')
+          case "$v" in
+            4.9.*) ;;
+            *) echo "::error::the runner's Podman is $v, and the stated minimum, 4.9, is what this job tests; install 4.9 here, or change the minimum"; exit 1 ;;
+          esac
+          backend=$(podman info --format '{{.Host.NetworkBackend}}')
+          echo "network backend: $backend"
+          if [ "$backend" != netavark ]; then
+            sudo apt-get update
+            sudo apt-get install -y netavark aardvark-dns
+            mkdir -p ~/.config/containers
+            printf '[network]\nnetwork_backend = "netavark"\n' >> ~/.config/containers/containers.conf
+            podman system reset --force
+            podman info --format '{{.Host.NetworkBackend}}'
+          fi
+
+      - name: Build this commit's bundle
+        run: PYTHONPATH=src python3 scripts/stack_file.py --bundle "$RUNNER_TEMP/patchbay-quadlet.tar.gz"
+
+      - name: Find the previous release's bundle
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # the newest release that has a bundle and a version other than this
+          # commit's (an upgrade from itself migrates nothing)
+          current=$(PYTHONPATH=src python3 -c 'import patchbay; print(patchbay.__version__)')
+          for tag in $(gh release list --exclude-drafts --exclude-pre-releases --limit 20 --json tagName -q '.[].tagName'); do
+            [ "${tag#v}" != "$current" ] || continue
+            if gh release view "$tag" --json assets -q '.assets[].name' | grep -qx patchbay-quadlet.tar.gz; then
+              gh release download "$tag" --pattern patchbay-quadlet.tar.gz --dir "$RUNNER_TEMP/previous"
+              echo "bundle=$RUNNER_TEMP/previous/patchbay-quadlet.tar.gz" >> "$GITHUB_OUTPUT"
+              echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+              echo "Upgrading from $tag."
+              exit 0
+            fi
+          done
+          echo "::notice::No release before $current has a patchbay-quadlet.tar.gz yet, so the upgrade step is skipped."
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # The images are built with Docker's cache, then moved into the
+      # rootless user's Podman storage, which is where the units look.
+      - name: Build patchbay
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: ghcr.io/dsmorgan/patchbay:ci
+          build-args: GIT_SHA=${{ github.sha }}
+          cache-from: type=gha
+
+      - name: Build the monitoring engine
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: images/monitor
+          load: true
+          tags: ghcr.io/dsmorgan/patchbay-monitor:ci
+          cache-from: type=gha,scope=monitor
+
+      - name: Build the config backup engine
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: images/config-backup
+          load: true
+          tags: ghcr.io/dsmorgan/patchbay-config-backup:ci
+          cache-from: type=gha,scope=config-backup
+
+      - name: Load the images into Podman
+        run: |
+          for image in patchbay patchbay-monitor patchbay-config-backup; do
+            docker save "ghcr.io/dsmorgan/$image:ci" | podman load
+          done
+          podman images
+
+      - name: Boot the bundle rootless
+        env:
+          PREVIOUS_BUNDLE: ${{ steps.previous.outputs.bundle }}
+          PREVIOUS_VERSION: ${{ steps.previous.outputs.version }}
+        run: scripts/podman_ci.sh "$RUNNER_TEMP/patchbay-quadlet.tar.gz" $PREVIOUS_BUNDLE $PREVIOUS_VERSION
+
   # The one check to require. It always runs, and its name is exactly
   # `stack-test`.
   stack-test:
     name: stack-test
-    needs: [changes, stack-test-matrix]
+    needs: [changes, stack-test-matrix, podman-boot]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -169,12 +267,15 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           RUN: ${{ needs.changes.outputs.run }}
           MATRIX: ${{ needs.stack-test-matrix.result }}
+          PODMAN: ${{ needs.podman-boot.result }}
         run: |
-          echo "changes=$CHANGES run=$RUN matrix=$MATRIX"
+          echo "changes=$CHANGES run=$RUN matrix=$MATRIX podman=$PODMAN"
           [ "$CHANGES" = success ] || { echo "The changes job did not succeed."; exit 1; }
           if [ "$RUN" = true ]; then
             [ "$MATRIX" = success ] || { echo "The stack test did not succeed."; exit 1; }
+            [ "$PODMAN" = success ] || { echo "The Podman boot test did not succeed."; exit 1; }
           else
             [ "$MATRIX" = skipped ] || { echo "Unexpected matrix result."; exit 1; }
+            [ "$PODMAN" = skipped ] || { echo "Unexpected Podman boot result."; exit 1; }
             echo "No relevant path changed; the stack test was skipped."
           fi
