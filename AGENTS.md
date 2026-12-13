@@ -422,7 +422,8 @@ even when patchbay's own code didn't change. Create the GitHub release `X.Y.Z` w
 `release.yml`, which checks the stack files of the tag's commit and attaches
 `compose.yaml` and `compose.app.yaml` to the release; check that both assets
 are there, since the quick start downloads them from
-`releases/latest/download/`. To attach them again, run the workflow by hand
+`releases/latest/download/`, which answers 404 for the minute between the
+publish and the upload. To attach them again, run the workflow by hand
 with the tag. The image
 runs as uid 10001; docs/deployment.md covers the compose services,
 permissions, upgrades, and backups.

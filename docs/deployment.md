@@ -88,7 +88,7 @@ right owners:
 |---|---|---|
 | `data` | `patchbay.db`, `patchbay.key`, backups, and snapshots (`/data`) | `patchbay`, `poller` |
 | `share` | Copies that leave the host (`/share`) | `patchbay`, `poller` |
-| `configs` | The config backup engine's config, device list, and repository | `config-backup`; `patchbay` and `poller` |
+| `configs` | The config backup engine's config, device list, and repository | `config-backup`; `patchbay` and `poller`, through the engine's group (30000) |
 | `requests` | What patchbay asks of the engines | `patchbay` and `poller` write; `monitor` reads |
 | `link` | The engines' addresses and tokens for patchbay | `monitor` and `monitor-poller` write; `patchbay` and `poller` read |
 | `engine-secrets` | The monitoring database's password | `init` and `monitor` write; `monitor-poller` and `monitor-db` read |
@@ -106,7 +106,7 @@ keys, and each has a default:
 
 | Key | Default | What it sets |
 |---|---|---|
-| `PATCHBAY_VERSION` | `latest` (from 1.0, the major tag, such as `1`) | patchbay's image tag. Set it to hold a release |
+| `PATCHBAY_VERSION` | `latest` (from 1.0, the major tag, such as `1`) | patchbay's image tag. To hold the whole stack at a release, set this key and `PATCHBAY_ENGINES` to it |
 | `PATCHBAY_ENGINES` | The same as `PATCHBAY_VERSION`'s default | The engine images' tag |
 | `PATCHBAY_PORT` | `8113` | The host port of the web UI |
 | `PATCHBAY_BIND` | `0.0.0.0` | The host address the port listens on, such as `127.0.0.1` behind a reverse proxy, or `::` for IPv6 |
@@ -143,16 +143,18 @@ services:
 The file carries a stack revision, which changes only when its layout
 changes. A release supports every revision of its major, so an older file
 keeps working after an upgrade. **Ops** shows the revision, and when the file
-is older than the one that the running release ships, it shows these two
-commands:
+is older than the one that the running release ships, it shows two commands
+that download the running release's file and apply it. For release 0.36.0:
 
 ```sh
-curl -fsSLO https://github.com/dsmorgan/patchbay/releases/latest/download/compose.yaml
+curl -fsSLO https://github.com/dsmorgan/patchbay/releases/download/v0.36.0/compose.yaml
 docker compose up -d
 ```
 
-For `compose.app.yaml`, download it as `compose.yaml` again:
-`curl -fsSL -o compose.yaml https://github.com/dsmorgan/patchbay/releases/latest/download/compose.app.yaml`.
+For `compose.app.yaml`, the first command downloads that file as
+`compose.yaml`. Ops names the running release's file, not the latest
+release's, because the latest one can belong to the next major, and a move to
+a major is supported only from the last minor before it.
 
 ## Finish the setup
 
@@ -419,8 +421,9 @@ from the command line instead, or to reset a forgotten one, run
 This applies only to a database that the stack file creates: a compose install
 that already has `data/.env` or a database keeps the sign-in mode it has.
 
-If you leave sign-in off (`PATCHBAY_AUTH=none`), also set
-`PATCHBAY_ALLOWED_HOSTS` in `data/.env` to the names you open patchbay by,
+If you turn sign-in off with `PATCHBAY_AUTH=none` in the env file
+(`/data/.env` in the container), also set `PATCHBAY_ALLOWED_HOSTS` there to
+the names you open patchbay by,
 for example `PATCHBAY_ALLOWED_HOSTS=patchbay.example.net`, and restart the
 `patchbay` service. Otherwise a malicious web page can reach the UI through
 your browser, and `/ops` shows a warning saying so.
@@ -1022,15 +1025,22 @@ Run the command inside the container. It runs as uid 10001, the owner of
 `/data`, and the stack keeps running:
 
 ```sh
-docker compose -f docker-compose.stack.yml exec patchbay \
-  patchbay backup /data/backups/patchbay-$(date +%F).db
+docker compose exec patchbay patchbay backup /data/backups/patchbay-$(date +%F).db
 ```
 
 The command creates `/data/backups` (mode 700) if needed, prints the path and
 size, and exits non-zero on failure. Pass a directory instead of a file to get
 a timestamped name, and `--force` to overwrite an existing file.
 
-On the host, the file appears at `data/backups/` owned by 10001 with mode 600,
+With the stack file's `data` volume, copy the file out of the container. The
+copy keeps mode 600 and belongs to you, so you need no `sudo`:
+
+```sh
+docker compose cp patchbay:/data/backups/patchbay-2026-01-01.db /safe/place/
+```
+
+With a folder on the host (`PATCHBAY_DATA=./data`, or an earlier compose
+file), the file appears at `data/backups/` owned by 10001 with mode 600,
 so copy it with `sudo`. The `cp` keeps mode 600, which keeps the copy private,
 and the `chown` makes it yours to read:
 
@@ -1047,9 +1057,9 @@ A backup of `patchbay.db` doesn't cover everything. Also back up
 sign-in is off), and `oxidized/repo/` (device config
 history), per [Where the state lives](#where-the-state-lives).
 
-If you use `docker-compose.example.yml` (patchbay alone), drop the `-f ...`
-flag from the commands in this section; run them from the directory that holds
-the compose file.
+With an [earlier compose file](#the-earlier-compose-files), add its `-f` flag to
+the commands in this section; run them from the directory that holds the
+compose file.
 
 ### Scheduled backups
 
@@ -1072,7 +1082,14 @@ files stay, and patchbay never prunes them.
 ### Back up the key file
 
 `data/patchbay.key` decrypts the credentials and webhook URLs in the database.
-`patchbay backup` doesn't copy it. Copy it once, after the first start:
+`patchbay backup` doesn't copy it. Copy it once, after the first start. With
+the stack file's `data` volume:
+
+```sh
+docker compose cp patchbay:/data/patchbay.key /another/safe/place/
+```
+
+With a folder on the host:
 
 ```sh
 sudo install -m 600 -o "$USER" data/patchbay.key /another/safe/place/
