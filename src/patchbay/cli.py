@@ -712,7 +712,7 @@ def cmd_restore(args: argparse.Namespace) -> int:
     # Never `_prepare_database`: this runs on a database that the release
     # refuses to start on (#324), and it must not back up or migrate it.
     return premigrate.run_restore(environment().get("PATCHBAY_DB", "patchbay.db"),
-                                  args.file, args.pre_upgrade)
+                                  args.file, args.pre_upgrade, args.with_backup_signin)
 
 
 def cmd_settings_export(args: argparse.Namespace) -> int:
@@ -997,11 +997,15 @@ def main(argv: list[str] | None = None) -> int:
     p_backup.set_defaults(func=cmd_backup)
 
     p_restore = sub.add_parser(
-        "restore", help="replace the database with a backup; stop the web service "
-        "and the poller first")
+        "restore", help="replace the database with a backup, keeping the live "
+        "password, setup state, and MCP token; stop the web service and the "
+        "poller first")
     p_restore.add_argument("file", nargs="?", help="the backup to restore")
     p_restore.add_argument("--pre-upgrade", action="store_true",
                            help="restore the newest backup that an upgrade took")
+    p_restore.add_argument("--with-backup-signin", action="store_true",
+                           help="also take the backup's password, setup state, and MCP "
+                           "token, instead of keeping the live ones")
     p_restore.set_defaults(func=cmd_restore)
 
     p_settings = sub.add_parser("settings", help="import or export the settings file")

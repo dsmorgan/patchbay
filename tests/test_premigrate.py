@@ -7,6 +7,7 @@ import multiprocessing
 import os
 import sqlite3
 import time
+from unittest import mock
 
 import pytest
 
@@ -1160,3 +1161,159 @@ def test_a_restore_cut_off_after_a_long_gap_is_tried_again(home):
     assert os.path.exists(premigrate.marker_path(path))
     assert premigrate.prepare(path, "web") is None
     assert fingerprint(backups(tmp)[0]) == before and release.assess(path).kind == "same"
+
+
+# --- the sign-in state across a restore (#382) -------------------------------
+
+def put_state(path, **rows):
+    conn = sqlite3.connect(path)
+    for key in ("password_hash", "password_set", "setup_code_hash",
+                "mcp_token_hash", "mcp_token_created"):
+        conn.execute("DELETE FROM app_state WHERE key = ?", (key,))
+    conn.executemany("INSERT INTO app_state (key, value) VALUES (?, ?)", rows.items())
+    conn.commit()
+    conn.close()
+
+
+def get_state(path):
+    conn = sqlite3.connect(path)
+    try:
+        return dict(conn.execute(
+            "SELECT key, value FROM app_state WHERE key IN ('password_hash', "
+            "'password_set', 'setup_code_hash', 'mcp_token_hash', 'mcp_token_created')"))
+    finally:
+        conn.close()
+
+
+def backup_of(path, tmp, **rows):
+    put_state(path, **rows)
+    b = str(tmp / "mine.db")
+    db.backup(path, b)
+    return b
+
+
+LIVE = {"password_hash": "live-hash", "password_set": "2.0",
+        "mcp_token_hash": "live-mcp", "mcp_token_created": "3.0"}
+OLD = {"password_hash": "old-hash", "password_set": "1.0",
+       "mcp_token_hash": "old-mcp", "mcp_token_created": "1.5"}
+
+
+def test_restore_keeps_the_live_password_and_mcp_token(home, capsys):
+    tmp, path = home
+    make(path, "0.1.0")
+    b = backup_of(path, tmp, **OLD)
+    put_state(path, **LIVE)
+    with db.connect(path) as conn:
+        conn.execute("UPDATE app_state SET value = 'changed' WHERE key = 'marker'")
+    assert premigrate.run_restore(path, b, False) == 0
+    assert get_state(path) == LIVE
+    with db.connect(path) as conn:      # the rest of the database is the backup's
+        assert conn.execute("SELECT value FROM app_state WHERE key = 'marker'"
+                            ).fetchone()[0] == "kept"
+    out = capsys.readouterr().out
+    assert "kept the live password" in out and "kept the live MCP token" in out
+    assert "--with-backup-signin" in out
+
+
+def test_restore_with_backup_signin_takes_the_backups(home, capsys):
+    tmp, path = home
+    make(path, "0.1.0")
+    b = backup_of(path, tmp, **OLD)
+    put_state(path, **LIVE)
+    assert premigrate.run_restore(path, b, False, with_backup_signin=True) == 0
+    assert get_state(path) == OLD
+    assert "took the backup's" in capsys.readouterr().out
+
+
+def test_restore_keeps_a_live_install_in_setup_mode(home):
+    tmp, path = home
+    make(path, "0.1.0")
+    b = backup_of(path, tmp, **OLD)
+    put_state(path, setup_code_hash="live-code")
+    assert premigrate.run_restore(path, b, False) == 0
+    assert get_state(path) == {"setup_code_hash": "live-code"}  # no password, no token
+
+
+def test_restore_keeps_a_live_password_over_a_backup_in_setup_mode(home):
+    tmp, path = home
+    make(path, "0.1.0")
+    b = backup_of(path, tmp, setup_code_hash="")
+    put_state(path, **LIVE)
+    assert premigrate.run_restore(path, b, False) == 0
+    assert get_state(path) == LIVE
+
+
+def test_restore_from_a_backup_without_the_keys(home):
+    tmp, path = home
+    make(path, "0.1.0")
+    b = backup_of(path, tmp)
+    put_state(path, **LIVE)
+    assert premigrate.run_restore(path, b, False) == 0
+    assert get_state(path) == LIVE
+
+
+def test_restore_with_no_live_database_takes_the_backups(home, capsys):
+    tmp, path = home
+    make(path, "0.1.0")
+    b = backup_of(path, tmp, **OLD)
+    os.remove(path)
+    assert premigrate.run_restore(path, b, False) == 0
+    assert get_state(path) == OLD
+    assert "backup's" in capsys.readouterr().out
+
+
+def test_restore_over_an_unreadable_database_takes_the_backups(home, capsys):
+    tmp, path = home
+    make(path, "0.1.0")
+    b = backup_of(path, tmp, **OLD)
+    with open(path, "wb") as f:
+        f.write(b"not a database" * 100)
+    assert premigrate.run_restore(path, b, False) == 0
+    assert get_state(path) == OLD
+    assert "unreadable" in capsys.readouterr().out
+
+
+def test_restore_over_a_live_database_with_no_sign_in_state_takes_the_backups_password(home):
+    tmp, path = home
+    make(path, "0.1.0")
+    b = backup_of(path, tmp, **OLD)
+    put_state(path)     # no password, no setup row, no token
+    assert premigrate.run_restore(path, b, False) == 0
+    assert get_state(path) == {"password_hash": "old-hash", "password_set": "1.0"}
+
+
+def test_restore_never_shows_the_backups_password_to_a_reader(home):
+    """The carry is part of the copy: a reader that opens the database at any
+    point sees the live password or nothing, never the backup's."""
+    tmp, path = home
+    make(path, "0.1.0")
+    b = backup_of(path, tmp, **OLD)
+    put_state(path, **LIVE)
+    seen = []
+
+    class Spy(sqlite3.Connection):
+        def backup(self, target, *a, **k):
+            if target.execute("PRAGMA database_list").fetchall()[0][2]:  # a file target
+                seen.append(dict(self.execute(
+                    "SELECT key, value FROM app_state WHERE key = 'password_hash'")))
+            return super().backup(target, *a, **k)
+
+    orig = sqlite3.connect
+
+    def connect(target, *a, **k):
+        k.setdefault("factory", Spy)
+        return orig(target, *a, **k)
+    with mock.patch.object(premigrate.sqlite3, "connect", connect):
+        premigrate.restore(b, path, keep_signin=True)
+    assert seen == [{"password_hash": "live-hash"}]     # what the file got to copy
+    assert get_state(path) == LIVE
+
+
+def test_the_restore_command_has_the_flag(home, clean_env, monkeypatch):
+    tmp, path = home
+    make(path, "0.1.0")
+    b = backup_of(path, tmp, **OLD)
+    put_state(path, **LIVE)
+    monkeypatch.setenv("PATCHBAY_DB", path)
+    assert cli.main(["restore", b, "--with-backup-signin"]) == 0
+    assert get_state(path) == OLD
