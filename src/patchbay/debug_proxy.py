@@ -17,9 +17,11 @@ Because Oxidized has no sign-in, the proxy guards against DNS rebinding: a
 page that you open in a browser can make its own host name resolve to
 127.0.0.1 and then read the engines through the published port. A browser
 sends that page's host name in the Host header, so the proxy reads the head
-of the first request on each connection and forwards nothing unless Host is
-exactly `localhost`, `127.0.0.1`, or `[::1]` with the port the connection came
-in on (421 otherwise). It also stops by itself after `LIFETIME` seconds, so
+of the first request on each connection (a browser opens a new connection for
+each host name, so the first is the one that matters) and forwards nothing
+unless Host is exactly `localhost`, `127.0.0.1`, or `[::1]` with the port
+the connection came in on (421 otherwise). It also refuses a request that the
+browser marks as cross-site (403), and a head that parses two ways (400). It also stops by itself after `LIFETIME` seconds, so
 a forgotten proxy doesn't stay open.
 """
 
@@ -27,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import re
 import signal
 import sys
 
@@ -44,34 +47,47 @@ _CHUNK = 65536
 _NAMES = ("localhost", "127.0.0.1", "[::1]")
 
 
+# a bare LF or CR, or a NUL: the engines may read a line end where this check
+# doesn't, so such a head is refused rather than parsed
+_ODD_BYTES = re.compile(rb"(?<!\r)\n|\r(?!\n)|\x00")
+
+
 def allowed_hosts(port: int) -> set[str]:
     return {f"{n}:{port}" for n in _NAMES}
 
 
 def check_head(head: bytes, port: int) -> int | None:
-    """None when the request head has exactly one Host header that names this
-    listener on the loopback address; else the status to answer: 400 for
-    something that isn't an HTTP request head, 421 for any other Host."""
-    try:
-        text = head.decode("latin-1")
-    except Exception:  # pragma: no cover - latin-1 decodes every byte
+    """None when the head is one the proxy forwards; else the status to
+    answer. 400: not an HTTP request head, a bare LF or CR, or a request
+    target that isn't a path. 421: not exactly one Host header, or a Host
+    that doesn't name this listener on the loopback address. 403: the
+    browser says the request comes from another site (`Sec-Fetch-Site`
+    other than `same-origin` or `none`, or an `Origin` that isn't this
+    listener), which no page of yours should send to a debugging port."""
+    if _ODD_BYTES.search(head):
         return 400
-    lines = text.split("\r\n")
+    lines = head.decode("latin-1").split("\r\n")
     request = lines[0].split(" ")
-    if len(request) != 3 or not request[2].startswith("HTTP/"):
+    if (len(request) != 3 or not request[2].startswith("HTTP/")
+            or not (request[1].startswith("/") or request[1] == "*")):
         return 400
-    hosts = []
+    seen: dict[str, list[str]] = {}
     for line in lines[1:]:
         if not line:
             break
         name, sep, value = line.partition(":")
-        if not sep or name != name.strip():
+        if not sep or name != name.strip() or not name:
             return 400
-        if name.lower() == "host":
-            hosts.append(value.strip().lower())
-    if len(hosts) != 1:
+        seen.setdefault(name.lower(), []).append(value.strip().lower())
+    hosts = seen.get("host", [])
+    if len(hosts) != 1 or hosts[0] not in allowed_hosts(port):
         return 421
-    return None if hosts[0] in allowed_hosts(port) else 421
+    if any(v not in ("same-origin", "none") for v in seen.get("sec-fetch-site", [])):
+        return 403
+    if any(v not in {f"http://{h}" for h in allowed_hosts(port)}
+           for v in seen.get("origin", [])):
+        return 403
+    return None
 
 
 async def _read_head(reader: asyncio.StreamReader) -> bytes | None:
@@ -117,7 +133,7 @@ def _handler(listen: int, host: str, port: int, slots: asyncio.Semaphore):
             if refused:
                 print(f"debug-proxy: refused a request on :{listen} ({refused})",
                       file=sys.stderr, flush=True)
-                reason = "Bad Request" if refused == 400 else "Misdirected Request"
+                reason = {400: "Bad Request", 403: "Forbidden"}.get(refused, "Misdirected Request")
                 body = (f"debug-proxy: open this page as http://localhost:{listen}/ "
                         f"or http://127.0.0.1:{listen}/\n").encode()
                 with contextlib.suppress(Exception):
