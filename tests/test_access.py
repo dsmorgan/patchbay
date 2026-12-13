@@ -379,3 +379,21 @@ def test_a_locked_database_never_opens_the_gate_and_never_waits(clean_env, tmp_p
         holder.close()
     access._quiet.pop(path, None)
     assert auth.check_password(load_settings(read_db=False), "a fine password")
+
+
+def test_an_empty_env_value_does_not_hide_the_stored_password(clean_env, tmp_path):
+    from patchbay import db
+    path = str(tmp_path / "test.db")
+    assert premigrate.prepare(path, "web") is None
+    with db.connect(path) as conn:
+        access.set_password(conn, "t", auth.hash_password("a fine password"))
+    for name in ("PATCHBAY_AUTH", "PATCHBAY_PASSWORD_HASH", "PATCHBAY_PASSWORD"):
+        clean_env.setenv(name, "")
+    s = load_settings(read_db=False)
+    assert s.auth_mode == "password" and auth.check_password(s, "a fine password")
+    envfile = tmp_path / "env"
+    envfile.write_text("PATCHBAY_AUTH=\n")
+    for name in ("PATCHBAY_AUTH", "PATCHBAY_PASSWORD_HASH", "PATCHBAY_PASSWORD"):
+        clean_env.delenv(name)
+    clean_env.setenv("PATCHBAY_ENV", str(envfile))
+    assert load_settings(read_db=False).auth_mode == "password"

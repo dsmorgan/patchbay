@@ -39,6 +39,13 @@ def environment() -> ChainMap:
     file = DotEnv(process.get("PATCHBAY_ENV", ".env"), encoding="utf-8",
                   override=False).dict()
     file = {k: v for k, v in file.items() if v is not None}
+    # an empty value is how compose passes an unset variable, and it must not
+    # hide the stored password from the third map
+    for name in access.LOCKING:
+        if not (process.get(name) or "").strip():
+            process.pop(name, None)
+        if not (file.get(name) or "").strip():
+            file.pop(name, None)
     # The stored password stands in for PATCHBAY_AUTH and the hash when the
     # env file sets neither (#335). Lowest, so the env file wins, and a map of
     # its own, so nothing can set the setup flag from outside.

@@ -228,4 +228,6 @@ def set_password(conn: sqlite3.Connection, who: str, hashed: str, *,
     except BaseException:
         conn.rollback()
         raise
+    _last.clear()       # the next read in this process sees what was just written
+    _quiet.clear()
     return True
