@@ -27,7 +27,9 @@ the code, and choose a password; sign-in is on from then.
 [docs/deployment.md](docs/deployment.md) covers the rest: the services and
 volumes in the stack file, the optional `.env` and `compose.override.yaml`,
 setting up the engines, upgrades, and backups. You need Docker Engine 24.0
-and Docker Compose 2.20.1, or later.
+and Docker Compose 2.20.1, or later. To run the stack with Podman instead,
+follow [docs/podman.md](docs/podman.md): each release attaches the stack as
+Podman units.
 
 If you already run LibreNMS and Oxidized, download `compose.app.yaml`
 instead, which runs patchbay alone, and save it as `compose.yaml`:

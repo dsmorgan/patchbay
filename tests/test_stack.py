@@ -418,6 +418,35 @@ def test_ops_shows_the_commands_when_the_file_is_behind(settings, clean_env, mon
     assert "docker compose up -d" in page
 
 
+def test_ops_shows_the_podman_steps_under_podman(settings, clean_env, monkeypatch):
+    clean_env.setenv("PATCHBAY_STACK", "1")
+    clean_env.setenv("container", "podman")
+    monkeypatch.setattr(stack, "REVISION", 2)
+    page = _ops()
+    assert "Your stack file is behind." in page and "refresh the units" in page
+    assert (f"curl -fsSLO https://github.com/dsmorgan/patchbay/releases/download/v{__version__}"
+            "/patchbay-quadlet.tar.gz") in page
+    for step in ("rm -f ~/.config/containers/systemd/patchbay*.container ~/.config/containers/systemd/patchbay*.volume ~/.config/containers/systemd/patchbay*.network",
+                 "tar -xz -C ~/.config/containers/systemd -f patchbay-quadlet.tar.gz",
+                 "systemctl --user daemon-reload", "systemctl --user restart patchbay"):
+        assert step in page
+    assert "docker compose" not in page
+
+
+def test_ops_shows_the_docker_steps_when_the_container_is_not_podman(settings, clean_env, monkeypatch):
+    clean_env.setenv("PATCHBAY_STACK", "1")
+    clean_env.setenv("container", "oci")
+    monkeypatch.setattr(stack, "REVISION", 2)
+    page = _ops()
+    assert "docker compose up -d" in page and "patchbay-quadlet" not in page
+
+
+def test_the_podman_steps_remove_the_old_units_before_extracting():
+    steps = stack.refresh_podman().splitlines()
+    assert [s.split()[0] for s in steps] == ["curl", "rm", "tar", "systemctl", "systemctl"]
+    assert stack.under_podman({"container": "podman"}) and not stack.under_podman({})
+
+
 def test_ops_names_a_current_file_quietly(settings, clean_env):
     clean_env.setenv("PATCHBAY_STACK", str(stack.REVISION))
     page = _ops()

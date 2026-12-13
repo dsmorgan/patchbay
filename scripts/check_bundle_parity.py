@@ -447,11 +447,37 @@ def check(compose: dict, quadlet: Path, allowed=None) -> tuple[list[str], list[s
         if "umask 077" not in pre or f'touch "{want}"' not in pre:
             failures.append(f"{name}: ExecStartPre must create {want} under umask 077")
 
+    # Podman ignores the image's HEALTHCHECK, so the units of the services that run
+    # patchbay's image carry it (#348): the same command and timings as the Dockerfile.
+    image_hc = dockerfile_healthcheck()
+    for name in sorted(n for n, o in _OWN_IMAGES.items() if o == "ghcr.io/dsmorgan/patchbay"
+                       and n != gen.INIT_SERVICE):
+        c = units.get(name, {}).get("Container", {})
+        got = (tuple(shlex.split(c["HealthCmd"][0])) if c.get("HealthCmd") else None,
+               *(seconds(c[k][0]) if k in c else MISSING
+                 for k in ("HealthInterval", "HealthTimeout", "HealthStartPeriod")),
+               int(c["HealthRetries"][0]) if "HealthRetries" in c else MISSING)
+        if got != image_hc:
+            failures.append(f"{name}: the unit's health check {_show(got)} isn't the Dockerfile's "
+                            f"HEALTHCHECK {_show(image_hc)}")
+
     for i, a in enumerate(allowed):
         if i not in used:
             failures.append(f"allowed difference that no longer exists: {a[0]}: {a[1]}: "
                             f"{_show(a[2])} -> {_show(a[3])} (remove it from ALLOWED)")
     return failures, applied
+
+
+def dockerfile_healthcheck() -> tuple:
+    """The Dockerfile's HEALTHCHECK as (command words, interval, timeout, start period,
+    retries), in seconds."""
+    text = (ROOT / "Dockerfile").read_text(encoding="utf-8").replace("\\\n", " ")
+    m = re.search(r"^HEALTHCHECK\s+(.*?)\s+CMD\s+(\[.*\])\s*$", text, re.M)
+    if not m:
+        raise SystemExit("the Dockerfile has no HEALTHCHECK ... CMD [...]")
+    opts = dict(re.findall(r"--([\w-]+)=(\S+)", m.group(1)))
+    return (tuple(json.loads(m.group(2))), seconds(opts["interval"]), seconds(opts["timeout"]),
+            seconds(opts["start-period"]), int(opts["retries"]))
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -8,6 +8,13 @@ put.
 
 ## [Unreleased]
 
+### Added
+- A guide to run the stack with Podman, [docs/podman.md](docs/podman.md): install rootless (with `loginctl enable-linger` first), upgrade (remove the old `patchbay*` units, extract the new bundle, reload, restart), go back (restore the pre-upgrade backup with the newer image, then put the earlier bundle back), a rootful install, and the minimum of Podman 4.9 with netavark (older hosts use the Docker path). It covers overrides both ways (a full copy of a unit in the directory Quadlet reads first on 4.9, a drop-in on 5.0 and later), that every unit reads the whole `.env`, that `MYSQL_PASSWORD` goes in `init.env`, never `.env`, that `UserNS=auto` must never be set, and why the units don't use `AutoUpdate=registry`. The `podman-boot` job runs the guide's commands, including a restore, a refresh of the units, and, when a previous release has a bundle, going back. (#348)
+- **Ops** says when the Podman units are behind the stack revision that the running release ships, as it does for the stack file, and, when `container=podman` is set inside the container (Podman sets it), shows the Podman refresh steps (download the running release's bundle, remove the old units, extract, `daemon-reload`, restart) instead of the Docker commands. (#348)
+
+### Fixed
+- The Podman units now carry the image's health check as `HealthCmd=`, `HealthInterval=`, `HealthTimeout=`, `HealthRetries=`, and `HealthStartPeriod=` for `patchbay` and `patchbay-poller`, so `podman healthcheck run patchbay` works and `podman ps` shows health; Podman ignores the image's `HEALTHCHECK`. The stack file spells out the same check (`patchbay healthcheck`, 60 s interval, 10 s timeout, 3 retries, 30 s start period) so that the generator can read it, which changes nothing under Docker. `scripts/check_bundle_parity.py` fails when a unit's check differs from the Dockerfile's `HEALTHCHECK`. (#348)
+
 ## [0.36.0] — 2026-12-13
 
 ### Upgrade notes

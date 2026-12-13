@@ -44,6 +44,14 @@ x-patchbay: &patchbay
   # privilege
   security_opt: ["no-new-privileges:true"]
   cap_drop: [ALL]
+  # the image's own HEALTHCHECK, spelled out: Podman ignores the image's, and
+  # the units need it written down (#348). Reports, never restarts.
+  healthcheck:
+    test: ["CMD", "patchbay", "healthcheck"]
+    interval: 60s
+    timeout: 10s
+    retries: 3
+    start_period: 30s
   restart: unless-stopped
 
 x-monitor-env: &monitor-env
