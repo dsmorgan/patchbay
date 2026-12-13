@@ -18,7 +18,11 @@ def load():
 
 
 def save(s):
-    STATE.write_text(json.dumps(s))
+    # replace, never truncate and write: the test reads the file while a
+    # command saves it, and must never see it empty or half written
+    tmp = STATE.with_name(STATE.name + f".{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(s))
+    os.replace(tmp, STATE)
 
 
 def call(s, *what):
