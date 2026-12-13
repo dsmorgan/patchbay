@@ -250,6 +250,10 @@ for attempt in "" patchbay "$control_password" "${token#*|}"; do
 done
 [ "$(lnms config:get --dump password.uncompromised | tr -d '\r')" = true ] \
     || fail "the breach check changed after a later user:add"
+# and the hash itself: NULL, where the control account's isn't
+hashes=$(dc exec -T monitor sh -c 'MYSQL_PWD=$(cat "$DB_PASSWORD_FILE") mariadb -N -B -h "$DB_HOST" -u "$DB_USER" "$DB_NAME" \
+    -e "select username, password is null from users order by username"' | tr -d '\r' | tr '\t\n' ' ')
+[ "$hashes" = "citest 0 patchbay 1 " ] || fail "the accounts' password hashes are not as expected: $hashes"
 # the device is the engine image's own snmpd, so no other image is pulled
 cat > snmpd.conf <<'EOF'
 agentaddress udp:161
