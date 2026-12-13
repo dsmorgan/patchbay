@@ -3171,7 +3171,6 @@ def devices_remove(request: Request, _: None = Depends(_device_editor),
                                     "didn't have it.")
 
 
-
 # Neighbors that switches hear and nothing monitors yet (#355). The add goes
 # through /settings/devices/add. A dismissal is patchbay's own state, never
 # sent to the engine, but it takes the same signed-in session and the same
@@ -3190,7 +3189,7 @@ def neighbors_restore(request: Request, _: None = Depends(_device_editor),
                       f: dict[str, str] = Depends(_form)):
     _device_settings()
     return _neighbor_change(request, f, lambda conn, key, name, who:
-                            neighbors.restore(conn, key) or True)
+                            neighbors.restore(conn, key))
 
 
 def _neighbor_change(request: Request, f: dict[str, str], change) -> Response:

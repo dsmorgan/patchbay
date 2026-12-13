@@ -88,7 +88,7 @@ def test_a_mac_of_a_port_matches_however_it_is_written(conn):
 def test_an_address_that_arp_ties_to_a_devices_mac_is_the_devices(conn):
     device(conn, "sw1", Gi0_1={"mac": "02:00:5e:10:00:01"})
     conn.execute("INSERT INTO address_sightings (mac, ip, kind, source, last_seen) "
-                 "VALUES ('02:00:5e:10:00:01', '192.0.2.50', 'arp', 'opnsense', 1)")
+                 "VALUES ('02:00:5e:10:00:01', '192.0.2.50', 'arp', 'opnsense', ?)", (db.now(),))
     assert known_of(conn).matches("192.0.2.50")
 
 
@@ -308,3 +308,29 @@ def test_the_list_shows_read_only_without_a_managed_engine(clean_env, tmp_path):
     assert "neighborslocked" in page
     assert 'action="/settings/devices/add"' not in page
     assert "/settings/devices/neighbors/dismiss" not in page
+
+
+def test_a_chassis_mac_that_arp_ties_to_a_devices_address_or_name_is_known(conn):
+    device(conn, "sw1", "192.0.2.1")
+    conn.execute("INSERT INTO address_sightings (mac, ip, kind, source, last_seen) "
+                 f"VALUES ('02:00:5e:10:00:09', '192.0.2.1', 'arp', 'opnsense', {db.now()})")
+    conn.execute("INSERT INTO ipam_addresses (ip, hostname, mac) "
+                 "VALUES ('192.0.2.60', 'sw1.example.net', '02:00:5e:10:00:0a')")
+    k = known_of(conn)
+    assert k.matches("02:00:5e:10:00:09") and k.matches("02:00:5e:10:00:0a")
+    assert not k.matches("02:00:5e:10:00:0b")
+
+
+def test_a_stale_lease_doesnt_hide_a_new_neighbor(conn):
+    device(conn, "sw1", Gi0_1={"mac": "02:00:5e:10:00:01"})
+    conn.execute("INSERT INTO address_sightings (mac, ip, kind, source, last_seen) "
+                 "VALUES ('02:00:5e:10:00:01', '192.0.2.70', 'lease', 'opnsense', 1)")
+    assert not known_of(conn).matches("192.0.2.70")
+
+
+def test_a_link_end_spelled_by_alias_or_domain_still_counts_as_the_device(conn):
+    device(conn, "sw1")
+    conn.execute("INSERT INTO aliases (alias, canonical) VALUES ('core-sw', 'sw1')")
+    heard(conn, "SW1.example.net", "Gi1", "ap9")
+    heard(conn, "core-sw", "Gi2", "ap8")
+    assert sorted(names(conn)) == ["ap8", "ap9"]
