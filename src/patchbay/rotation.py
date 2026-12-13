@@ -132,7 +132,9 @@ RESET_UNITS = "\n".join([
     f"-v patchbay-engine-secrets:/run/patchbay/engine:ro {UNITS_DB_IMAGE} -s <<'EOF' &&",
     RESET_SCRIPT,
     "EOF",
-    "systemctl --user start patchbay-monitor-db patchbay-monitor patchbay-monitor-poller",
+    # the whole stack, as the guide restarts it: every unit is PartOf patchbay,
+    # and the engines' names resolve again for patchbay's containers
+    "systemctl --user restart patchbay",
 ])
 
 HISTORY_NAME = "engine_credential"     # history's name for a rotation
