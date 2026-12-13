@@ -28,18 +28,32 @@ class Engine:
         self.link = self.link_dir / "monitor.json"
         bin_dir = tmp / "bin"
         bin_dir.mkdir()
-        for name in ("lnms", "mariadb", "curl", "chown", "stat", "flock"):
+        self.requests = tmp / "requests"
+        self.requests.mkdir()
+        self.halted = tmp / "halted"
+        halt = tmp / "halt"
+        halt.write_text(f'#!/bin/sh\necho halt >> "{self.halted}"\n')
+        halt.chmod(0o755)
+        for name in ("lnms", "mariadb", "curl", "chown", "stat", "flock", "php"):
             f = bin_dir / name
             f.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE}" {name} "$@"\n')
             f.chmod(0o755)
-        (tmp / "pw").write_text("db-pw-0123")
+        self.pw = tmp / "pw"
+        self.pw.write_text("db-pw-0123")
+        self.pw.chmod(0o600)
         self.save({"users": [], "tokens": [], "config": {}, "next": 0, "api": "up",
                    "owners": {}, "calls": [], "db_password": "db-pw-0123"})
         text = SETUP.read_text()
         for old, new in [("link_dir=/run/patchbay/link\n", f"link_dir={self.link_dir}\n"),
                          ("wait_s=5 ", "wait_s=0.1 "),
                          ("api_wait_s=1800 ", "api_wait_s=2 "),
-                         ("discovery_wait_s=900 ", "discovery_wait_s=2 ")]:
+                         ("discovery_wait_s=900 ", "discovery_wait_s=4 "),
+                         ("requests_dir=/run/patchbay/requests ", f"requests_dir={self.requests} "),
+                         ("serve_s=10 ", "serve_s=0.1 "),
+                         ("db_wait_s=120 ", "db_wait_s=1 "),
+                         ("rotate_wait_s=180 ", "rotate_wait_s=8 "),
+                         ("watch_s=15 ", "watch_s=0.1 "),
+                         ("halt=/run/s6/basedir/bin/halt ", f"halt={halt} ")]:
             assert old in text, old
             text = text.replace(old, new)
         self.script = tmp / "setup.sh"
@@ -272,7 +286,13 @@ def test_a_second_setup_waits_for_none(engine):
 def test_the_dispatcher_waits_for_the_discovery_interval(engine):
     p = subprocess.Popen(["sh", str(engine.script), "wait"], env=engine.env, text=True,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    time.sleep(0.6)
+    # until it has looked once and found no value
+    end = time.time() + 10
+    while not any(c[0] == "sql" and "service_discovery_frequency" in c[1]
+                  for c in engine.load()["calls"]):
+        assert time.time() < end and p.poll() is None
+        time.sleep(0.05)
+    time.sleep(0.2)
     assert p.poll() is None, "the dispatcher must wait"
     engine.edit(config={"service_discovery_frequency": "3600"})
     out, _ = p.communicate(timeout=10)
@@ -298,8 +318,8 @@ def test_a_set_interval_means_no_wait(engine):
 
 
 @pytest.mark.parametrize("env,expect", [
-    ({}, "setup"), ({"SIDECAR_DISPATCHER": "1"}, "wait"),
-    ({"SIDECAR_SYSLOGNG": "1"}, ""), ({"SIDECAR_SNMPTRAPD": "1"}, "")])
+    ({}, ["rotate-db", "start"]), ({"SIDECAR_DISPATCHER": "1"}, ["wait", "watch"]),
+    ({"SIDECAR_SYSLOGNG": "1"}, []), ({"SIDECAR_SNMPTRAPD": "1"}, [])])
 def test_the_startup_script_runs_each_role_then_hands_over(tmp_path, env, expect):
     calls = tmp_path / "calls"
     setup = tmp_path / "setup"
@@ -309,18 +329,20 @@ def test_the_startup_script_runs_each_role_then_hands_over(tmp_path, env, expect
     for f in (setup, init):
         f.chmod(0o755)
     text = ENTRY.read_text()
-    assert text.count("/usr/local/bin/patchbay-setup") == 2 and 'exec /init "$@"' in text
+    assert text.count("/usr/local/bin/patchbay-setup") == 4 and 'exec /init "$@"' in text
     script = tmp_path / "entrypoint.sh"
     script.write_text(text.replace("/usr/local/bin/patchbay-setup", str(setup))
                       .replace('exec /init "$@"', f'exec {init} "$@"'))
     clean = {k: v for k, v in os.environ.items() if not k.startswith("SIDECAR_")}
     subprocess.run(["sh", str(script), "a", "b"], env={**clean, **env}, check=True, timeout=10)
     lines = calls.read_text().split("\n")[:-1]
-    # the dispatcher waits before upstream starts; the engine sets up beside it
-    assert lines == ([expect] if expect else []) + ["init a b"]
+    # each role's first step ends before upstream starts; the second runs beside it
+    assert lines == expect + ["init a b"]
 
 
-def test_a_stop_during_the_dispatchers_wait_stops_at_once(tmp_path):
+@pytest.mark.parametrize("env", [{"SIDECAR_DISPATCHER": "1"}, {}])
+def test_a_stop_before_upstream_starts_stops_at_once(tmp_path, env):
+    """The dispatcher's wait, and the engine's database password change."""
     calls = tmp_path / "calls"
     setup = tmp_path / "setup"
     setup.write_text("#!/bin/sh\nexec sleep 30\n")
@@ -331,7 +353,8 @@ def test_a_stop_during_the_dispatchers_wait_stops_at_once(tmp_path):
     script = tmp_path / "entrypoint.sh"
     script.write_text(ENTRY.read_text().replace("/usr/local/bin/patchbay-setup", str(setup))
                       .replace('exec /init "$@"', f'exec {init} "$@"'))
-    p = subprocess.Popen(["sh", str(script)], env={**os.environ, "SIDECAR_DISPATCHER": "1"})
+    clean = {k: v for k, v in os.environ.items() if not k.startswith("SIDECAR_")}
+    p = subprocess.Popen(["sh", str(script)], env={**clean, **env})
     time.sleep(0.5)
     p.terminate()
     assert p.wait(timeout=5) == 143

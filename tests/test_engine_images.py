@@ -136,7 +136,8 @@ def test_each_image_is_one_pinned_upstream_plus_its_scripts(name, upstream):
     assert re.fullmatch(rf"FROM {upstream}:[0-9][^@\s]*@sha256:[0-9a-f]{{64}}", lines[0])
     copies = [ln.split()[1:] for ln in lines if ln.startswith("COPY ")]
     scripts = {"monitor": [["entrypoint.sh", "/usr/local/bin/patchbay-entrypoint"],
-                           ["setup.sh", "/usr/local/bin/patchbay-setup"]],
+                           ["setup.sh", "/usr/local/bin/patchbay-setup"],
+                           ["rotate-db.php", "/usr/local/lib/patchbay/rotate-db.php"]],
                "config-backup": [["entrypoint.sh", "/usr/local/bin/patchbay-entrypoint"]]}
     assert copies == scripts[name]
     assert not any(ln.split()[0] in {"RUN", "ADD", "USER", "ENV"} for ln in lines)

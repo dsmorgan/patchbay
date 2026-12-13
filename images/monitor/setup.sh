@@ -2,13 +2,24 @@
 # patchbay-monitor setup (#350): sets the monitoring engine up for patchbay,
 # so nobody opens its UI to make an account or copy a token.
 #
-#   patchbay-setup setup   the engine's own container, in the background of
-#                          the startup script: waits for the engine's API, then
-#                          sets the discovery interval, makes the service
-#                          account and its API token, and writes the link file
+#   patchbay-setup setup   waits for the engine's API, then sets the
+#                          discovery interval, makes the service account and
+#                          its API token, and writes the link file
+#   patchbay-setup start   the engine's own container, in the background of
+#                          the startup script: setup, then serves rotation
+#                          requests for the API token (#353)
+#   patchbay-setup rotate-token
+#                          one step of the API token's rotation, at once
+#   patchbay-setup rotate-db
+#                          the engine's own container, before upstream starts:
+#                          changes the database password when patchbay asked
+#                          for it, or finishes a change that a stop cut off
 #   patchbay-setup wait    the dispatcher's container, before the engine
-#                          starts: waits until the discovery interval is set,
-#                          because the dispatcher reads it only when it starts
+#                          starts: waits for a password change under way, and
+#                          until the discovery interval is set, because the
+#                          dispatcher reads both only when it starts
+#   patchbay-setup watch   the dispatcher's container, beside upstream:
+#                          restarts the container when the password changes
 #
 # What it writes, and nothing else (ADR-0007, "Setup by the image"; the list
 # in tests/test_read_only.py):
@@ -42,6 +53,12 @@
 #     temporary file, then renamed, owned by patchbay's uid and gid 10001 with
 #     mode 0400, in a folder that only root and gid 10001 can open. Its format
 #     is in docs/deployment.md ("What the engines share with patchbay").
+#   - when patchbay asks for it (#353): a new API token, written to the link
+#     file, and the revocation of the account's other tokens once patchbay's
+#     poller has polled with the new one; the engine's own database password,
+#     with SET PASSWORD (rotate-db.php), and the password file in
+#     engine-secrets; and a state file for each rotation in the link folder,
+#     with the link file's owner and mode.
 #
 # The token never reaches a log, a process list, or an error message: it
 # passes between commands in variables and in files that only root reads and
@@ -59,6 +76,13 @@ interval=3600
 wait_s=5                               # between checks
 api_wait_s=1800                        # for the engine's API: a first start migrates
 discovery_wait_s=900                   # in the dispatcher, for the setting
+requests_dir=/run/patchbay/requests    # what patchbay asks: read-only here (#353)
+serve_s=10                             # between looks at the requests folder
+db_wait_s=120                          # at a start, for the engine's database
+rotate_wait_s=180                      # in the dispatcher, for a password change under way
+watch_s=15                             # in the dispatcher, between looks at the password file
+halt=/run/s6/basedir/bin/halt          # stops the container; its restart policy starts it again
+rotate_php=/usr/local/lib/patchbay/rotate-db.php
 
 breach_set=0                           # 1 while the breach check is off
 breach_prior=                          # its saved value: empty when the engine had none
@@ -247,6 +271,13 @@ write_link() { # write_link <token> <created>
 # new_token <uid>: make a token, check that the engine takes it, write the
 # link file, then revoke the account's other tokens
 new_token() {
+    make_token "$1" || return 1
+    revoke_others "$1" "${token%%|*}"
+}
+
+# make_token <uid>: make a token, check that the engine takes it, and write
+# the link file. The account's other tokens stay. Leaves the token in $token.
+make_token() {
     now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     if ! lnms api:token-create "$account" --name "patchbay $now" > "$work/out" 2>&1; then
         # a failed command printed no token; drop any token-shaped line anyway
@@ -278,7 +309,11 @@ new_token() {
     fi
     write_link "$token" "$now" || return 1
     log "made an API token (id ${token%%|*}) and wrote it to $link"
-    for id in $(sql "select id from personal_access_tokens where tokenable_id = $1 and tokenable_type like '%User' and id <> ${token%%|*}" || true); do
+}
+
+# revoke_others <uid> <id>: revoke every token of the account but <id>
+revoke_others() {
+    for id in $(sql "select id from personal_access_tokens where tokenable_id = $1 and tokenable_type like '%User' and id <> $2" || true); do
         if lnms api:token-revoke "$account" "$id" > /dev/null 2>&1; then
             log "revoked the service account's earlier token (id $id)"
         fi
@@ -358,8 +393,411 @@ wait_discovery() {
     trap - TERM INT
 }
 
+# --- rotation from Ops (#353) ------------------------------------------------
+#
+# patchbay asks for a rotation with a request file in the requests volume,
+# which it writes and this script reads, as root, from a read-only mount. The
+# script says how a rotation went in a state file in the link volume, which
+# patchbay reads. The formats are in docs/deployment.md ("What the engines
+# share with patchbay").
+#
+# The API token: `serve` looks at the folder every few seconds. It makes a new
+# token, checks it, and writes it to the link file; the old one keeps working.
+# Once patchbay's poller has polled with the new token, it writes its id to
+# the acknowledgment file, and only then does the script revoke the account's
+# other tokens. A stop at any step leaves the link file with a token that
+# works, and the next start carries on from the state file.
+#
+# The database password: `rotate-db` runs at the start of the engine's
+# container, before upstream's scripts read the password file. It writes the
+# new password beside the file as db-password.next, changes the password on
+# a connection that stays open until a new connection with the new password
+# works (or sets the old one back), and then renames db-password.next over
+# db-password. A start after a stop at any step finds which of the two files
+# the database takes and keeps that one. `serve` marks a request as waiting
+# for a start in its state file; the dispatcher's container waits while a
+# change waits or is under way, and `watch` restarts it when the file changes
+# under it, so it never keeps a password that no longer works.
+
+# jread <what> <file> [<kind>]: one checked value of a JSON file, or nothing.
+# The file is opened without following a link and without blocking, must be a
+# regular file of at most 4 KiB, and must be a format-1 object; nothing of its
+# content but a checked value leaves this function. <what>:
+#   request   the nonce of a request for <kind>
+#   ack       the token id that patchbay's poller acknowledged
+#   state     "<nonce> <state> <token_id>" of this script's state file for
+#             <kind>, with - for a value that isn't there
+jread() {
+    python3 -I - "$@" 2>/dev/null <<'PY' || true
+import json, os, re, stat, sys
+
+what, path = sys.argv[1], sys.argv[2]
+kind = sys.argv[3] if len(sys.argv) > 3 else ""
+try:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+except OSError:
+    sys.exit(0)
+with os.fdopen(fd, "rb") as f:
+    st = os.fstat(f.fileno())
+    if not stat.S_ISREG(st.st_mode) or st.st_size > 4096:
+        sys.exit(0)
+    raw = f.read(4097)
+
+def unique(pairs):
+    keys = [k for k, _ in pairs]
+    if len(keys) != len(set(keys)):
+        raise ValueError("a key repeats")
+    return dict(pairs)
+
+try:
+    d = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+except ValueError:
+    sys.exit(0)
+
+def number(v):
+    return type(v) is int and 0 < v < 2 ** 53
+
+if not isinstance(d, dict) or d.get("format") != 1 or type(d.get("format")) is not int:
+    sys.exit(0)
+nonce = d.get("nonce")
+good_nonce = isinstance(nonce, str) and re.fullmatch(r"[0-9a-f]{32}", nonce) is not None
+if what == "request":
+    when = d.get("requested")
+    if d.get("rotate") == kind and good_nonce and isinstance(when, str) \
+            and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", when):
+        print(nonce)
+elif what == "ack":
+    if number(d.get("token_id")):
+        print(d["token_id"])
+elif what == "state":
+    states = ("in-progress", "waiting", "done", "failed")
+    if d.get("rotate") == kind and good_nonce and d.get("state") in states:
+        tid = d.get("token_id")
+        print(nonce, d["state"], tid if number(tid) else "-")
+PY
+}
+
+# write_state <kind> <nonce> <state> <reason> [<token_id>]: the state file of
+# a rotation, written whole and renamed, like the link file. <reason> is the
+# script's own text, never a secret.
+write_state() {
+    tmp=$link_dir/.$1-state.json.$$
+    (
+        umask 077
+        python3 -I -c '
+import json, sys, time
+kind, nonce, state, reason = sys.argv[1:5]
+d = {"format": 1, "rotate": kind, "nonce": nonce, "state": state, "reason": reason,
+     "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+if len(sys.argv) > 5 and sys.argv[5].isdigit():
+    d["token_id"] = int(sys.argv[5])
+print(json.dumps(d, indent=2))' "$@" > "$tmp"
+    ) && chown "$reader:$reader" "$tmp" && chmod 0400 "$tmp" && mv -f "$tmp" "$link_dir/$1-state.json" || {
+        rm -f "$tmp"
+        log "couldn't write $link_dir/$1-state.json"
+        return 1
+    }
+}
+
+# service_uid: the service account's user id, when it is the one local
+# account that the stack made; fails otherwise. Makes nothing.
+service_uid() {
+    rows=$(accounts) || return 1
+    [ "$(printf '%s\n' "$rows" | grep -c .)" = 1 ] || return 1
+    [ "$(printf '%s\n' "$rows" | cut -f2-)" = "$(printf 'mysql\t%s' "$mark")" ] || return 1
+    printf '%s\n' "$rows" | cut -f1
+}
+
+# rotate_token: one step of the API token's rotation, when patchbay asked for
+# one. Holds the lock on the link folder (descriptor 9) while it works.
+rotate_token() {
+    kind=monitor-token
+    [ -e "$requests_dir/$kind.json" ] || return 0
+    nonce=$(jread request "$requests_dir/$kind.json" "$kind")
+    [ -n "$nonce" ] || return 0
+    # shellcheck disable=SC2046
+    set -- $(jread state "$link_dir/$kind-state.json" "$kind") - - -
+    if [ "$1" = "$nonce" ] && { [ "$2" = done ] || [ "$2" = failed ]; }; then
+        return 0
+    fi
+    flock -w 60 9 || return 0
+    rotate_token_locked "$1" "$2"
+    flock -u 9
+}
+
+rotate_token_locked() { # <state's nonce> <state's state>
+    cur=$(field token_id)
+    case "$cur" in ''|*[!0-9]*)
+        log "no API token in $link to rotate: the engine's setup didn't finish"
+        write_state "$kind" "$nonce" failed "The engine's setup didn't finish, so it has no token to replace. See docker compose logs monitor."
+        return 0 ;;
+    esac
+    if ! uid=$(service_uid); then
+        log "couldn't find the service account $account: no token rotated"
+        write_state "$kind" "$nonce" failed "The engine couldn't find its service account. See docker compose logs monitor."
+        return 0
+    fi
+    if [ "$1" != "$nonce" ]; then
+        # a new request: the token in the link file now is the one to replace
+        log "rotating the API token (id $cur), as patchbay asked"
+        if ! make_token "$uid"; then
+            write_state "$kind" "$nonce" failed "The engine couldn't make a new API token. See docker compose logs monitor."
+            return 0
+        fi
+        cur=${token%%|*}
+        write_state "$kind" "$nonce" waiting "" "$cur" || return 0
+        log "the old token works until patchbay's poller has polled with the new one (id $cur)"
+    fi
+    # waiting: for the token in the link file, which a start may have
+    # replaced since; a token is revoked only once the poller has polled
+    # with the one in the link file
+    [ "$(jread ack "$requests_dir/$kind-ack.json")" = "$cur" ] || return 0
+    [ "$(status "$(field token)")" = 200 ] || return 0
+    revoke_others "$uid" "$cur"
+    left=$(sql "select id from personal_access_tokens where tokenable_id = $uid and tokenable_type like '%User' and id <> $cur") || return 0
+    if [ -n "$left" ]; then
+        log "couldn't revoke every earlier token yet: trying again"
+        return 0
+    fi
+    write_state "$kind" "$nonce" done "" "$cur"
+    log "rotated the API token: patchbay polls with the new one (id $cur), and the old one is revoked"
+}
+
+# note_db_request: a request for a new database password applies at the
+# engine's next start. Saying so in the state file tells patchbay that the
+# engine saw it, and tells the dispatcher's container to wait for it.
+note_db_request() {
+    kind=monitor-db-password
+    [ -e "$requests_dir/$kind.json" ] || return 0
+    nonce=$(jread request "$requests_dir/$kind.json" "$kind")
+    [ -n "$nonce" ] || return 0
+    # shellcheck disable=SC2046
+    set -- $(jread state "$link_dir/$kind-state.json" "$kind") - - -
+    [ "$1" != "$nonce" ] || return 0
+    flock -w 60 9 || return 0
+    write_state "$kind" "$nonce" waiting "It applies at the engine's next start." || true
+    log "patchbay asked for a new database password: it applies at the engine's next start"
+    flock -u 9
+}
+
+# serve_prepare: what serve and rotate-token need: the link folder open on
+# descriptor 9 for the lock, and a work folder
+serve_prepare() {
+    [ -d "$link_dir" ] || return 1
+    if [ ! -d "$requests_dir" ]; then
+        log "no requests volume at $requests_dir: rotation from Ops is off"
+        return 1
+    fi
+    exec 9< "$link_dir"
+    work=$(mktemp -d)
+    sleeper=0
+    trap 'rm -rf "$work"' EXIT
+    trap '[ "$sleeper" = 0 ] || kill "$sleeper" 2>/dev/null; rm -rf "$work"; exit 143' TERM INT HUP
+    if flock -w 60 9; then
+        rm -f "$link_dir"/.monitor-*-state.json.*    # a write that a stop cut off
+        flock -u 9
+    fi
+}
+
+# serve: the API token's rotation, for as long as the engine runs
+serve() {
+    serve_prepare || return 0
+    while :; do
+        rotate_token || true
+        note_db_request || true
+        sleep "$serve_s" &
+        sleeper=$!
+        wait "$sleeper" || true
+    done
+}
+
+# start: the engine's container, in the background of the startup script
+start() {
+    sh "$0" setup || true
+    serve
+}
+
+# sql_pw <password> <statement>: like sql, with the password given
+sql_pw() {
+    printf '%s\n' "$2" | MYSQL_PWD=$1 mariadb -N -B --connect-timeout=10 -h "${DB_HOST:-monitor-db}" \
+        -P "${DB_PORT:-3306}" -u "${DB_USER:-librenms}" "${DB_NAME:-librenms}"
+}
+
+# db_takes: which password file the database takes now, "current" or
+# "next", trying both until one works; "none" when neither does in time
+db_takes() {
+    end=$(( $(date +%s) + db_wait_s ))
+    n=0
+    while :; do
+        if sql_pw "$(cat "$pw_file")" "select 1" > /dev/null 2>&1; then
+            echo current
+            return
+        fi
+        if [ -f "$pw_next" ] && sql_pw "$(cat "$pw_next")" "select 1" > /dev/null 2>&1; then
+            echo next
+            return
+        fi
+        if [ "$(date +%s)" -ge "$end" ]; then
+            echo none
+            return
+        fi
+        [ $((n % 12)) -ne 1 ] || log "waiting for the engine's database" >&2
+        n=$((n + 1))
+        sleep "$wait_s"
+    done
+}
+
+# keep_next: the password the database takes becomes the file's. The rename
+# replaces the file whole, and db-password.next has its owner and mode.
+keep_next() {
+    mv -f "$pw_next" "$pw_file" && sync
+}
+
+rotate_db() {
+    kind=monitor-db-password
+    pw_file=${DB_PASSWORD_FILE:-}
+    [ -d "$link_dir" ] && [ -n "$pw_file" ] && [ -f "$pw_file" ] || return 0
+    pw_next=$pw_file.next
+    nonce=$(jread request "$requests_dir/$kind.json" "$kind")
+    # shellcheck disable=SC2046
+    set -- $(jread state "$link_dir/$kind-state.json" "$kind") - - -
+    s_nonce=$1 s_state=$2
+    pending=
+    if [ -n "$nonce" ] && ! { [ "$s_nonce" = "$nonce" ] && { [ "$s_state" = done ] || [ "$s_state" = failed ]; }; }; then
+        pending=1
+    fi
+    [ -n "$pending" ] || [ -e "$pw_next" ] || return 0
+    exec 9< "$link_dir"
+    flock -w 60 9 || { log "another setup holds the link folder: the database password is unchanged"; return 0; }
+    rm -f "$link_dir"/.monitor-*-state.json.* "$pw_next.tmp"
+
+    # a change that a stop cut off: keep the password that the database takes
+    if [ -e "$pw_next" ]; then
+        case "$(db_takes)" in
+            current)
+                rm -f "$pw_next"
+                log "removed a database password that a stop kept from being applied" ;;
+            next)
+                keep_next || { log "couldn't replace $pw_file"; return 0; }
+                log "finished a database password change that a stop cut off"
+                if [ "$s_state" = in-progress ] && [ "$s_nonce" != - ]; then
+                    write_state "$kind" "$s_nonce" done ""
+                    [ "$s_nonce" != "$nonce" ] || pending=
+                fi ;;
+            *)
+                log "couldn't reach the engine's database: the password files stay as they are, and the next start checks again"
+                [ -z "$pending" ] || write_state "$kind" "$nonce" waiting "The engine couldn't reach its database at its last start. The next start tries again."
+                return 0 ;;
+        esac
+    fi
+    [ -n "$pending" ] || return 0
+
+    if [ "$(db_takes)" != current ]; then
+        log "couldn't reach the engine's database: the password is unchanged, and the next start tries again"
+        write_state "$kind" "$nonce" waiting "The engine couldn't reach its database at its last start. The next start tries again."
+        return 0
+    fi
+    write_state "$kind" "$nonce" in-progress "" || return 0
+    log "changing the engine's database password, as patchbay asked"
+    new=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    # the new password goes beside the file first, with its owner and mode,
+    # so a stop after the change still finds it
+    set -- $(stat -c '%u %g %a' "$pw_file")
+    if ! { (umask 077; printf '%s' "$new" > "$pw_next.tmp") && chown "$1:$2" "$pw_next.tmp" \
+            && chmod "$3" "$pw_next.tmp" && sync && mv -f "$pw_next.tmp" "$pw_next" && sync; }; then
+        rm -f "$pw_next.tmp" "$pw_next"
+        log "couldn't write $pw_next: the password is unchanged"
+        write_state "$kind" "$nonce" failed "The engine couldn't write the new password beside the old one. Nothing changed."
+        return 0
+    fi
+    said=$(printf '%s\n%s\n' "$(cat "$pw_file")" "$new" | php "$rotate_php" 2>/dev/null | head -n 1 || true)
+    case "$said" in
+        changed)
+            if keep_next; then
+                write_state "$kind" "$nonce" done ""
+                log "changed the engine's database password"
+                return 0
+            fi
+            log "couldn't replace $pw_file: the next start finishes the change" ;;
+        "refused "*)
+            rm -f "$pw_next"
+            log "the database refused the new password (error ${said#refused }): it keeps the old one"
+            write_state "$kind" "$nonce" failed "The database refused the change (error ${said#refused }). It keeps the old password."
+            return 0 ;;
+        reverted)
+            rm -f "$pw_next"
+            log "the new database password didn't work on a new connection: the old one is back"
+            write_state "$kind" "$nonce" failed "The new password didn't work on a new connection, so the engine set the old one back."
+            return 0 ;;
+    esac
+    # stopped part way, or couldn't say: keep the password that works
+    case "$(db_takes)" in
+        current)
+            rm -f "$pw_next"
+            log "the database kept its old password"
+            write_state "$kind" "$nonce" failed "The database kept its old password. See docker compose logs monitor." ;;
+        next)
+            if keep_next; then
+                write_state "$kind" "$nonce" done ""
+                log "changed the engine's database password"
+            fi ;;
+        *)
+            log "couldn't tell which password the database takes: both files stay, and the next start checks again"
+            write_state "$kind" "$nonce" waiting "The engine couldn't tell which password its database takes. The next start checks again." ;;
+    esac
+}
+
+# rotating: whether a change of the database password is asked for or under
+# way: the new password is beside the file, or the state file says that the
+# change waits for a start or is in progress
+rotating() {
+    [ ! -e "$DB_PASSWORD_FILE.next" ] || return 0
+    # shellcheck disable=SC2046
+    set -- $(jread state "$link_dir/monitor-db-password-state.json" monitor-db-password) - - -
+    [ "$2" = waiting ] || [ "$2" = in-progress ]
+}
+
+# wait_rotation: the dispatcher's container, before upstream reads the
+# password file: waits while the engine's container changes the password, so
+# that a restart of both containers starts the dispatcher with the new one
+wait_rotation() {
+    [ -n "${DB_PASSWORD_FILE:-}" ] && rotating || return 0
+    log "waiting for the monitoring engine to finish changing its database password"
+    end=$(( $(date +%s) + rotate_wait_s ))
+    while rotating; do
+        if [ "$(date +%s)" -ge "$end" ]; then
+            log "the change isn't finished after ${rotate_wait_s}s: starting with the password file as it is"
+            return 0
+        fi
+        sleep "$wait_s"
+    done
+}
+
+# watch: the dispatcher's container, beside upstream: when the password file
+# changes, and the database takes the new password, the container stops, and
+# its restart policy starts it again with the new password. This covers a
+# start of the engine's container that changed the password without one of
+# the dispatcher's.
+watch() {
+    [ -n "${DB_PASSWORD_FILE:-}" ] && [ -f "$DB_PASSWORD_FILE" ] || return 0
+    seen=$(cksum < "$DB_PASSWORD_FILE")
+    while sleep "$watch_s"; do
+        [ ! -e "$DB_PASSWORD_FILE.next" ] || continue
+        now=$(cksum < "$DB_PASSWORD_FILE" 2>/dev/null) || continue
+        [ "$now" != "$seen" ] || continue
+        sql "select 1" > /dev/null 2>&1 || continue
+        log "the monitoring database's password changed: restarting this container, so its dispatcher uses the new one"
+        if [ -x "$halt" ]; then "$halt"; else kill -TERM 1; fi
+        return 0
+    done
+}
+
 case "${1:-}" in
     setup) setup ;;
-    wait) wait_discovery ;;
-    *) echo "usage: $0 setup|wait" >&2; exit 2 ;;
+    start) start ;;
+    rotate-token) if serve_prepare; then rotate_token; fi ;;
+    wait) wait_rotation; wait_discovery ;;
+    rotate-db) rotate_db ;;
+    watch) watch ;;
+    *) echo "usage: $0 setup|start|rotate-token|rotate-db|wait|watch" >&2; exit 2 ;;
 esac
