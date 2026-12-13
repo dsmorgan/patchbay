@@ -53,9 +53,10 @@ docker compose logs patchbay
 ```
 
 An install from an earlier release keeps its compose file, and the
-[legacy steps](#the-earlier-compose-files) below still describe it. The move
-to the stack file comes with its own guide and check in
-[#343](https://github.com/dsmorgan/patchbay/issues/343).
+[legacy steps](#the-earlier-compose-files) below still describe it. To move
+it to the stack file without losing data, follow
+[Move an existing install to the stack file](migration.md). It has a check,
+`patchbay stack check`, and a guide for each layout.
 
 ## The stack file
 
@@ -354,8 +355,8 @@ reach as you reach any other service, with `compose.app.yaml`.
 
 Releases before 0.36.0 shipped two compose files that you copied and
 edited. Both stay in the repository, unchanged, for the installs that use
-them, until [#343](https://github.com/dsmorgan/patchbay/issues/343) moves
-those installs to the stack file:
+them. [Move an existing install to the stack file](migration.md) moves those
+installs:
 
 - [docker-compose.stack.yml](../docker-compose.stack.yml) runs the whole
   stack. Steps 1 to 6 below set it up.

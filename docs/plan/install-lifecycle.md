@@ -17,9 +17,12 @@ architecture today, at the target, and at the north star.
 - The follow-up work is filed: a tracking issue for each [phase](#phases),
   and an issue for each item of phases 1 to 4 and 2b, in the
   [1.0 milestone](https://github.com/dsmorgan/patchbay/milestone/1).
-- Nothing in this plan is built yet. The stack file, the unit bundle, the
-  engine images, the setup pages, and the `patchbay stack`,
-  `patchbay access`, and `patchbay restore` commands don't exist.
+- Built so far: the stack file, the engine images, the first-password setup,
+  the `patchbay stack` (`init` and `check`), `patchbay access`, and
+  `patchbay restore` commands, and the
+  [guide to move an existing install](../migration.md). Not built yet: the
+  unit bundle, and the setup screens that add devices and set up the engines
+  (phases 3 and 4).
 
 In this plan, "today" means release 0.34.0. Two terms come up throughout:
 
@@ -254,16 +257,23 @@ the new image takes its backup before it changes anything.
 | The public stack (`docker-compose.stack.yml`) | `PATCHBAY_DATA=./data` and `PATCHBAY_CONFIGS=./oxidized` |
 | A customized install, with its own paths, port, pinned tag, or limits | The same two lines with its paths, plus `PATCHBAY_PORT` and `PATCHBAY_SHARE` as needed. Limits move to `compose.override.yaml` |
 
-For the public stack, the move is five commands. Run them once, from the
-directory that holds the stack, so that Compose reuses the volumes:
+`patchbay stack check` reads the old compose file's resolved configuration
+(`docker compose config --format json`), and prints the `.env` lines, a
+`compose.override.yaml` for what the stack file doesn't cover, and what stops
+the move. For the public stack, the move is then these commands. Run them once,
+from the directory that holds the stack, so that Compose reuses the volumes:
 
 ```sh
 docker compose -f docker-compose.stack.yml exec patchbay patchbay backup /data/backups/
 curl -fsSLO https://github.com/dsmorgan/patchbay/releases/latest/download/compose.yaml
-printf 'PATCHBAY_DATA=./data\nPATCHBAY_CONFIGS=./oxidized\n' >> .env
+printf '\nPATCHBAY_DATA=./data\nPATCHBAY_CONFIGS=./oxidized\n' >> .env
 docker compose -f docker-compose.stack.yml down    # removes containers, keeps volumes and files
 docker compose up -d
 ```
+
+The [migration guide](../migration.md) adds the checks that make this safe for
+data: the volume names, the database password, and the LibreNMS version, plus
+copies of the volumes and the way back.
 
 Saved addresses such as `http://librenms:8000` still resolve through network
 aliases, `data/.env` is still read, and an existing install keeps its

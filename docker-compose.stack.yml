@@ -1,6 +1,6 @@
 # Earlier releases' stack file. A new install uses compose.yaml, the stack
 # file that each release attaches (docs/deployment.md#quick-start). This file
-# stays, unchanged, for the installs that use it until #343 moves them.
+# stays, unchanged, for the installs that use it. docs/migration.md moves them.
 #
 # The whole stack from nothing: the data layer patchbay reads (LibreNMS,
 # Oxidized, MariaDB, Redis) plus patchbay itself. Use this when you don't
