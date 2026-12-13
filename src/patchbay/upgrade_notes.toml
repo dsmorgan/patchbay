@@ -96,3 +96,11 @@ kind = "confirm"
 title = "The config backup engine's web listener is off when patchbay writes its config"
 body = """Oxidized's web API has no authentication. When patchbay writes the config backup engine's config, that config now turns the web listener off, and patchbay reads the device list, the versions, and the config text from the engine's files instead. The debug proxy opens only the monitoring engine. Pull the new config backup image with patchbay's: it records each device's last run for patchbay. An engine with a config that you wrote keeps its listener, and patchbay keeps reading its web API (#357)."""
 applies = "managed_config_backup"
+
+[[note]]
+id = "adopt-devices"
+release = "0.38.0"
+kind = "decide"
+title = "Adopt your devices into patchbay's list?"
+body = """Your monitoring engine, or the hand-written `router.db` of the config backup engine, has devices that patchbay's device list doesn't. On Settings, under Devices, a signed-in session can adopt them: patchbay keeps them on its own list, with their SNMP credentials or config backup logins, so the list outlives the engines and a restore adds them again. Nothing changes until you confirm. From a LibreNMS that you run yourself, patchbay only reads. Adopting from `router.db` writes the engine's files and keeps yours beside them. If you'd rather not, dismiss this: your install keeps working as it does (#359)."""
+applies = "adoptable"

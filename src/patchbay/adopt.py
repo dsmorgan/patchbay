@@ -1,0 +1,764 @@
+"""Adopt devices from an existing install (#359, ADR-0007).
+
+An install from before phase 4 has its devices in the engines: in the
+monitoring engine (the one that the stack runs, or a LibreNMS that you run
+yourself), and in a `router.db` that you wrote for the config backup engine.
+Adoption moves them into patchbay's device list, so that the list outlives
+the engines. It is an offer: an install that declines keeps working as it
+does.
+
+- **From the monitoring engine**, Settings lists the devices that the last
+  poll stored and patchbay doesn't have. A review reads the engine's device
+  list again through its API (one GET, the poll's own read) for the SNMP
+  credentials, which the stored copy never holds. Devices that share a
+  credential share one named credential. Where the engine doesn't return a
+  secret, the review asks for it, once for each credential. Adoption writes
+  nothing to the engine: the devices are there already. Toward a LibreNMS
+  that you run yourself, patchbay only ever reads.
+- **From a hand-written `router.db`**, Settings lists its devices and their
+  models. patchbay reads the device list and the non-secret fields of the
+  config beside it (the list's format, the user names), never a password:
+  the review asks for each login's password, once for each user name. Once
+  you confirm, patchbay saves the devices and logins, and config_backup
+  moves the hand-written files aside, beside patchbay's, and writes the
+  engine's own.
+
+A device that patchbay has already, by name (case ignored, with or without
+the domain) or by address, is never added again.
+
+Nothing here writes a file or sends anything but that one GET; the routes in
+web.py save through settings_store.change_devices, and config_backup writes
+the engine's folder. No secret reaches a page, a log, or an error: a review
+says only whether the engine gave one, and the plan's id names no secret.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import sqlite3
+from dataclasses import dataclass, field
+from typing import Any, Callable, Iterable, Mapping
+
+import httpx
+
+from . import config_backup, limits, settings_store as store, sources
+from .dns_fallback import name_key
+from .settings_view import TEXT_MAX, Refused
+from .vault import KeyProblem, Vault
+
+API = "/api/v0/devices"
+TIMEOUT_S = 60
+STALE = ("What there is to adopt changed since you opened the review. Nothing was saved. "
+         "Go back to Settings, and review it again.")
+
+
+class Unreadable(Exception):
+    """The engine's device list couldn't be read. The text names no secret."""
+
+
+# --- matching ---------------------------------------------------------------------
+
+def same_name(a: Any, b: Any) -> bool:
+    """Whether two hostnames name one device: the same, case and a trailing
+    dot ignored, or one is the other without its domain. Two names with
+    different domains are different devices, and an address matches only
+    itself."""
+    a, b = name_key(a), name_key(b)
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    if store.ipaddress_text(a) or store.ipaddress_text(b):
+        return False
+    return ("." not in a and a == b.split(".", 1)[0]) or ("." not in b and b == a.split(".", 1)[0])
+
+
+def match(name: str, address: str | None, devices: Iterable[Mapping[str, Any]]
+          ) -> Mapping[str, Any] | None:
+    """The device in `devices` that `name` or `address` names, or None."""
+    for d in devices:
+        if same_name(d["name"], name) or (address and d.get("address") == address):
+            return d
+    return None
+
+
+def _proposed(base: str, taken: set[str]) -> str:
+    """A new name from `base`, with a number after it if one is taken: a
+    credential's or a login's name, up to 64 letters, digits, spaces, dots,
+    dashes, and underscores."""
+    base = re.sub(r"[^A-Za-z0-9 ._-]", "", base).strip()[:56] or "adopted"
+    name, n = base, 1
+    while name.lower() in taken:
+        n += 1
+        name = f"{base} {n}"
+    taken.add(name.lower())
+    return name
+
+
+def _one(form: Mapping[str, list[str]], key: str) -> str:
+    v = form.get(key, [""])
+    return v[0] if v else ""
+
+
+def _plan_id(parts: Any) -> str:
+    return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:16]
+
+
+# --- the monitoring engine ---------------------------------------------------------
+
+def monitor_managed(settings: Any) -> bool:
+    """Whether the LibreNMS that patchbay polls is the engine that the stack
+    runs (devices.managed; this module doesn't import devices.py, which only
+    its writers may)."""
+    return bool(settings.librenms_url and settings.librenms_token) and any(
+        m.role == "monitor" and m.state == "polled" for m in getattr(settings, "managed", ()))
+
+
+def stored_rows(conn: sqlite3.Connection) -> list[dict] | None:
+    """The engine's devices as the last LibreNMS poll stored them, with every
+    secret stripped (db.save_raw). None when no poll has stored a list."""
+    row = conn.execute(
+        "SELECT payload FROM raw_payloads WHERE source = 'librenms' AND endpoint = 'devices' "
+        "ORDER BY fetched_at DESC, rowid DESC LIMIT 1").fetchone()
+    if row is None:
+        return None
+    try:
+        listed = json.loads(row[0])
+    except ValueError:
+        return None
+    return [d for d in listed if isinstance(d, dict)] if isinstance(listed, list) else None
+
+
+def read_engine(settings: Any) -> list[dict]:
+    """The engine's device list, read now through its API, with the SNMP
+    credentials that it returns to patchbay's token. Raises Unreadable. The
+    answer stays in memory: never logged, stored, or shown."""
+    base, token = (settings.librenms_url or "").rstrip("/"), settings.librenms_token
+    if not base or not token:
+        raise Unreadable("patchbay doesn't poll a monitoring engine, so there's nothing to "
+                         "adopt from it.")
+    try:
+        with limits.page_client(settings, "librenms", TIMEOUT_S) as client:
+            r = client.get(f"{base}{API}", headers={"X-Auth-Token": token})
+    except httpx.HTTPError as e:
+        raise Unreadable(f"The monitoring engine didn't answer: {type(e).__name__}.") from None
+    except sources.BadCA as e:
+        raise Unreadable(str(e)) from None
+    try:
+        body = r.json()
+    except ValueError:
+        body = None
+    listed = body.get("devices") if r.status_code == 200 and isinstance(body, dict) else None
+    if not isinstance(listed, list):
+        raise Unreadable(f"The monitoring engine didn't list its devices (HTTP "
+                         f"{r.status_code}).")
+    return [d for d in listed if isinstance(d, dict)]
+
+
+def _given(v: Any) -> bool:
+    return isinstance(v, str) and bool(v) and v != "<stripped>"
+
+
+def _address(row: Mapping[str, Any]) -> str | None:
+    """The device's address: its IP override, else its hostname when that is
+    an address, else the address that the engine resolved."""
+    for k in ("overwrite_ip", "hostname", "ip"):
+        v = row.get(k)
+        if isinstance(v, str) and store.ipaddress_text(v.strip()):
+            try:
+                return store.check_entry("devices", {"name": "x", "address": v.strip()})["address"]
+            except ValueError:
+                continue
+    return None
+
+
+def credential(row: Mapping[str, Any]) -> tuple[dict | None, dict | None, str | None]:
+    """A device's SNMP credential from the engine's row: its shape (an
+    entry's fields without the name), its secret parts or None when the row
+    lacks them or a protocol, and why it can't be adopted, or None."""
+    if row.get("snmp_disable") in (1, True, "1"):
+        return None, None, "the engine checks it by ping only, without SNMP"
+    version = row.get("snmpver")
+    if version == "v2c":
+        community = row.get("community")
+        return {"version": "v2c"}, ({"community": community} if _given(community) else None), None
+    if version != "v3":
+        return None, None, (f"it uses SNMP {version}, which patchbay doesn't add" if
+                            isinstance(version, str) and version else
+                            "the engine doesn't say which SNMP version it uses")
+    level, user = row.get("authlevel"), row.get("authname")
+    try:
+        shape = {"version": "v3", "user": store._snmp_user(user), "level": level}
+    except ValueError:
+        return None, None, "the engine has no usable SNMP v3 user for it"
+    if level not in store.SNMP_LEVELS:
+        return None, None, "the engine has no SNMP v3 level for it"
+    if level != "noAuthNoPriv" and row.get("authalgo") in store.SNMP_AUTH:
+        shape["auth_protocol"] = row["authalgo"]
+    if level == "authPriv" and row.get("cryptoalgo") in store.SNMP_PRIVACY:
+        shape["privacy_protocol"] = row["cryptoalgo"]
+    given = {"auth_password": row.get("authpass"), "privacy_password": row.get("cryptopass")}
+    parts = store.snmp_parts(shape)
+    complete = all(_given(given[p]) for p in parts) and not missing_protocols(shape)
+    return shape, ({p: given[p] for p in parts} if complete else None), None
+
+
+def missing_protocols(shape: Mapping[str, Any]) -> tuple[str, ...]:
+    """The protocols that a v3 credential's level needs and the shape lacks."""
+    if shape.get("version") != "v3":
+        return ()
+    want = {"authNoPriv": ("auth_protocol",),
+            "authPriv": ("auth_protocol", "privacy_protocol")}.get(shape.get("level"), ())
+    return tuple(p for p in want if p not in shape)
+
+
+def snmp_text(shape: Mapping[str, Any]) -> str:
+    """A credential's shape in words: never a secret."""
+    return store.describe("snmp_credentials", {"name": "", **shape}).removeprefix(": ")
+
+
+@dataclass
+class Group:
+    """The devices that share one SNMP credential in the engine. `secret` is
+    None when the engine didn't return it; it never reaches a page."""
+    shape: dict
+    secret: dict | None = field(repr=False)
+    devices: list[str] = field(default_factory=list)
+    name: str = ""          # the name that the review proposes
+
+    def needs(self) -> tuple[str, ...]:
+        """The inputs that the review asks for: the protocols the engine
+        didn't say, and the secret parts it didn't return."""
+        if self.secret is not None:
+            return ()
+        full = {**self.shape, **{p: "x" for p in missing_protocols(self.shape)}}
+        return missing_protocols(self.shape) + store.snmp_parts(full)
+
+
+@dataclass
+class EnginePlan:
+    devices: list[dict] = field(default_factory=list)   # name, address, os, group
+    groups: list[Group] = field(default_factory=list)
+    matched: list[str] = field(default_factory=list)    # on patchbay's list already
+    skipped: dict[str, str] = field(default_factory=dict)
+
+    def id(self) -> str:
+        return _plan_id([[[d["name"], d["address"], d["group"]] for d in self.devices],
+                         [[g.shape, g.secret is not None, g.devices] for g in self.groups]])
+
+
+def engine_plan(rows: Iterable[Mapping[str, Any]], doc: Mapping[str, Any],
+                picked: Iterable[str] | None = None) -> EnginePlan:
+    """What adopting the engine's devices (only those `picked`, by name)
+    would add to patchbay's list. Devices that share a credential share a
+    group; a device that patchbay has is matched, never added."""
+    picked = None if picked is None else set(picked)
+    plan, keys = EnginePlan(), {}
+    have = list(doc.get("devices", ()))
+    for row in rows:
+        raw = row.get("hostname")
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        try:
+            name = store.check_entry("devices", {"name": raw, "address": "192.0.2.1"})["name"]
+        except ValueError:
+            if picked is None or raw in picked:
+                plan.skipped[raw[:200]] = "its name isn't a hostname or an address that patchbay takes"
+            continue
+        if picked is not None and name not in picked:
+            continue
+        address = _address(row)
+        there = match(name, address, have)
+        if there is not None:
+            plan.matched.append(name)
+            continue
+        if address is None:
+            plan.skipped[name] = "the engine has no address for it: add it under Devices"
+            continue
+        twin = match(name, address, plan.devices)
+        if twin is not None:
+            plan.skipped[name] = f"it has the name or the address of {twin['name']}, above"
+            continue
+        shape, secret, why = credential(row)
+        if why:
+            plan.skipped[name] = why
+            continue
+        key = json.dumps([shape, secret], sort_keys=True)
+        if key not in keys:
+            keys[key] = len(plan.groups)
+            plan.groups.append(Group(shape, secret))
+        plan.groups[keys[key]].devices.append(name)
+        os_ = row.get("os")
+        plan.devices.append({"name": name, "address": address, "group": keys[key],
+                             "os": os_ if isinstance(os_, str) else ""})
+    return plan
+
+
+def propose(plan: EnginePlan, stored: store.Stored, vault: Vault) -> None:
+    """Name each group: a credential that patchbay has, when it has the same
+    shape and the same saved secret as the engine's, else a new name."""
+    entries = stored.doc.get("snmp_credentials", ())
+    taken = {e["name"].lower() for e in entries}
+    for g in plan.groups:
+        g.name = ""
+        if g.secret is not None:
+            for e in entries:
+                if store._snmp_shape({**e, "name": ""}) == {"name": "", **g.shape}:
+                    try:
+                        if store.snmp_secret(vault, stored, e["name"]) == g.secret:
+                            g.name = e["name"]
+                            break
+                    except KeyProblem:
+                        continue
+        if not g.name:
+            base = "v2c" if g.shape["version"] == "v2c" else g.shape["user"]
+            g.name = _proposed(f"adopted {base}", taken)
+
+
+def _fits(shape: Mapping[str, Any], entry: Mapping[str, Any]) -> bool:
+    return all(entry.get(k) == v for k, v in shape.items())
+
+
+@dataclass
+class Adoption:
+    """A confirmed adoption: the edit for settings_store.change_devices, and
+    the secrets to save with it. Neither shows in a repr."""
+    edit: Callable[[dict[str, Any]], dict[str, Any]] = field(repr=False)
+    snmp: dict[str, dict[str, str]] = field(default_factory=dict, repr=False)
+    logins: dict[str, str] = field(default_factory=dict, repr=False)
+    count: int = 0
+
+
+def engine_apply(plan: EnginePlan, rows: list[dict], picked: list[str], stored: store.Stored,
+                 vault: Vault, form: Mapping[str, list[str]]) -> Adoption:
+    """The adoption that the review's form confirms, or Refused with what to
+    fix. A group named like a credential that patchbay has uses it; one with
+    a new name becomes a credential, with the engine's secret or the one
+    typed."""
+    if any(len(v) > TEXT_MAX for vals in form.values() for v in vals):
+        raise Refused(f"Nothing was saved: an input is longer than {TEXT_MAX} characters.")
+    doc = stored.doc
+    existing = {e["name"]: e for e in doc.get("snmp_credentials", ())}
+    errors: dict[str, str] = {}
+    names: dict[int, str] = {}
+    new: list[dict] = []
+    secrets: dict[str, dict[str, str]] = {}
+    for i, g in enumerate(plan.groups):
+        label = f"Credential {i + 1}"
+        try:
+            name = store._snmp_name(_one(form, f"name.{i}").strip())
+        except ValueError as e:
+            errors[label] = f"the name {e}."
+            continue
+        if name in names.values():
+            errors[label] = "another credential above has this name: the engine's differ."
+            continue
+        if name in existing:
+            e = existing[name]
+            if not _fits(g.shape, e):
+                errors[label] = (f"{name} is {snmp_text(e)}, which isn't what the engine has for "
+                                 "these devices. Pick a new name.")
+                continue
+            if store.snmp_parts(e) and name not in stored.snmp_secrets:
+                errors[label] = f"{name} has no saved secret. Pick a new name."
+                continue
+            if g.secret is not None:
+                try:
+                    same = store.snmp_secret(vault, stored, name) == g.secret
+                except KeyProblem:
+                    same = False
+                if not same:
+                    errors[label] = (f"the engine's secret for these devices isn't the one that "
+                                     f"{name} has. Pick a new name to save the engine's.")
+                    continue
+            names[i] = name
+            continue
+        entry = {"name": name, **g.shape}
+        for p in missing_protocols(g.shape):
+            entry[p] = _one(form, f"{p}.{i}").strip()
+        try:
+            entry = store.check_entry("snmp_credentials", entry)
+        except ValueError as e:
+            errors[label] = f"this credential {e}."
+            continue
+        given = g.secret if g.secret is not None else {
+            p: _one(form, f"{p}.{i}") for p in store.snmp_parts(entry)}
+        try:
+            secret = store.check_snmp_secret(entry, given)
+        except store.BadField as e:
+            whose = "the engine's " if g.secret is not None else ""
+            errors[label] = f"{whose}{e.field.replace('_', ' ')} {e.why}."
+            continue
+        names[i] = name
+        new.append(entry)
+        secrets[name] = secret
+    if errors:
+        raise Refused("Nothing was saved. " + " ".join(f"{k}: {v}" for k, v in errors.items()),
+                      errors)
+    adding = [{"name": d["name"], "address": d["address"], "snmp": names[d["group"]]}
+              for d in plan.devices]
+    reused = {n for i, n in names.items() if n in existing}
+    want = plan.id()
+
+    def edit(doc: dict[str, Any]) -> dict[str, Any]:
+        have = {e["name"] for e in doc.get("snmp_credentials", ())}
+        if (engine_plan(rows, doc, picked).id() != want or not reused <= have
+                or any(e["name"] in have for e in new)):
+            raise store.DevicesRefused(STALE)
+        return {**doc, "snmp_credentials": [*doc.get("snmp_credentials", []), *new],
+                "devices": [*doc.get("devices", []), *adding]}
+
+    return Adoption(edit, secrets, {}, len(adding))
+
+
+# --- a hand-written router.db ---------------------------------------------------------
+
+# where the engine's image has its folder, which patchbay mounts elsewhere
+ENGINE_DIR = "/home/oxidized/.config/oxidized/"
+ENGINE_REPO = ENGINE_DIR + "repo/configs.git"     # what patchbay's config keeps history in
+# Oxidized's own defaults, for a list without a config beside it
+DEFAULT_MAP = {"name": 0, "model": 1}
+DEFAULT_MODEL = "junos"
+
+
+def _scalar(v: str) -> tuple[str, str]:
+    """A YAML scalar as ("text" or "regexp", its value), for the few forms an
+    Oxidized config uses: plain, quoted, `!!str`, and `!ruby/regexp`."""
+    kind = "text"
+    tag = re.match(r"(!\S*)\s*", v)
+    if tag:
+        kind = "regexp" if "regexp" in tag.group(1) else "text"
+        v = v[tag.end():]
+    if v.startswith('"'):
+        out, i = [], 1
+        while i < len(v) and v[i] != '"':
+            if v[i] == "\\" and i + 1 < len(v):
+                out.append({"t": "\t", "n": "\n", "\\": "\\", '"': '"', "/": "/"}.get(
+                    v[i + 1], "\\" + v[i + 1]))
+                i += 2
+                continue
+            out.append(v[i])
+            i += 1
+        v = "".join(out)
+    elif v.startswith("'"):
+        end = re.match(r"'((?:[^']|'')*)'", v)
+        v = end.group(1).replace("''", "'") if end else v[1:]
+    else:
+        v = re.split(r"\s+#", v, 1)[0].strip()
+    if kind == "regexp" and len(v) >= 2 and v.startswith("/") and v.rfind("/") > 0:
+        v = v[1:v.rfind("/")]
+    return kind, v
+
+
+# the keys whose values config_fields never keeps: a password, an enable
+# secret, a key, wherever they are in the config
+SECRET_KEY = re.compile(r"pass|secret|enable|key|token|community|credential", re.I)
+
+
+def config_fields(text: str) -> dict[str, tuple[str, str]]:
+    """The scalars of an Oxidized config by dotted path, such as
+    `source.csv.delimiter`: a reader for its block mappings and one-line
+    `{a: 1, b: 2}` maps, enough for the device list's format and the user
+    names. Lists and anything else are skipped. The caller reads only the
+    fields it names, never a password."""
+    out: dict[str, tuple[str, str]] = {}
+    stack: list[tuple[int, str]] = []
+    for raw in text.splitlines():
+        line = raw.rstrip()
+        if not line.strip() or line.lstrip().startswith("#") or line.strip() in ("---", "..."):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        body = line.strip()
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        if body.startswith("-"):
+            continue
+        m = re.match(r"""("[^"]*"|'[^']*'|[^:#\s][^:#]*?)\s*:(?:\s+(.*))?$""", body)
+        if not m:
+            continue
+        key, value = m.group(1).strip("\"'"), (m.group(2) or "").strip()
+        path = [k for _, k in stack] + [key]
+        if not value or value.startswith("#"):
+            stack.append((indent, key))
+        elif SECRET_KEY.search(key):
+            continue            # a password stays where it is, unread
+        elif value.startswith("{") and value.endswith("}"):
+            for pair in value[1:-1].split(","):
+                k, sep, v = pair.partition(":")
+                if sep and k.strip() and not SECRET_KEY.search(k):
+                    out[".".join(path + [k.strip().strip("\"'")])] = _scalar(v.strip())
+        else:
+            out[".".join(path)] = _scalar(value)
+    return out
+
+
+@dataclass
+class ListFormat:
+    """How the engine reads its router.db: the delimiter, the column of each
+    field, the default model, and the user names (never a password)."""
+    split: Callable[[str], list[str]]
+    columns: dict[str, int]
+    model: str
+    users: dict[str, str]           # "" for the default, "group:<g>", "model:<m>"
+    repo: str | None = None
+    problem: str | None = None
+
+
+def _int(v: tuple[str, str] | None) -> int | None:
+    return int(v[1]) if v and v[1].isdigit() else None
+
+
+def list_format(config: bytes | None) -> ListFormat:
+    """The format of router.db from the config beside it: patchbay's own,
+    Oxidized's defaults where there is none, or what a hand-written one says."""
+    if config is None:
+        return ListFormat(lambda s: s.split(":"), dict(DEFAULT_MAP), DEFAULT_MODEL, {})
+    text = config.decode("utf-8", "replace")
+    if text.split("\n", 1)[0] == config_backup.MARK:
+        return ListFormat(lambda s: s.split("\t"),
+                          {"name": 0, "ip": 1, "model": 2, "username": 3}, DEFAULT_MODEL, {},
+                          ENGINE_REPO)
+    f = config_fields(text)
+    fail = ListFormat(lambda s: [], {}, DEFAULT_MODEL, {})
+    source = f.get("source.default", ("text", "csv"))[1]
+    if source != "csv":
+        fail.problem = (f"Your config has the engine read its devices from its {source} "
+                        "source, not from router.db, so there are none to adopt here.")
+        return fail
+    if f.get("source.csv.gpg", ("text", "false"))[1].lower() in ("true", "yes", "on"):
+        fail.problem = "Your router.db is encrypted with GPG, so patchbay can't read it."
+        return fail
+    file = f.get("source.csv.file", ("text", ENGINE_DIR + config_backup.LIST))[1]
+    if file.replace("~/", "/home/oxidized/", 1) != ENGINE_DIR + config_backup.LIST:
+        fail.problem = (f"Your config reads the devices from {file[:200]}, and patchbay adopts "
+                        f"only from the router.db in the engine's folder.")
+        return fail
+    kind, delimiter = f.get("source.csv.delimiter", ("regexp", ":"))
+    if kind == "regexp":
+        try:
+            pattern = re.compile(delimiter)
+        except re.error:
+            fail.problem = "patchbay can't read the delimiter in your config."
+            return fail
+        split = pattern.split
+    elif delimiter:
+        split = lambda s, d=delimiter: s.split(d)       # noqa: E731
+    else:
+        fail.problem = "Your config's delimiter is empty."
+        return fail
+    columns = {k: n for k in ("name", "ip", "model", "username", "group")
+               if (n := _int(f.get(f"source.csv.map.{k}"))) is not None}
+    if not any(p.startswith("source.csv.map.") for p in f):
+        columns = dict(DEFAULT_MAP)
+    if "name" not in columns:
+        fail.problem = "Your config doesn't say which column of router.db has the name."
+        return fail
+    users = {"": f["username"][1]} if "username" in f else {}
+    for path, (_, v) in f.items():
+        parts = path.split(".")
+        if len(parts) == 3 and parts[0] in ("groups", "models") and parts[2] == "username":
+            users[f"{parts[0][:-1]}:{parts[1]}"] = v
+    model = f.get("model", ("text", DEFAULT_MODEL))[1]
+    repo = f.get("output.git.repo", (None, None))[1]
+    return ListFormat(split, columns, model, users, repo)
+
+
+def list_rows(data: bytes, fmt: ListFormat) -> list[dict]:
+    """The device lines of router.db: name, address, model, user name. A
+    password column is never read."""
+    out = []
+    for line in data.decode("utf-8", "replace").splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        cells = fmt.split(line)
+
+        def cell(k: str) -> str:
+            n = fmt.columns.get(k)
+            return cells[n].strip() if n is not None and n < len(cells) else ""
+        name, model, group = cell("name"), cell("model") or fmt.model, cell("group")
+        user = (cell("username") or fmt.users.get(f"group:{group}") or
+                fmt.users.get(f"model:{model}") or fmt.users.get("", ""))
+        if name:
+            out.append({"name": name, "ip": cell("ip"), "model": model, "user": user})
+    return out
+
+
+@dataclass
+class BackupPlan:
+    rows: list[dict] = field(default_factory=list)      # file, device, address, new, model, user, login
+    logins: list[dict] = field(default_factory=list)    # user, devices, name
+    skipped: dict[str, str] = field(default_factory=dict)
+    files: list[str] = field(default_factory=list)      # the hand-written ones
+    problem: str | None = None
+    repo: str | None = None
+
+    def id(self) -> str:
+        return _plan_id([[[r[k] for k in ("file", "device", "address", "new", "model", "user")]
+                          for r in self.rows], self.files])
+
+
+def backup_plan(have: Mapping[str, bytes | None], doc: Mapping[str, Any],
+                picked: Iterable[str] | None = None) -> BackupPlan:
+    """What adopting the devices of a hand-written router.db (only those
+    `picked`, by their name there) would add: devices that patchbay lacks,
+    and a login for each user name."""
+    picked = None if picked is None else set(picked)
+    plan = BackupPlan(files=[n for n, v in have.items()
+                             if v is not None and v.split(b"\n", 1)[0] != config_backup.MARK.encode()])
+    fmt = list_format(have.get(config_backup.CONFIG))
+    plan.repo = fmt.repo
+    if fmt.problem:
+        plan.problem = fmt.problem
+        return plan
+    data = have.get(config_backup.LIST)
+    if data is None:
+        plan.problem = "The engine's folder has no router.db, so there are no devices to adopt."
+        return plan
+    have_devices = list(doc.get("devices", ()))
+    uses = {e["device"]: e["login"] for e in doc.get("device_logins", ())}
+    by_user: dict[str, int] = {}
+    for r in list_rows(data, fmt):
+        file = r["name"][:200]
+        if picked is not None and file not in picked:
+            continue
+        try:
+            name = store.check_entry("devices", {"name": r["name"], "address": "192.0.2.1"})["name"]
+        except ValueError:
+            plan.skipped[file] = "its name isn't a hostname or an address that patchbay takes"
+            continue
+        address = store.ipaddress_text(r["ip"]) or store.ipaddress_text(name)
+        there = match(name, address, have_devices)
+        if there is not None and there["name"] in uses:
+            plan.skipped[file] = f"{there['name']} has the login {uses[there['name']]} already"
+            continue
+        if there is None:
+            if address is None:
+                plan.skipped[file] = ("router.db has no address for it: add it under Devices, "
+                                      "then adopt it")
+                continue
+            try:
+                address = store.check_entry("devices", {"name": name, "address": address})["address"]
+            except ValueError:
+                plan.skipped[file] = "its address isn't one that a device can have"
+                continue
+        device = there["name"] if there is not None else name
+        if any(match(device, there["address"] if there else address,
+                     [{"name": x["device"], "address": x["address"]}]) for x in plan.rows):
+            plan.skipped[file] = "it is the same device as a line above"
+            continue
+        try:
+            model = store._model(r["model"])
+        except ValueError:
+            model = ""
+        user = r["user"] if r["user"] and len(r["user"]) <= 1024 else ""
+        if user not in by_user:
+            by_user[user] = len(plan.logins)
+            plan.logins.append({"user": user, "devices": [], "name": ""})
+        plan.logins[by_user[user]]["devices"].append(device)
+        plan.rows.append({"file": file, "device": device,
+                          "address": there["address"] if there is not None else address,
+                          "new": there is None, "model": model, "user": user,
+                          "login": by_user[user]})
+    taken = {e["name"].lower() for e in doc.get("logins", ())}
+    for g in plan.logins:
+        g["name"] = _proposed(f"adopted {g['user']}" if g["user"] else "adopted", taken)
+    return plan
+
+
+def backup_apply(plan: BackupPlan, have: Mapping[str, bytes | None], picked: list[str],
+                 doc: Mapping[str, Any], form: Mapping[str, list[str]]) -> Adoption:
+    """The adoption that the review's form confirms, or Refused: the new
+    devices, a new login for each group with the password typed, and each
+    device's login and model."""
+    if any(len(v) > TEXT_MAX for vals in form.values() for v in vals):
+        raise Refused(f"Nothing was saved: an input is longer than {TEXT_MAX} characters.")
+    errors: dict[str, str] = {}
+    models: dict[str, str] = {}
+    for r in plan.rows:
+        try:
+            models[r["file"]] = store._model(_one(form, f"model.{r['file']}").strip())
+        except ValueError:
+            errors[r["file"]] = "enter its Oxidized model, such as ios or procurve."
+    taken = {e["name"] for e in doc.get("logins", ())}
+    logins: list[dict] = []
+    passwords: dict[str, str] = {}
+    for i in range(len(plan.logins)):
+        label = f"Login {i + 1}"
+        entry = {}
+        for part, check, what in (("login", store._login_name, "name"),
+                                  ("user", store.check_login_part, "user name")):
+            text = _one(form, f"{part}.{i}").strip()
+            try:
+                entry[part] = check(text)
+            except ValueError as e:
+                errors[label] = f"the {what} {e}." if text else f"fill in the {what}."
+        password = _one(form, f"password.{i}")
+        try:
+            store.check_login_part(password)
+        except ValueError as e:
+            errors.setdefault(label, f"the password {e}." if password else "enter the password.")
+        if label in errors:
+            continue
+        if entry["login"] in taken or entry["login"] in passwords:
+            errors[label] = "another login has this name. Pick a new one."
+            continue
+        logins.append({"name": entry["login"], "user": entry["user"]})
+        passwords[entry["login"]] = password
+    if errors:
+        raise Refused("Nothing was saved. " + " ".join(f"{k}: {v}" for k, v in errors.items()),
+                      errors)
+    adding = [{"name": r["device"], "address": r["address"]} for r in plan.rows if r["new"]]
+    uses = [{"device": r["device"], "login": logins[r["login"]]["name"],
+             "model": models[r["file"]]} for r in plan.rows]
+    want = plan.id()
+
+    def edit(doc: dict[str, Any]) -> dict[str, Any]:
+        if (backup_plan(have, doc, picked).id() != want
+                or any(e["name"] in passwords for e in doc.get("logins", ()))):
+            raise store.DevicesRefused(STALE)
+        return {**doc, "devices": [*doc.get("devices", []), *adding],
+                "logins": [*doc.get("logins", []), *logins],
+                "device_logins": [*doc.get("device_logins", []), *uses]}
+
+    return Adoption(edit, {}, passwords, len(plan.rows))
+
+
+# --- Settings and Ops ------------------------------------------------------------------
+
+def page(conn: sqlite3.Connection, doc: Mapping[str, Any], settings: Any,
+         signed_in: bool) -> dict[str, Any]:
+    """The adoption part of Settings > Devices: what each engine has that
+    patchbay doesn't. Reads the stored poll and the engine's folder; sends
+    nothing and holds no secret."""
+    out: dict[str, Any] = {"signed_in": signed_in, "engine": None, "backup": None}
+    rows = stored_rows(conn) if settings.librenms_url else None
+    if rows is not None:
+        plan = engine_plan(rows, doc)
+        if plan.devices or plan.skipped:
+            out["engine"] = {
+                "managed": monitor_managed(settings), "matched": len(plan.matched),
+                "skipped": plan.skipped,
+                "candidates": [{**d, "snmp": snmp_text(plan.groups[d["group"]].shape)}
+                               for d in plan.devices]}
+    have = config_backup.hand_written(settings)
+    if have is not None:
+        plan = backup_plan(have, doc)
+        # a device that router.db adds has no SNMP credential, and a device is
+        # never edited: adopted from the engine first, it gets both
+        waiting = out["engine"]["candidates"] if out["engine"] else []
+        out["backup"] = {"rows": plan.rows, "skipped": plan.skipped, "files": plan.files,
+                         "problem": plan.problem,
+                         "engine_first": [r["file"] for r in plan.rows if r["new"]
+                                          and match(r["device"], r["address"], waiting)]}
+    return out
+
+
+def offered(conn: sqlite3.Connection, settings: Any) -> bool:
+    """Whether there is anything to adopt: the Ops review item's check."""
+    doc = store.read(conn).doc
+    rows = stored_rows(conn) if settings.librenms_url else None
+    if rows is not None and engine_plan(rows, doc).devices:
+        return True
+    have = config_backup.hand_written(settings)
+    return have is not None and bool(backup_plan(have, doc).rows)

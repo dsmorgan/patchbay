@@ -709,8 +709,9 @@ def test_only_the_config_backup_module_writes_the_engines_folder():
     # it writes by temporary file and rename, and sends nothing
     assert {"os.rename", "os.fchown", "os.fchmod"} <= calls
     assert not any(c.startswith(("httpx", "subprocess", "socket", "urllib")) for c in calls)
-    # only the poll's step, the login routes, and the setup page's restore
-    # (#360, once the backup is in place) call its write
+    # only the poll's step, the login routes, the setup page's restore
+    # (#360, once the backup is in place), and adoption from a hand-written
+    # router.db (#359), once confirmed, call its write
     callers = set()
     for rel, tree in _sources():
         for fn in (n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef,
@@ -719,7 +720,14 @@ def test_only_the_config_backup_module_writes_the_engines_folder():
                    for c in ast.walk(fn)):
                 callers.add((rel, fn.name))
     assert callers == {("poll.py", "_config_backup"), ("web.py", "_login_change"),
-                       ("setup_restore.py", "_after")}
+                       ("setup_restore.py", "_after"),
+                       ("web.py", "devices_adopt_backup")}
+    # and only adoption keeps the hand-written files, beside patchbay's
+    keeping = {(rel, fn.name) for rel, tree in _sources() for fn in _functions(tree)
+               for c in ast.walk(fn) if isinstance(c, ast.Call)
+               and ast.unparse(c.func) == "config_backup.write"
+               and any(k.arg == "keep_hand_written" for k in c.keywords)}
+    assert keeping == {("web.py", "devices_adopt_backup")}
     template = (SRC.parents[1] / "stack" / "compose.template.yaml").read_text(encoding="utf-8")
     assert "/run/patchbay/configs # the config backup engine's files" in template
 
@@ -830,3 +838,41 @@ def test_the_repository_reader_writes_nothing():
     assert not {c for c in used if c.endswith((".add_object", ".add_objects", ".set_symbolic_ref",
                                                ".set_if_equals", ".add_if_new", ".remove_if_equals",
                                                ".pack_loose_objects", ".repack", ".add_pack"))}
+
+
+# --- adoption (#359, ADR-0007) ------------------------------------------------
+
+def test_adoption_only_reads_the_engine():
+    """Adoption reads the monitoring engine's device list with one GET, the
+    poll's own read, whoever runs the engine, and writes nothing there. It
+    doesn't import devices.py, whose writes are the managed engine's."""
+    trees = dict(_sources())
+    tree = trees["adopt.py"]
+    calls = [ast.unparse(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)
+             and isinstance(n.func, ast.Attribute) and n.func.attr in WRITE_VERBS | {"get"}
+             and ast.unparse(n.func.value) == "client"]
+    assert calls == ["client.get"]
+    assert re.fullmatch(PATHS["librenms"], "/api/v0/devices")
+    assert 'API = "/api/v0/devices"' in (SRC / "adopt.py").read_text(encoding="utf-8")
+    assert not _imports_of(tree, "devices")
+    for route in ("devices_adopt_engine", "devices_adopt_backup"):
+        assert "Depends(_adopt_form)" in ast.unparse(_function(trees["web.py"], route))
+
+
+def test_adoption_sends_one_get_to_a_librenms_you_run(clean_env, monkeypatch):
+    from patchbay import adopt
+
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return _answer("librenms", request)
+
+    real = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda *a, **k: real(
+        *a, **{**k, "transport": httpx.MockTransport(handler)}))
+    for k, v in ENV["librenms"].items():
+        clean_env.setenv(k, v)
+    assert adopt.read_engine(load_settings())
+    assert [(r.method, r.url.path) for r in seen] == [("GET", "/api/v0/devices")]
+    _assert_reads("librenms", seen)

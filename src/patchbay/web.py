@@ -12,6 +12,7 @@ import dataclasses
 import functools
 import ipaddress
 import json
+import logging
 import math
 import re
 import sqlite3
@@ -2110,7 +2111,7 @@ def _signin_view(settings, env) -> dict:
 def _read_settings_page(view: dict) -> None:
     """Fill the Settings page's context from the database. Raises when it
     can't all be read: half the settings would pass for all of them."""
-    from . import login_view
+    from . import adopt, login_view
 
     env = environment()
     conn = _conn()
@@ -2135,6 +2136,7 @@ def _read_settings_page(view: dict) -> None:
             device_list=managed_devices.page(conn, stored, doc, settings,
                                              sources.signed_in(env) and not blocked),
             neighbor_list=neighbors.page(conn, doc),
+            adopt=adopt.page(conn, doc, settings, sources.signed_in(env) and not blocked),
             unused=settings_store.unused_lines(env) if stored.seeded else [],
             unused_sources=settings_store.unused_lines(env, sources.VARS)
             if "sources" in stored.doc else [],
@@ -3205,6 +3207,166 @@ def _neighbor_change(request: Request, f: dict[str, str], change) -> Response:
     finally:
         conn.close()
     return Response(status_code=303, headers={"Location": "/settings#neighbors"})
+
+
+# Adoption (#359): devices that an engine has and patchbay doesn't. A review
+# changes nothing; the form it shows, posted with `confirmed`, saves. From the
+# monitoring engine, nothing is written to the engine, whoever runs it; from a
+# hand-written router.db, config_backup writes the engine's folder after the
+# save, keeping the hand-written files beside its own.
+
+async def _adopt_form(request: Request) -> dict[str, list[str]]:
+    """The posted form, each field's values unstripped (a secret can have a
+    space), from a signed-in session on this site: adoption saves device
+    credentials, which take sign-in (ADR-0007)."""
+    from urllib.parse import parse_qs
+
+    from starlette.concurrency import run_in_threadpool
+
+    settings = await run_in_threadpool(load_settings, read_db=False)
+    if not _signed_in(request, settings):
+        raise HTTPException(403, "Sign-in is off, so devices can't be adopted here.")
+    if not auth.same_site(request):
+        raise HTTPException(403, "The request doesn't say where it came from.")
+    body = await request.body()
+    if len(body) > 1_000_000:
+        raise HTTPException(413, "Nothing was saved: the form is too large.")
+    return parse_qs(body.decode("utf-8", "replace"), keep_blank_values=True)
+
+
+def _adopt_page(request: Request, status: int = 200, **view) -> Response:
+    response = templates.TemplateResponse(request, "adopt.html", view, status_code=status)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+def _adopt_stored(env) -> settings_store.Stored:
+    conn = _conn()
+    try:
+        db.init(conn)
+        return settings_store.read(conn)
+    except (sqlite3.Error, settings_store.DeclarationReadError):
+        raise HTTPException(409, "patchbay can't read its settings. Try again.")
+    finally:
+        conn.close()
+
+
+def _adopt_save(request: Request, adoption) -> str | None:
+    """Save an adoption. Returns why it was refused, or None."""
+    try:
+        with _saving_settings() as (conn, env):
+            settings_store.change_devices(
+                conn, env, _author(request, load_settings(read_db=False)), adoption.edit,
+                adoption.snmp, adoption.logins)
+    except settings_store.DevicesRefused as e:
+        return str(e)
+    return None
+
+
+@app.post("/settings/devices/adopt/engine")
+def devices_adopt_engine(request: Request, form: dict = Depends(_adopt_form)):
+    """Adopt devices from the monitoring engine that patchbay polls: the
+    managed one or a LibreNMS that you run yourself. Reads its device list
+    (one GET) for the SNMP credentials, and writes nothing to it."""
+    from . import adopt
+
+    settings = load_settings()
+    if not settings.declarations_readable:
+        raise HTTPException(409, "patchbay can't read its settings. Try again.")
+    picked = list(dict.fromkeys(form.get("pick", [])))
+    source = ("the monitoring engine" if adopt.monitor_managed(settings) else "your LibreNMS")
+    if not picked:
+        return _adopt_page(request, 400, heading="Nothing to adopt",
+                           error="Nothing was saved. Select the devices to adopt.")
+    try:
+        rows = adopt.read_engine(settings)
+    except adopt.Unreadable as e:
+        return _adopt_page(request, 502, heading="Devices not adopted",
+                           error=f"Nothing was saved. {e}")
+    env = environment()
+    stored = _adopt_stored(env)
+    plan = adopt.engine_plan(rows, stored.doc, picked)
+    adopt.propose(plan, stored, Vault(env))
+    view = {"heading": f"Adopt devices from {source}", "kind": "engine", "plan": plan,
+            "picked": picked, "managed": adopt.monitor_managed(settings), "source": source,
+            "versions": settings_store.SNMP_VERSIONS, "auth": settings_store.SNMP_AUTH,
+            "privacy": settings_store.SNMP_PRIVACY, "texts": [adopt.snmp_text(g.shape)
+                                                             for g in plan.groups]}
+    confirmed = adopt._one(form, "confirmed") == "yes"
+    if confirmed and adopt._one(form, "plan") != plan.id():
+        return _adopt_page(request, 409, **view, error=adopt.STALE)
+    if not confirmed or not plan.devices:
+        return _adopt_page(request, **view)
+    try:
+        adoption = adopt.engine_apply(plan, rows, picked, stored, Vault(env), form)
+    except settings_view.Refused as e:
+        return _adopt_page(request, 400, **view, error=str(e), errors=e.detail["errors"],
+                           typed={k: v[0] for k, v in form.items()
+                                  if k.startswith(("name.", "auth_protocol.", "privacy_protocol."))})
+    if why := _adopt_save(request, adoption):
+        return _adopt_page(request, 409, **view, error=f"Nothing was saved. {why}")
+    return _adopt_page(request, heading="Devices adopted", done=True, said=(
+        f"Added {adoption.count} device{'s' if adoption.count != 1 else ''} from {source} to "
+        "patchbay's list. " + ("The engine has them already, so nothing changed there. From now "
+                               "on, patchbay adds each one again where the engine lacks it."
+                               if view["managed"] else
+                               "patchbay only read your LibreNMS: nothing changed there.")))
+
+
+@app.post("/settings/devices/adopt/backup")
+def devices_adopt_backup(request: Request, form: dict = Depends(_adopt_form)):
+    """Adopt the devices of a hand-written router.db for the config backup
+    engine that the stack runs. Once confirmed: save the devices, logins,
+    and models, then write the engine's files, keeping the hand-written
+    ones beside them."""
+    from . import adopt, config_backup
+
+    settings = load_settings()
+    if not settings.declarations_readable:
+        raise HTTPException(409, "patchbay can't read its settings. Try again.")
+    picked = list(dict.fromkeys(form.get("pick", [])))
+    if not picked:
+        return _adopt_page(request, 400, heading="Nothing to adopt",
+                           error="Nothing was saved. Select the devices to adopt.")
+    have = config_backup.hand_written(settings)
+    if have is None:
+        return _adopt_page(request, 409, heading="Devices not adopted",
+                           error="Nothing was saved. The config backup engine's folder has no "
+                                 "hand-written router.db that patchbay can read.")
+    env = environment()
+    stored = _adopt_stored(env)
+    plan = adopt.backup_plan(have, stored.doc, picked)
+    view = {"heading": "Adopt devices from router.db", "kind": "backup", "plan": plan,
+            "picked": picked, "engine_repo": adopt.ENGINE_REPO}
+    if plan.problem:
+        return _adopt_page(request, 409, **view, error=f"Nothing was saved. {plan.problem}")
+    confirmed = adopt._one(form, "confirmed") == "yes"
+    if confirmed and adopt._one(form, "plan") != plan.id():
+        return _adopt_page(request, 409, **view, error=adopt.STALE)
+    if not confirmed or not plan.rows:
+        return _adopt_page(request, **view)
+    try:
+        adoption = adopt.backup_apply(plan, have, picked, stored.doc, form)
+    except settings_view.Refused as e:
+        return _adopt_page(request, 400, **view, error=str(e), errors=e.detail["errors"],
+                           typed={k: v[0] for k, v in form.items()
+                                  if k.startswith(("model.", "login.", "user."))})
+    if why := _adopt_save(request, adoption):
+        return _adopt_page(request, 409, **view, error=f"Nothing was saved. {why}")
+    # the adoption is saved by now: nothing here may turn the answer into an error
+    try:
+        conn = _conn()
+        try:
+            status = config_backup.write(conn, env, load_settings(), keep_hand_written=True)
+        finally:
+            conn.close()
+    except Exception as e:
+        logging.getLogger(__name__).warning("config backup engine: %s", type(e).__name__)
+        status = config_backup.Status("unreachable", "patchbay couldn't write the engine's "
+                                                     "files. The next poll tries again.")
+    return _adopt_page(request, heading="Devices adopted", done=True, written=status, said=(
+        f"Added {adoption.count} device{'s' if adoption.count != 1 else ''} from router.db, "
+        "with their logins and models."))
 
 
 def _mcp_token_editor(request: Request, expect: str = "") -> None:

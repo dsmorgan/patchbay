@@ -1,0 +1,622 @@
+"""Adopting devices from an existing install (#359, ADR-0007): from the
+monitoring engine (managed, or a LibreNMS that you run yourself) and from a
+hand-written router.db. Every name, address, and secret is invented; the
+secrets are canaries that no page, history line, export, or log may hold.
+The engines are recording fakes: nothing here reaches a network."""
+
+import json
+import logging
+import os
+import stat
+import types
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from patchbay import (adopt, auth, config_backup as cb, db, limits, managed, review,
+                      settings_store as store, upgrade_notes)
+from patchbay.config import environment, load_settings
+
+SAME = {"Origin": "http://testserver"}
+TOKEN = "7|FAKEadoptTOKENcanary0123456789"
+LINK = {"format": 1, "role": "monitor", "engine": "librenms", "address": "http://monitor:8000",
+        "account": "patchbay", "token_id": 7, "token": TOKEN, "created": "2026-12-13T04:53:12Z"}
+BACKUP_LINK = {"format": 1, "role": "config-backup", "engine": "oxidized",
+               "address": "http://config-backup:8888", "created": "2026-12-13T00:00:00Z"}
+COMMUNITY = "c0mmunityADOPTcanary"
+OTHER = "0therCOMMUNITYcanary"
+AUTH_PW = "authADOPTcanary"
+PRIV_PW = "privADOPTcanary"
+LOGIN_PW = "l0gin ADOPT:canary#"
+FILE_PW = "fileADOPTpasswordCANARY"
+SECRETS = (COMMUNITY, OTHER, AUTH_PW, PRIV_PW, LOGIN_PW, FILE_PW, TOKEN.split("|")[1])
+
+
+def row(name, address=None, **more):
+    """A device as the engine's API lists it to an admin token: with secrets."""
+    out = {"device_id": abs(hash(name)) % 10000, "hostname": name, "sysName": name.split(".")[0],
+           "os": "ios", "status": 1, "snmpver": "v2c", "community": COMMUNITY,
+           "overwrite_ip": address, "ip": address or ""}
+    return {**out, **more}
+
+
+V3 = {"snmpver": "v3", "community": "", "authlevel": "authPriv", "authname": "monitor",
+      "authalgo": "SHA", "authpass": AUTH_PW, "cryptoalgo": "AES", "cryptopass": PRIV_PW}
+
+
+class Engine:
+    """The monitoring engine's API: a device list, and nothing else."""
+
+    def __init__(self):
+        self.seen: list[httpx.Request] = []
+        self.rows: list[dict] = []
+        self.hide_secrets = False
+
+    def __call__(self, request):
+        self.seen.append(request)
+        assert request.headers["X-Auth-Token"] == TOKEN
+        if request.method == "GET" and request.url.path == "/api/v0/devices":
+            rows = self.rows
+            if self.hide_secrets:
+                rows = [{k: v for k, v in r.items()
+                         if k not in ("community", "authpass", "cryptopass", "authalgo",
+                                      "cryptoalgo")} for r in rows]
+            return httpx.Response(200, json={"status": "ok", "devices": rows})
+        return httpx.Response(405)
+
+    def store(self):
+        """What the poll stores: the same list, its secrets stripped."""
+        with db.connect(load_settings().db_path) as c:
+            db.init(c)
+            db.save_raw(c, source="librenms", endpoint="devices", payload=self.rows)
+            c.commit()
+
+
+@pytest.fixture()
+def engine(tmp_path, clean_env, monkeypatch):
+    d = tmp_path / "link"
+    d.mkdir()
+    (d / managed.MONITOR_FILE).write_text(json.dumps(LINK))
+    clean_env.setattr(managed, "LINK_DIR", str(d))
+    clean_env.setattr(managed, "CONFIG_BACKUP_DIR", str(tmp_path / "no-config-backup"))
+    fake = Engine()
+    monkeypatch.setattr(limits, "page_client", lambda settings, name, timeout, **k: httpx.Client(
+        transport=httpx.MockTransport(fake)))
+    fake.link = d
+    return fake
+
+
+@pytest.fixture()
+def signed_in(clean_env):
+    clean_env.setenv("PATCHBAY_AUTH", "password")
+    clean_env.setenv("PATCHBAY_PASSWORD_HASH", auth.hash_password("pw"))
+    from patchbay import web
+    with TestClient(web.app, follow_redirects=False) as c:
+        c.cookies.set(auth.SESSION_COOKIE, auth.session_token(load_settings(), "operator"))
+        yield c
+
+
+def stored():
+    with db.connect(load_settings().db_path) as c:
+        db.init(c)
+        return store.read(c)
+
+
+def everything():
+    path = load_settings().db_path
+    with db.connect(path) as c:
+        c.commit()
+        rows = [tuple(r) for t in ("settings", "settings_history", "app_state", "raw_payloads")
+                for r in c.execute(f"SELECT * FROM {t}")]
+    return json.dumps(rows, default=str) + store.to_toml(stored().doc)
+
+
+def assert_no_secret(*texts):
+    for text in texts:
+        for s in SECRETS:
+            assert s not in text, s
+
+
+def change(edit, entered=None):
+    with db.connect(load_settings().db_path) as c:
+        db.init(c)
+        return store.change_devices(c, environment(), "test", edit, entered)
+
+
+def post(client, path, data):
+    return client.post(path, data=data, headers=SAME)
+
+
+def review_engine(client, picks):
+    return post(client, "/settings/devices/adopt/engine", {"pick": picks})
+
+
+def plan_of(page):
+    return page.split('name="plan" value="')[1].split('"')[0]
+
+
+# --- matching ------------------------------------------------------------------------
+
+@pytest.mark.parametrize("a, b, same", [
+    ("sw1", "SW1.example.net", True), ("sw1.example.net.", "sw1.EXAMPLE.net", True),
+    ("sw1.a.example.net", "sw1.b.example.net", False), ("sw1", "sw10", False),
+    ("192.0.2.1", "192.0.2.1", True), ("192", "192.0.2.1", False), ("", "", False)])
+def test_a_name_matches_with_or_without_its_domain(a, b, same):
+    assert adopt.same_name(a, b) is same
+
+
+def test_a_device_patchbay_has_is_matched_by_name_or_address():
+    doc = {"devices": [{"name": "sw1", "address": "192.0.2.10"},
+                       {"name": "core.example.net", "address": "2001:db8::1"}]}
+    rows = [row("SW1.example.net", "192.0.2.99"), row("renamed", "2001:db8::1"),
+            row("sw3.example.net", "192.0.2.13")]
+    plan = adopt.engine_plan(rows, doc)
+    assert [d["name"] for d in plan.devices] == ["sw3.example.net"]
+    assert plan.matched == ["SW1.example.net", "renamed"]
+
+
+def test_devices_that_share_a_credential_share_one_group():
+    rows = [row("sw1", "192.0.2.1"), row("sw2", "192.0.2.2"),
+            row("sw3", "192.0.2.3", community=OTHER), row("core", "192.0.2.4", **V3)]
+    plan = adopt.engine_plan(rows, {})
+    assert [g.devices for g in plan.groups] == [["sw1", "sw2"], ["sw3"], ["core"]]
+    assert plan.groups[2].shape == {"version": "v3", "user": "monitor", "level": "authPriv",
+                                    "auth_protocol": "SHA", "privacy_protocol": "AES"}
+    assert all(g.needs() == () for g in plan.groups)
+    assert_no_secret(repr(plan), plan.id())
+
+
+def test_what_cant_be_adopted_says_why():
+    rows = [row("ping1", "192.0.2.1", snmp_disable=1), row("old1", "192.0.2.2", snmpver="v1"),
+            row("nowhere", None), row("twin", "192.0.2.4"), row("twin2", "192.0.2.4"),
+            row("bad name!", "192.0.2.5")]
+    plan = adopt.engine_plan(rows, {})
+    assert [d["name"] for d in plan.devices] == ["twin"]
+    assert set(plan.skipped) == {"ping1", "old1", "nowhere", "twin2", "bad name!"}
+    assert "ping" in plan.skipped["ping1"] and "v1" in plan.skipped["old1"]
+    assert "no address" in plan.skipped["nowhere"] and "twin" in plan.skipped["twin2"]
+
+
+def test_the_stored_list_has_no_secret_so_each_group_asks_for_one():
+    stripped = db._scrub_payload([row("sw1", "192.0.2.1"), row("core", "192.0.2.4", **V3)])
+    plan = adopt.engine_plan(stripped, {})
+    assert plan.groups[0].needs() == ("community",)
+    assert plan.groups[1].needs() == ("auth_protocol", "privacy_protocol", "auth_password",
+                                      "privacy_password")
+
+
+# --- from the managed monitoring engine -------------------------------------------------
+
+def test_settings_lists_what_the_engine_has_and_patchbay_doesnt(engine, signed_in):
+    engine.rows = [row("sw1.example.net", "192.0.2.10"), row("sw2.example.net", "192.0.2.11")]
+    engine.store()
+    change(lambda doc: {**doc, "snmp_credentials": [{"name": "s", "version": "v2c"}],
+                        "devices": [{"name": "sw2", "address": "192.0.2.11", "snmp": "s"}]},
+           {"s": {"community": OTHER}})
+    page = signed_in.get("/settings").text
+    assert 'action="/settings/devices/adopt/engine"' in page
+    assert 'value="sw1.example.net"' in page and 'value="sw2.example.net"' not in page
+    assert " ".join(page.split()).count("1 more is on patchbay's list already") == 1
+    assert engine.seen == []        # a page reads the stored poll, and sends nothing
+    assert_no_secret(page)
+
+
+def test_the_review_changes_nothing_and_shows_no_secret(engine, signed_in, caplog):
+    caplog.set_level(logging.DEBUG)
+    engine.rows = [row("sw1", "192.0.2.10"), row("sw2", "192.0.2.11"),
+                   row("core", "192.0.2.4", **V3)]
+    before = everything()
+    r = review_engine(signed_in, ["sw1", "sw2", "core"])
+    assert r.status_code == 200, r.text
+    assert 'name="name.0" required' in r.text and 'value="adopted v2c"' in r.text
+    assert 'value="adopted monitor"' in r.text
+    assert "gave patchbay this credential" in r.text
+    assert 'name="community.0"' not in r.text
+    assert [x.method for x in engine.seen] == ["GET"]
+    assert everything() == before
+    assert_no_secret(r.text, caplog.text)
+
+
+def test_confirming_saves_the_devices_and_the_engines_credentials(engine, signed_in, caplog):
+    caplog.set_level(logging.DEBUG)
+    engine.rows = [row("sw1", "192.0.2.10"), row("sw2", "192.0.2.11"),
+                   row("core", "192.0.2.4", **V3)]
+    page = review_engine(signed_in, ["sw1", "sw2", "core"]).text
+    r = post(signed_in, "/settings/devices/adopt/engine", {
+        "pick": ["sw1", "sw2", "core"], "plan": plan_of(page), "confirmed": "yes",
+        "name.0": "switches", "name.1": "core v3"})
+    assert r.status_code == 200, r.text
+    assert "Added 3 devices" in r.text and "nothing changed there" in r.text
+    s = stored()
+    assert s.doc["devices"] == [
+        {"name": "sw1", "address": "192.0.2.10", "snmp": "switches"},
+        {"name": "sw2", "address": "192.0.2.11", "snmp": "switches"},
+        {"name": "core", "address": "192.0.2.4", "snmp": "core v3"}]
+    from patchbay.vault import Vault
+    assert store.snmp_secret(Vault(environment()), s, "switches") == {"community": COMMUNITY}
+    assert store.snmp_secret(Vault(environment()), s, "core v3") == {
+        "auth_password": AUTH_PW, "privacy_password": PRIV_PW}
+    assert {x.method for x in engine.seen} == {"GET"}     # nothing written to the engine
+    assert_no_secret(r.text, caplog.text, everything(), signed_in.get("/settings").text)
+
+
+def test_where_the_engine_gives_no_secret_the_review_asks_once(engine, signed_in):
+    engine.hide_secrets = True
+    engine.rows = [row("sw1", "192.0.2.10"), row("sw2", "192.0.2.11")]
+    page = review_engine(signed_in, ["sw1", "sw2"]).text
+    assert page.count('name="community.0"') == 1 and "didn't give patchbay" in page
+    data = {"pick": ["sw1", "sw2"], "plan": plan_of(page), "confirmed": "yes",
+            "name.0": "switches"}
+    r = post(signed_in, "/settings/devices/adopt/engine", data)
+    assert r.status_code == 400 and "community is empty" in r.text
+    assert "devices" not in stored().doc
+    r = post(signed_in, "/settings/devices/adopt/engine", {**data, "community.0": COMMUNITY})
+    assert r.status_code == 200, r.text
+    assert [d["snmp"] for d in stored().doc["devices"]] == ["switches", "switches"]
+    assert_no_secret(r.text)
+
+
+def test_a_v3_credential_without_protocols_asks_for_them(engine, signed_in):
+    engine.hide_secrets = True
+    engine.rows = [row("core", "192.0.2.4", **V3)]
+    page = review_engine(signed_in, ["core"]).text
+    r = post(signed_in, "/settings/devices/adopt/engine", {
+        "pick": ["core"], "plan": plan_of(page), "confirmed": "yes", "name.0": "core",
+        "auth_protocol.0": "SHA-256", "privacy_protocol.0": "AES-256",
+        "auth_password.0": AUTH_PW, "privacy_password.0": PRIV_PW})
+    assert r.status_code == 200, r.text
+    assert stored().doc["snmp_credentials"] == [
+        {"name": "core", "version": "v3", "user": "monitor", "level": "authPriv",
+         "auth_protocol": "SHA-256", "privacy_protocol": "AES-256"}]
+
+
+def test_a_credential_that_patchbay_has_is_used_by_name(engine, signed_in):
+    change(lambda doc: {**doc, "snmp_credentials": [{"name": "switches", "version": "v2c"}]},
+           {"switches": {"community": COMMUNITY}})
+    engine.rows = [row("sw1", "192.0.2.10"), row("sw3", "192.0.2.13", community=OTHER)]
+    page = review_engine(signed_in, ["sw1", "sw3"]).text
+    assert 'name="name.0" required maxlength="64" spellcheck="false" value="switches"' in page
+    # the other community can't go under the name of one that differs
+    data = {"pick": ["sw1", "sw3"], "plan": plan_of(page), "confirmed": "yes",
+            "name.0": "switches", "name.1": "switches"}
+    r = post(signed_in, "/settings/devices/adopt/engine", data)
+    assert r.status_code == 400 and "another credential above" in r.text
+    r = post(signed_in, "/settings/devices/adopt/engine", {**data, "name.1": "lab"})
+    assert r.status_code == 200, r.text
+    s = stored()
+    assert [e["name"] for e in s.doc["snmp_credentials"]] == ["switches", "lab"]
+    assert {d["name"]: d["snmp"] for d in s.doc["devices"]} == {"sw1": "switches", "sw3": "lab"}
+
+
+def test_a_credential_whose_secret_differs_from_the_engines_is_refused(engine, signed_in):
+    change(lambda doc: {**doc, "snmp_credentials": [{"name": "switches", "version": "v2c"}]},
+           {"switches": {"community": OTHER}})
+    engine.rows = [row("sw1", "192.0.2.10")]
+    page = review_engine(signed_in, ["sw1"]).text
+    r = post(signed_in, "/settings/devices/adopt/engine", {
+        "pick": ["sw1"], "plan": plan_of(page), "confirmed": "yes", "name.0": "switches"})
+    assert r.status_code == 400 and "isn&#39;t the one that switches has" in r.text
+    assert "devices" not in stored().doc
+    assert_no_secret(r.text)
+
+
+def test_a_review_that_went_stale_saves_nothing(engine, signed_in):
+    engine.rows = [row("sw1", "192.0.2.10")]
+    page = review_engine(signed_in, ["sw1"]).text
+    engine.rows = [row("sw1", "192.0.2.99")]
+    r = post(signed_in, "/settings/devices/adopt/engine", {
+        "pick": ["sw1"], "plan": plan_of(page), "confirmed": "yes", "name.0": "adopted v2c"})
+    assert r.status_code == 409 and "changed since you opened the review" in r.text
+    assert "devices" not in stored().doc
+
+
+def test_adopting_twice_creates_no_duplicate(engine, signed_in):
+    engine.rows = [row("sw1", "192.0.2.10")]
+    page = review_engine(signed_in, ["sw1"]).text
+    data = {"pick": ["sw1"], "plan": plan_of(page), "confirmed": "yes", "name.0": "adopted v2c"}
+    assert post(signed_in, "/settings/devices/adopt/engine", data).status_code == 200
+    r = post(signed_in, "/settings/devices/adopt/engine", data)
+    assert r.status_code == 409
+    assert len(stored().doc["devices"]) == 1
+    assert "On patchbay's list already, so left as they are: sw1" in \
+        review_engine(signed_in, ["sw1"]).text
+
+
+def test_an_engine_that_doesnt_answer_saves_nothing(engine, signed_in, monkeypatch):
+    def down(request):
+        raise httpx.ConnectError("refused")
+    monkeypatch.setattr(limits, "page_client", lambda *a, **k: httpx.Client(
+        transport=httpx.MockTransport(down)))
+    r = review_engine(signed_in, ["sw1"])
+    assert r.status_code == 502 and "didn&#39;t answer: ConnectError" in r.text
+
+
+def test_from_a_librenms_you_run_adoption_only_reads(engine, signed_in, clean_env):
+    (engine.link / managed.MONITOR_FILE).unlink()
+    clean_env.setenv("LIBRENMS_URL", "http://monitor:8000")
+    clean_env.setenv("LIBRENMS_TOKEN", TOKEN)
+    engine.rows = [row("sw1", "192.0.2.10")]
+    engine.store()
+    page = signed_in.get("/settings").text
+    assert "Your LibreNMS has 1 device" in page and "nothing changes there" in page
+    review = review_engine(signed_in, ["sw1"]).text
+    assert "only reads your LibreNMS" in review
+    r = post(signed_in, "/settings/devices/adopt/engine", {
+        "pick": ["sw1"], "plan": plan_of(review), "confirmed": "yes", "name.0": "s"})
+    assert r.status_code == 200 and "only read your LibreNMS" in r.text
+    assert stored().doc["devices"] == [{"name": "sw1", "address": "192.0.2.10", "snmp": "s"}]
+    assert {(x.method, x.url.path) for x in engine.seen} == {("GET", "/api/v0/devices")}
+
+
+def test_adoption_takes_a_signed_in_session_from_this_site(engine, signed_in, clean_env):
+    r = signed_in.post("/settings/devices/adopt/engine", data={"pick": "sw1"},
+                       headers={"Origin": "http://elsewhere.example.net"})
+    assert r.status_code == 403
+    signed_in.cookies.clear()
+    r = post(signed_in, "/settings/devices/adopt/engine", {"pick": "sw1"})
+    assert r.status_code in (303, 401, 403)
+    assert engine.seen == []
+
+
+def test_with_sign_in_off_nothing_is_adopted(engine, clean_env):
+    from patchbay import web
+    engine.rows = [row("sw1", "192.0.2.10")]
+    engine.store()
+    with TestClient(web.app, follow_redirects=False) as c:
+        r = c.post("/settings/devices/adopt/engine", data={"pick": "sw1"}, headers=SAME)
+        assert r.status_code == 403
+        page = c.get("/settings").text
+    assert "takes a signed-in session" in page
+    assert "Review the adoption" not in page
+
+
+# --- from a hand-written router.db --------------------------------------------------------
+
+# docs/deployment.md's config, as an install from before #356 has it
+HAND_CONFIG = f"""---
+username: backup-user
+password: {FILE_PW}
+model: junos                # default; router.db overrides per device
+interval: 3600
+rest: 0.0.0.0:8888          # patchbay reads config history over this API
+input:
+  default: ssh
+output:
+  default: git
+  git:
+    user: oxidized
+    email: oxidized@example.net
+    repo: "/home/oxidized/.config/oxidized/repo/configs.git"
+source:
+  default: csv
+  csv:
+    file: "/home/oxidized/.config/oxidized/router.db"
+    delimiter: !!str ":"
+    map:
+      name: 0
+      ip: 1
+      model: 2
+"""
+HAND_LIST = """# my switches
+core-switch:192.0.2.2:powerconnect
+edge-switch:192.0.2.3:ios
+
+edge2.example.net:192.0.2.4:procurve
+"""
+
+
+@pytest.fixture()
+def backup(tmp_path, clean_env):
+    link, configs = tmp_path / "link-config-backup", tmp_path / "configs"
+    link.mkdir()
+    configs.mkdir()
+    (link / "config-backup.json").write_text(json.dumps(BACKUP_LINK))
+    clean_env.setattr(managed, "CONFIG_BACKUP_DIR", str(link))
+    clean_env.setattr(managed, "LINK_DIR", str(tmp_path / "no-link"))
+    clean_env.setattr(cb, "CONFIGS_DIR", str(configs))
+    (configs / "config").write_text(HAND_CONFIG)
+    (configs / "router.db").write_text(HAND_LIST)
+    os.chmod(configs / "router.db", 0o644)
+    return types.SimpleNamespace(configs=configs)
+
+
+def test_the_documented_config_gives_the_format_and_the_user_but_no_password():
+    fields = adopt.config_fields(HAND_CONFIG)
+    assert fields["source.csv.delimiter"] == ("text", ":")
+    assert fields["username"] == ("text", "backup-user")
+    assert fields["model"] == ("text", "junos")
+    assert "password" not in fields and FILE_PW not in json.dumps(fields)
+    fmt = adopt.list_format(HAND_CONFIG.encode())
+    assert fmt.problem is None and fmt.columns == {"name": 0, "ip": 1, "model": 2}
+    assert adopt.list_rows(HAND_LIST.encode(), fmt) == [
+        {"name": "core-switch", "ip": "192.0.2.2", "model": "powerconnect", "user": "backup-user"},
+        {"name": "edge-switch", "ip": "192.0.2.3", "model": "ios", "user": "backup-user"},
+        {"name": "edge2.example.net", "ip": "192.0.2.4", "model": "procurve",
+         "user": "backup-user"}]
+
+
+def test_a_list_with_its_own_columns_and_groups_gives_each_user():
+    config = f"""source:
+  default: csv
+  csv:
+    file: ~/.config/oxidized/router.db
+    delimiter: !ruby/regexp /\\|/
+    map: {{name: 0, model: 1, username: 2, password: 3, group: 4}}
+groups:
+  lab:
+    username: lab-user
+    password: {FILE_PW}
+"""
+    fmt = adopt.list_format(config.encode())
+    assert fmt.problem is None
+    rows = adopt.list_rows(f"sw1|ios|ops|{FILE_PW}|core\nsw2|ios|||lab\n".encode(), fmt)
+    assert [(r["name"], r["user"]) for r in rows] == [("sw1", "ops"), ("sw2", "lab-user")]
+    assert FILE_PW not in json.dumps(rows) + repr(fmt)
+
+
+def test_without_a_config_the_list_has_oxidizeds_default_format():
+    fmt = adopt.list_format(None)
+    assert adopt.list_rows(b"sw1:ios\n", fmt) == [
+        {"name": "sw1", "ip": "", "model": "ios", "user": ""}]
+
+
+@pytest.mark.parametrize("config, why", [
+    ("source:\n  default: http\n", "http source"),
+    ("source:\n  default: csv\n  csv:\n    gpg: true\n", "GPG"),
+    ("source:\n  default: csv\n  csv:\n    file: /srv/devices.csv\n", "/srv/devices.csv")])
+def test_a_list_that_patchbay_cant_read_says_why(config, why):
+    assert why in adopt.list_format(config.encode()).problem
+
+
+def test_settings_lists_the_devices_of_a_hand_written_router_db(backup, signed_in):
+    page = signed_in.get("/settings").text
+    assert 'action="/settings/devices/adopt/backup"' in page
+    for name in ("core-switch", "edge-switch", "edge2.example.net"):
+        assert f'value="{name}"' in page
+    assert "powerconnect" in page and "backup-user" in page
+    assert_no_secret(page)
+
+
+def test_the_router_db_review_asks_for_the_password_and_changes_nothing(backup, signed_in):
+    before = (backup.configs / "router.db").read_bytes(), everything()
+    r = post(signed_in, "/settings/devices/adopt/backup",
+             {"pick": ["core-switch", "edge-switch"]})
+    assert r.status_code == 200, r.text
+    assert 'name="password.0" required' in r.text
+    assert 'name="user.0" required autocomplete="off" spellcheck="false" value="backup-user"' in r.text
+    assert 'value="powerconnect"' in r.text
+    assert ((backup.configs / "router.db").read_bytes(), everything()) == before
+    assert sorted(p.name for p in backup.configs.iterdir()) == ["config", "router.db"]
+    assert_no_secret(r.text)
+
+
+def _confirm_backup(client, picks, **more):
+    page = post(client, "/settings/devices/adopt/backup", {"pick": picks}).text
+    data = {"pick": picks, "plan": plan_of(page), "confirmed": "yes", "login.0": "switches",
+            "user.0": "backup-user", "password.0": LOGIN_PW,
+            **{f"model.{p}": m for p, m in (("core-switch", "powerconnect"),
+                                             ("edge-switch", "ios"),
+                                             ("edge2.example.net", "procurve")) if p in picks}}
+    return post(client, "/settings/devices/adopt/backup", {**data, **more})
+
+
+def test_adopting_router_db_writes_the_engines_files_and_keeps_yours(backup, signed_in, caplog):
+    caplog.set_level(logging.DEBUG)
+    picks = ["core-switch", "edge-switch", "edge2.example.net"]
+    r = _confirm_backup(signed_in, picks)
+    assert r.status_code == 200, r.text
+    s = stored()
+    assert s.doc["devices"] == [{"name": "core-switch", "address": "192.0.2.2"},
+                                {"name": "edge-switch", "address": "192.0.2.3"},
+                                {"name": "edge2.example.net", "address": "192.0.2.4"}]
+    assert s.doc["logins"] == [{"name": "switches", "user": "backup-user"}]
+    assert [e["model"] for e in s.doc["device_logins"]] == ["powerconnect", "ios", "procurve"]
+    names = sorted(p.name for p in backup.configs.iterdir())
+    kept = [n for n in names if ".hand-written-" in n]
+    assert len(kept) == 2 and {n.split(".hand-written-")[0] for n in kept} == {"config", "router.db"}
+    by = {n.split(".hand-written-")[0]: backup.configs / n for n in kept}
+    assert by["config"].read_text() == HAND_CONFIG and by["router.db"].read_text() == HAND_LIST
+    assert not stat.S_IMODE(by["router.db"].stat().st_mode) & 0o007
+    written = (backup.configs / "router.db").read_text()
+    assert written.startswith(cb.MARK) and f"core-switch\t192.0.2.2\tpowerconnect\tbackup-user\t{LOGIN_PW}" in written
+    assert (backup.configs / "config").read_text() == cb.CONFIG_TEXT
+    assert "renamed" in r.text and kept[0] in r.text
+    assert_no_secret(r.text, caplog.text, everything(), signed_in.get("/settings").text)
+
+
+def test_a_device_that_patchbay_has_gets_the_login_and_is_not_added_again(backup, signed_in):
+    change(lambda doc: {**doc, "devices": [{"name": "core-switch.example.net",
+                                            "address": "192.0.2.2"}]})
+    r = _confirm_backup(signed_in, ["core-switch"])
+    assert r.status_code == 200, r.text
+    s = stored()
+    assert s.doc["devices"] == [{"name": "core-switch.example.net", "address": "192.0.2.2"}]
+    assert s.doc["device_logins"] == [{"device": "core-switch.example.net", "login": "switches",
+                                       "model": "powerconnect"}]
+
+
+def test_a_device_with_a_login_already_is_left_out(backup, signed_in):
+    change(lambda doc: {**doc, "devices": [{"name": "core-switch", "address": "192.0.2.2"}]})
+    with db.connect(load_settings().db_path) as c:
+        db.init(c)
+        store.change_logins(c, environment(), "t", lambda doc, saved: ({
+            **doc, "logins": [{"name": "ops", "user": "x"}],
+            "device_logins": [{"device": "core-switch", "login": "ops", "model": "ios"}]}, {}))
+    page = post(signed_in, "/settings/devices/adopt/backup", {"pick": ["core-switch"]}).text
+    assert "has the login ops already" in page
+    assert 'name="password.0"' not in page
+
+
+def test_a_router_db_adoption_needs_each_password_and_a_new_login_name(backup, signed_in):
+    r = _confirm_backup(signed_in, ["core-switch"], **{"password.0": ""})
+    assert r.status_code == 400 and "enter the password" in r.text
+    assert "devices" not in stored().doc
+    assert sorted(p.name for p in backup.configs.iterdir()) == ["config", "router.db"]
+    with db.connect(load_settings().db_path) as c:
+        db.init(c)
+        store.change_logins(c, environment(), "t",
+                            lambda doc, saved: ({**doc, "logins": [{"name": "switches",
+                                                                    "user": "x"}]}, {}))
+    r = _confirm_backup(signed_in, ["core-switch"])
+    assert r.status_code == 400 and "another login has this name" in r.text
+
+
+def test_the_files_stay_when_nothing_would_be_written(backup, tmp_path):
+    """The engine is never left without a list: no device, no move."""
+    settings = load_settings()
+    with db.connect(settings.db_path) as c:
+        db.init(c)
+        status = cb.write(c, environment(), settings, keep_hand_written=True)
+    assert status.state == "hand-written" and status.kept == ()
+    assert sorted(p.name for p in backup.configs.iterdir()) == ["config", "router.db"]
+
+
+def test_a_config_that_reads_another_source_offers_nothing(backup, signed_in):
+    (backup.configs / "config").write_text("source:\n  default: sql\n")
+    page = signed_in.get("/settings").text
+    assert "sql source" in page and 'action="/settings/devices/adopt/backup"' not in page
+    r = post(signed_in, "/settings/devices/adopt/backup", {"pick": ["core-switch"]})
+    assert r.status_code == 409
+
+
+def test_a_different_history_folder_is_named_in_the_review(backup, signed_in):
+    (backup.configs / "config").write_text(HAND_CONFIG.replace("repo/configs.git", "configs.git"))
+    page = post(signed_in, "/settings/devices/adopt/backup", {"pick": ["core-switch"]}).text
+    text = " ".join(page.split())
+    assert "keeps the config history in <span class=\"mono\">/home/oxidized/.config/oxidized/configs.git" in text
+    assert "starts a new history there" in text
+
+
+# --- Ops -----------------------------------------------------------------------------------
+
+def test_the_ops_note_applies_only_where_there_is_something_to_adopt(engine, clean_env):
+    note = next(n for n in upgrade_notes.load() if n["id"] == "adopt-devices")
+    assert note["release"] == "0.38.0" and note["applies"] == "adoptable"
+    check = upgrade_notes.CHECKS["adoptable"]
+    settings = load_settings()
+    with db.connect(settings.db_path) as c:
+        db.init(c)
+        assert check(c, settings) is False
+    engine.rows = [row("sw1", "192.0.2.10")]
+    engine.store()
+    with db.connect(settings.db_path) as c:
+        db.init(c)
+        assert check(c, settings) is True
+        review.add(c, "upgrade-note:adopt-devices", "decide", note["title"], note["body"],
+                   release="0.38.0", applies="adoptable")
+        item = review.active(c, settings, upgrade_notes.CHECKS)[-1]
+        assert item["key"] == "upgrade-note:adopt-devices"
+        assert review.dismiss(c, item["id"])        # final: never added again
+        assert not review.add(c, "upgrade-note:adopt-devices", "decide", "t", "b")
+        assert not any(i["key"] == "upgrade-note:adopt-devices"
+                       for i in review.active(c, settings, upgrade_notes.CHECKS))
+    assert engine.seen == []
+
+
+def test_settings_says_to_adopt_from_the_engine_first(engine, backup, signed_in, clean_env):
+    clean_env.setattr(managed, "LINK_DIR", str(engine.link))       # both engines managed
+    engine.rows = [row("core-switch.example.net", "192.0.2.2")]
+    engine.store()
+    page = " ".join(signed_in.get("/settings").text.split())
+    assert "Adopt from the monitoring engine first:</b> core-switch is there too" in page

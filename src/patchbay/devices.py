@@ -322,11 +322,14 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
             up = there.get("status") in (1, True, "1")
             engine = ("up" if up else "down") + "".join(
                 f" · {there[k]}" for k in ("os", "hardware") if there.get(k))
+        elif "snmp" not in d:
+            # a device for config backups only, as adoption from router.db adds (#359)
+            engine = "not monitored: it has no SNMP credential"
         elif d["name"] in refused:
             engine = f"not there: {refused[d['name']].get('why', '')}"
         else:
             engine = "not there yet: patchbay adds it at the next poll"
-        rows.append({**d, "engine": engine, "missing": there is None})
+        rows.append({**d, "engine": engine, "missing": there is None and "snmp" in d})
     editable = managed(settings) and signed_in
     return {"managed": managed(settings), "signed_in": signed_in, "editable": editable,
             "credentials": credentials, "devices": rows,
