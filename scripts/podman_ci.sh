@@ -93,6 +93,35 @@ diagnose() {
     done
     journalctl --user --no-pager -n 120 2> /dev/null || true
     echo "::endgroup::"
+    diagnose_dns
+}
+
+# name resolution inside the stack (#418): aardvark-dns answers for every
+# container name and alias, and a lookup can fail while it reloads its records
+diagnose_dns() {
+    echo "::group::name resolution: aardvark-dns, the networks, restarts"
+    aardvark-dns --version 2>&1 || /usr/lib/podman/aardvark-dns --version 2>&1 || true
+    dpkg-query -W -f='${Package} ${Version}\n' aardvark-dns netavark podman 2> /dev/null || true
+    for n in patchbay-default patchbay-engines; do
+        echo "---- podman network inspect $n"
+        podman network inspect "$n" 2>&1 || true
+    done
+    echo "---- restarts and start times"
+    for name in $(podman ps -a --format '{{.Names}}' 2> /dev/null); do
+        podman inspect --format '{{.Name}} {{.RestartCount}} {{.State.StartedAt}}' "$name" 2>&1 || true
+    done
+    for name in patchbay patchbay-poller; do
+        echo "---- $name: /etc/resolv.conf"
+        podman exec "$name" cat /etc/resolv.conf 2>&1 || true
+    done
+    echo "---- aardvark-dns in the user's journal"
+    journalctl --user --no-pager -n 400 2> /dev/null | grep -i -E 'aardvark|netavark|dns' || true
+    echo "---- aardvark-dns process and records"
+    pgrep -a aardvark || true
+    for f in "${XDG_RUNTIME_DIR:-/run/user/$uid}"/containers/networks/aardvark-dns/*; do
+        [ -f "$f" ] && { echo "-- $f"; cat "$f"; }
+    done 2>&1 || true
+    echo "::endgroup::"
 }
 
 # stop and remove everything the bundle made, volumes included
@@ -125,6 +154,14 @@ until_ok() { # until_ok <seconds> <what> <command...>
         [ "$SECONDS" -lt "$end" ] || fail "timed out after ${limit}s waiting for $what"
         sleep 3
     done
+}
+
+# resolve_retry <container> <name>: a name inside the stack resolves from the
+# container, within a bound. aardvark-dns can drop queries while it reloads
+# its records after a container on the network starts or restarts (#418), so a
+# first failure isn't a verdict; the bound is.
+resolve_retry() {
+    until_ok 90 "$2 to resolve from $1" px "$1" python -c "import socket,sys; socket.gethostbyname(sys.argv[1])" "$2"
 }
 
 health() { podman inspect --format '{{.State.Health.Status}}' "$1" 2> /dev/null; }
@@ -332,10 +369,11 @@ echo "ok"
 
 step "the layout: the monitoring database and cache are on the internal network only"
 [ "$(podman network inspect --format '{{.Internal}}' patchbay-engines)" = true ] || fail "the engines network isn't internal"
+# the names that must not resolve stay strict: one answer is the verdict
 resolves() { px patchbay python -c "import socket,sys; socket.gethostbyname(sys.argv[1])" "$1" > /dev/null 2>&1; }
-resolves poller || fail "the control name doesn't resolve from patchbay"
-resolves librenms || fail "the librenms alias doesn't resolve from patchbay"
-resolves oxidized || fail "the oxidized alias doesn't resolve from patchbay"
+resolve_retry patchbay poller
+resolve_retry patchbay librenms
+resolve_retry patchbay oxidized
 for c in patchbay-monitor-db patchbay-monitor-cache; do
     nets=$(podman inspect --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$c")
     [ "$nets" = "patchbay-engines " ] || fail "$c is on: $nets"
@@ -361,11 +399,28 @@ if px patchbay-monitor sh -c 'command -v patchbay-setup' > /dev/null 2>&1; then
     if px -u librenms patchbay-monitor cat /run/patchbay/link/monitor.json > /dev/null 2>&1; then
         fail "the engine's librenms user can read the link file"
     fi
-    status=$(px patchbay-poller python -c "
+    # one try: the engine's status, or "error ..." (a lookup that fails
+    # while aardvark-dns reloads gives a gaierror, which is retried below)
+    token_status() {
+        px patchbay-poller python -c "
 import json, urllib.request as u
 d = json.load(open('/run/patchbay/link/monitor.json'))
 r = u.Request('http://librenms:8000/api/v0/system', headers={'X-Auth-Token': d['token']})
-print(u.urlopen(r, timeout=20).status)" | tr -d '\r')
+try:
+    print(u.urlopen(r, timeout=20).status)
+except u.HTTPError as e:
+    print(e.code)
+except Exception as e:
+    print('error', type(e).__name__)" 2> /dev/null | tr -d '\r'
+    }
+    status=
+    end=$((SECONDS + 90))
+    while :; do
+        status=$(token_status || true)
+        case "$status" in error*) ;; *) break ;; esac
+        [ "$SECONDS" -lt "$end" ] || fail "the engine's API didn't answer at http://librenms:8000 within 90s ($status)"
+        sleep 3
+    done
     [ "$status" = 200 ] || fail "the link file's token gave $status from the engine"
     token=$(px patchbay-poller python -c "import json; print(json.load(open('/run/patchbay/link/monitor.json'))['token'])" | tr -d '\r')
 else
