@@ -278,7 +278,7 @@ def test_volumes_are_named_and_each_has_its_writers(full):
     assert m["monitor"]["/run/patchbay/requests"] == ("requests", True)
     assert "/run/patchbay/requests" not in m["monitor-poller"]
     assert m["monitor"]["/run/patchbay/link"] == ("link", False)
-    assert m["monitor-poller"]["/run/patchbay/link"] == ("link", False)
+    assert m["monitor-poller"]["/run/patchbay/link"] == ("link", True)    # #400: it only looks
     # engine-secrets: only the database, the monitoring engine, and init
     secrets_in = {n: mounts["/run/patchbay/engine"] for n, mounts in m.items()
                   if "/run/patchbay/engine" in mounts}
