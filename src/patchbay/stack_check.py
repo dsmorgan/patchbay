@@ -52,7 +52,7 @@ SECRET_VALUE = re.compile(r"://[^/\s@]*@|://[^/\s?#]+[/?#]\S*[^/\s]"
                           r"|(?:^|[\s_-])(?:pass(?:word)?|passwd|secret|token|api[_-]?key)\s*[=:]\s*\S",
                           re.I)
 # a database option that names a secret: the value may be the next word
-SECRET_OPTION = re.compile(r"PASS|SECRET|TOKEN|CREDENTIAL|AUTH", re.I)
+SECRET_OPTION = re.compile(r"^--?[\w-]*(?:pass|secret|token|credential)[\w-]*(?:=|$)", re.I)
 
 # what the stack file already sets for a role, so the earlier file's value
 # isn't carried: the keys, and for some the value that the stack file uses
@@ -85,10 +85,12 @@ class Report:
     env: list[str] = field(default_factory=list)
     override: str = ""
     reuse: list[tuple[str, str]] = field(default_factory=list)   # (volume name, who mounts it)
-    # where LibreNMS keeps its database and files: what the guide copies cold
-    # before the move, and puts back if the move migrated LibreNMS
+    # where the engines keep their data: what the guide copies cold before
+    # the move, and puts back if the move migrated LibreNMS
     engine_volumes: list[str] = field(default_factory=list)
     engine_folders: list[str] = field(default_factory=list)
+    # which engine each of them holds the data of, for the report
+    engine_whose: dict[str, str] = field(default_factory=dict)
     changes: list[str] = field(default_factory=list)
     unmapped: list[str] = field(default_factory=list)
     blockers: list[str] = field(default_factory=list)
@@ -466,10 +468,12 @@ def check(config: dict, base: str | None = None) -> Report:
         cmd, entry = svc.get("command"), svc.get("entrypoint")
         if role == "db" and cmd and _command(svc) != STOCK_DB_COMMAND:
             if any(SECRET_OPTION.search(word) for word in _command(svc)):
-                r.blockers.append(
-                    f"`{name}`'s command has an option that names a secret (not printed). "
-                    f"The check doesn't print it: put the value in .env as a variable in "
-                    f"your old file, then check again.")
+                r.unmapped.append(
+                    f"`{name}`'s command has an option that names a secret, so the check "
+                    f"doesn't print the command, and the override leaves it out. Before "
+                    f"you move, copy `command:` from your old file under `monitor-db` in "
+                    f"compose.override.yaml yourself: without it, the database starts "
+                    f"without your options.")
             else:
                 keep(role, "command", _mask(r, name, cmd))
                 r.custom.append("MariaDB options")
@@ -678,6 +682,7 @@ def _engines(r: Report, config: dict, roles: dict, base: str | None,
             r.reuse.append((actual, name))
             if actual not in r.engine_volumes:
                 r.engine_volumes.append(actual)
+                r.engine_whose[actual] = "LibreNMS"
             if proj and actual != f"{proj}_{key}":
                 top_volumes[key] = {"name": actual, "external": True}
                 r.custom.append(f"volume {actual}")
@@ -687,6 +692,7 @@ def _engines(r: Report, config: dict, roles: dict, base: str | None,
                 f"{folder}:{target}")
             if folder not in r.engine_folders:
                 r.engine_folders.append(folder)
+                r.engine_whose[folder] = "LibreNMS"
             r.custom.append(f"folder for {NEW_NAME[role]}")
         else:
             r.blockers.append(f"`{name}` keeps {target} in a {m.get('type')} mount, which "
@@ -724,7 +730,10 @@ def _engines(r: Report, config: dict, roles: dict, base: str | None,
             f"history of every device config would live inside the container, and "
             f"`docker compose down` deletes them. Copy them out first.")
     elif m.get("type") == "bind":
-        env_lines.append(f"PATCHBAY_CONFIGS={_path(str(m['source']), base)}")
+        folder = _path(str(m['source']), base)
+        env_lines.append(f"PATCHBAY_CONFIGS={folder}")
+        r.engine_folders.append(folder)
+        r.engine_whose[folder] = "Oxidized"
     elif m.get("type") == "volume":
         actual = _volume_name(config, m)
         if actual and not (proj and actual == f"{proj}_configs"):
@@ -732,6 +741,8 @@ def _engines(r: Report, config: dict, roles: dict, base: str | None,
             r.custom.append("named config volume")
         if actual:
             r.reuse.append((actual, name))
+            r.engine_volumes.append(actual)
+            r.engine_whose[actual] = "Oxidized"
     for role in ("monitor", "oxidized"):
         name, svc = roles[role]
         for p in svc.get("ports") or []:
@@ -808,12 +819,12 @@ def render(r: Report) -> str:
                     "with the .env lines above:"]
         out += [f"  {name}    (now used by {who})" for name, who in r.reuse]
     if r.engine_volumes or r.engine_folders:
-        out += ["", "Copy these cold before the move, as the guide's layout 2 does, and put "
-                    "them back if the move migrated LibreNMS:"]
-        if r.engine_volumes:
-            out.append(f'  VOLS="{" ".join(r.engine_volumes)}"')
-        out += [f"  the folder {f}    (copy it with sudo tar, as ./oxidized)"
-                for f in r.engine_folders]
+        out += ["", "Copy these cold before the move (layout 2 of the guide pastes these two "
+                    "lines), and put LibreNMS's back if the move migrated it:"]
+        out.append(f'  VOLS="{" ".join(r.engine_volumes)}"')
+        out.append(f'  FOLDERS="{" ".join(r.engine_folders)}"')
+        out += [f"    {where}: {r.engine_whose[where]}'s data"
+                for where in r.engine_volumes + r.engine_folders]
     out += ["", "What changes:"] + [f"  - {c}" for c in r.changes]
     if r.unmapped:
         out += ["", "What the check can't map (decide each):"] + [f"  - {u}" for u in r.unmapped]

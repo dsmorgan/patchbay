@@ -132,8 +132,11 @@ def test_patchbay_alone_in_its_own_folder_needs_no_project_line():
 
 def test_the_engine_volumes_to_copy_are_printed(stack):
     r = run(stack)
-    assert r.engine_volumes == ["pb_lnms_data", "pb_dbdata"] and r.engine_folders == []
-    assert 'VOLS="pb_lnms_data pb_dbdata"' in stack_check.render(r)
+    assert r.engine_volumes == ["pb_lnms_data", "pb_dbdata"]
+    assert r.engine_folders == ["./oxidized"]
+    text = stack_check.render(r)
+    assert 'VOLS="pb_lnms_data pb_dbdata"' in text and 'FOLDERS="./oxidized"' in text
+    assert "./oxidized: Oxidized's data" in text and "pb_dbdata: LibreNMS's data" in text
 
 
 def test_engine_volumes_and_folders_of_any_name_are_printed(stack):
@@ -142,7 +145,16 @@ def test_engine_volumes_and_folders_of_any_name_are_printed(stack):
                                              "target": "/var/lib/mysql"}
     r = run(stack)
     text = stack_check.render(r)
-    assert 'VOLS="homelab-nms_lnms"' in text and "the folder ./mysql" in text
+    assert 'VOLS="homelab-nms_lnms"' in text and 'FOLDERS="./mysql ./oxidized"' in text
+
+
+def test_a_named_oxidized_volume_is_copied_too(stack):
+    stack["services"]["oxidized"]["volumes"][0] = {
+        "type": "volume", "source": "ox", "target": stack_check.ORACLE}
+    stack["volumes"]["ox"] = {"name": "homelab-nms_oxidized-cfg"}
+    text = stack_check.render(run(stack))
+    assert 'VOLS="pb_lnms_data pb_dbdata homelab-nms_oxidized-cfg"' in text
+    assert 'FOLDERS=""' in text
 
 
 def test_patchbay_alone_has_nothing_to_copy():
@@ -394,7 +406,15 @@ def test_a_password_in_a_command_is_not_printed(stack):
     stack["services"]["db"]["command"] = STOCK + ["--debug-password=hunter2hunter2"]
     r = run(stack)
     assert "hunter2" not in stack_check.render(r)
-    assert not r.ok                     # the override can't carry what it doesn't print
+    # the override leaves the command out, and says to copy it by hand
+    assert "command" not in r.override.split("monitor-db:")[-1].split("\n  ")[0]
+    assert any("copy `command:` from your old file under `monitor-db`" in u for u in r.unmapped)
+
+
+def test_an_option_that_only_mentions_auth_is_carried(stack):
+    stack["services"]["db"]["command"] = STOCK + ["--plugin-load-add=auth_ed25519"]
+    r = run(stack)
+    assert r.ok and "--plugin-load-add=auth_ed25519" in r.override
 
 
 def test_a_redis_password_in_a_command_is_not_printed(stack):
