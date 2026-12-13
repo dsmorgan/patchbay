@@ -378,7 +378,7 @@ map positions); the MCP tools and `/healthz` open the database read-only.
 The version lives only in `src/patchbay/__init__.py`. A release is one
 commit, `Release X.Y.Z`, that reaches `main` through a pull request like any
 other change: the `required checks` ruleset rejects a direct push to `main`
-until `pytest`, `build`, and `upgrade` pass, and nobody bypasses it. The
+until `pytest`, `build`, `upgrade`, and `stack-test` pass, and nobody bypasses it. The
 commit:
 
 1. Bumps `__version__`.
@@ -405,7 +405,7 @@ commit:
    its changelog entry. The image ships the data, and **Ops** lists the
    notes of every release an upgrade crossed.
 
-Open the pull request, wait for the three checks, and merge it with
+Open the pull request, wait for the four checks, and merge it with
 `gh pr merge --rebase`. A rebase merge rewrites the commit, so tag the
 commit on `main`, not the branch: `git pull --ff-only`, check that the head
 is `Release X.Y.Z`, then `git tag vX.Y.Z && git push origin vX.Y.Z`.
@@ -425,7 +425,8 @@ public once, in the package settings. Before tagging, look at the pinned
 engine versions in `images/*/Dockerfile` and merge or decline Dependabot's
 open engine updates: an engine's security update ships as a patch release,
 even when patchbay's own code didn't change. The `stack-test` workflow (`stack-test.yml`, #338) starts the whole stack file
-with the images that the commit builds, from the setup code to a good poll. It
+with the images that the commit builds, from the setup code to a good poll, and
+upgrades a running stack from the previous release's `compose.yaml` (`stack-upgrade`). It
 runs on the release pull request, because the commit changes the version, and
 on the tag. Its `stack-test` check reports on every pull request and push to main (it passes without running the stack when no relevant path changed), so it can be a required check. Check that it passed on the pull request before you tag, and for a
 release that has no pull request, run it with `gh workflow run stack-test.yml
