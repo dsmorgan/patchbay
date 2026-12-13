@@ -9,13 +9,16 @@ import pytest
 from fastapi.testclient import TestClient
 
 from patchbay import auth, db, managed, settings_store, stack_health
-from patchbay.config import load_settings
+from patchbay.config import environment, load_settings
 
 TOKEN = "9|Linktokensecretlinktokensecret99"
 UNIFI_PASSWORD = "unifi-pass-Zq81xw-secret"
 MCP = "mcp-token-Pl39vb-secret"
 LOGIN_PASSWORD = "device-login-Rv47kq secret"
 PASSWORD = "operator-pass-secret"
+COMMUNITY = "snmp-community-Qx72-secret"
+AUTH_PW = "snmp-auth-Wk40-secret"
+PRIV_PW = "snmp-priv-Hn18-secret"
 NOW = 1_800_000_000.0
 
 
@@ -185,24 +188,36 @@ def test_the_bundle_holds_no_secret(client, monkeypatch):
     engines(monkeypatch, leaky)
     c.get("/ops")                       # the first start imports the settings
     with db.connect(settings.db_path) as conn:
+        # saved SNMP credentials (#354): the secrets are sealed, never in the export
+        def snmp(doc):
+            return {**doc, "snmp_credentials": [
+                {"name": "switches", "version": "v2c"},
+                {"name": "core", "version": "v3", "user": "monitor", "level": "authPriv",
+                 "auth_protocol": "SHA", "privacy_protocol": "AES"}],
+                "devices": [{"name": "sw1.example.net", "address": "192.0.2.10",
+                             "snmp": "switches"}]}
+        settings_store.change_devices(conn, environment(), "test", snmp, {
+            "switches": {"community": COMMUNITY},
+            "core": {"auth_password": AUTH_PW, "privacy_password": PRIV_PW}})
         db.set_state(conn, "last_poll", json.dumps({"ts": NOW, "lines": [
             f"[fail] unifi: login refused with {UNIFI_PASSWORD}", "[ok]   opnsense: fine"]}))
         conn.commit()
         # a config backup login's password (#356) stays out of the settings too
         settings_store.change_logins(conn, dict(os.environ), "operator", lambda doc, saved: ({
-            **doc, "devices": [{"name": "sw1", "address": "192.0.2.10"}],
-            "logins": [{"name": "switches", "user": "backup"}],
-            "device_logins": [{"device": "sw1", "login": "switches", "model": "ios"}]},
+            **doc, "logins": [{"name": "switches", "user": "backup"}],
+            "device_logins": [{"device": "sw1.example.net", "login": "switches",
+                               "model": "ios"}]},
             {"switches": LOGIN_PASSWORD}))
         assert settings_store.read(conn).login_secrets
     r = c.get("/ops/support-bundle", headers={"Sec-Fetch-Site": "same-origin"})
     assert r.status_code == 200
     assert r.headers["content-disposition"].startswith("attachment")
     assert r.headers["cache-control"] == "no-store"
-    for secret in (TOKEN, TOKEN.split("|")[1], UNIFI_PASSWORD, MCP, PASSWORD, LOGIN_PASSWORD):
+    for secret in (TOKEN, TOKEN.split("|")[1], UNIFI_PASSWORD, MCP, PASSWORD, LOGIN_PASSWORD,
+                   COMMUNITY, AUTH_PW, PRIV_PW):
         assert secret not in r.text
     doc = r.json()
-    assert "switches" in doc["settings"]
+    assert 'name = "switches"' in doc["settings"] and "sw1.example.net" in doc["settings"]
     assert doc["format"] == 1 and doc["patchbay"] and doc["settings"]
     assert {e["role"] for e in doc["engines"]} == {"monitor", "config-backup"}
     assert any("unifi" in l for l in doc["poll_errors"])
