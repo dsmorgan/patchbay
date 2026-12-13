@@ -143,6 +143,18 @@ def norm_image(image: str) -> str:
     return image
 
 
+def unit_image(image: str) -> str:
+    """The unit's image, read as Podman 4.9 would: a name with no registry goes through
+    its short-name search, which is what a unit must not rely on, so it never equals
+    the stack file's name."""
+    if image.startswith("docker.io/library/"):
+        return image[len("docker.io/library/"):]
+    first = image.split("/")[0]
+    if "/" not in image or ("." not in first and ":" not in first and first != "localhost"):
+        return f"(no registry) {image}"
+    return image
+
+
 def compose_facts(name: str, svc: dict, oneshots: set[str]) -> dict[str, object]:
     f: dict[str, object] = {"image": norm_image(svc["image"])}
     for k, v in svc.items():
@@ -187,6 +199,9 @@ def compose_facts(name: str, svc: dict, oneshots: set[str]) -> dict[str, object]
     restart = svc.get("restart", "no")
     f["restart"] = {"unless-stopped": "always", "no": "no"}.get(restart, restart)
     f["oneshot"] = name in oneshots
+    if f["stop_timeout"] != MISSING:
+        f["stop_timeout_unit_margin"] = 30      # systemd's TimeoutStopSec= is the grace plus 30 s
+    f["part_of_root"] = name != gen.ROOT_SERVICE
     for dep, cfg in (svc.get("depends_on") or {}).items():
         f[f"waits_for[{dep}]"] = (cfg or {}).get("condition", "service_started")
     return f
@@ -223,11 +238,16 @@ _HANDLED_CONTAINER = {"ContainerName", "Image", "Exec", "Environment", "Environm
                       "HealthCmd", "HealthInterval", "HealthTimeout", "HealthRetries", "HealthStartPeriod"}
 
 
+_HANDLED_SERVICE = {"Restart", "RestartSec", "Type", "RemainAfterExit", "ExecStartPre",
+                    "TimeoutStartSec", "TimeoutStopSec"}
+_HANDLED_UNIT = {"Description", "After", "Requires", "Wants", "PartOf"}
+
+
 def unit_facts(name: str, ini: dict, depends: dict[str, str]) -> dict[str, object]:
     c = ini.get("Container", {})
     u = ini.get("Unit", {})
     s = ini.get("Service", {})
-    f: dict[str, object] = {"image": norm_image(c["Image"][0]) if c.get("Image") else MISSING}
+    f: dict[str, object] = {"image": unit_image(c["Image"][0]) if c.get("Image") else MISSING}
     for k in c:
         if k not in _HANDLED_CONTAINER:
             f[f"unhandled[{k}]"] = "|".join(c[k])
@@ -289,6 +309,16 @@ def unit_facts(name: str, ini: dict, depends: dict[str, str]) -> dict[str, objec
             f[f"healthcheck.{key}"] = v if v == MISSING else (int(v) if key == "retries" else seconds(v))
     f["restart"] = {"always": "always"}.get((s.get("Restart") or ["no"])[0], (s.get("Restart") or ["no"])[0])
     f["oneshot"] = s.get("Type") == ["oneshot"]
+    f["part_of_root"] = u.get("PartOf") == [f"{gen.ROOT_SERVICE}.service"]
+    for k in s:
+        if k not in _HANDLED_SERVICE:
+            f[f"unhandled[Service {k}]"] = "|".join(s[k])
+    for k in u:
+        if k not in _HANDLED_UNIT:
+            f[f"unhandled[Unit {k}]"] = "|".join(u[k])
+    if f["stop_timeout"] != MISSING:
+        f["stop_timeout_unit_margin"] = (int(s.get("TimeoutStopSec", ["0"])[0]) - f["stop_timeout"]
+                                         if s.get("TimeoutStopSec") else MISSING)
     after = {x[:-len(".service")] for x in u.get("After", [])}
     requires = {x[:-len(".service")] for x in u.get("Requires", [])}
     wants = {x[:-len(".service")] for x in u.get("Wants", [])}
@@ -377,6 +407,23 @@ def check(compose: dict, quadlet: Path, allowed=None) -> tuple[list[str], list[s
             differ(STACK, f"network[{n}].internal", cv, uv)
         if ini.get("NetworkName") != [gen.unit_stem(n)]:
             failures.append(f"{STACK}: network[{n}]: NetworkName isn't {gen.unit_stem(n)}")
+
+    # any other key of a volume or network, on either side, is a difference
+    for kind, top in (("volume", compose.get("volumes") or {}), ("network", compose.get("networks") or {})):
+        for n, cfg in top.items():
+            for k, v in (cfg or {}).items():
+                if k not in ("name", "internal") and v not in (None, {}, [], False):
+                    failures.append(f"{STACK}: {kind}[{n}]: compose sets {k}={_show(v)}, which the bundle doesn't carry")
+    for fname, ini in files.items():
+        if fname.endswith((".volume", ".network")):
+            sect = "Volume" if fname.endswith(".volume") else "Network"
+            known = {"VolumeName"} if sect == "Volume" else {"NetworkName", "Internal"}
+            for k in ini.get(sect, {}):
+                if k not in known:
+                    failures.append(f"{STACK}: {fname}: unhandled key {k}")
+            for g in ini:
+                if g != sect:
+                    failures.append(f"{STACK}: {fname}: unhandled section [{g}]")
 
     for i, a in enumerate(allowed):
         if i not in used:
