@@ -57,3 +57,10 @@ you choose, patchbay takes no scheduled backup. You can change the time, the num
 and this choice on Settings, under Backups."""
 choice = "scheduled_backups"
 options = [{id = "on", label = "Turn on"}, {id = "off", label = "Leave off"}]
+
+[[note]]
+id = "stack-file"
+release = "0.36.0"
+kind = "confirm"
+title = "A new install starts from one stack file"
+body = """Each release now ships two stack files: `compose.yaml`, with patchbay and its engines, and `compose.app.yaml`, with patchbay alone. A new install from them needs no env file and no `PATCHBAY_ALLOWED_HOSTS`: it starts in setup mode, and you set the first password with the setup code from `docker compose logs patchbay`. Your install keeps its compose file and works as before. The move to the stack file comes with its own guide and check (#343)."""

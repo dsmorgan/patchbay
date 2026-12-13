@@ -11,10 +11,42 @@ what's planned, see the [roadmap](#roadmap).
 
 ## Quick start
 
-Run the web UI and a background poller from the pre-built image — no clone
-needed. This path assumes you already run the tools patchbay reads (LibreNMS,
-Oxidized, platform APIs); to stand up the whole stack from nothing, data
-layer included, follow [docs/deployment.md](docs/deployment.md) instead.
+Four commands run patchbay and the engines it reads, LibreNMS and Oxidized,
+from pre-built images. You need no clone, no env file, no `chown`, and no
+`sudo`:
+
+```sh
+mkdir patchbay && cd patchbay
+curl -fsSLO https://github.com/dsmorgan/patchbay/releases/latest/download/compose.yaml
+docker compose up -d
+docker compose logs patchbay
+```
+
+The log ends with a setup code. Open `http://<this host>:8113/setup`, enter
+the code, and choose a password; sign-in is on from then.
+[docs/deployment.md](docs/deployment.md) covers the rest: the services and
+volumes in the stack file, the optional `.env` and `compose.override.yaml`,
+setting up the engines, upgrades, and backups. You need Docker Engine 24.0
+and Docker Compose 2.20.1, or later.
+
+If you already run LibreNMS and Oxidized, download `compose.app.yaml`
+instead, which runs patchbay alone, and save it as `compose.yaml`:
+
+```sh
+curl -fsSL -o compose.yaml https://github.com/dsmorgan/patchbay/releases/latest/download/compose.app.yaml
+```
+
+To upgrade, run `docker compose pull && docker compose up -d`. To remove
+everything, run `docker compose down -v`, which leaves only the directory.
+patchbay keeps `patchbay.db` and `patchbay.key`, the key to the credentials in
+it, in the `data` volume.
+[Back up both](docs/deployment.md#back-up-and-restore), in different places.
+
+### Run patchbay alone with the earlier compose file
+
+Installs from releases before 0.36.0 use `docker-compose.example.yml`, which
+stays until [#343](https://github.com/dsmorgan/patchbay/issues/343) moves
+them to the stack file. For reference, it was set up this way:
 
 ```sh
 curl -O https://raw.githubusercontent.com/dsmorgan/patchbay/main/docker-compose.example.yml
@@ -27,17 +59,14 @@ docker compose -f docker-compose.example.yml up -d
 The file is private to the container's user, so edit it with
 `sudoedit data/.env`. If you turn on
 [sign-in](docs/configuration.md#authentication), you can add the tools on the
-**Settings** page instead.
+**Settings** page instead. The UI is on http://localhost:8113, and
+patchbay keeps its files in `./data`. To build from source instead, comment
+the `image:` lines in the compose file and uncomment the `build:` blocks,
+then run with a checkout present.
 
-The UI is on http://localhost:8113 — the compose file maps host port 8113
-onto the app's own 8080, so it won't collide with whatever else already
-claimed 8080; edit the `ports:` line to taste. patchbay creates `patchbay.db` and
-`patchbay.key`, the key to the credentials in it, in `./data` on first run.
-[Back up both](docs/deployment.md#back-up-and-restore), in different places. To build from source instead, comment the `image:`
-lines in the compose file and uncomment the `build:` blocks, then run with a
-checkout present.
+### Run from a checkout
 
-Or run from a checkout, which gives you the CLI and an editable install:
+A checkout gives you the CLI and an editable install:
 
 ```sh
 uv sync --locked --extra web
