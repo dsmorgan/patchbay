@@ -1051,7 +1051,10 @@ signed-in session, like every change to devices.
   remove them yourself when you no longer need them, since they can hold
   passwords. patchbay's config replaces yours, so settings in yours beyond the
   device list don't carry over, and the review says so when your config keeps
-  the config history in another folder.
+  the config history in another folder. patchbay's config also turns off
+  Oxidized's web listener, as
+  [Config history from the engine's files](#config-history-from-the-engines-files)
+  says: anything else that used Oxidized's web pages or API loses them.
 
 ### Limits for a slow or very large answer
 

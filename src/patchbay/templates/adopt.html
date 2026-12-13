@@ -91,7 +91,9 @@ select <b>Adopt</b>.</p>
 {{ "are" if plan.files | length > 1 else "is" }} kept beside the engine's, as copies named
 <span class="mono">&lt;name&gt;.hand-written-&lt;time&gt;</span>. patchbay never deletes {{ "them" if plan.files | length > 1 else "it" }}.
 patchbay's config replaces yours: anything in yours beyond the device list, such as an enable password,
-per-model settings, or another interval, doesn't carry over.</p>
+per-model settings, or another interval, doesn't carry over. patchbay's config also turns off
+Oxidized's web listener, which has no authentication: patchbay reads the history from the engine's folder
+instead, and anything else that used Oxidized's web pages or API loses them.</p>
 {% if plan.repo and plan.repo != engine_repo %}
 <p role="alert" class="warn">Your config keeps the config history in <span class="mono">{{ plan.repo }}</span>, and
 patchbay's keeps it in <span class="mono">{{ engine_repo }}</span>. After the adoption, <b>Configs</b> starts a new
