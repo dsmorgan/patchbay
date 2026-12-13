@@ -40,26 +40,40 @@ fail() { echo "::error::stack_upgrade_ci: $*"; exit 1; }
 current=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' "$here/src/patchbay/__init__.py")
 [[ "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "can't read this checkout's version"
 scratch=$(mktemp -d)
+# removes the scratch directory if the lookup fails; the full cleanup replaces it below
+trap 'rm -rf "$scratch"' EXIT
 if [ -n "${PREVIOUS_COMPOSE:-}" ]; then
     previous=${PREVIOUS_VERSION:?set PREVIOUS_VERSION with PREVIOUS_COMPOSE}
     cp "$PREVIOUS_COMPOSE" "$scratch/previous.yaml"
 else
+    # The previous release is the newest one with a compose.yaml asset whose
+    # version is lower than this checkout's: the release pull request and the
+    # tag push of X.Y.Z both upgrade from the release before X.Y.Z. Only when
+    # there is none, a release equal to this version stands in (between
+    # releases, main still carries the last release's number), and the script
+    # stamps the new image one minor higher below.
     previous=""
     tags=$(gh release list --exclude-drafts --exclude-pre-releases --limit 20 --json tagName -q '.[].tagName' | sort -Vr) \
         || fail "can't list the releases"
-    for tag in $tags; do
-        # not a newer release than this checkout
-        [ "$(printf '%s\n%s\n' "${tag#v}" "$current" | sort -V | head -n 1)" = "${tag#v}" ] || continue
-        assets=$(gh release view "$tag" --json assets -q '.assets[].name') || fail "can't read release $tag"
-        if grep -qx compose.yaml <<< "$assets"; then
-            gh release download "$tag" --pattern compose.yaml --dir "$scratch/download"
-            mv "$scratch/download/compose.yaml" "$scratch/previous.yaml"
-            previous=${tag#v}
-            break
-        fi
+    for want in lower equal; do
+        for tag in $tags; do
+            v=${tag#v}
+            if [ "$v" = "$current" ]; then
+                [ "$want" = equal ] || continue
+            else
+                [ "$want" = lower ] || continue
+                [ "$(printf '%s\n%s\n' "$v" "$current" | sort -V | head -n 1)" = "$v" ] || continue
+            fi
+            assets=$(gh release view "$tag" --json assets -q '.assets[].name') || fail "can't read release $tag"
+            if grep -qx compose.yaml <<< "$assets"; then
+                gh release download "$tag" --pattern compose.yaml --dir "$scratch/download"
+                mv "$scratch/download/compose.yaml" "$scratch/previous.yaml"
+                previous=$v
+                break 2
+            fi
+        done
     done
     if [ -z "$previous" ]; then
-        rm -rf "$scratch"
         echo "::notice::No release up to $current has a compose.yaml yet, so the upgrade test is skipped."
         exit 0
     fi
