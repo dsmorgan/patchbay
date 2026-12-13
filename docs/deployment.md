@@ -1,16 +1,231 @@
-# Deploying the full stack
+# Deploying patchbay
 
 patchbay is an aggregator: it renders what LibreNMS, Oxidized, and your
-platform APIs already collect. If you run none of those yet, this guide
-stands up the whole thing — data layer and patchbay — with
-[docker-compose.stack.yml](../docker-compose.stack.yml). If you already run
-LibreNMS or Oxidized, skip this and use the
-[quick start](../README.md#quick-start), which runs patchbay alone against
-your existing instances.
+platform APIs already collect. The stack file runs patchbay and those
+engines together, so you can start from nothing. It's a release asset that
+you download once and never edit.
+
+## Quick start
+
+```sh
+mkdir patchbay && cd patchbay
+curl -fsSLO https://github.com/dsmorgan/patchbay/releases/latest/download/compose.yaml
+docker compose up -d
+docker compose logs patchbay
+```
+
+You need no env file, no `chown`, and no `sudo`. The log ends with the
+release, the stack revision, and a setup code:
+
+```text
+patchbay  | patchbay 0.36.0, stack revision 1
+patchbay  | This install has no password yet.
+patchbay  | Open http://<this host>:8080/setup and enter the setup code 4F7K-92QM
+```
+
+The log names the container's port, 8080. Open
+`http://<this host>:8113/setup`, the port that the stack file publishes, enter
+the code, and choose a password. Sign-in is on from then. See
+[Set the first password](#set-the-first-password) for the details, and
+[Finish the setup](#finish-the-setup) for what comes next.
+
+**Requirements:** Docker Engine 24.0 or later, with Docker Compose 2.20.1 or
+later (the `docker compose` plugin, not the old `docker-compose`). Check with
+`docker version` and `docker compose version`. On a Synology NAS, Container
+Manager installs both.
+
+**Upgrade:** `docker compose pull && docker compose up -d`, run where
+`compose.yaml` is. See [Upgrade](#upgrade).
+
+**Remove:** `docker compose down -v` removes the containers, the networks, and
+every named volume, and leaves the directory. It deletes the database, so
+[back it up](#back-up-and-restore) first if you want to keep anything.
+
+If you already run LibreNMS and Oxidized, use `compose.app.yaml` instead. It
+has only the two patchbay services, and you save it as `compose.yaml`, so
+every other command stays the same:
+
+```sh
+mkdir patchbay && cd patchbay
+curl -fsSL -o compose.yaml https://github.com/dsmorgan/patchbay/releases/latest/download/compose.app.yaml
+docker compose up -d
+docker compose logs patchbay
+```
+
+An install from an earlier release keeps its compose file, and the
+[legacy steps](#the-earlier-compose-files) below still describe it. The move
+to the stack file comes with its own guide and check in
+[#343](https://github.com/dsmorgan/patchbay/issues/343).
+
+## The stack file
+
+`compose.yaml` runs eight services. Each has a role name, so a later release
+can put other software behind the same name:
+
+| Service | What it runs |
+|---|---|
+| `patchbay` | The web UI. The only service that publishes a port |
+| `poller` | patchbay's poller, from the same image |
+| `init` | Runs once at each start, and exits: writes the monitoring database's password |
+| `monitor` | The monitoring engine, LibreNMS today. Also answers as `librenms` |
+| `monitor-poller` | The monitoring engine's poller, the LibreNMS dispatcher |
+| `monitor-db` | The monitoring engine's database, MariaDB |
+| `monitor-cache` | The monitoring engine's cache, Redis |
+| `config-backup` | The config backup engine, Oxidized today. Also answers as `oxidized` |
+
+`monitor-db` and `monitor-cache` sit on an internal network, with no route
+in or out. The engines' web UIs aren't published: patchbay reaches them at
+`http://librenms:8000` and `http://oxidized:8888` on the Compose network.
+The engine images, `ghcr.io/dsmorgan/patchbay-monitor` and
+`ghcr.io/dsmorgan/patchbay-config-backup`, share patchbay's tags, so one
+`docker compose pull` moves the whole stack to versions that were tested
+together. See [Engine images](#engine-images).
+
+The file keeps everything in named volumes, which Compose creates with the
+right owners:
+
+| Volume | What it holds | Mounted in |
+|---|---|---|
+| `data` | `patchbay.db`, `patchbay.key`, backups, and snapshots (`/data`) | `patchbay`, `poller` |
+| `share` | Copies that leave the host (`/share`) | `patchbay`, `poller` |
+| `configs` | The config backup engine's config, device list, and repository | `config-backup`; `patchbay` and `poller` |
+| `requests` | What patchbay asks of the engines | `patchbay` and `poller` write; `monitor` reads |
+| `link` | The engines' addresses and tokens for patchbay | `monitor` and `monitor-poller` write; `patchbay` and `poller` read |
+| `engine-secrets` | The monitoring database's password | `init` and `monitor` write; `monitor-poller` and `monitor-db` read |
+| `dbdata` | The monitoring database | `monitor-db` |
+| `lnms_data` | The monitoring engine's files and graphs | `monitor`, `monitor-poller` |
+
+Every patchbay service runs as uid 10001 with `no-new-privileges` and no
+Linux capabilities, and passes the file's revision to patchbay as
+`PATCHBAY_STACK`.
+
+### Local values: the .env file
+
+Compose reads an optional `.env` beside `compose.yaml`. It has at most these
+keys, and each has a default:
+
+| Key | Default | What it sets |
+|---|---|---|
+| `PATCHBAY_VERSION` | `latest` (from 1.0, the major tag, such as `1`) | patchbay's image tag. Set it to hold a release |
+| `PATCHBAY_ENGINES` | The same as `PATCHBAY_VERSION`'s default | The engine images' tag |
+| `PATCHBAY_PORT` | `8113` | The host port of the web UI |
+| `PATCHBAY_BIND` | `0.0.0.0` | The host address the port listens on, such as `127.0.0.1` behind a reverse proxy, or `::` for IPv6 |
+| `PATCHBAY_DATA` | The volume `data` | Where `/data` lives |
+| `PATCHBAY_CONFIGS` | The volume `configs` | Where the config backup engine's files live |
+| `PATCHBAY_SHARE` | The volume `share` | Where `/share` lives |
+| `TZ` | `UTC` | The time zone of every container. The daily snapshot and the scheduled backup follow it |
+
+A path in `PATCHBAY_DATA`, `PATCHBAY_CONFIGS`, or `PATCHBAY_SHARE` makes that
+volume a folder on the host. Start it with `./` or `/`, as in
+`PATCHBAY_DATA=./data`: a bare name is a volume. A folder keeps the host's
+owner, so it must be writable by uid 10001, as
+[Container user and upgrading](#container-user-and-upgrading) describes. An
+existing install uses these keys to keep its data where it is.
+
+`PATCHBAY_VERSION` and `PATCHBAY_ENGINES` are separate on purpose: going
+back one minor sets `PATCHBAY_VERSION` alone, and the engines stay on the
+newer release, which the earlier one supports.
+
+### Local changes: compose.override.yaml
+
+Compose merges `compose.override.yaml` into `compose.yaml` when both are in
+the directory, so a change there survives a refresh of the stack file. For
+example, to cap the poller's memory:
+
+```yaml
+services:
+  poller:
+    mem_limit: 512m
+```
+
+### Refresh the stack file
+
+The file carries a stack revision, which changes only when its layout
+changes. A release supports every revision of its major, so an older file
+keeps working after an upgrade. **Ops** shows the revision, and when the file
+is older than the one that the running release ships, it shows these two
+commands:
+
+```sh
+curl -fsSLO https://github.com/dsmorgan/patchbay/releases/latest/download/compose.yaml
+docker compose up -d
+```
+
+For `compose.app.yaml`, download it as `compose.yaml` again:
+`curl -fsSL -o compose.yaml https://github.com/dsmorgan/patchbay/releases/latest/download/compose.app.yaml`.
+
+## Finish the setup
+
+Until patchbay sets up its engines itself (phases 3 and 4 of the
+[lifecycle plan](plan/install-lifecycle.md)), you do four things by hand
+after the quick start.
+
+1. **Reach the LibreNMS UI.** The stack file publishes no engine port. To open
+   LibreNMS while you set it up, add a `compose.override.yaml`, then run
+   `docker compose up -d`:
+
+   ```yaml
+   services:
+     monitor:
+       ports:
+         - "8000:8000"
+   ```
+
+   Remove the file and run `docker compose up -d` again when you're done:
+   patchbay doesn't need the port.
+
+2. **Set up LibreNMS and onboard devices** as in
+   [step 4](#4-set-up-librenms-and-onboard-devices), on
+   `http://<this host>:8000`: the admin account, your devices, and an API
+   token.
+
+3. **Configure Oxidized.** Write the `config` and `router.db` of
+   [step 2](#2-configure-oxidized) on the host, then copy them into the
+   `configs` volume. The engine waits until the device list has a device, and
+   then starts by itself:
+
+   ```sh
+   docker compose cp config config-backup:/home/oxidized/.config/oxidized/config
+   docker compose cp router.db config-backup:/home/oxidized/.config/oxidized/router.db
+   ```
+
+4. **Point patchbay at the engines.** On **Settings**, under
+   **Data sources**, add LibreNMS at `http://librenms:8000` with the token,
+   and Oxidized at `http://oxidized:8888`, then use **Test connection**. Add
+   the platform APIs that you run the same way.
+
+Then check the poller's log with `docker compose logs -f poller`: every
+source should report `[ok]`, as [step 6](#6-verify) describes.
+
+## The earlier compose files
+
+Releases before 0.36.0 shipped two compose files that you copied and
+edited. Both stay in the repository, unchanged, for the installs that use
+them, until [#343](https://github.com/dsmorgan/patchbay/issues/343) moves
+those installs to the stack file:
+
+- [docker-compose.stack.yml](../docker-compose.stack.yml) runs the whole
+  stack. Steps 1 to 6 below set it up.
+- [docker-compose.example.yml](../docker-compose.example.yml) runs
+  patchbay alone, as the [README](../README.md#run-patchbay-alone-with-the-earlier-compose-file) describes.
+
+Their services have the earlier names. The rest of this guide gives
+commands for the stack file; with an earlier file, add its `-f` flag and use
+its names:
+
+| Stack file | `docker-compose.stack.yml` |
+|---|---|
+| `patchbay` | `patchbay` |
+| `poller` | `patchbay-poller` |
+| `monitor` | `librenms` |
+| `monitor-poller` | `dispatcher` |
+| `monitor-db` | `db` |
+| `monitor-cache` | `redis` |
+| `config-backup` | `oxidized` |
 
 The stack is seven services: MariaDB and Redis (LibreNMS's storage), LibreNMS
 and its dispatcher (SNMP polling, LLDP discovery, graphs), Oxidized (config
-backup to git), and the patchbay web UI and poller. This guide covers wiring
+backup to git), and the patchbay web UI and poller. These steps cover wiring
 them together; for operating LibreNMS and Oxidized themselves, see the
 [LibreNMS docs](https://docs.librenms.org/) and
 [Oxidized docs](https://github.com/ytti/oxidized).
@@ -194,7 +409,8 @@ This install has no password yet.
 Open http://<this host>:8080/setup and enter the setup code 4F7K-92QM
 ```
 
-Open the address on the port that your compose file publishes, enter the code
+Open the address on the port that your compose file publishes (8113 unless
+`PATCHBAY_PORT` in `.env` says otherwise), enter the code
 and a password of at least 8 characters, and sign-in is on from then. The log
 shows a new code at every start until someone uses one. To set the password
 from the command line instead, or to reset a forgotten one, run
@@ -508,10 +724,10 @@ upgrade and start the web service alone, set the mode on **Settings**, and
 then start the poller:
 
 ```sh
-docker compose stop patchbay-poller
+docker compose stop poller
 docker compose pull && docker compose up -d patchbay   # the web service alone: no poll
 # choose the mode on Settings > Polling
-docker compose up -d patchbay-poller
+docker compose up -d poller
 ```
 
 ### How patchbay picks the address
@@ -657,9 +873,9 @@ name that only one device has. It reads LibreNMS live. Run it in the poller
 container:
 
 ```sh
-docker compose exec patchbay-poller patchbay pin-ips                   # the plan; changes nothing
-docker compose exec patchbay-poller patchbay pin-ips --device sw1      # one device
-docker compose exec patchbay-poller patchbay pin-ips --apply           # write the plan
+docker compose exec poller patchbay pin-ips                   # the plan; changes nothing
+docker compose exec poller patchbay pin-ips --device sw1      # one device
+docker compose exec poller patchbay pin-ips --apply           # write the plan
 ```
 
 If you set up 0.33.0's `pin-ips`, remove what it needed before you upgrade:
@@ -876,12 +1092,12 @@ plain text. Delete them when you no longer need them, or replace the URLs.
 ### Restore
 
 `patchbay restore` replaces the database with a backup. To go back after an
-upgrade, pin the earlier image tag, then run these three commands. The
-poller service is still named `patchbay-poller`; phase 2 of the
-[lifecycle plan](plan/install-lifecycle.md) renames it to `poller`.
+upgrade, pin the earlier image tag (`PATCHBAY_VERSION` in `.env`), then run
+these three commands. With an [earlier compose file](#the-earlier-compose-files),
+the poller is `patchbay-poller`.
 
 ```sh
-docker compose stop patchbay patchbay-poller
+docker compose stop patchbay poller
 docker compose run --rm patchbay patchbay restore --pre-upgrade
 docker compose up -d
 ```
@@ -902,7 +1118,8 @@ file is a patchbay database: it opens it read-only, runs SQLite's integrity
 check, and looks for the tables. It refuses, and changes nothing, while the
 web service, the poller, or a `patchbay poll` has the database open,
 including a container that shares the `data` folder, and it says to run
-`docker compose stop patchbay patchbay-poller`. A service of a release from
+`docker compose stop patchbay poller` (`patchbay-poller` with an earlier
+compose file). A service of a release from
 before this command doesn't mark the database as open, so stop it yourself
 first. If one still has the database open, the restore still completes
 safely, but the command exits with status 1 and says to stop that process.
@@ -922,7 +1139,7 @@ you leave. A release from before this command doesn't have it. Restore with
 the newer image first, and then pin the earlier tag:
 
 ```sh
-docker compose stop patchbay patchbay-poller
+docker compose stop patchbay poller
 docker compose run --rm patchbay patchbay restore --pre-upgrade   # the newer image
 # set the earlier image tag, then:
 docker compose up -d
@@ -963,12 +1180,16 @@ rebuild.
    that adds them, **Ops** also lists the notes of each release an upgrade
    crossed, in a **To review** panel, until you dismiss them. A database
    from before the release record counts as coming from 0.34.0.
-1. Pull the new image and recreate the containers:
+1. Pull the new images and recreate the containers, where `compose.yaml` is
+   (with an [earlier compose file](#the-earlier-compose-files), add its `-f`
+   flag to both):
 
    ```sh
-   docker compose -f docker-compose.stack.yml pull
-   docker compose -f docker-compose.stack.yml up -d
+   docker compose pull && docker compose up -d
    ```
+
+   If **Ops** then says that the stack file is behind, refresh it as in
+   [Refresh the stack file](#refresh-the-stack-file).
 
 1. Open `/ops`: the header shows the running version, and every source
    should report `[ok]` after the first poll. After the first full poll on
@@ -1090,7 +1311,7 @@ and exit with status 1, for example:
 
 Install the release the message names (set the image tag back to it), or
 [restore](#restore) the database with `patchbay restore --pre-upgrade`, and the env file that you kept. If Compose restarts the service, the line repeats; `docker compose logs
-patchbay patchbay-poller` shows the line.
+patchbay poller` shows the line.
 
 ### Image tags
 
@@ -1099,8 +1320,9 @@ major tag, such as `1`. A prerelease publishes only `X.Y.Z`.
 
 The tag `latest` is the most recent non-prerelease build, and it can cross a
 major: pulling it can take you from 1.x to 2.0, which supports upgrades from
-the last 1.x minor only. Before 1.0.0, the compose files use `latest`, and the
-1.0.0 release switches them to `1`, so a pull stays within the major. If you
+the last 1.x minor only. Before 1.0.0, the stack file and the earlier compose
+files use `latest`, and the 1.0.0 release switches them to `1`, so a pull
+stays within the major. If you
 run `latest` or copied an older compose file, change the tag to `1` when
 1.0.0 is out.
 
@@ -1130,10 +1352,16 @@ the `config` beside it is missing (a new install), or has a `default: csv`
 line under `source:`, as in step 2 of the setup. If your `config` selects
 another source, such as `http` or `sql`, the image starts Oxidized at once.
 
-The stack file doesn't use these images yet; it moves to them in a later
-release (#337).
+The stack file runs both: `monitor` and `monitor-poller` from
+`patchbay-monitor`, and `config-backup` from `patchbay-config-backup`.
+`PATCHBAY_ENGINES` in `.env` sets their tag. The earlier
+`docker-compose.stack.yml` still names the upstream images.
 
 ## Where the state lives
+
+With the stack file, every row below is a named volume unless `.env` names a
+folder: `data` for `./data/`, `configs` for `./oxidized/`. The table gives the
+earlier stack's paths.
 
 | Data | Where | Survives `compose down`? |
 |---|---|---|
@@ -1150,11 +1378,16 @@ stop between polls takes about a second. A stop during a poll lets that poll
 finish, which keeps its data and notifications together, for up to the
 poller's `stop_grace_period` (1 minute in the compose files). To abort the
 poll instead, send a second `SIGTERM` while it runs:
-`docker compose kill -s SIGTERM patchbay-poller`. Outside a container,
+`docker compose kill -s SIGTERM poller`. Outside a container,
 press the interrupt key again.
 
-`docker compose -f docker-compose.stack.yml down` stops everything and keeps
-all data — `up -d` resumes with history intact. Adding `-v` destroys the
+`docker compose down` stops everything and keeps all data — `up -d`
+resumes with history intact. With the stack file, `docker compose down -v`
+removes every named volume too, and leaves only the directory: patchbay's
+database and key file, the config history, and the LibreNMS database. Back
+them up first. A folder that `.env` names stays.
+
+With the earlier `docker-compose.stack.yml`, adding `-v` destroys the
 LibreNMS database and graph history, **including the API token** (regenerate
 it on the next install, and give patchbay the new one). `./data/` and `./oxidized/`
 are plain directories that no compose command touches; delete them yourself,

@@ -33,8 +33,8 @@ locally administered MACs (`02:...`), as `demo.py` does.
 - Polling: `patchbay poll` runs one cycle (`--source NAME`, repeatable, limits
   it to those collectors);
   `patchbay poller` repeats it every poll interval (a setting, default 300 s)
-  and stops cleanly on SIGTERM. The deployment's `patchbay-poller` container
-  runs `patchbay poller`; nothing on a dev machine polls unless you run it.
+  and stops cleanly on SIGTERM. The stack file's `poller` service
+  (`patchbay-poller` in the earlier compose files) runs `patchbay poller`; nothing on a dev machine polls unless you run it.
 - Demo data, no site needed: `patchbay demo` writes `./demo.db` (`--db PATH`
   for elsewhere). It ignores `PATCHBAY_DB`, so set that for the commands
   that read it: `PATCHBAY_DB=demo.db patchbay web` (likewise `snapshot` and
@@ -386,7 +386,13 @@ commit:
    `PATCHBAY_ENV=/dev/null patchbay demo --db /tmp/demo.db &&
    PATCHBAY_ENV=/dev/null PATCHBAY_DB=/tmp/demo.db patchbay snapshot --out docs/demo-snapshot.html`
 4. Updates the test count above.
-5. Checks the upgrade notes: each change that asks the operator to do
+5. Regenerates the stack files, `compose.yaml` and `compose.app.yaml`:
+   `PYTHONPATH=src python scripts/stack_file.py`. They change only when
+   `stack/compose.template.yaml`, `stack.REVISION`, or the default tag
+   changes; the tag follows the version (`latest` before 1.0, then the
+   major), so the 1.0.0 commit switches them to `1`. The `stack` check fails
+   on stale files.
+6. Checks the upgrade notes: each change that asks the operator to do
    something (a setting to choose, work in another system, a thing to
    confirm) has a `[[note]]` in `src/patchbay/upgrade_notes.toml` with
    `release = "X.Y.Z"`, and says the same thing as the **Upgrade notes** in
@@ -412,16 +418,22 @@ platforms. The first publish of each package is private on GitHub: make it
 public once, in the package settings. Before tagging, look at the pinned
 engine versions in `images/*/Dockerfile` and merge or decline Dependabot's
 open engine updates: an engine's security update ships as a patch release,
-even when patchbay's own code didn't change. Create the GitHub release `X.Y.Z` with the changelog section as its body. The image
+even when patchbay's own code didn't change. Create the GitHub release `X.Y.Z` with the changelog section as its body. Publishing it runs
+`release.yml`, which checks the stack files of the tag's commit and attaches
+`compose.yaml` and `compose.app.yaml` to the release; check that both assets
+are there, since the quick start downloads them from
+`releases/latest/download/`. To attach them again, run the workflow by hand
+with the tag. The image
 runs as uid 10001; docs/deployment.md covers the compose services,
 permissions, upgrades, and backups.
 
-For the 1.0.0 release only, switch the shipped files to the major tag in a
-follow-up commit, after the build: tag 1.0.0 with the compose files
+For the 1.0.0 release only, switch the earlier compose files to the major
+tag in a follow-up commit, after the build: tag 1.0.0 with those files
 unchanged, verify `imagetools inspect ghcr.io/dsmorgan/patchbay:1`, then
 change `docker-compose.example.yml`, `docker-compose.stack.yml`, and every doc
 that names the image from `latest` (or a pinned tag) to `1`. A `1` that
 doesn't resolve yet would break anyone who copies the files from `main`.
 Check with `grep -rn 'patchbay:latest' docker-compose*.yml README.md docs`,
-which must find nothing. The engine images in the stack file keep their own
-tags until #337 moves the stack file to the images above.
+which must find nothing. The stack files switch in the release commit itself
+(step 5): users get them as release assets, which `release.yml` attaches only
+when you publish the release, after the build.

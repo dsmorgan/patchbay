@@ -1,3 +1,7 @@
+# Earlier releases' compose file for patchbay alone. A new install uses
+# compose.app.yaml, which each release attaches (docs/deployment.md#quick-start).
+# This file stays, unchanged, for the installs that use it until #343 moves them.
+#
 # Example patchbay deployment: web UI + background poller from one image.
 #
 #   mkdir -p data && cp .env.example data/.env   # then fill in what you run

@@ -385,8 +385,8 @@ you to try again in a minute.
 #### First-run setup and the stored password
 
 A new install from the stack file starts in *setup mode*: the stack file sets
-`PATCHBAY_STACK` to its revision (`docker-compose.stack.yml` doesn't set it
-yet, so it keeps today's behavior), and a start that finds no database and that
+`PATCHBAY_STACK` to its revision (the earlier `docker-compose.stack.yml`
+doesn't set it, so it keeps its behavior), and a start that finds no database and that
 variable has no password yet. Until someone sets one, patchbay serves the
 setup page (`/setup`) and `/healthz`, and nothing else: every other page
 redirects to `/setup`, and `/mcp` answers `404`. `/healthz` answers `200`
