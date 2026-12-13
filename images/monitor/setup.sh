@@ -281,7 +281,10 @@ new_token() {
     # the ones it still depends on (#406)
     # shellcheck disable=SC2046
     set -- "$1" $(jread state "$link_dir/monitor-token-state.json" monitor-token) - - -
-    if [ "$3" = waiting ]; then
+    # only a live request backs a waiting state: with no request, or another
+    # nonce, nothing waits for an acknowledgment, and setup revokes as before
+    want=$(jread request "$requests_dir/monitor-token.json" monitor-token)
+    if [ "$3" = waiting ] && [ -n "$want" ] && [ "$want" = "$2" ]; then
         log "a token rotation waits for patchbay's acknowledgment: the earlier tokens stay until then"
         return 0
     fi

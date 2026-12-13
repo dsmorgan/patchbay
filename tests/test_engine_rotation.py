@@ -606,23 +606,41 @@ def test_the_watch_compares_with_the_file_as_upstream_read_it(engine):
     assert engine.halted.read_text() == "halt\n" and "restarting this container" in out
 
 
-def test_a_refused_token_while_a_rotation_waits_keeps_the_others(engine):
-    """Setup's 401 path (#406): the rotation revokes the earlier tokens, once
-    patchbay has acknowledged the token in the link file."""
+def _refused_during_a_rotation(engine, request):
+    """A rotation waits; the link file's token is refused; setup runs.
+    `request` changes the request file first: None removes it."""
     old = engine.fields()["token_id"]
     ask(engine, "monitor-token")
     engine.run("rotate-token")
     new = engine.fields()["token_id"]
+    if request is None:
+        (engine.requests / "monitor-token.json").unlink()
+    elif request != NONCE:
+        ask(engine, "monitor-token", nonce=request)
     s = engine.load()
-    s["tokens"] = [t for t in s["tokens"] if t["id"] != new]    # the link file's token is refused
+    s["tokens"] = [t for t in s["tokens"] if t["id"] != new]
     engine.save(s)
     rc, out = engine.run()
     assert rc == 0, out
-    newer = engine.fields()["token_id"]
+    no_secret(engine, out)
+    return old, engine.fields()["token_id"], out
+
+
+@pytest.mark.parametrize("request_nonce", [None, OTHER])
+def test_a_refused_token_with_no_live_request_revokes_the_others(engine, request_nonce):
+    """A waiting state without a matching request waits for nothing (#406)."""
+    old, newer, out = _refused_during_a_rotation(engine, request_nonce)
+    assert token_ids(engine) == [newer]
+    assert "earlier tokens stay" not in out
+
+
+def test_a_refused_token_while_a_rotation_waits_keeps_the_others(engine):
+    """Setup's 401 path (#406): the rotation revokes the earlier tokens, once
+    patchbay has acknowledged the token in the link file."""
+    old, newer, out = _refused_during_a_rotation(engine, NONCE)
     assert token_ids(engine) == sorted([old, newer])
     assert "earlier tokens stay" in out
     assert state(engine, "monitor-token")["state"] == "waiting"
-    no_secret(engine, out)
     ack(engine, newer)
     engine.run("rotate-token")
     assert token_ids(engine) == [newer]
