@@ -430,7 +430,9 @@ def test_a_packed_repository_reads_the_same_with_its_deltas(engine):
             r.current_text("sw1")
 
 
-def _pack_entry(kind: int, size: int, payload: bytes) -> bytes:
+def _pack_entry(kind: int, size: int, payload: bytes, extra: bytes = b"") -> bytes:
+    """One pack entry: the type and size header, then `extra` (a delta's
+    base), then the payload, compressed."""
     import zlib
     b = (kind << 4) | (size & 0x0F)
     size >>= 4
@@ -439,7 +441,7 @@ def _pack_entry(kind: int, size: int, payload: bytes) -> bytes:
         head.append(b | 0x80)
         b, size = size & 0x7F, size >> 7
     head.append(b)
-    return bytes(head) + zlib.compress(payload)
+    return bytes(head) + extra + zlib.compress(payload)
 
 
 @pytest.mark.parametrize("size, payload, says", [
@@ -452,10 +454,53 @@ def test_a_packed_object_that_lies_about_its_size_is_refused(tmp_path, size, pay
     pack.write_bytes(b"PACK\0\0\0\2\0\0\0\1" + _pack_entry(3, size, payload))
     if says is None:
         with pytest.raises(config_repo._TooLarge):
-            config_repo._packed(None, str(pack), 12, 1000, 0)
+            config_repo._packed(None, str(pack), 12, 1000, 0, config_repo._Budget(1000))
     else:
         with pytest.raises(config_repo._Damaged, match=says):
-            config_repo._packed(None, str(pack), 12, 1_000_000, 0)
+            config_repo._packed(None, str(pack), 12, 1_000_000, 0, config_repo._Budget(1_000_000))
+
+
+def _chain(tmp_path, links: int, size: int) -> tuple[Path, int]:
+    """A pack whose last object is a chain of `links` deltas (OFS_DELTA),
+    each the full size, over one base: each fits the limit alone."""
+    base = b"a" * size
+    body = bytearray(b"PACK\0\0\0\2" + (links + 1).to_bytes(4, "big"))
+    at = len(body)
+    body += _pack_entry(3, size, base)
+    for _ in range(links):
+        # insert the whole text again: as long as what it makes
+        ops = b"".join(bytes([min(127, size - k)]) + base[k:k + 127] for k in range(0, size, 127))
+        delta = _delta(size, size, ops)
+        here = len(body)
+        back, enc = here - at, bytearray()
+        enc.append(back & 0x7F)
+        back >>= 7
+        while back:
+            back -= 1
+            enc.insert(0, 0x80 | (back & 0x7F))
+            back >>= 7
+        body += _pack_entry(6, len(delta), delta, bytes(enc))
+        at = here
+    pack = tmp_path / "chain.pack"
+    pack.write_bytes(bytes(body))
+    return pack, at
+
+
+def test_a_chain_of_deltas_inflates_no_more_than_its_budget(tmp_path):
+    """Each delta fits the limit, but a read holds each one while it reads its
+    base: one budget for the whole read keeps that bounded."""
+    size = 1000
+    pack, last = _chain(tmp_path, 1, size)
+    kind, data = config_repo._packed(None, str(pack), last, size + 64, 0,
+                                     config_repo._Budget(size + 64))
+    assert (kind, data) == (3, b"a" * size)
+    pack, last = _chain(tmp_path, 5, size)
+    with pytest.raises(config_repo._TooLarge):
+        config_repo._packed(None, str(pack), last, size + 64, 0, config_repo._Budget(size + 64))
+    # deeper than git makes, even within the budget
+    pack, last = _chain(tmp_path, config_repo.DELTA_DEPTH + 1, 10)
+    with pytest.raises(config_repo._Damaged, match="too deep"):
+        config_repo._packed(None, str(pack), last, 10**6, 0, config_repo._Budget(10**6))
 
 
 def _delta(src: int, dst: int, ops: bytes) -> bytes:

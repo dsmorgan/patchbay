@@ -62,7 +62,8 @@ STATUS_MAX = 4096                                # one status file
 STATUS_FILES_MAX = 10_000
 BLOB_MAX = limits.POLL_MAX                       # one config, for the poll: far past any switch's
 PAGE_BLOB_MAX = limits.PAGE_MAX                  # one config, for a page or an MCP answer
-DELTA_DEPTH = 500                                # a packed object's chain of deltas, at most
+DELTA_DEPTH = 50                                 # a packed object's chain of deltas, as git's default
+INFLATE_BUDGET = 2                               # all that one read inflates: this many times the limit
 _CHUNK = 65536
 _OID = re.compile(r"[0-9a-f]{40}")
 
@@ -171,7 +172,11 @@ def _author(c: Commit) -> dict:
 # is inflated, and the inflating itself stops one byte past what the header
 # says, so a header that understates the size can't get past the limit
 # either. Loose objects (what Oxidized writes) and packed ones (after a
-# `git gc`), with their deltas, are read this way.
+# `git gc`), with their deltas, are read this way. A packed object's deltas
+# are held while their bases are read, so one budget covers everything that
+# one read inflates: the deltas and the base, at most INFLATE_BUDGET times
+# the limit, and the chain is at most DELTA_DEPTH long. What a read holds at
+# once stays under a few times the limit.
 
 class _TooLarge(Exception):
     pass
@@ -179,6 +184,18 @@ class _TooLarge(Exception):
 
 class _Damaged(Exception):
     pass
+
+
+class _Budget:
+    """What one read may still inflate, in bytes."""
+
+    def __init__(self, most: int):
+        self.left = INFLATE_BUDGET * most
+
+    def take(self, size: int) -> None:
+        if size > self.left:
+            raise _TooLarge
+        self.left -= size
 
 
 _TYPES = {b"commit": 1, b"tree": 2, b"blob": 3, b"tag": 4}
@@ -217,7 +234,7 @@ def _open_object_file(path: str):
     return f
 
 
-def _loose(path: str, most: int) -> tuple[int, bytes]:
+def _loose(path: str, most: int, budget: _Budget) -> tuple[int, bytes]:
     with _open_object_file(path) as f:
         d = zlib.decompressobj()
         out, feed = bytearray(), b""
@@ -237,6 +254,7 @@ def _loose(path: str, most: int) -> tuple[int, bytes]:
         size = int(n)
         if size > most:
             raise _TooLarge
+        budget.take(size)
         return _TYPES[kind], _inflate(d, feed, f.read, bytearray(body), size)
 
 
@@ -295,7 +313,7 @@ def _apply_delta(base: bytes, delta: bytes, most: int) -> bytes:
 
 
 def _packed(store: DiskObjectStore, path: str, offset: int, most: int,
-            depth: int) -> tuple[int, bytes]:
+            depth: int, budget: _Budget) -> tuple[int, bytes]:
     if depth > DELTA_DEPTH:
         raise _Damaged("a packed object's deltas go too deep")
     with _open_object_file(path) as f:
@@ -339,22 +357,26 @@ def _packed(store: DiskObjectStore, path: str, offset: int, most: int,
         # costs one byte for each 127
         if size > (most + most // 64 + 64 if base_at is not None or base_id else most):
             raise _TooLarge
+        budget.take(size)
         data = _inflate(zlib.decompressobj(), buf[i:], f.read, bytearray(), size)
     if base_at is not None:
-        kind, base = _packed(store, path, base_at, most, depth + 1)
+        kind, base = _packed(store, path, base_at, most, depth + 1, budget)
     elif base_id is not None:
-        kind, base = _object(store, base_id, most, depth + 1)
+        kind, base = _object(store, base_id, most, depth + 1, budget)
     else:
         return kind, data
     return kind, _apply_delta(base, data, most)
 
 
-def _object(store: DiskObjectStore, oid: bytes, most: int, depth: int = 0) -> tuple[int, bytes]:
+def _object(store: DiskObjectStore, oid: bytes, most: int, depth: int = 0,
+            budget: _Budget | None = None) -> tuple[int, bytes]:
     """(type, content) of one object, loose or packed, never more than
-    `most` bytes of content. KeyError when the repository hasn't it."""
+    `most` bytes of content, and never more than INFLATE_BUDGET times that
+    inflated in all. KeyError when the repository hasn't it."""
+    budget = budget or _Budget(most)
     path = hex_to_filename(store.path, oid.decode("ascii"))
     try:
-        return _loose(path, most)
+        return _loose(path, most, budget)
     except FileNotFoundError:
         pass
     for pack in store.packs:
@@ -362,7 +384,7 @@ def _object(store: DiskObjectStore, oid: bytes, most: int, depth: int = 0) -> tu
             offset = pack.index.object_offset(oid)
         except KeyError:
             continue
-        return _packed(store, pack._data_path, offset, most, depth)
+        return _packed(store, pack._data_path, offset, most, depth, budget)
     raise KeyError(oid)
 
 
