@@ -64,3 +64,11 @@ release = "0.36.0"
 kind = "confirm"
 title = "A new install starts from one stack file"
 body = """Each release now ships two stack files: `compose.yaml`, with patchbay and its engines, and `compose.app.yaml`, with patchbay alone. A new install from them needs no env file and no `PATCHBAY_ALLOWED_HOSTS`: it starts in setup mode, and you set the first password with the setup code from `docker compose logs patchbay`. Your install keeps its compose file and works as before. To move to the stack file and keep your data, run `patchbay stack check` on your compose file and follow docs/migration.md (#343)."""
+
+[[note]]
+id = "engine-credential-rotation"
+release = "0.36.0"
+kind = "confirm"
+title = "Ops rotates the monitoring engine's API token and database password"
+body = """On Ops, under Engine credentials, a signed-in session can ask the monitoring engine that the stack file runs for a new API token or a new database password. The old token works until patchbay has polled with the new one. A new database password applies when you run `docker compose restart monitor monitor-poller`. patchbay never shows either credential, and the history records only that a rotation happened."""
+applies = "managed_monitor"

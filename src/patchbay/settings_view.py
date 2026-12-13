@@ -445,6 +445,8 @@ def title(name: str) -> str:
         return "MCP token"
     if name == "password":
         return "Password"
+    if name == "engine_credential":
+        return "Engine credentials"
     known = TABLES.get(name) or SINGLES.get(name)
     return known.title if known else name
 

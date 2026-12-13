@@ -162,6 +162,37 @@ def _pin(conn: sqlite3.Connection, settings, report: Report,
     return step.state
 
 
+def _acknowledge(settings, report: Report) -> None:
+    """Tell the managed monitoring engine that this poll used the token in
+    its link file (rotation.acknowledge). Never fails the poll."""
+    from . import rotation
+
+    try:
+        token_id = rotation.acknowledge(settings)
+    except OSError as e:
+        report.say(f"[warn] librenms: couldn't acknowledge the engine's API token: "
+                   f"{e.strerror or type(e).__name__}", err=True)
+        return
+    except Exception as e:      # a bug here must not fail the poll
+        report.say(f"[warn] librenms: acknowledgment: {type(e).__name__}", err=True)
+        return
+    if token_id is not None:
+        report.say(f"[ok]   librenms: acknowledged the engine's API token (id {token_id})")
+
+
+def _record_rotations(conn: sqlite3.Connection, report: Report) -> None:
+    """The history's line for each rotation that ended (#353), in the poll
+    record's transaction. A database error rolls that back, as any other."""
+    from . import rotation
+
+    try:
+        rotation.record_outcomes(conn)
+    except sqlite3.Error:
+        raise
+    except Exception as e:      # a bug here must not fail the poll
+        report.say(f"[warn] rotation history: {type(e).__name__}", err=True)
+
+
 def _run(conn, settings, collectors, report, configured, full, normalize) -> Cycle:
     ok = True
     landed: set[str] = set()
@@ -258,9 +289,15 @@ def _run(conn, settings, collectors, report, configured, full, normalize) -> Cyc
             report.say("[warn] pin: skipped, because this poll has no new data from "
                        "librenms", err=True)
 
+    # the engine revokes a token it replaced only once a poll has used the
+    # new one (#353)
+    if "librenms" in landed:
+        _acknowledge(settings, report)
+
     notes: list[alerting.Notification] = []
     try:
         db.save_configured_sources(conn, configured)
+        _record_rotations(conn, report)
         if pinned is not None:
             db.set_state(conn, db.PIN_STATE_KEY, json.dumps(pinned))
         elif not pinning or settings.librenms_pin_ips == "off":
