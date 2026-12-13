@@ -264,9 +264,10 @@ def _device_name(v: Any) -> str:
 
 
 def ipaddress_text(v: Any) -> str | None:
-    """An address in its usual spelling, or None."""
+    """An address in its usual spelling, or None. No IPv6 scope (fe80::1%eth0):
+    it means something only on the host that reads it."""
     try:
-        return str(ipaddress.ip_address(v)) if isinstance(v, str) else None
+        return str(ipaddress.ip_address(v)) if isinstance(v, str) and "%" not in v else None
     except ValueError:
         return None
 
@@ -779,11 +780,17 @@ def from_toml(text: str) -> dict[str, Any]:
 
 def device_problems(doc: Mapping[str, Any]) -> list[str]:
     """What is wrong between the devices and their SNMP credentials: a device
-    that names a credential there is none of, or an address that two devices
-    share. Each line names no secret."""
+    that names a credential there is none of, an address that two devices
+    share, or two names that differ only in case, which the engine reads as
+    one. Each line names no secret."""
     names = {e["name"] for e in doc.get("snmp_credentials", ())}
-    out, seen = [], {}
+    out, seen, called = [], {}, {}
     for n, d in enumerate(doc.get("devices", ()), 1):
+        key = d["name"].lower()
+        if key in called and called[key] != d["name"]:
+            out.append(f"devices, entry {n}: {called[key]} is the same name as {d['name']} "
+                       "to the monitoring engine")
+        called.setdefault(key, d["name"])
         if "snmp" in d and d["snmp"] not in names:
             out.append(f"devices, entry {n}: there is no SNMP credential called {d['snmp']!r}")
         if d["address"] in seen:
@@ -1361,7 +1368,8 @@ def _sync_snmp(conn: sqlite3.Connection, vault: Vault, saved: Mapping[str, tuple
                entered: Mapping[str, Mapping[str, str]]) -> list[Change]:
     """Save the secrets entered for SNMP credentials, and delete those of the
     credentials that are gone or need theirs again. A credential that devices
-    used before and still use keeps its secret and its shape (ROTATION).
+    used before and still use keeps its shape, and its secret once one is
+    saved (ROTATION): the engine keeps its own copy.
     Returns history's lines, which say only what happened."""
     was = {e["name"]: e for e in old.get("snmp_credentials", ())}
     now = {e["name"]: e for e in new.get("snmp_credentials", ())}
@@ -1371,7 +1379,7 @@ def _sync_snmp(conn: sqlite3.Connection, vault: Vault, saved: Mapping[str, tuple
     for name, e in now.items():
         given = entered.get(name)
         reshaped = name in was and _snmp_shape(was[name]) != _snmp_shape(e)
-        if (given is not None or reshaped) and name in used and name in saved:
+        if name in used and (reshaped or (given is not None and name in saved)):
             raise DevicesRefused(ROTATION.format(name=name))
         if given is not None:
             try:
