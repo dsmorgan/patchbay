@@ -38,7 +38,9 @@ patchbay writes its own database, key file, backups, and snapshots freely.
   container needs the engine's database password.
 - **Setup by the image:** a managed engine's startup script may create its
   service account and token and set its discovery interval. On a moved
-  install it adds beside existing accounts and removes nothing.
+  install it adds beside existing accounts and removes nothing. Around the
+  one `user:add` call it turns the engine's breach check of new passwords off
+  and puts the earlier value back.
 - **No Docker socket** for any container. The socket is root on the host.
 
 ### Managed or external

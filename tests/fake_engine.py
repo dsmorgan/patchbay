@@ -34,16 +34,33 @@ def lnms(args):
         print("Exception: something broke 9|Leakedsecretleakedsecret0000")
         save(s)
         return 1
+    if s.get("slow") == cmd:
+        # a long-running command, for a stop that arrives while it runs
+        save(s)
+        import time
+        time.sleep(2)
+        s = load()
     if cmd == "config:set":
         rest = [a for a in args[1:] if not a.startswith("-")]
+        assert len(rest) == 2, "a config:set without a value asks for confirmation"
+        if s.get("fail_config") == rest[0]:
+            print("Failed to set the setting")
+            save(s)
+            return 1
         s["config"][rest[0]] = rest[1]
+    elif cmd == "config:clear":
+        pass
     elif cmd == "user:add":
         name = args[1]
         opts = dict(zip(args[2::2], args[3::2]))
         uid = max([u["user_id"] for u in s["users"]] + [0]) + 1
         s["users"].append({"user_id": uid, "username": name, "descr": opts.get("-s", ""),
                            "auth_type": "mysql",
-                           "role": opts.get("-r"), "password": opts.get("-p")})
+                           "role": opts.get("-r"), "password": opts.get("-p"),
+                           "given_password": opts.get("-p"),
+                           # the engine checks a new password against the public breach
+                           # list unless the setting is false (its default is true)
+                           "breach_checked": s["config"].get("password.uncompromised") != "false"})
         print(f"User {name} created")
     elif cmd == "api:token-create":
         user = next((u for u in s["users"] if u["username"] == args[1]), None)
@@ -91,6 +108,17 @@ def mariadb(args):
         for u in s["users"]:
             if u["username"] == m[1]:
                 print(f"{u['user_id']}\t{u.get('auth_type', 'mysql')}\t{u['descr']}")
+    elif sql == "select ifnull(config_value, '') from config where config_name = 'password.uncompromised'":
+        print(s["config"].get("password.uncompromised", ""))
+    elif sql == "delete from config where config_name = 'password.uncompromised'":
+        s["config"].pop("password.uncompromised", None)
+        save(s)
+    elif m := re.fullmatch(r"update users set password = null where user_id = (\d+) and username = 'patchbay' "
+                           r"and auth_type = 'mysql' and descr = 'made by the patchbay stack'", sql):
+        for u in s["users"]:
+            if u["user_id"] == int(m[1]) and u["username"] == "patchbay" and u["descr"] == "made by the patchbay stack":
+                u["password"] = None
+        save(s)
     elif m := re.fullmatch(r"select tokenable_id from personal_access_tokens where id = (\d+)", sql):
         for t in s["tokens"]:
             if t["id"] == int(m[1]):

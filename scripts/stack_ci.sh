@@ -225,6 +225,31 @@ except e.HTTPError as x: print(x.code)" "$address" "$1" "$2" | tr -d '\r'
     || fail "the discovery interval isn't one hour"
 grep -q 'patchbay-setup: made an API token' <<< "$(dc logs --no-color monitor)" \
     || fail "the engine's log doesn't say that it made the token"
+# the service account works through its token alone (#399): no password signs
+# in to the engine's UI, and the engine's breach check of new passwords has
+# its earlier value, the default (on), after the setup turned it off for one
+# command
+[ "$(lnms config:get --dump password.uncompromised | tr -d '\r')" = true ] \
+    || fail "the breach check of new passwords isn't back on"
+# who_signs_in <user> <password>: "in" when the engine's own sign-in check
+# (the web guard, which checks the account's password hash) accepts the pair.
+# The engine's sign-in page redirects to its installer until someone finishes
+# it, so the check runs through the guard.
+who_signs_in() {
+    lnms tinker --execute='echo \Illuminate\Support\Facades\Auth::guard("web")->validate(["username"=>"'"$1"'","password"=>"'"$2"'"]) ? "in" : "out";' \
+        | tail -n 1 | tr -d '\r'
+}
+# a control account with a password, so a refused sign-in means something
+control_password="ci-$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')"
+echo "::add-mask::$control_password"
+lnms user:add citest -p "$control_password" -r user --no-interaction > /dev/null
+[ "$(who_signs_in citest "$control_password")" = in ] || fail "the control account can't sign in to the engine"
+[ "$(who_signs_in citest "wrong-$control_password")" = out ] || fail "a wrong password signed in to the engine"
+for attempt in "" patchbay "$control_password" "${token#*|}"; do
+    [ "$(who_signs_in patchbay "$attempt")" = out ] || fail "the service account signed in to the engine with a password"
+done
+[ "$(lnms config:get --dump password.uncompromised | tr -d '\r')" = true ] \
+    || fail "the breach check changed after a later user:add"
 # the device is the engine image's own snmpd, so no other image is pulled
 cat > snmpd.conf <<'EOF'
 agentaddress udp:161

@@ -24,7 +24,16 @@
 #     named `patchbay` exists that isn't one local account with the mark, the
 #     script stops and logs the fallback command. Upstream's `user:add` takes
 #     the password only as an argument, so the random password shows in the
-#     container's process list while that command runs; nothing uses it.
+#     container's process list while that command runs; nothing uses it, and
+#     right after the account exists the script sets its password to NULL,
+#     which no sign-in accepts (#399). The account works through its token
+#     alone.
+#   - around that one `user:add` call, the setting password.uncompromised =
+#     false, so the engine doesn't send the random password to the public
+#     breach check (a range request to Have I Been Pwned). The script puts
+#     back the earlier value, or removes the row when there was none, also
+#     when the call fails or a stop cuts the script off. Passwords that people
+#     set keep the check.
 #   - one API token for that account, made when the link file has none or
 #     the engine refuses it (HTTP 401). After it writes a new token, it
 #     revokes the account's earlier tokens, which nothing reads. A token that
@@ -50,6 +59,9 @@ interval=3600
 wait_s=5                               # between checks
 api_wait_s=1800                        # for the engine's API: a first start migrates
 discovery_wait_s=900                   # in the dispatcher, for the setting
+
+breach_set=0                           # 1 while the breach check is off
+breach_prior=                          # its saved value: empty when the engine had none
 
 log() { echo "patchbay-setup: $*"; }
 
@@ -132,30 +144,84 @@ set_discovery() {
     fi
 }
 
-# account: prints the service account's user id, making the account first if
-# there is none. Fails, changing nothing, when an account with the name isn't
-# the one local account that the stack made, or when the database can't be
-# read. LibreNMS finds an account for a token by its name alone, so any other
-# account with the name, local or not, stops the script.
 accounts() {
     sql "select user_id, ifnull(auth_type, ''), ifnull(descr, '') from users where username = '$account'"
 }
 
+# breach_off: turns the engine's breach check of new passwords off, after it
+# saves the value that the database has. Fails, changing nothing, when it
+# can't read the value.
+breach_off() {
+    if ! breach_prior=$(sql "select ifnull(config_value, '') from config where config_name = 'password.uncompromised'"); then
+        log "couldn't read the engine's database" >&2
+        return 1
+    fi
+    breach_set=1    # from here on, a stop restores the value
+    if ! lnms config:set --no-interaction password.uncompromised false > /dev/null 2>&1; then
+        log "couldn't turn off the engine's breach check of new passwords" >&2
+        breach_restore
+        return 1
+    fi
+}
+
+# breach_restore: puts the saved value back, once. The traps call it too.
+breach_restore() {
+    [ "$breach_set" = 1 ] || return 0
+    breach_set=0
+    if [ -z "$breach_prior" ]; then
+        # the engine had no value: its default (on) comes back with no row
+        sql "delete from config where config_name = 'password.uncompromised'" > /dev/null \
+            && lnms config:clear > /dev/null 2>&1 \
+            && return 0
+    else
+        lnms config:set --no-interaction password.uncompromised "$breach_prior" > /dev/null 2>&1 && return 0
+    fi
+    log "couldn't restore the setting password.uncompromised: set it back by hand (was ${breach_prior:-unset})" >&2
+    return 1
+}
+
+# make_account: makes the service account when there is none, then makes its
+# password unusable. Fails when the database can't be read or the account
+# can't be made. It runs in the script's own shell, not a subshell, so that
+# the traps restore the breach setting.
+make_account() {
+    rows=$(accounts) || { log "couldn't read the engine's database" >&2; return 1; }
+    [ -z "$rows" ] || return 0
+    # nobody signs in with the password: the account works through its
+    # token alone
+    password=$(head -c 24 /dev/urandom | base64 | tr -d '\n')
+    breach_off || return 1
+    made=0
+    lnms user:add "$account" -p "$password" -r admin -s "$mark" -l patchbay --no-interaction > "$work/out" 2>&1 && made=1
+    breach_restore || true
+    password=
+    if [ "$made" != 1 ]; then
+        log "couldn't make the service account $account: $(first_line "$work/out")" >&2
+        rm -f "$work/out"
+        return 1
+    fi
+    rm -f "$work/out"
+    log "made the service account $account" >&2
+    rows=$(accounts) || { log "couldn't read the engine's database" >&2; return 1; }
+    # only the row that was just made: by id and by the mark
+    if [ "$(printf '%s\n' "$rows" | grep -c .)" = 1 ] \
+            && [ "$(printf '%s\n' "$rows" | cut -f2-)" = "$(printf 'mysql\t%s' "$mark")" ]; then
+        id=$(printf '%s\n' "$rows" | cut -f1)
+        if sql "update users set password = null where user_id = $id and username = '$account' and auth_type = 'mysql' and descr = '$mark'" > /dev/null; then
+            log "made the password of $account unusable: the account signs in with its token alone" >&2
+        else
+            log "couldn't make the password of $account unusable: nothing uses it" >&2
+        fi
+    fi
+}
+
+# account: prints the service account's user id. Fails, changing nothing,
+# when an account with the name isn't the one local account that the stack
+# made, or when the database can't be read. LibreNMS finds an account for a
+# token by its name alone, so any other account with the name, local or not,
+# stops the script.
 account() {
     rows=$(accounts) || { log "couldn't read the engine's database" >&2; return 1; }
-    if [ -z "$rows" ]; then
-        # nobody signs in with the password: the account works through its
-        # token alone
-        password=$(head -c 24 /dev/urandom | base64 | tr -d '\n')
-        if ! lnms user:add "$account" -p "$password" -r admin -s "$mark" -l patchbay --no-interaction > "$work/out" 2>&1; then
-            log "couldn't make the service account $account: $(first_line "$work/out")" >&2
-            rm -f "$work/out"
-            return 1
-        fi
-        rm -f "$work/out"
-        log "made the service account $account" >&2
-        rows=$(accounts) || { log "couldn't read the engine's database" >&2; return 1; }
-    fi
     if [ "$(printf '%s\n' "$rows" | grep -c .)" != 1 ] \
             || [ "$(printf '%s\n' "$rows" | cut -f2-)" != "$(printf 'mysql\t%s' "$mark")" ]; then
         log "an account named $account exists that the stack didn't make: left as it is, and no token made" >&2
@@ -232,8 +298,8 @@ setup() {
         return 0
     fi
     work=$(mktemp -d)
-    trap 'rm -rf "$work"' EXIT
-    trap 'rm -rf "$work"; exit 143' TERM INT HUP
+    trap 'breach_restore; rm -rf "$work"' EXIT
+    trap 'breach_restore; rm -rf "$work"; exit 143' TERM INT HUP
     # only root and patchbay's group open the folder
     if ! { chown "0:$reader" "$link_dir" && chmod 0750 "$link_dir"; }; then
         log "couldn't set the owner and mode of $link_dir: run the setup as root"
@@ -244,6 +310,7 @@ setup() {
 
     wait_for_api || { fallback; return 1; }
     set_discovery
+    make_account || { fallback; return 1; }
     uid=$(account) || { fallback; return 1; }
 
     token=$(field token)

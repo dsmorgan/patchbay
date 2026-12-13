@@ -543,8 +543,11 @@ def test_the_update_check_is_one_get_and_only_the_poller_runs_it():
 # the image"), never to a network device. A new command needs an entry here.
 ENGINE_SETUP = Path(__file__).resolve().parents[1] / "images" / "monitor" / "setup.sh"
 ENGINE_WRITES = {
-    "config:set": "the discovery interval, service_discovery_frequency, when unset",
     "user:add": "the service account `patchbay`, when there is none",
+    "config:set": "the discovery interval, service_discovery_frequency, when unset; and "
+                  "password.uncompromised = false around the one user:add call, restored after it (#399)",
+    "config:clear": "the engine's config cache, after the script removes the breach setting's row "
+                    "that it added",
     "api:token-create": "the service account's token, when the link file has none that works",
     "api:token-revoke": "tokens the script made that it can't use, and the service account's "
                         "earlier tokens, which nothing reads",
@@ -559,9 +562,19 @@ def test_the_engine_setup_runs_only_listed_engine_commands():
     used = set(re.findall(r"\blnms\s+([a-z]+:[a-z-]+)", code))
     # (the fallback command that it logs uses two of the same)
     assert used == set(ENGINE_WRITES)
-    # its SQL only reads
+    # its SQL reads, but for two statements (#399), each on one row it names
     statements = re.findall(r'sql "([^"]*)"', code)
-    assert statements and all(s.lstrip().startswith("select ") for s in statements)
+    writes = [s for s in statements if not s.lstrip().startswith("select ")]
+    assert statements and len(writes) == 2
+    assert sorted(w.split()[0] for w in writes) == ["delete", "update"]
+    for w in writes:
+        if w.startswith("delete "):
+            # the breach setting's row, which the script added a moment before
+            assert w == "delete from config where config_name = 'password.uncompromised'"
+        else:
+            # the stack's own account: by id, name, kind, and mark
+            assert w.startswith("update users set password = null where user_id = ")
+            assert all(k in w for k in ("username = '$account'", "auth_type = 'mysql'", "descr = '$mark'"))
 
 
 # Each read of a shared volume, by module (#351, ADR-0007): the one module that
