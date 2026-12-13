@@ -312,8 +312,8 @@ def test_the_list_shows_read_only_without_a_managed_engine(clean_env, tmp_path):
 
 def test_a_chassis_mac_that_arp_ties_to_a_devices_address_or_name_is_known(conn):
     device(conn, "sw1", "192.0.2.1")
-    conn.execute("INSERT INTO address_sightings (mac, ip, kind, source, last_seen) "
-                 f"VALUES ('02:00:5e:10:00:09', '192.0.2.1', 'arp', 'opnsense', {db.now()})")
+    conn.execute("INSERT INTO ipam_addresses (ip, hostname, mac) "
+                 "VALUES ('192.0.2.1', NULL, '02:00:5e:10:00:09')")
     conn.execute("INSERT INTO ipam_addresses (ip, hostname, mac) "
                  "VALUES ('192.0.2.60', 'sw1.example.net', '02:00:5e:10:00:0a')")
     k = known_of(conn)
@@ -334,3 +334,23 @@ def test_a_link_end_spelled_by_alias_or_domain_still_counts_as_the_device(conn):
     heard(conn, "SW1.example.net", "Gi1", "ap9")
     heard(conn, "core-sw", "Gi2", "ap8")
     assert sorted(names(conn)) == ["ap8", "ap9"]
+
+
+def test_a_hostname_a_client_chose_never_makes_its_address_or_mac_a_devices(conn):
+    device(conn, "sw1", "192.0.2.1")
+    now = db.now()
+    conn.execute("INSERT INTO address_sightings (mac, ip, kind, source, last_seen, hostname) "
+                 "VALUES ('02:00:5e:77:00:01', '192.0.2.77', 'lease', 'opnsense', ?, 'SW1')", (now,))
+    conn.execute("INSERT INTO endpoints (mac, ip, hostname, source, last_seen) "
+                 "VALUES ('02:00:5e:77:00:02', '192.0.2.78', 'sw1.example.net', 'unifi', ?)", (now,))
+    k = known_of(conn)
+    for rogue in ("192.0.2.77", "192.0.2.78", "02:00:5e:77:00:01", "02:00:5e:77:00:02"):
+        assert not k.matches(rogue)
+
+
+def test_an_ipam_tie_still_hides_the_neighbor(conn):
+    device(conn, "sw1", "192.0.2.1")
+    conn.execute("INSERT INTO ipam_addresses (ip, hostname, mac) "
+                 "VALUES ('192.0.2.61', 'sw1', '02:00:5e:10:00:0c')")
+    k = known_of(conn)
+    assert k.matches("192.0.2.61") and k.matches("02:00:5e:10:00:0c")
