@@ -527,7 +527,7 @@ device = "sim2"
 login = "ci"
 model = "ios"
 EOF_TOML
-poll=$(dc exec -T poller patchbay poll) || { echo "$poll"; fail "the poll with a login failed"; }
+poll=$(dc exec -T poller patchbay poll 2>&1) || { echo "$poll"; fail "the poll with a login failed"; }
 grep -q "^\[warn\] config backup engine: The config backup engine's config and router.db are not patchbay's" <<< "$poll" \
     || { echo "$poll"; fail "patchbay didn't say that it leaves the hand-written files alone"; }
 [ "$(sums)" = "$hand" ] || fail "patchbay changed a hand-written config or device list"
