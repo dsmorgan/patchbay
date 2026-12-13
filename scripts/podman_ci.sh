@@ -112,7 +112,7 @@ diagnose_dns() {
     done
     for name in patchbay patchbay-poller; do
         echo "---- $name: /etc/resolv.conf"
-        podman exec "$name" cat /etc/resolv.conf 2>&1 || true
+        timeout 20 podman exec "$name" cat /etc/resolv.conf 2>&1 || true
     done
     echo "---- aardvark-dns in the user's journal"
     journalctl --user --no-pager -n 400 2> /dev/null | grep -i -E 'aardvark|netavark|dns' || true
@@ -369,7 +369,8 @@ echo "ok"
 
 step "the layout: the monitoring database and cache are on the internal network only"
 [ "$(podman network inspect --format '{{.Internal}}' patchbay-engines)" = true ] || fail "the engines network isn't internal"
-# the names that must not resolve stay strict: one answer is the verdict
+# the names that must not resolve stay strict: one answer is the verdict (the
+# three positive checks above show that DNS answers)
 resolves() { px patchbay python -c "import socket,sys; socket.gethostbyname(sys.argv[1])" "$1" > /dev/null 2>&1; }
 resolve_retry patchbay poller
 resolve_retry patchbay librenms
@@ -480,7 +481,16 @@ grep -q 'managed by the stack file' <<< "$page" || fail "Settings doesn't say th
 ! grep -qF -e "$token" <<< "$page" || fail "Settings shows the token"
 
 step "a poll with no source entry reaches both engines through the link volume"
-poll=$(px patchbay-poller patchbay poll) || { echo "$poll"; fail "the poll failed"; }
+# the poll resolves both engines' names, so a dropped lookup (#418) shows as a
+# [fail] line; the poll repeats within a bound, and the last result is the verdict
+end=$((SECONDS + 90))
+while :; do
+    poll=$(px patchbay-poller patchbay poll) && ! grep -q '^\[fail\]' <<< "$poll" && break
+    echo "$poll"
+    [ "$SECONDS" -lt "$end" ] || break
+    echo "the poll had an error; trying again"
+    sleep 5
+done
 echo "$poll"
 grep -q '^\[ok\]   librenms: ' <<< "$poll" || fail "the poll didn't read LibreNMS"
 grep -q '^\[ok\]   oxidized: ' <<< "$poll" || fail "the poll didn't read Oxidized"
