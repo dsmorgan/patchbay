@@ -949,6 +949,29 @@ def test_the_proxy_forwards_one_request_per_connection_and_its_body_only():
     assert received[2] == b""
 
 
+def test_the_proxy_answers_431_to_a_head_too_long_to_read():
+    got, seen = _through_proxy(_req("localhost:@PORT@", b"Cookie: " + b"a" * 40000 + b"\r\n"))
+    assert got.startswith(b"HTTP/1.1 431 ") and seen == []
+
+
+def test_a_lingering_refusal_doesnt_hold_a_pending_place(monkeypatch):
+    monkeypatch.setattr(debug_proxy, "MAX_PENDING", 1)
+    monkeypatch.setattr(debug_proxy, "LINGER", 5.0)
+
+    async def scenario():
+        async with _proxy() as (listen, seen):
+            # refused, and never reads its answer or closes: it lingers
+            r, w = await asyncio.open_connection("127.0.0.1", listen)
+            w.write(_req("localhost:@PORT@", auth=False).replace(b"@PORT@", str(listen).encode()))
+            await w.drain()
+            await asyncio.sleep(0.2)
+            got = await _send(listen, _req("localhost:@PORT@"))
+            w.close()
+            return got, seen
+    got, seen = asyncio.run(scenario())
+    assert got.endswith(b"hi") and len(seen) == 1
+
+
 def test_the_proxy_drops_a_head_that_never_ends(monkeypatch):
     monkeypatch.setattr(debug_proxy, "HEAD_TIMEOUT", 0.3)
     got, seen = _through_proxy(b"GET / HTTP/1.1\r\nHost: localhost:@PORT@\r\n")
@@ -1056,13 +1079,17 @@ def test_each_start_draws_a_new_password_and_logs_it_once(capsys):
 def test_the_proxy_ends_on_sigterm():
     import signal
     import sys
-    proc = subprocess.Popen([sys.executable, "-c",
-                             "from patchbay import debug_proxy; raise SystemExit(debug_proxy.run())"],
+    port = asyncio.run(_free_port())
+    code = ("from patchbay import debug_proxy\n"
+            f"debug_proxy.ROUTES = (({port}, '127.0.0.1', 9),)\n"
+            "debug_proxy.BIND = '127.0.0.1'\n"
+            "raise SystemExit(debug_proxy.run())")
+    proc = subprocess.Popen([sys.executable, "-c", code],
                             env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
-        lines = [proc.stdout.readline() for _ in range(3)]   # listening, then the password
-        assert "sign in as user debug with password " in lines[2], lines
+        lines = [proc.stdout.readline() for _ in range(2)]   # listening, then the password
+        assert "sign in as user debug with password " in lines[1], lines
         proc.send_signal(signal.SIGTERM)
         assert proc.wait(10) == 0
     finally:

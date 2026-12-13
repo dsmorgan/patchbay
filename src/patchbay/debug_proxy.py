@@ -56,10 +56,11 @@ ROUTES: tuple[tuple[int, str, int], ...] = (
     (8888, "oxidized", 8888),
 )
 USER = "debug"
+BIND = "0.0.0.0"                # inside the container; the stack file publishes on 127.0.0.1
 CONNECT_TIMEOUT = 5.0
 HEAD_TIMEOUT = 10.0             # for a request's head to arrive
 IDLE_TIMEOUT = 300.0            # a body or an answer that stops moving this long ends
-MAX_HEAD = 16384
+MAX_HEAD = 32768               # localhost cookies of every local service come along
 MAX_PENDING = 128               # per route: connections whose head isn't checked yet
 MAX_CONNECTIONS = 64            # per route: requests forwarded at once
 LIFETIME = 2 * 60 * 60          # seconds; restart: "no" keeps it stopped after that
@@ -78,7 +79,8 @@ _DROP = frozenset({"authorization", "proxy-authorization", "connection", "keep-a
 _ODD_BYTES = re.compile(rb"(?<!\r)\n|\r(?!\n)|\x00")
 
 _REASONS = {400: "Bad Request", 401: "Unauthorized", 403: "Forbidden",
-            411: "Length Required", 421: "Misdirected Request", 502: "Bad Gateway",
+            411: "Length Required", 421: "Misdirected Request",
+            431: "Request Header Fields Too Large", 502: "Bad Gateway",
             503: "Service Unavailable"}
 
 
@@ -185,11 +187,13 @@ class _Notes:
 
 async def _read_head(reader: asyncio.StreamReader) -> bytes | None:
     """Everything up to and including the blank line, across reads; None when
-    the client closes first, or sends too much or too slowly."""
+    the client closes first or sends too slowly. A head over MAX_HEAD raises
+    Refused(431)."""
     try:
         return await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), HEAD_TIMEOUT)
-    except (asyncio.IncompleteReadError, asyncio.LimitOverrunError,
-            asyncio.TimeoutError, ConnectionError, OSError):
+    except asyncio.LimitOverrunError:
+        raise Refused(431) from None
+    except (asyncio.IncompleteReadError, asyncio.TimeoutError, ConnectionError, OSError):
         return None
 
 
@@ -255,9 +259,13 @@ async def _linger(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) ->
 async def _answer(writer: asyncio.StreamWriter, status: int, listen: int) -> None:
     extra = ""
     if status == 401:
-        text = (f"debug-proxy: sign in as {USER} with the password that "
-                "`docker compose logs debug-proxy` shows; it is new at each start\n")
+        text = (f"debug-proxy: sign in as {USER} with the password on the last "
+                "\"sign in\" line of `docker compose logs debug-proxy`; it is new at "
+                "each start\n")
         extra = 'WWW-Authenticate: Basic realm="patchbay debug-proxy", charset="UTF-8"\r\n'
+    elif status == 431:
+        text = ("debug-proxy: the request's headers are too long; clear this "
+                "site's cookies and try again\n")
     elif status == 411:
         text = "debug-proxy: send the body with a Content-Length, not chunked\n"
     elif status == 502:
@@ -288,18 +296,22 @@ def _handler(listen: int, host: str, port: int, expected: bytes, notes: _Notes):
         try:
             if pending.locked():
                 return
+            refused = None
             async with pending:
-                head = await _read_head(reader)
-                if head is None:
-                    return
                 try:
+                    head = await _read_head(reader)
+                    if head is None:
+                        return
                     forward, length = screen(head, listen, expected)
                 except Refused as r:
-                    notes.refused(listen, r.status)
-                    await _answer(writer, r.status, listen)
-                    await _linger(reader, writer)
-                    return
+                    refused = r.status
+            # answered outside the pending place, so a refused client that
+            # lingers doesn't keep another from sending its head
             answered = True
+            if refused:
+                notes.refused(listen, refused)
+                await _answer(writer, refused, listen)
+                return
             if slots.locked():
                 await _answer(writer, 503, listen)
                 return
@@ -308,7 +320,7 @@ def _handler(listen: int, host: str, port: int, expected: bytes, notes: _Notes):
                     up_reader, up_writer = await asyncio.wait_for(
                         asyncio.open_connection(host, port), CONNECT_TIMEOUT)
                 except (OSError, asyncio.TimeoutError) as e:
-                    print(f"debug-proxy: can't reach {host}:{port}: {e or 'timed out'}",
+                    print(f"debug-proxy: can't reach {host}:{port}: {str(e) or 'timed out'}",
                           file=sys.stderr, flush=True)
                     await _answer(writer, 502, listen)
                     return
@@ -327,8 +339,10 @@ def _handler(listen: int, host: str, port: int, expected: bytes, notes: _Notes):
     return handle
 
 
-async def serve(routes=ROUTES, bind: str = "0.0.0.0", lifetime: float | None = LIFETIME,
+async def serve(routes=None, bind: str | None = None, lifetime: float | None = LIFETIME,
                 password: str | None = None) -> None:
+    routes = ROUTES if routes is None else routes
+    bind = BIND if bind is None else bind
     if password is None:
         password = new_password()
     expected = f"{USER}:{password}".encode()
