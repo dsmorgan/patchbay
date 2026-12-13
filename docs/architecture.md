@@ -206,7 +206,9 @@ client. [deployment.md](deployment.md#back-up-and-restore) covers scheduling and
 ## Security
 
 - Read-only everywhere, permanently: SNMPv3 auth+priv RO users, read-only API
-  roles/tokens per source. patchbay never changes a device. Like the `/ops`
+  roles/tokens per source. patchbay never changes a device. Writes to engines
+  that the stack runs for patchbay, and the device credentials patchbay would
+  then hold, follow [ADR-0007](adr/0007-managed-engines.md) (proposed). Like the `/ops`
   rediscovery request, which asks LibreNMS to act, pinning LibreNMS devices
   to their DNS addresses sets one LibreNMS device setting, `overwrite_ip`,
   so a DNS outage doesn't stop monitoring ([#304](https://github.com/dsmorgan/patchbay/issues/304),

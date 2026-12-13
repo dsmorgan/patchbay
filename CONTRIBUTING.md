@@ -15,7 +15,9 @@ MikroTik, Omada, and so on.
   API already does something well, integrate with it instead of reimplementing
   it in core.
 - **Read-only**, permanently. Nothing may write to a network device; write
-  operations are out of scope (#24).
+  operations are out of scope (#24). Writes to the engines that the stack
+  runs for patchbay follow [ADR-0007](docs/adr/0007-managed-engines.md)
+  (proposed).
 
 ## Adding support for new gear
 

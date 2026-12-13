@@ -121,7 +121,9 @@ map positions); the MCP tools and `/healthz` open the database read-only.
 ## Architecture invariants
 
 - **Read-only, permanently**: nothing patchbay runs may change a network
-  device. Collectors and the pages that fetch from sources (the `/graph`
+  device. The boundary for writes to engines that the stack runs for
+  patchbay is [ADR-0007](docs/adr/0007-managed-engines.md) (proposed); until
+  it is accepted, add no such write. Collectors and the pages that fetch from sources (the `/graph`
   proxy, `/configs`) send reads only; UniFi's session login is the one
   POST, and OPNsense's `search*` endpoints are read with GET even though
   they accept POST. The one action patchbay asks of a source is
