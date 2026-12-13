@@ -318,12 +318,36 @@ for name in monitor-db monitor-cache; do
     if resolves "$name"; then fail "patchbay resolves $name, which is on the internal network only"; fi
 done
 
-step "the monitoring engine: an admin and an API token"
+step "the monitoring engine answers"
 until_ok 600 "the monitoring engine's web service" \
     px patchbay-monitor curl -fsS -o /dev/null http://localhost:8000/login
 lnms() { px -u librenms patchbay-monitor lnms "$@"; }
-lnms user:add -p "$admin_password" -r admin -e ci@example.net --no-interaction ciadmin > /dev/null
-token=$(lnms api:token-create ciadmin --name patchbay-ci | sed -n '/^[0-9][0-9]*|/p' | tr -d '\r')
+if px patchbay-monitor sh -c 'command -v patchbay-setup' > /dev/null 2>&1; then
+    # the image sets itself up (#350): the link file holds the address and a token
+    step "the link file (#350): owners, modes, who can read it, and the token against the engine"
+    until_ok 600 "the link file" px patchbay-poller test -r /run/patchbay/link/monitor.json
+    modes=$(px patchbay-monitor stat -c '%u %g %a' /run/patchbay/link /run/patchbay/link/monitor.json | tr -d '\r' | tr '\n' ' ')
+    [ "$modes" = "0 10001 750 10001 10001 400 " ] || fail "the link volume's owners and modes are: $modes"
+    echo "in the engine: $modes; on the host the files are owned by uid $(podman volume inspect patchbay-link --format '{{.Mountpoint}}' | xargs -I{} stat -c '%u' {}/monitor.json 2> /dev/null || echo unreadable)"
+    for c in patchbay patchbay-poller; do
+        px -u 10001 "$c" python -c "import json; json.load(open('/run/patchbay/link/monitor.json'))" \
+            || fail "$c can't read the link file as 10001"
+    done
+    if px -u librenms patchbay-monitor cat /run/patchbay/link/monitor.json > /dev/null 2>&1; then
+        fail "the engine's librenms user can read the link file"
+    fi
+    status=$(px patchbay-poller python -c "
+import json, urllib.request as u
+d = json.load(open('/run/patchbay/link/monitor.json'))
+r = u.Request('http://librenms:8000/api/v0/system', headers={'X-Auth-Token': d['token']})
+print(u.urlopen(r, timeout=20).status)" | tr -d '\r')
+    [ "$status" = 200 ] || fail "the link file's token gave $status from the engine"
+    token=$(px patchbay-poller python -c "import json; print(json.load(open('/run/patchbay/link/monitor.json'))['token'])" | tr -d '\r')
+else
+    echo "::notice::this engine image has no patchbay-setup yet, so there is no link file to check"
+    lnms user:add -p "$admin_password" -r admin -e ci@example.net --no-interaction ciadmin > /dev/null
+    token=$(lnms api:token-create ciadmin --name patchbay-ci | sed -n '/^[0-9][0-9]*|/p' | tr -d '\r')
+fi
 [ -n "$token" ] || fail "no API token"
 echo "::add-mask::$token"
 
