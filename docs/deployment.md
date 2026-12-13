@@ -1600,7 +1600,12 @@ background, once the engine's API answers (`patchbay-setup` in the image,
   kept nowhere, and used for nothing: the account works through its token
   alone. LibreNMS's `user:add` takes the password only as an argument, so it
   shows in the container's process list for the second or so that the command
-  runs. On an install that moved from the public stack, the account goes
+  runs. Right after, the script sets the account's password to NULL, which no
+  sign-in accepts. While `user:add` runs, the script also turns
+  `password.uncompromised` off, so LibreNMS doesn't send the random password to
+  the public breach check (Have I Been Pwned), then puts the earlier value back,
+  or removes the row when there was none, also when the command fails or a stop
+  cuts the script off. Passwords that people set keep the check. On an install that moved from the public stack, the account goes
   beside your accounts. The script never changes or removes another account or
   another account's token. If any other account is named `patchbay`, local or
   from a directory, the script leaves it alone, makes no token, and logs the

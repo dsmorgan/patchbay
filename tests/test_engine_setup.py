@@ -89,6 +89,9 @@ def test_a_first_start_sets_everything_up(engine):
     s = engine.load()
     [user] = s["users"]
     assert (user["username"], user["descr"], user["role"]) == ("patchbay", MARK, "admin")
+    # the password can't verify, and the new password skipped the breach check
+    assert user["password"] is None and user["breach_checked"] is False
+    # the engine had no value for the breach check: it has none again
     assert s["config"] == {"service_discovery_frequency": "3600"}
     [token] = s["tokens"]
     f = engine.fields()
@@ -102,7 +105,7 @@ def test_a_first_start_sets_everything_up(engine):
     assert engine.link_dir.stat().st_mode & 0o777 == 0o750
     assert list(engine.link_dir.iterdir()) == [engine.link]
     # neither the token nor the account's password reaches the log
-    assert token["secret"] not in out and user["password"] not in out
+    assert token["secret"] not in out and user["given_password"] not in out
     assert "made the service account patchbay" in out
     assert "set the discovery interval to one hour" in out
 
@@ -155,7 +158,8 @@ def test_a_moved_install_gets_the_account_beside_its_own(engine):
     assert s["users"][:2] == users and s["users"][2]["username"] == "patchbay"
     assert s["tokens"][0] == tokens[0] and len(s["tokens"]) == 2
     assert s["config"] == {"service_discovery_frequency": "7200"}   # the operator's value stays
-    assert not any(c[0] == "config:set" for c in engine.lnms_calls())
+    assert not any(c[0] == "config:set" and "service_discovery_frequency" in c
+                   for c in engine.lnms_calls())
 
 
 def test_someone_elses_patchbay_account_is_left_alone(engine):
@@ -332,3 +336,110 @@ def test_a_stop_during_the_dispatchers_wait_stops_at_once(tmp_path):
     p.terminate()
     assert p.wait(timeout=5) == 143
     assert not calls.exists(), "upstream must not start after a stop"
+
+
+# --- the service account's password (#399) -----------------------------------
+
+BREACH = "password.uncompromised"
+
+
+def breach_calls(engine):
+    return [c for c in engine.lnms_calls() if c[0] == "config:set" and BREACH in c]
+
+
+@pytest.mark.parametrize("prior", ["true", "false"])
+def test_the_breach_setting_has_its_earlier_value_after_a_setup(engine, prior):
+    s = engine.load()
+    s["config"][BREACH] = prior
+    engine.save(s)
+    rc, out = engine.run()
+    assert rc == 0, out
+    s = engine.load()
+    assert s["config"][BREACH] == prior
+    [user] = s["users"]
+    assert user["breach_checked"] is False           # off for the one user:add
+    assert [c[-1] for c in breach_calls(engine)] == ["false", prior]
+    names = [c[0] for c in engine.lnms_calls()]
+    assert names.index("user:add") > names.index("config:set")
+
+
+@pytest.mark.parametrize("prior", [None, "true", "false"])
+def test_the_breach_setting_has_its_earlier_value_after_a_failed_user_add(engine, prior):
+    s = engine.load()
+    s["fail"] = "user:add"
+    if prior:
+        s["config"][BREACH] = prior
+    engine.save(s)
+    rc, out = engine.run()
+    assert rc == 1
+    s = engine.load()
+    assert s["config"].get(BREACH) == prior
+    assert s["users"] == [] and "couldn't make the service account" in out
+
+
+def test_a_stop_during_user_add_restores_the_breach_setting(engine):
+    s = engine.load()
+    s["slow"] = "user:add"
+    s["config"][BREACH] = "true"
+    engine.save(s)
+    p = subprocess.Popen(["sh", str(engine.script), "setup"], env=engine.env, text=True,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    end = time.time() + 20
+    while engine.load()["config"].get(BREACH) != "false":
+        assert time.time() < end and p.poll() is None
+        time.sleep(0.05)
+    p.terminate()
+    p.communicate(timeout=20)
+    assert engine.load()["config"][BREACH] == "true"
+
+
+def test_no_setting_is_left_when_a_stop_cuts_off_an_unset_value(engine):
+    engine.edit(slow="user:add")
+    p = subprocess.Popen(["sh", str(engine.script), "setup"], env=engine.env, text=True,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    end = time.time() + 20
+    while engine.load()["config"].get(BREACH) != "false":
+        assert time.time() < end and p.poll() is None
+        time.sleep(0.05)
+    p.terminate()
+    p.communicate(timeout=20)
+    assert BREACH not in engine.load()["config"]
+
+
+def test_an_unwritable_breach_setting_makes_no_account(engine):
+    engine.edit(fail_config=BREACH)
+    rc, out = engine.run()
+    assert rc == 1
+    s = engine.load()
+    assert s["users"] == [] and BREACH not in s["config"]
+    assert "couldn't turn off the engine's breach check" in out
+
+
+def test_an_unreadable_database_leaves_the_breach_setting_alone(engine):
+    engine.edit(db="down")
+    rc, _ = engine.run()
+    assert rc == 1 and breach_calls(engine) == []
+
+
+def test_a_later_start_leaves_the_breach_setting_and_the_password_alone(engine):
+    engine.run()
+    s = engine.load()
+    s["config"][BREACH] = "true"
+    engine.save(s)
+    rc, out = engine.run()
+    assert rc == 0, out
+    assert breach_calls(engine) == [] and engine.load()["config"][BREACH] == "true"
+    assert not any(c[0] == "sql" and c[1].startswith(("update", "delete")) for c in engine.load()["calls"])
+
+
+def test_the_lock_touches_the_stacks_own_row_only(engine):
+    users = [{"user_id": 1, "username": "admin", "descr": "", "role": "admin", "password": "hash"}]
+    engine.edit(users=users)
+    rc, out = engine.run()
+    assert rc == 0, out
+    s = engine.load()
+    assert s["users"][0]["password"] == "hash"            # another account's hash stays
+    assert s["users"][1]["username"] == "patchbay" and s["users"][1]["password"] is None
+    [update] = [c[1] for c in s["calls"] if c[0] == "sql" and c[1].startswith("update")]
+    assert update == ("update users set password = null where user_id = 2 and username = 'patchbay' "
+                      "and auth_type = 'mysql' and descr = 'made by the patchbay stack'")
