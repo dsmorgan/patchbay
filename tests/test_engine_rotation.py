@@ -604,3 +604,26 @@ def test_the_watch_compares_with_the_file_as_upstream_read_it(engine):
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     out, _ = p.communicate(timeout=20)
     assert engine.halted.read_text() == "halt\n" and "restarting this container" in out
+
+
+def test_a_refused_token_while_a_rotation_waits_keeps_the_others(engine):
+    """Setup's 401 path (#406): the rotation revokes the earlier tokens, once
+    patchbay has acknowledged the token in the link file."""
+    old = engine.fields()["token_id"]
+    ask(engine, "monitor-token")
+    engine.run("rotate-token")
+    new = engine.fields()["token_id"]
+    s = engine.load()
+    s["tokens"] = [t for t in s["tokens"] if t["id"] != new]    # the link file's token is refused
+    engine.save(s)
+    rc, out = engine.run()
+    assert rc == 0, out
+    newer = engine.fields()["token_id"]
+    assert token_ids(engine) == sorted([old, newer])
+    assert "earlier tokens stay" in out
+    assert state(engine, "monitor-token")["state"] == "waiting"
+    no_secret(engine, out)
+    ack(engine, newer)
+    engine.run("rotate-token")
+    assert token_ids(engine) == [newer]
+    assert state(engine, "monitor-token")["state"] == "done"

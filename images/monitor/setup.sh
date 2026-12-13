@@ -47,8 +47,9 @@
 #     set keep the check.
 #   - one API token for that account, made when the link file has none or
 #     the engine refuses it (HTTP 401). After it writes a new token, it
-#     revokes the account's earlier tokens, which nothing reads. A token that
-#     works is kept, across restarts and upgrades.
+#     revokes the account's earlier tokens, which nothing reads, unless a
+#     token rotation waits for patchbay's acknowledgment: that rotation
+#     revokes them then. A token that works is kept, across restarts and upgrades.
 #   - the link file, /run/patchbay/link/monitor.json: written whole to a
 #     temporary file, then renamed, owned by patchbay's uid and gid 10001 with
 #     mode 0400, in a folder that only root and gid 10001 can open. Its format
@@ -275,6 +276,15 @@ write_link() { # write_link <token> <created>
 # link file, then revoke the account's other tokens
 new_token() {
     make_token "$1" || return 1
+    # while a token rotation waits for patchbay's acknowledgment (#353), the
+    # rotation revokes the account's other tokens once it has that: they are
+    # the ones it still depends on (#406)
+    # shellcheck disable=SC2046
+    set -- "$1" $(jread state "$link_dir/monitor-token-state.json" monitor-token) - - -
+    if [ "$3" = waiting ]; then
+        log "a token rotation waits for patchbay's acknowledgment: the earlier tokens stay until then"
+        return 0
+    fi
     revoke_others "$1" "${token%%|*}"
 }
 
@@ -378,7 +388,7 @@ setup() {
 wait_discovery() {
     # without the link volume the engine sets nothing up: nothing to wait for
     [ -d "$link_dir" ] || return 0
-    trap 'kill "$sleeper" 2>/dev/null; exit 0' TERM INT
+    trap '[ "$sleeper" = 0 ] || kill "$sleeper" 2>/dev/null; exit 0' TERM INT
     sleeper=0
     end=$(( $(date +%s) + discovery_wait_s ))
     n=0
