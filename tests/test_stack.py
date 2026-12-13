@@ -807,6 +807,32 @@ def test_the_proxy_refuses_another_host_before_it_sends_a_byte_upstream(request_
     assert seen == []
 
 
+@pytest.mark.parametrize("request_bytes", [
+    b"GET / HTTP/1.1\r\nX: a\nHost: evil.example.net\r\nHost: localhost:@PORT@\r\n\r\n",
+    b"GET / HTTP/1.1\r\nX: a\rHost: evil.example.net\r\nHost: localhost:@PORT@\r\n\r\n",
+    b"GET http://evil.example.net/ HTTP/1.1\r\nHost: localhost:@PORT@\r\n\r\n",
+    b"GET / HTTP/1.1\r\nHost: localhost:@PORT@\r\n folded: x\r\n\r\n",
+])
+def test_the_proxy_refuses_a_head_that_could_be_read_two_ways(request_bytes):
+    got, seen = asyncio.run(_through_proxy(request_bytes))
+    assert got.startswith(b"HTTP/1.1 400 ") and seen == []
+
+
+@pytest.mark.parametrize("extra", [b"Sec-Fetch-Site: cross-site\r\n",
+                                   b"Sec-Fetch-Site: same-site\r\n",
+                                   b"Origin: http://evil.example.net\r\n",
+                                   b"Origin: null\r\n"])
+def test_the_proxy_refuses_a_request_the_browser_calls_cross_site(extra):
+    got, seen = asyncio.run(_through_proxy(_req("localhost:@PORT@", extra)))
+    assert got.startswith(b"HTTP/1.1 403 ") and seen == []
+
+
+def test_the_proxy_forwards_a_same_origin_request():
+    got, seen = asyncio.run(_through_proxy(_req(
+        "localhost:@PORT@", b"Sec-Fetch-Site: same-origin\r\nOrigin: http://localhost:@PORT@\r\n")))
+    assert got.endswith(b"hi") and len(seen) == 1
+
+
 def test_the_proxy_refuses_what_isnt_an_http_request():
     got, seen = asyncio.run(_through_proxy(b"hello\r\n\r\n"))
     assert got.startswith(b"HTTP/1.1 400 ")
