@@ -36,8 +36,8 @@ ENV PATH="/app/.venv/bin:$PATH"
 # The stack file (#337) mounts named volumes at the other paths that patchbay
 # writes: /share, and the requests and engine-secrets volumes under
 # /run/patchbay. Each exists here, owned by that user, so a new volume
-# inherits the owner too, and the quick start needs no chown. The link and
-# configs mount points are left out on purpose: the engines write those.
+# inherits the owner too, and the quick start needs no chown. The link,
+# link-config-backup, and configs mount points are left out on purpose: the engines write those.
 # /share is 755: what patchbay copies there is for a sync client, which often
 # runs as another user.
 RUN groupadd --gid 10001 patchbay \
