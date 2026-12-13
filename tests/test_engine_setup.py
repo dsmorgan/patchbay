@@ -55,8 +55,7 @@ class Engine:
                          ("watch_s=15 ", "watch_s=0.1 "),
                          ("halt=/run/s6/basedir/bin/halt ", f"halt={halt} "),
                          ("config_cache=/opt/librenms/bootstrap/cache/config.php ",
-                          f"config_cache={tmp / 'config.php'} "),
-                         ("s6_running=/run/s6/basedir ", f"s6_running={tmp / 's6'} ")]:
+                          f"config_cache={tmp / 'config.php'} ")]:
             assert old in text, old
             text = text.replace(old, new)
         self.script = tmp / "setup.sh"
@@ -80,7 +79,9 @@ class Engine:
         s = self.load()
         s["calls"] = []
         self.save(s)
-        p = subprocess.run(["sh", str(self.script), what], env=self.env, text=True,
+        # as the startup script runs it
+        args = [what, "--at-start"] if what == "rotate-db" else [what]
+        p = subprocess.run(["sh", str(self.script), *args], env=self.env, text=True,
                            capture_output=True, timeout=timeout)
         return p.returncode, p.stdout + p.stderr
 
