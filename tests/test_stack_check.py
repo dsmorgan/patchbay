@@ -30,6 +30,9 @@ def stack():
     return load("stack.json")
 
 
+STOCK = list(stack_check.STOCK_DB_COMMAND)
+
+
 def run(config, base=DIR) -> stack_check.Report:
     return stack_check.check(config, base)
 
@@ -73,7 +76,46 @@ def test_a_customized_install_gets_its_values_and_an_override():
 
 def test_the_path_is_absolute_without_the_directory():
     r = run(load("stack.json"), base=None)
-    assert r.env == ["PATCHBAY_DATA=/srv/pb/data", "PATCHBAY_CONFIGS=/srv/pb/oxidized"]
+    # without the folder, the check can't tell whether Compose would give the
+    # stack file the same project name, so it says it
+    assert r.env == ["COMPOSE_PROJECT_NAME=pb", "PATCHBAY_DATA=/srv/pb/data",
+                     "PATCHBAY_CONFIGS=/srv/pb/oxidized"]
+
+
+# --- the project name that prefixes the volumes ------------------------------------------
+
+def test_a_folder_with_the_projects_name_needs_no_project_line():
+    assert not any(line.startswith("COMPOSE_PROJECT_NAME") for line in run(load("stack.json")).env)
+    # Compose's own spelling of the folder: lower case, no dots
+    assert stack_check.compose_name("Patch.Bay") == "patchbay"
+    assert not any(line.startswith("COMPOSE_PROJECT_NAME")
+                   for line in run(load("stack.json"), base="/srv/PB").env)
+
+
+def test_another_project_name_is_carried_in_the_env(stack):
+    # `-p old`, a `name:` in the file, or COMPOSE_PROJECT_NAME: the volumes
+    # are old_dbdata and old_lnms_data, and the stack file must find them
+    stack["name"] = "old"
+    for key in ("dbdata", "lnms_data"):
+        stack["volumes"][key]["name"] = f"old_{key}"
+    r = run(stack)
+    assert r.env[0] == "COMPOSE_PROJECT_NAME=old" and r.ok
+    assert dict(r.reuse) == {"old_dbdata": "db", "old_lnms_data": "librenms, dispatcher"}
+    assert any("`old`, not `pb`" in c for c in r.changes)
+
+
+def test_volumes_kept_by_name_need_no_project_line(stack):
+    stack["name"] = "old"
+    for key in ("dbdata", "lnms_data"):
+        stack["volumes"][key]["name"] = f"other_{key}"
+    r = run(stack)
+    assert not any(line.startswith("COMPOSE_PROJECT_NAME") for line in r.env)
+    assert "other_dbdata" in r.override and "other_lnms_data" in r.override
+
+
+def test_patchbay_alone_on_folders_needs_no_project_line():
+    r = run(load("example.json"), base=None)
+    assert r.env == ["PATCHBAY_DATA=/srv/pb/data"]
 
 
 # --- secrets -----------------------------------------------------------------------------
@@ -130,7 +172,8 @@ def test_a_newer_mariadb_keeps_its_image(stack):
                                            "    image: \"mariadb:11.4\""]
 
 
-@pytest.mark.parametrize("tag", ["10.11", "10.11.9", "10.11-jammy", "10"])
+@pytest.mark.parametrize("tag", [stack_check.DB_FAMILY, stack_check.DB_FAMILY + ".9",
+                                 stack_check.DB_FAMILY + "-jammy", "10"])
 def test_the_stacks_mariadb_family_needs_nothing(stack, tag):
     stack["services"]["db"]["image"] = f"mariadb:{tag}"
     assert run(stack).override == ""
@@ -175,13 +218,16 @@ def test_a_named_data_volume_is_kept_by_name(stack):
     assert "data:" in r.override and "oldproject_appdata" in r.override
 
 
-def test_the_stack_files_own_data_volume_needs_no_line(stack):
+def test_the_data_volume_is_kept_by_name_even_with_the_stack_files_name(stack):
+    # external, so that Compose refuses to start instead of creating an empty
+    # volume, which would start patchbay on a new database
     for name in ("patchbay", "patchbay-poller"):
         stack["services"][name]["volumes"][0] = {
             "type": "volume", "source": "data", "target": "/data"}
     stack["volumes"]["data"] = {"name": "pb_data"}
     r = run(stack)
-    assert r.env == ["PATCHBAY_CONFIGS=./oxidized"] and r.override == ""
+    assert r.env == ["PATCHBAY_CONFIGS=./oxidized"]
+    assert "  data:\n    name: pb_data\n    external: true" in r.override
 
 
 # --- tags --------------------------------------------------------------------------------
@@ -223,6 +269,18 @@ def test_extra_ports_go_to_the_override(stack):
 
 
 # --- what the review found ---------------------------------------------------------------
+
+@pytest.mark.parametrize("command", [
+    ["sh", "-c", "while true; do patchbay poll; sleep \"$${PATCHBAY_POLL_INTERVAL:-300}\"; done"],
+    ["sh", "-c", "python - <<'PY'\nimport socket\nPY\nwhile true; do patchbay poll; sleep 300; done\n"],
+])
+def test_the_poller_of_an_earlier_example_file_is_the_poller(stack, command):
+    # the shell loops that earlier docker-compose files ran before `patchbay poller`
+    stack["services"]["patchbay-poller"]["command"] = command
+    r = run(stack)
+    assert r.ok and r.layout == "stack"
+    assert any("`patchbay-poller` becomes `poller`" in c for c in r.changes)
+
 
 def test_two_services_for_one_role_stop_the_move(stack):
     other = copy.deepcopy(stack["services"]["db"])
@@ -270,6 +328,31 @@ def test_a_port_without_a_host_port_doesnt_crash(stack):
     r = run(stack)
     assert not any(line.startswith("PATCHBAY_PORT") for line in r.env)
     assert any("random host port" in u for u in r.unmapped)
+
+
+def test_a_password_in_an_address_is_not_printed(stack):
+    stack["services"]["patchbay"]["environment"]["HTTPS_PROXY"] = "http://me:s3cr3tpw@proxy.example.net:3128"
+    text = stack_check.render(run(stack))
+    assert "s3cr3tpw" not in text and "${HTTPS_PROXY:?set HTTPS_PROXY in .env}" in text
+
+
+def test_a_community_is_not_printed(stack):
+    stack["services"]["librenms"]["environment"]["LIBRENMS_SNMP_COMMUNITY"] = "c0mmun1ty"
+    assert "c0mmun1ty" not in stack_check.render(run(stack))
+
+
+def test_a_password_in_a_command_is_not_printed(stack):
+    stack["services"]["oxidized"]["command"] = ["oxidized", "--password=hunter2hunter2"]
+    stack["services"]["db"]["command"] = STOCK + ["--debug-password=hunter2hunter2"]
+    r = run(stack)
+    assert "hunter2" not in stack_check.render(r)
+    assert not r.ok                     # the override can't carry what it doesn't print
+
+
+def test_a_key_file_option_is_not_taken_for_a_secret(stack):
+    stack["services"]["db"]["command"] = STOCK + ["--ssl-key=/etc/mysql/server-key.pem"]
+    r = run(stack)
+    assert r.ok and "--ssl-key=/etc/mysql/server-key.pem" in r.override
 
 
 def test_a_secret_in_logging_options_is_not_printed(stack):
@@ -366,3 +449,9 @@ def test_compose_accepts_the_env_lines_and_the_override(tmp_path, fixture, file)
                 "bind": {"create_host_path": True}}.items() <= db[0].items() or any(
             m["target"] == "/var/lib/mysql" and m["source"] == "/srv/mysql" for m in db)
         assert [p["published"] for p in config["services"]["patchbay"]["ports"]] == ["9000"]
+    if fixture == "stack.json":
+        # run from a folder with another name, the stack file still finds the
+        # old project's volumes
+        assert config["name"] == "pb"
+        assert config["volumes"]["dbdata"]["name"] == "pb_dbdata"
+        assert config["volumes"]["lnms_data"]["name"] == "pb_lnms_data"
