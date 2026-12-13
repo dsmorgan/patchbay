@@ -9,7 +9,7 @@ name: Stack test
 # It runs for:
 #   - a pull request that changes an engine image (so Dependabot's engine
 #     updates run it), the stack file or its template, the patchbay image, or
-#     this job. A release commit changes the version, so a release pull
+#     this job. A release commit changes the version in src, so a release pull
 #     request runs it too.
 #   - a release tag, on the tag's commit.
 #   - every Monday, which moves the unpinned images (the engines' MariaDB and
@@ -26,8 +26,11 @@ on:
       - scripts/stack_file.py
       - scripts/stack_ci.sh
       - Dockerfile
+      - .dockerignore
+      - pyproject.toml
+      - uv.lock
+      - src/**
       - docker-entrypoint.sh
-      - src/patchbay/__init__.py
       - .github/workflows/stack-test.yml
   push:
     tags: ["v*"]
@@ -37,6 +40,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: stack-test-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   stack-test:

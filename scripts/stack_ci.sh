@@ -26,6 +26,8 @@ case "$mode" in
     *) echo "usage: $0 full|app" >&2; exit 2 ;;
 esac
 
+# the caller's own stack settings must not reach the file
+unset PATCHBAY_DATA PATCHBAY_SHARE PATCHBAY_CONFIGS PATCHBAY_BIND MYSQL_PASSWORD TZ
 export COMPOSE_PROJECT_NAME=pbci-$mode
 export PATCHBAY_VERSION=ci PATCHBAY_ENGINES=ci
 export PATCHBAY_PORT=${PATCHBAY_PORT:-8113}
@@ -59,6 +61,7 @@ cleanup() {
         echo "::endgroup::"
     fi
     remove > /dev/null
+    cd / && rm -rf "$scratch"
     exit "$rc"
 }
 trap cleanup EXIT
@@ -84,12 +87,12 @@ healthy() {
 running() {
     local id
     id=$(dc ps -q "$1")
-    [ -n "$id" ] && [ "$(docker inspect --format '{{.State.Status}} {{.State.Restarting}}' "$id")" = "running false" ]
+    [ -n "$id" ] && [ "$(docker inspect --format '{{.State.Status}} {{.State.Restarting}} {{.RestartCount}}' "$id")" = "running false 0" ]
 }
 
-code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+code() { curl -s --max-time 20 -o /dev/null -w '%{http_code}' "$@"; }
 # the Origin header is what a browser sends with a form post
-post() { curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -H "Origin: $base" "$@"; }
+post() { curl -s --max-time 20 -o /dev/null -w '%{http_code} %{redirect_url}' -H "Origin: $base" "$@"; }
 
 finish() {
     step "down -v leaves nothing"
@@ -101,6 +104,7 @@ finish() {
               docker ps -aq --filter "name=^$sim\$"; } | grep -c . || true)
     [ "$left" = 0 ] || fail "down -v left $left containers, volumes, or networks"
     trap - EXIT
+    cd / && rm -rf "$scratch"
     echo "ok: $mode"
     exit 0
 }
@@ -129,7 +133,7 @@ step "the layout: one published port"
 published=$(docker ps --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME" \
     --format '{{.Label "com.docker.compose.service"}} {{.Ports}}' | grep -- '->' || true)
 echo "$published"
-[ "$(printf '%s\n' "$published" | grep -c .)" = 1 ] || fail "the host publishes more than one service"
+[ "$(printf '%s\n' "$published" | grep -o -- '->' | wc -l)" -eq 1 ] || fail "the host publishes more than one port"
 case "$published" in
     "patchbay "*":$PATCHBAY_PORT->8080/tcp"*) ;;
     *) fail "the one published port isn't patchbay's" ;;
@@ -176,10 +180,13 @@ fi
 step "the layout: the monitoring database and cache are on the internal network only"
 [ "$(docker network inspect --format '{{.Internal}}' "${COMPOSE_PROJECT_NAME}_engines")" = true ] \
     || fail "the engines network isn't internal"
+resolves() { dc exec -T patchbay python -c "import socket,sys; socket.gethostbyname(sys.argv[1])" "$1" > /dev/null 2>&1; }
+resolves poller || fail "the control name doesn't resolve from patchbay"
+resolves librenms || fail "the librenms alias doesn't resolve from patchbay"
 for service in monitor-db monitor-cache; do
     nets=$(docker inspect --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$(dc ps -q "$service")")
     [ "$nets" = "${COMPOSE_PROJECT_NAME}_engines " ] || fail "$service is on: $nets"
-    if dc exec -T patchbay python -c "import socket,sys; socket.gethostbyname(sys.argv[1])" "$service" 2> /dev/null; then
+    if resolves "$service"; then
         fail "patchbay resolves $service, which is on the internal network only"
     fi
 done
@@ -212,6 +219,7 @@ step "the config backup engine starts and stays up"
 # with no device list it waits, and waiting is staying up
 sleep 5
 running config-backup || fail "the config backup engine isn't running"
+started=$(docker inspect --format '{{.State.StartedAt}}' "$(dc ps -q config-backup)")
 # then a device list, the way docs/deployment.md writes one
 dc exec -T config-backup sh -c 'd=/home/oxidized/.config/oxidized
 cat > $d/config <<EOF
@@ -244,11 +252,13 @@ until_ok 120 "Oxidized to serve its API" \
     dc exec -T poller python -c "import urllib.request as u; u.urlopen('http://oxidized:8888/nodes.json', timeout=5)"
 sleep 10
 running config-backup || fail "the config backup engine stopped"
+[ "$(docker inspect --format '{{.State.StartedAt}}' "$(dc ps -q config-backup)")" = "$started" ] \
+    || fail "the config backup engine restarted"
 
 step "sources: patchbay saves both engines' addresses"
 save() { # save <json>: a Settings request, as the page sends it
     local status
-    status=$(curl -s -o answer -w '%{http_code}' -H "Origin: $base" \
+    status=$(curl -s --max-time 20 -o answer -w '%{http_code}' -H "Origin: $base" \
         -H 'Content-Type: application/json' -b "$jar" -d "$1" "$base/settings/source")
     [ "$status" = 200 ] || { cat answer; echo; fail "Settings answered $status"; }
 }
