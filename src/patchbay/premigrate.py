@@ -311,37 +311,61 @@ def _carry(conn: sqlite3.Connection, live: dict[str, str]) -> list[str]:
     return notes
 
 
+def _scratch(db_path: str) -> set[str]:
+    """The files a restore writes and removes beside the database (the
+    staging copy, and `_restore_file`'s), never a backup to restore from."""
+    names = {os.path.abspath(db_path) + STAGING_SUFFIX,
+             os.path.realpath(db_path) + ".restoring"}
+    return {os.path.realpath(n + s) for n in names for s in ("", "-journal", "-wal", "-shm")}
+
+
 def _drop_staging(staging: str) -> None:
     for suffix in ("", "-journal", "-wal", "-shm"):
         with contextlib.suppress(FileNotFoundError):
             os.remove(staging + suffix)
 
 
-def _stage(backup_path: str, staging: str, live: dict[str, str]) -> Restored:
+def _stage(backup_path: str, staging: str, db_path: str) -> Restored:
     """Copy the backup to `staging`, a new file of mode 600 beside the
-    database, and write the live sign-in rows over the backup's there, so
-    the copy into the database carries both in one transaction. A file, not
-    memory: a database can be larger than the memory a container has. Raises
-    sqlite3.Error and OSError; the database is untouched either way."""
+    database, and write the live sign-in rows (`_live_signin`) over the
+    backup's there, so the copy into the database carries both in one
+    transaction. A file, not memory: a database can be larger than the
+    memory a container has. The copy comes first: it is the step that needs
+    disk space, and reading the live database may roll back a hot journal,
+    which a later start's foreign-write check would see as a write. Raises
+    Unchanged; the database's pages are untouched either way."""
     _drop_staging(staging)      # what a restore cut off here left
-    os.close(os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
-    src = sqlite3.connect(backup_path, timeout=30)
     try:
-        src.execute("PRAGMA query_only = ON")
-        staged = sqlite3.connect(staging)
+        os.close(os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        src = sqlite3.connect(backup_path, timeout=30)
         try:
-            staged.execute("PRAGMA synchronous = OFF")  # scratch: a crash loses only it
-            src.backup(staged)
-            staged.execute("CREATE TABLE IF NOT EXISTS app_state ("
-                           "key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            src.execute("PRAGMA query_only = ON")
+            staged = sqlite3.connect(staging)
+            try:
+                staged.execute("PRAGMA synchronous = OFF")  # scratch: a crash loses only it
+                src.backup(staged)
+                staged.execute("CREATE TABLE IF NOT EXISTS app_state ("
+                               "key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+                staged.commit()
+            finally:
+                staged.close()     # the last connection: SQLite folds in its -wal
+        finally:
+            src.close()
+    except (OSError, sqlite3.Error) as e:
+        raise Unchanged(f"can't copy {backup_path} to {staging} to keep the live "
+                        f"sign-in state ({e})") from e
+    live = _live_signin(db_path)    # raises Unchanged
+    if live is None:
+        return Restored(["there is no live database, or it has no sign-in table, "
+                         "so the sign-in state is the backup's"])
+    try:
+        with contextlib.closing(sqlite3.connect(staging)) as staged:
             before = _signin_rows(staged)
             notes = _carry(staged, live)
             staged.commit()
             return Restored(notes, _signin_rows(staged) != before)
-        finally:
-            staged.close()     # the last connection: SQLite folds in its -wal
-    finally:
-        src.close()
+    except sqlite3.Error as e:
+        raise Unchanged(f"can't write the live sign-in state into {staging} ({e})") from e
 
 
 def _restore_live(backup_path: str, db_path: str) -> None:
@@ -439,18 +463,9 @@ def restore(backup_path: str, db_path: str, *, keep_signin: bool = False) -> Res
     source, staging = backup_path, None
     try:
         if keep_signin:
-            live = _live_signin(db_path)
-            if live is None:
-                done = Restored(["there is no live database, or it has no sign-in table, "
-                                 "so the sign-in state is the backup's"])
-            else:
-                staging = db_path + STAGING_SUFFIX
-                try:
-                    done = _stage(backup_path, staging, live)
-                except (OSError, sqlite3.Error) as e:
-                    raise Unchanged(f"can't copy {backup_path} to {staging} to keep the "
-                                    f"live sign-in state ({e})") from e
-                source = staging
+            staging = db_path + STAGING_SUFFIX
+            done = _stage(backup_path, staging, db_path)
+            source = staging
         # decided by the database alone, before the copy: an error that comes
         # from the backup (a read-only folder, say) must never swap the file,
         # and its -wal and -shm, out from under a process that has it open
@@ -850,17 +865,29 @@ def _note_restored(db_path: str, backup: str, signin_differs: bool = False) -> N
     A restore that kept live sign-in rows other than the backup's (#382)
     left a database that is not the backup: restoring the backup for a
     failed migration would bring back an old password or a revoked MCP
-    token. Its digest goes under `signin_kept_sha256` instead of `sha256`,
-    which `--pre-upgrade`'s run-twice guard reads, but no reuse does, in this
-    release or one before it."""
+    token. Its note says `"signin_kept": true`, which no reuse in this
+    release or a later one accepts. A release from before #382 ignores the
+    key, but reuses only a backup that it took itself (`to` is its own
+    release), so the note keeps `sha256`, which `--pre-upgrade`'s run-twice
+    guard reads in every release, when the backup's `to` is this release or
+    later. For an older `to`, the digest goes under `signin_kept_sha256`,
+    which only the guard of this release and later reads."""
     digest = _db_digest(db_path)
     with contextlib.suppress(OSError):
         if digest is None:  # an older note must not stand for this restore
             os.remove(_restored_path(db_path))
             return
+        note: dict[str, object] = {"backup": os.path.basename(backup)}
+        if not signin_differs:
+            note["sha256"] = digest
+        else:
+            m = _NAME.match(os.path.basename(backup))
+            to = release.parse(m["to"]) if m else None
+            mine = release.parse(release.__version__)
+            note["signin_kept"] = True
+            note["sha256" if to and mine and to >= mine else "signin_kept_sha256"] = digest
         with open(_restored_path(db_path), "w", encoding="utf-8") as f:
-            json.dump({"backup": os.path.basename(backup),
-                       "signin_kept_sha256" if signin_differs else "sha256": digest}, f)
+            json.dump(note, f)
 
 
 def _restored(db_path: str, *, reuse: bool = False) -> str | None:
@@ -871,6 +898,8 @@ def _restored(db_path: str, *, reuse: bool = False) -> str | None:
         with open(_restored_path(db_path), encoding="utf-8") as f:
             info = json.load(f)
         name = info["backup"]
+        if reuse and info.get("signin_kept", False) is not False:
+            return None     # anything there but false: not the backup (#382)
         digest = info.get("sha256") if reuse else (
             info.get("sha256") or info.get("signin_kept_sha256"))
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -1031,6 +1060,10 @@ def hold(db_path: str, what: str, wait: float = LOCK_WAIT) -> int | None:
         os.close(fd)
         return None
     _HELD[directory] = fd   # never closed: the lock ends with the process
+    # no restore runs while this lock is held: a staging copy is a leftover
+    # of one that was cut off, a whole database with the password hash in it
+    with contextlib.suppress(OSError):
+        _drop_staging(os.path.abspath(db_path) + STAGING_SUFFIX)
     return None
 
 
@@ -1109,9 +1142,9 @@ def run_restore(db_path: str, file: str | None, pre_upgrade: bool,
         # Run twice, the newest backup of the release that the database now
         # records would take it back one more upgrade. Not while the
         # database is still as the last restore left it.
-        done = _restored(db_path)
-        if done is not None and done != backup:
-            print(f"{db_path} is still as {done} left it: a restore put that "
+        last = _restored(db_path)
+        if last is not None and last != backup:
+            print(f"{db_path} is still as {last} left it: a restore put that "
                   f"backup back, and nothing has written to the database since. "
                   f"Nothing was changed. To go back one more upgrade, run "
                   f"`patchbay restore {backup}`.")
@@ -1123,6 +1156,10 @@ def run_restore(db_path: str, file: str | None, pre_upgrade: bool,
         return _fail(what, f"{problem}. Nothing was changed.")
     if os.path.exists(db_path) and os.path.samefile(backup, db_path):
         return _fail(what, f"{backup} is the database itself")
+    if os.path.realpath(backup) in _scratch(db_path):
+        return _fail(what, f"{backup} is a working copy that a restore left behind, and "
+                           f"the next restore replaces it. Copy it to another name "
+                           f"first if you want to restore it. Nothing was changed.")
     from .config import environment
     from .stack import stop_command
     stop = ("Stop the web service and the poller, then run it again: "
