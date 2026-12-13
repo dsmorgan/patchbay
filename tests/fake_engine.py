@@ -1,5 +1,5 @@
 """A fake monitoring engine for tests/test_engine_setup.py: one script that
-acts as `lnms`, `mariadb`, `curl`, `chown`, `stat`, and `flock`, by the name
+acts as `lnms`, `mariadb`, `curl`, `chown`, `stat`, `flock`, and `php`, by the name
 its wrapper passes first, over a JSON state file named by $FAKE_ENGINE. It answers only
 the commands and statements that images/monitor/setup.sh sends, and fails
 loudly on anything else, so a new command in the script needs a fake here."""
@@ -93,14 +93,19 @@ def lnms(args):
 def mariadb(args):
     s = load()
     sql = sys.stdin.read().strip()
-    assert os.environ.get("MYSQL_PWD") == s["db_password"], "the password goes in MYSQL_PWD"
     assert not any(s["db_password"] in a for a in args), "the password is in the arguments"
     call(s, "sql", sql)
     save(s)
     if s.get("db") == "down":
         print("ERROR 2002 (HY000): Can't connect to server", file=sys.stderr)
         return 1
-    if m := re.fullmatch(r"select 1 from config where config_name = '(\w+)'", sql):
+    # the password goes in MYSQL_PWD, and only the database's own works
+    if os.environ.get("MYSQL_PWD") != s["db_password"]:
+        print("ERROR 1045 (28000): Access denied for user 'librenms'", file=sys.stderr)
+        return 1
+    if sql == "select 1":
+        print(1)
+    elif m := re.fullmatch(r"select 1 from config where config_name = '(\w+)'", sql):
         if m[1] in s["config"]:
             print(1)
     elif m := re.fullmatch(r"select user_id, ifnull\(auth_type, ''\), ifnull\(descr, ''\) "
@@ -181,7 +186,44 @@ def flock(args):
     return 1 if load().get("locked") else 0
 
 
+def php(args):
+    """rotate-db.php: the old and the new password on stdin. `php` in the
+    state picks what happens: refuse, revert, or a stop before or after the
+    change (no output, as a killed process)."""
+    s = load()
+    assert args and args[0].endswith("rotate-db.php"), args
+    old = sys.stdin.readline().rstrip("\n")
+    new = sys.stdin.readline().rstrip("\n")
+    assert re.fullmatch(r"[0-9a-f]{32}", new), "the new password is 32 hex digits"
+    call(s, "php", "rotate")
+    mode = s.get("php")
+    if s.get("db") == "down" or old != s["db_password"]:
+        save(s)
+        print("unreachable 1045")
+        return 1
+    if mode == "die-before":
+        save(s)
+        return 137
+    if mode == "refuse":
+        save(s)
+        print("refused 1044")
+        return 1
+    s["db_password"] = new
+    s["history"] = s.get("history", []) + [new]
+    if mode == "die-after":
+        save(s)
+        return 137
+    if mode == "revert":
+        s["db_password"] = old
+        save(s)
+        print("reverted")
+        return 1
+    save(s)
+    print("changed")
+    return 0
+
+
 if __name__ == "__main__":
     # each fake on PATH is `exec python fake_engine.py <name> "$@"`
     sys.exit({"lnms": lnms, "mariadb": mariadb, "curl": curl, "chown": chown,
-              "stat": stat, "flock": flock}[sys.argv[1]](sys.argv[2:]))
+              "stat": stat, "flock": flock, "php": php}[sys.argv[1]](sys.argv[2:]))
