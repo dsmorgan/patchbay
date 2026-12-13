@@ -470,3 +470,21 @@ def test_ops_hides_a_failure_while_the_schedule_is_off(settings, monkeypatch):
     monkeypatch.undo()
     set_doc(settings, backup_schedule=False)
     assert "backup failed" not in TestClient(web.app).get("/ops").text
+
+
+def test_an_install_on_0_35_0_is_asked_when_it_upgrades_to_0_36_0(settings, tmp_path, monkeypatch):
+    from patchbay import release
+
+    path = str(tmp_path / "up.db")
+    monkeypatch.setenv("PATCHBAY_DB", path)
+    for running in ("0.35.0", "0.36.0"):
+        monkeypatch.setattr(release, "__version__", running)
+        with pdb.connect(path) as c:
+            pdb.init(c)
+            c.commit()
+    with pdb.connect(path) as c:
+        items = review.active(c)
+        assert [i["title"] for i in items if i["choice"] == sb.CHOICE] == ["Turn on scheduled backups?"]
+        assert review.waiting(c, sb.CHOICE)
+    s = load_settings()
+    assert real_run(s, at(4)) == [] and not os.path.exists(folder(s))
