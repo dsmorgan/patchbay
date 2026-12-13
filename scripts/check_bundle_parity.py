@@ -79,16 +79,19 @@ ALLOWED: list[tuple[str, str, str, str, str]] = (
     # reads it only to fill the variables that the file names.
     + [(svc, "env_file", MISSING, gen.ENV_FILE,
         "Quadlet has no ${VAR:-default}: each unit reads the optional .env as the container's "
-        "environment, so a key of it (MYSQL_PASSWORD, say) reaches every container, not just "
-        "the one that the stack file passes it to")
-       for svc in sorted(_TZ_SERVICES)]
+        "environment, so a key of it reaches every container, not just the one that the stack "
+        "file passes it to. MYSQL_PASSWORD is the one key that mustn't: it goes in init.env")
+       for svc in sorted(_TZ_SERVICES) if svc != gen.INIT_SERVICE]
+    + [(gen.INIT_SERVICE, "env_file", MISSING, gen.INIT_ENV_FILE,
+        "init's MYSQL_PASSWORD (the adopted password) comes from init.env, which no other unit "
+        "reads; the unit doesn't read the shared .env")]
     + [(svc, "env[TZ]", "UTC", MISSING,
         "TZ is the .env's key and defaults to UTC in the stack file; the unit gets it through "
         "EnvironmentFile= and has no line of its own, so with no .env the container's own "
         "default (UTC) applies")
        for svc in sorted(_TZ_SERVICES)]
     + [("init", "env[MYSQL_PASSWORD]", "", MISSING,
-        "the .env's MYSQL_PASSWORD reaches init through EnvironmentFile=; the stack file's "
+        "MYSQL_PASSWORD reaches init through init.env (EnvironmentFile=); the stack file's "
         "empty default has no unit line"),
        # Quadlet 4.9 orders starts and nothing more (Notify=healthy is Podman 5.3).
        ("monitor", "waits_for[monitor-db]", "service_healthy", "service_started",
@@ -424,6 +427,23 @@ def check(compose: dict, quadlet: Path, allowed=None) -> tuple[list[str], list[s
             for g in ini:
                 if g != sect:
                     failures.append(f"{STACK}: {fname}: unhandled section [{g}]")
+
+    # MYSQL_PASSWORD is init's alone (Compose gives it to no other service). Never allowed.
+    for name, ini in units.items():
+        c = ini.get("Container", {})
+        files_read = c.get("EnvironmentFile", [])
+        if name == gen.INIT_SERVICE:
+            if files_read != [gen.INIT_ENV_FILE]:
+                failures.append(f"{name}: must read {gen.INIT_ENV_FILE} and nothing else, has {files_read}")
+        else:
+            if gen.INIT_ENV_FILE in files_read:
+                failures.append(f"{name}: MYSQL_PASSWORD reaches it: it reads {gen.INIT_ENV_FILE}")
+            if any(e.startswith("MYSQL_PASSWORD") for e in c.get("Environment", [])):
+                failures.append(f"{name}: MYSQL_PASSWORD reaches it: an Environment= line sets it")
+        pre = " ".join(ini.get("Service", {}).get("ExecStartPre", []))
+        want = gen.INIT_ENV_FILE if name == gen.INIT_SERVICE else gen.ENV_FILE
+        if "umask 077" not in pre or f'touch "{want}"' not in pre:
+            failures.append(f"{name}: ExecStartPre must create {want} under umask 077")
 
     for i, a in enumerate(allowed):
         if i not in used:
