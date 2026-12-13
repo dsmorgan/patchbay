@@ -155,30 +155,37 @@ def known(conn: sqlite3.Connection, settings_devices: Iterable[dict] = ()) -> Kn
     for d in settings_devices:
         k.add_name(d.get("name"))
         k.add_ip(d.get("address"))
-    # names and addresses of others, and what ties them to a MAC. ARP and
-    # DHCP rows count while fresh: a lease moves between devices.
+    # What ties a name, an address, and a MAC together. IPAM is curated by an
+    # admin, so its hostnames count. ARP, DHCP, and UniFi rows carry names that
+    # a client chose for itself, so a hostname from them never makes an address
+    # or a MAC a device's: they count only by a MAC that the device owns, and
+    # for resolving the neighbor's own name.
     cutoff = db.now() - FRESH_S
-    rows = [(r[0], r[1], r[2]) for r in conn.execute("SELECT hostname, ip, mac FROM ipam_addresses")]
-    rows += [(r[0], r[1], r[2]) for r in conn.execute(
-        "SELECT hostname, ip, mac FROM endpoints WHERE last_seen IS NULL OR last_seen >= ?", (cutoff,))]
-    rows += [(r[0], r[1], r[2]) for r in conn.execute(
+    trusted = [(r[0], r[1], r[2]) for r in conn.execute(
+        "SELECT hostname, ip, mac FROM ipam_addresses")]
+    reported = [(r[0], r[1], r[2]) for r in conn.execute(
+        "SELECT hostname, ip, mac FROM endpoints WHERE last_seen IS NULL OR last_seen >= ?",
+        (cutoff,))]
+    reported += [(r[0], r[1], r[2]) for r in conn.execute(
         "SELECT hostname, ip, mac FROM address_sightings WHERE last_seen >= ?", (cutoff,))]
-    for host, ip, mac in rows:
+    for host, ip, mac in trusted + reported:
         k.tie(host, ip, mac)
-    # an address that is tied to a MAC of a device, or that IPAM names for a
-    # device, is one of its addresses
-    for host, ip, mac in rows:
-        m, a = _mac(mac), ip_text(ip)
-        if m is not None and m in k.macs and a:
+
+    def named(host: Any) -> bool:
+        return bool(host) and (name_key(host) in k.names
+                               or canonical_name(name_key(host)) in k.names)
+    # the device's own addresses, then what IPAM adds, and the MACs tied to those
+    for host, ip, mac in trusted:
+        if (a := ip_text(ip)) and (named(host) or _mac(mac) in k.macs):
             k.ips.add(a)
-        if a and host and (name_key(host) in k.names or canonical_name(name_key(host)) in k.names):
-            k.ips.add(a)
-    # and a MAC tied to such an address or name is the device's
-    for host, ip, mac in rows:
-        m = _mac(mac)
-        if m is not None and (ip_text(ip) in k.ips or (
-                host and (name_key(host) in k.names or canonical_name(name_key(host)) in k.names))):
+    for host, ip, mac in trusted:
+        if (m := _mac(mac)) is not None and (ip_text(ip) in k.ips or named(host)):
             k.tied_macs.add(m)
+    # an address that ARP or DHCP saw at a MAC of the device is its address,
+    # whatever name the client gave itself
+    for host, ip, mac in reported:
+        if (a := ip_text(ip)) and _mac(mac) in k.macs:
+            k.ips.add(a)
     for r in conn.execute("SELECT alias, canonical FROM aliases"):
         if name_key(r[1]) in k.names or canonical_name(name_key(r[1])) in k.names:
             k.add_name(r[0])
