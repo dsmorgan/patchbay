@@ -10,6 +10,8 @@ own reading of each file with no .env, and skip where Compose isn't installed
 from __future__ import annotations
 
 import asyncio
+import base64
+import contextlib
 import importlib.util
 import json
 import os
@@ -17,6 +19,7 @@ import re
 import shutil
 import stat
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -726,6 +729,9 @@ def test_a_unit_makes_the_env_file_it_reads_and_claims_no_4_9_drop_ins():
 
 # --- the debug proxy's forwarder (#339) ---------------------------------------
 
+PROXY_PASSWORD = "test-password-0123456789"
+AUTH = b"Authorization: Basic " + base64.b64encode(b"debug:" + PROXY_PASSWORD.encode()) + b"\r\n"
+
 
 def test_the_proxy_routes_are_the_two_engines_and_nothing_else():
     assert debug_proxy.ROUTES == ((8000, "librenms", 8000), (8888, "oxidized", 8888))
@@ -739,83 +745,164 @@ async def _free_port() -> int:
     return port
 
 
-async def _through_proxy(request: bytes, *, engine_port: int | None = None,
-                         lifetime: float | None = None) -> tuple[bytes, list[bytes]]:
-    """Send `request` to a proxy whose one route reaches a fake engine (or a
-    dead port); return what the client reads and what the engine received."""
+async def _default_engine(seen: list[bytes], reader, writer):
+    data = await reader.readuntil(b"\r\n\r\n")
+    m = re.search(rb"(?i)\r\ncontent-length: *([0-9]+)", data)
+    if m:
+        data += await reader.readexactly(int(m.group(1)))
+    seen.append(data)
+    writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi")
+    await writer.drain()
+    writer.close()
+
+
+@contextlib.asynccontextmanager
+async def _proxy(engine=None, *, engine_port: int | None = None, lifetime: float | None = None):
+    """A proxy whose one route reaches a fake engine (or a dead port); yields
+    the proxy's port and the list of what the default engine received."""
     seen: list[bytes] = []
-
-    async def engine(reader, writer):
-        data = await reader.readuntil(b"\r\n\r\n")
-        seen.append(data)
-        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi")
-        await writer.drain()
-        writer.close()
-
-    server = await asyncio.start_server(engine, "127.0.0.1", 0)
+    server = await asyncio.start_server(
+        engine or (lambda r, w: _default_engine(seen, r, w)), "127.0.0.1", 0)
     up = server.sockets[0].getsockname()[1] if engine_port is None else engine_port
     listen = await _free_port()
     task = asyncio.create_task(debug_proxy.serve(((listen, "127.0.0.1", up),),
-                                                 bind="127.0.0.1", lifetime=lifetime))
+                                                 bind="127.0.0.1", lifetime=lifetime,
+                                                 password=PROXY_PASSWORD))
     try:
         for _ in range(100):
             try:
-                reader, writer = await asyncio.open_connection("127.0.0.1", listen)
+                _, probe = await asyncio.open_connection("127.0.0.1", listen)
+                probe.close()
                 break
             except OSError:
                 await asyncio.sleep(0.05)
-        request = request.replace(b"@PORT@", str(listen).encode())
-        for i in range(0, len(request), 7):          # arrives split across reads
-            writer.write(request[i:i + 7])
-            await writer.drain()
-            await asyncio.sleep(0.001)
-        got = await asyncio.wait_for(reader.read(), 5)
-        writer.close()
-        return got, seen
+        await asyncio.sleep(0.1)          # the probe's pending place comes back
+        yield listen, seen
     finally:
         task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
         server.close()
 
 
-def _req(host: str | None, extra: bytes = b"") -> bytes:
+async def _send(listen: int, request: bytes, *, close_after: bool = False) -> bytes:
+    """Send `request` in small pieces, as split reads; return all the answer."""
+    reader, writer = await asyncio.open_connection("127.0.0.1", listen)
+    request = request.replace(b"@PORT@", str(listen).encode())
+    for i in range(0, len(request), 7):
+        writer.write(request[i:i + 7])
+        await writer.drain()
+        await asyncio.sleep(0.001)
+    if close_after:
+        writer.close()
+        return b""
+    got = await asyncio.wait_for(reader.read(), 5)
+    writer.close()
+    return got
+
+
+def _through_proxy(request: bytes, **kw) -> tuple[bytes, list[bytes]]:
+    async def scenario():
+        async with _proxy(**kw) as (listen, seen):
+            got = await _send(listen, request)
+            await asyncio.sleep(0.05)
+            return got, seen
+    return asyncio.run(scenario())
+
+
+def _req(host: str | None, extra: bytes = b"", auth: bool = True) -> bytes:
     head = b"GET /nodes.json HTTP/1.1\r\n"
     if host is not None:
         head += b"Host: " + host.encode() + b"\r\n"
-    return head + extra + b"\r\n"
+    return head + (AUTH if auth else b"") + extra + b"\r\n"
 
 
 @pytest.mark.parametrize("host", ["localhost:@PORT@", "127.0.0.1:@PORT@", "[::1]:@PORT@",
                                   "LocalHost:@PORT@"])
-def test_the_proxy_forwards_a_loopback_host_and_the_answer_comes_back(host):
-    got, seen = asyncio.run(_through_proxy(_req(host)))
+def test_the_proxy_forwards_a_signed_in_loopback_request_and_the_answer_comes_back(host):
+    got, seen = _through_proxy(_req(host))
     assert got.endswith(b"hi") and got.startswith(b"HTTP/1.1 200")
     assert len(seen) == 1 and seen[0].startswith(b"GET /nodes.json HTTP/1.1\r\n")
 
 
-@pytest.mark.parametrize("request_bytes", [
-    _req("evil.example.net:@PORT@"),                    # a rebound name
-    _req("evil.example.net:8888"),
-    _req("127.0.0.1"),                                  # no port
-    _req("127.0.0.1:1"),                                # another port
-    _req("localhost.example.net:@PORT@"),
-    _req(None),                                         # no Host
-    _req("localhost:@PORT@", b"Host: evil.example.net\r\n"),   # two Hosts
+@pytest.mark.parametrize("auth", [
+    None,                                                   # no password
+    b"Basic " + base64.b64encode(b"debug:wrong-password"),
+    b"Basic " + base64.b64encode(b"admin:" + PROXY_PASSWORD.encode()),
+    b"Basic " + base64.b64encode(b"debug:" + PROXY_PASSWORD.encode() + b"x"),
+    b"Basic " + base64.b64encode(b"debug:" + PROXY_PASSWORD[:-1].encode()),
+    b"Bearer " + PROXY_PASSWORD.encode(),
+    b"Basic not base64!",
+    b"Basic",
 ])
-def test_the_proxy_refuses_another_host_before_it_sends_a_byte_upstream(request_bytes):
-    got, seen = asyncio.run(_through_proxy(request_bytes))
+def test_the_proxy_forwards_nothing_without_the_password(auth):
+    extra = b"" if auth is None else b"Authorization: " + auth + b"\r\n"
+    got, seen = _through_proxy(_req("localhost:@PORT@", extra, auth=False))
+    assert got.startswith(b"HTTP/1.1 401 ")
+    assert b'\r\nWWW-Authenticate: Basic realm="patchbay debug-proxy"' in got
+    assert b"docker compose logs debug-proxy" in got
+    assert seen == []
+
+
+def test_the_proxy_wants_exactly_one_authorization():
+    got, seen = _through_proxy(_req("localhost:@PORT@", AUTH))
+    assert got.startswith(b"HTTP/1.1 401 ") and seen == []
+
+
+def test_the_password_and_the_hop_by_hop_headers_stay_in_the_proxy():
+    got, seen = _through_proxy(_req("localhost:@PORT@", (
+        b"Connection: keep-alive, Upgrade\r\nKeep-Alive: timeout=5\r\nUpgrade: websocket\r\n"
+        b"Proxy-Authorization: Basic eDp5\r\nTE: trailers\r\nCookie: laravel_session=abc\r\n")))
+    assert got.endswith(b"hi")
+    forwarded = seen[0].lower()
+    assert b"authorization" not in forwarded
+    assert base64.b64encode(b"debug:" + PROXY_PASSWORD.encode()).lower() not in forwarded
+    for name in (b"keep-alive", b"upgrade", b"\r\nte:"):
+        assert name not in forwarded
+    assert forwarded.count(b"\r\nconnection:") == 1
+    assert forwarded.endswith(b"\r\nconnection: close\r\n\r\n")
+    assert b"\r\ncookie: laravel_session=abc\r\n" in forwarded
+
+
+@pytest.mark.parametrize("auth", [True, False])
+@pytest.mark.parametrize("host", [
+    "evil.example.net:@PORT@",                         # a rebound name
+    "evil.example.net:8888",
+    "127.0.0.1",                                       # no port
+    "127.0.0.1:1",                                     # another port
+    "localhost.example.net:@PORT@",
+    None,                                              # no Host
+])
+def test_the_proxy_refuses_another_host_even_with_the_password(host, auth):
+    got, seen = _through_proxy(_req(host, auth=auth))
     assert got.startswith(b"HTTP/1.1 421 ")
     assert seen == []
+
+
+def test_the_proxy_refuses_two_hosts():
+    got, seen = _through_proxy(_req("localhost:@PORT@", b"Host: evil.example.net\r\n"))
+    assert got.startswith(b"HTTP/1.1 421 ") and seen == []
 
 
 @pytest.mark.parametrize("request_bytes", [
     b"GET / HTTP/1.1\r\nX: a\nHost: evil.example.net\r\nHost: localhost:@PORT@\r\n\r\n",
     b"GET / HTTP/1.1\r\nX: a\rHost: evil.example.net\r\nHost: localhost:@PORT@\r\n\r\n",
-    b"GET http://evil.example.net/ HTTP/1.1\r\nHost: localhost:@PORT@\r\n\r\n",
-    b"GET / HTTP/1.1\r\nHost: localhost:@PORT@\r\n folded: x\r\n\r\n",
+    b"GET http://evil.example.net/ HTTP/1.1\r\nHost: localhost:@PORT@\r\n" + AUTH + b"\r\n",
+    b"GET / HTTP/1.1\r\nHost: localhost:@PORT@\r\n folded: x\r\n" + AUTH + b"\r\n",
+    b"POST / HTTP/1.1\r\nHost: localhost:@PORT@\r\n" + AUTH
+    + b"Content-Length: 1\r\nContent-Length: 2\r\n\r\nab",
+    b"POST / HTTP/1.1\r\nHost: localhost:@PORT@\r\n" + AUTH + b"Content-Length: 1, 1\r\n\r\na",
+    b"POST / HTTP/1.1\r\nHost: localhost:@PORT@\r\n" + AUTH + b"Content-Length: -1\r\n\r\n",
 ])
 def test_the_proxy_refuses_a_head_that_could_be_read_two_ways(request_bytes):
-    got, seen = asyncio.run(_through_proxy(request_bytes))
+    got, seen = _through_proxy(request_bytes)
     assert got.startswith(b"HTTP/1.1 400 ") and seen == []
+
+
+def test_the_proxy_refuses_a_chunked_body():
+    got, seen = _through_proxy(b"POST / HTTP/1.1\r\nHost: localhost:@PORT@\r\n" + AUTH
+                               + b"Transfer-Encoding: chunked\r\n\r\n1\r\na\r\n0\r\n\r\n")
+    assert got.startswith(b"HTTP/1.1 411 ") and seen == []
 
 
 @pytest.mark.parametrize("extra", [b"Sec-Fetch-Site: cross-site\r\n",
@@ -823,62 +910,159 @@ def test_the_proxy_refuses_a_head_that_could_be_read_two_ways(request_bytes):
                                    b"Origin: http://evil.example.net\r\n",
                                    b"Origin: null\r\n"])
 def test_the_proxy_refuses_a_request_the_browser_calls_cross_site(extra):
-    got, seen = asyncio.run(_through_proxy(_req("localhost:@PORT@", extra)))
+    got, seen = _through_proxy(_req("localhost:@PORT@", extra))
     assert got.startswith(b"HTTP/1.1 403 ") and seen == []
 
 
 def test_the_proxy_forwards_a_same_origin_request():
-    got, seen = asyncio.run(_through_proxy(_req(
-        "localhost:@PORT@", b"Sec-Fetch-Site: same-origin\r\nOrigin: http://localhost:@PORT@\r\n")))
+    got, seen = _through_proxy(_req(
+        "localhost:@PORT@", b"Sec-Fetch-Site: same-origin\r\nOrigin: http://localhost:@PORT@\r\n"))
     assert got.endswith(b"hi") and len(seen) == 1
 
 
 def test_the_proxy_refuses_what_isnt_an_http_request():
-    got, seen = asyncio.run(_through_proxy(b"hello\r\n\r\n"))
+    got, seen = _through_proxy(b"hello\r\n\r\n")
     assert got.startswith(b"HTTP/1.1 400 ")
     assert seen == []
 
 
+def test_the_proxy_forwards_one_request_per_connection_and_its_body_only():
+    """A second request behind the first on the same connection never reaches
+    the engine: it would pass no check."""
+    received: list[bytes] = []
+
+    async def engine(reader, writer):
+        received.append(await reader.readuntil(b"\r\n\r\n"))
+        received.append(await reader.readexactly(5))
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi")
+        await writer.drain()
+        writer.write_eof()
+        received.append(await asyncio.wait_for(reader.read(), 5))   # all that follows
+        writer.close()
+
+    request = (b"POST /x HTTP/1.1\r\nHost: localhost:@PORT@\r\n" + AUTH
+               + b"Content-Length: 5\r\n\r\nhello"
+               + b"GET /nodes.json HTTP/1.1\r\nHost: evil.example.net\r\n\r\n")
+    got, _ = _through_proxy(request, engine=engine)
+    assert got.endswith(b"hi")
+    assert received[0].startswith(b"POST /x HTTP/1.1\r\n") and received[1] == b"hello"
+    assert received[2] == b""
+
+
 def test_the_proxy_drops_a_head_that_never_ends(monkeypatch):
     monkeypatch.setattr(debug_proxy, "HEAD_TIMEOUT", 0.3)
-    got, seen = asyncio.run(_through_proxy(b"GET / HTTP/1.1\r\nHost: localhost:@PORT@\r\n"))
+    got, seen = _through_proxy(b"GET / HTTP/1.1\r\nHost: localhost:@PORT@\r\n")
     assert got == b"" and seen == []
 
 
-def test_the_proxy_closes_a_connection_when_its_engine_is_down(capsys):
+def test_the_proxy_answers_502_when_its_engine_is_down(capsys):
     dead = asyncio.run(_free_port())
-    got, seen = asyncio.run(_through_proxy(_req("localhost:@PORT@"), engine_port=dead))
-    assert got == b"" and seen == []
+    got, seen = _through_proxy(_req("localhost:@PORT@"), engine_port=dead)
+    assert got.startswith(b"HTTP/1.1 502 ") and seen == []
     assert "can't reach 127.0.0.1" in capsys.readouterr().err
 
 
-def test_the_proxy_stops_after_its_lifetime(capsys):
+def test_connections_without_a_head_dont_take_the_forwarding_slots(monkeypatch):
+    monkeypatch.setattr(debug_proxy, "MAX_CONNECTIONS", 1)
+    monkeypatch.setattr(debug_proxy, "MAX_PENDING", 2)
+
+    async def scenario():
+        async with _proxy() as (listen, seen):
+            idle = await asyncio.open_connection("127.0.0.1", listen)   # sends nothing
+            await asyncio.sleep(0.05)
+            got = await _send(listen, _req("localhost:@PORT@"))
+            idle[1].close()
+            return got, seen
+    got, seen = asyncio.run(scenario())
+    assert got.endswith(b"hi") and len(seen) == 1
+
+
+def test_the_proxy_closes_a_connection_past_the_pending_limit(monkeypatch):
+    monkeypatch.setattr(debug_proxy, "MAX_PENDING", 1)
+
+    async def scenario():
+        async with _proxy() as (listen, _):
+            idle = await asyncio.open_connection("127.0.0.1", listen)
+            await asyncio.sleep(0.05)
+            reader, writer = await asyncio.open_connection("127.0.0.1", listen)
+            got = await asyncio.wait_for(reader.read(), 2)     # well before HEAD_TIMEOUT
+            writer.close()
+            idle[1].close()
+            return got
+    assert asyncio.run(scenario()) == b""
+
+
+def test_an_answer_that_stops_moving_ends_the_connection(monkeypatch):
+    monkeypatch.setattr(debug_proxy, "IDLE_TIMEOUT", 0.3)
+
+    async def engine(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npart")
+        await writer.drain()
+        await asyncio.sleep(10)
+
+    start = time.monotonic()
+    got, _ = _through_proxy(_req("localhost:@PORT@"), engine=engine)
+    assert got.endswith(b"part") and time.monotonic() - start < 4
+
+
+def test_a_client_that_goes_away_mid_body_closes_the_engine_side():
+    closed: list[float] = []
+
+    async def engine(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        with contextlib.suppress(Exception):
+            await reader.read()               # until the proxy closes this side
+        closed.append(time.monotonic())
+
+    async def scenario():
+        async with _proxy(engine) as (listen, _):
+            start = time.monotonic()
+            await _send(listen, b"POST / HTTP/1.1\r\nHost: localhost:@PORT@\r\n" + AUTH
+                        + b"Content-Length: 100\r\n\r\nonly-some", close_after=True)
+            for _ in range(60):
+                if closed:
+                    break
+                await asyncio.sleep(0.05)
+            return start
+    start = asyncio.run(scenario())
+    assert closed and closed[0] - start < 3
+
+
+def test_refusals_reach_the_log_at_most_once_per_interval(capsys):
+    async def scenario():
+        async with _proxy() as (listen, _):
+            for _ in range(5):
+                await _send(listen, _req("localhost:@PORT@", auth=False))
+    asyncio.run(scenario())
+    err = capsys.readouterr().err
+    assert err.count("refused a request on :") == 1 and "(401)" in err
+
+
+def test_each_start_draws_a_new_password_and_logs_it_once(capsys):
     async def scenario():
         listen = await _free_port()
         await asyncio.wait_for(debug_proxy.serve(((listen, "127.0.0.1", 9),),
                                                  bind="127.0.0.1", lifetime=0.2), 5)
     asyncio.run(scenario())
-    assert "stopping after its time limit" in capsys.readouterr().out
+    asyncio.run(scenario())
+    out = capsys.readouterr().out
+    found = re.findall(r"sign in as user debug with password (\S+) ", out)
+    assert len(found) == 2 and found[0] != found[1]
+    assert all(re.fullmatch(r"[A-Za-z0-9_-]{22}", p) for p in found)
+    assert "stopping after its time limit" in out
 
 
 def test_the_proxy_ends_on_sigterm():
     import signal
     import sys
-    import time
     proc = subprocess.Popen([sys.executable, "-c",
                              "from patchbay import debug_proxy; raise SystemExit(debug_proxy.run())"],
                             env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
-        for _ in range(100):                      # until it listens
-            if proc.poll() is not None:
-                break
-            try:
-                import socket
-                socket.create_connection(("127.0.0.1", 8000), 0.2).close()
-                break
-            except OSError:
-                time.sleep(0.1)
+        lines = [proc.stdout.readline() for _ in range(3)]   # listening, then the password
+        assert "sign in as user debug with password " in lines[2], lines
         proc.send_signal(signal.SIGTERM)
         assert proc.wait(10) == 0
     finally:
