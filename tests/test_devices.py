@@ -152,6 +152,8 @@ def secret_of(raw):
     ({"name": "a", "version": "v2c", "community_env": "LIBRENMS_TOKEN"}, "patchbay's own"),
     ({"name": "a", "version": "v2c", "community_env": "MYSQL_PASSWORD"}, "patchbay's own"),
     ({"name": "a", "version": "v2c", "community_env": "A B"}, "name of an environment"),
+    ({"name": "a", "version": "v2c", "community_env": "HOME"}, "must end in"),
+    ({"name": "a", "version": "v2c", "community_env": "SWITCH_TOKEN"}, "must end in"),
     ({"name": "a/b", "version": "v2c"}, "letters"),
 ])
 def test_an_snmp_credential_is_checked_whole(raw, why):
@@ -171,6 +173,13 @@ def test_an_snmp_credential_is_checked_whole(raw, why):
 def test_a_device_is_checked(raw, why):
     with pytest.raises(ValueError, match=why):
         store.check_entry("devices", raw)
+
+
+@pytest.mark.parametrize("name", ["SWITCH_COMMUNITY", "CORE_SNMP_PASSWORD", "LAB_SECRET"])
+def test_a_variable_that_says_what_it_holds_is_taken(name):
+    e = store.check_entry("snmp_credentials", {"name": "a", "version": "v2c",
+                                                "community_env": name})
+    assert e["community_env"] == name
 
 
 def test_a_device_names_its_address_and_credential():
