@@ -41,6 +41,12 @@ publishes and what the services are called. Every step has a way
 
 ## Check your install
 
+Move aside any file that Compose reads on its own and that isn't the one you
+check: a `docker-compose.override.yml` beside the old file is merged into the
+new stack file too, and a leftover one that names the old services breaks it.
+If you start your install with a plain `docker compose up`, run the check's
+first command without `-f`, so that it reads the override too.
+
 `patchbay stack check` reads what Compose resolved from your old file, and
 prints what the move needs. It writes nothing, opens nothing but its input, and
 connects to nothing, so it needs no Docker socket and no network. The image has
@@ -93,6 +99,7 @@ The move needs `compose.app.yaml`, which has only `patchbay` and `poller`.
    with one:
 
    ```sh
+   [ ! -e compose.yaml ] || { echo "compose.yaml exists: rename it first"; false; }
    curl -fsSL -o compose.yaml https://github.com/dsmorgan/patchbay/releases/latest/download/compose.app.yaml
    printf '\nPATCHBAY_DATA=./data\n' >> .env
    ```
@@ -128,8 +135,11 @@ publishes.
    # 1. The monitoring database's password is in .env. init adopts it once.
    grep -q '^MYSQL_PASSWORD=.' .env && echo "password found" || echo "STOP: put MYSQL_PASSWORD in .env"
 
-   # 2. The volumes that the check named exist. Both must be listed.
-   docker volume ls --format '{{.Name}}' | grep -E '_(dbdata|lnms_data)$'
+   # 2. The volumes that the move reuses exist. This fails if either is missing.
+   VOLS=$(docker compose -f docker-compose.stack.yml config --format json \
+     | grep -oE '"name": "[^"]+_(dbdata|lnms_data)"' | cut -d'"' -f4)
+   echo $VOLS
+   docker volume inspect $VOLS > /dev/null && echo "both volumes exist"
 
    # 3. LibreNMS isn't newer than the one in patchbay-monitor.
    docker compose -f docker-compose.stack.yml exec -T librenms /opt/librenms/lnms --version
@@ -140,8 +150,8 @@ publishes.
    - **Without `MYSQL_PASSWORD`,** `init` makes a new password that the
      existing database doesn't accept. The database is untouched, and LibreNMS
      can't sign in until you set the right one.
-   - **If the volume names differ from the check's,** your project had another
-     name, for example through `-p`. Put `COMPOSE_PROJECT_NAME=<prefix>` in
+   - **If `docker volume inspect` fails,** your project had another
+     name, for example through `-p`, or you aren't in the right directory. Put `COMPOSE_PROJECT_NAME=<prefix>` in
      `.env`, where `<prefix>` is what comes before `_dbdata`. Compose reads that
      name from `.env`, and then finds the same volumes.
    - **If your LibreNMS is newer than the one in `patchbay-monitor`,** stop.
@@ -169,26 +179,35 @@ publishes.
    customized install adds more lines, and saves the override:
 
    ```sh
+   [ ! -e compose.yaml ] || { echo "compose.yaml exists: rename it first"; false; }
    curl -fsSLO https://github.com/dsmorgan/patchbay/releases/latest/download/compose.yaml
    printf '\nPATCHBAY_DATA=./data\nPATCHBAY_CONFIGS=./oxidized\n' >> .env
    docker compose config -q
-   docker compose config | grep -A1 -E '^  (dbdata|lnms_data):'
+   docker volume inspect $(docker compose config --format json \
+     | grep -oE '"name": "[^"]+_(dbdata|lnms_data)"' | cut -d'"' -f4) > /dev/null && echo "the new file reuses both volumes"
    ```
 
-   The last command shows the volume names that the new file will use. They
-   must be the names that `docker volume ls` listed.
+   The last command fails when the new file would use volumes that don't
+   exist, which Compose would create empty. Don't go on until it says that
+   the new file reuses both.
 
 1. Stop the old stack and copy the volumes while nothing writes to them. This
-   is the cold copy that the way back uses if the move migrated LibreNMS. Replace
-   `patchbay` with your project name:
+   is the cold copy that the way back uses if the move migrated LibreNMS. The
+   copies hold credentials, so `umask 077` keeps them private; keep them off
+   shared folders. The stop waits up to two minutes for MariaDB to shut down
+   cleanly:
 
    ```sh
-   docker compose -f docker-compose.stack.yml down    # removes containers and networks, keeps volumes and folders
-   for v in dbdata lnms_data; do
-     docker run --rm -v patchbay_$v:/v:ro -v "$PWD":/b alpine:3 tar czf /b/$v-before-move.tgz -C /v .
+   umask 077
+   docker compose -f docker-compose.stack.yml down -t 120    # removes containers and networks, keeps volumes and folders
+   for v in $VOLS; do
+     docker run --rm -v $v:/v:ro -v "$PWD":/b alpine:3 tar czf /b/$v-before-move.tgz -C /v . \
+       && tar tzf $v-before-move.tgz > /dev/null || echo "STOP: the copy of $v failed"
    done
    sudo tar czf oxidized-before-move.tgz oxidized      # Oxidized owns the folder, so you need sudo
    ```
+
+   `$VOLS` is from the check in step 2: run this in the same shell, or set it again.
 
 1. Start the stack file:
 
@@ -331,6 +350,7 @@ Two cases need more:
   `-f`:
 
   ```sh
+  docker compose down
   docker compose -f docker-compose.stack.yml stop patchbay patchbay-poller
   docker compose -f docker-compose.stack.yml run --rm patchbay patchbay restore --pre-upgrade
   # edit the two image tags in docker-compose.stack.yml, then:
@@ -344,9 +364,11 @@ Two cases need more:
 
   ```sh
   docker compose down
-  for v in dbdata lnms_data; do
-    docker run --rm -v patchbay_$v:/v -v "$PWD":/b alpine:3 \
-      sh -c "find /v -mindepth 1 -delete && tar xzf /b/$v-before-move.tgz -C /v"
+  for v in $VOLS; do
+    tar tzf $v-before-move.tgz > /dev/null \
+      && docker run --rm -v $v:/v -v "$PWD":/b alpine:3 \
+           sh -c "find /v -mindepth 1 -delete && tar xzf /b/$v-before-move.tgz -C /v" \
+      || echo "STOP: no usable copy of $v"
   done
   docker compose -f docker-compose.stack.yml up -d
   ```

@@ -967,7 +967,8 @@ def cmd_stack_check(args: argparse.Namespace) -> int:
         text = sys.stdin.read() if args.file in (None, "-") else open(
             args.file, encoding="utf-8").read()
         report = stack_check.check(stack_check.load(text), args.dir)
-    except (OSError, UnicodeDecodeError, stack_check.NotCompose) as e:
+    except (OSError, UnicodeDecodeError, stack_check.NotCompose, KeyError, TypeError,
+            ValueError, AttributeError) as e:
         print(f"patchbay stack check: {getattr(e, 'strerror', None) or e}", file=sys.stderr)
         return 2
     print(stack_check.render(report), end="")
