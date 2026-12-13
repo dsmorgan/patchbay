@@ -45,11 +45,14 @@ STOCK_DB_COMMAND = ["--innodb-file-per-table=1", "--lower-case-table-names=0",
                     "--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
 
 SECRET_NAME = re.compile(r"PASS|SECRET|TOKEN|KEY|CREDENTIAL|AUTH|COMMUNITY|PRIVATE", re.I)
-# a value that carries a secret whatever its name: a URL with a password in it
-# (http://user:pass@host), or an option such as --password=x
-SECRET_VALUE = re.compile(r"://[^/@\s:]*:[^/@\s]+@"
+# a value that may carry a secret whatever its name: an address with anything
+# past its host (a user or token before `@`, a path such as a webhook's, a
+# query such as ?token=), or an option such as --password=x
+SECRET_VALUE = re.compile(r"://[^/\s@]*@|://[^/\s?#]+[/?#]\S*[^/\s]"
                           r"|(?:^|[\s_-])(?:pass(?:word)?|passwd|secret|token|api[_-]?key)\s*[=:]\s*\S",
                           re.I)
+# a database option that names a secret: the value may be the next word
+SECRET_OPTION = re.compile(r"PASS|SECRET|TOKEN|CREDENTIAL|AUTH", re.I)
 
 # what the stack file already sets for a role, so the earlier file's value
 # isn't carried: the keys, and for some the value that the stack file uses
@@ -82,6 +85,10 @@ class Report:
     env: list[str] = field(default_factory=list)
     override: str = ""
     reuse: list[tuple[str, str]] = field(default_factory=list)   # (volume name, who mounts it)
+    # where LibreNMS keeps its database and files: what the guide copies cold
+    # before the move, and puts back if the move migrated LibreNMS
+    engine_volumes: list[str] = field(default_factory=list)
+    engine_folders: list[str] = field(default_factory=list)
     changes: list[str] = field(default_factory=list)
     unmapped: list[str] = field(default_factory=list)
     blockers: list[str] = field(default_factory=list)
@@ -312,6 +319,9 @@ def check(config: dict, base: str | None = None) -> Report:
         pass
     else:
         rel = _release(tag)
+        minor = re.fullmatch(r"v?(\d+)\.(\d+)", tag)
+        if minor and (int(minor[1]), int(minor[2])) < FIRST_RELEASE[:2]:
+            rel = (int(minor[1]), int(minor[2]), 0)       # the minor's newest is still below
         if rel is not None and rel < FIRST_RELEASE:
             r.changes.append(
                 f"patchbay moves from {tag} to the newest release. The stack file needs "
@@ -455,14 +465,20 @@ def check(config: dict, base: str | None = None) -> Report:
             continue
         cmd, entry = svc.get("command"), svc.get("entrypoint")
         if role == "db" and cmd and _command(svc) != STOCK_DB_COMMAND:
-            keep(role, "command", _mask(r, name, cmd))
-            r.custom.append("MariaDB options")
+            if any(SECRET_OPTION.search(word) for word in _command(svc)):
+                r.blockers.append(
+                    f"`{name}`'s command has an option that names a secret (not printed). "
+                    f"The check doesn't print it: put the value in .env as a variable in "
+                    f"your old file, then check again.")
+            else:
+                keep(role, "command", _mask(r, name, cmd))
+                r.custom.append("MariaDB options")
         elif role != "db" and cmd:
-            shown = " ".join(_command(svc))
-            shown = "(not printed: it looks like it holds a secret)" \
-                if SECRET_VALUE.search(shown) else shown
-            r.unmapped.append(f"`{name}` sets a command ({shown}). The "
-                              f"override can set `command` on `{NEW_NAME[role]}`.")
+            # not printed: a command can hold a password in any form
+            r.unmapped.append(f"`{name}` sets a command of its own (not printed). The "
+                              f"override can set `command` on `{NEW_NAME[role]}`: copy it "
+                              f"from your old file, with any secret in it as a ${{VARIABLE}} "
+                              f"from .env.")
         if entry:
             r.unmapped.append(f"`{name}` sets an entrypoint. The override can set it on "
                               f"`{NEW_NAME[role]}`.")
@@ -509,16 +525,20 @@ def check(config: dict, base: str | None = None) -> Report:
     # the folder, and finds a volume that it doesn't name outright only under
     # that prefix. When the old project had another name (`-p`, a `name:` in
     # the file, COMPOSE_PROJECT_NAME), the .env carries it.
-    by_name = {v.get("name") for v in top_volumes.values()}
-    if r.project and any(v not in by_name for v, _ in r.reuse):
+    # The project name also picks the containers that `docker compose -f OLD
+    # down` stops: under another name it stops nothing, and the old install
+    # keeps running on the data that the new one starts on. So the line goes
+    # in whenever the folder's name differs, whatever the volumes.
+    if r.project:
         here = compose_name(base.rstrip("/").rsplit("/", 1)[-1]) if base else None
         if here != r.project:
             env_lines.insert(0, f"COMPOSE_PROJECT_NAME={r.project}")
             r.changes.append(
-                f"Your volumes carry the Compose project name `{r.project}`"
+                f"Your install runs as the Compose project `{r.project}`"
                 + (f", not `{here}`, the name of this folder" if here else "")
-                + ". COMPOSE_PROJECT_NAME in .env gives the stack file the same name, so "
-                  "it finds them instead of creating empty ones.")
+                + ". COMPOSE_PROJECT_NAME in .env gives both files that name, so the old "
+                  "file's `down` stops your containers, and the stack file finds your "
+                  "volumes instead of creating empty ones.")
 
     # the lists the report prints
     users: dict[str, list[str]] = {}
@@ -656,12 +676,17 @@ def _engines(r: Report, config: dict, roles: dict, base: str | None,
                 r.blockers.append(f"The name of `{m.get('source')}` isn't in the input.")
                 continue
             r.reuse.append((actual, name))
+            if actual not in r.engine_volumes:
+                r.engine_volumes.append(actual)
             if proj and actual != f"{proj}_{key}":
                 top_volumes[key] = {"name": actual, "external": True}
                 r.custom.append(f"volume {actual}")
         elif m.get("type") == "bind":
+            folder = _path(str(m['source']), base)
             services.setdefault(NEW_NAME[role], {}).setdefault("volumes", []).append(
-                f"{_path(str(m['source']), base)}:{target}")
+                f"{folder}:{target}")
+            if folder not in r.engine_folders:
+                r.engine_folders.append(folder)
             r.custom.append(f"folder for {NEW_NAME[role]}")
         else:
             r.blockers.append(f"`{name}` keeps {target} in a {m.get('type')} mount, which "
@@ -782,6 +807,13 @@ def render(r: Report) -> str:
                     "new file names them the same way when you run it from the same directory "
                     "with the .env lines above:"]
         out += [f"  {name}    (now used by {who})" for name, who in r.reuse]
+    if r.engine_volumes or r.engine_folders:
+        out += ["", "Copy these cold before the move, as the guide's layout 2 does, and put "
+                    "them back if the move migrated LibreNMS:"]
+        if r.engine_volumes:
+            out.append(f'  VOLS="{" ".join(r.engine_volumes)}"')
+        out += [f"  the folder {f}    (copy it with sudo tar, as ./oxidized)"
+                for f in r.engine_folders]
     out += ["", "What changes:"] + [f"  - {c}" for c in r.changes]
     if r.unmapped:
         out += ["", "What the check can't map (decide each):"] + [f"  - {u}" for u in r.unmapped]
