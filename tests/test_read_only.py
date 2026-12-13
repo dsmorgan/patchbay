@@ -706,7 +706,8 @@ def test_only_the_config_backup_module_writes_the_engines_folder():
     # it writes by temporary file and rename, and sends nothing
     assert {"os.rename", "os.fchown", "os.fchmod"} <= calls
     assert not any(c.startswith(("httpx", "subprocess", "socket", "urllib")) for c in calls)
-    # only the poll's step and the two login routes call its write
+    # only the poll's step, the login routes, and the setup page's restore
+    # (#360, once the backup is in place) call its write
     callers = set()
     for rel, tree in _sources():
         for fn in (n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef,
@@ -714,7 +715,8 @@ def test_only_the_config_backup_module_writes_the_engines_folder():
             if any(isinstance(c, ast.Call) and ast.unparse(c.func) == "config_backup.write"
                    for c in ast.walk(fn)):
                 callers.add((rel, fn.name))
-    assert callers == {("poll.py", "_config_backup"), ("web.py", "_login_change")}
+    assert callers == {("poll.py", "_config_backup"), ("web.py", "_login_change"),
+                       ("setup_restore.py", "_after")}
     template = (SRC.parents[1] / "stack" / "compose.template.yaml").read_text(encoding="utf-8")
     assert "/run/patchbay/configs # the config backup engine's files" in template
 

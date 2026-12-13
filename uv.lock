@@ -6,7 +6,7 @@ resolution-markers = [
     "python_full_version == '3.14.*' and platform_python_implementation != 'PyPy'",
     "python_full_version >= '3.14' and platform_python_implementation == 'PyPy'",
     "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'emscripten'",
-    "python_full_version < '3.12' or (python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform != 'emscripten')",
+    "(python_full_version < '3.14' and sys_platform != 'emscripten') or (python_full_version < '3.12' and sys_platform == 'emscripten')",
 ]
 
 [[package]]
@@ -602,6 +602,7 @@ web = [
     { name = "fastapi" },
     { name = "jinja2" },
     { name = "mcp" },
+    { name = "python-multipart" },
     { name = "uvicorn" },
 ]
 
@@ -614,6 +615,7 @@ requires-dist = [
     { name = "mcp", marker = "extra == 'web'", specifier = ">=2.3,<3" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.2.0" },
     { name = "python-dotenv", specifier = ">=1.0" },
+    { name = "python-multipart", marker = "extra == 'web'", specifier = ">=0.0.34" },
     { name = "pyvmomi", specifier = ">=9.1.2.0" },
     { name = "uvicorn", marker = "extra == 'web'", specifier = ">=0.56.0" },
 ]

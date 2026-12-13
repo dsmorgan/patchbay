@@ -1,0 +1,29 @@
+{# what the setup page's restore did (#360): setup_restore.Done #}
+<ul class="help" style="padding-left: 1.1rem">
+  {% if restored.sealed %}
+  {% if restored.opened == restored.sealed %}
+  <li>The key file opens {{ "the backup's saved credential" if restored.sealed == 1 else "all " ~ restored.sealed ~ " saved credentials" }}.</li>
+  {% else %}
+  <li>The key file opens {{ restored.opened }} of the {{ restored.sealed }} saved credentials; <b>Settings</b> lists
+  the rest, to enter again.</li>
+  {% endif %}
+  {% endif %}
+  {% if restored.monitor == "managed" %}
+  <li>The next poll adds the {{ restored.devices }} device{{ "" if restored.devices == 1 else "s" }} on <b>Settings</b>
+  to the monitoring engine. <b>Ops</b> shows it, and its <b>Poll</b> button starts one now.</li>
+  {% elif restored.monitor == "waiting" %}
+  <li>Once the monitoring engine is ready, the next poll adds the {{ restored.devices }}
+  device{{ "" if restored.devices == 1 else "s" }} on <b>Settings</b> to it. <b>Ops</b> shows what it waits for.</li>
+  {% elif restored.monitor == "yours" %}
+  <li>The backup polls a monitoring engine that you run yourself, so patchbay adds no devices to it.</li>
+  {% endif %}
+  {% if restored.config %}
+  {% if restored.config.state == "written" %}
+  <li>The config backup engine's device list is written ({{ restored.config.devices }} device{{ "" if restored.config.devices == 1 else "s" }}).</li>
+  {% elif restored.config.why %}
+  <li>The config backup engine: {{ restored.config.why }}</li>
+  {% endif %}
+  {% endif %}
+  <li>Not in a backup: the engines' own history, such as graphs, port history, and event logs, and the config
+  history in the config backup engine's repository.</li>
+</ul>

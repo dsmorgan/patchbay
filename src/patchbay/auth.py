@@ -18,6 +18,7 @@ import hmac
 import json
 import logging
 import secrets
+import sqlite3
 import time
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
@@ -26,7 +27,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from . import access, db, mcp_token
+from . import access, db, mcp_token, setup_restore
 from .config import Settings
 
 PBKDF2_ITERATIONS = 260_000
@@ -355,13 +356,14 @@ def same_site(request: Request) -> bool:
 
 
 SETUP_PATH = "/setup"
+SETUP_RESTORE_PATH = "/setup/restore"   # restore from a backup instead (#360)
 
 
 def setup_gate(request: Request, path: str) -> Response | None:
-    """Setup mode serves the setup page, its assets, and /healthz, and
-    nothing else: every other page leads to the setup page, and /mcp doesn't
-    answer."""
-    if path in (SETUP_PATH, "/healthz") or path.startswith("/static/"):
+    """Setup mode serves the setup page, its restore, its assets, and
+    /healthz, and nothing else: every other page leads to the setup page, and
+    /mcp doesn't answer."""
+    if path in (SETUP_PATH, SETUP_RESTORE_PATH, "/healthz") or path.startswith("/static/"):
         request.state.auth = None
         return None
     if is_mcp(path):
@@ -548,15 +550,97 @@ def build_router(templates, get_settings) -> APIRouter:
     controls settings lifetime (fresh per request keeps tests simple)."""
     router = APIRouter()
 
+    def setup_response(request: Request, status: int = 200, **context) -> Response:
+        resp = templates.TemplateResponse(request, "setup.html", {
+            "min_length": access.MIN_LENGTH, "plain_http": not _cookie_secure(request),
+            "backup_max_gib": setup_restore.BACKUP_MAX // 1024 ** 3, **context},
+            status_code=status)
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
     @router.get(SETUP_PATH, response_class=HTMLResponse)
     def setup_page(request: Request, error: str | None = None):
         settings = get_settings()
         if not settings.setup:
             return RedirectResponse("/", status_code=303)
-        resp = templates.TemplateResponse(request, "setup.html", {
-            "error": SETUP_ERRORS.get(error or ""), "min_length": access.MIN_LENGTH})
-        resp.headers["Cache-Control"] = "no-store"
-        return resp
+        return setup_response(request, error=SETUP_ERRORS.get(error or ""))
+
+    @router.post(SETUP_RESTORE_PATH)
+    async def setup_restore_submit(request: Request):
+        """Restore from a backup instead of a first password (#360): the code,
+        the backup, and the key file, read as they arrive (setup_restore)."""
+        settings = await run_in_threadpool(get_settings)
+        if not settings.setup:
+            return Response("setup is already done", status_code=403)
+        if not same_site(request):
+            return Response("The request doesn't say where it came from.", status_code=403)
+
+        def refused(status: int, text: str) -> Response:
+            return setup_response(request, status, restore_error=text)
+        try:
+            length = int(request.headers.get("content-length", ""))
+        except ValueError:
+            return refused(411, "The upload didn't say how large it is. Try again.")
+        if length > setup_restore.BODY_MAX:
+            return refused(413, f"The backup is larger than {setup_restore.BACKUP_MAX // 1024 ** 3} "
+                                "GiB. Restore it from the host with `patchbay restore` instead.")
+        # the brake that sign-in has: an attempt waits for its turn, and a
+        # wrong code answers late
+        if not await login_slot():
+            return refused(429, SETUP_ERRORS["busy"])
+        if not setup_restore.BUSY.acquire(blocking=False):
+            return refused(409, "Another restore or setup is running. Try again in a minute.")
+        upload = None
+        try:
+            try:
+                upload = setup_restore.Upload(
+                    settings.db_path, request.headers.get("content-type", ""),
+                    lambda code: setup_restore.code_ok(settings.db_path, code))
+                await run_in_threadpool(upload.room, length)
+            except setup_restore.Refused as e:
+                failure: setup_restore.Refused | None = e
+            else:
+                failure = None
+            async for chunk in request.stream():
+                if failure is None and chunk:
+                    try:
+                        await run_in_threadpool(upload.feed, chunk)
+                    except setup_restore.Refused as e:
+                        failure = e
+                # after a refusal the rest is read and dropped, so the
+                # browser gets to read the answer
+            if failure is None:
+                try:
+                    await run_in_threadpool(upload.finish)
+                except setup_restore.Refused as e:
+                    failure = e
+            if isinstance(failure, setup_restore.WrongCode):
+                await asyncio.sleep(LOGIN_DELAY)
+                return refused(403, SETUP_ERRORS["code"])
+            if failure is not None:
+                return refused(400, str(failure))
+            from .config import environment
+            try:
+                done = await run_in_threadpool(setup_restore.run, settings, upload,
+                                               environment())
+            except setup_restore.Refused as e:
+                return refused(409, str(e))
+            except (OSError, sqlite3.Error) as e:
+                log.warning("setup: the restore stopped: %s", e)
+                busy = isinstance(e, sqlite3.OperationalError) and db.is_busy(e)
+                return refused(503 if busy else 500,
+                               f"The restore stopped ({e}). Try again, or restore from the "
+                               "host with `patchbay restore`.")
+        finally:
+            if upload is not None:
+                await run_in_threadpool(upload.discard)
+            setup_restore.BUSY.release()
+        # the database is the backup now: what this process remembers of the
+        # one it replaced goes
+        access.forget()
+        _secret_cache.pop(settings.db_path, None)
+        log.info("setup: restored a backup (from release %s)", done.recorded or "unrecorded")
+        return setup_response(request, restored=done)
 
     @router.post(SETUP_PATH)
     async def setup_submit(request: Request):
@@ -578,11 +662,19 @@ def build_router(templates, get_settings) -> APIRouter:
         if problem:
             return _setup_redirect(problem)
 
-        def store() -> bool:
-            with db.connect(settings.db_path) as conn:
-                return access.set_password(conn, "setup", hash_password(password),
-                                           code=form.get("code", ""))
-        if not await run_in_threadpool(store):
+        def store() -> bool | None:
+            if not setup_restore.BUSY.acquire(blocking=False):
+                return None         # a restore is replacing the database
+            try:
+                with db.connect(settings.db_path) as conn:
+                    return access.set_password(conn, "setup", hash_password(password),
+                                               code=form.get("code", ""))
+            finally:
+                setup_restore.BUSY.release()
+        stored = await run_in_threadpool(store)
+        if stored is None:
+            return _setup_redirect("busy")
+        if not stored:
             await asyncio.sleep(LOGIN_DELAY)
             return _setup_redirect("code")
         # sign-in is on from here: this browser is signed in under the new

@@ -472,6 +472,8 @@ def cmd_web(args: argparse.Namespace) -> int:
     refused = _hold_database("web") or _prepare_database("web")
     if refused:
         return refused
+    from . import setup_restore
+    setup_restore.sweep(environment().get("PATCHBAY_DB", "patchbay.db"))   # what a kill left (#360)
     # Whether the database holds a password decides the sign-in mode (#335).
     # Wait for it here, as long as a migration's peer would, so that a busy
     # disk at the start neither opens an install that has a password nor
