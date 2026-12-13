@@ -36,6 +36,16 @@ admin_password="ci-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
 echo "::add-mask::$password"
 echo "::add-mask::$admin_password"
 
+# the script removes every container, the patchbay volumes, and ~/.config/patchbay
+# on exit, so it runs only on a CI runner or a host that has none of them
+if [ "${CI:-}" != true ]; then
+    if [ -n "$(podman ps -aq 2> /dev/null)" ] || [ -n "$(podman volume ls -q --filter name=patchbay 2> /dev/null)" ] \
+        || [ -e "$HOME/.config/patchbay" ] || ls "$HOME"/.config/containers/systemd/patchbay* > /dev/null 2>&1; then
+        echo "refusing to run: this host already has Podman containers, patchbay volumes, or a patchbay install, and the script removes them" >&2
+        exit 2
+    fi
+fi
+
 scratch=$(mktemp -d)
 jar=$scratch/cookies
 uid=$(id -u)
@@ -136,6 +146,8 @@ install_bundle() {
     tar -xz -C "$units" -f "$bundle"
     if [ "$retag" = 1 ]; then
         sed -i -E 's#^(Image=ghcr\.io/dsmorgan/patchbay[a-z-]*):[^:]+$#\1:ci#' "$units"/patchbay*.container
+        ! grep -h '^Image=ghcr.io/dsmorgan/' "$units"/patchbay*.container | grep -qv ':ci$' \
+            || fail "a unit still names a published patchbay image"
     fi
     sctl daemon-reload
     sctl cat patchbay.service > /dev/null || fail "systemd didn't generate patchbay.service from the bundle"
@@ -163,13 +175,10 @@ set_password() {
     local code wrong right
     code=$(setup_code) || fail "no setup code in podman logs patchbay"
     echo "::add-mask::$code"
-    # the journal is the guide's other place to look; it needs the user to
-    # read their own journal, so a miss is a note, not a failure
-    if journalctl --user -u patchbay --no-pager 2> /dev/null | grep -q "setup code $code"; then
-        echo "the setup code is in journalctl --user -u patchbay too"
-    else
-        echo "::notice::the setup code isn't in journalctl --user -u patchbay; podman logs patchbay has it"
-    fi
+    # the guide says to read it with journalctl --user -u patchbay
+    journalctl --user -u patchbay --no-pager 2> /dev/null | grep -q "setup code $code" \
+        || fail "the setup code isn't in journalctl --user -u patchbay"
+    echo "the setup code is in journalctl --user -u patchbay"
     [ "$(code "$base/")" = 303 ] || fail "setup mode doesn't send the home page to /setup"
     [ "$(code "$base/setup")" = 200 ] || fail "the setup page isn't served"
     wrong=$(post -d "code=ZZZZ-ZZZZ&password=$password&again=$password" "$base/setup")
@@ -201,6 +210,8 @@ if [ -n "$old_bundle" ]; then
     install_bundle "$old_bundle" 0
     sctl start patchbay
     wait_for_patchbay
+    [ "$(px patchbay python -c "import patchbay; print(patchbay.__version__)" | tr -d '\r')" = "$old_version" ] \
+        || fail "the previous bundle didn't start release $old_version"
     set_password
     px patchbay sh -c 'echo marker > /data/ci-upgrade-marker'
 
@@ -215,7 +226,7 @@ if [ -n "$old_bundle" ]; then
     now=$(px patchbay python -c "import patchbay; print(patchbay.__version__)" | tr -d '\r')
     backups=$(px patchbay sh -c 'ls /data/backups' | tr -d '\r')
     echo "$backups"
-    grep -q "^pre-upgrade-.*-to-$now-.*\.db$" <<< "$backups" || fail "no pre-upgrade backup to $now in /data/backups"
+    grep -qF "pre-upgrade-$old_version-to-$now-" <<< "$backups" || fail "no pre-upgrade backup from $old_version to $now in /data/backups"
     recorded=$(px patchbay python -c "
 import sqlite3
 from patchbay import release
@@ -229,7 +240,7 @@ print(release.recorded_release(c))" | tr -d '\r')
 
     step "upgrade: down -v leaves nothing"
     remove
-    left=$( { podman ps -aq; podman volume ls -q --filter name=patchbay; } | grep -c . || true)
+    left=$( { podman ps -aq; podman volume ls -q --filter name=patchbay; podman network ls -q --filter name=patchbay; } | grep -c . || true)
     [ "$left" = 0 ] || fail "the upgrade run left $left containers or volumes"
 fi
 

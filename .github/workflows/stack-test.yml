@@ -197,10 +197,15 @@ jobs:
         run: |
           # the newest release that has a bundle and a version other than this
           # commit's (an upgrade from itself migrates nothing)
+          set -o pipefail
           current=$(PYTHONPATH=src python3 -c 'import patchbay; print(patchbay.__version__)')
-          for tag in $(gh release list --exclude-drafts --exclude-pre-releases --limit 20 --json tagName -q '.[].tagName'); do
+          tags=$(gh release list --exclude-drafts --exclude-pre-releases --limit 20 --json tagName -q '.[].tagName')
+          for tag in $tags; do
             [ "${tag#v}" != "$current" ] || continue
-            if gh release view "$tag" --json assets -q '.assets[].name' | grep -qx patchbay-quadlet.tar.gz; then
+            # only an older release is a previous one
+            [ "$(printf '%s\n%s\n' "${tag#v}" "$current" | sort -V | head -n 1)" = "${tag#v}" ] || continue
+            assets=$(gh release view "$tag" --json assets -q '.assets[].name')
+            if grep -qx patchbay-quadlet.tar.gz <<< "$assets"; then
               gh release download "$tag" --pattern patchbay-quadlet.tar.gz --dir "$RUNNER_TEMP/previous"
               echo "bundle=$RUNNER_TEMP/previous/patchbay-quadlet.tar.gz" >> "$GITHUB_OUTPUT"
               echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
