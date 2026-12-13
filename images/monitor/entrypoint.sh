@@ -23,7 +23,9 @@ fg() {
 
 if [ "${SIDECAR_DISPATCHER:-0}" = 1 ]; then
     fg /usr/local/bin/patchbay-setup wait
-    /usr/local/bin/patchbay-setup watch < /dev/null &
+    # the password file as upstream is about to read it
+    seen=$(cksum < "${DB_PASSWORD_FILE:-/dev/null}" 2>/dev/null || true)
+    /usr/local/bin/patchbay-setup watch "$seen" < /dev/null &
 elif [ "${SIDECAR_SYSLOGNG:-0}" != 1 ] && [ "${SIDECAR_SNMPTRAPD:-0}" != 1 ]; then
     fg /usr/local/bin/patchbay-setup rotate-db
     /usr/local/bin/patchbay-setup start < /dev/null &

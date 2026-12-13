@@ -86,6 +86,7 @@ watch_s=15                             # in the dispatcher, between looks at the
 halt=/run/s6/basedir/bin/halt          # stops the container; its restart policy starts it again
 rotate_php=/usr/local/lib/patchbay/rotate-db.php
 config_cache=/opt/librenms/bootstrap/cache/config.php  # upstream's cached config, with the password
+s6_running=/run/s6/basedir             # exists once upstream's /init has started
 
 breach_set=0                           # 1 while the breach check is off
 breach_prior=                          # its saved value: empty when the engine had none
@@ -524,7 +525,12 @@ rotate_token() {
         return 0
     fi
     flock -w 60 9 || return 0
-    rotate_token_locked "$1" "$2"
+    # again, under the lock: a rotate-token run by hand may have moved it on
+    # shellcheck disable=SC2046
+    set -- $(jread state "$link_dir/$kind-state.json" "$kind") - - -
+    if ! { [ "$1" = "$nonce" ] && { [ "$2" = done ] || [ "$2" = failed ]; }; }; then
+        rotate_token_locked "$1" "$2"
+    fi
     flock -u 9
 }
 
@@ -652,12 +658,21 @@ db_takes() {
 
 # keep_next: the password the database takes becomes the file's. The rename
 # replaces the file whole, and db-password.next has its owner and mode.
+# Upstream's cached config goes first, since it holds the old password (see
+# forget_config_cache); upstream writes a new one at this start.
 keep_next() {
+    rm -f "$config_cache"
     mv -f "$pw_next" "$pw_file" && sync
 }
 
 rotate_db() {
     kind=monitor-db-password
+    if [ -e "$s6_running" ]; then
+        # upstream already read the password: a change now would cut the
+        # running engine off from its database until its next start
+        log "rotate-db runs only at the start of the engine's container, before upstream: nothing changed"
+        return 0
+    fi
     pw_file=${DB_PASSWORD_FILE:-}
     [ -d "$link_dir" ] && [ -n "$pw_file" ] && [ -f "$pw_file" ] || return 0
     pw_next=$pw_file.next
@@ -793,9 +808,9 @@ wait_rotation() {
 # its restart policy starts it again with the new password. This covers a
 # start of the engine's container that changed the password without one of
 # the dispatcher's.
-watch() {
+watch() { # [<cksum of the password file before upstream started>]
     [ -n "${DB_PASSWORD_FILE:-}" ] && [ -f "$DB_PASSWORD_FILE" ] || return 0
-    seen=$(cksum < "$DB_PASSWORD_FILE")
+    seen=${1:-$(cksum < "$DB_PASSWORD_FILE")}
     while sleep "$watch_s"; do
         [ ! -e "$DB_PASSWORD_FILE.next" ] || continue
         now=$(cksum < "$DB_PASSWORD_FILE" 2>/dev/null) || continue
@@ -813,6 +828,6 @@ case "${1:-}" in
     rotate-token) if serve_prepare; then rotate_token; fi ;;
     wait) wait_rotation; wait_discovery ;;
     rotate-db) rotate_db || true; forget_config_cache ;;
-    watch) watch ;;
+    watch) watch "${2:-}" ;;
     *) echo "usage: $0 setup|start|rotate-token|rotate-db|wait|watch" >&2; exit 2 ;;
 esac
