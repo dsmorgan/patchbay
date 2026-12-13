@@ -30,7 +30,7 @@ from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Res
 from fastapi.templating import Jinja2Templates
 
 from . import alert_view, alerting, db, expected_tunnels, known_cables, silences, transports
-from . import access, config, mcp_token
+from . import access, config, mcp_token, rotation
 from . import config_view, device_view, dns_fallback, limits, routed, settings_store, settings_view, shortcuts
 from . import (managed, pins, premigrate, review, scheduled_backup, source_check, source_view, sources, spare_ports,
                stack, update_check, upgrade_notes)
@@ -2214,6 +2214,9 @@ def ops(request: Request):
         "update": update,
         # read from the process, so it shows even when the database can't be read
         "stack": stack.view(environment()),
+        # the engines' credentials (#353): read from the shared volumes
+        "rotation": rotation.view(settings.auth_mode in ("password", "oidc")),
+        "rotation_note": ROTATION_NOTES.get(request.query_params.get("rotated", "")),
         "backup": backup,
         "review_items": review_items,
         # open UI + any Host accepted: a web page the operator visits can
@@ -2315,6 +2318,51 @@ def _pins_view(conn: sqlite3.Connection, settings) -> dict | None:
             "ipam": bool((state or {}).get("ipam")), "devices": devices,
             "pending": sum(pins.can_sync(d) for d in devices),
             "fix": sum(d["fix"] for d in devices), "refused": refused}
+
+
+ROTATION_NOTES = {
+    rotation.TOKEN: "Asked the monitoring engine for a new API token.",
+    rotation.DB_PASSWORD: "Asked the monitoring engine for a new database password. "
+                          "It applies at the engine's next start.",
+}
+
+
+@app.post("/ops/rotate")
+async def ops_rotate(request: Request):
+    """Ask the managed monitoring engine to rotate its API token or its
+    database password (#353, ADR-0007). Takes a signed-in session and a form
+    post from this site: with sign-in off, nobody is known, and
+    PATCHBAY_OPEN_SOURCE_EDITING doesn't open it. The response says nothing
+    secret: no file holds one."""
+    from starlette.concurrency import run_in_threadpool
+
+    settings = await run_in_threadpool(load_settings, read_db=False)
+    who = getattr(request.state, "auth", None)
+    if settings.auth_mode not in ("password", "oidc") or not who or who == "-":
+        raise HTTPException(403, "Sign-in is off, so patchbay can't rotate the engine's "
+                                 "credentials from here.")
+    if not auth.same_site(request):
+        raise HTTPException(403, "The request doesn't say where it came from.")
+    kind = (await _form(request)).get("kind", "")
+    if kind not in rotation.KINDS:
+        raise HTTPException(400, "That isn't a credential patchbay can rotate.")
+
+    def store() -> None:
+        with db.connect(settings.db_path) as conn:
+            conn.execute("PRAGMA busy_timeout = 30000")
+            rotation.ask(conn, kind, _author(request, settings))
+    try:
+        await run_in_threadpool(store)
+    except rotation.Unavailable:
+        raise HTTPException(409, "This install has no monitoring engine that the stack "
+                                 "file runs, so there is nothing to rotate.")
+    except OSError as e:
+        raise HTTPException(503, f"patchbay couldn't write the request: "
+                                 f"{e.strerror or type(e).__name__}. Nothing changed.")
+    except sqlite3.Error:
+        raise HTTPException(503, db.BUSY_TEXT)
+    return Response(status_code=303, headers={
+        "Location": f"/ops?rotated={kind}#engine-credentials", "Cache-Control": "no-store"})
 
 
 @app.post("/ops/snapshot")

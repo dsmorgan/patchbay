@@ -600,7 +600,8 @@ def describe(name: str, value: Any) -> str:
         return "; ".join(value)
     if isinstance(spec, Value):
         return spec.show(value)
-    if name in ("mcp_token", "password"):   # "created", "set", or "changed": never the secret
+    # "created", "set", "changed", or a rotation's step (#353): never the secret
+    if name in ("mcp_token", "password", "engine_credential"):
         return str(value)
     if name == CREDENTIAL:
         return f"{SOURCES[value['source']].title}: credential {value['what']}"

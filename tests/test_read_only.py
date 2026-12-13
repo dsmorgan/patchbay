@@ -548,12 +548,24 @@ ENGINE_WRITES = {
                   "password.uncompromised = false around the one user:add call, restored after it (#399)",
     "config:clear": "the engine's config cache, after the script removes the breach setting's row "
                     "that it added",
-    "api:token-create": "the service account's token, when the link file has none that works",
+    "api:token-create": "the service account's token, when the link file has none that works, "
+                        "or when patchbay asks for a rotation (#353)",
     "api:token-revoke": "tokens the script made that it can't use, and the service account's "
-                        "earlier tokens, which nothing reads",
+                        "earlier tokens, which nothing reads: after a rotation, only once "
+                        "patchbay's poller has polled with the new one (#353)",
 }
-# the one file the setup writes outside the engine: the link file
+# the one statement that changes the engine's database (#353): its own
+# account's password, on a rotation that patchbay asked for
+ENGINE_ROTATE_DB = ENGINE_SETUP.with_name("rotate-db.php")
+ENGINE_DB_WRITES = {"SET PASSWORD": "the engine's own database password, on a rotation"}
+# the files the setup writes outside the engine: the link file and the
+# rotations' state files in the link folder, and the database password in
+# engine-secrets (#353)
 LINK_PATH = "/run/patchbay/link"
+# the requests volume (#353): patchbay writes it, the engine only reads it
+REQUESTS_PATH = "/run/patchbay/requests"
+# the one patchbay module that writes the requests volume
+REQUESTS_WRITERS = {"rotation.py": "the rotation requests and the poller's acknowledgment"}
 
 
 def test_the_engine_setup_runs_only_listed_engine_commands():
@@ -575,19 +587,33 @@ def test_the_engine_setup_runs_only_listed_engine_commands():
             # the stack's own account: by id, name, kind, and mark
             assert w.startswith("update users set password = null where user_id = ")
             assert all(k in w for k in ("username = '$account'", "auth_type = 'mysql'", "descr = '$mark'"))
+    # with the old or new password (#353), only reads
+    with_pw = re.findall(r'sql_pw "[^"]*" "([^"]*)"', code)
+    assert all(s.lstrip().startswith("select ") for s in with_pw)
 
 
 # Each read of a shared volume, by module (#351, ADR-0007): the one module that
 # names the link volume's path, and what it reads there.
 SHARED_READS = {
     "managed.py": "monitor.json in the link volume: the monitoring engine's address and token",
+    "rotation.py": "the engine's state of each rotation, in the link volume (#353)",
 }
+
+
+def test_the_engines_password_change_is_its_one_database_write():
+    code = "\n".join(ln for ln in ENGINE_ROTATE_DB.read_text(encoding="utf-8").splitlines()
+                     if not ln.lstrip().startswith("//"))
+    statements = re.findall(r"->(?:exec|query|prepare)\('([^']*)'", code)
+    assert statements and all(s == "SELECT 1" or s.startswith(tuple(ENGINE_DB_WRITES))
+                              for s in statements)
+    assert code.count("SET PASSWORD = PASSWORD(") == 2     # the change, and setting the old one back
+    assert "FOR " not in code                              # never another account's
 
 
 def test_only_the_engine_setup_writes_the_link_volume():
     """patchbay mounts the link volume read-only. Only the engine's setup
-    writes it, and the one module of patchbay that names its path
-    (`managed.py`) only reads."""
+    writes it, and the modules of patchbay that name its path only read
+    (`rotation.py` writes the requests volume, checked below)."""
     assert f"link_dir={LINK_PATH}\n" in ENGINE_SETUP.read_text(encoding="utf-8")
     assert sorted(rel for rel, _ in _sources()
                   if LINK_PATH in (SRC / rel).read_text(encoding="utf-8")) == sorted(SHARED_READS)
@@ -601,3 +627,17 @@ def test_only_the_engine_setup_writes_the_link_volume():
     writers = sorted(str(p.relative_to(root)) for p in (root / "images").rglob("*")
                      if p.is_file() and LINK_PATH in p.read_text(encoding="utf-8", errors="ignore"))
     assert writers == ["images/monitor/setup.sh"]
+
+
+def test_only_the_rotation_module_writes_the_requests_volume():
+    """patchbay writes the requests volume from one module, and the engine's
+    setup only reads it, from a read-only mount (#353)."""
+    assert [rel for rel, _ in _sources()
+            if REQUESTS_PATH in (SRC / rel).read_text(encoding="utf-8")] == sorted(REQUESTS_WRITERS)
+    root = ENGINE_SETUP.parents[2]
+    readers = sorted(str(p.relative_to(root)) for p in (root / "images").rglob("*")
+                     if p.is_file() and REQUESTS_PATH in p.read_text(encoding="utf-8", errors="ignore"))
+    assert readers == ["images/monitor/setup.sh"]
+    template = (root / "stack" / "compose.template.yaml").read_text(encoding="utf-8")
+    assert f"- requests:{REQUESTS_PATH}:ro" in template                 # the engine
+    assert f"- requests:{REQUESTS_PATH}  " in template                  # patchbay and its poller

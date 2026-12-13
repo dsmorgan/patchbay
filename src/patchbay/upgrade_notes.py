@@ -49,9 +49,15 @@ def _update_check_on(conn: sqlite3.Connection, settings: Any) -> bool:
     return bool(getattr(settings, "update_check", True))
 
 
+def _managed_monitor(conn: sqlite3.Connection, settings: Any) -> bool:
+    from . import rotation
+    return rotation.available()
+
+
 # Named checks that notes can use. A check answers: does this note apply here?
 CHECKS: dict[str, review.Check] = {
     "update_check_on": _update_check_on,
+    "managed_monitor": _managed_monitor,
 }
 
 
