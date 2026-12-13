@@ -33,7 +33,7 @@ from . import alert_view, alerting, db, expected_tunnels, known_cables, silences
 from . import access, config, mcp_token, rotation
 from . import config_view, device_view, dns_fallback, limits, routed, settings_store, settings_view, shortcuts
 from . import (managed, pins, premigrate, review, scheduled_backup, source_check, source_view, sources, spare_ports,
-               stack, update_check, upgrade_notes)
+               stack, stack_health, update_check, upgrade_notes)
 from .attention import (CATEGORIES, DEVICE_STALE_S, EVENT_WINDOW_S, PORT_DOWN_STATES, STALE_MIN,
                         device_totals, drift_report,
                         gateway_state, human_age, human_speed, ip_sort_key, ipam_link,
@@ -2216,6 +2216,10 @@ def ops(request: Request):
         "stack": stack.view(environment()),
         # the engines' credentials (#353): read from the shared volumes
         "rotation": rotation.view(settings.auth_mode in ("password", "oidc")),
+        # the engines the stack runs (#352); the panel fills in after the page, as
+        # asking each engine takes a moment
+        "stack_health": bool(settings.managed),
+        "bundle_allowed": sources.signed_in(environment()),
         "rotation_note": ROTATION_NOTES.get(request.query_params.get("rotated", "")),
         "backup": backup,
         "review_items": review_items,
@@ -2266,6 +2270,51 @@ def backups_download(request: Request, name: str = "", _: None = Depends(_backup
         raise HTTPException(404, "That isn't a backup patchbay offers.")
     return FileResponse(path, media_type="application/octet-stream", filename=name,
                         headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@app.get("/ops/stack-health", response_class=HTMLResponse)
+def ops_stack_health(request: Request):
+    """The Stack health panel (#352), as a fragment that Ops loads after the
+    page: each engine's API answers in its own time. Empty without managed
+    engines."""
+    settings = load_settings()
+    conn = None
+    try:
+        conn = _conn()
+        found = stack_health.rows(settings, conn)
+    except sqlite3.Error:
+        found = stack_health.rows(settings)
+    finally:
+        if conn is not None:
+            conn.close()
+    response = templates.TemplateResponse(request, "_stack_health.html", {
+        "rows": found, "bundle_allowed": sources.signed_in(environment())})
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.get("/ops/support-bundle")
+def ops_support_bundle(request: Request, _: None = Depends(_backup_download_gate),
+                       __: None = Depends(_backup_same_site)):
+    """The support bundle (#352), for a signed-in session only: versions, the
+    stack revision, health, recent errors, and the settings as the export on
+    Settings shows them. No credential, token, or config text."""
+    settings = load_settings()
+    env = environment()
+    conn = _conn()
+    try:
+        db.init(conn)
+        doc, _notes = settings_store.effective(settings_store.read(conn), env)
+        report = stack_health.bundle(settings, conn, env, settings_store.to_toml(doc))
+    except sqlite3.Error:
+        raise HTTPException(503, db.BUSY_TEXT)
+    finally:
+        conn.close()
+    name = time.strftime("patchbay-support-%Y%m%d-%H%M%S.json", time.gmtime())
+    return Response(json.dumps(report, indent=2, ensure_ascii=False) + "\n",
+                    media_type="application/json",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"',
+                             "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 
 PIN_MODE_TEXT = {

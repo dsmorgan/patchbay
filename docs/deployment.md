@@ -226,7 +226,17 @@ Each level needs less of patchbay to work than the one before it. Start at
 the first and go down only as far as you need.
 
 1. **In patchbay.** **Ops** shows each source, its last poll, and its
-   errors.
+   errors. On an install from the stack file, its **Stack health** panel
+   also shows each engine by role: its version, when it last did its work,
+   and its last error. For the monitoring engine it covers the database and
+   the poller, as far as the engine's API reports them (the API says nothing
+   of the cache). When an engine isn't healthy, the panel shows the next
+   level's command. It needs no Docker socket: patchbay asks each engine's
+   API, and reads the files they share. A signed-in session can download a
+   **support bundle** from the panel: versions, the stack revision, the
+   health rows, recent poll errors, and your settings as the export on
+   **Settings** shows them, as one JSON file. It holds no credential, token,
+   or config text, so you can attach it to an issue after you read it.
 2. **Logs.** `docker compose logs monitor` (or `config-backup`, `poller`).
 3. **The engines' own UIs on localhost.** The `debug-proxy` service publishes
    LibreNMS on `127.0.0.1:8000` and Oxidized's REST API on `127.0.0.1:8888`

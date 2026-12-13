@@ -148,6 +148,17 @@ document.getElementById("review").addEventListener("click", async e => {
 </div>
 {% endif %}
 
+{% if stack_health %}
+<div id="stack-health-panel" aria-live="polite"><p class="muted" style="font-size: 0.8rem">Asking the
+engines how they are...</p></div>
+<script>
+fetch("/ops/stack-health", {headers: {"Accept": "text/html"}}).then(r => r.ok ? r.text() : Promise.reject())
+  .then(h => { document.getElementById("stack-health-panel").innerHTML = h; })
+  .catch(() => { document.getElementById("stack-health-panel").innerHTML =
+    '<p class="muted" style="font-size: 0.8rem">patchbay couldn\'t load the stack health. Reload the page to try again.</p>'; });
+</script>
+{% endif %}
+
 {% macro rotation_state(r, kind) %}
   {% if r is none %}<span class="muted">Not rotated from here yet.</span>
   {% elif r.state == "requested" %}Requested{% if r.ago is not none %} {{ r.ago }} min ago{% endif %}.
