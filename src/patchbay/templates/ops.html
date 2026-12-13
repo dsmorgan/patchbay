@@ -143,8 +143,8 @@ document.getElementById("review").addEventListener("click", async e => {
   {% if r is none %}<span class="muted">Not rotated from here yet.</span>
   {% elif r.state == "requested" %}Requested{% if r.ago is not none %} {{ r.ago }} min ago{% endif %}.
     {% if kind == "token" %}The engine picks the request up within a minute.
-    {% else %}It applies at the engine's next start: run
-    <span class="mono">{{ rotation.restart }}</span> where the stack file is.{% endif %}
+    {% else %}It applies at the engine's next start: restart the engine with the command
+    below.{% endif %}
   {% elif r.state == "in-progress" %}In progress.
   {% elif r.state == "waiting" %}
     {% if kind == "token" %}The engine made a new token{% if r.token_id %} (id <span class="mono">{{ r.token_id }}</span>){% endif %}
@@ -152,7 +152,7 @@ document.getElementById("review").addEventListener("click", async e => {
     If patchbay polls the engine through a LibreNMS entry on Settings, that entry keeps the
     old token, so nothing confirms the new one: the engine then keeps both.
     {% else %}<span style="color: var(--warn)">Waiting for a restart.</span> {{ r.reason }}
-    Run <span class="mono">{{ rotation.restart }}</span> where the stack file is.{% endif %}
+    Restart the engine with the command below.{% endif %}
   {% elif r.state == "done" %}<span style="color: var(--ok)">Rotated</span>{% if r.ago is not none %} {{ r.ago }} min ago{% endif %}{% if kind == "token" and r.token_id %}: the engine revoked the old token, and patchbay polls with token id <span class="mono">{{ r.token_id }}</span>{% endif %}.
   {% elif r.state == "failed" %}<span style="color: var(--crit)">Failed</span>{% if r.ago is not none %} {{ r.ago }} min ago{% endif %}: {{ r.reason }}
   {% endif %}
@@ -185,6 +185,10 @@ shares, and the history records only that it happened.</p>
     database password only when it starts. After you ask, run this where the stack file is:</div>
   <pre class="mono" style="background: var(--card); border: 1px solid var(--line);
     border-radius: 8px; padding: 0.5rem 1rem; font-size: 0.8rem">{{ rotation.restart }}</pre>
+  <div class="muted" style="font-size: 0.78rem">With the Podman units, run this instead
+    (without <span class="mono">--user</span> for a rootful install):</div>
+  <pre class="mono" style="background: var(--card); border: 1px solid var(--line);
+    border-radius: 8px; padding: 0.5rem 1rem; font-size: 0.8rem">{{ rotation.restart_units }}</pre>
   {% else %}
   <p class="muted" style="font-size: 0.78rem">Rotation takes a signed-in session.</p>
   {% endif %}

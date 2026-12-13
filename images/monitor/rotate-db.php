@@ -14,6 +14,13 @@
 ini_set('display_errors', '0');
 error_reporting(0);
 
+// the account's stored form of a password (mysql_native_password), so the
+// statement that the server sees, and may log, holds no plaintext
+function stored(string $password): string
+{
+    return '*' . strtoupper(sha1(sha1($password, true)));
+}
+
 function code(Throwable $e): string
 {
     $info = $e instanceof PDOException ? $e->errorInfo : null;
@@ -44,7 +51,7 @@ try {
 }
 try {
     // the account the connection signed in as: the engine's own
-    $db->exec('SET PASSWORD = PASSWORD(' . $db->quote($new) . ')');
+    $db->exec('SET PASSWORD = ' . $db->quote(stored($new)));
 } catch (Throwable $e) {
     echo 'refused ', code($e), "\n";
     exit(1);
@@ -61,7 +68,7 @@ for ($i = 0; $i < 5; $i++) {
     }
 }
 try {
-    $db->exec('SET PASSWORD = PASSWORD(' . $db->quote($old) . ')');
+    $db->exec('SET PASSWORD = ' . $db->quote(stored($old)));
     echo "reverted\n";
 } catch (Throwable $e) {
     echo "unreverted\n";

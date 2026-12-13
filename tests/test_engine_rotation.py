@@ -548,7 +548,18 @@ def test_a_change_removes_the_engines_cached_config(engine):
     ask(engine, "monitor-db-password")
     rc, out = engine.run("rotate-db")
     assert rc == 0, out
-    assert not cache.exists() and "removed the engine's cached config" in out
+    assert not cache.exists()
+
+
+def test_a_cached_config_older_than_the_password_file_is_removed(engine):
+    """The check at every start, for a password file that changed without
+    this start's rotation."""
+    cache = engine.tmp / "config.php"
+    cache.write_text("<?php")
+    old = time.time() - 60
+    os.utime(cache, (old, old))
+    rc, out = engine.run("rotate-db")
+    assert rc == 0 and not cache.exists() and "removed the engine's cached config" in out
 
 
 def test_a_start_after_a_cut_off_change_removes_the_cached_config(engine):
@@ -562,3 +573,28 @@ def test_a_start_after_a_cut_off_change_removes_the_cached_config(engine):
     rc, out = engine.run("rotate-db")
     assert rc == 0, out
     assert engine.pw.read_text() == new and not cache.exists()
+
+
+def test_rotate_db_by_hand_on_a_running_engine_changes_nothing(engine):
+    """Upstream read the password at the start: a change now would cut the
+    running engine off from its database."""
+    (engine.tmp / "s6").mkdir()
+    ask(engine, "monitor-db-password")
+    rc, out = engine.run("rotate-db")
+    assert rc == 0 and "runs only at the start" in out
+    assert engine.pw.read_text() == "db-pw-0123" == db(engine)
+    assert not any(c[0] == "php" for c in engine.load()["calls"])
+
+
+def test_the_watch_compares_with_the_file_as_upstream_read_it(engine):
+    """The startup script hashes the file before upstream starts: a change
+    that landed before the watch began still restarts the dispatcher."""
+    before = subprocess.run(["cksum"], stdin=engine.pw.open(), capture_output=True,
+                            text=True).stdout.strip()
+    new = "e" * 32
+    engine.edit(db_password=new)
+    engine.pw.write_text(new)
+    p = subprocess.Popen(["sh", str(engine.script), "watch", before], env=engine.env, text=True,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    out, _ = p.communicate(timeout=20)
+    assert engine.halted.read_text() == "halt\n" and "restarting this container" in out

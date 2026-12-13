@@ -55,7 +55,8 @@ class Engine:
                          ("watch_s=15 ", "watch_s=0.1 "),
                          ("halt=/run/s6/basedir/bin/halt ", f"halt={halt} "),
                          ("config_cache=/opt/librenms/bootstrap/cache/config.php ",
-                          f"config_cache={tmp / 'config.php'} ")]:
+                          f"config_cache={tmp / 'config.php'} "),
+                         ("s6_running=/run/s6/basedir ", f"s6_running={tmp / 's6'} ")]:
             assert old in text, old
             text = text.replace(old, new)
         self.script = tmp / "setup.sh"

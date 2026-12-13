@@ -62,6 +62,8 @@ STATES = ("in-progress", "waiting", "done", "failed")
 # what applies a database password change: upstream's scripts read the
 # password file only when a container starts
 RESTART = "docker compose restart monitor monitor-poller"
+# the same with the Podman unit bundle (#344); a rootful install drops --user
+RESTART_UNITS = "systemctl --user restart patchbay-monitor patchbay-monitor-poller"
 
 HISTORY_NAME = "engine_credential"     # history's name for a rotation
 HISTORY_ENGINE = "monitoring engine"   # history's `who` for how one ended
@@ -217,7 +219,7 @@ def view(signed_in: bool) -> dict | None:
     if not available():
         return None
     return {"signed_in": signed_in, "token": status(TOKEN), "db": status(DB_PASSWORD),
-            "restart": RESTART}
+            "restart": RESTART, "restart_units": RESTART_UNITS}
 
 
 def acknowledge(settings) -> int | None:

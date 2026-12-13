@@ -588,8 +588,10 @@ def test_the_engine_setup_runs_only_listed_engine_commands():
             assert w.startswith("update users set password = null where user_id = ")
             assert all(k in w for k in ("username = '$account'", "auth_type = 'mysql'", "descr = '$mark'"))
     # with the old or new password (#353), only reads
-    with_pw = re.findall(r'sql_pw "[^"]*" "([^"]*)"', code)
-    assert all(s.lstrip().startswith("select ") for s in with_pw)
+    # sql_pw <password> <statement>: the statement is the last argument
+    with_pw = [re.findall(r'"([^"]*)"', ln)[-1] for ln in code.splitlines()
+               if re.search(r"\bsql_pw ", ln) and not ln.lstrip().startswith("sql_pw()")]
+    assert with_pw == ["select 1", "select 1"]
 
 
 # Each read of a shared volume, by module (#351, ADR-0007): the one module that
@@ -606,7 +608,8 @@ def test_the_engines_password_change_is_its_one_database_write():
     statements = re.findall(r"->(?:exec|query|prepare)\('([^']*)'", code)
     assert statements and all(s == "SELECT 1" or s.startswith(tuple(ENGINE_DB_WRITES))
                               for s in statements)
-    assert code.count("SET PASSWORD = PASSWORD(") == 2     # the change, and setting the old one back
+    # the change, and setting the old one back, each as the stored form
+    assert code.count("'SET PASSWORD = ' . $db->quote(stored(") == 2
     assert "FOR " not in code                              # never another account's
 
 

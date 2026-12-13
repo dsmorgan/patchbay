@@ -1683,6 +1683,10 @@ request file, and the engine's script does the work
   polls the engine without a source entry (#351), a LibreNMS entry on
   **Settings** keeps the token that you saved: the poller then acknowledges
   nothing, and the engine keeps both tokens until you save the new one there.
+  Print the new token with the command in
+  [Finish the setup](#finish-the-setup), step 3. Each request in the
+  meantime adds a token, and the acknowledgment revokes them all but the
+  newest.
 - **The database password.** The engine and its dispatcher read the password
   only when their containers start, so the change waits for a restart. After
   you ask, run this where the stack file is:
@@ -1690,6 +1694,10 @@ request file, and the engine's script does the work
   ```sh
   docker compose restart monitor monitor-poller
   ```
+
+  With the Podman units, run
+  `systemctl --user restart patchbay-monitor patchbay-monitor-poller`
+  instead, without `--user` for a rootful install.
 
   At its start, before LibreNMS reads the password, `monitor` writes the new
   password beside the old one in `engine-secrets` (`db-password.next`),
@@ -1706,6 +1714,10 @@ request file, and the engine's script does the work
   If `monitor` starts alone and changes the password, `monitor-poller`
   restarts itself within 15 seconds, through its restart policy, to read the
   new one.
+
+Back up `engine-secrets` with `dbdata`, and restore them together: after a
+rotation, the database takes only the new password, and a `dbdata` backup
+from before it needs the password file from the same time.
 
 The request files are in the `requests` volume, which `patchbay` and `poller`
 mount read-write and `monitor` mounts read-only; patchbay writes them whole
