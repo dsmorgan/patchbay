@@ -248,3 +248,36 @@ def test_the_bundle_without_engines_is_still_valid(clean_env, monkeypatch):
     monkeypatch.setattr(managed, "CONFIG_BACKUP_DIR", "/nonexistent/link-cb")
     doc = stack_health.bundle(settings_now(), [], {}, "x = 1\n")
     assert doc["engines"] == [] and doc["stack"] is None
+
+
+def test_ops_offers_the_bundle_without_managed_engines_only_when_signed_in(clean_env, monkeypatch, tmp_path):
+    monkeypatch.setattr(managed, "LINK_DIR", "/nonexistent/link")
+    monkeypatch.setattr(managed, "CONFIG_BACKUP_DIR", "/nonexistent/link-cb")
+    from patchbay import web
+    with TestClient(web.app) as c:                      # sign-in off
+        assert "/ops/support-bundle" not in c.get("/ops").text
+    monkeypatch.setenv("PATCHBAY_AUTH", "password")
+    monkeypatch.setenv("PATCHBAY_PASSWORD_HASH", auth.hash_password(PASSWORD))
+    settings = load_settings()
+    with TestClient(web.app, follow_redirects=False) as c:
+        c.cookies.set(auth.SESSION_COOKIE, auth.session_token(settings, "operator"))
+        page = c.get("/ops").text
+        assert "/ops/support-bundle" in page and "stack-health" not in page
+        assert c.get("/ops/support-bundle").status_code == 200
+
+
+@pytest.fixture()
+def note_file(tmp_path, monkeypatch):
+    f = tmp_path / "settings.toml"
+    f.write_text('[[aliases]]\nname = "sw-old"\ndevice = "sw1.example.net"\n'
+                 'note = "pasted by mistake: typed-in-a-note-4711"\n')
+    monkeypatch.setenv("PATCHBAY_SETTINGS_FILE", str(f))
+
+
+def test_a_note_in_a_setting_ships_as_the_export_shows_it(note_file, client, monkeypatch):
+    """patchbay removes only what it knows as a credential: free text that you
+    typed into a setting is in the export, and so in the bundle."""
+    c, _ = client
+    engines(monkeypatch, healthy)
+    assert "typed-in-a-note-4711" in c.get("/settings").text
+    assert "typed-in-a-note-4711" in c.get("/ops/support-bundle").json()["settings"]

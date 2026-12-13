@@ -215,6 +215,12 @@ shares, and the history records only that it happened.</p>
 </div>
 {% endif %}
 
+{% if bundle_allowed and not stack_health %}
+<p class="muted" style="max-width: 62ch; font-size: 0.8rem">Asking for help? <a href="/ops/support-bundle" download>Download a support
+bundle</a>: versions, the stack revision, recent errors, and your settings as the export shows them.
+It holds no credential or config text that patchbay knows of; read it before you share it.</p>
+{% endif %}
+
 <h2>Collect now</h2>
 <p class="muted" style="max-width: 62ch; margin-top: 0.2rem">Run the collectors now
 instead of waiting for the next poll. Each source button runs that source alone.
