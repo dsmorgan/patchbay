@@ -33,9 +33,7 @@ export PATCHBAY_VERSION=ci PATCHBAY_ENGINES=ci
 export PATCHBAY_PORT=${PATCHBAY_PORT:-8113}
 base=http://127.0.0.1:$PATCHBAY_PORT
 password="ci-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
-admin_password="ci-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
 echo "::add-mask::$password"
-echo "::add-mask::$admin_password"
 
 scratch=$(mktemp -d)
 cp "$here/$file" "$scratch/compose.yaml"
@@ -192,14 +190,41 @@ for service in monitor-db monitor-cache; do
 done
 until_ok 300 "the monitoring database to be healthy" healthy monitor-db
 
-step "the monitoring engine: an admin, an API token, and one simulated SNMP device"
-until_ok 300 "the monitoring engine's web service" \
-    dc exec -T monitor curl -fsS -o /dev/null http://localhost:8000/login
+step "the monitoring engine sets itself up: discovery interval, service account, token, link file (#350)"
 lnms() { dc exec -T -u librenms monitor lnms "$@"; }
-lnms user:add -p "$admin_password" -r admin -e ci@example.net --no-interaction ciadmin > /dev/null
-token=$(lnms api:token-create ciadmin --name patchbay-ci | sed -n '/^[0-9][0-9]*|/p' | tr -d '\r')
-[ -n "$token" ] || fail "no API token"
+# link <key>: one value of the link file, read the way patchbay reads it: as
+# patchbay's user, in the poller, from the read-only mount
+link() {
+    dc exec -T poller python -c "import json,sys; print(json.load(open('/run/patchbay/link/monitor.json'))[sys.argv[1]])" "$1" | tr -d '\r'
+}
+until_ok 600 "the link file" dc exec -T poller test -r /run/patchbay/link/monitor.json
+[ "$(link format)" = 1 ] || fail "the link file isn't format 1"
+[ "$(link role)" = monitor ] && [ "$(link engine)" = librenms ] && [ "$(link account)" = patchbay ] \
+    || fail "the link file names the wrong role, engine, or account"
+address=$(link address)
+token=$(link token)
 echo "::add-mask::$token"
+[[ "$token" =~ ^[0-9]+\|[A-Za-z0-9]+$ ]] || fail "the link file has no token"
+[ "$(link token_id)" = "${token%%|*}" ] || fail "token_id isn't the token's id"
+modes=$(dc exec -T monitor stat -c '%u %g %a' /run/patchbay/link /run/patchbay/link/monitor.json | tr -d '\r' | tr '\n' ' ')
+[ "$modes" = "0 10001 750 10001 10001 400 " ] || fail "the link volume's owners and modes are: $modes"
+if dc exec -T -u librenms monitor cat /run/patchbay/link/monitor.json > /dev/null 2>&1; then
+    fail "the engine's own user reads the link file"
+fi
+[ "$(dc exec -T monitor-poller ls -A /run/patchbay/link | tr -d '\r')" = monitor.json ] \
+    || fail "the link volume holds more than the link file"
+api() { # api <token> <path>: the HTTP status of one read from patchbay's poller
+    dc exec -T poller python -c "
+import sys, urllib.request as u, urllib.error as e
+r = u.Request(sys.argv[1] + sys.argv[3], headers={'X-Auth-Token': sys.argv[2]})
+try: print(u.urlopen(r, timeout=10).status)
+except e.HTTPError as x: print(x.code)" "$address" "$1" "$2" | tr -d '\r'
+}
+[ "$(api "$token" /api/v0/system)" = 200 ] || fail "the engine refuses the token from the link file"
+[ "$(lnms config:get service_discovery_frequency | tr -d '\r')" = 3600 ] \
+    || fail "the discovery interval isn't one hour"
+grep -q 'patchbay-setup: made an API token' <<< "$(dc logs --no-color monitor)" \
+    || fail "the engine's log doesn't say that it made the token"
 # the device is the engine image's own snmpd, so no other image is pulled
 cat > snmpd.conf <<'EOF'
 agentaddress udp:161
@@ -262,7 +287,9 @@ save() { # save <json>: a Settings request, as the page sends it
         -H 'Content-Type: application/json' -b "$jar" -d "$1" "$base/settings/source")
     [ "$status" = 200 ] || { cat answer; echo; fail "Settings answered $status"; }
 }
-save "{\"source\":\"librenms\",\"inputs\":{\"address\":\"http://librenms:8000\",\"token\":\"$token\"}}"
+# the address and token from the link file: no step in the engine's UI.
+# Polling with no source entry at all is #351.
+save "{\"source\":\"librenms\",\"inputs\":{\"address\":\"$address\",\"token\":\"$token\"}}"
 save '{"source":"oxidized","inputs":{"address":"http://oxidized:8888"}}'
 
 step "a poll: both engines answer through their aliases; the model has the device and its ports"
@@ -272,6 +299,10 @@ grep -q '^\[ok\]   librenms: 1 devices, [1-9][0-9]* ports' <<< "$poll" \
     || fail "the poll didn't read the device and its ports from LibreNMS"
 grep -q '^\[ok\]   oxidized: ' <<< "$poll" || fail "the poll didn't read Oxidized"
 ! grep -q '^\[fail\]' <<< "$poll" || fail "the poll has a source error"
+# the service account may edit devices: the pin writes from the first poll
+grep -q '^\[ok\]   pin: 1 LibreNMS devices, 1 pinned now' <<< "$poll" \
+    || fail "the poll didn't pin the device: the service account's token may not edit devices"
+! grep -q '^\[warn\] pin' <<< "$poll" || fail "the pin step warned"
 counts=$(dc exec -T poller python -c "
 import sqlite3
 c = sqlite3.connect('file:/data/patchbay.db?mode=ro', uri=True)
@@ -280,6 +311,33 @@ print(c.execute('select count(*) from devices').fetchone()[0],
 read -r devices ports <<< "$counts"
 [ "$devices" = 1 ] && [ "$ports" -gt 0 ] || fail "the model has $devices devices and $ports ports"
 echo "the model has $devices device and $ports ports"
+
+step "a restart keeps the token; a token that stops working is replaced at the next start"
+setup_lines() { dc logs --no-color monitor | grep -c "patchbay-setup: $1" || true; }
+before=$(dc exec -T monitor sha256sum /run/patchbay/link/monitor.json | tr -d '\r')
+kept=$(setup_lines "the API token works")
+checked_again() { [ "$(setup_lines "the API token works")" -gt "$kept" ]; }
+dc restart monitor
+until_ok 600 "the engine to check its token after a restart" checked_again
+[ "$(dc exec -T monitor sha256sum /run/patchbay/link/monitor.json | tr -d '\r')" = "$before" ] \
+    || fail "a restart changed the link file"
+[ "$(api "$token" /api/v0/system)" = 200 ] || fail "the token stopped working after a restart"
+old=$token
+lnms api:token-revoke patchbay "${old%%|*}" > /dev/null
+[ "$(api "$old" /api/v0/system)" = 401 ] || fail "the engine still takes a revoked token"
+dc restart monitor
+replaced() { [ "$(link token_id)" != "${old%%|*}" ]; }
+until_ok 600 "a new token in the link file" replaced
+token=$(link token)
+echo "::add-mask::$token"
+[ "$(api "$token" /api/v0/system)" = 200 ] || fail "the engine refuses the new token"
+[ "$(lnms api:token-list patchbay | grep -c '^| [0-9]')" = 1 ] \
+    || fail "the service account has more than one token"
+step "no token in any log"
+logs=$(dc logs --no-color 2>&1)
+for t in "$old" "$token"; do
+    ! grep -qF "${t#*|}" <<< "$logs" || fail "a log holds an API token"
+done
 
 step "everything is still up"
 [ "$(code "$base/healthz")" = 200 ] || fail "/healthz isn't 200 after the poll"
