@@ -104,18 +104,50 @@ def test_another_project_name_is_carried_in_the_env(stack):
     assert any("`old`, not `pb`" in c for c in r.changes)
 
 
-def test_volumes_kept_by_name_need_no_project_line(stack):
+def test_the_project_line_is_there_even_with_every_volume_kept_by_name(stack):
+    # the old file's `down` must stop the old containers, which carry the name
     stack["name"] = "old"
     for key in ("dbdata", "lnms_data"):
         stack["volumes"][key]["name"] = f"other_{key}"
     r = run(stack)
-    assert not any(line.startswith("COMPOSE_PROJECT_NAME") for line in r.env)
+    assert r.env[0] == "COMPOSE_PROJECT_NAME=old"
     assert "other_dbdata" in r.override and "other_lnms_data" in r.override
 
 
-def test_patchbay_alone_on_folders_needs_no_project_line():
-    r = run(load("example.json"), base=None)
-    assert r.env == ["PATCHBAY_DATA=/srv/pb/data"]
+def test_patchbay_alone_under_another_project_name_gets_the_line():
+    # a Synology project, or `-p`: no volume to find, but `down` must stop
+    # the old web service and poller before the new ones start on ./data
+    config = load("example.json")
+    config["name"] = "synoapp"
+    r = run(config)
+    assert r.env == ["COMPOSE_PROJECT_NAME=synoapp", "PATCHBAY_DATA=./data"]
+    assert any("`down` stops your containers" in c for c in r.changes)
+
+
+def test_patchbay_alone_in_its_own_folder_needs_no_project_line():
+    assert run(load("example.json")).env == ["PATCHBAY_DATA=./data"]
+
+
+# --- what the guide copies ---------------------------------------------------------------
+
+def test_the_engine_volumes_to_copy_are_printed(stack):
+    r = run(stack)
+    assert r.engine_volumes == ["pb_lnms_data", "pb_dbdata"] and r.engine_folders == []
+    assert 'VOLS="pb_lnms_data pb_dbdata"' in stack_check.render(r)
+
+
+def test_engine_volumes_and_folders_of_any_name_are_printed(stack):
+    stack["volumes"]["lnms_data"]["name"] = "homelab-nms_lnms"
+    stack["services"]["db"]["volumes"][0] = {"type": "bind", "source": "/srv/pb/mysql",
+                                             "target": "/var/lib/mysql"}
+    r = run(stack)
+    text = stack_check.render(r)
+    assert 'VOLS="homelab-nms_lnms"' in text and "the folder ./mysql" in text
+
+
+def test_patchbay_alone_has_nothing_to_copy():
+    r = run(load("example.json"))
+    assert "VOLS=" not in stack_check.render(r)
 
 
 # --- secrets -----------------------------------------------------------------------------
@@ -240,6 +272,22 @@ def test_a_pin_below_the_first_stack_release_moves_to_the_newest(stack):
     assert any("0.36.0 or later" in c for c in r.changes)
 
 
+@pytest.mark.parametrize("tag", ["0.35", "v0.34", "0.9"])
+def test_a_minor_tag_below_the_first_stack_release_moves_to_the_newest(stack, tag):
+    # the image's minor tags: 0.35 has no `patchbay stack`, so init would fail
+    for name in ("patchbay", "patchbay-poller"):
+        stack["services"][name]["image"] = f"ghcr.io/dsmorgan/patchbay:{tag}"
+    r = run(stack)
+    assert not any(line.startswith(("PATCHBAY_VERSION", "PATCHBAY_ENGINES")) for line in r.env)
+    assert any(f"moves from {tag}" in c for c in r.changes)
+
+
+def test_a_minor_tag_from_the_first_stack_release_carries(stack):
+    for name in ("patchbay", "patchbay-poller"):
+        stack["services"][name]["image"] = "ghcr.io/dsmorgan/patchbay:0.36"
+    assert "PATCHBAY_VERSION=0.36" in run(stack).env
+
+
 def test_a_tag_that_isnt_a_release_pins_patchbay_only(stack):
     for name in ("patchbay", "patchbay-poller"):
         stack["services"][name]["image"] = "ghcr.io/dsmorgan/patchbay:edge"
@@ -347,6 +395,28 @@ def test_a_password_in_a_command_is_not_printed(stack):
     r = run(stack)
     assert "hunter2" not in stack_check.render(r)
     assert not r.ok                     # the override can't carry what it doesn't print
+
+
+def test_a_redis_password_in_a_command_is_not_printed(stack):
+    stack["services"]["redis"]["command"] = ["redis-server", "--requirepass", "s3cretRedisPw"]
+    text = stack_check.render(run(stack))
+    assert "s3cretRedisPw" not in text and "command of its own (not printed)" in text
+
+
+@pytest.mark.parametrize("value", [
+    "https://hooks.example.net/x?token=abc123",
+    "https://ghp_tokenonly@git.example.net/repo.git",
+    "https://hooks.example.net/services/T000/B000/XXXXsecretXXXX",
+])
+def test_an_address_that_may_hold_a_secret_is_not_printed(stack, value):
+    stack["services"]["librenms"]["environment"]["SOME_URL"] = value
+    text = stack_check.render(run(stack))
+    assert value not in text and "${SOME_URL:?set SOME_URL in .env}" in text
+
+
+def test_a_plain_address_is_carried(stack):
+    stack["services"]["librenms"]["environment"]["BASE_URL"] = "http://nms.example.net:8000/"
+    assert "BASE_URL: \"http://nms.example.net:8000/\"" in run(stack).override
 
 
 def test_a_key_file_option_is_not_taken_for_a_secret(stack):
