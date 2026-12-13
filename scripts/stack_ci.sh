@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Start the stack file as a user would, with the images this checkout built,
-# and check it from the setup code to a good poll (#338).
+# and check it from the setup code to a good poll (#338), and the rotation of
+# the monitoring engine's token and database password from Ops (#353).
 #
 #   scripts/stack_ci.sh full   compose.yaml: patchbay and both engines
 #   scripts/stack_ci.sh app    compose.app.yaml: patchbay alone
@@ -354,6 +355,7 @@ until_ok 600 "the engine to check its token after a restart" checked_again
     || fail "a restart changed the link file"
 [ "$(api "$token" /api/v0/system)" = 200 ] || fail "the token stopped working after a restart"
 old=$token
+first=$token
 lnms api:token-revoke patchbay "${old%%|*}" > /dev/null
 [ "$(api "$old" /api/v0/system)" = 401 ] || fail "the engine still takes a revoked token"
 dc restart monitor
@@ -367,19 +369,136 @@ poll=$(dc exec -T poller patchbay poll) || { echo "$poll"; fail "the poll after 
 grep -q '^\[ok\]   librenms: ' <<< "$poll" || fail "the poll didn't use the new token from the link file"
 [ "$(lnms api:token-list patchbay | grep -c '^| [0-9]')" = 1 ] \
     || fail "the service account has more than one token"
-step "no token in any log"
+step "Ops rotates the API token: the old one works until the poller acknowledges the new one (#353)"
+# state <kind> <key>: one value of the engine's state file for a rotation,
+# read as patchbay reads it
+state() {
+    dc exec -T poller python -c "
+import json, sys
+try: print(json.load(open('/run/patchbay/link/' + sys.argv[1] + '-state.json')).get(sys.argv[2], ''))
+except OSError: print('')" "$1" "$2" | tr -d '\r'
+}
+in_state() { [ "$(state "$1" state)" = "$2" ]; }
+rotate() { post -b "$jar" -d "kind=$1" "$base/ops/rotate" | cut -d' ' -f1; }
+old=$token
+[ "$(rotate monitor-token)" = 303 ] || fail "Ops didn't take the request to rotate the token"
+[ "$(dc exec -T poller python -c "import json; d = json.load(open('/run/patchbay/requests/monitor-token.json')); print(d['format'], d['rotate'])" | tr -d '\r')" = "1 monitor-token" ] \
+    || fail "the request file isn't format 1"
+until_ok 120 "the engine to write a new token" in_state monitor-token waiting
+token=$(link token)
+echo "::add-mask::$token"
+[ "$(link token_id)" != "${old%%|*}" ] || fail "the link file still has the old token"
+[ "$(state monitor-token token_id)" = "$(link token_id)" ] || fail "the state file names another token"
+[ "$(api "$token" /api/v0/system)" = 200 ] || fail "the engine refuses the new token"
+# a few of the engine's looks pass with no acknowledgment
+sleep 25
+in_state monitor-token waiting || fail "the rotation ended without an acknowledgment"
+[ "$(api "$old" /api/v0/system)" = 200 ] || fail "the engine revoked the old token before the acknowledgment"
+# --- until #351: patchbay polls with the source entry, so save the link
+# file's new token there first, as an operator would. #351 drops this.
+# The page names the entry it changes: a save without its id gets 409 with it.
+curl -s --max-time 20 -o answer -H "Origin: $base" -H 'Content-Type: application/json' -b "$jar" \
+    -d '{"source":"librenms","inputs":{}}' "$base/settings/source"
+rid=$(python3 -c "import json; print(json.load(open('answer'))['detail']['now']['id'])") \
+    || fail "Settings didn't name the LibreNMS entry"
+save "{\"source\":\"librenms\",\"id\":\"$rid\",\"inputs\":{\"address\":\"$address\",\"token\":\"$token\"}}"
+# ---
+poll=$(dc exec -T poller patchbay poll) || { echo "$poll"; fail "the poll with the new token failed"; }
+echo "$poll"
+# this poll, or the poller's own poll since the save, acknowledged the token
+acked=$(dc exec -T poller python -c "import json; print(json.load(open('/run/patchbay/requests/monitor-token-ack.json'))['token_id'])" | tr -d '\r')
+[ "$acked" = "${token%%|*}" ] || fail "no poll acknowledged the new token (the file names $acked)"
+until_ok 120 "the engine to revoke the old token" in_state monitor-token done
+[ "$(api "$old" /api/v0/system)" = 401 ] || fail "the old token works after the acknowledgment"
+[ "$(api "$token" /api/v0/system)" = 200 ] || fail "the new token stopped working"
+[ "$(lnms api:token-list patchbay | grep -c '^| [0-9]')" = 1 ] \
+    || fail "the service account has more than one token after the rotation"
+ops=$(curl -s --max-time 20 -b "$jar" "$base/ops")
+grep -q 'Rotated' <<< "$ops" || fail "Ops doesn't say that the token was rotated"
+! grep -qF "${token#*|}" <<< "$ops" || fail "Ops shows the token"
+
+step "Ops rotates the database password; after the restart that Ops names, the engine still polls (#353)"
+pw() { dc exec -T monitor cat /run/patchbay/engine/db-password | tr -d '\r'; }
+old_pw=$(pw)
+echo "::add-mask::$old_pw"
+[ "$(rotate monitor-db-password)" = 303 ] || fail "Ops didn't take the request to rotate the password"
+until_ok 60 "the engine to see the request" in_state monitor-db-password waiting
+grep -qF 'docker compose restart monitor monitor-poller' <<< "$(curl -s --max-time 20 -b "$jar" "$base/ops")" \
+    || fail "Ops doesn't name the restart"
+[ "$(pw)" = "$old_pw" ] || fail "the password changed before a restart"
+dc restart monitor monitor-poller
+until_ok 300 "the engine to change its database password" in_state monitor-db-password done
+new_pw=$(pw)
+echo "::add-mask::$new_pw"
+[ -n "$new_pw" ] && [ "$new_pw" != "$old_pw" ] || fail "the password file didn't change"
+# db <service> <password>: whether the password signs in to the engine's
+# database from the service; the password goes in on stdin
+db() {
+    printf '%s' "$2" | dc exec -T "$1" sh -c 'MYSQL_PWD=$(cat) mariadb -N -B -h monitor-db -u librenms librenms -e "select 1"' > /dev/null 2>&1
+}
+if db monitor "$old_pw"; then fail "the old database password still works"; fi
+db monitor-poller "$(dc exec -T monitor-poller cat /run/patchbay/engine/db-password | tr -d '\r')" \
+    || fail "the dispatcher's container doesn't sign in with the password file"
+# both containers' health checks run `lnms health:check`, with the password
+# that upstream's scripts read at the restart
+until_ok 300 "the engine to be healthy after the restart" healthy monitor
+until_ok 300 "the dispatcher to be healthy after the restart" healthy monitor-poller
+# the dispatcher itself polls the device, after the restart, with the new
+# password (every five minutes)
+started_at=$(docker inspect --format '{{.State.StartedAt}}' "$(dc ps -q monitor-poller)")
+dispatcher_polled() { dc logs --no-color --since "$started_at" monitor-poller | grep -q 'Completed poller run for 1 '; }
+until_ok 420 "the dispatcher to poll the device after the restart" dispatcher_polled
+dc exec -T -u librenms monitor-poller lnms device:poll snmp-sim > /dev/null \
+    || fail "the dispatcher's container can't poll the device"
+api_ok() { [ "$(api "$token" /api/v0/system)" = 200 ]; }
+until_ok 300 "the engine's API after the restart" api_ok
+poll=$(dc exec -T poller patchbay poll) || { echo "$poll"; fail "the poll after the password change failed"; }
+grep -q '^\[ok\]   librenms: 1 devices' <<< "$poll" || { echo "$poll"; fail "patchbay didn't poll the engine after the password change"; }
+running monitor-poller || fail "the dispatcher's container restarted itself after the planned restart"
+
+step "a start of the engine alone changes the password: the dispatcher's container restarts itself (#353)"
+second_pw_before=$(pw)
+[ "$(rotate monitor-db-password)" = 303 ] || fail "Ops didn't take the second request"
+until_ok 60 "the engine to see the second request" in_state monitor-db-password waiting
+dc restart monitor
+until_ok 300 "the engine to change its database password again" in_state monitor-db-password done
+third_pw=$(pw)
+echo "::add-mask::$third_pw"
+[ "$third_pw" != "$second_pw_before" ] || fail "the password file didn't change"
+restarted_by_policy() {
+    [ "$(docker inspect --format '{{.RestartCount}}' "$(dc ps -q monitor-poller)")" -ge 1 ]
+}
+until_ok 120 "the dispatcher's container to restart itself" restarted_by_policy
+grep -q 'patchbay-setup: the monitoring database.s password changed: restarting this container' \
+    <<< "$(dc logs --no-color monitor-poller)" || fail "the dispatcher's container doesn't say why it restarted"
+until_ok 300 "the engine to be healthy after its own restart" healthy monitor
+until_ok 300 "the dispatcher to be healthy after it restarted itself" healthy monitor-poller
+dc exec -T -u librenms monitor-poller lnms device:poll snmp-sim > /dev/null \
+    || fail "the dispatcher's container can't poll the device after it restarted itself"
+until_ok 300 "the engine's API after its own restart" api_ok
+
+step "no token or database password in any log"
 logs=$(dc logs --no-color 2>&1)
-for t in "$old" "$token"; do
+for t in "$first" "$old" "$token"; do
     ! grep -qF "${t#*|}" <<< "$logs" || fail "a container log holds an API token"
     # and the engine's own log files
     if dc exec -T monitor grep -rqF "${t#*|}" /data/logs; then
         fail "the engine's log files hold an API token"
     fi
 done
+for p in "$old_pw" "$new_pw" "$third_pw"; do
+    ! grep -qF "$p" <<< "$logs" || fail "a container log holds a database password"
+    if dc exec -T monitor grep -rqF "$p" /data/logs; then
+        fail "the engine's log files hold a database password"
+    fi
+done
 
 step "everything is still up"
 [ "$(code "$base/healthz")" = 200 ] || fail "/healthz isn't 200 after the poll"
-for service in monitor monitor-poller monitor-db monitor-cache config-backup patchbay poller; do
+for service in monitor monitor-db monitor-cache config-backup patchbay poller; do
     running "$service" || fail "$service isn't running"
 done
+# monitor-poller restarted itself once, through its restart policy, above
+[ "$(docker inspect --format '{{.State.Status}} {{.State.Restarting}} {{.RestartCount}}' "$(dc ps -q monitor-poller)")" = "running false 1" ] \
+    || fail "monitor-poller isn't running, or restarted more than once"
 finish
