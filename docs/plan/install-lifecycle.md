@@ -370,7 +370,7 @@ The maintainer made these nine decisions on December 12, 2026.
    2b define what 1.0 promises to keep: the stack file, the unit bundle, and
    the upgrade checks. The unit bundle's names and keys are frozen like the
    service names, and its minimum is Podman 4.9, where an override is a full
-   copy of a unit and drop-ins come with 5.0. Phases 3 and 4 change what patchbay is allowed to do,
+   copy of a unit and drop-ins come with 5.0 ([ADR-0006's second amendment](../adr/0006-upgrades.md#amendment-2026-12-13-the-podman-unit-bundle-issue-347)). Phases 3 and 4 change what patchbay is allowed to do,
    and 1.0 is the release to state that scope. This decision commits 1.0 to
    wait for all five. Phases 5 and 6 come after 1.0.
 5. **Native config backup keeps raw config text, encrypted with the key

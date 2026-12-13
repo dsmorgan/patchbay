@@ -176,3 +176,57 @@ revision changes only when the layout changes.
   against the current minor's engines, as part of the stack test of #338.
 - **Engine database upgrades wait for a major**, which can make an engine's
   upstream version lag.
+
+## Amendment (2026-12-13): the Podman unit bundle, issue #347
+
+From phase 2b, a release also attaches `patchbay-quadlet.tar.gz`, the stack
+as Podman Quadlet units, generated from the same template as the stack file.
+A drop-in or a full copy of a unit depends on its names and keys, as an
+override file depends on service names, so the bundle is part of the layout.
+
+### The layout
+
+- the unit file names: `patchbay.container`, `patchbay-poller`, `-init`,
+  `-monitor`, `-monitor-poller`, `-monitor-db`, `-monitor-cache`, and
+  `-config-backup`, each `.container`, with the container names and the
+  `Wants=` and `PartOf=` links that make `patchbay.service` start, stop, and
+  restart the stack
+- the volume unit names `patchbay-data` and the other seven, the network
+  unit names `patchbay-default` and `patchbay-engines`, and the `VolumeName=`
+  and `NetworkName=` they set (the same names as the stack file's volumes)
+- the keys that an override can rely on: `Image=`, `PublishPort=`,
+  `Volume=`, `Environment=`, and `EnvironmentFile=` in `[Container]`, the
+  network aliases, and the published port, which belongs to `patchbay`
+- the env file, `%E/patchbay/.env`, which every unit reads whole, and its
+  eight keys, of which only `TZ` does anything in the units
+- the minimum, Podman 4.9 with netavark. Drop-ins work from 5.0. On 4.9 an
+  override is a full copy of the unit in a directory that Quadlet reads
+  first.
+
+### Rules from 1.0
+
+1. **The bundle carries the stack file's revision.** `PATCHBAY_STACK` is the
+   same number, and the revision changes only when either layout changes,
+   so rules 1 to 4 of the stack amendment cover the bundle: a patch release
+   keeps it, a minor only adds units, volumes, or keys, and a removal takes
+   two steps.
+2. **Rule 3 applies unchanged.** A release supports every revision of its
+   major, so an operator who keeps an older bundle or an override keeps a
+   working install, and the migration guide says how to refresh the bundle. **Ops** flags a bundle
+   whose `PATCHBAY_STACK` revision is behind the running release, as it does
+   for the stack file, with the Podman refresh steps (#348).
+3. **The minimum Podman version rises only in a major**, as the engine
+   database does (rule 6 of the stack amendment). A minor can use only what
+   4.9 reads.
+4. **What isn't listed isn't promised.** The unit's other keys, such as
+   health checks and `PodmanArgs=`, can change in a patch release, because
+   they implement the layout and aren't part of it.
+
+### Why
+
+- A bundle that renames a unit or a volume strands an override and, for a
+  volume, loses data, as a stack file would.
+- One revision for both formats means one set of rules and one CI check
+  (#345) that the formats agree.
+- Raising the minimum on a minor would leave a host that can't upgrade
+  without replacing Podman.
