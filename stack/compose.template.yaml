@@ -1,0 +1,226 @@
+#@ full
+# patchbay stack file, revision @REVISION@: patchbay and its engines.
+#@ end
+#@ app
+# patchbay stack file, revision @REVISION@: patchbay alone, for an install that
+# uses a LibreNMS and an Oxidized of its own. Save it as compose.yaml.
+#@ end
+#
+# Don't edit this file. To refresh it, download it again. Put local values in
+# an optional .env beside it, and local changes in compose.override.yaml: both
+# survive a refresh. Every key of the .env is optional:
+#
+#   PATCHBAY_VERSION   patchbay's image tag (default: @TAG@)
+#@ full
+#   PATCHBAY_ENGINES   the engine images' tag (default: @TAG@)
+#@ end
+#   PATCHBAY_PORT      the host port of the web UI (default: 8113)
+#   PATCHBAY_BIND      the host address that the port listens on (default:
+#                      0.0.0.0, every IPv4 address)
+#   PATCHBAY_DATA      the database, key file, backups, and snapshots (default:
+#                      the volume "data")
+#@ full
+#   PATCHBAY_CONFIGS   the config backup engine's files (default: the volume
+#                      "configs")
+#@ end
+#   PATCHBAY_SHARE     the folder for copies that leave the host (default: the
+#                      volume "share")
+#   TZ                 the time zone of every container (default: UTC)
+#
+#@ full
+# A path such as ./data in PATCHBAY_DATA, PATCHBAY_SHARE, or PATCHBAY_CONFIGS
+# puts that volume in a folder on the host instead.
+#@ end
+#@ app
+# A path such as ./data in PATCHBAY_DATA or PATCHBAY_SHARE puts that volume in
+# a folder on the host instead.
+#@ end
+#
+# Needs Docker Engine 24.0 and Docker Compose 2.20.1, or later. The guide:
+# https://github.com/dsmorgan/patchbay/blob/main/docs/deployment.md
+#
+# Generated from stack/compose.template.yaml by scripts/stack_file.py.
+
+x-patchbay: &patchbay
+  image: ghcr.io/dsmorgan/patchbay:${PATCHBAY_VERSION:-@TAG@}
+  environment:
+    TZ: ${TZ:-UTC}
+    PATCHBAY_STACK: "@REVISION@"   # this file's revision
+  volumes:
+    - ${PATCHBAY_DATA:-data}:/data                       # patchbay.db, patchbay.key, backups, snapshots
+    - ${PATCHBAY_SHARE:-share}:/share                    # copies that leave the host
+#@ full
+    - requests:/run/patchbay/requests                    # what patchbay asks of the engines
+    - link:/run/patchbay/link:ro                         # the engines' addresses and tokens
+    - ${PATCHBAY_CONFIGS:-configs}:/run/patchbay/configs # the config backup engine's files
+#@ end
+  # patchbay runs as uid 10001, needs no Linux capability, and never gains a
+  # privilege
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  restart: unless-stopped
+#@ full
+
+x-monitor-env: &monitor-env
+  TZ: ${TZ:-UTC}
+  PUID: "1000"
+  PGID: "1000"
+  DB_HOST: monitor-db
+  DB_NAME: librenms
+  DB_USER: librenms
+  DB_PASSWORD_FILE: /run/patchbay/engine/db-password
+  DB_TIMEOUT: "60"
+  REDIS_HOST: monitor-cache
+  REDIS_PORT: "6379"
+  REDIS_DB: "0"
+#@ end
+
+services:
+  # The web UI, and the only service that publishes a port. The image checks
+  # its own health.
+  patchbay:
+    <<: *patchbay
+    ports:
+      - target: 8080
+        published: "${PATCHBAY_PORT:-8113}"
+        host_ip: "${PATCHBAY_BIND:-0.0.0.0}"
+        protocol: tcp
+
+  # Polls every source. A stop during a poll lets the poll finish. When a
+  # LibreNMS source is set, the image waits for it before the first poll.
+  poller:
+    <<: *patchbay
+    command: ["patchbay", "poller"]
+    stop_grace_period: 1m
+#@ full
+
+  # Runs once at each start, before the monitoring database: writes the
+  # database's password into engine-secrets. An existing install's
+  # MYSQL_PASSWORD from .env becomes that password, once.
+  init:
+    image: ghcr.io/dsmorgan/patchbay:${PATCHBAY_VERSION:-@TAG@}
+    # straight to the command: the image's entrypoint checks /data, which
+    # init doesn't use
+    entrypoint: ["patchbay", "stack", "init"]
+    environment:
+      TZ: ${TZ:-UTC}
+      PATCHBAY_STACK: "@REVISION@"
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-}
+    volumes:
+      - engine-secrets:/run/patchbay/engine
+    tmpfs:
+      - /data                                            # instead of a volume: init keeps nothing
+    network_mode: none
+    healthcheck:
+      disable: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    restart: "no"
+
+  # The monitoring engine's database, on the internal network only
+  monitor-db:
+    image: mariadb:10.11
+    command: ["--innodb-file-per-table=1", "--lower-case-table-names=0",
+              "--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
+    environment:
+      TZ: ${TZ:-UTC}
+      MARIADB_DATABASE: librenms
+      MARIADB_USER: librenms
+      MARIADB_PASSWORD_FILE: /run/patchbay/engine/db-password
+      MARIADB_RANDOM_ROOT_PASSWORD: "yes"
+      MARIADB_AUTO_UPGRADE: "1"                          # adds the health check's user to an older database
+    volumes:
+      - dbdata:/var/lib/mysql
+      - engine-secrets:/run/patchbay/engine:ro
+    networks: [engines]
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  # The monitoring engine's cache, on the internal network only
+  monitor-cache:
+    image: redis:7-alpine
+    environment:
+      TZ: ${TZ:-UTC}
+    networks: [engines]
+    restart: unless-stopped
+
+  # The monitoring engine: LibreNMS today. Saved addresses such as
+  # http://librenms:8000 keep working through the alias.
+  monitor:
+    image: ghcr.io/dsmorgan/patchbay-monitor:${PATCHBAY_ENGINES:-@TAG@}
+    environment: *monitor-env
+    volumes:
+      - lnms_data:/data
+      - engine-secrets:/run/patchbay/engine
+      - link:/run/patchbay/link
+      - requests:/run/patchbay/requests:ro
+    networks:
+      engines:
+      default:
+        aliases: [librenms]
+    depends_on:
+      monitor-db:
+        condition: service_healthy
+      monitor-cache:
+        condition: service_started
+    restart: unless-stopped
+
+  # The monitoring engine's poller: the same image in its dispatcher role
+  monitor-poller:
+    image: ghcr.io/dsmorgan/patchbay-monitor:${PATCHBAY_ENGINES:-@TAG@}
+    environment:
+      <<: *monitor-env
+      SIDECAR_DISPATCHER: "1"
+      DISPATCHER_NODE_ID: dispatcher-1
+    volumes:
+      - lnms_data:/data
+      - engine-secrets:/run/patchbay/engine:ro
+      - link:/run/patchbay/link
+    networks: [engines, default]
+    depends_on:
+      monitor:
+        condition: service_started
+      monitor-db:
+        condition: service_healthy
+      monitor-cache:
+        condition: service_started
+    restart: unless-stopped
+
+  # The config backup engine: Oxidized today. It waits until its device list
+  # has a device. Saved addresses such as http://oxidized:8888 keep working
+  # through the alias.
+  config-backup:
+    image: ghcr.io/dsmorgan/patchbay-config-backup:${PATCHBAY_ENGINES:-@TAG@}
+    environment:
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ${PATCHBAY_CONFIGS:-configs}:/home/oxidized/.config/oxidized
+    networks:
+      default:
+        aliases: [oxidized]
+    restart: unless-stopped
+
+networks:
+  # no route in or out: only the engines reach their database and cache
+  engines:
+    internal: true
+#@ end
+
+volumes:
+  data:
+  share:
+#@ full
+  requests:
+  link:
+  configs:
+  engine-secrets:
+  dbdata:
+  lnms_data:
+#@ end
