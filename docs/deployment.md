@@ -159,14 +159,28 @@ a major is supported only from the last minor before it.
 
 ## Finish the setup
 
-Until patchbay sets up its engines itself (phases 3 and 4 of the
-[lifecycle plan](plan/install-lifecycle.md)), you do four things by hand
-after the quick start.
+On its first start, the monitoring engine sets itself up for patchbay: it
+makes a service account and its API token, sets its discovery interval to one
+hour, and writes its address and the token into the `link` volume. See
+[What the engines share with patchbay](#what-the-engines-share-with-patchbay).
+Until patchbay reads that volume by itself and adds your devices (phases 3
+and 4 of the [lifecycle plan](plan/install-lifecycle.md)), you do three
+things by hand after the quick start.
 
-1. **Reach the LibreNMS UI.** The stack file publishes no engine port. To
-   open LibreNMS while you set it up, start the debug proxy, which publishes
-   it on `http://127.0.0.1:8000` of the Docker host, and read the password
-   it made for this start:
+1. **Add your devices to LibreNMS.** You don't need its UI for this:
+
+   ```sh
+   docker compose exec -u librenms monitor lnms device:add --v2c -c <community> sw1.example.net
+   ```
+
+   Run `lnms device:add --help` in the same container for SNMPv3. Enable LLDP
+   or CDP on your switches, as in
+   [step 4](#4-set-up-librenms-and-onboard-devices). To use the LibreNMS UI
+   anyway, make an account of your own with
+   `docker compose exec -u librenms monitor lnms user:add -r admin <name>`.
+   The stack file publishes no engine port, so start the debug proxy, which
+   publishes LibreNMS on `http://127.0.0.1:8000` of the Docker host, and read
+   the password it made for this start:
 
    ```sh
    docker compose --profile debug up -d debug-proxy
@@ -174,7 +188,7 @@ after the quick start.
    ```
 
    Sign in to the proxy as `debug` with that password, then to LibreNMS
-   itself. On another machine, use an SSH tunnel, as
+   with your account. On another machine, use an SSH tunnel, as
    [Troubleshoot](#troubleshoot) describes. Close the proxy when you're done:
    patchbay doesn't need it.
 
@@ -182,12 +196,7 @@ after the quick start.
    docker compose rm -sf debug-proxy
    ```
 
-2. **Set up LibreNMS and onboard devices** as in
-   [step 4](#4-set-up-librenms-and-onboard-devices), on
-   `http://127.0.0.1:8000`: the admin account, your devices, and an API
-   token.
-
-3. **Configure Oxidized.** Write the `config` and `router.db` of
+2. **Configure Oxidized.** Write the `config` and `router.db` of
    [step 2](#2-configure-oxidized) on the host, then copy them into the
    `configs` volume. The engine waits until the device list has a device, and
    then starts by itself:
@@ -197,10 +206,16 @@ after the quick start.
    docker compose cp router.db config-backup:/home/oxidized/.config/oxidized/router.db
    ```
 
-4. **Point patchbay at the engines.** On **Settings**, under
-   **Data sources**, add LibreNMS at `http://librenms:8000` with the token,
-   and Oxidized at `http://oxidized:8888`, then use **Test connection**. Add
-   the platform APIs that you run the same way.
+3. **Point patchbay at the engines.** Until patchbay reads the `link` volume
+   itself (#351), print the engine's address and token in your terminal:
+
+   ```sh
+   docker compose exec poller python -c "import json; d = json.load(open('/run/patchbay/link/monitor.json')); print(d['address'], d['token'])"
+   ```
+
+   On **Settings**, under **Data sources**, add LibreNMS at that address with
+   that token, and Oxidized at `http://oxidized:8888`, then use **Test
+   connection**. Add the platform APIs that you run the same way.
 
 Then check the poller's log with `docker compose logs -f poller`: every
 source should report `[ok]`, as [step 6](#6-verify) describes.
@@ -871,7 +886,8 @@ effect with the next poll.
 
 patchbay writes with the LibreNMS API token it already polls with. The
 admin account's token, from [step 4](#4-set-up-librenms-and-onboard-devices),
-can edit devices. If you gave patchbay a token from a user that may only
+can edit devices, and so can the token of the stack file's service account,
+`patchbay`. If you gave patchbay a token from a user that may only
 read, such as one with the **Global Read** role, LibreNMS refuses the first
 write. **Drift** then
 has one entry for the refusal, and **Alerts** one `librenms-pin` item, until
@@ -1538,13 +1554,13 @@ run `latest` or copied an older compose file, change the tag to `1` when
 The project publishes two more images with every release, under the same
 tags as patchbay (`X.Y.Z`, `X.Y`, `latest`, and from 1.0.0 the major tag):
 
-| Image | Engine today | Upstream image it adds one script to |
+| Image | Engine today | Upstream image it adds its scripts to |
 |---|---|---|
 | `ghcr.io/dsmorgan/patchbay-monitor` | LibreNMS 26.11.0 | `librenms/librenms` |
 | `ghcr.io/dsmorgan/patchbay-config-backup` | Oxidized 0.38.1 | `oxidized/oxidized` |
 
-Each is the upstream image at a pinned version and digest, plus one startup
-script (`images/` in the repository); nothing else in the upstream image
+Each is the upstream image at a pinned version and digest, plus its startup
+scripts (`images/` in the repository); nothing else in the upstream image
 changes, and the upstream license files stay in it. Both are published for
 `linux/amd64` and `linux/arm64`: both upstream images list both platforms (checked
 2026-12-12), so there is no gap. The names and tags are stable from 1.0.
@@ -1564,6 +1580,68 @@ The stack file runs both: `monitor` and `monitor-poller` from
 `PATCHBAY_ENGINES` in `.env` sets their tag. The earlier
 `docker-compose.stack.yml` still names the upstream images.
 
+### What the engines share with patchbay
+
+The monitoring engine's image sets the engine up at every start, in the
+background, once the engine's API answers (`patchbay-setup` in the image,
+`images/monitor/setup.sh` in the repository). Its log lines start with
+`patchbay-setup:`. It writes only these, as
+[ADR-0007](adr/0007-managed-engines.md) allows:
+
+- **The discovery interval**, `service_discovery_frequency`, set to 3600
+  seconds when the engine's database has no value for it, so a new neighbor
+  shows within the hour. The engine's default is 21600, 6 hours. A value that
+  you saved stays. `monitor-poller` waits up to 15 minutes for the setting
+  before the dispatcher starts, since the dispatcher reads it only then.
+- **A service account**, `patchbay`, with the **admin** role, so its token may
+  pin devices to their DNS addresses from the first poll. Its description,
+  `made by the patchbay stack`, marks it as the stack's. Its password is random
+  and kept nowhere: the account works through its token alone. On an install
+  that moved from the public stack, it goes beside your accounts. The script
+  never changes or removes another account or another account's token. If an
+  account named `patchbay` exists without the mark, the script leaves it
+  alone, makes no token, and logs the fallback below.
+- **One API token** for that account. A start keeps the token while the
+  engine accepts it, through restarts and upgrades. When the engine refuses
+  it (HTTP 401), the script makes a new one, checks that the engine accepts
+  it, writes it, and then revokes the account's other tokens, which nothing
+  reads. When it can't check the token, it keeps the token and checks again
+  at the next start.
+- **The link file**, `/run/patchbay/link/monitor.json` in the `link` volume.
+
+The link file is written whole to a temporary file and renamed into place, so
+a reader never sees half of it. It's owned by uid and gid 10001, patchbay's
+user, with mode 0400, in a folder owned by root and group 10001 with mode
+0750: only patchbay's services and root in the engine's containers can read
+it. patchbay mounts the volume read-only. Format 1 has these keys:
+
+| Key | Value |
+|---|---|
+| `format` | `1` |
+| `role` | `monitor` |
+| `engine` | `librenms` |
+| `address` | `http://monitor:8000`, the engine's address on the Compose network |
+| `account` | `patchbay`, the service account |
+| `token_id` | The token's id in the engine, for logs, history, and rotation. Not secret |
+| `token` | The API token, `<token_id>\|<secret>`. Secret |
+| `created` | When the engine made the token, in UTC, such as `2026-12-13T04:53:12Z` |
+
+The file's name, its location, and its keys are part of the stack's layout
+([ADR-0006](adr/0006-upgrades.md#the-layout)): a minor release only adds keys,
+and a reader ignores keys that it doesn't know. A change that removes a key
+or changes its meaning takes a new `format` number, in a major release.
+
+The token appears in no log. To run the setup again without a restart, for
+example after you fix what it logged, run
+`docker compose exec monitor patchbay-setup setup`. If the script can't work
+with an engine version, finish by hand with one command, and save the token
+that it prints as the LibreNMS source on **Settings**, at
+`http://librenms:8000`:
+
+```sh
+docker compose exec monitor sh -c 'lnms user:add -r admin -p "$(head -c 24 /dev/urandom | base64)" patchbay-manual && lnms api:token-create patchbay-manual'
+```
+
 ## Where the state lives
 
 With the stack file, every row below is a named volume unless `.env` names a
@@ -1576,7 +1654,7 @@ earlier stack's paths.
 | Device config history (git) | `./oxidized/repo/` | yes — and nothing can regenerate it; back it up |
 | patchbay data sources, settings, model, silences, rules, webhooks + snapshots | `./data/` | yes — `patchbay.db` can't be regenerated; [back it up](#back-up-and-restore) |
 | The key to patchbay's saved credentials | `./data/patchbay.key` | yes — [back it up](#back-up-the-key-file), apart from the database |
-| LibreNMS API token | inside `dbdata` | destroyed by `down -v` — regenerate it, and save the new one on **Settings** or in `data/.env` |
+| LibreNMS API token | inside `dbdata`, and with the stack file also in the `link` volume | destroyed by `down -v`. The stack file's engine makes a new one at its next start; with the earlier files, regenerate it, and save the new one on **Settings** or in `data/.env` |
 
 ## Tearing down
 
