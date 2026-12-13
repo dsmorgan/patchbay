@@ -370,19 +370,21 @@ def test_a_loose_object_that_lies_about_its_size_is_refused(engine, header, body
 
 def test_a_bomb_inflates_no_further_than_the_limit(engine, monkeypatch):
     """A small object whose header understates a huge content: what is
-    inflated stays within a byte of the header's size."""
+    inflated stays within a byte of the header's size. The commit and the
+    tree are inflated first, each with a limit too."""
     import zlib
-    seen = []
+    seen: list[list[int]] = []          # bytes out, for each object
     real = zlib.decompressobj
 
     class Watch:
         def __init__(self):
             self.d = real()
+            seen.append([])
 
         def decompress(self, data, max_length=0):
             assert max_length, "inflating without a limit"
             out = self.d.decompress(data, max_length)
-            seen.append(len(out))
+            seen[-1].append(len(out))
             return out
 
         def __getattr__(self, name):
@@ -395,7 +397,109 @@ def test_a_bomb_inflates_no_further_than_the_limit(engine, monkeypatch):
     with config_repo.RepoReader() as r:
         with pytest.raises(config_repo.RepoProblem, match="longer than its header"):
             r.current_text("sw1")
-    assert sum(seen) <= 32 + 11
+    assert len(seen) == 3                       # the commit, the tree, the config
+    assert sum(seen[-1]) <= 32 + 11
+
+
+# --- commits and trees are read with a limit too ------------------------------
+
+def _head_ids(repo: Path) -> tuple[str, str]:
+    r = Repo(str(repo))
+    try:
+        head = r.refs[b"HEAD"]
+        return head.decode(), r[head].tree.decode()
+    finally:
+        r.close()
+
+
+@pytest.mark.parametrize("kind", ["COMMIT_MAX", "TREE_MAX"])
+def test_a_commit_or_tree_past_its_limit_is_refused(engine, monkeypatch, kind):
+    monkeypatch.setattr(config_repo, kind, 20)          # every commit and tree here is larger
+    with config_repo.RepoReader() as r:
+        for read in (lambda: r.versions("sw1"), lambda: r.current_text("sw1"),
+                     lambda: r.version_text("sw1", {"oid": IDS[0]}, 1)):
+            with pytest.raises(config_repo.RepoProblem, match="larger than patchbay reads"):
+                read()
+        assert len(r.nodes()) == 4                      # the device list still reads
+
+
+@pytest.mark.parametrize("which", ["commit", "tree"])
+def test_a_commit_or_tree_whose_header_understates_its_size_is_refused(engine, which):
+    import zlib
+    commit, tree = _head_ids(engine.repo)
+    oid = commit if which == "commit" else tree
+    path = _loose_path(engine.repo, oid)
+    body = zlib.decompress(path.read_bytes()).partition(b"\0")[2]
+    _rewrite(path, which.encode() + b" 10\0" + body + b"x" * 10_000_000)
+    assert path.stat().st_size < 1_000_000
+    with config_repo.RepoReader() as r:
+        with pytest.raises(config_repo.RepoProblem, match="longer than its header"):
+            r.versions("sw1")
+        with pytest.raises(config_repo.RepoProblem, match="longer than its header"):
+            r.current_text("sw1")
+
+
+def test_an_object_of_the_wrong_kind_is_damage(engine):
+    commit, tree = _head_ids(engine.repo)
+    import zlib
+    path = _loose_path(engine.repo, tree)
+    body = zlib.decompress(path.read_bytes()).partition(b"\0")[2]
+    _rewrite(path, b"blob %d\0" % len(body) + body)
+    with config_repo.RepoReader() as r:
+        with pytest.raises(config_repo.RepoProblem, match="damaged"):
+            r.versions("sw1")
+
+
+def test_a_walk_stops_at_its_cap_and_the_pages_say_so(engine, monkeypatch):
+    """The newest WALK_MAX commits are read; the pages, and config_changes'
+    truncated flag, say the history is longer."""
+    monkeypatch.setattr(config_repo, "WALK_MAX", 3)
+    with config_repo.RepoReader() as r:
+        # commits 5, 4, and 3: sw1's second version, never its first
+        assert [v["oid"] for v in r.versions("sw1")] == [IDS[2]]
+        assert [v["oid"] for v in r.versions("sw2")] == [IDS[4]]
+        assert r.history_cut
+    with TestClient(__import__("patchbay.web", fromlist=["app"]).app) as client:
+        note = "history is longer than patchbay reads"
+        assert note in client.get("/configs").text
+        assert note in client.get("/configs/sw1").text
+    from patchbay import mcp_server
+    assert mcp_server.config_changes(since_hours=24 * 7).truncated
+    # a new commit extends the index, and the history is still cut
+    build_repo(engine.repo, [("sw4", SW4_V1 + "\n", T0 + 30000, 0)])
+    with config_repo.RepoReader() as r:
+        assert len(r.versions("sw4")) == 2 and r.history_cut
+    # with room for every commit, nothing is cut
+    monkeypatch.setattr(config_repo, "WALK_MAX", 50_000)
+    config_repo.forget_index()
+    with config_repo.RepoReader() as r:
+        assert [v["oid"] for v in r.versions("sw1")] == [IDS[2], IDS[0]]
+        assert not r.history_cut
+    with TestClient(__import__("patchbay.web", fromlist=["app"]).app) as client:
+        assert "history is longer" not in client.get("/configs").text
+
+
+def test_a_merge_after_the_index_rebuilds_it(engine):
+    """Oxidized's history is a line. A merge that reaches behind the indexed
+    HEAD makes the next read walk from the start, so no version is listed
+    twice."""
+    with config_repo.RepoReader() as r:
+        before = {n: r.versions(n) for n in ("sw1", "sw2", "sw4")}
+    repo = Repo(str(engine.repo))
+    head = repo.refs[b"HEAD"]
+    c = Commit()
+    c.tree = repo[head].tree
+    c.parents = [head, IDS[0].encode()]
+    c.author = c.committer = AUTHOR
+    c.author_time = c.commit_time = T0 + 50000
+    c.author_timezone = c.commit_timezone = 0
+    c.message = b"merge\n"
+    repo.object_store.add_object(c)
+    repo.refs[b"refs/heads/master"] = c.id
+    repo.close()
+    with config_repo.RepoReader() as r:
+        assert {n: r.versions(n) for n in ("sw1", "sw2", "sw4")} == before
+        assert not r.history_cut
 
 
 def _git(*args):
@@ -408,7 +512,7 @@ def _git(*args):
 def test_a_packed_repository_reads_the_same_with_its_deltas(engine):
     """After a `git gc`, the objects are packed, most configs as deltas."""
     with config_repo.RepoReader() as r:
-        before = {n: [(v["oid"], r.version_text(n, v, 1)) for v in r.versions(n)]
+        before = {n: [(v, r.version_text(n, v, 1)) for v in r.versions(n)]
                   for n in ("sw1", "sw2", "sw4")}
         current = r.current_text("sw1")
     config_repo.forget_index()
@@ -421,7 +525,8 @@ def test_a_packed_repository_reads_the_same_with_its_deltas(engine):
                             capture_output=True, text=True, check=True).stdout
     assert any(len(line.split()) > 5 for line in verify.splitlines())   # deltas
     with config_repo.RepoReader() as r:
-        after = {n: [(v["oid"], r.version_text(n, v, 1)) for v in r.versions(n)]
+        # the commits and the trees are packed too, and read the same
+        after = {n: [(v, r.version_text(n, v, 1)) for v in r.versions(n)]
                  for n in ("sw1", "sw2", "sw4")}
         assert r.current_text("sw1") == current
     assert after == before

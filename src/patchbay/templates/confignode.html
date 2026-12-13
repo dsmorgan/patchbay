@@ -37,6 +37,10 @@ Oxidized gave no answer.</p>
 {% if error %}
 <p><span class="dot down"></span><span class="muted">{{ error }}</span></p>
 {% endif %}
+{# the managed engine's history, read from its files, stops at a cap (#357) #}
+{% if history_cut %}
+<p class="muted">The config backup engine's history is longer than patchbay reads: only the versions in its newest {{ "{:,}".format(walk_max) }} commits are listed.</p>
+{% endif %}
 {% if versions %}
 <div class="scroll"><table>
   <tr><th>when</th><th>commit</th><th>message</th><th></th><th></th>{% if db_held %}<th></th>{% endif %}</tr>

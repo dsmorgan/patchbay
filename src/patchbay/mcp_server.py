@@ -1624,7 +1624,9 @@ class ConfigChanges(BaseModel):
     unread: list[str] = Field(
         description="Oxidized nodes whose history couldn't be read, or not in "
                     "time: their changes are missing")
-    truncated: bool = Field(description="A list stopped at its limit")
+    truncated: bool = Field(description="A list stopped at its limit, or the config "
+                                        "backup engine's history was longer than "
+                                        "patchbay reads")
 
 
 def _matches(device: str, node: str, label: str) -> bool:
@@ -1699,6 +1701,9 @@ def config_changes(
                     client, [n for n, _ in ox_rows], per_node=None,
                     budget=max(0.0, deadline - time.monotonic()))
                 unread = problems + skipped
+                # the engine's history was longer than one walk reads (#357)
+                if getattr(client, "history_cut", False):
+                    flags["truncated"] = True
                 entries += [{**e, "label": config_view.canonical_label(e["node"], canon),
                              "source": "oxidized"} for e in got]
         except Exception as exc:   # an unreachable Oxidized is a state

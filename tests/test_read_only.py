@@ -796,7 +796,7 @@ def test_the_device_writes_go_only_to_the_managed_engine():
 # fetches, packs, or commits.
 REPO_READER = "config_repo.py"
 DULWICH_READS = {"dulwich.object_store", "dulwich.objects", "dulwich.diff_tree",
-                 "dulwich.refs", "dulwich.walk"}
+                 "dulwich.refs"}
 # the calls that would write a file, link, or folder, or change its mode
 FILE_WRITES = {"open", "os.write", "os.rename", "os.replace", "os.unlink", "os.remove",
                "os.mkdir", "os.makedirs", "os.rmdir", "os.chmod", "os.fchmod", "os.chown",
@@ -833,8 +833,17 @@ def test_the_repository_reader_writes_nothing():
     assert "config_backup.CONFIGS_DIR" in ast.unparse(tree)
     # and dulwich is only ever asked to read
     used = {ast.unparse(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
-    assert {"DiskObjectStore", "DiskRefsContainer", "Walker", "tree_changes",
-            "tree_lookup_path"} <= used
+    assert {"DiskObjectStore", "DiskRefsContainer", "tree_changes", "tree_lookup_path",
+            "cls.from_raw_string"} <= used
+    # every object is read through the bounded reader, never dulwich's store
+    # (#357): no store[...] lookups, no Walker, and dulwich's tree functions
+    # get the bounded reader, not the store
+    assert "Walker" not in used
+    assert not [ast.unparse(n) for n in ast.walk(tree) if isinstance(n, ast.Subscript)
+                and "store" in ast.unparse(n.value)]
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call) and ast.unparse(n.func) in {"tree_changes", "tree_lookup_path"}:
+            assert "store" not in ast.unparse(n.args[0]), ast.unparse(n)
     assert not {c for c in used if c.endswith((".add_object", ".add_objects", ".set_symbolic_ref",
                                                ".set_if_equals", ".add_if_new", ".remove_if_equals",
                                                ".pack_loose_objects", ".repack", ".add_pack"))}
