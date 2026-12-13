@@ -115,7 +115,7 @@ except ImportError:     # Windows: a development run, never the image
     fcntl = None        # type: ignore[assignment]
     import msvcrt
 
-from . import access, db, release
+from . import access, db, mcp_token, release
 
 KEEP = 3
 LOCK_WAIT = 120.0           # seconds a waiting start tolerates no sign of life from the holder
@@ -232,9 +232,62 @@ def _clear_marker(db_path: str) -> None:
     _sync_dir(os.path.dirname(os.path.abspath(db_path)))
 
 
-def _restore_live(backup_path: str, db_path: str) -> None:
-    """Copy the backup into the database with SQLite's backup API. Raises
-    sqlite3.Error when the database can't be opened or written."""
+SIGNIN_KEYS = (access.HASH_KEY, access.SET_KEY, access.CODE_KEY)
+MCP_KEYS = (mcp_token.HASH_KEY, mcp_token.CREATED_KEY)
+
+
+def _live_signin(db_path: str) -> dict[str, str] | None:
+    """The sign-in rows of `app_state` in the database as it is now: the
+    stored password, the setup state, and the stored MCP token (#382). None
+    when the database is missing or can't be read, or has no `app_state`."""
+    if not os.path.isfile(db_path):
+        return None
+    keys = SIGNIN_KEYS + MCP_KEYS
+    try:
+        with contextlib.closing(sqlite3.connect(db_path, timeout=30)) as conn:
+            rows = conn.execute(
+                f"SELECT key, value FROM app_state WHERE key IN ({','.join('?' * len(keys))})",
+                keys).fetchall()
+    except sqlite3.Error:
+        return None
+    return {k: v for k, v in rows}
+
+
+def _carry(conn: sqlite3.Connection, live: dict[str, str]) -> list[str]:
+    """Write the live sign-in rows over the backup's, in `conn`. A live
+    database with no password and no setup row (one that predates the stored
+    password) has no sign-in state to keep: the backup's stays, or the
+    restored database would have neither a password nor setup mode. The MCP
+    token is kept even when there is none, which removes the backup's: a
+    token that the operator revoked stays revoked. Returns the notes."""
+    notes: list[str] = []
+    groups = [MCP_KEYS]
+    if live.get(access.HASH_KEY) or access.CODE_KEY in live:
+        groups.append(SIGNIN_KEYS)
+        if live.get(access.HASH_KEY):
+            notes.append("kept the live password")
+        else:
+            notes.append("kept the live setup mode (the next start shows a new setup code)")
+    else:
+        notes.append("the live database has no password and is not in setup mode, "
+                     "so the password and setup state are the backup's")
+    for keys in groups:
+        conn.execute(f"DELETE FROM app_state WHERE key IN ({','.join('?' * len(keys))})", keys)
+        conn.executemany("INSERT INTO app_state (key, value) VALUES (?, ?)",
+                         [(k, live[k]) for k in keys if k in live])
+    notes.append("kept the live MCP token" if live.get(mcp_token.HASH_KEY)
+                 else "the live database has no MCP token, so the backup's is removed")
+    return notes
+
+
+def _restore_live(backup_path: str, db_path: str,
+                  live: dict[str, str] | None = None) -> list[str]:
+    """Copy the backup into the database with SQLite's backup API. With
+    `live`, the rows of `_live_signin` go over the backup's before anything
+    reaches the database: the backup is staged in memory, edited, and copied
+    in one transaction, so no reader sees the backup's password. Returns the
+    notes of what `live` changed. Raises sqlite3.Error when the database
+    can't be opened or written."""
     # not mode=ro: a backup of a WAL database is a WAL database, and only a
     # connection that may write cleans up the -wal and -shm it opens with
     src = sqlite3.connect(backup_path, timeout=30)
@@ -243,7 +296,20 @@ def _restore_live(backup_path: str, db_path: str) -> None:
         dst = sqlite3.connect(db_path, timeout=30)
         try:
             dst.execute("PRAGMA synchronous = FULL")
-            src.backup(dst)
+            if live is None:
+                src.backup(dst)
+                return []
+            staged = sqlite3.connect(":memory:")
+            try:
+                src.backup(staged)
+                staged.execute("CREATE TABLE IF NOT EXISTS app_state ("
+                               "key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+                notes = _carry(staged, live)
+                staged.commit()
+                staged.backup(dst)
+            finally:
+                staged.close()
+            return notes
         finally:
             dst.close()
     finally:
@@ -301,7 +367,7 @@ def _opens(db_path: str) -> bool:
     return True
 
 
-def restore(backup_path: str, db_path: str) -> None:
+def restore(backup_path: str, db_path: str, *, keep_signin: bool = False) -> list[str]:
     """Put the backup back into the database, mode 600, and remove the
     marker of an unfinished migration, which would otherwise restore its own
     backup over this one at the next start. The backup stays.
@@ -310,26 +376,43 @@ def restore(backup_path: str, db_path: str) -> None:
     the database open is safe, and SQLite itself replays or removes the
     -wal, -shm, and -journal it finds. Only a database that SQLite can't
     open, or that this process can't write, is replaced as a file, and then
-    nothing may have it open. Raises OSError."""
+    nothing may have it open. Raises OSError.
+
+    With `keep_signin` (`patchbay restore` does, #382), the database keeps its
+    own password, setup state, and MCP token instead of the backup's, as part
+    of the same copy. A database that is missing, unreadable, or has no
+    sign-in state has none to keep, and the backup's stays. Returns lines
+    that say which."""
     db_path = os.path.abspath(db_path)
     if not os.path.isfile(backup_path):
         raise FileNotFoundError(f"no backup at {backup_path}")
     # decided by the database alone, before the copy: an error that comes
     # from the backup (a read-only folder, say) must never swap the file,
     # and its -wal and -shm, out from under a process that has it open
+    notes: list[str] = []
     if _opens(db_path):
+        live = _live_signin(db_path) if keep_signin else None
+        if keep_signin and live is None:
+            notes.append("the live database is missing, unreadable, or has no sign-in "
+                         "table, so the sign-in state is the backup's")
         try:
-            _restore_live(backup_path, db_path)
+            carried = (_restore_live(backup_path, db_path, live) if live is not None
+                       else _restore_live(backup_path, db_path))
+            notes = carried or notes
         except sqlite3.Error as e:
             if _busy(e):
                 raise OSError(f"the database is in use ({e})") from e
             raise OSError(f"can't copy {backup_path} into the database ({e})") from e
     else:
         _restore_file(backup_path, db_path)
+        if keep_signin:
+            notes.append("the live database is unreadable, so the sign-in state is "
+                         "the backup's")
     os.chmod(db_path, 0o600)
     # the restored pages are on disk (synchronous=FULL, or the synced swap)
     # before the marker that would restore them again goes
     _clear_marker(db_path)
+    return notes
 
 
 def _try_lock(fd: int, shared: bool = False) -> bool:
@@ -926,10 +1009,23 @@ def _left_open(db_path: str) -> bool:
     return os.path.exists(db_path + "-wal")
 
 
-def run_restore(db_path: str, file: str | None, pre_upgrade: bool) -> int:
+def _say_signin(notes: list[str], with_backup_signin: bool) -> None:
+    if with_backup_signin:
+        print("sign-in state: took the backup's (--with-backup-signin): its password, "
+              "setup state, and MCP token, which may be older than the live ones")
+    else:
+        print("sign-in state: " + "; ".join(notes) + ". "
+              "`--with-backup-signin` takes the backup's instead")
+
+
+def run_restore(db_path: str, file: str | None, pre_upgrade: bool,
+                with_backup_signin: bool = False) -> int:
     """`patchbay restore`: put `file`, or the newest pre-upgrade backup, back
-    as the database. Returns the exit status. See the module doc."""
+    as the database. Returns the exit status. By default the database keeps
+    its own sign-in state (#382); `with_backup_signin` takes the backup's.
+    See the module doc."""
     what = "restore"
+    notes: list[str] = []
     db_path = os.path.abspath(db_path)
     directory = os.path.dirname(db_path)
     if bool(file) == pre_upgrade:
@@ -977,7 +1073,7 @@ def run_restore(db_path: str, file: str | None, pre_upgrade: bool) -> int:
         try:
             with _locked(directory, what, 30.0):
                 try:
-                    restore(backup, db_path)
+                    notes = restore(backup, db_path, keep_signin=not with_backup_signin)
                 except (OSError, sqlite3.Error) as e:
                     left = (f" The database may already be replaced, and {marker_path(db_path)} "
                             f"would restore an older backup over it: remove that file "
@@ -992,6 +1088,7 @@ def run_restore(db_path: str, file: str | None, pre_upgrade: bool) -> int:
                     with contextlib.suppress(OSError):
                         os.remove(_restored_path(db_path))
                 if still_open:
+                    _say_signin(notes, with_backup_signin)
                     return _fail(what, (
                         f"{db_path} is restored, but another process still has it "
                         f"open: a patchbay service of a release from before "
@@ -1009,6 +1106,7 @@ def run_restore(db_path: str, file: str | None, pre_upgrade: bool) -> int:
     if m:
         print(f"that is the database as release {m['frm']} left it, before "
               f"{m['to']} migrated it")
+    _say_signin(notes, with_backup_signin)
     print("the key file was not touched. After the start, Settings lists any "
           "credential that the key can't read.")
     return 0
