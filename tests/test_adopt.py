@@ -550,6 +550,8 @@ def test_the_router_db_review_asks_for_the_password_and_changes_nothing(backup, 
         assert f'name="model.{name}" value="{model}"' in r.text
     assert ((backup.configs / "router.db").read_bytes(), everything()) == before
     assert sorted(p.name for p in backup.configs.iterdir()) == ["config", "router.db"]
+    # patchbay's config turns Oxidized's web listener off (#357), and the review says so
+    assert "turns off Oxidized's web listener" in " ".join(r.text.split())
     assert_no_secret(r.text)
 
 
@@ -564,6 +566,7 @@ def _confirm_backup(client, **more):
 
 def test_adopting_router_db_writes_the_engines_files_and_keeps_yours(backup, signed_in, caplog):
     caplog.set_level(logging.DEBUG)
+    assert not cb.reads_repo(load_settings(), str(backup.configs))   # yours: the web API
     r = _confirm_backup(signed_in)
     assert r.status_code == 200, r.text
     s = stored()
@@ -581,6 +584,10 @@ def test_adopting_router_db_writes_the_engines_files_and_keeps_yours(backup, sig
     written = (backup.configs / "router.db").read_text()
     assert written.startswith(cb.MARK) and f"core-switch\t192.0.2.2\tpowerconnect\tbackup-user\t{LOGIN_PW}" in written
     assert (backup.configs / "config").read_text() == cb.CONFIG_TEXT
+    # the hand-written config kept its web listener; patchbay's turns it off
+    # (#357), so patchbay now reads the history from the engine's folder
+    assert "oxidized-web:\n    load: false" in cb.CONFIG_TEXT
+    assert cb.reads_repo(load_settings(), str(backup.configs))
     assert kept[0] in r.text
     with db.connect(load_settings().db_path) as c:
         assert c.execute("SELECT 1 FROM app_state WHERE key = ?", (cb.KEEP_KEY,)).fetchone() is None
