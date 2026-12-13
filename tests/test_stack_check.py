@@ -1,0 +1,304 @@
+"""`patchbay stack check` (#343): the three layouts, what the check prints, and
+what must stop a move. The fixtures are `docker compose config --format json`
+of docker-compose.stack.yml, of docker-compose.example.yml, and of a customized
+copy of the stack file, with the project directory named `pb`."""
+
+from __future__ import annotations
+
+import copy
+import json
+import shutil
+import socket
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from patchbay import cli, stack_check
+
+ROOT = Path(__file__).resolve().parent.parent
+FIX = Path(__file__).resolve().parent / "fixtures" / "stack_check"
+DIR = "/srv/pb"
+
+
+def load(name: str) -> dict:
+    return json.loads((FIX / name).read_text())
+
+
+@pytest.fixture
+def stack():
+    return load("stack.json")
+
+
+def run(config, base=DIR) -> stack_check.Report:
+    return stack_check.check(config, base)
+
+
+# --- the three layouts -------------------------------------------------------------------
+
+def test_the_public_stack_adopts_in_place():
+    r = run(load("stack.json"))
+    assert r.layout == "stack" and r.custom == [] and r.ok
+    assert r.env == ["PATCHBAY_DATA=./data", "PATCHBAY_CONFIGS=./oxidized"]
+    assert r.override == ""
+    assert dict(r.reuse) == {"pb_dbdata": "db", "pb_lnms_data": "librenms, dispatcher"}
+    assert any("`patchbay-poller` becomes `poller`" in c and "`librenms` becomes `monitor`" in c
+               for c in r.changes)
+    assert any("stops publishing 8000" in c for c in r.changes)
+    assert any("stops publishing 127.0.0.1:8888" in c for c in r.changes)
+
+
+def test_patchbay_alone_needs_only_its_data_folder():
+    r = run(load("example.json"))
+    assert r.layout == "alone" and r.custom == [] and r.ok
+    assert r.env == ["PATCHBAY_DATA=./data"]
+    assert r.override == "" and r.reuse == []
+    assert not any("resolve on the network" in c for c in r.changes)
+
+
+def test_a_customized_install_gets_its_values_and_an_override():
+    r = run(load("custom.json"))
+    assert r.layout == "stack" and r.ok
+    assert {"pinned tag", "port", "bind address"} <= set(r.custom)
+    assert r.env == ["PATCHBAY_VERSION=0.36.1", "PATCHBAY_ENGINES=0.36.1",
+                     "PATCHBAY_DATA=/srv/pbdata", "PATCHBAY_PORT=9000",
+                     "PATCHBAY_BIND=127.0.0.1", "PATCHBAY_CONFIGS=./oxidized"]
+    assert "/mnt/offsite:/offsite" in r.override       # an extra mount, on both services
+    assert r.override.count("/mnt/offsite:/offsite") == 2
+    assert "mem_limit" in r.override and "user:" in r.override
+    assert "/srv/mysql:/var/lib/mysql" in r.override    # the database's own folder
+    assert "LIBRENMS_WEATHERMAP: \"true\"" in r.override
+    assert dict(r.reuse) == {"pb_lnms_data": "librenms, dispatcher"}
+
+
+def test_the_path_is_absolute_without_the_directory():
+    r = run(load("stack.json"), base=None)
+    assert r.env == ["PATCHBAY_DATA=/srv/pb/data", "PATCHBAY_CONFIGS=/srv/pb/oxidized"]
+
+
+# --- secrets -----------------------------------------------------------------------------
+
+def test_a_secret_is_required_from_the_env_and_never_printed():
+    config = load("custom.json")
+    text = stack_check.render(run(config))
+    assert "base64:abcdef" not in text and "pw1" not in text
+    assert "${APP_KEY:?set APP_KEY in .env}" in text
+
+
+def test_the_database_password_is_never_printed(stack):
+    stack["services"]["db"]["environment"]["MYSQL_PASSWORD"] = "hunter2hunter2"
+    stack["services"]["librenms"]["environment"]["DB_PASSWORD"] = "hunter2hunter2"
+    text = stack_check.render(run(stack))
+    assert "hunter2" not in text
+    assert "Keep MYSQL_PASSWORD in .env" in text
+
+
+# --- what must stop the move -------------------------------------------------------------
+
+def test_no_data_mount_stops_the_move(stack):
+    stack["services"]["patchbay"]["volumes"] = []
+    r = run(stack)
+    assert not r.ok and any("no mount at /data" in b and "docker compose down" in b
+                            for b in r.blockers)
+
+
+def test_two_different_data_folders_stop_the_move(stack):
+    stack["services"]["patchbay-poller"]["volumes"][0]["source"] = "/srv/other"
+    assert any("different things at /data" in b for b in run(stack).blockers)
+
+
+def test_a_database_without_its_password_stops_the_move(stack):
+    del stack["services"]["db"]["environment"]["MYSQL_PASSWORD"]
+    assert any("no MYSQL_PASSWORD" in b for b in run(stack).blockers)
+
+
+def test_two_different_passwords_stop_the_move(stack):
+    stack["services"]["librenms"]["environment"]["DB_PASSWORD"] = "other"
+    assert any("differ" in b for b in run(stack).blockers)
+
+
+def test_mysql_stops_the_move(stack):
+    stack["services"]["db"]["image"] = "mysql:8"
+    assert any("MySQL" in b for b in run(stack).blockers)
+
+
+def test_a_newer_mariadb_keeps_its_image(stack):
+    stack["services"]["db"]["image"] = "mariadb:11.4"
+    r = run(stack)
+    assert r.ok
+    assert r.override.splitlines()[:3] == ["services:", "  monitor-db:",
+                                           "    image: \"mariadb:11.4\""]
+
+
+@pytest.mark.parametrize("tag", ["10.11", "10.11.9", "10.11-jammy", "10"])
+def test_the_stacks_mariadb_family_needs_nothing(stack, tag):
+    stack["services"]["db"]["image"] = f"mariadb:{tag}"
+    assert run(stack).override == ""
+
+
+def test_no_oxidized_mount_stops_the_move(stack):
+    stack["services"]["oxidized"]["volumes"] = []
+    assert any("git history" in b for b in run(stack).blockers)
+
+
+def test_a_missing_engine_stops_the_move(stack):
+    del stack["services"]["redis"]
+    assert any("monitor-cache" in b for b in run(stack).blockers)
+
+
+def test_an_install_without_the_web_service_stops_the_move(stack):
+    del stack["services"]["patchbay"]
+    assert any("web service" in b for b in run(stack).blockers)
+
+
+def test_an_external_database_stops_the_move(stack):
+    stack["services"]["librenms"]["environment"]["DB_HOST"] = "db.example.net"
+    assert any("DB_HOST" in b for b in run(stack).blockers)
+
+
+# --- volumes -----------------------------------------------------------------------------
+
+def test_a_volume_with_another_name_is_kept_by_name(stack):
+    stack["volumes"]["dbdata"]["name"] = "oldproject_dbdata"
+    r = run(stack)
+    assert "oldproject_dbdata" in r.override and "external: true" in r.override
+    assert dict(r.reuse)["oldproject_dbdata"] == "db"
+
+
+def test_a_named_data_volume_is_kept_by_name(stack):
+    for name in ("patchbay", "patchbay-poller"):
+        stack["services"][name]["volumes"][0] = {
+            "type": "volume", "source": "appdata", "target": "/data"}
+    stack["volumes"]["appdata"] = {"name": "oldproject_appdata"}
+    r = run(stack)
+    assert "PATCHBAY_DATA" not in "".join(r.env)
+    assert "data:" in r.override and "oldproject_appdata" in r.override
+
+
+def test_the_stack_files_own_data_volume_needs_no_line(stack):
+    for name in ("patchbay", "patchbay-poller"):
+        stack["services"][name]["volumes"][0] = {
+            "type": "volume", "source": "data", "target": "/data"}
+    stack["volumes"]["data"] = {"name": "pb_data"}
+    r = run(stack)
+    assert r.env == ["PATCHBAY_CONFIGS=./oxidized"] and r.override == ""
+
+
+# --- tags --------------------------------------------------------------------------------
+
+def test_a_pin_below_the_first_stack_release_moves_to_the_newest(stack):
+    for name in ("patchbay", "patchbay-poller"):
+        stack["services"][name]["image"] = "ghcr.io/dsmorgan/patchbay:0.34.0"
+    r = run(stack)
+    assert not any(line.startswith("PATCHBAY_VERSION") for line in r.env)
+    assert any("0.36.0 or later" in c for c in r.changes)
+
+
+def test_a_tag_that_isnt_a_release_pins_patchbay_only(stack):
+    for name in ("patchbay", "patchbay-poller"):
+        stack["services"][name]["image"] = "ghcr.io/dsmorgan/patchbay:edge"
+    r = run(stack)
+    assert "PATCHBAY_VERSION=edge" in r.env and "PATCHBAY_ENGINES=edge" not in r.env
+    assert any("isn't a release number" in u for u in r.unmapped)
+
+
+# --- what the check can't map ------------------------------------------------------------
+
+def test_an_unknown_service_is_listed(stack):
+    stack["services"]["proxy"] = {"image": "traefik:3"}
+    assert any("`proxy`" in u for u in run(stack).unmapped)
+
+
+def test_host_networking_is_listed(stack):
+    stack["services"]["patchbay"]["network_mode"] = "host"
+    stack["services"]["patchbay"]["ports"] = []
+    assert any("network_mode: host" in u for u in run(stack).unmapped)
+
+
+def test_extra_ports_go_to_the_override(stack):
+    stack["services"]["patchbay"]["ports"].append(
+        {"mode": "ingress", "target": 9090, "published": "9090", "protocol": "tcp"})
+    r = run(stack)
+    assert "9090" in r.override and r.env[:1] == ["PATCHBAY_DATA=./data"]
+
+
+# --- input and the command ---------------------------------------------------------------
+
+def test_yaml_is_refused_with_the_way_to_give_json():
+    with pytest.raises(stack_check.NotCompose, match="docker compose -f FILE config"):
+        stack_check.load("services:\n  a:\n    image: x\n")
+
+
+def test_json_without_services_is_refused():
+    with pytest.raises(stack_check.NotCompose, match="no services"):
+        stack_check.load("{}")
+
+
+def test_the_command_reads_a_file_and_exits_clean(capsys):
+    assert cli.main(["stack", "check", "--dir", DIR, str(FIX / "stack.json")]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("Layout: the public stack (docker-compose.stack.yml)\n")
+    assert "PATCHBAY_DATA=./data" in out and "No blockers." in out
+
+
+def test_the_command_reads_standard_input(monkeypatch, capsys):
+    import io
+    monkeypatch.setattr("sys.stdin", io.StringIO((FIX / "example.json").read_text()))
+    assert cli.main(["stack", "check", "-"]) == 0
+    assert "patchbay alone" in capsys.readouterr().out
+
+
+def test_the_command_exits_1_on_a_blocker(tmp_path, capsys):
+    config = load("stack.json")
+    config["services"]["patchbay"]["volumes"] = []
+    path = tmp_path / "c.json"
+    path.write_text(json.dumps(config))
+    assert cli.main(["stack", "check", str(path)]) == 1
+    assert "Stop. Fix these before you move:" in capsys.readouterr().out
+
+
+def test_the_command_exits_2_on_input_that_isnt_json(tmp_path, capsys):
+    path = tmp_path / "docker-compose.yml"
+    path.write_text("services: {}\n")
+    assert cli.main(["stack", "check", str(path)]) == 2
+    assert "isn't JSON" in capsys.readouterr().err
+    assert cli.main(["stack", "check", str(tmp_path / "missing.json")]) == 2
+
+
+def test_the_command_writes_nothing_and_connects_to_nothing(tmp_path, monkeypatch, capsys):
+    def boom(*a, **k):
+        raise AssertionError("the check must not connect or run anything")
+    monkeypatch.setattr(socket, "socket", boom)
+    monkeypatch.setattr(subprocess, "Popen", boom)
+    monkeypatch.chdir(tmp_path)
+    before = sorted(tmp_path.iterdir())
+    assert cli.main(["stack", "check", str(FIX / "custom.json")]) == 0
+    assert sorted(tmp_path.iterdir()) == before
+
+
+# --- the override works ------------------------------------------------------------------
+
+@pytest.mark.skipif(shutil.which("docker") is None, reason="needs Docker Compose")
+@pytest.mark.parametrize("fixture, file", [("custom.json", "compose.yaml"),
+                                           ("stack.json", "compose.yaml"),
+                                           ("example.json", "compose.app.yaml")])
+def test_compose_accepts_the_env_lines_and_the_override(tmp_path, fixture, file):
+    probe = subprocess.run(["docker", "compose", "version"], capture_output=True)
+    if probe.returncode:
+        pytest.skip("needs Docker Compose")
+    r = stack_check.check(load(fixture), str(tmp_path))
+    (tmp_path / "compose.yaml").write_text((ROOT / file).read_text())
+    (tmp_path / ".env").write_text("MYSQL_PASSWORD=x\nAPP_KEY=x\n" + "\n".join(
+        line.split("    #")[0] for line in r.env) + "\n")
+    if r.override:
+        (tmp_path / "compose.override.yaml").write_text(r.override)
+    done = subprocess.run(["docker", "compose", "config", "--format", "json"], cwd=tmp_path,
+                          capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    config = json.loads(done.stdout)
+    if fixture == "custom.json":
+        db = config["services"]["monitor-db"]["volumes"]
+        assert {"type": "bind", "source": "/srv/mysql", "target": "/var/lib/mysql",
+                "bind": {"create_host_path": True}}.items() <= db[0].items() or any(
+            m["target"] == "/var/lib/mysql" and m["source"] == "/srv/mysql" for m in db)
+        assert [p["published"] for p in config["services"]["patchbay"]["ports"]] == ["9000"]
