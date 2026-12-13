@@ -1,0 +1,266 @@
+#!/bin/sh
+# patchbay-monitor setup (#350): sets the monitoring engine up for patchbay,
+# so nobody opens its UI to make an account or copy a token.
+#
+#   patchbay-setup setup   the engine's own container, in the background of
+#                          the startup script: waits for the engine's API, then
+#                          sets the discovery interval, makes the service
+#                          account and its API token, and writes the link file
+#   patchbay-setup wait    the dispatcher's container, before the engine
+#                          starts: waits until the discovery interval is set,
+#                          because the dispatcher reads it only when it starts
+#
+# What it writes, and nothing else (ADR-0007, "Setup by the image"; the list
+# in tests/test_read_only.py):
+#
+#   - the setting service_discovery_frequency = 3600, when the engine's
+#     database has no value for it. The engine's default is 21600, 6 hours.
+#     A value that an operator saved stays.
+#   - an admin account named patchbay, marked by its description. Admin, so
+#     the API token may edit devices: patchbay pins devices to their DNS
+#     addresses from its first poll. On an install that moved from the public
+#     stack, it goes beside the accounts there, and the script never changes
+#     or removes another account or another account's token. When a
+#     `patchbay` account exists without the mark, the script stops and logs
+#     the fallback command.
+#   - one API token for that account, made when the link file has none or
+#     the engine refuses it (HTTP 401). After it writes a new token, it
+#     revokes the account's earlier tokens, which nothing reads. A token that
+#     works is kept, across restarts and upgrades.
+#   - the link file, /run/patchbay/link/monitor.json: written whole to a
+#     temporary file, then renamed, owned by patchbay's uid and gid 10001 with
+#     mode 0400, in a folder that only root and gid 10001 can open. Its format
+#     is in docs/deployment.md ("What the engines share with patchbay").
+#
+# The token never reaches a log, a process list, or an error message: it
+# passes between commands in variables and files that only root reads, and
+# the SQL goes in on stdin.
+set -eu
+
+link_dir=/run/patchbay/link
+link=$link_dir/monitor.json
+api=http://localhost:8000/api/v0
+address=http://monitor:8000            # the service name, from patchbay's containers
+account=patchbay
+mark="made by the patchbay stack"      # the account's description: 30 characters at most
+reader=10001                           # patchbay's uid and gid
+interval=3600
+wait_s=5                               # between checks
+api_wait_s=1800                        # for the engine's API: a first start migrates
+discovery_wait_s=900                   # in the dispatcher, for the setting
+lock=/run/patchbay-setup.lock
+
+log() { echo "patchbay-setup: $*"; }
+
+fallback() {
+    log "to finish by hand, make a token and save it as the LibreNMS source on Settings, address http://librenms:8000:"
+    log "  docker compose exec monitor sh -c 'lnms user:add -r admin -p \"\$(head -c 24 /dev/urandom | base64)\" patchbay-manual && lnms api:token-create patchbay-manual'"
+}
+
+# sql <statement>: the rows, tab-separated. The statement goes in on stdin and
+# the password through the environment, so neither shows in a process list.
+sql() {
+    if [ -n "${DB_PASSWORD_FILE:-}" ]; then
+        pw=$(cat "$DB_PASSWORD_FILE")
+    else
+        pw=${DB_PASSWORD:-}
+    fi
+    printf '%s\n' "$1" | MYSQL_PWD=$pw mariadb -N -B -h "${DB_HOST:-monitor-db}" \
+        -P "${DB_PORT:-3306}" -u "${DB_USER:-librenms}" "${DB_NAME:-librenms}"
+}
+
+# status <token>: the HTTP status of one API read with the token, or 000 when
+# nothing answers. An empty token sends no token. The header goes through a
+# file, so the token isn't an argument of curl.
+status() {
+    : > "$work/header"
+    [ -z "$1" ] || printf 'X-Auth-Token: %s\n' "$1" > "$work/header"
+    curl -s -o /dev/null -w '%{http_code}' --max-time 20 -H "@$work/header" \
+        "$api/system" 2>/dev/null || echo 000
+}
+
+# first_line [file]: the first line of an error, without its colors and
+# without the SQL that a database error quotes, which can hold a password hash
+first_line() {
+    cat "$@" | tr -d '\r\033' | sed 's/\[[0-9;]*m//g' | grep -v '^[[:space:]]*$' | head -n 1 \
+        | sed 's/ (Connection: .*//' | cut -c 1-200
+}
+
+# a token as the engine prints it: <id>|<secret>
+is_token() { printf '%s' "$1" | grep -qE '^[0-9]+\|[A-Za-z0-9]+$'; }
+
+# field <name>: one value of the link file, empty when the file, the field,
+# or valid JSON is missing. The engine image carries python3 for its
+# dispatcher.
+field() {
+    [ -f "$link" ] || return 0
+    python3 -c '
+import json, sys
+try:
+    v = json.load(open(sys.argv[1])).get(sys.argv[2])
+except (OSError, ValueError, AttributeError):
+    v = None
+print("" if v is None else v)' "$link" "$1" 2>/dev/null || true
+}
+
+wait_for_api() {
+    end=$(( $(date +%s) + api_wait_s ))
+    n=0
+    # with no token the API answers 401 once the engine serves it
+    until [ "$(status "")" = 401 ]; do
+        [ "$(date +%s)" -lt "$end" ] || { log "the engine's API didn't answer in ${api_wait_s}s: nothing set up"; return 1; }
+        [ $((n % 24)) -ne 1 ] || log "waiting for the engine's API"
+        n=$((n + 1))
+        sleep "$wait_s"
+    done
+}
+
+set_discovery() {
+    if [ -n "$(sql "select 1 from config where config_name = 'service_discovery_frequency'")" ]; then
+        return 0
+    fi
+    if lnms config:set --no-interaction service_discovery_frequency "$interval" > /dev/null; then
+        log "set the discovery interval to one hour (the engine's default is 6 hours)"
+    else
+        log "couldn't set the discovery interval"
+    fi
+}
+
+# account: prints the service account's user id, making the account first if
+# there is none. Fails, changing nothing, when someone else's account has the
+# name.
+account() {
+    row=$(sql "select user_id, ifnull(descr, '') from users where username = '$account' and auth_type = 'mysql'")
+    if [ -z "$row" ]; then
+        # nobody signs in with the password: the account works through its
+        # token alone, so the password is random and kept nowhere
+        password=$(head -c 24 /dev/urandom | base64 | tr -d '\n')
+        if ! lnms user:add "$account" -p "$password" -r admin -s "$mark" -l patchbay --no-interaction > "$work/out" 2>&1; then
+            log "couldn't make the service account $account: $(first_line "$work/out")" >&2
+            return 1
+        fi
+        log "made the service account $account" >&2
+        row=$(sql "select user_id, ifnull(descr, '') from users where username = '$account' and auth_type = 'mysql'")
+    fi
+    uid=$(printf '%s\n' "$row" | cut -f1)
+    descr=$(printf '%s\n' "$row" | cut -f2-)
+    if [ "$descr" != "$mark" ]; then
+        log "an account named $account exists that the stack didn't make: left as it is, and no token made" >&2
+        return 1
+    fi
+    printf '%s\n' "$uid"
+}
+
+write_link() { # write_link <token> <created>
+    tmp=$link_dir/.monitor.json.$$
+    (
+        umask 077
+        printf '{\n  "format": 1,\n  "role": "monitor",\n  "engine": "librenms",\n  "address": "%s",\n  "account": "%s",\n  "token_id": %s,\n  "token": "%s",\n  "created": "%s"\n}\n' \
+            "$address" "$account" "${1%%|*}" "$1" "$2" > "$tmp"
+    )
+    chown "$reader:$reader" "$tmp" && chmod 0400 "$tmp" && mv -f "$tmp" "$link" || {
+        rm -f "$tmp"
+        log "couldn't write $link"
+        return 1
+    }
+}
+
+# new_token <uid>: make a token, check that the engine takes it, write the
+# link file, then revoke the account's other tokens
+new_token() {
+    now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    if ! lnms api:token-create "$account" --name "patchbay $now" > "$work/out" 2>&1; then
+        # a failed command printed no token; drop any token-shaped line anyway
+        log "couldn't make an API token: $(grep -vE '[0-9]+\|[A-Za-z0-9]{16,}' "$work/out" | first_line)"
+        return 1
+    fi
+    token=$(tr -d '\r' < "$work/out" | grep -E '^[0-9]+\|[A-Za-z0-9]+$' | head -n 1 || true)
+    rm -f "$work/out"
+    if ! is_token "$token"; then
+        log "the engine printed no API token in the form <id>|<secret>"
+        return 1
+    fi
+    code=$(status "$token")
+    if [ "$code" != 200 ]; then
+        log "the engine refused its new token (HTTP $code): revoking it"
+        lnms api:token-revoke "$account" "${token%%|*}" > /dev/null 2>&1 || true
+        return 1
+    fi
+    write_link "$token" "$now" || return 1
+    log "made an API token (id ${token%%|*}) and wrote it to $link"
+    for id in $(sql "select id from personal_access_tokens where tokenable_id = $1 and tokenable_type like '%User' and id <> ${token%%|*}"); do
+        if lnms api:token-revoke "$account" "$id" > /dev/null 2>&1; then
+            log "revoked the service account's earlier token (id $id)"
+        fi
+    done
+}
+
+setup() {
+    if [ ! -d "$link_dir" ]; then
+        log "no link volume at $link_dir: nothing to set up"
+        return 0
+    fi
+    exec 9> "$lock"
+    if ! flock -n 9; then
+        log "another setup is running"
+        return 0
+    fi
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    # only root and patchbay's group open the folder
+    chown "0:$reader" "$link_dir"
+    chmod 0750 "$link_dir"
+    rm -f "$link_dir"/.monitor.json.*    # a write that a stop cut off
+
+    wait_for_api || { fallback; return 1; }
+    set_discovery
+    uid=$(account) || { fallback; return 1; }
+
+    token=$(field token)
+    if [ -n "$token" ] && is_token "$token"; then
+        code=$(status "$token")
+        case "$code" in
+            200)
+                created=$(field created)
+                # an older layout of the same token: write it again, same token
+                if [ "$(field address)" != "$address" ] || [ "$(field format)" != 1 ] || [ -z "$created" ] \
+                        || [ "$(stat -c '%u %g %a' "$link")" != "$reader $reader 400" ]; then
+                    write_link "$token" "${created:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
+                    log "rewrote $link with the same token"
+                fi
+                log "the API token works (id ${token%%|*}): nothing to change"
+                return 0 ;;
+            401)
+                log "the engine refuses the saved token (id ${token%%|*}): making a new one" ;;
+            *)
+                log "couldn't check the saved token (HTTP $code): kept it; the next start checks again"
+                return 0 ;;
+        esac
+    fi
+    new_token "$uid" || { fallback; return 1; }
+}
+
+wait_discovery() {
+    trap 'kill "$sleeper" 2>/dev/null; exit 0' TERM INT
+    sleeper=0
+    end=$(( $(date +%s) + discovery_wait_s ))
+    n=0
+    until [ -n "$(sql "select 1 from config where config_name = 'service_discovery_frequency'" 2>/dev/null)" ]; do
+        if [ "$(date +%s)" -ge "$end" ]; then
+            log "the discovery interval isn't set after ${discovery_wait_s}s: starting with the engine's default"
+            return 0
+        fi
+        [ "$n" -ne 0 ] || log "waiting for the monitoring engine to set its discovery interval"
+        n=$((n + 1))
+        sleep "$wait_s" &
+        sleeper=$!
+        wait "$sleeper" || true
+    done
+    trap - TERM INT
+}
+
+case "${1:-}" in
+    setup) setup ;;
+    wait) wait_discovery ;;
+    *) echo "usage: $0 setup|wait" >&2; exit 2 ;;
+esac

@@ -1,0 +1,282 @@
+"""The monitoring engine's setup (#350, images/monitor/setup.sh): the
+service account, its API token, the discovery interval, and the link file
+that patchbay reads, against a fake engine (tests/fake_engine.py)."""
+
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+SETUP = ROOT / "images" / "monitor" / "setup.sh"
+ENTRY = ROOT / "images" / "monitor" / "entrypoint.sh"
+FAKE = Path(__file__).with_name("fake_engine.py")
+MARK = "made by the patchbay stack"
+FIELDS = ["format", "role", "engine", "address", "account", "token_id", "token", "created"]
+
+
+class Engine:
+    def __init__(self, tmp: Path):
+        self.tmp = tmp
+        self.state = tmp / "state.json"
+        self.link_dir = tmp / "link"
+        self.link_dir.mkdir()
+        self.link = self.link_dir / "monitor.json"
+        bin_dir = tmp / "bin"
+        bin_dir.mkdir()
+        for name in ("lnms", "mariadb", "curl", "chown", "stat", "flock"):
+            f = bin_dir / name
+            f.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE}" {name} "$@"\n')
+            f.chmod(0o755)
+        (tmp / "pw").write_text("db-pw-0123")
+        self.save({"users": [], "tokens": [], "config": {}, "next": 0, "api": "up",
+                   "owners": {}, "calls": [], "db_password": "db-pw-0123"})
+        text = SETUP.read_text()
+        for old, new in [("link_dir=/run/patchbay/link\n", f"link_dir={self.link_dir}\n"),
+                         ("lock=/run/patchbay-setup.lock\n", f"lock={tmp}/lock\n"),
+                         ("wait_s=5 ", "wait_s=0.1 "),
+                         ("api_wait_s=1800 ", "api_wait_s=2 "),
+                         ("discovery_wait_s=900 ", "discovery_wait_s=2 ")]:
+            assert old in text, old
+            text = text.replace(old, new)
+        self.script = tmp / "setup.sh"
+        self.script.write_text(text)
+        self.env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                    "FAKE_ENGINE": str(self.state), "DB_HOST": "monitor-db",
+                    "DB_PASSWORD_FILE": str(tmp / "pw")}
+
+    def load(self):
+        return json.loads(self.state.read_text())
+
+    def save(self, s):
+        self.state.write_text(json.dumps(s))
+
+    def edit(self, **kw):
+        s = self.load()
+        s.update(kw)
+        self.save(s)
+
+    def run(self, what="setup", timeout=30):
+        s = self.load()
+        s["calls"] = []
+        self.save(s)
+        p = subprocess.run(["sh", str(self.script), what], env=self.env, text=True,
+                           capture_output=True, timeout=timeout)
+        return p.returncode, p.stdout + p.stderr
+
+    def lnms_calls(self):
+        return [c[1:] for c in self.load()["calls"] if c[0] == "lnms"]
+
+    def fields(self):
+        return json.loads(self.link.read_text())
+
+
+@pytest.fixture
+def engine(tmp_path):
+    return Engine(tmp_path)
+
+
+def secrets(e):
+    return [t["secret"] for t in e.load()["tokens"]]
+
+
+def test_a_first_start_sets_everything_up(engine):
+    rc, out = engine.run()
+    assert rc == 0, out
+    s = engine.load()
+    [user] = s["users"]
+    assert (user["username"], user["descr"], user["role"]) == ("patchbay", MARK, "admin")
+    assert s["config"] == {"service_discovery_frequency": "3600"}
+    [token] = s["tokens"]
+    f = engine.fields()
+    assert list(f) == FIELDS
+    assert f["format"] == 1 and f["role"] == "monitor" and f["engine"] == "librenms"
+    assert f["address"] == "http://monitor:8000" and f["account"] == "patchbay"
+    assert f["token"] == f"{token['id']}|{token['secret']}" and f["token_id"] == token["id"]
+    assert engine.link.stat().st_mode & 0o777 == 0o400
+    assert s["owners"][str(engine.link.stat().st_ino)] == "10001 10001"
+    assert ["chown", "0:10001", "link"] in s["calls"]
+    assert engine.link_dir.stat().st_mode & 0o777 == 0o750
+    assert list(engine.link_dir.iterdir()) == [engine.link]
+    # neither the token nor the account's password reaches the log
+    assert token["secret"] not in out and user["password"] not in out
+    assert "made the service account patchbay" in out
+    assert "set the discovery interval to one hour" in out
+
+
+def test_a_later_start_changes_nothing_while_the_token_works(engine):
+    engine.run()
+    before = (engine.link.read_text(), engine.link.stat().st_ino)
+    rc, out = engine.run()
+    assert rc == 0
+    assert engine.lnms_calls() == []
+    assert (engine.link.read_text(), engine.link.stat().st_ino) == before
+    assert "the API token works" in out and secrets(engine)[0] not in out
+
+
+def test_a_refused_token_is_replaced_and_revoked(engine):
+    engine.run()
+    old = engine.fields()["token_id"]
+    engine.edit(tokens=[])          # someone revoked it in the engine's UI
+    rc, out = engine.run()
+    assert rc == 0, out
+    new = engine.fields()
+    assert new["token_id"] != old
+    assert [t["id"] for t in engine.load()["tokens"]] == [new["token_id"]]
+    assert "refuses the saved token" in out
+    assert not any(sec in out for sec in secrets(engine))
+
+
+def test_a_new_token_revokes_the_accounts_others_and_no_other_accounts(engine):
+    engine.edit(users=[{"user_id": 1, "username": "admin", "descr": "", "role": "admin"},
+                       {"user_id": 2, "username": "patchbay", "descr": MARK, "role": "admin"}],
+                tokens=[{"id": 1, "uid": 1, "secret": "Adminsecret"},
+                        {"id": 2, "uid": 2, "secret": "Orphansecret"}], next=2)
+    rc, out = engine.run()     # a link volume lost, or a write that a stop cut off
+    assert rc == 0, out
+    tokens = {t["id"]: t["uid"] for t in engine.load()["tokens"]}
+    assert tokens == {1: 1, 3: 2}
+    assert ["api:token-revoke", "patchbay", "2"] in engine.lnms_calls()
+    assert not any(c[0] == "user:add" for c in engine.lnms_calls())
+
+
+def test_a_moved_install_gets_the_account_beside_its_own(engine):
+    users = [{"user_id": 1, "username": "admin", "descr": "", "role": "admin"},
+             {"user_id": 4, "username": "reader", "descr": "", "role": "global-read"}]
+    tokens = [{"id": 7, "uid": 1, "secret": "Oldtoken"}]
+    engine.edit(users=users, tokens=tokens, next=7,
+                config={"service_discovery_frequency": "7200"})
+    rc, out = engine.run()
+    assert rc == 0, out
+    s = engine.load()
+    assert s["users"][:2] == users and s["users"][2]["username"] == "patchbay"
+    assert s["tokens"][0] == tokens[0] and len(s["tokens"]) == 2
+    assert s["config"] == {"service_discovery_frequency": "7200"}   # the operator's value stays
+    assert not any(c[0] == "config:set" for c in engine.lnms_calls())
+
+
+def test_someone_elses_patchbay_account_is_left_alone(engine):
+    engine.edit(users=[{"user_id": 3, "username": "patchbay", "descr": "mine", "role": "user"}])
+    rc, out = engine.run()
+    assert rc == 1
+    assert engine.load()["users"] == [{"user_id": 3, "username": "patchbay", "descr": "mine",
+                                       "role": "user"}]
+    assert engine.load()["tokens"] == [] and not engine.link.exists()
+    assert "exists that the stack didn't make" in out
+    assert "lnms api:token-create patchbay-manual" in out     # the fallback
+
+
+def test_an_unchecked_token_is_kept(engine):
+    engine.run()
+    before = engine.link.read_text()
+    engine.edit(api="error")
+    rc, out = engine.run()
+    assert rc == 0
+    assert engine.link.read_text() == before and engine.lnms_calls() == []
+    assert "couldn't check the saved token (HTTP 500)" in out
+
+
+def test_an_engine_that_never_answers_gets_nothing_written(engine):
+    engine.edit(api="down")
+    rc, out = engine.run()
+    assert rc == 1
+    assert engine.lnms_calls() == [] and not engine.link.exists()
+    assert "didn't answer" in out and "by hand" in out
+
+
+def test_a_failed_token_command_logs_no_token_shaped_line(engine):
+    engine.edit(fail="api:token-create")
+    rc, out = engine.run()
+    assert rc == 1 and not engine.link.exists()
+    assert "Leakedsecret" not in out
+    assert "couldn't make an API token" in out
+
+
+def test_output_without_a_token_writes_nothing(engine):
+    engine.edit(garbled=True)
+    rc, out = engine.run()
+    assert rc == 1 and not engine.link.exists()
+    assert "printed no API token" in out
+
+
+def test_an_old_file_layout_is_rewritten_with_the_same_token(engine):
+    engine.run()
+    f = engine.fields()
+    engine.link.chmod(0o600)
+    engine.link.write_text(json.dumps({"format": 1, "token": f["token"]}))
+    rc, out = engine.run()
+    assert rc == 0, out
+    assert engine.fields()["token"] == f["token"] and list(engine.fields()) == FIELDS
+    assert engine.link.stat().st_mode & 0o777 == 0o400
+    assert not any(c[0] == "api:token-create" for c in engine.lnms_calls())
+
+
+def test_a_cut_off_write_is_removed(engine):
+    engine.run()
+    left = engine.link_dir / ".monitor.json.123"
+    left.write_text("partial")
+    engine.run()
+    assert not left.exists()
+
+
+def test_no_link_volume_means_nothing_to_do(engine):
+    engine.link_dir.rmdir()
+    rc, out = engine.run()
+    assert rc == 0 and "nothing to set up" in out
+    assert engine.load()["calls"] == []
+
+
+def test_a_second_setup_waits_for_none(engine):
+    engine.edit(locked=True)
+    rc, out = engine.run()
+    assert rc == 0 and "another setup is running" in out
+    assert engine.lnms_calls() == []
+
+
+def test_the_dispatcher_waits_for_the_discovery_interval(engine):
+    p = subprocess.Popen(["sh", str(engine.script), "wait"], env=engine.env, text=True,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    time.sleep(0.6)
+    assert p.poll() is None, "the dispatcher must wait"
+    engine.edit(config={"service_discovery_frequency": "3600"})
+    out, _ = p.communicate(timeout=10)
+    assert p.returncode == 0
+    assert "waiting for the monitoring engine to set its discovery interval" in out
+
+
+def test_the_dispatcher_starts_anyway_after_its_wait(engine):
+    rc, out = engine.run("wait")
+    assert rc == 0 and "starting with the engine's default" in out
+
+
+def test_a_set_interval_means_no_wait(engine):
+    engine.edit(config={"service_discovery_frequency": "21600"})
+    rc, out = engine.run("wait")
+    assert rc == 0 and out == ""
+
+
+@pytest.mark.parametrize("env,expect", [
+    ({}, "setup"), ({"SIDECAR_DISPATCHER": "1"}, "wait"),
+    ({"SIDECAR_SYSLOGNG": "1"}, ""), ({"SIDECAR_SNMPTRAPD": "1"}, "")])
+def test_the_startup_script_runs_each_role_then_hands_over(tmp_path, env, expect):
+    calls = tmp_path / "calls"
+    setup = tmp_path / "setup"
+    setup.write_text(f'#!/bin/sh\necho "$1" >> {calls}\n')
+    init = tmp_path / "init"
+    init.write_text(f'#!/bin/sh\nsleep 0.3; echo "init $*" >> {calls}\n')
+    for f in (setup, init):
+        f.chmod(0o755)
+    text = ENTRY.read_text()
+    assert text.count("/usr/local/bin/patchbay-setup") == 2 and 'exec /init "$@"' in text
+    script = tmp_path / "entrypoint.sh"
+    script.write_text(text.replace("/usr/local/bin/patchbay-setup", str(setup))
+                      .replace('exec /init "$@"', f'exec {init} "$@"'))
+    clean = {k: v for k, v in os.environ.items() if not k.startswith("SIDECAR_")}
+    subprocess.run(["sh", str(script), "a", "b"], env={**clean, **env}, check=True, timeout=10)
+    lines = calls.read_text().split("\n")[:-1]
+    # the dispatcher waits before upstream starts; the engine sets up beside it
+    assert lines == ([expect] if expect else []) + ["init a b"]

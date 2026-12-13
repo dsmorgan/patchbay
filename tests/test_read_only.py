@@ -534,3 +534,42 @@ def test_the_update_check_is_one_get_and_only_the_poller_runs_it():
     assert {f.name for f in _functions(tree) if any(
         isinstance(n, ast.Name) and n.id == "fetch" and isinstance(n.ctx, ast.Load)
         for n in ast.walk(f))} == {"run"}
+
+
+# --- what the monitoring engine's setup writes (#350, ADR-0007) --------------
+
+# Every engine command that the setup script of the monitoring engine's image
+# runs, and why it may: each writes to the managed engine (ADR-0007, "Setup by
+# the image"), never to a network device. A new command needs an entry here.
+ENGINE_SETUP = Path(__file__).resolve().parents[1] / "images" / "monitor" / "setup.sh"
+ENGINE_WRITES = {
+    "config:set": "the discovery interval, service_discovery_frequency, when unset",
+    "user:add": "the service account `patchbay`, when there is none",
+    "api:token-create": "the service account's token, when the link file has none that works",
+    "api:token-revoke": "the service account's own tokens: a refused one, or ones nothing reads",
+}
+# the one file the setup writes outside the engine: the link file
+LINK_PATH = "/run/patchbay/link"
+
+
+def test_the_engine_setup_runs_only_listed_engine_commands():
+    text = ENGINE_SETUP.read_text(encoding="utf-8")
+    code = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
+    used = set(re.findall(r"\blnms\s+([a-z]+:[a-z-]+)", code))
+    # (the fallback command that it logs uses two of the same)
+    assert used == set(ENGINE_WRITES)
+    # its SQL only reads
+    statements = re.findall(r'sql "([^"]*)"', code)
+    assert statements and all(s.lstrip().startswith("select ") for s in statements)
+
+
+def test_only_the_engine_setup_writes_the_link_volume():
+    """patchbay mounts the link volume read-only, and no module of patchbay
+    names it yet: #351 adds the reader, and its entry here."""
+    assert f"link_dir={LINK_PATH}\n" in ENGINE_SETUP.read_text(encoding="utf-8")
+    assert not [rel for rel, _ in _sources()
+                if LINK_PATH in (SRC / rel).read_text(encoding="utf-8")]
+    root = ENGINE_SETUP.parents[2]
+    writers = sorted(str(p.relative_to(root)) for p in (root / "images").rglob("*")
+                     if p.is_file() and LINK_PATH in p.read_text(encoding="utf-8", errors="ignore"))
+    assert writers == ["images/monitor/setup.sh"]
