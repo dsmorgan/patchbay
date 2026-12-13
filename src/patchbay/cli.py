@@ -473,7 +473,8 @@ def cmd_web(args: argparse.Namespace) -> int:
     if refused:
         return refused
     from . import setup_restore
-    setup_restore.sweep(environment().get("PATCHBAY_DB", "patchbay.db"))   # what a kill left (#360)
+    setup_restore.sweep(environment().get("PATCHBAY_DB", "patchbay.db"),   # what a kill left (#360)
+                        key_file(environment()))
     # Whether the database holds a password decides the sign-in mode (#335).
     # Wait for it here, as long as a migration's peer would, so that a busy
     # disk at the start neither opens an install that has a password nor

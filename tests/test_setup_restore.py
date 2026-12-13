@@ -468,3 +468,122 @@ def test_the_key_is_checked_and_written_whole(tmp_path):
 
 def test_the_engine_state_names_match_the_device_module():
     assert setup_restore.ENGINE_STATE == (devices.STATE_KEY, devices.BUSY_KEY)
+
+
+# --- an upload holds nothing until its code is right (security review of #360) ---------------
+
+BOUNDARY = "patchbayTestBoundary"
+
+
+def _part(name, data: bytes, filename=None) -> bytes:
+    disp = f'form-data; name="{name}"' + (f'; filename="{filename}"' if filename else "")
+    return f"--{BOUNDARY}\r\nContent-Disposition: {disp}\r\n\r\n".encode() + data + b"\r\n"
+
+
+def _form(code, backup: bytes, key: bytes) -> bytes:
+    return (_part("code", code.encode()) + _part("backup", backup, "b.db")
+            + _part("key", key, "patchbay.key") + f"--{BOUNDARY}--\r\n".encode())
+
+
+def _send(body: bytes, *, pause_after: int | None = None, pause: float = 0.0):
+    """POST `body` straight to the app in 1 KiB chunks; return the response
+    and how many bytes the app pulled. With `pause_after`, the client stalls
+    that many bytes in."""
+    import asyncio
+    pulled = [0]
+
+    async def chunks():
+        for i in range(0, len(body), 1024):
+            if pause_after is not None and i >= pause_after:
+                await asyncio.sleep(pause)
+            pulled[0] = i + len(body[i:i + 1024])
+            yield body[i:i + 1024]
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=_web().app),
+                                     base_url="http://testserver") as c:
+            return await c.post("/setup/restore", content=chunks(), headers={
+                **SAME, "Content-Type": f"multipart/form-data; boundary={BOUNDARY}",
+                "Content-Length": str(len(body))})
+    return asyncio.run(go()), pulled[0]
+
+
+class SpyLock:
+    def __init__(self):
+        self.taken = 0
+        self._lock = threading.Lock()
+
+    def acquire(self, blocking=True):
+        self.taken += 1
+        return self._lock.acquire(blocking)
+
+    def release(self):
+        self._lock.release()
+
+
+def test_a_wrong_code_takes_no_lock_and_reads_no_further(tmp_path, new, monkeypatch):
+    backup, key = _old_install(tmp_path, new.env)
+    new.start()
+    spy = SpyLock()
+    monkeypatch.setattr(setup_restore, "BUSY", spy)
+    body = _form("AAAA-AAAA", backup.read_bytes(), key)
+    r, pulled = _send(body)
+    assert r.status_code == 403 and r.headers["connection"] == "close"
+    assert pulled < 4096 < len(body)            # the code part, and no more
+    assert spy.taken == 0 and _leftovers(new.root) == []
+    # anything else before the code is a wrong code, and as early
+    r, pulled = _send(_part("backup", backup.read_bytes(), "b.db") + _part("code", b"x"))
+    assert r.status_code == 403 and pulled < 4096 and spy.taken == 0
+
+
+def test_a_client_that_stalls_before_the_code_holds_nothing(tmp_path, new, monkeypatch):
+    backup, key = _old_install(tmp_path, new.env)
+    code = new.start()
+    spy = SpyLock()
+    monkeypatch.setattr(setup_restore, "BUSY", spy)
+    monkeypatch.setattr(setup_restore, "CODE_WAIT", 0.3)
+    started = time.monotonic()
+    r, _ = _send(_form(code, backup.read_bytes(), key), pause_after=0, pause=5)
+    assert r.status_code == 403 and time.monotonic() - started < 4
+    assert spy.taken == 0 and load_settings(read_db=False).setup
+
+
+def test_only_a_right_code_learns_about_the_disk(tmp_path, new, monkeypatch):
+    backup, key = _old_install(tmp_path, new.env)
+    code = new.start()
+    monkeypatch.setattr(setup_restore.shutil, "disk_usage",
+                        lambda p: types.SimpleNamespace(free=1024))
+    with _client() as c:
+        r = _post(c, "AAAA-AAAA", backup.read_bytes(), key)
+        assert r.status_code == 403 and "MiB" not in r.text
+        r = _post(c, code, backup.read_bytes(), key)
+        assert r.status_code == 400 and "MiB free" in r.text
+    assert _leftovers(new.root) == []
+
+
+def test_a_failure_after_the_copy_keeps_the_backups_key(tmp_path, new, monkeypatch):
+    backup, key = _old_install(tmp_path, new.env)
+    code = new.start()
+    real = premigrate.restore
+
+    def then_fail(*a, **k):
+        real(*a, **k)
+        raise PermissionError(1, "Operation not permitted")    # chmod, after the copy
+    monkeypatch.setattr(premigrate, "restore", then_fail)
+    with _client() as c:
+        r = _post(c, code, backup.read_bytes(), key)
+    assert r.status_code == 200 and "Backup restored" in r.text
+    assert new.key.read_bytes() == key.strip() + b"\n"
+    assert setup_restore.MARK_KEY not in _state(new.db)
+
+
+def test_the_web_start_removes_a_key_files_temporary_copy(tmp_path):
+    (tmp_path / "patchbay.db").write_bytes(b"")
+    key = tmp_path / "patchbay.key"
+    key.write_bytes(b"k")
+    left = tmp_path / "patchbay.key.0123456789abcdef.tmp"
+    left.write_bytes(b"k")
+    other = tmp_path / "notes.0123456789abcdef.tmp"
+    other.write_bytes(b"x")
+    setup_restore.sweep(str(tmp_path / "patchbay.db"), str(key))
+    assert not left.exists() and key.exists() and other.exists()

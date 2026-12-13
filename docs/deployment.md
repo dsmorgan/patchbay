@@ -1423,8 +1423,11 @@ Before it replaces anything, patchbay checks both files:
 - The key file is a patchbay key file and opens the credentials that the
   backup holds. A backup with no saved credentials needs no key file.
 
-A wrong setup code has the same brake as sign-in, and patchbay keeps no byte
-of the backup until the code is right. The upload goes to a private file
+A wrong setup code has the same brake as sign-in. The code is the form's
+first part: patchbay checks it before it reads any further, keeps no byte of
+the backup and says nothing about the install until it is right, and ends the
+connection after a wrong one. It waits at most 30 seconds for the code, and
+an upload that sends nothing for a minute stops. The upload goes to a private file
 (mode 600) in the data directory, never to `/tmp`, and patchbay removes it
 when it is done, whatever the outcome. The key file isn't written anywhere but
 the install's key file (`data/patchbay.key`, or `PATCHBAY_KEY_FILE`), mode 600.

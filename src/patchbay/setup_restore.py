@@ -28,6 +28,14 @@ that the web service's next start removes (`sweep`). The key file stays in
 memory until it is written to the install's key file, and no other copy is
 kept. Nothing here logs either one.
 
+The upload holds nothing until its code is right. The code is the form's
+first part and is checked as soon as it ends, behind the setup page's brake;
+anything else first, a wrong code, or no code within CODE_WAIT is a wrong
+code, and the route stops reading and ends the connection. Only then does
+the page check the data directory's room (whose numbers a caller without the
+code never sees) and take the rest, within READ_WAIT and IDLE. BUSY, one
+swap at a time, is taken around `run` alone.
+
 The swap. The web service and the poller hold the in-use lock for as long
 as they run, so this restore can't take it exclusive as `patchbay restore`
 does. Instead:
@@ -54,7 +62,9 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import os
+import re
 import secrets
 import shutil
 import sqlite3
@@ -74,6 +84,13 @@ CODE_MAX = 64
 BODY_MAX = BACKUP_MAX + KEY_MAX + 64 * 1024     # the form around them
 SPARE = 64 * 1024 ** 2              # free space to leave beyond the copies
 LEASE_WAIT = 120.0                  # seconds to wait for a running poll
+# How long the page reads an upload: the code part must arrive within
+# CODE_WAIT seconds, before anything else is accepted; after a right code,
+# the whole form within READ_WAIT; and never IDLE seconds without a byte. A
+# client that stalls holds nothing, and a refusal ends the connection.
+CODE_WAIT = 30.0
+READ_WAIT = 2 * 3600.0
+IDLE = 60.0
 PREFIX = ".setup-restore-"          # the upload's name in the data directory
 SUFFIXES = ("", "-journal", "-wal", "-shm")
 SQLITE_MAGIC = b"SQLite format 3\x00"
@@ -82,8 +99,12 @@ SQLITE_MAGIC = b"SQLite format 3\x00"
 # tests/test_read_only.py): a refusal by that engine says nothing about this one
 ENGINE_STATE = ("devices_restore", "devices_busy")
 
-# one restore at a time, and no password set during one (auth's setup routes)
+log = logging.getLogger(__name__)
+
+# one swap at a time, and no password set during one (auth's setup routes).
+# Taken only after a right code, around `run`: an upload never holds it
 BUSY = threading.Lock()
+MARK_KEY = "setup_restore"          # in the staged copy only: tells a done copy from none
 
 
 class Refused(Exception):
@@ -100,14 +121,21 @@ def data_dir(db_path: str) -> str:
     return os.path.dirname(os.path.abspath(db_path))
 
 
-def sweep(db_path: str) -> None:
-    """Remove uploads that a kill left behind. The web service calls it at its
-    start, before it serves the page; nothing else makes these files."""
-    with contextlib.suppress(OSError):
-        for name in os.listdir(data_dir(db_path)):
-            if name.startswith(PREFIX):
-                with contextlib.suppress(OSError):
-                    os.remove(os.path.join(data_dir(db_path), name))
+def sweep(db_path: str, key_path: str | None = None) -> None:
+    """Remove what a kill left behind: uploads, and a key file's temporary
+    copy (`vault.replace_key` and `vault.create` write `<key>.<hex>.tmp`).
+    The web service calls it at its start, before it serves the page."""
+    found = [(data_dir(db_path), lambda n: n.startswith(PREFIX))]
+    if key_path:
+        base = os.path.basename(key_path)
+        tmp = re.compile(re.escape(base) + r"\.[0-9a-f]{16}\.tmp")
+        found.append((os.path.dirname(os.path.abspath(key_path)), lambda n: bool(tmp.fullmatch(n))))
+    for folder, match in found:
+        with contextlib.suppress(OSError):
+            for name in os.listdir(folder):
+                if match(name):
+                    with contextlib.suppress(OSError):
+                        os.remove(os.path.join(folder, name))
 
 
 def code_ok(db_path: str, code: str) -> bool:
@@ -128,18 +156,35 @@ def _code_ok(conn: sqlite3.Connection, code: str) -> bool:
 # --- the upload ------------------------------------------------------------------
 
 class Upload:
-    """The setup page's multipart form, read as it arrives: the setup code
-    first, which must be right before a byte of the backup is kept, then the
-    backup, written to a file of mode 600 in the data directory, and the key
-    file, kept in memory. Call `feed` with each chunk, then `finish`, and
-    `discard` on every path."""
+    """The setup page's multipart form, read as it arrives. The setup code is
+    the first part, and is checked as soon as it ends: a wrong one, or any
+    other part first, raises WrongCode, and only after a right one is the
+    data directory's room checked (its numbers are no business of a caller
+    without the code) and anything else accepted. Then the backup, written to
+    a file of mode 600 in the data directory, and the key file, kept in
+    memory. Call `feed` with each chunk, then `finish`, and `discard` on
+    every path. `verified` says the code was right."""
 
-    def __init__(self, db_path: str, content_type: str,
+    def __init__(self, db_path: str, content_type: str, length: int,
                  check_code: Callable[[str], bool]) -> None:
-        kind, params = parse_options_header(content_type or "")
-        boundary = params.get(b"boundary")
-        if kind != b"multipart/form-data" or not boundary:
-            raise Refused("The upload isn't the setup page's form.")
+        try:
+            kind, params = parse_options_header(content_type or "")
+            boundary = params.get(b"boundary")
+            if kind != b"multipart/form-data" or not boundary:
+                raise ValueError(kind)
+            self._parser = MultipartParser(boundary, {
+                "on_part_begin": self._begin,
+                "on_header_field": lambda d, s, e: self._field.extend(d[s:e]),
+                "on_header_value": lambda d, s, e: self._value.extend(d[s:e]),
+                "on_header_end": self._header,
+                "on_headers_finished": self._headers_done,
+                "on_part_data": self._data,
+                "on_part_end": self._end,
+            }, max_size=BODY_MAX)
+        except (ValueError, TypeError):
+            raise Refused("The upload isn't the setup page's form.") from None
+        self.length = length
+        self.verified = False
         self.db_path = os.path.abspath(db_path)
         self.path = os.path.join(data_dir(db_path), f"{PREFIX}{secrets.token_hex(8)}.db")
         self.code: str | None = None
@@ -152,19 +197,11 @@ class Upload:
         self._field, self._value = bytearray(), bytearray()
         self._headers: dict[str, bytes] = {}
         self._text = bytearray()
-        self._parser = MultipartParser(boundary, {
-            "on_part_begin": self._begin,
-            "on_header_field": lambda d, s, e: self._field.extend(d[s:e]),
-            "on_header_value": lambda d, s, e: self._value.extend(d[s:e]),
-            "on_header_end": self._header,
-            "on_headers_finished": self._headers_done,
-            "on_part_data": self._data,
-            "on_part_end": self._end,
-        }, max_size=BODY_MAX)
 
-    def room(self, length: int) -> None:
+    def room(self) -> None:
         """Refuse an upload that the data directory has no room for: the upload,
-        and the database that it becomes."""
+        and the database that it becomes. Only after a right code."""
+        length = self.length
         free = shutil.disk_usage(data_dir(self.db_path)).free
         if free < 2 * length + SPARE:
             raise Refused(f"The data directory has {free // 1024 ** 2} MiB free, and a restore "
@@ -187,10 +224,10 @@ class Upload:
         except OSError as e:
             raise Refused(f"patchbay couldn't write the upload in the data directory: "
                           f"{e.strerror or type(e).__name__}.") from None
+        if not self.verified:
+            raise WrongCode()
         if self._name is not None:
             raise Refused("The upload ended early. Try again.")
-        if self.code is None or not self._check(self.code):
-            raise WrongCode()
         if not self.size:
             raise Refused("Choose the backup to restore.")
 
@@ -220,10 +257,8 @@ class Upload:
         name = params.get(b"name", b"").decode("utf-8", "replace")
         if kind != b"form-data" or name not in ("code", "backup", "key") or name in self._seen:
             raise Refused("The upload isn't the setup page's form.")
-        if name != "code":
-            # the code comes first, and must be right before anything is kept
-            if self.code is None or not self._check(self.code):
-                raise WrongCode()
+        if name != "code" and not self.verified:
+            raise WrongCode()       # the code comes first, and must be right
         if name == "backup":
             self._fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL
                                | getattr(os, "O_NOFOLLOW", 0), 0o600)
@@ -251,6 +286,10 @@ class Upload:
     def _end(self) -> None:
         if self._name == "code":
             self.code = bytes(self._text).decode("utf-8", "replace")
+            if not self._check(self.code):
+                raise WrongCode()
+            self.verified = True
+            self.room()
         elif self._name == "key":
             self.key = bytes(self._text) or None    # no file chosen: an empty part
         elif self._name == "backup":
@@ -352,6 +391,7 @@ def _stage(path: str, owner: str, live_code: str) -> bool:
         conn.execute(f"DELETE FROM app_state WHERE key IN ({','.join('?' * len(keys))})", keys)
         db.set_state(conn, db.POLL_LEASE, json.dumps(
             {"owner": owner, "until": db.now() + db.POLL_LEASE_TTL}))
+        db.set_state(conn, MARK_KEY, owner)
         has_password = bool((conn.execute("SELECT value FROM app_state WHERE key = ?",
                                           (access.HASH_KEY,)).fetchone() or [""])[0])
         if has_password:
@@ -415,7 +455,7 @@ def run(settings, upload: Upload, env) -> Done:
                               "changed.") from None
             try:
                 with premigrate._locked(data_dir(db_path), "setup restore", 30.0, ceiling=30.0):
-                    _swap(db_path, key_path, key, upload)
+                    _swap(db_path, key_path, key, upload, owner)
             except premigrate.LockTimeout as e:
                 raise Refused(f"{e}. Nothing was changed; try again.") from None
             # replaced: from here on, nothing may raise Refused
@@ -425,19 +465,44 @@ def run(settings, upload: Upload, env) -> Done:
     return Done(start.recorded, setup_kept, opened, total, monitor, devices, config)
 
 
-def _swap(db_path: str, key_path: str, key: bytes | None, upload: Upload) -> None:
+def _copied(db_path: str, owner: str) -> bool:
+    """Whether the database is the staged copy now: only that has the mark."""
+    try:
+        with contextlib.closing(sqlite3.connect(db_path, timeout=30)) as conn:
+            row = conn.execute("SELECT value FROM app_state WHERE key = ?",
+                               (MARK_KEY,)).fetchone()
+    except sqlite3.Error:
+        return True     # can't tell: never take the key back from a copied database
+    return row is not None and row[0] == owner
+
+
+def _swap(db_path: str, key_path: str, key: bytes | None, upload: Upload, owner: str) -> None:
     """Under the migration lock: the code again, the key, then the copy."""
     with contextlib.closing(sqlite3.connect(db_path, timeout=10)) as conn:
         if not _code_ok(conn, upload.code or ""):
             raise Refused("Setup ended while the backup uploaded: sign in instead.")
+    # the lease that the copy carries starts its time now, not at staging
+    with contextlib.closing(sqlite3.connect(upload.path, timeout=10)) as staged:
+        db.set_state(staged, db.POLL_LEASE, json.dumps(
+            {"owner": owner, "until": db.now() + db.POLL_LEASE_TTL}))
+        staged.commit()
     old = _put_key(key_path, key) if key is not None else None
     try:
         premigrate.restore(upload.path, db_path)
     except (OSError, sqlite3.Error) as e:
-        if key is not None:
-            _take_back_key(key_path, old)
-        raise Refused(f"patchbay couldn't copy the backup into its database ({e}). "
-                      "Nothing was changed.") from None
+        if not _copied(db_path, owner):
+            if key is not None:
+                _take_back_key(key_path, old)
+            raise Refused(f"patchbay couldn't copy the backup into its database ({e}). "
+                          "Nothing was changed.") from None
+        # the copy is in: what failed after it (the file's mode, an old
+        # migration marker) mustn't part the database from its key
+        log.warning("setup restore: the backup is in place, but %s", e)
+    with contextlib.suppress(sqlite3.Error):
+        with contextlib.closing(sqlite3.connect(db_path, timeout=10)) as conn:
+            db.claim_poll_lease(conn, owner)        # renewed at once after a long copy
+            conn.execute("DELETE FROM app_state WHERE key = ?", (MARK_KEY,))
+            conn.commit()
     # an earlier restore's note doesn't describe this one (premigrate.run_restore)
     with contextlib.suppress(OSError):
         os.remove(premigrate._restored_path(db_path))
