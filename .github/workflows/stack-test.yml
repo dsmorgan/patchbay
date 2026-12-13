@@ -4,13 +4,16 @@ name: Stack test
 # from the setup code to a good poll (#338): scripts/stack_ci.sh holds the
 # checks. Decision 3 of the install plan commits the project to this job: a
 # pinned engine is only safer than `latest` if something runs each new engine
-# against patchbay before a release carries it.
+# against patchbay before a release carries it. The stack-migration job moves
+# the previous release's public stack to this commit's stack file, and goes
+# back (#343): scripts/rehearse_migration.sh.
 #
 # It reports on every pull request to main and every push to main, so the
 # `stack-test` check can be a required status check. The `changes` job decides
-# whether the stack runs, and the final `stack-test` job turns the matrix result
-# into the one check: it passes when the matrix passed or was skipped because
-# no relevant path changed, and fails when any leg failed or was cancelled.
+# whether the stack runs, and the final `stack-test` job turns the results of
+# the matrix and stack-migration into the one check: it passes when both
+# passed or were skipped because no relevant path changed, and fails when any
+# leg failed or was cancelled.
 #
 # The matrix and the Podman boot job (podman-boot, #346) run for:
 #   - a pull request or push to main that changes an engine image (so
@@ -78,7 +81,7 @@ jobs:
             exit 0
           fi
           echo "Changed files:"; echo "$files"
-          pattern='^(images/|stack/|compose\.yaml$|compose\.app\.yaml$|scripts/stack_file\.py$|scripts/stack_ci\.sh$|scripts/podman_ci\.sh$|quadlet/|Dockerfile$|\.dockerignore$|pyproject\.toml$|uv\.lock$|src/|docker-entrypoint\.sh$|\.github/workflows/stack-test\.yml$)'
+          pattern='^(images/|stack/|compose\.yaml$|compose\.app\.yaml$|scripts/stack_file\.py$|scripts/stack_ci\.sh$|scripts/podman_ci\.sh$|quadlet/|scripts/rehearse_migration\.sh$|docker-compose\.stack\.yml$|Dockerfile$|\.dockerignore$|pyproject\.toml$|uv\.lock$|src/|docker-entrypoint\.sh$|\.github/workflows/stack-test\.yml$)'
           if grep -Eq "$pattern" <<<"$files"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
@@ -258,11 +261,75 @@ jobs:
           PREVIOUS_VERSION: ${{ steps.previous.outputs.version }}
         run: scripts/podman_ci.sh "$RUNNER_TEMP/patchbay-quadlet.tar.gz" $PREVIOUS_BUNDLE $PREVIOUS_VERSION
 
+  # The move of an existing install (#343): the previous release's public
+  # stack, docker-compose.stack.yml on its own pinned images, moves to this
+  # commit's compose.yaml and images with the commands of docs/migration.md,
+  # and goes back. The first start is a real upgrade with its pre-upgrade
+  # backup (scripts/rehearse_migration.sh says how between releases). On
+  # Compose 2.20.1, the oldest that the stack file supports, because
+  # `patchbay stack check` reads its JSON and NAS vendors still ship it.
+  stack-migration:
+    name: stack-migration (previous release, compose 2.20.1)
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    # about 10 minutes: two first starts of the monitoring engine, and a
+    # third on the way back
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # the release tags: the old stack is the previous release's own file
+          fetch-depth: 0
+
+      - name: Install Compose 2.20.1
+        env:
+          URL: https://github.com/docker/compose/releases/download/v2.20.1/docker-compose-linux-x86_64
+          SHA256: 804aa825c58b375901ba9dc9d0aa1648ce305d903a58f2a5c42bb5c6873b02bf
+        run: |
+          plugins=$HOME/.docker/cli-plugins
+          mkdir -p "$plugins"
+          curl -fsSL -o "$plugins/docker-compose" "$URL"
+          echo "$SHA256  $plugins/docker-compose" | sha256sum -c -
+          chmod +x "$plugins/docker-compose"
+          docker compose version | grep -q 'v2\.20\.1$'
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build patchbay
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: ghcr.io/dsmorgan/patchbay:ci
+          build-args: GIT_SHA=${{ github.sha }}
+          cache-from: type=gha
+
+      - name: Build the monitoring engine
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: images/monitor
+          load: true
+          tags: ghcr.io/dsmorgan/patchbay-monitor:ci
+          cache-from: type=gha,scope=monitor
+
+      - name: Build the config backup engine
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: images/config-backup
+          load: true
+          tags: ghcr.io/dsmorgan/patchbay-config-backup:ci
+          cache-from: type=gha,scope=config-backup
+
+      - name: Move the previous release's public stack, and go back
+        run: scripts/rehearse_migration.sh ci
+
   # The one check to require. It always runs, and its name is exactly
   # `stack-test`.
   stack-test:
     name: stack-test
-    needs: [changes, stack-test-matrix, podman-boot]
+    needs: [changes, stack-test-matrix, podman-boot, stack-migration]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -273,14 +340,17 @@ jobs:
           RUN: ${{ needs.changes.outputs.run }}
           MATRIX: ${{ needs.stack-test-matrix.result }}
           PODMAN: ${{ needs.podman-boot.result }}
+          MIGRATION: ${{ needs.stack-migration.result }}
         run: |
-          echo "changes=$CHANGES run=$RUN matrix=$MATRIX podman=$PODMAN"
+          echo "changes=$CHANGES run=$RUN matrix=$MATRIX podman=$PODMAN migration=$MIGRATION"
           [ "$CHANGES" = success ] || { echo "The changes job did not succeed."; exit 1; }
           if [ "$RUN" = true ]; then
             [ "$MATRIX" = success ] || { echo "The stack test did not succeed."; exit 1; }
             [ "$PODMAN" = success ] || { echo "The Podman boot test did not succeed."; exit 1; }
+            [ "$MIGRATION" = success ] || { echo "The migration test did not succeed."; exit 1; }
           else
             [ "$MATRIX" = skipped ] || { echo "Unexpected matrix result."; exit 1; }
             [ "$PODMAN" = skipped ] || { echo "Unexpected Podman boot result."; exit 1; }
+            [ "$MIGRATION" = skipped ] || { echo "Unexpected migration result."; exit 1; }
             echo "No relevant path changed; the stack test was skipped."
           fi
