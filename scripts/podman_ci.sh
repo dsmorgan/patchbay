@@ -32,9 +32,7 @@ base=http://127.0.0.1:$port
 units=$HOME/.config/containers/systemd
 env_dir=$HOME/.config/patchbay
 password="ci-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
-admin_password="ci-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
 echo "::add-mask::$password"
-echo "::add-mask::$admin_password"
 
 # the script removes every container, the patchbay volumes, and ~/.config/patchbay
 # on exit, so it runs only on a CI runner or a host that has none of them
@@ -326,7 +324,6 @@ done
 step "the monitoring engine answers"
 until_ok 600 "the monitoring engine's web service" \
     px patchbay-monitor curl -fsS -o /dev/null http://localhost:8000/login
-lnms() { px -u librenms patchbay-monitor lnms "$@"; }
 if px patchbay-monitor sh -c 'command -v patchbay-setup' > /dev/null 2>&1; then
     # the image sets itself up (#350): the link file holds the address and a token
     step "the link file (#350): owners, modes, who can read it, and the token against the engine"
@@ -349,9 +346,8 @@ print(u.urlopen(r, timeout=20).status)" | tr -d '\r')
     [ "$status" = 200 ] || fail "the link file's token gave $status from the engine"
     token=$(px patchbay-poller python -c "import json; print(json.load(open('/run/patchbay/link/monitor.json'))['token'])" | tr -d '\r')
 else
-    echo "::notice::this engine image has no patchbay-setup yet, so there is no link file to check"
-    lnms user:add -p "$admin_password" -r admin -e ci@example.net --no-interaction ciadmin > /dev/null
-    token=$(lnms api:token-create ciadmin --name patchbay-ci | sed -n '/^[0-9][0-9]*|/p' | tr -d '\r')
+    # patchbay polls the engines only from the link file (#351)
+    fail "the engine image has no patchbay-setup, so it writes no link file for patchbay to poll from"
 fi
 [ -n "$token" ] || fail "no API token"
 echo "::add-mask::$token"
@@ -389,23 +385,18 @@ until_ok 180 "Oxidized to serve its API through the alias" \
 px -u oxidized patchbay-config-backup sh -c 'touch /home/oxidized/.config/oxidized/.ci && rm /home/oxidized/.config/oxidized/.ci' \
     || fail "the config backup engine can't write its volume as 30000 once it has a device list"
 
-if px patchbay-poller python -c 'import patchbay.managed' > /dev/null 2>&1 \
-        && px patchbay-poller test -r /run/patchbay/link/monitor.json; then
-    # patchbay reads both engines from the link volume (#351), and Settings
-    # refuses a source entry for them
-    step "sources: no source entry; a poll reaches both engines through the link volume (#351)"
-else
-    step "sources: patchbay saves both engines' addresses, and a poll reaches both through the aliases"
-    save() {
-        local status
-        status=$(curl -s --max-time 20 -o "$scratch/answer" -w '%{http_code}' -H "Origin: $base" \
-            -H 'Content-Type: application/json' -b "$jar" -d "$1" "$base/settings/source")
-        [ "$status" = 200 ] || { cat "$scratch/answer"; echo; fail "Settings answered $status"; }
-    }
-    signed_in
-    save "{\"source\":\"librenms\",\"inputs\":{\"address\":\"http://librenms:8000\",\"token\":\"$token\"}}"
-    save '{"source":"oxidized","inputs":{"address":"http://oxidized:8888"}}'
-fi
+step "sources: no source entry; Settings lists both engines as managed (#351)"
+# patchbay reads the link file itself: nothing is typed, saved, or set
+signed_in || fail "sign-in failed"
+page=$(curl -s --max-time 20 -b "$jar" "$base/settings") || fail "Settings didn't answer"
+for role in monitor config-backup; do
+    grep -q "id=\"managed-$role\"" <<< "$page" || fail "Settings doesn't list the $role engine as managed"
+done
+grep -q 'managed by the stack file' <<< "$page" || fail "Settings doesn't say that the engines are managed"
+! grep -q 'class="row" id="row-' <<< "$page" || fail "Settings lists a data source that nobody typed"
+! grep -qF -e "$token" <<< "$page" || fail "Settings shows the token"
+
+step "a poll with no source entry reaches both engines through the link volume"
 poll=$(px patchbay-poller patchbay poll) || { echo "$poll"; fail "the poll failed"; }
 echo "$poll"
 grep -q '^\[ok\]   librenms: ' <<< "$poll" || fail "the poll didn't read LibreNMS"
