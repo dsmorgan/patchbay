@@ -80,10 +80,17 @@ take the backup's (#382): `restore` with `keep_signin`.
 
 The backups and the marker are a contract between releases, since an earlier
 or a later release may run `patchbay restore` (#328) or find the marker, so
-the folder, the name, and the marker's `backup` key stay stable:
+the folder, the name, the marker's `backup` key, and the `.restored` note's
+keys stay stable:
 
     <data dir>/backups/pre-upgrade-<from>-to-<to>-<YYYYmmddTHHMMSSZ>.db
     <database>.migrating    {"backup": "<that file name>", "to": "<to>", "at": <epoch>, ...}
+    <database>.restored     {"backup": "<that file name>", "sha256": "<digest>"}
+
+A `.restored` note with `"signin_kept"` set to anything but false (#382)
+describes a database that is not its backup: no release may reuse that backup
+for an upgrade, though the run-twice guard reads its digest, under `sha256`
+or `signin_kept_sha256` (see `_note_restored`).
 
 `<from>` is the release that last migrated the database, or `unrecorded` for
 a database from before the record; `<to>` is the release that took the backup;
@@ -236,6 +243,7 @@ def _clear_marker(db_path: str) -> None:
 SIGNIN_KEYS = (access.HASH_KEY, access.SET_KEY, access.CODE_KEY)
 MCP_KEYS = (mcp_token.HASH_KEY, mcp_token.CREATED_KEY)
 STAGING_SUFFIX = ".restore-staging"     # the backup with the live sign-in rows (#382)
+LAST_BLIND = (0, 35, 0)     # the last release whose reuse ignores "signin_kept"
 
 
 class Unchanged(OSError):
@@ -462,7 +470,10 @@ def restore(backup_path: str, db_path: str, *, keep_signin: bool = False) -> Res
     done = Restored([])
     source, staging = backup_path, None
     try:
-        if keep_signin:
+        if keep_signin and not os.path.exists(db_path):
+            done = Restored(["there is no live database, so the sign-in state is the "
+                             "backup's"])
+        elif keep_signin:
             staging = db_path + STAGING_SUFFIX
             done = _stage(backup_path, staging, db_path)
             source = staging
@@ -885,7 +896,10 @@ def _note_restored(db_path: str, backup: str, signin_differs: bool = False) -> N
             to = release.parse(m["to"]) if m else None
             mine = release.parse(release.__version__)
             note["signin_kept"] = True
-            note["sha256" if to and mine and to >= mine else "signin_kept_sha256"] = digest
+            # past LAST_BLIND as well: a build of this code that still
+            # reports that release (before the release commit) is not one
+            safe = bool(to and mine and to >= mine and to > LAST_BLIND)
+            note["sha256" if safe else "signin_kept_sha256"] = digest
         with open(_restored_path(db_path), "w", encoding="utf-8") as f:
             json.dump(note, f)
 

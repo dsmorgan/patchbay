@@ -1411,10 +1411,11 @@ def test_a_restore_that_kept_the_live_password_is_not_reused_as_a_backup(home, m
     assert len(backups(tmp)) == 2
 
 
-def test_a_kept_restore_of_this_releases_backup_keeps_the_older_guard(home):
+def test_a_kept_restore_of_this_releases_backup_keeps_the_older_guard(home, monkeypatch):
     """A release before #382 reads only `sha256`: it keeps its run-twice
     guard, and can't reuse the backup, which a later release took."""
     tmp, path = home
+    monkeypatch.setattr(release, "__version__", "0.36.0")
     make(path, "0.1.0")
     put_state(path, **OLD)
     assert premigrate.prepare(path, "web") is None
@@ -1439,6 +1440,21 @@ def test_a_kept_restore_of_an_older_releases_backup_hides_its_digest_from_it(hom
     assert "sha256" not in note and note["signin_kept"] is True
     assert premigrate._restored(path) == older          # this release's guard sees it
     assert premigrate._restored(path, reuse=True) is None
+
+
+def test_a_build_that_still_reports_the_last_blind_release_hides_the_digest(home, monkeypatch):
+    """Before the release commit, this code reports 0.35.0, whose reuse
+    ignores "signin_kept" and would take a backup that 0.35.0 took."""
+    tmp, path = home
+    monkeypatch.setattr(release, "__version__", "0.35.0")
+    make(path, "0.34.0")
+    put_state(path, **OLD)
+    assert premigrate.prepare(path, "web") is None      # pre-upgrade-0.34.0-to-0.35.0
+    put_state(path, **LIVE)
+    assert premigrate.run_restore(path, None, True) == 0
+    with open(premigrate._restored_path(path), encoding="utf-8") as f:
+        note = json.load(f)
+    assert "sha256" not in note and note["signin_kept"] is True
 
 
 def test_restore_refuses_its_own_leftover_staging_copy(home, capsys):

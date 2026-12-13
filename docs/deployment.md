@@ -1111,7 +1111,9 @@ plain text. Delete them when you no longer need them, or replace the URLs.
 `patchbay restore` replaces the database with a backup. To go back after an
 upgrade, pin the earlier image tag (`PATCHBAY_VERSION` in `.env`), then run
 these three commands. With an [earlier compose file](#the-earlier-compose-files),
-the poller is `patchbay-poller`.
+the poller is `patchbay-poller`. To go back to 0.35.0 or earlier, run the
+restore with the newer image instead, so that it keeps the live sign-in state,
+as shown below.
 
 ```sh
 docker compose stop patchbay poller
