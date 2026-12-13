@@ -439,6 +439,8 @@ def test_the_import_takes_the_password_from_the_variable_it_names(tmp_path, conn
     assert _import(tmp_path, env, FILE) == 0
     out = capsys.readouterr()
     assert "login switches: password saved" in out.out and SECRET not in out.out + out.err
+    # a device without an SNMP credential isn't one for the monitoring engine (#354)
+    assert "monitoring engine" not in out.err
     stored = st.read(conn)
     assert len(cb.nodes(stored.doc, stored.login_secrets, st.Vault(os.environ))[0]) == 1
     # a job that repeats the import changes nothing, and a dry run says so too

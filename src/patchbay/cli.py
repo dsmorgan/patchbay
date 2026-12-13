@@ -878,7 +878,9 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
         print(f"removed from patchbay's list, but not from the monitoring engine: "
               f"{', '.join(gone)}. The engine keeps them, with their history.",
               file=sys.stderr)
-    added = [c.new["name"] for c in changes if c.setting == "devices" and c.kind == "add"]
+    # a device without an SNMP credential is for the config backup engine alone
+    added = [c.new["name"] for c in changes
+             if c.setting == "devices" and c.kind == "add" and "snmp" in c.new]
     if added:
         print(f"the next poll adds these to the monitoring engine, if the stack runs it: "
               f"{', '.join(added)}", file=sys.stderr)
