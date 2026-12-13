@@ -401,56 +401,6 @@ def test_a_community_is_not_printed(stack):
     assert "c0mmun1ty" not in stack_check.render(run(stack))
 
 
-def test_a_password_in_a_command_is_not_printed(stack):
-    stack["services"]["oxidized"]["command"] = ["oxidized", "--password=hunter2hunter2"]
-    stack["services"]["db"]["command"] = STOCK + ["--debug-password=hunter2hunter2"]
-    r = run(stack)
-    assert "hunter2" not in stack_check.render(r) and r.ok
-    # carried, never dropped: each secret becomes a variable from .env, and
-    # the other options stay
-    assert "--innodb-file-per-table=1" in r.override
-    assert "--debug-password=${DB_DEBUG_PASSWORD:?set DB_DEBUG_PASSWORD in .env}" in r.override
-    assert "--password=${OXIDIZED_PASSWORD:?set OXIDIZED_PASSWORD in .env}" in r.override
-    assert any("add `DB_DEBUG_PASSWORD=`" in u for u in r.unmapped)
-
-
-def test_an_option_that_only_mentions_auth_is_carried(stack):
-    stack["services"]["db"]["command"] = STOCK + ["--plugin-load-add=auth_ed25519"]
-    r = run(stack)
-    assert r.ok and "--plugin-load-add=auth_ed25519" in r.override
-
-
-def test_a_redis_password_in_a_command_is_not_printed(stack):
-    stack["services"]["redis"]["command"] = ["redis-server", "--requirepass", "s3cretRedisPw",
-                                             "--appendonly", "yes"]
-    r = run(stack)
-    assert "s3cretRedisPw" not in stack_check.render(r) and r.ok
-    cmd = r.override.split("monitor-cache:")[1]
-    assert '- "--requirepass"\n      - "${REDIS_REQUIREPASS:?set REDIS_REQUIREPASS in .env}"' in cmd
-    assert "--appendonly" in cmd
-
-
-def test_a_script_that_mentions_a_secret_stops_the_move(stack):
-    stack["services"]["oxidized"]["command"] = [
-        "sh", "-c", "git clone https://ghp_abc123@git.example.net/x.git && exec oxidized"]
-    r = run(stack)
-    assert not r.ok and "ghp_abc123" not in stack_check.render(r)
-    assert any("$$NAME" in b for b in r.blockers)
-
-
-def test_a_script_that_reads_the_secret_from_the_environment_is_carried(stack):
-    # the way the blocker says to clear it
-    stack["services"]["oxidized"]["command"] = ["sh", "-c", "exec oxidized --pw $$OX_PW"]
-    r = run(stack)
-    assert r.ok and "exec oxidized --pw $$OX_PW" in r.override
-
-
-def test_a_plain_engine_command_is_carried(stack):
-    stack["services"]["oxidized"]["command"] = ["oxidized", "--debug"]
-    r = run(stack)
-    assert r.ok and "--debug" in r.override.split("config-backup:")[1]
-
-
 @pytest.mark.parametrize("value", [
     "https://hooks.example.net/x?token=abc123",
     "https://ghp_tokenonly@git.example.net/repo.git",
@@ -467,10 +417,64 @@ def test_a_plain_address_is_carried(stack):
     assert "BASE_URL: \"http://nms.example.net:8000/\"" in run(stack).override
 
 
-def test_a_key_file_option_is_not_taken_for_a_secret(stack):
-    stack["services"]["db"]["command"] = STOCK + ["--ssl-key=/etc/mysql/server-key.pem"]
+# --- engine commands: carried whole, or the move stops ------------------------------------
+
+SECRET = "S3cretVal"
+
+
+@pytest.mark.parametrize("service, command", [
+    ("db", STOCK + ["-pS3cretVal"]),
+    ("redis", ["redis-server", "-a", "S3cretVal"]),
+    ("redis", ["redis-server", "--masterauth", "S3cretVal"]),
+    ("oxidized", ["oxidized", "--api-key=S3cretVal"]),
+    ("librenms", ["/init", "--community", "S3cretVal"]),
+    ("oxidized", ["sh", "-c", "exec oxidized --password S3cretVal"]),
+    ("redis", ["redis-server", "--requirepass", "$notavar-S3cretVal"]),
+    ("redis", ["redis-server", "--requirepass", "S3cretVal"]),
+    ("db", STOCK + ["--debug-password=S3cretVal"]),
+    ("oxidized", ["sh", "-c", "git clone https://S3cretVal@git.example.net/x.git"]),
+    ("redis", ["redis-server", "--pw", "S3cretVal"]),          # a name the list doesn't know
+    ("db", STOCK + ["--ssl-key=/etc/mysql/server-key.pem"]),   # names a key: by hand
+])
+def test_a_command_that_could_hold_a_secret_stops_the_move_unprinted(stack, service, command):
+    stack["services"][service]["command"] = command
     r = run(stack)
-    assert r.ok and "--ssl-key=/etc/mysql/server-key.pem" in r.override
+    text = stack_check.render(r)
+    assert not r.ok and SECRET not in text and "S3cret" not in text
+    new = stack_check.NEW_NAME[stack_check._role(stack["services"][service])]
+    assert any(f"`{service}` sets a command that the check can't prove holds no secret" in b
+               and f"under `{new}`" in b for b in r.blockers)
+    # nothing of the command reaches the override
+    assert "command" not in r.override
+
+
+@pytest.mark.parametrize("service, command", [
+    ("oxidized", ["oxidized", "--debug"]),
+    ("redis", ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb"]),
+    ("db", STOCK + ["--max-connections=500", "--tmpdir=/tmp"]),
+    ("redis", ["redis-server", "--port", "${REDIS_PORT}"]),
+])
+def test_a_command_of_safe_shapes_is_carried_whole(stack, service, command):
+    stack["services"][service]["command"] = command
+    r = run(stack)
+    assert r.ok
+    block = r.override.split(f"{stack_check.NEW_NAME[stack_check._role(stack['services'][service])]}:")[1]
+    for word in command:
+        assert word in block
+
+
+def test_an_environment_value_that_names_a_secret_is_not_printed(stack):
+    stack["services"]["redis"]["environment"]["REDIS_ARGS"] = "--requirepass S3cretVal"
+    r = run(stack)
+    assert "S3cretVal" not in stack_check.render(r)
+    assert "${REDIS_ARGS:?set REDIS_ARGS in .env}" in r.override
+
+
+def test_an_exact_variable_reference_is_safe_and_a_prefix_is_not():
+    assert stack_check._safe_word(1, "$REDIS_PW") and stack_check._safe_word(1, "${REDIS_PW}")
+    assert stack_check._safe_word(1, "$$REDIS_PW")
+    assert not stack_check._safe_word(1, "$notavar-x")
+    assert not stack_check._safe_word(1, "${A}x")
 
 
 def test_a_secret_in_logging_options_is_not_printed(stack):
