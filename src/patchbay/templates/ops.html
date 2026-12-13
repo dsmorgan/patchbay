@@ -150,7 +150,7 @@ document.getElementById("review").addEventListener("click", async e => {
     {% if kind == "token" %}The engine made a new token{% if r.token_id %} (id <span class="mono">{{ r.token_id }}</span>){% endif %}
     and waits for patchbay's poller to poll with it. The old token works until then.
     If patchbay polls the engine through a LibreNMS entry on Settings, that entry keeps the
-    old token, so nothing confirms the new one: the engine then keeps both.
+    old token, so nothing confirms the new one: the engine keeps both until you remove the entry.
     {% else %}<span style="color: var(--warn)">Waiting for a restart.</span> {{ r.reason }}
     Restart the engine with the command below.{% endif %}
   {% elif r.state == "done" %}<span style="color: var(--ok)">Rotated</span>{% if r.ago is not none %} {{ r.ago }} min ago{% endif %}{% if kind == "token" and r.token_id %}: the engine revoked the old token, and patchbay polls with token id <span class="mono">{{ r.token_id }}</span>{% endif %}.

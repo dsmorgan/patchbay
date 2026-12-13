@@ -45,11 +45,11 @@ import sqlite3
 import stat
 import time
 
-from . import db, settings_store
+from . import db, managed, settings_store
 
 REQUESTS_DIR = "/run/patchbay/requests"
 LINK_DIR = "/run/patchbay/link"
-LINK_FILE = "monitor.json"
+LINK_FILE = managed.MONITOR_FILE
 
 TOKEN = "monitor-token"
 DB_PASSWORD = "monitor-db-password"
@@ -230,18 +230,20 @@ def acknowledge(settings) -> int | None:
     the engine keeps both tokens. Raises OSError."""
     if not os.path.isdir(REQUESTS_DIR):
         return None
-    link = _read(os.path.join(LINK_DIR, LINK_FILE))
-    used = settings.librenms_token
-    if not link or not isinstance(link.get("token"), str) or not _number(link.get("token_id")) \
-            or not isinstance(used, str) or not used:
+    try:
+        link = managed.read_link(LINK_DIR)
+    except managed.LinkProblem:
         return None
-    if not hmac.compare_digest(used.encode(), link["token"].encode()):
+    used = settings.librenms_token
+    if not _number(link.token_id) or not isinstance(used, str) or not used:
+        return None
+    if not hmac.compare_digest(used.encode(), link.token.encode()):
         return None
     ack = _read(os.path.join(REQUESTS_DIR, ACK))
-    if ack and ack.get("token_id") == link["token_id"]:
+    if ack and ack.get("token_id") == link.token_id:
         return None
-    _write(ACK, {"format": 1, "token_id": link["token_id"], "acknowledged": _now()})
-    return link["token_id"]
+    _write(ACK, {"format": 1, "token_id": link.token_id, "acknowledged": _now()})
+    return link.token_id
 
 
 def record_outcomes(conn: sqlite3.Connection) -> None:

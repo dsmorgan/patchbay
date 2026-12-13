@@ -164,7 +164,7 @@ services:
     volumes:
       - lnms_data:/data
       - engine-secrets:/run/patchbay/engine:ro
-      - link:/run/patchbay/link:ro                       # only its dispatcher wait looks for the folder
+      - link:/run/patchbay/link:ro                       # its dispatcher only reads: the folder, a rotation's state
     networks: [engines, default]
     depends_on:
       monitor:
