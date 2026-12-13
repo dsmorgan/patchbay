@@ -235,7 +235,8 @@ the first and go down only as far as you need.
 ### The proxy's password
 
 Each start of the proxy makes a new random password and writes it once to
-the proxy's own log:
+the proxy's own log. After the proxy stopped and started again, the log
+holds each start's line: use the last one.
 
 ```text
 debug-proxy: sign in as user debug with password 3qV0sXbJ1kTn8yH2fWcLzA (a new password at each start)
@@ -253,7 +254,9 @@ The proxy forwards nothing without the password. It removes the password
 from each request before the request reaches an engine, so LibreNMS still
 asks for its own login, and closing the proxy ends the password. Anyone who
 can run `docker compose logs` on the Docker host can read it, and they can
-reach the engines anyway.
+reach the engines anyway. If your Docker daemon sends container logs to
+another system, such as syslog or a log server, the password goes there too:
+close the proxy when you finish.
 
 The password keeps out anyone who reaches the port from outside the Docker
 host: they get neither Oxidized, whose web API has no authentication and
@@ -296,7 +299,9 @@ ssh -L 8000:127.0.0.1:8000 -L 8888:127.0.0.1:8888 user@docker-host
 ```
 
 Then open `http://127.0.0.1:8000` there, and sign in with the proxy's
-password. Don't change the proxy's address to reach it another way.
+password. Keep the same port numbers on both ends of the tunnel: the proxy
+answers a request for another port with `421`. Don't change the proxy's
+address to reach it another way.
 
 ### Sign in to LibreNMS when you don't have a login
 
