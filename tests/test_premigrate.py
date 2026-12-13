@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import multiprocessing
 import os
 import sqlite3
@@ -798,7 +799,7 @@ def test_restore_replaces_a_database_sqlite_cannot_open(home):
     db.backup(path, b)
     open(path, "wb").write(b"garbage" * 1000)
     open(path + "-wal", "wb").write(b"stale")
-    assert premigrate.run_restore(path, b, False) == 0
+    assert premigrate.run_restore(path, b, False, with_backup_signin=True) == 0
     assert fingerprint(path) == fingerprint(b)
     assert not os.path.exists(path + "-wal")
 
@@ -928,7 +929,7 @@ def test_restore_swaps_the_target_of_a_symlinked_database(home):
     db.backup(real, b)
     os.symlink(real, path)
     open(real, "wb").write(b"garbage" * 1000)
-    assert premigrate.run_restore(path, b, False) == 0
+    assert premigrate.run_restore(path, b, False, with_backup_signin=True) == 0
     assert os.path.islink(path) and fingerprint(real) == fingerprint(b)
 
 
@@ -1262,15 +1263,37 @@ def test_restore_with_no_live_database_takes_the_backups(home, capsys):
     assert "backup's" in capsys.readouterr().out
 
 
-def test_restore_over_an_unreadable_database_takes_the_backups(home, capsys):
+def test_restore_over_an_unreadable_database_stops_without_the_flag(home, capsys):
+    """Its sign-in state may be newer than the backup's: taking the backup's
+    unasked could bring back a password or an MCP token that was replaced."""
     tmp, path = home
     make(path, "0.1.0")
     b = backup_of(path, tmp, **OLD)
+    garbage = b"not a database" * 100
     with open(path, "wb") as f:
-        f.write(b"not a database" * 100)
-    assert premigrate.run_restore(path, b, False) == 0
+        f.write(garbage)
+    open(premigrate.marker_path(path), "w").write("{}")
+    assert premigrate.run_restore(path, b, False) == 1
+    err = capsys.readouterr().err
+    assert "can't be read" in err and "--with-backup-signin" in err
+    assert "Nothing was changed" in err and "may already be replaced" not in err
+    assert open(path, "rb").read() == garbage
+    assert os.path.exists(premigrate.marker_path(path))
+    assert not os.path.exists(path + premigrate.STAGING_SUFFIX)
+    assert premigrate.run_restore(path, b, False, with_backup_signin=True) == 0
     assert get_state(path) == OLD
-    assert "unreadable" in capsys.readouterr().out
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes any file")
+def test_restore_over_a_database_it_cannot_write_still_keeps_the_live_password(home):
+    tmp, path = home
+    make(path, "0.1.0")
+    b = backup_of(path, tmp, **OLD)
+    put_state(path, **LIVE)
+    os.chmod(path, 0o400)       # readable, so its state is known; swapped as a file
+    assert premigrate.run_restore(path, b, False) == 0
+    assert get_state(path) == LIVE
+    assert os.stat(path).st_mode & 0o777 == 0o600
 
 
 def test_restore_over_a_live_database_with_no_sign_in_state_takes_the_backups_password(home):
@@ -1283,19 +1306,23 @@ def test_restore_over_a_live_database_with_no_sign_in_state_takes_the_backups_pa
 
 
 def test_restore_never_shows_the_backups_password_to_a_reader(home):
-    """The carry is part of the copy: a reader that opens the database at any
-    point sees the live password or nothing, never the backup's."""
+    """The carry is part of the copy: the one copy into the database already
+    holds the live password, never the backup's."""
     tmp, path = home
     make(path, "0.1.0")
     b = backup_of(path, tmp, **OLD)
     put_state(path, **LIVE)
     seen = []
+    staged = []
 
     class Spy(sqlite3.Connection):
         def backup(self, target, *a, **k):
-            if target.execute("PRAGMA database_list").fetchall()[0][2]:  # a file target
+            name = target.execute("PRAGMA database_list").fetchall()[0][2]
+            if name == os.path.realpath(path):
                 seen.append(dict(self.execute(
                     "SELECT key, value FROM app_state WHERE key = 'password_hash'")))
+            elif name.endswith(premigrate.STAGING_SUFFIX):
+                staged.append(os.stat(name).st_mode & 0o777)
             return super().backup(target, *a, **k)
 
     orig = sqlite3.connect
@@ -1304,9 +1331,55 @@ def test_restore_never_shows_the_backups_password_to_a_reader(home):
         k.setdefault("factory", Spy)
         return orig(target, *a, **k)
     with mock.patch.object(premigrate.sqlite3, "connect", connect):
-        premigrate.restore(b, path, keep_signin=True)
+        done = premigrate.restore(b, path, keep_signin=True)
     assert seen == [{"password_hash": "live-hash"}]     # what the file got to copy
+    assert staged == [0o600]                            # the staged copy is private
+    assert get_state(path) == LIVE and done.signin_differs
+    assert not any(os.path.exists(path + premigrate.STAGING_SUFFIX + s)
+                   for s in ("", "-journal", "-wal", "-shm"))
+
+
+def test_a_restore_cut_off_while_staging_leaves_the_database_and_is_cleaned_up(home, monkeypatch):
+    tmp, path = home
+    make(path, "0.1.0")
+    b = backup_of(path, tmp, **OLD)
+    put_state(path, **LIVE)
+    before = fingerprint(path)
+    staging = path + premigrate.STAGING_SUFFIX
+    open(staging, "wb").write(b"left by a kill")       # an earlier run, cut off
+    real = premigrate._carry
+    monkeypatch.setattr(premigrate, "_carry",
+                        lambda conn, live: (_ for _ in ()).throw(sqlite3.OperationalError("full")))
+    with pytest.raises(premigrate.Unchanged):
+        premigrate.restore(b, path, keep_signin=True)
+    assert fingerprint(path) == before and not os.path.exists(staging)
+    monkeypatch.setattr(premigrate, "_carry", real)
+    open(staging, "wb").write(b"left by a kill")
+    premigrate.restore(b, path, keep_signin=True)
+    assert get_state(path) == LIVE and not os.path.exists(staging)
+
+
+def test_restore_into_a_wal_database_with_the_live_state(home):
+    tmp, path = home
+    make(path, "0.1.0")
+    b = backup_of(path, tmp, **OLD)
+    conn = sqlite3.connect(b)
+    conn.execute("PRAGMA journal_mode = WAL")       # a backup of a WAL database
+    conn.close()
+    put_state(path, **LIVE)
+    live = sqlite3.connect(path)
+    live.execute("PRAGMA journal_mode = WAL")
+    live.execute("PRAGMA wal_autocheckpoint = 0")
+    live.execute("UPDATE app_state SET value = 'changed' WHERE key = 'marker'")
+    live.commit()
+    live.close()
+    assert premigrate.run_restore(path, b, False) == 0
     assert get_state(path) == LIVE
+    with db.connect(path) as conn:
+        assert conn.execute("SELECT value FROM app_state WHERE key = 'marker'"
+                            ).fetchone()[0] == "kept"
+    assert not any(os.path.exists(path + premigrate.STAGING_SUFFIX + s)
+                   for s in ("", "-journal", "-wal", "-shm"))
 
 
 def test_the_restore_command_has_the_flag(home, clean_env, monkeypatch):
@@ -1319,9 +1392,9 @@ def test_the_restore_command_has_the_flag(home, clean_env, monkeypatch):
     assert get_state(path) == OLD
 
 
-def test_a_restore_that_kept_the_live_password_is_not_reused_as_a_backup(home):
+def test_a_restore_that_kept_the_live_password_is_not_reused_as_a_backup(home, monkeypatch):
     """The database is then not the backup: reusing it as the next upgrade's
-    backup would bring the old password back if that migration fails."""
+    backup would bring the old password back when that migration fails."""
     tmp, path = home
     make(path, "0.1.0")
     put_state(path, **OLD)
@@ -1330,7 +1403,24 @@ def test_a_restore_that_kept_the_live_password_is_not_reused_as_a_backup(home):
     assert premigrate.run_restore(path, None, True) == 0
     assert get_state(path) == LIVE
     assert premigrate._restored(path) is not None       # the run-twice guard stays
-    assert premigrate._kept_live_signin(path) is True   # so _reusable refuses it
+    assert premigrate._restored(path, reuse=True) is None
+    monkeypatch.setattr(db, "_drop_replaced_indexes",
+                        lambda conn: (_ for _ in ()).throw(sqlite3.OperationalError("boom")))
+    assert premigrate.prepare(path, "web") == 1         # the upgrade again, and it fails
+    assert get_state(path) == LIVE                      # restored from a fresh backup
+    assert len(backups(tmp)) == 2
+
+
+def test_an_older_release_never_reuses_a_restore_that_kept_the_live_password(home):
+    """A release before #382 reads only `sha256` from the note."""
+    tmp, path = home
+    make(path, "0.1.0")
+    put_state(path, **OLD)
+    assert premigrate.prepare(path, "web") is None
+    put_state(path, **LIVE)
+    assert premigrate.run_restore(path, None, True) == 0
+    with open(premigrate._restored_path(path), encoding="utf-8") as f:
+        assert "sha256" not in json.load(f)
 
 
 def test_a_restore_that_took_the_backups_state_is_still_reused(home):
@@ -1340,7 +1430,17 @@ def test_a_restore_that_took_the_backups_state_is_still_reused(home):
     assert premigrate.prepare(path, "web") is None
     put_state(path, **LIVE)
     assert premigrate.run_restore(path, None, True, with_backup_signin=True) == 0
-    assert premigrate._kept_live_signin(path) is False
+    assert premigrate._restored(path, reuse=True) is not None
+
+
+def test_a_restore_whose_live_state_matches_the_backup_is_still_reused(home):
+    tmp, path = home
+    make(path, "0.1.0")
+    put_state(path, **LIVE)
+    assert premigrate.prepare(path, "web") is None
+    assert premigrate.run_restore(path, None, True) == 0
+    assert get_state(path) == LIVE
+    assert premigrate._restored(path, reuse=True) is not None
 
 
 def test_restore_refuses_a_locked_live_database_instead_of_taking_the_backups_state(home):
@@ -1352,7 +1452,7 @@ def test_restore_refuses_a_locked_live_database_instead_of_taking_the_backups_st
     holder.execute("BEGIN EXCLUSIVE")
     try:
         with mock.patch.object(sqlite3, "connect", _short):
-            with pytest.raises(OSError):
+            with pytest.raises(premigrate.Unchanged, match="in use"):
                 premigrate.restore(b, path, keep_signin=True)
     finally:
         holder.rollback()
