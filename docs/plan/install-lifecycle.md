@@ -308,7 +308,8 @@ config backup engine's files. [ADR-0007](../adr/0007-managed-engines.md)
 (proposed) sets that boundary:
 
 - **Engines that the stack runs for patchbay:** patchbay may create, change,
-  and remove devices, credentials, and settings there.
+  and remove any device, credential, and setting there, including devices
+  added by hand.
 - **Engines that you run yourself:** read-only, apart from the existing pin
   of LibreNMS devices to their DNS addresses and the rediscovery request.
 - **Network devices:** never. A native collector runs only the read commands

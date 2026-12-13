@@ -31,7 +31,8 @@ patchbay writes its own database, key file, backups, and snapshots freely.
   as its own and keeps no per-device marker, which is simpler and matches
   the managed engine's purpose.
 - **The config backup engine, through the shared volume:** the device list
-  and the engine's config. patchbay never overwrites a hand-written config,
+  and the engine's config. patchbay never overwrites a hand-written config file (the device list is
+  patchbay's to write),
   and it never writes to the engine's git repository, which it only reads.
 - **A request volume:** rotation requests and token acknowledgments, so no
   container needs the engine's database password.
@@ -105,5 +106,6 @@ existing cross-origin check.
 
 A stolen `patchbay backup` file alone reveals no credential. A stolen data
 directory does, scheduled backups included, as ADR-0005 says. The engine copies widen the places that
-hold credentials, and the docs say so. Phase 5 replaces the config backup
+hold credentials, and the docs say so. A device added by hand in a managed
+  engine can be changed or removed. Phase 5 replaces the config backup
 copy with patchbay's own collector.
