@@ -143,8 +143,9 @@ install_bundle() {
 
 # until patchbay answers, signed out: the unit start waits for the image's
 # own waits, not for health
+healthz_ok() { [ "$(code "$base/healthz")" = 200 ]; }
 wait_for_patchbay() {
-    until_ok 600 "patchbay to answer /healthz" test "$(code "$base/healthz")" = 200
+    until_ok 600 "patchbay to answer /healthz" healthz_ok
     until_ok 60 "patchbay's container" running patchbay
 }
 
