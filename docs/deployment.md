@@ -1027,7 +1027,12 @@ patchbay doesn't put the backup back, and logs why, in two cases:
 - The database records the new release: the migration finished and only the
   removal of the file was cut off. patchbay removes it.
 - A release from before 0.35.0, which doesn't know the file, polled with the
-  database after the migration started. patchbay logs `[fail]`, exits with
+  database after the migration started, or wrote to it in any way, such as
+  settings saved in its web service. While it migrates, patchbay touches the
+  file every two seconds, so the file's modification time is when the
+  migration last ran, and a database modified ten seconds or more after that
+  was written by someone else. (A file from 0.35.0 has no such time, and only
+  the poll counts.) patchbay logs `[fail]`, exits with
   status 1, and changes nothing: restore the named backup to go back to the
   database as it was before the upgrade, or remove the `.migrating` file to
   keep the database as it is. To go back to such a release after a cut-off
@@ -1039,9 +1044,14 @@ and leaves the database alone, for you to restore a backup of your own or to
 remove the `.migrating` file and start on the database as it is.
 
 The web service and the poller share a lock (`data/.migrate.lock`): when they
-start together, one takes the backup and migrates, and the other waits up to
-two minutes, then sees nothing to migrate and goes on. If the wait runs out,
-it exits with status 1 and changes nothing; Compose restarts it. The lock
+start together, one takes the backup and migrates, and the other waits, then
+sees nothing to migrate and goes on. A large database on slow storage can take
+longer than any fixed time, so the one that holds the lock touches it every two
+seconds, and the one that waits logs `[wait]` every 30 seconds and keeps
+waiting while it sees that. It exits with status 1 and changes nothing, and
+Compose restarts it, if the lock goes two minutes without a touch (the holder
+is hung or stopped; a holder that dies drops the lock, so that wait ends at
+once) or stays held for an hour. The lock
 needs a file system that supports `flock`, as a local disk does; on one that
 doesn't, a start that needs the lock (an upgrade, a new database, or a
 cut-off migration) logs `[fail]` and exits with status 1.
