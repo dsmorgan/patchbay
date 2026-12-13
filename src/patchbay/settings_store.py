@@ -1487,14 +1487,17 @@ def change_logins(conn: sqlite3.Connection, env: Mapping[str, str], who: str,
 
 def change_devices(conn: sqlite3.Connection, env: Mapping[str, str], who: str,
                    edit: Callable[[dict[str, Any]], Mapping[str, Any]],
-                   entered: Mapping[str, Mapping[str, str]] | None = None) -> list[Change]:
+                   entered: Mapping[str, Mapping[str, str]] | None = None,
+                   logins: Mapping[str, str] | None = None) -> list[Change]:
     """`change` for a caller that may change the devices and their SNMP
     credentials (#354): a signed-in session on Settings, after it checked that
-    the stack runs the monitoring engine. `entered` has the secrets typed for
-    SNMP credentials, by name. Raises DevicesRefused, and SourcesLocked for an
-    edit of a data source."""
+    the stack runs the monitoring engine, or adoption (#359), which only adds
+    to patchbay's list. `entered` has the secrets typed for SNMP credentials,
+    by name, and `logins` the passwords of config backup logins, by login
+    (`apply_logins`). Raises DevicesRefused, and SourcesLocked for an edit of
+    a data source."""
     return _change(conn, env, who, lambda doc, saved: (edit(doc), {}), (), False,
-                   devices=True, snmp=lambda old, new, stored: entered or {})
+                   logins=logins, devices=True, snmp=lambda old, new, stored: entered or {})
 
 
 def start_without(conn: sqlite3.Connection, env: Mapping[str, str], who: str,

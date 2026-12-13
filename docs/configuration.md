@@ -859,7 +859,8 @@ remove it and add it again. A credential is added and removed, never changed, an
 one that devices use can't be removed. To change the credential of devices, add a
 new one. patchbay doesn't yet change a credential that devices use, because the
 engine's API can't change the SNMP credential of a device that exists. Devices that
-you added in the engine yourself stay there, and patchbay doesn't list them.
+you added in the engine yourself stay there, and **Settings** offers to
+[adopt them](#adopt-devices).
 
 Changes need a signed-in session. `PATCHBAY_OPEN_SOURCE_EDITING` doesn't open them.
 With a LibreNMS that you run yourself, the section is read-only, and patchbay writes
@@ -1006,6 +1007,44 @@ an Oxidized that you run yourself. A saved Oxidized source that points at
 the stack's engine by one of its names, such as `http://oxidized:8888`,
 doesn't take the managed engine's place: patchbay reads the managed engine,
 the source stays unused on **Settings**, and **Ops** says so once.
+
+### Adopt devices
+
+An install from before 0.38.0 has its devices in the engines. Under **Devices**,
+**Settings** lists the devices that an engine has and patchbay's list doesn't,
+and offers to adopt them, so that the list outlives the engines and a restore
+adds them again. Adoption is an offer: if you decline, the install keeps working
+as it does. **Ops** offers it once after the upgrade; dismissing that is final.
+
+Each adoption has a review, which changes nothing. Its form, once you confirm,
+saves. A device that patchbay has already, by name (case ignored, with or
+without the domain) or by address, is never added again. Adoption takes a
+signed-in session, like every change to devices.
+
+- **From the monitoring engine**, the one that the stack runs or a LibreNMS that
+  you run yourself, the list comes from the last poll. The review reads the
+  engine's device list again, with one read through its API, for the SNMP
+  credentials. Devices that share a credential share one named credential, which
+  you can name, or give the name of a credential that patchbay has. Where the
+  engine doesn't return a secret (it returns them only to an admin token), the
+  review asks for it, once for each credential. Adoption writes nothing to the
+  engine: the devices are there already. Toward a LibreNMS that you run yourself,
+  patchbay only reads, now and later; if you move to the stack's engine, patchbay
+  adds the adopted devices to it. A device that the engine checks by ping only,
+  or over SNMP v1, can't be adopted.
+- **From a hand-written `router.db`** in the config backup engine that the stack
+  runs, the list shows each device's name, address, model, and user name.
+  patchbay reads the list's format and the user names from the `config` beside
+  it, and never a password: the review asks for each login's password, once for
+  each user name. A device needs an address in `router.db`, or must be on
+  patchbay's list. Once you confirm, patchbay adds the devices to its list, saves
+  the logins, and writes the engine's `router.db` and `config`. Your files stay
+  beside them, renamed to `router.db.hand-written-<time>` and
+  `config.hand-written-<time>`, readable by nobody outside the engine's group.
+  patchbay never deletes them: remove them yourself when you no longer need
+  them, since they can hold passwords. patchbay's config replaces yours, so
+  settings in yours beyond the device list don't carry over, and the review says
+  so when your config keeps the config history in another folder.
 
 ### Limits for a slow or very large answer
 

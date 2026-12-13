@@ -16,8 +16,11 @@ only then, patchbay writes two files there:
   its name, address, model, user, and password.
 
 Each file starts with MARK. patchbay never writes over a file without it, so
-a hand-written config or device list stays as it is (adoption is #359), and
-it claims none until it has a device to write. A file is written whole: to a
+a hand-written config or device list stays as it is, and it claims none until
+it has a device to write. The one exception is adoption (#359): once someone
+confirmed it on Settings, `write` moves the hand-written files aside, to
+`<name>.hand-written-<time>` beside them, never deleting them, and writes
+patchbay's in their place. `hand_written` reads them for adoption. A file is written whole: to a
 temporary file of mode 0440 in the engine's group, then renamed, so the
 engine's user and patchbay can read it and nobody else. The engine's image
 picks up each change (images/config-backup/watch.sh): it has Oxidized reload
@@ -39,6 +42,7 @@ import os
 import secrets
 import sqlite3
 import stat
+import time
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
@@ -125,6 +129,7 @@ class Status:
     devices: int = 0
     left_out: dict[str, str] = field(default_factory=dict)
     quiet: bool = False
+    kept: tuple[str, ...] = ()      # adoption: the hand-written files moved aside, by new name
 
 
 def nodes(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
@@ -278,8 +283,56 @@ NOT_WRITABLE = ("patchbay can't write in the config backup engine's folder at {p
                 "each time it starts: pull its image again, and restart it.")
 
 
+KEPT = ".hand-written-"                  # what a kept hand-written file's name has after its own
+
+
+def hand_written(settings: Any, configs_dir: str | None = None) -> dict[str, bytes | None] | None:
+    """The engine's `config` and `router.db` (None for one that isn't there),
+    when the engine is managed and either file isn't patchbay's: what
+    adoption reads (#359). None otherwise, and when the folder or a file
+    can't be read. Writes nothing."""
+    if not engine_managed(settings):
+        return None
+    try:
+        folder = _open_folder(configs_dir or CONFIGS_DIR)
+    except OSError:
+        return None
+    try:
+        have = {n: _read(folder, n) for n in (CONFIG, LIST)}
+    except OSError:
+        return None
+    finally:
+        os.close(folder)
+    return have if not all(_ours(v) for v in have.values()) else None
+
+
+def _keep(folder: int, name: str) -> str:
+    """Move a hand-written file aside, beside it, under a name that no file
+    has, and take away what others may do with it: it can hold passwords
+    (ADR-0007). Returns the new name. Never deletes it."""
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    for n in range(1, 100):
+        kept = f"{name}{KEPT}{stamp}" + (f"-{n}" if n > 1 else "")
+        try:
+            os.stat(kept, dir_fd=folder, follow_symlinks=False)
+        except FileNotFoundError:
+            break
+    else:
+        raise FileExistsError(name)
+    os.rename(name, kept, src_dir_fd=folder, dst_dir_fd=folder)
+    with contextlib.suppress(OSError):
+        fd = os.open(kept, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+        try:
+            mode = stat.S_IMODE(os.fstat(fd).st_mode)
+            if mode & 0o007:
+                os.fchmod(fd, mode & 0o770)
+        finally:
+            os.close(fd)
+    return kept
+
+
 def _sync(conn: sqlite3.Connection, env: Mapping[str, str], settings: Any,
-          configs_dir: str, apply: bool) -> Status:
+          configs_dir: str, apply: bool, keep: bool = False) -> Status:
     if not engine_managed(settings):
         return Status("off")
     try:
@@ -307,12 +360,17 @@ def _sync(conn: sqlite3.Connection, env: Mapping[str, str], settings: Any,
                                        f"({e.strerror or type(e).__name__})"),
                 len(found), left)
         foreign = [n for n in (CONFIG, LIST) if not _ours(have[n])]
-        if foreign:
+        # adoption, once confirmed: patchbay's files take the place of the
+        # hand-written ones, which stay beside them. Only with a device to
+        # write, or the engine would be left with no list at all
+        keep = keep and apply and bool(foreign) and bool(found)
+        if foreign and not keep:
             return Status("hand-written", (
                 f"The config backup engine's {' and '.join(foreign)} "
                 f"{'are' if len(foreign) > 1 else 'is'} not patchbay's, so patchbay leaves "
-                "both files as they are. To have patchbay write them, move them out of the "
-                "engine's folder."), len(found), left,
+                "both files as they are. To have patchbay write them, adopt the devices of "
+                "router.db under Devices, or move both files out of the engine's folder."),
+                len(found), left,
                 quiet=not stored.doc.get("logins"))
         if have[LIST] is None and not found:
             return Status("idle", None, 0, left)
@@ -323,8 +381,13 @@ def _sync(conn: sqlite3.Connection, env: Mapping[str, str], settings: Any,
             return Status("pending", None, len(found), left)
         st = os.fstat(folder)
         group = st.st_gid
+        kept: list[str] = []
         try:
             _sweep(folder)
+            if keep:
+                for n in foreign:
+                    kept.append(_keep(folder, n))
+                    have[n] = None
             # the config first: the engine starts once the list has a device,
             # and without its config it would write a default one and exit
             for n in (CONFIG, LIST):
@@ -334,14 +397,16 @@ def _sync(conn: sqlite3.Connection, env: Mapping[str, str], settings: Any,
             if group not in (os.getegid(), *os.getgroups()):
                 return Status("unreachable", UNREACHABLE.format(
                     path=configs_dir, what="patchbay isn't in the group that owns it"),
-                    len(found), left)
+                    len(found), left, kept=tuple(kept))
             return Status("unreachable", NOT_WRITABLE.format(
-                path=configs_dir, mode=f"{stat.S_IMODE(st.st_mode):o}"), len(found), left)
+                path=configs_dir, mode=f"{stat.S_IMODE(st.st_mode):o}"), len(found), left,
+                kept=tuple(kept))
         except OSError as e:
             what = e.strerror or type(e).__name__
             return Status("unreachable", UNREACHABLE.format(
-                path=configs_dir, what=f"it can't write there ({what})"), len(found), left)
-        return Status("written", None, len(found), left)
+                path=configs_dir, what=f"it can't write there ({what})"), len(found), left,
+                kept=tuple(kept))
+        return Status("written", None, len(found), left, kept=tuple(kept))
     finally:
         os.close(folder)
 
@@ -353,9 +418,11 @@ def status(conn: sqlite3.Connection, env: Mapping[str, str], settings: Any,
 
 
 def write(conn: sqlite3.Connection, env: Mapping[str, str], settings: Any,
-          configs_dir: str | None = None) -> Status:
+          configs_dir: str | None = None, *, keep_hand_written: bool = False) -> Status:
     """Write the engine's config and device list from the settings, when the
     engine is managed and the files are patchbay's. Writes only what changed.
-    Raises sqlite3.Error and DeclarationReadError; any trouble with the folder
-    is in the Status."""
-    return _sync(conn, env, settings, configs_dir or CONFIGS_DIR, True)
+    With `keep_hand_written` (adoption, after the confirmation on Settings),
+    hand-written files move aside first, when there is a device to write:
+    `Status.kept` names them. Raises sqlite3.Error and DeclarationReadError;
+    any trouble with the folder is in the Status."""
+    return _sync(conn, env, settings, configs_dir or CONFIGS_DIR, True, keep_hand_written)

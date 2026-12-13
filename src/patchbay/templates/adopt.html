@@ -1,0 +1,145 @@
+{% extends "base.html" %}
+{% block title %}{{ heading }} — patchbay{% endblock %}
+{# Adoption's review and its answer (#359). The review changes nothing: its
+   form, posted with `confirmed`, saves. No secret is ever on this page: a
+   secret input starts empty, and the plan's id names none. #}
+{% block main %}
+<h1>{{ heading }}</h1>
+{% if error %}<p role="alert" class="warn">{{ error }}</p>{% endif %}
+{% if said %}<p role="status">{{ said }}</p>{% endif %}
+{% set errs = errors or {} %}
+{% set typed = typed or {} %}
+
+{% if done %}
+{% set status = written %}
+{% if status %}
+{% if status.kept %}
+<p>Your hand-written files are beside the engine's, renamed: {% for n in status.kept %}<span class="mono">{{ n }}</span>{{ ", " if not loop.last }}{% endfor %}.
+  patchbay never deletes them. Remove them yourself once you no longer need them: they can hold passwords.</p>
+{% endif %}
+{% if status.state in ("written", "current") %}
+<p>The engine's device list has {{ status.devices }} device{{ "" if status.devices == 1 else "s" }}. The engine picks it up by itself.</p>
+{% else %}
+<p role="alert" class="warn">{{ status.why or "patchbay didn't write the engine's files." }}</p>
+{% endif %}
+{% if status.left_out %}
+<ul>{% for device, why in status.left_out.items() %}<li><b>{{ device }}</b> is left out of the engine's list: {{ why }}.</li>{% endfor %}</ul>
+{% endif %}
+{% endif %}
+<p><a href="/settings#devices">Back to Settings</a></p>
+
+{% elif plan and kind == "engine" %}
+{% if plan.devices %}
+<p>patchbay adds these devices to its list. Nothing changes until you select <b>Adopt</b>.
+{% if managed %}The monitoring engine has them already, so patchbay writes nothing there now. From then
+on, patchbay adds each one again where the engine lacks it, as after a restore.
+{% else %}patchbay only reads your LibreNMS: nothing changes there, now or later. If you later move to the
+monitoring engine that the stack runs, patchbay adds these devices to it.{% endif %}</p>
+<table class="rows" aria-label="Devices to adopt">
+  <thead><tr><th scope="col">Name</th><th scope="col">Address</th><th scope="col">Operating system</th><th scope="col">SNMP credential</th></tr></thead>
+  <tbody>{% for d in plan.devices %}
+  <tr><td class="mono">{{ d.name }}</td><td class="mono">{{ d.address }}</td><td>{{ d.os }}</td><td>{{ d.group + 1 }}</td></tr>
+  {% endfor %}</tbody>
+</table>
+<form method="post" action="/settings/devices/adopt/engine" autocomplete="off" class="adoptform">
+  {% for n in picked %}<input type="hidden" name="pick" value="{{ n }}">{% endfor %}
+  <input type="hidden" name="plan" value="{{ plan.id() }}">
+  <input type="hidden" name="confirmed" value="yes">
+  <p class="hint">Devices that share a credential in the engine share one named credential here. To use a
+    credential that patchbay has, type its name. patchbay encrypts a new credential's secret with the key
+    file, never shows it again, and leaves it out of exports.</p>
+  {% for g in plan.groups %}
+  {% set i = loop.index0 %}
+  <fieldset><legend>Credential {{ loop.index }}: {{ texts[i] }}, for {{ g.devices | join(", ") }}</legend>
+    {% if errs["Credential " ~ loop.index] %}<p role="alert" class="warn">{{ errs["Credential " ~ loop.index] }}</p>{% endif %}
+    <p><label>Name<br><input name="name.{{ i }}" required maxlength="64" spellcheck="false" value="{{ typed.get('name.' ~ i, g.name) }}"></label></p>
+    {% if not g.needs() %}
+    <p class="hint">{% if g.shape.version == "v2c" or g.shape.level != "noAuthNoPriv" %}The engine gave patchbay this credential's secret, so you needn't enter it.{% else %}This credential has no secret.{% endif %}</p>
+    {% else %}
+    <p class="hint">The engine didn't give patchbay {{ "all of " if g.shape.version == "v3" else "" }}this credential, so enter it once for these devices.</p>
+    {% for part in g.needs() %}
+    {% if part == "auth_protocol" %}
+    <p><label>Authentication<br><select name="auth_protocol.{{ i }}">{% for v in auth %}<option{{ " selected" if v == typed.get('auth_protocol.' ~ i, 'SHA') }}>{{ v }}</option>{% endfor %}</select></label></p>
+    {% elif part == "privacy_protocol" %}
+    <p><label>Privacy<br><select name="privacy_protocol.{{ i }}">{% for v in privacy %}<option{{ " selected" if v == typed.get('privacy_protocol.' ~ i, 'AES') }}>{{ v }}</option>{% endfor %}</select></label></p>
+    {% else %}
+    <p><label>{{ {"community": "Community", "auth_password": "Authentication password", "privacy_password": "Privacy password"}[part] }}<br>
+      <input type="password" name="{{ part }}.{{ i }}" autocomplete="new-password" spellcheck="false"></label></p>
+    {% endif %}
+    {% endfor %}
+    {% endif %}
+  </fieldset>
+  {% endfor %}
+  <p><button type="submit">Adopt {{ plan.devices | length }} device{{ "" if plan.devices | length == 1 else "s" }}</button>
+    <a href="/settings#devices">Cancel</a></p>
+</form>
+{% else %}
+<p>None of the devices you selected can be adopted now.</p>
+{% endif %}
+{% if plan.matched %}<p class="muted">On patchbay's list already, so left as they are: {{ plan.matched | join(", ") }}.</p>{% endif %}
+{% if plan.skipped %}<p>Left out:</p>
+<ul>{% for name, why in plan.skipped.items() %}<li><b>{{ name }}</b>: {{ why }}.</li>{% endfor %}</ul>{% endif %}
+{% if not plan.devices %}<p><a href="/settings#devices">Back to Settings</a></p>{% endif %}
+
+{% elif plan and kind == "backup" %}
+{% if plan.rows and not plan.problem %}
+<p>patchbay adds these devices to its list, gives them the logins below, and then writes the config backup
+engine's <span class="mono">router.db</span> and <span class="mono">config</span>. Nothing changes until you
+select <b>Adopt</b>.</p>
+<p>Your hand-written {% for n in plan.files %}<span class="mono">{{ n }}</span>{{ " and " if not loop.last }}{% endfor %}
+{{ "stay" if plan.files | length > 1 else "stays" }} beside the engine's, renamed to
+<span class="mono">&lt;name&gt;.hand-written-&lt;time&gt;</span>. patchbay never deletes {{ "them" if plan.files | length > 1 else "it" }}.
+patchbay's config replaces yours: anything in yours beyond the device list, such as an enable password,
+per-model settings, or another interval, doesn't carry over.</p>
+{% if plan.repo and plan.repo != engine_repo %}
+<p role="alert" class="warn">Your config keeps the config history in <span class="mono">{{ plan.repo }}</span>, and
+patchbay's keeps it in <span class="mono">{{ engine_repo }}</span>. After the adoption, <b>Configs</b> starts a new
+history there. The old one stays where it is.</p>
+{% endif %}
+<form method="post" action="/settings/devices/adopt/backup" autocomplete="off" class="adoptform">
+  {% for n in picked %}<input type="hidden" name="pick" value="{{ n }}">{% endfor %}
+  <input type="hidden" name="plan" value="{{ plan.id() }}">
+  <input type="hidden" name="confirmed" value="yes">
+  <table class="rows" aria-label="Devices to adopt">
+    <thead><tr><th scope="col">Name in router.db</th><th scope="col">On patchbay's list</th><th scope="col">Address</th>
+      <th scope="col">Oxidized model</th><th scope="col">Login</th></tr></thead>
+    <tbody>{% for r in plan.rows %}
+    <tr><td class="mono">{{ r.file }}</td>
+      <td>{% if r.new %}<span class="muted">added as {{ r.device }}</span>{% else %}{{ r.device }}{% endif %}</td>
+      <td class="mono">{{ r.address }}</td>
+      <td><input name="model.{{ r.file }}" value="{{ typed.get('model.' ~ r.file, r.model) }}" required spellcheck="false" aria-label="Model of {{ r.file }}">
+        {% if errs[r.file] %}<br><span class="warn">{{ errs[r.file] }}</span>{% endif %}</td>
+      <td>{{ r.login + 1 }}</td></tr>
+    {% endfor %}</tbody>
+  </table>
+  <p class="hint">patchbay doesn't read passwords from your files: enter each login's password once, for all of
+    its devices. patchbay encrypts it with the key file, never shows it again, and leaves it out of exports.
+    Use a read-only account.</p>
+  {% for g in plan.logins %}
+  {% set i = loop.index0 %}
+  <fieldset><legend>Login {{ loop.index }}, for {{ g.devices | join(", ") }}</legend>
+    {% if errs["Login " ~ loop.index] %}<p role="alert" class="warn">{{ errs["Login " ~ loop.index] }}</p>{% endif %}
+    <p><label>Name<br><input name="login.{{ i }}" required maxlength="64" spellcheck="false" value="{{ typed.get('login.' ~ i, g.name) }}"></label></p>
+    <p><label>User name<br><input name="user.{{ i }}" required autocomplete="off" spellcheck="false" value="{{ typed.get('user.' ~ i, g.user) }}"></label>
+      {% if g.user %}<br><span class="hint">From your files.</span>{% endif %}</p>
+    <p><label>Password<br><input type="password" name="password.{{ i }}" required autocomplete="new-password" spellcheck="false"></label></p>
+  </fieldset>
+  {% endfor %}
+  <p><button type="submit">Adopt {{ plan.rows | length }} device{{ "" if plan.rows | length == 1 else "s" }}</button>
+    <a href="/settings#devices">Cancel</a></p>
+</form>
+{% elif not plan.problem %}
+<p>None of the devices you selected can be adopted now.</p>
+{% endif %}
+{% if plan.skipped %}<p>Left out:</p>
+<ul>{% for name, why in plan.skipped.items() %}<li><b>{{ name }}</b>: {{ why }}.</li>{% endfor %}</ul>{% endif %}
+{% if not plan.rows or plan.problem %}<p><a href="/settings#devices">Back to Settings</a></p>{% endif %}
+
+{% else %}
+<p><a href="/settings#devices">Back to Settings</a></p>
+{% endif %}
+<style>
+  .adoptform fieldset { margin: 0.8rem 0; max-width: 60ch; }
+  .adoptform input:not([type=hidden]), .adoptform select { max-width: 100%; }
+</style>
+{% endblock %}
