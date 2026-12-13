@@ -436,7 +436,12 @@ The env file wins. While the environment or the env file sets
 database's password is unused, **Settings** says that the env file owns sign-in
 and has no controls, `patchbay access set-password` refuses, and
 `patchbay hash-password` and the variables work as before. OIDC stays in the
-env file. A new install needs no env file and no `PATCHBAY_ALLOWED_HOSTS`:
+env file.
+
+Whether the database holds a password decides whether sign-in is on, so
+patchbay never guesses it. The web service reads it at the start, waiting up
+to 30 seconds for a busy database, and doesn't start without it. After that, a
+busy database answers with what patchbay last read. A new install needs no env file and no `PATCHBAY_ALLOWED_HOSTS`:
 sign-in is on from setup.
 
 | Variable | Default | Meaning |

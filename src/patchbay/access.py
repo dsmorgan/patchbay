@@ -36,6 +36,7 @@ import secrets
 import sqlite3
 import time
 from dataclasses import dataclass
+from collections import ChainMap
 from typing import Mapping
 from urllib.parse import quote
 
@@ -46,6 +47,7 @@ SET_KEY = "password_set"
 CODE_KEY = "setup_code_hash"
 HISTORY_NAME = "password"       # history's name for a set or a change
 SETUP_FLAG = "PATCHBAY_SETUP"   # in the derived map only, never read from the environment
+UNREADABLE_FLAG = "PATCHBAY_SIGNIN_UNREADABLE"  # likewise
 LOCKING = ("PATCHBAY_AUTH", "PATCHBAY_PASSWORD_HASH", "PATCHBAY_PASSWORD")
 MIN_LENGTH = 8
 MAX_LENGTH = 256
@@ -108,32 +110,65 @@ def read(conn: sqlite3.Connection) -> State:
                  setup=CODE_KEY in rows and not have)
 
 
-# What the last good read said, per database: a lock that outlasts the wait
-# must not open the gate or close it on a guess.
-_last: dict[str, State] = {}
+# What the last good read said, per database, and when (time.monotonic()).
+_last: dict[str, tuple[State, float]] = {}
 # Until when a database that was busy isn't asked again, per database.
 _quiet: dict[str, float] = {}
 
-# The gate runs for every request and must not wait on SQLite (#109): a read
-# gives up after this long, and a busy database isn't asked again for a second.
+# The gate runs for every request and must not wait on SQLite (#109), and
+# config.environment() runs several times per request and in every poll: a
+# read is good for FRESH seconds (this process's own writes forget it at
+# once), a read gives up after PEEK_TIMEOUT, and a busy database isn't asked
+# again for PEEK_BACKOFF. A process's first read, with nothing to fall back
+# on, waits FIRST_TIMEOUT; `patchbay web` makes that read itself at the start,
+# with a longer wait, so its gate always has a read to fall back on.
+FRESH = 1.0
 PEEK_TIMEOUT = 0.25
 PEEK_BACKOFF = 1.0
-UNREADABLE = State(password_hash="locked$unreadable")
+FIRST_TIMEOUT = 1.0
 
 
-def stored(db_path: str) -> State | None:
+class _Unknown:
+    """A database that this process has never read, and can't read now."""
+
+    def __repr__(self) -> str:
+        return "UNKNOWN"
+
+
+UNKNOWN = _Unknown()
+
+
+def forget() -> None:
+    """Drop what this process remembers, so the next read asks the database."""
+    _last.clear()
+    _quiet.clear()
+
+
+def stored(db_path: str, *, timeout: float | None = None) -> State | _Unknown | None:
     """`read` for a request, on its own short, read-only connection. None
-    when there is no database (or no table: not a patchbay database). A
-    database that can't be read in time answers with the last state read, and
-    when there is none, with a password that nothing matches: closed, never
-    open."""
+    when there is no database (or no table: not a patchbay database).
+
+    A database that can't be read in time answers with the last state this
+    process read from it. One that this process has never read answers
+    UNKNOWN: patchbay can't tell an install that has a password from one that
+    has sign-in off, and guessing either way is wrong. Guessing "off" would
+    open an install that has a password, and guessing "on" would lock out an
+    install that runs with sign-in off, and make the poller act as if sign-in
+    were on (rule 4)."""
     if not db_path or not os.path.exists(db_path):
         return None
-    if time.monotonic() < _quiet.get(db_path, 0.0):
-        return _last.get(db_path, UNREADABLE)
+    now = time.monotonic()
+    held = _last.get(db_path)
+    if held and now - held[1] < FRESH:
+        return held[0]
+    fallback = held[0] if held else UNKNOWN
+    if timeout is None:     # a caller that names its wait asks even a busy database
+        if now < _quiet.get(db_path, 0.0):
+            return fallback
+        timeout = PEEK_TIMEOUT if held else FIRST_TIMEOUT
     try:
         conn = sqlite3.connect(f"file:{quote(os.path.abspath(db_path))}?mode=ro", uri=True,
-                               timeout=PEEK_TIMEOUT)
+                               timeout=timeout)
         try:
             state = read(conn)
         finally:
@@ -142,8 +177,8 @@ def stored(db_path: str) -> State | None:
         if "no such table" in str(e):
             return None
         _quiet[db_path] = time.monotonic() + PEEK_BACKOFF
-        return _last.get(db_path, UNREADABLE)
-    _last[db_path] = state
+        return fallback
+    _last[db_path] = (state, time.monotonic())
     return state
 
 
@@ -159,13 +194,17 @@ def env_lock(env) -> str | None:
 
 def derive(process: Mapping[str, str], file: Mapping[str, str]) -> dict[str, str]:
     """The variables the stored password stands in for. Nothing when the env
-    file or the environment sets the sign-in mode or a password."""
-    if any((m.get(name) or "").strip() for m in (process, file) for name in LOCKING):
+    file or the environment sets the sign-in mode or a password.
+    UNREADABLE_FLAG says that the database couldn't be read: the web service
+    answers 503 until it can."""
+    real = ChainMap(process, file)
+    if any((real.get(name) or "").strip() for name in LOCKING):
         return {}
-    path = process["PATCHBAY_DB"] if "PATCHBAY_DB" in process else file.get("PATCHBAY_DB")
-    state = stored(path or "patchbay.db")
+    state = stored(real.get("PATCHBAY_DB", "patchbay.db"))     # as load_settings finds it
     if state is None:
         return {}
+    if state is UNKNOWN:
+        return {UNREADABLE_FLAG: "1"}
     if state.has_password:
         return {"PATCHBAY_AUTH": "password", "PATCHBAY_PASSWORD_HASH": state.password_hash}
     if state.setup:
@@ -184,6 +223,7 @@ def mark_setup(conn: sqlite3.Connection) -> None:
     conn.execute("INSERT INTO app_state (key, value) VALUES (?, '') "
                  "ON CONFLICT(key) DO NOTHING", (CODE_KEY,))
     conn.commit()
+    forget()
 
 
 def issue_code(conn: sqlite3.Connection) -> str | None:
@@ -198,6 +238,7 @@ def issue_code(conn: sqlite3.Connection) -> str | None:
             conn.execute("UPDATE app_state SET value = ? WHERE key = ?",
                          (code_digest(code), CODE_KEY))
             conn.commit()
+            forget()
             return code
         conn.rollback()
         return None
@@ -232,6 +273,5 @@ def set_password(conn: sqlite3.Connection, who: str, hashed: str, *,
     except BaseException:
         conn.rollback()
         raise
-    _last.clear()       # the next read in this process sees what was just written
-    _quiet.clear()
+    forget()        # the next read in this process sees what was just written
     return True

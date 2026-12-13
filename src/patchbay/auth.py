@@ -396,6 +396,10 @@ def gate(request: Request, settings: Settings) -> Response | None:
         if origin and host and urlsplit(origin).netloc != host:
             return Response("cross-origin request rejected", status_code=403)
     path = route_path(request)
+    if settings.signin_unreadable and path != "/healthz" and not path.startswith("/static/"):
+        # the database holds the answer to "is sign-in on?", and this
+        # process has never read it: neither open nor a sign-in page
+        return Response(db.BUSY_TEXT, status_code=503, headers={"Retry-After": "5"})
     if settings.setup:
         return setup_gate(request, path)
     # /mcp answers to its token in every auth mode, never to the cookie

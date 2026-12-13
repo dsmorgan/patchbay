@@ -46,9 +46,9 @@ def environment() -> ChainMap:
             process.pop(name, None)
         if not (file.get(name) or "").strip():
             file.pop(name, None)
-    # The stored password stands in for PATCHBAY_AUTH and the hash when the
-    # env file sets neither (#335). Lowest, so the env file wins, and a map of
-    # its own, so nothing can set the setup flag from outside.
+    # The stored password stands in for PATCHBAY_AUTH and the hash where the
+    # env file leaves them unset (#335). Lowest, so the env file wins, and a
+    # map of its own, so nothing can set its flags from outside.
     return ChainMap(process, file, access.derive(process, file))
 
 
@@ -270,6 +270,10 @@ class Settings:
     # Setup mode (#335): a new install from the stack file with no password
     # yet. The web service serves only the setup page and /healthz.
     setup: bool = False
+    # The database couldn't be read to learn whether it holds a password, and
+    # this process has never read it (#335): the web service answers 503
+    # until it can, rather than guess the sign-in mode either way.
+    signin_unreadable: bool = False
     # Each source's own certificate check, where it has one: vCenter often
     # serves a self-signed cert, so it can relax alone without weakening the
     # rest.
@@ -504,5 +508,6 @@ def load_settings(*, read_db: bool = True) -> Settings:
         mcp_token=(env("PATCHBAY_MCP_TOKEN") or "").strip() or None,
         mcp_config_diffs=mcp_config_diffs,
         setup=environ.maps[2].get(access.SETUP_FLAG) == "1",
+        signin_unreadable=environ.maps[2].get(access.UNREADABLE_FLAG) == "1",
     )
     return settings
