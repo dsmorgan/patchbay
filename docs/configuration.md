@@ -207,7 +207,9 @@ docker compose exec -T -e LIBRENMS_TOKEN patchbay patchbay settings import
 A config backup login's password comes from the variable that its entry names
 in `password_env`, in the same way. If that variable isn't set, the saved
 password stays. A file that doesn't list `logins` leaves the logins and their
-passwords as they are. The **Import** on **Settings** never reads a password,
+passwords as they are, and the same goes for `devices` and `device_logins`:
+removing a device, or its login, means that you enter the password again to
+give it back. To remove them all, write `device_logins = []`. The **Import** on **Settings** never reads a password,
 and it imports changes to the logins only for a signed-in session.
 
 The command works while sign-in is off too, after the database has taken over the

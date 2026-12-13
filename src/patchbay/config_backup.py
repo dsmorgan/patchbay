@@ -111,11 +111,13 @@ class Status:
     write, and nothing written yet), current, pending (`status` only: the
     next write changes the files), or written. `why` says what to
     do, in words that name no secret. `left_out` maps a device to why it isn't
-    in the list."""
+    in the list. `quiet`: nothing is lost, because no login exists yet, so
+    the poll doesn't warn and the page says it in passing."""
     state: str
     why: str | None = None
     devices: int = 0
     left_out: dict[str, str] = field(default_factory=dict)
+    quiet: bool = False
 
 
 def nodes(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
@@ -246,11 +248,11 @@ def _sync(conn: sqlite3.Connection, env: Mapping[str, str], settings: Any,
         return Status("off")
     try:
         folder = _open_folder(configs_dir)
-    except FileNotFoundError:
-        return Status("unreachable", UNREACHABLE.format(path=configs_dir, what="it isn't there"))
     except OSError as e:
-        return Status("unreachable", UNREACHABLE.format(
-            path=configs_dir, what=e.strerror or type(e).__name__))
+        what = "it isn't there" if isinstance(e, FileNotFoundError) else (
+            e.strerror or type(e).__name__)
+        return Status("unreachable", UNREACHABLE.format(path=configs_dir, what=what),
+                      quiet=not store.read(conn).doc.get("logins"))
     try:
         if apply:
             # a filesystem without locks (some network shares) still gets the
@@ -274,7 +276,8 @@ def _sync(conn: sqlite3.Connection, env: Mapping[str, str], settings: Any,
                 f"The config backup engine's {' and '.join(foreign)} "
                 f"{'are' if len(foreign) > 1 else 'is'} not patchbay's, so patchbay leaves "
                 "both files as they are. To have patchbay write them, move them out of the "
-                "engine's folder."), len(found), left)
+                "engine's folder."), len(found), left,
+                quiet=not stored.doc.get("logins"))
         if have[LIST] is None and not found:
             return Status("idle", None, 0, left)
         want = {CONFIG: CONFIG_TEXT.encode(), LIST: text.encode()}

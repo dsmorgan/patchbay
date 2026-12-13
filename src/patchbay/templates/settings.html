@@ -324,6 +324,8 @@ and HTTPS stay in your env file.</p>
   {% if E.state == "off" %}
   <p class="help">This install has no config backup engine that the stack file runs, so patchbay writes no
     device list. A login saved here waits for one.</p>
+  {% elif E.state in ("unreachable", "hand-written") and E.quiet %}
+  <p class="help">{{ E.why }}</p>
   {% elif E.state in ("unreachable", "hand-written") %}
   {% call box("⚠ patchbay doesn't write the config backup engine's files", "loginsengine") %}<p>{{ E.why }}</p>{% endcall %}
   {% elif E.state == "idle" %}
