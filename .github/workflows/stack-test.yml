@@ -6,11 +6,17 @@ name: Stack test
 # pinned engine is only safer than `latest` if something runs each new engine
 # against patchbay before a release carries it.
 #
-# It runs for:
-#   - a pull request that changes an engine image (so Dependabot's engine
-#     updates run it), the stack file or its template, the patchbay image, or
-#     this job. A release commit changes the version in src, so a release pull
-#     request runs it too.
+# It reports on every pull request to main and every push to main, so the
+# `stack-test` check can be a required status check. The `changes` job decides
+# whether the stack runs, and the final `stack-test` job turns the matrix result
+# into the one check: it passes when the matrix passed or was skipped because
+# no relevant path changed, and fails when any leg failed or was cancelled.
+#
+# The matrix runs for:
+#   - a pull request or push to main that changes an engine image (so
+#     Dependabot's engine updates run it), the stack file or its template, the
+#     patchbay image, or this job (the path list is in `changes`). A release
+#     commit changes the version in src, so a release pull request runs it too.
 #   - a release tag, on the tag's commit.
 #   - every Monday, which moves the unpinned images (the engines' MariaDB and
 #     Redis) forward and catches a break in them.
@@ -18,21 +24,8 @@ name: Stack test
 on:
   pull_request:
     branches: [main]
-    paths:
-      - images/**
-      - stack/**
-      - compose.yaml
-      - compose.app.yaml
-      - scripts/stack_file.py
-      - scripts/stack_ci.sh
-      - Dockerfile
-      - .dockerignore
-      - pyproject.toml
-      - uv.lock
-      - src/**
-      - docker-entrypoint.sh
-      - .github/workflows/stack-test.yml
   push:
+    branches: [main]
     tags: ["v*"]
   schedule:
     - cron: "17 5 * * 1"
@@ -46,8 +39,57 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  stack-test:
-    name: stack-test (compose ${{ matrix.compose }})
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Decide whether the stack runs
+        id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          BEFORE: ${{ github.event.before }}
+          REF: ${{ github.ref }}
+        run: |
+          # Tags, the weekly run, and manual runs always run the stack.
+          # A pull request or a push to main runs it only when a path that
+          # the stack depends on changed.
+          range=""
+          if [ "$EVENT" = pull_request ]; then
+            range="$BASE HEAD"
+          elif [ "$EVENT" = push ] && [ "${REF#refs/tags/}" = "$REF" ]; then
+            range="$BEFORE HEAD"
+          fi
+          if [ -z "$range" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # On any doubt (a new branch, a force push, a missing commit), run.
+          if ! files=$(git diff --name-only $range); then
+            echo "Could not diff $range; running the stack."
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "Changed files:"; echo "$files"
+          pattern='^(images/|stack/|compose\.yaml$|compose\.app\.yaml$|scripts/stack_file\.py$|scripts/stack_ci\.sh$|Dockerfile$|\.dockerignore$|pyproject\.toml$|uv\.lock$|src/|docker-entrypoint\.sh$|\.github/workflows/stack-test\.yml$)'
+          if echo "$files" | grep -Eq "$pattern"; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No relevant path changed; skipping the stack."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  stack-test-matrix:
+    name: stack-test-matrix (compose ${{ matrix.compose }})
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
     runs-on: ubuntu-latest
     # about 6 minutes: the first start of the monitoring engine migrates its
     # database. The cap stops a hang long before GitHub's.
@@ -112,3 +154,27 @@ jobs:
 
       - name: Patchbay alone, compose.app.yaml
         run: scripts/stack_ci.sh app
+
+  # The one check to require. It always runs, and its name is exactly
+  # `stack-test`.
+  stack-test:
+    name: stack-test
+    needs: [changes, stack-test-matrix]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the results
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          RUN: ${{ needs.changes.outputs.run }}
+          MATRIX: ${{ needs.stack-test-matrix.result }}
+        run: |
+          echo "changes=$CHANGES run=$RUN matrix=$MATRIX"
+          [ "$CHANGES" = success ] || { echo "The changes job did not succeed."; exit 1; }
+          if [ "$RUN" = true ]; then
+            [ "$MATRIX" = success ] || { echo "The stack test did not succeed."; exit 1; }
+          else
+            [ "$MATRIX" = skipped ] || { echo "Unexpected matrix result."; exit 1; }
+            echo "No relevant path changed; the stack test was skipped."
+          fi
