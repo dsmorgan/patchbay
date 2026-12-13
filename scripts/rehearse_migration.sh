@@ -212,11 +212,14 @@ grep -qx "PATCHBAY_PORT=$web" <<< "$envlines" || fail "the check's PATCHBAY_PORT
 
 step "2. the password, the volumes, and the LibreNMS version"
 grep -q '^MYSQL_PASSWORD=.' .env || fail "no MYSQL_PASSWORD in .env"
-VOLS=$(sed -n 's/^  VOLS="\(.*\)"$/\1/p' check.txt)     # the VOLS line that the check printed
+# the line that the guide pastes: VOLS='...' FOLDERS='...' OX_VOLS='...' OX_FOLDERS='...'
+line=$(grep -E "^  VOLS='[^']*' FOLDERS='[^']*' OX_VOLS='[^']*' OX_FOLDERS='[^']*'\$" check.txt) \
+    || fail "the check printed no VOLS= line"
+eval "$line"
 [ "$(printf '%s\n' $VOLS | sort | tr '\n' ' ')" = "${proj}_dbdata ${proj}_lnms_data " ] || fail "the volumes are: $VOLS"
-docker volume inspect $VOLS > /dev/null || fail "the volumes don't exist"
-FOLDERS=$(sed -n 's/^  FOLDERS="\(.*\)"$/\1/p' check.txt)
-[ "$FOLDERS" = ./oxidized ] || fail "the folders are: $FOLDERS"
+[ -z "$FOLDERS" ] && [ -z "$OX_VOLS" ] && [ "$OX_FOLDERS" = ./oxidized ] \
+    || fail "the folders are: $FOLDERS / $OX_VOLS / $OX_FOLDERS"
+for v in $VOLS; do docker volume inspect "$v" > /dev/null || fail "no volume $v"; done
 was=$(old exec -T librenms /opt/librenms/lnms --version | tr -d '\r')
 will=$(docker run --rm --entrypoint /opt/librenms/lnms "$registry/patchbay-monitor:$new" --version | tr -d '\r')
 echo "LibreNMS: $was -> $will"
@@ -245,14 +248,20 @@ dc pull -q monitor-db monitor-cache
 docker tag "$newimg" "$moving"
 
 step "5. stop the old stack, and copy the volumes cold"
+[ -n "$(old ps -q)" ] || fail "the old file sees no running container"
 old down -t 120 2>&1 | tail -2
-for v in $VOLS; do
+for v in $VOLS $OX_VOLS; do
     docker run --rm -v "$v":/v:ro -v "$PWD":/b debian:12-slim sh -c \
-        "umask 077 && tar czf /b/$v-before-move.tgz -C /v . && tar tzf /b/$v-before-move.tgz > /dev/null" \
+        "umask 077 && tar czf /b/volume-$v-before-move.tgz -C /v . && tar tzf /b/volume-$v-before-move.tgz > /dev/null" \
         || fail "the copy of $v"
 done
-root 'umask 077 && tar czf oxidized-before-move.tgz oxidized'
-[ "$(root "stat -c %a ${proj}_dbdata-before-move.tgz")" = 600 ] || fail "the copy isn't private"
+for f in $FOLDERS $OX_FOLDERS; do
+    n="folder-$(printf '%s' "$f" | tr / %)-before-move.tgz"     # the guide's name
+    root "umask 077 && tar czf '$n' -C '$(dirname "$f")' '$(basename "$f")' && tar tzf '$n' > /dev/null" \
+        || fail "the copy of $f"
+done
+[ "$(root "stat -c %a volume-${proj}_dbdata-before-move.tgz")" = 600 ] || fail "the copy isn't private"
+root "test -s 'folder-.%oxidized-before-move.tgz'" || fail "no copy of Oxidized's folder"
 
 step "6. start the stack file"
 started=$SECONDS
@@ -303,11 +312,12 @@ sed -i.bak "s#$moving#ghcr.io/dsmorgan/patchbay:$old#" docker-compose.stack.yml
 grep -q "ghcr.io/dsmorgan/patchbay:$old" docker-compose.stack.yml || fail "the pin"
 
 step "back, 2: put the volume copies back"
-VOLS=$(sed -n 's/^  VOLS="\(.*\)"$/\1/p' check.txt)
-[ -n "$VOLS" ] || fail "no volumes found"
-for v in $VOLS; do
+unset VOLS FOLDERS OX_VOLS OX_FOLDERS
+eval "$line"                    # a new shell pastes the line again
+[ -n "${OX_FOLDERS+x}" ] || fail "the line isn't set"
+for v in $VOLS; do              # LibreNMS's only: Oxidized's stays as it is
     docker run --rm -v "$v":/v -v "$PWD":/b:ro debian:12-slim sh -c \
-        "tar tzf /b/$v-before-move.tgz > /dev/null && find /v -mindepth 1 -delete && tar xzf /b/$v-before-move.tgz -C /v" \
+        "tar tzf /b/volume-$v-before-move.tgz > /dev/null && find /v -mindepth 1 -delete && tar xzf /b/volume-$v-before-move.tgz -C /v" \
         || fail "restoring $v"
 done
 

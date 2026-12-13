@@ -44,22 +44,21 @@ ORACLE = "/home/oxidized/.config/oxidized"
 STOCK_DB_COMMAND = ["--innodb-file-per-table=1", "--lower-case-table-names=0",
                     "--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
 
-SECRET_NAME = re.compile(r"PASS|SECRET|TOKEN|KEY|CREDENTIAL|AUTH|COMMUNITY|PRIVATE", re.I)
+# a name that looks like a secret's; PW and PIN only as a whole part of the
+# name (SMTP_PW, not SPIN)
+SECRET_NAME = re.compile(r"PASS|SECRET|TOKEN|KEY|CRED|AUTH|COMMUNITY|PRIVATE|PWD|PSK|COOKIE"
+                         r"|SESSION|BEARER|SALT|HASH|SIG|OTP|JWT|CERT"
+                         r"|(?:^|[^A-Z0-9])(?:PW|PIN)(?:[^A-Z0-9]|$)", re.I)
 # a value that may carry a secret whatever its name: an address with anything
 # past its host (a user or token before `@`, a path such as a webhook's, a
 # query such as ?token=), or an option such as --password=x
 SECRET_VALUE = re.compile(r"://[^/\s@]*@|://[^/\s?#]+[/?#]\S*[^/\s]"
                           r"|(?:^|[\s_-])(?:pass(?:word)?|passwd|secret|token|api[_-]?key)\s*[=:]\s*\S",
                           re.I)
-# The words of an engine's command that the check carries: only shapes that
-# can't hold a credential. Anything else stops the move (_carry_command).
-_PROGRAM = re.compile(r"[A-Za-z0-9_./-]+")                       # the first word only
-_FLAG = re.compile(r"--[a-z0-9][a-z0-9-]*")                      # a long option, no value
-_SAFE_VALUE = re.compile(r"yes|no|true|false|on|off|\d+(?:\.\d+)?[kmg]?b?|/[A-Za-z0-9_./-]*",
-                         re.I)
-_FLAG_VALUE = re.compile(r"(--[a-z0-9][a-z0-9-]*)=(.*)")
-_VAR_REF = re.compile(r"\$\$?(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)")
-
+# a value shaped like user:password, as in a label that holds a basic-auth pair
+USER_PASS = re.compile(r"^[^\s:/@]+:[^\s/@]+$")
+# a volume or folder name that the guide's copy commands take as one word
+PLAIN_PATH = re.compile(r"^[A-Za-z0-9._/@:+-]+$")
 # what the stack file already sets for a role, so the earlier file's value
 # isn't carried: the keys, and for some the value that the stack file uses
 _ENV_SHARED = {"TZ"}
@@ -93,10 +92,10 @@ class Report:
     reuse: list[tuple[str, str]] = field(default_factory=list)   # (volume name, who mounts it)
     # where the engines keep their data: what the guide copies cold before
     # the move, and puts back if the move migrated LibreNMS
-    engine_volumes: list[str] = field(default_factory=list)
+    engine_volumes: list[str] = field(default_factory=list)     # LibreNMS's
     engine_folders: list[str] = field(default_factory=list)
-    # which engine each of them holds the data of, for the report
-    engine_whose: dict[str, str] = field(default_factory=dict)
+    ox_volumes: list[str] = field(default_factory=list)         # Oxidized's: copied, never put back
+    ox_folders: list[str] = field(default_factory=list)
     changes: list[str] = field(default_factory=list)
     unmapped: list[str] = field(default_factory=list)
     blockers: list[str] = field(default_factory=list)
@@ -272,8 +271,11 @@ def check(config: dict, base: str | None = None) -> Report:
                 f"from a compose file of its own, then check again.")
             continue
         if role is None:
-            what = svc.get("image") or ("built from " + str((svc.get("build") or {}).get("context", "?"))
-                                        if svc.get("build") else "no image")
+            image = str(svc.get("image") or "")
+            if image and (SECRET_VALUE.search(image) or "@" in image.split("/", 1)[0]):
+                image = "an image whose name isn't printed"
+            # a build context can be an address with a token in it: never printed
+            what = image or ("built from source" if svc.get("build") else "no image")
             r.unmapped.append(
                 f"Service `{name}` ({what}) isn't one of the stack file's. Run it from a "
                 f"compose file of its own, or add it to compose.override.yaml.")
@@ -472,15 +474,18 @@ def check(config: dict, base: str | None = None) -> Report:
         if role in ("web", "poller"):
             continue
         cmd, entry = svc.get("command"), svc.get("entrypoint")
-        if cmd and not (role == "db" and _command(svc) == STOCK_DB_COMMAND):
-            # carried whole, or the move stops: never dropped
-            carried = _carry_command(r, name, NEW_NAME[role], _command(svc))
-            if carried is not None:
-                keep(role, "command", carried)
-                r.custom.append("MariaDB options" if role == "db" else "command")
-        if entry:
-            r.unmapped.append(f"`{name}` sets an entrypoint. The override can set it on "
-                              f"`{NEW_NAME[role]}`.")
+        # Neither carried nor printed: a command can hold a secret in any form,
+        # and an engine started without its command is a silent change. Only
+        # the stock database command (every release's docker-compose.stack.yml
+        # has it, and no other engine command) passes.
+        stock = STOCK_DB_COMMAND if role == "db" else []
+        for key, value in (("command", cmd), ("entrypoint", entry)):
+            if value and not (key == "command" and _command(svc) == stock):
+                r.blockers.append(
+                    f"`{name}` sets a {key} of its own, which the check doesn't print or "
+                    f"carry. Carry this service's {key} into compose.override.yaml by hand, "
+                    f"under `{NEW_NAME[role]}`, with any secret in it as ${{NAME}} from "
+                    f".env. Then run the check on a copy of your old file without it.")
 
     # the settings that don't need a name of their own
     for role, (name, svc) in roles.items():
@@ -563,7 +568,7 @@ def _mask(r: Report, name: str, value):
         out = {}
         for k, v in value.items():
             if isinstance(v, str) and (SECRET_NAME.search(str(k)) or SECRET_NAME.search(v)
-                                       or SECRET_VALUE.search(v)):
+                                       or SECRET_VALUE.search(v) or USER_PASS.search(v)):
                 var = re.sub(r"[^A-Za-z0-9]", "_", str(k)).upper()
                 out[k] = "${%s:?set %s in .env}" % (var, var)
                 r.unmapped.append(f"`{name}` has {k}, which looks like a secret. The override "
@@ -580,37 +585,6 @@ def _mask(r: Report, name: str, value):
                           f"variable in your old file, then check again.")
         return "(not printed)"
     return value
-
-
-def _safe_word(i: int, word: str) -> bool:
-    """WORD, the I-th of a command, can't hold a credential: it names no
-    secret, and it is the program, a long option without a value or with a
-    value of a safe shape, a bare value of a safe shape (a boolean, a number,
-    an absolute path), a reference to a variable and nothing else, or an
-    option of the stack file's own database command."""
-    if SECRET_NAME.search(word) or SECRET_VALUE.search(word):
-        return False
-    if word in STOCK_DB_COMMAND or _VAR_REF.fullmatch(word) or _FLAG.fullmatch(word):
-        return True
-    if i == 0 and _PROGRAM.fullmatch(word):
-        return True
-    m = _FLAG_VALUE.fullmatch(word)
-    value = m[2] if m else word
-    return bool(_SAFE_VALUE.fullmatch(value) or _VAR_REF.fullmatch(value))
-
-
-def _carry_command(r: Report, name: str, new: str, words: list[str]) -> list[str] | None:
-    """WORDS for the override, or None when any word could hold a credential:
-    then the move stops (it never starts an engine without its command), and
-    the command isn't printed, not even in part."""
-    if all(_safe_word(i, w) for i, w in enumerate(words)):
-        return words
-    r.blockers.append(
-        f"`{name}` sets a command that the check can't prove holds no secret, so it "
-        f"neither prints nor carries it. Copy `command:` from your old file under "
-        f"`{new}` in compose.override.yaml yourself, with any secret as ${{NAME}} from "
-        f".env, then run the check on a copy of your old file without that command.")
-    return None
 
 
 def _mount_line(m: dict, base: str | None) -> str | None:
@@ -630,7 +604,8 @@ def _carry_env(r: Report, name: str, env: dict[str, str], services: dict, new: s
     the .env."""
     out: dict[str, str] = {}
     for key, value in sorted(env.items()):
-        if SECRET_NAME.search(key) or SECRET_NAME.search(value) or SECRET_VALUE.search(value):
+        if (SECRET_NAME.search(key) or SECRET_NAME.search(value) or SECRET_VALUE.search(value)
+                or USER_PASS.search(value)):
             out[key] = "${%s:?set %s in .env}" % (key, key)
             r.unmapped.append(
                 f"`{name}` sets {key}, which looks like a secret. The override reads "
@@ -661,11 +636,19 @@ def _engines(r: Report, config: dict, roles: dict, base: str | None,
             f"The stack file gives both one password, taken from MYSQL_PASSWORD in .env. "
             f"Use the password that the database accepts.")
     repo, tag = _image(db)
+    stock_repo = repo in ("mariadb", "library/mariadb", "docker.io/library/mariadb")
     if repo.rsplit("/", 1)[-1] == "mysql":
         r.blockers.append(
             f"`{db_name}` runs MySQL. The stack file runs MariaDB {DB_FAMILY}, which doesn't "
             f"open a MySQL data directory. Keep your database service: put "
             f"`image: {db.get('image')}` under `monitor-db` in compose.override.yaml.")
+    elif not stock_repo:
+        services.setdefault("monitor-db", {})["image"] = db.get("image")
+        r.custom.append("database image")
+        r.changes.append(
+            f"`{db_name}` runs an image other than Docker Hub's mariadb. The override keeps "
+            f"your image on `monitor-db`; check that it is MariaDB {DB_FAMILY} or the release "
+            f"that your data directory was last opened with.")
     elif not (tag == DB_FAMILY or tag.startswith(DB_FAMILY + ".") or tag.startswith(DB_FAMILY + "-")
               or tag == "10"):
         services.setdefault("monitor-db", {})["image"] = db.get("image")
@@ -709,7 +692,6 @@ def _engines(r: Report, config: dict, roles: dict, base: str | None,
             r.reuse.append((actual, name))
             if actual not in r.engine_volumes:
                 r.engine_volumes.append(actual)
-                r.engine_whose[actual] = "LibreNMS"
             if proj and actual != f"{proj}_{key}":
                 top_volumes[key] = {"name": actual, "external": True}
                 r.custom.append(f"volume {actual}")
@@ -719,7 +701,6 @@ def _engines(r: Report, config: dict, roles: dict, base: str | None,
                 f"{folder}:{target}")
             if folder not in r.engine_folders:
                 r.engine_folders.append(folder)
-                r.engine_whose[folder] = "LibreNMS"
             r.custom.append(f"folder for {NEW_NAME[role]}")
         else:
             r.blockers.append(f"`{name}` keeps {target} in a {m.get('type')} mount, which "
@@ -742,9 +723,15 @@ def _engines(r: Report, config: dict, roles: dict, base: str | None,
         if role == "dispatcher":
             skip |= set(_ENV_DISPATCHER)
         carry = {k: v for k, v in env.items() if k not in skip}
-        for key in ("PUID", "PGID"):
-            if env.get(key) not in (None, "1000"):
+        # a default the earlier file changed: carried, except the cache's port,
+        # which the stack file's cache doesn't listen on
+        defaults = {**_ENV_ENGINE, **(_ENV_DISPATCHER if role == "dispatcher" else {})}
+        for key in ("PUID", "PGID", "DB_TIMEOUT", "REDIS_DB", "DISPATCHER_NODE_ID"):
+            if key in defaults and env.get(key) not in (None, defaults[key]):
                 carry[key] = env[key]
+        if env.get("REDIS_PORT") not in (None, "6379"):
+            r.changes.append(f"`{name}` sets REDIS_PORT={env['REDIS_PORT']}. The stack file's "
+                             f"cache listens on 6379, and LibreNMS connects there.")
         if carry:
             _carry_env(r, name, carry, services, NEW_NAME[role])
             r.custom.append("extra environment")
@@ -759,8 +746,7 @@ def _engines(r: Report, config: dict, roles: dict, base: str | None,
     elif m.get("type") == "bind":
         folder = _path(str(m['source']), base)
         env_lines.append(f"PATCHBAY_CONFIGS={folder}")
-        r.engine_folders.append(folder)
-        r.engine_whose[folder] = "Oxidized"
+        r.ox_folders.append(folder)
     elif m.get("type") == "volume":
         actual = _volume_name(config, m)
         if actual and not (proj and actual == f"{proj}_configs"):
@@ -768,8 +754,7 @@ def _engines(r: Report, config: dict, roles: dict, base: str | None,
             r.custom.append("named config volume")
         if actual:
             r.reuse.append((actual, name))
-            r.engine_volumes.append(actual)
-            r.engine_whose[actual] = "Oxidized"
+            r.ox_volumes.append(actual)
     for role in ("monitor", "oxidized"):
         name, svc = roles[role]
         for p in svc.get("ports") or []:
@@ -785,6 +770,13 @@ def _engines(r: Report, config: dict, roles: dict, base: str | None,
         if extra:
             _carry_env(r, name, extra, services, NEW_NAME[role])
             r.custom.append("extra environment")
+    odd = [n for n in r.engine_volumes + r.engine_folders + r.ox_volumes + r.ox_folders
+           if not PLAIN_PATH.match(n)]
+    if odd:
+        r.blockers.append(
+            f"{len(odd)} of the engines' volumes or folders have a space, a quote, or another "
+            f"character in their name that the guide's copy commands don't take as one word. "
+            f"Copy those by hand while the stack is down, or rename them first.")
     for role in ("db", "cache"):
         name, svc = roles[role]
         if svc.get("ports"):
@@ -845,13 +837,13 @@ def render(r: Report) -> str:
                     "new file names them the same way when you run it from the same directory "
                     "with the .env lines above:"]
         out += [f"  {name}    (now used by {who})" for name, who in r.reuse]
-    if r.engine_volumes or r.engine_folders:
-        out += ["", "Copy these cold before the move (layout 2 of the guide pastes these two "
-                    "lines), and put LibreNMS's back if the move migrated it:"]
-        out.append(f'  VOLS="{" ".join(r.engine_volumes)}"')
-        out.append(f'  FOLDERS="{" ".join(r.engine_folders)}"')
-        out += [f"    {where}: {r.engine_whose[where]}'s data"
-                for where in r.engine_volumes + r.engine_folders]
+    lists = (r.engine_volumes, r.engine_folders, r.ox_volumes, r.ox_folders)
+    if any(lists):
+        out += ["", "Copy these cold before the move (layout 2 of the guide pastes this line). "
+                    "VOLS and FOLDERS hold LibreNMS's data, which the way back puts back; "
+                    "OX_VOLS and OX_FOLDERS hold Oxidized's, which it keeps:"]
+        out.append("  " + " ".join(f"{var}='{' '.join(names)}'" for var, names
+                                   in zip(("VOLS", "FOLDERS", "OX_VOLS", "OX_FOLDERS"), lists)))
     out += ["", "What changes:"] + [f"  - {c}" for c in r.changes]
     if r.unmapped:
         out += ["", "What the check can't map (decide each):"] + [f"  - {u}" for u in r.unmapped]
