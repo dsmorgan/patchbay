@@ -140,10 +140,24 @@ def test_a_password_the_device_list_cant_carry_is_refused(bad):
 
 
 @pytest.mark.parametrize("name", ["PATCHBAY_MCP_TOKEN", "patchbay_x", "LIBRENMS_TOKEN",
-                                  "UNIFI_PASS", "MYSQL_PASSWORD", "1BAD", "has space", "a-b"])
+                                  "UNIFI_PASS", "MYSQL_PASSWORD", "1BAD", "has space", "a-b",
+                                  "PATCHBAY_KEY_PASSWORD", "patchbay_x_SECRET",
+                                  "OPNSENSE_API_SECRET", "PFSENSE_API_SECRET"])
 def test_an_import_cant_read_patchbays_own_variables(name):
     with pytest.raises(ValueError):
         st.check_env_name(name)
+
+
+@pytest.mark.parametrize("name", ["AWS_SECRET_ACCESS_KEY", "HOME", "GITHUB_TOKEN",
+                                  "SWITCH_PASSWORD_FILE", "SWITCH_password"])
+def test_an_import_reads_only_a_variable_named_for_a_secret(name):
+    with pytest.raises(ValueError, match="_PASSWORD, _SECRET, or _COMMUNITY"):
+        st.check_env_name(name)
+
+
+@pytest.mark.parametrize("name", ["SWITCH_BACKUP_PASSWORD", "CORE_SECRET", "LAB_COMMUNITY"])
+def test_a_variable_named_for_a_secret_is_fine(name):
+    assert st.check_env_name(f" {name} ") == name
 
 
 def test_models_are_oxidized_model_names():
