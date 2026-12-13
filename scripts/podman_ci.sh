@@ -385,6 +385,11 @@ until_ok 180 "Oxidized to serve its API through the alias" \
 px -u oxidized patchbay-config-backup sh -c 'touch /home/oxidized/.config/oxidized/.ci && rm /home/oxidized/.config/oxidized/.ci' \
     || fail "the config backup engine can't write its volume as 30000 once it has a device list"
 
+step "the config backup engine's own link file (#408): owner, mode, and no mount of the token's volume"
+cbm=$(px patchbay-config-backup stat -c '%u %g %a' /run/patchbay/link-config-backup/config-backup.json | tr -d '\r')
+[ "$cbm" = "10001 10001 400" ] || fail "the config backup link file's owner and mode are: $cbm"
+! px patchbay-config-backup test -e /run/patchbay/link || fail "the config backup engine mounts the link volume"
+
 step "sources: no source entry; Settings lists both engines as managed (#351)"
 # patchbay reads the link file itself: nothing is typed, saved, or set
 signed_in || fail "sign-in failed"
