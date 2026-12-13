@@ -28,13 +28,20 @@ publishes and what the services are called. Every step has a way
 
 - **Docker Engine 24.0 and Docker Compose 2.20.1, or later.** Check with
   `docker version` and `docker compose version`.
-- **Run every command from the directory that holds your compose file.** The
-  directory's name is the Compose project name, and Compose prefixes the
-  volume names with it: in a directory named `patchbay`, the volumes are
-  `patchbay_dbdata` and `patchbay_lnms_data`. The stack file has no project name of
-  its own, so it uses the same name and finds the same volumes. From another
-  directory, it creates empty volumes, and the install starts without its
-  LibreNMS data. Your own data stays where it was.
+- **Run every command from the directory that holds your compose file.**
+  Compose prefixes the volume names with the project name, which is the
+  directory's name unless you set another: in a directory named `patchbay`,
+  the volumes are `patchbay_dbdata` and `patchbay_lnms_data`. The stack file
+  has no project name of its own, so from the same directory it finds the same
+  volumes. From another directory, or when your install ran under another
+  name (`docker compose -p`, a `name:` in the file, or a Synology Container
+  Manager project), it creates empty volumes, and the install starts without
+  its LibreNMS data. Your own data stays where it was, and the steps below
+  check the names before anything stops.
+- **On a host where Docker needs `sudo`,** such as a Synology NAS, put `sudo`
+  in front of every `docker` command below, including both sides of a `|`.
+  `sudo` drops the variables of your shell, so keep settings such as
+  `COMPOSE_PROJECT_NAME` in `.env`, where Compose reads them.
 - **Plan for a few minutes of downtime.** Monitoring stops while the services
   are down. Nothing on your network changes: patchbay never writes to a
   device.
@@ -61,13 +68,17 @@ docker compose -f docker-compose.stack.yml config --format json \
 ```
 
 Use `-f docker-compose.example.yml` for patchbay alone, or the name of your
-own file. `--dir "$PWD"` lets the check print `./data` instead of an absolute
-path. The command exits 0 when it finds nothing to stop the move, 1 when it
+own file. Give `docker compose config` the same flags that start your install:
+every `-f`, and `-p` if you use one, so that the check sees the project name
+that your volumes carry. `--dir "$PWD"` lets the check print `./data` instead
+of an absolute path, and tells it which project name the stack file gets in
+this directory. The command exits 0 when it finds nothing to stop the move, 1 when it
 does, and 2 when it can't read the input. It prints:
 
 - **The layout:** patchbay alone, the public stack, or either of them
   customized, with what differs.
-- **The `.env` lines** to add.
+- **The `.env` lines** to add. When your volumes carry a project name that
+  isn't the directory's, the first line is `COMPOSE_PROJECT_NAME`.
 - **A `compose.override.yaml`**, when your file sets something that the stack
   file doesn't cover: a limit, a user, an extra mount, an extra port, or a
   setting of LibreNMS's.
@@ -107,11 +118,14 @@ The move needs `compose.app.yaml`, which has only `patchbay` and `poller`.
    If the check printed a `compose.override.yaml`, save it beside
    `compose.yaml`.
 
-1. Look at what Compose now reads, then move. `config` fails on a mistake in
-   the override before anything stops:
+1. Look at what Compose now reads, pull the new images, then move. `config`
+   fails on a mistake in the override, and `pull` on a tag that doesn't exist,
+   before anything stops. The pull matters: without it, Compose starts the
+   `latest` image that is already on the host, which is your old release:
 
    ```sh
    docker compose config -q
+   docker compose pull
    docker compose -f docker-compose.example.yml down    # removes containers and networks, keeps ./data
    docker compose up -d
    ```
@@ -150,10 +164,13 @@ publishes.
    - **Without `MYSQL_PASSWORD`,** `init` makes a new password that the
      existing database doesn't accept. The database is untouched, and LibreNMS
      can't sign in until you set the right one.
-   - **If `docker volume inspect` fails,** your project had another
-     name, for example through `-p`, or you aren't in the right directory. Put `COMPOSE_PROJECT_NAME=<prefix>` in
-     `.env`, where `<prefix>` is what comes before `_dbdata`. Compose reads that
-     name from `.env`, and then finds the same volumes.
+   - **If `docker volume inspect` fails,** your project had another name, for
+     example through `-p` or a Synology Container Manager project, or you
+     aren't in the right directory. `docker volume ls` shows the volumes that
+     you have. Put `COMPOSE_PROJECT_NAME=<prefix>` in `.env`, where `<prefix>`
+     is what comes before `_dbdata`, and run the check and this step again.
+     Compose reads that name from `.env` for both files, and then finds the
+     same volumes.
    - **If your LibreNMS is newer than the one in `patchbay-monitor`,** stop.
      LibreNMS migrates its database forward and never back, so the older image
      can't open it. Wait for a release that carries your version.
@@ -162,9 +179,12 @@ publishes.
      is why the next steps copy the volumes.
 
 1. Back up. The database and Oxidized's folder stay where they are, but a copy
-   makes the way back certain. patchbay's backup is online, and so is the dump:
+   makes the way back certain. patchbay's backup is online, and so is the dump.
+   The copies hold credentials, so `umask 077` keeps the ones that you write
+   private; keep them off shared folders:
 
    ```sh
+   umask 077
    docker compose -f docker-compose.stack.yml exec patchbay patchbay backup /data/backups/
    docker compose -f docker-compose.stack.yml exec -T db sh -c \
      'exec mariadb-dump -u"$MYSQL_USER" -p"$MYSQL_PASSWORD" --single-transaction --no-tablespaces "$MYSQL_DATABASE"' \
@@ -185,29 +205,36 @@ publishes.
    docker compose config -q
    docker volume inspect $(docker compose config --format json \
      | grep -oE '"name": "[^"]+_(dbdata|lnms_data)"' | cut -d'"' -f4) > /dev/null && echo "the new file reuses both volumes"
+   docker compose pull
    ```
 
-   The last command fails when the new file would use volumes that don't
-   exist, which Compose would create empty. Don't go on until it says that
-   the new file reuses both.
+   The `docker volume inspect` command fails when the new file would use
+   volumes that don't exist, which Compose would create empty. Don't go on
+   until it says that the new file reuses both. The pull fetches the images
+   while the old stack still runs. Without it, Compose starts the `latest`
+   patchbay image that is already on the host, which is your old release, and
+   that release has no `init`.
 
 1. Stop the old stack and copy the volumes while nothing writes to them. This
    is the cold copy that the way back uses if the move migrated LibreNMS. The
-   copies hold credentials, so `umask 077` keeps them private; keep them off
-   shared folders. The stop waits up to two minutes for MariaDB to shut down
-   cleanly:
+   stop waits up to two minutes for MariaDB to shut down cleanly. Each copy is
+   written and read back in a container, as root, with mode 600:
 
    ```sh
    umask 077
+   VOLS=$(docker compose -f docker-compose.stack.yml config --format json \
+     | grep -oE '"name": "[^"]+_(dbdata|lnms_data)"' | cut -d'"' -f4)
    docker compose -f docker-compose.stack.yml down -t 120    # removes containers and networks, keeps volumes and folders
+   [ -n "$VOLS" ] || echo "STOP: no volumes to copy"
    for v in $VOLS; do
-     docker run --rm -v $v:/v:ro -v "$PWD":/b alpine:3 tar czf /b/$v-before-move.tgz -C /v . \
-       && tar tzf $v-before-move.tgz > /dev/null || echo "STOP: the copy of $v failed"
+     docker run --rm -v $v:/v:ro -v "$PWD":/b alpine:3 sh -c \
+       "umask 077 && tar czf /b/$v-before-move.tgz -C /v . && tar tzf /b/$v-before-move.tgz > /dev/null" \
+       && echo "copied $v" || echo "STOP: the copy of $v failed"
    done
    sudo tar czf oxidized-before-move.tgz oxidized      # Oxidized owns the folder, so you need sudo
    ```
 
-   `$VOLS` is from the check in step 2: run this in the same shell, or set it again.
+   Don't go on unless it says `copied` for both volumes.
 
 1. Start the stack file:
 
@@ -275,6 +302,9 @@ docker compose logs patchbay | head
   prints no setup code. If it does, the new file mounted an empty data folder.
   Stop here, run `docker compose down`, and [go back](#go-back). Then check
   the `PATCHBAY_DATA` line.
+- When the move upgraded patchbay, `sudo ls data/backups` lists the
+  `pre-upgrade-<old>-to-<new>-<time>.db` that the first start wrote. It is
+  the way back to the release that you had.
 - Open `http://<this host>:<port>/ops`. Your sign-in mode is the one you had, the
   sources report `[ok]` after the first poll, and **Ops** shows the stack file's
   revision. On the first start after an upgrade, **Ops** also lists what to review.
@@ -339,24 +369,30 @@ that only the stack file uses (`requests`, `link`, `engine-secrets`, and
 `share`) stay unused. Remove them with `docker volume rm` when you no longer
 need them. Everything that you changed since the move is still there.
 
-Two cases need more:
+Two cases need more, and each replaces the commands above. If both apply,
+run the first case's commands up to the comment, then the second case's from
+the `VOLS=` line.
 
 - **patchbay moved to a newer release,** and you want the release that you had.
   The first start of the new release backed up the database, as
-  [the automatic backup](deployment.md#the-automatic-backup) describes. The
-  restore runs with the newer image, which keeps your current sign-in state.
-  Then you put the earlier tag on the `patchbay` and `patchbay-poller` images
-  in the old file, and start. For `docker-compose.example.yml`, use its name in
-  `-f`:
+  [the automatic backup](deployment.md#the-automatic-backup) describes, in
+  `data/backups/pre-upgrade-<old>-to-<new>-<time>.db`. Restore it with the
+  stack file, before you set it aside, so that the restore runs on the newer
+  image and keeps your current sign-in state. Then put the earlier tag on the
+  `patchbay` and `patchbay-poller` images in the old file (`latest` now means
+  the newer release), and start. For `docker-compose.example.yml`, use its
+  name in `-f`:
 
   ```sh
-  docker compose down
-  docker compose -f docker-compose.stack.yml stop patchbay patchbay-poller
-  docker compose -f docker-compose.stack.yml run --rm patchbay patchbay restore --pre-upgrade
-  # edit the two image tags in docker-compose.stack.yml, then:
+  docker compose stop patchbay poller
+  docker compose run --rm --no-deps patchbay patchbay restore --pre-upgrade \
+    && docker compose down \
+    && mv compose.yaml compose.yaml.off
+  # set the earlier tag on both patchbay images in docker-compose.stack.yml, then:
   docker compose -f docker-compose.stack.yml up -d
   ```
 
+  The restore prints the backup that it restored, and the two releases.
   [Restore](deployment.md#restore) has the details.
 - **The move migrated LibreNMS to a newer version,** and the old image can't
   open the database. Put the copies back. This removes everything that
@@ -364,14 +400,20 @@ Two cases need more:
 
   ```sh
   docker compose down
+  mv compose.yaml compose.yaml.off          # so that a plain `docker compose` doesn't read it
+  VOLS=$(docker compose -f docker-compose.stack.yml config --format json \
+    | grep -oE '"name": "[^"]+_(dbdata|lnms_data)"' | cut -d'"' -f4)
+  [ -n "$VOLS" ] || echo "STOP: no volumes found"
   for v in $VOLS; do
-    tar tzf $v-before-move.tgz > /dev/null \
-      && docker run --rm -v $v:/v -v "$PWD":/b alpine:3 \
-           sh -c "find /v -mindepth 1 -delete && tar xzf /b/$v-before-move.tgz -C /v" \
-      || echo "STOP: no usable copy of $v"
+    docker run --rm -v $v:/v -v "$PWD":/b:ro alpine:3 sh -c \
+      "tar tzf /b/$v-before-move.tgz > /dev/null && find /v -mindepth 1 -delete && tar xzf /b/$v-before-move.tgz -C /v" \
+      && echo "restored $v" || echo "STOP: no usable copy of $v"
   done
   docker compose -f docker-compose.stack.yml up -d
   ```
+
+  The container reads each copy through before it empties the volume, so a
+  missing or damaged copy leaves the volume as it is.
 
   `librenms-before-move.sql.gz` is the same data as a dump. Use it to load into
   a database of your own.
@@ -389,7 +431,7 @@ result, which is also your way back.
 
 ```sh
 docker compose stop patchbay poller config-backup
-grep -v '^PATCHBAY_DATA=\|^PATCHBAY_CONFIGS=' .env > .env.new && mv .env.new .env
+cp -p .env .env.before-volumes && grep -v '^PATCHBAY_DATA=\|^PATCHBAY_CONFIGS=' .env.before-volumes > .env
 docker compose up --no-start patchbay config-backup \
   && docker compose run --rm --no-deps --entrypoint sh -v "$PWD/data":/from:ro \
        patchbay -c 'cp -a /from/. /data/' \
@@ -399,7 +441,8 @@ docker compose up --no-start patchbay config-backup \
 ```
 
 The `&&` matters: if a copy fails, don't start the services, because a start
-on an empty volume makes a new database there. The first copy runs as the
+on an empty volume makes a new database there. Put the folders back in use
+first: `mv .env.before-volumes .env`, then `docker compose up -d`. The first copy runs as the
 image's user (uid 10001), which owns the folder in a standard install. If you
 set `user:` on the patchbay services, add the same `--user` to it. Skip the
 lines that you don't need: a folder for only one of them is fine, and then you
@@ -422,8 +465,11 @@ lines to `.env` again.
   `engine-secrets` volume (`docker volume rm <project>_engine-secrets`), and
   `docker compose up -d`.
 - **`docker compose up` creates new empty volumes.** The project name differs
-  from the old one. `docker volume ls` shows both. Stop, run `docker compose down`,
-  remove the empty volumes that were just created, set `COMPOSE_PROJECT_NAME` in
-  `.env`, and start again.
+  from the old one. `docker volume ls` shows both. Run `docker compose down`,
+  which keeps every volume. `docker compose ls -a` and
+  `docker volume ls --filter label=com.docker.compose.project=<new name>` show
+  the new project and only its volumes: remove those, never one with the old
+  prefix. Then set `COMPOSE_PROJECT_NAME=<old name>` in `.env`, and start
+  again.
 - **Compose refuses the file.** The stack file needs Compose 2.20.1. Check
   `docker compose version`.

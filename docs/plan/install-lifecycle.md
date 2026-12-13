@@ -267,6 +267,7 @@ from the directory that holds the stack, so that Compose reuses the volumes:
 docker compose -f docker-compose.stack.yml exec patchbay patchbay backup /data/backups/
 curl -fsSLO https://github.com/dsmorgan/patchbay/releases/latest/download/compose.yaml
 printf '\nPATCHBAY_DATA=./data\nPATCHBAY_CONFIGS=./oxidized\n' >> .env
+docker compose pull                                # else a cached `latest` is the old release
 docker compose -f docker-compose.stack.yml down    # removes containers, keeps volumes and files
 docker compose up -d
 ```
