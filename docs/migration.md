@@ -87,8 +87,8 @@ does, and 2 when it can't read the input. It prints:
   name isn't the directory's, the first line is `COMPOSE_PROJECT_NAME`. Add
   that line to `.env` at once: the old file's commands below need it too.
 - **A `compose.override.yaml`**, when your file sets something that the stack
-  file doesn't cover: a limit, a user, an extra mount, an extra port, or a
-  setting of LibreNMS's.
+  file doesn't cover: a limit, a user, an extra mount, an extra port, an
+  `env_file`, host networking (patchbay alone), or a setting of LibreNMS's.
 - **The volumes** that the move must reuse. Check that `docker volume ls`
   lists each one.
 - **What to copy cold** for the public stack: one line that sets `VOLS` and
@@ -104,6 +104,13 @@ Fix every item under "Stop" before you move. The check never prints a password
 or a token. For a setting whose name looks like a secret, the override reads
 the value from `.env`, and the check tells you to add it there.
 
+An `env_file:` stays a file. The check never opens it, so it neither prints nor
+copies a value from it: the override gives the new service the same path, and
+the file keeps its secrets. Some Compose versions put the file's
+variables into the resolved settings instead, and then the check treats them like any
+other setting. In both cases a variable that the stack file sets for the
+service itself wins over the file's.
+
 ## Layout 1: patchbay alone
 
 You run `docker-compose.example.yml`, with LibreNMS and Oxidized elsewhere.
@@ -118,6 +125,8 @@ The move needs `compose.app.yaml`, which has only `patchbay` and `poller`.
    ```sh
    docker compose -f docker-compose.example.yml exec patchbay patchbay backup /data/backups/
    ```
+
+   [Releases before 0.23](#a-release-before-023) have no `patchbay backup`.
 
 1. Download the file as `compose.yaml`, and add the lines that the check
    printed. The `printf` below has the line for an unmodified file; use yours.
@@ -237,6 +246,24 @@ publishes.
 
    Also copy `data/patchbay.key` somewhere else, as
    [Back up the key file](deployment.md#back-up-the-key-file) describes.
+   [Releases before 0.23](#a-release-before-023) have no `patchbay backup`:
+   skip that line, and use the alternative.
+
+   The cold copies of step 5 sit in this folder, and nothing starts again until
+   they are written, so check the free space first. Each copy is compressed:
+   the sizes below, added together, are more than it takes.
+
+   ```sh
+   for v in $VOLS $OX_VOLS; do
+     echo "$v: $(docker run --rm -v "$v":/v:ro debian:12-slim du -sh /v | cut -f1)"
+   done
+   for f in $FOLDERS $OX_FOLDERS; do echo "$f: $(sudo du -sh "$f" | cut -f1)"; done
+   df -h .
+   ```
+
+   If `Avail` is smaller than the sizes together, free the space, or run the
+   commands from a folder on a larger disk: the copies go to the directory that
+   you run step 5 in, and the way back reads them from there.
 
 1. Download the stack file, and add the lines that the check printed. The
    `printf` below has the lines for an unmodified file; use yours. It starts
@@ -288,6 +315,10 @@ publishes.
    removes the containers and networks, keeps the volumes and folders, and
    waits up to two minutes for MariaDB to shut down cleanly. Each volume's
    copy is written and read back in a container, as root, with mode 600. The
+   `:z` on the folder's mount lets the container write it on a host with
+   SELinux (Fedora, RHEL, and their relatives), and does nothing elsewhere. On
+   such a host it relabels the whole folder, `data/` included, with the label
+   that every container can read and write. The
    folders need `sudo`, because the engines own them. Run `sudo -v` on its own
    first, then paste the block:
 
@@ -304,7 +335,7 @@ publishes.
        || { echo "the old file sees no running container: check the project name"; exit 1; }
      docker compose -f docker-compose.stack.yml down -t 120
      for v in $VOLS $OX_VOLS; do
-       docker run --rm -v "$v":/v:ro -v "$PWD":/b debian:12-slim sh -c \
+       docker run --rm -v "$v":/v:ro -v "$PWD":/b:z debian:12-slim sh -c \
          "umask 077 && tar czf /b/volume-$v-before-move.tgz -C /v . && tar tzf /b/volume-$v-before-move.tgz > /dev/null"
        echo "copied $v"
      done
@@ -352,6 +383,7 @@ whichever your file started from, with these differences:
   | A host address on the port, such as `127.0.0.1` | `PATCHBAY_BIND=<address>` |
   | A pinned patchbay tag at 0.36.0 or later | `PATCHBAY_VERSION=<tag>` and `PATCHBAY_ENGINES=<tag>` |
   | Another time zone | `TZ=<zone>`. Skip it if `.env` already has it |
+  | `network_mode: host` on patchbay alone | `network_mode: host` in the override, and a `command` with your `--host` and `--port` when they aren't `0.0.0.0` and 8080 |
 
   A pinned tag from before 0.36.0 doesn't carry: the stack file needs
   0.36.0 or later, so the move upgrades patchbay.
@@ -367,6 +399,17 @@ whichever your file started from, with these differences:
   have other names, run `docker volume inspect <name>` for each one that the
   check lists instead. A volume in the override is `external`, so Compose
   refuses to start without it instead of creating it.
+- Host networking works for patchbay alone only, with `network_mode: host` on
+  `patchbay` and `poller`. `PATCHBAY_PORT` doesn't apply: patchbay listens on
+  the `--port` of your old command. The check carries only `--host` (an IP address) and `--port`
+  from that command, after it checks their form, and stops the move on any other word. The
+  stack file stops the move for host networking: its engines sit on an
+  internal network, and the stack publishes none of their ports.
+- If a service has an `env_file:`, the override gives the same path to the new
+  service, and the check doesn't open the file. Keep the file where it is.
+  Compose 2.20.1 needs it to exist, even when your old file marked it optional.
+  A database password that lives in the database's `env_file` is no help to
+  the check: put it in `.env` as `MYSQL_PASSWORD`.
 - If you keep a snapshot delivery folder, the check keeps its mount on both
   patchbay services. `PATCHBAY_SNAPSHOT_DELIVER_DIR` in `data/.env` then still
   names the same path.
@@ -382,6 +425,30 @@ whichever your file started from, with these differences:
   instead of MariaDB, one whose LibreNMS uses a database outside the file, or
   one with no folder mounted at `/data`. Each message says why and what to do
   first.
+
+## A release before 0.23
+
+`patchbay backup` arrived in 0.23, so the backup command in layouts 1 and 2
+fails on an earlier release. Stop patchbay, copy the database and the key file
+that sit beside it, and start patchbay again. Use your file's name, and the
+names of your two patchbay services (`docker compose -f FILE config --services`
+lists them):
+
+```sh
+docker compose -f docker-compose.example.yml stop patchbay patchbay-poller
+sudo sh -c 'umask 077 && mkdir -p data/before-move && cp -p data/patchbay.db* data/patchbay.key data/before-move/' \
+  && echo "copied" || echo "STOP: the copy failed"
+docker compose -f docker-compose.example.yml start patchbay patchbay-poller
+```
+
+The data folder belongs to uid 10001, so the copy needs `sudo`; the `start`
+runs whether the copy worked or not, so that patchbay isn't left stopped. The
+commands assume that `./data` is a folder, as in the earlier files.
+`data/before-move/` holds the key file, so keep it private. The stack file's
+first start takes its own pre-upgrade backup of a database from before the
+release record, so [going back](#go-back) works as it does for any release:
+this copy is the one that you restore by hand, with the services stopped, if
+that backup is missing.
 
 ## Verify the move
 
@@ -527,7 +594,7 @@ Two cases need more, and each replaces the commands above:
     [ -n "${OX_FOLDERS+x}" ] || { echo "paste the whole VOLS= line that the check printed"; exit 1; }
     for v in $VOLS; do
       docker volume inspect "$v" > /dev/null
-      docker run --rm -v "$v":/v -v "$PWD":/b:ro debian:12-slim sh -c \
+      docker run --rm -v "$v":/v -v "$PWD":/b:ro,z debian:12-slim sh -c \
         "tar tzf /b/volume-$v-before-move.tgz > /dev/null && find /v -mindepth 1 -delete && tar xzf /b/volume-$v-before-move.tgz -C /v"
       echo "restored $v"
     done
@@ -568,10 +635,10 @@ docker compose stop patchbay poller config-backup
   CONFIGS=$(cd "$CONFIGS" && pwd -P)
   env PATCHBAY_DATA= PATCHBAY_CONFIGS= docker compose up --no-start patchbay config-backup
   env PATCHBAY_DATA= PATCHBAY_CONFIGS= docker compose run --rm --no-deps --entrypoint sh \
-    -v "$DATA":/from:ro patchbay -c \
+    -v "$DATA":/from:ro,z patchbay -c \
     '[ -f /from/patchbay.db ] && [ -z "$(ls -A /data)" ] && cp -a /from/. /data/'
   env PATCHBAY_DATA= PATCHBAY_CONFIGS= docker compose run --rm --no-deps --user root \
-    --entrypoint sh -v "$CONFIGS":/from:ro config-backup -c \
+    --entrypoint sh -v "$CONFIGS":/from:ro,z config-backup -c \
     '[ -e /from/config ] && cp -a /from/. /home/oxidized/.config/oxidized/'
   cp -p .env .env.before-volumes
   grep -v '^PATCHBAY_DATA=\|^PATCHBAY_CONFIGS=' .env.before-volumes > .env
@@ -579,8 +646,9 @@ docker compose stop patchbay poller config-backup
 if [ $? -eq 0 ]; then docker compose up -d; else echo "STOP: fix the error above. .env still names the folders"; fi
 ```
 
-The block reads the folders from `.env`, and copies into the stack file's
-own volumes: an empty `PATCHBAY_DATA` in the environment makes Compose use
+The `z` in `ro,z` relabels each folder for the container on a host
+with SELinux, and does nothing elsewhere. The block reads the folders from
+`.env`, and copies into the stack file's own volumes: an empty `PATCHBAY_DATA` in the environment makes Compose use
 the `data` volume, whatever `.env` says. On a host where Docker needs `sudo`,
 put `sudo` in front of `env`, not after it: `sudo` drops the variables that
 come before it. It copies patchbay's folder only if it

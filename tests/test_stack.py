@@ -1293,3 +1293,11 @@ def test_the_proxy_ends_on_sigterm():
     finally:
         if proc.poll() is None:
             proc.kill()
+
+
+def test_init_says_both_ways_out_when_the_kept_password_differs(tmp_path):
+    (tmp_path / "db-password").write_text("s3kr1t-kept")
+    said = stack.init(str(tmp_path), "s3kr1t-other")
+    assert "s3kr1t" not in said
+    assert "remove MYSQL_PASSWORD from .env" in said
+    assert "remove the engine-secrets volume" in said

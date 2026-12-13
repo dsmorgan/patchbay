@@ -171,6 +171,60 @@ def _role(svc: dict) -> str | None:
     return None
 
 
+def _env_files(svc: dict, base: str | None) -> tuple[list[str], bool, bool]:
+    """(paths, some are optional, some can't be written down) of a service's
+    `env_file:`. Some Compose versions keep the key in their output, and some
+    fold the file's values into `environment` and drop it; the check handles
+    both. It never opens the files: it carries the paths, so no value is read
+    or printed."""
+    raw = svc.get("env_file")
+    if raw is None:
+        return [], False, False
+    items = raw if isinstance(raw, list) else [raw]
+    paths: list[str] = []
+    optional = odd = False
+    for item in items:
+        required = True
+        if isinstance(item, dict):
+            required = item.get("required", True) is not False
+            item = item.get("path")
+        if not isinstance(item, str) or not item or re.search(r"[\x00-\x1f]", item):
+            odd = True
+            continue
+        optional = optional or not required
+        paths.append(_path(item, base) if item.startswith("/") else item)
+    return list(dict.fromkeys(paths)), optional, odd
+
+
+_LISTEN_HOST = re.compile(r"[0-9A-Fa-f:.]{1,45}")
+
+
+def _web_listen(svc: dict) -> tuple[str, str, bool]:
+    """(host, port, other words) that a patchbay web command listens on, for
+    a service on host networking. The command isn't copied: the override
+    builds a new one from the two values, after it checks their form."""
+    words = _command(svc)
+    host, port, other = "0.0.0.0", "8080", False
+    i = 0
+    while i < len(words):
+        word = words[i]
+        key, eq, value = word.partition("=")
+        if key in ("--host", "--port"):
+            if not eq:
+                i += 1
+                value = words[i] if i < len(words) else ""
+            if key == "--host" and _LISTEN_HOST.fullmatch(value):
+                host = value
+            elif key == "--port" and re.fullmatch(r"\d{1,5}", value) and 0 < int(value) < 65536:
+                port = str(int(value))
+            else:
+                other = True
+        elif word not in ("patchbay", "web") or i > 1:
+            other = True
+        i += 1
+    return host, port, other
+
+
 def _mounts(svc: dict) -> list[dict]:
     return [m for m in (svc.get("volumes") or []) if isinstance(m, dict)]
 
@@ -394,8 +448,44 @@ def check(config: dict, base: str | None = None) -> Report:
     if web and (tz := _env(web[1]).get("TZ")) and tz != "UTC":
         env_lines.append(f"TZ={tz}    # skip this line if .env already has it")
 
+    # host networking: the move to patchbay alone carries it, and the stack
+    # can't carry it, because its engines are on a network that the host can't see
+    host_net = {role for role in ("web", "poller") if role in roles
+                and roles[role][1].get("network_mode") == "host"}
+    for role in sorted(host_net):
+        if r.layout == "stack":
+            r.blockers.append(
+                f"`{roles[role][0]}` sets network_mode: host. The stack file's engines sit on "
+                f"an internal network that a service on the host's network can't reach, and "
+                f"the stack publishes none of their ports. Run patchbay on the stack's network, "
+                f"or keep the engines in a file of their own and move to compose.app.yaml.")
+        else:
+            keep(role, "network_mode", "host")
+            r.custom.append("host networking")
+    if "web" in host_net and r.layout == "alone":
+        host, port, other = _web_listen(roles["web"][1])
+        if (host, port) != ("0.0.0.0", "8080"):
+            keep("web", "command", ["patchbay", "web", "--host", host, "--port", port])
+        if other:
+            # fail closed: a listen address that the check can't carry would
+            # become 0.0.0.0 on the host's network, which may widen it
+            r.blockers.append(
+                f"`{roles['web'][0]}` uses host networking, and its command has a word that "
+                f"the check can't carry: it carries only `--host` as an IP address and "
+                f"`--port` as a number, never the command itself. Carry the command into "
+                f"compose.override.yaml by hand, then run the check on a copy of your old "
+                f"file without it.")
+        r.changes.append(
+            f"patchbay listens on {host}:{port} on the host: the override sets "
+            f"`network_mode: host`. The stack file's `ports:` and PATCHBAY_PORT don't apply, "
+            f"and Docker ignores the published port.")
+        if "poller" not in host_net:
+            r.unmapped.append(
+                f"`{roles['web'][0]}` uses host networking and `{roles['poller'][0]}` doesn't "
+                f"(or isn't in the file). Check that the poller reaches your sources.")
+
     # the web service's port
-    if web:
+    if web and "web" not in host_net:
         published = [p for p in (web[1].get("ports") or []) if isinstance(p, dict)]
         main = [p for p in published if int(p.get("target") or 0) == CONTAINER_PORT]
         if main:
@@ -417,9 +507,8 @@ def check(config: dict, base: str | None = None) -> Report:
             others = published
             r.unmapped.append(
                 f"`{web[0]}` doesn't publish container port {CONTAINER_PORT}. The stack file "
-                f"publishes it as {DEFAULT_PORT}. With host networking, the stack file can't "
-                f"express the port: keep `network_mode: host` and the command in "
-                f"compose.override.yaml, and expect to test it yourself.")
+                f"publishes it as {DEFAULT_PORT}. Set PATCHBAY_PORT to the host port that "
+                f"you want.")
         if others:
             keep("web", "ports", [{k: v for k, v in p.items() if k != "mode"} for p in others])
             r.unmapped.append(f"`{web[0]}` publishes {len(others)} more port(s). The override "
@@ -427,7 +516,7 @@ def check(config: dict, base: str | None = None) -> Report:
         if web[1].get("network_mode"):
             r.unmapped.append(
                 f"`{web[0]}` sets network_mode: {web[1]['network_mode']}. The stack file "
-                f"doesn't use host networking, and the move doesn't carry it.")
+                f"doesn't use it, and the move doesn't carry it.")
 
     # extra mounts and environment on the patchbay services
     for role in ("web", "poller"):
@@ -501,9 +590,24 @@ def check(config: dict, base: str | None = None) -> Report:
             keep(role, "stop_grace_period", grace)
         elif grace and role in ("monitor", "dispatcher", "db", "cache", "oxidized"):
             keep(role, "stop_grace_period", grace)
-        if svc.get("network_mode") and role not in ("web",):
+        if svc.get("network_mode") and role not in ("web", "poller"):
             r.unmapped.append(f"`{name}` sets network_mode: {svc['network_mode']}, which the "
                               f"move doesn't carry.")
+        if svc.get("network_mode") and role == "poller" and "poller" not in host_net:
+            r.unmapped.append(f"`{name}` sets network_mode: {svc['network_mode']}, which the "
+                              f"move doesn't carry.")
+        files, optional, odd = _env_files(svc, base)
+        if files:
+            keep(role, "env_file", files)
+            r.custom.append("env_file")
+            r.unmapped.append(
+                f"`{name}` reads {', '.join(files)} as its env_file. The override gives `{new}` "
+                f"the same file. The check doesn't open it, so it can't say what the file sets; "
+                f"a variable that the stack file sets itself wins over the file's."
+                + (" Compose 2.20.1 has no optional env_file: the file must exist." if optional else ""))
+        if odd:
+            r.blockers.append(f"`{name}` has an env_file whose path the check can't write down. "
+                              f"Rename the file, or carry it into compose.override.yaml by hand.")
         if svc.get("container_name"):
             r.unmapped.append(f"`{name}` sets container_name: {svc['container_name']}. The "
                               f"stack file leaves container names to Compose.")
@@ -520,7 +624,7 @@ def check(config: dict, base: str | None = None) -> Report:
                               f"one on `{new}`.")
         leftovers = sorted(k for k in svc
                            if k not in _COVERED and k not in _CARRIED
-                           and k not in ("container_name", "network_mode")
+                           and k not in ("container_name", "network_mode", "env_file")
                            and svc[k] not in (None, [], {}, "", False))
         if leftovers:
             r.unmapped.append(f"`{name}` sets {', '.join(leftovers)}, which the move doesn't "
@@ -627,7 +731,10 @@ def _engines(r: Report, config: dict, roles: dict, base: str | None,
     db_pw = db_env.get("MYSQL_PASSWORD") or db_env.get("MARIADB_PASSWORD") or ""
     if not db_pw:
         r.blockers.append(
-            f"`{db_name}` has no MYSQL_PASSWORD, so the check can't tell the password that "
+            f"`{db_name}` has no MYSQL_PASSWORD"
+            + (" in its environment (the password may be in its env_file, which the check "
+               "doesn't open)" if db.get("env_file") else "")
+            + f", so the check can't tell the password that "
             f"the monitoring database already uses. The stack file adopts MYSQL_PASSWORD "
             f"from .env once; without it, LibreNMS can't sign in to the database you "
             f"have. Put the database's password in .env as MYSQL_PASSWORD before you move.")
