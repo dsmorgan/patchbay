@@ -103,7 +103,7 @@ class ApiReader:
     shares: nodes, versions, a version's text, and the current text. Wraps an
     httpx client; `base` prefixes each path for a client without a base URL."""
 
-    history_cut = False     # the web API lists the whole history
+    history_cut = None      # the web API lists the whole history
 
     def __init__(self, client: httpx.Client, base: str = ""):
         self.client = client
@@ -444,8 +444,8 @@ def oxidized_overview(settings, canon: set[str],
                       connect: Callable[..., Any] = ox_client,
                       held: set[str] | frozenset[str] = frozenset()) -> dict:
     """/configs' Oxidized half: {nodes, entries, problems, skipped, error,
-    cut}, where `cut` says the engine's history was longer than one walk of
-    its files reads (config_repo.WALK_MAX).
+    cut}, where `cut` says why the engine's history, read from its files,
+    stopped short (config_repo.CUT_CAP or CUT_MERGE), or is None.
     The timeline reads at most OX_TIMELINE_PER_NODE versions per node
     within OX_TIMELINE_BUDGET: `problems` names the nodes whose history
     failed, and `skipped` the ones left unread when time ran out, the
@@ -454,7 +454,7 @@ def oxidized_overview(settings, canon: set[str],
     before it stay. A node patchbay also holds history for (`held`) links
     to its Oxidized history with ?src=oxidized."""
     out: dict = {"nodes": [], "entries": [], "problems": [], "skipped": [],
-                 "error": None, "cut": False}
+                 "error": None, "cut": None}
     try:
         with connect(settings) as client:
             raw_nodes = ox_nodes(client)
@@ -463,7 +463,7 @@ def oxidized_overview(settings, canon: set[str],
                 row["page"] = node_page(row["name"], row["name"] in held)
                 out["nodes"].append(row)
             entries, problems, skipped = ox_history(client, raw_nodes)
-            out["cut"] = bool(getattr(client, "history_cut", False))
+            out["cut"] = getattr(client, "history_cut", None)
             for e in entries:
                 e["label"] = canonical_label(e["node"], canon)
                 both = e["node"] in held
@@ -642,7 +642,7 @@ def oxidized_node(settings, node: str, want: str | None, prev: str | None,
     versions read before it; `listed` says whether Oxidized named the node
     before that. `timeout` replaces the client's own."""
     versions: list[dict] = []
-    text, diff, error, listed, cut = None, None, None, False, False
+    text, diff, error, listed, cut = None, None, None, False, None
     redacted = redacted_prev = None
     try:
         with connect(settings) as client:
@@ -655,7 +655,7 @@ def oxidized_node(settings, node: str, want: str | None, prev: str | None,
                 raise UnknownNode(node)
             listed = True
             raw = ox_versions(client, node)
-            cut = bool(getattr(client, "history_cut", False))
+            cut = getattr(client, "history_cut", None)
             for i in range(len(raw)):
                 versions.append(ox_version_row(raw, i))
             by_oid = {v["oid"]: v for v in versions}

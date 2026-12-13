@@ -825,8 +825,8 @@ def test_the_repository_reader_writes_nothing():
     assert "config_backup.CONFIGS_DIR" in ast.unparse(tree)
     # and dulwich is only ever asked to read
     used = {ast.unparse(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
-    assert {"DiskObjectStore", "DiskRefsContainer", "tree_changes", "tree_lookup_path",
-            "cls.from_raw_string"} <= used
+    assert {"DiskObjectStore", "DiskRefsContainer", "tree_changes", "tree_lookup_path"} <= used
+    assert any(c.endswith(".from_raw_string") for c in used)    # dulwich parses what was read
     # every object is read through the bounded reader, never dulwich's store
     # (#357): no store[...] lookups, no Walker, and dulwich's tree functions
     # get the bounded reader, not the store

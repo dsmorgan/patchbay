@@ -31,6 +31,12 @@ ownership check, so a repository that the engine's user owns opens as it is.
 tests/test_config_repo.py checks that every read leaves each file of the
 repository as it was, on a repository that nobody may write.
 
+dulwich only parses here: the repository is the engine's to write, so every
+object, a config, a commit, or a tree, is read by `_object`, with its size
+checked before it is inflated, and the history is walked here, along one
+line of commits and within one total (see "one object, read with a limit"
+and `_walk`).
+
 Config text stays in memory and is never stored (plan, decision 5). The
 history index (`_index`) holds commit ids, times, authors, and messages for
 each path, never text.
@@ -42,9 +48,9 @@ from __future__ import annotations
 import os
 import re
 import stat
-import heapq
 import threading
 import zlib
+from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 
 from dulwich.object_store import DiskObjectStore, tree_lookup_path
@@ -65,6 +71,10 @@ PAGE_BLOB_MAX = limits.PAGE_MAX                  # one config, for a page or an 
 COMMIT_MAX = 1_000_000                           # one commit: a few hundred bytes from Oxidized
 TREE_MAX = 4_000_000                             # one tree: about 40 bytes for each device
 WALK_MAX = 50_000                                # commits that one walk of the history reads
+WALK_OBJECTS = 4 * WALK_MAX                      # objects of any kind that one walk reads
+WALK_BYTES = 2_000_000_000                       # bytes that one walk inflates, in all
+MESSAGE_MAX = 4096                               # of a commit's message, kept in the index
+AUTHOR_MAX = 512                                 # of a commit's author line, read at all
 DELTA_DEPTH = 50                                 # a packed object's chain of deltas, as git's default
 INFLATE_BUDGET = 2                               # all that one read inflates: this many times the limit
 _CHUNK = 65536
@@ -126,9 +136,14 @@ def _when(epoch: int | None) -> str | None:
 
 
 def _commit_time(epoch: int, offset_s: int) -> str:
-    """A commit's time as the web API's version list writes it: with its offset."""
-    return datetime.fromtimestamp(epoch, timezone(timedelta(seconds=offset_s))).strftime(
-        "%Y-%m-%d %H:%M:%S %z")
+    """A commit's time as the web API's version list writes it: with its
+    offset. "" for a time that no clock can write: one bad commit costs only
+    its own time."""
+    try:
+        return datetime.fromtimestamp(epoch, timezone(timedelta(seconds=offset_s))).strftime(
+            "%Y-%m-%d %H:%M:%S %z")
+    except (OverflowError, OSError, ValueError):
+        return ""
 
 
 def _status(folder: int) -> dict[str, tuple[str, int | None, str]]:
@@ -160,7 +175,8 @@ def _status(folder: int) -> dict[str, tuple[str, int | None, str]]:
 
 def _author(c: Commit) -> dict:
     """The author as Rugged gives it: name, email, and time."""
-    text = c.author.decode("utf-8", "replace")
+    # cut first: the line is the engine's to write, and the pattern isn't linear
+    text = c.author[:AUTHOR_MAX].decode("utf-8", "replace")
     m = re.fullmatch(r"(.*?)\s*<([^>]*)>\s*", text)
     name, email = (m.group(1), m.group(2)) if m else (text, "")
     return {"name": name, "email": email,
@@ -189,16 +205,44 @@ class _Damaged(Exception):
     pass
 
 
-class _Budget:
-    """What one read may still inflate, in bytes."""
+class _Spent(Exception):
+    """A walk read all that it may: it stops there, and says so."""
 
-    def __init__(self, most: int):
+
+class _Total:
+    """What a whole read may still inflate, in bytes and in objects: one
+    walk of the history (`_Spent` when it runs out), or one config with the
+    commit and the trees down to it (`_TooLarge`)."""
+
+    def __init__(self, size: int, objects: int, error: type[Exception] = _Spent):
+        self.left, self.objects, self.error = size, objects, error
+
+    def count(self) -> None:
+        if self.objects <= 0:
+            raise self.error
+        self.objects -= 1
+
+    def take(self, size: int) -> None:
+        if size > self.left:
+            raise self.error
+        self.left -= size
+
+
+class _Budget:
+    """What one object may still inflate, in bytes, with its deltas: the
+    deltas are held while their bases are read. It also takes from the
+    whole read's total, when there is one."""
+
+    def __init__(self, most: int, total: _Total | None = None):
         self.left = INFLATE_BUDGET * most
+        self.total = total
 
     def take(self, size: int) -> None:
         if size > self.left:
             raise _TooLarge
         self.left -= size
+        if self.total is not None:
+            self.total.take(size)
 
 
 _TYPES = {b"commit": 1, b"tree": 2, b"blob": 3, b"tag": 4}
@@ -393,27 +437,34 @@ def _object(store: DiskObjectStore, oid: bytes, most: int, depth: int = 0,
 
 class _Bounded:
     """Commits and trees, each read through `_object` with its own limit, and
-    all on one inflate budget: dulwich parses what was read, and never reads
-    an object itself. Its tree functions (`tree_changes`, which reads only
-    trees, and `tree_lookup_path`) read through this, never the store."""
+    all from one total (`_Total`): dulwich parses what was read, and never
+    reads an object itself. Its tree functions (`tree_changes`, which reads
+    only trees, and `tree_lookup_path`) read through this, never the store."""
 
-    def __init__(self, store: DiskObjectStore, budget: _Budget):
-        self.store, self.budget = store, budget
-        self._trees: dict[bytes, Tree] = {}     # tree_lookup_path asks for the root twice
+    def __init__(self, store: DiskObjectStore, total: _Total):
+        self.store, self.total = store, total
+        # the last few trees: a walk's next commit has its parent's tree,
+        # and tree_lookup_path asks for the root twice
+        self._trees: OrderedDict[bytes, Tree] = OrderedDict()
 
-    def _read(self, oid: bytes, cls: type[ShaFile], most: int) -> ShaFile | None:
-        """The object, or None when it is another type. One that the
-        repository hasn't got is damage: every id here came from it."""
+    def _read(self, oid: bytes, cls: type[ShaFile], most: int,
+              missing_ok: bool = False) -> ShaFile | None:
+        """The object, or None when it is another type (or, with
+        `missing_ok`, isn't there). Otherwise one that the repository hasn't
+        got is damage: the ids here came from it."""
+        self.total.count()
         try:
-            kind, data = _object(self.store, oid, most, budget=self.budget)
+            kind, data = _object(self.store, oid, most, budget=_Budget(most, self.total))
         except KeyError:
+            if missing_ok:
+                return None
             raise _Damaged("an object is missing") from None
         if kind != cls.type_num:
             return None
         return cls.from_raw_string(kind, data, sha=oid)
 
-    def commit(self, oid: bytes) -> Commit | None:
-        return self._read(oid, Commit, COMMIT_MAX)
+    def commit(self, oid: bytes, missing_ok: bool = False) -> Commit | None:
+        return self._read(oid, Commit, COMMIT_MAX, missing_ok)
 
     def tree(self, oid: bytes) -> Tree:
         tree = self._trees.get(oid)
@@ -422,22 +473,18 @@ class _Bounded:
             if tree is None:
                 raise _Damaged("a tree is another kind of object")
             self._trees[oid] = tree
+            if len(self._trees) > 4:
+                self._trees.popitem(last=False)
         return tree
 
     __getitem__ = tree      # what tree_changes asks for
-
-
-def _step_budget() -> _Budget:
-    """One commit of a walk: it and its first parent, and the trees that the
-    two differ in."""
-    return _Budget(2 * COMMIT_MAX + 2 * TREE_MAX)
 
 
 # The history of each path, newest first, kept per repository and HEAD, so a
 # page that reads every node's versions walks the commits once. It holds no
 # config text. A new HEAD walks only the commits since the last one, as
 # Oxidized's own cache does.
-_index: dict[str, tuple[bytes, dict[str, list[dict]], bool]] = {}
+_index: dict[str, tuple[bytes, dict[str, list[dict]], str | None]] = {}
 _index_lock = threading.Lock()
 _walking: dict[str, threading.Lock] = {}     # one walk at a time for each repository
 
@@ -449,69 +496,65 @@ def forget_index() -> None:
         _walking.clear()
 
 
-def _walk(store: DiskObjectStore, head: bytes, since: bytes | None
-          ) -> tuple[dict[str, list[dict]], bool, bool]:
-    """The versions that each path gained in the commits after `since` (all
-    of them without it), newest first; whether `since` is a parent of those
-    commits, so they extend what was found before; and whether the walk
-    stopped at WALK_MAX commits before the history's start. A version is a
-    commit that adds or changes the path, against its first parent, as
-    Oxidized's own list counts them.
+CUT_CAP, CUT_MERGE = "cap", "merge"
 
-    Commits are walked newest first by commit time, as git's date order
-    does, and each one is read through `_Bounded` on a budget of its own.
-    Oxidized's history is a line; a merge in a walk from `since` makes it
-    rebuild from the start (joined False), since its other side may reach
-    behind `since`."""
+
+def _walk(store: DiskObjectStore, head: bytes, since: bytes | None
+          ) -> tuple[dict[str, list[dict]], bool, str | None]:
+    """The versions that each path gained in the commits after `since` (all
+    of them without it), newest first; whether the walk reached `since`, so
+    they extend what was found before; and why the walk stopped before the
+    history's start, if it did (CUT_CAP or CUT_MERGE). A version is a commit
+    that adds or changes the path, against its parent, as Oxidized's own
+    list counts them.
+
+    Oxidized's history is a line, and the walk follows it from HEAD, one
+    commit and its parent at a time, so it holds only the rows it found. It
+    stops at a merge, which Oxidized never makes (CUT_MERGE), and once it
+    has read WALK_MAX commits, WALK_OBJECTS objects, or WALK_BYTES bytes
+    (CUT_CAP). A walk that doesn't reach `since` is a whole walk from HEAD,
+    so the caller uses it as it is."""
     found: dict[str, list[dict]] = {}
-    joined, cut = since is None, False
-    loaded: dict[bytes, Commit] = {}        # read, and waiting in the queue
-    queued: set[bytes] = {head}
-    queue: list[tuple[int, int, bytes]] = []
-    first = _Bounded(store, _step_budget()).commit(head)
-    if first is None:
-        raise _Damaged("HEAD isn't a commit")
-    loaded[head] = first
-    heapq.heappush(queue, (-first.commit_time, 0, head))
-    walked = 0
-    while queue:
-        if walked >= WALK_MAX:
-            cut = True
-            break
-        _, _, oid = heapq.heappop(queue)
-        c = loaded.pop(oid)
-        walked += 1
-        b = _Bounded(store, _step_budget())
-        if since is not None and len(c.parents) > 1:
-            return found, False, cut
-        parent_tree = None
-        for i, p in enumerate(c.parents):
-            if p == since:
-                joined = True
-                if i == 0:
-                    parent_tree = b.commit(p).tree
-                continue
-            if p in queued:
-                pc = loaded.get(p)
-            else:
-                pc = b.commit(p)
-                if pc is None:
+    joined, cut = False, None
+    b = _Bounded(store, _Total(WALK_BYTES, WALK_OBJECTS))
+    commits = 0
+    try:
+        c = b.commit(head)
+        if c is None:
+            raise _Damaged("HEAD isn't a commit")
+        commits += 1
+        while True:
+            merge = len(c.parents) > 1
+            parent = None
+            if c.parents:
+                parent = b.commit(c.parents[0])
+                if parent is None:
                     raise _Damaged("a commit's parent isn't a commit")
-                queued.add(p)
-                loaded[p] = pc
-                heapq.heappush(queue, (-pc.commit_time, len(queued), p))
-            if i == 0:
-                parent_tree = (pc or b.commit(p)).tree
-        row = None
-        for change in tree_changes(b, parent_tree, c.tree):
-            if change.type not in (CHANGE_ADD, CHANGE_MODIFY) or change.new is None:
-                continue
-            if row is None:
+                commits += 1
+            changes = [ch.new.path for ch in tree_changes(b, parent.tree if parent else None,
+                                                          c.tree)
+                       if ch.type in (CHANGE_ADD, CHANGE_MODIFY) and ch.new is not None]
+            if changes:
                 row = {"oid": c.id.decode(),
                        "time": _commit_time(c.commit_time, c.commit_timezone),
                        "author": _author(c),
-                       "message": c.message.decode("utf-8", "replace")}
-            found.setdefault(change.new.path.decode("utf-8", "replace"), []).append(row)
+                       "message": c.message[:MESSAGE_MAX].decode("utf-8", "replace")}
+                for path in changes:
+                    found.setdefault(path.decode("utf-8", "replace"), []).append(row)
+            if parent is None:
+                break               # the history's start
+            if merge:
+                cut = CUT_MERGE
+                break
+            if since is not None and parent.id == since:
+                joined = True
+                break
+            if commits >= WALK_MAX:
+                cut = CUT_CAP
+                break
+            c = parent
+    except _Spent:
+        cut = CUT_CAP
     return found, joined, cut
 
 
@@ -522,7 +565,7 @@ class RepoReader:
     is a RepoProblem, except a node without a config (NoConfig)."""
 
     timeout = None          # callers set one for the web API: files don't wait
-    history_cut = False     # the last history read stopped at WALK_MAX commits
+    history_cut = None      # why the last history read stopped short: CUT_CAP, CUT_MERGE
 
     def __init__(self, folder: str | None = None, most: int = PAGE_BLOB_MAX):
         self.folder = folder or config_backup.CONFIGS_DIR
@@ -621,16 +664,13 @@ class RepoReader:
             return self._walk_and_keep(store, key, head, cached)
 
     def _walk_and_keep(self, store, key, head, cached) -> dict[str, list[dict]]:
-        merged = None
-        if cached is not None and cached[0] in store:
-            new, joined, cut = _walk(store, head, cached[0])
-            if joined and not cut:
-                merged = dict(cached[1])
-                for path, rows in new.items():
-                    merged[path] = rows + merged.get(path, [])
-                cut = cached[2]
-        if merged is None:          # the first walk, or rewritten, or set back
-            merged, _, cut = _walk(store, head, None)
+        since = cached[0] if cached is not None and cached[0] in store else None
+        merged, joined, cut = _walk(store, head, since)
+        if joined and cached is not None:   # the new commits on top of what was found
+            old = cached[1]
+            merged = {**old, **{p: rows + old.get(p, []) for p, rows in merged.items()}}
+            cut = cached[2]
+        # else the first walk, or rewritten, or set back: a whole walk already
         with _index_lock:
             _index[key] = (head, merged, cut)
         self.history_cut = cut
@@ -640,10 +680,12 @@ class RepoReader:
         store = self._open()
         if store is None:
             return None
-        # one budget for the commit, the trees down to the file, and the file
-        budget = _Budget(COMMIT_MAX + TREE_MAX + self.most)
-        b = _Bounded(store, budget)
-        commit = b.commit(commit_id)        # a commit or tree too large: _guard says so
+        # one total for the commit, the trees down to the file, and the file
+        total = _Total(INFLATE_BUDGET * (COMMIT_MAX + TREE_MAX + self.most), 1000, _TooLarge)
+        b = _Bounded(store, total)
+        # a commit or tree too large: _guard says so; an id that the
+        # repository hasn't got (a stale link) is no such version
+        commit = b.commit(commit_id, missing_ok=True)
         if commit is None:
             return None
         try:
@@ -651,7 +693,7 @@ class RepoReader:
         except KeyError:
             return None             # the commit has no file for the node
         try:
-            kind, data = _object(store, sha, self.most, budget=budget)
+            kind, data = _object(store, sha, self.most, budget=_Budget(self.most, total))
         except KeyError:
             raise _Damaged("an object is missing") from None
         except _TooLarge:
