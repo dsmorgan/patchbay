@@ -604,7 +604,17 @@ def test_a_failed_write_after_the_save_is_retried_by_the_poll(backup, signed_in,
     assert status.state == "written" and len(status.kept) == 2
     assert (backup.configs / "router.db").read_text().startswith(cb.MARK)
     kept = sorted(p.name for p in backup.configs.iterdir() if ".hand-written-" in p.name)
-    assert len(kept) >= 2
+    assert len(kept) == 2       # the failed try's copies are reused, never piled up
+
+
+def test_a_request_to_keep_the_files_lasts_a_week(backup, monkeypatch):
+    settings = load_settings()
+    with db.connect(settings.db_path) as c:
+        db.init(c)
+        cb.ask_keep(c)
+        assert cb._asked(c)
+        monkeypatch.setattr(cb.time, "time", lambda: 1e12)
+        assert not cb._asked(c)
 
 
 def test_lines_left_out_take_their_own_yes(backup, signed_in):

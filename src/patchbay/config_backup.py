@@ -287,6 +287,7 @@ NOT_WRITABLE = ("patchbay can't write in the config backup engine's folder at {p
 
 KEPT = ".hand-written-"                  # what a kept hand-written file's name has after its own
 KEEP_KEY = "config_backup_keep"         # app_state: adoption asked the next write to keep them
+KEEP_S = 7 * 86400                      # ...and how long that request lasts
 
 
 def hand_written(settings: Any, configs_dir: str | None = None) -> dict[str, bytes | None] | None:
@@ -319,8 +320,14 @@ def ask_keep(conn: sqlite3.Connection) -> None:
 
 
 def _asked(conn: sqlite3.Connection) -> bool:
-    return conn.execute("SELECT 1 FROM app_state WHERE key = ?", (KEEP_KEY,)).fetchone() \
-        is not None
+    """Whether an adoption asked to keep the files, in the last KEEP_S: a
+    request that never could be met doesn't wait for a router.db that
+    someone writes months later."""
+    row = conn.execute("SELECT value FROM app_state WHERE key = ?", (KEEP_KEY,)).fetchone()
+    try:
+        return row is not None and time.time() - float(row[0]) < KEEP_S
+    except ValueError:
+        return False
 
 
 def _done_keeping(conn: sqlite3.Connection) -> None:
@@ -335,6 +342,11 @@ def _keep(folder: int, name: str, data: bytes, group: int) -> str:
     (ADR-0007). The file itself stays until `_put` replaces it, so the
     engine never finds it missing. Returns the copy's name. Never deletes
     anything."""
+    for entry in sorted(os.listdir(folder)):     # a retry: the copy is there already
+        if entry.startswith(name + KEPT):
+            with contextlib.suppress(OSError):
+                if _read(folder, entry) == data:
+                    return entry
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     for n in range(1, 100):
         kept = f"{name}{KEPT}{stamp}" + (f"-{n}" if n > 1 else "")
@@ -347,14 +359,19 @@ def _keep(folder: int, name: str, data: bytes, group: int) -> str:
     else:
         raise FileExistsError(name)
     try:
-        os.fchown(fd, -1, group)
-        os.fchmod(fd, 0o440)
-        with os.fdopen(fd, "wb", closefd=False) as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-    finally:
-        os.close(fd)
+        try:
+            os.fchown(fd, -1, group)
+            os.fchmod(fd, 0o440)
+            with os.fdopen(fd, "wb", closefd=False) as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+        finally:
+            os.close(fd)
+    except BaseException:
+        with contextlib.suppress(OSError):      # only the partial copy this call made
+            os.unlink(kept, dir_fd=folder)
+        raise
     return kept
 
 
