@@ -409,6 +409,14 @@ def share_mounted(path: str = SHARE_DIR) -> bool:
     return os.path.ismount(path)
 
 
+def private_from(settings: "Settings") -> list[str]:
+    """The folders a backup must never go to: where snapshot copies are
+    delivered, and the share whenever it is mounted, even with the switch
+    off or the variable pointing elsewhere (a sync client reads it)."""
+    return [d for d in (settings.snapshot_deliver_dir,
+                        SHARE_DIR if share_mounted() else None) if d]
+
+
 def delivery(env_dir: str | None, switch: bool) -> tuple[str | None, str | None, bool]:
     """Where snapshot copies go, where that came from, and the switch.
     PATCHBAY_SNAPSHOT_DELIVER_DIR wins (ADR-0005: the env wins where an env

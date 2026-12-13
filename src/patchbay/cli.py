@@ -20,7 +20,7 @@ from . import (__version__, access, db, device_view, dns_fallback, pins, poll, p
 from .collectors import all_collectors, available
 from . import sources
 from .data_modes import tighten_at_start
-from .config import (POLL_INTERVAL_DEFAULT, environment, load_settings,
+from .config import (POLL_INTERVAL_DEFAULT, environment, load_settings, private_from,
                      read_poll_interval, stored_settings, unusable_sources)
 from .vault import KeyProblem, Vault, clean_up, key_file, locked_webhooks, protect_webhooks
 
@@ -688,10 +688,13 @@ def cmd_backup(args: argparse.Namespace) -> int:
         dest = os.path.join(dest, time.strftime("patchbay-%Y%m%d-%H%M%S.db"))
     # the copy holds webhook tokens and the redaction key; the delivery
     # share is off-host and meant to be readable by a sync client
-    deliver = settings.snapshot_deliver_dir
-    if deliver and _inside(dest, deliver):
-        print(f"refusing to write {dest}: it is inside "
-              f"{'PATCHBAY_SNAPSHOT_DELIVER_DIR' if settings.snapshot_deliver_from == 'env' else 'the share'}, "
+    for deliver in private_from(settings):
+        if not _inside(dest, deliver):
+            continue
+        where = ("PATCHBAY_SNAPSHOT_DELIVER_DIR"
+                 if deliver == settings.snapshot_deliver_dir
+                 and settings.snapshot_deliver_from == "env" else "the share")
+        print(f"refusing to write {dest}: it is inside {where}, "
               f"and the database holds secrets. Choose a private directory.",
               file=sys.stderr)
         return 2

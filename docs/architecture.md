@@ -171,7 +171,7 @@ how much each source can actually know:
     never takes one. `/snapshots` lists each alert snapshot with the alerts that took it.
 - Written to `PATCHBAY_SNAPSHOT_DIR`, each timestamped file in a folder for the year its
   name carries, with `patchbay-latest.html` at the top, then copied to
-  `PATCHBAY_SNAPSHOT_DELIVER_DIR` in the same layout:
+  `PATCHBAY_SNAPSHOT_DELIVER_DIR`, or to `/share` when the stack file mounts it and the **Settings** switch is on, in the same layout:
   a path the host can reach on a different device, such as a mounted share that a cloud
   sync client watches. The copy lands under a temporary name and is renamed, so a sync
   client never reads a partial file. A failed delivery never costs you the local file and
