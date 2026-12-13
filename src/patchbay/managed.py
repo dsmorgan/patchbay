@@ -100,7 +100,7 @@ def points_at_built_in(source: str, address: str) -> bool:
     through one of its names."""
     try:
         parts = urlsplit(address if "//" in address else f"//{address}", scheme="http")
-        return ((parts.hostname or "").lower(), _port(parts)) in BUILT_IN.get(source, ())
+        return ((parts.hostname or "").lower().rstrip("."), _port(parts)) in BUILT_IN.get(source, ())
     except ValueError:
         return False
 
@@ -129,7 +129,7 @@ def read_link(link_dir: str | None = None) -> Link:
         raise LinkProblem("the link file is too large")
     try:
         doc = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):
         raise LinkProblem("the link file isn't valid JSON") from None
     if not isinstance(doc, dict):
         raise LinkProblem("the link file isn't a JSON object")
@@ -221,7 +221,8 @@ def offer(conn: sqlite3.Connection, settings: Any) -> bool:
             "stack file by its older name. It works, and patchbay polls the engine once. "
             "Switching removes that source, with the credential saved for it, and "
             "patchbay reads the engine's address and token from the stack's link volume "
-            "instead. Keep the source to leave things as they are.",
+            "instead. Keep the source to leave things as they are. A source that your env file "
+            "sets can't be switched here: remove its variables there.",
             applies=f"managed:{m.source}", choice=f"{CHOICE}:{m.source}",
             options=[{"id": SWITCH, "label": "Switch to managed"},
                      {"id": KEEP, "label": "Keep the source"}])

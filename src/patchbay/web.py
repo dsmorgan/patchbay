@@ -3205,11 +3205,19 @@ def _switch_to_managed(request: Request, name: str) -> None:
     choice: a refusal leaves the item open. An entry that is already gone is
     what the operator asked for."""
     _source_editor()
+    if name == "librenms":      # never trade a working entry for an engine patchbay can't read
+        try:
+            managed.read_link()
+        except managed.LinkProblem as e:
+            raise HTTPException(409, f"Nothing was changed: {e}.")
 
     def edit(doc, saved):
         entry = next((e for e in doc.get("sources", ()) if e["source"] == name), None)
         if entry is None:
             return doc, {}
+        if not managed.points_at_built_in(name, entry["address"]):
+            raise settings_view.Refused("That source changed and no longer points at the "
+                                        "built-in engine, so it stays.", stale=True)
         return source_view.remove(doc, saved, name, source_view.source_id(entry, saved))
 
     _edit_settings(request, edit, change=settings_store.change_sources)
