@@ -16,10 +16,11 @@ snapshot, or the history reads:
   code is never stored, so each start makes a new one and the old one stops
   working. Using the code, or `patchbay access set-password`, removes the row.
 
-The env file wins. `PATCHBAY_AUTH`, `PATCHBAY_PASSWORD_HASH`, or
-`PATCHBAY_PASSWORD` in the environment or the env file means the database
-holds no say: `derive` adds nothing then, and nothing here changes the
-password.
+The env file wins. `PATCHBAY_AUTH` in the environment or the env file owns
+the mode and the password, and `derive` adds nothing. A password there
+(`PATCHBAY_PASSWORD_HASH` or `PATCHBAY_PASSWORD`) beats the stored one, while
+a stored password or pending setup still turns sign-in on. While any of the
+three is set, nothing here changes the password.
 
 `derive` returns the environment variables that the database stands in for.
 config.environment() puts them below the real ones, so everything that reads
@@ -193,22 +194,33 @@ def env_lock(env) -> str | None:
 
 
 def derive(process: Mapping[str, str], file: Mapping[str, str]) -> dict[str, str]:
-    """The variables the stored password stands in for. Nothing when the env
-    file or the environment sets the sign-in mode or a password.
+    """The variables the stored password stands in for, each only where the
+    environment and the env file leave it unset.
+
+    `PATCHBAY_AUTH` there owns the mode and the password, so nothing comes
+    from the database. A password there (`PATCHBAY_PASSWORD_HASH` or
+    `PATCHBAY_PASSWORD`) beats the stored one, but the database still turns
+    sign-in on: adding a hash to the env file must not turn sign-in off.
     UNREADABLE_FLAG says that the database couldn't be read: the web service
     answers 503 until it can."""
     real = ChainMap(process, file)
-    if any((real.get(name) or "").strip() for name in LOCKING):
+
+    def given(name: str) -> bool:
+        return bool((real.get(name) or "").strip())
+
+    if given("PATCHBAY_AUTH"):
         return {}
     state = stored(real.get("PATCHBAY_DB", "patchbay.db"))     # as load_settings finds it
     if state is None:
         return {}
     if state is UNKNOWN:
         return {UNREADABLE_FLAG: "1"}
+    env_password = given("PATCHBAY_PASSWORD_HASH") or given("PATCHBAY_PASSWORD")
     if state.has_password:
-        return {"PATCHBAY_AUTH": "password", "PATCHBAY_PASSWORD_HASH": state.password_hash}
+        return {"PATCHBAY_AUTH": "password",
+                **({} if env_password else {"PATCHBAY_PASSWORD_HASH": state.password_hash})}
     if state.setup:
-        return {"PATCHBAY_AUTH": "password", SETUP_FLAG: "1"}
+        return {"PATCHBAY_AUTH": "password", **({} if env_password else {SETUP_FLAG: "1"})}
     return {}
 
 
