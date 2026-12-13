@@ -279,9 +279,11 @@ px -u 10001 patchbay-poller sh -c 'touch /data/.ci && rm /data/.ci' || fail "the
 [ "$(px patchbay id -u | tr -d '\r')" = 10001 ] || fail "patchbay isn't uid 10001"
 px patchbay id -G | tr ' ' '\n' | grep -qx 30000 || fail "patchbay isn't in group 30000"
 px patchbay ls /run/patchbay/link > /dev/null || fail "patchbay can't read the link volume as group 30000"
-px -u 1000 patchbay-monitor sh -c 'touch /data/.ci && rm /data/.ci' || fail "the monitoring engine can't write /data as 1000"
-px -u 1000 patchbay-config-backup sh -c 'touch /home/oxidized/.config/oxidized/.ci && rm /home/oxidized/.config/oxidized/.ci' \
-    || fail "the config backup engine can't write its volume as 1000"
+echo "monitoring engine user: $(px -u librenms patchbay-monitor id)"
+px -u librenms patchbay-monitor sh -c 'touch /data/.ci && rm /data/.ci' || fail "the monitoring engine can't write /data as its user"
+echo "config backup user: $(px -u oxidized patchbay-config-backup id)"
+px -u oxidized patchbay-config-backup sh -c 'touch /home/oxidized/.config/oxidized/.ci && rm /home/oxidized/.config/oxidized/.ci' \
+    || fail "the config backup engine can't write its volume as its user"
 px -u 999 patchbay-monitor-db sh -c 'touch /var/lib/mysql/.ci && rm /var/lib/mysql/.ci' \
     || fail "the monitoring database can't write its volume as 999"
 echo "ok"
