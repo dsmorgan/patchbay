@@ -1700,7 +1700,10 @@ request file, and the engine's script does the work
   file. `monitor-db` keeps the password in its own data, so it needs no
   restart. If a stop cuts the change off at any step, the next start of
   `monitor` finds which of the two files the database takes and keeps that
-  one. If `monitor` starts alone and changes the password, `monitor-poller`
+  one. LibreNMS caches its config, password included, and its start runs
+  the database migrations with the cached copy before it caches a new one,
+  so `monitor` removes a cached config that is older than the password file.
+  If `monitor` starts alone and changes the password, `monitor-poller`
   restarts itself within 15 seconds, through its restart policy, to read the
   new one.
 
