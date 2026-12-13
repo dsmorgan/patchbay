@@ -8,6 +8,8 @@ put.
 
 ## [Unreleased]
 
+## [0.37.0] — 2026-12-13
+
 ### Upgrade notes
 - On an install from the stack file, patchbay can write the config backup engine's `router.db` and `config` from the logins on **Settings**, and never writes over files that you wrote yourself. To move to the list that patchbay writes, add the logins, and then move your `router.db` and `config` out of the engine's `configs` volume. Pull the new config backup image too: it picks up each change to the list without a restart. (#356)
 
