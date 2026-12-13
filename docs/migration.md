@@ -141,7 +141,9 @@ publishes.
 1. Run the [check](#check-your-install) with `-f docker-compose.stack.yml`.
    For an unmodified file it prints `PATCHBAY_DATA=./data` and
    `PATCHBAY_CONFIGS=./oxidized`, and lists `<project>_dbdata` and
-   `<project>_lnms_data`.
+   `<project>_lnms_data`. If your volumes carry a project name that isn't this
+   directory's, it also prints `COMPOSE_PROJECT_NAME`: add that line to `.env`
+   now, before the checks of the next step.
 
 1. Confirm the three things that the move depends on:
 
@@ -242,9 +244,8 @@ publishes.
    docker compose up -d
    ```
 
-   The first start pulls the engine images. `init` adopts `MYSQL_PASSWORD`, the
-   monitoring database starts on its old volume, and LibreNMS and Oxidized find
-   their files.
+   `init` adopts `MYSQL_PASSWORD`, the monitoring database starts on its old
+   volume, and LibreNMS and Oxidized find their files.
 
 1. [Verify the move](#verify-the-move).
 
@@ -275,6 +276,11 @@ whichever your file started from, with these differences:
   older or newer than 10.11 go there. Compose merges the file into
   `compose.yaml`, so it survives a refresh of the stack file. Read what the
   check lists under "can't map": it says what to decide yourself.
+- The volume checks of layout 2 look for names that end in `_dbdata` and
+  `_lnms_data`. If the check lists volumes with other names, run
+  `docker volume inspect <name>` for each one that it lists, before and after
+  you add the `.env` lines and the override. A volume in the override is
+  `external`, so Compose refuses to start without it instead of creating it.
 - If you keep a snapshot delivery folder, the check keeps its mount on both
   patchbay services. `PATCHBAY_SNAPSHOT_DELIVER_DIR` in `data/.env` then still
   names the same path.
