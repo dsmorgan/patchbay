@@ -87,6 +87,10 @@ fi
 # here, as its owner (no CAP_FOWNER), at each start. Owner and others keep
 # what they have.
 umask g+rx 2>/dev/null || true
+if [ -d "$dir" ] && [ ! -e "$dir/status" ]; then
+    chpst -u oxidized:oxidized mkdir -m 2750 "$dir/status" 2>/dev/null \
+        || echo "patchbay-config-backup: couldn't make $dir/status: patchbay can't tell how each device's last run went"
+fi
 for sub in "$dir/repo" "$dir/status"; do
     [ -d "$sub" ] || continue
     chpst -u oxidized:oxidized chmod -R g+rX "$sub" 2>/dev/null \

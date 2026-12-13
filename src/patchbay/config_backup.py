@@ -188,8 +188,9 @@ def engine_managed(settings: Any) -> bool:
 def reads_repo(settings: Any, configs_dir: str | None = None) -> bool:
     """Whether patchbay reads the engine's history from its folder
     (config_repo.py) rather than from Oxidized's web API: the engine is
-    managed, and its config is patchbay's, which turns the web listener off,
-    or isn't written yet. A hand-written config keeps its listener, and
+    managed, and its config is patchbay's, which turns the web listener off.
+    Until patchbay writes it, the web API is read, as the engine's own
+    config may have a listener. A hand-written config keeps its listener, and
     patchbay keeps reading the web API, as it does from an Oxidized that you
     run yourself. A folder that patchbay can't reach can't be read either."""
     if not engine_managed(settings):
@@ -199,7 +200,8 @@ def reads_repo(settings: Any, configs_dir: str | None = None) -> bool:
     except OSError:
         return False
     try:
-        return _ours(_read(folder, CONFIG))
+        data = _read(folder, CONFIG)
+        return data is not None and _ours(data)
     except OSError:
         return False
     finally:

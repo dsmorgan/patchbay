@@ -43,15 +43,16 @@ import os
 import re
 import stat
 import threading
+import zlib
 from datetime import datetime, timedelta, timezone
 
 from dulwich.object_store import DiskObjectStore, tree_lookup_path
-from dulwich.objects import Blob, Commit
+from dulwich.objects import Commit, hex_to_filename
 from dulwich.diff_tree import CHANGE_ADD, CHANGE_MODIFY, tree_changes
 from dulwich.refs import DiskRefsContainer
 from dulwich.walk import Walker
 
-from . import config_backup
+from . import config_backup, limits
 
 REPO = os.path.join("repo", "configs.git")      # in the engine's folder (config_backup.CONFIG_TEXT)
 STATUS = "status"                                # the hook's files, in the same folder
@@ -59,7 +60,10 @@ STATUS_FORMAT = "1"
 LIST_MAX = 4_000_000                             # router.db, as config_backup reads it
 STATUS_MAX = 4096                                # one status file
 STATUS_FILES_MAX = 10_000
-BLOB_MAX = 50_000_000                            # one config, far past any switch's
+BLOB_MAX = limits.POLL_MAX                       # one config, for the poll: far past any switch's
+PAGE_BLOB_MAX = limits.PAGE_MAX                  # one config, for a page or an MCP answer
+DELTA_DEPTH = 500                                # a packed object's chain of deltas, at most
+_CHUNK = 65536
 _OID = re.compile(r"[0-9a-f]{40}")
 
 
@@ -111,7 +115,10 @@ def _when(epoch: int | None) -> str | None:
     time): with a literal "UTC" where the offset goes."""
     if epoch is None:
         return None
-    return datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    try:
+        return datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    except (OverflowError, OSError, ValueError):
+        return None
 
 
 def _commit_time(epoch: int, offset_s: int) -> str:
@@ -140,7 +147,8 @@ def _status(folder: int) -> dict[str, tuple[str, int | None, str]]:
             if len(fields) != 5 or fields[0] != STATUS_FORMAT or fields[1] != entry:
                 continue
             _, name, status, end, model = fields
-            out[name] = (status or "never", int(end) if end.isdigit() else None, model)
+            ok = end.isascii() and end.isdigit() and len(end) <= 11
+            out[name] = (status or "never", int(end) if ok else None, model)
     finally:
         os.close(sub)
     return out
@@ -155,18 +163,223 @@ def _author(c: Commit) -> dict:
             "time": _commit_time(c.author_time, c.author_timezone)}
 
 
+# --- one object, read with a limit --------------------------------------------
+#
+# dulwich inflates a whole object before anyone can look at its size, and the
+# repository is the engine's to write. A config is read here instead: the
+# size in the object's header is checked against the limit before anything
+# is inflated, and the inflating itself stops one byte past what the header
+# says, so a header that understates the size can't get past the limit
+# either. Loose objects (what Oxidized writes) and packed ones (after a
+# `git gc`), with their deltas, are read this way.
+
+class _TooLarge(Exception):
+    pass
+
+
+class _Damaged(Exception):
+    pass
+
+
+_TYPES = {b"commit": 1, b"tree": 2, b"blob": 3, b"tag": 4}
+_OFS_DELTA, _REF_DELTA = 6, 7
+
+
+def _inflate(d, feed: bytes, read, out: bytearray, size: int) -> bytes:
+    """The rest of one zlib stream, which must inflate to exactly `size`
+    bytes in all: never more than one byte past that is inflated."""
+    while True:
+        if len(out) > size:
+            raise _Damaged("an object is longer than its header says")
+        if d.eof:
+            break
+        if not feed:
+            feed = read(_CHUNK)
+        if not feed:
+            got = d.decompress(b"", size + 1 - len(out))
+            if not got and not d.eof:
+                raise _Damaged("an object ends early")
+            out += got
+            continue
+        out += d.decompress(feed, size + 1 - len(out))
+        feed = d.unconsumed_tail
+    if len(out) != size:
+        raise _Damaged("an object is shorter than its header says")
+    return bytes(out)
+
+
+def _open_object_file(path: str):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    f = os.fdopen(fd, "rb")
+    if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+        f.close()
+        raise _Damaged("an object isn't a file")
+    return f
+
+
+def _loose(path: str, most: int) -> tuple[int, bytes]:
+    with _open_object_file(path) as f:
+        d = zlib.decompressobj()
+        out, feed = bytearray(), b""
+        while b"\0" not in out:
+            if len(out) >= 32 or d.eof:
+                raise _Damaged("an object has no header")
+            if not feed:
+                feed = f.read(_CHUNK)
+                if not feed:
+                    raise _Damaged("an object has no header")
+            out += d.decompress(feed, 32 - len(out))
+            feed = d.unconsumed_tail
+        head, _, body = bytes(out).partition(b"\0")
+        kind, _, n = head.partition(b" ")
+        if kind not in _TYPES or not n.isdigit():
+            raise _Damaged("an object has a header that doesn't parse")
+        size = int(n)
+        if size > most:
+            raise _TooLarge
+        return _TYPES[kind], _inflate(d, feed, f.read, bytearray(body), size)
+
+
+def _varint(data: bytes, i: int) -> tuple[int, int]:
+    """A delta's size: seven bits a byte, the lowest first."""
+    n = shift = 0
+    while True:
+        if i >= len(data) or shift > 63:
+            raise _Damaged("a delta doesn't parse")
+        b = data[i]
+        i += 1
+        n |= (b & 0x7F) << shift
+        shift += 7
+        if not b & 0x80:
+            return n, i
+
+
+def _apply_delta(base: bytes, delta: bytes, most: int) -> bytes:
+    """git's delta format, applied with the result's size checked first and
+    every instruction checked against it, so nothing grows past `most`."""
+    src, i = _varint(delta, 0)
+    dst, i = _varint(delta, i)
+    if src != len(base):
+        raise _Damaged("a delta doesn't fit its base")
+    if dst > most:
+        raise _TooLarge
+    out = bytearray()
+    while i < len(delta):
+        op = delta[i]
+        i += 1
+        if op & 0x80:                       # copy from the base
+            vals = []
+            for bits, count in ((0x01, 4), (0x10, 3)):
+                v = 0
+                for k in range(count):
+                    if op & (bits << k):
+                        if i >= len(delta):
+                            raise _Damaged("a delta doesn't parse")
+                        v |= delta[i] << (8 * k)
+                        i += 1
+                vals.append(v)
+            off, n = vals[0], vals[1] or 0x10000
+            if off + n > len(base) or len(out) + n > dst:
+                raise _Damaged("a delta doesn't fit its base")
+            out += base[off:off + n]
+        elif op:                            # insert what follows
+            if i + op > len(delta) or len(out) + op > dst:
+                raise _Damaged("a delta doesn't parse")
+            out += delta[i:i + op]
+            i += op
+        else:
+            raise _Damaged("a delta doesn't parse")
+    if len(out) != dst:
+        raise _Damaged("a delta is shorter than it says")
+    return bytes(out)
+
+
+def _packed(store: DiskObjectStore, path: str, offset: int, most: int,
+            depth: int) -> tuple[int, bytes]:
+    if depth > DELTA_DEPTH:
+        raise _Damaged("a packed object's deltas go too deep")
+    with _open_object_file(path) as f:
+        f.seek(offset)
+        buf = f.read(64)
+        if not buf:
+            raise _Damaged("a packed object is past the pack's end")
+        b, i = buf[0], 1
+        kind, size, shift = (b >> 4) & 7, b & 0x0F, 4
+        while b & 0x80:
+            if i >= len(buf) or shift > 63:
+                raise _Damaged("a packed object has a header that doesn't parse")
+            b = buf[i]
+            i += 1
+            size |= (b & 0x7F) << shift
+            shift += 7
+        base_at = base_id = None
+        if kind == _OFS_DELTA:
+            if i >= len(buf):
+                raise _Damaged("a packed object has a header that doesn't parse")
+            b = buf[i]
+            i += 1
+            back = b & 0x7F
+            while b & 0x80:
+                if i >= len(buf):
+                    raise _Damaged("a packed object has a header that doesn't parse")
+                b = buf[i]
+                i += 1
+                back = ((back + 1) << 7) | (b & 0x7F)
+            if not 0 < back <= offset:
+                raise _Damaged("a packed object's base is out of place")
+            base_at = offset - back
+        elif kind == _REF_DELTA:
+            base_id = buf[i:i + 20].hex().encode()
+            i += 20
+            if len(base_id) != 40:
+                raise _Damaged("a packed object has a header that doesn't parse")
+        elif kind not in _TYPES.values():
+            raise _Damaged("a packed object has an unknown type")
+        # a delta is a little longer than what it makes, at most: an insert
+        # costs one byte for each 127
+        if size > (most + most // 64 + 64 if base_at is not None or base_id else most):
+            raise _TooLarge
+        data = _inflate(zlib.decompressobj(), buf[i:], f.read, bytearray(), size)
+    if base_at is not None:
+        kind, base = _packed(store, path, base_at, most, depth + 1)
+    elif base_id is not None:
+        kind, base = _object(store, base_id, most, depth + 1)
+    else:
+        return kind, data
+    return kind, _apply_delta(base, data, most)
+
+
+def _object(store: DiskObjectStore, oid: bytes, most: int, depth: int = 0) -> tuple[int, bytes]:
+    """(type, content) of one object, loose or packed, never more than
+    `most` bytes of content. KeyError when the repository hasn't it."""
+    path = hex_to_filename(store.path, oid.decode("ascii"))
+    try:
+        return _loose(path, most)
+    except FileNotFoundError:
+        pass
+    for pack in store.packs:
+        try:
+            offset = pack.index.object_offset(oid)
+        except KeyError:
+            continue
+        return _packed(store, pack._data_path, offset, most, depth)
+    raise KeyError(oid)
+
+
 # The history of each path, newest first, kept per repository and HEAD, so a
 # page that reads every node's versions walks the commits once. It holds no
 # config text. A new HEAD walks only the commits since the last one, as
 # Oxidized's own cache does.
 _index: dict[str, tuple[bytes, dict[str, list[dict]]]] = {}
 _index_lock = threading.Lock()
+_walking: dict[str, threading.Lock] = {}     # one walk at a time for each repository
 
 
 def forget_index() -> None:
     """Drop the cached history, so each test starts from none."""
     with _index_lock:
         _index.clear()
+        _walking.clear()
 
 
 def _walk(store: DiskObjectStore, head: bytes, since: bytes | None
@@ -203,8 +416,9 @@ class RepoReader:
 
     timeout = None          # callers set one for the web API: files don't wait
 
-    def __init__(self, folder: str | None = None):
+    def __init__(self, folder: str | None = None, most: int = PAGE_BLOB_MAX):
         self.folder = folder or config_backup.CONFIGS_DIR
+        self.most = most            # bytes of one config, at most
         self._store: DiskObjectStore | None = None
         self._refs: DiskRefsContainer | None = None
         self._opened = False
@@ -239,20 +453,42 @@ class RepoReader:
             except OSError as e:
                 raise RepoProblem("patchbay can't read the config backup engine's repository "
                                   f"({_what(e)})") from None
-            if st is not None and stat.S_ISDIR(st.st_mode):
+            if st is not None and not stat.S_ISDIR(st.st_mode):
+                raise RepoProblem("the config backup engine's repository is damaged "
+                                  "(its objects aren't a folder)")
+            if st is not None:
                 self._store = DiskObjectStore(os.path.join(path, "objects"))
                 self._refs = DiskRefsContainer(path)
             self._opened = True
         return self._store
 
+    def _backed_up(self) -> bool:
+        """Whether the hook recorded a device's successful run: then the
+        engine has a commit, and a repository without one is a problem, not
+        an engine that hasn't backed anything up yet."""
+        try:
+            folder = os.open(self.folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError:
+            return False
+        try:
+            return any(run[0] == "success" for run in _status(folder).values())
+        except OSError:
+            return False
+        finally:
+            os.close(folder)
+
     def _head(self) -> bytes | None:
         store = self._open()
-        if store is None or self._refs is None:
-            return None
-        try:
-            return self._refs[b"HEAD"]
-        except KeyError:
-            return None             # no commit yet
+        head = None
+        if store is not None and self._refs is not None:
+            try:
+                head = self._refs[b"HEAD"]
+            except KeyError:
+                pass                # no commit yet
+        if head is None and self._backed_up():
+            raise RepoProblem("the config backup engine's repository is missing or has no "
+                              "commit, though its devices have backed up")
+        return head
 
     def _history(self) -> dict[str, list[dict]]:
         head = self._head()
@@ -262,8 +498,19 @@ class RepoReader:
         key = os.path.realpath(os.path.join(self.folder, REPO))
         with _index_lock:
             cached = _index.get(key)
+            walking = _walking.setdefault(key, threading.Lock())
         if cached is not None and cached[0] == head:
             return cached[1]
+        # a page, the poll, and the MCP tools can ask at once: one walks, and
+        # the others take what it found
+        with walking:
+            with _index_lock:
+                cached = _index.get(key)
+            if cached is not None and cached[0] == head:
+                return cached[1]
+            return self._walk_and_keep(store, key, head, cached)
+
+    def _walk_and_keep(self, store, key, head, cached) -> dict[str, list[dict]]:
         if cached is not None and cached[0] in store:
             new, joined = _walk(store, head, cached[0])
             if joined:
@@ -289,13 +536,15 @@ class RepoReader:
             _, sha = tree_lookup_path(store.__getitem__, commit.tree, path.encode())
         except KeyError:
             return None
-        blob = store[sha]
-        if not isinstance(blob, Blob):
+        try:
+            kind, data = _object(store, sha, self.most)
+        except _TooLarge:
+            raise RepoProblem("a config in the config backup engine's repository is larger "
+                              f"than patchbay reads ({self.most:,} bytes)") from None
+        except _Damaged as e:
+            raise RepoProblem(f"the config backup engine's repository is damaged ({e})") from None
+        if kind != _TYPES[b"blob"]:
             return None
-        data = blob.as_raw_string()
-        if len(data) > BLOB_MAX:
-            raise RepoProblem("a config in the config backup engine's repository is far "
-                              "larger than expected")
         return data.decode("utf-8", "replace")
 
     def _guard(self, fn, *args):

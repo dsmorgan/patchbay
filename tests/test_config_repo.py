@@ -283,9 +283,207 @@ def test_a_device_without_a_run_on_file_hasnt_run_yet(engine):
 def test_an_engine_without_a_repository_yet_lists_its_devices(engine):
     import shutil
     shutil.rmtree(engine.configs / "repo")
+    (engine.configs / "status" / "sw1").unlink()
+    (engine.configs / "status" / "sw2").unlink()       # no device backed up yet
     with config_repo.RepoReader() as r:
         assert [n["name"] for n in r.nodes()] == ["sw1", "sw2", "sw3", "sw4"]
         assert r.versions("sw1") == [] and r.current_text("sw1") is None
+
+
+@pytest.mark.parametrize("break_it", ["no repository", "no HEAD", "objects a file"])
+def test_a_missing_repository_isnt_an_empty_history_once_devices_backed_up(engine, break_it):
+    """A volume mix-up or a deleted repository must say so, not show every
+    device without a config."""
+    import shutil
+    if break_it == "no repository":
+        shutil.rmtree(engine.configs / "repo")
+    elif break_it == "no HEAD":
+        (engine.repo / "refs" / "heads" / "master").unlink()
+        for f in ("packed-refs",):
+            (engine.repo / f).unlink(missing_ok=True)
+    else:
+        shutil.rmtree(engine.repo / "objects")
+        (engine.repo / "objects").write_text("")
+    with config_repo.RepoReader() as r:
+        assert len(r.nodes()) == 4                      # the device list still reads
+        with pytest.raises(config_repo.RepoProblem, match="repository"):
+            r.versions("sw1")
+        with pytest.raises(config_repo.RepoProblem, match="repository"):
+            r.current_text("sw1")
+
+
+@pytest.mark.parametrize("end", ["\u00b2", "9" * 40, "999999999999", "-5", ""])
+def test_a_status_file_that_doesnt_parse_costs_only_its_time(engine, end):
+    (engine.configs / "status" / "sw1").write_text(f"1\tsw1\tsuccess\t{end}\tIronWare\n")
+    with config_repo.RepoReader() as r:
+        nodes = {n["name"]: n for n in r.nodes()}
+    assert nodes["sw1"]["status"] == "success" and nodes["sw1"]["last"]["end"] is None
+    assert nodes["sw2"]["time"] == _utc(T0 + 20100)
+
+
+# --- a config is read with a limit --------------------------------------------
+
+def _loose_path(repo: Path, oid: str) -> Path:
+    return repo / "objects" / oid[:2] / oid[2:]
+
+
+def _sw1_blob(repo: Path) -> str:
+    r = Repo(str(repo))
+    try:
+        return r[r[r.refs[b"HEAD"]].tree][b"sw1"][1].decode()
+    finally:
+        r.close()
+
+
+def _rewrite(path: Path, data: bytes) -> None:
+    import zlib
+    path.chmod(0o644)
+    path.write_bytes(zlib.compress(data))
+
+
+def test_a_config_past_the_limit_is_refused_before_it_is_inflated(engine):
+    with config_repo.RepoReader(most=len(SW1_V2) - 1) as r:
+        with pytest.raises(config_repo.RepoProblem, match="larger than patchbay reads"):
+            r.current_text("sw1")
+    with config_repo.RepoReader(most=len(SW1_V2)) as r:
+        assert r.current_text("sw1") == SW1_V2
+    # the poll reads more than a page does
+    assert config_repo.BLOB_MAX > config_repo.PAGE_BLOB_MAX
+    assert config_view.poll_reader(load_settings()).most == config_repo.BLOB_MAX
+    assert config_view.ox_client(load_settings()).most == config_repo.PAGE_BLOB_MAX
+
+
+@pytest.mark.parametrize("header, body", [
+    (b"blob 10", b"x" * 100_000),           # understates: inflating stops past 10
+    (b"blob 100", b"x" * 10),               # overstates: ends early
+    (b"blob 99999999999999", b"x"),         # past the limit, refused unread
+    (b"blob x", b"x"),
+    (b"blob", b"x"),
+])
+def test_a_loose_object_that_lies_about_its_size_is_refused(engine, header, body):
+    _rewrite(_loose_path(engine.repo, _sw1_blob(engine.repo)), header + b"\0" + body)
+    with config_repo.RepoReader() as r:
+        with pytest.raises(config_repo.RepoProblem) as e:
+            r.current_text("sw1")
+    assert "damaged" in str(e.value) or "larger than patchbay reads" in str(e.value)
+
+
+def test_a_bomb_inflates_no_further_than_the_limit(engine, monkeypatch):
+    """A small object whose header understates a huge content: what is
+    inflated stays within a byte of the header's size."""
+    import zlib
+    seen = []
+    real = zlib.decompressobj
+
+    class Watch:
+        def __init__(self):
+            self.d = real()
+
+        def decompress(self, data, max_length=0):
+            assert max_length, "inflating without a limit"
+            out = self.d.decompress(data, max_length)
+            seen.append(len(out))
+            return out
+
+        def __getattr__(self, name):
+            return getattr(self.d, name)
+    monkeypatch.setattr(config_repo, "zlib", types.SimpleNamespace(decompressobj=Watch))
+    path = _loose_path(engine.repo, _sw1_blob(engine.repo))
+    path.chmod(0o644)
+    path.write_bytes(zlib.compress(b"blob 10\0" + b"\0" * 20_000_000, 9))
+    assert path.stat().st_size < 100_000
+    with config_repo.RepoReader() as r:
+        with pytest.raises(config_repo.RepoProblem, match="longer than its header"):
+            r.current_text("sw1")
+    assert sum(seen) <= 32 + 11
+
+
+def _git(*args):
+    import shutil
+    if not shutil.which("git"):
+        pytest.skip("needs git to pack a repository")
+    subprocess.run(["git", *args], check=True, capture_output=True)
+
+
+def test_a_packed_repository_reads_the_same_with_its_deltas(engine):
+    """After a `git gc`, the objects are packed, most configs as deltas."""
+    with config_repo.RepoReader() as r:
+        before = {n: [(v["oid"], r.version_text(n, v, 1)) for v in r.versions(n)]
+                  for n in ("sw1", "sw2", "sw4")}
+        current = r.current_text("sw1")
+    config_repo.forget_index()
+    _git("-C", str(engine.repo), "repack", "-adf", "--window=50", "--depth=50")
+    _git("-C", str(engine.repo), "prune-packed")
+    assert not any(p.is_file() for d in (engine.repo / "objects").iterdir()
+                   if len(d.name) == 2 for p in d.iterdir())
+    verify = subprocess.run(["git", "-C", str(engine.repo), "verify-pack", "-v",
+                             *map(str, (engine.repo / "objects" / "pack").glob("*.idx"))],
+                            capture_output=True, text=True, check=True).stdout
+    assert any(len(line.split()) > 5 for line in verify.splitlines())   # deltas
+    with config_repo.RepoReader() as r:
+        after = {n: [(v["oid"], r.version_text(n, v, 1)) for v in r.versions(n)]
+                 for n in ("sw1", "sw2", "sw4")}
+        assert r.current_text("sw1") == current
+    assert after == before
+    with config_repo.RepoReader(most=100) as r:
+        with pytest.raises(config_repo.RepoProblem, match="larger than patchbay reads"):
+            r.current_text("sw1")
+
+
+def _pack_entry(kind: int, size: int, payload: bytes) -> bytes:
+    import zlib
+    b = (kind << 4) | (size & 0x0F)
+    size >>= 4
+    head = bytearray()
+    while size:
+        head.append(b | 0x80)
+        b, size = size & 0x7F, size >> 7
+    head.append(b)
+    return bytes(head) + zlib.compress(payload)
+
+
+@pytest.mark.parametrize("size, payload, says", [
+    (10, b"x" * 100_000, "longer than its header"),
+    (100, b"x" * 10, "shorter than its header"),
+    (10**12, b"x", None),
+])
+def test_a_packed_object_that_lies_about_its_size_is_refused(tmp_path, size, payload, says):
+    pack = tmp_path / "p.pack"
+    pack.write_bytes(b"PACK\0\0\0\2\0\0\0\1" + _pack_entry(3, size, payload))
+    if says is None:
+        with pytest.raises(config_repo._TooLarge):
+            config_repo._packed(None, str(pack), 12, 1000, 0)
+    else:
+        with pytest.raises(config_repo._Damaged, match=says):
+            config_repo._packed(None, str(pack), 12, 1_000_000, 0)
+
+
+def _delta(src: int, dst: int, ops: bytes) -> bytes:
+    def v(n):
+        out = bytearray()
+        while True:
+            b, n = n & 0x7F, n >> 7
+            out.append(b | (0x80 if n else 0))
+            if not n:
+                return bytes(out)
+    return v(src) + v(dst) + ops
+
+
+def test_a_delta_never_grows_past_what_it_says_or_the_limit():
+    base = b"abcdefgh"
+    copy_all = bytes([0x80 | 0x10, 8])           # copy 8 bytes from offset 0
+    assert config_repo._apply_delta(base, _delta(8, 11, copy_all + b"\x03xyz"), 100) == \
+        base + b"xyz"
+    with pytest.raises(config_repo._TooLarge):
+        config_repo._apply_delta(base, _delta(8, 10**9, copy_all * 1000), 1000)
+    for bad in (_delta(8, 8, copy_all * 2),          # more than it says
+                _delta(8, 16, copy_all),             # less than it says
+                _delta(7, 8, copy_all),              # another base
+                _delta(8, 8, bytes([0x80 | 0x01 | 0x10, 4, 8])),   # past the base's end
+                _delta(8, 3, b"\x05ab"),             # an insert past the delta's end
+                _delta(8, 1, b"\x00")):
+        with pytest.raises(config_repo._Damaged):
+            config_repo._apply_delta(base, bad, 100)
 
 
 def test_a_new_commit_extends_the_index_and_a_rewrite_rebuilds_it(engine):
@@ -349,9 +547,9 @@ def test_a_version_of_another_node_has_no_text(engine):
 def test_patchbay_reads_the_files_only_when_it_writes_the_engines_config(engine, tmp_path):
     assert cb.reads_repo(load_settings())
     assert isinstance(config_view.ox_client(load_settings()), config_repo.RepoReader)
-    # not written yet: the engine waits for a device, and has no listener either
+    # not written yet: whatever config the engine has may have a listener
     (engine.configs / "config").unlink()
-    assert cb.reads_repo(load_settings())
+    assert not cb.reads_repo(load_settings())
     # a hand-written config keeps its listener, and patchbay its web API
     (engine.configs / "config").write_text("rest: 0.0.0.0:8888\n")
     settings = load_settings()

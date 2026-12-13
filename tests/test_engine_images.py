@@ -73,8 +73,30 @@ def test_makes_the_folder_writable_by_the_engines_group_at_each_start(engine, tm
     (conf / "router.db").write_text("sw1.example.net:192.0.2.1:ios\n")
     out, _ = start(env, script).communicate(timeout=10)
     assert calls.read_text().splitlines() == [
-        f"chown oxidized:oxidized {conf}", f"chpst -u oxidized:oxidized chmod 2770 {conf}"]
+        f"chown oxidized:oxidized {conf}", f"chpst -u oxidized:oxidized chmod 2770 {conf}",
+        # the hook's folder, readable by the group, which patchbay is in (#357)
+        f"chpst -u oxidized:oxidized mkdir -m 2750 {conf}/status"]
     assert "writable by the engine's group" in out and "starting Oxidized" in out
+
+
+def test_makes_the_history_readable_by_the_engines_group_at_each_start(engine, tmp_path):
+    """#357: patchbay reads the repository and the hook's files as the group."""
+    env, args, script, conf = engine
+    calls = tmp_path / "calls"
+    for tool in ("chown", "chpst"):
+        fake = tmp_path / "bin" / tool
+        fake.write_text(f'#!/bin/sh\necho "{tool} $*" >> "{calls}"\n')
+        fake.chmod(0o755)
+    (conf / "config").write_text(CSV)
+    (conf / "router.db").write_text("sw1.example.net:192.0.2.1:ios\n")
+    (conf / "repo").mkdir()
+    (conf / "status").mkdir()
+    out, _ = start(env, script).communicate(timeout=10)
+    lines = calls.read_text().splitlines()
+    assert f"chpst -u oxidized:oxidized chmod -R g+rX {conf}/repo" in lines
+    assert f"chpst -u oxidized:oxidized chmod -R g+rX {conf}/status" in lines
+    assert not any("mkdir" in ln for ln in lines)         # status/ was there
+    assert "starting Oxidized" in out
 
 
 def test_starts_even_when_the_folder_cant_be_made_writable(engine, tmp_path):

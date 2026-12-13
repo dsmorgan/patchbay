@@ -188,7 +188,7 @@ def poll_reader(settings, timeout: float = 20) -> "ApiReader | config_repo.RepoR
     """The reader for the poll: the same choice as `ox_client`, with the
     poll's limits on the web API."""
     if config_backup.reads_repo(settings):
-        return config_repo.RepoReader()
+        return config_repo.RepoReader(most=config_repo.BLOB_MAX)
     return ApiReader(limits.poll_client(settings, "oxidized", timeout=timeout),
                      settings.oxidized_url.rstrip("/"))
 

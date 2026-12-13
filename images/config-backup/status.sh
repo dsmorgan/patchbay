@@ -15,6 +15,7 @@
 # reads no login, writes nothing else, and sends nothing over the network.
 # It always exits 0: a hook that fails would only add an error to the log.
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
+umask 027           # the folder's group reads, whatever Oxidized's umask is
 dir=/home/oxidized/.config/oxidized/status
 
 name=${OX_NODE_NAME:-}
