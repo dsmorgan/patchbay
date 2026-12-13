@@ -336,7 +336,11 @@ echo "::add-mask::$token"
 step "no token in any log"
 logs=$(dc logs --no-color 2>&1)
 for t in "$old" "$token"; do
-    ! grep -qF "${t#*|}" <<< "$logs" || fail "a log holds an API token"
+    ! grep -qF "${t#*|}" <<< "$logs" || fail "a container log holds an API token"
+    # and the engine's own log files
+    if dc exec -T monitor grep -rqF "${t#*|}" /data/logs; then
+        fail "the engine's log files hold an API token"
+    fi
 done
 
 step "everything is still up"
