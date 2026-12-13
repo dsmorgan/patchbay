@@ -34,6 +34,11 @@ later (the `docker compose` plugin, not the old `docker-compose`). Check with
 `docker version` and `docker compose version`. On a Synology NAS, Container
 Manager installs both.
 
+**Podman:** the release also attaches the stack as Podman units
+(`patchbay-quadlet.tar.gz`), for Podman 4.9 or later with the netavark
+network backend. See [Run patchbay with Podman](podman.md) for the install,
+upgrade, going back, and a rootful install.
+
 **Upgrade:** `docker compose pull && docker compose up -d`, run where
 `compose.yaml` is. See [Upgrade](#upgrade).
 

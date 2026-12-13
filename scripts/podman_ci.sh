@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Boot the Podman unit bundle rootless, as the guide's commands do, and check
 # it from the setup code to a good poll (#346). Then, when a previous
-# release's bundle is given, upgrade from it.
+# release's bundle is given, upgrade from it, and go back. The commands that
+# docs/podman.md tells the reader to run are the ones this script runs (#348).
 #
 #   scripts/podman_ci.sh NEW_BUNDLE [PREVIOUS_BUNDLE [PREVIOUS_VERSION]]
 #
@@ -139,7 +140,7 @@ running() {
 # this checkout's images.
 install_bundle() {
     local bundle=$1 retag=$2
-    rm -f "$units"/patchbay*
+    rm -f "$units"/patchbay*.container "$units"/patchbay*.volume "$units"/patchbay*.network
     mkdir -p "$units" "$env_dir" && touch "$env_dir/.env"
     tar -xz -C "$units" -f "$bundle"
     if [ "$retag" = 1 ]; then
@@ -149,6 +150,21 @@ install_bundle() {
     fi
     sctl daemon-reload
     sctl cat patchbay.service > /dev/null || fail "systemd didn't generate patchbay.service from the bundle"
+}
+
+# the whole stack is up: what a start or a restart of patchbay brings back
+stack_up() {
+    wait_for_patchbay
+    until_ok 600 "the monitoring database to be healthy" is_healthy patchbay-monitor-db
+    for c in patchbay-poller patchbay-monitor patchbay-monitor-poller patchbay-config-backup; do
+        until_ok 300 "$c to run" running "$c"
+    done
+}
+
+# stop_stack: the guide's `systemctl --user stop patchbay`; every other unit is PartOf it
+stop_stack() {
+    sctl stop patchbay
+    until_ok 120 "every container to stop" sh -c '[ -z "$(podman ps -q)" ]'
 }
 
 # until patchbay answers, signed out: the unit start waits for the image's
@@ -236,6 +252,21 @@ print(release.recorded_release(c))" | tr -d '\r')
     [ "$(code "$base/setup")" != 200 ] || fail "the upgrade put patchbay back in setup mode"
     echo "upgraded from $old_version to $now"
 
+    step "go back: stop, restore the pre-upgrade backup with the newer image, put the previous bundle back"
+    grep -q '^Image=ghcr.io/dsmorgan/patchbay:' "$units/patchbay.container" || fail "patchbay.container doesn't name the image that the guide's grep shows"
+    stop_stack
+    restored=$(podman run --rm -v patchbay-data:/data ghcr.io/dsmorgan/patchbay:ci patchbay restore --pre-upgrade 2>&1) \
+        || { echo "$restored"; fail "patchbay restore --pre-upgrade failed"; }
+    echo "$restored"
+    install_bundle "$old_bundle" 0
+    sctl start patchbay
+    wait_for_patchbay
+    [ "$(px patchbay python -c "import patchbay; print(patchbay.__version__)" | tr -d '\r')" = "$old_version" ] \
+        || fail "going back didn't leave release $old_version running"
+    [ "$(px patchbay cat /data/ci-upgrade-marker | tr -d '\r')" = marker ] || fail "going back lost a file of the data volume"
+    signed_in || fail "the password doesn't sign in after going back"
+    echo "went back to $old_version"
+
     step "upgrade: down -v leaves nothing"
     remove
     left=$( { podman ps -aq; podman volume ls -q --filter name=patchbay; podman network ls -q --filter name=patchbay; } | grep -c . || true)
@@ -261,14 +292,6 @@ until_ok 600 "the monitoring database to be healthy" is_healthy patchbay-monitor
 step "init started with no init.env: the unit made one, owner-only, and it is empty"
 [ -f "$env_dir/init.env" ] && [ ! -s "$env_dir/init.env" ] || fail "the first start didn't leave an empty $env_dir/init.env"
 [ "$(stat -c %a "$env_dir/init.env")" = 600 ] || fail "init.env isn't mode 600: $(stat -c %a "$env_dir/init.env")"
-
-step "the image's HEALTHCHECK under Podman (information for #348)"
-echo "health: $(health patchbay)"
-if podman healthcheck run patchbay; then
-    echo "podman healthcheck run patchbay: healthy"
-else
-    echo "::notice::podman healthcheck run patchbay failed or isn't defined; health only reports, so nothing depends on it"
-fi
 
 step "one published port"
 published=$(podman ps --format '{{.Names}} {{.Ports}}' | grep -- '->' || true)
@@ -417,10 +440,37 @@ for c in patchbay patchbay-poller patchbay-monitor patchbay-monitor-poller patch
     running "$c" || fail "$c isn't running"
 done
 
+step "health: the units carry the image's health check, which Podman ignores otherwise (#348)"
+podman healthcheck run patchbay || fail "podman healthcheck run patchbay failed: the unit has no HealthCmd, or patchbay is unhealthy"
+podman healthcheck run patchbay-poller || fail "podman healthcheck run patchbay-poller failed"
+# podman ps shows it once the first timed check has run
+until_ok 300 "podman to report patchbay healthy" is_healthy patchbay
+until_ok 300 "podman to report the poller healthy" is_healthy patchbay-poller
+
+step "go back to a backup: back up, stop, restore with a one-off container, start (the guide's restore)"
+grep -q '^Image=ghcr.io/dsmorgan/patchbay:' "$units/patchbay.container" || fail "patchbay.container doesn't name the image that the guide's grep shows"
+px patchbay patchbay backup /data/backups/ci-before-restore.db
+stop_stack
+restored=$(podman run --rm -v patchbay-data:/data ghcr.io/dsmorgan/patchbay:ci patchbay restore /data/backups/ci-before-restore.db 2>&1) \
+    || { echo "$restored"; fail "patchbay restore failed"; }
+echo "$restored"
+sctl start patchbay
+stack_up
+signed_in || fail "the password doesn't sign in after a restore"
+
+step "refresh the units, as the guide does: remove the old ones, extract, daemon-reload, restart"
+install_bundle "$new_bundle" 1
+sctl restart patchbay
+stack_up
+signed_in || fail "the password doesn't sign in after the refresh"
+[ "$(code "$base/healthz")" = 200 ] || fail "/healthz isn't 200 after the refresh"
+[ "$(px patchbay python -c "import os; print(os.environ['container'])" | tr -d '\r')" = podman ] \
+    || fail "the container doesn't see container=podman, which Ops reads to show the Podman steps"
+
 step "init.env: only init's container has MYSQL_PASSWORD"
 # last but one: init writes the engine's password, so the engines are not
 # expected to work after this step
-printf 'MYSQL_PASSWORD=ci-init-only-secret\n' > "$env_dir/init.env"
+(umask 077; printf 'MYSQL_PASSWORD=%s\n' 'ci-init-only-secret' > "$env_dir/init.env")
 echo "::add-mask::ci-init-only-secret"
 sctl restart patchbay-init
 until_ok 120 "init to finish" sctl is-active --quiet patchbay-init.service
@@ -456,6 +506,9 @@ sctl daemon-reload
 sctl restart patchbay-poller
 until_ok 120 "the poller" running patchbay-poller
 px patchbay-poller printenv PATCHBAY_CI_OVERRIDE | grep -qx kept || fail "the override didn't survive the upgrade"
+# the guide's diff of the new unit against the copy shows the override
+! diff "$override_dir/patchbay-poller.container" "$units/patchbay-poller.container" > "$scratch/override.diff" || fail "the copy doesn't differ from the new unit"
+grep -q PATCHBAY_CI_OVERRIDE "$scratch/override.diff" || fail "the diff doesn't show the override"
 [ "$(code "$base/healthz")" = 200 ] || fail "/healthz isn't 200 after the override test"
 
 step "stop, remove, and leave nothing"

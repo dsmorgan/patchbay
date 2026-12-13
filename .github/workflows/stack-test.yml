@@ -81,7 +81,7 @@ jobs:
             exit 0
           fi
           echo "Changed files:"; echo "$files"
-          pattern='^(images/|stack/|compose\.yaml$|compose\.app\.yaml$|scripts/stack_file\.py$|scripts/stack_ci\.sh$|scripts/podman_ci\.sh$|quadlet/|scripts/rehearse_migration\.sh$|docker-compose\.stack\.yml$|docs/migration\.md$|Dockerfile$|\.dockerignore$|pyproject\.toml$|uv\.lock$|src/|docker-entrypoint\.sh$|\.github/workflows/stack-test\.yml$)'
+          pattern='^(images/|stack/|compose\.yaml$|compose\.app\.yaml$|scripts/stack_file\.py$|scripts/stack_ci\.sh$|scripts/podman_ci\.sh$|scripts/check_bundle_parity\.py$|docs/podman\.md$|quadlet/|scripts/rehearse_migration\.sh$|docker-compose\.stack\.yml$|docs/migration\.md$|Dockerfile$|\.dockerignore$|pyproject\.toml$|uv\.lock$|src/|docker-entrypoint\.sh$|\.github/workflows/stack-test\.yml$)'
           if grep -Eq "$pattern" <<<"$files"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else

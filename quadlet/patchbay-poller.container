@@ -27,6 +27,11 @@ Volume=patchbay-configs.volume:/run/patchbay/configs
 Network=patchbay-default.network:alias=poller
 NoNewPrivileges=true
 DropCapability=ALL
+HealthCmd=patchbay healthcheck
+HealthInterval=60s
+HealthTimeout=10s
+HealthRetries=3
+HealthStartPeriod=30s
 PodmanArgs=--group-add=30000
 PodmanArgs=--stop-timeout=60
 

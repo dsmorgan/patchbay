@@ -33,6 +33,11 @@ Network=patchbay-default.network:alias=patchbay
 PublishPort=0.0.0.0:8113:8080/tcp
 NoNewPrivileges=true
 DropCapability=ALL
+HealthCmd=patchbay healthcheck
+HealthInterval=60s
+HealthTimeout=10s
+HealthRetries=3
+HealthStartPeriod=30s
 PodmanArgs=--group-add=30000
 
 [Service]

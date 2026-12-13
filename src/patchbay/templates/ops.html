@@ -116,13 +116,22 @@ document.getElementById("review").addEventListener("click", async e => {
   <div><strong style="color: var(--warn)">Your stack file is behind.</strong>
   It is revision <span class="mono">{{ stack.revision }}</span>, and this release ships
   revision <span class="mono">{{ stack.ships }}</span>. It keeps working, but it lacks what
-  the later revisions add. To refresh it, run these where the file is:</div>
+  the later revisions add. {% if stack.podman %}To refresh the units, run these on the host:{% else %}To refresh it, run these where the file is:{% endif %}</div>
+  {% if stack.podman %}
+  <pre class="mono" style="background: var(--card); border: 1px solid var(--line);
+    border-radius: 8px; padding: 0.5rem 1rem; font-size: 0.8rem">{{ stack.commands_podman }}</pre>
+  <div class="muted" style="font-size: 0.78rem">These are for a rootless install. For a rootful
+    one, run them as root, use <span class="mono">/etc/containers/systemd</span>, and leave
+    out <span class="mono">--user</span>. If you keep your own copies of the units, remove and
+    extract in the folder that holds the release's units.</div>
+  {% else %}
   <pre class="mono" style="background: var(--card); border: 1px solid var(--line);
     border-radius: 8px; padding: 0.5rem 1rem; font-size: 0.8rem">{{ stack.commands }}</pre>
   <div class="muted" style="font-size: 0.78rem">If you run patchbay alone, from
     <span class="mono">compose.app.yaml</span>, run these instead:</div>
   <pre class="mono" style="background: var(--card); border: 1px solid var(--line);
     border-radius: 8px; padding: 0.5rem 1rem; font-size: 0.8rem">{{ stack.commands_app }}</pre>
+  {% endif %}
   {% elif stack.newer %}
   <div class="muted" style="font-size: 0.78rem">Stack file revision
     <span class="mono">{{ stack.revision }}</span>, which is later than revision

@@ -44,6 +44,32 @@ def refresh(app: bool = False) -> tuple[str, str]:
     get = f"curl -fsSL -o compose.yaml {url}" if app else f"curl -fsSLO {url}"
     return get, "docker compose up -d"
 
+# The Podman unit bundle (#344) installs where a rootless user's Quadlet looks. Podman
+# sets container=podman in every container it runs, so a container that sees it knows its
+# stack came from the units, not from compose.yaml (#348).
+UNITS_DIR = "~/.config/containers/systemd"
+UNITS_DIR_ROOTFUL = "/etc/containers/systemd"
+
+
+def under_podman(env: Mapping[str, str]) -> bool:
+    return (env.get("container") or "").strip() == "podman"
+
+
+def refresh_podman() -> str:
+    """The steps that refresh the Podman units to the running release's bundle,
+    for a rootless install: the old units go first, because a later release can
+    drop a unit (#344). A rootful install uses sudo, /etc/containers/systemd,
+    and no --user (the guide)."""
+    url = (f"https://github.com/dsmorgan/patchbay/releases/download/v{__version__}"
+           "/patchbay-quadlet.tar.gz")
+    return "\n".join((
+        f"curl -fsSLO {url}",
+        f"rm -f {UNITS_DIR}/patchbay*.container {UNITS_DIR}/patchbay*.volume {UNITS_DIR}/patchbay*.network",
+        f"tar -xz -C {UNITS_DIR} -f patchbay-quadlet.tar.gz",
+        "systemctl --user daemon-reload",
+        "systemctl --user restart patchbay"))
+
+
 # Where the init service mounts the engine-secrets volume, and the file in it.
 SECRETS_DIR = "/run/patchbay/engine"
 DB_PASSWORD = "db-password"
@@ -77,6 +103,8 @@ def view(env: Mapping[str, str]) -> dict | None:
         "unknown": number is None,
         "commands": "\n".join(refresh()),
         "commands_app": "\n".join(refresh(app=True)),
+        "podman": under_podman(env),
+        "commands_podman": refresh_podman(),
     }
 
 
