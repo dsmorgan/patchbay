@@ -42,6 +42,7 @@ def lnms(args):
         opts = dict(zip(args[2::2], args[3::2]))
         uid = max([u["user_id"] for u in s["users"]] + [0]) + 1
         s["users"].append({"user_id": uid, "username": name, "descr": opts.get("-s", ""),
+                           "auth_type": "mysql",
                            "role": opts.get("-r"), "password": opts.get("-p")})
         print(f"User {name} created")
     elif cmd == "api:token-create":
@@ -53,7 +54,8 @@ def lnms(args):
         s["next"] += 1
         tid = s["next"]
         secret = f"Secret{tid:04d}" + "x" * 30
-        s["tokens"].append({"id": tid, "uid": user["user_id"], "secret": secret})
+        s["tokens"].append({"id": tid, "uid": user["user_id"], "secret": secret,
+                            "name": args[args.index("--name") + 1]})
         print("API token created\n")
         print(f"{tid}|{secret}" if not s.get("garbled") else "no token here")
         print("\nSave this token")
@@ -78,14 +80,26 @@ def mariadb(args):
     assert not any(s["db_password"] in a for a in args), "the password is in the arguments"
     call(s, "sql", sql)
     save(s)
+    if s.get("db") == "down":
+        print("ERROR 2002 (HY000): Can't connect to server", file=sys.stderr)
+        return 1
     if m := re.fullmatch(r"select 1 from config where config_name = '(\w+)'", sql):
         if m[1] in s["config"]:
             print(1)
-    elif m := re.fullmatch(r"select user_id, ifnull\(descr, ''\) from users "
-                           r"where username = '(\w+)' and auth_type = 'mysql'", sql):
+    elif m := re.fullmatch(r"select user_id, ifnull\(auth_type, ''\), ifnull\(descr, ''\) "
+                           r"from users where username = '(\w+)'", sql):
         for u in s["users"]:
             if u["username"] == m[1]:
-                print(f"{u['user_id']}\t{u['descr']}")
+                print(f"{u['user_id']}\t{u.get('auth_type', 'mysql')}\t{u['descr']}")
+    elif m := re.fullmatch(r"select tokenable_id from personal_access_tokens where id = (\d+)", sql):
+        for t in s["tokens"]:
+            if t["id"] == int(m[1]):
+                print(t["uid"])
+    elif m := re.fullmatch(r"select id from personal_access_tokens where tokenable_id = (\d+) "
+                           r"and tokenable_type like '%User' and name = '(.+)'", sql):
+        for t in s["tokens"]:
+            if t["uid"] == int(m[1]) and t.get("name") == m[2]:
+                print(t["id"])
     elif m := re.fullmatch(r"select id from personal_access_tokens where tokenable_id = (\d+) "
                            r"and tokenable_type like '%User' and id <> (\d+)", sql):
         for t in s["tokens"]:

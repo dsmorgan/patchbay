@@ -546,7 +546,8 @@ ENGINE_WRITES = {
     "config:set": "the discovery interval, service_discovery_frequency, when unset",
     "user:add": "the service account `patchbay`, when there is none",
     "api:token-create": "the service account's token, when the link file has none that works",
-    "api:token-revoke": "the service account's own tokens: a refused one, or ones nothing reads",
+    "api:token-revoke": "tokens the script made that it can't use, and the service account's "
+                        "earlier tokens, which nothing reads",
 }
 # the one file the setup writes outside the engine: the link file
 LINK_PATH = "/run/patchbay/link"
