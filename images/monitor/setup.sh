@@ -742,17 +742,16 @@ rotate_db() {
             write_state "$kind" "$nonce" failed "The database refused the change (error ${said#refused }). It keeps the old password."
             return 0 ;;
         reverted)
-            rm -f "$pw_next"
-            log "the new database password didn't work on a new connection: the old one is back"
-            write_state "$kind" "$nonce" failed "The new password didn't work on a new connection, so the engine set the old one back."
-            return 0 ;;
+            # set back: which password signs in decides, as after a stop
+            log "the new database password didn't work on a new connection: the engine set the old one back"
+            kept="The new password didn't work on a new connection, so the engine set the old one back." ;;
     esac
     # stopped part way, or couldn't say: keep the password that works
     case "$(db_takes)" in
         current)
             rm -f "$pw_next"
             log "the database kept its old password"
-            write_state "$kind" "$nonce" failed "The database kept its old password. See docker compose logs monitor." ;;
+            write_state "$kind" "$nonce" failed "${kept:-The database kept its old password. See docker compose logs monitor.}" ;;
         next)
             if keep_next; then
                 write_state "$kind" "$nonce" done ""
@@ -826,7 +825,7 @@ case "${1:-}" in
     start) start ;;
     rotate-token) if serve_prepare; then rotate_token; fi ;;
     wait) wait_rotation; wait_discovery ;;
-    rotate-db) rotate_db "${2:-}" || true; forget_config_cache ;;
+    rotate-db) rotate_db "${2:-}" || true; [ "${2:-}" != --at-start ] || forget_config_cache ;;
     watch) watch "${2:-}" ;;
     *) echo "usage: $0 setup|start|rotate-token|rotate-db|wait|watch" >&2; exit 2 ;;
 esac

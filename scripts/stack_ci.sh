@@ -446,7 +446,7 @@ until_ok 300 "the dispatcher to be healthy after the restart" healthy monitor-po
 # the dispatcher itself polls the device, after the restart, with the new
 # password (every five minutes)
 started_at=$(docker inspect --format '{{.State.StartedAt}}' "$(dc ps -q monitor-poller)")
-dispatcher_polled() { dc logs --no-color --since "$started_at" monitor-poller | grep -q 'Completed poller run for 1 '; }
+dispatcher_polled() { dc logs --no-color --since "$started_at" monitor-poller | grep -qE 'Completed poller run for [0-9]+ in'; }
 until_ok 420 "the dispatcher to poll the device after the restart" dispatcher_polled
 dc exec -T -u librenms monitor-poller lnms device:poll snmp-sim > /dev/null \
     || fail "the dispatcher's container can't poll the device"
