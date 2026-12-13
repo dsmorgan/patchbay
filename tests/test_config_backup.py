@@ -1,0 +1,480 @@
+"""Config backup logins on Settings, and the device list that patchbay writes
+for the managed config backup engine (#356, ADR-0007).
+
+A login's password follows ADR-0005: encrypted with the key file, never shown
+again, left out of exports, and recorded in the history without the secret.
+It goes only to the devices, at the addresses, that it was saved for. The
+engine's files are written whole, mode 0440 in the engine's group, only for
+an engine that the stack runs, and never over a file that isn't patchbay's.
+"""
+
+import json
+import os
+import shutil
+import sqlite3
+import stat
+import subprocess
+import types
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from patchbay import auth, cli, config_backup as cb, db, login_view, managed, poll, settings_store as st
+from patchbay.config import load_settings
+from patchbay.settings_view import Refused
+
+SAME = {"Origin": "http://testserver"}
+SECRET = "Sw1tch-s3cret pass:word#"          # a space, a colon, a hash: all kept
+SECRET2 = "an0ther-Secret-entirely"
+ROOT = Path(__file__).resolve().parents[1]
+IMAGE = ROOT / "images" / "config-backup"
+LINK = {"format": 1, "role": "config-backup", "engine": "oxidized",
+        "address": "http://config-backup:8888", "created": "2026-12-13T00:00:00Z"}
+DEVICES = [{"name": "sw1", "address": "192.0.2.10"}, {"name": "sw2", "address": "2001:db8::2"},
+           {"name": "sw3", "address": "192.0.2.12"}]
+
+
+@pytest.fixture()
+def engine(tmp_path, monkeypatch):
+    """A managed config backup engine: its link file, and its folder."""
+    link, configs = tmp_path / "link-config-backup", tmp_path / "configs"
+    link.mkdir()
+    configs.mkdir()
+    (link / "config-backup.json").write_text(json.dumps(LINK))
+    monkeypatch.setattr(managed, "CONFIG_BACKUP_DIR", str(link))
+    monkeypatch.setattr(managed, "LINK_DIR", str(tmp_path / "no-link"))
+    monkeypatch.setattr(cb, "CONFIGS_DIR", str(configs))
+    return types.SimpleNamespace(link=link, configs=configs)
+
+
+@pytest.fixture()
+def env(clean_env):
+    clean_env.setenv("PATCHBAY_AUTH", "password")
+    clean_env.setenv("PATCHBAY_PASSWORD_HASH", auth.hash_password("pw"))
+    return {k: v for k, v in os.environ.items()}
+
+
+@pytest.fixture()
+def conn(env):
+    with db.connect(env["PATCHBAY_DB"]) as c:
+        db.init(c)
+        c.commit()
+        yield c
+
+
+def _set(conn, env, doc_part, entered=None):
+    return st.change_logins(conn, env, "operator",
+                            lambda doc, saved: ({**doc, **doc_part}, entered or {}))
+
+
+def _two(conn, env, password=SECRET):
+    """sw1 and sw2 on login `switches`."""
+    return _set(conn, env, {
+        "devices": DEVICES, "logins": [{"name": "switches", "user": "backup"}],
+        "device_logins": [{"device": "sw1", "login": "switches", "model": "ios"},
+                          {"device": "sw2", "login": "switches", "model": "procurve"}]},
+        {"switches": password})
+
+
+def _everywhere(conn, env):
+    """Everything patchbay keeps or shows that a password must never be in."""
+    rows = [tuple(r) for t in ("settings", "settings_history", "app_state")
+            for r in conn.execute(f"SELECT * FROM {t}")]
+    return json.dumps([rows, st.to_toml(st.read(conn).doc),
+                       st.history(conn, 100)], default=str)
+
+
+# --- the store ---------------------------------------------------------------
+
+def test_a_login_password_is_encrypted_and_recorded_without_the_secret(conn, env):
+    changes = _two(conn, env)
+    assert [str(c) for c in changes if c.setting == st.LOGIN_SECRET] == \
+        ["~ logins: login switches: password saved"]
+    sealed = conn.execute("SELECT sealed FROM login_secrets").fetchone()[0]
+    assert sealed.startswith("sealed:") and SECRET not in sealed
+    assert SECRET not in _everywhere(conn, env)
+    assert any(h["new"] == "login switches: password saved" for h in st.history(conn, 100))
+    export = st.to_toml(st.read(conn).doc)
+    assert "[[logins]]" in export and "backup" in export and "password" not in export.split(
+        "[[logins]]")[1].split("[[")[0].replace("password_env", "")
+
+
+def test_a_password_goes_only_where_it_was_saved_for(conn, env):
+    _two(conn, env)
+    vault = st.Vault(env)
+    found, left = cb.nodes(st.read(conn).doc, st.read(conn).login_secrets, vault)
+    assert [(n.name, n.address, n.password) for n in found] == \
+        [("sw1", "192.0.2.10", SECRET), ("sw2", "2001:db8::2", SECRET)]
+    # a device that moved to another address: its password isn't sent there
+    moved = [dict(d, address="192.0.2.99") if d["name"] == "sw2" else d for d in DEVICES]
+    _set(conn, env, {"devices": moved})
+    found, left = cb.nodes(st.read(conn).doc, st.read(conn).login_secrets, vault)
+    assert [n.name for n in found] == ["sw1"] and "enter the password again" in left["sw2"]
+    # moving it back doesn't bring it back: the narrowing above encrypted it for sw1 alone
+    _set(conn, env, {"devices": DEVICES})
+    assert [n.name for n in cb.nodes(st.read(conn).doc, st.read(conn).login_secrets,
+                                     vault)[0]] == ["sw1"]
+    # entering it again covers both
+    _set(conn, env, {}, {"switches": SECRET})
+    assert len(cb.nodes(st.read(conn).doc, st.read(conn).login_secrets, vault)[0]) == 2
+
+
+def test_taking_a_device_away_keeps_the_password_for_the_rest(conn, env):
+    _two(conn, env)
+    _set(conn, env, {"device_logins": [{"device": "sw1", "login": "switches", "model": "ios"}]})
+    found, _ = cb.nodes(st.read(conn).doc, st.read(conn).login_secrets, st.Vault(env))
+    assert [n.name for n in found] == ["sw1"]
+
+
+def test_removing_a_login_removes_its_password(conn, env):
+    _two(conn, env)
+    _set(conn, env, {"logins": [], "device_logins": []})
+    assert conn.execute("SELECT COUNT(*) FROM login_secrets").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("bad", ["", "a\tb", "line\nbreak", "nil", "true", "false", "x" * 1025])
+def test_a_password_the_device_list_cant_carry_is_refused(bad):
+    with pytest.raises(ValueError):
+        st.check_login_part(bad)
+
+
+@pytest.mark.parametrize("name", ["PATCHBAY_MCP_TOKEN", "patchbay_x", "LIBRENMS_TOKEN",
+                                  "UNIFI_PASS", "MYSQL_PASSWORD", "1BAD", "has space", "a-b"])
+def test_an_import_cant_read_patchbays_own_variables(name):
+    with pytest.raises(ValueError):
+        st.check_env_name(name)
+
+
+def test_models_are_oxidized_model_names():
+    assert st._model("IOS") == "ios"
+    for bad in ("../ios", "model", "outputs", "i os", ""):
+        with pytest.raises(ValueError):
+            st._model(bad)
+
+
+# --- the engine's files --------------------------------------------------------
+
+def _mode(p):
+    return stat.S_IMODE(p.stat().st_mode)
+
+
+def test_patchbay_writes_both_files_whole_for_the_engines_group_alone(conn, env, engine):
+    _two(conn, env)
+    done = cb.write(conn, env, load_settings())
+    assert (done.state, done.devices, done.left_out) == ("written", 2, {})
+    config, listing = engine.configs / "config", engine.configs / "router.db"
+    for p in (config, listing):
+        assert _mode(p) == 0o440
+        assert p.stat().st_gid == engine.configs.stat().st_gid
+        assert p.read_text().splitlines()[0] == cb.MARK
+    assert listing.read_text().splitlines()[-2:] == [
+        f"sw1\t192.0.2.10\tios\tbackup\t{SECRET}", f"sw2\t2001:db8::2\tprocurve\tbackup\t{SECRET}"]
+    text = config.read_text()
+    assert "resolve_dns: false" in text and "default: csv" in text and SECRET not in text
+    assert not [p for p in engine.configs.iterdir() if p.name.startswith(".patchbay-")]
+    # nothing changed: nothing written, so the engine has nothing to reload
+    before = listing.stat().st_mtime_ns, listing.stat().st_ino
+    assert cb.write(conn, env, load_settings()).state == "current"
+    assert (listing.stat().st_mtime_ns, listing.stat().st_ino) == before
+
+
+def test_the_config_is_valid_yaml_with_a_tab_delimiter():
+    yaml = pytest.importorskip("yaml")
+    doc = yaml.safe_load(cb.CONFIG_TEXT)
+    assert doc["source"]["csv"]["delimiter"] == "\t"
+    assert doc["source"]["csv"]["map"] == {"name": 0, "ip": 1, "model": 2, "username": 3,
+                                           "password": 4}
+    assert "vars_map" not in doc["source"]["csv"]     # the web API shows vars
+
+
+def test_nothing_is_claimed_before_a_device_has_a_login(conn, env, engine):
+    assert cb.write(conn, env, load_settings()).state == "idle"
+    assert list(engine.configs.iterdir()) == []
+
+
+def test_an_emptied_list_stays_patchbays(conn, env, engine):
+    _two(conn, env)
+    cb.write(conn, env, load_settings())
+    _set(conn, env, {"logins": [], "device_logins": []})
+    assert cb.write(conn, env, load_settings()).state == "written"
+    lines = (engine.configs / "router.db").read_text().splitlines()
+    assert lines[0] == cb.MARK and all(ln.startswith("#") for ln in lines)
+
+
+@pytest.mark.parametrize("name", ["config", "router.db"])
+def test_a_hand_written_file_is_never_overwritten(conn, env, engine, name):
+    (engine.configs / name).write_text("username: mine\n")
+    _two(conn, env)
+    done = cb.write(conn, env, load_settings())
+    assert done.state == "hand-written" and name in done.why and SECRET not in done.why
+    assert (engine.configs / name).read_text() == "username: mine\n"
+    assert sorted(p.name for p in engine.configs.iterdir()) == [name]
+
+
+def test_a_link_in_the_folder_is_not_followed(conn, env, engine, tmp_path):
+    outside = tmp_path / "outside"
+    outside.write_text(cb.MARK + "\n")
+    (engine.configs / "router.db").symlink_to(outside)
+    _two(conn, env)
+    assert cb.write(conn, env, load_settings()).state in ("unreachable", "hand-written")
+    assert outside.read_text() == cb.MARK + "\n"
+
+
+def test_nothing_is_written_for_an_engine_the_stack_doesnt_run(conn, env, engine):
+    (engine.link / "config-backup.json").unlink()
+    _two(conn, env)
+    assert cb.write(conn, env, load_settings()).state == "off"
+    assert list(engine.configs.iterdir()) == []
+
+
+def test_nothing_is_written_while_a_typed_source_takes_the_engines_place(conn, env, engine):
+    # an Oxidized of your own is external: read-only
+    st.change_sources(conn, env, "operator", lambda doc, saved: (
+        {**doc, "sources": [{"source": "oxidized", "address": "http://oxidized.example.net:8888"}]},
+        {}))
+    _two(conn, env)
+    assert cb.write(conn, env, load_settings()).state == "off"
+
+
+def test_a_stack_file_without_the_folder_says_so(conn, env, engine):
+    shutil.rmtree(engine.configs)
+    _two(conn, env)
+    done = cb.write(conn, env, load_settings())
+    assert done.state == "unreachable" and "Download the stack file" in done.why
+
+
+def test_the_poll_writes_the_list_and_never_quotes_a_password(conn, env, engine):
+    _two(conn, env)
+    _set(conn, env, {"devices": [dict(d, address="192.0.2.99") if d["name"] == "sw2" else d
+                                 for d in DEVICES]})
+    report = poll.Report()
+    poll._config_backup(conn, load_settings(), report)
+    text = "\n".join(report.lines)
+    assert "wrote its device list (1 device)" in text and "sw2 isn't in its device list" in text
+    assert SECRET not in text
+    assert SECRET not in repr(cb.nodes(st.read(conn).doc, st.read(conn).login_secrets,
+                                       st.Vault(env)))
+
+
+# --- the page --------------------------------------------------------------------
+
+@pytest.fixture()
+def client(env, engine):
+    from patchbay import web
+    with TestClient(web.app, follow_redirects=False) as c:
+        c.cookies.set(auth.SESSION_COOKIE, auth.session_token(load_settings(), "operator"))
+        yield c
+
+
+def _form(**extra):
+    base = {"old": "", "rid": "", "name": "switches", "user": "backup", "password": SECRET,
+            "device": ["sw1", "sw2"], "model.sw1": "ios", "model.sw2": "procurve"}
+    return {**base, **extra}
+
+
+def test_a_signed_in_session_adds_a_login_and_the_engine_gets_it_at_once(client, conn, env, engine):
+    _set(conn, env, {"devices": DEVICES})
+    r = client.post("/settings/logins", data=_form(), headers=SAME)
+    assert r.status_code == 303 and r.headers["location"].endswith("#logins")
+    assert SECRET in (engine.configs / "router.db").read_text()
+    page = client.get("/settings").text
+    assert 'id="logins"' in page and "switches" in page and SECRET not in page
+    assert "The engine's device list has 2 devices." in page
+
+
+def test_adding_a_device_to_a_saved_login_needs_the_password(client, conn, env, engine):
+    _set(conn, env, {"devices": DEVICES})
+    client.post("/settings/logins", data=_form(), headers=SAME)
+    doc = st.read(conn)
+    rid = login_view.login_id(doc.doc, doc.login_secrets, "switches")
+    form = _form(old="switches", rid=rid, password="", device=["sw1", "sw2", "sw3"],
+                 **{"model.sw3": "ios"})
+    r = client.post("/settings/logins", data=form, headers=SAME)
+    assert r.status_code == 400 and "sw3" in r.text and SECRET not in r.text
+    # with it, sw3 is in the list
+    r = client.post("/settings/logins", data={**form, "password": SECRET2}, headers=SAME)
+    assert r.status_code == 303
+    assert (engine.configs / "router.db").read_text().count(SECRET2) == 3
+
+
+def test_a_stale_page_is_refused(client, conn, env):
+    _set(conn, env, {"devices": DEVICES})
+    client.post("/settings/logins", data=_form(), headers=SAME)
+    r = client.post("/settings/logins", data=_form(old="switches", rid="0" * 16), headers=SAME)
+    assert r.status_code == 409
+
+
+def test_another_site_cant_post(client, conn, env):
+    _set(conn, env, {"devices": DEVICES})
+    assert client.post("/settings/logins", data=_form()).status_code == 403
+    assert not st.read(conn).doc.get("logins")
+
+
+@pytest.mark.parametrize("override", [False, True])
+def test_with_sign_in_off_nobody_changes_logins(clean_env, engine, override):
+    if override:
+        clean_env.setenv("PATCHBAY_OPEN_SOURCE_EDITING", "on")
+    from patchbay import web
+    with TestClient(web.app, follow_redirects=False) as c:
+        assert c.post("/settings/logins", data=_form(), headers=SAME).status_code == 403
+        page = c.get("/settings").text
+    assert "Device credentials take sign-in" in page and "Add a login" not in page
+
+
+def test_with_sign_in_off_the_page_cant_import_logins(clean_env, engine):
+    from patchbay import web
+    with db.connect(db_path := os.environ["PATCHBAY_DB"]) as c:
+        db.init(c)
+        c.commit()
+        _set(c, dict(os.environ), {"devices": DEVICES})
+    Path(st.settings_file(os.environ)).write_text(
+        '[[logins]]\nname = "switches"\nuser = "backup"\n'
+        '[[device_logins]]\ndevice = "sw1"\nlogin = "switches"\nmodel = "ios"\n')
+    with db.connect(db_path) as c:
+        doc = st.read(c).doc
+    picks = [x.id for x in st.diff(doc, st.with_file(doc, st.site_file(os.environ)))
+             if x.setting in ("logins", "device_logins")]
+    assert len(picks) == 2
+    with TestClient(web.app, follow_redirects=False) as c:
+        r = c.post("/settings/import", json={"picks": picks}, headers=SAME)
+    assert r.status_code == 403 and "sign-in" in r.text
+    with db.connect(db_path) as c:
+        assert not st.read(c).doc.get("logins")
+
+
+def test_removing_a_login_from_the_page(client, conn, env, engine):
+    _set(conn, env, {"devices": DEVICES})
+    client.post("/settings/logins", data=_form(), headers=SAME)
+    doc = st.read(conn)
+    rid = login_view.login_id(doc.doc, doc.login_secrets, "switches")
+    r = client.post("/settings/logins/delete", data={"name": "switches", "rid": rid}, headers=SAME)
+    assert r.status_code == 303
+    assert SECRET not in (engine.configs / "router.db").read_text()
+    assert not st.read(conn).login_secrets
+
+
+def test_the_page_edit_refuses_what_the_list_cant_carry():
+    doc = {"devices": DEVICES}
+    with pytest.raises(Refused, match="Password"):
+        login_view.save(doc, {}, {k: v if isinstance(v, list) else [v] for k, v in
+                                  _form(password="tab\there").items()})
+    with pytest.raises(Refused, match="sw2"):
+        login_view.save(doc, {}, {k: v if isinstance(v, list) else [v] for k, v in
+                                  _form(**{"model.sw2": ""}).items()})
+
+
+# --- the settings file ---------------------------------------------------------------
+
+def _import(tmp_path, env_vars, text, *dry):
+    path = tmp_path / "import.toml"
+    path.write_text(text)
+    return cli.main(["settings", "import", str(path), *dry])
+
+
+FILE = """
+[[devices]]
+name = "sw1"
+address = "192.0.2.10"
+
+[[logins]]
+name = "switches"
+user = "backup"
+password_env = "SWITCH_BACKUP_PASSWORD"
+
+[[device_logins]]
+device = "sw1"
+login = "switches"
+model = "ios"
+"""
+
+
+def test_the_import_takes_the_password_from_the_variable_it_names(tmp_path, conn, env, clean_env,
+                                                                  capsys):
+    clean_env.setenv("SWITCH_BACKUP_PASSWORD", SECRET)
+    assert _import(tmp_path, env, FILE) == 0
+    out = capsys.readouterr()
+    assert "login switches: password saved" in out.out and SECRET not in out.out + out.err
+    stored = st.read(conn)
+    assert len(cb.nodes(stored.doc, stored.login_secrets, st.Vault(os.environ))[0]) == 1
+    # a job that repeats the import changes nothing
+    assert _import(tmp_path, env, FILE) == 0
+    assert "already match" in capsys.readouterr().err
+    # and the export names the variable, never the value
+    exported = st.to_toml(st.read(conn).doc)
+    assert 'password_env = "SWITCH_BACKUP_PASSWORD"' in exported and SECRET not in exported
+
+
+def test_an_import_without_logins_keeps_them(tmp_path, conn, env, clean_env):
+    clean_env.setenv("SWITCH_BACKUP_PASSWORD", SECRET)
+    _import(tmp_path, env, FILE)
+    _import(tmp_path, env, 'poll_interval = 300\n')
+    assert st.read(conn).doc["logins"] == [
+        {"name": "switches", "user": "backup", "password_env": "SWITCH_BACKUP_PASSWORD"}]
+    assert st.read(conn).login_secrets
+
+
+def test_a_file_cant_name_patchbays_own_variable(tmp_path, conn, env, capsys):
+    assert _import(tmp_path, env, FILE.replace("SWITCH_BACKUP_PASSWORD",
+                                               "PATCHBAY_PASSWORD_HASH")) == 1
+    assert "password_env" in capsys.readouterr().err
+
+
+# --- the engine's image -----------------------------------------------------------------
+
+def _shell_lib(tmp_path):
+    """devices.sh, pointed at a folder and a model folder of the test's own."""
+    folder, models = tmp_path / "ox", tmp_path / "models"
+    folder.mkdir()
+    models.mkdir()
+    (models / "ios.rb").write_text("")
+    text = (IMAGE / "devices.sh").read_text()
+    text = text.replace("dir=/home/oxidized/.config/oxidized", f"dir={folder}")
+    text = text.replace("model_dir=$(ruby", f"model_dir={models} #")
+    assert f"model_dir={models} #" in text
+    lib = tmp_path / "devices.sh"
+    lib.write_text(text)
+    return lib, folder
+
+
+def _usable(lib):
+    return subprocess.run(["sh", "-c", f'. "{lib}"; usable'], capture_output=True).returncode == 0
+
+
+@pytest.mark.skipif(not shutil.which("sh") or not shutil.which("awk"), reason="needs sh and awk")
+def test_the_image_counts_only_devices_with_a_model_it_has(tmp_path):
+    lib, folder = _shell_lib(tmp_path)
+    listing = folder / "router.db"
+    assert not _usable(lib)
+    listing.write_text(cb.LIST_HEAD)
+    assert not _usable(lib)
+    listing.write_text(cb.LIST_HEAD + "sw9\t192.0.2.9\tnosuchmodel\tu\tp\n")
+    assert not _usable(lib)                 # Oxidized would skip it and exit
+    listing.write_text(cb.LIST_HEAD + "sw9\t192.0.2.9\tnosuchmodel\tu\tp\n"
+                       "sw1\t192.0.2.10\tios\tu\tp\n")
+    assert _usable(lib)
+    listing.write_text("sw1:192.0.2.10:anything\n")     # hand-written: any device line
+    assert _usable(lib)
+
+
+def test_the_watcher_only_signals_oxidized_and_writes_no_file():
+    text = (IMAGE / "watch.sh").read_text()
+    code = "\n".join(ln.split(" #")[0] for ln in text.splitlines()
+                     if not ln.lstrip().startswith("#"))
+    assert "$list" not in "".join(ln for ln in code.splitlines() if ">" in ln and "$list" in ln
+                                  and "/dev/null" not in ln)
+    assert ">" not in code.replace(">/dev/null", "").replace("2>/dev/null", "")
+    assert "chpst -u oxidized:oxidized kill" in code
+    for word in ("curl", "wget", "nc ", "rm ", "mv ", "cp "):
+        assert word not in code
+    docker = (IMAGE / "Dockerfile").read_text()
+    assert "COPY watch.sh /etc/service/patchbay-watch/run" in docker
+    assert "COPY devices.sh /usr/local/lib/patchbay/devices.sh" in docker
+    modes = subprocess.run(["git", "ls-files", "-s", "images/config-backup"], cwd=ROOT,
+                           capture_output=True, text=True).stdout
+    if modes:       # an export without git has no modes to check
+        assert any(ln.startswith("100755") and ln.endswith("watch.sh") for ln in modes.splitlines())
+
+
+def test_patchbay_and_the_image_agree_on_the_mark():
+    assert f"MARK='{cb.MARK}'" in (IMAGE / "devices.sh").read_text()

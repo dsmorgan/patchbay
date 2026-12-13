@@ -1,8 +1,9 @@
 """The key file, and what is encrypted with it (ADR-0005 rule 6).
 
-The sources' credentials and the alert webhook URLs are stored encrypted. The
-key is a file beside the database, which `patchbay backup` doesn't copy, so a
-stolen backup doesn't reveal them. It is no protection from someone who can
+The sources' credentials, the config backup logins' passwords, and the
+alert webhook URLs are stored encrypted. The key is a file beside the
+database, which `patchbay backup` doesn't copy, so a stolen backup doesn't
+reveal them. It is no protection from someone who can
 read the data directory.
 
 Three rules:
@@ -51,6 +52,7 @@ def holds_sealed(conn: sqlite3.Connection) -> bool:
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     return any(table in tables and conn.execute(query).fetchone() for table, query in (
         ("source_credentials", "SELECT 1 FROM source_credentials"),
+        ("login_secrets", "SELECT 1 FROM login_secrets"),
         ("alert_transports", f"SELECT 1 FROM alert_transports WHERE url LIKE '{SEALED}%'")))
 
 
@@ -133,6 +135,19 @@ class Vault:
         if was_for != purpose:
             raise KeyProblem("The saved credential is for another address.")
         return value
+
+
+    def reveal(self, stored: str) -> tuple[Any, Any]:
+        """`stored` decrypted, with the purpose it was encrypted for, which the
+        caller checks: a login's password goes to the devices it was saved
+        for, and to fewer after one leaves (settings_store.open_login)."""
+        fernet = self._fernet()
+        try:
+            was_for, value = json.loads(fernet.decrypt(stored.removeprefix(SEALED)))
+        except (InvalidToken, ValueError, TypeError):
+            raise KeyProblem(f"The key in {self.path} isn't the one that encrypted "
+                             "it.") from None
+        return was_for, value
 
 
 class Scratch(Vault):

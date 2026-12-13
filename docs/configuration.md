@@ -59,6 +59,9 @@ variable. [Data sources](#data-sources) has the variables of each source:
 | On **Settings** | In the settings file | Fields of an entry | Variable before 0.30.0 |
 |---|---|---|---|
 | Data sources | `[[sources]]` | `source`, `address`, `app_id` (phpIPAM only), optional `verify_certificate` (`true`, `false`, or the path of a CA file) | See [Data sources](#data-sources) |
+| Devices | `[[devices]]` | `name`, `address` (an IP address), optional `snmp` | None |
+| Config backup logins | `[[logins]]` | `name`, `user`, optional `password_env` (the variable an import reads the password from) | None. See [Config backup logins](#config-backup-logins) |
+| The login of each device | `[[device_logins]]` | `device`, `login`, `model` (an Oxidized model, such as `ios`) | None. See [Config backup logins](#config-backup-logins) |
 | Cables | `[[cables]]` | `from`, `to` | `PATCHBAY_LINKS` |
 | Same device, different name | `[[aliases]]` | `name`, `device` | `PATCHBAY_ALIASES` |
 | Unmanaged switches | `[[unmanaged_switches]]` | `port`, optional `name` | `PATCHBAY_UNMANAGED` |
@@ -200,6 +203,12 @@ docker compose exec -T -e LIBRENMS_TOKEN patchbay patchbay settings import
 - If old source lines are still in the env file, the import uses the credentials in
   them again, even if you've since saved a newer one on **Settings**. Delete the
   lines, unless you manage the credentials there.
+
+A config backup login's password comes from the variable that its entry names
+in `password_env`, in the same way. If that variable isn't set, the saved
+password stays. A file that doesn't list `logins` leaves the logins and their
+passwords as they are. The **Import** on **Settings** never reads a password,
+and it imports changes to the logins only for a signed-in session.
 
 The command works while sign-in is off too, after the database has taken over the
 sources. Until then, it imports the rest and says that it ignores the sources in the file.
@@ -801,6 +810,46 @@ public stack and your saved entry reaches the built-in engine by its older name
 **Ops** offers to switch it to managed. Switching removes the entry and its saved
 credential, and needs sign-in (or `PATCHBAY_OPEN_SOURCE_EDITING`) and sources in
 the database; **Keep the source** closes the item and changes nothing.
+
+### Config backup logins
+
+**Settings** has **Config backup logins**: the login that the config backup
+engine signs in to a device with, to read its config. A login has a name, a
+user name, and a password, and any number of devices use it. Each device that
+uses a login also has its Oxidized model, such as `ios` or `procurve`. Use a
+read-only account.
+
+A login's password follows the rules of a source's credential: patchbay
+encrypts it with [the key file](#the-key-file), never shows it again, leaves it
+out of exports, and records only that it changed. It goes only to the
+devices, at the addresses, that it was saved for. So you enter it again when
+you give the login another device, rename the login, or when a device that
+uses it gets another address. Until then, patchbay leaves that device out of
+the engine's list, and **Settings** and the poll's log say why. Changing a
+login takes a signed-in session: `PATCHBAY_OPEN_SOURCE_EDITING` doesn't open
+it.
+
+For the managed config backup engine, patchbay writes the engine's device list
+(`router.db`) and its config (`config`) into the engine's folder, the `configs`
+volume that the stack file mounts in patchbay at `/run/patchbay/configs`. Each
+poll writes them when they change, and so does **Settings** right after a
+change. The list has each device's name, address, model, user name, and
+password, so Oxidized connects by address and keeps backing up while DNS is
+down. The config names no secret. Both files are mode 0440 in the engine's
+group, so only the engine's user and patchbay can read them. The engine picks
+up a change by itself within a few seconds. While the list has no device, the
+engine stops Oxidized and waits, instead of restarting it in a loop.
+
+patchbay writes these files only for the engine that the stack runs, and only
+files that it wrote itself: each starts with the line
+`# patchbay: managed file, format 1`. A `config` or `router.db` that you wrote
+stays as it is, and **Settings** says so. To have patchbay write them, move
+both files out of the engine's folder. Toward an Oxidized of your own,
+patchbay writes nothing.
+
+A login's password isn't in the engine's web API: the list keeps it in the
+user and password fields, which Oxidized doesn't show. This release has no
+field for an enable password.
 
 ### Limits for a slow or very large answer
 

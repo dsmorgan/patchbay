@@ -496,6 +496,46 @@ grep -q '^\[ok\]   librenms: ' <<< "$poll" || fail "the poll didn't read LibreNM
 grep -q '^\[ok\]   oxidized: ' <<< "$poll" || fail "the poll didn't read Oxidized"
 ! grep -q '^\[fail\]' <<< "$poll" || fail "the poll has a source error"
 
+step "config backup logins: patchbay writes the engine's list, and the engine loads it (#356)"
+login_pw="ci-login-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+echo "::add-mask::$login_pw"
+cbdir=/home/oxidized/.config/oxidized
+# the hand-written files above aren't patchbay's: out of the way
+px patchbay-config-backup sh -c "mkdir -p /tmp/hand && mv $cbdir/config $cbdir/router.db /tmp/hand/"
+px -i -e "CI_LOGIN_PASSWORD=$login_pw" patchbay-poller sh -c \
+    'patchbay settings export > /tmp/ci.toml && cat >> /tmp/ci.toml && patchbay settings import /tmp/ci.toml > /dev/null && rm /tmp/ci.toml' <<'EOF_TOML' \
+    || fail "the settings import of a login failed"
+[[devices]]
+name = "sim2"
+address = "192.0.2.2"
+
+[[logins]]
+name = "ci"
+user = "backup"
+password_env = "CI_LOGIN_PASSWORD"
+
+[[device_logins]]
+device = "sim2"
+login = "ci"
+model = "ios"
+EOF_TOML
+poll=$(px patchbay-poller patchbay poll) || { echo "$poll"; fail "the poll that writes the list failed"; }
+grep -q '^\[ok\]   config backup engine: wrote its device list (1 device)' <<< "$poll" \
+    || { echo "$poll"; fail "patchbay didn't write the engine's device list"; }
+for f in config router.db; do
+    modes=$(px patchbay-config-backup stat -c '%a %g' "$cbdir/$f" | tr -d '\r')
+    [ "$modes" = "440 30000" ] || fail "the engine's $f has mode and group: $modes"
+done
+node_listed() {
+    px patchbay-poller python -c "
+import json, sys, urllib.request as u
+nodes = json.load(u.urlopen('http://oxidized:8888/nodes.json', timeout=5))
+sys.exit(0 if [(n['name'], n['ip']) for n in nodes] == [('sim2', '192.0.2.2')] else 1)"
+}
+until_ok 120 "the engine to load patchbay's device list" node_listed
+logs=$(journalctl --user --no-pager -u 'patchbay*' 2>&1)
+! grep -qF "$login_pw" <<< "$logs" || fail "a unit's log holds the login's password"
+
 step "everything is up"
 [ "$(code "$base/healthz")" = 200 ] || fail "/healthz isn't 200 after the poll"
 # a unit may restart while it waits for its database (Restart=always), so

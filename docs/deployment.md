@@ -95,7 +95,7 @@ right owners:
 |---|---|---|
 | `data` | `patchbay.db`, `patchbay.key`, backups, and snapshots (`/data`) | `patchbay`, `poller` |
 | `share` | Copies that leave the host (`/share`) | `patchbay`, `poller` |
-| `configs` | The config backup engine's config, device list, and repository | `config-backup`; `patchbay` and `poller`, through the engine's group (30000) |
+| `configs` | The config backup engine's config, device list, and repository | `config-backup`; `patchbay` and `poller`, through the engine's group (30000), write the config and the device list when they are patchbay's |
 | `requests` | What patchbay asks of the engines | `patchbay` and `poller` write; `monitor` reads |
 | `link` | The monitoring engine's address and token for patchbay | `monitor` writes; `monitor-poller`, `patchbay`, and `poller` read |
 | `link-config-backup` | The config backup engine's address for patchbay (`/run/patchbay/link-config-backup`) | `config-backup` writes; `patchbay` and `poller` read |
@@ -204,10 +204,14 @@ you do two things by hand after the quick start.
    docker compose rm -sf debug-proxy
    ```
 
-2. **Configure Oxidized.** Write the `config` and `router.db` of
-   [step 2](#2-configure-oxidized) on the host, then copy them into the
-   `configs` volume. The engine waits until the device list has a device, and
-   then starts by itself:
+2. **Configure Oxidized.** Give your devices a login under **Config backup
+   logins** on **Settings**: patchbay writes the engine's device list and
+   config, and the engine starts by itself
+   ([Config backup logins](configuration.md#config-backup-logins)). Or write
+   the `config` and `router.db` of [step 2](#2-configure-oxidized) on the
+   host, then copy them into the `configs` volume. patchbay never writes over
+   files that you wrote. The engine waits until the device list has a device,
+   and then starts by itself:
 
    ```sh
    docker compose cp config config-backup:/home/oxidized/.config/oxidized/config
@@ -1044,7 +1048,10 @@ fail until DNS answers again. patchbay keeps the VLANs from the last
 backup, and **Ops** shows Oxidized's errors as usual. If backups during an
 outage matter to you, have Oxidized connect by address: give it each
 device's address in its source, or pin the device names on Oxidized's host,
-for example with `extra_hosts:` on its service.
+for example with `extra_hosts:` on its service. The device list that patchbay
+writes for the managed engine has each device's address, so those backups
+don't depend on DNS
+([Config backup logins](configuration.md#config-backup-logins)).
 
 ### Pin from the command line
 
@@ -1577,13 +1584,22 @@ changes, and the upstream license files stay in it. Both are published for
 
 The config backup image waits for a usable device list before it starts
 Oxidized: `router.db` in Oxidized's config directory must exist, be readable,
-and have at least one line that isn't blank or a comment. Until then the
+and have at least one line that isn't blank or a comment. In a list that
+patchbay wrote, that line must also name a model that Oxidized has. Until then the
 container stays up, checks every 10 seconds, and about every minute logs one
 line that names the file and what is wrong with it, instead of exiting and
 restarting. The wait applies when Oxidized reads its devices from that file:
 the `config` beside it is missing (a new install), or has a `default: csv`
 line under `source:`, as in step 2 of the setup. If your `config` selects
 another source, such as `http` or `sql`, the image starts Oxidized at once.
+
+After the start, a watcher in the image (one more runit service) checks both
+files every 5 seconds, while Oxidized reads that list: it has Oxidized reload
+a changed list, restarts Oxidized for a changed config, and stops Oxidized
+while the list has no usable device, then starts it again when the list has
+one. So a change to either file needs no restart of the container, whoever
+wrote it. The container has no `KILL` capability, so the watcher signals
+Oxidized as Oxidized's own user.
 
 The stack file runs both: `monitor` and `monitor-poller` from
 `patchbay-monitor`, and `config-backup` from `patchbay-config-backup`.

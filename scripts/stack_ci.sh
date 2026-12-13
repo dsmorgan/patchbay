@@ -2,7 +2,8 @@
 # Start the stack file as a user would, with the images this checkout built,
 # and check it from the setup code to a good poll (#338), the rotation of the
 # monitoring engine's token and database password from Ops (#353), and the
-# way back from an older dbdata restored without its engine-secrets (#404).
+# way back from an older dbdata restored without its engine-secrets (#404),
+# and the config backup engine's device list that patchbay writes (#356).
 #
 #   scripts/stack_ci.sh full   compose.yaml: patchbay and both engines
 #   scripts/stack_ci.sh app    compose.app.yaml: patchbay alone
@@ -499,8 +500,84 @@ dc exec -T -u librenms monitor-poller lnms device:poll snmp-sim > /dev/null \
     || fail "the dispatcher's container can't poll the device after it restarted itself"
 until_ok 300 "the engine's API after its own restart" api_ok
 
+step "config backup logins: patchbay leaves a hand-written config alone (#356)"
+login_pw="ci-login-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+echo "::add-mask::$login_pw"
+cbdir=/home/oxidized/.config/oxidized
+sums() { dc exec -T config-backup sh -c "cat $cbdir/config $cbdir/router.db 2>/dev/null | cksum" | tr -d '\r'; }
+hand=$(sums)
+# a device and a login, through the settings file: the password comes from
+# the variable that the file names
+settings_import() { # settings_import <extra TOML>
+    dc exec -T -e "CI_LOGIN_PASSWORD=$login_pw" poller sh -c \
+        'patchbay settings export > /tmp/ci.toml && cat >> /tmp/ci.toml && patchbay settings import /tmp/ci.toml && rm /tmp/ci.toml'
+}
+settings_import <<'EOF_TOML' > /dev/null || fail "the settings import of a login failed"
+[[devices]]
+name = "sim2"
+address = "192.0.2.2"
+
+[[logins]]
+name = "ci"
+user = "backup"
+password_env = "CI_LOGIN_PASSWORD"
+
+[[device_logins]]
+device = "sim2"
+login = "ci"
+model = "ios"
+EOF_TOML
+poll=$(dc exec -T poller patchbay poll) || { echo "$poll"; fail "the poll with a login failed"; }
+grep -q "^\[warn\] config backup engine: The config backup engine's config and router.db are not patchbay's" <<< "$poll" \
+    || { echo "$poll"; fail "patchbay didn't say that it leaves the hand-written files alone"; }
+[ "$(sums)" = "$hand" ] || fail "patchbay changed a hand-written config or device list"
+
+step "config backup logins: patchbay writes the list, and the engine picks it up by itself (#356)"
+dc exec -T config-backup sh -c "mkdir -p /tmp/hand && mv $cbdir/config $cbdir/router.db /tmp/hand/"
+cb_started=$(docker inspect --format '{{.State.StartedAt}}' "$(dc ps -q config-backup)")
+poll=$(dc exec -T poller patchbay poll) || { echo "$poll"; fail "the poll that writes the list failed"; }
+grep -q '^\[ok\]   config backup engine: wrote its device list (1 device)' <<< "$poll" \
+    || { echo "$poll"; fail "patchbay didn't write the engine's device list"; }
+for f in config router.db; do
+    modes=$(dc exec -T config-backup stat -c '%a %g' "$cbdir/$f" | tr -d '\r')
+    [ "$modes" = "440 30000" ] || fail "the engine's $f has mode and group: $modes"
+done
+dc exec -T config-backup grep -qF "$login_pw" "$cbdir/router.db" || fail "the list lacks the login"
+! dc exec -T config-backup grep -qF "$login_pw" "$cbdir/config" || fail "the config holds the password"
+node_listed() {
+    dc exec -T poller python -c "
+import json, sys, urllib.request as u
+nodes = json.load(u.urlopen('http://oxidized:8888/nodes.json', timeout=5))
+sys.exit(0 if [(n['name'], n['ip']) for n in nodes] == [('sim2', '192.0.2.2')] else 1)" 2> /dev/null
+}
+until_ok 120 "the engine to load patchbay's device list" node_listed
+[ "$(docker inspect --format '{{.State.StartedAt}}' "$(dc ps -q config-backup)")" = "$cb_started" ] \
+    || fail "the config backup engine's container restarted"
+! dc exec -T config-backup grep -rqF "$login_pw" /home/oxidized/.config/oxidized/logs 2> /dev/null \
+    || fail "the engine's log holds the login's password"
+
+step "config backup logins: an emptied list stops the engine, without a restart loop (#356)"
+# removed on Settings, by a signed-in session: patchbay writes the list at once
+page=$(curl -s --max-time 20 -b "$jar" "$base/settings") || fail "Settings didn't answer"
+! grep -qF "$login_pw" <<< "$page" || fail "Settings shows the login's password"
+rid=$(grep -o 'name="name" value="ci"><input type="hidden" name="rid" value="[0-9a-f]*"' <<< "$page" \
+      | sed 's/.*value="//; s/"$//')
+[ -n "$rid" ] || fail "Settings doesn't list the login"
+[ "$(post -b "$jar" --data-urlencode "name=ci" --data-urlencode "rid=$rid" "$base/settings/logins/delete" | cut -d' ' -f1)" = 303 ] \
+    || fail "Settings didn't remove the login"
+oxidized_down() { dc exec -T config-backup sv status /etc/service/oxidized | grep -q '^down:'; }
+until_ok 60 "the engine to stop Oxidized" oxidized_down
+sleep 15
+oxidized_down || fail "Oxidized started again with an empty list"
+running config-backup || fail "the config backup engine's container stopped"
+[ "$(docker inspect --format '{{.State.StartedAt}}' "$(dc ps -q config-backup)")" = "$cb_started" ] \
+    || fail "the config backup engine's container restarted"
+grep -q 'stopping Oxidized until it has a device' <<< "$(dc logs --no-color config-backup)" \
+    || fail "the engine doesn't say why Oxidized stopped"
+
 step "no token or database password in any log"
 logs=$(dc logs --no-color 2>&1)
+! grep -qF "$login_pw" <<< "$logs" || fail "a container log holds the login's password"
 for t in "$first" "$old" "$token"; do
     ! grep -qF "${t#*|}" <<< "$logs" || fail "a container log holds an API token"
     # and the engine's own log files

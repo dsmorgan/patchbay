@@ -455,6 +455,14 @@ CREATE TABLE IF NOT EXISTS source_credentials (
     sealed TEXT NOT NULL,
     revision TEXT NOT NULL
 );
+-- Each config backup login's password, encrypted for the devices it goes to
+-- (#356). Its name and user are an entry in settings. Only settings_store
+-- writes this table; the revision works as in source_credentials.
+CREATE TABLE IF NOT EXISTS login_secrets (
+    name TEXT PRIMARY KEY,
+    sealed TEXT NOT NULL,
+    revision TEXT NOT NULL
+);
 """
 
 

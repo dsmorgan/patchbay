@@ -180,6 +180,32 @@ def _acknowledge(settings, report: Report) -> None:
         report.say(f"[ok]   librenms: acknowledged the engine's API token (id {token_id})")
 
 
+def _config_backup(conn: sqlite3.Connection, settings, report: Report) -> None:
+    """Write the managed config backup engine's device list and config from
+    the logins on Settings (#356). Never fails the poll, and never quotes a
+    password: Status names devices and logins only."""
+    from . import config_backup
+
+    try:
+        done = config_backup.write(conn, environment(), settings)
+    except (sqlite3.Error, settings_store.DeclarationReadError) as e:
+        _rollback(conn)
+        report.say(f"[warn] config backup engine: {e}", err=True)
+        return
+    except Exception as e:      # a bug here must not fail the poll
+        _rollback(conn)
+        report.say(f"[warn] config backup engine: {type(e).__name__}", err=True)
+        return
+    if done.why:
+        report.say(f"[warn] config backup engine: {done.why}", err=True)
+    for device, why in done.left_out.items():
+        report.say(f"[warn] config backup engine: {device} isn't in its device list: {why}",
+                   err=True)
+    if done.state == "written":
+        report.say(f"[ok]   config backup engine: wrote its device list "
+                   f"({done.devices} device{'' if done.devices == 1 else 's'})")
+
+
 def _record_rotations(conn: sqlite3.Connection, report: Report) -> None:
     """The history's line for each rotation that ended (#353), in the poll
     record's transaction. A database error rolls that back, as any other."""
@@ -293,6 +319,8 @@ def _run(conn, settings, collectors, report, configured, full, normalize) -> Cyc
     # new one (#353)
     if "librenms" in landed:
         _acknowledge(settings, report)
+
+    _config_backup(conn, settings, report)
 
     notes: list[alerting.Notification] = []
     try:

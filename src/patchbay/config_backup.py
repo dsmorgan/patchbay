@@ -1,0 +1,316 @@
+"""The managed config backup engine's device list and config (#356, ADR-0007).
+
+The stack file mounts the config backup engine's folder (the `configs`
+volume) in patchbay at /run/patchbay/configs, and adds patchbay to the
+engine's group, which owns it. When the engine is managed (managed.py), and
+only then, patchbay writes two files there:
+
+- `config`: Oxidized's config. It names no secret: the logins are in the
+  device list. It reads the list with tab-separated fields, connects by
+  address (no DNS, so backups go on through a DNS outage), and keeps its
+  history in the git repository where docs/deployment.md has it.
+- `router.db`: one line for each device that has a login and a model, with
+  its name, address, model, user, and password.
+
+Each file starts with MARK. patchbay never writes over a file without it, so
+a hand-written config or device list stays as it is (adoption is #359), and
+it claims none until it has a device to write. A file is written whole: to a
+temporary file of mode 0440 in the engine's group, then renamed, so the
+engine's user and patchbay can read it and nobody else. The engine's image
+picks up each change (images/config-backup/watch.sh): it has Oxidized reload
+the list, restarts it for a new config, and stops it while the list is empty.
+
+The poll writes the files (`write`), and so does the web UI right after a
+change to the logins, under one lock on the folder: the second of two
+writers reads the settings after the first has written, so the older ones
+never win.
+
+Nothing here sends a request. No password reaches a log, a page, or an
+error: `Status` and the problems name logins and devices, never values.
+"""
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import os
+import secrets
+import sqlite3
+import stat
+from dataclasses import dataclass, field
+from typing import Any, Mapping
+
+from . import settings_store as store
+from .vault import KeyProblem, Vault
+
+CONFIGS_DIR = "/run/patchbay/configs"   # where the stack file mounts the engine's folder
+CONFIG, LIST = "config", "router.db"
+MARK = "# patchbay: managed file, format 1"
+READ_MAX = 4_000_000
+TEMP = ".patchbay-"                     # what each temporary file's name starts with
+
+# Oxidized's config, as this release writes it. The image checks MARK; the
+# watcher restarts Oxidized when this text changes.
+CONFIG_TEXT = f"""{MARK}
+# patchbay writes this file for the config backup engine that the stack runs.
+# patchbay replaces it, so a change here wouldn't last.
+---
+model: junos
+interval: 3600
+resolve_dns: false
+input:
+  default: ssh
+extensions:
+  oxidized-web:
+    load: true
+    listen: 0.0.0.0
+    port: 8888
+output:
+  default: git
+  git:
+    user: oxidized
+    email: oxidized@example.net
+    repo: "/home/oxidized/.config/oxidized/repo/configs.git"
+source:
+  default: csv
+  csv:
+    file: "/home/oxidized/.config/oxidized/router.db"
+    delimiter: !!str "\\t"
+    map:
+      name: 0
+      ip: 1
+      model: 2
+      username: 3
+      password: 4
+"""
+
+LIST_HEAD = f"""{MARK}
+# patchbay writes this list for the config backup engine that the stack runs,
+# from the devices with a config backup login on Settings. patchbay replaces
+# it, so a change here wouldn't last. Fields, separated by tabs: name,
+# address, model, user, password.
+"""
+
+
+@dataclass(frozen=True)
+class Node:
+    name: str
+    address: str
+    model: str
+    user: str
+    password: str
+
+    def __repr__(self) -> str:      # the password never reaches a log through a repr
+        return f"Node(name={self.name!r}, address={self.address!r}, model={self.model!r})"
+
+
+@dataclass(frozen=True)
+class Status:
+    """What patchbay does with the engine's files, for the page and the poll.
+    `state`: off (no managed engine), unreachable (patchbay can't reach the
+    folder), hand-written (a file there isn't patchbay's), idle (no device to
+    write, and nothing written yet), current, pending (`status` only: the
+    next write changes the files), or written. `why` says what to
+    do, in words that name no secret. `left_out` maps a device to why it isn't
+    in the list."""
+    state: str
+    why: str | None = None
+    devices: int = 0
+    left_out: dict[str, str] = field(default_factory=dict)
+
+
+def nodes(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
+          vault: Vault) -> tuple[list[Node], dict[str, str]]:
+    """The devices for the list, and why each other device with a login is
+    left out. A login's password goes only to the devices, at the addresses,
+    it was saved for."""
+    devices = {d["name"]: d for d in doc.get("devices", ())}
+    logins = {e["name"]: e for e in doc.get("logins", ())}
+    opened: dict[str, tuple[list[list[str]], str] | str] = {}
+    out, left = [], {}
+    for e in doc.get("device_logins", ()):
+        name, login = e["device"], e["login"]
+        if name not in devices:
+            left[name] = "it isn't one of the devices on Settings"
+            continue
+        if login not in logins:
+            left[name] = f"its login, {login}, doesn't exist"
+            continue
+        if login not in opened:
+            if login not in saved:
+                opened[login] = "its login has no password: enter one on Settings"
+            else:
+                try:
+                    opened[login] = store.open_login(vault, login, saved[login][0])
+                except KeyProblem as why:
+                    opened[login] = f"patchbay can't read its login's password. {why}"
+        got = opened[login]
+        if isinstance(got, str):
+            left[name] = got
+            continue
+        was_for, password = got
+        address = devices[name]["address"]
+        if [name, address] not in was_for:
+            left[name] = (f"its login's password was saved before {name} had that login, or "
+                          "that address: enter the password again on Settings")
+            continue
+        out.append(Node(name, address, e["model"], logins[login]["user"], password))
+    return sorted(out, key=lambda n: n.name), left
+
+
+def render_list(found: list[Node]) -> str:
+    lines = []
+    for n in found:
+        fields = (n.name, n.address, n.model, n.user, n.password)
+        # the settings' checks already refuse these; a line must never split
+        if any(not f or any(c in f for c in "\t\r\n") for f in fields):
+            continue
+        lines.append("\t".join(fields))
+    return LIST_HEAD + "".join(f"{ln}\n" for ln in lines)
+
+
+def engine_managed(settings: Any) -> bool:
+    """Whether the stack runs a config backup engine for patchbay, and patchbay
+    uses it: its link file is valid, and no source that you typed takes its
+    place. patchbay writes for no other engine."""
+    return any(m.role == "config-backup" and m.state == "polled"
+               for m in getattr(settings, "managed", ()))
+
+
+def _read(folder: int, name: str) -> bytes | None:
+    """A file in the folder, None when it isn't there. A link, a folder, or
+    anything else that isn't a regular file raises OSError: it isn't
+    patchbay's, so it stays."""
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            raise IsADirectoryError(name)
+        data = f.read(READ_MAX + 1)
+    if len(data) > READ_MAX:
+        raise OSError(f"{name} is too large")
+    return data
+
+
+def _ours(data: bytes | None) -> bool:
+    return data is None or data.split(b"\n", 1)[0] == MARK.encode()
+
+
+def _put(folder: int, name: str, text: str, group: int) -> None:
+    """Write `name` whole: a temporary file, mode 0440 in the engine's group,
+    then a rename over the old one."""
+    tmp = f"{TEMP}{name}.{secrets.token_hex(8)}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o440,
+                 dir_fd=folder)
+    try:
+        try:
+            os.fchown(fd, -1, group)
+            os.fchmod(fd, 0o440)        # whatever the umask took away or added
+            with os.fdopen(fd, "wb", closefd=False) as f:
+                f.write(text.encode())
+                f.flush()
+                os.fsync(f.fileno())
+        finally:
+            os.close(fd)
+        os.rename(tmp, name, src_dir_fd=folder, dst_dir_fd=folder)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp, dir_fd=folder)
+        raise
+    with contextlib.suppress(OSError):
+        os.fsync(folder)
+
+
+def _sweep(folder: int) -> None:
+    """Remove temporary files that a stop cut off."""
+    for entry in os.listdir(folder):
+        if entry.startswith(TEMP) and entry.endswith(".tmp"):
+            with contextlib.suppress(OSError):
+                os.unlink(entry, dir_fd=folder)
+
+
+def _open_folder(configs_dir: str) -> int:
+    return os.open(configs_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+
+
+UNREACHABLE = ("patchbay can't reach the config backup engine's folder at {path}: {what}. "
+               "Download the stack file of this release again (it mounts the folder in "
+               "patchbay and adds patchbay to the engine's group), then run "
+               "`docker compose up -d`.")
+
+
+def _sync(conn: sqlite3.Connection, env: Mapping[str, str], settings: Any,
+          configs_dir: str, apply: bool) -> Status:
+    if not engine_managed(settings):
+        return Status("off")
+    try:
+        folder = _open_folder(configs_dir)
+    except FileNotFoundError:
+        return Status("unreachable", UNREACHABLE.format(path=configs_dir, what="it isn't there"))
+    except OSError as e:
+        return Status("unreachable", UNREACHABLE.format(
+            path=configs_dir, what=e.strerror or type(e).__name__))
+    try:
+        if apply:
+            # a filesystem without locks (some network shares) still gets the
+            # files; two writers at one moment could then leave the older
+            # settings there until the next poll
+            with contextlib.suppress(OSError):
+                fcntl.flock(folder, fcntl.LOCK_EX)
+        stored = store.read(conn)       # under the lock: the newest settings win
+        found, left = nodes(stored.doc, stored.login_secrets, Vault(env))
+        text = render_list(found)
+        try:
+            have = {n: _read(folder, n) for n in (CONFIG, LIST)}
+        except OSError as e:
+            return Status("unreachable", UNREACHABLE.format(
+                path=configs_dir, what=f"it can't read the files there "
+                                       f"({e.strerror or type(e).__name__})"),
+                len(found), left)
+        foreign = [n for n in (CONFIG, LIST) if not _ours(have[n])]
+        if foreign:
+            return Status("hand-written", (
+                f"The config backup engine's {' and '.join(foreign)} "
+                f"{'are' if len(foreign) > 1 else 'is'} not patchbay's, so patchbay leaves "
+                "both files as they are. To have patchbay write them, move them out of the "
+                "engine's folder."), len(found), left)
+        if have[LIST] is None and not found:
+            return Status("idle", None, 0, left)
+        want = {CONFIG: CONFIG_TEXT.encode(), LIST: text.encode()}
+        if all(have[n] == want[n] for n in want):
+            return Status("current", None, len(found), left)
+        if not apply:
+            return Status("pending", None, len(found), left)
+        group = os.fstat(folder).st_gid
+        try:
+            _sweep(folder)
+            # the config first: the engine starts once the list has a device,
+            # and without its config it would write a default one and exit
+            for n in (CONFIG, LIST):
+                if have[n] != want[n]:
+                    _put(folder, n, want[n].decode(), group)
+        except OSError as e:
+            what = e.strerror or type(e).__name__
+            if isinstance(e, PermissionError):
+                what += ": check that patchbay is in the engine's group"
+            return Status("unreachable", UNREACHABLE.format(
+                path=configs_dir, what=f"it can't write there ({what})"), len(found), left)
+        return Status("written", None, len(found), left)
+    finally:
+        os.close(folder)
+
+
+def status(conn: sqlite3.Connection, env: Mapping[str, str], settings: Any,
+           configs_dir: str | None = None) -> Status:
+    """What `write` would find, without writing: for the Settings page."""
+    return _sync(conn, env, settings, configs_dir or CONFIGS_DIR, False)
+
+
+def write(conn: sqlite3.Connection, env: Mapping[str, str], settings: Any,
+          configs_dir: str | None = None) -> Status:
+    """Write the engine's config and device list from the settings, when the
+    engine is managed and the files are patchbay's. Writes only what changed.
+    Raises sqlite3.Error and DeclarationReadError; any trouble with the folder
+    is in the Status."""
+    return _sync(conn, env, settings, configs_dir or CONFIGS_DIR, True)

@@ -72,3 +72,11 @@ kind = "confirm"
 title = "Ops rotates the monitoring engine's API token and database password"
 body = """On Ops, under Engine credentials, a signed-in session can ask the monitoring engine that the stack file runs for a new API token or a new database password. The old token works until patchbay has polled with the new one. A new database password applies when you run `docker compose restart monitor monitor-poller`. patchbay never shows either credential, and the history records only that a rotation happened."""
 applies = "managed_monitor"
+
+[[note]]
+id = "config-backup-logins"
+release = "0.37.0"
+kind = "confirm"
+title = "patchbay can write the config backup engine's device list"
+body = """On Settings, under Config backup logins, a signed-in session can give devices a login, and patchbay then writes the config backup engine's `router.db` and `config` for you. It never writes over files that you wrote yourself. To move to the list that patchbay writes, add the logins on Settings, and then move your `router.db` and `config` out of the engine's `configs` volume. Pull the new config backup image too: it picks up each change to the list without a restart (#356)."""
+applies = "managed_config_backup"

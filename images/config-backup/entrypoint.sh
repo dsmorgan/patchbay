@@ -5,9 +5,13 @@
 # restart policy turns that into a crash loop.
 #
 # Usable means the file exists, is readable, and has at least one line that is
-# not blank and not a comment. The script checks again every 10 seconds and
-# logs that it is waiting about once a minute, then hands over to upstream's
-# own entrypoint with the original command.
+# not blank and not a comment; in a list that patchbay wrote (#356), that line
+# also names a model that Oxidized has (devices.sh). The script checks again
+# every 10 seconds and logs that it is waiting about once a minute, then hands
+# over to upstream's own entrypoint with the original command. After the
+# start, the watcher (watch.sh, a runit service) takes over: it stops
+# Oxidized when the list empties, starts it again, and has it pick up each
+# change.
 #
 # The script gates only when Oxidized reads its devices from that file: the
 # config beside it is missing (a new install), or has a line `default: csv`
@@ -31,29 +35,11 @@ link_dir=/run/patchbay/link-config-backup
 link=$link_dir/config-backup.json
 address=http://config-backup:8888
 reader=10001                           # patchbay's uid and gid
-dir=/home/oxidized/.config/oxidized
-list=$dir/router.db
-config=$dir/config
 wait_s=10
 log_every=6   # one "waiting" line per this many checks
 
-gated() {
-    [ ! -e "$config" ] || grep -q -E '^[[:space:]]*default:[[:space:]]*csv([[:space:]]|$)' "$config" 2>/dev/null
-}
-
-usable() {
-    [ -f "$list" ] && [ -r "$list" ] || return 1
-    # a device line has something other than whitespace before any '#'
-    grep -q -E '^[[:space:]]*[^[:space:]#]' "$list" 2>/dev/null
-}
-
-why() {
-    if [ ! -e "$list" ]; then echo "does not exist"
-    elif [ -d "$list" ]; then echo "is a directory, not a file"
-    elif [ ! -r "$list" ]; then echo "is not readable by uid $(id -u)"
-    else echo "has no device lines"
-    fi
-}
+# dir, list, config, gated, usable, why
+. /usr/local/lib/patchbay/devices.sh
 
 write_link() {
     created=$(sed -n 's/^  "created": "\([^"]*\)",\{0,1\}$/\1/p' "$link" 2>/dev/null | head -n 1)
@@ -86,7 +72,7 @@ if gated; then
     n=0
     until usable; do
         if [ $((n % log_every)) -eq 0 ]; then
-            echo "patchbay-config-backup: waiting for a device list: $list $(why). Add one name:ip:model line to that file (see docs/deployment.md); checking every ${wait_s}s."
+            echo "patchbay-config-backup: waiting for a device list: $list $(why). Give a device a config backup login on patchbay's Settings, or write the file yourself (see docs/deployment.md); checking every ${wait_s}s."
         fi
         n=$((n + 1))
         sleep "$wait_s" &

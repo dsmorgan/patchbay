@@ -2104,6 +2104,8 @@ def _signin_view(settings, env) -> dict:
 def _read_settings_page(view: dict) -> None:
     """Fill the Settings page's context from the database. Raises when it
     can't all be read: half the settings would pass for all of them."""
+    from . import login_view
+
     env = environment()
     conn = _conn()
     try:
@@ -2123,6 +2125,7 @@ def _read_settings_page(view: dict) -> None:
             left_out=settings_view.left_out(stored.skipped if stored.seeded else notes),
             conflicts=_json_state(conn, "declaration_conflicts") or [],
             sources=source_view.page(conn, stored, doc, env, settings, blocked),
+            logins=login_view.page(conn, stored, doc, env, settings, blocked),
             unused=settings_store.unused_lines(env) if stored.seeded else [],
             unused_sources=settings_store.unused_lines(env, sources.VARS)
             if "sources" in stored.doc else [],
@@ -2756,6 +2759,73 @@ def settings_value(request: Request, body: dict = Depends(_settings_body)):
     return {"ok": True}
 
 
+# Config backup logins (#356). Device credentials take a signed-in session,
+# and PATCHBAY_OPEN_SOURCE_EDITING doesn't open them (ADR-0007). Plain form
+# posts, like /ops/rotate: the answer to a save is the page again.
+
+LOGIN_SETTINGS = ("logins", "device_logins")
+LOGINS_TAKE_SIGN_IN = ("Config backup logins take sign-in, so they can't be changed while "
+                       "sign-in is off.")
+
+
+def _signed_in(request: Request, settings) -> bool:
+    who = getattr(request.state, "auth", None)
+    return settings.auth_mode in ("password", "oidc") and bool(who) and who != "-"
+
+
+async def _login_editor(request: Request) -> dict[str, list[str]]:
+    """The posted form, each field's values unstripped (a space can be part
+    of a password), once the request is from a signed-in session on this
+    site."""
+    from urllib.parse import parse_qs
+
+    from starlette.concurrency import run_in_threadpool
+
+    settings = await run_in_threadpool(load_settings, read_db=False)
+    if not _signed_in(request, settings):
+        raise HTTPException(403, LOGINS_TAKE_SIGN_IN)
+    if not auth.same_site(request):
+        raise HTTPException(403, "The request doesn't say where it came from.")
+    body = await request.body()
+    if len(body) > 1_000_000:
+        raise HTTPException(413, "Nothing was saved: the form is too large.")
+    return parse_qs(body.decode("utf-8", "replace"), keep_blank_values=True)
+
+
+def _login_change(request: Request, edit) -> Response:
+    """Save a change to the logins, then write the engine's files at once,
+    so the engine needn't wait for the next poll."""
+    from . import config_backup
+
+    settings = load_settings(read_db=False)
+    try:
+        with _saving_settings() as (conn, env):
+            settings_store.change_logins(conn, env, _author(request, settings), edit)
+            # the poll writes them too, and says why it can't
+            with contextlib.suppress(OSError, sqlite3.Error, settings_store.DeclarationReadError):
+                config_backup.write(conn, env, load_settings())
+    except settings_view.Refused as e:
+        raise HTTPException(409 if e.stale else 400, str(e))
+    return Response(status_code=303, headers={"Location": "/settings?logins=saved#logins",
+                                              "Cache-Control": "no-store"})
+
+
+@app.post("/settings/logins")
+def settings_logins(request: Request, form: dict = Depends(_login_editor)):
+    """Add a config backup login, or with `old` and `rid`, change it."""
+    from . import login_view
+
+    return _login_change(request, lambda doc, saved: login_view.save(doc, saved, form))
+
+
+@app.post("/settings/logins/delete")
+def settings_logins_delete(request: Request, form: dict = Depends(_login_editor)):
+    from . import login_view
+
+    name, rid = (form.get(k, [""])[0] for k in ("name", "rid"))
+    return _login_change(request, lambda doc, saved: login_view.remove(doc, saved, name, rid))
+
+
 # The data sources. Every route here asks _source_editor first: hiding the
 # buttons is no protection (ADR-0005 rule 4).
 
@@ -2987,6 +3057,9 @@ def settings_import(request: Request, body: dict = Depends(_settings_body)):
         if file is None or any(p not in offered for p in picks):
             raise HTTPException(409, "The file or the settings changed since you opened "
                                      "this page. Reload it, and then select again.")
+        if (any(offered[p].setting in LOGIN_SETTINGS for p in picks)
+                and not _signed_in(request, load_settings(read_db=False))):
+            raise HTTPException(403, f"Nothing was imported. {LOGINS_TAKE_SIGN_IN}")
         return settings_store.merge(doc, want, [offered[p] for p in picks])
 
     try:

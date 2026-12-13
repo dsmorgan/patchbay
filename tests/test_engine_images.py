@@ -29,10 +29,13 @@ def engine(tmp_path):
     fake.chmod(0o755)
     conf = tmp_path / "conf"
     conf.mkdir()
-    script = tmp_path / "entrypoint.sh"
-    text = BACKUP.read_text()
-    assert "dir=/home/oxidized/.config/oxidized\n" in text and "wait_s=10\n" in text
-    script.write_text(text.replace("dir=/home/oxidized/.config/oxidized\n", f"dir={conf}\n")
+    script, lib = tmp_path / "entrypoint.sh", tmp_path / "devices.sh"
+    text, shared = BACKUP.read_text(), (BACKUP.parent / "devices.sh").read_text()
+    # the paths live in devices.sh (#356), which the image puts in /usr/local/lib
+    assert "dir=/home/oxidized/.config/oxidized\n" in shared and "wait_s=10\n" in text
+    assert ". /usr/local/lib/patchbay/devices.sh\n" in text
+    lib.write_text(shared.replace("dir=/home/oxidized/.config/oxidized\n", f"dir={conf}\n"))
+    script.write_text(text.replace(". /usr/local/lib/patchbay/devices.sh\n", f". {lib}\n")
                       .replace("wait_s=10\n", "wait_s=1\n"))
     env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}",
            "ENGINE_ARGS": str(tmp_path / "args")}
@@ -138,6 +141,9 @@ def test_each_image_is_one_pinned_upstream_plus_its_scripts(name, upstream):
     scripts = {"monitor": [["entrypoint.sh", "/usr/local/bin/patchbay-entrypoint"],
                            ["setup.sh", "/usr/local/bin/patchbay-setup"],
                            ["rotate-db.php", "/usr/local/lib/patchbay/rotate-db.php"]],
-               "config-backup": [["entrypoint.sh", "/usr/local/bin/patchbay-entrypoint"]]}
+               "config-backup": [["entrypoint.sh", "/usr/local/bin/patchbay-entrypoint"],
+                                 ["devices.sh", "/usr/local/lib/patchbay/devices.sh"],
+                                 # its watcher, one more runit service (#356)
+                                 ["watch.sh", "/etc/service/patchbay-watch/run"]]}
     assert copies == scripts[name]
     assert not any(ln.split()[0] in {"RUN", "ADD", "USER", "ENV"} for ln in lines)

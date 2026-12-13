@@ -683,3 +683,31 @@ def test_only_the_rotation_module_writes_the_requests_volume():
     template = (root / "stack" / "compose.template.yaml").read_text(encoding="utf-8")
     assert f"- requests:{REQUESTS_PATH}:ro" in template                 # the engine
     assert f"- requests:{REQUESTS_PATH}  " in template                  # patchbay and its poller
+
+
+# The config backup engine's folder (#356, ADR-0007): patchbay writes its
+# device list and its config there, from one module, and only when the
+# engine is managed. The engine's watcher only reads them and signals Oxidized.
+CONFIGS_PATH = "/run/patchbay/configs"
+CONFIGS_WRITERS = {"config_backup.py": "the managed config backup engine's config and router.db"}
+
+
+def test_only_the_config_backup_module_writes_the_engines_folder():
+    assert [rel for rel, _ in _sources()
+            if CONFIGS_PATH in (SRC / rel).read_text(encoding="utf-8")] == sorted(CONFIGS_WRITERS)
+    tree = ast.parse((SRC / "config_backup.py").read_text(encoding="utf-8"))
+    calls = {ast.unparse(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    # it writes by temporary file and rename, and sends nothing
+    assert {"os.rename", "os.fchown", "os.fchmod"} <= calls
+    assert not any(c.startswith(("httpx", "subprocess", "socket", "urllib")) for c in calls)
+    # only the poll's step and the two login routes call its write
+    callers = set()
+    for rel, tree in _sources():
+        for fn in (n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef,
+                                                                 ast.AsyncFunctionDef))):
+            if any(isinstance(c, ast.Call) and ast.unparse(c.func) == "config_backup.write"
+                   for c in ast.walk(fn)):
+                callers.add((rel, fn.name))
+    assert callers == {("poll.py", "_config_backup"), ("web.py", "_login_change")}
+    template = (SRC.parents[1] / "stack" / "compose.template.yaml").read_text(encoding="utf-8")
+    assert "/run/patchbay/configs # the config backup engine's files" in template

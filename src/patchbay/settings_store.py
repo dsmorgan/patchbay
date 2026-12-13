@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -47,6 +48,7 @@ from .vault import KeyProblem, Scratch, Vault, holds_sealed
 SEEDED = "settings_seeded"      # the app_state row that says seeding happened
 SOURCES_MOVED = "sources_moved"     # ... that the database owns the sources
 CREDENTIAL = "source_credential"    # history's name for a credential that changed
+LOGIN_SECRET = "login_password"     # ... and for a config backup login's password (#356)
 HISTORY_KEEP = 1000             # changes kept, newest first
 POLL_INTERVAL_MAX = 86400       # a longer one would overflow the poller's timers
 
@@ -222,6 +224,77 @@ def _onoff(text: str) -> bool:
     return text.lower() in TRUE
 
 
+# --- devices and their config backup logins (#354, #356) ---------------------
+
+# What Oxidized's CSV reader turns into another value than the text
+OXIDIZED_KEYWORDS = ("nil", "true", "false")
+# the stack's .env passes this one to `init` only: the engine database's password
+ENGINE_VARS = ("MYSQL_PASSWORD",)
+
+
+def check_env_name(v: Any) -> str:
+    """The name of the environment variable that `patchbay settings import`
+    reads a secret from (ADR-0005: the secret is never in the file). It can't
+    be one that patchbay or the stack reads for itself: an import must not
+    hand the key, a source's credential, or the sign-in to a device."""
+    if not isinstance(v, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", v.strip()):
+        raise ValueError("must be the name of an environment variable, such as "
+                         "SWITCH_BACKUP_PASSWORD")
+    v = v.strip()
+    if v.upper().startswith("PATCHBAY_") or v in src.VARS or v in ENGINE_VARS:
+        raise ValueError("can't be one of the variables that patchbay reads for itself")
+    return v
+
+
+def _device_name(v: Any) -> str:
+    v = _text(v)
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,252}", v) or v.isdigit():
+        raise ValueError("must be a host name or an address")
+    return v
+
+
+def _ip(v: Any) -> str:
+    try:
+        return str(ipaddress.ip_address(_text(v)))
+    except ValueError:
+        raise ValueError("must be an IPv4 or IPv6 address") from None
+
+
+def _login_name(v: Any) -> str:
+    v = _text(v)
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}", v):
+        raise ValueError("must start with a letter or digit, and have only letters, digits, "
+                         "spaces, dots, dashes, and underscores, up to 64")
+    return v
+
+
+def check_login_part(v: Any) -> str:
+    """A login's user name or password, as the engine's device list can carry
+    it: one line of tab-separated fields, read by Oxidized's CSV reader."""
+    if not isinstance(v, str) or not v:
+        raise ValueError("is empty")
+    if len(v) > 1024:
+        raise ValueError("is longer than 1024 characters")
+    if re.search(r"[\x00-\x1f\x7f]", v) or any(0xD800 <= ord(c) <= 0xDFFF for c in v):
+        raise ValueError("has a control character in it, such as a tab")
+    if v in OXIDIZED_KEYWORDS:
+        # (never the value in the message, even this one)
+        raise ValueError("can't be only nil, true, or false, which Oxidized reads as keywords")
+    return v
+
+
+def _model(v: Any) -> str:
+    v = _text(v).lower()
+    if not re.fullmatch(r"[a-z0-9_]{1,40}", v) or v in ("model", "outputs"):
+        raise ValueError("must be the name of an Oxidized model, such as ios or procurve")
+    return v
+
+
+def _show_login(e: Mapping[str, Any]) -> str:
+    return (f"{e['name']}: user {e['user']}"
+            + (f", password from {e['password_env']} on import" if "password_env" in e else ""))
+
+
 # --- the settings ------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -322,6 +395,23 @@ SETTINGS: dict[str, Value | Rows] = {
              "app_id": src.check_app_id, "verify_certificate": src.check_verify},
         _by("source"), lambda e: _show_source(e),
         optional=("app_id", "verify_certificate"), unique=True),
+    # the devices patchbay manages (#354), by name, with the address that the
+    # engines connect to
+    "devices": Rows(
+        (), {"name": _device_name, "address": _ip, "snmp": _text}, _by("name"),
+        lambda e: f"{e['name']} at {e['address']}"
+                  + (f", SNMP credential {e['snmp']}" if "snmp" in e else ""),
+        optional=("snmp",), unique=True),
+    # config backup logins (#356), named and reusable. The password is in
+    # login_secrets, encrypted, never in the entry
+    "logins": Rows(
+        (), {"name": _login_name, "user": check_login_part, "password_env": check_env_name},
+        _by("name"), _show_login, optional=("password_env",), unique=True),
+    # the login of each device that the config backup engine backs up, and
+    # the engine's model for it
+    "device_logins": Rows(
+        (), {"device": _device_name, "login": _login_name, "model": _model}, _by("device"),
+        lambda e: f"{e['device']} uses login {e['login']}, model {e['model']}", unique=True),
     "aliases": Rows(
         ("PATCHBAY_ALIASES",), {"name": _text, "device": _text}, _by("name"),
         lambda e: f"{e['name']} is {e['device']}",
@@ -543,8 +633,12 @@ def with_file(doc: Mapping[str, Any], file: Mapping[str, Any]) -> dict[str, Any]
     """What importing all of `file` makes of `doc`: the file, except for the
     sources. While the env file owns them, the file can't change them. And a
     file that says nothing about sources leaves them alone, because removing
-    one also deletes its credential: `sources = []` removes them all."""
+    one also deletes its credential: `sources = []` removes them all. The
+    same goes for `logins`."""
     rest = {k: v for k, v in file.items() if k != "sources"}
+    # likewise the config backup logins (#356): removing one deletes its password
+    if "logins" in doc and "logins" not in file:
+        rest["logins"] = doc["logins"]
     if "sources" not in doc:
         return rest
     return {**rest, "sources": file.get("sources", doc["sources"])}
@@ -587,7 +681,8 @@ class Change:
     def __str__(self) -> str:
         return {"add": f"+ {self.setting}: {self.new_text}",
                 "remove": f"- {self.setting}: {self.old_text}",
-                "credential": f"~ sources: {self.new_text}"}.get(
+                "credential": f"~ {'logins' if self.setting == LOGIN_SECRET else 'sources'}: "
+                              f"{self.new_text}"}.get(
             self.kind, f"~ {self.setting}: {self.old_text} -> {self.new_text}")
 
 
@@ -605,6 +700,8 @@ def describe(name: str, value: Any) -> str:
         return str(value)
     if name == CREDENTIAL:
         return f"{SOURCES[value['source']].title}: credential {value['what']}"
+    if name == LOGIN_SECRET:
+        return f"login {value['login']}: password {value['what']}"
     if spec is None or not isinstance(value, dict):
         return json.dumps(value)
     return spec.show(value) + (f" (note: {value['note']})" if "note" in value else "")
@@ -683,6 +780,8 @@ class Stored:
     cfg: dict[str, str] = field(default_factory=dict)
     skipped: list[str] = field(default_factory=list)
     credentials: dict[str, tuple[str, str]] = field(default_factory=dict)
+    # each config backup login's password, encrypted, with its revision (#356)
+    login_secrets: dict[str, tuple[str, str]] = field(default_factory=dict)
 
 
 def read(conn: sqlite3.Connection) -> Stored:
@@ -728,7 +827,7 @@ def _read(conn: sqlite3.Connection) -> Stored:
     if "sources" in doc or credentials or conn.execute(
             "SELECT 1 FROM app_state WHERE key = ?", (SOURCES_MOVED,)).fetchone():
         doc.setdefault("sources", [])
-    return Stored(True, doc, {}, skipped, credentials)
+    return Stored(True, doc, {}, skipped, credentials, _login_secrets(conn, tables))
 
 
 def _initial(cfg: Mapping[str, str], env: Mapping[str, str],
@@ -739,8 +838,8 @@ def _initial(cfg: Mapping[str, str], env: Mapping[str, str],
     one stored from Ops, and malformed entries left out."""
     doc, skipped = dict(file or {}), []
     for name, spec in SETTINGS.items():
-        if name in doc or name == "sources":
-            continue
+        if name in doc or name == "sources" or isinstance(spec, Rows) and not spec.vars:
+            continue        # the env file never had these
         typed = {v: env[v] if v in env else cfg.get(v, "") for v in spec.vars}
         value, problems = read_texts(name, typed)
         if problems and name == "poll_interval" and (
@@ -1057,13 +1156,33 @@ def change(conn: sqlite3.Connection, env: Mapping[str, str], who: str,
 def change_sources(conn: sqlite3.Connection, env: Mapping[str, str], who: str,
                    edit: Callable[[dict[str, Any], Mapping[str, tuple[str, str]]],
                                   tuple[Mapping[str, Any], Mapping[str, Mapping | None]]],
-                   settles: Iterable[str] = ()) -> list[Change]:
+                   settles: Iterable[str] = (),
+                   logins: Mapping[str, str | None] | None = None) -> list[Change]:
     """`change` for a caller that may also change the data sources: it has
     checked src.editable, or it is the command line. `edit` gets the settings
     and Stored.credentials, and returns the new settings and the credentials
     entered with them (`merge_credentials`). Raises SourcesLocked while the
-    env file still owns the sources, and NeedsCredential."""
-    return _change(conn, env, who, edit, settles, True)
+    env file still owns the sources, and NeedsCredential. `logins` has the
+    login passwords to save with the change (`apply_logins`); the edit may
+    fill it, since it runs first."""
+    return _change(conn, env, who, edit, settles, True, logins=logins)
+
+
+def change_logins(conn: sqlite3.Connection, env: Mapping[str, str], who: str,
+                  edit: Callable[[dict[str, Any], Mapping[str, tuple[str, str]]],
+                                 tuple[Mapping[str, Any], Mapping[str, str | None]]],
+                  ) -> list[Change]:
+    """`change` for an edit of the config backup logins (#356): `edit` gets
+    the settings and Stored.login_secrets, and returns the new settings and
+    the passwords entered with them, by login, None to remove one. Like a
+    source's credential, a login's password is never in the settings."""
+    entered: dict[str, str | None] = {}
+
+    def wrapped(doc: dict[str, Any], _: Mapping) -> tuple[Mapping[str, Any], dict]:
+        new, typed = edit(doc, _login_secrets(conn))
+        entered.update(typed)
+        return new, {}
+    return _change(conn, env, who, wrapped, (), False, logins=entered)
 
 
 def start_without(conn: sqlite3.Connection, env: Mapping[str, str], who: str,
@@ -1075,16 +1194,21 @@ def start_without(conn: sqlite3.Connection, env: Mapping[str, str], who: str,
 
 
 def _change(conn, env, who, edit, settles, may_change_sources: bool,
-            without: tuple[str, ...] = ()) -> list[Change]:
+            without: tuple[str, ...] = (), logins: Mapping[str, str | None] | None = None,
+            ) -> list[Change]:
     if conn.in_transaction:
         conn.commit()
     conn.execute("BEGIN IMMEDIATE")
     try:
         stored = read(conn)
-        doc, skipped, file = stored.doc, stored.skipped, None
+        doc, skipped, file, from_env = stored.doc, stored.skipped, None, {}
         if not stored.seeded:
             doc, skipped = _initial(stored.cfg, env, site_file(env))
             file = doc.pop("sources", None)
+            # the first start's settings file: its logins' passwords come from
+            # the environment, as its sources' credentials do
+            from_env, left = login_secrets_from_env(env, doc.get("logins", ()))
+            skipped = skipped + left
         moved, empty = None, False
         if "sources" not in doc and src.editable(env):
             held = None if file is not None else why_not_moved(conn, env)
@@ -1146,6 +1270,7 @@ def _change(conn, env, who, edit, settles, may_change_sources: bool,
         conn.executemany("DELETE FROM source_credentials WHERE source = ?",
                          [(n,) for n, c in merged.items() if c is None])
         secret = credential_changes(merged, new.get("sources", ()))
+        secret += apply_logins(conn, vault, doc, new, {**from_env, **(logins or {})})
         if changes or secret:
             _record(conn, who, _lines(doc, new, changes)
                     + [(c.setting, None, c.new) for c in secret])
@@ -1159,6 +1284,114 @@ def _change(conn, env, who, edit, settles, may_change_sources: bool,
     except BaseException:
         conn.rollback()
         raise
+
+
+# --- config backup logins (#356) -----------------------------------------------
+# A login's password is encrypted for the devices it goes to: each one's name
+# and address (ADR-0007: a saved credential goes only where it was saved for).
+# Giving the login another device, or a device another address, needs the
+# password again. Taking a device away encrypts it again for the rest.
+
+def login_targets(doc: Mapping[str, Any], name: str) -> list[list[str]]:
+    """The devices that the login `name` goes to, each [name, address]. A
+    device without an address goes nowhere."""
+    addresses = {d["name"]: d["address"] for d in doc.get("devices", ())}
+    return sorted([e["device"], addresses[e["device"]]] for e in doc.get("device_logins", ())
+                  if e["login"] == name and e["device"] in addresses)
+
+
+def login_purpose(name: str, targets: list[list[str]]) -> list[Any]:
+    return ["login", name, targets]
+
+
+def open_login(vault: Vault, name: str, sealed: str) -> tuple[list[list[str]], str]:
+    """A login's password and the devices it was saved for, or KeyProblem."""
+    was_for, value = vault.reveal(sealed)
+    if (not isinstance(was_for, list) or len(was_for) != 3 or was_for[:2] != ["login", name]
+            or not isinstance(value, dict) or not isinstance(value.get("password"), str)):
+        raise KeyProblem("The saved password is for another login.")
+    return [list(t) for t in was_for[2]], value["password"]
+
+
+def _login_secrets(conn: sqlite3.Connection,
+                   tables: set[str] | None = None) -> dict[str, tuple[str, str]]:
+    if tables is None:
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    return {r[0]: (r[1], r[2]) for r in conn.execute(
+        "SELECT name, sealed, revision FROM login_secrets")} if "login_secrets" in tables else {}
+
+
+def _seal_login(conn: sqlite3.Connection, vault: Vault, name: str,
+                targets: list[list[str]], password: str) -> None:
+    conn.execute("INSERT OR REPLACE INTO login_secrets (name, sealed, revision) VALUES (?, ?, ?)",
+                 (name, vault.seal(login_purpose(name, targets), {"password": password}),
+                  secrets.token_hex(8)))
+
+
+def apply_logins(conn: sqlite3.Connection, vault: Vault, old: Mapping[str, Any],
+                 new: Mapping[str, Any], entered: Mapping[str, str | None]) -> list[Change]:
+    """Save, remove, and narrow the login passwords that going from `old` to
+    `new` calls for, and return a line for each one entered or removed. A
+    password whose login is gone goes with it. One that can't be decrypted
+    stays as it is. Never writes a password anywhere else."""
+    saved, out = _login_secrets(conn), []
+    names = [e["name"] for e in new.get("logins", ())]
+    conn.executemany("DELETE FROM login_secrets WHERE name = ?",
+                     [(n,) for n in saved if n not in names])
+    for name in names:
+        targets = login_targets(new, name)
+        if name in entered:
+            if entered[name] is None:
+                if name in saved:
+                    conn.execute("DELETE FROM login_secrets WHERE name = ?", (name,))
+                    out.append(Change(LOGIN_SECRET, "credential", (name,), None,
+                                      {"login": name, "what": "removed"}))
+                continue
+            vault.create()      # someone is entering a password: they need one
+            _seal_login(conn, vault, name, targets, check_login_part(entered[name]))
+            out.append(Change(LOGIN_SECRET, "credential", (name,), None,
+                              {"login": name, "what": "saved"}))
+        elif name in saved:
+            try:
+                was_for, password = open_login(vault, name, saved[name][0])
+            except KeyProblem:
+                continue
+            kept = [t for t in was_for if t in targets]
+            if kept != was_for:
+                _seal_login(conn, vault, name, kept, password)
+    return out
+
+
+def login_secrets_from_env(env: Mapping[str, str], logins: Iterable[Mapping[str, Any]],
+                           ) -> tuple[dict[str, str], list[str]]:
+    """The passwords that the environment holds for these logins, each in
+    the variable its entry names (`password_env`), and a line for each one
+    that can't be used. Never a line with the value."""
+    found, problems = {}, []
+    for e in logins:
+        var = e.get("password_env")
+        if not var or not env.get(var):
+            continue
+        try:
+            found[e["name"]] = check_login_part(env[var])
+        except ValueError as why:
+            problems.append(f"{var}: not imported as the password of login {e['name']}, "
+                            f"because it {why}")
+    return found, problems
+
+
+def new_login_secrets(vault: Vault, saved: Mapping[str, tuple[str, str]],
+                      new: Mapping[str, Any], found: Mapping[str, str]) -> dict[str, str]:
+    """The ones in `found` that would change something, for the command line:
+    an import that a job repeats changes nothing the second time."""
+    out = dict(found)
+    for name in found:
+        if name in saved:
+            with contextlib.suppress(KeyProblem):
+                was_for, password = open_login(vault, name, saved[name][0])
+                if password == found[name] and was_for == login_targets(new, name):
+                    del out[name]
+    return out
 
 
 def left_out_of(line: str) -> str | None:

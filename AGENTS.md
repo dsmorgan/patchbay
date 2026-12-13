@@ -226,6 +226,14 @@ map positions); the MCP tools and `/healthz` open the database read-only.
   without a request (`collectors.Unusable`). Pass `settings.verify_for(name)` to
   every client, and never follow redirects. **Test connection** runs in its own process
   (`source_check.run`), because only killing it bounds what a hostile server can do.
+- **Config backup logins** (#356, ADR-0007): a login's password is in
+  `login_secrets`, encrypted for the devices and addresses it was saved for
+  (`settings_store.login_targets`); taking a device away narrows it, and
+  anything new needs the password again. `config_backup.py` is the one module
+  that writes the managed engine's folder (`/run/patchbay/configs`), only
+  for a managed, polled engine, and only over files that start with its mark;
+  `login_view.py` is the Settings section. The engine image's watcher
+  (`images/config-backup/watch.sh`) picks up each change.
 - **The MCP server answers from the pages' builders** (`mcp_server.py`,
   ADR-0004): one tool set, served over Streamable HTTP at `/mcp` and over
   stdio by `patchbay mcp`. Each tool calls the function its page uses —
