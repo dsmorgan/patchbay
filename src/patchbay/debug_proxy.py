@@ -1,17 +1,21 @@
 """The stack file's `debug-proxy` service (#339): a forwarder that lets you
-open the engines' own UIs from the Docker host while you troubleshoot.
+open the monitoring engine's own UI from the Docker host while you
+troubleshoot.
 
-It listens on two fixed ports and forwards each to one fixed engine on the
+It listens on one fixed port and forwards it to one fixed engine on the
 Compose network:
 
     8000 -> librenms:8000   the monitoring engine's UI
-    8888 -> oxidized:8888   the config backup engine's REST API
 
-Nothing about the targets is configurable, so the proxy can't be pointed
-anywhere else. The stack file publishes both ports on `127.0.0.1` of the
+The config backup engine has no listener to forward to (#357): when
+patchbay writes its config, Oxidized's web API, which has no
+authentication, is off, and patchbay reads the engine's files instead.
+
+Nothing about the target is configurable, so the proxy can't be pointed
+anywhere else. The stack file publishes the port on `127.0.0.1` of the
 host only, and only while the `debug` profile's service runs. The proxy sees
 no patchbay data, so it is no way around patchbay's sign-in. LibreNMS has its
-own login; Oxidized's web API has none.
+own login.
 
 A loopback port isn't private on every engine: before Docker Engine 28, a
 host on the same network segment as the Docker host can reach a port that
@@ -19,12 +23,12 @@ Docker publishes on 127.0.0.1, and send it any Host header it likes. So the
 proxy forwards nothing without a password: HTTP Basic, user `debug`, with a
 password drawn from `secrets` at each start and printed once to the proxy's
 own log (`docker compose logs debug-proxy`). It is compared in constant time
-and removed from the request before it goes on (the engines use their own
+and removed from the request before it goes on (the engine uses its own
 session cookie or token, never this header).
 
 Before the password, the proxy guards the browser against DNS rebinding: a
 page that you open can make its own host name resolve to 127.0.0.1 and then
-read the engines through the published port. A browser sends that page's
+read the engine through the published port. A browser sends that page's
 host name in the Host header, so the proxy forwards nothing unless Host is
 exactly `localhost`, `127.0.0.1`, or `[::1]` with the port the connection
 came in on (421 otherwise). It refuses a request that the browser marks as
@@ -53,7 +57,6 @@ import time
 # (listen port, engine host, engine port): the whole list
 ROUTES: tuple[tuple[int, str, int], ...] = (
     (8000, "librenms", 8000),
-    (8888, "oxidized", 8888),
 )
 USER = "debug"
 BIND = "0.0.0.0"                # inside the container; the stack file publishes on 127.0.0.1

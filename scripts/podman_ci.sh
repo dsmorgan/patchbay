@@ -506,7 +506,7 @@ grep -q '^\[ok\]   librenms: ' <<< "$poll" || fail "the poll didn't read LibreNM
 grep -q '^\[ok\]   oxidized: ' <<< "$poll" || fail "the poll didn't read Oxidized"
 ! grep -q '^\[fail\]' <<< "$poll" || fail "the poll has a source error"
 
-step "config backup logins: patchbay writes the engine's list, and the engine loads it (#356)"
+step "config backup logins: patchbay writes the engine's list, and the engine loads it (#356, #357)"
 login_pw="ci-login-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
 echo "::add-mask::$login_pw"
 cbdir=/home/oxidized/.config/oxidized
@@ -542,13 +542,14 @@ for f in config router.db; do
     modes=$(px patchbay-config-backup stat -c '%a %g' "$cbdir/$f" | tr -d '\r')
     [ "$modes" = "440 30000" ] || fail "the engine's $f has mode and group: $modes"
 done
-node_listed() {
-    px patchbay-poller python -c "
-import json, sys, urllib.request as u
-nodes = json.load(u.urlopen('http://oxidized:8888/nodes.json', timeout=5))
-sys.exit(0 if [(n['name'], n['ip']) for n in nodes] == [('sim2', '192.0.2.2')] else 1)"
-}
-until_ok 120 "the engine to load patchbay's device list" node_listed
+# patchbay's config has no web listener (#357): the engine loads the list,
+# tries the device (192.0.2.2 doesn't answer), and its hook records the run
+run_recorded() { px patchbay-config-backup test -s "$cbdir/status/sim2"; }
+until_ok 300 "the engine's hook to record the device's run" run_recorded
+listens() { px patchbay-config-backup sh -c "awk '\$4 == \"0A\" && \$2 ~ /:22B8\$/' /proc/net/tcp /proc/net/tcp6 2> /dev/null" | grep -q .; }
+! listens || fail "the config backup engine listens on 8888 with patchbay's config"
+poll=$(px patchbay-poller patchbay poll 2>&1) || true     # another source's trouble is checked elsewhere
+grep -q '^\[ok\]   oxidized: ' <<< "$poll" || { echo "$poll"; fail "the poll didn't read the engine's files"; }
 logs=$(journalctl --user --no-pager -u 'patchbay*' 2>&1)
 ! grep -qF "$login_pw" <<< "$logs" || fail "a unit's log holds the login's password"
 

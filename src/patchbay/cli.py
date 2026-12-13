@@ -1135,8 +1135,8 @@ def main(argv: list[str] | None = None) -> int:
                      f"into {stack.SECRETS_DIR}, adopting {stack.ADOPT_VAR} if it is set")
     p_stack_init.set_defaults(func=cmd_stack_init)
     p_stack_proxy = which_stack.add_parser(
-        "proxy", help="the debug-proxy service: forward ports 8000 and 8888 to the "
-                      "monitoring and config backup engines' own UIs")
+        "proxy", help="the debug-proxy service: forward port 8000 to the "
+                      "monitoring engine's own UI")
     p_stack_proxy.set_defaults(func=cmd_stack_proxy)
     p_stack_check = which_stack.add_parser(
         "check", help="read-only preflight for moving an earlier compose file to the stack "

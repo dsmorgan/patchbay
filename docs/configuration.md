@@ -810,11 +810,17 @@ A data source that you type for LibreNMS or Oxidized is *external*, however it i
 named, and takes the place of the managed engine, so patchbay never polls one
 engine twice. An install with its own LibreNMS or Oxidized keeps its entry, and
 without the stack file's `link` volume nothing is managed. If you moved from the
-public stack and your saved entry reaches the built-in engine by its older name
-(`http://librenms:8000` or `http://oxidized:8888`), the entry keeps working and
-**Ops** offers to switch it to managed. Switching removes the entry and its saved
-credential, and needs sign-in (or `PATCHBAY_OPEN_SOURCE_EDITING`) and sources in
-the database; **Keep the source** closes the item and changes nothing.
+public stack and your saved LibreNMS entry reaches the built-in engine by its
+older name (`http://librenms:8000`), the entry keeps working and **Ops** offers
+to switch it to managed. Switching removes the entry and its saved credential,
+and needs sign-in (or `PATCHBAY_OPEN_SOURCE_EDITING`) and sources in the
+database; **Keep the source** closes the item and changes nothing. An Oxidized
+entry that reaches the built-in engine (`http://oxidized:8888`) is the one
+exception to the rule above: the engine is managed all the same, and the entry
+stays unused (#357), because the config that patchbay writes for the engine
+turns its web listener off. **Ops** says so once, and you can remove the entry
+on **Settings**. See [Config history from the engine's
+files](#config-history-from-the-engines-files).
 
 ### Devices
 
@@ -938,9 +944,8 @@ stays as it is, and **Settings** says so. To have patchbay write them, move
 both files out of the engine's folder. Toward an Oxidized of your own,
 patchbay writes nothing.
 
-A login's password isn't in the engine's web API: the list keeps it in the
-user and password fields, which Oxidized doesn't show. This release has no
-field for an enable password.
+The list keeps a login's password in the user and password fields. This
+release has no field for an enable password.
 
 The engine doesn't check a device's SSH host key: Oxidized's default. So
 anything that answers at a device's address receives that device's login.
@@ -951,6 +956,41 @@ devices that you'd rather not expose together.
 The engine also picks up a `config` or `router.db` that you wrote yourself, in
 the same way: a changed list reloads Oxidized, and a changed config restarts
 it.
+
+### Config history from the engine's files
+
+Oxidized's web API has no authentication: anything that reaches its port can
+read every config. So the config that patchbay writes for the managed engine
+turns the web listener off, and patchbay reads what the API served from the
+`configs` volume instead (#357):
+
+- the device list from `router.db`, which patchbay wrote. patchbay keeps only
+  each device's name, address, and model from it.
+- each device's last run from `status/`, where a hook in the engine's image
+  records the run's status and end after each device's run.
+- the versions and the config text from Oxidized's git repository,
+  `repo/configs.git`.
+
+**Configs**, the VLANs that patchbay parses from configs, the snapshot, the
+engine's row on **Ops**, and the MCP config tools show what they show from the
+web API, with the same redaction. Until a device's first run after the engine
+starts, it shows the model as the list names it, such as `ios`, where the
+web API names Oxidized's class for it, such as `IOS`. patchbay parses config
+text in memory and stores none of it.
+
+patchbay reads the repository with [dulwich](https://www.dulwich.io/), a git
+library in Python, and never writes to it: it runs no `git` program, reads
+no index, takes no lock, and never fetches, packs, or collects garbage. The
+volume is the engine's, and patchbay reads it as a member of the engine's
+group (30000); the engine makes its repository readable by that group at
+each start.
+
+The engine keeps its web listener in two cases, and patchbay reads it
+through the web API as before: an engine with a `config` that you wrote, and
+an Oxidized that you run yourself. A saved Oxidized source that points at
+the stack's engine by one of its names, such as `http://oxidized:8888`,
+doesn't take the managed engine's place: patchbay reads the managed engine,
+the source stays unused on **Settings**, and **Ops** says so once.
 
 ### Limits for a slow or very large answer
 

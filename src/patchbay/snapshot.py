@@ -436,14 +436,15 @@ def generate(settings: Settings) -> str:
                     if status != "success":
                         continue
                     full = node.get("full_name") or node.get("name")
-                    cr = client.get(f"/node/fetch/{full}")
-                    if cr.status_code != 200:
+                    current = config_view.ox_current(client, full)
+                    if current is None:
                         continue
-                    text, redacted = config_view.shown_text(cr.text)
+                    text, redacted = config_view.shown_text(current)
                     configs.append({"name": node.get("name") or full, "text": text,
                                     "redacted": redacted,
                                     "lines": text.count("\n") + 1})
-        except (httpx.HTTPError, OSError, TypeError, AttributeError, ValueError) as e:
+        except (httpx.HTTPError, OSError, TypeError, AttributeError, ValueError,
+                config_view.RepoProblem) as e:
             configs_error = config_view.ox_problem(e)
 
     for d in devices:

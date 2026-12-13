@@ -400,6 +400,11 @@ def _source_fields(stored: settings_store.Stored, doc: Mapping[str, Any],
         else:
             out |= sources.fields(e, credential)
     found, states = managed.resolve({e["source"]: e["address"] for e in doc["sources"]})
+    for m in states:
+        if m.typed and m.state == "polled":
+            # the engine took the entry's place (#357): its credential isn't used
+            unusable.pop(m.source, None)
+            checks.pop(m.source, None)
     return {**out, **found, "managed": states, "source_verify": checks, "unusable": unusable}
 
 

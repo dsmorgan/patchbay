@@ -171,6 +171,8 @@ def test_each_image_is_one_pinned_upstream_plus_its_scripts(name, upstream):
                            ["rotate-db.php", "/usr/local/lib/patchbay/rotate-db.php"]],
                "config-backup": [["entrypoint.sh", "/usr/local/bin/patchbay-entrypoint"],
                                  ["devices.sh", "/usr/local/lib/patchbay/devices.sh"],
+                                 # its run hook, which records each run (#357)
+                                 ["status.sh", "/usr/local/lib/patchbay/status.sh"],
                                  # its watcher, one more runit service (#356)
                                  ["watch.sh", "/etc/service/patchbay-watch/run"]]}
     assert copies == scripts[name]

@@ -2201,12 +2201,14 @@ def test_only_config_view_calls_the_scrubber():
     # snapshot.py only defines the scrubber; redact.py only strip_stamps
     assert len(re.findall(r"\bscrub_config\(", code["snapshot.py"])) == 1
     assert len(re.findall(r"\bstrip_stamps\(", code["redact.py"])) == 1
-    # raw Oxidized text: fetched in config_view, by the snapshot, which
-    # hands the live config straight to shown_text, and by the collector,
-    # which parses it and shows none of it
+    # raw Oxidized text: read by the two readers, config_view's web API one
+    # and config_repo's repository one (#357); the live config is asked for
+    # in config_view, by the snapshot, which hands it straight to
+    # shown_text, and by the collector, which parses it and shows none of it
     assert files(r"\box_version_text\(") == {"config_view.py"}
-    assert files(r"node/fetch") == {
-        "config_view.py", "snapshot.py", "collectors/oxidized.py"}
+    assert files(r"node/fetch") <= {"config_view.py", "config_repo.py"}
+    assert files(r"\bcurrent_text\(|\box_current\(") == {
+        "config_view.py", "config_repo.py", "snapshot.py", "collectors/oxidized.py"}
     # stored revision text (any SELECT of config_revisions that isn't an
     # id, sha, or metadata read) only where it is redacted or shown
     assert files(r"SELECT[^;]{0,200}?\btext\b[^;]{0,200}?FROM config_revisions"

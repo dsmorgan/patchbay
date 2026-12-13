@@ -193,11 +193,12 @@ def test_debug_proxy_is_off_unless_the_profile_names_it(full, app, debug):
     assert "debug-proxy" not in APP.read_text(encoding="utf-8")
 
 
-def test_debug_proxy_publishes_the_two_engine_uis_on_loopback_only(debug):
+def test_debug_proxy_publishes_the_monitoring_ui_on_loopback_only(debug):
+    """Only the monitoring engine: the config backup engine has no web
+    listener, since patchbay reads its repository (#357)."""
     s = debug["services"]["debug-proxy"]
     assert sorted((p["target"], str(p["published"]), p["host_ip"], p.get("protocol", "tcp"))
-                  for p in s["ports"]) == [(8000, "8000", "127.0.0.1", "tcp"),
-                                           (8888, "8888", "127.0.0.1", "tcp")]
+                  for p in s["ports"]) == [(8000, "8000", "127.0.0.1", "tcp")]
     # no engine publishes anything itself
     assert sorted(n for n, x in debug["services"].items() if x.get("ports")) == \
         ["debug-proxy", "patchbay"]
@@ -931,8 +932,8 @@ PROXY_PASSWORD = "test-password-0123456789"
 AUTH = b"Authorization: Basic " + base64.b64encode(b"debug:" + PROXY_PASSWORD.encode()) + b"\r\n"
 
 
-def test_the_proxy_routes_are_the_two_engines_and_nothing_else():
-    assert debug_proxy.ROUTES == ((8000, "librenms", 8000), (8888, "oxidized", 8888))
+def test_the_proxy_routes_are_the_monitoring_engine_and_nothing_else():
+    assert debug_proxy.ROUTES == ((8000, "librenms", 8000),)
 
 
 async def _free_port() -> int:

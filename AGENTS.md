@@ -104,6 +104,9 @@ map positions); the MCP tools and `/healthz` open the database read-only.
   may edit them, and what may not move without the credential. `source_view.py` —
   their part of /settings. `source_check.py` — **Test connection**. `vault.py` —
   the key file, and encryption of credentials and webhook URLs.
+- `config_backup.py` and `config_repo.py` — the managed config backup
+  engine's files: the one writes its config and device list (#356), the other
+  reads its history (#357).
 - `devices.py` — the managed monitoring engine's device list (#354, ADR-0007):
   the add and the removal from **Settings**, which take a signed-in session,
   and the poll's restore step (`poll._restore`), which adds again each device
@@ -241,6 +244,17 @@ map positions); the MCP tools and `/healthz` open the database read-only.
   for a managed, polled engine, and only over files that start with its mark;
   `login_view.py` is the Settings section. The engine image's watcher
   (`images/config-backup/watch.sh`) picks up each change.
+- **Config history from the engine's files** (#357): the config that
+  `config_backup.py` writes turns Oxidized's web listener off, and
+  `config_repo.py` reads the engine's `router.db`, its hook's `status/`
+  files (`images/config-backup/status.sh`), and its git repository, with
+  dulwich (no `git` program, no process). Its `RepoReader` and
+  `config_view.ApiReader` are one interface in the web API's shapes;
+  `config_backup.reads_repo` picks one (`config_view.ox_client`,
+  `poll_reader`). Every Oxidized read goes through a reader, never a raw
+  `client.get`. `config_repo.py` never writes: `tests/test_read_only.py`
+  limits its dulwich imports and calls, and `tests/test_config_repo.py`
+  compares every surface's output from both readers on one history.
 - **The MCP server answers from the pages' builders** (`mcp_server.py`,
   ADR-0004): one tool set, served over Streamable HTTP at `/mcp` and over
   stdio by `patchbay mcp`. Each tool calls the function its page uses —

@@ -6,6 +6,13 @@ API and redacts them before they reach `config_revisions`. Oxidized holds
 everything else, and patchbay proxies it live: its configs are never
 stored here. Both merge into one /configs timeline.
 
+Oxidized is read through one interface with two sides (#357): `ApiReader`,
+its web API, for an Oxidized that you run yourself and for a managed engine
+with a hand-written config; and `config_repo.RepoReader`, the managed
+engine's own files, when patchbay writes the engine's config, which turns
+the web listener off (`config_backup.reads_repo`). Both answer in the web
+API's shapes, so everything below reads either one the same way.
+
 The pages and the MCP config tools (ADR-0004) read both through the
 functions here, so the two can't disagree about which revisions exist or
 which one a change came from. Every config text patchbay shows, on the
@@ -13,8 +20,8 @@ pages, in a snapshot, or in an MCP answer, from either history, comes out
 of `shown_text`, so no surface can show text another would redact (#182).
 Nothing here writes: callers that may migrate the database (`db.init`) do
 so before calling in. An Oxidized call takes a `connect(settings)` that
-returns an `httpx.Client`, so the web module keeps the seam its tests
-patch.
+returns a reader (or an `httpx.Client`, which `as_reader` wraps), so the
+web module keeps the seam its tests patch.
 """
 
 from __future__ import annotations
@@ -25,12 +32,14 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable
+from typing import Any
 from datetime import datetime, timezone
 from urllib.parse import quote
 
 import httpx
 
-from . import limits
+from . import config_backup, config_repo, limits
+from .config_repo import NoConfig, RepoProblem
 from .snapshot import scrub_config
 
 # cross-device "what changed" timeline: entries across every node, per node,
@@ -89,15 +98,113 @@ def forget_shown_texts() -> None:
 
 # --- Oxidized (live proxy: configs are never stored here) --------------------
 
-def ox_client(settings) -> httpx.Client:
-    return limits.page_client(settings, "oxidized", timeout=15,
-                              base_url=settings.oxidized_url.rstrip("/"))
+class ApiReader:
+    """Oxidized's web API, in the reader interface that `config_repo.RepoReader`
+    shares: nodes, versions, a version's text, and the current text. Wraps an
+    httpx client; `base` prefixes each path for a client without a base URL."""
+
+    def __init__(self, client: httpx.Client, base: str = ""):
+        self.client = client
+        self.base = base
+
+    @property
+    def timeout(self):
+        return self.client.timeout
+
+    @timeout.setter
+    def timeout(self, value) -> None:
+        self.client.timeout = value
+
+    def __enter__(self) -> "ApiReader":
+        self.client.__enter__()
+        return self
+
+    def __exit__(self, *exc):
+        return self.client.__exit__(*exc)
+
+    def nodes(self) -> list[dict]:
+        r = self.client.get(f"{self.base}/nodes.json")
+        r.raise_for_status()
+        return r.json()
+
+    def versions(self, node: str) -> list[dict]:
+        r = self.client.get(f"{self.base}/node/version.json", params={"node_full": node})
+        r.raise_for_status()
+        return r.json() or []
+
+    def version_text(self, node: str, v: dict, num: int) -> str:
+        """oxidized-web's view endpoint has varied a little across releases,
+        so accept any of the shapes it's known to emit."""
+        r = self.client.get(f"{self.base}/node/version/view.json", params={
+            "node": node, "group": "", "oid": v.get("oid", ""),
+            "date": str(v.get("date", "")), "num": num,
+        })
+        r.raise_for_status()
+        data = r.json()
+
+        def clean(text: str) -> str:
+            # oxidized-web list items arrive with their own trailing newlines, so
+            # a plain "\n".join doubled every blank line (issue #12); CRLF bodies
+            # produced the same doubling on the string-shaped branches
+            return text.replace("\r\n", "\n")
+
+        if isinstance(data, str):
+            return clean(data)
+        if isinstance(data, list):
+            return clean("".join(x if str(x).endswith("\n") else f"{x}\n" for x in map(str, data)))
+        if isinstance(data, dict):
+            for k in ("output", "config", "data", "blob", "text"):
+                if isinstance(data.get(k), str):
+                    return clean(data[k])
+        raise RuntimeError(f"unexpected version/view response shape: {type(data).__name__}")
+
+    def current_text(self, node: str) -> str | None:
+        """The live config: the body of a 200. Another answer raises for an
+        error status and is None otherwise."""
+        r = self.client.get(f"{self.base}/node/fetch/{node}")
+        if r.status_code == 200:
+            return r.text
+        r.raise_for_status()
+        return None
 
 
-def ox_nodes(client: httpx.Client) -> list[dict]:
-    r = client.get("/nodes.json")
-    r.raise_for_status()
-    return r.json()
+def as_reader(client) -> "ApiReader | config_repo.RepoReader":
+    """A reader as is; an httpx client (the seam the tests patch) as an ApiReader."""
+    if isinstance(client, (ApiReader, config_repo.RepoReader)):
+        return client
+    return ApiReader(client)
+
+
+def ox_client(settings) -> "ApiReader | config_repo.RepoReader":
+    """The reader for the pages and the MCP tools: the managed engine's files
+    when patchbay writes its config, else the web API at OXIDIZED_URL."""
+    if config_backup.reads_repo(settings):
+        return config_repo.RepoReader()
+    return ApiReader(limits.page_client(settings, "oxidized", timeout=15,
+                                        base_url=settings.oxidized_url.rstrip("/")))
+
+
+def poll_reader(settings, timeout: float = 20) -> "ApiReader | config_repo.RepoReader":
+    """The reader for the poll: the same choice as `ox_client`, with the
+    poll's limits on the web API."""
+    if config_backup.reads_repo(settings):
+        return config_repo.RepoReader()
+    return ApiReader(limits.poll_client(settings, "oxidized", timeout=timeout),
+                     settings.oxidized_url.rstrip("/"))
+
+
+def ox_nodes(client) -> list[dict]:
+    return as_reader(client).nodes()
+
+
+def ox_current(client, node: str) -> str | None:
+    """A node's current config, or None when the reader has none for it or
+    the web API answers with an error status: the poll and the snapshot
+    skip that node."""
+    try:
+        return as_reader(client).current_text(node)
+    except httpx.HTTPStatusError:
+        return None
 
 
 def ox_ts(date: str | None) -> float | None:
@@ -130,14 +237,12 @@ def _ox_author(v: dict):
     return author
 
 
-def ox_versions(client: httpx.Client, node: str) -> list[dict]:
+def ox_versions(client, node: str) -> list[dict]:
     """A node's versions as Oxidized lists them, newest first."""
-    r = client.get("/node/version.json", params={"node_full": node})
-    r.raise_for_status()
-    return r.json() or []
+    return as_reader(client).versions(node)
 
 
-def ox_history(client: httpx.Client, nodes: list[dict],
+def ox_history(client, nodes: list[dict],
                per_node: int | None = OX_TIMELINE_PER_NODE,
                budget: float = OX_TIMELINE_BUDGET
                ) -> tuple[list[dict], list[str], list[str]]:
@@ -187,36 +292,19 @@ def ox_history(client: httpx.Client, nodes: list[dict],
     return entries, problems, skipped
 
 
-def ox_version_text(client: httpx.Client, node: str, v: dict, num: int) -> str:
-    """Config text at a given version. oxidized-web's view endpoint has varied
-    a little across releases, so accept any of the shapes it's known to emit."""
-    r = client.get("/node/version/view.json", params={
-        "node": node, "group": "", "oid": v.get("oid", ""),
-        "date": str(v.get("date", "")), "num": num,
-    })
-    r.raise_for_status()
-    data = r.json()
-
-    def clean(text: str) -> str:
-        # oxidized-web list items arrive with their own trailing newlines, so
-        # a plain "\n".join doubled every blank line (issue #12); CRLF bodies
-        # produced the same doubling on the string-shaped branches
-        return text.replace("\r\n", "\n")
-
-    if isinstance(data, str):
-        return clean(data)
-    if isinstance(data, list):
-        return clean("".join(x if str(x).endswith("\n") else f"{x}\n" for x in map(str, data)))
-    if isinstance(data, dict):
-        for k in ("output", "config", "data", "blob", "text"):
-            if isinstance(data.get(k), str):
-                return clean(data[k])
-    raise RuntimeError(f"unexpected version/view response shape: {type(data).__name__}")
+def ox_version_text(client, node: str, v: dict, num: int) -> str:
+    """Config text at a given version."""
+    return as_reader(client).version_text(node, v, num)
 
 
 def ox_problem(exc: BaseException) -> str:
     """Why Oxidized gave no answer, in words that carry no setting: an
-    httpx error names the URL it tried, OXIDIZED_URL's value."""
+    httpx error names the URL it tried, OXIDIZED_URL's value. A problem
+    with the managed engine's files says itself, and names no secret."""
+    if isinstance(exc, RepoProblem):
+        return str(exc)
+    if isinstance(exc, NoConfig):
+        return "Oxidized holds no config for it yet"
     if isinstance(exc, OSError):    # httpx's own errors aren't: this is from its setup
         return "patchbay can't use the CA file that Oxidized is set up with"
     if isinstance(exc, limits.TooSlow):
@@ -351,7 +439,7 @@ def ox_node_row(n: dict, canon: set[str]) -> dict:
 
 
 def oxidized_overview(settings, canon: set[str],
-                      connect: Callable[..., httpx.Client] = ox_client,
+                      connect: Callable[..., Any] = ox_client,
                       held: set[str] | frozenset[str] = frozenset()) -> dict:
     """/configs' Oxidized half: {nodes, entries, problems, skipped, error}.
     The timeline reads at most OX_TIMELINE_PER_NODE versions per node
@@ -471,7 +559,7 @@ def _cached_names(settings) -> frozenset | None:
     return None
 
 
-def _fetch_names(settings, client: httpx.Client) -> frozenset:
+def _fetch_names(settings, client) -> frozenset:
     names = frozenset(n.get("name") for n in ox_nodes(client))
     _ox_names[settings.oxidized_url] = (time.monotonic(), names)
     return names
@@ -493,7 +581,7 @@ _ox_texts: dict[tuple[str, str, str], tuple[float, str, int]] = {}
 _ox_texts_lock = threading.Lock()
 
 
-def ox_scrubbed_text(settings, client: httpx.Client, node: str,
+def ox_scrubbed_text(settings, client, node: str,
                      v: dict) -> tuple[str, int]:
     """(text, redactions): version `v` of `node` (an `ox_version_row`)
     through `shown_text`. Oxidized's own filters miss secret formats the
@@ -520,7 +608,7 @@ def forget_ox_texts() -> None:
 
 
 def ox_lists(settings, node: str,
-             connect: Callable[..., httpx.Client] = ox_client) -> bool | None:
+             connect: Callable[..., Any] = ox_client) -> bool | None:
     """Whether Oxidized's node list names `node`: True, False, or None when
     Oxidized gave no answer to tell by. Answers from the cached list when
     it's fresh, and waits OX_LISTS_TIMEOUT otherwise."""
@@ -536,7 +624,7 @@ def ox_lists(settings, node: str,
 
 
 def oxidized_node(settings, node: str, want: str | None, prev: str | None,
-                  connect: Callable[..., httpx.Client] = ox_client,
+                  connect: Callable[..., Any] = ox_client,
                   timeout: httpx.Timeout | None = None) -> dict:
     """/configs/{node} for an Oxidized node: {versions, text, diff_lines,
     redacted, redacted_prev, error, listed}. Text and diffs are scrubbed
@@ -566,10 +654,11 @@ def oxidized_node(settings, node: str, want: str | None, prev: str | None,
                 versions.append(ox_version_row(raw, i))
             by_oid = {v["oid"]: v for v in versions}
             if want == "current":
-                r = client.get(f"/node/fetch/{node}")
-                r.raise_for_status()
+                current = as_reader(client).current_text(node)
+                if current is None:
+                    raise NoConfig(node)
                 # the live config has no oid to cache it under
-                text, redacted = shown_text(r.text)
+                text, redacted = shown_text(current)
             elif want and want in by_oid:
                 new, n_new = ox_scrubbed_text(settings, client, node, by_oid[want])
                 if prev and prev in by_oid:
