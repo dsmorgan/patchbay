@@ -133,10 +133,9 @@ def test_patchbay_alone_in_its_own_folder_needs_no_project_line():
 def test_the_engine_volumes_to_copy_are_printed(stack):
     r = run(stack)
     assert r.engine_volumes == ["pb_lnms_data", "pb_dbdata"]
-    assert r.engine_folders == ["./oxidized"]
+    assert r.ox_folders == ["./oxidized"] and r.engine_folders == [] and r.ox_volumes == []
     text = stack_check.render(r)
-    assert 'VOLS="pb_lnms_data pb_dbdata"' in text and 'FOLDERS="./oxidized"' in text
-    assert "./oxidized: Oxidized's data" in text and "pb_dbdata: LibreNMS's data" in text
+    assert "  VOLS='pb_lnms_data pb_dbdata' FOLDERS='' OX_VOLS='' OX_FOLDERS='./oxidized'\n" in text
 
 
 def test_engine_volumes_and_folders_of_any_name_are_printed(stack):
@@ -145,7 +144,27 @@ def test_engine_volumes_and_folders_of_any_name_are_printed(stack):
                                              "target": "/var/lib/mysql"}
     r = run(stack)
     text = stack_check.render(r)
-    assert 'VOLS="homelab-nms_lnms"' in text and 'FOLDERS="./mysql ./oxidized"' in text
+    assert "VOLS='homelab-nms_lnms' FOLDERS='./mysql' OX_VOLS='' OX_FOLDERS='./oxidized'" in text
+
+
+def test_engine_data_all_in_folders_prints_an_empty_vols(stack):
+    for svc in ("librenms", "dispatcher"):
+        stack["services"][svc]["volumes"][0] = {"type": "bind", "source": "/srv/pb/lnms",
+                                                "target": "/data"}
+    stack["services"]["db"]["volumes"][0] = {"type": "bind", "source": "/srv/mysql/data",
+                                             "target": "/var/lib/mysql"}
+    r = run(stack)
+    assert r.ok
+    text = stack_check.render(r)
+    assert "VOLS='' FOLDERS='./lnms /srv/mysql/data' OX_VOLS='' OX_FOLDERS='./oxidized'" in text
+
+
+@pytest.mark.parametrize("source", ["/srv/pb/my data", "/srv/pb/it's", "/srv/pb/$x"])
+def test_a_folder_name_the_copy_commands_cant_take_stops_the_move(stack, source):
+    stack["services"]["db"]["volumes"][0] = {"type": "bind", "source": source,
+                                             "target": "/var/lib/mysql"}
+    r = run(stack)
+    assert any("Copy those by hand" in b for b in r.blockers)
 
 
 def test_a_named_oxidized_volume_is_copied_too(stack):
@@ -153,8 +172,7 @@ def test_a_named_oxidized_volume_is_copied_too(stack):
         "type": "volume", "source": "ox", "target": stack_check.ORACLE}
     stack["volumes"]["ox"] = {"name": "homelab-nms_oxidized-cfg"}
     text = stack_check.render(run(stack))
-    assert 'VOLS="pb_lnms_data pb_dbdata homelab-nms_oxidized-cfg"' in text
-    assert 'FOLDERS=""' in text
+    assert "VOLS='pb_lnms_data pb_dbdata' FOLDERS='' OX_VOLS='homelab-nms_oxidized-cfg' OX_FOLDERS=''" in text
 
 
 def test_patchbay_alone_has_nothing_to_copy():
@@ -214,6 +232,27 @@ def test_a_newer_mariadb_keeps_its_image(stack):
     assert r.ok
     assert r.override.splitlines()[:3] == ["services:", "  monitor-db:",
                                            "    image: \"mariadb:11.4\""]
+
+
+def test_a_database_image_from_another_registry_is_kept(stack):
+    image = f"registry.example.net/library/mariadb:{stack_check.DB_FAMILY}"
+    stack["services"]["db"]["image"] = image
+    r = run(stack)
+    assert r.ok and f'image: "{image}"' in r.override
+    assert any("other than Docker Hub's mariadb" in c for c in r.changes)
+
+
+@pytest.mark.parametrize("key, value", [("DB_TIMEOUT", "120"), ("REDIS_DB", "2")])
+def test_an_engine_default_the_old_file_changed_is_carried(stack, key, value):
+    stack["services"]["librenms"]["environment"][key] = value
+    assert f'{key}: "{value}"' in run(stack).override
+
+
+def test_another_cache_port_is_noted(stack):
+    stack["services"]["librenms"]["environment"]["REDIS_PORT"] = "6380"
+    r = run(stack)
+    assert "REDIS_PORT" not in r.override
+    assert any("REDIS_PORT=6380" in c for c in r.changes)
 
 
 @pytest.mark.parametrize("tag", [stack_check.DB_FAMILY, stack_check.DB_FAMILY + ".9",
@@ -376,12 +415,6 @@ def test_a_tmpfs_mount_that_cant_be_written_stops_the_move(stack):
     assert any("/tmp/x" in b for b in run(stack).blockers)
 
 
-def test_a_database_command_that_differs_is_kept(stack):
-    stack["services"]["db"]["command"] = ["--innodb-buffer-pool-size=2G"]
-    r = run(stack)
-    assert "--innodb-buffer-pool-size=2G" in r.override and "monitor-db:" in r.override
-
-
 def test_a_port_without_a_host_port_doesnt_crash(stack):
     stack["services"]["patchbay"]["ports"] = [{"mode": "ingress", "target": 8080,
                                                "protocol": "tcp"}]
@@ -412,55 +445,87 @@ def test_an_address_that_may_hold_a_secret_is_not_printed(stack, value):
     assert value not in text and "${SOME_URL:?set SOME_URL in .env}" in text
 
 
+@pytest.mark.parametrize("key", ["SMTP_PW", "LDAP_BIND_PWD", "VPN_PSK", "SESSION_COOKIE",
+                                 "BEARER", "APP_PIN", "JWT", "WEBHOOK_SIG", "OTP_SEED",
+                                 "CLIENT_CERT", "PW", "DB_CRED"])
+def test_a_secret_name_the_list_knows_is_not_printed(stack, key):
+    stack["services"]["librenms"]["environment"][key] = "S3cretVal"
+    r = run(stack)
+    assert "S3cretVal" not in stack_check.render(r)
+    assert "${%s:?set %s in .env}" % (key, key) in r.override
+
+
+def test_a_user_and_password_in_a_label_is_not_printed(stack):
+    stack["services"]["patchbay"]["labels"] = {"com.example.basic": "admin:LabelLeak9"}
+    text = stack_check.render(run(stack))
+    assert "LabelLeak9" not in text and "COM_EXAMPLE_BASIC" in text
+
+
+@pytest.mark.parametrize("build", [
+    {"context": "https://deploy:ghp_SIDEBUILDTOKEN@github.example.net/me/sidecar.git"},
+    {"context": "https://github.example.net/me/sidecar.git#ghp_SIDEBUILDTOKEN"},
+    {"context": "./sidecar-ghp_SIDEBUILDTOKEN"},
+])
+def test_a_build_context_is_never_printed(stack, build):
+    stack["services"]["sidecar"] = {"build": build}
+    text = stack_check.render(run(stack))
+    assert "SIDEBUILDTOKEN" not in text and "`sidecar` (built from source)" in text
+
+
+def test_an_image_address_with_a_secret_is_not_printed(stack):
+    stack["services"]["sidecar"] = {"image": "https://u:SIDEIMGTOKEN@registry.example.net/x"}
+    text = stack_check.render(run(stack))
+    assert "SIDEIMGTOKEN" not in text
+
+
 def test_a_plain_address_is_carried(stack):
     stack["services"]["librenms"]["environment"]["BASE_URL"] = "http://nms.example.net:8000/"
     assert "BASE_URL: \"http://nms.example.net:8000/\"" in run(stack).override
 
 
-# --- engine commands: carried whole, or the move stops ------------------------------------
+# --- engine commands: only the stock one passes ------------------------------------------
 
 SECRET = "S3cretVal"
 
 
-@pytest.mark.parametrize("service, command", [
-    ("db", STOCK + ["-pS3cretVal"]),
-    ("redis", ["redis-server", "-a", "S3cretVal"]),
-    ("redis", ["redis-server", "--masterauth", "S3cretVal"]),
-    ("oxidized", ["oxidized", "--api-key=S3cretVal"]),
-    ("librenms", ["/init", "--community", "S3cretVal"]),
-    ("oxidized", ["sh", "-c", "exec oxidized --password S3cretVal"]),
-    ("redis", ["redis-server", "--requirepass", "$notavar-S3cretVal"]),
-    ("redis", ["redis-server", "--requirepass", "S3cretVal"]),
-    ("db", STOCK + ["--debug-password=S3cretVal"]),
-    ("oxidized", ["sh", "-c", "git clone https://S3cretVal@git.example.net/x.git"]),
-    ("redis", ["redis-server", "--pw", "S3cretVal"]),          # a name the list doesn't know
-    ("db", STOCK + ["--ssl-key=/etc/mysql/server-key.pem"]),   # names a key: by hand
+@pytest.mark.parametrize("service, key, value", [
+    ("db", "command", STOCK + ["-pS3cretVal"]),
+    ("redis", "command", ["redis-server", "-a", "S3cretVal"]),
+    ("redis", "command", ["redis-server", "--masterauth", "S3cretVal"]),
+    ("redis", "command", ["redis-server", "--requirepass", "123"]),
+    ("redis", "command", ["redis-server", "--masterauth", "/S3cretVal"]),
+    ("oxidized", "command", ["oxidized", "--api-key=S3cretVal"]),
+    ("librenms", "command", ["/init", "--community", "S3cretVal"]),
+    ("oxidized", "command", ["sh", "-c", "exec oxidized --password S3cretVal"]),
+    ("redis", "command", ["redis-server", "--requirepass", "$notavar-S3cretVal"]),
+    ("redis", "command", ["$$S3cretVal"]),
+    ("db", "command", ["--S3cretVal"]),
+    ("db", "command", STOCK + ["--innodb-buffer-pool-size=2G"]),
+    ("db", "command", STOCK[:-1]),
+    ("oxidized", "command", ["oxidized", "--debug"]),
+    ("dispatcher", "command", ["S3cretVal"]),
+    ("oxidized", "entrypoint", ["sh", "-c", "S3cretVal"]),
 ])
-def test_a_command_that_could_hold_a_secret_stops_the_move_unprinted(stack, service, command):
-    stack["services"][service]["command"] = command
+def test_a_command_other_than_the_stock_one_stops_the_move_unprinted(stack, service, key, value):
+    stack["services"][service][key] = value
     r = run(stack)
     text = stack_check.render(r)
-    assert not r.ok and SECRET not in text and "S3cret" not in text
+    assert not r.ok and "S3cret" not in text and "123" not in text.split("Stop.")[-1]
     new = stack_check.NEW_NAME[stack_check._role(stack["services"][service])]
-    assert any(f"`{service}` sets a command that the check can't prove holds no secret" in b
+    assert any(f"`{service}` sets a {key} of its own" in b
+               and f"Carry this service's {key} into compose.override.yaml by hand" in b
                and f"under `{new}`" in b for b in r.blockers)
-    # nothing of the command reaches the override
-    assert "command" not in r.override
+    # nothing of it reaches the override
+    assert key not in r.override
+    for word in value:
+        if len(word) > 3 and word != service:
+            assert word not in text
 
 
-@pytest.mark.parametrize("service, command", [
-    ("oxidized", ["oxidized", "--debug"]),
-    ("redis", ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb"]),
-    ("db", STOCK + ["--max-connections=500", "--tmpdir=/tmp"]),
-    ("redis", ["redis-server", "--port", "${REDIS_PORT}"]),
-])
-def test_a_command_of_safe_shapes_is_carried_whole(stack, service, command):
-    stack["services"][service]["command"] = command
+def test_the_stock_database_command_passes(stack):
+    assert stack["services"]["db"]["command"] == STOCK
     r = run(stack)
-    assert r.ok
-    block = r.override.split(f"{stack_check.NEW_NAME[stack_check._role(stack['services'][service])]}:")[1]
-    for word in command:
-        assert word in block
+    assert r.ok and "command" not in r.override
 
 
 def test_an_environment_value_that_names_a_secret_is_not_printed(stack):
@@ -468,13 +533,6 @@ def test_an_environment_value_that_names_a_secret_is_not_printed(stack):
     r = run(stack)
     assert "S3cretVal" not in stack_check.render(r)
     assert "${REDIS_ARGS:?set REDIS_ARGS in .env}" in r.override
-
-
-def test_an_exact_variable_reference_is_safe_and_a_prefix_is_not():
-    assert stack_check._safe_word(1, "$REDIS_PW") and stack_check._safe_word(1, "${REDIS_PW}")
-    assert stack_check._safe_word(1, "$$REDIS_PW")
-    assert not stack_check._safe_word(1, "$notavar-x")
-    assert not stack_check._safe_word(1, "${A}x")
 
 
 def test_a_secret_in_logging_options_is_not_printed(stack):
