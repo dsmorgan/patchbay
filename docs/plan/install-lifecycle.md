@@ -304,8 +304,8 @@ draws the three states with one layout:
 
 patchbay still never writes to a network device. Its new writes go to two
 things that the stack runs for it: the monitoring engine's API, and the
-config backup engine's files. ADR-0007, which phase 3 writes, sets that
-boundary:
+config backup engine's files. [ADR-0007](../adr/0007-managed-engines.md)
+(proposed) sets that boundary:
 
 - **Engines that the stack runs for patchbay:** patchbay may create, change,
   and remove devices, credentials, and settings there.
@@ -517,7 +517,7 @@ freezes the layout, and the unit bundle is part of the layout.
 
 Tracking issue: [#320].
 
-- ADR-0007: managed engines, and what patchbay may write to (S, [#349])
+- [ADR-0007](../adr/0007-managed-engines.md): managed engines, and what patchbay may write to (S, [#349])
 - Set up the monitoring engine on first start: service account, API token,
   and discovery interval (M, [#350])
 - Use built-in engines without a source entry, and show them as managed on
