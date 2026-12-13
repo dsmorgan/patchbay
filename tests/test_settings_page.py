@@ -60,7 +60,8 @@ def tags(client, name):
 
 def test_every_setting_has_its_words_and_inputs(client):
     # tests/test_sources.py has the sources' own
-    assert {*view.TABLES, *view.SINGLES, "sources"} == set(store.SETTINGS)
+    assert {*view.TABLES, *view.SINGLES, "sources", *view.OWN_SECTIONS} - {
+        store.LOGIN_SECRET} == set(store.SETTINGS)
     assert {n for _, _, names in view.GROUPS for n in names} == set(view.SINGLES)
     for name, t in view.TABLES.items():
         assert list(t.fields) and set(t.fields) == set(store.SETTINGS[name].fields), name

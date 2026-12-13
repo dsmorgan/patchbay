@@ -342,7 +342,7 @@ and HTTPS stay in your env file.</p>
   {% endif %}
   {% if not logins.signed_in %}
   {% call box("Read-only while sign-in is off", "loginslocked", "--line") %}
-    <p>Device credentials take sign-in, whatever <span class="mono">PATCHBAY_OPEN_SOURCE_EDITING</span> says.
+    <p>Device credentials take sign-in, even where everyone may edit the data sources.
     Turn on sign-in to change them here, or use <span class="mono">patchbay settings import</span>.</p>
   {% endcall %}
   {% endif %}
