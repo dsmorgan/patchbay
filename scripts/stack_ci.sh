@@ -580,6 +580,14 @@ running config-backup || fail "the config backup engine's container stopped"
     || fail "the config backup engine's container restarted"
 grep -q 'stopping Oxidized until it has a device' <<< "$(dc logs --no-color config-backup)" \
     || fail "the engine doesn't say why Oxidized stopped"
+# the hand-written files back, for the steps below: the engine starts Oxidized
+# again by itself
+dc exec -T config-backup sh -c "rm $cbdir/config $cbdir/router.db && mv $cbdir/hand/config $cbdir/hand/router.db $cbdir/" \
+    || fail "the hand-written files didn't move back"
+oxidized_answers() {
+    dc exec -T poller python -c "import urllib.request as u; u.urlopen('http://oxidized:8888/nodes.json', timeout=5)"
+}
+until_ok 120 "Oxidized to start again with the hand-written list" oxidized_answers
 
 step "no token or database password in any log"
 logs=$(dc logs --no-color 2>&1)
