@@ -17,7 +17,7 @@ patchbay writes to three kinds of target, and to nothing else.
 | Target | patchbay may |
 |---|---|
 | **Network devices** | Nothing, ever. patchbay's own code sends nothing to a device. The engines make the SNMP and SSH connections, and the docs tell you to give them read-only accounts. From phase 5, a collector runs only the read commands on a list for each platform. |
-| **Managed engines**: the monitoring and config backup engines that the stack runs for patchbay | Create, change, and remove the devices, credentials, and settings that patchbay owns. |
+| **Managed engines**: the monitoring and config backup engines that the stack runs for patchbay | Create, change, and remove any device, credential, and setting there. |
 | **External engines**: a LibreNMS or Oxidized that you run yourself | Read only. The one exception is today's pin of devices to their DNS addresses (`overwrite_ip`), and the rediscovery request. Both change a setting in LibreNMS, never a network device. |
 
 patchbay writes its own database, key file, backups, and snapshots freely.
@@ -26,8 +26,10 @@ patchbay writes its own database, key file, backups, and snapshots freely.
 
 - **The monitoring engine, through its API:** add and remove devices,
   set their SNMP credentials, set the IP override, and queue a
-  rediscovery. patchbay changes only devices on its own list. A device that
-  someone added in the engine by hand stays untouched until you adopt it.
+  rediscovery. patchbay may change or remove any device in a managed engine, including
+  one that someone added there by hand. It treats every device in the engine
+  as its own and keeps no per-device marker, which is simpler and matches
+  the managed engine's purpose.
 - **The config backup engine, through the shared volume:** the device list
   and the engine's config. patchbay never overwrites a hand-written config,
   and it never writes to the engine's git repository, which it only reads.
