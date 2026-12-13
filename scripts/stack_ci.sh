@@ -280,19 +280,21 @@ running config-backup || fail "the config backup engine stopped"
 [ "$(docker inspect --format '{{.State.StartedAt}}' "$(dc ps -q config-backup)")" = "$started" ] \
     || fail "the config backup engine restarted"
 
-step "sources: patchbay saves both engines' addresses"
-save() { # save <json>: a Settings request, as the page sends it
-    local status
-    status=$(curl -s --max-time 20 -o answer -w '%{http_code}' -H "Origin: $base" \
-        -H 'Content-Type: application/json' -b "$jar" -d "$1" "$base/settings/source")
-    [ "$status" = 200 ] || { cat answer; echo; fail "Settings answered $status"; }
-}
-# the address and token from the link file: no step in the engine's UI.
-# Polling with no source entry at all is #351.
-save "{\"source\":\"librenms\",\"inputs\":{\"address\":\"$address\",\"token\":\"$token\"}}"
-save '{"source":"oxidized","inputs":{"address":"http://oxidized:8888"}}'
+step "sources: no source entry; Settings lists both engines as managed (#351)"
+# patchbay reads the link file itself: nothing is typed, saved, or set
+page=$(curl -s --max-time 20 -b "$jar" "$base/settings") || fail "Settings didn't answer"
+for role in monitor config-backup; do
+    grep -q "id=\"managed-$role\"" <<< "$page" || fail "Settings doesn't list the $role engine as managed"
+done
+grep -q 'managed by the stack file' <<< "$page" || fail "Settings doesn't say that the engines are managed"
+! grep -q 'class="row" id="row-' <<< "$page" || fail "Settings lists a data source that nobody typed"
+! grep -qF -e "$token" <<< "$page" || fail "Settings shows the token"
+status=$(curl -s --max-time 20 -o /dev/null -w '%{http_code}' -H "Origin: $base" \
+    -H 'Content-Type: application/json' -b "$jar" "$base/settings/source" \
+    -d '{"source":"librenms","inputs":{"address":"http://monitor:8000","token":"x"}}')
+[ "$status" = 400 ] || fail "Settings took a source for a managed engine: HTTP $status"
 
-step "a poll: both engines answer through their aliases; the model has the device and its ports"
+step "a poll with no source entry: both engines answer; the model has the device and its ports"
 poll=$(dc exec -T poller patchbay poll) || { echo "$poll"; fail "the poll failed"; }
 echo "$poll"
 grep -q '^\[ok\]   librenms: 1 devices, [1-9][0-9]* ports' <<< "$poll" \
@@ -331,6 +333,9 @@ until_ok 600 "a new token in the link file" replaced
 token=$(link token)
 echo "::add-mask::$token"
 [ "$(api "$token" /api/v0/system)" = 200 ] || fail "the engine refuses the new token"
+# patchbay reads the link file again for each poll: no restart picks up the new token
+poll=$(dc exec -T poller patchbay poll) || { echo "$poll"; fail "the poll after the new token failed"; }
+grep -q '^\[ok\]   librenms: ' <<< "$poll" || fail "the poll didn't use the new token from the link file"
 [ "$(lnms api:token-list patchbay | grep -c '^| [0-9]')" = 1 ] \
     || fail "the service account has more than one token"
 step "no token in any log"
