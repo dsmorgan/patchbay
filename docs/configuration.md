@@ -983,7 +983,16 @@ library in Python, and never writes to it: it runs no `git` program, reads
 no index, takes no lock, and never fetches, packs, or collects garbage. The
 volume is the engine's, and patchbay reads it as a member of the engine's
 group (30000); the engine makes its repository readable by that group at
-each start.
+each start. patchbay reads one config the way it reads a web answer, with
+the same limits: 10 MB for a page or an MCP answer, and 50 MB for the poll.
+It checks the size in the object's header before it inflates anything, and
+stops inflating one byte past that size, so a damaged or crafted object
+can't make it read more. A repository that is missing, or has no commit,
+after a device's successful run is a problem on **Configs** and **Ops**, not
+an empty history.
+
+Until patchbay writes the engine's config, patchbay reads the engine through
+its web API, at the address in the link file.
 
 The engine keeps its web listener in two cases, and patchbay reads it
 through the web API as before: an engine with a `config` that you wrote, and
