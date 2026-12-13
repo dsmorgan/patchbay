@@ -1143,6 +1143,8 @@ safely, but the command exits with status 1 and says to stop that process.
 Don't run the restore again in that case. The
 restored database has mode 600, the leftover `-wal`, `-shm`, and `-journal`
 files and `patchbay.db.migrating` are gone, and the key file stays as it is.
+The command runs on a database that the running release refuses to start on
+([When patchbay refuses](#when-patchbay-refuses)).
 
 The restore keeps the sign-in state of the database that it replaces: the
 stored password (so a restore never brings back a password that you have since
@@ -1151,11 +1153,17 @@ and the stored MCP token. The command says which it kept. Those rows hold the
 only way in to the install, so the restore copies them in the same step as
 the backup's pages, with no moment where the restored database holds the
 backup's password. `PATCHBAY_PASSWORD_HASH`, `PATCHBAY_MCP_TOKEN`, and the rest
-of the env file still win over both, as always. When the live database is
-missing or unreadable, or has no password and is not in setup mode, there is
-nothing to keep and the backup's state stays; the command says so. To take the
-backup's password, setup state, and MCP token instead, for a backup that you
-restore on a new host, add `--with-backup-signin`:
+of the env file still win over both, as always. When there is no live
+database, or it has no password and is not in setup mode, there is nothing to
+keep and the backup's state stays; the command says so. When the live database
+can't be read, its sign-in state may be newer than the backup's, so the
+command changes nothing and asks for `--with-backup-signin`. The restore
+writes a copy of the backup, with the live sign-in state in it, to
+`patchbay.db.restore-staging` beside the database and removes it when done, so
+the data directory needs free space for one more copy of the backup. To take
+the backup's password, setup state, and MCP token instead, for a backup that
+you restore on a new host or over a database that can't be read, add
+`--with-backup-signin`:
 
 ```sh
 docker compose run --rm patchbay patchbay restore --with-backup-signin /data/patchbay-2026-01-01.db
@@ -1164,8 +1172,6 @@ docker compose run --rm patchbay patchbay restore --with-backup-signin /data/pat
 The MCP token counts as sign-in state because it is the same kind of secret
 in the same place, and restoring a token that you have since revoked would
 open `/mcp` again.
-The command runs on a database that the running release refuses to start on
-([When patchbay refuses](#when-patchbay-refuses)).
 
 `--pre-upgrade` picks the newest backup that the release your database
 records took, so it goes back over the upgrade to that release. If you run
