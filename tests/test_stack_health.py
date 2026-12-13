@@ -1,18 +1,20 @@
 """Stack health on Ops and the support bundle (#352)."""
 
 import json
+import os
 import time
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from patchbay import auth, db, managed, stack_health
+from patchbay import auth, db, managed, settings_store, stack_health
 from patchbay.config import load_settings
 
 TOKEN = "9|Linktokensecretlinktokensecret99"
 UNIFI_PASSWORD = "unifi-pass-Zq81xw-secret"
 MCP = "mcp-token-Pl39vb-secret"
+LOGIN_PASSWORD = "device-login-Rv47kq secret"
 PASSWORD = "operator-pass-secret"
 NOW = 1_800_000_000.0
 
@@ -186,13 +188,21 @@ def test_the_bundle_holds_no_secret(client, monkeypatch):
         db.set_state(conn, "last_poll", json.dumps({"ts": NOW, "lines": [
             f"[fail] unifi: login refused with {UNIFI_PASSWORD}", "[ok]   opnsense: fine"]}))
         conn.commit()
+        # a config backup login's password (#356) stays out of the settings too
+        settings_store.change_logins(conn, dict(os.environ), "operator", lambda doc, saved: ({
+            **doc, "devices": [{"name": "sw1", "address": "192.0.2.10"}],
+            "logins": [{"name": "switches", "user": "backup"}],
+            "device_logins": [{"device": "sw1", "login": "switches", "model": "ios"}]},
+            {"switches": LOGIN_PASSWORD}))
+        assert settings_store.read(conn).login_secrets
     r = c.get("/ops/support-bundle", headers={"Sec-Fetch-Site": "same-origin"})
     assert r.status_code == 200
     assert r.headers["content-disposition"].startswith("attachment")
     assert r.headers["cache-control"] == "no-store"
-    for secret in (TOKEN, TOKEN.split("|")[1], UNIFI_PASSWORD, MCP, PASSWORD):
+    for secret in (TOKEN, TOKEN.split("|")[1], UNIFI_PASSWORD, MCP, PASSWORD, LOGIN_PASSWORD):
         assert secret not in r.text
     doc = r.json()
+    assert "switches" in doc["settings"]
     assert doc["format"] == 1 and doc["patchbay"] and doc["settings"]
     assert {e["role"] for e in doc["engines"]} == {"monitor", "config-backup"}
     assert any("unifi" in l for l in doc["poll_errors"])
