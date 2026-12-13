@@ -421,11 +421,11 @@ printf 'MYSQL_PASSWORD=ci-init-only-secret\n' > "$env_dir/init.env"
 echo "::add-mask::ci-init-only-secret"
 sctl restart patchbay-init
 until_ok 120 "init to finish" sctl is-active --quiet patchbay-init.service
-# init runs once and its container is removed, so its effect is the check:
-# it writes MYSQL_PASSWORD into the secrets volume that the engines read
-until_ok 120 "the monitoring database's container" running patchbay-monitor-db
-[ "$(px patchbay-monitor-db cat /run/patchbay/engine/db-password | tr -d '\r\n')" = ci-init-only-secret ] \
-    || fail "init.env's MYSQL_PASSWORD didn't reach init, which writes it to engine-secrets"
+# init runs once and its container is removed, so its log is the check: with
+# a password already in engine-secrets it says that it kept it and names the
+# MYSQL_PASSWORD it was given; without the variable it says nothing of it
+until_ok 60 "init's log to name MYSQL_PASSWORD" \
+    sh -c "journalctl --user -u patchbay-init --no-pager | grep -q 'MYSQL_PASSWORD in .env'"
 for c in patchbay patchbay-poller patchbay-monitor patchbay-config-backup; do
     if podman inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$c" | grep -q '^MYSQL_PASSWORD='; then
         fail "$c has MYSQL_PASSWORD, which only init's file may carry"
