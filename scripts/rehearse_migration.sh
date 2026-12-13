@@ -13,6 +13,10 @@
 # LibreNMS and Oxidized at the versions the engine images carry. Nothing runs
 # from `latest`.
 #
+# The old file runs patchbay from a moving tag of its own that stands for
+# `latest`: it names the old release until the guide's pull, and the new one
+# after it, so the way back has to pin the earlier tag, as the guide says.
+#
 # The move is a real upgrade. Between releases this checkout still carries the
 # previous release's number, so the script stamps its patchbay image one minor
 # above it (one layer that changes __version__), as the next release will be:
@@ -65,13 +69,14 @@ echo "new: patchbay $newver ($newimg), engines $new (compose.yaml of this checko
 
 work=$(mktemp -d)
 proj=pbmove$$
+moving=$registry/patchbay:rehearse-moving-$$
 dir=$work/$proj
 mkdir -p "$dir/data" "$dir/oxidized"
 cd "$dir"
 old() { docker compose -f docker-compose.stack.yml "$@"; }
 dc() { docker compose "$@"; }
 # a root shell on the directory, for files that belong to uid 10001 or 30000
-root() { docker run --rm -v "$dir":/w -w /w alpine:3 sh -c "$1"; }
+root() { docker run --rm -v "$dir":/w -w /w debian:12-slim sh -c "$1"; }
 
 cleanup() {
     rc=$?
@@ -89,7 +94,8 @@ cleanup() {
     docker volume ls -q --filter "label=com.docker.compose.project=$proj" | xargs -r docker volume rm > /dev/null 2>&1 || true
     docker network ls -q --filter "label=com.docker.compose.project=$proj" | xargs -r docker network rm > /dev/null 2>&1 || true
     [ "$new_tag" = "$new" ] || docker image rm "$newimg" > /dev/null 2>&1 || true
-    docker run --rm -v "$work":/w alpine:3 rm -rf "/w/$proj" > /dev/null 2>&1 || true
+    docker image rm "$moving" > /dev/null 2>&1 || true
+    docker run --rm -v "$work":/w debian:12-slim rm -rf "/w/$proj" > /dev/null 2>&1 || true
     rm -rf "$work"
     exit "$rc"
 }
@@ -99,12 +105,14 @@ port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); 
 web=$(port); lnms_port=$(port); oxi_port=$(port)
 # the release's file, with its images pinned and free host ports
 printf '%s\n' "$old_file" | sed \
-    -e "s#ghcr.io/dsmorgan/patchbay:latest#ghcr.io/dsmorgan/patchbay:$old#" \
+    -e "s#ghcr.io/dsmorgan/patchbay:latest#$moving#" \
     -e "s#librenms/librenms:latest#$lnms#" \
     -e "s#oxidized/oxidized:latest#$oxi#" \
     -e "s/\"8113:8080\"/\"$web:8080\"/" -e "s/\"8000:8000\"/\"$lnms_port:8000\"/" \
     -e "s/127.0.0.1:8888:8888/127.0.0.1:$oxi_port:8888/" > docker-compose.stack.yml
 ! grep -nE '^\s+image: .*:latest' docker-compose.stack.yml || fail "the old file still runs latest"
+docker pull -q "ghcr.io/dsmorgan/patchbay:$old" > /dev/null
+docker tag "ghcr.io/dsmorgan/patchbay:$old" "$moving"
 
 step "the old install, set up as docker-compose.stack.yml's header says"
 printf 'TZ=UTC\nMYSQL_PASSWORD=%s\n' "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" > .env
@@ -187,7 +195,9 @@ echo "seeded: alias, a table in the LibreNMS database, a file in lnms_data, Oxid
 
 step "1. the check, with the new image"
 set +e
-old config --format json | docker run --rm -i --network none --entrypoint patchbay \
+# the check sees the file as a user's: patchbay on `latest`
+old config --format json | sed "s#$moving#ghcr.io/dsmorgan/patchbay:latest#" \
+    | docker run --rm -i --network none --entrypoint patchbay \
     "$newimg" stack check --dir "$PWD" - > check.txt
 rc=$?
 set -e
@@ -202,7 +212,7 @@ grep -qx "PATCHBAY_PORT=$web" <<< "$envlines" || fail "the check's PATCHBAY_PORT
 
 step "2. the password, the volumes, and the LibreNMS version"
 grep -q '^MYSQL_PASSWORD=.' .env || fail "no MYSQL_PASSWORD in .env"
-VOLS=$(old config --format json | grep -oE '"name": "[^"]+_(dbdata|lnms_data)"' | cut -d'"' -f4)
+VOLS=$(sed -n 's/^  VOLS="\(.*\)"$/\1/p' check.txt)     # the VOLS line that the check printed
 [ "$(printf '%s\n' $VOLS | sort | tr '\n' ' ')" = "${proj}_dbdata ${proj}_lnms_data " ] || fail "the volumes are: $VOLS"
 docker volume inspect $VOLS > /dev/null || fail "the volumes don't exist"
 was=$(old exec -T librenms /opt/librenms/lnms --version | tr -d '\r')
@@ -229,11 +239,13 @@ docker volume inspect $newvols > /dev/null || fail "the new file would use volum
 # the guide's `docker compose pull`: here only the images that come from a
 # registry; this checkout's images are already on the host
 dc pull -q monitor-db monitor-cache
+# and the pull moves `latest` to the new release
+docker tag "$newimg" "$moving"
 
 step "5. stop the old stack, and copy the volumes cold"
 old down -t 120 2>&1 | tail -2
 for v in $VOLS; do
-    docker run --rm -v "$v":/v:ro -v "$PWD":/b alpine:3 sh -c \
+    docker run --rm -v "$v":/v:ro -v "$PWD":/b debian:12-slim sh -c \
         "umask 077 && tar czf /b/$v-before-move.tgz -C /v . && tar tzf /b/$v-before-move.tgz > /dev/null" \
         || fail "the copy of $v"
 done
@@ -284,12 +296,15 @@ dc stop patchbay poller
 dc run --rm --no-deps patchbay patchbay restore --pre-upgrade
 dc down 2>&1 | tail -2
 mv compose.yaml compose.yaml.off
+# the guide's pin of the earlier tag: `latest` is the new release now
+sed -i.bak "s#$moving#ghcr.io/dsmorgan/patchbay:$old#" docker-compose.stack.yml
+grep -q "ghcr.io/dsmorgan/patchbay:$old" docker-compose.stack.yml || fail "the pin"
 
 step "back, 2: put the volume copies back"
-VOLS=$(old config --format json | grep -oE '"name": "[^"]+_(dbdata|lnms_data)"' | cut -d'"' -f4)
+VOLS=$(sed -n 's/^  VOLS="\(.*\)"$/\1/p' check.txt)
 [ -n "$VOLS" ] || fail "no volumes found"
 for v in $VOLS; do
-    docker run --rm -v "$v":/v -v "$PWD":/b:ro alpine:3 sh -c \
+    docker run --rm -v "$v":/v -v "$PWD":/b:ro debian:12-slim sh -c \
         "tar tzf /b/$v-before-move.tgz > /dev/null && find /v -mindepth 1 -delete && tar xzf /b/$v-before-move.tgz -C /v" \
         || fail "restoring $v"
 done
