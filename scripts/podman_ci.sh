@@ -272,13 +272,14 @@ set_password
 [ "$(code "$base/healthz")" = 200 ] || fail "/healthz isn't 200 after setup"
 
 step "each container writes its volumes, as its own user (10001, 30000, 1000, 999)"
-for d in /data /share /run/patchbay/requests /run/patchbay/configs; do
+for d in /data /share /run/patchbay/requests; do
     px -u 10001 patchbay sh -c "touch $d/.ci && rm $d/.ci" || fail "patchbay can't write $d as 10001"
 done
 px -u 10001 patchbay-poller sh -c 'touch /data/.ci && rm /data/.ci' || fail "the poller can't write /data as 10001"
 [ "$(px patchbay id -u | tr -d '\r')" = 10001 ] || fail "patchbay isn't uid 10001"
 px patchbay id -G | tr ' ' '\n' | grep -qx 30000 || fail "patchbay isn't in group 30000"
-px patchbay ls /run/patchbay/link > /dev/null || fail "patchbay can't read the link volume as group 30000"
+# the engines own these two volumes; patchbay reads them as group 30000
+px patchbay ls /run/patchbay/link /run/patchbay/configs > /dev/null || fail "patchbay can't read the engines' volumes as group 30000"
 echo "monitoring engine user: $(px -u librenms patchbay-monitor id)"
 px -u librenms patchbay-monitor sh -c 'touch /data/.ci && rm /data/.ci' || fail "the monitoring engine can't write /data as its user"
 echo "config backup user: $(px -u oxidized patchbay-config-backup id)"
