@@ -42,15 +42,15 @@ from __future__ import annotations
 import os
 import re
 import stat
+import heapq
 import threading
 import zlib
 from datetime import datetime, timedelta, timezone
 
 from dulwich.object_store import DiskObjectStore, tree_lookup_path
-from dulwich.objects import Commit, hex_to_filename
+from dulwich.objects import Commit, ShaFile, Tree, hex_to_filename
 from dulwich.diff_tree import CHANGE_ADD, CHANGE_MODIFY, tree_changes
 from dulwich.refs import DiskRefsContainer
-from dulwich.walk import Walker
 
 from . import config_backup, limits
 
@@ -62,6 +62,9 @@ STATUS_MAX = 4096                                # one status file
 STATUS_FILES_MAX = 10_000
 BLOB_MAX = limits.POLL_MAX                       # one config, for the poll: far past any switch's
 PAGE_BLOB_MAX = limits.PAGE_MAX                  # one config, for a page or an MCP answer
+COMMIT_MAX = 1_000_000                           # one commit: a few hundred bytes from Oxidized
+TREE_MAX = 4_000_000                             # one tree: about 40 bytes for each device
+WALK_MAX = 50_000                                # commits that one walk of the history reads
 DELTA_DEPTH = 50                                 # a packed object's chain of deltas, as git's default
 INFLATE_BUDGET = 2                               # all that one read inflates: this many times the limit
 _CHUNK = 65536
@@ -388,11 +391,53 @@ def _object(store: DiskObjectStore, oid: bytes, most: int, depth: int = 0,
     raise KeyError(oid)
 
 
+class _Bounded:
+    """Commits and trees, each read through `_object` with its own limit, and
+    all on one inflate budget: dulwich parses what was read, and never reads
+    an object itself. Its tree functions (`tree_changes`, which reads only
+    trees, and `tree_lookup_path`) read through this, never the store."""
+
+    def __init__(self, store: DiskObjectStore, budget: _Budget):
+        self.store, self.budget = store, budget
+        self._trees: dict[bytes, Tree] = {}     # tree_lookup_path asks for the root twice
+
+    def _read(self, oid: bytes, cls: type[ShaFile], most: int) -> ShaFile | None:
+        """The object, or None when it is another type. One that the
+        repository hasn't got is damage: every id here came from it."""
+        try:
+            kind, data = _object(self.store, oid, most, budget=self.budget)
+        except KeyError:
+            raise _Damaged("an object is missing") from None
+        if kind != cls.type_num:
+            return None
+        return cls.from_raw_string(kind, data, sha=oid)
+
+    def commit(self, oid: bytes) -> Commit | None:
+        return self._read(oid, Commit, COMMIT_MAX)
+
+    def tree(self, oid: bytes) -> Tree:
+        tree = self._trees.get(oid)
+        if tree is None:
+            tree = self._read(oid, Tree, TREE_MAX)
+            if tree is None:
+                raise _Damaged("a tree is another kind of object")
+            self._trees[oid] = tree
+        return tree
+
+    __getitem__ = tree      # what tree_changes asks for
+
+
+def _step_budget() -> _Budget:
+    """One commit of a walk: it and its first parent, and the trees that the
+    two differ in."""
+    return _Budget(2 * COMMIT_MAX + 2 * TREE_MAX)
+
+
 # The history of each path, newest first, kept per repository and HEAD, so a
 # page that reads every node's versions walks the commits once. It holds no
 # config text. A new HEAD walks only the commits since the last one, as
 # Oxidized's own cache does.
-_index: dict[str, tuple[bytes, dict[str, list[dict]]]] = {}
+_index: dict[str, tuple[bytes, dict[str, list[dict]], bool]] = {}
 _index_lock = threading.Lock()
 _walking: dict[str, threading.Lock] = {}     # one walk at a time for each repository
 
@@ -405,20 +450,60 @@ def forget_index() -> None:
 
 
 def _walk(store: DiskObjectStore, head: bytes, since: bytes | None
-          ) -> tuple[dict[str, list[dict]], bool]:
+          ) -> tuple[dict[str, list[dict]], bool, bool]:
     """The versions that each path gained in the commits after `since` (all
-    of them without it), newest first, and whether `since` is an ancestor of
-    those commits. A version is a commit that adds or changes the path,
-    against its first parent, as Oxidized's own list counts them."""
+    of them without it), newest first; whether `since` is a parent of those
+    commits, so they extend what was found before; and whether the walk
+    stopped at WALK_MAX commits before the history's start. A version is a
+    commit that adds or changes the path, against its first parent, as
+    Oxidized's own list counts them.
+
+    Commits are walked newest first by commit time, as git's date order
+    does, and each one is read through `_Bounded` on a budget of its own.
+    Oxidized's history is a line; a merge in a walk from `since` makes it
+    rebuild from the start (joined False), since its other side may reach
+    behind `since`."""
     found: dict[str, list[dict]] = {}
-    joined = since is None
-    for entry in Walker(store, [head], exclude=[since] if since else None):
-        c: Commit = entry.commit
-        if since is not None and since in c.parents:
-            joined = True
-        parent = store[c.parents[0]].tree if c.parents else None
+    joined, cut = since is None, False
+    loaded: dict[bytes, Commit] = {}        # read, and waiting in the queue
+    queued: set[bytes] = {head}
+    queue: list[tuple[int, int, bytes]] = []
+    first = _Bounded(store, _step_budget()).commit(head)
+    if first is None:
+        raise _Damaged("HEAD isn't a commit")
+    loaded[head] = first
+    heapq.heappush(queue, (-first.commit_time, 0, head))
+    walked = 0
+    while queue:
+        if walked >= WALK_MAX:
+            cut = True
+            break
+        _, _, oid = heapq.heappop(queue)
+        c = loaded.pop(oid)
+        walked += 1
+        b = _Bounded(store, _step_budget())
+        if since is not None and len(c.parents) > 1:
+            return found, False, cut
+        parent_tree = None
+        for i, p in enumerate(c.parents):
+            if p == since:
+                joined = True
+                if i == 0:
+                    parent_tree = b.commit(p).tree
+                continue
+            if p in queued:
+                pc = loaded.get(p)
+            else:
+                pc = b.commit(p)
+                if pc is None:
+                    raise _Damaged("a commit's parent isn't a commit")
+                queued.add(p)
+                loaded[p] = pc
+                heapq.heappush(queue, (-pc.commit_time, len(queued), p))
+            if i == 0:
+                parent_tree = (pc or b.commit(p)).tree
         row = None
-        for change in tree_changes(store, parent, c.tree):
+        for change in tree_changes(b, parent_tree, c.tree):
             if change.type not in (CHANGE_ADD, CHANGE_MODIFY) or change.new is None:
                 continue
             if row is None:
@@ -427,7 +512,7 @@ def _walk(store: DiskObjectStore, head: bytes, since: bytes | None
                        "author": _author(c),
                        "message": c.message.decode("utf-8", "replace")}
             found.setdefault(change.new.path.decode("utf-8", "replace"), []).append(row)
-    return found, joined
+    return found, joined, cut
 
 
 class RepoReader:
@@ -437,6 +522,7 @@ class RepoReader:
     is a RepoProblem, except a node without a config (NoConfig)."""
 
     timeout = None          # callers set one for the web API: files don't wait
+    history_cut = False     # the last history read stopped at WALK_MAX commits
 
     def __init__(self, folder: str | None = None, most: int = PAGE_BLOB_MAX):
         self.folder = folder or config_backup.CONFIGS_DIR
@@ -522,6 +608,7 @@ class RepoReader:
             cached = _index.get(key)
             walking = _walking.setdefault(key, threading.Lock())
         if cached is not None and cached[0] == head:
+            self.history_cut = cached[2]
             return cached[1]
         # a page, the poll, and the MCP tools can ask at once: one walks, and
         # the others take what it found
@@ -529,42 +616,47 @@ class RepoReader:
             with _index_lock:
                 cached = _index.get(key)
             if cached is not None and cached[0] == head:
+                self.history_cut = cached[2]
                 return cached[1]
             return self._walk_and_keep(store, key, head, cached)
 
     def _walk_and_keep(self, store, key, head, cached) -> dict[str, list[dict]]:
+        merged = None
         if cached is not None and cached[0] in store:
-            new, joined = _walk(store, head, cached[0])
-            if joined:
+            new, joined, cut = _walk(store, head, cached[0])
+            if joined and not cut:
                 merged = dict(cached[1])
                 for path, rows in new.items():
                     merged[path] = rows + merged.get(path, [])
-            else:                   # rewritten, or set back to an older commit
-                merged, _ = _walk(store, head, None)
-        else:
-            merged, _ = _walk(store, head, None)
+                cut = cached[2]
+        if merged is None:          # the first walk, or rewritten, or set back
+            merged, _, cut = _walk(store, head, None)
         with _index_lock:
-            _index[key] = (head, merged)
+            _index[key] = (head, merged, cut)
+        self.history_cut = cut
         return merged
 
     def _blob(self, commit_id: bytes, path: str) -> str | None:
         store = self._open()
         if store is None:
             return None
-        commit = store[commit_id]
-        if not isinstance(commit, Commit):
+        # one budget for the commit, the trees down to the file, and the file
+        budget = _Budget(COMMIT_MAX + TREE_MAX + self.most)
+        b = _Bounded(store, budget)
+        commit = b.commit(commit_id)        # a commit or tree too large: _guard says so
+        if commit is None:
             return None
         try:
-            _, sha = tree_lookup_path(store.__getitem__, commit.tree, path.encode())
+            _, sha = tree_lookup_path(b.tree, commit.tree, path.encode())
         except KeyError:
-            return None
+            return None             # the commit has no file for the node
         try:
-            kind, data = _object(store, sha, self.most)
+            kind, data = _object(store, sha, self.most, budget=budget)
+        except KeyError:
+            raise _Damaged("an object is missing") from None
         except _TooLarge:
             raise RepoProblem("a config in the config backup engine's repository is larger "
                               f"than patchbay reads ({self.most:,} bytes)") from None
-        except _Damaged as e:
-            raise RepoProblem(f"the config backup engine's repository is damaged ({e})") from None
         if kind != _TYPES[b"blob"]:
             return None
         return data.decode("utf-8", "replace")
@@ -574,6 +666,11 @@ class RepoReader:
             return fn(*args)
         except (RepoProblem, NoConfig):
             raise
+        except _TooLarge:
+            raise RepoProblem("an object in the config backup engine's repository is larger "
+                              "than patchbay reads") from None
+        except _Damaged as e:
+            raise RepoProblem(f"the config backup engine's repository is damaged ({e})") from None
         except Exception as e:      # a damaged repository is a state, never a crash
             raise RepoProblem("patchbay can't read the config backup engine's repository "
                               f"({_what(e)})") from None

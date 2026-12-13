@@ -252,7 +252,11 @@ map positions); the MCP tools and `/healthz` open the database read-only.
   `config_view.ApiReader` are one interface in the web API's shapes;
   `config_backup.reads_repo` picks one (`config_view.ox_client`,
   `poll_reader`). Every Oxidized read goes through a reader, never a raw
-  `client.get`. `config_repo.py` never writes: `tests/test_read_only.py`
+  `client.get`. dulwich only parses: every object (blob, commit, tree) is
+  read through `config_repo._object` with a size limit checked before it
+  inflates, and dulwich's tree functions get the bounded `_Bounded`, never
+  the store; the history walk is patchbay's own, capped at `WALK_MAX`.
+  `config_repo.py` never writes: `tests/test_read_only.py`
   limits its dulwich imports and calls, and `tests/test_config_repo.py`
   compares every surface's output from both readers on one history.
 - **The MCP server answers from the pages' builders** (`mcp_server.py`,
