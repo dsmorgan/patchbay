@@ -41,6 +41,8 @@ CONTAINER_PORT = 8080
 DB_FAMILY = "10.11"                 # what the stack file's monitor-db runs
 FIRST_RELEASE = (0, 36, 0)          # the first release with the stack file's init service
 ORACLE = "/home/oxidized/.config/oxidized"
+STOCK_DB_COMMAND = ["--innodb-file-per-table=1", "--lower-case-table-names=0",
+                    "--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
 
 SECRET_NAME = re.compile(r"PASS|SECRET|TOKEN|KEY|CREDENTIAL", re.I)
 
@@ -233,7 +235,14 @@ def check(config: dict, base: str | None = None) -> Report:
     for name, svc in config["services"].items():
         svc = svc if isinstance(svc, dict) else {}
         role = _role(svc)
-        if role is None or role in roles:
+        if role is not None and role in roles:
+            r.blockers.append(
+                f"`{roles[role][0]}` and `{name}` both look like the {NEW_NAME[role]} service "
+                f"(image {_image(svc)[0]}). The check can't tell which one is yours, and "
+                f"guessing wrong would point the stack at the wrong data. Run the other one "
+                f"from a compose file of its own, then check again.")
+            continue
+        if role is None:
             what = svc.get("image") or ("built from " + str((svc.get("build") or {}).get("context", "?"))
                                         if svc.get("build") else "no image")
             r.unmapped.append(
@@ -355,7 +364,12 @@ def check(config: dict, base: str | None = None) -> Report:
         main = [p for p in published if int(p.get("target") or 0) == CONTAINER_PORT]
         if main:
             m = main[0]
-            if str(m.get("published")) != DEFAULT_PORT:
+            if not m.get("published"):
+                r.unmapped.append(
+                    f"`{web[0]}` publishes container port {CONTAINER_PORT} on a random host "
+                    f"port. The stack file publishes {DEFAULT_PORT}; set PATCHBAY_PORT to the "
+                    f"port that you want.")
+            elif str(m["published"]) != DEFAULT_PORT:
                 env_lines.append(f"PATCHBAY_PORT={m['published']}")
                 r.custom.append("port")
             host = str(m.get("host_ip") or "")
@@ -384,16 +398,6 @@ def check(config: dict, base: str | None = None) -> Report:
         if role not in roles:
             continue
         name, svc = roles[role]
-        for m in _mounts(svc):
-            if m.get("target") == "/data":
-                continue
-            line = _mount_line(m, base)
-            if line is None:
-                r.unmapped.append(f"`{name}` has a {m.get('type')} mount at {m.get('target')} "
-                                  f"that the check can't write down.")
-                continue
-            services.setdefault(NEW_NAME[role], {}).setdefault("volumes", []).append(line)
-            r.custom.append(f"extra mount {m.get('target')}")
         extras = _carry_env(r, name, env_extra.get(role, {}), services, NEW_NAME[role])
         if extras:
             r.custom.append("extra environment")
@@ -402,12 +406,55 @@ def check(config: dict, base: str | None = None) -> Report:
     if r.layout == "stack" and len(engines) == 5:
         _engines(r, config, roles, base, services, top_volumes, env_lines)
 
+    # mounts that the stack file has no place for, on every service
+    handled = {"web": {"/data"}, "poller": {"/data"}, "monitor": {"/data"},
+               "dispatcher": {"/data"}, "db": {"/var/lib/mysql"}, "cache": set(),
+               "oxidized": {ORACLE}}
+    for role, (name, svc) in roles.items():
+        for m in _mounts(svc):
+            if m.get("target") in handled[role]:
+                continue
+            new = NEW_NAME[role]
+            if m.get("type") == "bind":
+                line = _mount_line(m, base)
+            elif m.get("type") == "volume" and m.get("source"):
+                actual = _volume_name(config, m)
+                if actual is None:
+                    r.blockers.append(f"The name of the volume `{m.get('source')}` ({name}, "
+                                      f"{m.get('target')}) isn't in the input.")
+                    continue
+                key = f"old-{m['source']}"
+                top_volumes[key] = {"name": actual, "external": True}
+                line = f"{key}:{m['target']}" + (":ro" if m.get("read_only") else "")
+                r.reuse.append((actual, name))
+            else:
+                r.blockers.append(
+                    f"`{name}` has a {m.get('type')} mount at {m.get('target')} that the "
+                    f"check can't write down. Whatever it holds isn't carried.")
+                continue
+            services.setdefault(new, {}).setdefault("volumes", []).append(line)
+            r.custom.append(f"extra mount {m.get('target')}")
+    # a command or entrypoint that differs from the stack file's
+    for role, (name, svc) in roles.items():
+        if role in ("web", "poller"):
+            continue
+        cmd, entry = svc.get("command"), svc.get("entrypoint")
+        if role == "db" and cmd and _command(svc) != STOCK_DB_COMMAND:
+            keep(role, "command", cmd)
+            r.custom.append("MariaDB options")
+        elif role != "db" and cmd:
+            r.unmapped.append(f"`{name}` sets a command ({' '.join(_command(svc))}). The "
+                              f"override can set `command` on `{NEW_NAME[role]}`.")
+        if entry:
+            r.unmapped.append(f"`{name}` sets an entrypoint. The override can set it on "
+                              f"`{NEW_NAME[role]}`.")
+
     # the settings that don't need a name of their own
     for role, (name, svc) in roles.items():
         new = NEW_NAME[role]
         for key in _CARRIED:
             if svc.get(key) not in (None, [], {}, "", False):
-                keep(role, key, svc[key])
+                keep(role, key, _mask(r, name, svc[key]))
                 if key in _LIMITS:
                     r.custom.append("limits")
         grace = svc.get("stop_grace_period")
@@ -455,6 +502,26 @@ def check(config: dict, base: str | None = None) -> Report:
     r.override = "\n".join(_yaml(document)) + "\n" if document else ""
     _changes(r, roles)
     return r
+
+
+def _mask(r: Report, name: str, value):
+    """VALUE without the secrets in it: a value under a key that looks like a
+    secret (a logging option, a label) becomes a required variable."""
+    if isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            if isinstance(v, str) and SECRET_NAME.search(str(k)):
+                var = re.sub(r"[^A-Za-z0-9]", "_", str(k)).upper()
+                out[k] = "${%s:?set %s in .env}" % (var, var)
+                r.unmapped.append(f"`{name}` has {k}, which looks like a secret. The override "
+                                  f"reads ${{{var}}} from .env: add `{var}=` with the value "
+                                  f"from your old file.")
+            else:
+                out[k] = _mask(r, name, v)
+        return out
+    if isinstance(value, list):
+        return [_mask(r, name, v) for v in value]
+    return value
 
 
 def _mount_line(m: dict, base: str | None) -> str | None:
@@ -667,8 +734,8 @@ def render(r: Report) -> str:
     out.append("Add to .env:" if r.env else "Add to .env: nothing")
     out += [f"  {line}" for line in r.env]
     if r.layout == "stack":
-        out.append("  Keep MYSQL_PASSWORD in .env. The monitoring database already uses it, and "
-                   "the check can't see .env.")
+        out.append("  Make sure .env has MYSQL_PASSWORD=<the monitoring database's password>: the "
+                   "database already uses it, and the check can't see .env.")
     if r.override:
         out += ["", "Save as compose.override.yaml:", ""]
         out += [f"  {line}" for line in r.override.rstrip("\n").split("\n")]

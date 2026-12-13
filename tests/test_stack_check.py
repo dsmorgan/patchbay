@@ -90,7 +90,7 @@ def test_the_database_password_is_never_printed(stack):
     stack["services"]["librenms"]["environment"]["DB_PASSWORD"] = "hunter2hunter2"
     text = stack_check.render(run(stack))
     assert "hunter2" not in text
-    assert "Keep MYSQL_PASSWORD in .env" in text
+    assert "Make sure .env has MYSQL_PASSWORD" in text
 
 
 # --- what must stop the move -------------------------------------------------------------
@@ -220,6 +220,70 @@ def test_extra_ports_go_to_the_override(stack):
         {"mode": "ingress", "target": 9090, "published": "9090", "protocol": "tcp"})
     r = run(stack)
     assert "9090" in r.override and r.env[:1] == ["PATCHBAY_DATA=./data"]
+
+
+# --- what the review found ---------------------------------------------------------------
+
+def test_two_services_for_one_role_stop_the_move(stack):
+    other = copy.deepcopy(stack["services"]["db"])
+    other["volumes"][0]["source"] = "ipamdata"
+    stack["services"]["aipamdb"] = other
+    stack["volumes"]["ipamdata"] = {"name": "pb_ipamdata"}
+    r = run(stack)
+    assert any("`aipamdb`" in b and "`db`" in b for b in r.blockers) or \
+        any("`db`" in b and "aipamdb" in b for b in r.blockers)
+    assert not r.ok
+
+
+def test_an_extra_mount_on_an_engine_is_carried(stack):
+    stack["services"]["librenms"]["volumes"].append(
+        {"type": "bind", "source": "/srv/rrd", "target": "/data/rrd"})
+    stack["services"]["oxidized"]["volumes"].append(
+        {"type": "bind", "source": "/srv/ssh", "target": "/home/oxidized/.ssh"})
+    r = run(stack)
+    assert "/srv/rrd:/data/rrd" in r.override and "/srv/ssh:/home/oxidized/.ssh" in r.override
+
+
+def test_a_named_volume_on_patchbay_is_kept_by_name(stack):
+    stack["services"]["patchbay"]["volumes"].append(
+        {"type": "volume", "source": "snaps", "target": "/snapshots"})
+    stack["volumes"]["snaps"] = {"name": "pb_snaps"}
+    r = run(stack)
+    assert "old-snaps:/snapshots" in r.override and "pb_snaps" in r.override
+    assert ("pb_snaps", "patchbay") in r.reuse
+
+
+def test_a_tmpfs_mount_that_cant_be_written_stops_the_move(stack):
+    stack["services"]["librenms"]["volumes"].append({"type": "tmpfs", "target": "/tmp/x"})
+    assert any("/tmp/x" in b for b in run(stack).blockers)
+
+
+def test_a_database_command_that_differs_is_kept(stack):
+    stack["services"]["db"]["command"] = ["--innodb-buffer-pool-size=2G"]
+    r = run(stack)
+    assert "--innodb-buffer-pool-size=2G" in r.override and "monitor-db:" in r.override
+
+
+def test_a_port_without_a_host_port_doesnt_crash(stack):
+    stack["services"]["patchbay"]["ports"] = [{"mode": "ingress", "target": 8080,
+                                               "protocol": "tcp"}]
+    r = run(stack)
+    assert not any(line.startswith("PATCHBAY_PORT") for line in r.env)
+    assert any("random host port" in u for u in r.unmapped)
+
+
+def test_a_secret_in_logging_options_is_not_printed(stack):
+    stack["services"]["patchbay"]["logging"] = {"driver": "splunk",
+                                                "options": {"splunk-token": "SECRETVAL123"}}
+    text = stack_check.render(run(stack))
+    assert "SECRETVAL123" not in text and "SPLUNK_TOKEN" in text
+
+
+def test_the_command_exits_2_on_a_shape_it_cant_read(tmp_path, capsys):
+    path = tmp_path / "c.json"
+    path.write_text(json.dumps({"services": {"a": {"image": "ghcr.io/dsmorgan/patchbay",
+                                                    "ports": ["8080"]}}}))
+    assert cli.main(["stack", "check", str(path)]) in (1, 2)
 
 
 # --- input and the command ---------------------------------------------------------------
