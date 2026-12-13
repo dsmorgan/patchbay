@@ -245,7 +245,7 @@ c.execute(\"insert into aliases(alias, canonical) values('$3', 'sw1.example.net'
 lnms_version() { "$@" /opt/librenms/lnms --version | tr -d '\r'; }
 
 old up -d --quiet-pull 2>&1 | tail -3
-[ "$kind" = alone ] || until_ok 600 "the old LibreNMS" old_lnms_ready
+[ "$kind" = alone ] || until_ok 420 "the old LibreNMS (health check, or its login page)" old_lnms_ready
 until_ok 240 "the old patchbay" healthy old patchbay
 add_row old patchbay rehearsal-alias
 if [ "$kind" != alone ]; then
@@ -424,7 +424,7 @@ plain_back() {
     mv compose.yaml compose.yaml.off
     [ ! -e compose.override.yaml ] || mv compose.override.yaml compose.override.yaml.off
     old up -d 2>&1 | tail -3
-    [ "$kind" = alone ] || until_ok 600 "the old LibreNMS" old_lnms_ready
+    [ "$kind" = alone ] || until_ok 420 "the old LibreNMS (health check, or its login page)" old_lnms_ready
     until_ok 240 "the old patchbay" healthy old patchbay
     [ "$(aliases old patchbay)" = "after-move rehearsal-alias" ] || fail "go back: what patchbay wrote since the move"
     [ "$(status)" = 200 ] || fail "go back: the sign-in mode"
@@ -467,7 +467,7 @@ restore_back() {
 
     step "back, 3: the old file on $old"
     old up -d 2>&1 | tail -3
-    [ "$kind" = alone ] || until_ok 600 "the old LibreNMS" old_lnms_ready
+    [ "$kind" = alone ] || until_ok 420 "the old LibreNMS (health check, or its login page)" old_lnms_ready
     until_ok 240 "the old patchbay" healthy old patchbay
     if [ "$kind" != alone ]; then
         [ "$(old_sql 'select x from pb_rehearsal order by x')" = kept ] || fail "go back: the LibreNMS database"
