@@ -33,11 +33,17 @@ ENV PATH="/app/.venv/bin:$PATH"
 # owned by that user here, before VOLUME, so a fresh named volume inherits
 # it. A bind mount keeps the host's ownership: docker-entrypoint.sh checks
 # it and says how to fix a root-owned one from an earlier release.
+# The stack file (#337) mounts named volumes at the other paths that patchbay
+# writes: /share, and the requests and engine-secrets volumes under
+# /run/patchbay. Each exists here, owned by that user, so a new volume
+# inherits the owner too, and the quick start needs no chown. The link and
+# configs mount points are left out on purpose: the engines write those.
 RUN groupadd --gid 10001 patchbay \
  && useradd --uid 10001 --gid patchbay --no-create-home \
     --shell /usr/sbin/nologin patchbay \
- && mkdir -m 700 /data \
- && chown patchbay:patchbay /data
+ && mkdir -m 755 /run/patchbay \
+ && mkdir -m 700 /data /share /run/patchbay/requests /run/patchbay/engine \
+ && chown patchbay:patchbay /data /share /run/patchbay/requests /run/patchbay/engine
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
 # bake the build identity in (shown in the UI header): pass

@@ -1,0 +1,110 @@
+"""The stack file (#337): `compose.yaml`, or `compose.app.yaml` without the
+engines, which every release ships as an asset and nobody edits.
+
+The file passes its revision to every patchbay service as `PATCHBAY_STACK`.
+The revision changes only when the layout changes (ADR-0006, amendment of
+#334), and a release supports every revision of its major (rule 3): an older
+file lacks what a newer revision adds, and nothing else. **Ops** says when
+the file is behind the revision this release ships, with the two commands that
+refresh it.
+
+`patchbay stack init` is the stack's one-time `init` service: it writes the
+monitoring database's password into the volume that only the database and the
+monitoring engine mount, and adopts `MYSQL_PASSWORD` from the `.env` of an
+existing install (`docker-compose.stack.yml` kept it there).
+"""
+
+from __future__ import annotations
+
+import os
+import secrets
+from typing import Mapping
+
+# The stack revision this release ships. scripts/stack_file.py writes it into
+# compose.yaml and compose.app.yaml; raise it only with a layout change.
+REVISION = 1
+
+ASSETS = "https://github.com/dsmorgan/patchbay/releases/latest/download"
+# What refreshes the file, run where it is. compose.app.yaml is saved as
+# compose.yaml, so every other command is the same for both files.
+REFRESH = (f"curl -fsSLO {ASSETS}/compose.yaml", "docker compose up -d")
+REFRESH_APP = (f"curl -fsSL -o compose.yaml {ASSETS}/compose.app.yaml", "docker compose up -d")
+
+# Where the init service mounts the engine-secrets volume, and the file in it.
+SECRETS_DIR = "/run/patchbay/engine"
+DB_PASSWORD = "db-password"
+ADOPT_VAR = "MYSQL_PASSWORD"
+
+
+def revision(env: Mapping[str, str]) -> int | str | None:
+    """The stack file's revision from PATCHBAY_STACK: a number, the text
+    itself when it isn't one, or None without a stack file."""
+    raw = (env.get("PATCHBAY_STACK") or "").strip()
+    if not raw:
+        return None
+    return int(raw) if raw.isdigit() and len(raw) <= 6 else raw
+
+
+def view(env: Mapping[str, str]) -> dict | None:
+    """What Ops shows, or None for an install without the stack file (a
+    checkout, the demo, or `docker-compose.stack.yml`, which #343 moves).
+    `behind`: the file is an older revision than this release ships, so the
+    `commands` refresh it. `newer`: the file is a later revision, as after
+    PATCHBAY_VERSION goes back a minor; that is supported. `unknown`: the
+    value isn't a revision number."""
+    found = revision(env)
+    if found is None:
+        return None
+    number = found if isinstance(found, int) else None
+    return {
+        "revision": found, "ships": REVISION,
+        "behind": number is not None and number < REVISION,
+        "newer": number is not None and number > REVISION,
+        "unknown": number is None,
+        "commands": "\n".join(REFRESH),
+        "commands_app": "\n".join(REFRESH_APP),
+    }
+
+
+def stop_command(env: Mapping[str, str]) -> str:
+    """The command that stops both patchbay services: the stack file names the
+    poller `poller`, the earlier compose files `patchbay-poller`."""
+    if revision(env) is not None:
+        return "docker compose stop patchbay poller"
+    return "docker compose stop patchbay patchbay-poller"
+
+
+def init(directory: str, adopt: str | None) -> str:
+    """Write the monitoring database's password into DIRECTORY once, and say
+    what happened (never the password). A password already there stays: the
+    database has it. Otherwise ADOPT, an existing install's MYSQL_PASSWORD,
+    becomes the password, or a new random one does. Raises OSError."""
+    path = os.path.join(directory, DB_PASSWORD)
+    adopt = adopt if adopt and adopt.strip() else None
+    try:
+        with open(path, encoding="utf-8") as f:
+            kept = f.read()
+    except FileNotFoundError:
+        kept = ""
+    if kept.strip():
+        if adopt is not None and adopt != kept:
+            return ("kept the monitoring database's password. MYSQL_PASSWORD in .env "
+                    "differs and is ignored, because the database already uses the "
+                    "kept one. Remove MYSQL_PASSWORD from .env.")
+        return "kept the monitoring database's password"
+    # hex: the engine's startup scripts pass it through a shell unquoted
+    password, said = (adopt, "adopted MYSQL_PASSWORD from .env as the monitoring "
+                             "database's password") if adopt else (
+        secrets.token_hex(16), "made a new password for the monitoring database")
+    tmp = f"{path}.tmp"
+    try:
+        os.unlink(tmp)          # a run that stopped part way
+    except FileNotFoundError:
+        pass
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(password)       # no newline: the engines read the whole file
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+    return said
