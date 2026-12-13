@@ -390,7 +390,9 @@ commit:
 4. Updates the test count above.
 5. Regenerates the stack files, `compose.yaml` and `compose.app.yaml`, and
    the Podman unit bundle in `quadlet/`:
-   `PYTHONPATH=src python scripts/stack_file.py`. The stack files change only
+   `PYTHONPATH=src python scripts/stack_file.py`. `scripts/check_bundle_parity.py` (the `pytest` and `stack` checks) compares
+   the units with `docker compose config`; a new service or a changed value
+   that it reports needs a fix, or an entry in its `ALLOWED` list with a reason. The stack files change only
    when `stack/compose.template.yaml`, `stack.REVISION`, or the default tag
    changes; the tag follows the version (`latest` before 1.0, then the
    major), so the 1.0.0 commit switches them to `1`. The units name the

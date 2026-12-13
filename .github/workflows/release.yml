@@ -38,6 +38,9 @@ jobs:
       - name: Check that the files and the unit bundle match their template
         run: PYTHONPATH=src python3 scripts/stack_file.py --check
 
+      - name: Check that the unit bundle matches what Compose reads
+        run: python3 scripts/check_bundle_parity.py -v
+
       - name: Check that Compose reads them
         run: |
           scratch=$(mktemp -d)

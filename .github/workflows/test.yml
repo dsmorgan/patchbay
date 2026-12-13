@@ -86,6 +86,13 @@ jobs:
       - name: Check that the files match their template
         run: PYTHONPATH=src python3 scripts/stack_file.py --check
 
+      # The bundle against Compose's own reading of the stack file: image,
+      # environment, volumes and modes, port, networks and aliases, privileges,
+      # entrypoint, and more (#345). The differences that are intended are
+      # listed, with reasons, in the script. The same check runs in `pytest`.
+      - name: Check that the unit bundle matches what Compose reads
+        run: python3 scripts/check_bundle_parity.py -v
+
       - name: Check that Compose reads them
         run: |
           docker compose version
