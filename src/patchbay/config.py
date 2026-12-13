@@ -19,7 +19,7 @@ from typing import Any, Mapping
 
 from dotenv.main import DotEnv
 
-from . import access, settings_store, sources
+from . import access, managed, settings_store, sources
 from .retention import DEFAULT_SPEC, KeepSpec, parse_keep_spec
 from .settings_store import DeclarationReadError
 from .vault import KeyProblem, Vault
@@ -288,6 +288,9 @@ class Settings:
     # (collectors.available): a poll of one fails, and nothing of it is
     # treated as removed.
     unusable: Mapping[str, str] = field(default_factory=dict)
+    # The built-in engines that the stack manages and how each stands (#351).
+    # Never holds the token: that is in `librenms_token`, like a typed one.
+    managed: tuple[managed.Managed, ...] = ()
 
     def check_for(self, source: str) -> bool | str:
         """A source's certificate check, to show: True, False, or a CA file."""
@@ -376,7 +379,11 @@ def _source_fields(stored: settings_store.Stored, doc: Mapping[str, Any],
     it owns them, or will with the first start, and else from the env file."""
     if "sources" not in doc:
         checks = {name: sources.env_verify(env, name) for name in sources.VERIFY_VARS}
-        return {**sources.env_fields(env),
+        fields = sources.env_fields(env)
+        typed = {n: sources.split_login(fields[s.address])[0]
+                 for n, s in sources.SOURCES.items() if fields[s.address]}
+        found, states = managed.resolve(typed)
+        return {**fields, **found, "managed": states,
                 "source_verify": {n: v for n, v in checks.items() if v is not None}}
     out: dict[str, Any] = dict.fromkeys(sources.FIELDS)
     checks, unusable, vault = {}, {}, Vault(env)
@@ -392,7 +399,8 @@ def _source_fields(stored: settings_store.Stored, doc: Mapping[str, Any],
             unusable[name] = str(problem)
         else:
             out |= sources.fields(e, credential)
-    return {**out, "source_verify": checks, "unusable": unusable}
+    found, states = managed.resolve({e["source"]: e["address"] for e in doc["sources"]})
+    return {**out, **found, "managed": states, "source_verify": checks, "unusable": unusable}
 
 
 UNREADABLE = ("could not read the settings from the database (locked or "
@@ -456,7 +464,7 @@ def load_settings(*, read_db: bool = True) -> Settings:
             doc, notes = settings_store.effective(stored, environ)
             connections = _source_fields(stored, doc, environ)
             readable = True
-            warnings += notes
+            warnings += notes + managed.warnings(connections["managed"])
         except DeclarationReadError:
             warnings.append(UNREADABLE)
     declared = _declared(doc)

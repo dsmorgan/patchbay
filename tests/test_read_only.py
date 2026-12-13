@@ -564,12 +564,26 @@ def test_the_engine_setup_runs_only_listed_engine_commands():
     assert statements and all(s.lstrip().startswith("select ") for s in statements)
 
 
+# Each read of a shared volume, by module (#351, ADR-0007): the one module that
+# names the link volume's path, and what it reads there.
+SHARED_READS = {
+    "managed.py": "monitor.json in the link volume: the monitoring engine's address and token",
+}
+
+
 def test_only_the_engine_setup_writes_the_link_volume():
-    """patchbay mounts the link volume read-only, and no module of patchbay
-    names it yet: #351 adds the reader, and its entry here."""
+    """patchbay mounts the link volume read-only. Only the engine's setup
+    writes it, and the one module of patchbay that names its path
+    (`managed.py`) only reads."""
     assert f"link_dir={LINK_PATH}\n" in ENGINE_SETUP.read_text(encoding="utf-8")
-    assert not [rel for rel, _ in _sources()
-                if LINK_PATH in (SRC / rel).read_text(encoding="utf-8")]
+    assert sorted(rel for rel, _ in _sources()
+                  if LINK_PATH in (SRC / rel).read_text(encoding="utf-8")) == sorted(SHARED_READS)
+    tree = ast.parse((SRC / "managed.py").read_text(encoding="utf-8"))
+    calls = {ast.unparse(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    assert not calls & {"os.rename", "os.replace", "os.remove", "os.unlink", "os.chmod",
+                        "os.chown", "os.makedirs", "os.mkdir", "shutil.copy", "open"}
+    # the one open() is os.open() with a read-only flag
+    assert "os.O_RDONLY" in ast.unparse(tree) and "O_WRONLY" not in ast.unparse(tree)
     root = ENGINE_SETUP.parents[2]
     writers = sorted(str(p.relative_to(root)) for p in (root / "images").rglob("*")
                      if p.is_file() and LINK_PATH in p.read_text(encoding="utf-8", errors="ignore"))

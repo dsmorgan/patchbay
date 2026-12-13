@@ -10,12 +10,12 @@ from __future__ import annotations
 
 import re
 import sqlite3
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 from urllib.parse import quote
 
 import httpx
 
-from . import settings_store as store, sources as src
+from . import managed as eng, settings_store as store, sources as src
 from .config import Settings
 from .settings_view import FIX, TEXT_MAX, Refused, _hash
 from .sources import LOGIN, SOURCES
@@ -199,9 +199,13 @@ def needs_again(name: str) -> Refused:
 # --- the edits ------------------------------------------------------------------------
 
 def save(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]], name: str, rid: str,
-         typed: Any) -> tuple[dict[str, Any], dict[str, dict | None]]:
-    """For settings_store.change_sources: add or change a source."""
+         typed: Any, managed: Iterable[str] = ()) -> tuple[dict[str, Any], dict[str, dict | None]]:
+    """For settings_store.change_sources: add or change a source. A source
+    that the stack manages takes no new entry: it is the engine's."""
     old = _check_id(doc, saved, name, rid)
+    if old is None and name in managed:
+        raise Refused(f"{SOURCES[name].title} is managed by the stack file, so patchbay reads "
+                      "its address and credential from the stack. Nothing was saved.")
     entry, entered = read_source(name, typed, old, name in saved)
     entries = [e for e in doc.get("sources", ()) if e["source"] != name]
     at = doc["sources"].index(old) if old else len(entries)
@@ -294,8 +298,13 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
     unlisted = {} if owned or held or blocked or "sources" in doc else {
         SOURCES[n].title: why for n, why in src.from_env(env)[2].items()
         if src.complete(n, vars(settings))}
-    here = {r["name"] for r in rows}
+    # a managed engine holds its source's place, so the page offers no second one
+    here = {r["name"] for r in rows} | {m.source for m in settings.managed
+                                           if m.state == "polled"}
     return {
+        "managed": [{"role": m.role, "title": m.title, "engine": SOURCES[m.source].title,
+                     "address": m.address, "state": m.state, "why": m.why,
+                     "typed": m.typed} for m in settings.managed],
         "rows": rows, "unlisted": unlisted, "owned": owned, "editable": editable, "open": src.open_to_all(env),
         "allowed": src.editable(env), "override": src.OVERRIDE,
         "held": held, "any_host": settings.allowed_hosts is None,
