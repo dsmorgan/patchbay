@@ -690,7 +690,8 @@ def cmd_backup(args: argparse.Namespace) -> int:
     # share is off-host and meant to be readable by a sync client
     deliver = settings.snapshot_deliver_dir
     if deliver and _inside(dest, deliver):
-        print(f"refusing to write {dest}: it is inside PATCHBAY_SNAPSHOT_DELIVER_DIR, "
+        print(f"refusing to write {dest}: it is inside "
+              f"{'PATCHBAY_SNAPSHOT_DELIVER_DIR' if settings.snapshot_deliver_from == 'env' else 'the share'}, "
               f"and the database holds secrets. Choose a private directory.",
               file=sys.stderr)
         return 2

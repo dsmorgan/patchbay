@@ -30,7 +30,7 @@ from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Res
 from fastapi.templating import Jinja2Templates
 
 from . import alert_view, alerting, db, expected_tunnels, known_cables, silences, transports
-from . import access, mcp_token
+from . import access, config, mcp_token
 from . import config_view, device_view, dns_fallback, limits, routed, settings_store, settings_view, shortcuts
 from . import (pins, premigrate, review, scheduled_backup, source_check, source_view, sources, spare_ports,
                stack, update_check, upgrade_notes)
@@ -2084,6 +2084,15 @@ def _backups_view(conn: sqlite3.Connection, settings, env) -> dict:
             "count": len(scheduled_backup.downloadable(premigrate.backup_dir(settings.db_path)))}
 
 
+def _share_view(settings, env) -> dict:
+    """The Snapshots section's note on delivery (#342): what sets the
+    folder, and whether the share exists."""
+    return {"from": settings.snapshot_deliver_from, "dir": settings.snapshot_deliver_dir,
+            "on": settings.snapshot_share, "mounted": config.share_mounted(),
+            "env_dir": env.get("PATCHBAY_SNAPSHOT_DELIVER_DIR") or None,
+            "env_file": env.get("PATCHBAY_ENV", ".env")}
+
+
 def _signin_view(settings, env) -> dict:
     """The password control (#335): who owns the password, and whether a
     signed-in session may change it. Never the password or its hash."""
@@ -2119,6 +2128,7 @@ def _read_settings_page(view: dict) -> None:
             env_file=env.get("PATCHBAY_ENV", ".env"),
             mcp=_mcp_token_view(conn, settings, env),
             backups=_backups_view(conn, settings, env),
+            share=_share_view(settings, env),
             signin=_signin_view(settings, env),
             file=file, export=None if blocked else settings_store.to_toml(doc),
             changes=settings_store.history(conn, SETTINGS_HISTORY_SHOWN,
