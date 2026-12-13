@@ -469,6 +469,17 @@ CREATE TABLE IF NOT EXISTS login_secrets (
     revision TEXT NOT NULL
 );
 
+-- Neighbors that an operator dismissed from the suggestions on Settings >
+-- Devices (#355, neighbors.py), by the neighbor's identity key: its name
+-- without a domain, its address, or its MAC. They are plain state, kept in
+-- the database file, so a backup holds them and a restart keeps them.
+CREATE TABLE IF NOT EXISTS neighbor_dismissals (
+    key TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    dismissed_at REAL NOT NULL,
+    dismissed_by TEXT
+);
+
 -- Each SNMP credential's secret parts, encrypted the same way (#354). Its
 -- name, version, and the rest are an entry in settings (snmp_credentials).
 -- Only settings_store writes this table.

@@ -853,6 +853,18 @@ Changes need a signed-in session. `PATCHBAY_OPEN_SOURCE_EDITING` doesn't open th
 With a LibreNMS that you run yourself, the section is read-only, and patchbay writes
 nothing to it. patchbay itself never connects to a device: the engine does.
 
+**Neighbors not monitored yet** lists devices that your switches hear over LLDP or CDP
+(or that UniFi reports) and that match no device patchbay knows. It reads only what
+earlier polls stored; patchbay scans nothing and sends nothing to a neighbor. A
+neighbor is known when it matches a device by name (case ignored, with or without its
+domain), by any address patchbay holds for the device (ports, the engine's list, the
+Settings list, and what ARP, DHCP, and IPAM tie to its name or MACs), or by a MAC of
+one of its ports. A neighbor that no switch has reported for 7 days drops off. Each row
+adds the neighbor through the same add route as **Add a device**, or dismisses it. A
+dismissal lives in the database (the `neighbor_dismissals` table), so a restart and a
+backup keep it, and **Show again** undoes it. With a LibreNMS that you run yourself,
+the list is read-only.
+
 In [the settings file](#the-settings-file), a credential can name the environment
 variables that `patchbay settings import` reads its secret from. A name can't start
 with `PATCHBAY_` or be a data source's variable:
