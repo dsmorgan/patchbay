@@ -1717,7 +1717,10 @@ request file, and the engine's script does the work
 
 Back up `engine-secrets` with `dbdata`, and restore them together: after a
 rotation, the database takes only the new password, and a `dbdata` backup
-from before it needs the password file from the same time.
+from before it needs the password file from the same time. Don't remove the
+`engine-secrets` volume after a rotation: `init` would write a new password,
+or adopt `MYSQL_PASSWORD` from `.env`, and neither is the one the database
+takes.
 
 The request files are in the `requests` volume, which `patchbay` and `poller`
 mount read-write and `monitor` mounts read-only; patchbay writes them whole

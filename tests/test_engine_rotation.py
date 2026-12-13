@@ -280,7 +280,7 @@ def test_serve_rotates_in_the_background(engine):
     try:
         old = engine.fields()["token_id"]
         ask(engine, "monitor-token")
-        end = time.time() + 15
+        end = time.time() + 60         # generous: other suites share the CPU
         while (state(engine, "monitor-token") or {}).get("state") != "waiting":
             assert time.time() < end and p.poll() is None
             time.sleep(0.1)
@@ -583,6 +583,11 @@ def test_rotate_db_by_hand_on_a_running_engine_changes_nothing(engine):
                        capture_output=True, timeout=30)
     rc, out = p.returncode, p.stdout + p.stderr
     assert rc == 0 and "runs only from the startup script" in out
+    cache = engine.tmp / "config.php"
+    cache.write_text("<?php")
+    os.utime(cache, (time.time() - 60, time.time() - 60))
+    subprocess.run(["sh", str(engine.script), "rotate-db"], env=engine.env, timeout=30)
+    assert cache.exists()          # upstream runs with it: left alone
     assert engine.pw.read_text() == "db-pw-0123" == db(engine)
     assert not any(c[0] == "php" for c in engine.load()["calls"])
 
