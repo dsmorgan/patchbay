@@ -44,7 +44,12 @@ ORACLE = "/home/oxidized/.config/oxidized"
 STOCK_DB_COMMAND = ["--innodb-file-per-table=1", "--lower-case-table-names=0",
                     "--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
 
-SECRET_NAME = re.compile(r"PASS|SECRET|TOKEN|KEY|CREDENTIAL", re.I)
+SECRET_NAME = re.compile(r"PASS|SECRET|TOKEN|KEY|CREDENTIAL|AUTH|COMMUNITY|PRIVATE", re.I)
+# a value that carries a secret whatever its name: a URL with a password in it
+# (http://user:pass@host), or an option such as --password=x
+SECRET_VALUE = re.compile(r"://[^/@\s:]*:[^/@\s]+@"
+                          r"|(?:^|[\s_-])(?:pass(?:word)?|passwd|secret|token|api[_-]?key)\s*[=:]\s*\S",
+                          re.I)
 
 # what the stack file already sets for a role, so the earlier file's value
 # isn't carried: the keys, and for some the value that the stack file uses
@@ -135,7 +140,10 @@ def _role(svc: dict) -> str | None:
     repo, _ = _image(svc)
     name = repo.rsplit("/", 1)[-1]
     if name == "patchbay":
-        return "poller" if "poller" in _command(svc) else "web"
+        # `patchbay poller`, or the shell loop of earlier example files
+        # (`while true; do patchbay poll; sleep ...; done`)
+        polls = re.search(r"\bpoll(er)?\b", " ".join(_command(svc)))
+        return "poller" if polls else "web"
     if name == "librenms":
         flag = _env(svc).get("SIDECAR_DISPATCHER", "").lower()
         return "dispatcher" if flag in ("1", "true", "yes") else "monitor"
@@ -207,6 +215,12 @@ def _yaml(value, indent: int = 0) -> list[str]:
             else:
                 lines.append(f"{pad}- {_scalar(item)}")
     return lines
+
+
+def compose_name(folder: str) -> str:
+    """The project name that Compose gives a folder: lower case, only
+    letters, digits, `-`, and `_`, and no `-` or `_` in front."""
+    return re.sub(r"[^a-z0-9_-]", "", folder.lower()).lstrip("_-")
 
 
 def _release(tag: str) -> tuple[int, int, int] | None:
@@ -339,9 +353,10 @@ def check(config: dict, base: str | None = None) -> Report:
             env_lines.append(f"PATCHBAY_DATA={path}")
         elif a.get("type") == "volume":
             actual = _volume_name(config, a)
-            if actual and r.project and actual == f"{r.project}_data":
-                pass                                  # the stack file's own `data` volume
-            elif actual:
+            if actual:
+                # by name and external, even when the name is the stack file's
+                # own: Compose then refuses to start rather than create an
+                # empty volume, which would start patchbay on a new database
                 top_volumes["data"] = {"name": actual, "external": True}
                 r.reuse.append((actual, "patchbay, poller"))
                 r.custom.append("named data volume")
@@ -440,10 +455,13 @@ def check(config: dict, base: str | None = None) -> Report:
             continue
         cmd, entry = svc.get("command"), svc.get("entrypoint")
         if role == "db" and cmd and _command(svc) != STOCK_DB_COMMAND:
-            keep(role, "command", cmd)
+            keep(role, "command", _mask(r, name, cmd))
             r.custom.append("MariaDB options")
         elif role != "db" and cmd:
-            r.unmapped.append(f"`{name}` sets a command ({' '.join(_command(svc))}). The "
+            shown = " ".join(_command(svc))
+            shown = "(not printed: it looks like it holds a secret)" \
+                if SECRET_VALUE.search(shown) else shown
+            r.unmapped.append(f"`{name}` sets a command ({shown}). The "
                               f"override can set `command` on `{NEW_NAME[role]}`.")
         if entry:
             r.unmapped.append(f"`{name}` sets an entrypoint. The override can set it on "
@@ -487,6 +505,21 @@ def check(config: dict, base: str | None = None) -> Report:
             r.unmapped.append(f"`{name}` sets {', '.join(leftovers)}, which the move doesn't "
                               f"carry.")
 
+    # The stack file has no project name of its own, so Compose names it for
+    # the folder, and finds a volume that it doesn't name outright only under
+    # that prefix. When the old project had another name (`-p`, a `name:` in
+    # the file, COMPOSE_PROJECT_NAME), the .env carries it.
+    by_name = {v.get("name") for v in top_volumes.values()}
+    if r.project and any(v not in by_name for v, _ in r.reuse):
+        here = compose_name(base.rstrip("/").rsplit("/", 1)[-1]) if base else None
+        if here != r.project:
+            env_lines.insert(0, f"COMPOSE_PROJECT_NAME={r.project}")
+            r.changes.append(
+                f"Your volumes carry the Compose project name `{r.project}`"
+                + (f", not `{here}`, the name of this folder" if here else "")
+                + ". COMPOSE_PROJECT_NAME in .env gives the stack file the same name, so "
+                  "it finds them instead of creating empty ones.")
+
     # the lists the report prints
     users: dict[str, list[str]] = {}
     for volume, who in r.reuse:
@@ -510,7 +543,7 @@ def _mask(r: Report, name: str, value):
     if isinstance(value, dict):
         out = {}
         for k, v in value.items():
-            if isinstance(v, str) and SECRET_NAME.search(str(k)):
+            if isinstance(v, str) and (SECRET_NAME.search(str(k)) or SECRET_VALUE.search(v)):
                 var = re.sub(r"[^A-Za-z0-9]", "_", str(k)).upper()
                 out[k] = "${%s:?set %s in .env}" % (var, var)
                 r.unmapped.append(f"`{name}` has {k}, which looks like a secret. The override "
@@ -521,6 +554,11 @@ def _mask(r: Report, name: str, value):
         return out
     if isinstance(value, list):
         return [_mask(r, name, v) for v in value]
+    if isinstance(value, str) and SECRET_VALUE.search(value):
+        r.blockers.append(f"`{name}` has a setting whose value looks like it holds a secret. "
+                          f"The check doesn't print it: move the secret into .env as a "
+                          f"variable in your old file, then check again.")
+        return "(not printed)"
     return value
 
 
@@ -541,7 +579,7 @@ def _carry_env(r: Report, name: str, env: dict[str, str], services: dict, new: s
     the .env."""
     out: dict[str, str] = {}
     for key, value in sorted(env.items()):
-        if SECRET_NAME.search(key):
+        if SECRET_NAME.search(key) or SECRET_VALUE.search(value):
             out[key] = "${%s:?set %s in .env}" % (key, key)
             r.unmapped.append(
                 f"`{name}` sets {key}, which looks like a secret. The override reads "
@@ -741,7 +779,8 @@ def render(r: Report) -> str:
         out += [f"  {line}" for line in r.override.rstrip("\n").split("\n")]
     if r.reuse:
         out += ["", "The move must reuse these volumes. `docker volume ls` lists each, and the "
-                    "new file names them the same way when you run it from the same directory:"]
+                    "new file names them the same way when you run it from the same directory "
+                    "with the .env lines above:"]
         out += [f"  {name}    (now used by {who})" for name, who in r.reuse]
     out += ["", "What changes:"] + [f"  - {c}" for c in r.changes]
     if r.unmapped:
