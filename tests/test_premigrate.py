@@ -1411,8 +1411,9 @@ def test_a_restore_that_kept_the_live_password_is_not_reused_as_a_backup(home, m
     assert len(backups(tmp)) == 2
 
 
-def test_an_older_release_never_reuses_a_restore_that_kept_the_live_password(home):
-    """A release before #382 reads only `sha256` from the note."""
+def test_a_kept_restore_of_this_releases_backup_keeps_the_older_guard(home):
+    """A release before #382 reads only `sha256`: it keeps its run-twice
+    guard, and can't reuse the backup, which a later release took."""
     tmp, path = home
     make(path, "0.1.0")
     put_state(path, **OLD)
@@ -1420,7 +1421,69 @@ def test_an_older_release_never_reuses_a_restore_that_kept_the_live_password(hom
     put_state(path, **LIVE)
     assert premigrate.run_restore(path, None, True) == 0
     with open(premigrate._restored_path(path), encoding="utf-8") as f:
-        assert "sha256" not in json.load(f)
+        note = json.load(f)
+    assert note["signin_kept"] is True and "sha256" in note
+    assert premigrate._restored(path, reuse=True) is None
+
+
+def test_a_kept_restore_of_an_older_releases_backup_hides_its_digest_from_it(home, capsys):
+    """That older release took the backup and would reuse it on `sha256`."""
+    tmp, path = home
+    older = _old_backup(tmp, "0.0.9", "0.1.0", "20200101T000000Z")
+    put_state(older, **OLD)
+    make(path, "0.1.0")
+    put_state(path, **LIVE)
+    assert premigrate.run_restore(path, older, False) == 0
+    with open(premigrate._restored_path(path), encoding="utf-8") as f:
+        note = json.load(f)
+    assert "sha256" not in note and note["signin_kept"] is True
+    assert premigrate._restored(path) == older          # this release's guard sees it
+    assert premigrate._restored(path, reuse=True) is None
+
+
+def test_restore_refuses_its_own_leftover_staging_copy(home, capsys):
+    tmp, path = home
+    make(path, "0.1.0")
+    staging = path + premigrate.STAGING_SUFFIX
+    db.backup(path, staging)
+    before = fingerprint(path)
+    assert premigrate.run_restore(path, staging, False) == 1
+    assert "left behind" in capsys.readouterr().err
+    assert os.path.getsize(staging) > 0 and fingerprint(path) == before
+
+
+def test_a_staging_copy_that_fails_never_opens_the_live_database(home, monkeypatch):
+    """Opening it may roll back a hot journal, which the next start's
+    foreign-write check would take for a write."""
+    tmp, path = home
+    make(path, "0.1.0")
+    b = backup_of(path, tmp, **OLD)
+    monkeypatch.setattr(premigrate, "_live_signin", lambda p: pytest.fail("opened"))
+    real = sqlite3.connect
+
+    def connect(target, *a, **k):
+        if str(target).endswith(premigrate.STAGING_SUFFIX):
+            raise sqlite3.OperationalError("database or disk is full")
+        return real(target, *a, **k)
+    monkeypatch.setattr(premigrate.sqlite3, "connect", connect)
+    with pytest.raises(premigrate.Unchanged, match="disk is full"):
+        premigrate.restore(b, path, keep_signin=True)
+    assert not os.path.exists(path + premigrate.STAGING_SUFFIX)
+
+
+def test_a_service_start_removes_a_leftover_staging_copy(home):
+    tmp, path = home
+    make(path, "0.1.0")
+    staging = path + premigrate.STAGING_SUFFIX
+    for s in ("", "-journal"):
+        open(staging + s, "wb").write(b"left by a kill")
+    try:
+        assert premigrate.hold(path, "web") is None
+    finally:
+        fd = premigrate._HELD.pop(str(tmp), None)
+        if fd is not None:
+            os.close(fd)
+    assert not os.path.exists(staging) and not os.path.exists(staging + "-journal")
 
 
 def test_a_restore_that_took_the_backups_state_is_still_reused(home):

@@ -1154,13 +1154,16 @@ only way in to the install, so the restore copies them in the same step as
 the backup's pages, with no moment where the restored database holds the
 backup's password. `PATCHBAY_PASSWORD_HASH`, `PATCHBAY_MCP_TOKEN`, and the rest
 of the env file still win over both, as always. When there is no live
-database, or it has no password and is not in setup mode, there is nothing to
-keep and the backup's state stays; the command says so. When the live database
+database, the backup's sign-in state stays. When the live database has no
+password and is not in setup mode, the backup's password and setup state stay,
+and the MCP token is still the live one: none if it has none. The command says
+which. When the live database
 can't be read, its sign-in state may be newer than the backup's, so the
 command changes nothing and asks for `--with-backup-signin`. The restore
 writes a copy of the backup, with the live sign-in state in it, to
-`patchbay.db.restore-staging` beside the database and removes it when done, so
-the data directory needs free space for one more copy of the backup. To take
+`patchbay.db.restore-staging` beside the database and removes it when done
+(after a kill, the next start of a service removes it), so the data directory
+needs free space for one more copy of the backup. To take
 the backup's password, setup state, and MCP token instead, for a backup that
 you restore on a new host or over a database that can't be read, add
 `--with-backup-signin`:
@@ -1179,8 +1182,9 @@ it a second time before anything writes to the database, it changes nothing,
 and prints the command that goes back one more upgrade.
 
 Either image can run it: the release that you go back to, or the release that
-you leave. A release from before this command doesn't have it. Restore with
-the newer image first, and then pin the earlier tag:
+you leave. A release from before this command doesn't have it, and 0.35.0
+restores the backup's sign-in state instead of keeping the live one. In both
+cases, restore with the newer image first, and then pin the earlier tag:
 
 ```sh
 docker compose stop patchbay poller
