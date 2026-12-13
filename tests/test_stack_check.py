@@ -159,12 +159,23 @@ def test_engine_data_all_in_folders_prints_an_empty_vols(stack):
     assert "VOLS='' FOLDERS='./lnms /srv/mysql/data' OX_VOLS='' OX_FOLDERS='./oxidized'" in text
 
 
-@pytest.mark.parametrize("source", ["/srv/pb/my data", "/srv/pb/it's", "/srv/pb/$x"])
+@pytest.mark.parametrize("source", ["/srv/pb/my data", "/srv/pb/it's", "/srv/pb/$x",
+                                    "/srv/pb/a:b", "/srv/pb/abc\n",
+                                    "/srv/pb/a'b; touch /tmp/x #"])
 def test_a_folder_name_the_copy_commands_cant_take_stops_the_move(stack, source):
     stack["services"]["db"]["volumes"][0] = {"type": "bind", "source": source,
                                              "target": "/var/lib/mysql"}
     r = run(stack)
     assert any("Copy those by hand" in b for b in r.blockers)
+    assert "VOLS=" not in stack_check.render(r)      # no line to paste
+
+
+@pytest.mark.parametrize("source", ["/srv/pb", "/srv", "/"])
+def test_a_data_folder_that_holds_the_compose_folder_stops_the_move(stack, source):
+    for svc in ("librenms", "dispatcher"):
+        stack["services"][svc]["volumes"][0] = {"type": "bind", "source": source,
+                                                "target": "/data"}
+    assert any("the copy would hold itself" in b for b in run(stack).blockers)
 
 
 def test_a_named_oxidized_volume_is_copied_too(stack):
@@ -447,7 +458,7 @@ def test_an_address_that_may_hold_a_secret_is_not_printed(stack, value):
 
 @pytest.mark.parametrize("key", ["SMTP_PW", "LDAP_BIND_PWD", "VPN_PSK", "SESSION_COOKIE",
                                  "BEARER", "APP_PIN", "JWT", "WEBHOOK_SIG", "OTP_SEED",
-                                 "CLIENT_CERT", "PW", "DB_CRED"])
+                                 "CLIENT_CERT", "PW", "DB_CRED", "ADMIN_PW2", "ADMINPW"])
 def test_a_secret_name_the_list_knows_is_not_printed(stack, key):
     stack["services"]["librenms"]["environment"][key] = "S3cretVal"
     r = run(stack)
@@ -455,8 +466,9 @@ def test_a_secret_name_the_list_knows_is_not_printed(stack, key):
     assert "${%s:?set %s in .env}" % (key, key) in r.override
 
 
-def test_a_user_and_password_in_a_label_is_not_printed(stack):
-    stack["services"]["patchbay"]["labels"] = {"com.example.basic": "admin:LabelLeak9"}
+@pytest.mark.parametrize("value", ["admin:LabelLeak9", "admin:p@LabelLeak9", "admin:pa/LabelLeak9"])
+def test_a_user_and_password_in_a_label_is_not_printed(stack, value):
+    stack["services"]["patchbay"]["labels"] = {"com.example.basic": value}
     text = stack_check.render(run(stack))
     assert "LabelLeak9" not in text and "COM_EXAMPLE_BASIC" in text
 

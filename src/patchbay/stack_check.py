@@ -45,10 +45,10 @@ STOCK_DB_COMMAND = ["--innodb-file-per-table=1", "--lower-case-table-names=0",
                     "--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
 
 # a name that looks like a secret's; PW and PIN only as a whole part of the
-# name (SMTP_PW, not SPIN)
+# name (SMTP_PW, ADMIN_PW2, not SPIN)
 SECRET_NAME = re.compile(r"PASS|SECRET|TOKEN|KEY|CRED|AUTH|COMMUNITY|PRIVATE|PWD|PSK|COOKIE"
                          r"|SESSION|BEARER|SALT|HASH|SIG|OTP|JWT|CERT"
-                         r"|(?:^|[^A-Z0-9])(?:PW|PIN)(?:[^A-Z0-9]|$)", re.I)
+                         r"|PW(?:[^A-Z]|$)|(?:^|[^A-Z])PIN(?:[^A-Z]|$)", re.I)
 # a value that may carry a secret whatever its name: an address with anything
 # past its host (a user or token before `@`, a path such as a webhook's, a
 # query such as ?token=), or an option such as --password=x
@@ -56,9 +56,10 @@ SECRET_VALUE = re.compile(r"://[^/\s@]*@|://[^/\s?#]+[/?#]\S*[^/\s]"
                           r"|(?:^|[\s_-])(?:pass(?:word)?|passwd|secret|token|api[_-]?key)\s*[=:]\s*\S",
                           re.I)
 # a value shaped like user:password, as in a label that holds a basic-auth pair
-USER_PASS = re.compile(r"^[^\s:/@]+:[^\s/@]+$")
-# a volume or folder name that the guide's copy commands take as one word
-PLAIN_PATH = re.compile(r"^[A-Za-z0-9._/@:+-]+$")
+USER_PASS = re.compile(r"^[^\s:/@]+:(?!//)\S+$")
+# a volume or folder name that the guide's copy commands take as one word, and
+# that tar doesn't read as a remote host (a colon)
+PLAIN_PATH = re.compile(r"[A-Za-z0-9._/@+-]+")
 # what the stack file already sets for a role, so the earlier file's value
 # isn't carried: the keys, and for some the value that the stack file uses
 _ENV_SHARED = {"TZ"}
@@ -771,12 +772,22 @@ def _engines(r: Report, config: dict, roles: dict, base: str | None,
             _carry_env(r, name, extra, services, NEW_NAME[role])
             r.custom.append("extra environment")
     odd = [n for n in r.engine_volumes + r.engine_folders + r.ox_volumes + r.ox_folders
-           if not PLAIN_PATH.match(n)]
+           if not PLAIN_PATH.fullmatch(n)]
     if odd:
         r.blockers.append(
-            f"{len(odd)} of the engines' volumes or folders have a space, a quote, or another "
-            f"character in their name that the guide's copy commands don't take as one word. "
-            f"Copy those by hand while the stack is down, or rename them first.")
+            f"{len(odd)} of the engines' volumes or folders have a space, a quote, a colon, or "
+            f"another character in their name that the guide's copy commands don't take as "
+            f"one word. Copy those by hand while the stack is down, or rename them first.")
+    # the guide writes its copies into the compose folder: a data folder that
+    # holds it would copy (and on the way back, delete) the copies themselves
+    here = (base or "").rstrip("/") + "/"
+    if any(f in (".", "./", "..") or f.startswith("../")
+           or (base and f.startswith("/") and here.startswith(f.rstrip("/") + "/"))
+           for f in r.engine_folders + r.ox_folders):
+        r.blockers.append(
+            "An engine keeps its data in the compose file's folder or a folder above it. The "
+            "guide writes its copies there, so the copy would hold itself. Move the data into "
+            "a folder of its own first.")
     for role in ("db", "cache"):
         name, svc = roles[role]
         if svc.get("ports"):
@@ -838,7 +849,8 @@ def render(r: Report) -> str:
                     "with the .env lines above:"]
         out += [f"  {name}    (now used by {who})" for name, who in r.reuse]
     lists = (r.engine_volumes, r.engine_folders, r.ox_volumes, r.ox_folders)
-    if any(lists):
+    # a name that the shell would split or run is never printed in the line
+    if any(lists) and all(PLAIN_PATH.fullmatch(n) for names in lists for n in names):
         out += ["", "Copy these cold before the move (layout 2 of the guide pastes this line). "
                     "VOLS and FOLDERS hold LibreNMS's data, which the way back puts back; "
                     "OX_VOLS and OX_FOLDERS hold Oxidized's, which it keeps:"]
