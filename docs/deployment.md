@@ -219,18 +219,31 @@ the first and go down only as far as you need.
    docker compose rm -sf debug-proxy                   # close
    ```
 
-   Neither command restarts another service. With the proxy open, run
-   `docker compose --profile debug down -v` (a plain `down` leaves a running
-   `debug-proxy` and its network behind, because the profile is off).
+   Neither command restarts another service. The proxy stops by itself
+   after two hours, and stays stopped. Close it before you run
+   `docker compose down`: a plain `down` leaves a running `debug-proxy` and
+   its network behind, because the profile is off. (`down -v` deletes the
+   stack's volumes, including the monitoring database; the proxy itself
+   keeps no volume.)
 4. **An engine's shell.** `docker compose exec monitor sh`.
 
 The proxy is a plain forwarder in the patchbay image. It forwards only to
 `librenms:8000` and `oxidized:8888`, listens only on the loopback address of
 the host, and runs with `no-new-privileges` and no Linux capabilities. It
-doesn't go around patchbay's sign-in, because patchbay isn't behind it. The
-engines keep their own: LibreNMS has a login, and **Oxidized's web API has
-none**, so anyone who can reach port 8888 can read your configs. Close the
-proxy when you finish.
+doesn't go around patchbay's sign-in, because patchbay isn't behind it.
+LibreNMS has its own login, but **Oxidized's web API has none**, so anyone
+who can reach port 8888 can read your configs. Close the proxy when you
+finish.
+
+A web page that you open in your browser while the proxy is open can try
+DNS rebinding: it makes its own host name resolve to `127.0.0.1`, and then
+its script reads the engines through the port. The proxy refuses it: it
+reads the first request's `Host` header on each connection and forwards
+nothing unless the header is `localhost`, `127.0.0.1`, or `[::1]` with the
+port of the connection (the answer is `421`). Open the UIs at
+`http://localhost:8000` or `http://127.0.0.1:8000`, and don't map the ports
+to other numbers. The check protects the browser; it doesn't stop a program
+on the host that you run yourself.
 
 ### Reach the proxy from another machine
 
