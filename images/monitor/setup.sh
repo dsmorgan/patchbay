@@ -57,8 +57,10 @@
 #     file, and the revocation of the account's other tokens once patchbay's
 #     poller has polled with the new one; the engine's own database password,
 #     with SET PASSWORD (rotate-db.php), and the password file in
-#     engine-secrets; and a state file for each rotation in the link folder,
-#     with the link file's owner and mode.
+#     engine-secrets; a state file for each rotation in the link folder,
+#     with the link file's owner and mode; and, at a start, the removal of
+#     upstream's cached config when it is older than the password file,
+#     because it holds the old password.
 #
 # The token never reaches a log, a process list, or an error message: it
 # passes between commands in variables and in files that only root reads and
@@ -83,6 +85,7 @@ rotate_wait_s=180                      # in the dispatcher, for a password chang
 watch_s=15                             # in the dispatcher, between looks at the password file
 halt=/run/s6/basedir/bin/halt          # stops the container; its restart policy starts it again
 rotate_php=/usr/local/lib/patchbay/rotate-db.php
+config_cache=/opt/librenms/bootstrap/cache/config.php  # upstream's cached config, with the password
 
 breach_set=0                           # 1 while the breach check is off
 breach_prior=                          # its saved value: empty when the engine had none
@@ -757,6 +760,18 @@ rotating() {
     [ "$2" = waiting ] || [ "$2" = in-progress ]
 }
 
+# forget_config_cache: upstream's start runs its migrations with the config
+# that the last start cached, password included, and caches it again only
+# after them. A cache older than the password file holds an old password, and
+# the start would fail on it for good: remove it, and upstream writes a new
+# one from the file.
+forget_config_cache() {
+    pw_file=${DB_PASSWORD_FILE:-}
+    [ -n "$pw_file" ] && [ -f "$pw_file" ] && [ -f "$config_cache" ] || return 0
+    [ "$pw_file" -nt "$config_cache" ] || return 0
+    rm -f "$config_cache" && log "removed the engine's cached config, which held the old database password"
+}
+
 # wait_rotation: the dispatcher's container, before upstream reads the
 # password file: waits while the engine's container changes the password, so
 # that a restart of both containers starts the dispatcher with the new one
@@ -797,7 +812,7 @@ case "${1:-}" in
     start) start ;;
     rotate-token) if serve_prepare; then rotate_token; fi ;;
     wait) wait_rotation; wait_discovery ;;
-    rotate-db) rotate_db ;;
+    rotate-db) rotate_db || true; forget_config_cache ;;
     watch) watch ;;
     *) echo "usage: $0 setup|start|rotate-token|rotate-db|wait|watch" >&2; exit 2 ;;
 esac

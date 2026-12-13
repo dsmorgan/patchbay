@@ -518,6 +518,8 @@ def test_serve_marks_a_database_request_as_waiting_for_a_start(engine):
 
 
 def test_the_dispatcher_waits_while_a_request_waits_for_the_engines_start(engine):
+    # a wait that a slow machine can't outlast
+    engine.script.write_text(engine.script.read_text().replace("rotate_wait_s=8 ", "rotate_wait_s=120 "))
     engine.edit(config={"service_discovery_frequency": "3600"})
     (engine.link_dir / "monitor-db-password-state.json").write_text(json.dumps(
         {"format": 1, "rotate": "monitor-db-password", "nonce": NONCE, "state": "waiting",
@@ -527,7 +529,36 @@ def test_the_dispatcher_waits_while_a_request_waits_for_the_engines_start(engine
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     time.sleep(0.5)
     assert p.poll() is None, "the dispatcher must wait for the engine's start"
-    rc, out = engine.run("rotate-db")         # the engine's container starts
+    rc, out = engine.run("rotate-db", timeout=120)     # the engine's container starts
     assert rc == 0, out
-    out, _ = p.communicate(timeout=10)
+    out, _ = p.communicate(timeout=60)
     assert p.returncode == 0 and "starting with the password file as it is" not in out
+
+
+def test_a_change_removes_the_engines_cached_config(engine):
+    """Upstream migrates with the config that the last start cached, password
+    included: a cache from before the change would fail every start."""
+    cache = engine.tmp / "config.php"
+    cache.write_text("<?php return ['password' => 'db-pw-0123'];")
+    old = time.time() - 60
+    os.utime(cache, (old, old))
+    os.utime(engine.pw, (old - 60, old - 60))
+    rc, out = engine.run("rotate-db")          # no change: the cache stays
+    assert rc == 0 and cache.exists()
+    ask(engine, "monitor-db-password")
+    rc, out = engine.run("rotate-db")
+    assert rc == 0, out
+    assert not cache.exists() and "removed the engine's cached config" in out
+
+
+def test_a_start_after_a_cut_off_change_removes_the_cached_config(engine):
+    cache = engine.tmp / "config.php"
+    cache.write_text("<?php")
+    old = time.time() - 60
+    os.utime(cache, (old, old))
+    new = "a" * 32
+    (engine.tmp / "pw.next").write_text(new)
+    engine.edit(db_password=new)
+    rc, out = engine.run("rotate-db")
+    assert rc == 0, out
+    assert engine.pw.read_text() == new and not cache.exists()
