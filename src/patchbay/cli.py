@@ -15,7 +15,7 @@ import time
 from contextlib import contextmanager
 from typing import Iterator
 
-from . import (__version__, access, db, device_view, dns_fallback, pins, poll, premigrate,
+from . import (__version__, access, db, debug_proxy, device_view, dns_fallback, pins, poll, premigrate,
                scheduled_backup, settings_store, stack, update_check, upgrade_report)
 from .collectors import all_collectors, available
 from . import sources
@@ -951,6 +951,12 @@ def cmd_stack_init(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_stack_proxy(args: argparse.Namespace) -> int:
+    """The stack file's `debug-proxy` service (#339): a forwarder to the two
+    engines' UIs. Reads no settings and opens no database."""
+    return debug_proxy.run()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="patchbay", description="homelab network console")
     parser.add_argument("--version", action="version", version=f"patchbay {__version__}")
@@ -1067,6 +1073,10 @@ def main(argv: list[str] | None = None) -> int:
         "init", help="the init service: write the monitoring database's password once "
                      f"into {stack.SECRETS_DIR}, adopting {stack.ADOPT_VAR} if it is set")
     p_stack_init.set_defaults(func=cmd_stack_init)
+    p_stack_proxy = which_stack.add_parser(
+        "proxy", help="the debug-proxy service: forward ports 8000 and 8888 to the "
+                      "monitoring and config backup engines' own UIs")
+    p_stack_proxy.set_defaults(func=cmd_stack_proxy)
 
     args = parser.parse_args(argv)
     # The database holds the session secret, the redaction key, and alert

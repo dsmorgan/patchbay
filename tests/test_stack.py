@@ -9,6 +9,7 @@ own reading of each file with no .env, and skip where Compose isn't installed
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import json
 import os
@@ -21,7 +22,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from patchbay import __version__, cli, db as pdb, stack
+from patchbay import __version__, cli, db as pdb, debug_proxy, stack
 from patchbay.config import load_settings
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -122,7 +123,7 @@ def test_the_files_leave_sign_in_and_paths_to_the_image(name):
 
 # --- the layout, as Compose reads it -----------------------------------------------------
 
-def _compose_json(path: Path, tmp_path: Path) -> dict:
+def _compose_json(path: Path, tmp_path: Path, profile: str | None = None) -> dict:
     if not shutil.which("docker"):
         pytest.skip("docker isn't installed")
     scratch = tmp_path / "scratch"
@@ -131,7 +132,8 @@ def _compose_json(path: Path, tmp_path: Path) -> dict:
     env = {k: v for k, v in os.environ.items()
            if k in ("PATH", "HOME", "DOCKER_CONFIG", "DOCKER_HOST", "XDG_RUNTIME_DIR")}
     try:
-        out = subprocess.run(["docker", "compose", "config", "--format", "json"], cwd=scratch,
+        out = subprocess.run(["docker", "compose", *(["--profile", profile] if profile else []),
+                               "config", "--format", "json"], cwd=scratch,
                              env=env, capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired) as e:
         pytest.skip(f"docker compose didn't run: {e}")
@@ -152,6 +154,11 @@ def app(tmp_path_factory):
     return _compose_json(APP, tmp_path_factory.mktemp("app"))
 
 
+@pytest.fixture(scope="module")
+def debug(tmp_path_factory):
+    return _compose_json(FULL, tmp_path_factory.mktemp("debug"), profile="debug")
+
+
 def _mounts(service: dict) -> dict[str, tuple[str, bool]]:
     """target -> (source, read-only)"""
     return {v["target"]: (v.get("source", ""), bool(v.get("read_only")))
@@ -169,6 +176,41 @@ def test_only_patchbay_publishes_a_port(which, request):
     assert [n for n, s in services.items() if s.get("ports")] == ["patchbay"]
     (port,) = services["patchbay"]["ports"]
     assert (port["target"], str(port["published"]), port["host_ip"]) == (8080, "8113", "0.0.0.0")
+
+
+def test_debug_proxy_is_off_unless_the_profile_names_it(full, app, debug):
+    """#339: a plain `up -d` starts neither it nor anything it needs, and the
+    app file has no engines to open."""
+    assert "debug-proxy" not in full["services"]
+    assert "debug-proxy" not in app["services"]
+    assert set(debug["services"]) == set(full["services"]) | {"debug-proxy"}
+    assert "debug-proxy" not in APP.read_text(encoding="utf-8")
+
+
+def test_debug_proxy_publishes_the_two_engine_uis_on_loopback_only(debug):
+    s = debug["services"]["debug-proxy"]
+    assert sorted((p["target"], str(p["published"]), p["host_ip"], p.get("protocol", "tcp"))
+                  for p in s["ports"]) == [(8000, "8000", "127.0.0.1", "tcp"),
+                                           (8888, "8888", "127.0.0.1", "tcp")]
+    # no engine publishes anything itself
+    assert sorted(n for n, x in debug["services"].items() if x.get("ports")) == \
+        ["debug-proxy", "patchbay"]
+
+
+def test_debug_proxy_is_confined_and_keeps_nothing(debug):
+    s = debug["services"]["debug-proxy"]
+    assert s["image"] == debug["services"]["patchbay"]["image"]
+    assert s["cap_drop"] == ["ALL"]
+    assert "no-new-privileges:true" in s["security_opt"]
+    assert s["environment"]["PATCHBAY_STACK"] == str(stack.REVISION)
+    assert s["entrypoint"] == ["patchbay", "stack", "proxy"]
+    assert s["restart"] == "no"
+    # no volume, no dependency (so opening or closing it restarts nothing),
+    # no secret: its /data is a tmpfs, so down -v leaves nothing behind
+    assert not s.get("volumes") and not s.get("depends_on")
+    assert s["tmpfs"] == ["/data"]
+    assert set(s["environment"]) == {"TZ", "PATCHBAY_STACK"}
+    assert "networks" not in s or set(s["networks"]) == {"default"}
 
 
 @pytest.mark.parametrize("which", ["full", "app"])
@@ -680,3 +722,70 @@ def test_a_unit_makes_the_env_file_it_reads_and_claims_no_4_9_drop_ins():
             assert 'touch "%E/patchbay/.env"' in _ini(text)["Service"]["ExecStartPre"][0], name
         header = text.split("[")[0]
         assert "Podman 5.0 and later read a" in header and "Podman 4.9" in header
+
+
+# --- the debug proxy's forwarder (#339) ---------------------------------------
+
+
+def test_the_proxy_routes_are_the_two_engines_and_nothing_else():
+    assert debug_proxy.ROUTES == ((8000, "librenms", 8000), (8888, "oxidized", 8888))
+
+
+def test_the_proxy_forwards_both_ways_and_ends_with_the_client():
+    async def scenario():
+        async def echo(reader, writer):
+            writer.write(b"engine:" + await reader.readline())
+            await writer.drain()
+            writer.close()
+        engine = await asyncio.start_server(echo, "127.0.0.1", 0)
+        port = engine.sockets[0].getsockname()[1]
+        probe = await asyncio.start_server(lambda r, w: None, "127.0.0.1", 0)
+        listen = probe.sockets[0].getsockname()[1]
+        probe.close()
+        await probe.wait_closed()
+        task = asyncio.create_task(debug_proxy.serve(((listen, "127.0.0.1", port),),
+                                                     bind="127.0.0.1"))
+        try:
+            for _ in range(50):
+                try:
+                    reader, writer = await asyncio.open_connection("127.0.0.1", listen)
+                    break
+                except OSError:
+                    await asyncio.sleep(0.05)
+            writer.write(b"hello\n")
+            await writer.drain()
+            got = await asyncio.wait_for(reader.read(), 5)
+            writer.close()
+            return got
+        finally:
+            task.cancel()
+            engine.close()
+    assert asyncio.run(scenario()) == b"engine:hello\n"
+
+
+def test_the_proxy_closes_a_connection_when_its_engine_is_down(capsys):
+    async def scenario():
+        probe = await asyncio.start_server(lambda r, w: None, "127.0.0.1", 0)
+        dead = probe.sockets[0].getsockname()[1]
+        probe.close()
+        await probe.wait_closed()
+        probe = await asyncio.start_server(lambda r, w: None, "127.0.0.1", 0)
+        listen = probe.sockets[0].getsockname()[1]
+        probe.close()
+        await probe.wait_closed()
+        task = asyncio.create_task(debug_proxy.serve(((listen, "127.0.0.1", dead),),
+                                                     bind="127.0.0.1"))
+        try:
+            for _ in range(50):
+                try:
+                    reader, writer = await asyncio.open_connection("127.0.0.1", listen)
+                    break
+                except OSError:
+                    await asyncio.sleep(0.05)
+            got = await asyncio.wait_for(reader.read(), 5)
+            writer.close()
+            return got
+        finally:
+            task.cancel()
+    assert asyncio.run(scenario()) == b""
+    assert "can't reach 127.0.0.1" in capsys.readouterr().err

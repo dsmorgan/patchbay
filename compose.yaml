@@ -189,6 +189,37 @@ services:
         aliases: [oxidized]
     restart: unless-stopped
 
+  # Troubleshooting only (profile "debug", off by default): opens the engines'
+  # own UIs on 127.0.0.1 of the Docker host, 8000 for the monitoring engine
+  # and 8888 for the config backup engine, and nothing else. Open it with
+  # `docker compose --profile debug up -d debug-proxy`, close it with
+  # `docker compose rm -sf debug-proxy`.
+  debug-proxy:
+    image: ghcr.io/dsmorgan/patchbay:${PATCHBAY_VERSION:-latest}
+    profiles: [debug]
+    # straight to the command: the image's entrypoint checks /data, which the
+    # proxy doesn't use
+    entrypoint: ["patchbay", "stack", "proxy"]
+    environment:
+      TZ: ${TZ:-UTC}
+      PATCHBAY_STACK: "1"
+    ports:
+      - target: 8000
+        published: "8000"
+        host_ip: 127.0.0.1
+        protocol: tcp
+      - target: 8888
+        published: "8888"
+        host_ip: 127.0.0.1
+        protocol: tcp
+    tmpfs:
+      - /data                                            # instead of a volume: the proxy keeps nothing
+    healthcheck:
+      disable: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    restart: "no"
+
 networks:
   # no route in or out: only the engines reach their database and cache
   engines:
