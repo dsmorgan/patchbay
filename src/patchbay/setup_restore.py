@@ -81,6 +81,9 @@ from . import access, config_backup, db, premigrate, release, settings_store, va
 BACKUP_MAX = 4 * 1024 ** 3          # the largest backup the page takes
 KEY_MAX = 1000                      # vault reads no more of a key file
 CODE_MAX = 64
+HEADER_MAX = 1024                   # a part header's name, and its value
+HEADERS_MAX = 16                    # headers in one part
+PRE_CODE_MAX = 8 * 1024             # all that is read before the code is right
 BODY_MAX = BACKUP_MAX + KEY_MAX + 64 * 1024     # the form around them
 SPARE = 64 * 1024 ** 2              # free space to leave beyond the copies
 LEASE_WAIT = 120.0                  # seconds to wait for a running poll
@@ -174,17 +177,18 @@ class Upload:
                 raise ValueError(kind)
             self._parser = MultipartParser(boundary, {
                 "on_part_begin": self._begin,
-                "on_header_field": lambda d, s, e: self._field.extend(d[s:e]),
-                "on_header_value": lambda d, s, e: self._value.extend(d[s:e]),
+                "on_header_field": lambda d, s, e: self._grow(self._field, d[s:e]),
+                "on_header_value": lambda d, s, e: self._grow(self._value, d[s:e]),
                 "on_header_end": self._header,
                 "on_headers_finished": self._headers_done,
                 "on_part_data": self._data,
                 "on_part_end": self._end,
-            }, max_size=BODY_MAX)
+            }, max_size=BODY_MAX, max_header_count=HEADERS_MAX)
         except (ValueError, TypeError):
             raise Refused("The upload isn't the setup page's form.") from None
         self.length = length
         self.verified = False
+        self._fed = 0                   # bytes fed, counted until the code is right
         self.db_path = os.path.abspath(db_path)
         self.path = os.path.join(data_dir(db_path), f"{PREFIX}{secrets.token_hex(8)}.db")
         self.code: str | None = None
@@ -196,6 +200,7 @@ class Upload:
         self._name: str | None = None
         self._field, self._value = bytearray(), bytearray()
         self._headers: dict[str, bytes] = {}
+        self._count = 0
         self._text = bytearray()
 
     def room(self) -> None:
@@ -208,10 +213,20 @@ class Upload:
                           f"of this upload needs about {(2 * length + SPARE) // 1024 ** 2} MiB.")
 
     def feed(self, chunk: bytes) -> None:
+        """Until the code is right, at most PRE_CODE_MAX bytes in all, fed a
+        KiB at a time, so the check lands mid-chunk; then the rest at once."""
         try:
-            self._parser.write(chunk)
+            while chunk and not self.verified:
+                if self._fed >= PRE_CODE_MAX:
+                    raise WrongCode()
+                piece = chunk[:min(1024, PRE_CODE_MAX - self._fed)]
+                self._fed += len(piece)
+                chunk = chunk[len(piece):]
+                self._parser.write(piece)
+            if chunk:
+                self._parser.write(chunk)
         except MultipartParseError:
-            raise Refused("The upload isn't the setup page's form.") from None
+            raise self._too_much() from None    # before the code: a wrong code
         except OSError as e:
             raise Refused(f"patchbay couldn't write the upload in the data directory: "
                           f"{e.strerror or type(e).__name__}.") from None
@@ -243,12 +258,24 @@ class Upload:
             os.close(self._fd)
             self._fd = None
 
+    def _too_much(self) -> Refused:
+        return Refused("The upload isn't the setup page's form.") if self.verified \
+            else WrongCode()
+
     # the parser's callbacks
+    def _grow(self, buf: bytearray, data: bytes) -> None:
+        buf.extend(data)
+        if len(buf) > HEADER_MAX:
+            raise self._too_much()
+
     def _begin(self) -> None:
-        self._headers, self._name = {}, None
+        self._headers, self._name, self._count = {}, None, 0
         self._text = bytearray()
 
     def _header(self) -> None:
+        self._count += 1
+        if self._count > HEADERS_MAX:
+            raise self._too_much()
         self._headers[bytes(self._field).decode("latin-1").strip().lower()] = bytes(self._value)
         self._field, self._value = bytearray(), bytearray()
 
