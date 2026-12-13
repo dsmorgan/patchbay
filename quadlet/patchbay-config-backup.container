@@ -1,0 +1,20 @@
+# patchbay stack revision 1, release 0.35.0, for Podman 4.9 or later.
+# Don't edit this file: a release replaces it. Put local changes in a drop-in,
+# such as patchbay-config-backup.container.d/local.conf, which an upgrade keeps.
+# Generated from stack/compose.template.yaml by scripts/stack_file.py.
+
+[Unit]
+Description=patchbay: The config backup engine: Oxidized today
+PartOf=patchbay.service
+
+[Container]
+ContainerName=patchbay-config-backup
+Image=ghcr.io/dsmorgan/patchbay-config-backup:0.35.0
+EnvironmentFile=%E/patchbay/.env
+Volume=patchbay-configs.volume:/home/oxidized/.config/oxidized
+Network=patchbay-default.network:alias=config-backup,alias=oxidized
+
+[Service]
+Restart=always
+RestartSec=5s
+TimeoutStartSec=15min

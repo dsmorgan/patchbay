@@ -1,0 +1,33 @@
+# patchbay stack revision 1, release 0.35.0, for Podman 4.9 or later.
+# Don't edit this file: a release replaces it. Put local changes in a drop-in,
+# such as patchbay-monitor-db.container.d/local.conf, which an upgrade keeps.
+# Generated from stack/compose.template.yaml by scripts/stack_file.py.
+
+[Unit]
+Description=patchbay: The monitoring engine's database, on the internal network only
+Requires=patchbay-init.service
+After=patchbay-init.service
+PartOf=patchbay.service
+
+[Container]
+ContainerName=patchbay-monitor-db
+Image=mariadb:10.11
+Exec=--innodb-file-per-table=1 --lower-case-table-names=0 --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+Environment=MARIADB_DATABASE=librenms
+Environment=MARIADB_USER=librenms
+Environment=MARIADB_PASSWORD_FILE=/run/patchbay/engine/db-password
+Environment=MARIADB_RANDOM_ROOT_PASSWORD=yes
+Environment=MARIADB_AUTO_UPGRADE=1
+EnvironmentFile=%E/patchbay/.env
+Volume=patchbay-dbdata.volume:/var/lib/mysql
+Volume=patchbay-engine-secrets.volume:/run/patchbay/engine:ro
+Network=patchbay-engines.network:alias=monitor-db
+HealthCmd=healthcheck.sh --connect --innodb_initialized
+HealthInterval=10s
+HealthTimeout=5s
+HealthRetries=30
+
+[Service]
+Restart=always
+RestartSec=5s
+TimeoutStartSec=15min

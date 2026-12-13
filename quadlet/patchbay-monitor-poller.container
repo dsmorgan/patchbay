@@ -1,0 +1,41 @@
+# patchbay stack revision 1, release 0.35.0, for Podman 4.9 or later.
+# Don't edit this file: a release replaces it. Put local changes in a drop-in,
+# such as patchbay-monitor-poller.container.d/local.conf, which an upgrade keeps.
+# Generated from stack/compose.template.yaml by scripts/stack_file.py.
+
+[Unit]
+Description=patchbay: The monitoring engine's poller: the same image in its dispatcher role
+Wants=patchbay-monitor.service
+After=patchbay-monitor.service
+Wants=patchbay-monitor-db.service
+After=patchbay-monitor-db.service
+Wants=patchbay-monitor-cache.service
+After=patchbay-monitor-cache.service
+PartOf=patchbay.service
+
+[Container]
+ContainerName=patchbay-monitor-poller
+Image=ghcr.io/dsmorgan/patchbay-monitor:0.35.0
+Environment=PUID=1000
+Environment=PGID=1000
+Environment=DB_HOST=monitor-db
+Environment=DB_NAME=librenms
+Environment=DB_USER=librenms
+Environment=DB_PASSWORD_FILE=/run/patchbay/engine/db-password
+Environment=DB_TIMEOUT=60
+Environment=REDIS_HOST=monitor-cache
+Environment=REDIS_PORT=6379
+Environment=REDIS_DB=0
+Environment=SIDECAR_DISPATCHER=1
+Environment=DISPATCHER_NODE_ID=dispatcher-1
+EnvironmentFile=%E/patchbay/.env
+Volume=patchbay-lnms_data.volume:/data
+Volume=patchbay-engine-secrets.volume:/run/patchbay/engine:ro
+Volume=patchbay-link.volume:/run/patchbay/link
+Network=patchbay-engines.network:alias=monitor-poller
+Network=patchbay-default.network:alias=monitor-poller
+
+[Service]
+Restart=always
+RestartSec=5s
+TimeoutStartSec=15min

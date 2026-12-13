@@ -1,0 +1,31 @@
+# patchbay stack revision 1, release 0.35.0, for Podman 4.9 or later.
+# Don't edit this file: a release replaces it. Put local changes in a drop-in,
+# such as patchbay-poller.container.d/local.conf, which an upgrade keeps.
+# Generated from stack/compose.template.yaml by scripts/stack_file.py.
+
+[Unit]
+Description=patchbay: Polls every source
+PartOf=patchbay.service
+
+[Container]
+ContainerName=patchbay-poller
+Image=ghcr.io/dsmorgan/patchbay:0.35.0
+Exec=patchbay poller
+Environment=PATCHBAY_STACK=1
+EnvironmentFile=%E/patchbay/.env
+Volume=patchbay-data.volume:/data
+Volume=patchbay-share.volume:/share
+Volume=patchbay-requests.volume:/run/patchbay/requests
+Volume=patchbay-link.volume:/run/patchbay/link:ro
+Volume=patchbay-configs.volume:/run/patchbay/configs
+Network=patchbay-default.network:alias=poller
+NoNewPrivileges=true
+DropCapability=ALL
+PodmanArgs=--group-add=30000
+PodmanArgs=--stop-timeout=60
+
+[Service]
+Restart=always
+RestartSec=5s
+TimeoutStartSec=15min
+TimeoutStopSec=90

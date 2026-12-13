@@ -1,0 +1,27 @@
+# patchbay stack revision 1, release 0.35.0, for Podman 4.9 or later.
+# Don't edit this file: a release replaces it. Put local changes in a drop-in,
+# such as patchbay-init.container.d/local.conf, which an upgrade keeps.
+# Generated from stack/compose.template.yaml by scripts/stack_file.py.
+
+[Unit]
+Description=patchbay: Runs once at each start, before the monitoring database: writes the database's password into engine-secrets
+PartOf=patchbay.service
+
+[Container]
+ContainerName=patchbay-init
+Image=ghcr.io/dsmorgan/patchbay:0.35.0
+Exec=stack init
+Environment=PATCHBAY_STACK=1
+EnvironmentFile=%E/patchbay/.env
+Volume=patchbay-engine-secrets.volume:/run/patchbay/engine
+Tmpfs=/data
+Network=none
+NoNewPrivileges=true
+DropCapability=ALL
+HealthCmd=none
+PodmanArgs=--entrypoint=patchbay
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=15min
