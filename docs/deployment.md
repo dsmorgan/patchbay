@@ -1591,16 +1591,20 @@ background, once the engine's API answers (`patchbay-setup` in the image,
 - **The discovery interval**, `service_discovery_frequency`, set to 3600
   seconds when the engine's database has no value for it, so a new neighbor
   shows within the hour. The engine's default is 21600, 6 hours. A value that
-  you saved stays. `monitor-poller` waits up to 15 minutes for the setting
-  before the dispatcher starts, since the dispatcher reads it only then.
+  you saved stays. When the engine's database can't be read, the setting stays
+  as it is. `monitor-poller` waits up to 15 minutes for the setting before the
+  dispatcher starts, since the dispatcher reads it only then.
 - **A service account**, `patchbay`, with the **admin** role, so its token may
   pin devices to their DNS addresses from the first poll. Its description,
-  `made by the patchbay stack`, marks it as the stack's. Its password is random
-  and kept nowhere: the account works through its token alone. On an install
-  that moved from the public stack, it goes beside your accounts. The script
-  never changes or removes another account or another account's token. If an
-  account named `patchbay` exists without the mark, the script leaves it
-  alone, makes no token, and logs the fallback below.
+  `made by the patchbay stack`, marks it as the stack's. Its password is random,
+  kept nowhere, and used for nothing: the account works through its token
+  alone. LibreNMS's `user:add` takes the password only as an argument, so it
+  shows in the container's process list for the second or so that the command
+  runs. On an install that moved from the public stack, the account goes
+  beside your accounts. The script never changes or removes another account or
+  another account's token. If any other account is named `patchbay`, local or
+  from a directory, the script leaves it alone, makes no token, and logs the
+  fallback below.
 - **One API token** for that account. A start keeps the token while the
   engine accepts it, through restarts and upgrades. When the engine refuses
   it (HTTP 401), the script makes a new one, checks that the engine accepts
@@ -1636,7 +1640,7 @@ example after you fix what it logged, run
 `docker compose exec monitor patchbay-setup setup`. If the script can't work
 with an engine version, finish by hand with one command, and save the token
 that it prints as the LibreNMS source on **Settings**, at
-`http://librenms:8000`:
+`http://monitor:8000`:
 
 ```sh
 docker compose exec monitor sh -c 'lnms user:add -r admin -p "$(head -c 24 /dev/urandom | base64)" patchbay-manual && lnms api:token-create patchbay-manual'
