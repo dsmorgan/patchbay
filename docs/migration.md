@@ -94,8 +94,10 @@ does, and 2 when it can't read the input. It prints:
 - **What to copy cold** for the public stack: one line that sets `VOLS` and
   `FOLDERS` to LibreNMS's volumes and folders, and `OX_VOLS` and
   `OX_FOLDERS` to Oxidized's, such as `./oxidized`. Layout 2 pastes that
-  line. The check stops the move when a name has a space, a quote, or
-  another character that the copy commands don't take as one word.
+  line. The check stops the move, and prints no such line, when a name has a
+  space, a quote, a colon, or another character that the copy commands don't
+  take as one word, or when an engine's folder holds the compose file's
+  folder, where the copies go.
 - **What changes**, **what the check can't map**, and **what must stop you**.
 
 Fix every item under "Stop" before you move. The check never prints a password
