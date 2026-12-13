@@ -2273,20 +2273,19 @@ def backups_download(request: Request, name: str = "", _: None = Depends(_backup
 
 
 @app.get("/ops/stack-health", response_class=HTMLResponse)
+@waits_for_source
 def ops_stack_health(request: Request):
     """The Stack health panel (#352), as a fragment that Ops loads after the
     page: each engine's API answers in its own time. Empty without managed
     engines."""
     settings = load_settings()
-    conn = None
+    lines = None
     try:
-        conn = _conn()
-        found = stack_health.rows(settings, conn)
+        with contextlib.closing(_conn()) as conn:
+            lines = stack_health.poll_lines(conn)
     except sqlite3.Error:
-        found = stack_health.rows(settings)
-    finally:
-        if conn is not None:
-            conn.close()
+        pass
+    found = stack_health.rows(settings, lines)
     response = templates.TemplateResponse(request, "_stack_health.html", {
         "rows": found, "bundle_allowed": sources.signed_in(environment())})
     response.headers["Cache-Control"] = "no-store"
@@ -2294,6 +2293,7 @@ def ops_stack_health(request: Request):
 
 
 @app.get("/ops/support-bundle")
+@waits_for_source
 def ops_support_bundle(request: Request, _: None = Depends(_backup_download_gate),
                        __: None = Depends(_backup_same_site)):
     """The support bundle (#352), for a signed-in session only: versions, the
@@ -2301,15 +2301,15 @@ def ops_support_bundle(request: Request, _: None = Depends(_backup_download_gate
     Settings shows them. No credential, token, or config text."""
     settings = load_settings()
     env = environment()
-    conn = _conn()
     try:
-        db.init(conn)
-        doc, _notes = settings_store.effective(settings_store.read(conn), env)
-        report = stack_health.bundle(settings, conn, env, settings_store.to_toml(doc))
+        with contextlib.closing(_conn()) as conn:
+            db.init(conn)
+            doc, _notes = settings_store.effective(settings_store.read(conn), env)
+            lines = stack_health.poll_lines(conn)
     except sqlite3.Error:
         raise HTTPException(503, db.BUSY_TEXT)
-    finally:
-        conn.close()
+    # the engines answer after the database is closed
+    report = stack_health.bundle(settings, lines, env, settings_store.to_toml(doc))
     name = time.strftime("patchbay-support-%Y%m%d-%H%M%S.json", time.gmtime())
     return Response(json.dumps(report, indent=2, ensure_ascii=False) + "\n",
                     media_type="application/json",

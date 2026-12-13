@@ -16,6 +16,7 @@ header, and every message passes `sources.hide` before it is kept.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import time
 from datetime import datetime
@@ -23,7 +24,7 @@ from typing import Any
 
 import httpx
 
-from . import __version__, config_view, limits, managed, rotation, sources, stack
+from . import __version__, config_view, limits, managed, redact, rotation, sources, stack
 from .attention import human_age
 
 BUNDLE_FORMAT = 1
@@ -78,9 +79,12 @@ def _local_time(raw: Any) -> float | None:
 def _problem(e: Exception, settings: Any, source: str) -> str:
     if isinstance(e, httpx.HTTPStatusError):
         code = e.response.status_code
-        extra = (" (the token was refused: rotate it on Ops, or check the engine's logs)"
-                 if code in (401, 403) else "")
+        extra = {401: " (the token was refused: rotate it on Ops, or check the engine's logs)",
+                 403: " (this account isn't permitted to read that: check the account's role "
+                      "in the engine)"}.get(code, "")
         return f"the API answered HTTP {code}{extra}"
+    if isinstance(e, httpx.DecodingError):
+        return "the API's answer was too large or couldn't be decoded"
     if isinstance(e, httpx.TimeoutException):
         return "the API didn't answer in time"
     if isinstance(e, httpx.TransportError):
@@ -117,8 +121,16 @@ def _monitor(settings: Any, now: float) -> dict:
                 body = _json(client, "/api/v0/devices?type=all", auth)
             except httpx.HTTPStatusError as e:
                 if e.response.status_code != 404:       # 404: no devices yet
-                    raise
+                    out["problems"].append(_problem(e, settings, "librenms"))
+                    out["parts"] += [_part("Poller", "fail", "not known: the device list failed"),
+                                     _part("Cache", "ok", "the engine's API doesn't report it")]
+                    return out
                 body = {"devices": []}
+            except Exception as e:
+                out["problems"].append(_problem(e, settings, "librenms"))
+                out["parts"] += [_part("Poller", "fail", "not known: the device list failed"),
+                                 _part("Cache", "ok", "the engine's API doesn't report it")]
+                return out
     except Exception as e:                        # the row says why, whatever it was
         out["problems"].append(_problem(e, settings, "librenms"))
         out["parts"].append(_part("Database", "fail", "not known: the API didn't answer"))
@@ -127,7 +139,7 @@ def _monitor(settings: Any, now: float) -> dict:
         return out
     devices = body.get("devices") if isinstance(body, dict) else None
     times = [t for t in (_local_time(d.get("last_polled")) for d in devices or []
-                         if isinstance(d, dict)) if t is not None]
+                         if isinstance(d, dict) and str(d.get("disabled")) != "1") if t is not None]
     if not devices:
         out["parts"].append(_part("Poller", "ok", "no devices yet, so nothing to poll"))
     elif not times:
@@ -155,8 +167,8 @@ def _config_backup(settings: Any, now: float) -> dict:
             try:
                 r = client.get("/version")
                 r.raise_for_status()
-                out["version"] = _text(r.text.replace("Oxidized", "").replace("version", "")
-                                       .strip(" :v\n"), 40)
+                found = re.search(r"\d+(?:\.\d+)+", r.text[:200])
+                out["version"] = found.group(0) if found else None
             except httpx.HTTPError:
                 pass                                     # older builds have no /version
     except Exception as e:
@@ -183,22 +195,24 @@ def _config_backup(settings: Any, now: float) -> dict:
     return out
 
 
-def _poll_errors(conn: sqlite3.Connection | None, source: str) -> list[str]:
-    """The last poll's `[fail]` and `[warn]` lines about one source. Poll
-    lines passed `sources.hide` when they were written."""
-    if conn is None:
-        return []
+def poll_lines(conn: sqlite3.Connection) -> list[str]:
+    """The last poll's lines. They passed `sources.hide` when they were written."""
     from . import db
     try:
         record = json.loads(db.get_state(conn, "last_poll") or "{}")
     except (ValueError, sqlite3.Error):
         return []
     lines = record.get("lines") if isinstance(record, dict) else None
-    return [l[:300] for l in lines or [] if isinstance(l, str)
-            and l.startswith(("[fail]", "[warn]")) and f" {source}:" in l][:ERRORS_SHOWN]
+    return [l for l in lines or [] if isinstance(l, str)]
 
 
-def rows(settings: Any, conn: sqlite3.Connection | None = None, now: float | None = None,
+def _poll_errors(lines: list[str], source: str) -> list[str]:
+    """The `[fail]` and `[warn]` lines about one source."""
+    return [l[:300] for l in lines if l.startswith(("[fail]", "[warn]"))
+            and l.split(None, 1)[-1].startswith(f"{source}:")][:ERRORS_SHOWN]
+
+
+def rows(settings: Any, lines: list[str] | None = None, now: float | None = None,
          probe: bool = True) -> list[dict]:
     """One row for each engine that the stack file runs, or [] when it runs
     none. Calls each engine's API once (`probe=False` skips that)."""
@@ -216,7 +230,7 @@ def rows(settings: Any, conn: sqlite3.Connection | None = None, now: float | Non
                 "check this engine")])
         elif probe:
             found = (_monitor if m.role == "monitor" else _config_backup)(settings, now)
-            polled = _poll_errors(conn, m.source)
+            polled = _poll_errors(lines or [], m.source)
             row.update(version=found["version"], parts=found["parts"], last_work=found["last_work"],
                        last_work_ago=_ago(found["last_work"], now),
                        errors=[*found["problems"], *polled])
@@ -231,16 +245,18 @@ def rows(settings: Any, conn: sqlite3.Connection | None = None, now: float | Non
     return out
 
 
-def bundle(settings: Any, conn: sqlite3.Connection, env: dict, settings_toml: str | None,
+def bundle(settings: Any, lines: list[str], env: dict, settings_toml: str | None,
            now: float | None = None, probe: bool = True) -> dict:
     """The support bundle: what someone needs to help, and nothing that
     grants access. It holds versions, the stack revision, the health rows,
     recent errors, and the settings as the Settings export shows them
-    (`settings_toml`, from `settings_store.to_toml`, which can't carry a
+    (`settings_toml`, from `settings_store.to_toml`, which has no field for a
     credential). It never holds a credential, a token, config text, or a
-    device's config, and every string passes `scrub`."""
+    device's config, and every string passes `scrub`. patchbay can only
+    remove what it knows as a credential: a note that you typed into a
+    setting ships as it is, so read the file before you share it."""
     now = time.time() if now is None else now
-    health = rows(settings, conn, now, probe)
+    health = rows(settings, lines, now, probe)
     state = stack.view(env)
     doc = {
         "format": BUNDLE_FORMAT,
@@ -253,21 +269,10 @@ def bundle(settings: Any, conn: sqlite3.Connection, env: dict, settings_toml: st
                     for r in health],
         "rotation": {kind: {"state": (rotation.status(kind) or {}).get("state")}
                      for kind in rotation.KINDS} if rotation.available() else None,
-        "poll_errors": _recent_errors(conn),
+        "poll_errors": [l[:300] for l in lines if l.startswith(("[fail]", "[warn]"))][:ERRORS_SHOWN * 3],
         "settings": settings_toml,
     }
     return scrub(doc, settings)
-
-
-def _recent_errors(conn: sqlite3.Connection) -> list[str]:
-    from . import db
-    try:
-        record = json.loads(db.get_state(conn, "last_poll") or "{}")
-    except (ValueError, sqlite3.Error):
-        return []
-    lines = record.get("lines") if isinstance(record, dict) else None
-    return [l[:300] for l in lines or [] if isinstance(l, str)
-            and l.startswith(("[fail]", "[warn]"))][:ERRORS_SHOWN * 3]
 
 
 def _secrets(settings: Any) -> set[str]:
@@ -294,7 +299,7 @@ def scrub(value: Any, settings: Any) -> Any:
         if isinstance(v, str):
             for s in secrets:
                 v = v.replace(s, "[removed]")
-            return v
+            return redact.hide_userinfo(v) or v
         if isinstance(v, dict):
             return {k: walk(x) for k, x in v.items()}
         if isinstance(v, (list, tuple)):
