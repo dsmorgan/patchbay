@@ -38,7 +38,10 @@ def lnms(args):
         print("Exception: something broke 9|Leakedsecretleakedsecret0000")
         save(s)
         return 1
-    if s.get("slow") == cmd:
+    # `slow` in the state, or in a file that a test writes while commands
+    # are saving the state (a save of the state would lose the edit)
+    marker = STATE.with_name("slow-command")
+    if s.get("slow") == cmd or (marker.exists() and marker.read_text() == cmd):
         # a long-running command, for a stop that arrives while it runs
         save(s)
         import time

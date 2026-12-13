@@ -16,7 +16,7 @@ set -eu
 fg() {
     "$@" < /dev/null &
     child=$!
-    trap 'kill "$child" 2>/dev/null; exit 143' TERM INT
+    trap 'kill "$child" 2>/dev/null || true; exit 143' TERM INT
     wait "$child" || true
     trap - TERM INT
 }
