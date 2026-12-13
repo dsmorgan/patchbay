@@ -146,11 +146,19 @@ rootful install uses `/etc/containers/systemd/`, drops `--user`, and skips
 | Docker path | Podman path |
 |---|---|
 | `compose.yaml`, which you never edit | A release-asset bundle of unit files, which you never edit |
-| `compose.override.yaml` | Drop-ins such as `patchbay.container.d/local.conf`, which survive an upgrade |
+| `compose.override.yaml` | On Podman 5.0 and later, drop-ins such as `patchbay.container.d/local.conf`, which survive an upgrade. On 4.9, which has no drop-ins, a full copy of the unit in a directory that Quadlet reads before the install's (see below) |
 | `.env` | The same `.env`, read through `EnvironmentFile=` |
-| `PATCHBAY_VERSION`, `PATCHBAY_PORT`, and `PATCHBAY_DATA` | A drop-in that overrides `Image=`, `PublishPort=`, or `Volume=`, because Quadlet doesn't substitute variables |
+| `PATCHBAY_VERSION`, `PATCHBAY_PORT`, and `PATCHBAY_DATA` | A drop-in (5.0 and later) or a full copy of the unit (4.9) that overrides `Image=`, `PublishPort=`, or `Volume=`, because Quadlet doesn't substitute variables |
 
-The stated minimum is Podman 4.9. The bundle doesn't use
+The stated minimum is Podman 4.9, which has no drop-ins: they arrive in
+Podman 5.0. On 4.9 an override is a full copy of the unit, and the first file
+of a name wins, so the copy goes in a directory that Quadlet reads before the
+one that holds the install. A rootless install that needs overrides extracts
+the bundle into `/etc/containers/systemd/users/$(id -u)` (once, as root) and
+keeps its copies in `~/.config/containers/systemd/`. A rootful install that
+needs overrides extracts the bundle into `/usr/share/containers/systemd/` and
+keeps its copies in `/etc/containers/systemd/`. A copy doesn't change with an
+upgrade, so an upgrade notes that you compare it with the new unit. The bundle doesn't use
 `AutoUpdate=registry`, because images that are pinned to a release don't
 move. Nothing on the Podman path has run yet, and the CI boot test of
 phase 2b is the first check.
@@ -204,7 +212,7 @@ docker compose run --rm patchbay patchbay restore --pre-upgrade
 docker compose up -d
 ```
 
-On Podman, a drop-in that sets `Image=` to the earlier release takes the
+On Podman, a drop-in (5.0 and later) or a copy of the unit (4.9) that sets `Image=` to the earlier release takes the
 place of `PATCHBAY_VERSION`. Before 1.0, restore the backup first:
 
 ```sh
@@ -360,7 +368,9 @@ The maintainer made these nine decisions on December 12, 2026.
    and a patch release when an engine needs a security update.
 4. **Phases 1 to 4 land before 1.0, and so does phase 2b.** Phases 1, 2, and
    2b define what 1.0 promises to keep: the stack file, the unit bundle, and
-   the upgrade checks. Phases 3 and 4 change what patchbay is allowed to do,
+   the upgrade checks. The unit bundle's names and keys are frozen like the
+   service names, and its minimum is Podman 4.9, where an override is a full
+   copy of a unit and drop-ins come with 5.0. Phases 3 and 4 change what patchbay is allowed to do,
    and 1.0 is the release to state that scope. This decision commits 1.0 to
    wait for all five. Phases 5 and 6 come after 1.0.
 5. **Native config backup keeps raw config text, encrypted with the key
