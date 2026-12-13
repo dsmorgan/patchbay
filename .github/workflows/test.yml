@@ -104,8 +104,12 @@ jobs:
           podman --version
           quadlet=$(ls /usr/libexec/podman/quadlet /usr/lib/podman/quadlet 2>/dev/null | head -n 1)
           [ -n "$quadlet" ] || { echo "::error::Podman's quadlet generator isn't on the runner"; exit 1; }
-          QUADLET_UNIT_DIRS="$PWD/quadlet" "$quadlet" -dryrun -user > "$RUNNER_TEMP/quadlet.out"
+          QUADLET_UNIT_DIRS="$PWD/quadlet" "$quadlet" -dryrun -user > "$RUNNER_TEMP/quadlet.out" 2>&1 \
+            || { cat "$RUNNER_TEMP/quadlet.out"; exit 1; }
           cat "$RUNNER_TEMP/quadlet.out"
+          if grep -i -E 'warning|not a fully qualified|unsupported' "$RUNNER_TEMP/quadlet.out"; then
+            echo "::error::Quadlet warns about the bundle"; exit 1
+          fi
           grep -q -- '---patchbay.service---' "$RUNNER_TEMP/quadlet.out"
           grep -q -- '---patchbay-init.service---' "$RUNNER_TEMP/quadlet.out"
 

@@ -1,6 +1,7 @@
 # patchbay stack revision 1, release 0.35.0, for Podman 4.9 or later.
-# Don't edit this file: a release replaces it. Put local changes in a drop-in,
-# such as patchbay.container.d/local.conf, which an upgrade keeps.
+# Don't edit this file: a release replaces it. Podman 5.0 and later read a
+# drop-in, patchbay.container.d/local.conf, which an upgrade keeps. Podman 4.9
+# has no drop-ins: copy this file to a directory that Quadlet reads first.
 # Generated from stack/compose.template.yaml by scripts/stack_file.py.
 
 [Unit]
@@ -32,6 +33,7 @@ PodmanArgs=--group-add=30000
 [Service]
 Restart=always
 RestartSec=5s
+ExecStartPre=/bin/sh -c 'mkdir -p "%E/patchbay" && touch "%E/patchbay/.env"'
 TimeoutStartSec=15min
 
 [Install]

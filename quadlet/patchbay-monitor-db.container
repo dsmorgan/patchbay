@@ -1,6 +1,7 @@
 # patchbay stack revision 1, release 0.35.0, for Podman 4.9 or later.
-# Don't edit this file: a release replaces it. Put local changes in a drop-in,
-# such as patchbay-monitor-db.container.d/local.conf, which an upgrade keeps.
+# Don't edit this file: a release replaces it. Podman 5.0 and later read a
+# drop-in, patchbay-monitor-db.container.d/local.conf, which an upgrade keeps. Podman 4.9
+# has no drop-ins: copy this file to a directory that Quadlet reads first.
 # Generated from stack/compose.template.yaml by scripts/stack_file.py.
 
 [Unit]
@@ -11,7 +12,7 @@ PartOf=patchbay.service
 
 [Container]
 ContainerName=patchbay-monitor-db
-Image=mariadb:10.11
+Image=docker.io/library/mariadb:10.11
 Exec=--innodb-file-per-table=1 --lower-case-table-names=0 --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
 Environment=MARIADB_DATABASE=librenms
 Environment=MARIADB_USER=librenms
@@ -30,4 +31,5 @@ HealthRetries=30
 [Service]
 Restart=always
 RestartSec=5s
+ExecStartPre=/bin/sh -c 'mkdir -p "%E/patchbay" && touch "%E/patchbay/.env"'
 TimeoutStartSec=15min
