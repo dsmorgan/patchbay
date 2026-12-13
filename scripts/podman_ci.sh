@@ -248,6 +248,7 @@ fi
 # A fresh install of the new bundle
 # ---------------------------------------------------------------------------
 step "install the bundle, as the guide does, and start patchbay"
+[ ! -e "$env_dir/init.env" ] || fail "init.env exists before the first start"
 install_bundle "$new_bundle" 1
 ls "$units"
 sctl start patchbay
@@ -258,6 +259,10 @@ for unit in patchbay-init patchbay-poller patchbay-monitor-db patchbay-monitor-c
     until_ok 300 "$unit.service to be active" sctl is-active --quiet "$unit.service"
 done
 until_ok 600 "the monitoring database to be healthy" is_healthy patchbay-monitor-db
+
+step "init started with no init.env: the unit made one, owner-only, and it is empty"
+[ -f "$env_dir/init.env" ] && [ ! -s "$env_dir/init.env" ] || fail "the first start didn't leave an empty $env_dir/init.env"
+[ "$(stat -c %a "$env_dir/init.env")" = 600 ] || fail "init.env isn't mode 600: $(stat -c %a "$env_dir/init.env")"
 
 step "the image's HEALTHCHECK under Podman (information for #348)"
 echo "health: $(health patchbay)"
@@ -407,6 +412,21 @@ step "everything is up"
 for c in patchbay patchbay-poller patchbay-monitor patchbay-monitor-poller patchbay-monitor-db patchbay-monitor-cache patchbay-config-backup; do
     echo "$c: restarts $(sctl show --property=NRestarts --value "$c.service" 2> /dev/null)"
     running "$c" || fail "$c isn't running"
+done
+
+step "init.env: only init's container has MYSQL_PASSWORD"
+# last but one: init writes the engine's password, so the engines are not
+# expected to work after this step
+printf 'MYSQL_PASSWORD=ci-init-only-secret\n' > "$env_dir/init.env"
+echo "::add-mask::ci-init-only-secret"
+sctl restart patchbay-init
+until_ok 120 "init to finish" sctl is-active --quiet patchbay-init.service
+podman inspect --format '{{range .Config.Env}}{{println .}}{{end}}' patchbay-init | grep -qx 'MYSQL_PASSWORD=ci-init-only-secret' \
+    || fail "init.env's MYSQL_PASSWORD didn't reach the init container"
+for c in patchbay patchbay-poller patchbay-monitor patchbay-config-backup; do
+    if podman inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$c" | grep -q '^MYSQL_PASSWORD='; then
+        fail "$c has MYSQL_PASSWORD, which only init's file may carry"
+    fi
 done
 
 step "Podman 4.9's override: a full copy in a directory Quadlet reads first survives an upgrade"
