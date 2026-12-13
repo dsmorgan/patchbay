@@ -37,7 +37,6 @@ class Engine:
                    "owners": {}, "calls": [], "db_password": "db-pw-0123"})
         text = SETUP.read_text()
         for old, new in [("link_dir=/run/patchbay/link\n", f"link_dir={self.link_dir}\n"),
-                         ("lock=/run/patchbay-setup.lock\n", f"lock={tmp}/lock\n"),
                          ("wait_s=5 ", "wait_s=0.1 "),
                          ("api_wait_s=1800 ", "api_wait_s=2 "),
                          ("discovery_wait_s=900 ", "discovery_wait_s=2 ")]:
@@ -196,11 +195,40 @@ def test_a_failed_token_command_logs_no_token_shaped_line(engine):
     assert "couldn't make an API token" in out
 
 
-def test_output_without_a_token_writes_nothing(engine):
+def test_output_without_a_token_writes_nothing_and_revokes_what_it_made(engine):
     engine.edit(garbled=True)
     rc, out = engine.run()
     assert rc == 1 and not engine.link.exists()
     assert "printed no API token" in out
+    assert engine.load()["tokens"] == []      # no live token left behind
+
+
+@pytest.mark.parametrize("users", [
+    # a directory account with the name: LibreNMS's token commands find it first
+    [{"user_id": 3, "username": "patchbay", "auth_type": "ldap", "descr": ""}],
+    # the stack's account and a directory one of the same name
+    [{"user_id": 3, "username": "patchbay", "auth_type": "ldap", "descr": ""},
+     {"user_id": 5, "username": "patchbay", "auth_type": "mysql", "descr": MARK}],
+    # the mark alone doesn't make a directory account the stack's
+    [{"user_id": 3, "username": "patchbay", "auth_type": "ldap", "descr": MARK}],
+])
+def test_another_account_with_the_name_gets_no_token(engine, users):
+    engine.edit(users=users)
+    rc, out = engine.run()
+    assert rc == 1
+    s = engine.load()
+    assert s["users"] == users and s["tokens"] == [] and not engine.link.exists()
+    assert not any(c[0] in ("user:add", "api:token-create") for c in engine.lnms_calls())
+    assert "exists that the stack didn't make" in out
+
+
+def test_an_unreadable_database_changes_nothing(engine):
+    engine.edit(db="down")
+    rc, out = engine.run()
+    assert rc == 1
+    assert engine.lnms_calls() == [] and not engine.link.exists()
+    assert "couldn't read the engine's database" in out
+    assert "exists that the stack didn't make" not in out
 
 
 def test_an_old_file_layout_is_rewritten_with_the_same_token(engine):
@@ -248,6 +276,12 @@ def test_the_dispatcher_waits_for_the_discovery_interval(engine):
     assert "waiting for the monitoring engine to set its discovery interval" in out
 
 
+def test_the_dispatcher_doesnt_wait_without_the_link_volume(engine):
+    engine.link_dir.rmdir()
+    rc, out = engine.run("wait")
+    assert rc == 0 and out == ""
+
+
 def test_the_dispatcher_starts_anyway_after_its_wait(engine):
     rc, out = engine.run("wait")
     assert rc == 0 and "starting with the engine's default" in out
@@ -280,3 +314,21 @@ def test_the_startup_script_runs_each_role_then_hands_over(tmp_path, env, expect
     lines = calls.read_text().split("\n")[:-1]
     # the dispatcher waits before upstream starts; the engine sets up beside it
     assert lines == ([expect] if expect else []) + ["init a b"]
+
+
+def test_a_stop_during_the_dispatchers_wait_stops_at_once(tmp_path):
+    calls = tmp_path / "calls"
+    setup = tmp_path / "setup"
+    setup.write_text("#!/bin/sh\nexec sleep 30\n")
+    init = tmp_path / "init"
+    init.write_text(f"#!/bin/sh\necho init >> {calls}\n")
+    for f in (setup, init):
+        f.chmod(0o755)
+    script = tmp_path / "entrypoint.sh"
+    script.write_text(ENTRY.read_text().replace("/usr/local/bin/patchbay-setup", str(setup))
+                      .replace('exec /init "$@"', f'exec {init} "$@"'))
+    p = subprocess.Popen(["sh", str(script)], env={**os.environ, "SIDECAR_DISPATCHER": "1"})
+    time.sleep(0.5)
+    p.terminate()
+    assert p.wait(timeout=5) == 143
+    assert not calls.exists(), "upstream must not start after a stop"

@@ -8,7 +8,13 @@
 set -eu
 
 if [ "${SIDECAR_DISPATCHER:-0}" = 1 ]; then
-    /usr/local/bin/patchbay-setup wait || true
+    # this shell is PID 1, which ignores a stop signal it has no trap for:
+    # pass it on, and stop
+    /usr/local/bin/patchbay-setup wait &
+    waiter=$!
+    trap 'kill "$waiter" 2>/dev/null; exit 143' TERM INT
+    wait "$waiter" || true
+    trap - TERM INT
 elif [ "${SIDECAR_SYSLOGNG:-0}" != 1 ] && [ "${SIDECAR_SNMPTRAPD:-0}" != 1 ]; then
     /usr/local/bin/patchbay-setup setup < /dev/null &
 fi
