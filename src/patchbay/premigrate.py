@@ -248,7 +248,9 @@ def _live_signin(db_path: str) -> dict[str, str] | None:
             rows = conn.execute(
                 f"SELECT key, value FROM app_state WHERE key IN ({','.join('?' * len(keys))})",
                 keys).fetchall()
-    except sqlite3.Error:
+    except sqlite3.Error as e:
+        if _busy(e):    # not "has none": a lock must not pick the backup's state
+            raise OSError(f"the database is in use ({e})") from e
         return None
     return {k: v for k, v in rows}
 
@@ -782,7 +784,7 @@ def _db_digest(db_path: str) -> str | None:
         return None
 
 
-def _note_restored(db_path: str, backup: str) -> None:
+def _note_restored(db_path: str, backup: str, kept_live: bool = False) -> None:
     """Remember which backup a restore left the database as, and the digest
     of the file then, so a restart that finds it unchanged reuses the backup
     instead of writing a copy. Best effort: without it, a restart takes a
@@ -793,7 +795,8 @@ def _note_restored(db_path: str, backup: str) -> None:
             os.remove(_restored_path(db_path))
             return
         with open(_restored_path(db_path), "w", encoding="utf-8") as f:
-            json.dump({"backup": os.path.basename(backup), "sha256": digest}, f)
+            json.dump({"backup": os.path.basename(backup), "sha256": digest,
+                       "kept_live_signin": kept_live}, f)
 
 
 def _restored(db_path: str) -> str | None:
@@ -813,10 +816,22 @@ def _restored(db_path: str) -> str | None:
     return backup
 
 
+def _kept_live_signin(db_path: str) -> bool:
+    try:
+        with open(_restored_path(db_path), encoding="utf-8") as f:
+            return bool(json.load(f).get("kept_live_signin"))
+    except (OSError, ValueError, AttributeError):
+        return True     # unreadable note: don't reuse
+
+
 def _reusable(db_path: str, start: release.Start) -> str | None:
     """The backup that a restore left this database as, if nothing has
     written to it since and it is for this same move."""
     backup = _restored(db_path)
+    if backup and _kept_live_signin(db_path):
+        # the database is the backup with the live sign-in state over it: a
+        # restore of the backup would bring the old password back (#382)
+        return None
     m = _NAME.match(os.path.basename(backup)) if backup else None
     if not m or (m["frm"], m["to"]) != (_label(start.recorded), _label(start.running)):
         return None
@@ -1083,7 +1098,12 @@ def run_restore(db_path: str, file: str | None, pre_upgrade: bool,
                 still_open = _left_open(db_path)
                 if os.path.dirname(backup) == backup_dir(db_path) and _NAME.match(
                         os.path.basename(backup)):
-                    _note_restored(db_path, backup)
+                    try:
+                        kept = (not with_backup_signin
+                                and _live_signin(db_path) != _live_signin(backup))
+                    except OSError:
+                        kept = True
+                    _note_restored(db_path, backup, kept)
                 else:   # an earlier restore's note doesn't describe this one
                     with contextlib.suppress(OSError):
                         os.remove(_restored_path(db_path))

@@ -1317,3 +1317,52 @@ def test_the_restore_command_has_the_flag(home, clean_env, monkeypatch):
     monkeypatch.setenv("PATCHBAY_DB", path)
     assert cli.main(["restore", b, "--with-backup-signin"]) == 0
     assert get_state(path) == OLD
+
+
+def test_a_restore_that_kept_the_live_password_is_not_reused_as_a_backup(home):
+    """The database is then not the backup: reusing it as the next upgrade's
+    backup would bring the old password back if that migration fails."""
+    tmp, path = home
+    make(path, "0.1.0")
+    put_state(path, **OLD)
+    assert premigrate.prepare(path, "web") is None      # backs up with OLD
+    put_state(path, **LIVE)
+    assert premigrate.run_restore(path, None, True) == 0
+    assert get_state(path) == LIVE
+    assert premigrate._restored(path) is not None       # the run-twice guard stays
+    assert premigrate._kept_live_signin(path) is True   # so _reusable refuses it
+
+
+def test_a_restore_that_took_the_backups_state_is_still_reused(home):
+    tmp, path = home
+    make(path, "0.1.0")
+    put_state(path, **OLD)
+    assert premigrate.prepare(path, "web") is None
+    put_state(path, **LIVE)
+    assert premigrate.run_restore(path, None, True, with_backup_signin=True) == 0
+    assert premigrate._kept_live_signin(path) is False
+
+
+def test_restore_refuses_a_locked_live_database_instead_of_taking_the_backups_state(home):
+    tmp, path = home
+    make(path, "0.1.0")
+    b = backup_of(path, tmp, **OLD)
+    put_state(path, **LIVE)
+    holder = sqlite3.connect(path)
+    holder.execute("BEGIN EXCLUSIVE")
+    try:
+        with mock.patch.object(sqlite3, "connect", _short):
+            with pytest.raises(OSError):
+                premigrate.restore(b, path, keep_signin=True)
+    finally:
+        holder.rollback()
+        holder.close()
+    assert get_state(path) == LIVE
+
+
+_real_connect = sqlite3.connect
+
+
+def _short(p, *a, **k):
+    k["timeout"] = 0.1
+    return _real_connect(p, *a, **k)
