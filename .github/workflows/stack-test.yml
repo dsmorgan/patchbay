@@ -1,0 +1,107 @@
+name: Stack test
+
+# Starts the stack file with the images that this commit builds, and checks it
+# from the setup code to a good poll (#338): scripts/stack_ci.sh holds the
+# checks. Decision 3 of the install plan commits the project to this job: a
+# pinned engine is only safer than `latest` if something runs each new engine
+# against patchbay before a release carries it.
+#
+# It runs for:
+#   - a pull request that changes an engine image (so Dependabot's engine
+#     updates run it), the stack file or its template, the patchbay image, or
+#     this job. A release commit changes the version, so a release pull
+#     request runs it too.
+#   - a release tag, on the tag's commit.
+#   - every Monday, which moves the unpinned images (the engines' MariaDB and
+#     Redis) forward and catches a break in them.
+#   - a manual run: `gh workflow run stack-test.yml --ref <branch>`.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - images/**
+      - stack/**
+      - compose.yaml
+      - compose.app.yaml
+      - scripts/stack_file.py
+      - scripts/stack_ci.sh
+      - Dockerfile
+      - docker-entrypoint.sh
+      - src/patchbay/__init__.py
+      - .github/workflows/stack-test.yml
+  push:
+    tags: ["v*"]
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  stack-test:
+    name: stack-test (compose ${{ matrix.compose }})
+    runs-on: ubuntu-latest
+    # about 6 minutes: the first start of the monitoring engine migrates its
+    # database. The cap stops a hang long before GitHub's.
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # the runner's own Compose, and the oldest that the stack file
+        # supports (#337), which some NAS vendors still ship
+        compose: ["runner", "2.20.1"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Compose 2.20.1
+        if: matrix.compose == '2.20.1'
+        env:
+          URL: https://github.com/docker/compose/releases/download/v2.20.1/docker-compose-linux-x86_64
+          SHA256: 804aa825c58b375901ba9dc9d0aa1648ce305d903a58f2a5c42bb5c6873b02bf
+        run: |
+          plugins=$HOME/.docker/cli-plugins
+          mkdir -p "$plugins"
+          curl -fsSL -o "$plugins/docker-compose" "$URL"
+          echo "$SHA256  $plugins/docker-compose" | sha256sum -c -
+          chmod +x "$plugins/docker-compose"
+          docker compose version | grep -q 'v2\.20\.1$'
+
+      - run: docker compose version
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # The three images under the names the stack file gives them, tagged
+      # ci. The layers come from the cache that container.yml fills on main
+      # and writes nothing back.
+      - name: Build patchbay
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: ghcr.io/dsmorgan/patchbay:ci
+          build-args: GIT_SHA=${{ github.sha }}
+          cache-from: type=gha
+
+      - name: Build the monitoring engine
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: images/monitor
+          load: true
+          tags: ghcr.io/dsmorgan/patchbay-monitor:ci
+          cache-from: type=gha,scope=monitor
+
+      - name: Build the config backup engine
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: images/config-backup
+          load: true
+          tags: ghcr.io/dsmorgan/patchbay-config-backup:ci
+          cache-from: type=gha,scope=config-backup
+
+      - name: The whole stack, compose.yaml
+        run: scripts/stack_ci.sh full
+
+      - name: Patchbay alone, compose.app.yaml
+        run: scripts/stack_ci.sh app
