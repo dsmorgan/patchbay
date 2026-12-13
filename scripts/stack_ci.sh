@@ -295,6 +295,12 @@ step "the config backup engine starts and stays up"
 # with no device list it waits, and waiting is staying up
 sleep 5
 running config-backup || fail "the config backup engine isn't running"
+# the folder that patchbay writes the device list into: the engine's, and
+# writable by its group, which patchbay is in, whichever container made it (#356)
+modes=$(dc exec -T config-backup stat -c '%a %u %g' /home/oxidized/.config/oxidized | tr -d '\r')
+[ "$modes" = "2770 30000 30000" ] || fail "the config backup volume's mode and owner are: $modes"
+dc exec -T poller sh -c 'touch /run/patchbay/configs/.ci && rm /run/patchbay/configs/.ci' \
+    || fail "the poller can't write the config backup volume as group 30000"
 started=$(docker inspect --format '{{.State.StartedAt}}' "$(dc ps -q config-backup)")
 # then a device list, the way docs/deployment.md writes one
 dc exec -T config-backup sh -c 'd=/home/oxidized/.config/oxidized

@@ -361,6 +361,16 @@ px -u librenms patchbay-monitor sh -c 'touch /data/.ci && rm /data/.ci' || fail 
 # volume holds nothing yet, so its owner is only shown here and the later
 # steps show that Oxidized serves from it
 echo "config backup volume: $(px patchbay-config-backup ls -ldn /home/oxidized/.config/oxidized)"
+# patchbay writes the device list there (#356): whichever container made the
+# volume (here it is often patchbay's, as 10001 with mode 0755), the engine
+# makes it its own and writable by its group at each start
+cb_modes() { px patchbay-config-backup stat -c '%a %u %g' /home/oxidized/.config/oxidized | tr -d '\r'; }
+cb_writable() { [ "$(cb_modes)" = "2770 30000 30000" ]; }
+until_ok 60 "the config backup engine to make its volume writable by its group" cb_writable
+for c in patchbay patchbay-poller; do
+    px "$c" sh -c 'touch /run/patchbay/configs/.ci && rm /run/patchbay/configs/.ci' \
+        || fail "$c can't write the config backup volume as group 30000"
+done
 px patchbay-config-backup sh -c 'touch /home/oxidized/.config/oxidized/.ci && rm /home/oxidized/.config/oxidized/.ci' \
     || fail "the config backup engine can't write its volume"
 px -u 999 patchbay-monitor-db sh -c 'touch /var/lib/mysql/.ci && rm /var/lib/mysql/.ci' \

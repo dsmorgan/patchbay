@@ -242,6 +242,12 @@ UNREACHABLE = ("patchbay can't reach the config backup engine's folder at {path}
                "`docker compose up -d`.")
 
 
+NOT_WRITABLE = ("patchbay can't write in the config backup engine's folder at {path}: its "
+                "group, which patchbay is in, can't write there (mode {mode}). The config "
+                "backup engine of this release makes the folder writable by its group "
+                "each time it starts: pull its image again, and restart it.")
+
+
 def _sync(conn: sqlite3.Connection, env: Mapping[str, str], settings: Any,
           configs_dir: str, apply: bool) -> Status:
     if not engine_managed(settings):
@@ -285,7 +291,8 @@ def _sync(conn: sqlite3.Connection, env: Mapping[str, str], settings: Any,
             return Status("current", None, len(found), left)
         if not apply:
             return Status("pending", None, len(found), left)
-        group = os.fstat(folder).st_gid
+        st = os.fstat(folder)
+        group = st.st_gid
         try:
             _sweep(folder)
             # the config first: the engine starts once the list has a device,
@@ -293,10 +300,15 @@ def _sync(conn: sqlite3.Connection, env: Mapping[str, str], settings: Any,
             for n in (CONFIG, LIST):
                 if have[n] != want[n]:
                     _put(folder, n, want[n].decode(), group)
+        except PermissionError:
+            if group not in (os.getegid(), *os.getgroups()):
+                return Status("unreachable", UNREACHABLE.format(
+                    path=configs_dir, what="patchbay isn't in the group that owns it"),
+                    len(found), left)
+            return Status("unreachable", NOT_WRITABLE.format(
+                path=configs_dir, mode=f"{stat.S_IMODE(st.st_mode):o}"), len(found), left)
         except OSError as e:
             what = e.strerror or type(e).__name__
-            if isinstance(e, PermissionError):
-                what += ": check that patchbay is in the engine's group"
             return Status("unreachable", UNREACHABLE.format(
                 path=configs_dir, what=f"it can't write there ({what})"), len(found), left)
         return Status("written", None, len(found), left)

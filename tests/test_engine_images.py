@@ -60,6 +60,34 @@ def test_starts_the_engine_when_a_device_line_exists(engine):
     assert "starting Oxidized" in out
 
 
+def test_makes_the_folder_writable_by_the_engines_group_at_each_start(engine, tmp_path):
+    # whichever container made the volume (#356): chown as root, then chmod as
+    # the folder's owner, because the container has no CAP_FOWNER
+    env, args, script, conf = engine
+    calls = tmp_path / "calls"
+    for tool in ("chown", "chpst"):
+        fake = tmp_path / "bin" / tool
+        fake.write_text(f'#!/bin/sh\necho "{tool} $*" >> "{calls}"\n')
+        fake.chmod(0o755)
+    (conf / "config").write_text(CSV)
+    (conf / "router.db").write_text("sw1.example.net:192.0.2.1:ios\n")
+    out, _ = start(env, script).communicate(timeout=10)
+    assert calls.read_text().splitlines() == [
+        f"chown oxidized:oxidized {conf}", f"chpst -u oxidized:oxidized chmod 2770 {conf}"]
+    assert "writable by the engine's group" in out and "starting Oxidized" in out
+
+
+def test_starts_even_when_the_folder_cant_be_made_writable(engine, tmp_path):
+    env, args, script, conf = engine
+    fake = tmp_path / "bin" / "chown"
+    fake.write_text("#!/bin/sh\nexit 1\n")
+    fake.chmod(0o755)
+    (conf / "config").write_text(CSV)
+    (conf / "router.db").write_text("sw1.example.net:192.0.2.1:ios\n")
+    out, _ = start(env, script).communicate(timeout=10)
+    assert "couldn't make" in out and "starting Oxidized" in out
+
+
 @pytest.mark.parametrize("with_config", [True, False])
 @pytest.mark.parametrize("content", [None, "", "\n   \n", "# only a comment\n  # another\n"])
 def test_waits_while_the_list_is_missing_or_empty_then_starts(engine, content, with_config):
