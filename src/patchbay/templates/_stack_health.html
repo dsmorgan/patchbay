@@ -1,0 +1,43 @@
+{% if rows %}
+<h2 id="stack-health">Stack health</h2>
+<p class="muted" style="max-width: 62ch; margin-top: 0.2rem">The engines that the stack file runs
+for patchbay, as their own APIs report them. patchbay has no Docker socket and doesn't join
+the engines' network, so a part that an API doesn't report says so.</p>
+{% for r in rows %}
+<div class="stack-engine" style="max-width: 70ch; margin: 0.6rem 0; border: 1px solid var(--line);
+     border-radius: 8px; padding: 0.5rem 1rem">
+  <strong>{{ r.title }}</strong>
+  {% if r.state == "ok" %}<span style="color: var(--ok)">healthy</span>
+  {% elif r.state == "warn" %}<span style="color: var(--warn)">needs a look</span>
+  {% else %}<span style="color: var(--crit)">unhealthy</span>{% endif %}
+  {% if r.version %}<span class="muted">· version <span class="mono">{{ r.version }}</span></span>{% endif %}
+  {% if r.managed == "polled" %}
+  <div class="muted" style="font-size: 0.8rem">Last work:
+    {% if r.last_work_ago %}{{ r.last_work_ago }} ago{% else %}not known{% endif %}</div>
+  {% endif %}
+  {% for p in r.parts %}
+  <div style="font-size: 0.85rem"><span class="muted">{{ p.name }}:</span>
+    <span style="color: var(--{{ "crit" if p.state == "fail" else p.state }})">{{ p.text }}</span></div>
+  {% endfor %}
+  {% for e in r.errors %}
+  <div class="mono" style="font-size: 0.78rem; color: var(--crit)">{{ e }}</div>
+  {% endfor %}
+  {% if r.next %}
+  <div class="muted" style="font-size: 0.78rem; margin-top: 0.4rem">Next, where the stack file is:</div>
+  <pre class="mono" style="background: var(--card); border: 1px solid var(--line);
+    border-radius: 8px; padding: 0.5rem 1rem; font-size: 0.8rem">{{ r.next.docker }}</pre>
+  <div class="muted" style="font-size: 0.78rem">With the Podman units (without
+    <span class="mono">--user</span> for a rootful install):</div>
+  <pre class="mono" style="background: var(--card); border: 1px solid var(--line);
+    border-radius: 8px; padding: 0.5rem 1rem; font-size: 0.8rem">{{ r.next.podman }}</pre>
+  {% endif %}
+</div>
+{% endfor %}
+<p style="max-width: 62ch">
+  {% if bundle_allowed %}<a href="/ops/support-bundle" download>Download a support bundle</a>
+  <span class="muted" style="font-size: 0.78rem">Versions, the stack revision, this health,
+    recent errors, and your settings as the export shows them. No credential, token, or config
+    text.</span>
+  {% else %}<span class="muted" style="font-size: 0.78rem">The support bundle takes a signed-in session.</span>{% endif %}
+</p>
+{% endif %}

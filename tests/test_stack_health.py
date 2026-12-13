@@ -1,0 +1,212 @@
+"""Stack health on Ops and the support bundle (#352)."""
+
+import json
+import time
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from patchbay import auth, db, managed, stack_health
+from patchbay.config import load_settings
+
+TOKEN = "9|Linktokensecretlinktokensecret99"
+UNIFI_PASSWORD = "unifi-pass-Zq81xw-secret"
+MCP = "mcp-token-Pl39vb-secret"
+PASSWORD = "operator-pass-secret"
+NOW = 1_800_000_000.0
+
+
+def stamp(t):
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t))
+
+
+@pytest.fixture()
+def stack_dirs(clean_env, tmp_path):
+    link, cb = tmp_path / "link", tmp_path / "link-cb"
+    link.mkdir()
+    cb.mkdir()
+    (link / "monitor.json").write_text(json.dumps({
+        "format": 1, "role": "monitor", "engine": "librenms", "address": "http://monitor:8000",
+        "account": "patchbay", "token_id": 9, "token": TOKEN}))
+    (cb / "config-backup.json").write_text(json.dumps({
+        "format": 1, "role": "config-backup", "engine": "oxidized",
+        "address": "http://config-backup:8888"}))
+    clean_env.setattr(managed, "LINK_DIR", str(link))
+    clean_env.setattr(managed, "CONFIG_BACKUP_DIR", str(cb))
+    return link, cb
+
+
+def engines(monkeypatch, handler):
+    """Both engines answer through `handler(request) -> httpx.Response`."""
+    def make(settings, name, base):
+        return httpx.Client(transport=httpx.MockTransport(handler), base_url=base)
+    monkeypatch.setattr(stack_health, "_client", make)
+
+
+def healthy(request):
+    path = request.url.path
+    if path == "/api/v0/system":
+        assert request.headers["X-Auth-Token"] == TOKEN
+        return httpx.Response(200, json={"status": "ok", "system": [{
+            "local_ver": "26.1.0", "database_ver": "10.11.6-MariaDB", "db_schema": 300}]})
+    if path == "/api/v0/devices":
+        return httpx.Response(200, json={"devices": [
+            {"last_polled": stamp(NOW - 120)}, {"last_polled": stamp(NOW - 600)}]})
+    if path == "/nodes.json":
+        return httpx.Response(200, json=[
+            {"name": "sw1.example.net", "last": {"status": "success", "end": "2026-12-13 04:00:00 UTC"}}])
+    if path == "/version":
+        return httpx.Response(200, text="Oxidized 0.30.1")
+    return httpx.Response(404)
+
+
+def settings_now():
+    return load_settings()
+
+
+def test_no_managed_engines_no_rows(clean_env, monkeypatch):
+    monkeypatch.setattr(managed, "LINK_DIR", "/nonexistent/link")
+    monkeypatch.setattr(managed, "CONFIG_BACKUP_DIR", "/nonexistent/link-cb")
+    assert stack_health.rows(settings_now()) == []
+
+
+def test_healthy_engines(stack_dirs, monkeypatch):
+    engines(monkeypatch, healthy)
+    monitor, backup = stack_health.rows(settings_now(), now=NOW)
+    assert monitor["state"] == "ok" and monitor["version"] == "26.1.0"
+    assert monitor["last_work_ago"] == "2 min" and monitor["next"] is None
+    names = {p["name"]: p for p in monitor["parts"]}
+    assert set(names) == {"Database", "Poller", "Cache"}
+    assert "10.11.6-MariaDB" in names["Database"]["text"]
+    assert backup["state"] == "ok" and backup["version"] == "0.30.1"
+
+
+def test_an_unreachable_engine_names_the_next_level(stack_dirs, monkeypatch):
+    def down(request):
+        raise httpx.ConnectError("no route")
+    engines(monkeypatch, down)
+    monitor, backup = stack_health.rows(settings_now(), now=NOW)
+    assert monitor["state"] == backup["state"] == "fail"
+    assert "docker compose logs monitor monitor-poller" in monitor["next"]["docker"]
+    assert "docker compose ps" in monitor["next"]["docker"]
+    assert "docker compose logs config-backup" in backup["next"]["docker"]
+    assert "patchbay-monitor" in monitor["next"]["podman"]
+
+
+def test_a_refused_token_and_a_stale_poller(stack_dirs, monkeypatch):
+    engines(monkeypatch, lambda r: httpx.Response(401, json={"message": "no"}))
+    monitor, _ = stack_health.rows(settings_now(), now=NOW)
+    assert monitor["state"] == "fail" and "401" in monitor["errors"][0]
+
+    def old(request):
+        if request.url.path == "/api/v0/devices":
+            return httpx.Response(200, json={"devices": [{"last_polled": stamp(NOW - 3 * 3600)}]})
+        return healthy(request)
+    engines(monkeypatch, old)
+    monitor, _ = stack_health.rows(settings_now(), now=NOW)
+    assert monitor["state"] == "warn" and monitor["next"]
+    assert "3 h" in monitor["errors"][0]
+
+
+def test_nodes_without_a_good_backup_warn(stack_dirs, monkeypatch):
+    def bad(request):
+        if request.url.path == "/nodes.json":
+            return httpx.Response(200, json=[
+                {"name": "sw1", "last": {"status": "no_connection"}},
+                {"name": "sw2", "last": {"status": "success", "end": "2026-12-13 04:00:00 UTC"}}])
+        return healthy(request)
+    engines(monkeypatch, bad)
+    _, backup = stack_health.rows(settings_now(), now=NOW)
+    assert backup["state"] == "warn" and "1 of 2" in backup["errors"][0]
+    assert "sw1" not in json.dumps(backup)          # no device names
+
+
+def test_an_engine_that_isnt_ready_is_a_row_with_its_reason(stack_dirs, monkeypatch):
+    (stack_dirs[0] / "monitor.json").unlink()
+    engines(monkeypatch, healthy)
+    monitor, backup = stack_health.rows(settings_now(), now=NOW)
+    assert monitor["state"] == "fail" and "link file" in monitor["errors"][0]
+    assert monitor["next"] and backup["state"] == "ok"
+
+
+# --- Ops and the bundle -----------------------------------------------------------
+
+@pytest.fixture()
+def client(stack_dirs, tmp_path, monkeypatch):
+    monkeypatch.setenv("PATCHBAY_AUTH", "password")
+    monkeypatch.setenv("PATCHBAY_PASSWORD_HASH", auth.hash_password(PASSWORD))
+    monkeypatch.setenv("PATCHBAY_MCP_TOKEN", MCP)
+    monkeypatch.setenv("UNIFI_URL", "https://unifi.example.net")
+    monkeypatch.setenv("UNIFI_USER", "patchbay")
+    monkeypatch.setenv("UNIFI_PASS", UNIFI_PASSWORD)
+    monkeypatch.setenv("PATCHBAY_KEY_FILE", str(tmp_path / "patchbay.key"))
+    with db.connect(str(tmp_path / "test.db")) as c:
+        db.init(c)
+    settings = load_settings()
+    from patchbay import web
+    with TestClient(web.app, follow_redirects=False) as c:
+        c.cookies.set(auth.SESSION_COOKIE, auth.session_token(settings, "operator"))
+        yield c, settings
+
+
+def test_ops_loads_the_panel_and_offers_the_bundle(client, monkeypatch):
+    c, _ = client
+    engines(monkeypatch, healthy)
+    assert 'id="stack-health-panel"' in c.get("/ops").text
+    r = c.get("/ops/stack-health")
+    assert r.status_code == 200 and "Stack health" in r.text and "26.1.0" in r.text
+    assert "/ops/support-bundle" in r.text
+
+
+def test_ops_without_managed_engines_has_no_panel(clean_env, monkeypatch):
+    monkeypatch.setattr(managed, "LINK_DIR", "/nonexistent/link")
+    monkeypatch.setattr(managed, "CONFIG_BACKUP_DIR", "/nonexistent/link-cb")
+    from patchbay import web
+    with TestClient(web.app) as c:
+        assert "stack-health" not in c.get("/ops").text
+        assert "Stack health" not in c.get("/ops/stack-health").text
+
+
+def test_the_bundle_takes_a_signed_in_session(stack_dirs, clean_env):
+    from patchbay import web
+    with TestClient(web.app) as c:      # sign-in off
+        assert c.get("/ops/support-bundle").status_code == 403
+
+
+def test_the_bundle_holds_no_secret(client, monkeypatch):
+    c, settings = client
+
+    def leaky(request):
+        # an engine that echoes the credentials back in an error
+        return httpx.Response(500, json={"message": f"{TOKEN} {UNIFI_PASSWORD} {MCP}"})
+    engines(monkeypatch, leaky)
+    c.get("/ops")                       # the first start imports the settings
+    with db.connect(settings.db_path) as conn:
+        db.set_state(conn, "last_poll", json.dumps({"ts": NOW, "lines": [
+            f"[fail] unifi: login refused with {UNIFI_PASSWORD}", "[ok]   opnsense: fine"]}))
+        conn.commit()
+    r = c.get("/ops/support-bundle", headers={"Sec-Fetch-Site": "same-origin"})
+    assert r.status_code == 200
+    assert r.headers["content-disposition"].startswith("attachment")
+    assert r.headers["cache-control"] == "no-store"
+    for secret in (TOKEN, TOKEN.split("|")[1], UNIFI_PASSWORD, MCP, PASSWORD):
+        assert secret not in r.text
+    doc = r.json()
+    assert doc["format"] == 1 and doc["patchbay"] and doc["settings"]
+    assert {e["role"] for e in doc["engines"]} == {"monitor", "config-backup"}
+    assert any("unifi" in l for l in doc["poll_errors"])
+    assert "[removed]" in r.text
+
+
+def test_the_bundle_leaves_out_config_text(client, monkeypatch):
+    c, _ = client
+    config = "enable secret 5 $1$abcd$Zzzzzzzzzzzzzzzzzz"
+
+    def with_config(request):
+        if request.url.path == "/nodes.json":
+            return httpx.Response(200, json=[{"name": "sw1", "last": {"status": "success"},
+                                              "config": config}])
+        return healthy(request)
+    engines(monkeypatch, with_config)
+    assert config not in c.get("/ops/support-bundle").text

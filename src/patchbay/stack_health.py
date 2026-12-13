@@ -1,0 +1,303 @@
+"""Stack health (#352): what **Ops** shows of the engines that the stack file
+runs, and the support bundle that collects it.
+
+The first of the plan's four levels of troubleshooting (docs/plan/install-lifecycle.md):
+one row for each engine, with its version, when it last did its work, and its
+last error. patchbay has no Docker socket and doesn't join the engines'
+internal network, so every fact here comes from an engine's own API (the
+monitoring engine through the managed token, the config backup engine through
+its REST API) or from the files that the engines share with patchbay. An
+engine's API doesn't report everything: a part it can't tell (the monitoring
+engine's cache) says so instead of showing a guess.
+
+Reading only. Nothing here holds a secret: the token reaches one request
+header, and every message passes `sources.hide` before it is kept.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from datetime import datetime
+from typing import Any
+
+import httpx
+
+from . import __version__, config_view, limits, managed, rotation, sources, stack
+from .attention import human_age
+
+BUNDLE_FORMAT = 1
+PROBE_TIMEOUT_S = 4.0
+# LibreNMS polls each device every five minutes: past this, its poller is
+# not keeping up (or has stopped)
+POLLER_STALE_MIN = 30
+ERRORS_SHOWN = 8
+
+# the next level of troubleshooting, by role: what to run where the stack
+# file is, and the Podman unit's equivalent (docs/plan/install-lifecycle.md#troubleshoot)
+NEXT = {
+    "monitor": ("docker compose ps\ndocker compose logs monitor monitor-poller",
+                "journalctl --user -u patchbay-monitor -u patchbay-monitor-poller -e"),
+    "config-backup": ("docker compose ps\ndocker compose logs config-backup",
+                      "journalctl --user -u patchbay-config-backup -e"),
+}
+WORST = {"ok": 0, "warn": 1, "fail": 2}
+
+
+def _client(settings: Any, name: str, base: str) -> httpx.Client:
+    """Replaced in tests."""
+    return limits.page_client(settings, name, timeout=httpx.Timeout(PROBE_TIMEOUT_S),
+                              base_url=base.rstrip("/"))
+
+
+def _text(value: Any, most: int = 80) -> str | None:
+    """A short, printable piece of an engine's answer, or None."""
+    if not isinstance(value, (str, int, float)) or isinstance(value, bool):
+        return None
+    out = "".join(c for c in str(value) if c.isprintable()).strip()
+    return out[:most] or None
+
+
+def _ago(ts: float | None, now: float) -> str | None:
+    return None if ts is None else human_age(max(0, (now - ts) / 60))
+
+
+def _part(name: str, state: str, text: str) -> dict:
+    return {"name": name, "state": state, "text": text}
+
+
+def _local_time(raw: Any) -> float | None:
+    """LibreNMS writes `last_polled` as 'YYYY-MM-DD HH:MM:SS' in the engine's
+    time zone, which the stack file sets to patchbay's (TZ)."""
+    try:
+        return datetime.strptime(str(raw), "%Y-%m-%d %H:%M:%S").timestamp()
+    except ValueError:
+        return None
+
+
+def _problem(e: Exception, settings: Any, source: str) -> str:
+    if isinstance(e, httpx.HTTPStatusError):
+        code = e.response.status_code
+        extra = (" (the token was refused: rotate it on Ops, or check the engine's logs)"
+                 if code in (401, 403) else "")
+        return f"the API answered HTTP {code}{extra}"
+    if isinstance(e, httpx.TimeoutException):
+        return "the API didn't answer in time"
+    if isinstance(e, httpx.TransportError):
+        return "the API can't be reached"
+    if isinstance(e, ValueError):
+        return "the API's answer isn't what patchbay expects"
+    return sources.hide(f"{type(e).__name__}: {e}", settings, source)[:200]
+
+
+def _json(client: httpx.Client, path: str, headers: dict | None = None) -> Any:
+    r = client.get(path, headers=headers or {})
+    r.raise_for_status()
+    return r.json()
+
+
+def _monitor(settings: Any, now: float) -> dict:
+    """The monitoring engine, through LibreNMS's API: its version and database
+    from /system, its poller from the newest `last_polled` of its devices.
+    The API says nothing of the cache (Redis), so the row says that."""
+    out: dict = {"version": None, "parts": [], "last_work": None, "problems": []}
+    auth = {"X-Auth-Token": settings.librenms_token}
+    try:
+        with _client(settings, "librenms", settings.librenms_url) as client:
+            system = _json(client, "/api/v0/system", auth)
+            info = (system.get("system") or [{}])[0] if isinstance(system, dict) else {}
+            info = info if isinstance(info, dict) else {}
+            out["version"] = _text(info.get("local_ver"))
+            db_ver = _text(info.get("database_ver") or info.get("mysql_ver"))
+            schema = _text(info.get("db_schema"))
+            out["parts"].append(_part(
+                "Database", "ok", "answers" + (f" ({db_ver})" if db_ver else "")
+                + (f", schema {schema}" if schema else "")))
+            try:
+                body = _json(client, "/api/v0/devices?type=all", auth)
+            except httpx.HTTPStatusError as e:
+                if e.response.status_code != 404:       # 404: no devices yet
+                    raise
+                body = {"devices": []}
+    except Exception as e:                        # the row says why, whatever it was
+        out["problems"].append(_problem(e, settings, "librenms"))
+        out["parts"].append(_part("Database", "fail", "not known: the API didn't answer"))
+        out["parts"].append(_part("Poller", "fail", "not known: the API didn't answer"))
+        out["parts"].append(_part("Cache", "ok", "the engine's API doesn't report it"))
+        return out
+    devices = body.get("devices") if isinstance(body, dict) else None
+    times = [t for t in (_local_time(d.get("last_polled")) for d in devices or []
+                         if isinstance(d, dict)) if t is not None]
+    if not devices:
+        out["parts"].append(_part("Poller", "ok", "no devices yet, so nothing to poll"))
+    elif not times:
+        out["parts"].append(_part("Poller", "warn", "no device has been polled yet"))
+    else:
+        newest = max(times)
+        out["last_work"] = newest
+        age = max(0, (now - newest) / 60)
+        if age > POLLER_STALE_MIN:
+            out["parts"].append(_part("Poller", "warn", f"the newest device poll is {human_age(age)} old"))
+            out["problems"].append(f"the poller hasn't polled a device in {human_age(age)}")
+        else:
+            out["parts"].append(_part("Poller", "ok", f"polled a device {human_age(age)} ago"))
+    out["parts"].append(_part("Cache", "ok", "the engine's API doesn't report it"))
+    return out
+
+
+def _config_backup(settings: Any, now: float) -> dict:
+    """The config backup engine, through Oxidized's REST API: its version and
+    its nodes, whose newest successful run is its last work."""
+    out: dict = {"version": None, "parts": [], "last_work": None, "problems": []}
+    try:
+        with _client(settings, "oxidized", settings.oxidized_url) as client:
+            nodes = _json(client, "/nodes.json")
+            try:
+                r = client.get("/version")
+                r.raise_for_status()
+                out["version"] = _text(r.text.replace("Oxidized", "").replace("version", "")
+                                       .strip(" :v\n"), 40)
+            except httpx.HTTPError:
+                pass                                     # older builds have no /version
+    except Exception as e:
+        out["problems"].append(_problem(e, settings, "oxidized"))
+        out["parts"].append(_part("Nodes", "fail", "not known: the API didn't answer"))
+        return out
+    nodes = [n for n in nodes if isinstance(n, dict)] if isinstance(nodes, list) else []
+    if not nodes:
+        out["parts"].append(_part("Nodes", "ok", "no devices yet, so nothing to back up"))
+        return out
+    failing = [n for n in nodes
+               if ((n.get("last") or {}).get("status") or n.get("status")) != "success"]
+    done = [t for t in (config_view.ox_ts(str(config_view.ox_node_time(n)))
+                        if config_view.ox_node_time(n) else None
+                        for n in nodes if n not in failing) if t is not None]
+    out["last_work"] = max(done) if done else None
+    state = "warn" if failing else "ok"
+    out["parts"].append(_part(
+        "Nodes", state, f"{len(nodes) - len(failing)} of {len(nodes)} backed up"
+        + (f", {len(failing)} without a good backup" if failing else "")))
+    if failing:
+        out["problems"].append(f"{len(failing)} of {len(nodes)} devices have no good backup "
+                               "(see Configs for which)")
+    return out
+
+
+def _poll_errors(conn: sqlite3.Connection | None, source: str) -> list[str]:
+    """The last poll's `[fail]` and `[warn]` lines about one source. Poll
+    lines passed `sources.hide` when they were written."""
+    if conn is None:
+        return []
+    from . import db
+    try:
+        record = json.loads(db.get_state(conn, "last_poll") or "{}")
+    except (ValueError, sqlite3.Error):
+        return []
+    lines = record.get("lines") if isinstance(record, dict) else None
+    return [l[:300] for l in lines or [] if isinstance(l, str)
+            and l.startswith(("[fail]", "[warn]")) and f" {source}:" in l][:ERRORS_SHOWN]
+
+
+def rows(settings: Any, conn: sqlite3.Connection | None = None, now: float | None = None,
+         probe: bool = True) -> list[dict]:
+    """One row for each engine that the stack file runs, or [] when it runs
+    none. Calls each engine's API once (`probe=False` skips that)."""
+    now = time.time() if now is None else now
+    out = []
+    for m in getattr(settings, "managed", ()):
+        row: dict = {"role": m.role, "source": m.source, "title": m.title, "managed": m.state,
+                     "state": "ok", "version": None, "last_work": None, "last_work_ago": None,
+                     "parts": [], "errors": [], "next": None}
+        if m.state == "waiting":
+            row.update(state="fail", errors=[m.why or "the engine hasn't told patchbay how to reach it"])
+        elif m.state == "shadowed":
+            row.update(state="ok", parts=[_part(
+                "Connection", "ok", "patchbay polls the source entry that you typed, so it doesn't "
+                "check this engine")])
+        elif probe:
+            found = (_monitor if m.role == "monitor" else _config_backup)(settings, now)
+            polled = _poll_errors(conn, m.source)
+            row.update(version=found["version"], parts=found["parts"], last_work=found["last_work"],
+                       last_work_ago=_ago(found["last_work"], now),
+                       errors=[*found["problems"], *polled])
+            worst = max([WORST[p["state"]] for p in found["parts"]] + [0])
+            if polled:
+                worst = max(worst, 1)
+            row["state"] = {0: "ok", 1: "warn", 2: "fail"}[worst]
+        if row["state"] != "ok":
+            docker, podman = NEXT[m.role]
+            row["next"] = {"docker": docker, "podman": podman}
+        out.append(row)
+    return out
+
+
+def bundle(settings: Any, conn: sqlite3.Connection, env: dict, settings_toml: str | None,
+           now: float | None = None, probe: bool = True) -> dict:
+    """The support bundle: what someone needs to help, and nothing that
+    grants access. It holds versions, the stack revision, the health rows,
+    recent errors, and the settings as the Settings export shows them
+    (`settings_toml`, from `settings_store.to_toml`, which can't carry a
+    credential). It never holds a credential, a token, config text, or a
+    device's config, and every string passes `scrub`."""
+    now = time.time() if now is None else now
+    health = rows(settings, conn, now, probe)
+    state = stack.view(env)
+    doc = {
+        "format": BUNDLE_FORMAT,
+        "made": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
+        "patchbay": __version__,
+        "stack": None if state is None else {k: state[k] for k in
+                                             ("revision", "ships", "behind", "newer", "unknown")},
+        "engines": [{k: r[k] for k in ("role", "title", "managed", "state", "version", "parts",
+                                       "errors")} | {"last_work_ago": r["last_work_ago"]}
+                    for r in health],
+        "rotation": {kind: {"state": (rotation.status(kind) or {}).get("state")}
+                     for kind in rotation.KINDS} if rotation.available() else None,
+        "poll_errors": _recent_errors(conn),
+        "settings": settings_toml,
+    }
+    return scrub(doc, settings)
+
+
+def _recent_errors(conn: sqlite3.Connection) -> list[str]:
+    from . import db
+    try:
+        record = json.loads(db.get_state(conn, "last_poll") or "{}")
+    except (ValueError, sqlite3.Error):
+        return []
+    lines = record.get("lines") if isinstance(record, dict) else None
+    return [l[:300] for l in lines or [] if isinstance(l, str)
+            and l.startswith(("[fail]", "[warn]"))][:ERRORS_SHOWN * 3]
+
+
+def _secrets(settings: Any) -> set[str]:
+    """Every credential value that the loaded settings hold, and the link
+    file's token: the bundle replaces each wherever it turns up."""
+    found: set[str] = set()
+    for name, value in vars(settings).items():
+        low = name.lower()
+        if isinstance(value, str) and len(value) >= 4 and not low.endswith(("_file", "_path")) \
+                and any(w in low for w in ("token", "pass", "secret", "key", "hash", "community")):
+            found.add(value)
+    try:
+        found.add(managed.read_link().token)
+    except managed.LinkProblem:
+        pass
+    return {s for s in found if len(s) >= 4}
+
+
+def scrub(value: Any, settings: Any) -> Any:
+    """`value` with every known credential replaced, in every string."""
+    secrets = sorted(_secrets(settings), key=len, reverse=True)
+
+    def walk(v: Any) -> Any:
+        if isinstance(v, str):
+            for s in secrets:
+                v = v.replace(s, "[removed]")
+            return v
+        if isinstance(v, dict):
+            return {k: walk(x) for k, x in v.items()}
+        if isinstance(v, (list, tuple)):
+            return [walk(x) for x in v]
+        return v
+    return walk(value)
