@@ -1142,3 +1142,15 @@ def test_a_service_waits_out_a_slow_backup_and_migration(home, monkeypatch, caps
     assert results == {"first": None, "second": None}
     assert len(backups(tmp)) == 1 and release.assess(path).kind == "same"
     assert "[wait]  poller" in capsys.readouterr().err
+
+
+def test_a_restore_cut_off_after_a_long_gap_is_tried_again(home):
+    tmp, path = home
+    make(path, "0.1.0")
+    before = fingerprint(path)
+    kill_partway(path)
+    _let_time_pass(path, 3600)
+    kill_partway(path, "recovering")    # the restore rewrote the pages, the marker stays
+    assert os.path.exists(premigrate.marker_path(path))
+    assert premigrate.prepare(path, "web") is None
+    assert fingerprint(backups(tmp)[0]) == before and release.assess(path).kind == "same"
