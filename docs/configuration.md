@@ -995,10 +995,12 @@ the same limits: 10 MB for a page or an MCP answer, and 50 MB for the poll.
 It checks the size in the object's header before it inflates anything, and
 stops inflating one byte past that size, so a damaged or crafted object
 can't make it read more. Commits and trees are read the same way, with
-limits of 1 MB for a commit and 4 MB for a tree. One read of the history
-walks at most the newest 50,000 commits; when the history is longer,
-**Configs** and each device's page say so, and the MCP `config_changes`
-tool sets `truncated`. A repository that is missing, or has no commit,
+limits of 1 MB for a commit and 4 MB for a tree. patchbay walks the history
+from its newest commit along the line that Oxidized writes, and one walk
+reads at most 50,000 commits, 200,000 objects, and 2 GB. It stops at a merge,
+which Oxidized never makes. When a walk stops short, **Configs** and each
+device's page say why, and the MCP `config_changes` tool sets `truncated`.
+patchbay keeps the first 4 KiB of each commit's message. A repository that is missing, or has no commit,
 after a device's successful run is a problem on **Configs** and **Ops**, not
 an empty history.
 

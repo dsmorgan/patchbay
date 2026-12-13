@@ -34,7 +34,7 @@ from . import alert_view, alerting, db, expected_tunnels, known_cables, silences
 from . import access, config, mcp_token, rotation
 from . import devices as managed_devices
 from . import neighbors
-from . import config_backup, config_repo, config_view, device_view, dns_fallback, limits, routed, settings_store, settings_view, shortcuts
+from . import config_backup, config_view, device_view, dns_fallback, limits, routed, settings_store, settings_view, shortcuts
 from . import (managed, pins, premigrate, review, scheduled_backup, source_check, source_view, sources, spare_ports,
                stack, stack_health, update_check, upgrade_notes)
 from .attention import (CATEGORIES, DEVICE_STALE_S, EVENT_WINDOW_S, PORT_DOWN_STATES, STALE_MIN,
@@ -4081,7 +4081,7 @@ def _no_oxidized(settings) -> str:
 @waits_for_source
 def configs(request: Request):
     settings = load_settings()
-    error, problems, skipped, history_cut = None, [], [], False
+    error, problems, skipped, history_cut = None, [], [], None
     conn = _conn()
     try:
         db.init(conn)
@@ -4114,7 +4114,7 @@ def configs(request: Request):
         "entries": entries, "problems": problems, "skipped": skipped,
         "truncated": truncated, "keep_text": _config_keep_text(settings),
         "budget": config_view.OX_TIMELINE_BUDGET,
-        "history_cut": history_cut, "walk_max": config_repo.WALK_MAX,
+        "history_cut": history_cut,
     })
 
 
@@ -4217,7 +4217,7 @@ def config_node(request: Request, node: str):
         "source": "oxidized", "other_source": both,
         # every link on the page keeps to Oxidized's history
         "ox_links": both,
-        "history_cut": ox["cut"], "walk_max": config_repo.WALK_MAX,
+        "history_cut": ox["cut"],
     })
 
 

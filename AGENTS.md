@@ -268,7 +268,9 @@ map positions); the MCP tools and `/healthz` open the database read-only.
   `client.get`. dulwich only parses: every object (blob, commit, tree) is
   read through `config_repo._object` with a size limit checked before it
   inflates, and dulwich's tree functions get the bounded `_Bounded`, never
-  the store; the history walk is patchbay's own, capped at `WALK_MAX`.
+  the store; the history walk is patchbay's own, along one line of
+  commits, stopping at a merge and at `WALK_MAX`, `WALK_OBJECTS`, and
+  `WALK_BYTES` (one `_Total` for the whole walk).
   `config_repo.py` never writes: `tests/test_read_only.py`
   limits its dulwich imports and calls, and `tests/test_config_repo.py`
   compares every surface's output from both readers on one history.

@@ -453,14 +453,16 @@ def test_an_object_of_the_wrong_kind_is_damage(engine):
 def test_a_walk_stops_at_its_cap_and_the_pages_say_so(engine, monkeypatch):
     """The newest WALK_MAX commits are read; the pages, and config_changes'
     truncated flag, say the history is longer."""
-    monkeypatch.setattr(config_repo, "WALK_MAX", 3)
+    import patchbay.web as web
+    monkeypatch.setattr(config_repo, "WALK_MAX", 4)
     with config_repo.RepoReader() as r:
-        # commits 5, 4, and 3: sw1's second version, never its first
+        # four commits read: 5, 4, 3, and 2, the parent that 3 is compared
+        # with, so sw1's second version and never its first
         assert [v["oid"] for v in r.versions("sw1")] == [IDS[2]]
         assert [v["oid"] for v in r.versions("sw2")] == [IDS[4]]
-        assert r.history_cut
-    with TestClient(__import__("patchbay.web", fromlist=["app"]).app) as client:
-        note = "history is longer than patchbay reads"
+        assert r.history_cut == config_repo.CUT_CAP
+    with TestClient(web.app) as client:
+        note = "history is longer than patchbay reads in one go"
         assert note in client.get("/configs").text
         assert note in client.get("/configs/sw1").text
     from patchbay import mcp_server
@@ -475,31 +477,119 @@ def test_a_walk_stops_at_its_cap_and_the_pages_say_so(engine, monkeypatch):
     with config_repo.RepoReader() as r:
         assert [v["oid"] for v in r.versions("sw1")] == [IDS[2], IDS[0]]
         assert not r.history_cut
-    with TestClient(__import__("patchbay.web", fromlist=["app"]).app) as client:
+    with TestClient(web.app) as client:
         assert "history is longer" not in client.get("/configs").text
 
 
-def test_a_merge_after_the_index_rebuilds_it(engine):
-    """Oxidized's history is a line. A merge that reaches behind the indexed
-    HEAD makes the next read walk from the start, so no version is listed
-    twice."""
-    with config_repo.RepoReader() as r:
-        before = {n: r.versions(n) for n in ("sw1", "sw2", "sw4")}
+def _commit(repo: Repo, tree: bytes, parents: list[bytes], when: int,
+            message: bytes = b"update\n") -> bytes:
+    c = Commit()
+    c.tree = tree
+    c.parents = parents
+    c.author = c.committer = AUTHOR
+    c.author_time = c.commit_time = when
+    c.author_timezone = c.commit_timezone = 0
+    c.message = message
+    repo.object_store.add_object(c)
+    return c.id
+
+
+def _counting(monkeypatch) -> list[bytes]:
+    read: list[bytes] = []
+    real = config_repo._object
+
+    def counted(store, oid, *a, **kw):
+        read.append(oid)
+        return real(store, oid, *a, **kw)
+    monkeypatch.setattr(config_repo, "_object", counted)
+    return read
+
+
+def test_a_walk_stops_at_a_merge_and_the_pages_say_so(engine, monkeypatch):
+    """Oxidized's history is a line. A merge stops the walk there, and the
+    commits behind it, on either side, aren't read."""
+    import patchbay.web as web
     repo = Repo(str(engine.repo))
     head = repo.refs[b"HEAD"]
-    c = Commit()
-    c.tree = repo[head].tree
-    c.parents = [head, IDS[0].encode()]
-    c.author = c.committer = AUTHOR
-    c.author_time = c.commit_time = T0 + 50000
-    c.author_timezone = c.commit_timezone = 0
-    c.message = b"merge\n"
-    repo.object_store.add_object(c)
-    repo.refs[b"refs/heads/master"] = c.id
+    tree = repo[head].tree
+    # merges on merges: each joins the last one and an old commit
+    tip = head
+    for k in range(50):
+        tip = _commit(repo, tree, [tip, IDS[k % 3].encode()], T0 + 50000 + k)
+    repo.refs[b"refs/heads/master"] = tip
+    repo.close()
+    read = _counting(monkeypatch)
+    with config_repo.RepoReader() as r:
+        assert r.versions("sw1") == []          # the merge itself changes nothing
+        assert r.history_cut == config_repo.CUT_MERGE
+    assert len(read) <= 4                       # the merge, its first parent, a tree
+    with TestClient(web.app) as client:
+        assert "history has a merge" in client.get("/configs").text
+        assert "history has a merge" in client.get("/configs/sw1").text
+    from patchbay import mcp_server
+    assert mcp_server.config_changes(since_hours=24 * 7).truncated
+
+
+def test_a_commit_with_many_parents_reads_only_the_first(engine, monkeypatch):
+    repo = Repo(str(engine.repo))
+    head = repo.refs[b"HEAD"]
+    tree = repo[head].tree
+    many = [head] + [IDS[k % 5].encode() for k in range(5000)]
+    tip = _commit(repo, tree, many, T0 + 50000)
+    repo.refs[b"refs/heads/master"] = tip
+    repo.close()
+    read = _counting(monkeypatch)
+    with config_repo.RepoReader() as r:
+        assert r.versions("sw1") == [] and r.history_cut == config_repo.CUT_MERGE
+    assert len(read) <= 4
+
+
+def test_a_merge_after_the_index_stops_the_next_walk(engine):
+    with config_repo.RepoReader() as r:
+        assert len(r.versions("sw1")) == 2 and not r.history_cut
+    repo = Repo(str(engine.repo))
+    head = repo.refs[b"HEAD"]
+    tip = _commit(repo, repo[head].tree, [head, IDS[0].encode()], T0 + 50000)
+    repo.refs[b"refs/heads/master"] = tip
     repo.close()
     with config_repo.RepoReader() as r:
-        assert {n: r.versions(n) for n in ("sw1", "sw2", "sw4")} == before
-        assert not r.history_cut
+        assert r.versions("sw1") == [] and r.history_cut == config_repo.CUT_MERGE
+
+
+def test_a_huge_commit_message_is_cut_before_the_index(engine):
+    repo = Repo(str(engine.repo))
+    head = repo.refs[b"HEAD"]
+    files = {n.decode(): sha for n, _, sha in repo[repo[head].tree].iteritems()}
+    blob = Blob.from_string(SW1_V2.encode() + b"! one more line\n")
+    repo.object_store.add_object(blob)
+    tree = Tree()
+    for name, sha in {**files, "sw1": blob.id}.items():
+        tree.add(name.encode(), 0o100644, sha)
+    repo.object_store.add_object(tree)
+    tip = _commit(repo, tree.id, [head], T0 + 50000, b"x" * 900_000 + b"\n")
+    repo.refs[b"refs/heads/master"] = tip
+    repo.close()
+    with config_repo.RepoReader() as r:
+        newest = r.versions("sw1")[0]
+    assert newest["oid"] == tip.decode()
+    assert len(newest["message"]) == config_repo.MESSAGE_MAX
+
+
+def test_a_walk_stops_when_it_has_read_its_objects_or_bytes(engine, monkeypatch):
+    for limit, value in (("WALK_OBJECTS", 5), ("WALK_BYTES", 600)):
+        config_repo.forget_index()
+        with monkeypatch.context() as m:
+            m.setattr(config_repo, limit, value)
+            with config_repo.RepoReader() as r:
+                got = r.versions("sw2")
+                assert r.history_cut == config_repo.CUT_CAP, limit
+        assert len(got) < 2
+
+
+def test_a_version_the_repository_hasnt_got_is_no_such_version(engine):
+    with config_repo.RepoReader() as r:
+        with pytest.raises(config_repo.RepoProblem, match="no such version"):
+            r.version_text("sw1", {"oid": "0" * 40}, 1)
 
 
 def _git(*args):
