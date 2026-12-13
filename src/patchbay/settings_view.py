@@ -437,6 +437,16 @@ GROUPS = (
 )
 
 
+# Settings with a section of their own (login_view.py has their inputs):
+# their name on the page, and the section's id. #354 gives the devices theirs.
+OWN_SECTIONS = {
+    "logins": ("Config backup logins", "logins"),
+    "device_logins": ("Config backup logins", "logins"),
+    store.LOGIN_SECRET: ("Config backup logins", "logins"),
+    "devices": ("Config backup logins", "logins"),      # until #354
+}
+
+
 def title(name: str) -> str:
     """A setting's name on the page; anything else as it is."""
     if name in ("sources", store.CREDENTIAL):       # source_view.py has their inputs
@@ -447,11 +457,15 @@ def title(name: str) -> str:
         return "Password"
     if name == "engine_credential":
         return "Engine credentials"
+    if name in OWN_SECTIONS:
+        return OWN_SECTIONS[name][0]
     known = TABLES.get(name) or SINGLES.get(name)
     return known.title if known else name
 
 
 def anchor(name: str) -> str:
+    if name in OWN_SECTIONS:
+        return OWN_SECTIONS[name][1]
     return next((a for a, _, names in GROUPS if name in names), name)
 
 
