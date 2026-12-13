@@ -210,3 +210,41 @@ def test_the_bundle_leaves_out_config_text(client, monkeypatch):
         return healthy(request)
     engines(monkeypatch, with_config)
     assert config not in c.get("/ops/support-bundle").text
+
+
+def test_a_failed_device_list_leaves_one_database_row(stack_dirs, monkeypatch):
+    def partial(request):
+        if request.url.path == "/api/v0/devices":
+            return httpx.Response(500)
+        return healthy(request)
+    engines(monkeypatch, partial)
+    monitor, _ = stack_health.rows(settings_now(), now=NOW)
+    parts = [(p["name"], p["state"]) for p in monitor["parts"]]
+    assert parts.count(("Database", "ok")) == 1 and ("Database", "fail") not in parts
+    assert ("Poller", "fail") in parts and monitor["state"] == "fail"
+
+
+def test_a_forbidden_account_isnt_a_token_problem(stack_dirs, monkeypatch):
+    engines(monkeypatch, lambda r: httpx.Response(403))
+    monitor, _ = stack_health.rows(settings_now(), now=NOW)
+    assert "role" in monitor["errors"][0] and "rotate" not in monitor["errors"][0]
+
+
+def test_odd_nodes_and_versions(stack_dirs, monkeypatch):
+    def odd(request):
+        if request.url.path == "/nodes.json":
+            return httpx.Response(200, json=[{"name": "a", "last": None},
+                                             {"name": "b", "status": "never"}, "junk"])
+        if request.url.path == "/version":
+            return httpx.Response(200, text="<html>not a version</html>")
+        return healthy(request)
+    engines(monkeypatch, odd)
+    _, backup = stack_health.rows(settings_now(), now=NOW)
+    assert backup["state"] == "warn" and backup["version"] is None
+
+
+def test_the_bundle_without_engines_is_still_valid(clean_env, monkeypatch):
+    monkeypatch.setattr(managed, "LINK_DIR", "/nonexistent/link")
+    monkeypatch.setattr(managed, "CONFIG_BACKUP_DIR", "/nonexistent/link-cb")
+    doc = stack_health.bundle(settings_now(), [], {}, "x = 1\n")
+    assert doc["engines"] == [] and doc["stack"] is None
