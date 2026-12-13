@@ -60,7 +60,7 @@ variable. [Data sources](#data-sources) has the variables of each source:
 |---|---|---|---|
 | Data sources | `[[sources]]` | `source`, `address`, `app_id` (phpIPAM only), optional `verify_certificate` (`true`, `false`, or the path of a CA file) | See [Data sources](#data-sources) |
 | Devices | `[[devices]]` | `name`, `address` (an IP address), optional `snmp` | None |
-| Config backup logins | `[[logins]]` | `name`, `user`, optional `password_env` (the variable an import reads the password from) | None. See [Config backup logins](#config-backup-logins) |
+| Config backup logins | `[[logins]]` | `name`, `user`, optional `password_env` (the variable an import reads the password from, ending in `_PASSWORD`, `_SECRET`, or `_COMMUNITY`) | None. See [Config backup logins](#config-backup-logins) |
 | The login of each device | `[[device_logins]]` | `device`, `login`, `model` (an Oxidized model, such as `ios`) | None. See [Config backup logins](#config-backup-logins) |
 | Cables | `[[cables]]` | `from`, `to` | `PATCHBAY_LINKS` |
 | Same device, different name | `[[aliases]]` | `name`, `device` | `PATCHBAY_ALIASES` |
@@ -205,7 +205,9 @@ docker compose exec -T -e LIBRENMS_TOKEN patchbay patchbay settings import
   lines, unless you manage the credentials there.
 
 A config backup login's password comes from the variable that its entry names
-in `password_env`, in the same way. If that variable isn't set, the saved
+in `password_env`, in the same way. The name must end in `_PASSWORD`,
+`_SECRET`, or `_COMMUNITY`, such as `SWITCH_BACKUP_PASSWORD`, and can't be one
+of the variables that patchbay or the stack reads for itself. If that variable isn't set, the saved
 password stays. A file that doesn't list `logins` leaves the logins and their
 passwords as they are, and the same goes for `devices` and `device_logins`:
 removing a device, or its login, means that you enter the password again to
@@ -852,6 +854,16 @@ patchbay writes nothing.
 A login's password isn't in the engine's web API: the list keeps it in the
 user and password fields, which Oxidized doesn't show. This release has no
 field for an enable password.
+
+The engine doesn't check a device's SSH host key: Oxidized's default. So
+anything that answers at a device's address receives that device's login.
+Use a read-only account that can do nothing else, keep the devices'
+addresses on a network that you trust, and use a login for each group of
+devices that you'd rather not expose together.
+
+The engine also picks up a `config` or `router.db` that you wrote yourself, in
+the same way: a changed list reloads Oxidized, and a changed config restarts
+it.
 
 ### Limits for a slow or very large answer
 

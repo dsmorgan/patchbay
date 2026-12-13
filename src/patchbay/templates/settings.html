@@ -319,6 +319,9 @@ and HTTPS stay in your env file.</p>
     config. Use a read-only account. patchbay encrypts each password with the key file, never shows it
     again, and leaves it out of exports. For the engine that the stack runs, patchbay writes the
     device list, with each device's address, and the engine picks it up by itself.</p>
+  <p class="help">The engine doesn't check a device's SSH host key, so anything that answers at a
+    device's address receives that device's login. Use a read-only account that can do nothing
+    else, on a network that you trust.</p>
   {% set E = logins.engine %}
   {% if request.query_params.get("logins") == "saved" %}<p role="status" style="color: var(--ok)">Saved.</p>{% endif %}
   {% if E.state == "off" %}

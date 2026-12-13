@@ -230,17 +230,24 @@ def _onoff(text: str) -> bool:
 OXIDIZED_KEYWORDS = ("nil", "true", "false")
 # the stack's .env passes this one to `init` only: the engine database's password
 ENGINE_VARS = ("MYSQL_PASSWORD",)
+# the ends that a variable named by `password_env` must have
+ENV_SUFFIXES = ("_PASSWORD", "_SECRET", "_COMMUNITY")
 
 
 def check_env_name(v: Any) -> str:
     """The name of the environment variable that `patchbay settings import`
     reads a secret from (ADR-0005: the secret is never in the file). It can't
     be one that patchbay or the stack reads for itself: an import must not
-    hand the key, a source's credential, or the sign-in to a device."""
+    hand the key, a source's credential, or the sign-in to a device. And its
+    name says it holds a secret, so a file can't name any other variable of
+    the shell that runs the import, such as a cloud key."""
     if not isinstance(v, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", v.strip()):
         raise ValueError("must be the name of an environment variable, such as "
                          "SWITCH_BACKUP_PASSWORD")
     v = v.strip()
+    if not v.endswith(ENV_SUFFIXES):
+        raise ValueError(f"must end in {', '.join(ENV_SUFFIXES[:-1])}, or {ENV_SUFFIXES[-1]}, "
+                         "such as SWITCH_BACKUP_PASSWORD")
     if v.upper().startswith("PATCHBAY_") or v in src.VARS or v in ENGINE_VARS:
         raise ValueError("can't be one of the variables that patchbay reads for itself")
     return v
