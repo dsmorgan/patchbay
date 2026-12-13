@@ -754,7 +754,8 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
     """Make the database's settings what the file says, removals included.
     The credentials of the sources in it come from the environment, and only
     of those in it: anyone who may edit sources can change the address of one
-    that the file doesn't settle."""
+    that the file doesn't settle. So does the password of each login in it,
+    from the variable that its `password_env` names (#356)."""
     if args.dry_run:    # reads only: no backup, no migration
         refused = premigrate.refusal(
             environment().get("PATCHBAY_DB", "patchbay.db"), "settings import")
@@ -765,12 +766,21 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
     env = environment()
     owned = ignored = False
     held = None
+    # the logins' passwords (#356), each from the variable its entry names
+    passwords: dict[str, str] = {}
+    login_notes: list[str] = []
 
-    def apply(old: dict, saved: dict, vault: Vault) -> tuple[dict, dict]:
+    def apply(old: dict, saved: dict, vault: Vault, conn: sqlite3.Connection) -> tuple[dict, dict]:
         nonlocal owned, ignored
         new = settings_store.with_file(old, doc)
         owned = "sources" in old
         ignored = "sources" in doc and not owned
+        if "logins" in doc:
+            found, problems = settings_store.login_secrets_from_env(env, doc["logins"])
+            login_notes[:] = problems
+            passwords.clear()
+            passwords.update(settings_store.new_login_secrets(
+                vault, settings_store.read(conn).login_secrets, new, found))
         if not owned or "sources" not in doc:
             return new, {}
         return new, settings_store.new_credentials(
@@ -791,8 +801,11 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
                 if not settings_store.read(conn).seeded:
                     settings_store.site_file(env)
                 old, saved, vault = settings_store.preview(conn, env)
-                new, entered = apply(old, saved, vault)
+                new, entered = apply(old, saved, vault, conn)
                 changes = settings_store.diff(old, new)
+                changes += [settings_store.Change(
+                    settings_store.LOGIN_SECRET, "credential", (name,), None,
+                    {"login": name, "what": "saved"}) for name in passwords]
                 changes += settings_store.credential_changes(settings_store.merge_credentials(
                     vault, saved, old.get("sources", []), new.get("sources", []),
                     entered)[0], new.get("sources", []))
@@ -804,8 +817,8 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
                 db.init(conn)
                 changes = settings_store.change_sources(
                     conn, env, settings_store.COMMAND_LINE,
-                    lambda old, saved: apply(old, saved, Vault(env)),
-                    settles=settings_store.SETTINGS)
+                    lambda old, saved: apply(old, saved, Vault(env), conn),
+                    settles=settings_store.SETTINGS, logins=passwords)
                 if ignored and sources.editable(env):
                     held = settings_store.why_not_moved(conn, env)
     except settings_store.BadSettings as e:
@@ -839,6 +852,8 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
     if unread:
         print(f"not imported, because the file doesn't list the source: {', '.join(unread)}",
               file=sys.stderr)
+    for line in login_notes:
+        print(line, file=sys.stderr)
     for c in changes:
         print(c)
     n = f"{len(changes)} {'change' if len(changes) == 1 else 'changes'}"

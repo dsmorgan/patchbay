@@ -1,14 +1,19 @@
 # patchbay-config-backup: the config backup engine (Oxidized today) at the
-# version this release was tested with, plus one startup script. Nothing else
-# in the upstream image changes: its files, licenses, and runit service layout
-# stay as shipped.
+# version this release was tested with, plus a startup script and one more
+# runit service. Nothing else in the upstream image changes: its files,
+# licenses, and its own runit services stay as shipped.
 #
 # The tag AND the digest pin the engine. Dependabot proposes both together
 # (.github/dependabot.yml); a merged bump ships in the next release.
 FROM oxidized/oxidized:0.38.1@sha256:bc73a214316c18ab50a3021a34ab99eb72eb9845e13f0e7513f459546d411fc6
 
-# the script keeps its executable bit from git
+# the scripts keep their executable bits from git
 COPY entrypoint.sh /usr/local/bin/patchbay-entrypoint
+COPY devices.sh /usr/local/lib/patchbay/devices.sh
+# one more runit service beside upstream's (#356): picks up patchbay's changes
+# to the device list and the config, and stops Oxidized while the list is
+# empty instead of letting runit restart it in a loop
+COPY watch.sh /etc/service/patchbay-watch/run
 
 # Upstream's ENTRYPOINT is `dumb-init --` and its CMD starts runit. Setting an
 # ENTRYPOINT clears the inherited CMD, so the CMD is repeated here; keep it in

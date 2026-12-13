@@ -54,10 +54,16 @@ def _managed_monitor(conn: sqlite3.Connection, settings: Any) -> bool:
     return rotation.available()
 
 
+def _managed_config_backup(conn: sqlite3.Connection, settings: Any) -> bool:
+    from . import config_backup
+    return config_backup.engine_managed(settings)
+
+
 # Named checks that notes can use. A check answers: does this note apply here?
 CHECKS: dict[str, review.Check] = {
     "update_check_on": _update_check_on,
     "managed_monitor": _managed_monitor,
+    "managed_config_backup": _managed_config_backup,
 }
 
 
