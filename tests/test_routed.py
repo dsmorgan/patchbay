@@ -970,6 +970,21 @@ def test_vm_shows_on_its_known_network_and_the_learned_one(conn):
         "v20": ("?", None), "v103": ("Network adapter 1", None)}
 
 
+def test_aged_mac_entries_place_no_vm_but_a_quiet_host_keeps_its_place(conn):
+    """#429: LibreNMS keeps an entry that the switch stopped reporting, and
+    marks it aged. The adapter isn't drawn in VLANs 103 (aged) or 20 (aged);
+    one whose entry the switch keeps reporting is."""
+    _untagged_vm(conn, learned=[])
+    sw = conn.execute("SELECT id FROM devices WHERE name = 'sw1'").fetchone()[0]
+    iface(conn, sw, "1/0/1", oper_status="up")
+    _learn(conn, "sw1", "1/0/1", 103)
+    _learn(conn, "sw1", "1/0/1", 20)
+    conn.execute("UPDATE fdb SET aged = 1")
+    assert _places(conn) == set()
+    conn.execute("UPDATE fdb SET aged = 0 WHERE vlan = 103")
+    assert _places(conn) == {"v103"}
+
+
 def test_vm_adapter_takes_an_access_ports_vlan(conn):
     _untagged_vm(conn, learned=[(0, "1/0/1")])
     _member(conn, "1/0/1", 103)

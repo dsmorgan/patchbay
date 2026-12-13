@@ -1706,3 +1706,21 @@ def test_find_survives_a_poll_that_commits_between_its_reads(model, monkeypatch,
                 for ip, h in real(c).items()}
     monkeypatch.setattr(attention, "address_holders", later)
     assert find.find(conn, settings, NAS_MAC)["endpoints"][0]["ip"] == "192.0.2.21"
+
+
+def test_find_lists_an_aged_mac_table_entry_with_its_age(model):
+    """#429: an entry that the switch stopped reporting stays in the answer,
+    with when it was last seen, and a note says it places no VLAN."""
+    from datetime import datetime, timedelta, timezone
+    conn, settings = model
+    seen = (datetime.now(timezone.utc) - timedelta(days=5, hours=1)).isoformat()
+    conn.execute("UPDATE fdb SET seen_at = ?, aged = 1 WHERE mac = ?",
+                 (seen, NAS_MAC))
+    r = find.find(conn, settings, NAS_MAC)
+    row = r["mac_table"][0]
+    assert (row["aged"], row["age_days"], row["last_seen"]) == (True, 5, seen)
+    assert any("edge1 e1/0/10 (last seen 5 days ago)" in n for n in r["notes"])
+    # an entry that carries no time still lists, without an age
+    conn.execute("UPDATE fdb SET seen_at = NULL, aged = 0 WHERE mac = ?", (NAS_MAC,))
+    row = find.find(conn, settings, NAS_MAC)["mac_table"][0]
+    assert (row["aged"], row["age_days"], row["last_seen"]) == (False, None, None)

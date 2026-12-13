@@ -70,8 +70,9 @@ def _fdb_vlan(entry: dict, vlan_num: dict[Any, int]) -> int:
 
 
 def _current_fdb(fdb: list[dict], vlan_num: dict[Any, int],
-                 port_map: dict) -> list[tuple[dict, int]]:
-    """The MAC-table entries, each with its VLAN number, without those in a
+                 port_map: dict) -> list[tuple[dict, int, datetime | None, bool]]:
+    """The MAC-table entries, each with its VLAN number, when LibreNMS last
+    saw it, and whether it's aged (#429), without those in a
     VLAN that the host has left (#276). LibreNMS keeps an entry for days
     after the switch dropped it, and only updated_at tells.
 
@@ -103,7 +104,9 @@ def _current_fdb(fdb: list[dict], vlan_num: dict[Any, int],
         return (anywhere.get(str(e.get("mac_address")), last) - last > FDB_GRACE
                 and read[str(e.get("device_id"))] - at > FDB_GRACE)
 
-    return [(e, vid) for e, vid, at in rows if not old(e, vid, at)]
+    return [(e, vid, at, at is not None
+             and read[str(e.get("device_id"))] - at > FDB_GRACE)
+            for e, vid, at in rows if not old(e, vid, at)]
 
 
 OS_ROLE = {"ironware": "switch", "netgear": "switch", "freebsd": "firewall"}
@@ -806,16 +809,17 @@ class LibreNmsCollector:
         vlan_num = {v.get("vlan_id"): int(v.get("vlan_vlan") or 0)
                     for v in vlans if v.get("vlan_id") is not None}
         n_fdb = 0
-        for e, vid in _current_fdb(fdb, vlan_num, port_map):
+        for e, vid, at, aged in _current_fdb(fdb, vlan_num, port_map):
             where = port_map.get(e.get("port_id"))
             mac = e.get("mac_address") or ""
             if not where or len(mac) != 12:
                 continue
             mac = ":".join(mac[i:i + 2] for i in range(0, 12, 2)).lower()
             conn.execute(
-                "INSERT OR IGNORE INTO fdb (device, interface, mac, source, vlan) "
-                "VALUES (?, ?, ?, 'librenms', ?)",
-                (*where, mac, vid),
+                "INSERT OR IGNORE INTO fdb "
+                "(device, interface, mac, source, vlan, seen_at, aged) "
+                "VALUES (?, ?, ?, 'librenms', ?, ?, ?)",
+                (*where, mac, vid, at and at.isoformat(), int(aged)),
             )
             n_fdb += 1
         summary = (f"{n_devices} devices, {n_ports} ports, {n_links} lldp links, "

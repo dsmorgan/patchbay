@@ -849,7 +849,8 @@ def _learned_vlans(conn: sqlite3.Connection) -> dict[str, set[int]]:
     """The VLANs that switches learn each MAC in now: the VLAN the entry
     names, if the platform reports it, else the port's only VLAN if it's
     untagged there (a trunk is ambiguous). Entries on a down or mirror port,
-    or from a switch that is down or stale, say nothing about now."""
+    or from a switch that is down or stale, say nothing about now, nor does
+    an entry that the switch stopped reporting (aged, #429)."""
     here = {r["name"] for r in conn.execute(
         "SELECT name, status, last_seen FROM devices") if not device_gone(r)}
     residue = residue_ports(conn)
@@ -857,7 +858,8 @@ def _learned_vlans(conn: sqlite3.Connection) -> dict[str, set[int]]:
         "SELECT device, interface, MIN(vid) AS vid FROM port_vlans "
         "GROUP BY device, interface HAVING COUNT(*) = 1 AND MAX(tagged) = 0")}
     out: dict[str, set[int]] = {}
-    for r in conn.execute("SELECT device, interface, mac, vlan FROM fdb"):
+    for r in conn.execute("SELECT device, interface, mac, vlan FROM fdb "
+            "WHERE NOT aged"):
         port = (r["device"], r["interface"])
         vid = r["vlan"] or access.get(port)
         if vid and r["device"] in here and port not in residue:

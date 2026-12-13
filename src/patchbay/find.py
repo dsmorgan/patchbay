@@ -105,6 +105,15 @@ def _capped(rows: list[dict], out: dict) -> list[dict]:
     return rows[:FIND_LIMIT]
 
 
+def _age_days(seen_at: str | None) -> int | None:
+    """Whole days since a MAC-table entry was last seen, None if unknown."""
+    try:
+        at = datetime.fromisoformat(seen_at)
+    except (TypeError, ValueError):
+        return None
+    return max(0, (datetime.now(timezone.utc) - at).days)
+
+
 def find(conn: sqlite3.Connection, settings, query: str) -> dict:
     """Look `query` up across the model. Returns a dict with `query`,
     `kind` (mac, ip, or name), `found`, and lists: `devices` (devices the
@@ -358,13 +367,16 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
     if macs:
         marks = ",".join("?" * len(macs))
         for r in conn.execute(
-                f"SELECT device, interface, mac, vlan, source FROM fdb "
+                f"SELECT device, interface, mac, vlan, source, seen_at, aged FROM fdb "
                 f"WHERE {_HEX.format('mac')} IN ({marks}) "
                 "ORDER BY device, interface, vlan", sorted(macs)):
             far = toward.get((r["device"], r["interface"]))
             fdb.append({"device": r["device"], "interface": r["interface"],
                         "mac": r["mac"], "vlan": r["vlan"] or None,
                         "source": r["source"],
+                        "last_seen": r["seen_at"],
+                        "age_days": _age_days(r["seen_at"]),
+                        "aged": bool(r["aged"]),
                         # the subject's own cable is its port, not transit
                         "toward": (None if far in names
                                    or (far, canon_mac(r["mac"])) in own else far),
@@ -722,6 +734,16 @@ def _notes(out: dict) -> list[str]:
                      f"keeps a placement up to {ENDPOINT_TTL // 86400} days after "
                      "its last_seen. The mac_table rows without residue show "
                      "where switches learn the MAC now.")
+    aged = [f for f in out["mac_table"] if f["aged"]]
+    if aged:
+        notes.append("MAC-table rows with aged set are entries that the source "
+                     "kept after the switch stopped reporting them: "
+                     + ", ".join(sorted({
+                         f"{f['device']} {f['interface']}"
+                         + (f" (last seen {f['age_days']} days ago)"
+                            if f["age_days"] is not None else "")
+                         for f in aged}))
+                     + ". They don't place the MAC in a VLAN on the routed view.")
     if len(live) < len(out["mac_table"]):
         notes.append("MAC-table rows with residue set are no sighting. "
                      "port_down: the port is down, so "

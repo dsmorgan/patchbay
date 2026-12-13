@@ -171,6 +171,11 @@ CREATE TABLE IF NOT EXISTS fdb (
     mac TEXT NOT NULL,
     source TEXT NOT NULL DEFAULT 'librenms',
     vlan INTEGER NOT NULL DEFAULT 0,  -- VLAN it was learned in; 0 = not reported
+    -- seen_at: when the source last saw the entry (UTC ISO), if it says.
+    -- aged = 1: the source kept it after the switch stopped reporting it
+    -- (#429), so it places the MAC in no VLAN
+    seen_at TEXT,
+    aged INTEGER NOT NULL DEFAULT 0,
     -- source is part of the key: two collectors legitimately see the same
     -- MAC on the same port, and each must own (insert, refresh, delete) its
     -- own row — otherwise the first reporter owns the triple forever and
@@ -728,6 +733,11 @@ def init(conn: sqlite3.Connection) -> None:
             "  SELECT device, interface, mac, source FROM fdb;"
             "DROP TABLE fdb;"
             "ALTER TABLE fdb_migrate RENAME TO fdb;")
+    fdbcols = {r[1] for r in conn.execute("PRAGMA table_info(fdb)")}
+    if "seen_at" not in fdbcols:    # #429: the entry's age, additive
+        conn.execute("ALTER TABLE fdb ADD COLUMN seen_at TEXT")
+    if "aged" not in fdbcols:
+        conn.execute("ALTER TABLE fdb ADD COLUMN aged INTEGER NOT NULL DEFAULT 0")
     _drop_removed_expect(conn)
     _drop_replaced_indexes(conn)
     _reredact_config_revisions(conn)
