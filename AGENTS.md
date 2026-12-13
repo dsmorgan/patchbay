@@ -388,12 +388,14 @@ commit:
    `PATCHBAY_ENV=/dev/null patchbay demo --db /tmp/demo.db &&
    PATCHBAY_ENV=/dev/null PATCHBAY_DB=/tmp/demo.db patchbay snapshot --out docs/demo-snapshot.html`
 4. Updates the test count above.
-5. Regenerates the stack files, `compose.yaml` and `compose.app.yaml`:
-   `PYTHONPATH=src python scripts/stack_file.py`. They change only when
-   `stack/compose.template.yaml`, `stack.REVISION`, or the default tag
+5. Regenerates the stack files, `compose.yaml` and `compose.app.yaml`, and
+   the Podman unit bundle in `quadlet/`:
+   `PYTHONPATH=src python scripts/stack_file.py`. The stack files change only
+   when `stack/compose.template.yaml`, `stack.REVISION`, or the default tag
    changes; the tag follows the version (`latest` before 1.0, then the
-   major), so the 1.0.0 commit switches them to `1`. The `stack` check fails
-   on stale files.
+   major), so the 1.0.0 commit switches them to `1`. The units name the
+   release itself (`Image=...:X.Y.Z`), so every release changes them. The
+   `stack` check fails on stale files.
 6. Checks the upgrade notes: each change that asks the operator to do
    something (a setting to choose, work in another system, a thing to
    confirm) has a `[[note]]` in `src/patchbay/upgrade_notes.toml` with
@@ -427,9 +429,10 @@ on the tag. Its `stack-test` check reports on every pull request and push to mai
 release that has no pull request, run it with `gh workflow run stack-test.yml
 --ref <branch>`. A failure of the engines' latest MariaDB or Redis shows in
 its weekly run. Create the GitHub release `X.Y.Z` with the changelog section as its body. Publishing it runs
-`release.yml`, which checks the stack files of the tag's commit and attaches
-`compose.yaml` and `compose.app.yaml` to the release; check that both assets
-are there, since the quick start downloads them from
+`release.yml`, which checks the stack files and the unit bundle of the tag's
+commit and attaches `compose.yaml`, `compose.app.yaml`, and
+`patchbay-quadlet.tar.gz` to the release; check that all three assets are
+there, since the quick start downloads them from
 `releases/latest/download/`, which answers 404 for the minute between the
 publish and the upload. To attach them again, run the workflow by hand
 with the tag. The image

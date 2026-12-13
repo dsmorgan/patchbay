@@ -74,7 +74,9 @@ jobs:
 
   # The stack files (#337): compose.yaml and compose.app.yaml must match
   # stack/compose.template.yaml, and Compose must read both with no .env.
-  # The release workflow runs the same checks before it attaches them.
+  # The unit bundle (#344) in quadlet/ must match it too, and Podman's own
+  # Quadlet must read it. The release workflow runs the same checks before
+  # it attaches them.
   stack:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -92,6 +94,20 @@ jobs:
           cd "$scratch"
           docker compose -f compose.yaml config -q
           docker compose -f compose.app.yaml config -q
+
+      # Quadlet's dry run turns each unit into the service that systemd would
+      # run, and fails on a key or a reference that it doesn't know. The
+      # runner's Podman is the 4.9 of Ubuntu 24.04; the boot test (#346) runs
+      # the units.
+      - name: Check that Quadlet reads the unit bundle
+        run: |
+          podman --version
+          quadlet=$(ls /usr/libexec/podman/quadlet /usr/lib/podman/quadlet 2>/dev/null | head -n 1)
+          [ -n "$quadlet" ] || { echo "::error::Podman's quadlet generator isn't on the runner"; exit 1; }
+          QUADLET_UNIT_DIRS="$PWD/quadlet" "$quadlet" -dryrun -user > "$RUNNER_TEMP/quadlet.out"
+          cat "$RUNNER_TEMP/quadlet.out"
+          grep -q -- '---patchbay.service---' "$RUNNER_TEMP/quadlet.out"
+          grep -q -- '---patchbay-init.service---' "$RUNNER_TEMP/quadlet.out"
 
       # The baseline that the files must keep to: Compose 2.20.1, which some
       # NAS vendors still ship (#337). The binary is checked against the
