@@ -2,9 +2,13 @@
 patchbay's side: the request file, the poller's acknowledgment, the state on
 Ops, and the history, which says only that a rotation happened."""
 
+import hashlib
+import html
 import json
 import os
+import shutil
 import sqlite3
+import subprocess
 import types
 
 import pytest
@@ -311,3 +315,83 @@ def test_an_unwritable_request_folder_changes_nothing(signed_in, volumes, monkey
     with sqlite3.connect(load_settings().db_path) as c:
         assert c.execute("SELECT count(*) FROM settings_history WHERE setting = ?",
                          ("engine_credential",)).fetchone()[0] == 0
+
+
+# --- a database on another password (#404) -----------------------------------
+
+def db_refused(volumes, at="2026-12-13T05:00:00Z", **extra):
+    (volumes.link / rotation.DB_STATE).write_text(json.dumps(
+        {"format": 1, "state": "refused", "at": at, **extra}))
+
+
+def test_no_state_file_means_no_reset(volumes):
+    assert rotation.db_refused() is None
+
+
+def test_a_refused_database_brings_the_reset(volumes):
+    db_refused(volumes)
+    got = rotation.db_refused()
+    assert got["reset"] == rotation.RESET and got["reset_units"] == rotation.RESET_UNITS
+    assert isinstance(got["ago"], int)
+
+
+@pytest.mark.parametrize("raw", [
+    '{"format": 2, "state": "refused"}', '{"format": 1, "state": "fine"}', "[]", "x" * 5000,
+    '{"format": true, "state": "refused"}'])
+def test_a_state_file_that_isnt_a_refusal_is_ignored(volumes, raw):
+    (volumes.link / rotation.DB_STATE).write_text(raw)
+    assert rotation.db_refused() is None
+
+
+def test_ops_shows_the_reset_while_the_database_refuses(signed_in, volumes):
+    assert 'id="engine-db-refused"' not in signed_in.get("/ops").text
+    db_refused(volumes)
+    page = signed_in.get("/ops").text
+    assert 'id="engine-db-refused"' in page
+    assert "can&#39;t sign in to its" in page or "can't sign in to its" in page
+    shown = html.unescape(page)
+    assert rotation.RESET in shown and rotation.RESET_UNITS in shown
+
+
+def test_ops_shows_the_reset_without_a_link_file(signed_in, volumes):
+    """A restored stack can lack the link file: the engine writes the state
+    before its setup, and Ops shows the reset anyway."""
+    (volumes.link / "monitor.json").unlink()
+    db_refused(volumes)
+    page = signed_in.get("/ops").text
+    assert 'id="engine-credentials"' in page and 'id="engine-db-refused"' in page
+    assert "Rotate the API token" not in page
+
+
+def test_ops_shows_the_reset_with_sign_in_off(clean_env, volumes):
+    """The reset holds no secret, and running it takes the host's shell."""
+    db_refused(volumes)
+    from patchbay import web
+    with TestClient(web.app, follow_redirects=False) as c:
+        assert 'id="engine-db-refused"' in c.get("/ops").text
+
+
+@pytest.mark.skipif(not shutil.which("bash") or not shutil.which("sha1sum"),
+                    reason="needs bash and sha1sum, as the database's image has")
+# hex passwords as init and rotations make them, one with every character a
+# shell or printf treats specially, and generated ones: the first hash's bytes
+# that printf could mistake (\x00, %, \\) turn up among them
+@pytest.mark.parametrize("password", ["0123456789abcdef0123456789abcdef",
+                                      "it's \\a \"quoted\" pass%word $HOME `x`",
+                                      *(f"pw-{n:03d}" for n in range(300))])
+def test_the_reset_hashes_the_password_as_the_database_stores_it(tmp_path, password):
+    """The script's hash lines, run in bash: the stored form that
+    mysql_native_password compares, '*' and SHA1(SHA1(password)) in hex."""
+    major = subprocess.run(["bash", "-c", "echo ${BASH_VERSINFO[0]}"], capture_output=True,
+                           text=True).stdout.strip()
+    if not major.isdigit() or int(major) < 4:
+        pytest.skip("needs bash 4 or later, as the database's image has")
+    lines = [ln for ln in rotation.RESET_SCRIPT.splitlines() if ln.startswith("h=")]
+    assert len(lines) == 2
+    f = tmp_path / "db-password"
+    f.write_text(password)
+    out = subprocess.run(["bash", "-c", 'set -eu\nfile="$1"\n' + "\n".join(lines)
+                          + '\nprintf "*%s" "${h^^}"', "reset", str(f)],
+                         capture_output=True, text=True, check=True).stdout
+    want = "*" + hashlib.sha1(hashlib.sha1(password.encode()).digest()).hexdigest().upper()
+    assert out == want

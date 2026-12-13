@@ -532,6 +532,37 @@ signed_in || fail "the password doesn't sign in after the refresh"
 [ "$(px patchbay python -c "import os; print(os.environ['container'])" | tr -d '\r')" = podman ] \
     || fail "the container doesn't see container=podman, which Ops reads to show the Podman steps"
 
+step "the reset that Ops shows for a database that refuses its password runs under Podman (#404)"
+# The stack test restores an older dbdata for real; here the engine's state
+# file is written in its place, and the reset sets the password that the
+# database already takes, which checks the Podman commands themselves: they
+# stop the units, reset through the database's image and volumes, and start
+# the units again, and the engine's next start removes the state file.
+px patchbay-monitor sh -c 'd=/run/patchbay/link
+printf "{\"format\": 1, \"state\": \"refused\", \"at\": \"2026-01-01T00:00:00Z\"}\n" > $d/.monitor-db-state.json.ci
+chown 10001:10001 $d/.monitor-db-state.json.ci && chmod 0400 $d/.monitor-db-state.json.ci
+mv $d/.monitor-db-state.json.ci $d/monitor-db-state.json'
+signed_in || fail "sign-in failed"
+ops=$(curl -s --max-time 20 -b "$jar" "$base/ops")
+grep -q 'id="engine-db-refused"' <<< "$ops" || fail "Ops doesn't say that the engine's database refuses its password"
+reset=$(python3 -c '
+import html, re, sys
+m = re.search(r"<pre[^>]*\bid=\"engine-db-reset-units\"[^>]*>(.*?)</pre>", sys.stdin.read(), re.S)
+print(html.unescape(m.group(1)) if m else "")' <<< "$ops")
+grep -q '^podman run ' <<< "$reset" || fail "Ops doesn't show the Podman reset: $reset"
+said=$(bash -c "$reset" 2>&1) || { echo "$said"; fail "the Podman reset from Ops failed"; }
+echo "$said"
+grep -q 'takes the password in engine-secrets again' <<< "$said" || fail "the reset didn't say that it worked"
+no_refusal() { ! px patchbay-monitor test -e /run/patchbay/link/monitor-db-state.json; }
+until_ok 300 "the engine's start to remove the state file" no_refusal
+until_ok 600 "the monitoring engine's web service after the reset" \
+    px patchbay-monitor curl -fsS -o /dev/null http://localhost:8000/login
+poll=$(px patchbay-poller patchbay poll) || { echo "$poll"; fail "the poll after the reset failed"; }
+grep -q '^\[ok\]   librenms: ' <<< "$poll" || { echo "$poll"; fail "the poll after the reset didn't read LibreNMS"; }
+for c in patchbay-monitor patchbay-monitor-poller patchbay-monitor-db; do
+    until_ok 120 "$c after the reset" running "$c"
+done
+
 step "init.env: only init's container has MYSQL_PASSWORD"
 # last but one: init writes the engine's password, so the engines are not
 # expected to work after this step

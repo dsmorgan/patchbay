@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Start the stack file as a user would, with the images this checkout built,
-# and check it from the setup code to a good poll (#338), and the rotation of
-# the monitoring engine's token and database password from Ops (#353).
+# and check it from the setup code to a good poll (#338), the rotation of the
+# monitoring engine's token and database password from Ops (#353), and the
+# way back from an older dbdata restored without its engine-secrets (#404).
 #
 #   scripts/stack_ci.sh full   compose.yaml: patchbay and both engines
 #   scripts/stack_ci.sh app    compose.app.yaml: patchbay alone
@@ -426,6 +427,18 @@ ops=$(curl -s --max-time 20 -b "$jar" "$base/ops")
 grep -q 'Rotated' <<< "$ops" || fail "Ops doesn't say that the token was rotated"
 ! grep -qF "${token#*|}" <<< "$ops" || fail "Ops shows the token"
 
+step "a copy of dbdata from before the password rotations, for the restore at the end (#404)"
+# the database's image has tar; its server stops first, so the copy is whole
+db_image=$(docker inspect --format '{{.Config.Image}}' "$(dc ps -q monitor-db)")
+dbdata=${COMPOSE_PROJECT_NAME}_dbdata
+kept=$(setup_lines "the API token works")
+dc stop monitor-poller monitor monitor-db
+docker run --rm -v "$dbdata:/v:ro" -v "$scratch:/b" --entrypoint tar "$db_image" -C /v -cf /b/dbdata-old.tar .
+dc up -d --pull never
+until_ok 300 "the monitoring database to be healthy again" healthy monitor-db
+# the engine serves requests again once its setup has checked the token
+until_ok 600 "the engine to check its token after the copy" checked_again
+
 step "Ops rotates the database password; after the restart that Ops names, the engine still polls (#353)"
 pw() { dc exec -T monitor cat /run/patchbay/engine/db-password | tr -d '\r'; }
 old_pw=$(pw)
@@ -510,4 +523,65 @@ done
 # monitor-poller restarted itself once, through its restart policy, above
 [ "$(docker inspect --format '{{.State.Status}} {{.State.Restarting}} {{.RestartCount}}' "$(dc ps -q monitor-poller)")" = "running false 1" ] \
     || fail "monitor-poller isn't running, or restarted more than once"
+
+step "an older dbdata restored without its engine-secrets: Ops shows the reset, which brings the engine back (#404)"
+dc stop monitor-poller monitor monitor-db
+docker run --rm -v "$dbdata:/v" -v "$scratch:/b:ro" --entrypoint sh "$db_image" \
+    -c 'find /v -mindepth 1 -delete && tar -C /v -xpf /b/dbdata-old.tar'
+dc up -d --pull never
+until_ok 300 "the monitoring database to be healthy after the restore" healthy monitor-db
+# from the database's own container, which stays up: the restored database
+# takes the password from before the rotations, and not the file's
+db_direct() {
+    printf '%s' "$1" | dc exec -T monitor-db sh -c 'MYSQL_PWD=$(cat) mariadb -N -B -h 127.0.0.1 -u librenms librenms -e "select 1"' > /dev/null 2>&1
+}
+db_direct "$old_pw" || fail "the restored database doesn't take the password from before the rotations"
+if db_direct "$third_pw"; then fail "the restored database takes the current password: nothing to recover"; fi
+db_refused() { [ "$(dc exec -T poller python -c "
+import json
+try: print(json.load(open('/run/patchbay/link/monitor-db-state.json')).get('state', ''))
+except OSError: print('')" | tr -d '\r')" = refused ]; }
+until_ok 300 "the engine to say that its database refuses its password" db_refused
+grep -q "patchbay-setup: the engine's database refuses the password in engine-secrets" \
+    <<< "$(dc logs --no-color monitor)" || fail "the engine's log doesn't say that its database refuses its password"
+# shown <id>: the text of the <pre> with that id on Ops, as a browser shows it
+shown() {
+    python3 -c '
+import html, re, sys
+m = re.search(r"<pre[^>]*\bid=\"" + sys.argv[1] + r"\"[^>]*>(.*?)</pre>", sys.stdin.read(), re.S)
+print(html.unescape(m.group(1)) if m else "")' "$1"
+}
+ops=$(curl -s --max-time 20 -b "$jar" "$base/ops")
+grep -q 'id="engine-db-refused"' <<< "$ops" || fail "Ops doesn't say that the engine's database refuses its password"
+reset=$(shown engine-db-reset <<< "$ops")
+grep -q '^docker compose run ' <<< "$reset" || fail "Ops doesn't show the reset: $reset"
+for p in "$old_pw" "$new_pw" "$third_pw"; do
+    ! grep -qF "$p" <<< "$ops" || fail "Ops shows a database password"
+done
+# the operator's step: the commands as Ops shows them, where the stack file is
+said=$(bash -c "$reset" 2>&1) || { echo "$said"; fail "the reset from Ops failed"; }
+echo "$said"
+grep -q 'takes the password in engine-secrets again' <<< "$said" || fail "the reset didn't say that it worked"
+db_direct "$third_pw" || fail "the database doesn't take the file's password after the reset"
+if db_direct "$old_pw"; then fail "the database still takes the password from before the rotations"; fi
+no_refusal() { ! dc exec -T poller test -e /run/patchbay/link/monitor-db-state.json; }
+until_ok 300 "the engine to find that its database takes its password again" no_refusal
+until_ok 300 "the engine to be healthy after the reset" healthy monitor
+until_ok 300 "the dispatcher to be healthy after the reset" healthy monitor-poller
+until_ok 300 "the engine's API after the reset" api_ok
+db monitor "$third_pw" || fail "the engine doesn't sign in to its database after the reset"
+dc exec -T -u librenms monitor-poller lnms device:poll snmp-sim > /dev/null \
+    || fail "the dispatcher's container can't poll the device after the reset"
+poll=$(dc exec -T poller patchbay poll) || { echo "$poll"; fail "the poll after the reset failed"; }
+grep -q '^\[ok\]   librenms: 1 devices' <<< "$poll" || { echo "$poll"; fail "patchbay didn't poll the engine after the reset"; }
+! grep -q 'id="engine-db-refused"' <<< "$(curl -s --max-time 20 -b "$jar" "$base/ops")" \
+    || fail "Ops still shows the reset after the engine came back"
+logs=$(dc logs --no-color 2>&1)
+for p in "$old_pw" "$new_pw" "$third_pw"; do
+    ! grep -qF "$p" <<< "$logs$said" || fail "a container log or the reset's output holds a database password"
+done
+for service in monitor monitor-db monitor-cache config-backup patchbay poller monitor-poller; do
+    [ "$(docker inspect --format '{{.State.Status}} {{.State.Restarting}}' "$(dc ps -q "$service")")" = "running false" ] \
+        || fail "$service isn't running after the reset"
+done
 finish
