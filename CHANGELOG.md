@@ -14,6 +14,8 @@ put.
 
 ### Fixed
 - The Podman units now carry the image's health check as `HealthCmd=`, `HealthInterval=`, `HealthTimeout=`, `HealthRetries=`, and `HealthStartPeriod=` for `patchbay` and `patchbay-poller`, so `podman healthcheck run patchbay` works and `podman ps` shows health; Podman ignores the image's `HEALTHCHECK`. The stack file spells out the same check (`patchbay healthcheck`, 60 s interval, 10 s timeout, 3 retries, 30 s start period) so that the generator can read it, which changes nothing under Docker. `scripts/check_bundle_parity.py` fails when a unit's check differs from the Dockerfile's `HEALTHCHECK`. (#348)
+- The monitoring engine's setup no longer revokes the API tokens that a waiting token rotation depends on. When setup found the link file's token refused while Ops had a rotation waiting for patchbay's acknowledgment, it made a new token and revoked all the others; now the earlier tokens stay, and the rotation revokes them once patchbay's poller has polled with the new token. (#406)
+- The dispatcher's wait for the engine's discovery interval no longer signals its whole process group when a stop arrives before its first sleep. (#405)
 
 ## [0.36.0] — 2026-12-13
 

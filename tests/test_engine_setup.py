@@ -4,6 +4,7 @@ that patchbay reads, against a fake engine (tests/fake_engine.py)."""
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -302,6 +303,39 @@ def test_the_dispatcher_waits_for_the_discovery_interval(engine):
     out, _ = p.communicate(timeout=10)
     assert p.returncode == 0
     assert "waiting for the monitoring engine to set its discovery interval" in out
+
+
+def test_a_stop_before_the_first_sleep_signals_no_other_process(engine):
+    """The trap kills the sleeper only when there is one (#405): with none,
+    `kill 0` would signal the whole process group."""
+    sentinel = engine.tmp / "sentinel"
+    # a slow first look at the database, so the stop lands before any sleeper
+    slow = engine.tmp / "slow"
+    slow.mkdir()
+    (slow / "mariadb").write_text(f'#!/bin/sh\ntouch "{engine.tmp}/looking"\nsleep 1\nexec "{engine.tmp}/bin/mariadb" "$@"\n')
+    (slow / "mariadb").chmod(0o755)
+    env = {**engine.env, "PATH": f"{slow}:{engine.env['PATH']}"}
+    # one process group: a bystander, then the dispatcher's wait
+    p = subprocess.Popen(
+        ["sh", "-c", f'sleep 30 > /dev/null 2>&1 & echo $! > "{sentinel}"; exec sh "{engine.script}" wait'],
+        env=env, text=True, start_new_session=True,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        end = time.time() + 10
+        while not (engine.tmp / "looking").exists():
+            assert time.time() < end and p.poll() is None
+            time.sleep(0.01)
+        p.send_signal(signal.SIGTERM)   # the script is in its first look, before any sleeper
+        out, _ = p.communicate(timeout=10)
+        assert p.returncode == 0, out
+        bystander = int(sentinel.read_text())
+        os.kill(bystander, 0)       # still there
+    finally:
+        if sentinel.exists():
+            try:
+                os.kill(int(sentinel.read_text()), signal.SIGKILL)
+            except OSError:
+                pass
 
 
 def test_the_dispatcher_doesnt_wait_without_the_link_volume(engine):
