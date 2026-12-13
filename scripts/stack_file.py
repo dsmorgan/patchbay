@@ -109,6 +109,11 @@ def render(variant: str, template: str, version: str = __version__,
 MIN_PODMAN = "4.9"
 ROOT_SERVICE = "patchbay"          # the one unit that starts, stops, and restarts the stack
 ENV_FILE = "%E/patchbay/.env"      # %E: ~/.config rootless, /etc rootful. The guide touches it
+# MYSQL_PASSWORD, which an existing install's init adopts as the monitoring database's
+# password, has its own file that only the init unit reads. Compose passes it to init
+# alone, so a unit must not give it to the other containers through the shared .env.
+INIT_SERVICE = "init"
+INIT_ENV_FILE = "%E/patchbay/init.env"
 
 # What Podman 4.9's Quadlet accepts (pkg/systemd/quadlet at v4.9.0). The bundle
 # may use these keys and no others; unit_for checks every key it emits.
@@ -131,7 +136,7 @@ _SERVICE_KEYS = {"image", "command", "entrypoint", "environment", "volumes", "tm
                  "cap_drop", "group_add", "restart", "stop_grace_period"}
 # Variables that the .env supplies to a container as itself: the unit reads
 # the .env through EnvironmentFile=, so the Compose line has no unit line.
-_PASSTHROUGH = {"TZ": "UTC", "MYSQL_PASSWORD": ""}
+_PASSTHROUGH = {"TZ": "UTC"}
 _VAR = re.compile(r"\$\{([A-Z_]+):-([^}]*)\}")
 _KEY = re.compile(r"^([\w.<-]+):(?:\s+(.*))?$")
 _PLAIN_WORD = re.compile(r"^[\w@%+=:,./-]+$")
@@ -397,8 +402,13 @@ def unit_for(name: str, svc: dict, desc: str, version: str, revision: int,
         m = _VAR.fullmatch(value)
         if m and _PASSTHROUGH.get(key) == m.group(2) and m.group(1) == key:
             continue
+        if key == "MYSQL_PASSWORD":
+            if name != INIT_SERVICE or value != "${MYSQL_PASSWORD:-}":
+                raise ValueError(f"{name}: MYSQL_PASSWORD is for {INIT_SERVICE} alone, through {INIT_ENV_FILE}")
+            continue
         cont.append(("Environment", f"{key}={_word(_resolve(value, name))}"))
-    cont.append(("EnvironmentFile", ENV_FILE))
+    env_file = INIT_ENV_FILE if name == INIT_SERVICE else ENV_FILE
+    cont.append(("EnvironmentFile", env_file))
 
     for vol in svc.get("volumes") or []:
         parts = _resolve(vol, name).split(":", 2)
@@ -476,7 +486,9 @@ def unit_for(name: str, svc: dict, desc: str, version: str, revision: int,
         raise ValueError(f"{name}: restart {restart!r}")
     # Podman stops with an error when --env-file names a missing file, and the
     # .env is optional: make it before the container starts
-    serv.append(("ExecStartPre", "/bin/sh -c 'mkdir -p \"%E/patchbay\" && touch \"%E/patchbay/.env\"'"))
+    # (umask 077: the file may come to hold a password, so nobody else reads it)
+    serv.append(("ExecStartPre", "/bin/sh -c 'umask 077; mkdir -p \"%E/patchbay\" && touch \""
+                 + env_file + "\"'"))
     serv.append(("TimeoutStartSec", START_TIMEOUT))
     if "stop_grace_period" in svc:
         grace = _seconds(svc["stop_grace_period"], name)

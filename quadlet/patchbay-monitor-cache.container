@@ -21,5 +21,5 @@ Network=patchbay-engines.network:alias=monitor-cache
 [Service]
 Restart=always
 RestartSec=5s
-ExecStartPre=/bin/sh -c 'mkdir -p "%E/patchbay" && touch "%E/patchbay/.env"'
+ExecStartPre=/bin/sh -c 'umask 077; mkdir -p "%E/patchbay" && touch "%E/patchbay/.env"'
 TimeoutStartSec=15min

@@ -643,7 +643,8 @@ def test_every_unit_reads_the_env_file_and_none_sets_tz():
     for name, text in UNITS.items():
         if name.endswith(".container"):
             c = _ini(text)["Container"]
-            assert c["EnvironmentFile"] == ["%E/patchbay/.env"], name
+            want = ["%E/patchbay/init.env"] if name == "patchbay-init.container" else ["%E/patchbay/.env"]
+            assert c["EnvironmentFile"] == want, name
             assert not [e for e in c.get("Environment", []) if e.startswith(("TZ=", "MYSQL_PASSWORD"))]
 
 
@@ -839,6 +840,30 @@ def test_every_allowed_difference_has_a_reason(full):
     assert all(len(a[4]) > 40 for a in parity.ALLOWED)
 
 
+def test_mysql_password_reaches_init_alone(full, tmp_path):
+    for name, text in UNITS.items():
+        if name.endswith(".container") and name != "patchbay-init.container":
+            assert "init.env" not in text and "MYSQL_PASSWORD" not in text, name
+    assert _unit("patchbay-init.container")["Container"]["EnvironmentFile"] == ["%E/patchbay/init.env"]
+    # the generator refuses it for any other service
+    bad = TEMPLATE.read_text().replace(
+        "  monitor-cache:\n    image: redis:7-alpine\n    environment:\n",
+        "  monitor-cache:\n    image: redis:7-alpine\n    environment:\n      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-}\n", 1)
+    assert bad != TEMPLATE.read_text()
+    with pytest.raises(ValueError, match="MYSQL_PASSWORD is for init alone"):
+        gen.render_bundle(bad)
+    # and the parity check fails on a unit that gets it, however it gets it
+    for edit in (_edit("patchbay-poller.container", "EnvironmentFile=%E/patchbay/.env",
+                       "EnvironmentFile=%E/patchbay/.env\nEnvironmentFile=%E/patchbay/init.env"),
+                 _edit("patchbay-poller.container", "Environment=PATCHBAY_STACK=1",
+                       "Environment=MYSQL_PASSWORD=x\nEnvironment=PATCHBAY_STACK=1")):
+        assert any("poller: MYSQL_PASSWORD reaches it" in f for f in _parity(full, tmp_path, None, edit))
+    assert any("init: must read" in f for f in _parity(
+        full, tmp_path, None, _edit("patchbay-init.container", "init.env\n", ".env\n")))
+    assert any("ExecStartPre must create" in f for f in _parity(
+        full, tmp_path, None, _edit("patchbay-poller.container", "umask 077; ", "")))
+
+
 def test_the_parity_script_runs_and_fails_with_a_message(full, tmp_path, capsys):
     if not shutil.which("docker"):
         pytest.skip("docker isn't installed")
@@ -855,7 +880,9 @@ def test_the_parity_script_runs_and_fails_with_a_message(full, tmp_path, capsys)
 def test_a_unit_makes_the_env_file_it_reads_and_claims_no_4_9_drop_ins():
     for name, text in UNITS.items():
         if name.endswith(".container"):
-            assert 'touch "%E/patchbay/.env"' in _ini(text)["Service"]["ExecStartPre"][0], name
+            f = "init.env" if name == "patchbay-init.container" else ".env"
+            pre = _ini(text)["Service"]["ExecStartPre"][0]
+            assert f'touch "%E/patchbay/{f}"' in pre and "umask 077;" in pre, name
         header = text.split("[")[0]
         assert "Podman 5.0 and later read a" in header and "Podman 4.9" in header
 
