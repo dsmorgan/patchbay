@@ -44,9 +44,10 @@ it, in the `data` volume.
 
 ### Run patchbay alone with the earlier compose file
 
-Installs from releases before 0.36.0 use `docker-compose.example.yml`, which
-stays until [#343](https://github.com/dsmorgan/patchbay/issues/343) moves
-them to the stack file. For reference, it was set up this way:
+Installs from releases before 0.36.0 use `docker-compose.example.yml`. To move
+one to the stack file and keep its data, see
+[Move an existing install](docs/migration.md). For reference, it was set up
+this way:
 
 ```sh
 curl -O https://raw.githubusercontent.com/dsmorgan/patchbay/main/docker-compose.example.yml
