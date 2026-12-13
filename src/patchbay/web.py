@@ -30,7 +30,7 @@ from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Res
 from fastapi.templating import Jinja2Templates
 
 from . import alert_view, alerting, db, expected_tunnels, known_cables, silences, transports
-from . import mcp_token
+from . import access, mcp_token
 from . import config_view, device_view, dns_fallback, limits, routed, settings_store, settings_view, shortcuts
 from . import (pins, premigrate, review, scheduled_backup, source_check, source_view, sources, spare_ports,
                update_check, upgrade_notes)
@@ -1658,6 +1658,12 @@ def healthz():
     # env-only fields: the stored settings would wait 10 s on that same lock,
     # so the interval comes from this read instead, and its 1 s
     settings = load_settings(read_db=False)
+    if settings.setup:
+        # A new install that waits for its first password has no source to
+        # poll and nothing wrong, so the image's health check (#329) doesn't
+        # call it unhealthy, and an orchestrator doesn't restart it, and with
+        # it the setup code, in a loop (#335).
+        return PlainTextResponse("ok", headers={"Cache-Control": "no-store"})
     ts, changed, busy = None, 0, False
     try:
         conn = sqlite3.connect(f"file:{settings.db_path}?mode=ro", uri=True,
@@ -2010,7 +2016,9 @@ def _env_config(s) -> list[tuple[str, list[tuple[str, str]]]]:
             ("PATCHBAY_TLS", s.tls_mode +
              (f" · cert {s.tls_cert} · key {s.tls_key}" if s.tls_mode == "direct" else "")),
             ("PATCHBAY_AUTH", s.auth_mode +
-             (f" · session {s.session_hours:g}h" if s.auth_mode != "none" else "")),
+             (f" · session {s.session_hours:g}h" if s.auth_mode != "none" else "") +
+             (" · password kept in the database" if s.auth_mode == "password"
+              and not access.env_lock(environment()) else "")),
             (sources.OVERRIDE, "on · anyone who can open patchbay can edit sources"
              if sources.open_to_all(environment())
              else "no effect · sign-in is on" if sources.signed_in(environment()) else "off"),
@@ -2076,6 +2084,13 @@ def _backups_view(conn: sqlite3.Connection, settings, env) -> dict:
             "count": len(scheduled_backup.downloadable(premigrate.backup_dir(settings.db_path)))}
 
 
+def _signin_view(settings, env) -> dict:
+    """The password control (#335): who owns the password, and whether a
+    signed-in session may change it. Never the password or its hash."""
+    return {"locked": access.env_lock(env), "mode": settings.auth_mode,
+            "changeable": access.env_lock(env) is None and settings.auth_mode == "password"}
+
+
 def _read_settings_page(view: dict) -> None:
     """Fill the Settings page's context from the database. Raises when it
     can't all be read: half the settings would pass for all of them."""
@@ -2104,6 +2119,7 @@ def _read_settings_page(view: dict) -> None:
             env_file=env.get("PATCHBAY_ENV", ".env"),
             mcp=_mcp_token_view(conn, settings, env),
             backups=_backups_view(conn, settings, env),
+            signin=_signin_view(settings, env),
             file=file, export=None if blocked else settings_store.to_toml(doc),
             changes=settings_store.history(conn, SETTINGS_HISTORY_SHOWN,
                                            settings_view.value_text),
@@ -2119,6 +2135,7 @@ def settings_page(request: Request):
                   "value_text": settings_view.value_text, "singles": settings_view.SINGLES}
     # corrupt, or locked past the timeout: say so, and show no settings
     # rather than none
+    view["password_note"] = PASSWORD_NOTES.get(request.query_params.get("password", ""))
     with contextlib.suppress(sqlite3.Error, settings_store.DeclarationReadError):
         _read_settings_page(view)
     return templates.TemplateResponse(request, "settings.html", view)
@@ -2733,6 +2750,66 @@ def _mcp_token_editor(request: Request, expect: str = "") -> None:
         conn.close()
     if expect != seen:
         raise HTTPException(409, "The token changed since you opened Settings. Reload it and try again.")
+
+
+PASSWORD_NOTES = {
+    "changed": ("ok", "The password is changed. Every other session is signed out."),
+    "wrong": ("bad", "The current password is wrong. Nothing changed."),
+    "busy": ("bad", "Too many attempts. Try again in a minute."),
+    "mismatch": ("bad", "The two new passwords differ. Nothing changed."),
+    "short": ("bad", f"The new password needs at least {access.MIN_LENGTH} characters. Nothing changed."),
+    "long": ("bad", f"The new password can have at most {access.MAX_LENGTH} characters. Nothing changed."),
+}
+
+
+@app.post("/settings/password")
+async def settings_password(request: Request):
+    """Change the password, from a signed-in session that knows the current
+    one (#335). The page has no way to turn sign-in off or to set a password
+    without the current one: a forgotten password is `patchbay access
+    set-password`. Changing the hash ends every other session, and this one
+    gets a fresh cookie."""
+    from urllib.parse import parse_qs
+
+    from starlette.concurrency import run_in_threadpool
+
+    env = await run_in_threadpool(environment)
+    settings = await run_in_threadpool(load_settings, read_db=False)
+    if lock := access.env_lock(env):
+        raise HTTPException(409, f"The env file sets {lock}, so Settings can't change the password.")
+    who = getattr(request.state, "auth", None)
+    if settings.auth_mode != "password" or not who or who == "-":
+        raise HTTPException(403, "Sign-in is off, so there is no password to change here. "
+                                 "Run `patchbay access set-password` to turn it on.")
+    if not auth.same_site(request):
+        raise HTTPException(403, "The request doesn't say where it came from.")
+    form = {k: v[0] for k, v in parse_qs((await request.body()).decode("utf-8", "replace"),
+                                         keep_blank_values=True).items()}
+
+    def back(code: str) -> Response:
+        return Response(status_code=303, headers={
+            "Location": f"/settings?password={code}#access", "Cache-Control": "no-store"})
+
+    if not await auth.login_slot():     # the sign-in page's brake on wrong guesses
+        return back("busy")
+    if not await run_in_threadpool(auth.check_password, settings, form.get("current", "")):
+        await asyncio.sleep(auth.LOGIN_DELAY)
+        return back("wrong")
+    new = form.get("new", "")
+    problem = ("short" if len(new) < access.MIN_LENGTH else "long" if len(new) > access.MAX_LENGTH
+               else "mismatch" if new != form.get("again") else None)
+    if problem:
+        return back(problem)
+
+    def store() -> None:
+        with db.connect(settings.db_path) as conn:
+            conn.execute("PRAGMA busy_timeout = 30000")
+            access.set_password(conn, _author(request, settings), auth.hash_password(new))
+    await run_in_threadpool(store)
+    fresh = await run_in_threadpool(load_settings, read_db=False)
+    response = back("changed")
+    await run_in_threadpool(auth.set_session, response, request, fresh, "operator")
+    return response
 
 
 def _has_app_state(conn: sqlite3.Connection) -> bool:

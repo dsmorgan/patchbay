@@ -337,7 +337,9 @@ container network.
 |---|---|---|
 | `PATCHBAY_ALLOWED_HOSTS` | any | Comma-separated hostnames or addresses patchbay answers to, each with an optional `:port` (without one, any port matches; `:80` and `:443` also match a request that names no port). A request naming any other host gets `400`. `localhost`, `127.0.0.1`, and `::1` are always allowed. An entry written as a URL is read as its host and port, with a warning on `/ops` and at startup. If the variable is set but no entry is usable, only the loopback names are allowed |
 
-Set this whenever `PATCHBAY_AUTH=none`. Without it, a web page you visit can
+Set this whenever sign-in is off (`PATCHBAY_AUTH=none`, or no password has
+been set). A new install from the stack file signs in from its first setup and
+doesn't need it. Without it, a web page you visit can
 point its own hostname at patchbay's address (DNS rebinding) and use the UI
 from your browser as if it were you; `/ops` shows a warning in that case.
 List every name you reach patchbay by, for example
@@ -379,6 +381,67 @@ Each session is bound to the auth settings it was issued under. Changing
 everyone out. A failed password sign-in answers after a short delay, and
 attempts are paced across all clients; while the queue is long, sign-in asks
 you to try again in a minute.
+
+#### First-run setup and the stored password
+
+A new install from the stack file starts in *setup mode*: the stack file sets
+`PATCHBAY_STACK` to its revision (`docker-compose.stack.yml` doesn't set it
+yet, so it keeps today's behavior), and a start that finds no database and that
+variable has no password yet. Until someone sets one, patchbay serves the
+setup page (`/setup`) and `/healthz`, and nothing else: every other page
+redirects to `/setup`, and `/mcp` answers `404`. `/healthz` answers `200`
+while setup is pending, because a container that waits for its owner has
+nothing wrong with it. An install that already has a database, a checkout, the
+demo, and a compose install without `PATCHBAY_STACK` never start in setup
+mode, and keep the sign-in mode they have, including `none`.
+
+Each start in setup mode makes a setup code, such as `4F7K-92QM`, and prints
+it in the log with the address:
+
+```text
+patchbay 1.0.0, stack revision 1
+This install has no password yet.
+Open http://<this host>:8080/setup and enter the setup code 4F7K-92QM
+```
+
+The address shows the port that patchbay listens on and the scheme it uses;
+use the port that your compose file publishes for it. The code uses letters and
+digits that don't look alike, appears nowhere else, and is stored only as a
+hash. It works once: a restart makes a new code and ends the old one. The
+setup page has the same brake as sign-in on wrong attempts, and the password
+must have at least 8 characters. When the code and the password are right, the
+password's hash goes in the database, sign-in is on (`password` mode), and
+that browser is signed in.
+
+`patchbay access set-password` does the same from the host, and is the fix for
+a forgotten password:
+
+```sh
+docker compose exec patchbay patchbay access set-password
+printf '%s\n' "$NEW_PASSWORD" | docker compose exec -T patchbay patchbay access set-password --stdin
+```
+
+It asks twice, without echo, or reads the first line of standard input with
+`--stdin`. It replaces any stored password, turns sign-in on for an install
+that had it off, and ends every session, because each session is bound to the
+password. It needs access to the container, which is access to the database
+anyway. It refuses, and says so, while the env file sets the password.
+
+A signed-in session changes the password on **Settings**, under **Sign-in**,
+by entering the current one. No page turns sign-in off: set
+`PATCHBAY_AUTH=none` in the env file for that.
+
+The env file wins. While the environment or the env file sets
+`PATCHBAY_AUTH`, `PATCHBAY_PASSWORD_HASH`, or `PATCHBAY_PASSWORD`, the
+database's password is unused, **Settings** says that the env file owns sign-in
+and has no controls, `patchbay access set-password` refuses, and
+`patchbay hash-password` and the variables work as before. OIDC stays in the
+env file. A new install needs no env file and no `PATCHBAY_ALLOWED_HOSTS`:
+sign-in is on from setup.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PATCHBAY_STACK` | — | The stack file's revision. Set by the stack file, not by you: it tells a new database that the stack file started it, so the first start waits for a setup code |
 
 `oidc` runs a standard authorization-code flow against any OAuth2/OIDC
 provider, described generically — endpoints plus a claim path, no

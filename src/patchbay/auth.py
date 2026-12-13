@@ -26,7 +26,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from . import db, mcp_token
+from . import access, db, mcp_token
 from .config import Settings
 
 PBKDF2_ITERATIONS = 260_000
@@ -53,6 +53,15 @@ LOGIN_ERRORS = {
     "noclaim": "provider response had no identity claim",
     "unverified": "the identity provider has not verified this email address",
     "denied": "this account is not on the allowed list",
+}
+
+# The setup page shows only these messages, by code, for the same reason.
+SETUP_ERRORS = {
+    "code": "that setup code is wrong",
+    "busy": "too many attempts; try again in a minute",
+    "mismatch": "the two passwords differ",
+    "short": f"the password needs at least {access.MIN_LENGTH} characters",
+    "long": f"the password can have at most {access.MAX_LENGTH} characters",
 }
 
 # Brute-force brake for password sign-in: a failed attempt answers after
@@ -337,6 +346,32 @@ def mcp_gate(request: Request, settings: Settings) -> Response | None:
     return None
 
 
+def same_site(request: Request) -> bool:
+    """A browser form post carries Origin or Sec-Fetch-Site. The global check
+    in `gate` lets a post with neither through, which suits a script on a
+    trusted network, and not a route that sets a secret."""
+    return bool(request.headers.get("origin")) \
+        or request.headers.get("sec-fetch-site") in ("same-origin", "none")
+
+
+SETUP_PATH = "/setup"
+
+
+def setup_gate(request: Request, path: str) -> Response | None:
+    """Setup mode serves the setup page, its assets, and /healthz, and
+    nothing else: every other page leads to the setup page, and /mcp doesn't
+    answer."""
+    if path in (SETUP_PATH, "/healthz") or path.startswith("/static/"):
+        request.state.auth = None
+        return None
+    if is_mcp(path):
+        return Response("Not Found", status_code=404)
+    if request.method in ("GET", "HEAD"):
+        return RedirectResponse(SETUP_PATH, status_code=303)
+    return Response("patchbay is waiting for its first password: open /setup",
+                    status_code=403)
+
+
 def gate(request: Request, settings: Settings) -> Response | None:
     """Middleware body: None = let the request through (request.state.auth is
     set for templates), a Response = intercept with it."""
@@ -360,8 +395,10 @@ def gate(request: Request, settings: Settings) -> Response | None:
         host = request.headers.get("x-forwarded-host") or request.headers.get("host")
         if origin and host and urlsplit(origin).netloc != host:
             return Response("cross-origin request rejected", status_code=403)
-    # /mcp answers to its token in every auth mode, never to the cookie
     path = route_path(request)
+    if settings.setup:
+        return setup_gate(request, path)
+    # /mcp answers to its token in every auth mode, never to the cookie
     if is_mcp(path):
         return mcp_gate(request, settings)
     if settings.auth_mode == "none" or is_public(path):
@@ -481,7 +518,7 @@ def oidc_allowed(settings: Settings, identity: str) -> bool:
 
 # --- routes ------------------------------------------------------------------
 
-async def _login_slot() -> bool:
+async def login_slot() -> bool:
     """Wait for this password attempt's turn; False when the queue is too
     long to join. Single-threaded asyncio makes the read-and-reserve of
     the next slot atomic: nothing awaits between them."""
@@ -496,10 +533,61 @@ async def _login_slot() -> bool:
     return True
 
 
+def _setup_redirect(error: str) -> Response:
+    resp = RedirectResponse(f"{SETUP_PATH}?error={error}", status_code=303)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
 def build_router(templates, get_settings) -> APIRouter:
     """Login/logout/OIDC routes. get_settings is a callable so the web app
     controls settings lifetime (fresh per request keeps tests simple)."""
     router = APIRouter()
+
+    @router.get(SETUP_PATH, response_class=HTMLResponse)
+    def setup_page(request: Request, error: str | None = None):
+        settings = get_settings()
+        if not settings.setup:
+            return RedirectResponse("/", status_code=303)
+        resp = templates.TemplateResponse(request, "setup.html", {
+            "error": SETUP_ERRORS.get(error or ""), "min_length": access.MIN_LENGTH})
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @router.post(SETUP_PATH)
+    async def setup_submit(request: Request):
+        settings = await run_in_threadpool(get_settings)
+        if not settings.setup:
+            return Response("setup is already done", status_code=403)
+        if not same_site(request):
+            return Response("The request doesn't say where it came from.", status_code=403)
+        body = parse_qs((await request.body()).decode("utf-8", "replace"))
+        form = {k: v[0] for k, v in body.items()}
+        # the brake that sign-in has: an attempt waits for its turn, and a
+        # wrong one answers late
+        if not await login_slot():
+            return _setup_redirect("busy")
+        password = form.get("password", "")
+        problem = ("short" if len(password) < access.MIN_LENGTH
+                   else "long" if len(password) > access.MAX_LENGTH
+                   else "mismatch" if password != form.get("again") else None)
+        if problem:
+            return _setup_redirect(problem)
+
+        def store() -> bool:
+            with db.connect(settings.db_path) as conn:
+                return access.set_password(conn, "setup", hash_password(password),
+                                           code=form.get("code", ""))
+        if not await run_in_threadpool(store):
+            await asyncio.sleep(LOGIN_DELAY)
+            return _setup_redirect("code")
+        # sign-in is on from here: this browser is signed in under the new
+        # password, so it doesn't land on a sign-in page it just set up
+        fresh = await run_in_threadpool(get_settings)
+        resp = RedirectResponse("/", status_code=303)
+        await run_in_threadpool(set_session, resp, request, fresh, "operator")
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
 
     @router.get("/login", response_class=HTMLResponse)
     def login_page(request: Request, next: str | None = None, error: str | None = None):
@@ -525,7 +613,7 @@ def build_router(templates, get_settings) -> APIRouter:
         body = parse_qs((await request.body()).decode("utf-8", "replace"))
         form = {k: v[0] for k, v in body.items()}
         nxt = quote(safe_next(form.get("next") or "/"))
-        if not await _login_slot():
+        if not await login_slot():
             return RedirectResponse(f"/login?error=busy&next={nxt}", status_code=303)
         # PBKDF2 is CPU work: off the event loop, or every page waits on it
         if not await run_in_threadpool(check_password, settings,

@@ -436,6 +436,8 @@ def title(name: str) -> str:
         return "Data sources"
     if name == "mcp_token":
         return "MCP token"
+    if name == "password":
+        return "Password"
     known = TABLES.get(name) or SINGLES.get(name)
     return known.title if known else name
 

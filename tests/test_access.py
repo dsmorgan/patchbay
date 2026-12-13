@@ -1,0 +1,381 @@
+"""First-run setup with a setup code, the stored password, and
+`patchbay access set-password` (#335)."""
+
+import io
+import re
+import sqlite3
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from patchbay import access, auth, cli, premigrate
+from patchbay.config import load_settings
+
+SAME = {"Origin": "http://testserver"}
+CODE_RE = re.compile(r"^[2-9A-HJKMNP-Z]{4}-[2-9A-HJKMNP-Z]{4}$")
+
+
+def _web():
+    from patchbay import web
+    return web
+
+
+def _state(path):
+    c = sqlite3.connect(path)
+    try:
+        return dict(c.execute("SELECT key, value FROM app_state"))
+    finally:
+        c.close()
+
+
+@pytest.fixture()
+def stack(clean_env, tmp_path):
+    """A new install from the stack file: PATCHBAY_STACK set, no database,
+    created the way the web service's start creates it."""
+    clean_env.setenv("PATCHBAY_STACK", "1")
+    path = str(tmp_path / "test.db")
+    assert premigrate.prepare(path, "web") is None
+    return path
+
+
+@pytest.fixture()
+def client(stack):
+    with TestClient(_web().app, follow_redirects=False) as c:
+        yield c
+
+
+def _code(stack):
+    from patchbay import db
+    with db.connect(stack) as conn:
+        return access.issue_code(conn)
+
+
+def _setup(client, code, password="correct horse", again=None, headers=SAME):
+    return client.post("/setup", headers=headers, data={
+        "code": code, "password": password, "again": password if again is None else again})
+
+
+# --- which installs start in setup mode ----------------------------------------------
+
+def test_a_new_stack_install_is_in_setup_mode(stack):
+    assert load_settings(read_db=False).setup
+    assert access.CODE_KEY in _state(stack)
+
+
+def test_the_code_has_the_documented_format():
+    for _ in range(50):
+        assert CODE_RE.match(access.new_code())
+
+
+def test_a_compose_install_without_a_stack_variable_is_unaffected(clean_env, tmp_path):
+    path = str(tmp_path / "test.db")
+    assert premigrate.prepare(path, "web") is None
+    s = load_settings(read_db=False)
+    assert not s.setup and s.auth_mode == "none"
+    assert access.CODE_KEY not in _state(path)
+    with TestClient(_web().app, follow_redirects=False) as c:
+        assert c.get("/").status_code == 200
+        assert c.get("/setup").status_code == 303
+
+
+def test_an_install_that_has_a_database_keeps_its_mode(clean_env, tmp_path):
+    path = str(tmp_path / "test.db")
+    assert premigrate.prepare(path, "web") is None          # a database exists...
+    clean_env.setenv("PATCHBAY_STACK", "1")                  # ...then the stack file arrives
+    assert premigrate.prepare(path, "web") is None
+    s = load_settings(read_db=False)
+    assert not s.setup and s.auth_mode == "none"
+
+
+def test_an_env_file_that_sets_the_mode_keeps_its_say(clean_env, tmp_path):
+    clean_env.setenv("PATCHBAY_STACK", "1")
+    clean_env.setenv("PATCHBAY_AUTH", "none")
+    path = str(tmp_path / "test.db")
+    assert premigrate.prepare(path, "web") is None
+    assert access.CODE_KEY not in _state(path)
+    assert load_settings(read_db=False).auth_mode == "none"
+
+
+# --- what setup mode serves --------------------------------------------------------------
+
+def test_setup_mode_serves_only_setup_and_healthz(client):
+    for path in ("/", "/topology", "/settings", "/ops", "/login", "/api/positions/reset"):
+        r = client.get(path)
+        assert r.status_code == 303 and r.headers["location"] == "/setup", path
+    assert client.post("/api/positions/reset", headers=SAME).status_code == 403
+    assert client.post("/mcp", json={}).status_code == 404
+    assert client.get("/healthz").status_code == 200
+    page = client.get("/setup")
+    assert page.status_code == 200 and page.headers["cache-control"] == "no-store"
+    assert "setup code" in page.text.lower()
+    assert client.get("/static/nothing-here").status_code == 404   # reaches the static route
+
+
+def test_healthz_is_ok_in_setup_mode_however_long_it_waits(client, monkeypatch):
+    monkeypatch.setattr(_web(), "_STARTED", time.time() - 10 * 3600)
+    r = client.get("/healthz")
+    assert r.status_code == 200 and r.text == "ok"
+
+
+def test_the_right_code_sets_the_password_once(client, stack):
+    code = _code(stack)
+    assert _setup(client, "WRONG-CODE").headers["location"] == "/setup?error=code"
+    assert access.CODE_KEY in _state(stack)
+    r = _setup(client, code.lower().replace("-", ""))      # case and dash don't matter
+    assert r.status_code == 303 and r.headers["location"] == "/"
+    assert r.headers["cache-control"] == "no-store"
+    state = _state(stack)
+    assert access.CODE_KEY not in state and state[access.HASH_KEY].startswith("pbkdf2$")
+    s = load_settings(read_db=False)
+    assert s.auth_mode == "password" and not s.setup
+    assert client.get("/").status_code == 200           # signed in by the setup itself
+    assert client.get("/setup").headers["location"] == "/"
+    # the code is spent: it opens nothing, even for a second browser
+    with TestClient(_web().app, follow_redirects=False) as other:
+        assert _setup(other, code, "another password").status_code == 401
+        assert other.get("/").headers["location"].startswith("/login")
+        login = other.post("/login", headers=SAME, data={"password": "correct horse"})
+        assert login.headers["location"] == "/" and other.get("/").status_code == 200
+
+
+def test_setup_refuses_a_bad_password_without_spending_the_code(client, stack):
+    code = _code(stack)
+    assert _setup(client, code, "short").headers["location"] == "/setup?error=short"
+    assert _setup(client, code, "long enough", again="different").headers["location"] \
+        == "/setup?error=mismatch"
+    assert access.CODE_KEY in _state(stack) and access.HASH_KEY not in _state(stack)
+    assert _setup(client, code).headers["location"] == "/"
+
+
+def test_setup_post_needs_to_say_where_it_came_from(client, stack):
+    code = _code(stack)
+    assert _setup(client, code, headers={}).status_code == 403
+    assert _setup(client, code, headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+    assert _setup(client, code, headers={"Origin": "http://evil.example"}).status_code == 403
+    assert _setup(client, code, headers={"Sec-Fetch-Site": "same-origin"}).status_code == 303
+
+
+def test_wrong_codes_meet_the_sign_in_brake(client, stack, monkeypatch):
+    monkeypatch.setattr(auth, "LOGIN_DELAY", 0.15)
+    monkeypatch.setattr(auth, "_login_next_slot", 0.0)
+    _code(stack)
+    started = time.monotonic()
+    for _ in range(3):
+        assert _setup(client, "AAAA-AAAA").headers["location"] == "/setup?error=code"
+    assert time.monotonic() - started >= 3 * 0.15
+    monkeypatch.setattr(auth, "LOGIN_QUEUE_MAX", 0.0)
+    monkeypatch.setattr(auth, "_login_next_slot", time.monotonic() + 60)
+    assert _setup(client, "AAAA-AAAA").headers["location"] == "/setup?error=busy"
+
+
+def test_the_database_keeps_only_the_hash_of_the_code(client, stack):
+    code = _code(stack)
+    text = "\n".join(f"{k}={v}" for k, v in _state(stack).items())
+    assert code not in text and access.code_digest(code) in text
+    assert not access.code_matches(code, "")
+
+
+def test_each_start_makes_a_new_code_and_the_old_one_stops_working(stack):
+    first, second = _code(stack), _code(stack)
+    assert first != second
+    state = _state(stack)[access.CODE_KEY]
+    assert access.code_matches(second, state) and not access.code_matches(first, state)
+
+
+# --- the log lines --------------------------------------------------------------------------
+
+def test_the_start_logs_the_address_and_the_code_and_nothing_else_does(stack, capsys, caplog):
+    cli._announce_setup(load_settings(), 8080)
+    out = capsys.readouterr().out
+    lines = out.splitlines()
+    assert lines[0].startswith("patchbay ") and lines[0].endswith("stack revision 1")
+    assert lines[1] == "This install has no password yet."
+    m = re.search(r"Open http://<this host>:8080/setup and enter the setup code (\S+)$", lines[2])
+    assert m and CODE_RE.match(m[1])
+    assert access.code_matches(m[1], _state(stack)[access.CODE_KEY])
+    assert m[1] not in caplog.text
+
+
+def test_a_finished_setup_logs_no_code(stack, capsys):
+    from patchbay import db
+    with db.connect(stack) as conn:
+        access.set_password(conn, "t", auth.hash_password("correct horse"))
+    cli._announce_setup(load_settings(), 8080)
+    assert "setup code" not in capsys.readouterr().out
+
+
+# --- patchbay access set-password -----------------------------------------------------------
+
+def _run(monkeypatch, capsys, password):
+    monkeypatch.setattr("sys.stdin", io.StringIO(password + "\n"))
+    code = cli.main(["access", "set-password", "--stdin"])
+    out = capsys.readouterr()
+    return code, out.out + out.err
+
+
+def test_set_password_ends_setup_mode_and_signs_everyone_out(client, stack, monkeypatch, capsys):
+    code, out = _run(monkeypatch, capsys, "first password")
+    assert code == 0 and "first password" not in out
+    assert access.CODE_KEY not in _state(stack)
+    assert client.get("/").headers["location"].startswith("/login")
+    assert client.post("/login", headers=SAME, data={"password": "first password"}) \
+        .headers["location"] == "/"
+    old_cookie = client.cookies.get(auth.SESSION_COOKIE)
+    code, _ = _run(monkeypatch, capsys, "second password")
+    assert code == 0
+    client.cookies.set(auth.SESSION_COOKIE, old_cookie)
+    assert client.get("/").headers["location"].startswith("/login")      # the session ended
+    assert client.post("/login", headers=SAME, data={"password": "first password"}) \
+        .headers["location"].startswith("/login?error")
+    assert client.post("/login", headers=SAME, data={"password": "second password"}) \
+        .headers["location"] == "/"
+
+
+def test_set_password_turns_sign_in_on_for_an_existing_install(clean_env, tmp_path, monkeypatch, capsys):
+    path = str(tmp_path / "test.db")
+    assert premigrate.prepare(path, "web") is None
+    assert load_settings(read_db=False).auth_mode == "none"
+    assert _run(monkeypatch, capsys, "a fine password")[0] == 0
+    s = load_settings(read_db=False)
+    assert s.auth_mode == "password" and auth.check_password(s, "a fine password")
+
+
+def test_set_password_refuses_when_the_env_file_owns_the_password(clean_env, tmp_path, monkeypatch, capsys):
+    path = str(tmp_path / "test.db")
+    assert premigrate.prepare(path, "web") is None
+    clean_env.setenv("PATCHBAY_PASSWORD_HASH", auth.hash_password("from env"))
+    code, out = _run(monkeypatch, capsys, "something else")
+    assert code == 1 and "PATCHBAY_PASSWORD_HASH" in out and "env file" in out
+    assert access.HASH_KEY not in _state(path)
+
+
+def test_set_password_refuses_a_short_password_and_a_missing_database(clean_env, tmp_path,
+                                                                      monkeypatch, capsys):
+    assert _run(monkeypatch, capsys, "whatever1")[0] == 1       # no database yet
+    assert premigrate.prepare(str(tmp_path / "test.db"), "web") is None
+    code, out = _run(monkeypatch, capsys, "short")
+    assert code == 1 and "at least 8" in out
+
+
+# --- env wins --------------------------------------------------------------------------------
+
+def test_the_env_hash_beats_a_stored_password(clean_env, tmp_path):
+    from patchbay import db
+    path = str(tmp_path / "test.db")
+    assert premigrate.prepare(path, "web") is None
+    with db.connect(path) as conn:
+        access.set_password(conn, "t", auth.hash_password("stored password"))
+    clean_env.setenv("PATCHBAY_AUTH", "password")
+    clean_env.setenv("PATCHBAY_PASSWORD_HASH", auth.hash_password("env password"))
+    s = load_settings(read_db=False)
+    assert auth.check_password(s, "env password") and not auth.check_password(s, "stored password")
+
+
+def test_auth_none_in_the_env_file_beats_a_stored_password(clean_env, tmp_path):
+    from patchbay import db
+    path = str(tmp_path / "test.db")
+    assert premigrate.prepare(path, "web") is None
+    with db.connect(path) as conn:
+        access.set_password(conn, "t", auth.hash_password("stored password"))
+    clean_env.setenv("PATCHBAY_AUTH", "none")
+    assert load_settings(read_db=False).auth_mode == "none"
+
+
+# --- changing the password while signed in ---------------------------------------------------
+
+@pytest.fixture()
+def signed_in(client, stack):
+    assert _setup(client, _code(stack), "old password").status_code == 303
+    return client
+
+
+def _change(c, current="old password", new="new password", again=None, headers=SAME):
+    return c.post("/settings/password", headers=headers, data={
+        "current": current, "new": new, "again": new if again is None else again})
+
+
+def test_a_signed_in_session_changes_the_password(signed_in):
+    c = signed_in
+    other = TestClient(_web().app, follow_redirects=False)
+    other.cookies.set(auth.SESSION_COOKIE, c.cookies.get(auth.SESSION_COOKIE))
+    r = _change(c)
+    assert r.status_code == 303 and r.headers["location"] == "/settings?password=changed#access"
+    assert c.get("/settings").status_code == 200                 # this session got a fresh cookie
+    assert other.get("/").headers["location"].startswith("/login")   # the others ended
+    fresh = TestClient(_web().app, follow_redirects=False)
+    assert fresh.post("/login", headers=SAME, data={"password": "new password"}) \
+        .headers["location"] == "/"
+    page = c.get("/settings?password=changed").text
+    assert "The password is changed" in page and "old password" not in page
+
+
+def test_a_wrong_current_password_changes_nothing(signed_in, monkeypatch):
+    monkeypatch.setattr(auth, "LOGIN_DELAY", 0.01)
+    before = _state(load_settings(read_db=False).db_path)[access.HASH_KEY]
+    assert _change(signed_in, current="nope").headers["location"] == "/settings?password=wrong#access"
+    assert _change(signed_in, new="short").headers["location"] == "/settings?password=short#access"
+    assert _change(signed_in, again="x" * 9).headers["location"] \
+        == "/settings?password=mismatch#access"
+    assert _state(load_settings(read_db=False).db_path)[access.HASH_KEY] == before
+
+
+def test_the_change_needs_origin_and_a_session(signed_in, client):
+    assert _change(signed_in, headers={}).status_code == 403
+    with TestClient(_web().app, follow_redirects=False) as anon:
+        assert _change(anon).status_code in (303, 401)           # the gate: sign in first
+        assert load_settings(read_db=False).auth_mode == "password"
+
+
+def test_no_route_turns_sign_in_off(signed_in):
+    paths = {getattr(r, "path", "") for r in _web().app.routes}
+    assert not any("sign" in p and "off" in p for p in paths)
+    assert signed_in.get("/settings").text.count("Change the password") == 1
+
+
+def test_the_env_file_locks_the_control(clean_env, tmp_path):
+    path = str(tmp_path / "test.db")
+    assert premigrate.prepare(path, "web") is None
+    clean_env.setenv("PATCHBAY_AUTH", "password")
+    clean_env.setenv("PATCHBAY_PASSWORD_HASH", auth.hash_password("env password"))
+    with TestClient(_web().app, follow_redirects=False) as c:
+        c.cookies.set(auth.SESSION_COOKIE, auth.session_token(load_settings(), "operator"))
+        page = c.get("/settings").text
+        assert "owns sign-in" in page and "Change the password" not in page
+        assert _change(c, current="env password").status_code == 409
+
+
+def test_the_password_and_its_hash_reach_no_output(signed_in):
+    from patchbay import db
+    path = load_settings(read_db=False).db_path
+    with db.connect(path) as conn:
+        rows = "\n".join(str(tuple(r)) for r in conn.execute("SELECT * FROM settings_history"))
+    assert "old password" not in rows and "pbkdf2" not in rows and "password" in rows
+    for page in ("/settings", "/ops"):
+        text = signed_in.get(page).text
+        assert "old password" not in text and "pbkdf2$" not in text
+
+
+# --- a locked database ----------------------------------------------------------------------
+
+def test_a_locked_database_never_opens_the_gate_and_never_waits(clean_env, tmp_path):
+    from patchbay import db
+    path = str(tmp_path / "test.db")
+    assert premigrate.prepare(path, "web") is None
+    with db.connect(path) as conn:
+        access.set_password(conn, "t", auth.hash_password("a fine password"))
+    access._last.pop(path, None)
+    access._quiet.pop(path, None)
+    holder = sqlite3.connect(path, isolation_level=None)
+    holder.execute("BEGIN EXCLUSIVE")
+    try:
+        started = time.monotonic()
+        env = [load_settings(read_db=False) for _ in range(5)]
+        assert time.monotonic() - started < 1.5           # one short wait, then the backoff
+        assert all(s.auth_mode == "password" for s in env)   # closed: nobody matches the placeholder
+        assert not any(auth.check_password(s, "a fine password") for s in env)
+    finally:
+        holder.rollback()
+        holder.close()
+    access._quiet.pop(path, None)
+    assert auth.check_password(load_settings(read_db=False), "a fine password")

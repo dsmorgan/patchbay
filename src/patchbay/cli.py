@@ -15,7 +15,7 @@ import time
 from contextlib import contextmanager
 from typing import Iterator
 
-from . import (__version__, db, device_view, dns_fallback, pins, poll, premigrate,
+from . import (__version__, access, db, device_view, dns_fallback, pins, poll, premigrate,
                scheduled_backup, settings_store, update_check, upgrade_report)
 from .collectors import all_collectors, available
 from . import sources
@@ -441,6 +441,31 @@ def cmd_mcp(args: argparse.Namespace) -> int:
     return 0
 
 
+def _announce_setup(settings, port: int) -> None:
+    """The log lines of a new install (#335): the release and stack revision,
+    and, until someone sets a password, where to go and the setup code. The
+    code is made here, at each start, because the database keeps only its
+    hash. It appears nowhere else."""
+    stack = (environment().get("PATCHBAY_STACK") or "").strip()
+    if stack:
+        print(f"patchbay {__version__}, stack revision {stack}", flush=True)
+    if not settings.setup:
+        return
+    try:
+        with db.connect(settings.db_path) as conn:
+            code = access.issue_code(conn)
+    except sqlite3.Error as e:
+        print(f"[warn] patchbay can't make a setup code ({e}); restart it to try again",
+              file=sys.stderr, flush=True)
+        return
+    if code:
+        scheme = "https" if settings.tls_mode == "direct" else "http"
+        print("This install has no password yet.", flush=True)
+        print(f"Open {scheme}://<this host>:{port}/setup and enter the setup code {code}",
+              flush=True)
+        print("Or set the password from the host: patchbay access set-password", flush=True)
+
+
 def cmd_web(args: argparse.Namespace) -> int:
     import uvicorn
 
@@ -452,7 +477,8 @@ def cmd_web(args: argparse.Namespace) -> int:
         print(f"PATCHBAY_AUTH={settings.auth_mode!r} — expected none, password, or oidc",
               file=sys.stderr)
         return 2
-    if settings.auth_mode == "password" and not (settings.password_hash or settings.password_plain):
+    if (settings.auth_mode == "password" and not settings.setup
+            and not (settings.password_hash or settings.password_plain)):
         print("PATCHBAY_AUTH=password needs PATCHBAY_PASSWORD_HASH "
               "(from `patchbay hash-password`) or PATCHBAY_PASSWORD", file=sys.stderr)
         return 2
@@ -475,6 +501,7 @@ def cmd_web(args: argparse.Namespace) -> int:
     if (os.environ.get("PATCHBAY_EXPECT") or "").strip():   # removed in #199
         print("[warn] PATCHBAY_EXPECT is no longer supported and is ignored: "
               "silences replaced it in 0.24.0", file=sys.stderr)
+    _announce_setup(settings, args.port)
     _start_settings()
     dns_fallback.install()      # the /graph proxy, /configs, and the Poll button (#307)
 
@@ -590,6 +617,52 @@ def cmd_hash_password(args: argparse.Namespace) -> int:
         print("mismatch — nothing hashed", file=sys.stderr)
         return 1
     print(f"PATCHBAY_PASSWORD_HASH={hash_password(pw)}")
+    return 0
+
+
+def cmd_access_set_password(args: argparse.Namespace) -> int:
+    """Set or replace the sign-in password (#335): the first one on a new
+    install, and the way back in after a forgotten one. It ends every
+    session, because the sessions are bound to the password's hash."""
+    import getpass
+
+    from .auth import hash_password
+
+    env = environment()
+    locked = access.env_lock(env)
+    if locked:
+        print(f"{locked} is set in the environment or the env file, so the env file owns the "
+              f"password and patchbay can't change it here. Change {locked} there, "
+              "or remove it to manage the password with this command.", file=sys.stderr)
+        return 1
+    path = env.get("PATCHBAY_DB", "patchbay.db")
+    if not os.path.exists(path):
+        print(f"There is no database at {path}. Start patchbay once, then run this again.",
+              file=sys.stderr)
+        return 1
+    if args.stdin:
+        password = sys.stdin.readline().rstrip("\r\n")
+    else:
+        password = getpass.getpass("new password: ")
+        if password != getpass.getpass("again: "):
+            print("The two passwords differ. Nothing changed.", file=sys.stderr)
+            return 1
+    problem = access.password_problem(password)
+    if problem:
+        print(f"{problem} Nothing changed.", file=sys.stderr)
+        return 1
+    refused = _prepare_database("access")
+    if refused:
+        return refused
+    try:
+        with db.connect(path) as conn:
+            conn.execute("PRAGMA busy_timeout = 30000")
+            db.init(conn)
+            access.set_password(conn, settings_store.COMMAND_LINE, hash_password(password))
+    except sqlite3.Error as e:
+        print(f"patchbay couldn't write the password: {e}. Nothing changed.", file=sys.stderr)
+        return 1
+    print("The password is set, and sign-in is on. Everyone who was signed in must sign in again.")
     return 0
 
 
@@ -943,6 +1016,17 @@ def main(argv: list[str] | None = None) -> int:
     p_hash = sub.add_parser("hash-password",
                             help="hash a UI password for PATCHBAY_PASSWORD_HASH")
     p_hash.set_defaults(func=cmd_hash_password)
+
+    p_access = sub.add_parser("access", help="the sign-in password kept in the database")
+    which_access = p_access.add_subparsers(dest="access_command", required=True)
+    p_setpw = which_access.add_parser(
+        "set-password", help="set or replace the password (asks twice; also the fix for a "
+                             "forgotten one). Ends every session")
+    p_setpw.add_argument("--stdin", action="store_true",
+                         help="read the password from the first line of standard input, "
+                              "for scripts: docker compose exec -T patchbay patchbay access "
+                              "set-password --stdin")
+    p_setpw.set_defaults(func=cmd_access_set_password)
 
     args = parser.parse_args(argv)
     # The database holds the session secret, the redaction key, and alert
