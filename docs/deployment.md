@@ -59,7 +59,7 @@ to the stack file comes with its own guide and check in
 
 ## The stack file
 
-`compose.yaml` runs eight services. Each has a role name, so a later release
+`compose.yaml` runs eight services, and has a ninth that stays off until you troubleshoot. Each has a role name, so a later release
 can put other software behind the same name:
 
 | Service | What it runs |
@@ -72,9 +72,10 @@ can put other software behind the same name:
 | `monitor-db` | The monitoring engine's database, MariaDB |
 | `monitor-cache` | The monitoring engine's cache, Redis |
 | `config-backup` | The config backup engine, Oxidized today. Also answers as `oxidized` |
+| `debug-proxy` | Off unless you start it: opens the engines' UIs on `127.0.0.1` of the Docker host. See [Troubleshoot](#troubleshoot) |
 
 `monitor-db` and `monitor-cache` sit on an internal network, with no route
-in or out. The engines' web UIs aren't published: patchbay reaches them at
+in or out. The engines' web UIs aren't published (unless you start `debug-proxy`): patchbay reaches them at
 `http://librenms:8000` and `http://oxidized:8888` on the Compose network.
 The engine images, `ghcr.io/dsmorgan/patchbay-monitor` and
 `ghcr.io/dsmorgan/patchbay-config-backup`, share patchbay's tags, so one
@@ -162,23 +163,24 @@ Until patchbay sets up its engines itself (phases 3 and 4 of the
 [lifecycle plan](plan/install-lifecycle.md)), you do four things by hand
 after the quick start.
 
-1. **Reach the LibreNMS UI.** The stack file publishes no engine port. To open
-   LibreNMS while you set it up, add a `compose.override.yaml`, then run
-   `docker compose up -d`:
+1. **Reach the LibreNMS UI.** The stack file publishes no engine port. To
+   open LibreNMS while you set it up, start the debug proxy, which publishes
+   it on `http://127.0.0.1:8000` of the Docker host:
 
-   ```yaml
-   services:
-     monitor:
-       ports:
-         - "8000:8000"
+   ```sh
+   docker compose --profile debug up -d debug-proxy
    ```
 
-   Remove the file and run `docker compose up -d` again when you're done:
-   patchbay doesn't need the port.
+   On another machine, use an SSH tunnel, as [Troubleshoot](#troubleshoot)
+   describes. Close the proxy when you're done: patchbay doesn't need it.
+
+   ```sh
+   docker compose rm -sf debug-proxy
+   ```
 
 2. **Set up LibreNMS and onboard devices** as in
    [step 4](#4-set-up-librenms-and-onboard-devices), on
-   `http://<this host>:8000`: the admin account, your devices, and an API
+   `http://127.0.0.1:8000`: the admin account, your devices, and an API
    token.
 
 3. **Configure Oxidized.** Write the `config` and `router.db` of
@@ -198,6 +200,85 @@ after the quick start.
 
 Then check the poller's log with `docker compose logs -f poller`: every
 source should report `[ok]`, as [step 6](#6-verify) describes.
+
+## Troubleshoot
+
+Each level needs less of patchbay to work than the one before it. Start at
+the first and go down only as far as you need.
+
+1. **In patchbay.** **Ops** shows each source, its last poll, and its
+   errors.
+2. **Logs.** `docker compose logs monitor` (or `config-backup`, `poller`).
+3. **The engines' own UIs on localhost.** The `debug-proxy` service publishes
+   LibreNMS on `127.0.0.1:8000` and Oxidized's REST API on `127.0.0.1:8888`
+   of the Docker host, and nothing else. It belongs to the `debug` profile,
+   so a plain `docker compose up -d` doesn't start it. Open and close it:
+
+   ```sh
+   docker compose --profile debug up -d debug-proxy    # open
+   docker compose rm -sf debug-proxy                   # close
+   ```
+
+   Neither command restarts another service. With the proxy open, run
+   `docker compose --profile debug down -v` (a plain `down` leaves a running
+   `debug-proxy` and its network behind, because the profile is off).
+4. **An engine's shell.** `docker compose exec monitor sh`.
+
+The proxy is a plain forwarder in the patchbay image. It forwards only to
+`librenms:8000` and `oxidized:8888`, listens only on the loopback address of
+the host, and runs with `no-new-privileges` and no Linux capabilities. It
+doesn't go around patchbay's sign-in, because patchbay isn't behind it. The
+engines keep their own: LibreNMS has a login, and **Oxidized's web API has
+none**, so anyone who can reach port 8888 can read your configs. Close the
+proxy when you finish.
+
+### Reach the proxy from another machine
+
+The port is on the loopback address, so another machine doesn't see it. Use
+an SSH tunnel from the machine where you want the browser:
+
+```sh
+ssh -L 8000:127.0.0.1:8000 -L 8888:127.0.0.1:8888 user@docker-host
+```
+
+Then open `http://127.0.0.1:8000` there. Don't change the proxy's address to
+reach it another way.
+
+**Use Docker Engine 28 or later for this.** On an older engine, a host on the
+same network segment as the Docker host can reach a port that Docker
+publishes on a loopback address. Engine 28 closes that gap. Docker Engine
+24.0 runs the stack, but 28 or later is the one to run when you open the
+proxy, because Oxidized's API has no authentication.
+
+### Sign in to LibreNMS when you don't have a login
+
+The stack's LibreNMS has no account until you make one. To make a temporary
+admin, run this, and enter a password at the prompt:
+
+```sh
+docker compose exec -u librenms monitor lnms user:add --role=admin debug-admin
+```
+
+Delete the user under **Manage Users** in LibreNMS when you finish.
+
+### Publish an engine UI every day
+
+The proxy is for troubleshooting. If you want an engine's UI on a port all
+the time, publish it in `compose.override.yaml`, which survives a refresh of
+the stack file, and choose the address yourself. Put it on the loopback
+address unless a reverse proxy or a firewall in front of it handles access:
+
+```yaml
+services:
+  monitor:
+    ports:
+      - "127.0.0.1:8000:8000"
+```
+
+Then run `docker compose up -d`. Remove the lines and run it again to close
+the port. Don't publish Oxidized's port 8888 beyond the loopback address: its
+API has no authentication. Or use your own LibreNMS and Oxidized, which you
+reach as you reach any other service, with `compose.app.yaml`.
 
 ## The earlier compose files
 
