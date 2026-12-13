@@ -165,14 +165,18 @@ after the quick start.
 
 1. **Reach the LibreNMS UI.** The stack file publishes no engine port. To
    open LibreNMS while you set it up, start the debug proxy, which publishes
-   it on `http://127.0.0.1:8000` of the Docker host:
+   it on `http://127.0.0.1:8000` of the Docker host, and read the password
+   it made for this start:
 
    ```sh
    docker compose --profile debug up -d debug-proxy
+   docker compose logs debug-proxy
    ```
 
-   On another machine, use an SSH tunnel, as [Troubleshoot](#troubleshoot)
-   describes. Close the proxy when you're done: patchbay doesn't need it.
+   Sign in to the proxy as `debug` with that password, then to LibreNMS
+   itself. On another machine, use an SSH tunnel, as
+   [Troubleshoot](#troubleshoot) describes. Close the proxy when you're done:
+   patchbay doesn't need it.
 
    ```sh
    docker compose rm -sf debug-proxy
@@ -216,37 +220,69 @@ the first and go down only as far as you need.
 
    ```sh
    docker compose --profile debug up -d debug-proxy    # open
+   docker compose logs debug-proxy                     # the password
    docker compose rm -sf debug-proxy                   # close
    ```
 
    Neither command restarts another service. The proxy stops by itself
    after two hours, and stays stopped. Close it before you run
-   `docker compose down`: a plain `down` can leave a
-   running `debug-proxy` and its network behind, because the profile is off. (`down -v` deletes the
-   stack's volumes, including the monitoring database; the proxy itself
+   `docker compose down`: a plain `down` can leave a running `debug-proxy`
+   and its network behind, because the profile is off. (`down -v` deletes
+   the stack's volumes, including the monitoring database; the proxy itself
    keeps no volume.)
 4. **An engine's shell.** `docker compose exec monitor sh`.
 
+### The proxy's password
+
+Each start of the proxy makes a new random password and writes it once to
+the proxy's own log:
+
+```text
+debug-proxy: sign in as user debug with password 3qV0sXbJ1kTn8yH2fWcLzA (a new password at each start)
+```
+
+Your browser asks for it the first time that you open each port: enter the
+user `debug` and that password. From the command line, use `curl -u debug`,
+which asks for the password:
+
+```sh
+curl -u debug http://127.0.0.1:8888/nodes.json
+```
+
+The proxy forwards nothing without the password. It removes the password
+from each request before the request reaches an engine, so LibreNMS still
+asks for its own login, and closing the proxy ends the password. Anyone who
+can run `docker compose logs` on the Docker host can read it, and they can
+reach the engines anyway.
+
+The password keeps out anyone who reaches the port from outside the Docker
+host: they get neither Oxidized, whose web API has no authentication and
+serves your device configs, nor LibreNMS's login page. A loopback port isn't
+private on every engine: on Docker Engine before 28, a host on the same
+network segment as the Docker host can reach a port that Docker publishes
+on `127.0.0.1`. **Docker Engine 28 or later is still recommended**, because
+it closes that gap; on Engine 24.0 to 27, the password is what keeps that
+host out.
+
+### What else the proxy refuses
+
 The proxy is a plain forwarder in the patchbay image. It forwards only to
-`librenms:8000` and `oxidized:8888`, listens only on the loopback address of
-the host, and runs with `no-new-privileges` and no Linux capabilities. It
-doesn't go around patchbay's sign-in, because patchbay isn't behind it.
-LibreNMS has its own login, but **Oxidized's web API has none**, so anyone
-who can reach port 8888 can read your configs. Close the proxy when you
-finish.
+`librenms:8000` and `oxidized:8888`, and runs with `no-new-privileges` and
+no Linux capabilities. It doesn't go around patchbay's sign-in, because
+patchbay isn't behind it.
 
 A web page that you open in your browser while the proxy is open can try
 DNS rebinding: it makes its own host name resolve to `127.0.0.1`, and then
-its script reads the engines through the port. The proxy refuses it: it
-reads the first request's `Host` header on each connection and forwards
-nothing unless the header is `localhost`, `127.0.0.1`, or `[::1]` with the
-port of the connection (the answer is `421`). It also refuses, with `403`,
-a request that the browser marks as cross-site (`Sec-Fetch-Site` or
-`Origin`), such as a form or script on another page that posts to the port,
-and a head that two parsers could read differently, with `400`. The check
-covers the first request on each connection, which is what a browser
-varies by host name; it protects the browser and doesn't stop a program on
-the host that you run yourself. Open the UIs by typing
+its script reads the engines through the port. Your browser keeps the
+proxy's password for `localhost` and `127.0.0.1` only, so such a page
+doesn't have it, and the proxy refuses the page before it asks for a
+password: it forwards nothing unless the `Host` header is `localhost`,
+`127.0.0.1`, or `[::1]` with the port of the connection (the answer is
+`421`). It also refuses, with `403`, a request that the browser marks as
+cross-site (`Sec-Fetch-Site` or `Origin`), such as a form or script on
+another page that posts to the port, and a head that two parsers could read
+differently, with `400`. Each connection carries one request, so the proxy
+checks every request, not only a connection's first. Open the UIs by typing
 `http://localhost:8000` or `http://127.0.0.1:8000`, not through a link on
 another page, and don't map the ports to other numbers.
 
@@ -259,14 +295,8 @@ an SSH tunnel from the machine where you want the browser:
 ssh -L 8000:127.0.0.1:8000 -L 8888:127.0.0.1:8888 user@docker-host
 ```
 
-Then open `http://127.0.0.1:8000` there. Don't change the proxy's address to
-reach it another way.
-
-**Use Docker Engine 28 or later for this.** On an older engine, a host on the
-same network segment as the Docker host can reach a port that Docker
-publishes on a loopback address. Engine 28 closes that gap. Docker Engine
-24.0 runs the stack, but 28 or later is the one to run when you open the
-proxy, because Oxidized's API has no authentication.
+Then open `http://127.0.0.1:8000` there, and sign in with the proxy's
+password. Don't change the proxy's address to reach it another way.
 
 ### Sign in to LibreNMS when you don't have a login
 
@@ -294,8 +324,10 @@ services:
 ```
 
 Then run `docker compose up -d`. Remove the lines and run it again to close
-the port. Don't publish Oxidized's port 8888 beyond the loopback address: its
-API has no authentication. Or use your own LibreNMS and Oxidized, which you
+the port. A port that you publish this way has no proxy password in front of
+it, and on Docker Engine before 28 a host on the same network segment can
+reach it even on the loopback address. Don't publish Oxidized's port 8888
+this way: its API has no authentication. Open it through the proxy instead. Or use your own LibreNMS and Oxidized, which you
 reach as you reach any other service, with `compose.app.yaml`.
 
 ## The earlier compose files
