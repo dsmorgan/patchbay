@@ -29,8 +29,16 @@ whatever it would do next, so a database that a migration left half done is
 never backed up, migrated further, or used. Then it goes on as usual, and an
 upgrade reuses that backup. Two cases don't restore: a database that records
 the marker's release finished its migration, and the marker just goes; a
-database that a poll used after the migration started (a release from before
-the marker ran on it) stops the start, for the operator to choose. `restore`
+database that a release from before the marker used after the migration was
+cut off stops the start, for the operator to choose (#371). Two signs say so:
+a poll that finished well after the migration began, and, for any write at
+all, the file times. While the holder works it beats every `BEAT` seconds,
+touching the lock file and, once written, the marker (it names `"beat":
+true`), so the marker's modification time is when the migration last lived.
+A database or -wal modified `WRITTEN_AFTER` seconds past that was written by
+another process, such as the web service of an older release, which writes
+settings without ever polling. A marker without `"beat"` (0.35.0) has no such
+time, and only the poll check applies. `restore`
 removes the marker too, so a backup that `patchbay restore` (#328) puts back is
 never replaced at the next start.
 
@@ -41,6 +49,16 @@ migrates; the other waits (bounded), looks again, sees nothing to migrate,
 and goes on. If the wait runs out, it stops with status 1 and changes nothing.
 A new database takes the same lock, with no backup, so a peer never sees it
 half made.
+
+The wait doesn't end after a fixed time, since a backup and a migration of a
+large database on slow storage can take longer than any fixed time (#372):
+the holder's heartbeat is a change to the lock file's modification time, and
+a waiting start keeps waiting while it sees one. It gives up, with status 1
+and no change, after `wait` seconds without one (a holder that is stopped or
+hung; a holder that dies drops the lock, so the wait ends then), or after
+`LOCK_CEILING` seconds in all (a holder that beats but never finishes). A
+holder from 0.35.0 doesn't beat, and so is waited for `wait` seconds, as
+before. The waiting start logs a line every `WAIT_LOG` seconds.
 
 `patchbay restore` (#328) refuses while the web service or the poller has the
 database open. Both, and `patchbay poll`, hold a shared `flock` on
@@ -84,6 +102,7 @@ import re
 import shutil
 import sqlite3
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 from typing import Iterator
@@ -98,7 +117,13 @@ except ImportError:     # Windows: a development run, never the image
 from . import access, db, release
 
 KEEP = 3
-LOCK_WAIT = 120.0           # seconds to wait for a peer that is migrating
+LOCK_WAIT = 120.0           # seconds a waiting start tolerates no sign of life from the holder
+LOCK_CEILING = 3600.0       # seconds a waiting start waits in all, however alive the holder looks
+BEAT = 2.0                  # seconds between the holder's heartbeats (#372)
+WAIT_LOG = 30.0             # seconds between a waiting start's log lines
+# a database or -wal written this long after the marker's last heartbeat was
+# written by someone else: the migrating process beat at least every BEAT
+WRITTEN_AFTER = 10.0
 LOCK_NAME = ".migrate.lock"
 IN_USE_NAME = ".in-use.lock"    # held shared by a running web service or poller
 BACKUP_DIR = "backups"
@@ -329,16 +354,55 @@ def _unlock(fd: int) -> None:
             msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
 
 
+class _Beat:
+    """The holder's heartbeat (#372, #371): touches the lock file, and the
+    marker once `marker` is set, every `BEAT` seconds, from a thread. SQLite
+    releases the GIL while it works, so the beat goes on through a long
+    backup or a long statement, and stops with the process."""
+
+    def __init__(self, lock: str):
+        self.lock = lock
+        self.marker: str | None = None
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="premigrate-beat",
+                                        daemon=True)
+
+    def touch(self) -> None:
+        for path in (self.lock, self.marker):
+            if path:
+                with contextlib.suppress(OSError):  # a marker already removed
+                    os.utime(path)
+
+    def _run(self) -> None:
+        while not self._stop.wait(BEAT):
+            self.touch()
+
+    def start(self) -> None:
+        self.touch()
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join(5)
+
+
 @contextlib.contextmanager
-def _locked(directory: str, what: str, wait: float) -> Iterator[None]:
+def _locked(directory: str, what: str, wait: float,
+            ceiling: float | None = None) -> Iterator[_Beat]:
+    """Hold the migration lock. Waits while the holder shows signs of life:
+    `wait` seconds without a heartbeat, or `ceiling` (default `LOCK_CEILING`)
+    seconds in all, end it with LockTimeout. Yields the heartbeat."""
+    ceiling = max(LOCK_CEILING if ceiling is None else ceiling, wait)
     lock = os.path.join(directory, LOCK_NAME)
     try:
         fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
     except OSError as e:    # an unwritable data directory
         raise LockTimeout(f"can't take the migration lock in {directory}: {e}")
     try:
-        deadline = time.monotonic() + wait
-        told = False
+        began = time.monotonic()
+        seen = None             # the lock file's last modification time
+        alive = began           # when it last changed, or we began to wait
+        logged = None
         while True:
             try:
                 if _try_lock(fd):
@@ -346,19 +410,36 @@ def _locked(directory: str, what: str, wait: float) -> Iterator[None]:
             except OSError as e:    # no locks on this file system: never guess
                 raise LockTimeout(f"can't lock {lock} ({e.strerror or e}); "
                                   f"keep the data directory on a local file system")
-            if time.monotonic() >= deadline:
+            now = time.monotonic()
+            try:
+                stamp = os.fstat(fd).st_mtime_ns
+            except OSError:
+                stamp = seen
+            if stamp != seen:
+                seen, alive = stamp, now
+            if now - alive >= wait:
                 raise LockTimeout(
                     f"another patchbay process held the migration lock "
-                    f"({lock}) for {wait:.0f}s")
-            if not told:
+                    f"({lock}) for {now - began:.0f}s and gave no sign of "
+                    f"progress for {wait:.0f}s")
+            if now - began >= ceiling:
+                raise LockTimeout(
+                    f"another patchbay process held the migration lock "
+                    f"({lock}) for {ceiling:.0f}s")
+            if logged is None or now - logged >= WAIT_LOG:
                 print(f"[wait]  {what}: another patchbay process is backing up and "
-                      f"migrating the database; waiting up to {wait:.0f}s",
+                      f"migrating the database; waited {now - began:.0f}s so far, "
+                      f"waiting up to {wait:.0f}s without a sign of progress "
+                      f"from it ({ceiling:.0f}s in all)",
                       file=sys.stderr, flush=True)
-                told = True
+                logged = now
             time.sleep(0.2)
+        beat = _Beat(lock)
+        beat.start()
         try:
-            yield
+            yield beat
         finally:
+            beat.stop()
             _unlock(fd)
     finally:
         os.close(fd)
@@ -412,7 +493,7 @@ def prepare(path: str, what: str, *, create: bool = True,
     # A new database takes the lock too: a peer that starts mid-creation must
     # not mistake a half-built schema for an old database.
     try:
-        with _locked(directory, what, wait):
+        with _locked(directory, what, wait) as beat:
             if os.path.exists(marker_path(path)):   # still there under the lock
                 code = _recover(path, what)
                 if code is not None:
@@ -440,7 +521,7 @@ def prepare(path: str, what: str, *, create: bool = True,
                 return None
             if not start.is_upgrade:
                 return None
-            return _backup_and_migrate(path, what, start)
+            return _backup_and_migrate(path, what, start, beat)
     except LockTimeout as e:
         return _fail(what, f"{e}. Nothing was changed; start again once it finishes.")
 
@@ -472,6 +553,30 @@ def _state(path: str) -> tuple[str | None, float | None]:
         except sqlite3.OperationalError:    # no app_state table
             polled = None
     return recorded, polled
+
+
+def _written_since(path: str, info: dict) -> float | None:
+    """When another process wrote the database after the migration that
+    wrote the marker was cut off, or None. The migrating process beat the
+    marker's modification time every `BEAT` seconds until it died, so a
+    database or -wal modified later than that, past the slack, was written by
+    someone else (#371). A marker with no `beat` (0.35.0) says nothing."""
+    if info.get("beat") is not True:
+        return None
+    try:
+        last = os.stat(marker_path(path)).st_mtime
+    except OSError:
+        return None
+    real = os.path.realpath(path)
+    newest = None
+    for name in (real, real + "-wal"):
+        try:
+            when = os.stat(name).st_mtime
+        except OSError:
+            continue
+        if when > last + WRITTEN_AFTER and (newest is None or when > newest):
+            newest = when
+    return newest
 
 
 def _recover(path: str, what: str) -> int | None:
@@ -511,6 +616,15 @@ def _recover(path: str, what: str) -> int | None:
             return _fail(what, f"can't remove {marker}: {e}")
         _info(what, f"{cut} after it finished; removed {marker}")
         return None
+    written = _written_since(path, info)
+    if written is not None:
+        when = datetime.fromtimestamp(written, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        return _fail(what, (
+            f"{cut}, and a release that doesn't know {marker} has written to the "
+            f"database since (at {when}), perhaps only settings from its web "
+            f"service. Nothing was changed. To go back to the database as it was "
+            f"before that upgrade, restore {backup}, and lose those writes; to "
+            f"keep the database as it is now, remove {marker}. Then start again."))
     began = info.get("at")
     if (isinstance(began, (int, float)) and polled is not None
             and polled > began + USED_AFTER):
@@ -549,6 +663,7 @@ def _write_marker(path: str, backup: str, start: release.Start) -> None:
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump({"backup": os.path.basename(backup),
                    "from": start.recorded, "to": start.running, "at": now,
+                   "beat": True,
                    "started": datetime.fromtimestamp(now, timezone.utc)
                    .isoformat(timespec="seconds")}, f)
         f.flush()
@@ -617,7 +732,8 @@ def _reusable(db_path: str, start: release.Start) -> str | None:
     return backup
 
 
-def _backup_and_migrate(path: str, what: str, start: release.Start) -> int | None:
+def _backup_and_migrate(path: str, what: str, start: release.Start,
+                        beat: _Beat) -> int | None:
     directory = backup_dir(path)
     pair = (_label(start.recorded), _label(start.running))
     dest = _reusable(path, start)
@@ -638,11 +754,13 @@ def _backup_and_migrate(path: str, what: str, start: release.Start) -> int | Non
             _clear_marker(path)
         return _fail(what, f"can't write {marker_path(path)} before the upgrade, "
                            f"so the database was not migrated: {e}")
+    beat.marker = marker_path(path)     # from here the heartbeat dates the marker
     try:
         with db.connect(path) as conn:
             conn.execute("PRAGMA busy_timeout = 30000")
             db.init(conn)
     except Exception as e:
+        beat.marker = None
         try:
             restore(dest, path)
         except OSError as e2:
@@ -656,6 +774,7 @@ def _backup_and_migrate(path: str, what: str, start: release.Start) -> int | Non
             _info(what, f"removed the older backup {gone} of the same upgrade")
         return _fail(what, f"the migration failed ({e}); restored the database "
                            f"from {dest}. Nothing changed.")
+    beat.marker = None
     try:
         _clear_marker(path)
     except OSError as e:

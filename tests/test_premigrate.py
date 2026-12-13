@@ -982,3 +982,163 @@ def test_a_one_off_poll_waits_out_a_running_restore(home, monkeypatch, capsys):
     finally:
         os.close(fd)
         premigrate._HELD.clear()
+
+
+# An older release's web service writes after a kill (#371)
+
+def _let_time_pass(path, seconds=60):
+    """Date the killed migration's last files `seconds` in the past, as if
+    that long went by before the next process touched the database."""
+    then = time.time() - seconds
+    for name in (premigrate.marker_path(path), path, path + "-wal"):
+        if os.path.exists(name):
+            os.utime(name, (then, then))
+
+
+def test_web_only_edits_by_an_older_release_survive_a_kill_and_a_later_start(home, capsys):
+    tmp, path = home
+    make(path, "0.1.0")
+    kill_partway(path)
+    _let_time_pass(path)
+    # the older release's web service ran, and never polled: a setting changed
+    with db.connect(path) as conn:
+        conn.execute("UPDATE app_state SET value = 'web edit' WHERE key = 'marker'")
+    used = fingerprint(path)
+    assert premigrate.prepare(path, "web") == 1
+    err = capsys.readouterr().err
+    assert "has written to the database since" in err and "restore" in err and "remove" in err
+    assert fingerprint(path) == used                    # the setting survives
+    assert os.path.exists(premigrate.marker_path(path)) and backups(tmp)
+
+
+def test_a_kill_with_no_writes_since_is_still_restored(home):
+    tmp, path = home
+    make(path, "0.1.0")
+    before = fingerprint(path)
+    kill_partway(path)
+    _let_time_pass(path)
+    assert premigrate.prepare(path, "web") is None
+    assert fingerprint(backups(tmp)[0]) == before and release.assess(path).kind == "same"
+
+
+def test_the_migration_beats_the_marker_so_its_own_writes_are_not_foreign(home, monkeypatch):
+    tmp, path = home
+    make(path, "0.1.0")
+    monkeypatch.setattr(premigrate, "BEAT", 0.1)
+    monkeypatch.setattr(premigrate, "WRITTEN_AFTER", 0.5)
+    seen = {}
+
+    def slow(conn):         # a long migration: writes late, long after the marker began
+        time.sleep(1.5)
+        conn.execute("ALTER TABLE devices ADD COLUMN late TEXT")
+        conn.commit()
+        marker = premigrate.marker_path(path)
+        seen["marker_age"] = time.time() - os.stat(marker).st_mtime
+        seen["info"] = premigrate._read_marker(path)[0]
+        seen["written"] = premigrate._written_since(path, seen["info"])
+        raise sqlite3.OperationalError("stop here")
+    monkeypatch.setattr(db, "_drop_replaced_indexes", slow)
+    assert premigrate.prepare(path, "web") == 1
+    assert seen["marker_age"] < 0.5 and seen["info"]["beat"] is True
+    assert seen["written"] is None
+
+
+def test_a_marker_from_before_the_heartbeat_has_no_time_to_judge_by(home, capsys):
+    import json
+    tmp, path = home
+    make(path, "0.1.0")
+    kill_partway(path)
+    info = json.load(open(premigrate.marker_path(path)))
+    del info["beat"]
+    json.dump(info, open(premigrate.marker_path(path), "w"))
+    _let_time_pass(path)
+    with db.connect(path) as conn:
+        conn.execute("UPDATE app_state SET value = 'web edit' WHERE key = 'marker'")
+    assert premigrate.prepare(path, "web") is None      # the 0.35.0 behavior, as documented
+
+
+# A long backup or migration doesn't make the waiting start give up (#372)
+
+def _hold_in_thread(directory, release_it, held, **kw):
+    import threading
+
+    def run():
+        with premigrate._locked(directory, "holder", 5.0, **kw):
+            held.set()
+            release_it.wait(30)
+    t = threading.Thread(target=run)
+    t.start()
+    assert held.wait(10)
+    return t
+
+
+def test_a_start_waits_past_the_old_limit_while_the_holder_beats(home, monkeypatch, capsys):
+    import threading
+    tmp, path = home
+    monkeypatch.setattr(premigrate, "BEAT", 0.1)
+    monkeypatch.setattr(premigrate, "WAIT_LOG", 0.5)
+    release_it, held = threading.Event(), threading.Event()
+    t = _hold_in_thread(str(tmp), release_it, held)
+    threading.Timer(3.0, release_it.set).start()
+    began = time.monotonic()
+    with premigrate._locked(str(tmp), "waiter", 1.0):   # the old LOCK_WAIT, in miniature
+        waited = time.monotonic() - began
+    t.join(10)
+    assert waited >= 2.5
+    err = capsys.readouterr().err
+    assert err.count("[wait]  waiter") >= 3 and "waited" in err
+
+
+def test_a_holder_that_stops_beating_ends_the_wait(home, monkeypatch):
+    import threading
+    tmp, path = home
+    monkeypatch.setattr(premigrate, "BEAT", 1000.0)     # alive, but no sign of it
+    release_it, held = threading.Event(), threading.Event()
+    t = _hold_in_thread(str(tmp), release_it, held)
+    try:
+        began = time.monotonic()
+        with pytest.raises(premigrate.LockTimeout, match="no sign of progress"):
+            with premigrate._locked(str(tmp), "waiter", 0.6):
+                pass
+        assert time.monotonic() - began < 5
+    finally:
+        release_it.set()
+        t.join(10)
+
+
+def test_a_holder_that_beats_forever_still_ends_the_wait(home, monkeypatch):
+    import threading
+    tmp, path = home
+    monkeypatch.setattr(premigrate, "BEAT", 0.1)
+    release_it, held = threading.Event(), threading.Event()
+    t = _hold_in_thread(str(tmp), release_it, held)
+    try:
+        with pytest.raises(premigrate.LockTimeout, match="migration lock"):
+            with premigrate._locked(str(tmp), "waiter", 1.0, ceiling=1.5):
+                pass
+    finally:
+        release_it.set()
+        t.join(10)
+
+
+def test_a_service_waits_out_a_slow_backup_and_migration(home, monkeypatch, capsys):
+    import threading
+    tmp, path = home
+    make(path, "0.1.0")
+    monkeypatch.setattr(premigrate, "BEAT", 0.1)
+    inside, results = threading.Event(), {}
+    real = db._drop_replaced_indexes
+
+    def slow(conn):
+        inside.set()
+        time.sleep(3.0)                 # longer than the waiter's limit without a beat
+        real(conn)
+    monkeypatch.setattr(db, "_drop_replaced_indexes", slow)
+    t = threading.Thread(target=lambda: results.update(first=premigrate.prepare(path, "web")))
+    t.start()
+    assert inside.wait(10)
+    results["second"] = premigrate.prepare(path, "poller", wait=1.0)
+    t.join(30)
+    assert results == {"first": None, "second": None}
+    assert len(backups(tmp)) == 1 and release.assess(path).kind == "same"
+    assert "[wait]  poller" in capsys.readouterr().err
