@@ -1141,7 +1141,7 @@ def run_restore(db_path: str, file: str | None, pre_upgrade: bool,
             return _fail(what, f"the web service or the poller has the database "
                                f"open. {stop} Nothing was changed.")
         try:
-            with _locked(directory, what, 30.0):
+            with _locked(directory, what, 30.0, ceiling=30.0):
                 try:
                     done = restore(backup, db_path, keep_signin=not with_backup_signin)
                 except Unchanged as e:
