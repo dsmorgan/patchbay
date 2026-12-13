@@ -184,6 +184,7 @@ services:
       TZ: ${TZ:-UTC}
     volumes:
       - ${PATCHBAY_CONFIGS:-configs}:/home/oxidized/.config/oxidized
+      - link:/run/patchbay/link
     networks:
       default:
         aliases: [oxidized]

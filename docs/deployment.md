@@ -1641,10 +1641,17 @@ patchbay reads the file for every poll and every page, so it needs no source
 entry and no restart when the token changes. **Settings**, under **Data
 sources**, lists the monitoring engine and the config backup engine as managed,
 by role, with no credential to enter, and offers no way to add, edit, or remove
-them. The config backup engine writes no file yet: patchbay counts it as
-managed, at `http://oxidized:8888`, while the `link` volume is mounted. If the
+them. The config backup engine writes its own file, `config-backup.json`,
+when it starts: format 1 with `format`, `role` (`config-backup`), `engine`
+(`oxidized`), `address` (`http://config-backup:8888`), and `created`. It has
+no token, because Oxidized has no authentication. The file has the same
+owner and mode as `monitor.json`. The engine writes it before it waits for a
+device list, because the address is valid either way, and it never changes
+the folder's owner or mode. patchbay counts the config backup engine as
+managed only when that file is valid, so **Settings** says "not polled" with
+the reason until the engine has started. If the
 file is missing, can't be read, isn't valid, or has a `format` that this
-release doesn't read, patchbay doesn't poll LibreNMS, and **Settings**, **Ops**,
+release doesn't read, patchbay doesn't poll that engine, and **Settings**, **Ops**,
 and the poll's log say why, without the token. A source entry that you type
 for LibreNMS or Oxidized takes the place of the managed engine, so an engine
 is never polled twice; see [Managed engines](configuration.md#managed-engines).

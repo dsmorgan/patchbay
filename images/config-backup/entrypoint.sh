@@ -13,8 +13,22 @@
 # config beside it is missing (a new install), or has a line `default: csv`
 # (the source Oxidized's CSV reader uses, as in docs/deployment.md). Any other
 # source (http, sql) starts the engine at once.
+#
+# Before either wait, the script writes the link file
+# /run/patchbay/link/config-backup.json (#408): it tells patchbay that this
+# engine is managed and where it is. The address is valid whether or not
+# Oxidized is running yet, so the file comes first and never waits for the
+# device list. It holds no token, because Oxidized has no authentication.
+# The file is written whole to a temporary file, then renamed, owned by
+# patchbay's uid and gid 10001 with mode 0400, like the monitoring engine's
+# monitor.json. The script never changes the folder's owner or mode: the
+# monitoring engine's setup sets them, and either container may start first.
 set -eu
 
+link_dir=/run/patchbay/link
+link=$link_dir/config-backup.json
+address=http://config-backup:8888
+reader=10001                           # patchbay's uid and gid
 dir=/home/oxidized/.config/oxidized
 list=$dir/router.db
 config=$dir/config
@@ -38,6 +52,30 @@ why() {
     else echo "has no device lines"
     fi
 }
+
+write_link() {
+    created=$(sed -n 's/^  "created": "\([^"]*\)",\{0,1\}$/\1/p' "$link" 2>/dev/null | head -n 1)
+    [ -n "$created" ] || created=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    tmp=$link_dir/.config-backup.json.$$
+    (
+        umask 077
+        printf '{\n  "format": 1,\n  "role": "config-backup",\n  "engine": "oxidized",\n  "address": "%s",\n  "created": "%s"\n}\n' \
+            "$address" "$created" > "$tmp"
+    ) &&
+    chown "$reader:$reader" "$tmp" && chmod 0400 "$tmp" && mv -f "$tmp" "$link" || {
+        rm -f "$tmp"
+        return 1
+    }
+}
+
+if [ ! -d "$link_dir" ]; then
+    echo "patchbay-config-backup: no link volume at $link_dir: patchbay won't count this engine as managed"
+else
+    rm -f "$link_dir"/.config-backup.json.*    # a write that a stop cut off
+    # a failure doesn't stop the engine: it backs up configs either way
+    write_link && echo "patchbay-config-backup: wrote $link" \
+        || echo "patchbay-config-backup: couldn't write $link: patchbay won't count this engine as managed"
+fi
 
 if gated; then
     # leave at once on a stop signal; `wait` lets the trap run mid-sleep
