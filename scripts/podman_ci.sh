@@ -389,16 +389,23 @@ until_ok 180 "Oxidized to serve its API through the alias" \
 px -u oxidized patchbay-config-backup sh -c 'touch /home/oxidized/.config/oxidized/.ci && rm /home/oxidized/.config/oxidized/.ci' \
     || fail "the config backup engine can't write its volume as 30000 once it has a device list"
 
-step "sources: patchbay saves both engines' addresses, and a poll reaches both through the aliases"
-save() {
-    local status
-    status=$(curl -s --max-time 20 -o "$scratch/answer" -w '%{http_code}' -H "Origin: $base" \
-        -H 'Content-Type: application/json' -b "$jar" -d "$1" "$base/settings/source")
-    [ "$status" = 200 ] || { cat "$scratch/answer"; echo; fail "Settings answered $status"; }
-}
-signed_in
-save "{\"source\":\"librenms\",\"inputs\":{\"address\":\"http://librenms:8000\",\"token\":\"$token\"}}"
-save '{"source":"oxidized","inputs":{"address":"http://oxidized:8888"}}'
+if px patchbay-poller python -c 'import patchbay.managed' > /dev/null 2>&1 \
+        && px patchbay-poller test -r /run/patchbay/link/monitor.json; then
+    # patchbay reads both engines from the link volume (#351), and Settings
+    # refuses a source entry for them
+    step "sources: no source entry; a poll reaches both engines through the link volume (#351)"
+else
+    step "sources: patchbay saves both engines' addresses, and a poll reaches both through the aliases"
+    save() {
+        local status
+        status=$(curl -s --max-time 20 -o "$scratch/answer" -w '%{http_code}' -H "Origin: $base" \
+            -H 'Content-Type: application/json' -b "$jar" -d "$1" "$base/settings/source")
+        [ "$status" = 200 ] || { cat "$scratch/answer"; echo; fail "Settings answered $status"; }
+    }
+    signed_in
+    save "{\"source\":\"librenms\",\"inputs\":{\"address\":\"http://librenms:8000\",\"token\":\"$token\"}}"
+    save '{"source":"oxidized","inputs":{"address":"http://oxidized:8888"}}'
+fi
 poll=$(px patchbay-poller patchbay poll) || { echo "$poll"; fail "the poll failed"; }
 echo "$poll"
 grep -q '^\[ok\]   librenms: ' <<< "$poll" || fail "the poll didn't read LibreNMS"
