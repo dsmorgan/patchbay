@@ -307,8 +307,10 @@ def test_a_stop_between_two_sleeps_still_exits_143(engine):
         ask(engine, "monitor-token")
         while (state(engine, "monitor-token") or {}).get("state") != "waiting":
             assert time.time() < end and p.poll() is None
-            time.sleep(0.05)                       # a first step, so a sleeper has come and gone
-        engine.edit(slow="api:token-create")       # the next step takes 2 seconds
+            time.sleep(0.05)                       # a first step: from the second, the last sleeper is a finished one
+        # the next step takes 2 seconds; a file, since the state is being saved by
+        # the loop's commands, and an edit of it would race their saves
+        (engine.tmp / "slow-command").write_text("api:token-create")
         ask(engine, "monitor-token", nonce="b" * 32)
         while not any(c[:2] == ["lnms", "api:token-create"] for c in engine.load()["calls"][-3:]):
             assert time.time() < end and p.poll() is None

@@ -67,7 +67,7 @@ fi
 
 if gated; then
     # leave at once on a stop signal; `wait` lets the trap run mid-sleep
-    trap 'kill "$sleeper" 2>/dev/null; echo "patchbay-config-backup: stopped while waiting for devices"; exit 0' TERM INT
+    trap 'kill "$sleeper" 2>/dev/null || true; echo "patchbay-config-backup: stopped while waiting for devices"; exit 0' TERM INT
     sleeper=0
     n=0
     until usable; do
