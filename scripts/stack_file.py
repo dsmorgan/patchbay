@@ -494,8 +494,12 @@ def unit_for(name: str, svc: dict, desc: str, version: str, revision: int,
 def _file(filename: str, revision: int, version: str, groups: list) -> str:
     out = [f"# patchbay stack revision {revision}, release {version}, for Podman {MIN_PODMAN} or later.",
            "# Don't edit this file: a release replaces it. Podman 5.0 and later read a",
-           f"# drop-in, {filename}.d/local.conf, which an upgrade keeps. Podman 4.9",
-           "# has no drop-ins: copy this file to a directory that Quadlet reads first.",
+           f"# drop-in, {filename}.d/local.conf, which an upgrade keeps. Podman 4.9 has",
+           "# no drop-ins: keep a full copy of this file in a directory that Quadlet reads",
+           "# before the one that holds this file (the first file of a name wins):",
+           "# rootless, install into /etc/containers/systemd/users/UID and copy to",
+           "# ~/.config/containers/systemd; rootful, install into",
+           "# /usr/share/containers/systemd and copy to /etc/containers/systemd.",
            "# Generated from stack/compose.template.yaml by scripts/stack_file.py.", ""]
     for group, pairs, allowed in groups:
         bad = [k for k, _ in pairs if k not in allowed]
