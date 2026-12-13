@@ -1,7 +1,8 @@
 name: Release assets
 
-# Attaches the stack files (#337), compose.yaml and compose.app.yaml, to a
-# GitHub release when it's published. The quick start downloads them from
+# Attaches the stack files (#337), compose.yaml and compose.app.yaml, and the
+# Podman unit bundle (#344), patchbay-quadlet.tar.gz, to a GitHub release when
+# it's published. The quick start downloads them from
 # releases/latest/download/. The files are the ones in the tag's commit,
 # after the same checks as the `stack` job in test.yml. To attach them to a
 # release again, run this workflow by hand with the release's tag.
@@ -34,7 +35,7 @@ jobs:
           version=$(PYTHONPATH=src python3 -c 'import patchbay; print(patchbay.__version__)')
           [ "v$version" = "$TAG" ] || { echo "::error::$TAG isn't release $version"; exit 1; }
 
-      - name: Check that the files match their template
+      - name: Check that the files and the unit bundle match their template
         run: PYTHONPATH=src python3 scripts/stack_file.py --check
 
       - name: Check that Compose reads them
@@ -45,7 +46,10 @@ jobs:
           docker compose -f compose.yaml config -q
           docker compose -f compose.app.yaml config -q
 
+      - name: Build the unit bundle
+        run: PYTHONPATH=src python3 scripts/stack_file.py --bundle patchbay-quadlet.tar.gz
+
       - name: Attach them to the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG" compose.yaml compose.app.yaml --clobber
+        run: gh release upload "$TAG" compose.yaml compose.app.yaml patchbay-quadlet.tar.gz --clobber
