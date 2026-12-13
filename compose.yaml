@@ -36,6 +36,9 @@ x-patchbay: &patchbay
     - requests:/run/patchbay/requests                    # what patchbay asks of the engines
     - link:/run/patchbay/link:ro                         # the engines' addresses and tokens
     - ${PATCHBAY_CONFIGS:-configs}:/run/patchbay/configs # the config backup engine's files
+  # the config backup engine's group, which owns the configs volume: the
+  # engine gives its files back to uid and gid 30000 at every start
+  group_add: ["30000"]
   # patchbay runs as uid 10001, needs no Linux capability, and never gains a
   # privilege
   security_opt: ["no-new-privileges:true"]
