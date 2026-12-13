@@ -47,7 +47,7 @@ next start restores that backup. To go back after an upgrade, stop both services
 
 [[note]]
 id = "scheduled-backups"
-release = "0.35.0"
+release = "0.36.0"
 kind = "decide"
 title = "Turn on scheduled backups?"
 body = """patchbay can back up its database every day at 03:00 (local time), into the backups \
