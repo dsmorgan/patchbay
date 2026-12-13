@@ -472,6 +472,8 @@ share or the sync.
    works and wins: while it is set, copies go to that folder, whatever the
    switch says, and **Settings** says that the env file sets the folder. To
    move to the share, remove the variable, restart, and turn the switch on.
+   The share is mounted only where you mount it: mount it in both services,
+   or the web UI and the poller disagree about whether there is a share.
 
 2. Trigger a snapshot now instead of waiting for the nightly run: click
    **snapshot now** on `/snapshots`, or run

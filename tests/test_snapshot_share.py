@@ -142,3 +142,17 @@ def test_start_up_keeps_the_mode_tightening_out_of_the_share(share, clean_env, t
     monkeypatch.setattr(data_modes, "tighten", lambda *a, **k: seen.append(a[3]) or [])
     data_modes.tighten_at_start(dict(os.environ))
     assert seen == [str(share)]
+
+
+def test_a_backup_never_goes_to_a_mounted_share_whatever_the_switch(share, clean_env, tmp_path, capsys):
+    # switch off, the default
+    assert cli.main(["backup", str(share / "out.db")]) == 2
+    assert not (share / "out.db").exists()
+    # the old variable names another folder
+    clean_env.setenv("PATCHBAY_SNAPSHOT_DELIVER_DIR", str(tmp_path / "offsite"))
+    assert cli.main(["backup", str(share / "out.db")]) == 2
+    assert "the share" in capsys.readouterr().err
+    inside = dataclasses.replace(load_settings(), db_path=str(share / "patchbay.db"))
+    os.makedirs(share / "backups", exist_ok=True)
+    assert sb.take(inside, 1_800_000_000)["ok"] is False
+    assert not list((share / "backups").iterdir())

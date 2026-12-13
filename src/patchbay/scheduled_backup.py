@@ -214,8 +214,8 @@ def take(settings: Any, now: float | None = None) -> dict:
     result: dict = {"day": local_day, "at": when, "ok": False, "name": None,
                     "size": None, "error": None}
     try:
-        deliver = settings.snapshot_deliver_dir
-        if deliver and _inside(directory, deliver):
+        from . import config    # not at the top: config reads the settings
+        if any(_inside(directory, d) for d in config.private_from(settings)):
             raise OSError("the backup folder is inside the snapshot delivery directory, "
                           "which a sync client reads")
         dest = os.path.join(directory, backup_name(when))
