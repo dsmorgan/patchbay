@@ -71,6 +71,8 @@ class Known:
     names: set[str] = field(default_factory=set)
     ips: set[str] = field(default_factory=set)
     macs: set[str] = field(default_factory=set)
+    # MACs that ARP, DHCP, or IPAM tie to a known device's address or name
+    tied_macs: set[str] = field(default_factory=set)
     # name -> addresses and MACs that IPAM, ARP, and DHCP tie to the name
     named_ips: dict[str, set[str]] = field(default_factory=dict)
     named_macs: dict[str, set[str]] = field(default_factory=dict)
@@ -106,7 +108,7 @@ class Known:
             return True     # nothing to suggest: it names no one
         kind, key = ident
         if kind == "mac":
-            return key in self.macs
+            return key in self.macs or key in self.tied_macs
         if kind == "ip":
             return key in self.ips or key in self.names
         if key in self.names or name_key(remote) in self.names:
@@ -140,9 +142,6 @@ def known(conn: sqlite3.Connection, settings_devices: Iterable[dict] = ()) -> Kn
         ids[r[0]] = r[1]
         k.add_name(r[1])
         k.add_ip(r[2])
-    for r in conn.execute("SELECT alias, canonical FROM aliases"):
-        if name_key(r[1]) in k.names:
-            k.add_name(r[0])
     for r in conn.execute("SELECT device_id, mac, ip, ip6 FROM interfaces"):
         if r[0] in ids:
             k.add_mac(r[1])
@@ -156,34 +155,44 @@ def known(conn: sqlite3.Connection, settings_devices: Iterable[dict] = ()) -> Kn
     for d in settings_devices:
         k.add_name(d.get("name"))
         k.add_ip(d.get("address"))
-    # names and addresses of others, and what ties them to a MAC
-    for r in conn.execute("SELECT hostname, ip, mac FROM ipam_addresses"):
-        k.tie(r[0], r[1], r[2])
-    for r in conn.execute("SELECT hostname, ip, mac FROM endpoints"):
-        k.tie(r[0], r[1], r[2])
-    for r in conn.execute("SELECT hostname, ip, mac FROM address_sightings"):
-        k.tie(r[0], r[1], r[2])
-    # an address that ARP, DHCP, or IPAM ties to a MAC of a device is its address
-    by_mac: dict[str, set[str]] = {}
-    for r in conn.execute("SELECT mac, ip FROM address_sightings UNION "
-                          "SELECT mac, ip FROM endpoints UNION "
-                          "SELECT mac, ip FROM ipam_addresses"):
-        if (m := _mac(r[0])) is not None and ip_text(r[1]):
-            by_mac.setdefault(m, set()).add(ip_text(r[1]))
-    for m in k.macs:
-        k.ips |= by_mac.get(m, set())
-    # an address that IPAM names for a device is one of its addresses
-    for r in conn.execute("SELECT hostname, ip FROM ipam_addresses"):
-        if r[0] and ip_text(r[1]) and (name_key(r[0]) in k.names
-                                       or canonical_name(name_key(r[0])) in k.names):
-            k.ips.add(ip_text(r[1]))
+    # names and addresses of others, and what ties them to a MAC. ARP and
+    # DHCP rows count while fresh: a lease moves between devices.
+    cutoff = db.now() - FRESH_S
+    rows = [(r[0], r[1], r[2]) for r in conn.execute("SELECT hostname, ip, mac FROM ipam_addresses")]
+    rows += [(r[0], r[1], r[2]) for r in conn.execute(
+        "SELECT hostname, ip, mac FROM endpoints WHERE last_seen IS NULL OR last_seen >= ?", (cutoff,))]
+    rows += [(r[0], r[1], r[2]) for r in conn.execute(
+        "SELECT hostname, ip, mac FROM address_sightings WHERE last_seen >= ?", (cutoff,))]
+    for host, ip, mac in rows:
+        k.tie(host, ip, mac)
+    # an address that is tied to a MAC of a device, or that IPAM names for a
+    # device, is one of its addresses
+    for host, ip, mac in rows:
+        m, a = _mac(mac), ip_text(ip)
+        if m is not None and m in k.macs and a:
+            k.ips.add(a)
+        if a and host and (name_key(host) in k.names or canonical_name(name_key(host)) in k.names):
+            k.ips.add(a)
+    # and a MAC tied to such an address or name is the device's
+    for host, ip, mac in rows:
+        m = _mac(mac)
+        if m is not None and (ip_text(ip) in k.ips or (
+                host and (name_key(host) in k.names or canonical_name(name_key(host)) in k.names))):
+            k.tied_macs.add(m)
+    for r in conn.execute("SELECT alias, canonical FROM aliases"):
+        if name_key(r[1]) in k.names or canonical_name(name_key(r[1])) in k.names:
+            k.add_name(r[0])
     return k
 
 
 def _heard(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
     """Each neighbor that a switch reported lately and no device row names,
     by identity key, with where it was heard. Sorted for the page by name."""
-    devices = {r[0] for r in conn.execute("SELECT name FROM devices WHERE source != 'inference'")}
+    devices = {canonical_name(name_key(r[0])) for r in conn.execute(
+        "SELECT name FROM devices WHERE source != 'inference'")}
+    devices |= {canonical_name(name_key(r[0])) for r in conn.execute(
+        "SELECT alias FROM aliases WHERE canonical IN "
+        "(SELECT name FROM devices WHERE source != 'inference')")}
     cutoff = db.now() - FRESH_S
     extra = _platforms(conn)
     heard: dict[str, dict[str, Any]] = {}
@@ -191,7 +200,8 @@ def _heard(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
     for r in conn.execute(
             f"SELECT a_device, a_interface, b_device, b_interface, source, last_seen FROM links "
             f"WHERE source IN ({marks}) AND last_seen >= ?", (*SOURCES, cutoff)):
-        a_known, b_known = r[0] in devices, r[2] in devices
+        a_known = canonical_name(name_key(r[0])) in devices
+        b_known = canonical_name(name_key(r[2])) in devices
         if a_known == b_known:
             continue    # a cable between two devices, or between two unknown ends
         local, port, remote, remote_port = (r[0], r[1], r[2], r[3]) if a_known else (
@@ -257,9 +267,10 @@ def dismiss(conn: sqlite3.Connection, key: str, name: str, who: str) -> bool:
     return True
 
 
-def restore(conn: sqlite3.Connection, key: str) -> None:
+def restore(conn: sqlite3.Connection, key: str) -> bool:
     conn.execute("DELETE FROM neighbor_dismissals WHERE key = ?", (key,))
     conn.commit()
+    return True
 
 
 # --- the list ---------------------------------------------------------------------
