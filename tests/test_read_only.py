@@ -597,7 +597,8 @@ def test_the_engine_setup_runs_only_listed_engine_commands():
 # Each read of a shared volume, by module (#351, ADR-0007): the one module that
 # names the link volume's path, and what it reads there.
 SHARED_READS = {
-    "managed.py": "monitor.json in the link volume: the monitoring engine's address and token",
+    "managed.py": "monitor.json (the monitoring engine's address and token) and "
+                  "config-backup.json (the config backup engine's address) in the link volume",
     "rotation.py": "the engine's state of each rotation, in the link volume (#353)",
 }
 
@@ -613,11 +614,14 @@ def test_the_engines_password_change_is_its_one_database_write():
     assert "FOR " not in code                              # never another account's
 
 
-def test_only_the_engine_setup_writes_the_link_volume():
-    """patchbay mounts the link volume read-only. Only the engine's setup
-    writes it, and the modules of patchbay that name its path only read
-    (`rotation.py` writes the requests volume, checked below)."""
+def test_only_the_engines_write_the_link_volume():
+    """patchbay mounts the link volume read-only. Only the monitoring engine's
+    setup (monitor.json) and the config backup engine's entrypoint
+    (config-backup.json) write it, and the modules of patchbay that name its
+    path only read (`rotation.py` writes the requests volume, checked below)."""
     assert f"link_dir={LINK_PATH}\n" in ENGINE_SETUP.read_text(encoding="utf-8")
+    backup = ENGINE_SETUP.parents[1] / "config-backup" / "entrypoint.sh"
+    assert f"link_dir={LINK_PATH}\n" in backup.read_text(encoding="utf-8")
     assert sorted(rel for rel, _ in _sources()
                   if LINK_PATH in (SRC / rel).read_text(encoding="utf-8")) == sorted(SHARED_READS)
     tree = ast.parse((SRC / "managed.py").read_text(encoding="utf-8"))
@@ -629,7 +633,9 @@ def test_only_the_engine_setup_writes_the_link_volume():
     root = ENGINE_SETUP.parents[2]
     writers = sorted(str(p.relative_to(root)) for p in (root / "images").rglob("*")
                      if p.is_file() and LINK_PATH in p.read_text(encoding="utf-8", errors="ignore"))
-    assert writers == ["images/monitor/setup.sh"]
+    # the two engines' writers: the monitoring engine's setup and the config
+    # backup engine's entrypoint (#408)
+    assert writers == ["images/config-backup/entrypoint.sh", "images/monitor/setup.sh"]
 
 
 def test_only_the_rotation_module_writes_the_requests_volume():

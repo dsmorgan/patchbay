@@ -22,6 +22,10 @@ LINK = {"format": 1, "role": "monitor", "engine": "librenms", "address": "http:/
         "account": "patchbay", "token_id": 7, "token": TOKEN, "created": "2026-12-13T04:53:12Z"}
 
 
+CB = {"format": 1, "role": "config-backup", "engine": "oxidized",
+      "address": "http://config-backup:8888", "created": "2026-12-13T04:53:12Z"}
+
+
 @pytest.fixture()
 def link(tmp_path, clean_env):
     """The link volume, as the engine writes it."""
@@ -32,8 +36,16 @@ def link(tmp_path, clean_env):
     def write(doc=LINK, raw=None):
         f = d / managed.MONITOR_FILE
         f.write_text(raw if raw is not None else json.dumps(doc), encoding="utf-8")
+        if not (d / managed.CONFIG_BACKUP_FILE).exists():
+            write.backup()
+        return f
+
+    def backup(doc=CB, raw=None):
+        f = d / managed.CONFIG_BACKUP_FILE
+        f.write_text(raw if raw is not None else json.dumps(doc), encoding="utf-8")
         return f
     write.dir = d
+    write.backup = backup
     return write
 
 
@@ -54,7 +66,7 @@ def test_the_engines_are_polled_with_no_source_entry(link, path):
     link()
     s = load_settings()
     assert (s.librenms_url, s.librenms_token) == ("http://monitor:8000", TOKEN)
-    assert s.oxidized_url == "http://oxidized:8888"
+    assert s.oxidized_url == "http://config-backup:8888"
     assert sorted(available(s)) == ["librenms", "oxidized"]
     assert [(m.role, m.state) for m in s.managed] == [("monitor", "polled"),
                                                        ("config-backup", "polled")]
@@ -99,6 +111,7 @@ BAD = [
 
 @pytest.mark.parametrize("name, doc, says", BAD, ids=[b[0] for b in BAD])
 def test_a_link_file_that_cant_be_used_says_why_and_polls_nothing(link, path, name, doc, says):
+    link.backup()
     if doc is not None:
         link(doc if isinstance(doc, dict) else None, raw=doc if isinstance(doc, str) else None)
     s = load_settings()
@@ -107,9 +120,43 @@ def test_a_link_file_that_cant_be_used_says_why_and_polls_nothing(link, path, na
     m = state(s)
     assert m.state == "waiting" and says in m.why
     assert any(says in w and "doesn't poll LibreNMS" in w for w in s.parse_warnings)
-    # the config backup engine has no secret, so the file doesn't hold it back
-    assert s.oxidized_url == "http://oxidized:8888"
+    # the config backup engine has its own file, so this one doesn't hold it back
+    assert s.oxidized_url == "http://config-backup:8888"
     assert all(TOKEN not in w for w in s.parse_warnings)
+
+
+CB_BAD = [
+    ("missing", None, "config backup engine hasn't written its link file"),
+    ("not json", "{ not json", "isn't valid JSON"),
+    ("a newer format", {**CB, "format": 2}, "format 2"),
+    ("the monitor's file", LINK, "isn't for an Oxidized"),
+    ("another engine", {**CB, "engine": "other"}, "isn't for an Oxidized"),
+    ("no address", {**CB, "address": None}, "no usable address"),
+    ("an address with a login", {**CB, "address": "http://u:p@config-backup:8888"}, "no usable address"),
+]
+
+
+@pytest.mark.parametrize("name, doc, says", CB_BAD, ids=[b[0] for b in CB_BAD])
+def test_a_config_backup_file_that_cant_be_used_leaves_oxidized_unmanaged(link, path, name, doc, says):
+    link()
+    f = link.dir / managed.CONFIG_BACKUP_FILE
+    f.unlink()
+    if doc is not None:
+        link.backup(doc if isinstance(doc, dict) else None, raw=doc if isinstance(doc, str) else None)
+    s = load_settings()
+    assert s.oxidized_url is None and "oxidized" not in available(s)
+    m = state(s, "config-backup")
+    assert m.state == "waiting" and says in m.why
+    assert any(says in w and "doesn't poll Oxidized" in w for w in s.parse_warnings)
+    # the monitoring engine is unaffected
+    assert s.librenms_token == TOKEN
+
+
+def test_the_volume_alone_no_longer_makes_oxidized_managed(link, path):
+    link.dir.mkdir(exist_ok=True)
+    s = load_settings()
+    assert s.oxidized_url is None
+    assert state(s, "config-backup").state == "waiting"
 
 
 def test_a_token_that_is_wrong_in_one_key_leaks_nowhere(link, path):

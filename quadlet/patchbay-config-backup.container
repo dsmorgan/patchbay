@@ -17,6 +17,7 @@ ContainerName=patchbay-config-backup
 Image=ghcr.io/dsmorgan/patchbay-config-backup:0.35.0
 EnvironmentFile=%E/patchbay/.env
 Volume=patchbay-configs.volume:/home/oxidized/.config/oxidized
+Volume=patchbay-link.volume:/run/patchbay/link
 Network=patchbay-default.network:alias=config-backup,alias=oxidized
 
 [Service]

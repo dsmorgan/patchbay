@@ -212,8 +212,8 @@ modes=$(dc exec -T monitor stat -c '%u %g %a' /run/patchbay/link /run/patchbay/l
 if dc exec -T -u librenms monitor cat /run/patchbay/link/monitor.json > /dev/null 2>&1; then
     fail "the engine's own user reads the link file"
 fi
-[ "$(dc exec -T monitor-poller ls -A /run/patchbay/link | tr -d '\r')" = monitor.json ] \
-    || fail "the link volume holds more than the link file"
+[ "$(dc exec -T monitor-poller ls -A /run/patchbay/link | tr -d '\r' | tr '\n' ' ')" = "config-backup.json monitor.json " ] \
+    || fail "the link volume holds more than the two link files"
 api() { # api <token> <path>: the HTTP status of one read from patchbay's poller
     dc exec -T poller python -c "
 import sys, urllib.request as u, urllib.error as e
@@ -309,6 +309,14 @@ sleep 10
 running config-backup || fail "the config backup engine stopped"
 [ "$(docker inspect --format '{{.State.StartedAt}}' "$(dc ps -q config-backup)")" = "$started" ] \
     || fail "the config backup engine restarted"
+
+step "the config backup engine writes its own link file (#408)"
+cbfile=/run/patchbay/link/config-backup.json
+cbmodes=$(dc exec -T config-backup stat -c '%u %g %a' $cbfile | tr -d '\r')
+[ "$cbmodes" = "10001 10001 400" ] || fail "the config backup link file's owner and mode are: $cbmodes"
+cbdoc=$(dc exec -T poller python -c "import json; d = json.load(open('$cbfile')); print(d['format'], d['role'], d['engine'], d['address'], sorted(d))" | tr -d '\r')
+[ "$cbdoc" = "1 config-backup oxidized http://config-backup:8888 ['address', 'created', 'engine', 'format', 'role']" ] \
+    || fail "the config backup link file says: $cbdoc"
 
 step "sources: no source entry; Settings lists both engines as managed (#351)"
 # patchbay reads the link file itself: nothing is typed, saved, or set

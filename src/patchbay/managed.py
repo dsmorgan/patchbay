@@ -18,8 +18,14 @@ again for every poll and every page, so a new token needs no restart. The
 text this module hands out for display (`Managed`, the reasons, the review
 item) never holds it.
 
-The config backup engine has no secret and writes no file yet. It counts as
-managed, at the stack's own address, while the link volume is mounted.
+The config backup engine writes `config-backup.json` the same way
+(images/config-backup/entrypoint.sh), with no account and no token, because
+Oxidized has no authentication:
+
+    {"format": 1, "role": "config-backup", "engine": "oxidized",
+     "address": "http://config-backup:8888", "created": "..."}
+
+It counts as managed only when that file is valid. The checks are the same.
 
 This module only reads.
 """
@@ -38,9 +44,9 @@ from . import review, sources
 
 LINK_DIR = "/run/patchbay/link"        # where the stack file mounts the link volume
 MONITOR_FILE = "monitor.json"
+CONFIG_BACKUP_FILE = "config-backup.json"
 FORMAT = 1
 LINK_MAX = 16_384
-OXIDIZED_ADDRESS = "http://oxidized:8888"
 
 # role -> (source it fills, what Settings calls it)
 ROLES = {"monitor": ("librenms", "Monitoring engine"),
@@ -105,14 +111,15 @@ def points_at_built_in(source: str, address: str) -> bool:
         return False
 
 
-def read_link(link_dir: str | None = None) -> Link:
-    """The monitoring engine's address and token, or LinkProblem."""
-    path = os.path.join(link_dir or LINK_DIR, MONITOR_FILE)
+def _read_doc(link_dir: str | None, name: str, who: str) -> dict:
+    """One link file as a JSON object, or LinkProblem. `who` names the engine
+    in the messages."""
+    path = os.path.join(link_dir or LINK_DIR, name)
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
                      | getattr(os, "O_NOFOLLOW", 0))
     except FileNotFoundError:
-        raise LinkProblem("the monitoring engine hasn't written its link file yet") from None
+        raise LinkProblem(f"the {who} hasn't written its link file yet") from None
     except OSError:
         raise LinkProblem("patchbay can't open the link file: check that the link volume is "
                           "mounted, and that the file belongs to patchbay's user") from None
@@ -139,9 +146,11 @@ def read_link(link_dir: str | None = None) -> Link:
     if version != FORMAT:
         raise LinkProblem(f"the link file is format {version}, which this release of patchbay "
                           "doesn't read")
-    if doc.get("role") != "monitor" or doc.get("engine") != "librenms":
-        raise LinkProblem("the link file isn't for a LibreNMS monitoring engine")
-    address, token, token_id = doc.get("address"), doc.get("token"), doc.get("token_id")
+    return doc
+
+
+def _address(doc: dict) -> str:
+    address = doc.get("address")
     try:
         if not isinstance(address, str):
             raise ValueError
@@ -151,11 +160,28 @@ def read_link(link_dir: str | None = None) -> Link:
             raise ValueError
     except ValueError:
         raise LinkProblem("the link file has no usable address") from None
+    return address
+
+
+def read_link(link_dir: str | None = None) -> Link:
+    """The monitoring engine's address and token, or LinkProblem."""
+    doc = _read_doc(link_dir, MONITOR_FILE, "monitoring engine")
+    if doc.get("role") != "monitor" or doc.get("engine") != "librenms":
+        raise LinkProblem("the link file isn't for a LibreNMS monitoring engine")
+    address, token, token_id = _address(doc), doc.get("token"), doc.get("token_id")
     if not isinstance(token, str) or not re.fullmatch(r"[\x21-\x7e]{1,512}", token):
         raise LinkProblem("the link file has no usable token")
     if isinstance(token_id, bool) or not isinstance(token_id, (int, type(None))):
         token_id = None
     return Link(address, token, token_id)
+
+
+def read_config_backup_link(link_dir: str | None = None) -> str:
+    """The config backup engine's address, or LinkProblem."""
+    doc = _read_doc(link_dir, CONFIG_BACKUP_FILE, "config backup engine")
+    if doc.get("role") != "config-backup" or doc.get("engine") != "oxidized":
+        raise LinkProblem("the link file isn't for an Oxidized config backup engine")
+    return _address(doc)
 
 
 def resolve(typed: Mapping[str, str | None], link_dir: str | None = None
@@ -182,8 +208,13 @@ def resolve(typed: Mapping[str, str | None], link_dir: str | None = None
                 fields |= {"librenms_url": link.address, "librenms_token": link.token}
                 out.append(Managed(role, source, title, "polled", address=link.address))
         else:
-            fields["oxidized_url"] = OXIDIZED_ADDRESS
-            out.append(Managed(role, source, title, "polled", address=OXIDIZED_ADDRESS))
+            try:
+                address = read_config_backup_link(link_dir)
+            except LinkProblem as e:
+                out.append(Managed(role, source, title, "waiting", why=str(e)))
+            else:
+                fields["oxidized_url"] = address
+                out.append(Managed(role, source, title, "polled", address=address))
     return fields, tuple(out)
 
 
