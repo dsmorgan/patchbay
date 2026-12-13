@@ -38,10 +38,14 @@ publishes and what the services are called. Every step has a way
   Manager project), it creates empty volumes, and the install starts without
   its LibreNMS data. Your own data stays where it was, and the steps below
   check the names before anything stops.
+- **Run the commands in `bash`.** In zsh, the default shell on macOS, type
+  `bash` first: zsh doesn't split `$VOLS` into names, and an interactive zsh
+  doesn't read `#` as a comment.
 - **On a host where Docker needs `sudo`,** such as a Synology NAS, put `sudo`
-  in front of every `docker` command below, including both sides of a `|`.
-  `sudo` drops the variables of your shell, so keep settings such as
-  `COMPOSE_PROJECT_NAME` in `.env`, where Compose reads them.
+  in front of every `docker` command below, including both sides of a `|`,
+  and run `sudo -v` before each block, so that a password prompt doesn't eat
+  the lines that you pasted. `sudo` drops the variables of your shell, so keep
+  settings such as `COMPOSE_PROJECT_NAME` in `.env`, where Compose reads them.
 - **Plan for a few minutes of downtime.** Monitoring stops while the services
   are down. Nothing on your network changes: patchbay never writes to a
   device.
@@ -87,8 +91,9 @@ does, and 2 when it can't read the input. It prints:
   setting of LibreNMS's.
 - **The volumes** that the move must reuse. Check that `docker volume ls`
   lists each one.
-- **What to copy cold** for the public stack: a `VOLS="..."` line with
-  LibreNMS's volumes, and any folder that holds its data. Layout 2 uses it.
+- **What to copy cold** for the public stack: a `VOLS="..."` line with the
+  engines' volumes, and a `FOLDERS="..."` line with their folders, such as
+  `./oxidized`, each with whose data it holds. Layout 2 pastes both lines.
 - **What changes**, **what the check can't map**, and **what must stop you**.
 
 Fix every item under "Stop" before you move. The check never prints a password
@@ -145,11 +150,15 @@ The move needs `compose.app.yaml`, which has only `patchbay` and `poller`.
      docker compose pull
      [ -n "$(docker compose -f docker-compose.example.yml ps -q)" ] \
        || { echo "the old file sees no running container: check the project name"; exit 1; }
-     docker compose -f docker-compose.example.yml down    # removes containers and networks, keeps ./data
+     docker compose -f docker-compose.example.yml down
      docker compose up -d
    )
    [ $? -eq 0 ] || echo "STOP: fix the error above"
    ```
+
+   `down` removes the containers and networks, and keeps `./data`. If the
+   block says `STOP` after `down`, start the old file again while you fix the
+   problem: `docker compose -f docker-compose.example.yml up -d`.
 
 1. [Verify the move](#verify-the-move).
 
@@ -162,7 +171,8 @@ publishes.
 1. Run the [check](#check-your-install) with `-f docker-compose.stack.yml`.
    For an unmodified file it prints `PATCHBAY_DATA=./data` and
    `PATCHBAY_CONFIGS=./oxidized`, and lists `<project>_dbdata` and
-   `<project>_lnms_data`, and the `VOLS="..."` line to copy. If your install
+   `<project>_lnms_data`, and the `VOLS="..."` and `FOLDERS="..."` lines to
+   copy. If your install
    runs as a project whose name isn't this directory's, it also prints
    `COMPOSE_PROJECT_NAME`: add that line to `.env` now, before the checks of
    the next step.
@@ -173,9 +183,10 @@ publishes.
    # 1. The monitoring database's password is in .env. init adopts it once.
    grep -q '^MYSQL_PASSWORD=.' .env && echo "password found" || echo "STOP: put MYSQL_PASSWORD in .env"
 
-   # 2. The volumes that the move reuses exist. Paste the VOLS line that the
-   #    check printed; in a directory named patchbay it is this one.
+   # 2. The volumes that the move reuses exist. Paste the VOLS and FOLDERS
+   #    lines that the check printed: in a directory named patchbay, these.
    VOLS="patchbay_lnms_data patchbay_dbdata"
+   FOLDERS="./oxidized"
    [ -n "$VOLS" ] && docker volume inspect $VOLS > /dev/null && echo "the volumes exist"
 
    # 3. LibreNMS isn't newer than the one in patchbay-monitor.
@@ -187,6 +198,9 @@ publishes.
    - **Without `MYSQL_PASSWORD`,** `init` makes a new password that the
      existing database doesn't accept. The database is untouched, and LibreNMS
      can't sign in until you set the right one.
+   - **Keep this shell** until the move is done: the copy in step 5 and the
+     way back use `VOLS` and `FOLDERS`. In a new shell, paste the two lines
+     again.
    - **If `docker volume inspect` fails,** your project had another name, for
      example through `-p` or a Synology Container Manager project, or you
      aren't in the right directory. `docker volume ls` shows the volumes that
@@ -258,37 +272,48 @@ publishes.
    starts the `latest` patchbay image that is already on the host, which is
    your old release, and that release has no `init`.
 
-1. Stop the old stack and copy the volumes while nothing writes to them. This
-   is the cold copy that the way back uses if the move migrated LibreNMS. The
-   `ps` line stops the move when the old file can't see your containers, which
-   means that it runs under another project name, and its `down` would stop
-   nothing. The stop waits up to two minutes for MariaDB to shut down
-   cleanly. Each copy is written and read back in a container, as root, with
-   mode 600:
+1. Stop the old stack and copy the engines' data while nothing writes to it.
+   This is the cold copy that the way back uses if the move migrated LibreNMS.
+   The block uses the `VOLS` and `FOLDERS` lines from step 2, and stops if
+   `VOLS` isn't set or names a volume that doesn't exist, because
+   `docker run` would create an empty one and copy that. The `ps` line stops
+   the move when the old file can't see your containers, which means that it
+   runs under another project name, and its `down` would stop nothing. `down`
+   removes the containers and networks, keeps the volumes and folders, and
+   waits up to two minutes for MariaDB to shut down cleanly. Each volume's
+   copy is written and read back in a container, as root, with mode 600. The
+   folders need `sudo`, because the engines own them:
 
    ```sh
+   sudo -v
    umask 077
-   VOLS="patchbay_lnms_data patchbay_dbdata"     # the VOLS line that the check printed
    (
      set -e
-     [ -n "$VOLS" ] || { echo "set VOLS to the line that the check printed"; exit 1; }
+     [ -n "$VOLS" ] || { echo "paste the VOLS and FOLDERS lines that the check printed"; exit 1; }
+     for v in $VOLS; do docker volume inspect "$v" > /dev/null; done
+     for f in $FOLDERS; do sudo test -d "$f"; done
      [ -n "$(docker compose -f docker-compose.stack.yml ps -q)" ] \
        || { echo "the old file sees no running container: check the project name"; exit 1; }
-     docker compose -f docker-compose.stack.yml down -t 120    # removes containers and networks, keeps volumes and folders
+     docker compose -f docker-compose.stack.yml down -t 120
      for v in $VOLS; do
        docker run --rm -v "$v":/v:ro -v "$PWD":/b debian:12-slim sh -c \
          "umask 077 && tar czf /b/$v-before-move.tgz -C /v . && tar tzf /b/$v-before-move.tgz > /dev/null"
        echo "copied $v"
      done
-     sudo tar czf oxidized-before-move.tgz oxidized      # Oxidized owns the folder, so you need sudo
+     for f in $FOLDERS; do
+       n=$(basename "$f")
+       sudo tar czf "$n-before-move.tgz" -C "$(dirname "$f")" "$n"
+       sudo tar tzf "$n-before-move.tgz" > /dev/null
+       echo "copied $f"
+     done
      echo "every copy is made"
    )
    [ $? -eq 0 ] || echo "STOP: a step failed. Don't start the stack file"
    ```
 
-   If the check also printed a folder to copy, copy it the same way as
-   `oxidized`: `sudo tar czf <name>-before-move.tgz <folder>`. Don't go on
-   unless the block says that every copy is made.
+   Don't go on unless the block says that every copy is made. If it says
+   `STOP` after `down`, start the old file again while you fix the problem:
+   `docker compose -f docker-compose.stack.yml up -d`.
 
 1. Start the stack file:
 
@@ -328,8 +353,8 @@ whichever your file started from, with these differences:
   older or newer than 10.11 go there. Compose merges the file into
   `compose.yaml`, so it survives a refresh of the stack file. Read what the
   check lists under "can't map": it says what to decide yourself.
-- Use the `VOLS="..."` line and the folders that the check printed for your
-  file in every copy and restore step. The new-file check of layout 2, step 4,
+- Paste the `VOLS="..."` and `FOLDERS="..."` lines that the check printed
+  for your file in step 2 of layout 2. The new-file check of layout 2, step 4,
   looks for names that end in `_dbdata` and `_lnms_data`. If your volumes
   have other names, run `docker volume inspect <name>` for each one that the
   check lists instead. A volume in the override is `external`, so Compose
@@ -418,13 +443,16 @@ The move doesn't delete anything, so going back needs no restore, unless the
 move changed LibreNMS's database. Run these from the same directory:
 
 ```sh
-docker compose down
-mv compose.yaml compose.yaml.off          # so that a plain `docker compose` doesn't read it
+docker compose --profile debug down
+mv compose.yaml compose.yaml.off
 [ ! -e compose.override.yaml ] || mv compose.override.yaml compose.override.yaml.off
-docker compose -f docker-compose.stack.yml up -d     # or -f docker-compose.example.yml
+docker compose -f docker-compose.stack.yml up -d
 ```
 
-`down` removes the new containers and keeps the volumes. The old file finds
+For patchbay alone, use `-f docker-compose.example.yml`. `--profile debug`
+also removes the debug proxy, if you started it, which holds ports 8000 and
+8888. Moving `compose.yaml` aside keeps a plain `docker compose` from reading
+it. `down` removes the new containers and keeps the volumes. The old file finds
 `./data`, `./oxidized`, `dbdata`, and `lnms_data` where they were. The volumes
 that only the stack file uses (`requests`, `link`, `engine-secrets`, and
 `share`) stay unused. Remove them with `docker volume rm` when you no longer
@@ -446,7 +474,7 @@ Two cases need more, and each replaces the commands above:
   (
     set -e
     docker compose run --rm --no-deps patchbay patchbay restore --pre-upgrade
-    docker compose down
+    docker compose --profile debug down
     mv compose.yaml compose.yaml.off
     [ ! -e compose.override.yaml ] || mv compose.override.yaml compose.override.yaml.off
   )
@@ -465,8 +493,8 @@ Two cases need more, and each replaces the commands above:
   docker compose -f docker-compose.stack.yml up -d
   ```
 
-  If the move also migrated LibreNMS, put its copies back, as the next case
-  describes, before the `up -d`.
+  If the move also migrated LibreNMS, run the next case's block between the
+  `sed` and the `up -d`, without the block's own `up -d` line.
 - **The move migrated LibreNMS to a newer version,** and the old image can't
   open the database. Put the copies back. This removes everything that
   LibreNMS wrote since the move. The container reads each copy through before
@@ -474,14 +502,15 @@ Two cases need more, and each replaces the commands above:
   is:
 
   ```sh
-  docker compose down
+  docker compose --profile debug down
   [ ! -e compose.yaml ] || mv compose.yaml compose.yaml.off
   [ ! -e compose.override.yaml ] || mv compose.override.yaml compose.override.yaml.off
-  VOLS="patchbay_lnms_data patchbay_dbdata"     # the VOLS line that the check printed
+  sudo -v
   (
     set -e
-    [ -n "$VOLS" ] || { echo "set VOLS to the line that the check printed"; exit 1; }
+    [ -n "$VOLS" ] || { echo "paste the VOLS and FOLDERS lines that the check printed"; exit 1; }
     for v in $VOLS; do
+      docker volume inspect "$v" > /dev/null
       docker run --rm -v "$v":/v -v "$PWD":/b:ro debian:12-slim sh -c \
         "tar tzf /b/$v-before-move.tgz > /dev/null && find /v -mindepth 1 -delete && tar xzf /b/$v-before-move.tgz -C /v"
       echo "restored $v"
@@ -491,10 +520,12 @@ Two cases need more, and each replaces the commands above:
   [ $? -eq 0 ] || echo "STOP: fix the error above"
   ```
 
-  For a folder that the check printed, do the same with `sudo`:
+  This puts back every volume in `VOLS`. If `VOLS` names Oxidized's volume
+  too, take it out first, unless you want Oxidized's copy back as well: the
+  configs that it fetched since the move are then gone. For a folder of
+  LibreNMS's that the check printed, do the same with `sudo` before the
+  `up -d`, from the directory that holds the folder:
   `sudo sh -c 'tar tzf <name>-before-move.tgz > /dev/null && find <folder> -mindepth 1 -delete && tar xzf <name>-before-move.tgz'`.
-  If patchbay moved to a newer release too, do the first case up to the
-  `sed`, then this block, with the `sed` before its last line.
 
   `librenms-before-move.sql.gz` is the same data as a dump. Use it to load into
   a database of your own.
@@ -512,38 +543,44 @@ result, which is also your way back.
 
 ```sh
 docker compose stop patchbay poller config-backup
-cp -p .env .env.before-volumes
-DATA=$(sed -n 's/^PATCHBAY_DATA=//p' .env.before-volumes)
-CONFIGS=$(sed -n 's/^PATCHBAY_CONFIGS=//p' .env.before-volumes)
-grep -v '^PATCHBAY_DATA=\|^PATCHBAY_CONFIGS=' .env.before-volumes > .env
 (
   set -e
+  DATA=$(sed -n 's/^PATCHBAY_DATA=//p' .env)
+  CONFIGS=$(sed -n 's/^PATCHBAY_CONFIGS=//p' .env)
   [ -n "$DATA" ] && [ -n "$CONFIGS" ] || { echo ".env names no folder"; exit 1; }
   DATA=$(cd "$DATA" && pwd -P)
   CONFIGS=$(cd "$CONFIGS" && pwd -P)
+  export PATCHBAY_DATA= PATCHBAY_CONFIGS=
   docker compose up --no-start patchbay config-backup
   docker compose run --rm --no-deps --entrypoint sh -v "$DATA":/from:ro patchbay -c \
     '[ -f /from/patchbay.db ] && [ -z "$(ls -A /data)" ] && cp -a /from/. /data/'
   docker compose run --rm --no-deps --user root --entrypoint sh -v "$CONFIGS":/from:ro config-backup -c \
     '[ -e /from/config ] && cp -a /from/. /home/oxidized/.config/oxidized/'
-  docker compose up -d
+  cp -p .env .env.before-volumes
+  grep -v '^PATCHBAY_DATA=\|^PATCHBAY_CONFIGS=' .env.before-volumes > .env
 )
-[ $? -eq 0 ] || { mv .env.before-volumes .env; echo "STOP: a copy failed. .env names the folders again; start with docker compose up -d"; }
+if [ $? -eq 0 ]; then docker compose up -d; else echo "STOP: fix the error above. .env still names the folders"; fi
 ```
 
-The block reads the folders from `.env`. It copies patchbay's folder only if
-it holds `patchbay.db` and the new volume is empty, and starts nothing if a
-copy fails, because a start on an empty volume makes a new database there.
-The first copy runs as the image's user (uid 10001), which owns the folder in
-a standard install. If you set `user:` on the patchbay services, add the same
-`--user` to it. If you want only one of the two in a volume, remove only its
-line from `.env`, and skip its copy.
+The block reads the folders from `.env`, and copies into the stack file's
+own volumes: an empty `PATCHBAY_DATA` in the shell makes Compose use the
+`data` volume, whatever `.env` says. It copies patchbay's folder only if it
+holds `patchbay.db` and the volume is empty, and it changes `.env` only
+after both copies, so a failed copy leaves `.env` naming the folders, and
+nothing starts on an empty volume. Keep `.env.before-volumes`: it is the
+`.env` that names the folders. To run the block again after a failed copy,
+first remove the volumes that it filled, and only those:
+`docker volume rm <project>_data <project>_configs`. The first copy runs as
+the image's user (uid 10001), which owns the folder in a standard install. If
+you set `user:` on the patchbay services, add the same `--user` to it. If you
+want only one of the two in a volume, adapt the block to copy only that one,
+and remove only its line from `.env`.
 
 Back up from then on with `docker compose cp`, as
 [Back up](deployment.md#back-up) describes. To go back to the folders, first
 copy the volumes back into them, as the block above copies the other way, or
-you lose what patchbay and Oxidized wrote since. Then put the lines back in
-`.env`.
+you lose what patchbay and Oxidized wrote since. Then put
+`.env.before-volumes` back as `.env`.
 
 ## If something goes wrong
 
