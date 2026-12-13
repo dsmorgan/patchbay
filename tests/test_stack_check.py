@@ -405,10 +405,13 @@ def test_a_password_in_a_command_is_not_printed(stack):
     stack["services"]["oxidized"]["command"] = ["oxidized", "--password=hunter2hunter2"]
     stack["services"]["db"]["command"] = STOCK + ["--debug-password=hunter2hunter2"]
     r = run(stack)
-    assert "hunter2" not in stack_check.render(r)
-    # the override leaves the command out, and says to copy it by hand
-    assert "command" not in r.override.split("monitor-db:")[-1].split("\n  ")[0]
-    assert any("copy `command:` from your old file under `monitor-db`" in u for u in r.unmapped)
+    assert "hunter2" not in stack_check.render(r) and r.ok
+    # carried, never dropped: each secret becomes a variable from .env, and
+    # the other options stay
+    assert "--innodb-file-per-table=1" in r.override
+    assert "--debug-password=${DB_DEBUG_PASSWORD:?set DB_DEBUG_PASSWORD in .env}" in r.override
+    assert "--password=${OXIDIZED_PASSWORD:?set OXIDIZED_PASSWORD in .env}" in r.override
+    assert any("add `DB_DEBUG_PASSWORD=`" in u for u in r.unmapped)
 
 
 def test_an_option_that_only_mentions_auth_is_carried(stack):
@@ -418,9 +421,34 @@ def test_an_option_that_only_mentions_auth_is_carried(stack):
 
 
 def test_a_redis_password_in_a_command_is_not_printed(stack):
-    stack["services"]["redis"]["command"] = ["redis-server", "--requirepass", "s3cretRedisPw"]
-    text = stack_check.render(run(stack))
-    assert "s3cretRedisPw" not in text and "command of its own (not printed)" in text
+    stack["services"]["redis"]["command"] = ["redis-server", "--requirepass", "s3cretRedisPw",
+                                             "--appendonly", "yes"]
+    r = run(stack)
+    assert "s3cretRedisPw" not in stack_check.render(r) and r.ok
+    cmd = r.override.split("monitor-cache:")[1]
+    assert '- "--requirepass"\n      - "${REDIS_REQUIREPASS:?set REDIS_REQUIREPASS in .env}"' in cmd
+    assert "--appendonly" in cmd
+
+
+def test_a_script_that_mentions_a_secret_stops_the_move(stack):
+    stack["services"]["oxidized"]["command"] = [
+        "sh", "-c", "git clone https://ghp_abc123@git.example.net/x.git && exec oxidized"]
+    r = run(stack)
+    assert not r.ok and "ghp_abc123" not in stack_check.render(r)
+    assert any("$$NAME" in b for b in r.blockers)
+
+
+def test_a_script_that_reads_the_secret_from_the_environment_is_carried(stack):
+    # the way the blocker says to clear it
+    stack["services"]["oxidized"]["command"] = ["sh", "-c", "exec oxidized --pw $$OX_PW"]
+    r = run(stack)
+    assert r.ok and "exec oxidized --pw $$OX_PW" in r.override
+
+
+def test_a_plain_engine_command_is_carried(stack):
+    stack["services"]["oxidized"]["command"] = ["oxidized", "--debug"]
+    r = run(stack)
+    assert r.ok and "--debug" in r.override.split("config-backup:")[1]
 
 
 @pytest.mark.parametrize("value", [

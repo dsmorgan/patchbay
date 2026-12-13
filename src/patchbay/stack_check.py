@@ -53,6 +53,8 @@ SECRET_VALUE = re.compile(r"://[^/\s@]*@|://[^/\s?#]+[/?#]\S*[^/\s]"
                           re.I)
 # a database option that names a secret: the value may be the next word
 SECRET_OPTION = re.compile(r"^--?[\w-]*(?:pass|secret|token|credential)[\w-]*(?:=|$)", re.I)
+# the same inside a script: a word that names a secret
+SECRET_OPTION_IN = re.compile(r"pass|secret|token|credential", re.I)
 
 # what the stack file already sets for a role, so the earlier file's value
 # isn't carried: the keys, and for some the value that the stack file uses
@@ -466,23 +468,13 @@ def check(config: dict, base: str | None = None) -> Report:
         if role in ("web", "poller"):
             continue
         cmd, entry = svc.get("command"), svc.get("entrypoint")
-        if role == "db" and cmd and _command(svc) != STOCK_DB_COMMAND:
-            if any(SECRET_OPTION.search(word) for word in _command(svc)):
-                r.unmapped.append(
-                    f"`{name}`'s command has an option that names a secret, so the check "
-                    f"doesn't print the command, and the override leaves it out. Before "
-                    f"you move, copy `command:` from your old file under `monitor-db` in "
-                    f"compose.override.yaml yourself: without it, the database starts "
-                    f"without your options.")
-            else:
-                keep(role, "command", _mask(r, name, cmd))
-                r.custom.append("MariaDB options")
-        elif role != "db" and cmd:
-            # not printed: a command can hold a password in any form
-            r.unmapped.append(f"`{name}` sets a command of its own (not printed). The "
-                              f"override can set `command` on `{NEW_NAME[role]}`: copy it "
-                              f"from your old file, with any secret in it as a ${{VARIABLE}} "
-                              f"from .env.")
+        if cmd and not (role == "db" and _command(svc) == STOCK_DB_COMMAND):
+            # carried, never dropped: the secrets in it become variables that
+            # the override requires from .env
+            carried = _carry_command(r, name, _command(svc))
+            if carried is not None:
+                keep(role, "command", carried)
+                r.custom.append("MariaDB options" if role == "db" else "command")
         if entry:
             r.unmapped.append(f"`{name}` sets an entrypoint. The override can set it on "
                               f"`{NEW_NAME[role]}`.")
@@ -584,6 +576,55 @@ def _mask(r: Report, name: str, value):
                           f"variable in your old file, then check again.")
         return "(not printed)"
     return value
+
+
+def _carry_command(r: Report, name: str, words: list[str]) -> list[str] | None:
+    """WORDS for the override, with each secret replaced by a variable that
+    the override requires from .env: the value of an option whose name holds
+    pass, secret, token, or credential (`--opt=value` or `--opt value`), and
+    a word that holds an address with a secret in it. A shell script in one
+    word can hide a secret in any form, so one that mentions a secret stops
+    the move instead (None)."""
+    out: list[str] = []
+    wanted: list[str] = []
+    pending: str | None = None
+
+    def var_for(option: str) -> str:
+        var = re.sub(r"[^A-Za-z0-9]+", "_", option.lstrip("-")).strip("_").upper()
+        var = f"{re.sub(r'[^A-Za-z0-9]+', '_', name).upper()}_{var}"
+        wanted.append(var)
+        return "${%s:?set %s in .env}" % (var, var)
+
+    for i, word in enumerate(words):
+        if pending is not None:
+            out.append(var_for(pending))
+            pending = None
+            continue
+        if re.search(r"\s", word) and (SECRET_OPTION_IN.search(word) or SECRET_VALUE.search(word)):
+            r.blockers.append(
+                f"`{name}`'s command has a script that mentions a secret, which the check "
+                f"can't carry without printing it. In your old file, read the secret from "
+                f"the container's environment instead (`$$NAME` in the script, and NAME in "
+                f"`environment:` from .env), then check again.")
+            return None
+        m = SECRET_OPTION.match(word)
+        if m:
+            option, _, value = word.partition("=")
+            if "=" in word and value and not value.startswith("$"):
+                out.append(f"{option}={var_for(option)}")
+            elif "=" not in word and i + 1 < len(words) and not words[i + 1].startswith(("-", "$")):
+                out.append(word)
+                pending = option
+            else:
+                out.append(word)
+        elif SECRET_VALUE.search(word):
+            out.append(var_for(f"arg{i}"))
+        else:
+            out.append(word)
+    for var in wanted:
+        r.unmapped.append(f"`{name}`'s command has a secret. The override reads ${{{var}}} "
+                          f"from .env: add `{var}=` with the value from your old file.")
+    return out
 
 
 def _mount_line(m: dict, base: str | None) -> str | None:
