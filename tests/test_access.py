@@ -358,27 +358,127 @@ def test_the_password_and_its_hash_reach_no_output(signed_in):
 
 # --- a locked database ----------------------------------------------------------------------
 
-def test_a_locked_database_never_opens_the_gate_and_never_waits(clean_env, tmp_path):
+def _with_password(path, password="a fine password"):
     from patchbay import db
-    path = str(tmp_path / "test.db")
     assert premigrate.prepare(path, "web") is None
     with db.connect(path) as conn:
-        access.set_password(conn, "t", auth.hash_password("a fine password"))
-    access._last.pop(path, None)
-    access._quiet.pop(path, None)
-    holder = sqlite3.connect(path, isolation_level=None)
-    holder.execute("BEGIN EXCLUSIVE")
-    try:
-        started = time.monotonic()
-        env = [load_settings(read_db=False) for _ in range(5)]
-        assert time.monotonic() - started < 1.5           # one short wait, then the backoff
-        assert all(s.auth_mode == "password" for s in env)   # closed: nobody matches the placeholder
-        assert not any(auth.check_password(s, "a fine password") for s in env)
-    finally:
-        holder.rollback()
-        holder.close()
-    access._quiet.pop(path, None)
-    assert auth.check_password(load_settings(read_db=False), "a fine password")
+        access.set_password(conn, "t", auth.hash_password(password))
+
+
+@pytest.fixture()
+def held():
+    """Hold a database's write lock, as a poll's commit does, until released."""
+    holders = []
+
+    def hold(path):
+        h = sqlite3.connect(path, isolation_level=None)
+        h.execute("BEGIN EXCLUSIVE")
+        holders.append(h)
+    yield hold
+    for h in holders:
+        h.rollback()
+        h.close()
+
+
+def test_a_busy_database_answers_from_the_last_read_and_never_waits(clean_env, tmp_path,
+                                                                     monkeypatch, held):
+    path = str(tmp_path / "test.db")
+    _with_password(path)
+    assert load_settings(read_db=False).auth_mode == "password"     # this process has read it
+    monkeypatch.setattr(access, "FRESH", 0.0)                         # and that read is stale
+    held(path)
+    started = time.monotonic()
+    env = [load_settings(read_db=False) for _ in range(5)]
+    assert time.monotonic() - started < 1.0           # one short wait, then the backoff
+    assert all(s.auth_mode == "password" and not s.signin_unreadable for s in env)
+    assert all(auth.check_password(s, "a fine password") for s in env)
+
+
+def test_a_database_never_read_is_neither_open_nor_signed_in(clean_env, tmp_path,
+                                                             monkeypatch, held):
+    """A process that can't read the database at all can't tell a password
+    from sign-in off, so the gate answers 503 to everything but /healthz."""
+    from patchbay import db
+    path = str(tmp_path / "test.db")
+    _with_password(path)
+    access.forget()
+    monkeypatch.setattr(access, "FIRST_TIMEOUT", 0.1)
+    held(path)
+    s = load_settings(read_db=False)
+    assert s.signin_unreadable and not s.setup
+    with TestClient(_web().app, follow_redirects=False) as c:
+        for method, page in (("GET", "/"), ("GET", "/settings"), ("GET", "/setup"),
+                             ("GET", "/login"), ("POST", "/mcp"), ("POST", "/api/positions/reset")):
+            r = c.request(method, page, headers=SAME)
+            assert r.status_code == 503 and r.headers["retry-after"], (method, page)
+        assert c.get("/healthz").text != db.BUSY_TEXT    # /healthz judges the database itself
+        assert c.get("/static/nothing-here").status_code == 404
+
+
+def test_a_busy_disk_never_locks_out_or_takes_over_an_install_with_sign_in_off(
+        clean_env, tmp_path, monkeypatch, held):
+    """The common install today: no password anywhere, sources in the env
+    file. A database too busy to read must neither show it a sign-in page
+    nor let a poll take its sources over as if sign-in were on (rule 4)."""
+    from patchbay import sources
+    from patchbay.config import environment
+    path = str(tmp_path / "test.db")
+    assert premigrate.prepare(path, "web") is None
+    clean_env.setenv("LIBRENMS_URL", "https://librenms.example.net")
+    clean_env.setenv("LIBRENMS_TOKEN", "t")
+    access.forget()
+    monkeypatch.setattr(access, "FIRST_TIMEOUT", 0.1)
+    held(path)
+    s = load_settings(read_db=False)
+    assert s.auth_mode == "none" and s.password_hash is None
+    assert not sources.signed_in(environment()) and not sources.editable(environment())
+
+
+def test_the_web_start_waits_for_the_database_and_refuses_to_guess(clean_env, tmp_path,
+                                                                    monkeypatch, held, capsys):
+    import sys
+    import types
+    path = str(tmp_path / "test.db")
+    _with_password(path)
+    access.forget()
+    real = access.stored
+    waits = []
+
+    def stored(db_path, *, timeout=None):
+        waits.append(timeout)
+        return real(db_path, timeout=0.1 if timeout else timeout)
+    monkeypatch.setattr(access, "stored", stored)
+    monkeypatch.setattr(access, "FIRST_TIMEOUT", 0.1)
+
+    def serve(*a, **k):
+        raise AssertionError("patchbay web started serving")
+    monkeypatch.setitem(sys.modules, "uvicorn",
+                        types.SimpleNamespace(run=serve, Server=serve, Config=serve))
+    # the release check passed a moment before a poll took the lock
+    monkeypatch.setattr(cli, "_prepare_database", lambda what: None)
+    held(path)
+    assert cli.main(["web", "--host", "127.0.0.1", "--port", "8080"]) == 1
+    assert 30 in waits
+    assert "can't read the database to learn whether sign-in is on" in capsys.readouterr().err
+
+
+def test_reads_of_the_sign_in_state_are_shared_for_a_moment(clean_env, tmp_path, monkeypatch):
+    """config.environment() runs several times per request: it asks SQLite
+    at most once per FRESH, and this process's own writes show at once."""
+    from patchbay import db
+    from patchbay.config import environment
+    path = str(tmp_path / "test.db")
+    _with_password(path, "first password")
+    reads = []
+    real = access.read
+    monkeypatch.setattr(access, "read", lambda conn: reads.append(1) or real(conn))
+    access.forget()
+    for _ in range(20):
+        environment()
+    assert len(reads) == 1
+    with db.connect(path) as conn:
+        access.set_password(conn, "t", auth.hash_password("second password"))
+    assert auth.check_password(load_settings(read_db=False), "second password")
 
 
 def test_a_crash_before_the_first_start_finishes_still_leaves_setup_mode(clean_env, tmp_path,

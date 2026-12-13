@@ -472,7 +472,16 @@ def cmd_web(args: argparse.Namespace) -> int:
     refused = _hold_database("web") or _prepare_database("web")
     if refused:
         return refused
+    # Whether the database holds a password decides the sign-in mode (#335).
+    # Wait for it here, as long as a migration's peer would, so that a busy
+    # disk at the start neither opens an install that has a password nor
+    # locks out one that runs with sign-in off.
+    access.stored(environment().get("PATCHBAY_DB", "patchbay.db"), timeout=30)
     settings = load_settings()
+    if settings.signin_unreadable:
+        print("patchbay can't read the database to learn whether sign-in is on; "
+              "nothing was changed. It starts once the database can be read.", file=sys.stderr)
+        return 1
     if settings.auth_mode not in ("none", "password", "oidc"):
         print(f"PATCHBAY_AUTH={settings.auth_mode!r} — expected none, password, or oidc",
               file=sys.stderr)

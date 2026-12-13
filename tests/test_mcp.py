@@ -1692,8 +1692,8 @@ def test_a_busy_declarations_read_says_retry(clean_env, demo_db, monkeypatch,
     real = sqlite3.connect
 
     def connect(database, *a, timeout=5.0, **kw):
-        if timeout in (10, access.PEEK_TIMEOUT):    # config's declaration read, and the
-                                          # sign-in peek that precedes it
+        # config's declaration read, and the sign-in read that precedes it
+        if timeout in (10, access.PEEK_TIMEOUT, access.FIRST_TIMEOUT):
             return real(database, *a, timeout=0.1, **kw)
         holder.rollback()                 # the poll commits before the query
         return real(database, *a, timeout=timeout, **kw)
