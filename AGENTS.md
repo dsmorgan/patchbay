@@ -117,9 +117,11 @@ map positions); the MCP tools and `/healthz` open the database read-only.
 - `adopt.py` — adoption (#359): the devices that an engine has and patchbay's
   list doesn't, from the stored LibreNMS list, a fresh read of it (one GET, for
   the SNMP credentials), and a hand-written `router.db` (never its passwords).
-  It plans and checks; the Settings routes save through `change_devices`, and
-  `config_backup.write(keep_hand_written=True)` moves the hand-written files
-  aside. It never imports `devices.py` and writes nothing to an engine.
+  Only a signed-in review parses `router.db`, splitting on one literal
+  character. It plans and checks; the Settings routes save through
+  `change_devices`, then `config_backup.ask_keep` has the next write (or a
+  poll's, if that one fails) keep copies of the hand-written files beside
+  patchbay's. It never imports `devices.py` and writes nothing to an engine.
 - `attention.py` — the check rules. `alerting.py`, `transports.py`,
   `silences.py`, `expected_tunnels.py`, `known_cables.py` — the alert engine
   around them (ADR-0003).

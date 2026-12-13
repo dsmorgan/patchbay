@@ -1033,18 +1033,25 @@ signed-in session, like every change to devices.
   adds the adopted devices to it. A device that the engine checks by ping only,
   or over SNMP v1, can't be adopted.
 - **From a hand-written `router.db`** in the config backup engine that the stack
-  runs, the list shows each device's name, address, model, and user name.
-  patchbay reads the list's format and the user names from the `config` beside
-  it, and never a password: the review asks for each login's password, once for
-  each user name. A device needs an address in `router.db`, or must be on
-  patchbay's list. Once you confirm, patchbay adds the devices to its list, saves
-  the logins, and writes the engine's `router.db` and `config`. Your files stay
-  beside them, renamed to `router.db.hand-written-<time>` and
-  `config.hand-written-<time>`, readable by nobody outside the engine's group.
-  patchbay never deletes them: remove them yourself when you no longer need
-  them, since they can hold passwords. patchbay's config replaces yours, so
-  settings in yours beyond the device list don't carry over, and the review says
-  so when your config keeps the config history in another folder.
+  runs, **Settings** says that the file is hand-written and offers a review. Only
+  the review, from a signed-in session, reads it: each device's name, address,
+  model, and user name. patchbay reads the list's format and the user names from
+  the `config` beside it, and never a password: the review asks for each login's
+  password, once for each user name. The format must split on one character,
+  such as `:` or a tab. A line that patchbay can't take is named by its line
+  number, never by what it holds. A device needs an address in `router.db`, or
+  must be on patchbay's list; a device that the monitoring engine has too waits
+  until you adopt it from there, so that it keeps its SNMP credential. Lines that
+  the adoption leaves out stop being backed up, so the review asks you to agree
+  to that separately. Once you confirm, patchbay adds the devices to its list,
+  saves the logins, and writes the engine's `router.db` and `config`, with a copy
+  of each of your files beside them, `router.db.hand-written-<time>` and
+  `config.hand-written-<time>`, mode 0440 in the engine's group. If it can't
+  write them then, each poll tries again. patchbay never deletes the copies:
+  remove them yourself when you no longer need them, since they can hold
+  passwords. patchbay's config replaces yours, so settings in yours beyond the
+  device list don't carry over, and the review says so when your config keeps
+  the config history in another folder.
 
 ### Limits for a slow or very large answer
 
