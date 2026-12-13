@@ -221,7 +221,7 @@ the first and go down only as far as you need.
 
    Neither command restarts another service. The proxy stops by itself
    after two hours, and stays stopped. Close it before you run
-   `docker compose down`: with Compose 2.20 to 5.8, a plain `down` leaves a
+   `docker compose down`: a plain `down` can leave a
    running `debug-proxy` and its network behind, because the profile is off. (`down -v` deletes the
    stack's volumes, including the monitoring database; the proxy itself
    keeps no volume.)
