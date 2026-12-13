@@ -539,6 +539,32 @@ async def login_slot() -> bool:
     return True
 
 
+async def _read_upload(request: Request, upload) -> None:
+    """Feed the request's body to `upload` as it arrives, within the waits of
+    setup_restore: the code part within CODE_WAIT, then the rest within
+    READ_WAIT, and never IDLE seconds without a byte. Raises Refused (and
+    WrongCode) at the first problem, and reads no further."""
+    def too_slow() -> setup_restore.Refused:
+        # without a right code, a stall is a wrong code: the same answer, as late
+        return (setup_restore.Refused("The upload stalled or took too long. Try again.")
+                if upload.verified else setup_restore.WrongCode())
+    started = time.monotonic()
+    chunks = request.stream().__aiter__()
+    while True:
+        limit = setup_restore.READ_WAIT if upload.verified else setup_restore.CODE_WAIT
+        left = started + limit - time.monotonic()
+        if left <= 0:
+            raise too_slow()
+        try:
+            chunk = await asyncio.wait_for(chunks.__anext__(), min(setup_restore.IDLE, left))
+        except StopAsyncIteration:
+            return
+        except asyncio.TimeoutError:
+            raise too_slow() from None
+        if chunk:
+            await run_in_threadpool(upload.feed, chunk)
+
+
 def _setup_redirect(error: str) -> Response:
     resp = RedirectResponse(f"{SETUP_PATH}?error={error}", status_code=303)
     resp.headers["Cache-Control"] = "no-store"
@@ -575,52 +601,41 @@ def build_router(templates, get_settings) -> APIRouter:
         if not same_site(request):
             return Response("The request doesn't say where it came from.", status_code=403)
 
-        def refused(status: int, text: str) -> Response:
-            return setup_response(request, status, restore_error=text)
+        def refused(status: int, text: str, close: bool = False) -> Response:
+            resp = setup_response(request, status, restore_error=text)
+            if close:       # the rest of the body stays unread: end the connection
+                resp.headers["Connection"] = "close"
+            return resp
         try:
             length = int(request.headers.get("content-length", ""))
         except ValueError:
-            return refused(411, "The upload didn't say how large it is. Try again.")
+            return refused(411, "The upload didn't say how large it is. Try again.", True)
         if length > setup_restore.BODY_MAX:
             return refused(413, f"The backup is larger than {setup_restore.BACKUP_MAX // 1024 ** 3} "
-                                "GiB. Restore it from the host with `patchbay restore` instead.")
+                                "GiB. Restore it from the host with `patchbay restore` instead.",
+                           True)
         # the brake that sign-in has: an attempt waits for its turn, and a
         # wrong code answers late
         if not await login_slot():
-            return refused(429, SETUP_ERRORS["busy"])
-        if not setup_restore.BUSY.acquire(blocking=False):
-            return refused(409, "Another restore or setup is running. Try again in a minute.")
+            return refused(429, SETUP_ERRORS["busy"], True)
         upload = None
         try:
             try:
                 upload = setup_restore.Upload(
-                    settings.db_path, request.headers.get("content-type", ""),
+                    settings.db_path, request.headers.get("content-type", ""), length,
                     lambda code: setup_restore.code_ok(settings.db_path, code))
-                await run_in_threadpool(upload.room, length)
-            except setup_restore.Refused as e:
-                failure: setup_restore.Refused | None = e
-            else:
-                failure = None
-            async for chunk in request.stream():
-                if failure is None and chunk:
-                    try:
-                        await run_in_threadpool(upload.feed, chunk)
-                    except setup_restore.Refused as e:
-                        failure = e
-                # after a refusal the rest is read and dropped, so the
-                # browser gets to read the answer
-            if failure is None:
-                try:
-                    await run_in_threadpool(upload.finish)
-                except setup_restore.Refused as e:
-                    failure = e
-            if isinstance(failure, setup_restore.WrongCode):
+                await _read_upload(request, upload)
+                await run_in_threadpool(upload.finish)
+            except setup_restore.WrongCode:
                 await asyncio.sleep(LOGIN_DELAY)
-                return refused(403, SETUP_ERRORS["code"])
-            if failure is not None:
-                return refused(400, str(failure))
-            from .config import environment
+                return refused(403, SETUP_ERRORS["code"], True)
+            except setup_restore.Refused as e:
+                return refused(400, str(e), True)
+            # a right code and the whole upload: only now one swap at a time
+            if not setup_restore.BUSY.acquire(blocking=False):
+                return refused(409, "Another restore or setup is running. Try again in a minute.")
             try:
+                from .config import environment
                 done = await run_in_threadpool(setup_restore.run, settings, upload,
                                                environment())
             except setup_restore.Refused as e:
@@ -631,10 +646,11 @@ def build_router(templates, get_settings) -> APIRouter:
                 return refused(503 if busy else 500,
                                f"The restore stopped ({e}). Try again, or restore from the "
                                "host with `patchbay restore`.")
+            finally:
+                setup_restore.BUSY.release()
         finally:
             if upload is not None:
                 await run_in_threadpool(upload.discard)
-            setup_restore.BUSY.release()
         # the database is the backup now: what this process remembers of the
         # one it replaced goes
         access.forget()
