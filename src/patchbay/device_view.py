@@ -330,12 +330,14 @@ def is_vnic(name: str) -> bool:
 
 
 def vnic_vlan_views(conn: sqlite3.Connection, vnics: list,
-                    port_vlans: dict) -> None:
+                    port_vlans: dict, *, off: bool = False) -> None:
     """Put each virtual NIC's VLAN into `port_vlans` (#430): its port
     group's, which the hypervisor reports in `vnic_vlans` (a tag, 4095 for
     a guest that tags its own frames, 0 for untagged), else the VLAN that
     the switches' MAC tables learn its MAC in now (`routed._learned_vlans`),
-    marked learned. A NIC that neither says keeps what it has."""
+    marked learned, unless the VM is `off` or the adapter is down (what a
+    switch holds for it is left over), or the switches disagree. A NIC that
+    neither says keeps what it has."""
     from .routed import _learned_vlans
 
     groups = {(r["mac"] or "").lower(): r for r in conn.execute(
@@ -362,16 +364,16 @@ def vnic_vlan_views(conn: sqlite3.Connection, vnics: list,
                 port_vlans[p["name"]].update(
                     untagged=[vid], tagged=[], mode="access")
             continue
-        if old or not mac:
+        if (old or not mac or off
+                or (p["oper_status"] or "").lower() == "down"):
             continue
         if learned is None:
             learned = _learned_vlans(conn)
         vids = sorted(learned.get(mac, ()))
-        if vids:
+        if len(vids) == 1:
             port_vlans[p["name"]] = {
                 "mode": "access", "untagged": vids, "tagged": [],
-                "text": (f"VLAN {vids[0]} (learned)" if len(vids) == 1 else
-                         f"VLANs {', '.join(map(str, vids))} (learned)"),
+                "text": f"VLAN {vids[0]} (learned)",
                 "why": "learned: the VLAN that the switches' MAC tables "
                        "have the adapter's MAC in now; its port group "
                        "doesn't say",
@@ -430,7 +432,9 @@ def device_page(conn: sqlite3.Connection, name: str, capacities: dict,
         ports = [p for p in ports if port_kind(p["name"]) != "kernel"]
     port_vlans, port_roles = port_vlan_views(
         conn, dev["name"], ports + vnic_ports + kernel_ports)
-    vnic_vlan_views(conn, vnic_ports, port_vlans)
+    from .routed import _INACTIVE
+    vnic_vlan_views(conn, vnic_ports, port_vlans,
+                    off=(dev["status"] or "") in _INACTIVE)
     vlan_backup = oldest_backup(for_port(port_vlans, p["name"])
                                 for p in ports + vnic_ports + kernel_ports)
     endpoints = conn.execute(

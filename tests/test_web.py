@@ -1697,7 +1697,18 @@ def test_vm_device_page_shows_the_learned_vlan_without_a_port_group(
     assert "VLAN 299 (learned)" in client.get("/device/vm-web1").text
     c.execute("UPDATE fdb SET aged = 1")
     c.commit(); c.close()
-    assert "299" not in client.get("/device/vm-web1").text
+    assert "(learned)" not in client.get("/device/vm-web1").text
+    c = sqlite3.connect(db_path)
+    c.execute("UPDATE fdb SET aged = 0")
+    c.execute("INSERT INTO fdb (device, interface, mac, source, vlan, aged) "
+              "SELECT device, interface, mac, source, 300, 0 FROM fdb")
+    c.commit()
+    # the switches disagree: nothing is guessed
+    assert "(learned)" not in client.get("/device/vm-web1").text
+    c.execute("DELETE FROM fdb WHERE vlan = 300")
+    c.execute("UPDATE devices SET status = 'down' WHERE name = 'vm-web1'")
+    c.commit(); c.close()
+    assert "(learned)" not in client.get("/device/vm-web1").text
 
 
 def test_confignode_shows_firewall_revision_and_diff(clean_env, tmp_path, client):
