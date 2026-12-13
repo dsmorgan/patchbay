@@ -244,7 +244,7 @@ truth, add `parse_ios()` to the oxidized collector and dispatch on `model == "io
 ## Deliberate boundaries
 
 - **Read-only.** Collectors only ever read. patchbay never writes to a device
-  (managed engines: [ADR-0007](adr/0007-managed-engines.md), proposed), and
+  (managed engines: [ADR-0007](adr/0007-managed-engines.md)), and
   write operations are out of scope for good (#24). Two features ask
   LibreNMS itself to act, and no device changes: the `/ops` rediscovery, and
   pinning LibreNMS devices to their DNS addresses, which sets LibreNMS's

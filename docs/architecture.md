@@ -217,7 +217,7 @@ client. [deployment.md](deployment.md#back-up-and-restore) covers scheduling and
   never another page or the MCP server. The mode is `once` by default, so
   the LibreNMS token must be allowed to edit devices, or the mode set to
   `off`. Writes to engines that the stack runs for patchbay follow
-  [ADR-0007](adr/0007-managed-engines.md) (proposed).
+  [ADR-0007](adr/0007-managed-engines.md).
 - UI is LAN-only. Secrets stay on the host, never in the repo or snapshots. Source
   credentials and webhook URLs live in the database, encrypted with a key in a separate
   file, and are kept out of the UI, snapshots, and logs. While sign-in is off, source
