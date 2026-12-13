@@ -328,7 +328,7 @@ if px patchbay-monitor sh -c 'command -v patchbay-setup' > /dev/null 2>&1; then
     until_ok 600 "the link file" px patchbay-poller test -r /run/patchbay/link/monitor.json
     modes=$(px patchbay-monitor stat -c '%u %g %a' /run/patchbay/link /run/patchbay/link/monitor.json | tr -d '\r' | tr '\n' ' ')
     [ "$modes" = "0 10001 750 10001 10001 400 " ] || fail "the link volume's owners and modes are: $modes"
-    echo "in the engine: $modes; on the host the files are owned by uid $(podman volume inspect patchbay-link --format '{{.Mountpoint}}' | xargs -I{} stat -c '%u' {}/monitor.json 2> /dev/null || echo unreadable)"
+    echo "the link volume, as the engine sees it: $modes"
     for c in patchbay patchbay-poller; do
         px -u 10001 "$c" python -c "import json; json.load(open('/run/patchbay/link/monitor.json'))" \
             || fail "$c can't read the link file as 10001"
