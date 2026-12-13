@@ -339,3 +339,36 @@ def test_the_token_is_in_no_page_export_or_message(link, opened, client, path):
     assert not [t for t in texts if TOKEN in t]
     assert "•••" in texts[3] and TOKEN not in texts[3]
     assert not [t for t in texts if "7|FAKE" in t]
+
+
+def test_a_deeply_nested_link_file_degrades(link, path):
+    link(raw="[" * 10000)
+    assert state(load_settings()).state == "waiting"
+
+
+def test_switching_refuses_while_the_link_file_cant_be_read(link, opened, client, path):
+    link()
+    saved_alias(client)
+    client.get("/ops")
+    [item] = ops_items(path)
+    link(raw="{ no")
+    r = client.post("/ops/review/choose", json={"id": item["id"], "option": "switch"})
+    assert r.status_code == 409 and "isn't valid JSON" in r.text
+    assert load_settings().librenms_token == "FAKE-saved-token"
+
+
+def test_switching_leaves_an_entry_that_was_changed_since(link, opened, client, path):
+    link()
+    saved_alias(client)
+    client.get("/ops")
+    [item] = ops_items(path)
+    now = shown(client)["librenms"]
+    assert client.post("/settings/source", json={"source": "librenms", "id": now["id"], "inputs": {
+        **now["inputs"], "address": "https://nms.example.net", "token": "FAKE-new"}}).status_code == 200
+    r = client.post("/ops/review/choose", json={"id": item["id"], "option": "switch"})
+    assert r.status_code == 409
+    assert load_settings().librenms_url == "https://nms.example.net"
+
+
+def test_a_trailing_dot_is_the_same_host():
+    assert managed.points_at_built_in("librenms", "http://monitor.:8000")
