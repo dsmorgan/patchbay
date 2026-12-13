@@ -3032,6 +3032,30 @@ def devices_credential_remove(request: Request, _: None = Depends(_device_editor
     return Response(status_code=303, headers={"Location": "/settings#snmp_credentials"})
 
 
+@contextlib.contextmanager
+def _device_busy(name: str):
+    """Keep the poll's restore step off the device while Settings changes it
+    in the engine and on patchbay's list (devices.mark)."""
+    def mark(done: bool) -> None:
+        conn = _conn()
+        try:
+            managed_devices.mark(conn, name, done)
+        finally:
+            conn.close()
+    try:
+        mark(False)
+    except sqlite3.Error:
+        raise HTTPException(409, "patchbay can't write to its database. Try again.")
+    try:
+        yield
+    finally:
+        try:
+            mark(True)
+        except sqlite3.Error:
+            logging.getLogger(__name__).warning(
+                "devices: couldn't record that Settings changed %s", name)
+
+
 @app.post("/settings/devices/add")
 def devices_add(request: Request, _: None = Depends(_device_editor),
                 f: dict[str, str] = Depends(_form)):
@@ -3077,16 +3101,18 @@ def devices_add(request: Request, _: None = Depends(_device_editor),
     if why:
         return _device_page(request, 409, heading="Device not added",
                             error=f"Nothing was saved. {why}")
-    try:
-        found = managed_devices.add(settings, entry, credential, secret or {})
-    except managed_devices.EngineError as e:
-        return _device_page(request, 502, heading="Device not added",
-                            error=f"Nothing was saved. {e}")
 
     def edit(doc: dict) -> dict:
         return {**doc, "devices": [*doc.get("devices", []), entry]}
 
-    if why := _device_change(request, edit):
+    with _device_busy(entry["name"]):
+        try:
+            found = managed_devices.add(settings, entry, credential, secret or {})
+        except managed_devices.EngineError as e:
+            return _device_page(request, 502, heading="Device not added",
+                                error=f"Nothing was saved. {e}")
+        why = _device_change(request, edit)
+    if why:
         return _device_page(request, 409, heading="Device added to the engine only",
                             error=f"The monitoring engine added {entry['name']}, but patchbay "
                                   f"couldn't add it to its own list. {why}", found=found)
@@ -3118,16 +3144,18 @@ def devices_remove(request: Request, _: None = Depends(_device_editor),
     if f.get("confirmed") != "yes":
         return _device_page(request, heading=f"Remove {name}?", confirm=device,
                             deletes=managed_devices.DELETES)
-    try:
-        had = managed_devices.remove(settings, name)
-    except managed_devices.EngineError as e:
-        return _device_page(request, 502, heading="Device not removed",
-                            error=f"Nothing was removed. {e}")
 
     def edit(doc: dict) -> dict:
         return {**doc, "devices": [d for d in doc.get("devices", []) if d["name"] != name]}
 
-    if why := _device_change(request, edit):
+    with _device_busy(name):
+        try:
+            had = managed_devices.remove(settings, name)
+        except managed_devices.EngineError as e:
+            return _device_page(request, 502, heading="Device not removed",
+                                error=f"Nothing was removed. {e}")
+        why = _device_change(request, edit)
+    if why:
         return _device_page(request, 409, heading="Device removed from the engine only",
                             error=f"The monitoring engine deleted {name}, but patchbay couldn't "
                                   f"take it off its own list, so the next poll adds it again. "

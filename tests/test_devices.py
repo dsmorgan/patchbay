@@ -165,6 +165,8 @@ def test_an_snmp_credential_is_checked_whole(raw, why):
     ({"name": "sw1", "address": "sw1.example.net"}, "IPv4 or IPv6"),
     ({"name": "sw1", "address": "0.0.0.0"}, "own address"),
     ({"name": "sw1", "address": "224.0.0.1"}, "own address"),
+    ({"name": "sw1", "address": "fe80::1%eth0"}, "IPv4 or IPv6"),    # a scope is the host's
+    ({"name": "fe80::1%eth0", "address": "192.0.2.1"}, "hostname"),
 ])
 def test_a_device_is_checked(raw, why):
     with pytest.raises(ValueError, match=why):
@@ -229,6 +231,28 @@ def test_a_credential_in_use_isnt_changed_and_a_device_isnt_edited(engine):
     change(lambda d: {**d, "devices": [{**DEVICE, "note": "rack 2"}]})
     assert store.snmp_secret(store.Vault(environment()), stored(), "switches") \
         == {"community": COMMUNITY}
+
+
+def test_a_credential_in_use_keeps_its_shape_without_a_saved_secret(engine):
+    open_ = {"name": "open", "version": "v3", "user": "monitor", "level": "noAuthNoPriv"}
+    change(lambda d: add_credential(d, open_))
+    change(lambda d: {**d, "devices": [{**DEVICE, "snmp": "open"}]})
+    assert "open" not in stored().snmp_secrets
+    with pytest.raises(store.DevicesRefused, match="in use"):
+        change(lambda d: {**d, "snmp_credentials": [{**open_, "user": "another"}]})
+
+
+def test_two_names_that_differ_in_case_are_one_device_to_the_engine(engine):
+    change(lambda d: add_credential(d, V2C), secret_of(V2C))
+    with pytest.raises(store.DevicesRefused, match="same name"):
+        change(lambda d: {**d, "devices": [DEVICE, {**DEVICE, "name": "SW1.example.net",
+                                                    "address": "192.0.2.11"}]})
+
+
+def test_an_engine_that_quotes_the_secret_html_escaped_shows_none_of_it():
+    secret = {"community": "a<b&c'd"}
+    text = devices.hide("got a&lt;b&amp;c&#x27;d and a&lt;b&amp;c'd", load_settings(), secret)
+    assert "a&lt;b" not in text and text.count("•••") == 2
 
 
 def test_removing_a_credential_removes_its_secret(engine):
@@ -517,3 +541,55 @@ def test_no_restore_toward_an_engine_you_run_yourself(engine, signed_in, clean_e
     clean_env.setenv("LIBRENMS_TOKEN", "x")
     run_poll()
     assert len(engine.seen) == sent
+
+
+def test_the_poll_adds_again_a_device_on_a_credential_without_secrets(engine, clean_env):
+    ENGINE[:] = [engine]
+    clean_env.setattr(poll, "_pin", lambda *a, **k: None)
+    open_ = {"name": "open", "version": "v3", "user": "monitor", "level": "noAuthNoPriv"}
+    change(lambda d: add_credential(d, open_))          # as an import saves it: no secret
+    change(lambda d: {**d, "devices": [{**DEVICE, "snmp": "open"}]})
+    lines = run_poll()
+    assert any("devices: added 1" in ln for ln in lines), lines
+    assert engine.posts()[0]["authlevel"] == "noAuthNoPriv"
+
+
+def _list_then(engine, act):
+    """A poll whose device list was fetched before `act` ran."""
+    settings = load_settings()
+
+    class Stale(FakeLibreNMS):
+        def collect(self, settings, conn):
+            fetched = list(self.engine.devices.values())
+            act()
+            db.save_raw(conn, source="librenms", endpoint="devices", payload=fetched)
+            return "ok"
+
+    report = poll.Report()
+    with db.connect(settings.db_path) as c:
+        db.init(c)
+        poll.run_cycle(c, settings, {"librenms": Stale(engine)}, report,
+                       configured=["librenms"], full=True)
+    return report.lines
+
+
+def test_the_poll_leaves_a_device_alone_that_settings_just_added(engine, signed_in, clean_env):
+    clean_env.setattr(poll, "_pin", lambda *a, **k: None)
+    form_credential(signed_in, V2C)
+    lines = _list_then(engine, lambda: signed_in.post("/settings/devices/add", data=DEVICE,
+                                                      headers=SAME))
+    assert len(engine.posts()) == 1 and not any("devices:" in ln for ln in lines), lines
+    with db.connect(load_settings().db_path) as c:
+        assert "sw1.example.net" not in devices._refusals(c)
+
+
+def test_the_poll_leaves_a_device_alone_that_settings_is_removing(engine, signed_in, clean_env):
+    clean_env.setattr(poll, "_pin", lambda *a, **k: None)
+    form_credential(signed_in, V2C)
+    signed_in.post("/settings/devices/add", data=DEVICE, headers=SAME)
+    # the engine deleted it, and the list after that came before patchbay's own save
+    engine.devices.clear()
+    with db.connect(load_settings().db_path) as c:
+        devices.mark(c, DEVICE["name"])
+    lines = run_poll()
+    assert len(engine.posts()) == 1 and not any("devices:" in ln for ln in lines), lines

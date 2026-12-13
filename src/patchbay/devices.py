@@ -24,6 +24,7 @@ nowhere else: the engine's answers are shown with it hidden.
 
 from __future__ import annotations
 
+import html
 import json
 import sqlite3
 from typing import Any, Mapping
@@ -42,6 +43,7 @@ TIMEOUT_S = 90
 RETRY_S = 3600
 # app_state: the restore step's last refusal of each device, by name
 STATE_KEY = "devices_restore"
+BUSY_KEY = "devices_busy"
 # what the confirmation says the engine deletes with a device
 DELETES = ("its graphs, its ports and their history, its event log, and its alert history")
 
@@ -86,7 +88,8 @@ def hide(text: str, settings: Any, secret: Mapping[str, str] | None = None) -> s
     """The engine's text without the secret that went with the request, or
     the token. The engine can quote what it was sent."""
     for v in sorted((v for v in (secret or {}).values() if v), key=len, reverse=True):
-        for form in {v, quote(v, safe=""), json.dumps(v)[1:-1]}:
+        for form in {v, quote(v, safe=""), json.dumps(v)[1:-1], html.escape(v),
+                     html.escape(v, quote=False)}:
             text = text.replace(form, "•••")
     return sources.hide(text, settings, "librenms")
 
@@ -204,14 +207,42 @@ def engine_devices(conn: sqlite3.Connection) -> dict[str, dict] | None:
         if isinstance(listed, list) else None
 
 
-def _refusals(conn: sqlite3.Connection) -> dict[str, dict]:
-    row = conn.execute("SELECT value FROM app_state WHERE key = ?", (STATE_KEY,)).fetchone()
+def _refusals(conn: sqlite3.Connection, key: str = STATE_KEY) -> dict[str, dict]:
+    row = conn.execute("SELECT value FROM app_state WHERE key = ?", (key,)).fetchone()
     try:
         state = json.loads(row[0]) if row else {}
     except ValueError:
         state = {}
     return {k: v for k, v in state.items() if isinstance(v, dict)} \
         if isinstance(state, dict) else {}
+
+
+def mark(conn: sqlite3.Connection, name: str, done: bool = False) -> None:
+    """Settings is adding or removing the device `name` in the engine
+    (`done`: and has saved patchbay's list since). The restore step leaves
+    the device alone meanwhile, and in a poll that started before the save:
+    that poll's device list may be from before it."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        now = db.now()
+        busy = {k: v for k, v in _refusals(conn, BUSY_KEY).items()
+                if isinstance(v.get("at"), (int, float)) and now - v["at"] < RETRY_S}
+        busy[name] = {**busy.get(name, {}), **({"done": now} if done else {"at": now})}
+        db.set_state(conn, BUSY_KEY, json.dumps(busy))
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def _busy(entry: Mapping[str, Any] | None, since: float, now: float) -> bool:
+    if not entry:
+        return False
+    done = entry.get("done")
+    if isinstance(done, (int, float)) and done >= entry.get("at", 0):
+        return done >= since
+    at = entry.get("at")
+    return isinstance(at, (int, float)) and now - at < 2 * TIMEOUT_S + 60
 
 
 def restore_step(conn: sqlite3.Connection, settings: Any, env: Mapping[str, str],
@@ -233,6 +264,8 @@ def restore_step(conn: sqlite3.Connection, settings: Any, env: Mapping[str, str]
     missing = [d for d in stored.doc.get("devices", ())
                if "snmp" in d and name_key(d["name"]) not in have]
     refused, now, vault = _refusals(conn), db.now(), Vault(env)
+    busy = _refusals(conn, BUSY_KEY)        # read after the list: see mark()
+    missing = [d for d in missing if not _busy(busy.get(d["name"]), since, now)]
     added, waiting, lines = [], 0, []
     for d in missing:
         last = refused.get(d["name"])
@@ -241,9 +274,9 @@ def restore_step(conn: sqlite3.Connection, settings: Any, env: Mapping[str, str]
             continue
         try:
             secret = store.snmp_secret(vault, stored, d["snmp"])
-            if secret is None:
+            if secret is None and store.snmp_parts(credentials[d["snmp"]]):
                 raise EngineError(f"the SNMP credential {d['snmp']} has no saved secret")
-            add(settings, d, credentials[d["snmp"]], secret, poll=True)
+            add(settings, d, credentials[d["snmp"]], secret or {}, poll=True)
         except (EngineError, KeyProblem, KeyError) as e:
             why = str(e) if not isinstance(e, KeyError) else "its SNMP credential is gone"
             refused[d["name"]] = {"at": now, "why": why}
