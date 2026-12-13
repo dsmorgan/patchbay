@@ -164,9 +164,10 @@ On its first start, the monitoring engine sets itself up for patchbay: it
 makes a service account and its API token, sets its discovery interval to one
 hour, and writes its address and the token into the `link` volume. See
 [What the engines share with patchbay](#what-the-engines-share-with-patchbay).
-Until patchbay reads that volume by itself and adds your devices (phases 3
-and 4 of the [lifecycle plan](plan/install-lifecycle.md)), you do three
-things by hand after the quick start.
+patchbay reads that volume by itself and polls both engines, so you add no
+data source for them: **Settings** lists them as managed. Until patchbay also
+adds your devices (phase 4 of the [lifecycle plan](plan/install-lifecycle.md)),
+you do two things by hand after the quick start.
 
 1. **Add your devices to LibreNMS.** You don't need its UI for this:
 
@@ -207,16 +208,8 @@ things by hand after the quick start.
    docker compose cp router.db config-backup:/home/oxidized/.config/oxidized/router.db
    ```
 
-3. **Point patchbay at the engines.** Until patchbay reads the `link` volume
-   itself (#351), print the engine's address and token in your terminal:
-
-   ```sh
-   docker compose exec poller python -c "import json; d = json.load(open('/run/patchbay/link/monitor.json')); print(d['address'], d['token'])"
-   ```
-
-   On **Settings**, under **Data sources**, add LibreNMS at that address with
-   that token, and Oxidized at `http://oxidized:8888`, then use **Test
-   connection**. Add the platform APIs that you run the same way.
+Add the platform APIs that you run (OPNsense, UniFi, phpIPAM, and the rest) as
+data sources on **Settings**, and use **Test connection**.
 
 Then check the poller's log with `docker compose logs -f poller`: every
 source should report `[ok]`, as [step 6](#6-verify) describes.
@@ -1636,12 +1629,25 @@ The file's name, its location, and its keys are part of the stack's layout
 and a reader ignores keys that it doesn't know. A change that removes a key
 or changes its meaning takes a new `format` number, in a major release.
 
+patchbay reads the file for every poll and every page, so it needs no source
+entry and no restart when the token changes. **Settings**, under **Data
+sources**, lists the monitoring engine and the config backup engine as managed,
+by role, with no credential to enter, and offers no way to add, edit, or remove
+them. The config backup engine writes no file yet: patchbay counts it as
+managed, at `http://oxidized:8888`, while the `link` volume is mounted. If the
+file is missing, can't be read, isn't valid, or has a `format` that this
+release doesn't read, patchbay doesn't poll LibreNMS, and **Settings**, **Ops**,
+and the poll's log say why, without the token. A source entry that you type
+for LibreNMS or Oxidized takes the place of the managed engine, so an engine
+is never polled twice; see [Managed engines](configuration.md#managed-engines).
+
 The token appears in no log. To run the setup again without a restart, for
 example after you fix what it logged, run
 `docker compose exec monitor patchbay-setup setup`. If the script can't work
 with an engine version, finish by hand with one command, and save the token
 that it prints as the LibreNMS source on **Settings**, at
-`http://monitor:8000`:
+`http://monitor:8000` (**Settings** accepts it while the engine has no usable link
+file, and once it does, the typed source takes the place of the managed engine):
 
 ```sh
 docker compose exec monitor sh -c 'lnms user:add -r admin -p "$(head -c 24 /dev/urandom | base64)" patchbay-manual && lnms api:token-create patchbay-manual'

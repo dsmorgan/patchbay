@@ -772,6 +772,33 @@ Otherwise, someone who can edit the sources could have patchbay send the credent
 a server of their own. patchbay doesn't follow redirects for the same reason, so enter
 the address that the source finally answers at.
 
+### Managed engines
+
+With the stack file, the monitoring engine (LibreNMS) and the config backup
+engine (Oxidized) are *managed*: the stack runs them for patchbay, and the
+monitoring engine writes its address and API token into the `link` volume, which
+patchbay mounts read-only at `/run/patchbay/link`. patchbay reads that file for
+every poll and every page, so it polls both engines with no data source and no
+variable, and a new token needs no restart
+([ADR-0007](adr/0007-managed-engines.md)).
+
+**Settings**, under **Data sources**, lists a managed engine by its role, with
+its address and no credential to enter, and nothing to add, edit, or remove. The
+token is not a setting: it appears in no page, export, snapshot, log, MCP answer,
+or support bundle. When the file is missing, can't be read, isn't valid, or has
+a format that this release doesn't read, patchbay doesn't poll that engine, and
+**Settings**, **Ops**, and the poll's log say why.
+
+A data source that you type for LibreNMS or Oxidized is *external*, however it is
+named, and takes the place of the managed engine, so patchbay never polls one
+engine twice. An install with its own LibreNMS or Oxidized keeps its entry, and
+without the stack file's `link` volume nothing is managed. If you moved from the
+public stack and your saved entry reaches the built-in engine by its older name
+(`http://librenms:8000` or `http://oxidized:8888`), the entry keeps working and
+**Ops** offers to switch it to managed. Switching removes the entry and its saved
+credential, and needs sign-in (or `PATCHBAY_OPEN_SOURCE_EDITING`) and sources in
+the database; **Keep the source** closes the item and changes nothing.
+
 ### Limits for a slow or very large answer
 
 A source that answers too slowly, or with too much data, fails its poll. It keeps the data
