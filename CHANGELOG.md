@@ -8,6 +8,9 @@ put.
 
 ## [Unreleased]
 
+### Added
+- **Settings > Devices** lists **Neighbors not monitored yet**: devices that your switches hear over LLDP or CDP (or that UniFi reports) and that match no device patchbay knows, with where each was heard and its platform. A neighbor counts as known by its name (case ignored, with or without its domain), by any address patchbay holds for a device (its ports, the engine's list, the Settings list, and what ARP, DHCP, and IPAM tie to its name or MACs), or by a MAC of one of its ports, which matches a neighbor that LLDP names by its chassis MAC. The list comes only from what polls already stored: patchbay scans nothing and sends nothing to a neighbor. For the managed monitoring engine, a signed-in session adds a neighbor with the existing add route (name, address, and a saved SNMP credential) or dismisses it; a dismissal is kept in the database, so a restart and a backup keep it, and can be undone. Without the managed engine, the list is read-only. The database gains the `neighbor_dismissals` table (additive). (#355)
+
 ## [0.37.0] — 2026-12-13
 
 ### Upgrade notes

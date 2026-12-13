@@ -1,0 +1,66 @@
+{# Neighbors that switches hear and nothing monitors yet (#355, neighbors.py).
+   Included by settings.html after the Devices section; takes neighbor_list
+   and device_list (dv). The add form posts to the Devices add route. #}
+{% set nb = neighbor_list %}
+<section class="set" id="neighbors" aria-labelledby="h-neighbors">
+  <h3 id="h-neighbors">Neighbors not monitored yet{% if nb.shown %} <b>{{ nb.shown | length }}</b>{% endif %}</h3>
+  <p class="help">Devices that your switches hear over LLDP or CDP and that match no device patchbay
+    knows, by name, by address, or by MAC. The list comes from what the polls already stored:
+    patchbay doesn't scan, and sends nothing to a neighbor. Adding one asks the monitoring engine to
+    check it over SNMP, as <a href="#devices">Add a device</a> does.</p>
+  {% if not dv.managed %}
+  {% call box("Read-only: the stack doesn't run your monitoring engine", "neighborslocked", "--line") %}
+    <p>patchbay adds devices only to a monitoring engine that the stack file runs. Add these to your
+    own LibreNMS in its UI.</p>
+  {% endcall %}
+  {% elif not dv.signed_in %}
+  {% call box("Read-only while sign-in is off", "neighborssignin", "--line") %}
+    <p>Adding a device changes the monitoring engine, so it takes a signed-in session.</p>
+  {% endcall %}
+  {% endif %}
+  {% if nb.shown %}
+  <table class="rows" aria-label="Neighbors not monitored yet">
+    <thead><tr><th scope="col">Neighbor</th><th scope="col">Heard on</th><th scope="col">Platform</th>
+      <th scope="col"><span class="sr">Actions</span></th></tr></thead>
+    <tbody>
+    {% for n in nb.shown %}
+    <tr id="neighbor-{{ loop.index }}">
+      <td class="mono">{{ n.name }}{% if n.kind != "name" %} <span class="tag">{{ n.kind }}</span>{% endif %}</td>
+      <td>{% for s in n.seen[:nb.max_seen] %}{{ s.device }} <span class="mono">{{ s.port }}</span>{{ ", " if not loop.last }}{% endfor %}{% if n.seen | length > nb.max_seen %}, and {{ n.seen | length - nb.max_seen }} more{% endif %}</td>
+      <td class="muted">{{ n.platform or "" }}{% if n.protocol %} <span class="tag">{{ n.protocol }}</span>{% endif %}</td>
+      <td class="acts">{% if dv.editable %}
+        {% if dv.usable %}
+        <form method="post" action="/settings/devices/add" class="devform" autocomplete="off">
+          <div class="ins">
+            <label class="in"><span class="sr">Name</span><input name="name" required spellcheck="false" aria-label="Name for {{ n.name }}" value="{{ n.name if n.kind == 'name' else '' }}" placeholder="name"></label>
+            <label class="in"><span class="sr">Address</span><input name="address" required spellcheck="false" aria-label="Address for {{ n.name }}" value="{{ n.address }}" placeholder="192.0.2.10"></label>
+            <label class="in"><span class="sr">SNMP credential</span><select name="snmp" aria-label="SNMP credential for {{ n.name }}">{% for c in dv.usable %}<option>{{ c }}</option>{% endfor %}</select></label>
+          </div>
+          <button type="submit" class="go">Add</button>
+        </form>
+        {% endif %}
+        <form method="post" action="/settings/devices/neighbors/dismiss" style="display:inline">
+          <input type="hidden" name="key" value="{{ n.key }}"><input type="hidden" name="name" value="{{ n.name }}">
+          <button type="submit" class="lk del" aria-label="Dismiss {{ n.name }}">Dismiss</button></form>
+        {% endif %}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% if dv.editable and not dv.usable %}
+  <p class="help">Add an SNMP credential first (below), and then these devices.</p>
+  {% endif %}
+  {% else %}<p class="none">None: every neighbor that a switch hears is a device that patchbay knows.</p>{% endif %}
+  {% if nb.dismissed or nb.forgotten %}
+  <details class="dismissed"><summary>Dismissed ({{ (nb.dismissed | length) + (nb.forgotten | length) }})</summary>
+    <ul>
+    {% for n in nb.dismissed + nb.forgotten %}
+      <li><span class="mono">{{ n.name }}</span>
+        {% if dv.editable %}<form method="post" action="/settings/devices/neighbors/restore" style="display:inline">
+          <input type="hidden" name="key" value="{{ n.key }}">
+          <button type="submit" class="lk" aria-label="Show {{ n.name }} again">Show again</button></form>{% endif %}</li>
+    {% endfor %}
+    </ul>
+  </details>
+  {% endif %}
+</section>

@@ -32,6 +32,7 @@ from fastapi.templating import Jinja2Templates
 from . import alert_view, alerting, db, expected_tunnels, known_cables, silences, transports
 from . import access, config, mcp_token, rotation
 from . import devices as managed_devices
+from . import neighbors
 from . import config_view, device_view, dns_fallback, limits, routed, settings_store, settings_view, shortcuts
 from . import (managed, pins, premigrate, review, scheduled_backup, source_check, source_view, sources, spare_ports,
                stack, stack_health, update_check, upgrade_notes)
@@ -2133,6 +2134,7 @@ def _read_settings_page(view: dict) -> None:
             logins=login_view.page(conn, stored, doc, env, settings, blocked),
             device_list=managed_devices.page(conn, stored, doc, settings,
                                              sources.signed_in(env) and not blocked),
+            neighbor_list=neighbors.page(conn, doc),
             unused=settings_store.unused_lines(env) if stored.seeded else [],
             unused_sources=settings_store.unused_lines(env, sources.VARS)
             if "sources" in stored.doc else [],
@@ -3167,6 +3169,43 @@ def devices_remove(request: Request, _: None = Depends(_device_editor),
                         said=f"Removed {name} from patchbay and from the monitoring engine."
                         if had else f"Removed {name} from patchbay. The monitoring engine "
                                     "didn't have it.")
+
+
+
+# Neighbors that switches hear and nothing monitors yet (#355). The add goes
+# through /settings/devices/add. A dismissal is patchbay's own state, never
+# sent to the engine, but it takes the same signed-in session and the same
+# managed engine as the add it belongs to.
+
+@app.post("/settings/devices/neighbors/dismiss")
+def neighbors_dismiss(request: Request, _: None = Depends(_device_editor),
+                      f: dict[str, str] = Depends(_form)):
+    _device_settings()
+    return _neighbor_change(request, f, lambda conn, key, name, who:
+                            neighbors.dismiss(conn, key, name, who))
+
+
+@app.post("/settings/devices/neighbors/restore")
+def neighbors_restore(request: Request, _: None = Depends(_device_editor),
+                      f: dict[str, str] = Depends(_form)):
+    _device_settings()
+    return _neighbor_change(request, f, lambda conn, key, name, who:
+                            neighbors.restore(conn, key) or True)
+
+
+def _neighbor_change(request: Request, f: dict[str, str], change) -> Response:
+    conn = _conn()
+    try:
+        db.init(conn)
+        if not change(conn, f.get("key", ""), f.get("name", ""),
+                      _author(request, load_settings(read_db=False))):
+            return _device_page(request, 400, heading="Neighbor not changed",
+                                error="That isn't a neighbor name, address, or MAC.")
+    except sqlite3.Error:
+        raise HTTPException(409, "patchbay can't write to its database. Try again.")
+    finally:
+        conn.close()
+    return Response(status_code=303, headers={"Location": "/settings#neighbors"})
 
 
 def _mcp_token_editor(request: Request, expect: str = "") -> None:
