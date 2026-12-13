@@ -365,10 +365,110 @@ def test_an_unknown_service_is_listed(stack):
     assert any("`proxy`" in u for u in run(stack).unmapped)
 
 
-def test_host_networking_is_listed(stack):
-    stack["services"]["patchbay"]["network_mode"] = "host"
-    stack["services"]["patchbay"]["ports"] = []
-    assert any("network_mode: host" in u for u in run(stack).unmapped)
+def test_host_networking_of_patchbay_alone_is_carried():
+    config = load("example.json")
+    web = config["services"]["patchbay"]
+    web["network_mode"] = "host"
+    web["ports"] = []
+    web["networks"] = None
+    web["command"] = ["patchbay", "web", "--host", "127.0.0.1", "--port=9000"]
+    config["services"]["patchbay-poller"]["network_mode"] = "host"
+    r = run(config)
+    assert r.ok and "host networking" in r.custom
+    assert not any(line.startswith("PATCHBAY_PORT") for line in r.env)
+    assert r.override.count("network_mode: host") == 2
+    assert '- "127.0.0.1"' in r.override and '- "9000"' in r.override
+    assert not r.unmapped
+
+
+def test_host_networking_on_the_default_port_needs_no_command():
+    config = load("example.json")
+    for name in ("patchbay", "patchbay-poller"):
+        config["services"][name]["network_mode"] = "host"
+    config["services"]["patchbay"]["ports"] = []
+    r = run(config)
+    assert "command" not in r.override and r.override.count("network_mode: host") == 2
+
+
+@pytest.mark.parametrize("command", [
+    ["patchbay", "web", "--port", "99999"],
+    ["patchbay", "web", "--host", "0.0.0.0; id"],
+    ["patchbay", "web", "--host", "localhost"],
+    ["patchbay", "web", "--workers", "4"],
+])
+def test_a_web_command_that_isnt_plain_stops_the_move_and_is_not_copied(command):
+    config = load("example.json")
+    config["services"]["patchbay"].update(network_mode="host", ports=[], command=command)
+    r = run(config)
+    assert "id" not in r.override.split() and "99999" not in r.override
+    assert "--workers" not in r.override
+    assert any("can't carry" in b for b in r.blockers) and "command" not in r.override
+
+
+@pytest.mark.parametrize("who", ["patchbay", "patchbay-poller"])
+def test_host_networking_stops_a_move_to_the_stack(stack, who):
+    stack["services"][who]["network_mode"] = "host"
+    stack["services"][who]["ports"] = []
+    r = run(stack)
+    assert any("network_mode: host" in b for b in r.blockers)
+    assert "network_mode" not in r.override
+
+
+def test_the_poller_alone_on_host_networking_is_listed():
+    config = load("example.json")
+    config["services"]["patchbay-poller"]["network_mode"] = "service:other"
+    assert any("network_mode: service:other" in u for u in run(config).unmapped)
+
+
+# --- env_file ----------------------------------------------------------------------------
+
+def test_an_env_file_is_carried_by_path_and_never_opened(stack, tmp_path, monkeypatch):
+    stack["services"]["librenms"]["env_file"] = ["/srv/pb/lnms.env", "/etc/shared.env"]
+    stack["services"]["patchbay"]["env_file"] = "/srv/pb/data/extra.env"
+    real_open = open
+    opened = []
+
+    def spy(file, *a, **k):
+        opened.append(str(file))
+        return real_open(file, *a, **k)
+    monkeypatch.setattr("builtins.open", spy)
+    r = run(stack)
+    monkeypatch.undo()
+    assert not [f for f in opened if f.endswith(".env")]
+    assert "env_file" in r.custom and r.ok
+    assert "./lnms.env" in r.override and "/etc/shared.env" in r.override
+    assert "./data/extra.env" in r.override
+    assert any("`librenms` reads ./lnms.env, /etc/shared.env as its env_file" in u
+               for u in r.unmapped)
+    assert not any("env_file, which the move doesn't carry" in u for u in r.unmapped)
+
+
+def test_an_optional_env_file_is_carried_and_flagged(stack):
+    stack["services"]["redis"]["env_file"] = [{"path": "/srv/pb/redis.env", "required": False}]
+    r = run(stack)
+    assert "./redis.env" in r.override
+    assert any("no optional env_file" in u for u in r.unmapped)
+
+
+def test_an_env_file_path_with_a_control_character_stops_the_move(stack):
+    stack["services"]["redis"]["env_file"] = ["/srv/pb/a\nb.env"]
+    r = run(stack)
+    assert any("env_file whose path" in b for b in r.blockers) and "a\nb" not in r.override
+
+
+def test_the_databases_password_may_be_in_its_env_file(stack):
+    del stack["services"]["db"]["environment"]["MYSQL_PASSWORD"]
+    stack["services"]["db"]["env_file"] = ["/srv/pb/db.env"]
+    r = run(stack)
+    assert any("may be in its env_file" in b and "Put the database's password in .env" in b
+               for b in r.blockers)
+
+
+def test_values_that_compose_took_from_an_env_file_keep_their_secrets_out(stack):
+    # Compose 2.24 and later put the file's variables into `environment`
+    stack["services"]["librenms"]["environment"]["SMTP_PASSWORD"] = "S3cretFromFile"
+    text = stack_check.render(run(stack))
+    assert "S3cretFromFile" not in text and "${SMTP_PASSWORD:?set SMTP_PASSWORD in .env}" in text
 
 
 def test_extra_ports_go_to_the_override(stack):
@@ -647,3 +747,28 @@ def test_compose_accepts_the_env_lines_and_the_override(tmp_path, fixture, file)
         assert config["name"] == "pb"
         assert config["volumes"]["dbdata"]["name"] == "pb_dbdata"
         assert config["volumes"]["lnms_data"]["name"] == "pb_lnms_data"
+
+
+@pytest.mark.skipif(shutil.which("docker") is None, reason="needs Docker Compose")
+def test_compose_accepts_host_networking_and_an_env_file(tmp_path):
+    if subprocess.run(["docker", "compose", "version"], capture_output=True).returncode:
+        pytest.skip("needs Docker Compose")
+    config = load("example.json")
+    for name in ("patchbay", "patchbay-poller"):
+        config["services"][name]["network_mode"] = "host"
+        config["services"][name]["env_file"] = [str(tmp_path / "app.env")]
+    config["services"]["patchbay"]["ports"] = []
+    config["services"]["patchbay"]["command"] = ["patchbay", "web", "--port", "9000"]
+    r = stack_check.check(config, str(tmp_path))
+    (tmp_path / "compose.yaml").write_text((ROOT / "compose.app.yaml").read_text())
+    (tmp_path / "compose.override.yaml").write_text(r.override)
+    (tmp_path / "app.env").write_text("FROM_FILE=1\n")
+    done = subprocess.run(["docker", "compose", "config", "--format", "json"], cwd=tmp_path,
+                          capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    services = json.loads(done.stdout)["services"]
+    for name in ("patchbay", "poller"):
+        assert services[name]["network_mode"] == "host"
+        assert services[name]["environment"]["FROM_FILE"] == "1"
+    assert services["patchbay"]["command"] == ["patchbay", "web", "--host", "0.0.0.0",
+                                               "--port", "9000"]

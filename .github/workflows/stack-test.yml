@@ -270,14 +270,23 @@ jobs:
   # backup (scripts/rehearse_migration.sh says how between releases). On
   # Compose 2.20.1, the oldest that the stack file supports, because
   # `patchbay stack check` reads its JSON and NAS vendors still ship it.
+  #
+  # Four cases of the guide, one job each, so that they run side by side and
+  # none is slower than the original one (scripts/rehearse_migration.sh
+  # describes them): the public stack with the plain way back, a LibreNMS that
+  # the move migrates, LibreNMS's data in folders, and patchbay alone.
   stack-migration:
-    name: stack-migration (previous release, compose 2.20.1)
+    name: stack-migration (${{ matrix.case }}, previous release, compose 2.20.1)
     needs: changes
     if: needs.changes.outputs.run == 'true'
     runs-on: ubuntu-latest
-    # about 10 minutes: two first starts of the monitoring engine, and a
-    # third on the way back
+    # about 10 minutes for a case with the engines: two first starts of the
+    # monitoring engine, and a third on the way back; about 3 for `alone`
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [public, version, folders, alone]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -309,6 +318,7 @@ jobs:
           cache-from: type=gha
 
       - name: Build the monitoring engine
+        if: matrix.case != 'alone'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: images/monitor
@@ -317,6 +327,7 @@ jobs:
           cache-from: type=gha,scope=monitor
 
       - name: Build the config backup engine
+        if: matrix.case != 'alone'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: images/config-backup
@@ -324,8 +335,10 @@ jobs:
           tags: ghcr.io/dsmorgan/patchbay-config-backup:ci
           cache-from: type=gha,scope=config-backup
 
-      - name: Move the previous release's public stack, and go back
-        run: scripts/rehearse_migration.sh ci
+      - name: Move the previous release's stack, and go back
+        env:
+          CASE: ${{ matrix.case }}
+        run: scripts/rehearse_migration.sh ci "$CASE"
 
   # An upgrade of a running stack (#338): the previous release's compose.yaml
   # (the newest release with that asset, found at run time) starts with no env

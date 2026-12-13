@@ -132,7 +132,11 @@ def init(directory: str, adopt: str | None) -> str:
         if adopt is not None and adopt != kept:
             return ("kept the monitoring database's password. MYSQL_PASSWORD in .env "
                     "differs and is ignored, because the database already uses the "
-                    "kept one. Remove MYSQL_PASSWORD from .env.")
+                    "kept one. If the kept one is right, as after a rotation on Ops, "
+                    "remove MYSQL_PASSWORD from .env. If this install started without "
+                    "MYSQL_PASSWORD, so that init made the kept password, and your "
+                    "database uses the one in .env, stop the stack, remove the "
+                    "engine-secrets volume, and start again.")
         return "kept the monitoring database's password"
     # hex: the engine's startup scripts pass it through a shell unquoted
     password, said = (adopt, "adopted MYSQL_PASSWORD from .env as the monitoring "
