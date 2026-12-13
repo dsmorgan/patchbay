@@ -34,6 +34,7 @@ put.
 
 ### Documentation
 - [Move an existing install](docs/migration.md): an SELinux `:z` on the copy mounts, a check of the free disk space before the cold copies, a section for a release before 0.23, which has no `patchbay backup`, and host networking and `env_file` in the customized layout. (#407)
+- The README shows status badges: the `Test` and `Stack test` workflows on `main`, the latest release, the license, and the container image.
 
 ## [0.36.0] — 2026-12-13
 

@@ -2,6 +2,12 @@
 
 # patchbay
 
+[![Test](https://github.com/dsmorgan/patchbay/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/dsmorgan/patchbay/actions/workflows/test.yml)
+[![Stack test](https://github.com/dsmorgan/patchbay/actions/workflows/stack-test.yml/badge.svg?branch=main)](https://github.com/dsmorgan/patchbay/actions/workflows/stack-test.yml)
+[![Release](https://img.shields.io/github/v/release/dsmorgan/patchbay)](https://github.com/dsmorgan/patchbay/releases/latest)
+[![License: MIT](https://img.shields.io/github/license/dsmorgan/patchbay)](LICENSE)
+[![Container](https://img.shields.io/badge/container-ghcr.io%2Fdsmorgan%2Fpatchbay-blue)](https://github.com/dsmorgan/patchbay/pkgs/container/patchbay)
+
 One console for a small network or homelab: physical topology, live health, an
 IPAM overlay, config history, patch panels, and self-contained HTML snapshots
 you can open with the network down.
