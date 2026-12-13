@@ -305,7 +305,7 @@ draws the three states with one layout:
 patchbay still never writes to a network device. Its new writes go to two
 things that the stack runs for it: the monitoring engine's API, and the
 config backup engine's files. [ADR-0007](../adr/0007-managed-engines.md)
-(proposed) sets that boundary:
+sets that boundary:
 
 - **Engines that the stack runs for patchbay:** patchbay may create, change,
   and remove any device, credential, and setting there, including devices
