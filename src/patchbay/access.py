@@ -176,7 +176,11 @@ def derive(process: Mapping[str, str], file: Mapping[str, str]) -> dict[str, str
 # --- writes ----------------------------------------------------------------------
 
 def mark_setup(conn: sqlite3.Connection) -> None:
-    """Make a new database start in setup mode: a row with no code yet."""
+    """Make a new database start in setup mode: a row with no code yet.
+    premigrate calls it before db.init, so the table may not exist yet. Its
+    definition is db.SCHEMA's, which then finds it made."""
+    conn.execute("CREATE TABLE IF NOT EXISTS app_state ("
+                 "key TEXT PRIMARY KEY, value TEXT NOT NULL)")
     conn.execute("INSERT INTO app_state (key, value) VALUES (?, '') "
                  "ON CONFLICT(key) DO NOTHING", (CODE_KEY,))
     conn.commit()

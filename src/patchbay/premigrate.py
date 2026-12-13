@@ -421,14 +421,11 @@ def prepare(path: str, what: str, *, create: bool = True,
             if start.refusal:
                 return _fail(what, start.refusal)
             if start.kind == "new" and create:
-                first = _first_run_of_a_stack()     # before a connection is open
-                with contextlib.suppress(Exception):    # the caller's own init reports it
-                    with db.connect(path) as conn:
-                        conn.execute("PRAGMA busy_timeout = 30000")
-                        db.init(conn)
-                if first:
-                    # not suppressed: a database that exists without its setup
-                    # row would start open, and nothing would ever correct it
+                if _first_run_of_a_stack():
+                    # Marked before db.init, which records the release: until
+                    # then the database still counts as new, so a crash in
+                    # between leaves no database that starts open. Not
+                    # suppressed, for the same reason.
                     try:
                         with db.connect(path) as conn:
                             conn.execute("PRAGMA busy_timeout = 30000")
@@ -436,6 +433,10 @@ def prepare(path: str, what: str, *, create: bool = True,
                     except sqlite3.Error as e:
                         return _fail(what, f"can't mark the new database for setup ({e}); "
                                            "remove it and start again.")
+                with contextlib.suppress(Exception):    # the caller's own init reports it
+                    with db.connect(path) as conn:
+                        conn.execute("PRAGMA busy_timeout = 30000")
+                        db.init(conn)
                 return None
             if not start.is_upgrade:
                 return None

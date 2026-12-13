@@ -381,6 +381,24 @@ def test_a_locked_database_never_opens_the_gate_and_never_waits(clean_env, tmp_p
     assert auth.check_password(load_settings(read_db=False), "a fine password")
 
 
+def test_a_crash_before_the_first_start_finishes_still_leaves_setup_mode(clean_env, tmp_path,
+                                                                         monkeypatch):
+    from patchbay import db
+    clean_env.setenv("PATCHBAY_STACK", "1")
+    path = str(tmp_path / "test.db")
+    real = db.init
+
+    def crash(conn):
+        raise sqlite3.OperationalError("disk I/O error")
+    monkeypatch.setattr(db, "init", crash)
+    assert premigrate.prepare(path, "web") is None      # the caller's own init reports it
+    monkeypatch.setattr(db, "init", real)
+    clean_env.delenv("PATCHBAY_STACK")                  # whatever the next start has
+    assert premigrate.prepare(path, "web") is None
+    s = load_settings(read_db=False)
+    assert s.setup and s.auth_mode == "password"
+
+
 def test_an_empty_env_value_does_not_hide_the_stored_password(clean_env, tmp_path):
     from patchbay import db
     path = str(tmp_path / "test.db")
