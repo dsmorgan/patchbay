@@ -117,11 +117,6 @@ The layout is what an install, or a script around it, can depend on:
   `PATCHBAY_ENGINES`, `PATCHBAY_PORT`, `PATCHBAY_BIND`, `PATCHBAY_DATA`,
   `PATCHBAY_CONFIGS`, `PATCHBAY_SHARE`, and `TZ`
 - the one published port, which belongs to `patchbay`
-- the files in the `link` and `requests` volumes, through which the engines
-  and patchbay pass addresses, tokens, and requests: their names and keys.
-  Each carries a `format` number, which only a major changes; a minor only
-  adds keys (#350; the link file's format is in
-  [the deployment guide](../deployment.md#what-the-engines-share-with-patchbay))
 - the image names, and the tags that they share with patchbay, including the
   major tag from 1.0.0
 
@@ -193,13 +188,21 @@ override file depends on service names, so the bundle is part of the layout.
   restart the stack
 - the volume unit names `patchbay-data` and the other seven, the network
   unit names `patchbay-default` and `patchbay-engines`, and the `VolumeName=`
-  and `NetworkName=` they set (the same names as the stack file's volumes)
+  and `NetworkName=` they set. The bundle names its volumes
+  `patchbay-<name>`, a set separate from Compose's, so an install uses one
+  format or the other.
 - the keys that an override can rely on: `Image=`, `PublishPort=`,
-  `Volume=`, `Environment=`, and `EnvironmentFile=` in `[Container]`, the
-  network aliases, and the published port, which belongs to `patchbay`
-- the env file, `%E/patchbay/.env`, which every unit reads whole, and its
-  eight keys, of which only `TZ` does anything in the units
-- the minimum, Podman 4.9 with netavark. Drop-ins work from 5.0. On 4.9 an
+  `Volume=`, `Network=` with its aliases, `Environment=`, and
+  `EnvironmentFile=` in `[Container]`, and `Requires=`, `Wants=`, `After=`,
+  and `PartOf=` in `[Unit]` (`patchbay-init` before the monitoring database
+  guards the password). The published port belongs to `patchbay`, and a
+  different port needs an override, because `PATCHBAY_PORT` does nothing in
+  the units.
+- the env file, `%E/patchbay/.env` (`%E` is `~/.config` rootless and `/etc`
+  rootful), which every unit reads whole. Of the stack file's eight keys,
+  only `TZ` does anything in the units; the others are accepted and ignored.
+- the minimum, Podman 4.9 (#344), with the netavark network backend that the
+  bundle needs. Drop-ins work from 5.0. On 4.9 an
   override is a full copy of the unit in a directory that Quadlet reads
   first.
 
@@ -209,18 +212,21 @@ override file depends on service names, so the bundle is part of the layout.
    same number, and the revision changes only when either layout changes,
    so rules 1 to 4 of the stack amendment cover the bundle: a patch release
    keeps it, a minor only adds units, volumes, or keys, and a removal takes
-   two steps.
+   two steps. "Keeps" means the layout above: the `Image=` tag and the
+   release in the header change with every release, so the file isn't
+   byte-identical.
 2. **Rule 3 applies unchanged.** A release supports every revision of its
    major, so an operator who keeps an older bundle or an override keeps a
    working install, and the migration guide says how to refresh the bundle. **Ops** flags a bundle
    whose `PATCHBAY_STACK` revision is behind the running release, as it does
-   for the stack file, with the Podman refresh steps (#348).
+   for the stack file, with the Podman refresh steps (#348). A full copy of a unit
+   on 4.9 is the operator's to refresh: it keeps its old `Image=` and keys.
 3. **The minimum Podman version rises only in a major**, as the engine
    database does (rule 6 of the stack amendment). A minor can use only what
    4.9 reads.
 4. **What isn't listed isn't promised.** The unit's other keys, such as
-   health checks and `PodmanArgs=`, can change in a patch release, because
-   they implement the layout and aren't part of it.
+   health checks and `PodmanArgs=`, can change in any release, because they
+   implement the layout and aren't part of it.
 
 ### Why
 
