@@ -16,12 +16,11 @@ patchbay writes to three kinds of target, and to nothing else.
 
 | Target | patchbay may |
 |---|---|
-| **Network devices** | Nothing, ever. A native collector runs only the read commands on a list for each platform. The engines run only their own read commands. |
+| **Network devices** | Nothing, ever. patchbay's own code sends nothing to a device. The engines make the SNMP and SSH connections, and the docs tell you to give them read-only accounts. From phase 5, a collector runs only the read commands on a list for each platform. |
 | **Managed engines**: the monitoring and config backup engines that the stack runs for patchbay | Create, change, and remove the devices, credentials, and settings that patchbay owns. |
-| **External engines**: a LibreNMS or Oxidized that you run yourself | Read only. The one exception is today's pin of devices to their DNS addresses (`overwrite_ip`), and the rediscovery request. Both change a setting in LibreNMS, never a device. |
+| **External engines**: a LibreNMS or Oxidized that you run yourself | Read only. The one exception is today's pin of devices to their DNS addresses (`overwrite_ip`), and the rediscovery request. Both change a setting in LibreNMS, never a network device. |
 
-patchbay's own database, key file, backups, and snapshots are its own, and
-it writes them freely.
+patchbay writes its own database, key file, backups, and snapshots freely.
 
 ### What a managed engine allows
 
@@ -34,11 +33,14 @@ it writes them freely.
   and it never writes to the engine's git repository, which it only reads.
 - **A request volume:** rotation requests and token acknowledgments, so no
   container needs the engine's database password.
+- **Setup by the image:** a managed engine's startup script may create its
+  service account and token and set its discovery interval. On a moved
+  install it adds beside existing accounts and removes nothing.
 - **No Docker socket** for any container. The socket is root on the host.
 
 ### Managed or external
 
-The stack decides, and you can't set it by accident. An engine is managed
+The stack decides, per engine, and you can't set it by accident. An engine is managed
 only when it wrote its address and token into the private volume that the
 stack file shares with patchbay. A source entry that you type is external,
 however it is named. **Settings** shows managed engines by role, with no
@@ -59,10 +61,16 @@ its alias, **Ops** offers to switch it to managed. Device sections on
   value.
 - **The engines hold copies.** The monitoring engine keeps each device's
   SNMP credential in its database, and the config backup engine reads the
-  login from a file that patchbay writes, readable by the engine's user
-  alone. patchbay can't prevent the engine from storing what it needs. Anyone
-  who can read the engine's volumes or the data directory and key file can
+  login from a file that patchbay writes, readable only by the two
+  containers that mount that volume. A kept copy of a hand-written config
+  gets the same protection. Anyone who can read the engine's volumes or the data directory and key file can
   read the credentials.
+- **A saved credential goes only where it was saved for.** Changing a
+  device's address or a login's target means entering the credential again.
+  Device writes need sign-in, and `PATCHBAY_OPEN_SOURCE_EDITING` doesn't
+  open them. Changing a credential never silently deletes engine history.
+- **Adoption only reads** from an external engine. The credential becomes a
+  setting, and the original stays untouched.
 - **They appear nowhere else:** not in a log, a page, an export, a snapshot,
   a support bundle, a backup without the key file, or an MCP answer. MCP
   stays read-only and has no tool that returns a credential.
@@ -70,36 +78,30 @@ its alias, **Ops** offers to switch it to managed. Device sections on
 ### Keeping each write narrow
 
 Each new write has one entry on the list that `tests/test_read_only.py`
-checks, in the change that adds it. A request that isn't on the list fails
-the test. A write that you start in the UI needs a signed-in session and the
+checks, in the change that adds it. An API request not on the list fails
+the test. For a file write, the issue that adds it names the module allowed
+to write there, and the test checks it. The file formats follow
+[ADR-0006](0006-upgrades.md): a minor only adds, and the request volume
+is part of stack revision 1. A write that you start in the UI needs a signed-in session and the
 existing cross-origin check.
 
 ## Why
 
-- **Read-only toward devices is the promise that lets you trust patchbay
-  with a read-only account.** It doesn't depend on which software sits
-  between. Device credentials are read-only accounts, and the lists of read
-  commands enforce it.
 - **Writing to the engines is what removes the hand edits.** Without it,
   the inventory stays in the engine, and the engine can't be replaced.
-- **Managed is a fact about the stack, not a setting.** If a switch on a
-  page made an engine managed, a mistake could let patchbay rewrite a
-  LibreNMS that holds years of history.
-- **A narrow, tested list beats a rule.** The pin shows the pattern: one
-  setting, one test entry, and a mode that turns it off.
+- **Managed is a fact about the stack, not a setting.** A switch on a page
+  could let patchbay rewrite a LibreNMS that holds years of history.
 
 ## Rejected
 
-- **A write to engines that you run yourself, behind a setting.** An
-  existing install gets adoption, which only reads, and a managed stack.
-- **The Docker socket for rotation and setup.** The engines' own startup
-  scripts and a request volume do the work with no root.
-- **Credentials only in the engines.** The inventory then still lives in
-  the engine, and a restore can't add devices again.
+- **A write to engines that you run yourself, behind a setting.** Existing
+  installs get read-only adoption.
+- **The Docker socket for rotation and setup.** Startup scripts and a
+  request volume do the work with no root.
 
 ## Consequences
 
-A stolen backup alone still reveals no credential, and a stolen data
-directory does, as ADR-0005 says. The engine copies widen the places that
+A stolen `patchbay backup` file alone reveals no credential. A stolen data
+directory does, scheduled backups included, as ADR-0005 says. The engine copies widen the places that
 hold credentials, and the docs say so. Phase 5 replaces the config backup
 copy with patchbay's own collector.
