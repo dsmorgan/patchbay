@@ -122,6 +122,7 @@ and HTTPS stay in your env file.</p>
 <div id="live-nav" data-live>
 <nav class="filters" aria-label="Settings on this page">
   <a class="fchip" href="#sources">Data sources{% if sources.rows %} <b>{{ sources.rows | length }}</b>{% endif %}</a>
+  <a class="fchip" href="#devices">Devices{% if device_list.devices %} <b>{{ device_list.devices | length }}</b>{% endif %}</a>
   <a class="fchip" href="#logins">Config backup logins{% if logins.rows %} <b>{{ logins.rows | length }}</b>{% endif %}</a>
   {% for t in tables %}<a class="fchip" href="#{{ t.name }}">{{ t.table.title }}{% if t.rows %} <b>{{ t.rows | length }}</b>{% endif %}</a>
   {% endfor %}{% for g in groups %}<a class="fchip" href="#{{ g.anchor }}">{{ g.title }}</a>
@@ -282,6 +283,118 @@ and HTTPS stay in your env file.</p>
     </form>
   </template>
   {% endfor %}
+  {% endif %}
+</section>
+
+{% set dv = device_list %}
+<h2>Devices</h2>
+<section class="set" id="devices" aria-labelledby="h-devices">
+  <h3 id="h-devices">Devices</h3>
+  <p class="help">The switches, routers, and other devices that the monitoring engine checks over SNMP.
+    patchbay adds each one to the engine with its address as the IP override, so the engine monitors
+    it by address even when DNS is down, and adds it again where the engine lacks it, as after a
+    restore. Everything else about a device stays in the engine. patchbay itself never connects to a
+    device.</p>
+  {% if not dv.managed %}
+  {% call box("Read-only: the stack doesn't run your monitoring engine", "deviceslocked", "--line") %}
+    <p>patchbay adds devices only to a monitoring engine that the stack file runs. Add devices to
+    your own LibreNMS in its UI.</p>
+  {% endcall %}
+  {% elif not dv.signed_in %}
+  {% call box("Read-only while sign-in is off", "devicessignin", "--line") %}
+    <p>Adding or removing a device changes the monitoring engine, so it takes a signed-in session.
+    <span class="mono">{{ sources.override }}</span> doesn't open it.</p>
+  {% endcall %}
+  {% endif %}
+  {% if dv.devices %}
+  <table class="rows" aria-label="Devices">
+    <thead><tr><th scope="col">Name</th><th scope="col">Address</th><th scope="col">SNMP credential</th>
+      <th scope="col">In the engine</th><th scope="col">Note</th>
+      <th scope="col"><span class="sr">Actions</span></th></tr></thead>
+    <tbody>
+    {% for d in dv.devices %}
+    <tr id="device-{{ d.name }}">
+      <td class="mono">{{ d.name }}</td><td class="mono">{{ d.address }}</td>
+      <td>{{ d.snmp or "none" }}</td>
+      <td>{% if d.missing %}<span class="tag warn">{{ d.engine }}</span>{% else %}{{ d.engine }}{% endif %}</td>
+      <td class="note muted">{{ d.note }}</td>
+      <td class="acts">{% if dv.editable %}
+        <form method="post" action="/settings/devices/remove" style="display:inline">
+          <input type="hidden" name="name" value="{{ d.name }}">
+          <button type="submit" class="lk del" aria-label="Remove {{ d.name }}">Remove</button></form>
+        {% endif %}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}<p class="none">None yet.</p>{% endif %}
+  {% if dv.editable %}
+  {% if dv.usable %}
+  <form method="post" action="/settings/devices/add" class="devform" autocomplete="off">
+    <fieldset class="f"><legend>Add a device</legend><div class="ins">
+      <label class="in">Name <input name="name" required spellcheck="false" placeholder="core1.example.net"></label>
+      <label class="in">Address <input name="address" required spellcheck="false" placeholder="192.0.2.10"></label>
+      <label class="in">SNMP credential <select name="snmp">{% for n in dv.usable %}
+        <option>{{ n }}</option>{% endfor %}</select></label>
+      <label class="in">Note (optional) <input name="note"></label>
+    </div>
+    <p class="hint">The engine checks the device over SNMP before it takes it, which can take up to a
+      minute.</p>
+    <p><button type="submit" class="go">Add this device</button></p></fieldset>
+  </form>
+  {% else %}
+  <p class="help">Add an SNMP credential below, and then the devices that use it.</p>
+  {% endif %}
+  {% endif %}
+</section>
+
+<section class="set" id="snmp_credentials" aria-labelledby="h-snmp">
+  <h3 id="h-snmp">SNMP credentials</h3>
+  <p class="help">Named, so that many devices can share one. A secret is encrypted with the key file,
+    never shown again, and left out of exports. The engine keeps a copy of it for each device. A
+    credential is added and removed, not changed. To change one that devices use, add a new
+    credential.</p>
+  {% if dv.credentials %}
+  <table class="rows" aria-label="SNMP credentials">
+    <thead><tr><th scope="col">Credential</th><th scope="col">Secret</th><th scope="col">Devices</th>
+      <th scope="col">Note</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
+    <tbody>
+    {% for c in dv.credentials %}
+    <tr id="snmp-{{ c.name }}">
+      <td>{{ c.text }}</td>
+      <td>{% if c.saved %}saved{% elif c.needs %}<span class="tag warn">none: add a new credential</span>{% else %}<span class="muted">none needed</span>{% endif %}</td>
+      <td>{{ c.used or "none" }}</td>
+      <td class="note muted">{{ c.note }}</td>
+      <td class="acts">{% if dv.editable and not c.used %}
+        <form method="post" action="/settings/devices/credential/remove" style="display:inline">
+          <input type="hidden" name="name" value="{{ c.name }}">
+          <button type="submit" class="lk del" aria-label="Remove {{ c.name }}">Remove</button></form>
+        {% endif %}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}<p class="none">None yet.</p>{% endif %}
+  {% if dv.editable %}
+  <form method="post" action="/settings/devices/credential" class="devform" autocomplete="off">
+    <fieldset class="f"><legend>Add an SNMP credential</legend><div class="ins">
+      <label class="in">Name <input name="name" required spellcheck="false" placeholder="switches"></label>
+      <label class="in">Version <select name="version">{% for v in dv.versions %}<option>{{ v }}</option>{% endfor %}</select></label>
+      <label class="in">Community, for v2c <input name="community" type="password" autocomplete="new-password" spellcheck="false"></label>
+    </div><div class="ins">
+      <label class="in">User, for v3 <input name="user" spellcheck="false"></label>
+      <label class="in">Level, for v3 <select name="level">{% for v in dv.levels %}<option>{{ v }}</option>{% endfor %}</select></label>
+      <label class="in">Authentication <select name="auth_protocol">{% for v in dv.auth %}<option{{ " selected" if v == "SHA" }}>{{ v }}</option>{% endfor %}</select></label>
+      <label class="in">Authentication password <input name="auth_password" type="password" autocomplete="new-password" spellcheck="false"></label>
+      <label class="in">Privacy <select name="privacy_protocol">{% for v in dv.privacy %}<option{{ " selected" if v == "AES" }}>{{ v }}</option>{% endfor %}</select></label>
+      <label class="in">Privacy password <input name="privacy_password" type="password" autocomplete="new-password" spellcheck="false"></label>
+    </div><div class="ins">
+      <label class="in">Note (optional) <input name="note"></label>
+    </div>
+    <p class="hint">patchbay keeps only what the version and level use. The engine's SNMP is read-only:
+      give it a read-only community or user on each device.</p>
+    <p><button type="submit" class="go">Add this credential</button></p></fieldset>
+  </form>
   {% endif %}
 </section>
 
@@ -588,7 +701,7 @@ and HTTPS stay in your env file.</p>
   <p class="help">There's no file at <span class="mono">{{ file.path }}</span>. You don't need one.
     To import settings from a file, put it there and reload this page.</p>
   {% elif not file.changes %}
-  <p class="help"><span class="mono">{{ file.path }}</span> matches these settings{{ ", apart from its data sources" if file.sources_ignored or file.sources_locked }}.</p>
+  <p class="help"><span class="mono">{{ file.path }}</span> matches these settings{% set apart = (["its data sources"] if file.sources_ignored or file.sources_locked else []) + (["its devices"] if file.devices_ignored else []) %}{{ ", apart from " ~ apart | join(" and ") if apart }}.</p>
   {% else %}
   <p class="help"><span class="mono">{{ file.path }}</span> differs from these settings. Editing
     the file changes nothing by itself: select what to import. Removals start unselected, because
@@ -607,6 +720,10 @@ and HTTPS stay in your env file.</p>
   </table></div>
   <p class="foot"><button type="button" class="go" data-do="import">Import selected</button>
     <span class="msg" role="alert"></span></p>
+  {% endif %}
+  {% if file.devices_ignored %}
+  <p class="help">The devices and SNMP credentials in this file differ too. They change the monitoring
+    engine, so only <span class="mono">patchbay settings import</span> takes them from a file.</p>
   {% endif %}
   {% if file.sources_ignored %}
   <p class="help">patchbay doesn't use the data sources in this file, because they're still in your
@@ -745,6 +862,8 @@ and HTTPS stay in your env file.</p>
   .ed .wide, .ed > .msg, .ed > .foot { grid-column: 1 / -1; margin-top: 0; margin-bottom: 0; }
   .ins { display: flex; flex-wrap: wrap; gap: 0.5rem 0.6rem; margin-top: 0.2rem; }
   .in { flex: 1 1 8rem; min-width: 0; font-size: 0.75rem; color: var(--muted); }
+  .devform .in { display: flex; flex-direction: column; gap: 0.2rem; }
+  .devform .in input, .devform .in select { width: 100%; box-sizing: border-box; }
   .in.short { flex: 0 1 7rem; }
   .pick { position: relative; display: block; }
   .pick:has([data-list])::after { content: ""; position: absolute; right: 0.6rem; top: calc(50% - 4px);

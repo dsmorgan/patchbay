@@ -415,10 +415,18 @@ Two questions need evidence, not a decision. The work answers them.
     Synology NAS, and then run `docker compose config` on the stack file
     there. This plan's draft of the stack file passes on Compose 5.8, and no
     older version has run it.
-11. **How do SNMP credentials rotate?** A spike in phase 4 decides
-    ([#354]). The LibreNMS API can't change the SNMP credential of a device
-    that exists. The options are to remove the device and add it again, or
-    to put a helper in the engine image.
+11. **How do SNMP credentials rotate?** Answered by the spike in phase 4
+    ([#354]): with a helper in the engine image. LibreNMS 26.x keeps SNMP
+    credentials in a table of named secrets, encrypted with its own key, and
+    each device points at one. Its API has no route for secrets, and a
+    device's update fills only columns that hold no credential, so no API
+    call changes the credential of a device that exists. Removing the device
+    and adding it again would delete its graphs, ports, event log, and alert
+    history at every rotation. The maintainer chose the helper on December
+    13, 2026: patchbay writes a request with the new secret to the requests
+    volume, and the engine's script updates the secret of each device that
+    uses it, which keeps the history. It comes after #354, in [#415].
+    Until then, patchbay refuses to change a credential that devices use.
 
 ## Phases
 
@@ -657,3 +665,4 @@ in the tracking issue until the phase starts.
 [#358]: https://github.com/dsmorgan/patchbay/issues/358
 [#359]: https://github.com/dsmorgan/patchbay/issues/359
 [#360]: https://github.com/dsmorgan/patchbay/issues/360
+[#415]: https://github.com/dsmorgan/patchbay/issues/415

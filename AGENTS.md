@@ -104,6 +104,13 @@ map positions); the MCP tools and `/healthz` open the database read-only.
   may edit them, and what may not move without the credential. `source_view.py` —
   their part of /settings. `source_check.py` — **Test connection**. `vault.py` —
   the key file, and encryption of credentials and webhook URLs.
+- `devices.py` — the managed monitoring engine's device list (#354, ADR-0007):
+  the add and the removal from **Settings**, which take a signed-in session,
+  and the poll's restore step (`poll._restore`), which adds again each device
+  that the engine lacks. Only those import it (`tests/test_read_only.py`).
+  The devices and their SNMP credentials are settings (`DEVICE_SETTINGS`):
+  only `change_devices` and the command line's import change them, and the
+  secrets are sealed in `snmp_secrets`, never in an entry.
 - `attention.py` — the check rules. `alerting.py`, `transports.py`,
   `silences.py`, `expected_tunnels.py`, `known_cables.py` — the alert engine
   around them (ADR-0003).

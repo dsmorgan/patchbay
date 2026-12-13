@@ -1,0 +1,302 @@
+"""Devices in the managed monitoring engine (#354, ADR-0007).
+
+patchbay owns the device list: each device on Settings has a name, an
+address, and a named SNMP credential (settings_store's `devices` and
+`snmp_credentials`). This module sends the two writes that the list needs
+to the monitoring engine that the stack runs, through its API, with the
+token from the link volume:
+
+- an add (`POST /api/v0/devices`), with the IP override set to the device's
+  address from the start, and its SNMP credential;
+- a removal (`DELETE /api/v0/devices/<name>`), after a confirmation on
+  Settings that says what the engine deletes with it.
+
+Three callers, and only these (tests/test_read_only.py): the Settings routes
+for an add and a removal, which take a signed-in session, and the poll's
+restore step, which adds again each device that the engine lacks, as on a
+new host after a restore. Nothing here writes to an engine that you run
+yourself, and nothing changes or removes a device on its own.
+
+patchbay never contacts a network device: the engine checks and polls them.
+A secret goes only into the request body of an add, and leaves this module
+nowhere else: the engine's answers are shown with it hidden.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from typing import Any, Mapping
+from urllib.parse import quote
+
+import httpx
+
+from . import db, limits, settings_store as store, sources
+from .dns_fallback import name_key
+from .vault import KeyProblem, Vault
+
+API = "/api/v0/devices"
+# the engine checks ping and SNMP before it answers an add
+TIMEOUT_S = 90
+# a device that the engine refused isn't sent again for an hour
+RETRY_S = 3600
+# app_state: the restore step's last refusal of each device, by name
+STATE_KEY = "devices_restore"
+# what the confirmation says the engine deletes with a device
+DELETES = ("its graphs, its ports and their history, its event log, and its alert history")
+
+
+class Unavailable(Exception):
+    """No managed monitoring engine to write to. The text says why."""
+
+
+class EngineError(Exception):
+    """The engine refused a write or didn't answer. The text names no secret."""
+
+    def __init__(self, text: str, status: int | None = None) -> None:
+        super().__init__(text)
+        self.status = status
+
+
+def managed(settings: Any) -> bool:
+    """Whether the stack runs the monitoring engine and patchbay polls it
+    with the link volume's address and token: only then does patchbay write
+    devices there. A LibreNMS that you typed as a source is yours."""
+    return bool(settings.librenms_url and settings.librenms_token) and any(
+        m.role == "monitor" and m.state == "polled" for m in getattr(settings, "managed", ()))
+
+
+def payload(device: Mapping[str, Any], credential: Mapping[str, Any],
+            secret: Mapping[str, str]) -> dict[str, Any]:
+    """The engine's add request for a device: its name, its address as the IP
+    override, and the SNMP credential."""
+    body: dict[str, Any] = {"hostname": device["name"], "overwrite_ip": device["address"]}
+    if credential["version"] == "v2c":
+        return {**body, "snmpver": "v2c", "community": secret["community"]}
+    body |= {"snmpver": "v3", "authlevel": credential["level"], "authname": credential["user"]}
+    if "auth_protocol" in credential:
+        body |= {"authalgo": credential["auth_protocol"], "authpass": secret["auth_password"]}
+    if "privacy_protocol" in credential:
+        body |= {"cryptoalgo": credential["privacy_protocol"],
+                 "cryptopass": secret["privacy_password"]}
+    return body
+
+
+def hide(text: str, settings: Any, secret: Mapping[str, str] | None = None) -> str:
+    """The engine's text without the secret that went with the request, or
+    the token. The engine can quote what it was sent."""
+    for v in sorted((v for v in (secret or {}).values() if v), key=len, reverse=True):
+        for form in {v, quote(v, safe=""), json.dumps(v)[1:-1]}:
+            text = text.replace(form, "•••")
+    return sources.hide(text, settings, "librenms")
+
+
+def _said(r: httpx.Response, settings: Any, secret: Mapping[str, str] | None) -> str:
+    try:
+        body = r.json()
+    except ValueError:
+        body = None
+    message = body.get("message") if isinstance(body, dict) else None
+    text = message if isinstance(message, str) and message.strip() else r.text
+    return hide(" ".join(text.split()), settings, secret)[:300]
+
+
+def _client(settings: Any, poll: bool) -> httpx.Client:
+    if poll:
+        return limits.poll_client(settings, "librenms", timeout=TIMEOUT_S)
+    return limits.page_client(settings, "librenms", TIMEOUT_S)
+
+
+def _base(settings: Any) -> str:
+    if not managed(settings):
+        raise Unavailable("The stack doesn't run the monitoring engine, or patchbay can't "
+                          "read its link file, so patchbay adds no devices to it.")
+    return settings.librenms_url.rstrip("/")
+
+
+FOUND = ("hostname", "sysName", "os", "hardware", "version", "device_id")
+
+
+def add(settings: Any, device: Mapping[str, Any], credential: Mapping[str, Any],
+        secret: Mapping[str, str], *, poll: bool = False) -> dict[str, Any]:
+    """Add a device to the managed monitoring engine. Returns what the engine
+    found (FOUND), or raises EngineError with its answer, the secret hidden."""
+    base = _base(settings)
+    try:
+        with _client(settings, poll) as client:
+            r = client.post(f"{base}{API}", json=payload(device, credential, secret),
+                            headers={"X-Auth-Token": settings.librenms_token})
+    except httpx.HTTPError as e:
+        raise EngineError(f"The monitoring engine didn't answer: {type(e).__name__}.") from None
+    except sources.BadCA as e:
+        raise EngineError(str(e)) from None
+    try:
+        body = r.json()
+    except ValueError:
+        body = None
+    listed = body.get("devices") if isinstance(body, dict) else None
+    if r.status_code == 200 and isinstance(body, dict) and body.get("status") == "ok":
+        first = listed[0] if isinstance(listed, list) and listed and isinstance(
+            listed[0], dict) else {}
+        return {k: hide(str(first[k]), settings, secret)[:200] for k in FOUND
+                if first.get(k) not in (None, "")}
+    raise EngineError(f"The monitoring engine refused it (HTTP {r.status_code}): "
+                      f"{_said(r, settings, secret)}", r.status_code)
+
+
+def remove(settings: Any, name: str) -> bool:
+    """Remove a device from the managed monitoring engine. Returns False
+    when the engine has no device by that name. Raises EngineError. The
+    engine's own lookup of a name also matches an address or an id, so this
+    reads the engine's list first and removes the one device whose hostname
+    is the name, by its id."""
+    base = _base(settings)
+    headers = {"X-Auth-Token": settings.librenms_token}
+    try:
+        with _client(settings, False) as client:
+            r = client.get(f"{base}{API}", headers=headers)
+            try:
+                listed = r.json().get("devices") if r.status_code == 200 else None
+            except (ValueError, AttributeError):
+                listed = None
+            if not isinstance(listed, list):
+                raise EngineError(f"The monitoring engine didn't list its devices (HTTP "
+                                  f"{r.status_code}).", r.status_code)
+            ids = [d.get("device_id") for d in listed if isinstance(d, dict)
+                   and name_key(d.get("hostname")) == name_key(name)]
+            if not ids:
+                return False
+            if len(ids) > 1 or isinstance(ids[0], bool) or not isinstance(ids[0], int):
+                raise EngineError("The monitoring engine lists that name more than once, or "
+                                  "without an id.")
+            r = client.delete(f"{base}{API}/{ids[0]}", headers=headers)
+    except httpx.HTTPError as e:
+        raise EngineError(f"The monitoring engine didn't answer: {type(e).__name__}.") from None
+    except sources.BadCA as e:
+        raise EngineError(str(e)) from None
+    if r.status_code == 404:
+        return False
+    try:
+        ok = r.status_code == 200 and r.json().get("status") == "ok"
+    except (ValueError, AttributeError):
+        ok = False
+    if not ok:
+        raise EngineError(f"The monitoring engine refused it (HTTP {r.status_code}): "
+                          f"{_said(r, settings, None)}", r.status_code)
+    return True
+
+
+# --- what the engine has ----------------------------------------------------------
+
+def engine_devices(conn: sqlite3.Connection) -> dict[str, dict] | None:
+    """The engine's devices by name, as the last LibreNMS poll stored them.
+    None when no poll has stored a list."""
+    row = conn.execute(
+        "SELECT payload, fetched_at FROM raw_payloads WHERE source = 'librenms' "
+        "AND endpoint = 'devices' ORDER BY fetched_at DESC, rowid DESC LIMIT 1").fetchone()
+    if row is None:
+        return None
+    try:
+        listed = json.loads(row[0])
+    except ValueError:
+        return None
+    return {name_key(d.get("hostname")): d for d in listed if isinstance(d, dict)} \
+        if isinstance(listed, list) else None
+
+
+def _refusals(conn: sqlite3.Connection) -> dict[str, dict]:
+    row = conn.execute("SELECT value FROM app_state WHERE key = ?", (STATE_KEY,)).fetchone()
+    try:
+        state = json.loads(row[0]) if row else {}
+    except ValueError:
+        state = {}
+    return {k: v for k, v in state.items() if isinstance(v, dict)} \
+        if isinstance(state, dict) else {}
+
+
+def restore_step(conn: sqlite3.Connection, settings: Any, env: Mapping[str, str],
+                 since: float) -> list[str]:
+    """Add again each device on Settings that the managed engine lacks, from
+    the device list that this poll stored at or after `since`. The poll runs
+    it with no transaction open, after LibreNMS's collection landed: it waits
+    on the engine. A device that the engine refused waits RETRY_S. Commits
+    what it records, and returns the poll's lines."""
+    if not managed(settings):
+        return []
+    newest = conn.execute("SELECT MAX(fetched_at) FROM raw_payloads "
+                          "WHERE source = 'librenms' AND endpoint = 'devices'").fetchone()[0]
+    have = engine_devices(conn)
+    if newest is None or newest < since or have is None:
+        return []
+    stored = store.read(conn)
+    credentials = {e["name"]: e for e in stored.doc.get("snmp_credentials", ())}
+    missing = [d for d in stored.doc.get("devices", ())
+               if "snmp" in d and name_key(d["name"]) not in have]
+    refused, now, vault = _refusals(conn), db.now(), Vault(env)
+    added, waiting, lines = [], 0, []
+    for d in missing:
+        last = refused.get(d["name"])
+        if last and isinstance(last.get("at"), (int, float)) and now - last["at"] < RETRY_S:
+            waiting += 1
+            continue
+        try:
+            secret = store.snmp_secret(vault, stored, d["snmp"])
+            if secret is None:
+                raise EngineError(f"the SNMP credential {d['snmp']} has no saved secret")
+            add(settings, d, credentials[d["snmp"]], secret, poll=True)
+        except (EngineError, KeyProblem, KeyError) as e:
+            why = str(e) if not isinstance(e, KeyError) else "its SNMP credential is gone"
+            refused[d["name"]] = {"at": now, "why": why}
+            lines.append(f"[warn] devices: couldn't add {d['name']} to the monitoring engine "
+                         f"again: {why}")
+            if isinstance(e, EngineError) and e.status is None and "didn't answer" in why:
+                break       # the rest would wait out the same timeout
+            continue
+        refused.pop(d["name"], None)
+        added.append(d["name"])
+    left = {name_key(d["name"]) for d in missing}
+    refused = {k: v for k, v in refused.items() if name_key(k) in left and k not in added}
+    db.set_state(conn, STATE_KEY, json.dumps(refused))
+    conn.commit()
+    if added:
+        lines.insert(0, f"[ok]   devices: added {len(added)} that the monitoring engine "
+                        f"lacked: {', '.join(added)}")
+    if waiting:
+        lines.append(f"[ok]   devices: {waiting} the monitoring engine refused wait an hour "
+                     "before the next try (see Settings)")
+    return lines
+
+
+# --- Settings ----------------------------------------------------------------------
+
+def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
+         settings: Any, signed_in: bool) -> dict[str, Any]:
+    """The Devices section of Settings: no secret, only whether one is saved."""
+    have = engine_devices(conn) or {}
+    refused = _refusals(conn)
+    used: dict[str, int] = {}
+    for d in doc.get("devices", ()):
+        if "snmp" in d:
+            used[d["snmp"]] = used.get(d["snmp"], 0) + 1
+    credentials = [{"name": e["name"], "text": store.describe("snmp_credentials", e),
+                    "note": e.get("note", ""), "saved": e["name"] in stored.snmp_secrets,
+                    "needs": bool(store.snmp_parts(e)), "used": used.get(e["name"], 0)}
+                   for e in doc.get("snmp_credentials", ())]
+    rows = []
+    for d in doc.get("devices", ()):
+        there = have.get(name_key(d["name"]))
+        if there is not None:
+            up = there.get("status") in (1, True, "1")
+            engine = ("up" if up else "down") + "".join(
+                f" · {there[k]}" for k in ("os", "hardware") if there.get(k))
+        elif d["name"] in refused:
+            engine = f"not there: {refused[d['name']].get('why', '')}"
+        else:
+            engine = "not there yet: patchbay adds it at the next poll"
+        rows.append({**d, "engine": engine, "missing": there is None})
+    editable = managed(settings) and signed_in
+    return {"managed": managed(settings), "signed_in": signed_in, "editable": editable,
+            "credentials": credentials, "devices": rows,
+            "usable": [c["name"] for c in credentials if c["saved"] or not c["needs"]],
+            "versions": store.SNMP_VERSIONS, "levels": store.SNMP_LEVELS,
+            "auth": store.SNMP_AUTH, "privacy": store.SNMP_PRIVACY, "deletes": DELETES}

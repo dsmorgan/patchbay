@@ -789,6 +789,13 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
             vault, saved, old["sources"], new["sources"],
             sources.credentials_for(env, new["sources"]))
 
+    def snmp_secrets(old: dict, new: dict, stored) -> dict:
+        """The SNMP credentials' secrets from the environment, through the
+        variables that the file names (#354), where they differ from the
+        saved ones."""
+        return settings_store.new_snmp_secrets(Vault(env), stored, settings_store.snmp_from_env(
+            env, doc.get("snmp_credentials", [])))
+
     path = args.path or settings_store.settings_file(env)
     db_path = env.get("PATCHBAY_DB", "patchbay.db")
     if not os.path.exists(db_path):     # the first start reads the file by itself
@@ -811,6 +818,10 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
                 changes += settings_store.credential_changes(settings_store.merge_credentials(
                     vault, saved, old.get("sources", []), new.get("sources", []),
                     entered)[0], new.get("sources", []))
+                changes += [settings_store.Change(
+                    settings_store.SNMP_SECRET, "credential", (n,), None,
+                    {"name": n, "what": "saved"}) for n in snmp_secrets(
+                        old, new, settings_store.read(conn))]
                 if ignored and sources.editable(env):
                     held = settings_store.why_not_moved(conn, env)
         else:
@@ -820,7 +831,8 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
                 changes = settings_store.change_sources(
                     conn, env, settings_store.COMMAND_LINE,
                     lambda old, saved: apply(old, saved, Vault(env), conn),
-                    settles=settings_store.SETTINGS, logins=passwords)
+                    settles=settings_store.SETTINGS, logins=passwords, devices=True,
+                    snmp=snmp_secrets)
                 if ignored and sources.editable(env):
                     held = settings_store.why_not_moved(conn, env)
     except settings_store.BadSettings as e:
@@ -842,6 +854,9 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
     except KeyProblem as e:
         print(f"could not encrypt a credential. {e}\nnothing imported", file=sys.stderr)
         return 1
+    except settings_store.DevicesRefused as e:
+        print(f"{path}: {e}\nnothing imported", file=sys.stderr)
+        return 1
     if held:
         print(f"the sources in the file were not imported, because they are still in the env "
               f"file. {held}", file=sys.stderr)
@@ -858,6 +873,15 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
         print(line, file=sys.stderr)
     for c in changes:
         print(c)
+    gone = [c.old["name"] for c in changes if c.setting == "devices" and c.kind == "remove"]
+    if gone:
+        print(f"removed from patchbay's list, but not from the monitoring engine: "
+              f"{', '.join(gone)}. The engine keeps them, with their history.",
+              file=sys.stderr)
+    added = [c.new["name"] for c in changes if c.setting == "devices" and c.kind == "add"]
+    if added:
+        print(f"the next poll adds these to the monitoring engine, if the stack runs it: "
+              f"{', '.join(added)}", file=sys.stderr)
     n = f"{len(changes)} {'change' if len(changes) == 1 else 'changes'}"
     print((f"{n} to import; nothing written" if args.dry_run else
            f"{n} imported; the next poll uses them") if changes

@@ -250,6 +250,12 @@ ALLOWED_WRITE_CALLS = Counter({
     # which sends nothing about the install, once a day from the poller (the
     # tests at the end)
     ("update_check.py", "client.stream"): 1,
+    # the managed monitoring engine's device list (#354, ADR-0007): an add,
+    # with the device's address as its IP override and its SNMP credential,
+    # and a removal after a confirmation, both from a signed-in session on
+    # Settings, and the poll's restore step's add (the tests at the end)
+    ("devices.py", "client.post"): 1,
+    ("devices.py", "client.delete"): 1,
 })
 
 
@@ -711,3 +717,54 @@ def test_only_the_config_backup_module_writes_the_engines_folder():
     assert callers == {("poll.py", "_config_backup"), ("web.py", "_login_change")}
     template = (SRC.parents[1] / "stack" / "compose.template.yaml").read_text(encoding="utf-8")
     assert "/run/patchbay/configs # the config backup engine's files" in template
+
+
+# --- the managed engine's device list (#354, ADR-0007) ------------------------
+
+# where devices.py may be imported, and the functions that call its writes
+DEVICE_IMPORTERS = {"web.py": None, "poll.py": {"_restore"}}
+DEVICE_WRITERS = {("web.py", "devices_add", "add"), ("web.py", "devices_remove", "remove"),
+                  ("devices.py", "restore_step", "add")}
+
+
+def test_only_settings_and_the_restore_step_write_devices():
+    """devices.py sends two writes to the managed monitoring engine. Only the
+    two Settings routes and the poll's restore step reach them: never a
+    collector, another page, the command line, or the MCP server."""
+    trees = dict(_sources())
+    assert {rel for rel, tree in trees.items() if _imports_of(tree, "devices")} \
+        == set(DEVICE_IMPORTERS)
+    assert {f.name for f in _functions(trees["poll.py"]) if _imports_of(f, "devices")} \
+        == DEVICE_IMPORTERS["poll.py"]
+    calls = set()
+    for rel, tree in trees.items():
+        for f in _functions(tree):
+            for n in ast.walk(f):
+                if not isinstance(n, ast.Call):
+                    continue
+                name = ast.unparse(n.func)
+                if name in ("managed_devices.add", "managed_devices.remove") or (
+                        rel == "devices.py" and name in ("add", "remove")):
+                    calls.add((rel, f.name, name.rpartition(".")[2]))
+    assert calls == DEVICE_WRITERS
+
+
+def test_the_device_writes_go_only_to_the_managed_engine():
+    """Each write starts from `_base`, which refuses an engine that the stack
+    doesn't run, and the routes check the same before they read the list."""
+    from patchbay import devices
+    trees = dict(_sources())
+    for name in ("add", "remove"):
+        assert "base = _base(settings)" in ast.unparse(_function(trees["devices.py"], name))
+    for route in ("devices_add", "devices_remove", "devices_credential_add",
+                  "devices_credential_remove"):
+        assert "_device_settings()" in ast.unparse(_function(trees["web.py"], route))
+        assert "Depends(_device_editor)" in ast.unparse(_function(trees["web.py"], route))
+
+    class Unmanaged:
+        librenms_url, librenms_token, managed = "http://librenms.example.net", "t", ()
+    with pytest.raises(devices.Unavailable):
+        devices.add(Unmanaged(), {"name": "sw1", "address": "192.0.2.1"},
+                    {"name": "c", "version": "v2c"}, {"community": "x"})
+    with pytest.raises(devices.Unavailable):
+        devices.remove(Unmanaged(), "sw1")

@@ -31,6 +31,7 @@ from fastapi.templating import Jinja2Templates
 
 from . import alert_view, alerting, db, expected_tunnels, known_cables, silences, transports
 from . import access, config, mcp_token, rotation
+from . import devices as managed_devices
 from . import config_view, device_view, dns_fallback, limits, routed, settings_store, settings_view, shortcuts
 from . import (managed, pins, premigrate, review, scheduled_backup, source_check, source_view, sources, spare_ports,
                stack, stack_health, update_check, upgrade_notes)
@@ -2054,8 +2055,12 @@ def _settings_file_view(conn: sqlite3.Connection, doc: dict, env) -> dict:
         return view
     changes = settings_store.diff(doc, settings_store.with_file(doc, file))
     locked = not sources.editable(env)      # offered with the rest, one would refuse them all
+    # devices and SNMP credentials reach the engine: only `patchbay settings
+    # import` takes them from a file (#354)
     return {**view, "found": True,
-            "changes": [c for c in changes if not (locked and c.setting == "sources")],
+            "changes": [c for c in changes if not (locked and c.setting == "sources")
+                        and c.setting not in settings_store.DEVICE_SETTINGS],
+            "devices_ignored": any(c.setting in settings_store.DEVICE_SETTINGS for c in changes),
             "sources_ignored": "sources" in file and "sources" not in doc,
             "sources_locked": locked and any(c.setting == "sources" for c in changes)}
 
@@ -2126,6 +2131,8 @@ def _read_settings_page(view: dict) -> None:
             conflicts=_json_state(conn, "declaration_conflicts") or [],
             sources=source_view.page(conn, stored, doc, env, settings, blocked),
             logins=login_view.page(conn, stored, doc, env, settings, blocked),
+            device_list=managed_devices.page(conn, stored, doc, settings,
+                                             sources.signed_in(env) and not blocked),
             unused=settings_store.unused_lines(env) if stored.seeded else [],
             unused_sources=settings_store.unused_lines(env, sources.VARS)
             if "sources" in stored.doc else [],
@@ -2917,6 +2924,218 @@ def settings_source_test(sent: tuple = Depends(_source_body)):
     except source_check.Busy:
         raise HTTPException(429, "Other tests are still running. Try again in a few seconds.")
     return {"ok": True, "connected": ok, "message": text}
+
+
+# Devices and their SNMP credentials (#354, ADR-0007). Every route takes a
+# signed-in session and a form post from this site, as rotation does:
+# PATCHBAY_OPEN_SOURCE_EDITING opens none of them. And each writes only while
+# the stack runs the monitoring engine (managed_devices.managed).
+
+def _device_editor(request: Request) -> None:
+    settings = load_settings(read_db=False)
+    who = getattr(request.state, "auth", None)
+    if settings.auth_mode not in ("password", "oidc") or not who or who == "-":
+        raise HTTPException(403, "Sign-in is off, so devices and SNMP credentials can't be "
+                                 "changed here.")
+    if not auth.same_site(request):
+        raise HTTPException(403, "The request doesn't say where it came from.")
+
+
+def _device_settings():
+    """Settings, when patchbay may write devices to the monitoring engine."""
+    settings = load_settings()
+    if not settings.declarations_readable:
+        raise HTTPException(409, "patchbay can't read its settings. Try again.")
+    if not managed_devices.managed(settings):
+        raise HTTPException(409, "patchbay adds devices only to a monitoring engine that the "
+                                 "stack file runs. Add them to your LibreNMS in its own UI.")
+    return settings
+
+
+def _device_page(request: Request, status: int = 200, **view) -> Response:
+    response = templates.TemplateResponse(request, "device_action.html",
+                                          {"heading": "Devices", **view}, status_code=status)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+def _device_change(request: Request, edit, entered=None) -> str | None:
+    """settings_store.change_devices for a request. Returns why it was
+    refused, or None."""
+    try:
+        with _saving_settings() as (conn, env):
+            settings_store.change_devices(conn, env, _author(request, load_settings(read_db=False)),
+                                          edit, entered)
+    except settings_store.DevicesRefused as e:
+        return str(e)
+    return None
+
+
+# the inputs of an SNMP credential that a level uses, beyond name, version, and note
+SNMP_USES = {"v2c": (), "noAuthNoPriv": ("user", "level"),
+             "authNoPriv": ("user", "level", "auth_protocol"),
+             "authPriv": ("user", "level", "auth_protocol", "privacy_protocol")}
+
+
+@app.post("/settings/devices/credential")
+def devices_credential_add(request: Request, _: None = Depends(_device_editor),
+                           f: dict[str, str] = Depends(_rule_form)):
+    """Add a named SNMP credential. Its secret is encrypted, and never shown
+    again. A credential is added and removed, never changed."""
+    _device_settings()
+    typed = {k: v.strip() for k, v in f.items()
+             if k in ("name", "version", "user", "level", "auth_protocol", "privacy_protocol",
+                      "note")}
+    uses = SNMP_USES.get("v2c" if typed.get("version") == "v2c" else typed.get("level", ""), ())
+    entry = {k: v for k, v in typed.items()
+             if k in ("name", "version", "note", *uses) and (v or k not in ("note",))}
+    try:
+        entry = settings_store.check_entry("snmp_credentials", entry)
+    except ValueError as e:
+        return _device_page(request, 400, heading="SNMP credential not added",
+                            error=f"Nothing was saved. The credential {e}.")
+    secret = {p: f.get(p, "") for p in settings_store.snmp_parts(entry)}
+
+    def edit(doc: dict) -> dict:
+        have = doc.get("snmp_credentials", [])
+        if any(e["name"] == entry["name"] for e in have):
+            raise settings_store.DevicesRefused(
+                f"There is an SNMP credential called {entry['name']} already. Pick another name.")
+        return {**doc, "snmp_credentials": [*have, entry]}
+
+    if why := _device_change(request, edit, {entry["name"]: secret}):
+        return _device_page(request, 400, heading="SNMP credential not added",
+                            error=f"Nothing was saved. {why}")
+    return Response(status_code=303, headers={"Location": "/settings#snmp_credentials"})
+
+
+@app.post("/settings/devices/credential/remove")
+def devices_credential_remove(request: Request, _: None = Depends(_device_editor),
+                              f: dict[str, str] = Depends(_form)):
+    """Remove an SNMP credential that no device uses, with its secret."""
+    _device_settings()
+    name = f.get("name", "")
+
+    def edit(doc: dict) -> dict:
+        have = doc.get("snmp_credentials", [])
+        if not any(e["name"] == name for e in have):
+            raise settings_store.DevicesRefused("That SNMP credential is gone already.")
+        users = [d["name"] for d in doc.get("devices", ()) if d.get("snmp") == name]
+        if users:
+            raise settings_store.DevicesRefused(
+                f"Devices use it: {', '.join(users)}. Remove them first.")
+        return {**doc, "snmp_credentials": [e for e in have if e["name"] != name]}
+
+    if why := _device_change(request, edit):
+        return _device_page(request, 409, heading="SNMP credential not removed",
+                            error=f"Nothing was removed. {why}")
+    return Response(status_code=303, headers={"Location": "/settings#snmp_credentials"})
+
+
+@app.post("/settings/devices/add")
+def devices_add(request: Request, _: None = Depends(_device_editor),
+                f: dict[str, str] = Depends(_form)):
+    """Add a device to the monitoring engine, with its address as the IP
+    override and a saved SNMP credential, and then to patchbay's list. The
+    page shows what the engine found, or its error. Nothing is saved unless
+    the engine took it."""
+    settings = _device_settings()
+    raw = {k: f[k] for k in ("name", "address", "snmp", "note") if f.get(k)}
+    if not raw.get("snmp"):
+        return _device_page(request, 400, heading="Device not added",
+                            error="Nothing was saved. Pick an SNMP credential.")
+    try:
+        entry = settings_store.check_entry("devices", raw)
+    except ValueError as e:
+        return _device_page(request, 400, heading="Device not added",
+                            error=f"Nothing was saved. The device's {e}.")
+    env = environment()
+    conn = _conn()
+    try:
+        db.init(conn)
+        stored = settings_store.read(conn)
+    except (sqlite3.Error, settings_store.DeclarationReadError):
+        raise HTTPException(409, "patchbay can't read its settings. Try again.")
+    finally:
+        conn.close()
+    doc = stored.doc
+    credential = next((e for e in doc.get("snmp_credentials", ()) if e["name"] == entry["snmp"]),
+                      None)
+    why = ("That SNMP credential is gone." if credential is None else
+           next((p.partition(": ")[2].capitalize() + "." for p in settings_store.device_problems(
+               {**doc, "devices": [*doc.get("devices", ()), entry]})), None)
+           or next((f"There is a device called {entry['name']} already."
+                    for d in doc.get("devices", ()) if d["name"] == entry["name"]), None))
+    secret = None
+    if why is None:
+        try:
+            secret = settings_store.snmp_secret(Vault(env), stored, credential["name"])
+        except KeyProblem as e:
+            why = f"patchbay can't read the SNMP credential's secret. {e}"
+        if secret is None and settings_store.snmp_parts(credential) and why is None:
+            why = "That SNMP credential has no saved secret. Add a new one."
+    if why:
+        return _device_page(request, 409, heading="Device not added",
+                            error=f"Nothing was saved. {why}")
+    try:
+        found = managed_devices.add(settings, entry, credential, secret or {})
+    except managed_devices.EngineError as e:
+        return _device_page(request, 502, heading="Device not added",
+                            error=f"Nothing was saved. {e}")
+
+    def edit(doc: dict) -> dict:
+        return {**doc, "devices": [*doc.get("devices", []), entry]}
+
+    if why := _device_change(request, edit):
+        return _device_page(request, 409, heading="Device added to the engine only",
+                            error=f"The monitoring engine added {entry['name']}, but patchbay "
+                                  f"couldn't add it to its own list. {why}", found=found)
+    return _device_page(request, heading="Device added", found=found,
+                        said=f"Added {entry['name']} at {entry['address']} to the monitoring "
+                             "engine, which monitors it by that address.")
+
+
+@app.post("/settings/devices/remove")
+def devices_remove(request: Request, _: None = Depends(_device_editor),
+                   f: dict[str, str] = Depends(_form)):
+    """Remove a device from the monitoring engine, and then from patchbay's
+    list. Without `confirmed`, the answer is the confirmation, which says
+    what the engine deletes with it."""
+    settings = _device_settings()
+    name = f.get("name", "")
+    conn = _conn()
+    try:
+        db.init(conn)
+        doc = settings_store.read(conn).doc
+    except (sqlite3.Error, settings_store.DeclarationReadError):
+        raise HTTPException(409, "patchbay can't read its settings. Try again.")
+    finally:
+        conn.close()
+    device = next((d for d in doc.get("devices", ()) if d["name"] == name), None)
+    if device is None:
+        return _device_page(request, 409, heading="Device not removed",
+                            error="That device isn't on the list anymore.")
+    if f.get("confirmed") != "yes":
+        return _device_page(request, heading=f"Remove {name}?", confirm=device,
+                            deletes=managed_devices.DELETES)
+    try:
+        had = managed_devices.remove(settings, name)
+    except managed_devices.EngineError as e:
+        return _device_page(request, 502, heading="Device not removed",
+                            error=f"Nothing was removed. {e}")
+
+    def edit(doc: dict) -> dict:
+        return {**doc, "devices": [d for d in doc.get("devices", []) if d["name"] != name]}
+
+    if why := _device_change(request, edit):
+        return _device_page(request, 409, heading="Device removed from the engine only",
+                            error=f"The monitoring engine deleted {name}, but patchbay couldn't "
+                                  f"take it off its own list, so the next poll adds it again. "
+                                  f"{why} Try again.")
+    return _device_page(request, heading="Device removed",
+                        said=f"Removed {name} from patchbay and from the monitoring engine."
+                        if had else f"Removed {name} from patchbay. The monitoring engine "
+                                    "didn't have it.")
 
 
 def _mcp_token_editor(request: Request, expect: str = "") -> None:
