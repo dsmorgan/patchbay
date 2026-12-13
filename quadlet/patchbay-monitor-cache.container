@@ -1,0 +1,19 @@
+# patchbay stack revision 1, release 0.35.0, for Podman 4.9 or later.
+# Don't edit this file: a release replaces it. Put local changes in a drop-in,
+# such as patchbay-monitor-cache.container.d/local.conf, which an upgrade keeps.
+# Generated from stack/compose.template.yaml by scripts/stack_file.py.
+
+[Unit]
+Description=patchbay: The monitoring engine's cache, on the internal network only
+PartOf=patchbay.service
+
+[Container]
+ContainerName=patchbay-monitor-cache
+Image=redis:7-alpine
+EnvironmentFile=%E/patchbay/.env
+Network=patchbay-engines.network:alias=monitor-cache
+
+[Service]
+Restart=always
+RestartSec=5s
+TimeoutStartSec=15min

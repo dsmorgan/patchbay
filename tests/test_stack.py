@@ -1,6 +1,7 @@
 """The stack file (#337): the generator and its two outputs, the layout that
 ADR-0006's amendment freezes, the init service's password, and what Ops says
-about the file's revision.
+about the file's revision. The Podman unit bundle (#344) lives at the end: its
+generator, its units, and their parity with the full stack file.
 
 The layout tests read `docker compose config --format json`, which is Compose's
 own reading of each file with no .env, and skip where Compose isn't installed
@@ -298,10 +299,12 @@ def test_the_image_owns_the_mount_points_that_patchbay_writes():
         assert path not in text
 
 
-def test_the_release_attaches_both_files():
+def test_the_release_attaches_the_files_and_the_unit_bundle():
     text = (ROOT / ".github" / "workflows" / "release.yml").read_text()
-    assert "gh release upload \"$TAG\" compose.yaml compose.app.yaml" in text
+    assert ('gh release upload "$TAG" compose.yaml compose.app.yaml patchbay-quadlet.tar.gz'
+            in text)
     assert "scripts/stack_file.py --check" in text
+    assert "scripts/stack_file.py --bundle patchbay-quadlet.tar.gz" in text
 
 
 # --- the revision ------------------------------------------------------------------------
@@ -440,3 +443,230 @@ def test_the_command_explains_a_volume_it_cant_write(tmp_path, monkeypatch, caps
         locked.chmod(0o700)
     err = capsys.readouterr().err
     assert "can't write" in err and "engine-secrets volume" in err
+
+
+# --- the Podman unit bundle (#344) -------------------------------------------------------
+
+QUADLET = ROOT / "quadlet"
+UNITS = gen.render_bundle(TEMPLATE.read_text())
+TAG = __version__                       # the bundle names the release, never `latest`
+
+
+def _ini(text: str) -> dict[str, dict[str, list[str]]]:
+    """A unit file: group -> key -> values, in order."""
+    out: dict[str, dict[str, list[str]]] = {}
+    group = None
+    for line in text.splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        if line.startswith("["):
+            group = out.setdefault(line.strip("[]"), {})
+        else:
+            key, _, value = line.partition("=")
+            group.setdefault(key, []).append(value)
+    return out
+
+
+def _unit(stem: str) -> dict[str, dict[str, list[str]]]:
+    return _ini(UNITS[stem])
+
+
+def test_the_committed_bundle_is_what_the_template_makes():
+    on_disk = {p.name: p.read_text() for p in QUADLET.iterdir()}
+    assert on_disk == UNITS, "run: PYTHONPATH=src python scripts/stack_file.py"
+
+
+def test_check_fails_on_a_stale_or_extra_unit(monkeypatch, tmp_path, capsys):
+    shutil.copytree(QUADLET, tmp_path / "quadlet")
+    monkeypatch.setattr(gen, "QUADLET_DIR", tmp_path / "quadlet")
+    assert gen.main(["--check"]) == 0
+    (tmp_path / "quadlet" / "patchbay.container").write_text("[Container]\nImage=x\n")
+    (tmp_path / "quadlet" / "patchbay-old.container").write_text("")
+    assert gen.main(["--check"]) == 1
+    err = capsys.readouterr().err
+    assert "quadlet/patchbay.container" in err and "patchbay-old.container" in err
+    assert (tmp_path / "quadlet" / "patchbay-old.container").exists()    # --check changes nothing
+    assert gen.main([]) == 0                                             # rewrites the scratch copy
+    assert not (tmp_path / "quadlet" / "patchbay-old.container").exists()
+    assert gen.main(["--check"]) == 0
+
+
+def test_the_unit_list_is_the_frozen_set():
+    assert sorted(UNITS) == sorted([
+        "patchbay.container", "patchbay-poller.container", "patchbay-init.container",
+        "patchbay-monitor.container", "patchbay-monitor-poller.container",
+        "patchbay-monitor-db.container", "patchbay-monitor-cache.container",
+        "patchbay-config-backup.container",
+        "patchbay-data.volume", "patchbay-share.volume", "patchbay-requests.volume",
+        "patchbay-link.volume", "patchbay-configs.volume", "patchbay-engine-secrets.volume",
+        "patchbay-dbdata.volume", "patchbay-lnms_data.volume",
+        "patchbay-default.network", "patchbay-engines.network"])
+    assert not [n for n in UNITS if n.endswith(".pod")]
+
+
+def test_the_archive_holds_the_units_at_its_top_level_and_is_reproducible(tmp_path):
+    import tarfile
+    out = tmp_path / "bundle.tar.gz"
+    assert gen.main(["--bundle", str(out)]) == 0
+    assert out.read_bytes() == gen.bundle_archive(UNITS)
+    assert gen.bundle_archive(UNITS) == gen.bundle_archive(dict(reversed(UNITS.items())))
+    with tarfile.open(out) as tar:
+        names = tar.getnames()
+        assert sorted(names) == sorted(UNITS)           # no directory: tar -xz -C works as is
+        assert all(m.isfile() and m.mode == 0o644 and m.mtime == 0 for m in tar.getmembers())
+        assert tar.extractfile("patchbay.container").read().decode() == UNITS["patchbay.container"]
+
+
+@pytest.mark.parametrize("name, text", sorted(UNITS.items()))
+def test_a_unit_uses_only_keys_that_podman_4_9_has(name, text):
+    allowed = {"container": gen.CONTAINER_KEYS, "volume": gen.VOLUME_KEYS,
+               "network": gen.NETWORK_KEYS}[name.rsplit(".", 1)[1]]
+    for group, keys in _ini(text).items():
+        assert group in {"Unit", "Container", "Service", "Install", "Volume", "Network"}
+        assert set(keys) <= {"Unit": gen.UNIT_KEYS, "Service": gen.SERVICE_KEYS,
+                             "Install": gen.INSTALL_KEYS}.get(group, allowed), (name, group)
+    assert "AutoUpdate" not in text
+
+
+def test_the_key_lists_have_none_of_the_keys_that_came_after_4_9():
+    # Entrypoint=, GroupAdd=, NetworkAlias=, and StopTimeout= arrived in 5.x, and
+    # Notify=healthy in 5.3: the units get the same effect through PodmanArgs=
+    # and Network=NAME:alias=
+    for keys in (gen.CONTAINER_KEYS, gen.UNIT_KEYS, gen.SERVICE_KEYS):
+        assert not keys & {"Entrypoint", "GroupAdd", "NetworkAlias", "StopTimeout", "Pull"}
+    assert "Notify=" not in "".join(UNITS.values())
+    assert gen.MIN_PODMAN == "4.9"
+
+
+def test_every_image_names_the_release_except_the_database_and_cache():
+    for name in ("patchbay", "patchbay-poller", "patchbay-init"):
+        assert _unit(f"{name}.container")["Container"]["Image"] == [f"{PATCHBAY_IMAGE}:{TAG}"]
+    for name in ("patchbay-monitor", "patchbay-monitor-poller"):
+        assert _unit(f"{name}.container")["Container"]["Image"] == [f"{PATCHBAY_IMAGE}-monitor:{TAG}"]
+    assert _unit("patchbay-config-backup.container")["Container"]["Image"] == \
+        [f"{PATCHBAY_IMAGE}-config-backup:{TAG}"]
+    assert _unit("patchbay-monitor-db.container")["Container"]["Image"] == ["mariadb:10.11"]
+    assert _unit("patchbay-monitor-cache.container")["Container"]["Image"] == ["redis:7-alpine"]
+
+
+def test_one_unit_starts_stops_and_restarts_the_stack():
+    root = _unit("patchbay.container")
+    others = sorted(n[:-len(".container")] for n in UNITS
+                    if n.endswith(".container") and n != "patchbay.container")
+    assert sorted(w[:-len(".service")] for w in root["Unit"]["Wants"]) == others
+    assert root["Install"] == {"WantedBy": ["default.target"]}
+    for name in others:
+        u = _unit(f"{name}.container")
+        assert u["Unit"]["PartOf"] == ["patchbay.service"], name
+        assert "Install" not in u, name
+        assert u["Service"]["TimeoutStartSec"] == ["15min"], name        # the first pull
+
+
+def test_init_is_a_oneshot_that_the_database_requires_and_follows():
+    init = _unit("patchbay-init.container")
+    assert init["Service"]["Type"] == ["oneshot"]
+    assert init["Service"]["RemainAfterExit"] == ["yes"]
+    assert "Restart" not in init["Service"]
+    assert init["Container"]["PodmanArgs"] == ["--entrypoint=patchbay"]
+    assert init["Container"]["Exec"] == ["stack init"]
+    assert init["Container"]["Network"] == ["none"]
+    assert init["Container"]["Tmpfs"] == ["/data"]
+    assert init["Container"]["HealthCmd"] == ["none"]
+    db = _unit("patchbay-monitor-db.container")["Unit"]
+    assert db["Requires"] == ["patchbay-init.service"] and db["After"] == ["patchbay-init.service"]
+    for name, u in UNITS.items():
+        if name.endswith(".container") and name != "patchbay-monitor-db.container":
+            assert "patchbay-init.service" not in _ini(u).get("Unit", {}).get("Requires", []), name
+
+
+def test_after_orders_starts_and_only_a_oneshot_is_required():
+    # a Requires= on a service that restarts would stop its dependents for good
+    for name, text in UNITS.items():
+        if name.endswith(".container"):
+            for dep in _ini(text)["Unit"].get("Requires", []):
+                assert dep == "patchbay-init.service", name
+    mon = _unit("patchbay-monitor-poller.container")["Unit"]
+    assert set(mon["After"]) == {"patchbay-monitor.service", "patchbay-monitor-db.service",
+                                 "patchbay-monitor-cache.service"}
+    assert set(mon["Wants"]) == set(mon["After"])
+
+
+def test_every_unit_reads_the_env_file_and_none_sets_tz():
+    for name, text in UNITS.items():
+        if name.endswith(".container"):
+            c = _ini(text)["Container"]
+            assert c["EnvironmentFile"] == ["%E/patchbay/.env"], name
+            assert not [e for e in c.get("Environment", []) if e.startswith(("TZ=", "MYSQL_PASSWORD"))]
+
+
+def test_the_poller_gets_its_minute_to_finish_a_poll():
+    u = _unit("patchbay-poller.container")
+    assert "--stop-timeout=60" in u["Container"]["PodmanArgs"]
+    assert u["Service"]["TimeoutStopSec"] == ["90"]
+
+
+def test_services_that_compose_restarts_restart_and_init_does_not():
+    for name, text in UNITS.items():
+        if name.endswith(".container") and name != "patchbay-init.container":
+            assert _ini(text)["Service"]["Restart"] == ["always"], name
+
+
+def test_the_loader_reads_what_the_template_uses_and_refuses_the_rest():
+    doc = gen.load_yaml(
+        'x: &a\n  k: "v # not a comment"   # a comment\n  l: [a, "b c",\n      d]\n'
+        's:\n  one:\n    <<: *a\n    k: own\n    ports:\n      - target: 1\n        p: "2"\n'
+        '      - ${A:-b}:/c:ro\n    e: *a\n  two:\nn: true\n')
+    assert doc["s"]["one"]["k"] == "own" and doc["s"]["one"]["l"] == ["a", "b c", "d"]
+    assert doc["s"]["one"]["ports"] == [{"target": "1", "p": "2"}, "${A:-b}:/c:ro"]
+    assert doc["s"]["one"]["e"]["k"] == "v # not a comment"
+    assert doc["s"]["two"] is None and doc["n"] is True
+    for bad in ("a: |\n  x\n", "a: 'x'\n", "a: {b: c}\n", "a: *nope\n", "a: [b\n",
+                "a:\n\t- b\n", "- a\nb: 1\n"):
+        with pytest.raises(gen.YamlError):
+            gen.load_yaml(bad)
+
+
+def test_a_service_key_the_bundle_cant_express_fails_the_generator():
+    bad = TEMPLATE.read_text().replace("  monitor-cache:\n", "  monitor-cache:\n    privileged: true\n", 1)
+    with pytest.raises(ValueError, match="privileged"):
+        gen.render_bundle(bad)
+
+
+def test_a_service_in_a_profile_is_not_in_the_bundle():
+    template = TEMPLATE.read_text().replace(
+        "  monitor-cache:\n", "  monitor-cache:\n    profiles: [debug]\n", 1)
+    assert "patchbay-monitor-cache.container" not in gen.render_bundle(template)
+
+
+def test_the_bundle_matches_what_compose_reads(full):
+    """Parity with `docker compose config` (the CI check of #345 does the same
+    against the release asset): image, volumes and modes, environment, port,
+    networks and aliases, and the privilege settings of every service."""
+    for service, c in full["services"].items():
+        stem = "patchbay" if service == "patchbay" else f"patchbay-{service}"
+        u = _unit(f"{stem}.container")["Container"]
+        image = c["image"]
+        want = image.rsplit(":", 1)[0] + ":" + TAG if image.startswith(PATCHBAY_IMAGE) else image
+        assert u["Image"] == [want], service
+        mounts = sorted(f"patchbay-{v['source']}.volume:{v['target']}" + (":ro" if v.get("read_only") else "")
+                        for v in c.get("volumes", []) if v["type"] == "volume")
+        assert sorted(u.get("Volume", [])) == mounts, service
+        assert sorted(u.get("Tmpfs", [])) == sorted(c.get("tmpfs", [])), service
+        env = {k: v for k, v in c.get("environment", {}).items() if k not in ("TZ", "MYSQL_PASSWORD")}
+        assert sorted(u.get("Environment", [])) == sorted(f"{k}={v}" for k, v in env.items()), service
+        ports = [f"{p['host_ip']}:{p['published']}:{p['target']}/{p['protocol']}"
+                 for p in c.get("ports", [])]
+        assert u.get("PublishPort", []) == ports, service
+        nets = c.get("networks", {"default": None}) if c.get("network_mode") != "none" else {}
+        want_nets = sorted(
+            f"patchbay-{n}.network:" + ",".join(f"alias={a}" for a in [service, *((cfg or {}).get("aliases", []))])
+            for n, cfg in nets.items())
+        assert sorted(u.get("Network", [])) == (want_nets or ["none"]), service
+        assert ("NoNewPrivileges" in u) == ("no-new-privileges:true" in c.get("security_opt", [])), service
+        assert u.get("DropCapability", []) == c.get("cap_drop", []), service
+        groups = [a for a in u.get("PodmanArgs", []) if a.startswith("--group-add=")]
+        assert groups == [f"--group-add={g}" for g in c.get("group_add", [])], service
+    assert sorted(n for n in UNITS if n.endswith(".volume")) == \
+        sorted(f"patchbay-{v}.volume" for v in full["volumes"])
+    assert _unit("patchbay-engines.network")["Network"]["Internal"] == ["true"]
+    assert "Internal" not in _unit("patchbay-default.network")["Network"]
