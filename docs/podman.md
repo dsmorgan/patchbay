@@ -89,6 +89,20 @@ drop-in override (Podman 5.0 and later) and a rootful install.
    choose a password. See [Finish the setup](deployment.md#finish-the-setup)
    for what comes next.
 
+   If the page opens on the host (`curl -s http://127.0.0.1:8113/healthz`
+   prints `ok`) but not from another machine, the host's firewall blocks the
+   port. Rootless Podman publishes it on every interface, and a host
+   firewall such as firewalld (on by default on Fedora and RHEL) allows only
+   a few services. With firewalld, open the port now and keep it open after
+   a reboot:
+
+   ```sh
+   sudo firewall-cmd --add-port=8113/tcp
+   sudo firewall-cmd --runtime-to-permanent
+   ```
+
+   With `ufw`, run `sudo ufw allow 8113/tcp`.
+
 Only the `patchbay` unit publishes a port. The monitoring database and cache
 are on an internal network that has no route in or out.
 
