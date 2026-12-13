@@ -281,10 +281,13 @@ def test_no_code_path_sends_a_write():
 
 # modules that open a connection or run a program without going through
 # httpx, and each place that imports one
-RAW_MODULES = {"socket", "subprocess", "urllib.request", "http.client",
+RAW_MODULES = {"asyncio", "socket", "subprocess", "urllib.request", "http.client",
                "requests", "aiohttp", "paramiko", "pysnmp", "asyncssh",
                "netmiko", "telnetlib", "ftplib", "smtplib", "pexpect"}
 ALLOWED_RAW_IMPORTS = {
+    ("auth.py", "asyncio"),               # sleeps only
+    ("web.py", "asyncio"),                # sleeps and event loop helpers only
+    ("debug_proxy.py", "asyncio"),        # a forwarder to two fixed engines (#339): no patchbay data
     ("cli.py", "socket"),                 # poller --wait: a TCP connect, no data sent
     ("cli.py", "subprocess"),             # poller: runs `patchbay poll`
     ("healthcheck.py", "urllib.request"), # one GET of this container's own /healthz (#329)

@@ -731,61 +731,130 @@ def test_the_proxy_routes_are_the_two_engines_and_nothing_else():
     assert debug_proxy.ROUTES == ((8000, "librenms", 8000), (8888, "oxidized", 8888))
 
 
-def test_the_proxy_forwards_both_ways_and_ends_with_the_client():
-    async def scenario():
-        async def echo(reader, writer):
-            writer.write(b"engine:" + await reader.readline())
+async def _free_port() -> int:
+    probe = await asyncio.start_server(lambda r, w: None, "127.0.0.1", 0)
+    port = probe.sockets[0].getsockname()[1]
+    probe.close()
+    await probe.wait_closed()
+    return port
+
+
+async def _through_proxy(request: bytes, *, engine_port: int | None = None,
+                         lifetime: float | None = None) -> tuple[bytes, list[bytes]]:
+    """Send `request` to a proxy whose one route reaches a fake engine (or a
+    dead port); return what the client reads and what the engine received."""
+    seen: list[bytes] = []
+
+    async def engine(reader, writer):
+        data = await reader.readuntil(b"\r\n\r\n")
+        seen.append(data)
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi")
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(engine, "127.0.0.1", 0)
+    up = server.sockets[0].getsockname()[1] if engine_port is None else engine_port
+    listen = await _free_port()
+    task = asyncio.create_task(debug_proxy.serve(((listen, "127.0.0.1", up),),
+                                                 bind="127.0.0.1", lifetime=lifetime))
+    try:
+        for _ in range(100):
+            try:
+                reader, writer = await asyncio.open_connection("127.0.0.1", listen)
+                break
+            except OSError:
+                await asyncio.sleep(0.05)
+        request = request.replace(b"@PORT@", str(listen).encode())
+        for i in range(0, len(request), 7):          # arrives split across reads
+            writer.write(request[i:i + 7])
             await writer.drain()
-            writer.close()
-        engine = await asyncio.start_server(echo, "127.0.0.1", 0)
-        port = engine.sockets[0].getsockname()[1]
-        probe = await asyncio.start_server(lambda r, w: None, "127.0.0.1", 0)
-        listen = probe.sockets[0].getsockname()[1]
-        probe.close()
-        await probe.wait_closed()
-        task = asyncio.create_task(debug_proxy.serve(((listen, "127.0.0.1", port),),
-                                                     bind="127.0.0.1"))
-        try:
-            for _ in range(50):
-                try:
-                    reader, writer = await asyncio.open_connection("127.0.0.1", listen)
-                    break
-                except OSError:
-                    await asyncio.sleep(0.05)
-            writer.write(b"hello\n")
-            await writer.drain()
-            got = await asyncio.wait_for(reader.read(), 5)
-            writer.close()
-            return got
-        finally:
-            task.cancel()
-            engine.close()
-    assert asyncio.run(scenario()) == b"engine:hello\n"
+            await asyncio.sleep(0.001)
+        got = await asyncio.wait_for(reader.read(), 5)
+        writer.close()
+        return got, seen
+    finally:
+        task.cancel()
+        server.close()
+
+
+def _req(host: str | None, extra: bytes = b"") -> bytes:
+    head = b"GET /nodes.json HTTP/1.1\r\n"
+    if host is not None:
+        head += b"Host: " + host.encode() + b"\r\n"
+    return head + extra + b"\r\n"
+
+
+@pytest.mark.parametrize("host", ["localhost:@PORT@", "127.0.0.1:@PORT@", "[::1]:@PORT@",
+                                  "LocalHost:@PORT@"])
+def test_the_proxy_forwards_a_loopback_host_and_the_answer_comes_back(host):
+    got, seen = asyncio.run(_through_proxy(_req(host)))
+    assert got.endswith(b"hi") and got.startswith(b"HTTP/1.1 200")
+    assert len(seen) == 1 and seen[0].startswith(b"GET /nodes.json HTTP/1.1\r\n")
+
+
+@pytest.mark.parametrize("request_bytes", [
+    _req("evil.example.net:@PORT@"),                    # a rebound name
+    _req("evil.example.net:8888"),
+    _req("127.0.0.1"),                                  # no port
+    _req("127.0.0.1:1"),                                # another port
+    _req("localhost.example.net:@PORT@"),
+    _req(None),                                         # no Host
+    _req("localhost:@PORT@", b"Host: evil.example.net\r\n"),   # two Hosts
+])
+def test_the_proxy_refuses_another_host_before_it_sends_a_byte_upstream(request_bytes):
+    got, seen = asyncio.run(_through_proxy(request_bytes))
+    assert got.startswith(b"HTTP/1.1 421 ")
+    assert seen == []
+
+
+def test_the_proxy_refuses_what_isnt_an_http_request():
+    got, seen = asyncio.run(_through_proxy(b"hello\r\n\r\n"))
+    assert got.startswith(b"HTTP/1.1 400 ")
+    assert seen == []
+
+
+def test_the_proxy_drops_a_head_that_never_ends(monkeypatch):
+    monkeypatch.setattr(debug_proxy, "HEAD_TIMEOUT", 0.3)
+    got, seen = asyncio.run(_through_proxy(b"GET / HTTP/1.1\r\nHost: localhost:@PORT@\r\n"))
+    assert got == b"" and seen == []
 
 
 def test_the_proxy_closes_a_connection_when_its_engine_is_down(capsys):
-    async def scenario():
-        probe = await asyncio.start_server(lambda r, w: None, "127.0.0.1", 0)
-        dead = probe.sockets[0].getsockname()[1]
-        probe.close()
-        await probe.wait_closed()
-        probe = await asyncio.start_server(lambda r, w: None, "127.0.0.1", 0)
-        listen = probe.sockets[0].getsockname()[1]
-        probe.close()
-        await probe.wait_closed()
-        task = asyncio.create_task(debug_proxy.serve(((listen, "127.0.0.1", dead),),
-                                                     bind="127.0.0.1"))
-        try:
-            for _ in range(50):
-                try:
-                    reader, writer = await asyncio.open_connection("127.0.0.1", listen)
-                    break
-                except OSError:
-                    await asyncio.sleep(0.05)
-            got = await asyncio.wait_for(reader.read(), 5)
-            writer.close()
-            return got
-        finally:
-            task.cancel()
-    assert asyncio.run(scenario()) == b""
+    dead = asyncio.run(_free_port())
+    got, seen = asyncio.run(_through_proxy(_req("localhost:@PORT@"), engine_port=dead))
+    assert got == b"" and seen == []
     assert "can't reach 127.0.0.1" in capsys.readouterr().err
+
+
+def test_the_proxy_stops_after_its_lifetime(capsys):
+    async def scenario():
+        listen = await _free_port()
+        await asyncio.wait_for(debug_proxy.serve(((listen, "127.0.0.1", 9),),
+                                                 bind="127.0.0.1", lifetime=0.2), 5)
+    asyncio.run(scenario())
+    assert "stopping after its time limit" in capsys.readouterr().out
+
+
+def test_the_proxy_ends_on_sigterm():
+    import signal
+    import sys
+    import time
+    proc = subprocess.Popen([sys.executable, "-c",
+                             "from patchbay import debug_proxy; raise SystemExit(debug_proxy.run())"],
+                            env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        for _ in range(100):                      # until it listens
+            if proc.poll() is not None:
+                break
+            try:
+                import socket
+                socket.create_connection(("127.0.0.1", 8000), 0.2).close()
+                break
+            except OSError:
+                time.sleep(0.1)
+        proc.send_signal(signal.SIGTERM)
+        assert proc.wait(10) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
