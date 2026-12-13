@@ -400,6 +400,13 @@ SINGLES: dict[str, Single] = {
         "patchbay keeps the first snapshot of each day, week, month, and year you count here, "
         "and always the newest one. 0 keeps every day, week, month, or year. To skip one, leave "
         "it empty.", Keep(), DEFAULT_SPEC),
+    "snapshot_share": Single(
+        "Deliver snapshot copies to the share",
+        "Copies each snapshot to the share, with the same folders and names, so a sync client "
+        "on another host can read it. In the stack file, the share is /share. To choose the "
+        "folder, set PATCHBAY_SHARE in the .env file next to compose.yaml to a folder that your "
+        "sync client reads, then run docker compose up -d. Backups never go there.",
+        Flag(), "off"),
     "alert_snapshot": Single(
         "Take a snapshot on a critical alert",
         "After the poll that raises a critical alert, or that makes an alert critical.",
@@ -423,7 +430,7 @@ GROUPS = (
     ("polling", "Polling", ("poll_interval", "librenms_discards", "librenms_pin_ips")),
     ("updates", "Updates", ("update_check",)),
     ("backups", "Backups", ("backup_schedule", "backup_at", "backup_keep")),
-    ("snapshots", "Snapshots", ("snapshot_at", "snapshot_keep")),
+    ("snapshots", "Snapshots", ("snapshot_at", "snapshot_keep", "snapshot_share")),
     ("alert-snapshots", "Alert snapshots",
      ("alert_snapshot", "alert_snapshot_cooldown", "alert_snapshot_keep")),
     ("config-history", "Config history", ("config_keep",)),

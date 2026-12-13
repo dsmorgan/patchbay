@@ -432,14 +432,31 @@ your browser, and `/ops` shows a warning saying so.
 ## 7. Verify snapshot delivery
 
 A snapshot earns its keep only when it sits somewhere the tool host's
-failure can't reach. Setting `PATCHBAY_SNAPSHOT_DELIVER_DIR` is half of that.
+failure can't reach. Delivering copies to a share is half of that.
 The other half is proving that the copy arrives and that you can open it with
 the stack down. Do this once at install and again after any change to the
 share or the sync.
 
-1. Mount the off-host share into **both** patchbay services (the nightly
-   snapshot runs in the poller, the on-demand one in the web UI), then name
-   it in `data/.env` by the path the container sees:
+1. **With the stack file**, both patchbay services mount the share at
+   `/share`. In the `.env` beside `compose.yaml`, set `PATCHBAY_SHARE` to a
+   folder that your sync client reads, then run `docker compose up -d`:
+
+   ```
+   PATCHBAY_SHARE=/mnt/offsite/patchbay
+   ```
+
+   The folder must be writable by uid 10001
+   ([Container user and upgrading](#container-user-and-upgrading)). Then, on
+   **Settings**, under **Snapshots**, turn on **Deliver snapshot copies to the
+   share**. The switch is off until you do, and Settings says "There is no
+   share" when the install doesn't mount `/share`. For a snapshot every
+   night, also set **Daily snapshot at**, for example to 03:30. Backups
+   never go to the share.
+
+   **An install from your own compose file** mounts the share into **both**
+   patchbay services (the nightly snapshot runs in the poller, the on-demand
+   one in the web UI) and names it in `data/.env` by the path the container
+   sees:
 
    ```yaml
    volumes:
@@ -451,8 +468,10 @@ share or the sync.
    PATCHBAY_SNAPSHOT_DELIVER_DIR=/offsite/patchbay
    ```
 
-   Restart `patchbay` so the web UI rereads the file. Then, for a snapshot
-   every night, set **Daily snapshot at** on **Settings**, for example to 03:30.
+   Restart `patchbay` so the web UI rereads the file. The variable still
+   works and wins: while it is set, copies go to that folder, whatever the
+   switch says, and **Settings** says that the env file sets the folder. To
+   move to the share, remove the variable, restart, and turn the switch on.
 
 2. Trigger a snapshot now instead of waiting for the nightly run: click
    **snapshot now** on `/snapshots`, or run
@@ -921,7 +940,7 @@ the snapshot directory and its year folders are 700, with the snapshots
 600. The database holds the session secret, the key that redacts config
 history, and, encrypted, the credentials of your data sources and alert webhook
 URLs. The key file decrypts them. A snapshot describes your network.
-The copies in `PATCHBAY_SNAPSHOT_DELIVER_DIR` are 644, in folders patchbay
+The copies delivered to the share (`/share`, or `PATCHBAY_SNAPSHOT_DELIVER_DIR`) are 644, in folders patchbay
 creates at 755, because a sync client often runs as another user, so point
 a host-side job that reads snapshots at that directory. A `./data` from an
 earlier release keeps the modes its files already have, so on each start
@@ -931,7 +950,7 @@ patchbay keeps in it. It changes only what its own user owns, never an
 owner, never the delivery folder, and in a snapshot folder only its own `patchbay-*` files and year folders. If it can't change a mode, it logs one
 line and starts anyway.
 
-Keep `PATCHBAY_SNAPSHOT_DELIVER_DIR` outside `data`, on its own mount as in
+Keep the delivery directory outside `data`, on its own mount as in
 [step 7](#7-verify-snapshot-delivery): with `data` at 700, a sync
 client that runs as another user can't reach a directory inside it.
 
@@ -1016,7 +1035,7 @@ credentials of your data sources and the webhook URLs in it are encrypted, and t
 for them is in another file, which you [back up separately](#back-up-the-key-file). Treat
 the backup like `data/.env`. `patchbay
 backup` creates it with mode 600 and refuses to write inside
-`PATCHBAY_SNAPSHOT_DELIVER_DIR`, because the off-host share is meant to be
+the share (`/share`) or `PATCHBAY_SNAPSHOT_DELIVER_DIR`, because the off-host share is meant to be
 read by a sync client. Encrypt a backup before it leaves your control.
 
 ### Back up

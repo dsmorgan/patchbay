@@ -312,6 +312,8 @@ SETTINGS: dict[str, Value | Rows] = {
     # the daily check for a newer release (#331); on unless turned off
     "update_check": Value("", _flag, show=lambda v: "on" if v else "off"),
     # scheduled backups (#341): a daily time, and how many to keep
+    # deliver snapshot copies to the stack file's /share (#342)
+    "snapshot_share": Value("", _flag, show=lambda v: "on" if v else "off"),
     "backup_schedule": Value("", _flag, show=lambda v: "on" if v else "off"),
     "backup_at": Value("", _clock),
     "backup_keep": Value("", _whole, _number),

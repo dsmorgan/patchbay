@@ -75,6 +75,8 @@ def test_every_setting_has_its_words_and_inputs(client):
     main = main.replace("PATCHBAY_OPEN_SOURCE_EDITING=on", "")
     # ... and to set the MCP token with sign-in off, or to see the env file win
     main = main.replace("PATCHBAY_MCP_TOKEN", "")
+    # ... and to name the folder of the share, or to see the env file win
+    main = main.replace("PATCHBAY_SHARE", "").replace("PATCHBAY_SNAPSHOT_DELIVER_DIR", "")
     assert "PATCHBAY_" not in main and "device:interface" not in main
 
 

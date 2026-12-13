@@ -77,6 +77,7 @@ variable. [Data sources](#data-sources) has the variables of each source:
 | Scheduled backups to keep | `backup_keep` | a whole number, 7 by default; 0 keeps all | None |
 | Daily snapshot at | `snapshot_at` | `"03:30"` | `PATCHBAY_SNAPSHOT_AT` |
 | Snapshots to keep | `snapshot_keep` | `"30,12m,3y,first"` | `PATCHBAY_SNAPSHOT_KEEP` |
+| Deliver snapshot copies to the share | `snapshot_share` | `true` or `false` (the default) | None. `PATCHBAY_SNAPSHOT_DELIVER_DIR` still works and wins. See [Snapshots](#snapshots) |
 | Take a snapshot on a critical alert | `alert_snapshot` | `true` or `false` | `PATCHBAY_ALERT_SNAPSHOT` |
 | Wait between alert snapshots | `alert_snapshot_cooldown` | a number of minutes | `PATCHBAY_ALERT_SNAPSHOT_COOLDOWN` |
 | Alert snapshots to keep | `alert_snapshot_keep` | a whole number | `PATCHBAY_ALERT_SNAPSHOT_KEEP` |
@@ -673,7 +674,7 @@ the database.
 | Variable | Default | Meaning |
 |---|---|---|
 | `PATCHBAY_SNAPSHOT_DIR` | `snapshots/` beside the DB | Where `patchbay snapshot` and the `/snapshots` page write the self-contained HTML files: each timestamped one in a folder for its year, and a stable `patchbay-latest.html` at the top. See [Snapshot layout](deployment.md#snapshot-layout) |
-| `PATCHBAY_SNAPSHOT_DELIVER_DIR` | — | Second destination each finished snapshot is copied to (a mounted off-site share). Kept separate from the local directory so a delivery failure never costs you the snapshot; copies land under a temporary name and are renamed, so a sync client never picks up a half-written file |
+| `PATCHBAY_SNAPSHOT_DELIVER_DIR` | — | The folder each finished snapshot is copied to (a mounted off-site share), for an install that sets it. It wins over **Deliver snapshot copies to the share** below. Kept separate from the local directory so a delivery failure never costs you the snapshot; copies land under a temporary name and are renamed, so a sync client never picks up a half-written file |
 
 Change the rest on **Settings**:
 
@@ -682,6 +683,7 @@ Change the rest on **Settings**:
 | Daily snapshot at | — | Local time at which the poller writes one snapshot a day. Empty: only when you take one |
 | Snapshots to keep | 30 days, 12 months, 3 years, and the first one ever | See [Snapshot retention](#snapshot-retention) |
 | Take a snapshot on a critical alert | off | Writes a snapshot when a critical alert is raised, or an alert becomes critical |
+| Deliver snapshot copies to the share | off | Copies each snapshot to `/share`, which the stack file mounts, with the layout and modes of `PATCHBAY_SNAPSHOT_DELIVER_DIR`. Set `PATCHBAY_SHARE` in the stack file's `.env` to a folder that your sync client reads. **Settings** says "There is no share" when `/share` isn't mounted, and says that the env file sets the folder while `PATCHBAY_SNAPSHOT_DELIVER_DIR` is set. Backups never go to the share |
 | Wait between alert snapshots | 60 minutes | At most one alert snapshot in this time, whatever raised it. `0` means no wait |
 | Alert snapshots to keep | 10 | The newest ones in each directory. `0` keeps all of them |
 
@@ -689,7 +691,7 @@ A snapshot is one fully self-contained HTML file — interactive topology map,
 every device and port (802.1Q included), links, VLANs, subnets, endpoints, gateways, 24h
 traffic graphs for linked ports, and the latest device configs with secrets
 redacted. It needs no network to open. Point your off-host sync at the
-snapshot directory, or at `PATCHBAY_SNAPSHOT_DELIVER_DIR` when the sync
+snapshot directory, or at the share (or `PATCHBAY_SNAPSHOT_DELIVER_DIR`) when the sync
 client runs as another user: patchbay writes the local snapshots readable by
 its own user alone (mode 600) and the delivered copies readable by everyone
 (644). `patchbay-latest.html` is the stable name to serve or ship. Configs

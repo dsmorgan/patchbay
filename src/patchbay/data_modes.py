@@ -21,6 +21,8 @@ import stat
 import sys
 from collections.abc import Iterable
 
+from . import config
+
 FILE_MODE = 0o600
 DIR_MODE = 0o700
 
@@ -150,7 +152,8 @@ def tighten_at_start(env) -> None:
                  or os.path.join(os.path.dirname(db_path) or ".", "snapshots"))
     try:
         failed = tighten(db_path, key_file(env), snapshots,
-                         env.get("PATCHBAY_SNAPSHOT_DELIVER_DIR") or None)
+                         env.get("PATCHBAY_SNAPSHOT_DELIVER_DIR")
+                         or (config.SHARE_DIR if config.share_mounted() else None))
     except OSError as e:
         failed = [("the data directory", e.strerror or type(e).__name__)]
     if failed:

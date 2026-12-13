@@ -230,6 +230,11 @@ class Settings:
     config_keep: int | None
     # Snapshot on critical (#66): the flag, the cooldown in minutes (0 =
     # none), and the alert snapshots' own keep count (0 = unlimited).
+    # The "deliver to /share" switch (#342) and where the effective
+    # snapshot_deliver_dir came from: "env" (PATCHBAY_SNAPSHOT_DELIVER_DIR,
+    # which wins), "share" (the switch is on and /share is mounted), or None.
+    snapshot_share: bool = False
+    snapshot_deliver_from: str | None = None
     alert_snapshot: bool = False
     alert_snapshot_cooldown: int = ALERT_SNAPSHOT_COOLDOWN_DEFAULT
     # None = stored value unreadable this cycle: prune no alert snapshots.
@@ -394,6 +399,28 @@ UNREADABLE = ("could not read the settings from the database (locked or "
               "corrupt), so none of them apply, and no poll runs until it can")
 
 
+SHARE_DIR = "/share"    # where the stack file mounts the share (#342)
+
+
+def share_mounted(path: str = SHARE_DIR) -> bool:
+    """Whether the stack file's share is mounted. The image has an empty
+    /share of its own, so a directory isn't enough: only a mount means that
+    something outside the container reads what lands there."""
+    return os.path.ismount(path)
+
+
+def delivery(env_dir: str | None, switch: bool) -> tuple[str | None, str | None, bool]:
+    """Where snapshot copies go, where that came from, and the switch.
+    PATCHBAY_SNAPSHOT_DELIVER_DIR wins (ADR-0005: the env wins where an env
+    variable still exists). Without it, the switch on Settings delivers to
+    /share, when it is mounted."""
+    if env_dir:
+        return env_dir, "env", bool(switch)
+    if switch and share_mounted():
+        return SHARE_DIR, "share", True
+    return None, None, bool(switch)
+
+
 def load_settings(*, read_db: bool = True) -> Settings:
     """Settings from the environment (the env file fills what is unset) and
     from the database.
@@ -473,6 +500,8 @@ def load_settings(*, read_db: bool = True) -> Settings:
         warnings.append("PATCHBAY_ALLOWED_HOSTS: no usable entry — only "
                         "localhost and loopback addresses are allowed")
 
+    deliver_dir, deliver_from, share_on = delivery(env("PATCHBAY_SNAPSHOT_DELIVER_DIR"),
+                                                   doc.get("snapshot_share", False))
     settings = Settings(
         **declared,
         db_path=env("PATCHBAY_DB", "patchbay.db"),
@@ -503,7 +532,9 @@ def load_settings(*, read_db: bool = True) -> Settings:
         snapshot_dir=(env("PATCHBAY_SNAPSHOT_DIR")
                       or os.path.join(os.path.dirname(env("PATCHBAY_DB", "patchbay.db"))
                                       or ".", "snapshots")),
-        snapshot_deliver_dir=env("PATCHBAY_SNAPSHOT_DELIVER_DIR") or None,
+        snapshot_deliver_dir=deliver_dir,
+        snapshot_share=share_on,
+        snapshot_deliver_from=deliver_from,
         allowed_hosts=allowed_hosts,
         mcp_token=(env("PATCHBAY_MCP_TOKEN") or "").strip() or None,
         mcp_config_diffs=mcp_config_diffs,
