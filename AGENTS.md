@@ -189,6 +189,11 @@ map positions); the MCP tools and `/healthz` open the database read-only.
   reads its body in an async dependency or offloads with `run_in_threadpool`.
   A GET doesn't write (db.init's one-time migrations aside). One poll at a time across processes: the `poll_lease`
   row in `app_state` (`db.claim_poll_lease`), not an in-process lock.
+- **Upgrades before 1.0 come from the previous minor release only**
+  (until the 0.90.0 baseline, #441). A change adds no migration, setting
+  shim, or check for an install that skipped a release; the database's
+  recorded release and the pre-upgrade backup cover the rest. After 0.90.0,
+  ADR-0006 applies.
 - **Evidence ages out**: non-declared links and inferred switches expire after
   `EVIDENCE_TTL` (2h; `SOURCE_TTL` gives the intermittent `vsphere-hint`
   24h) without a refresh, except a link touching a down or notresponding
