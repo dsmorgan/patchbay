@@ -3316,18 +3316,15 @@ def devices_adopt_engine(request: Request, form: dict = Depends(_adopt_form)):
 @app.post("/settings/devices/adopt/backup")
 def devices_adopt_backup(request: Request, form: dict = Depends(_adopt_form)):
     """Adopt the devices of a hand-written router.db for the config backup
-    engine that the stack runs. Once confirmed: save the devices, logins,
-    and models, then write the engine's files, keeping the hand-written
-    ones beside them."""
+    engine that the stack runs: the review reads and parses it, which
+    nothing else does. Once confirmed: save the devices, logins, and
+    models, then write the engine's files, keeping copies of the
+    hand-written ones beside them."""
     from . import adopt, config_backup
 
     settings = load_settings()
     if not settings.declarations_readable:
         raise HTTPException(409, "patchbay can't read its settings. Try again.")
-    picked = list(dict.fromkeys(form.get("pick", [])))
-    if not picked:
-        return _adopt_page(request, 400, heading="Nothing to adopt",
-                           error="Nothing was saved. Select the devices to adopt.")
     have = config_backup.hand_written(settings)
     if have is None:
         return _adopt_page(request, 409, heading="Devices not adopted",
@@ -3335,9 +3332,16 @@ def devices_adopt_backup(request: Request, form: dict = Depends(_adopt_form)):
                                  "hand-written router.db that patchbay can read.")
     env = environment()
     stored = _adopt_stored(env)
-    plan = adopt.backup_plan(have, stored.doc, picked)
+    conn = _conn()
+    try:
+        waiting = adopt.waiting(conn, stored.doc, settings)
+    except sqlite3.Error:
+        raise HTTPException(409, "patchbay can't read its database. Try again.")
+    finally:
+        conn.close()
+    plan = adopt.backup_plan(have, stored.doc, waiting)
     view = {"heading": "Adopt devices from router.db", "kind": "backup", "plan": plan,
-            "picked": picked, "engine_repo": adopt.ENGINE_REPO}
+            "engine_repo": adopt.ENGINE_REPO}
     if plan.problem:
         return _adopt_page(request, 409, **view, error=f"Nothing was saved. {plan.problem}")
     confirmed = adopt._one(form, "confirmed") == "yes"
@@ -3346,25 +3350,28 @@ def devices_adopt_backup(request: Request, form: dict = Depends(_adopt_form)):
     if not confirmed or not plan.rows:
         return _adopt_page(request, **view)
     try:
-        adoption = adopt.backup_apply(plan, have, picked, stored.doc, form)
+        adoption = adopt.backup_apply(plan, have, waiting, stored.doc, form)
     except settings_view.Refused as e:
         return _adopt_page(request, 400, **view, error=str(e), errors=e.detail["errors"],
                            typed={k: v[0] for k, v in form.items()
                                   if k.startswith(("model.", "login.", "user."))})
     if why := _adopt_save(request, adoption):
         return _adopt_page(request, 409, **view, error=f"Nothing was saved. {why}")
-    # the adoption is saved by now: nothing here may turn the answer into an error
+    # the adoption is saved by now: nothing here may turn the answer into an
+    # error. A write that fails leaves the request to keep the files for the
+    # next one, the poll's included
     try:
         conn = _conn()
         try:
-            status = config_backup.write(conn, env, load_settings(), keep_hand_written=True)
+            config_backup.ask_keep(conn)
+            written = config_backup.write(conn, env, load_settings())
         finally:
             conn.close()
     except Exception as e:
         logging.getLogger(__name__).warning("config backup engine: %s", type(e).__name__)
-        status = config_backup.Status("unreachable", "patchbay couldn't write the engine's "
-                                                     "files. The next poll tries again.")
-    return _adopt_page(request, heading="Devices adopted", done=True, written=status, said=(
+        written = config_backup.Status("unreachable", "patchbay couldn't write the engine's "
+                                                      "files yet. Each poll tries again.")
+    return _adopt_page(request, heading="Devices adopted", done=True, written=written, said=(
         f"Added {adoption.count} device{'s' if adoption.count != 1 else ''} from router.db, "
         "with their logins and models."))
 

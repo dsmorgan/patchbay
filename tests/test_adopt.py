@@ -153,15 +153,15 @@ def test_a_device_patchbay_has_is_matched_by_name_or_address():
             row("sw3.example.net", "192.0.2.13")]
     plan = adopt.engine_plan(rows, doc)
     assert [d["name"] for d in plan.devices] == ["sw3.example.net"]
-    assert plan.matched == ["SW1.example.net", "renamed"]
+    assert plan.matched == ["renamed", "SW1.example.net"]      # in name order
 
 
 def test_devices_that_share_a_credential_share_one_group():
     rows = [row("sw1", "192.0.2.1"), row("sw2", "192.0.2.2"),
             row("sw3", "192.0.2.3", community=OTHER), row("core", "192.0.2.4", **V3)]
     plan = adopt.engine_plan(rows, {})
-    assert [g.devices for g in plan.groups] == [["sw1", "sw2"], ["sw3"], ["core"]]
-    assert plan.groups[2].shape == {"version": "v3", "user": "monitor", "level": "authPriv",
+    assert [g.devices for g in plan.groups] == [["core"], ["sw1", "sw2"], ["sw3"]]
+    assert plan.groups[0].shape == {"version": "v3", "user": "monitor", "level": "authPriv",
                                     "auth_protocol": "SHA", "privacy_protocol": "AES"}
     assert all(g.needs() == () for g in plan.groups)
     assert_no_secret(repr(plan), plan.id())
@@ -181,8 +181,8 @@ def test_what_cant_be_adopted_says_why():
 def test_the_stored_list_has_no_secret_so_each_group_asks_for_one():
     stripped = db._scrub_payload([row("sw1", "192.0.2.1"), row("core", "192.0.2.4", **V3)])
     plan = adopt.engine_plan(stripped, {})
-    assert plan.groups[0].needs() == ("community",)
-    assert plan.groups[1].needs() == ("auth_protocol", "privacy_protocol", "auth_password",
+    assert plan.groups[1].needs() == ("community",)
+    assert plan.groups[0].needs() == ("auth_protocol", "privacy_protocol", "auth_password",
                                       "privacy_password")
 
 
@@ -225,14 +225,14 @@ def test_confirming_saves_the_devices_and_the_engines_credentials(engine, signed
     page = review_engine(signed_in, ["sw1", "sw2", "core"]).text
     r = post(signed_in, "/settings/devices/adopt/engine", {
         "pick": ["sw1", "sw2", "core"], "plan": plan_of(page), "confirmed": "yes",
-        "name.0": "switches", "name.1": "core v3"})
+        "name.0": "core v3", "name.1": "switches"})
     assert r.status_code == 200, r.text
     assert "Added 3 devices" in r.text and "nothing changed there" in r.text
     s = stored()
     assert s.doc["devices"] == [
+        {"name": "core", "address": "192.0.2.4", "snmp": "core v3"},
         {"name": "sw1", "address": "192.0.2.10", "snmp": "switches"},
-        {"name": "sw2", "address": "192.0.2.11", "snmp": "switches"},
-        {"name": "core", "address": "192.0.2.4", "snmp": "core v3"}]
+        {"name": "sw2", "address": "192.0.2.11", "snmp": "switches"}]
     from patchbay.vault import Vault
     assert store.snmp_secret(Vault(environment()), s, "switches") == {"community": COMMUNITY}
     assert store.snmp_secret(Vault(environment()), s, "core v3") == {
@@ -430,9 +430,11 @@ def test_the_documented_config_gives_the_format_and_the_user_but_no_password():
     fmt = adopt.list_format(HAND_CONFIG.encode())
     assert fmt.problem is None and fmt.columns == {"name": 0, "ip": 1, "model": 2}
     assert adopt.list_rows(HAND_LIST.encode(), fmt) == [
-        {"name": "core-switch", "ip": "192.0.2.2", "model": "powerconnect", "user": "backup-user"},
-        {"name": "edge-switch", "ip": "192.0.2.3", "model": "ios", "user": "backup-user"},
-        {"name": "edge2.example.net", "ip": "192.0.2.4", "model": "procurve",
+        {"line": 2, "name": "core-switch", "ip": "192.0.2.2", "model": "powerconnect",
+         "user": "backup-user"},
+        {"line": 3, "name": "edge-switch", "ip": "192.0.2.3", "model": "ios",
+         "user": "backup-user"},
+        {"line": 5, "name": "edge2.example.net", "ip": "192.0.2.4", "model": "procurve",
          "user": "backup-user"}]
 
 
@@ -453,58 +455,116 @@ groups:
     rows = adopt.list_rows(f"sw1|ios|ops|{FILE_PW}|core\nsw2|ios|||lab\n".encode(), fmt)
     assert [(r["name"], r["user"]) for r in rows] == [("sw1", "ops"), ("sw2", "lab-user")]
     assert FILE_PW not in json.dumps(rows) + repr(fmt)
+    plan = adopt.backup_plan({"config": config.encode(), "router.db":
+                              f"sw1|ios|ops|{FILE_PW}|core\n".encode()}, {})
+    assert plan.skipped == {"line 1 (sw1)": "router.db has no address for it: add it under "
+                                            "Devices, then adopt it"}
 
 
 def test_without_a_config_the_list_has_oxidizeds_default_format():
     fmt = adopt.list_format(None)
     assert adopt.list_rows(b"sw1:ios\n", fmt) == [
-        {"name": "sw1", "ip": "", "model": "ios", "user": ""}]
+        {"line": 1, "name": "sw1", "ip": "", "model": "ios", "user": ""}]
 
 
 @pytest.mark.parametrize("config, why", [
     ("source:\n  default: http\n", "http source"),
     ("source:\n  default: csv\n  csv:\n    gpg: true\n", "GPG"),
-    ("source:\n  default: csv\n  csv:\n    file: /srv/devices.csv\n", "/srv/devices.csv")])
+    ("source:\n  default: csv\n  csv:\n    file: /srv/devices.csv\n", "/srv/devices.csv"),
+    ("source:\n  csv:\n    delimiter: !ruby/regexp /(a+)+$/\n", "one character"),
+    ("source:\n  csv:\n    delimiter: !ruby/regexp /|/\n", "one character"),
+    ("source:\n  csv:\n    delimiter: '::'\n", "one character"),
+    (f"{cb.MARK}\n---\n", "config is patchbay's")])
 def test_a_list_that_patchbay_cant_read_says_why(config, why):
     assert why in adopt.list_format(config.encode()).problem
 
 
-def test_settings_lists_the_devices_of_a_hand_written_router_db(backup, signed_in):
+@pytest.mark.parametrize("kind, text, sep", [
+    ("regexp", ":", ":"), ("regexp", "\\|", "|"), ("regexp", "\\t", "\t"), ("text", "\t", "\t"),
+    ("text", ",", ","), ("regexp", "|", None), ("regexp", ".", None), ("regexp", "\\d", None),
+    ("regexp", "(a+)+$", None), ("text", "::", None), ("text", "", None)])
+def test_a_delimiter_is_one_character_and_never_a_pattern(kind, text, sep):
+    assert adopt.delimiter(kind, text) == sep
+
+
+def test_a_long_line_of_a_config_is_skipped_quickly():
+    import time
+    started = time.monotonic()
+    adopt.config_fields(("a" + " " * 5000 + "b\n") * 800 + "username: u\n")
+    assert time.monotonic() - started < 2
+
+
+def test_settings_offers_router_db_without_parsing_it(backup, signed_in, monkeypatch):
+    def never(*a, **k):
+        raise AssertionError("parsed on a render")
+    monkeypatch.setattr(adopt, "list_rows", never)
+    monkeypatch.setattr(adopt, "list_format", never)
     page = signed_in.get("/settings").text
     assert 'action="/settings/devices/adopt/backup"' in page
-    for name in ("core-switch", "edge-switch", "edge2.example.net"):
-        assert f'value="{name}"' in page
-    assert "powerconnect" in page and "backup-user" in page
+    assert "config and router.db are\n    hand-written" in page
+    assert "core-switch" not in page
     assert_no_secret(page)
+    from patchbay import web
+    with db.connect(load_settings().db_path) as c:
+        db.init(c)
+        assert upgrade_notes.CHECKS["adoptable"](c, load_settings()) is True
+
+
+def test_patchbays_router_db_beside_a_hand_written_config_is_never_parsed(backup, signed_in):
+    """A config whose format differs from the list's would put a password
+    cell in the name's column: patchbay's own list is never adopted from."""
+    (backup.configs / "router.db").write_text(
+        f"{cb.MARK}\n# fields\ncore-switch\t192.0.2.2\tios\tbackup-user\t{FILE_PW}\n")
+    (backup.configs / "config").write_text(HAND_CONFIG.replace('!!str ":"', '!!str "\\t"')
+                                           .replace("name: 0", "name: 4"))
+    page = signed_in.get("/settings").text
+    assert 'action="/settings/devices/adopt/backup"' not in page
+    r = post(signed_in, "/settings/devices/adopt/backup", {})
+    assert r.status_code == 409
+    have = {"config": (backup.configs / "config").read_bytes(),
+            "router.db": (backup.configs / "router.db").read_bytes()}
+    plan = adopt.backup_plan(have, {})
+    assert plan.problem and not plan.rows and not plan.skipped
+    assert_no_secret(page, r.text, repr(plan))
+
+
+def test_a_misread_column_never_shows_its_cell(backup, signed_in):
+    """Whatever a hand-written list puts where the name goes, a line that
+    patchbay can't take is named by its number, never by its cells."""
+    (backup.configs / "router.db").write_text(f"core-switch:192.0.2.2:ios:x {FILE_PW}\n"
+                                              f"{FILE_PW} with spaces:192.0.2.9:ios\n")
+    (backup.configs / "config").write_text(HAND_CONFIG.replace("name: 0", "name: 3"))
+    r = post(signed_in, "/settings/devices/adopt/backup", {})
+    assert "line 1" in r.text and "line 2" in r.text
+    assert_no_secret(r.text)
 
 
 def test_the_router_db_review_asks_for_the_password_and_changes_nothing(backup, signed_in):
     before = (backup.configs / "router.db").read_bytes(), everything()
-    r = post(signed_in, "/settings/devices/adopt/backup",
-             {"pick": ["core-switch", "edge-switch"]})
+    r = post(signed_in, "/settings/devices/adopt/backup", {})
     assert r.status_code == 200, r.text
     assert 'name="password.0" required' in r.text
     assert 'name="user.0" required autocomplete="off" spellcheck="false" value="backup-user"' in r.text
-    assert 'value="powerconnect"' in r.text
+    for name, model in (("core-switch", "powerconnect"), ("edge-switch", "ios"),
+                        ("edge2.example.net", "procurve")):
+        assert f'name="model.{name}" value="{model}"' in r.text
     assert ((backup.configs / "router.db").read_bytes(), everything()) == before
     assert sorted(p.name for p in backup.configs.iterdir()) == ["config", "router.db"]
     assert_no_secret(r.text)
 
 
-def _confirm_backup(client, picks, **more):
-    page = post(client, "/settings/devices/adopt/backup", {"pick": picks}).text
-    data = {"pick": picks, "plan": plan_of(page), "confirmed": "yes", "login.0": "switches",
+def _confirm_backup(client, **more):
+    page = post(client, "/settings/devices/adopt/backup", {}).text
+    data = {"plan": plan_of(page), "confirmed": "yes", "login.0": "switches",
             "user.0": "backup-user", "password.0": LOGIN_PW,
-            **{f"model.{p}": m for p, m in (("core-switch", "powerconnect"),
-                                             ("edge-switch", "ios"),
-                                             ("edge2.example.net", "procurve")) if p in picks}}
+            "model.core-switch": "powerconnect", "model.edge-switch": "ios",
+            "model.edge2.example.net": "procurve"}
     return post(client, "/settings/devices/adopt/backup", {**data, **more})
 
 
 def test_adopting_router_db_writes_the_engines_files_and_keeps_yours(backup, signed_in, caplog):
     caplog.set_level(logging.DEBUG)
-    picks = ["core-switch", "edge-switch", "edge2.example.net"]
-    r = _confirm_backup(signed_in, picks)
+    r = _confirm_backup(signed_in)
     assert r.status_code == 200, r.text
     s = stored()
     assert s.doc["devices"] == [{"name": "core-switch", "address": "192.0.2.2"},
@@ -517,23 +577,57 @@ def test_adopting_router_db_writes_the_engines_files_and_keeps_yours(backup, sig
     assert len(kept) == 2 and {n.split(".hand-written-")[0] for n in kept} == {"config", "router.db"}
     by = {n.split(".hand-written-")[0]: backup.configs / n for n in kept}
     assert by["config"].read_text() == HAND_CONFIG and by["router.db"].read_text() == HAND_LIST
-    assert not stat.S_IMODE(by["router.db"].stat().st_mode) & 0o007
+    assert stat.S_IMODE(by["router.db"].stat().st_mode) == 0o440
     written = (backup.configs / "router.db").read_text()
     assert written.startswith(cb.MARK) and f"core-switch\t192.0.2.2\tpowerconnect\tbackup-user\t{LOGIN_PW}" in written
     assert (backup.configs / "config").read_text() == cb.CONFIG_TEXT
-    assert "renamed" in r.text and kept[0] in r.text
+    assert kept[0] in r.text
+    with db.connect(load_settings().db_path) as c:
+        assert c.execute("SELECT 1 FROM app_state WHERE key = ?", (cb.KEEP_KEY,)).fetchone() is None
     assert_no_secret(r.text, caplog.text, everything(), signed_in.get("/settings").text)
+
+
+def test_a_failed_write_after_the_save_is_retried_by_the_poll(backup, signed_in, monkeypatch):
+    real = cb._put
+
+    def refused(*a, **k):
+        raise PermissionError(13, "Permission denied")
+    monkeypatch.setattr(cb, "_put", refused)
+    r = _confirm_backup(signed_in)
+    assert r.status_code == 200 and "tries again at each poll" in r.text
+    assert (backup.configs / "router.db").read_text() == HAND_LIST     # never missing
+    monkeypatch.setattr(cb, "_put", real)
+    settings = load_settings()
+    with db.connect(settings.db_path) as c:
+        db.init(c)
+        status = cb.write(c, environment(), settings)       # as the poll calls it
+    assert status.state == "written" and len(status.kept) == 2
+    assert (backup.configs / "router.db").read_text().startswith(cb.MARK)
+    kept = sorted(p.name for p in backup.configs.iterdir() if ".hand-written-" in p.name)
+    assert len(kept) >= 2
+
+
+def test_lines_left_out_take_their_own_yes(backup, signed_in):
+    (backup.configs / "router.db").write_text(HAND_LIST + "noaddress:ios\n")
+    r = _confirm_backup(signed_in)
+    assert r.status_code == 400 and "stop being backed up" in r.text
+    assert "devices" not in stored().doc
+    assert "line 6 (noaddress)" in r.text
+    r = _confirm_backup(signed_in, drop="yes")
+    assert r.status_code == 200, r.text
+    assert len(stored().doc["devices"]) == 3
 
 
 def test_a_device_that_patchbay_has_gets_the_login_and_is_not_added_again(backup, signed_in):
     change(lambda doc: {**doc, "devices": [{"name": "core-switch.example.net",
                                             "address": "192.0.2.2"}]})
-    r = _confirm_backup(signed_in, ["core-switch"])
+    r = _confirm_backup(signed_in, **{"model.core-switch.example.net": "powerconnect"})
     assert r.status_code == 200, r.text
     s = stored()
-    assert s.doc["devices"] == [{"name": "core-switch.example.net", "address": "192.0.2.2"}]
-    assert s.doc["device_logins"] == [{"device": "core-switch.example.net", "login": "switches",
-                                       "model": "powerconnect"}]
+    assert s.doc["devices"][0] == {"name": "core-switch.example.net", "address": "192.0.2.2"}
+    assert len(s.doc["devices"]) == 3
+    assert s.doc["device_logins"][0] == {"device": "core-switch.example.net", "login": "switches",
+                                         "model": "powerconnect"}
 
 
 def test_a_device_with_a_login_already_is_left_out(backup, signed_in):
@@ -543,13 +637,13 @@ def test_a_device_with_a_login_already_is_left_out(backup, signed_in):
         store.change_logins(c, environment(), "t", lambda doc, saved: ({
             **doc, "logins": [{"name": "ops", "user": "x"}],
             "device_logins": [{"device": "core-switch", "login": "ops", "model": "ios"}]}, {}))
-    page = post(signed_in, "/settings/devices/adopt/backup", {"pick": ["core-switch"]}).text
+    page = post(signed_in, "/settings/devices/adopt/backup", {}).text
     assert "has the login ops already" in page
-    assert 'name="password.0"' not in page
+    assert 'name="model.core-switch"' not in page
 
 
 def test_a_router_db_adoption_needs_each_password_and_a_new_login_name(backup, signed_in):
-    r = _confirm_backup(signed_in, ["core-switch"], **{"password.0": ""})
+    r = _confirm_backup(signed_in, **{"password.0": ""})
     assert r.status_code == 400 and "enter the password" in r.text
     assert "devices" not in stored().doc
     assert sorted(p.name for p in backup.configs.iterdir()) == ["config", "router.db"]
@@ -558,31 +652,31 @@ def test_a_router_db_adoption_needs_each_password_and_a_new_login_name(backup, s
         store.change_logins(c, environment(), "t",
                             lambda doc, saved: ({**doc, "logins": [{"name": "switches",
                                                                     "user": "x"}]}, {}))
-    r = _confirm_backup(signed_in, ["core-switch"])
+    r = _confirm_backup(signed_in)
     assert r.status_code == 400 and "another login has this name" in r.text
 
 
-def test_the_files_stay_when_nothing_would_be_written(backup, tmp_path):
-    """The engine is never left without a list: no device, no move."""
+def test_the_files_stay_unless_an_adoption_asked(backup):
     settings = load_settings()
     with db.connect(settings.db_path) as c:
         db.init(c)
-        status = cb.write(c, environment(), settings, keep_hand_written=True)
+        status = cb.write(c, environment(), settings)
+        assert status.state == "hand-written" and status.kept == ()
+        cb.ask_keep(c)          # asked, but no device to write: the engine keeps its list
+        status = cb.write(c, environment(), settings)
     assert status.state == "hand-written" and status.kept == ()
     assert sorted(p.name for p in backup.configs.iterdir()) == ["config", "router.db"]
 
 
 def test_a_config_that_reads_another_source_offers_nothing(backup, signed_in):
     (backup.configs / "config").write_text("source:\n  default: sql\n")
-    page = signed_in.get("/settings").text
-    assert "sql source" in page and 'action="/settings/devices/adopt/backup"' not in page
-    r = post(signed_in, "/settings/devices/adopt/backup", {"pick": ["core-switch"]})
-    assert r.status_code == 409
+    r = post(signed_in, "/settings/devices/adopt/backup", {})
+    assert r.status_code == 409 and "sql source" in r.text
 
 
 def test_a_different_history_folder_is_named_in_the_review(backup, signed_in):
     (backup.configs / "config").write_text(HAND_CONFIG.replace("repo/configs.git", "configs.git"))
-    page = post(signed_in, "/settings/devices/adopt/backup", {"pick": ["core-switch"]}).text
+    page = post(signed_in, "/settings/devices/adopt/backup", {}).text
     text = " ".join(page.split())
     assert "keeps the config history in <span class=\"mono\">/home/oxidized/.config/oxidized/configs.git" in text
     assert "starts a new history there" in text
@@ -614,9 +708,12 @@ def test_the_ops_note_applies_only_where_there_is_something_to_adopt(engine, cle
     assert engine.seen == []
 
 
-def test_settings_says_to_adopt_from_the_engine_first(engine, backup, signed_in, clean_env):
+def test_router_db_waits_for_the_engines_adoption(engine, backup, signed_in, clean_env):
     clean_env.setattr(managed, "LINK_DIR", str(engine.link))       # both engines managed
     engine.rows = [row("core-switch.example.net", "192.0.2.2")]
     engine.store()
     page = " ".join(signed_in.get("/settings").text.split())
-    assert "Adopt from the monitoring engine first:</b> core-switch is there too" in page
+    assert "Adopt from the monitoring engine first:</b>" in page
+    review = post(signed_in, "/settings/devices/adopt/backup", {}).text
+    assert "<b>line 2 (core-switch)</b>: the monitoring engine has it too" in review
+    assert 'name="model.core-switch"' not in review

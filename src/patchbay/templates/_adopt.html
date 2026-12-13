@@ -42,42 +42,19 @@
 
   {% set B = A.backup %}
   {% if B %}
-  {% if B.problem %}
   <p class="help">The config backup engine's {{ B.files | join(" and ") }} {{ "are" if B.files | length > 1 else "is" }}
-    hand-written. {{ B.problem }}</p>
-  {% elif B.rows %}
-  <p class="help">The config backup engine's {{ B.files | join(" and ") }} {{ "are" if B.files | length > 1 else "is" }}
-    hand-written, and its router.db has {{ B.rows | length }} device{{ "" if B.rows | length == 1 else "s" }}
-    that patchbay can adopt. Adopt them, and patchbay keeps them on its list with a config backup
-    login and their model, and writes the engine's files. Your files stay beside them. Nothing changes
-    until you confirm on the next page.</p>
+    hand-written. Adopt the devices of its router.db, and patchbay keeps them on its list with a config
+    backup login and their model, and writes the engine's files, with copies of yours beside them. The
+    review reads router.db and changes nothing.</p>
   {% if B.engine_first %}
-  <p class="help"><b>Adopt from {{ origin_in }} first:</b> {{ B.engine_first | join(", ") }}
-    {{ "is" if B.engine_first | length == 1 else "are" }} there too. A device that router.db adds has no SNMP
-    credential, and patchbay doesn't give a device one later.</p>
+  <p class="help"><b>Adopt from {{ origin_in }} first:</b> a device that router.db adds has no SNMP
+    credential, and patchbay doesn't give a device one later, so the review leaves out the devices
+    that {{ origin_in }} has too.</p>
   {% endif %}
-  <form method="post" action="/settings/devices/adopt/backup" class="plain" autocomplete="off">
-  <table class="rows" aria-label="Devices to adopt from router.db">
-    <thead><tr><th scope="col">Adopt</th><th scope="col">Name in router.db</th><th scope="col">Address</th>
-      <th scope="col">Oxidized model</th><th scope="col">User name</th><th scope="col">On patchbay's list</th></tr></thead>
-    <tbody>
-    {% for r in B.rows %}
-    <tr><td><input type="checkbox" name="pick" value="{{ r.file }}" checked aria-label="Adopt {{ r.file }}"
-      {% if not A.signed_in %}disabled{% endif %}></td>
-      <td class="mono">{{ r.file }}</td><td class="mono">{{ r.address }}</td>
-      <td class="mono">{{ r.model or "none" }}</td><td class="mono">{{ r.user or "none" }}</td>
-      <td>{% if r.new %}<span class="muted">not yet: patchbay adds it</span>{% else %}as {{ r.device }}{% endif %}</td></tr>
-    {% endfor %}
-    </tbody>
-  </table>
-  {% if A.signed_in %}<p><button type="submit" class="go">Review the adoption</button></p>{% endif %}
+  {% if A.signed_in %}
+  <form method="post" action="/settings/devices/adopt/backup" class="plain">
+    <p><button type="submit" class="go">Review adopting router.db</button></p>
   </form>
-  {% endif %}
-  {% if B.skipped %}
-  <details><summary>{{ B.skipped | length }} line{{ "" if B.skipped | length == 1 else "s" }} of
-    router.db that patchbay can't adopt</summary>
-    <ul>{% for name, why in B.skipped.items() %}<li><b>{{ name }}</b>: {{ why }}.</li>{% endfor %}</ul>
-  </details>
   {% endif %}
   {% endif %}
   {% if not A.signed_in %}

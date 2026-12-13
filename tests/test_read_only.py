@@ -722,11 +722,11 @@ def test_only_the_config_backup_module_writes_the_engines_folder():
     assert callers == {("poll.py", "_config_backup"), ("web.py", "_login_change"),
                        ("setup_restore.py", "_after"),
                        ("web.py", "devices_adopt_backup")}
-    # and only adoption keeps the hand-written files, beside patchbay's
+    # and only a confirmed adoption asks it to keep copies of the hand-written
+    # files and replace them
     keeping = {(rel, fn.name) for rel, tree in _sources() for fn in _functions(tree)
                for c in ast.walk(fn) if isinstance(c, ast.Call)
-               and ast.unparse(c.func) == "config_backup.write"
-               and any(k.arg == "keep_hand_written" for k in c.keywords)}
+               and ast.unparse(c.func) == "config_backup.ask_keep"}
     assert keeping == {("web.py", "devices_adopt_backup")}
     template = (SRC.parents[1] / "stack" / "compose.template.yaml").read_text(encoding="utf-8")
     assert "/run/patchbay/configs # the config backup engine's files" in template

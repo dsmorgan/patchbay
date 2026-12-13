@@ -20,8 +20,9 @@ does.
   config beside it (the list's format, the user names), never a password:
   the review asks for each login's password, once for each user name. Once
   you confirm, patchbay saves the devices and logins, and config_backup
-  moves the hand-written files aside, beside patchbay's, and writes the
-  engine's own.
+  keeps a copy of each hand-written file beside it and writes the engine's
+  own in its place. Only that review parses router.db, from a signed-in
+  session; a line it can't take is named by its number, never its cells.
 
 A device that patchbay has already, by name (case ignored, with or without
 the domain) or by address, is never added again.
@@ -256,7 +257,9 @@ def engine_plan(rows: Iterable[Mapping[str, Any]], doc: Mapping[str, Any],
     picked = None if picked is None else set(picked)
     plan, keys = EnginePlan(), {}
     have = list(doc.get("devices", ()))
-    for row in rows:
+    # in name order: the engine may list them in another order at the
+    # confirmation, and the form names each group by its place
+    for row in sorted(rows, key=lambda r: name_key(r.get("hostname"))):
         raw = row.get("hostname")
         if not isinstance(raw, str) or not raw.strip():
             continue
@@ -454,6 +457,7 @@ def _scalar(v: str) -> tuple[str, str]:
 # the keys whose values config_fields never keeps: a password, an enable
 # secret, a key, wherever they are in the config
 SECRET_KEY = re.compile(r"pass|secret|enable|key|token|community|credential", re.I)
+LINE_MAX = 1000         # a longer line of a config is no setting that adoption reads
 
 
 def config_fields(text: str) -> dict[str, tuple[str, str]]:
@@ -466,7 +470,8 @@ def config_fields(text: str) -> dict[str, tuple[str, str]]:
     stack: list[tuple[int, str]] = []
     for raw in text.splitlines():
         line = raw.rstrip()
-        if not line.strip() or line.lstrip().startswith("#") or line.strip() in ("---", "..."):
+        if (not line.strip() or len(line) > LINE_MAX or line.lstrip().startswith("#")
+                or line.strip() in ("---", "...")):
             continue
         indent = len(line) - len(line.lstrip(" "))
         body = line.strip()
@@ -474,10 +479,10 @@ def config_fields(text: str) -> dict[str, tuple[str, str]]:
             stack.pop()
         if body.startswith("-"):
             continue
-        m = re.match(r"""("[^"]*"|'[^']*'|[^:#\s][^:#]*?)\s*:(?:\s+(.*))?$""", body)
+        m = re.match(r"""("[^"]*"|'[^']*'|[^:#\s][^:#]*):(?:\s+(.*))?$""", body)
         if not m:
             continue
-        key, value = m.group(1).strip("\"'"), (m.group(2) or "").strip()
+        key, value = m.group(1).strip().strip("\"'"), (m.group(2) or "").strip()
         path = [k for _, k in stack] + [key]
         if not value or value.startswith("#"):
             stack.append((indent, key))
@@ -509,21 +514,42 @@ def _int(v: tuple[str, str] | None) -> int | None:
     return int(v[1]) if v and v[1].isdigit() else None
 
 
+# what a one-character regexp can't be on its own: it would mean something else
+REGEXP_SPECIAL = set(".^$*+?()[]{}|\\")
+
+
+def delimiter(kind: str, text: str) -> str | None:
+    """The one character that a config's delimiter splits on, or None. Only
+    a literal character, or one escaped character in a regexp (`/:/`,
+    `/\\|/`, `/\\t/`), which is what Oxidized configs use: a pattern from a
+    file that the engine can write never reaches the regexp engine."""
+    if kind == "regexp" and len(text) == 2 and text[0] == "\\":
+        if text[1] == "t":
+            return "\t"
+        return None if text[1].isalnum() else text[1]
+    if len(text) != 1 or text in "\r\n" or (kind == "regexp" and text in REGEXP_SPECIAL):
+        return None
+    return text
+
+
 def list_format(config: bytes | None) -> ListFormat:
-    """The format of router.db from the config beside it: patchbay's own,
-    Oxidized's defaults where there is none, or what a hand-written one says."""
+    """The format of a hand-written router.db from the config beside it:
+    Oxidized's defaults where there is none, or what a hand-written one says.
+    Beside patchbay's own config, a hand-written list isn't read: the two
+    disagree, and a password could land in the name's column."""
     if config is None:
         return ListFormat(lambda s: s.split(":"), dict(DEFAULT_MAP), DEFAULT_MODEL, {})
+    fail = ListFormat(lambda s: [], {}, DEFAULT_MODEL, {})
     text = config.decode("utf-8", "replace")
     if text.split("\n", 1)[0] == config_backup.MARK:
-        return ListFormat(lambda s: s.split("\t"),
-                          {"name": 0, "ip": 1, "model": 2, "username": 3}, DEFAULT_MODEL, {},
-                          ENGINE_REPO)
+        fail.problem = ("The engine's config is patchbay's, but its router.db is hand-written, so "
+                        "the engine doesn't read the list the way it's written. Move router.db "
+                        "out of the engine's folder, or put your config back beside it.")
+        return fail
     f = config_fields(text)
-    fail = ListFormat(lambda s: [], {}, DEFAULT_MODEL, {})
     source = f.get("source.default", ("text", "csv"))[1]
     if source != "csv":
-        fail.problem = (f"Your config has the engine read its devices from its {source} "
+        fail.problem = (f"Your config has the engine read its devices from its {source[:40]} "
                         "source, not from router.db, so there are none to adopt here.")
         return fail
     if f.get("source.csv.gpg", ("text", "false"))[1].lower() in ("true", "yes", "on"):
@@ -534,18 +560,10 @@ def list_format(config: bytes | None) -> ListFormat:
         fail.problem = (f"Your config reads the devices from {file[:200]}, and patchbay adopts "
                         f"only from the router.db in the engine's folder.")
         return fail
-    kind, delimiter = f.get("source.csv.delimiter", ("regexp", ":"))
-    if kind == "regexp":
-        try:
-            pattern = re.compile(delimiter)
-        except re.error:
-            fail.problem = "patchbay can't read the delimiter in your config."
-            return fail
-        split = pattern.split
-    elif delimiter:
-        split = lambda s, d=delimiter: s.split(d)       # noqa: E731
-    else:
-        fail.problem = "Your config's delimiter is empty."
+    sep = delimiter(*f.get("source.csv.delimiter", ("regexp", ":")))
+    if sep is None:
+        fail.problem = ("patchbay reads a router.db whose delimiter is one character, such as : "
+                        "or a tab, and your config's isn't.")
         return fail
     columns = {k: n for k in ("name", "ip", "model", "username", "group")
                if (n := _int(f.get(f"source.csv.map.{k}"))) is not None}
@@ -561,103 +579,115 @@ def list_format(config: bytes | None) -> ListFormat:
             users[f"{parts[0][:-1]}:{parts[1]}"] = v
     model = f.get("model", ("text", DEFAULT_MODEL))[1]
     repo = f.get("output.git.repo", (None, None))[1]
-    return ListFormat(split, columns, model, users, repo)
+    return ListFormat(lambda s, d=sep: s.split(d), columns, model, users, repo)
 
 
 def list_rows(data: bytes, fmt: ListFormat) -> list[dict]:
-    """The device lines of router.db: name, address, model, user name. A
-    password column is never read."""
+    """The device lines of router.db: line number, name, address, model, and
+    user name, as the cells are. A password column is never read. Every cell
+    is unchecked, so it may be anything, a password included: the plan
+    shows only what passes its checks."""
     out = []
-    for line in data.decode("utf-8", "replace").splitlines():
+    for n, line in enumerate(data.decode("utf-8", "replace").splitlines(), 1):
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         cells = fmt.split(line)
 
         def cell(k: str) -> str:
-            n = fmt.columns.get(k)
-            return cells[n].strip() if n is not None and n < len(cells) else ""
-        name, model, group = cell("name"), cell("model") or fmt.model, cell("group")
+            i = fmt.columns.get(k)
+            return cells[i].strip() if i is not None and i < len(cells) else ""
+        model, group = cell("model") or fmt.model, cell("group")
         user = (cell("username") or fmt.users.get(f"group:{group}") or
                 fmt.users.get(f"model:{model}") or fmt.users.get("", ""))
-        if name:
-            out.append({"name": name, "ip": cell("ip"), "model": model, "user": user})
+        out.append({"line": n, "name": cell("name"), "ip": cell("ip"), "model": model,
+                    "user": user})
     return out
 
 
 @dataclass
 class BackupPlan:
-    rows: list[dict] = field(default_factory=list)      # file, device, address, new, model, user, login
+    rows: list[dict] = field(default_factory=list)      # key, device, address, new, model, user, login
     logins: list[dict] = field(default_factory=list)    # user, devices, name
+    # each line of router.db that adoption leaves out, and why: after it, the
+    # engine no longer backs these up. Keyed by line number, never by a cell
+    # that didn't pass a check
     skipped: dict[str, str] = field(default_factory=dict)
     files: list[str] = field(default_factory=list)      # the hand-written ones
     problem: str | None = None
     repo: str | None = None
 
     def id(self) -> str:
-        return _plan_id([[[r[k] for k in ("file", "device", "address", "new", "model", "user")]
-                          for r in self.rows], self.files])
+        return _plan_id([[[r[k] for k in ("key", "device", "address", "new", "model", "user")]
+                          for r in self.rows], sorted(self.skipped), self.files])
 
 
 def backup_plan(have: Mapping[str, bytes | None], doc: Mapping[str, Any],
-                picked: Iterable[str] | None = None) -> BackupPlan:
-    """What adopting the devices of a hand-written router.db (only those
-    `picked`, by their name there) would add: devices that patchbay lacks,
-    and a login for each user name."""
-    picked = None if picked is None else set(picked)
+                waiting: Iterable[Mapping[str, Any]] = ()) -> BackupPlan:
+    """What adopting the devices of a hand-written router.db would add:
+    devices that patchbay lacks, and a login for each user name. A device
+    that the monitoring engine has and patchbay's list doesn't (`waiting`)
+    waits for its adoption from the engine: from router.db it would get no
+    SNMP credential, and a device is never edited."""
     plan = BackupPlan(files=[n for n, v in have.items()
                              if v is not None and v.split(b"\n", 1)[0] != config_backup.MARK.encode()])
+    if config_backup.LIST not in plan.files:
+        plan.problem = "The engine's router.db is patchbay's, so there is nothing to adopt."
+        return plan
     fmt = list_format(have.get(config_backup.CONFIG))
     plan.repo = fmt.repo
     if fmt.problem:
         plan.problem = fmt.problem
         return plan
-    data = have.get(config_backup.LIST)
-    if data is None:
-        plan.problem = "The engine's folder has no router.db, so there are no devices to adopt."
-        return plan
-    have_devices = list(doc.get("devices", ()))
+    have_devices, waiting = list(doc.get("devices", ())), list(waiting)
     uses = {e["device"]: e["login"] for e in doc.get("device_logins", ())}
     by_user: dict[str, int] = {}
-    for r in list_rows(data, fmt):
-        file = r["name"][:200]
-        if picked is not None and file not in picked:
-            continue
+    for r in list_rows(have[config_backup.LIST] or b"", fmt):
+        line = f"line {r['line']}"
         try:
             name = store.check_entry("devices", {"name": r["name"], "address": "192.0.2.1"})["name"]
         except ValueError:
-            plan.skipped[file] = "its name isn't a hostname or an address that patchbay takes"
+            plan.skipped[line] = "its name isn't a hostname or an address that patchbay takes"
             continue
+        line = f"line {r['line']} ({name})"
         address = store.ipaddress_text(r["ip"]) or store.ipaddress_text(name)
         there = match(name, address, have_devices)
         if there is not None and there["name"] in uses:
-            plan.skipped[file] = f"{there['name']} has the login {uses[there['name']]} already"
+            plan.skipped[line] = f"{there['name']} has the login {uses[there['name']]} already"
             continue
         if there is None:
+            if match(name, address, waiting) is not None:
+                plan.skipped[line] = ("the monitoring engine has it too: adopt it from there "
+                                      "first, so that it keeps its SNMP credential")
+                continue
             if address is None:
-                plan.skipped[file] = ("router.db has no address for it: add it under Devices, "
+                plan.skipped[line] = ("router.db has no address for it: add it under Devices, "
                                       "then adopt it")
                 continue
             try:
                 address = store.check_entry("devices", {"name": name, "address": address})["address"]
             except ValueError:
-                plan.skipped[file] = "its address isn't one that a device can have"
+                plan.skipped[line] = "its address isn't one that a device can have"
                 continue
         device = there["name"] if there is not None else name
-        if any(match(device, there["address"] if there else address,
-                     [{"name": x["device"], "address": x["address"]}]) for x in plan.rows):
-            plan.skipped[file] = "it is the same device as a line above"
+        where = there["address"] if there is not None else address
+        if any(x["device"] == device or match(device, where, [{"name": x["device"],
+                                                               "address": x["address"]}])
+               for x in plan.rows):
+            plan.skipped[line] = "it is the same device as a line above"
             continue
         try:
             model = store._model(r["model"])
         except ValueError:
             model = ""
-        user = r["user"] if r["user"] and len(r["user"]) <= 1024 else ""
+        try:
+            user = store.check_login_part(r["user"]) if len(r["user"]) <= 64 else ""
+        except ValueError:
+            user = ""
         if user not in by_user:
             by_user[user] = len(plan.logins)
             plan.logins.append({"user": user, "devices": [], "name": ""})
         plan.logins[by_user[user]]["devices"].append(device)
-        plan.rows.append({"file": file, "device": device,
-                          "address": there["address"] if there is not None else address,
+        plan.rows.append({"key": device, "device": device, "address": where,
                           "new": there is None, "model": model, "user": user,
                           "login": by_user[user]})
     taken = {e["name"].lower() for e in doc.get("logins", ())}
@@ -666,20 +696,25 @@ def backup_plan(have: Mapping[str, bytes | None], doc: Mapping[str, Any],
     return plan
 
 
-def backup_apply(plan: BackupPlan, have: Mapping[str, bytes | None], picked: list[str],
-                 doc: Mapping[str, Any], form: Mapping[str, list[str]]) -> Adoption:
+def backup_apply(plan: BackupPlan, have: Mapping[str, bytes | None],
+                 waiting: list[Mapping[str, Any]], doc: Mapping[str, Any],
+                 form: Mapping[str, list[str]]) -> Adoption:
     """The adoption that the review's form confirms, or Refused: the new
     devices, a new login for each group with the password typed, and each
-    device's login and model."""
+    device's login and model. Lines that adoption leaves out stop being
+    backed up, so that takes its own yes."""
     if any(len(v) > TEXT_MAX for vals in form.values() for v in vals):
         raise Refused(f"Nothing was saved: an input is longer than {TEXT_MAX} characters.")
     errors: dict[str, str] = {}
+    if plan.skipped and _one(form, "drop") != "yes":
+        errors["Left out"] = ("select that the lines left out stop being backed up, or fix them "
+                              "first.")
     models: dict[str, str] = {}
     for r in plan.rows:
         try:
-            models[r["file"]] = store._model(_one(form, f"model.{r['file']}").strip())
+            models[r["key"]] = store._model(_one(form, f"model.{r['key']}").strip())
         except ValueError:
-            errors[r["file"]] = "enter its Oxidized model, such as ios or procurve."
+            errors[r["key"]] = "enter its Oxidized model, such as ios or procurve."
     taken = {e["name"] for e in doc.get("logins", ())}
     logins: list[dict] = []
     passwords: dict[str, str] = {}
@@ -710,11 +745,11 @@ def backup_apply(plan: BackupPlan, have: Mapping[str, bytes | None], picked: lis
                       errors)
     adding = [{"name": r["device"], "address": r["address"]} for r in plan.rows if r["new"]]
     uses = [{"device": r["device"], "login": logins[r["login"]]["name"],
-             "model": models[r["file"]]} for r in plan.rows]
+             "model": models[r["key"]]} for r in plan.rows]
     want = plan.id()
 
     def edit(doc: dict[str, Any]) -> dict[str, Any]:
-        if (backup_plan(have, doc, picked).id() != want
+        if (backup_plan(have, doc, waiting).id() != want
                 or any(e["name"] in passwords for e in doc.get("logins", ()))):
             raise store.DevicesRefused(STALE)
         return {**doc, "devices": [*doc.get("devices", []), *adding],
@@ -726,10 +761,19 @@ def backup_apply(plan: BackupPlan, have: Mapping[str, bytes | None], picked: lis
 
 # --- Settings and Ops ------------------------------------------------------------------
 
+def waiting(conn: sqlite3.Connection, doc: Mapping[str, Any], settings: Any) -> list[dict]:
+    """The devices that the monitoring engine has and patchbay's list doesn't,
+    from the stored poll."""
+    rows = stored_rows(conn) if settings.librenms_url else None
+    return engine_plan(rows, doc).devices if rows is not None else []
+
+
 def page(conn: sqlite3.Connection, doc: Mapping[str, Any], settings: Any,
          signed_in: bool) -> dict[str, Any]:
-    """The adoption part of Settings > Devices: what each engine has that
-    patchbay doesn't. Reads the stored poll and the engine's folder; sends
+    """The adoption part of Settings > Devices: what the monitoring engine has
+    that patchbay doesn't, and whether the config backup engine's router.db is
+    hand-written. Reads the stored poll and checks the engine's folder; it
+    doesn't parse router.db, which only a signed-in review does. Sends
     nothing and holds no secret."""
     out: dict[str, Any] = {"signed_in": signed_in, "engine": None, "backup": None}
     rows = stored_rows(conn) if settings.librenms_url else None
@@ -743,22 +787,16 @@ def page(conn: sqlite3.Connection, doc: Mapping[str, Any], settings: Any,
                                for d in plan.devices]}
     have = config_backup.hand_written(settings)
     if have is not None:
-        plan = backup_plan(have, doc)
-        # a device that router.db adds has no SNMP credential, and a device is
-        # never edited: adopted from the engine first, it gets both
-        waiting = out["engine"]["candidates"] if out["engine"] else []
-        out["backup"] = {"rows": plan.rows, "skipped": plan.skipped, "files": plan.files,
-                         "problem": plan.problem,
-                         "engine_first": [r["file"] for r in plan.rows if r["new"]
-                                          and match(r["device"], r["address"], waiting)]}
+        out["backup"] = {"files": [n for n, v in have.items() if v is not None and
+                                   v.split(b"\n", 1)[0] != config_backup.MARK.encode()],
+                         "engine_first": bool(out["engine"] and out["engine"]["candidates"])}
     return out
 
 
 def offered(conn: sqlite3.Connection, settings: Any) -> bool:
-    """Whether there is anything to adopt: the Ops review item's check."""
+    """Whether there is anything to adopt: the Ops review item's check. A
+    hand-written router.db counts without being parsed."""
     doc = store.read(conn).doc
-    rows = stored_rows(conn) if settings.librenms_url else None
-    if rows is not None and engine_plan(rows, doc).devices:
+    if waiting(conn, doc, settings):
         return True
-    have = config_backup.hand_written(settings)
-    return have is not None and bool(backup_plan(have, doc).rows)
+    return config_backup.hand_written(settings) is not None
