@@ -463,6 +463,15 @@ CREATE TABLE IF NOT EXISTS login_secrets (
     sealed TEXT NOT NULL,
     revision TEXT NOT NULL
 );
+
+-- Each SNMP credential's secret parts, encrypted the same way (#354). Its
+-- name, version, and the rest are an entry in settings (snmp_credentials).
+-- Only settings_store writes this table.
+CREATE TABLE IF NOT EXISTS snmp_secrets (
+    name TEXT PRIMARY KEY,
+    sealed TEXT NOT NULL,
+    revision TEXT NOT NULL
+);
 """
 
 

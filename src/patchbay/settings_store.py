@@ -98,6 +98,12 @@ class NeedsCredential(Exception):
         self.source = source
 
 
+class DevicesRefused(Exception):
+    """A change to the devices or their SNMP credentials that patchbay won't
+    make (#354). The text is a sentence for whoever tried, and names no
+    secret."""
+
+
 # --- what each field may hold ------------------------------------------------
 # A checker returns the canonical value or raises ValueError with the rest of
 # a sentence that starts with the field's name.
@@ -208,6 +214,134 @@ def _flag(v: Any) -> bool:
     return v
 
 
+# --- devices and their SNMP credentials (#354, ADR-0007) --------------------------
+
+SNMP_VERSIONS = ("v2c", "v3")
+SNMP_LEVELS = ("noAuthNoPriv", "authNoPriv", "authPriv")
+SNMP_AUTH = ("MD5", "SHA", "SHA-224", "SHA-256", "SHA-384", "SHA-512")
+SNMP_PRIVACY = ("DES", "AES", "AES-192", "AES-256", "AES-192-C", "AES-256-C")
+# each secret part of an SNMP credential, and the field that names the
+# environment variable an import reads it from
+SNMP_SECRET_ENV = {"community": "community_env", "auth_password": "auth_password_env",
+                   "privacy_password": "privacy_password_env"}
+SNMP_SECRET = "snmp_secret"     # history's name for a secret that was saved or removed
+
+
+def _choice(options: tuple[str, ...]) -> Callable[[Any], str]:
+    def check(v: Any) -> str:
+        if not isinstance(v, str) or v not in options:
+            raise ValueError(f"must be one of {', '.join(options)}")
+        return v
+    return check
+
+
+def _snmp_name(v: Any) -> str:
+    v = _text(v)
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}", v, re.ASCII):
+        raise ValueError("must be up to 64 letters, digits, spaces, dots, dashes, "
+                         "or underscores")
+    return v
+
+
+def _snmp_user(v: Any) -> str:
+    v = _text(v)
+    if len(v) > 64 or not v.isprintable():
+        raise ValueError("must be up to 64 printable characters")
+    return v
+
+
+def _device_name(v: Any) -> str:
+    """What the monitoring engine calls the device: a hostname or an address.
+    Never all digits, which the engine reads as a device id."""
+    v = _text(v).rstrip(".")
+    if ipaddress_text(v):
+        return ipaddress_text(v)
+    if (len(v) > 253 or v.isdigit()
+            or not re.fullmatch(r"[A-Za-z0-9_]([A-Za-z0-9_-]{0,62})(\.[A-Za-z0-9_]([A-Za-z0-9_-]{0,62}))*",
+                                v, re.ASCII)):
+        raise ValueError("must be a hostname, such as core1 or core1.example.net, or an address")
+    return v
+
+
+def ipaddress_text(v: Any) -> str | None:
+    """An address in its usual spelling, or None."""
+    try:
+        return str(ipaddress.ip_address(v)) if isinstance(v, str) else None
+    except ValueError:
+        return None
+
+
+def _device_address(v: Any) -> str:
+    text = ipaddress_text(_text(v))
+    if text is None:
+        raise ValueError("must be an IPv4 or IPv6 address")
+    ip = ipaddress.ip_address(text)
+    if ip.is_unspecified or ip.is_multicast:
+        raise ValueError("must be a device's own address")
+    return text
+
+
+def snmp_parts(entry: Mapping[str, Any]) -> tuple[str, ...]:
+    """The secret parts that an SNMP credential's entry needs."""
+    if entry.get("version") == "v2c":
+        return ("community",)
+    level = entry.get("level")
+    return {"authNoPriv": ("auth_password",),
+            "authPriv": ("auth_password", "privacy_password")}.get(level, ())
+
+
+def _check_snmp(out: dict) -> None:
+    """The fields of an SNMP credential that go together."""
+    v3 = ("user", "level", "auth_protocol", "privacy_protocol")
+    if out["version"] == "v2c":
+        if extra := [f for f in (*v3, "auth_password_env", "privacy_password_env") if f in out]:
+            raise ValueError(f"is SNMP v2c, which has no {extra[0]!r}")
+        return
+    if "community_env" in out:
+        raise ValueError("is SNMP v3, which has no 'community_env'")
+    for f in ("user", "level"):
+        if f not in out:
+            raise ValueError(f"is SNMP v3, so it needs {f!r}")
+    auth, privacy = out["level"] != "noAuthNoPriv", out["level"] == "authPriv"
+    if auth != ("auth_protocol" in out):
+        raise ValueError("needs 'auth_protocol' exactly when its level has authentication")
+    if privacy != ("privacy_protocol" in out):
+        raise ValueError("needs 'privacy_protocol' exactly when its level is authPriv")
+    for part, env in SNMP_SECRET_ENV.items():
+        if env in out and part not in snmp_parts(out):
+            raise ValueError(f"has {env!r}, which its level doesn't use")
+
+
+def check_snmp_secret(entry: Mapping[str, Any], given: Mapping[str, Any]) -> dict[str, str]:
+    """The secret parts of an SNMP credential, or BadField naming the part.
+    Only the parts that its entry needs are kept."""
+    out = {}
+    for part in snmp_parts(entry):
+        v = given.get(part)
+        if not isinstance(v, str) or not v:
+            raise BadField(part, "is empty")
+        if not v.isprintable() or len(v) > 128:
+            raise BadField(part, "must be up to 128 printable characters")
+        if part != "community" and len(v) < 8:
+            raise BadField(part, "needs at least 8 characters, as SNMP v3 does")
+        out[part] = v
+    return out
+
+
+def snmp_from_env(env: Mapping[str, str], entries: Iterable[Mapping[str, Any]]
+                  ) -> dict[str, dict[str, str]]:
+    """The secrets that the environment holds for SNMP credentials, through
+    the variables each entry names. Only complete ones: a half-set credential
+    is left for someone to finish."""
+    out = {}
+    for e in entries:
+        parts = snmp_parts(e)
+        found = {p: env.get(e[SNMP_SECRET_ENV[p]], "") for p in parts if SNMP_SECRET_ENV[p] in e}
+        if parts and len(found) == len(parts) and all(found.values()):
+            out[e["name"]] = found
+    return out
+
+
 def _number(text: str) -> Any:
     """Typed text as the number it spells, or as it is for a checker to refuse."""
     for kind in (int, float):
@@ -251,20 +385,6 @@ def check_env_name(v: Any) -> str:
     if v.upper().startswith("PATCHBAY_") or v in src.VARS or v in ENGINE_VARS:
         raise ValueError("can't be one of the variables that patchbay reads for itself")
     return v
-
-
-def _device_name(v: Any) -> str:
-    v = _text(v)
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,252}", v) or v.isdigit():
-        raise ValueError("must be a host name or an address")
-    return v
-
-
-def _ip(v: Any) -> str:
-    try:
-        return str(ipaddress.ip_address(_text(v)))
-    except ValueError:
-        raise ValueError("must be an IPv4 or IPv6 address") from None
 
 
 def _login_name(v: Any) -> str:
@@ -375,6 +495,21 @@ def _show_source(e: Mapping[str, Any]) -> str:
                f", certificate checked with {verify}"))
 
 
+def _show_snmp(e: Mapping[str, Any]) -> str:
+    """An SNMP credential in words: never a secret, only how it is made."""
+    if e["version"] == "v2c":
+        how = "SNMP v2c"
+    else:
+        how = f"SNMP v3, user {e['user']}, {e['level']}" + "".join(
+            f", {e[f]}" for f in ("auth_protocol", "privacy_protocol") if f in e)
+    return f"{e['name']}: {how}"
+
+
+# the settings that only a signed-in session, or the command line, may change
+# (#354): they reach the managed monitoring engine
+DEVICE_SETTINGS = ("snmp_credentials", "devices")
+
+
 SETTINGS: dict[str, Value | Rows] = {
     "poll_interval": Value("PATCHBAY_POLL_INTERVAL", _interval, _number),
     "snapshot_at": Value("PATCHBAY_SNAPSHOT_AT", _clock),
@@ -402,10 +537,24 @@ SETTINGS: dict[str, Value | Rows] = {
              "app_id": src.check_app_id, "verify_certificate": src.check_verify},
         _by("source"), lambda e: _show_source(e),
         optional=("app_id", "verify_certificate"), unique=True),
-    # the devices patchbay manages (#354), by name, with the address that the
-    # engines connect to
+    # SNMP credentials, named and reusable (#354): the secret parts are
+    # encrypted in a table of their own, never in an entry; an entry may name
+    # the environment variables that an import reads them from
+    "snmp_credentials": Rows(
+        (), {"name": _snmp_name, "version": _choice(SNMP_VERSIONS), "user": _snmp_user,
+             "level": _choice(SNMP_LEVELS), "auth_protocol": _choice(SNMP_AUTH),
+             "privacy_protocol": _choice(SNMP_PRIVACY),
+             **{env: check_env_name for env in SNMP_SECRET_ENV.values()}},
+        _by("name"), lambda e: _show_snmp(e),
+        optional=("user", "level", "auth_protocol", "privacy_protocol",
+                  *SNMP_SECRET_ENV.values()), unique=True),
+    # the devices patchbay adds to the managed monitoring engine (#354), which
+    # the config backup engine's logins name too (#356): `name` is what the
+    # engine calls it, `address` its IP override, `snmp` the credential's
+    # name. Added and removed, never edited.
     "devices": Rows(
-        (), {"name": _device_name, "address": _ip, "snmp": _text}, _by("name"),
+        (), {"name": _device_name, "address": _device_address, "snmp": _snmp_name},
+        _by("name"),
         lambda e: f"{e['name']} at {e['address']}"
                   + (f", SNMP credential {e['snmp']}" if "snmp" in e else ""),
         optional=("snmp",), unique=True),
@@ -489,9 +638,17 @@ def _check_entry(spec: Rows, raw: Any) -> dict:
         raise ValueError("names the same device twice")
     if "app_id" in out and out.get("source") != "phpipam":
         raise ValueError("has an app_id, which only phpipam uses")
+    if spec is SETTINGS["snmp_credentials"]:
+        _check_snmp(out)
     if not out.get("note"):
         out.pop("note", None)
     return out
+
+
+def check_entry(name: str, raw: Any) -> dict:
+    """One entry of a setting with entries, checked as a settings file's is:
+    the canonical entry, or ValueError (BadField for one field)."""
+    return _check_entry(SETTINGS[name], raw)
 
 
 # --- text: an old env file, and what 0.29's Ops stored ------------------------
@@ -614,9 +771,26 @@ def from_toml(text: str) -> dict[str, Any]:
                     doc[name].append(entry)
                 except ValueError as e:
                     errors.append(f"{name}, entry {n}: {e}")
+    errors += [] if errors else device_problems(doc)
     if errors:
         raise BadSettings(errors)
     return doc
+
+
+def device_problems(doc: Mapping[str, Any]) -> list[str]:
+    """What is wrong between the devices and their SNMP credentials: a device
+    that names a credential there is none of, or an address that two devices
+    share. Each line names no secret."""
+    names = {e["name"] for e in doc.get("snmp_credentials", ())}
+    out, seen = [], {}
+    for n, d in enumerate(doc.get("devices", ()), 1):
+        if "snmp" in d and d["snmp"] not in names:
+            out.append(f"devices, entry {n}: there is no SNMP credential called {d['snmp']!r}")
+        if d["address"] in seen:
+            out.append(f"devices, entry {n}: {seen[d['address']]} has the address "
+                       f"{d['address']} already")
+        seen.setdefault(d["address"], d["name"])
+    return out
 
 
 def read_file(path: str, *, optional: bool = False) -> dict[str, Any] | None:
@@ -644,12 +818,15 @@ def with_file(doc: Mapping[str, Any], file: Mapping[str, Any]) -> dict[str, Any]
     sources. While the env file owns them, the file can't change them. And a
     file that says nothing about sources leaves them alone, because removing
     one also deletes its credential: `sources = []` removes them all. The
-    same goes for `logins`, `device_logins`, and `devices`."""
+    same goes for `logins`, `device_logins`, `devices`, and
+    `snmp_credentials`."""
     rest = {k: v for k, v in file.items() if k != "sources"}
     # likewise the config backup logins (#356): removing a login deletes its
     # password, and removing a device or its login narrows where the password
-    # goes, so it must be entered again to go back
-    for name in LOGIN_KEPT:
+    # goes, so it must be entered again to go back. And an SNMP credential
+    # (#354): removing it deletes its secret, and a removed device leaves
+    # patchbay's list but not the engine
+    for name in (*LOGIN_KEPT, *DEVICE_SETTINGS):
         if name in doc and name not in file:
             rest[name] = doc[name]
     if "sources" not in doc:
@@ -665,6 +842,10 @@ def site_file(env: Mapping[str, str]) -> dict[str, Any] | None:
 
 
 # --- differences -------------------------------------------------------------
+
+# the setting that a Change line of each kind of secret names
+_SECRET_SETTING = {LOGIN_SECRET: "logins", SNMP_SECRET: "snmp_credentials"}
+
 
 @dataclass(frozen=True)
 class Change:
@@ -694,7 +875,7 @@ class Change:
     def __str__(self) -> str:
         return {"add": f"+ {self.setting}: {self.new_text}",
                 "remove": f"- {self.setting}: {self.old_text}",
-                "credential": f"~ {'logins' if self.setting == LOGIN_SECRET else 'sources'}: "
+                "credential": f"~ {_SECRET_SETTING.get(self.setting, 'sources')}: "
                               f"{self.new_text}"}.get(
             self.kind, f"~ {self.setting}: {self.old_text} -> {self.new_text}")
 
@@ -715,6 +896,8 @@ def describe(name: str, value: Any) -> str:
         return f"{SOURCES[value['source']].title}: credential {value['what']}"
     if name == LOGIN_SECRET:
         return f"login {value['login']}: password {value['what']}"
+    if name == SNMP_SECRET:
+        return f"SNMP credential {value['name']}: secret {value['what']}"
     if spec is None or not isinstance(value, dict):
         return json.dumps(value)
     return spec.show(value) + (f" (note: {value['note']})" if "note" in value else "")
@@ -795,6 +978,8 @@ class Stored:
     credentials: dict[str, tuple[str, str]] = field(default_factory=dict)
     # each config backup login's password, encrypted, with its revision (#356)
     login_secrets: dict[str, tuple[str, str]] = field(default_factory=dict)
+    # each SNMP credential's secret parts, encrypted, the same way (#354)
+    snmp_secrets: dict[str, tuple[str, str]] = field(default_factory=dict)
 
 
 def read(conn: sqlite3.Connection) -> Stored:
@@ -837,10 +1022,12 @@ def _read(conn: sqlite3.Connection) -> Stored:
     credentials = {r[0]: (r[1], r[2]) for r in conn.execute(
         "SELECT source, sealed, revision FROM source_credentials")} \
         if "source_credentials" in tables else {}
+    snmp = {r[0]: (r[1], r[2]) for r in conn.execute(
+        "SELECT name, sealed, revision FROM snmp_secrets")} if "snmp_secrets" in tables else {}
     if "sources" in doc or credentials or conn.execute(
             "SELECT 1 FROM app_state WHERE key = ?", (SOURCES_MOVED,)).fetchone():
         doc.setdefault("sources", [])
-    return Stored(True, doc, {}, skipped, credentials, _login_secrets(conn, tables))
+    return Stored(True, doc, {}, skipped, credentials, _login_secrets(conn, tables), snmp)
 
 
 def _initial(cfg: Mapping[str, str], env: Mapping[str, str],
@@ -1139,6 +1326,93 @@ def new_credentials(vault: Vault, saved: Mapping[str, tuple[str, str]], old: Ite
     return out
 
 
+# --- the SNMP credentials' secrets (#354) -----------------------------------------
+
+def snmp_purpose(name: str) -> list[str]:
+    """What an SNMP credential's secret is encrypted for: that credential."""
+    return ["snmp", name]
+
+
+ROTATION = ("The SNMP credential {name} is in use, so patchbay doesn't change it: the monitoring "
+            "engine keeps its own copy, and its API can't change a device's credential. Add a "
+            "new credential instead. Changing one in use is planned.")
+
+
+def _snmp_shape(e: Mapping[str, Any]) -> dict[str, Any]:
+    """An SNMP credential's entry without what changes nothing in the engine."""
+    return {k: v for k, v in e.items() if k != "note" and k not in SNMP_SECRET_ENV.values()}
+
+
+def _device_edits(old: Mapping[str, Any], new: Mapping[str, Any]) -> None:
+    """Refuse an edit of a device, and a new device with problems: a device is
+    added and removed, never changed, because the engine would keep the old
+    address and credential."""
+    was = {d["name"]: d for d in old.get("devices", ())}
+    for d in new.get("devices", ()):
+        if d["name"] in was and {**was[d["name"]], "note": None} != {**d, "note": None}:
+            raise DevicesRefused(f"The device {d['name']} would change its address or its SNMP "
+                                 "credential. Remove it, and add it again.")
+    if problems := device_problems(new):
+        raise DevicesRefused(problems[0].partition(": ")[2].capitalize() + ".")
+
+
+def _sync_snmp(conn: sqlite3.Connection, vault: Vault, saved: Mapping[str, tuple[str, str]],
+               old: Mapping[str, Any], new: Mapping[str, Any],
+               entered: Mapping[str, Mapping[str, str]]) -> list[Change]:
+    """Save the secrets entered for SNMP credentials, and delete those of the
+    credentials that are gone or need theirs again. A credential that devices
+    used before and still use keeps its secret and its shape (ROTATION).
+    Returns history's lines, which say only what happened."""
+    was = {e["name"]: e for e in old.get("snmp_credentials", ())}
+    now = {e["name"]: e for e in new.get("snmp_credentials", ())}
+    used = ({d["snmp"] for d in old.get("devices", ()) if "snmp" in d}
+            & {d["snmp"] for d in new.get("devices", ()) if "snmp" in d})
+    drop, out = [n for n in saved if n not in now], []
+    for name, e in now.items():
+        given = entered.get(name)
+        reshaped = name in was and _snmp_shape(was[name]) != _snmp_shape(e)
+        if (given is not None or reshaped) and name in used and name in saved:
+            raise DevicesRefused(ROTATION.format(name=name))
+        if given is not None:
+            try:
+                secret = check_snmp_secret(e, given)
+            except BadField as problem:
+                raise DevicesRefused(f"SNMP credential {name}: {problem.field.replace('_', ' ')} "
+                                     f"{problem.why}.") from None
+            vault.create()      # someone is entering a secret: they need a key
+            conn.execute("INSERT OR REPLACE INTO snmp_secrets (name, sealed, revision) "
+                         "VALUES (?, ?, ?)", (name, vault.seal(snmp_purpose(name), secret),
+                                              secrets.token_hex(8)))
+            out.append(Change(SNMP_SECRET, "credential", (name,), None,
+                              {"name": name, "what": "saved"}))
+        elif reshaped and name in saved:
+            drop.append(name)
+            out.append(Change(SNMP_SECRET, "credential", (name,), None,
+                              {"name": name, "what": "removed"}))
+    conn.executemany("DELETE FROM snmp_secrets WHERE name = ?", [(n,) for n in drop])
+    return out
+
+
+def snmp_secret(vault: Vault, stored: Stored, name: str) -> dict[str, str] | None:
+    """An SNMP credential's secret parts, None when none is saved. Raises
+    KeyProblem when it can't be decrypted."""
+    if name not in stored.snmp_secrets:
+        return None
+    return vault.open(snmp_purpose(name), stored.snmp_secrets[name][0])
+
+
+def new_snmp_secrets(vault: Vault, stored: Stored, found: Mapping[str, Mapping[str, str]]
+                     ) -> dict[str, Mapping[str, str]]:
+    """The ones in `found` that differ from what is saved, for the command
+    line: an import that a job repeats changes nothing the second time."""
+    out = dict(found)
+    for name in found:
+        with contextlib.suppress(KeyProblem):
+            if snmp_secret(vault, stored, name) == dict(found[name]):
+                del out[name]
+    return out
+
+
 def credential_changes(merged: Mapping[str, dict | None],
                        new: Iterable[dict]) -> list[Change]:
     """merge_credentials' answer as changes to show and record. A credential
@@ -1170,15 +1444,20 @@ def change_sources(conn: sqlite3.Connection, env: Mapping[str, str], who: str,
                    edit: Callable[[dict[str, Any], Mapping[str, tuple[str, str]]],
                                   tuple[Mapping[str, Any], Mapping[str, Mapping | None]]],
                    settles: Iterable[str] = (),
-                   logins: Mapping[str, str | None] | None = None) -> list[Change]:
+                   logins: Mapping[str, str | None] | None = None, *, devices: bool = False,
+                   snmp: Callable[[dict, dict, Stored], Mapping[str, Mapping[str, str]]]
+                   | None = None) -> list[Change]:
     """`change` for a caller that may also change the data sources: it has
     checked src.editable, or it is the command line. `edit` gets the settings
     and Stored.credentials, and returns the new settings and the credentials
     entered with them (`merge_credentials`). Raises SourcesLocked while the
     env file still owns the sources, and NeedsCredential. `logins` has the
     login passwords to save with the change (`apply_logins`); the edit may
-    fill it, since it runs first."""
-    return _change(conn, env, who, edit, settles, True, logins=logins)
+    fill it, since it runs first. With `devices`, the command line may change
+    the devices too, and `snmp(old, new, stored)` gives the SNMP secrets to
+    save (`change_devices`)."""
+    return _change(conn, env, who, edit, settles, True, logins=logins, devices=devices,
+                   snmp=snmp)
 
 
 def change_logins(conn: sqlite3.Connection, env: Mapping[str, str], who: str,
@@ -1198,6 +1477,18 @@ def change_logins(conn: sqlite3.Connection, env: Mapping[str, str], who: str,
     return _change(conn, env, who, wrapped, (), False, logins=entered)
 
 
+def change_devices(conn: sqlite3.Connection, env: Mapping[str, str], who: str,
+                   edit: Callable[[dict[str, Any]], Mapping[str, Any]],
+                   entered: Mapping[str, Mapping[str, str]] | None = None) -> list[Change]:
+    """`change` for a caller that may change the devices and their SNMP
+    credentials (#354): a signed-in session on Settings, after it checked that
+    the stack runs the monitoring engine. `entered` has the secrets typed for
+    SNMP credentials, by name. Raises DevicesRefused, and SourcesLocked for an
+    edit of a data source."""
+    return _change(conn, env, who, lambda doc, saved: (edit(doc), {}), (), False,
+                   devices=True, snmp=lambda old, new, stored: entered or {})
+
+
 def start_without(conn: sqlite3.Connection, env: Mapping[str, str], who: str,
                   names: Iterable[str]) -> None:
     """Take the sources over without `names`, because someone who may edit
@@ -1208,6 +1499,8 @@ def start_without(conn: sqlite3.Connection, env: Mapping[str, str], who: str,
 
 def _change(conn, env, who, edit, settles, may_change_sources: bool,
             without: tuple[str, ...] = (), logins: Mapping[str, str | None] | None = None,
+            devices: bool = False,
+            snmp: Callable[[dict, dict, Stored], Mapping[str, Mapping[str, str]]] | None = None,
             ) -> list[Change]:
     if conn.in_transaction:
         conn.commit()
@@ -1250,11 +1543,18 @@ def _change(conn, env, who, edit, settles, may_change_sources: bool,
                 used = stored.cfg or conn.execute(
                     "SELECT 1 FROM app_state WHERE key = 'last_poll'").fetchone()
                 _record(conn, "upgrade" if used else FIRST_START, [("*", None, doc)])
+            # the settings file's SNMP credentials take their secrets from the
+            # environment, as its sources do
+            found = snmp_from_env(env, doc.get("snmp_credentials", ()))
+            if found:
+                _record(conn, FIRST_START, [(c.setting, None, c.new) for c in _sync_snmp(
+                    conn, Vault(env), {}, {}, doc, found)])
         elif moved is not None:
             _store(conn, stored.doc, doc)
             _mark(conn, skipped)
             _record(conn, ENV_FILE, [("sources", None, e) for e in moved])
-        saved, vault = read(conn).credentials, Vault(env)
+        fresh = read(conn)
+        saved, vault = fresh.credentials, Vault(env)
         if empty:
             doc = {**doc, "sources": []}
         new, entered = edit(doc, saved)
@@ -1265,6 +1565,11 @@ def _change(conn, env, who, edit, settles, may_change_sources: bool,
         elif empty:             # nobody added one, so nobody owns them yet
             doc, new = ({n: v for n, v in d.items() if n != "sources"} for d in (doc, new))
         changes = diff(doc, new)
+        if any(c.setting in DEVICE_SETTINGS for c in changes):
+            if not devices:
+                raise SourcesLocked("Devices and SNMP credentials change only from a signed-in "
+                                    "session, on Settings, or with patchbay settings import.")
+            _device_edits(doc, new)
         merged, again = merge_credentials(vault, saved, doc.get("sources", ()),
                                           new.get("sources", ()), entered)
         if (entered or merged or ("sources" in new) != ("sources" in doc)
@@ -1284,6 +1589,8 @@ def _change(conn, env, who, edit, settles, may_change_sources: bool,
                          [(n,) for n, c in merged.items() if c is None])
         secret = credential_changes(merged, new.get("sources", ()))
         secret += apply_logins(conn, vault, doc, new, {**from_env, **(logins or {})})
+        secret += _sync_snmp(conn, vault, fresh.snmp_secrets, doc, new,
+                             snmp(doc, new, fresh) if snmp else {})
         if changes or secret:
             _record(conn, who, _lines(doc, new, changes)
                     + [(c.setting, None, c.new) for c in secret])

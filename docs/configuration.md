@@ -59,7 +59,8 @@ variable. [Data sources](#data-sources) has the variables of each source:
 | On **Settings** | In the settings file | Fields of an entry | Variable before 0.30.0 |
 |---|---|---|---|
 | Data sources | `[[sources]]` | `source`, `address`, `app_id` (phpIPAM only), optional `verify_certificate` (`true`, `false`, or the path of a CA file) | See [Data sources](#data-sources) |
-| Devices | `[[devices]]` | `name`, `address` (an IP address), optional `snmp` | None |
+| Devices | `[[devices]]` | `name`, `address` (an IP address), `snmp` (an SNMP credential's name) | None. See [Devices](#devices) |
+| SNMP credentials | `[[snmp_credentials]]` | `name`, `version` (`"v2c"` or `"v3"`), and for v3 `user`, `level`, `auth_protocol`, `privacy_protocol`; optional `community_env`, `auth_password_env`, `privacy_password_env` | None. See [Devices](#devices) |
 | Config backup logins | `[[logins]]` | `name`, `user`, optional `password_env` (the variable an import reads the password from, ending in `_PASSWORD`, `_SECRET`, or `_COMMUNITY`) | None. See [Config backup logins](#config-backup-logins) |
 | The login of each device | `[[device_logins]]` | `device`, `login`, `model` (an Oxidized model, such as `ios`) | None. See [Config backup logins](#config-backup-logins) |
 | Cables | `[[cables]]` | `from`, `to` | `PATCHBAY_LINKS` |
@@ -814,6 +815,76 @@ public stack and your saved entry reaches the built-in engine by its older name
 **Ops** offers to switch it to managed. Switching removes the entry and its saved
 credential, and needs sign-in (or `PATCHBAY_OPEN_SOURCE_EDITING`) and sources in
 the database; **Keep the source** closes the item and changes nothing.
+
+### Devices
+
+With a managed monitoring engine, **Settings** has a **Devices** section, and
+patchbay owns the device list ([ADR-0007](adr/0007-managed-engines.md)). The list
+then outlives the engine: a new host gets its devices back from a backup.
+
+- **SNMP credentials** are named, so many devices can share one. Each is SNMPv2c,
+  with a community, or SNMPv3, with a user, a level (`noAuthNoPriv`, `authNoPriv`,
+  or `authPriv`), and the protocols and passwords that its level uses. The secret
+  follows the rules for source credentials: it's encrypted with
+  [the key file](#the-key-file), never shown again, left out of exports, and the
+  history records only that it was saved. The engine keeps a copy for each device.
+  Give it a read-only community or user on each device.
+- **Devices** have a name, which the engine calls the device's hostname, an IP
+  address, and an SNMP credential. When you add one, patchbay adds it to the engine
+  with the address as its IP override, so the engine monitors it by address even
+  when DNS is down. The page shows what the engine found, or its error, and saves
+  nothing unless the engine took the device.
+- **Removing** a device asks first, because the engine deletes its graphs, ports,
+  event log, and alert history with it. patchbay then removes it from the engine and
+  from its list.
+- **Restore:** at each poll, patchbay adds again each device on its list that the
+  engine lacks, as on a new host after a restore. A device that the engine refuses
+  waits an hour before the next try, and **Settings** shows the engine's answer.
+
+The scope is add, remove, and credentials. Everything else about a device stays in
+the engine. A device is never edited: to change its address or its credential,
+remove it and add it again. A credential is added and removed, never changed, and
+one that devices use can't be removed. To change the credential of devices, add a
+new one. patchbay doesn't yet change a credential that devices use, because the
+engine's API can't change the SNMP credential of a device that exists. Devices that
+you added in the engine yourself stay there, and patchbay doesn't list them.
+
+Changes need a signed-in session. `PATCHBAY_OPEN_SOURCE_EDITING` doesn't open them.
+With a LibreNMS that you run yourself, the section is read-only, and patchbay writes
+nothing to it. patchbay itself never connects to a device: the engine does.
+
+In [the settings file](#the-settings-file), a credential can name the environment
+variables that `patchbay settings import` reads its secret from. A name can't start
+with `PATCHBAY_` or be a data source's variable:
+
+```toml
+[[snmp_credentials]]
+name = "switches"
+version = "v2c"
+community_env = "SWITCH_COMMUNITY"
+
+[[snmp_credentials]]
+name = "core"
+version = "v3"
+user = "monitor"
+level = "authPriv"
+auth_protocol = "SHA"
+privacy_protocol = "AES"
+auth_password_env = "CORE_SNMP_AUTH"
+privacy_password_env = "CORE_SNMP_PRIVACY"
+
+[[devices]]
+name = "sw1.example.net"
+address = "192.0.2.10"
+snmp = "switches"
+```
+
+Only `patchbay settings import` and the first start take devices and SNMP
+credentials from a file. The **Settings file** section doesn't offer them. A file
+that doesn't mention them leaves them alone. The import adds a device to patchbay's
+list, and the next poll adds it to the engine. A device that the file removes leaves
+patchbay's list, and the engine keeps it. A new secret for a credential that devices
+use makes the import refuse the whole file.
 
 ### Config backup logins
 

@@ -1,0 +1,519 @@
+"""Devices and SNMP credentials on Settings, added to the managed monitoring
+engine through its API (#354, ADR-0007). The engine is a recording fake:
+nothing here reaches a network, and every name, address, and secret is
+invented. The secrets are canaries: no page, history line, export, or log
+may hold them."""
+
+import json
+import logging
+import os
+import sqlite3
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from patchbay import auth, cli, db, devices, managed, poll, settings_store as store
+from patchbay.config import environment, load_settings
+
+SAME = {"Origin": "http://testserver"}
+TOKEN = "7|FAKEdevicesTOKENcanary0123456789"
+LINK = {"format": 1, "role": "monitor", "engine": "librenms", "address": "http://monitor:8000",
+        "account": "patchbay", "token_id": 7, "token": TOKEN, "created": "2026-12-13T04:53:12Z"}
+COMMUNITY = "c0mmunityCANARY"
+AUTH_PW = "authCANARYpass"
+PRIV_PW = "privCANARYpass"
+SECRETS = (COMMUNITY, AUTH_PW, PRIV_PW)
+
+V2C = {"name": "switches", "version": "v2c", "community": COMMUNITY}
+V3 = {"name": "core", "version": "v3", "user": "monitor", "level": "authPriv",
+      "auth_protocol": "SHA", "auth_password": AUTH_PW,
+      "privacy_protocol": "AES", "privacy_password": PRIV_PW}
+DEVICE = {"name": "sw1.example.net", "address": "192.0.2.10", "snmp": "switches"}
+
+
+class Engine:
+    """The monitoring engine's API, as far as the device list goes."""
+
+    def __init__(self):
+        self.seen: list[httpx.Request] = []
+        self.devices: dict[str, dict] = {}
+        self.refuse: tuple[int, str] | None = None
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.seen.append(request)
+        assert request.headers["X-Auth-Token"] == TOKEN
+        if self.refuse:
+            return httpx.Response(self.refuse[0], json={"status": "error",
+                                                        "message": self.refuse[1]})
+        if request.method == "POST" and request.url.path == "/api/v0/devices":
+            body = json.loads(request.content)
+            if body["hostname"] in self.devices:
+                return httpx.Response(400, json={"status": "error",
+                                                 "message": "Already have device"})
+            found = {"device_id": len(self.devices) + 1, "hostname": body["hostname"],
+                     "sysName": "sw1", "os": "ios", "hardware": "WS-C2960", "status": 1,
+                     # an admin token's answers carry the secrets (LibreNMS 26.x)
+                     "community": body.get("community"), "authpass": body.get("authpass")}
+            self.devices[body["hostname"]] = found
+            return httpx.Response(200, json={"status": "ok", "devices": [found]})
+        if request.method == "GET" and request.url.path == "/api/v0/devices":
+            return httpx.Response(200, json={"status": "ok",
+                                             "devices": list(self.devices.values())})
+        if request.method == "DELETE":
+            wanted = request.url.path.rsplit("/", 1)[1]
+            name = next((n for n, d in self.devices.items() if str(d["device_id"]) == wanted),
+                        None)
+            if name is None:
+                return httpx.Response(404, json={"status": "error", "message": "not found"})
+            del self.devices[name]
+            return httpx.Response(200, json={"status": "ok", "devices": []})
+        return httpx.Response(405)
+
+    def posts(self):
+        return [json.loads(r.content) for r in self.seen if r.method == "POST"]
+
+
+@pytest.fixture()
+def engine(tmp_path, clean_env):
+    """A managed monitoring engine: the link file, and the fake behind it."""
+    d = tmp_path / "link"
+    d.mkdir()
+    (d / managed.MONITOR_FILE).write_text(json.dumps(LINK))
+    clean_env.setattr(managed, "LINK_DIR", str(d))
+    clean_env.setattr(managed, "CONFIG_BACKUP_DIR", str(tmp_path / "no-config-backup"))
+    fake = Engine()
+    clean_env.setattr(devices, "_client", lambda settings, poll: httpx.Client(
+        transport=httpx.MockTransport(fake)))
+    fake.link = d
+    return fake
+
+
+@pytest.fixture()
+def signed_in(clean_env):
+    clean_env.setenv("PATCHBAY_AUTH", "password")
+    clean_env.setenv("PATCHBAY_PASSWORD_HASH", auth.hash_password("pw"))
+    from patchbay import web
+    with TestClient(web.app, follow_redirects=False) as c:
+        c.cookies.set(auth.SESSION_COOKIE, auth.session_token(load_settings(), "operator"))
+        yield c
+
+
+def stored():
+    with db.connect(load_settings().db_path) as c:
+        db.init(c)
+        return store.read(c)
+
+
+def everything_written():
+    """Every byte of the database and the export, where no secret may be."""
+    path = load_settings().db_path
+    with db.connect(path) as c:
+        c.commit()
+        c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        history = json.dumps([tuple(r) for r in c.execute("SELECT * FROM settings_history")])
+        settings = json.dumps([tuple(r) for r in c.execute("SELECT * FROM settings")])
+    return history + settings + store.to_toml(stored().doc)
+
+
+def assert_no_secret(*texts):
+    for text in texts:
+        for s in SECRETS + (TOKEN.split("|")[1],):
+            assert s not in text
+
+
+def change(edit, entered=None):
+    with db.connect(load_settings().db_path) as c:
+        db.init(c)
+        return store.change_devices(c, environment(), "test", edit, entered)
+
+
+def add_credential(doc, raw):
+    entry = store.check_entry("snmp_credentials", {
+        k: v for k, v in raw.items() if k not in store.SNMP_SECRET_ENV})
+    return {**doc, "snmp_credentials": [*doc.get("snmp_credentials", []), entry]}
+
+
+def secret_of(raw):
+    return {raw["name"]: {k: raw[k] for k in store.SNMP_SECRET_ENV if k in raw}}
+
+
+# --- the settings ---------------------------------------------------------------
+
+@pytest.mark.parametrize("raw,why", [
+    ({"name": "a", "version": "v1"}, "version must be one of v2c, v3"),
+    ({"name": "a", "version": "v2c", "user": "x"}, "is SNMP v2c, which has no 'user'"),
+    ({"name": "a", "version": "v3", "level": "authPriv", "auth_protocol": "SHA",
+      "privacy_protocol": "AES"}, "needs 'user'"),
+    ({"name": "a", "version": "v3", "user": "u", "level": "authNoPriv"}, "auth_protocol"),
+    ({"name": "a", "version": "v3", "user": "u", "level": "authNoPriv", "auth_protocol": "SHA",
+      "privacy_protocol": "AES"}, "privacy_protocol"),
+    ({"name": "a", "version": "v2c", "community_env": "PATCHBAY_DB"}, "patchbay's own"),
+    ({"name": "a", "version": "v2c", "community_env": "LIBRENMS_TOKEN"}, "patchbay's own"),
+    ({"name": "a", "version": "v2c", "community_env": "MYSQL_PASSWORD"}, "patchbay's own"),
+    ({"name": "a", "version": "v2c", "community_env": "A B"}, "name of an environment"),
+    ({"name": "a/b", "version": "v2c"}, "letters"),
+])
+def test_an_snmp_credential_is_checked_whole(raw, why):
+    with pytest.raises(ValueError, match=why.replace("(", r"\(").replace(")", r"\)")):
+        store.check_entry("snmp_credentials", raw)
+
+
+@pytest.mark.parametrize("raw,why", [
+    ({"name": "12345", "address": "192.0.2.1"}, "hostname"),     # the engine reads an id
+    ({"name": "sw 1", "address": "192.0.2.1"}, "hostname"),
+    ({"name": "sw1", "address": "sw1.example.net"}, "IPv4 or IPv6"),
+    ({"name": "sw1", "address": "0.0.0.0"}, "own address"),
+    ({"name": "sw1", "address": "224.0.0.1"}, "own address"),
+])
+def test_a_device_is_checked(raw, why):
+    with pytest.raises(ValueError, match=why):
+        store.check_entry("devices", raw)
+
+
+def test_a_device_names_its_address_and_credential():
+    e = store.check_entry("devices", {"name": "sw1.example.net.", "address": "2001:db8::0:1",
+                                      "snmp": "switches"})
+    assert e == {"name": "sw1.example.net", "address": "2001:db8::1", "snmp": "switches"}
+    assert store.device_problems({"devices": [e]}) == [
+        "devices, entry 1: there is no SNMP credential called 'switches'"]
+
+
+def test_a_settings_file_with_a_device_and_no_credential_is_refused():
+    with pytest.raises(store.BadSettings, match="no SNMP credential called 'x'"):
+        store.from_toml('[[devices]]\nname = "sw1"\naddress = "192.0.2.1"\nsnmp = "x"\n')
+
+
+def test_a_secret_is_encrypted_and_recorded_without_itself(engine, clean_env, caplog):
+    caplog.set_level(logging.DEBUG)
+    change(lambda d: add_credential(add_credential(d, V2C), V3), {**secret_of(V2C), **secret_of(V3)})
+    s = stored()
+    assert set(s.snmp_secrets) == {"switches", "core"}
+    vault = store.Vault(environment())
+    assert store.snmp_secret(vault, s, "switches") == {"community": COMMUNITY}
+    assert store.snmp_secret(vault, s, "core") == {"auth_password": AUTH_PW,
+                                                   "privacy_password": PRIV_PW}
+    assert_no_secret(everything_written(), caplog.text)
+    with db.connect(load_settings().db_path) as c:
+        assert "SNMP credential core: secret saved" in [
+            h["new"] for h in store.history(c, 10)]
+    export = store.to_toml(s.doc)
+    assert '[[snmp_credentials]]\nname = "core"\nversion = "v3"\nuser = "monitor"' in export
+
+
+def test_a_credential_without_a_secret_that_it_needs_is_refused(engine):
+    with pytest.raises(store.DevicesRefused, match="community is empty"):
+        change(lambda d: add_credential(d, V2C), {"switches": {"community": ""}})
+    with pytest.raises(store.DevicesRefused, match="at least 8"):
+        change(lambda d: add_credential(d, V3), {"core": {"auth_password": "short",
+                                                          "privacy_password": PRIV_PW}})
+    assert stored().snmp_secrets == {}
+
+
+def test_other_edits_cant_change_devices(engine, clean_env):
+    with db.connect(load_settings().db_path) as c:
+        db.init(c)
+        with pytest.raises(store.SourcesLocked, match="signed-in session"):
+            store.change(c, environment(), "x", lambda d: add_credential(d, V2C))
+    assert "snmp_credentials" not in stored().doc
+
+
+def test_a_credential_in_use_isnt_changed_and_a_device_isnt_edited(engine):
+    change(lambda d: add_credential(d, V2C), secret_of(V2C))
+    change(lambda d: {**d, "devices": [DEVICE]})
+    with pytest.raises(store.DevicesRefused, match="in use"):
+        change(lambda d: d, {"switches": {"community": "another"}})
+    with pytest.raises(store.DevicesRefused, match="Remove it, and add it again"):
+        change(lambda d: {**d, "devices": [{**DEVICE, "address": "192.0.2.11"}]})
+    # a note isn't the engine's
+    change(lambda d: {**d, "devices": [{**DEVICE, "note": "rack 2"}]})
+    assert store.snmp_secret(store.Vault(environment()), stored(), "switches") \
+        == {"community": COMMUNITY}
+
+
+def test_removing_a_credential_removes_its_secret(engine):
+    change(lambda d: add_credential(d, V2C), secret_of(V2C))
+    change(lambda d: {**d, "snmp_credentials": []})
+    assert stored().snmp_secrets == {}
+
+
+# --- the command line and the first start ---------------------------------------------
+
+FILE = '''[[snmp_credentials]]
+name = "switches"
+version = "v2c"
+community_env = "SWITCH_COMMUNITY"
+
+[[devices]]
+name = "sw1.example.net"
+address = "192.0.2.10"
+snmp = "switches"
+'''
+
+
+def test_the_import_command_takes_secrets_from_the_variables_the_file_names(
+        engine, clean_env, tmp_path, capsys):
+    f = tmp_path / "import.toml"
+    f.write_text(FILE)
+    clean_env.setenv("SWITCH_COMMUNITY", COMMUNITY)
+    with db.connect(load_settings().db_path) as c:
+        db.init(c)
+        store.ensure(c, environment())
+    assert cli.main(["settings", "import", str(f)]) == 0
+    out = capsys.readouterr()
+    assert "SNMP credential switches: secret saved" in out.out
+    assert "the next poll adds these to the monitoring engine" in out.err
+    assert_no_secret(out.out, out.err, everything_written())
+    assert store.snmp_secret(store.Vault(environment()), stored(), "switches") \
+        == {"community": COMMUNITY}
+    assert cli.main(["settings", "import", str(f)]) == 0       # a job that repeats it
+    assert "already match" in capsys.readouterr().err
+    # a new secret for a credential in use is a rotation, which patchbay refuses
+    clean_env.setenv("SWITCH_COMMUNITY", "another")
+    assert cli.main(["settings", "import", str(f)]) == 1
+    assert "in use" in capsys.readouterr().err
+    # a file without devices leaves them alone
+    f.write_text("config_keep = 3\n")
+    assert cli.main(["settings", "import", str(f)]) == 0
+    assert [d["name"] for d in stored().doc["devices"]] == ["sw1.example.net"]
+
+
+def test_the_first_start_takes_the_files_secrets_from_the_environment(engine, clean_env, tmp_path):
+    (tmp_path / "settings.toml").write_text(FILE)
+    clean_env.setenv("SWITCH_COMMUNITY", COMMUNITY)
+    with db.connect(load_settings().db_path) as c:
+        db.init(c)
+        store.ensure(c, environment())
+    s = stored()
+    assert [d["name"] for d in s.doc["devices"]] == ["sw1.example.net"]
+    assert store.snmp_secret(store.Vault(environment()), s, "switches") == {"community": COMMUNITY}
+    assert_no_secret(everything_written())
+
+
+def test_the_page_doesnt_import_devices_from_the_file(engine, tmp_path, client_page):
+    with db.connect(load_settings().db_path) as c:
+        db.init(c)
+        store.change(c, environment(), "test", lambda d: {**d, "config_keep": 3})
+    (tmp_path / "settings.toml").write_text("config_keep = 3\n" + FILE)
+    page = client_page.get("/settings").text
+    assert "only <span class=\"mono\">patchbay settings import</span> takes them" in page
+    assert 'value="' not in page.split('id="settingsfile"')[1].split("</div>")[0]
+
+
+@pytest.fixture()
+def client_page(clean_env):
+    from patchbay import web
+    return TestClient(web.app)
+
+
+# --- Settings ------------------------------------------------------------------------
+
+def form_credential(client, raw):
+    return client.post("/settings/devices/credential", data=raw, headers=SAME)
+
+
+def test_settings_adds_a_device_to_the_engine_with_its_ip_override(engine, signed_in, caplog):
+    caplog.set_level(logging.DEBUG)
+    r = form_credential(signed_in, {**V2C, "user": "ignored", "note": "access switches"})
+    assert r.status_code == 303 and r.headers["location"] == "/settings#snmp_credentials"
+    page = signed_in.get("/settings").text
+    assert 'id="snmp-switches"' in page and "saved" in page
+    r = signed_in.post("/settings/devices/add", data={**DEVICE, "note": "rack 1"}, headers=SAME)
+    assert r.status_code == 200, r.text
+    assert "Device added" in r.text and "WS-C2960" in r.text and "ios" in r.text
+    assert engine.posts() == [{"hostname": "sw1.example.net", "overwrite_ip": "192.0.2.10",
+                               "snmpver": "v2c", "community": COMMUNITY}]
+    assert stored().doc["devices"] == [{**DEVICE, "note": "rack 1"}]
+    page = signed_in.get("/settings").text
+    assert 'id="device-sw1.example.net"' in page
+    assert_no_secret(r.text, page, everything_written(), caplog.text)
+
+
+def test_a_v3_credential_reaches_the_engine_whole(engine, signed_in):
+    assert form_credential(signed_in, {**V3, "community": "dropped"}).status_code == 303
+    assert "community" not in str(stored().snmp_secrets)
+    r = signed_in.post("/settings/devices/add", data={**DEVICE, "snmp": "core"}, headers=SAME)
+    assert r.status_code == 200
+    assert engine.posts()[0] == {
+        "hostname": "sw1.example.net", "overwrite_ip": "192.0.2.10", "snmpver": "v3",
+        "authlevel": "authPriv", "authname": "monitor", "authalgo": "SHA", "authpass": AUTH_PW,
+        "cryptoalgo": "AES", "cryptopass": PRIV_PW}
+
+
+def test_the_engines_refusal_is_shown_without_the_secret_and_nothing_is_saved(engine, signed_in):
+    form_credential(signed_in, V2C)
+    engine.refuse = (400, f"Could not connect to sw1.example.net with community {COMMUNITY}")
+    r = signed_in.post("/settings/devices/add", data=DEVICE, headers=SAME)
+    assert r.status_code == 502
+    assert "Could not connect to sw1.example.net with community •••" in r.text
+    assert "Nothing was saved" in r.text
+    assert_no_secret(r.text)
+    assert "devices" not in stored().doc
+
+
+@pytest.mark.parametrize("data,why", [
+    ({**DEVICE, "snmp": "nope"}, "That SNMP credential is gone."),
+    ({**DEVICE, "address": "nope"}, "IPv4 or IPv6"),
+    ({k: v for k, v in DEVICE.items() if k != "snmp"}, "Pick an SNMP credential"),
+])
+def test_a_device_that_cant_be_added_never_reaches_the_engine(engine, signed_in, data, why):
+    form_credential(signed_in, V2C)
+    r = signed_in.post("/settings/devices/add", data=data, headers=SAME)
+    assert r.status_code in (400, 409) and why in r.text
+    assert engine.seen == []
+
+
+def test_a_second_device_with_one_address_is_refused(engine, signed_in):
+    form_credential(signed_in, V2C)
+    signed_in.post("/settings/devices/add", data=DEVICE, headers=SAME)
+    r = signed_in.post("/settings/devices/add", data={**DEVICE, "name": "sw2"}, headers=SAME)
+    assert r.status_code == 409 and "has the address 192.0.2.10 already" in r.text
+    assert len(engine.posts()) == 1
+
+
+def test_removal_asks_first_and_says_what_the_engine_deletes(engine, signed_in):
+    form_credential(signed_in, V2C)
+    signed_in.post("/settings/devices/add", data=DEVICE, headers=SAME)
+    r = signed_in.post("/settings/devices/remove", data={"name": DEVICE["name"]}, headers=SAME)
+    assert r.status_code == 200 and "Remove sw1.example.net?" in r.text
+    assert devices.DELETES in r.text and 'name="confirmed" value="yes"' in r.text
+    assert not [q for q in engine.seen if q.method == "DELETE"]
+    r = signed_in.post("/settings/devices/remove",
+                       data={"name": DEVICE["name"], "confirmed": "yes"}, headers=SAME)
+    assert r.status_code == 200 and "Removed sw1.example.net from patchbay and from the" in r.text
+    assert [q.url.path for q in engine.seen if q.method == "DELETE"] == ["/api/v0/devices/1"]
+    assert stored().doc.get("devices", []) == []
+
+
+def test_removing_a_device_the_engine_lacks_takes_it_off_the_list(engine, signed_in):
+    form_credential(signed_in, V2C)
+    signed_in.post("/settings/devices/add", data=DEVICE, headers=SAME)
+    engine.devices.clear()
+    r = signed_in.post("/settings/devices/remove",
+                       data={"name": DEVICE["name"], "confirmed": "yes"}, headers=SAME)
+    assert r.status_code == 200 and "didn&#39;t have it" in r.text
+    assert not [q for q in engine.seen if q.method == "DELETE"]
+    assert stored().doc.get("devices", []) == []
+
+
+def test_a_credential_that_devices_use_cant_be_removed(engine, signed_in):
+    form_credential(signed_in, V2C)
+    signed_in.post("/settings/devices/add", data=DEVICE, headers=SAME)
+    r = signed_in.post("/settings/devices/credential/remove", data={"name": "switches"},
+                       headers=SAME)
+    assert r.status_code == 409 and "Devices use it: sw1.example.net" in r.text
+    assert "switches" in stored().snmp_secrets
+
+
+def test_a_second_credential_with_one_name_is_refused(engine, signed_in):
+    form_credential(signed_in, V2C)
+    r = form_credential(signed_in, {**V2C, "community": "another"})
+    assert r.status_code == 400 and "already" in r.text
+    assert store.snmp_secret(store.Vault(environment()), stored(), "switches") \
+        == {"community": COMMUNITY}
+
+
+def test_from_another_site_nothing_changes(engine, signed_in):
+    assert signed_in.post("/settings/devices/credential", data=V2C).status_code == 403
+    assert "snmp_credentials" not in stored().doc
+
+
+@pytest.mark.parametrize("override", [False, True])
+def test_with_sign_in_off_nobody_changes_devices(engine, clean_env, override):
+    if override:
+        clean_env.setenv("PATCHBAY_OPEN_SOURCE_EDITING", "on")
+    from patchbay import web
+    with TestClient(web.app, follow_redirects=False) as c:
+        assert c.post("/settings/devices/credential", data=V2C, headers=SAME).status_code == 403
+        assert c.post("/settings/devices/add", data=DEVICE, headers=SAME).status_code == 403
+        assert c.post("/settings/devices/remove", data={"name": "x", "confirmed": "yes"},
+                      headers=SAME).status_code == 403
+        page = c.get("/settings").text
+    assert "Read-only while sign-in is off" in page.split('id="devices"')[1]
+    assert 'action="/settings/devices/add"' not in page
+    assert engine.seen == [] and "snmp_credentials" not in stored().doc
+
+
+def test_toward_an_engine_you_run_yourself_the_section_is_read_only(engine, signed_in):
+    (engine.link / managed.MONITOR_FILE).unlink()
+    r = form_credential(signed_in, V2C)
+    assert r.status_code == 409 and "stack file runs" in r.text
+    page = signed_in.get("/settings").text
+    assert "the stack doesn&#39;t run your monitoring engine" in page \
+        or "the stack doesn't run your monitoring engine" in page
+    assert 'action="/settings/devices/credential"' not in page
+    assert engine.seen == []
+
+
+# --- the poll's restore step ---------------------------------------------------------
+
+class FakeLibreNMS:
+    """A LibreNMS collection that stores the engine's device list."""
+
+    def __init__(self, engine):
+        self.engine = engine
+
+    def collect(self, settings, conn):
+        db.save_raw(conn, source="librenms", endpoint="devices",
+                    payload=list(self.engine.devices.values()))
+        return "ok"
+
+
+def run_poll():
+    settings = load_settings()
+    report = poll.Report()
+    with db.connect(settings.db_path) as c:
+        db.init(c)
+        poll.run_cycle(c, settings, {"librenms": FakeLibreNMS(ENGINE[0])}, report,
+                       configured=["librenms"], full=True)
+    return report.lines
+
+
+ENGINE: list = []
+
+
+def test_the_poll_adds_again_a_device_that_the_engine_lacks(engine, signed_in, clean_env):
+    ENGINE[:] = [engine]
+    clean_env.setattr(poll, "_pin", lambda *a, **k: None)
+    form_credential(signed_in, V2C)
+    signed_in.post("/settings/devices/add", data=DEVICE, headers=SAME)
+    engine.devices.clear()          # a new host, after a restore
+    lines = run_poll()
+    assert any("devices: added 1 that the monitoring engine lacked: sw1.example.net" in ln
+               for ln in lines), lines
+    assert len(engine.posts()) == 2 and "sw1.example.net" in engine.devices
+    lines = run_poll()              # the engine has it now
+    assert len(engine.posts()) == 2
+
+
+def test_a_device_that_the_engine_refuses_waits_an_hour(engine, signed_in, clean_env):
+    ENGINE[:] = [engine]
+    clean_env.setattr(poll, "_pin", lambda *a, **k: None)
+    form_credential(signed_in, V2C)
+    signed_in.post("/settings/devices/add", data=DEVICE, headers=SAME)
+    engine.devices.clear()
+    engine.refuse = (400, f"no answer with {COMMUNITY}")
+    lines = run_poll()
+    assert any("couldn't add sw1.example.net" in ln and "•••" in ln for ln in lines), lines
+    assert_no_secret("\n".join(lines))
+    page = signed_in.get("/settings").text
+    assert "not there: The monitoring engine refused it" in page
+    assert_no_secret(page)
+    sent = len(engine.seen)
+    lines = run_poll()
+    assert len(engine.seen) == sent
+    assert any("wait an hour" in ln for ln in lines)
+
+
+def test_no_restore_toward_an_engine_you_run_yourself(engine, signed_in, clean_env):
+    ENGINE[:] = [engine]
+    clean_env.setattr(poll, "_pin", lambda *a, **k: None)
+    form_credential(signed_in, V2C)
+    signed_in.post("/settings/devices/add", data=DEVICE, headers=SAME)
+    engine.devices.clear()
+    sent = len(engine.seen)
+    (engine.link / managed.MONITOR_FILE).unlink()
+    clean_env.setenv("LIBRENMS_URL", "http://librenms.example.net")
+    clean_env.setenv("LIBRENMS_TOKEN", "x")
+    run_poll()
+    assert len(engine.seen) == sent

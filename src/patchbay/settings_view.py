@@ -437,13 +437,15 @@ GROUPS = (
 )
 
 
-# Settings with a section of their own (login_view.py has their inputs):
-# their name on the page, and the section's id. #354 gives the devices theirs.
+# Settings with a section of their own (login_view.py and devices.py have
+# their inputs): their name on the page, and the section's id.
 OWN_SECTIONS = {
     "logins": ("Config backup logins", "logins"),
     "device_logins": ("Config backup logins", "logins"),
     store.LOGIN_SECRET: ("Config backup logins", "logins"),
-    "devices": ("Config backup logins", "logins"),      # until #354
+    "devices": ("Devices", "devices"),
+    "snmp_credentials": ("SNMP credentials", "snmp_credentials"),
+    store.SNMP_SECRET: ("SNMP credentials", "snmp_credentials"),
 }
 
 

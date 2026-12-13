@@ -1,9 +1,10 @@
 """The key file, and what is encrypted with it (ADR-0005 rule 6).
 
-The sources' credentials, the config backup logins' passwords, and the
-alert webhook URLs are stored encrypted. The key is a file beside the
-database, which `patchbay backup` doesn't copy, so a stolen backup doesn't
-reveal them. It is no protection from someone who can
+The sources' credentials, the config backup logins' passwords, the SNMP
+credentials' secrets (#354), and the alert webhook URLs are stored
+encrypted. The key is a file beside the database, which `patchbay backup`
+doesn't copy, so a stolen backup doesn't reveal them. It is no protection
+from someone who can
 read the data directory.
 
 Three rules:
@@ -53,6 +54,7 @@ def holds_sealed(conn: sqlite3.Connection) -> bool:
     return any(table in tables and conn.execute(query).fetchone() for table, query in (
         ("source_credentials", "SELECT 1 FROM source_credentials"),
         ("login_secrets", "SELECT 1 FROM login_secrets"),
+        ("snmp_secrets", "SELECT 1 FROM snmp_secrets"),
         ("alert_transports", f"SELECT 1 FROM alert_transports WHERE url LIKE '{SEALED}%'")))
 
 

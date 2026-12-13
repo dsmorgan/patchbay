@@ -268,7 +268,26 @@ docker run -d --name "$sim" --network "${COMPOSE_PROJECT_NAME}_default" \
     --entrypoint snmpd ghcr.io/dsmorgan/patchbay-monitor:ci -f -Lo -C -c /etc/snmp/snmpd.conf > /dev/null
 until_ok 60 "the simulated device to answer" \
     dc exec -T monitor snmpget -v2c -c cipublic -t 2 -r 0 snmp-sim 1.3.6.1.2.1.1.5.0
-lnms device:add --v2c -c cipublic snmp-sim
+
+step "Settings adds the simulated device to the engine, with its IP override (#354)"
+sim_ip=$(docker inspect --format "{{(index .NetworkSettings.Networks \"${COMPOSE_PROJECT_NAME}_default\").IPAddress}}" "$sim")
+[ -n "$sim_ip" ] || fail "the simulated device has no address"
+added=$(post -b "$jar" -d "name=ci&version=v2c&community=cipublic" "$base/settings/devices/credential" | cut -d' ' -f1)
+[ "$added" = 303 ] || fail "Settings didn't take the SNMP credential: HTTP $added"
+answer=$(curl -s --max-time 150 -b "$jar" -H "Origin: $base" -w '\n%{http_code}' \
+    -d "name=snmp-sim&address=$sim_ip&snmp=ci" "$base/settings/devices/add")
+[ "${answer##*$'\n'}" = 200 ] || { echo "$answer" | sed 's/<[^>]*>//g' | grep -v '^\s*$' | tail -20; fail "Settings didn't add the device"; }
+grep -q 'Device added' <<< "$answer" || fail "the page doesn't say that the device was added"
+grep -q 'sim1.example.net' <<< "$answer" || fail "the page doesn't show what the engine found"
+! grep -qF cipublic <<< "$answer" || fail "the page shows the SNMP community"
+! grep -qF cipublic <<< "$(curl -s --max-time 20 -b "$jar" "$base/settings")" \
+    || fail "Settings shows the SNMP community"
+# the engine has the device, monitored by its address
+override=$(dc exec -T poller python -c "
+import json, sys, urllib.request as u
+r = u.Request(sys.argv[1] + '/api/v0/devices/snmp-sim', headers={'X-Auth-Token': sys.argv[2]})
+print(json.load(u.urlopen(r, timeout=10))['devices'][0]['overwrite_ip'])" "$address" "$token" | tr -d '\r')
+[ "$override" = "$sim_ip" ] || fail "the engine's IP override is '$override', not the device's address"
 lnms device:discover snmp-sim > /dev/null
 lnms device:poll snmp-sim > /dev/null
 
@@ -350,9 +369,10 @@ grep -q '^\[ok\]   librenms: 1 devices, [1-9][0-9]* ports' <<< "$poll" \
     || fail "the poll didn't read the device and its ports from LibreNMS"
 grep -q '^\[ok\]   oxidized: ' <<< "$poll" || fail "the poll didn't read Oxidized"
 ! grep -q '^\[fail\]' <<< "$poll" || fail "the poll has a source error"
-# the service account may edit devices: the pin writes from the first poll
-grep -q '^\[ok\]   pin: 1 LibreNMS devices, 1 pinned now' <<< "$poll" \
-    || fail "the poll didn't pin the device: the service account's token may not edit devices"
+# Settings set the IP override when it added the device (#354), to the
+# address that DNS gives for its name, so the pin step adopts it
+grep -q '^\[ok\]   pin: 1 LibreNMS devices, 0 pinned now, 0 to fix' <<< "$poll" \
+    || fail "the pin step didn't adopt the IP override that Settings set"
 ! grep -q '^\[warn\] pin' <<< "$poll" || fail "the pin step warned"
 counts=$(dc exec -T poller python -c "
 import sqlite3
@@ -362,6 +382,15 @@ print(c.execute('select count(*) from devices').fetchone()[0],
 read -r devices ports <<< "$counts"
 [ "$devices" = 1 ] && [ "$ports" -gt 0 ] || fail "the model has $devices devices and $ports ports"
 echo "the model has $devices device and $ports ports"
+
+step "the engine loses the device; the next poll adds it again (#354)"
+lnms device:remove snmp-sim > /dev/null
+poll=$(dc exec -T poller patchbay poll) || { echo "$poll"; fail "the poll after the removal failed"; }
+echo "$poll"
+grep -q '^\[ok\]   devices: added 1 that the monitoring engine lacked: snmp-sim' <<< "$poll" \
+    || fail "the poll didn't add the device again"
+lnms device:discover snmp-sim > /dev/null
+lnms device:poll snmp-sim > /dev/null
 
 step "a restart keeps the token; a token that stops working is replaced at the next start"
 setup_lines() { dc logs --no-color monitor | grep -c "patchbay-setup: $1" || true; }
@@ -605,6 +634,17 @@ for p in "$old_pw" "$new_pw" "$third_pw"; do
         fail "the engine's log files hold a database password"
     fi
 done
+
+step "Settings removes the device from the engine, after a confirmation (#354)"
+asked=$(curl -s --max-time 20 -b "$jar" -H "Origin: $base" -d "name=snmp-sim" "$base/settings/devices/remove")
+grep -q 'its graphs' <<< "$asked" || fail "the confirmation doesn't say what the engine deletes"
+[ "$(api "$token" /api/v0/devices/snmp-sim)" = 200 ] \
+    || fail "the engine lost the device before the confirmation"
+removed=$(curl -s --max-time 60 -b "$jar" -H "Origin: $base" -d "name=snmp-sim&confirmed=yes" "$base/settings/devices/remove")
+grep -q 'Removed snmp-sim from patchbay and from the monitoring engine' <<< "$removed" \
+    || fail "Settings didn't remove the device"
+[ "$(api "$token" /api/v0/devices/snmp-sim)" = 404 ] || fail "the engine still has the device"
+! grep -qF cipublic <<< "$(dc logs --no-color patchbay poller 2>&1)" || fail "patchbay's log holds the SNMP community"
 
 step "everything is still up"
 [ "$(code "$base/healthz")" = 200 ] || fail "/healthz isn't 200 after the poll"

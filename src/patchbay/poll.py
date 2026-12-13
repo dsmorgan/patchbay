@@ -162,6 +162,28 @@ def _pin(conn: sqlite3.Connection, settings, report: Report,
     return step.state
 
 
+def _restore(conn: sqlite3.Connection, settings, report: Report, since: float) -> None:
+    """The restore step (#354): add again each device on Settings that the
+    managed monitoring engine lacks, as on a new host after a restore. Runs
+    after the pin step, with no transaction open, only when LibreNMS's
+    collection landed. Never fails the poll."""
+    from . import devices
+    from .config import environment
+
+    try:
+        lines = devices.restore_step(conn, settings, environment(), since)
+    except sqlite3.Error as e:
+        _rollback(conn)
+        report.say(f"[warn] devices: {e}", err=True)
+        return
+    except Exception as e:      # a bug in the restore step must not fail the poll
+        _rollback(conn)
+        report.say(f"[warn] devices: {type(e).__name__}", err=True)
+        return
+    for line in lines:
+        report.say(line, err=line.startswith("[warn]"))
+
+
 def _acknowledge(settings, report: Report) -> None:
     """Tell the managed monitoring engine that this poll used the token in
     its link file (rotation.acknowledge). Never fails the poll."""
@@ -314,6 +336,10 @@ def _run(conn, settings, collectors, report, configured, full, normalize) -> Cyc
         elif "librenms" in collectors:
             report.say("[warn] pin: skipped, because this poll has no new data from "
                        "librenms", err=True)
+
+    # a device that patchbay has and the managed engine lacks goes back (#354)
+    if "librenms" in landed:
+        _restore(conn, settings, report, poll_started)
 
     # the engine revokes a token it replaced only once a poll has used the
     # new one (#353)
