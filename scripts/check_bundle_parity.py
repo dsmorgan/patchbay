@@ -108,7 +108,7 @@ ALLOWED: list[tuple[str, str, str, str, str]] = (
 # the keys of a service that the check reads; any other key with a value is a difference
 _COMPOSE_KEYS = {"image", "command", "entrypoint", "environment", "volumes", "tmpfs", "ports",
                  "networks", "network_mode", "depends_on", "healthcheck", "security_opt",
-                 "cap_drop", "group_add", "user", "restart", "stop_grace_period", "profiles"}
+                 "cap_drop", "cap_add", "group_add", "user", "restart", "stop_grace_period", "profiles"}
 
 
 def compose_config(path: Path) -> dict:
@@ -182,6 +182,7 @@ def compose_facts(name: str, svc: dict, oneshots: set[str]) -> dict[str, object]
         for net, cfg in spec.items():
             f[f"network[{net}]"] = tuple(sorted({name, *((cfg or {}).get("aliases") or [])}))
     f["cap_drop"] = tuple(sorted(svc.get("cap_drop") or []))
+    f["cap_add"] = tuple(sorted(svc.get("cap_add") or []))
     f["no_new_privileges"] = "no-new-privileges:true" in (svc.get("security_opt") or [])
     other_opts = [o for o in svc.get("security_opt") or [] if o != "no-new-privileges:true"]
     if other_opts:
@@ -237,7 +238,7 @@ def _ref(ref: str, suffix: str) -> str:
 
 
 _HANDLED_CONTAINER = {"ContainerName", "Image", "Exec", "Environment", "EnvironmentFile", "Volume", "Tmpfs",
-                      "Network", "PublishPort", "NoNewPrivileges", "DropCapability", "PodmanArgs",
+                      "Network", "PublishPort", "NoNewPrivileges", "DropCapability", "AddCapability", "PodmanArgs",
                       "HealthCmd", "HealthInterval", "HealthTimeout", "HealthRetries", "HealthStartPeriod"}
 
 
@@ -283,6 +284,7 @@ def unit_facts(name: str, ini: dict, depends: dict[str, str]) -> dict[str, objec
         aliases = tuple(sorted(o[len("alias="):] for o in opts.split(",") if o.startswith("alias=")))
         f[f"network[{_ref(ref, '.network')}]"] = aliases
     f["cap_drop"] = tuple(sorted(c.get("DropCapability", [])))
+    f["cap_add"] = tuple(sorted(c.get("AddCapability", [])))
     f["no_new_privileges"] = c.get("NoNewPrivileges") == ["true"]
     args = c.get("PodmanArgs", [])
     f["user"] = MISSING

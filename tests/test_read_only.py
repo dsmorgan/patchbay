@@ -621,7 +621,9 @@ def test_only_the_engines_write_the_link_volume():
     path only read (`rotation.py` writes the requests volume, checked below)."""
     assert f"link_dir={LINK_PATH}\n" in ENGINE_SETUP.read_text(encoding="utf-8")
     backup = ENGINE_SETUP.parents[1] / "config-backup" / "entrypoint.sh"
-    assert f"link_dir={LINK_PATH}\n" in backup.read_text(encoding="utf-8")
+    # its own volume: the container that connects to devices never mounts the
+    # `link` volume, which holds the monitoring token
+    assert f"link_dir={LINK_PATH}-config-backup\n" in backup.read_text(encoding="utf-8")
     assert sorted(rel for rel, _ in _sources()
                   if LINK_PATH in (SRC / rel).read_text(encoding="utf-8")) == sorted(SHARED_READS)
     tree = ast.parse((SRC / "managed.py").read_text(encoding="utf-8"))

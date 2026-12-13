@@ -27,6 +27,7 @@ Volume=patchbay-data.volume:/data
 Volume=patchbay-share.volume:/share
 Volume=patchbay-requests.volume:/run/patchbay/requests
 Volume=patchbay-link.volume:/run/patchbay/link:ro
+Volume=patchbay-link-config-backup.volume:/run/patchbay/link-config-backup:ro
 Volume=patchbay-configs.volume:/run/patchbay/configs
 Network=patchbay-default.network:alias=patchbay
 PublishPort=0.0.0.0:8113:8080/tcp

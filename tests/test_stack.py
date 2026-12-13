@@ -266,8 +266,8 @@ def test_aliases_keep_the_old_names_resolving(full):
 
 
 def test_volumes_are_named_and_each_has_its_writers(full):
-    assert set(full["volumes"]) == {"data", "share", "requests", "link", "configs",
-                                    "engine-secrets", "dbdata", "lnms_data"}
+    assert set(full["volumes"]) == {"data", "share", "requests", "link", "link-config-backup",
+                                    "configs", "engine-secrets", "dbdata", "lnms_data"}
     m = {name: _mounts(s) for name, s in full["services"].items()}
     for name in ("patchbay", "poller"):
         assert m[name]["/data"] == ("data", False)
@@ -275,6 +275,15 @@ def test_volumes_are_named_and_each_has_its_writers(full):
         assert m[name]["/run/patchbay/requests"] == ("requests", False)    # #353: patchbay writes
         assert m[name]["/run/patchbay/link"] == ("link", True)             # the engine writes
         assert m[name]["/run/patchbay/configs"] == ("configs", False)
+        assert m[name]["/run/patchbay/link-config-backup"] == ("link-config-backup", True)
+    # #408: the engine that connects to devices never mounts the token's volume
+    assert "/run/patchbay/link" not in m["config-backup"]
+    assert m["config-backup"]["/run/patchbay/link-config-backup"] == ("link-config-backup", False)
+    assert not any("/run/patchbay/link-config-backup" in m[n] for n in m if n not in
+                   ("patchbay", "poller", "config-backup"))
+    cb = full["services"]["config-backup"]
+    assert cb["security_opt"] == ["no-new-privileges:true"] and cb["cap_drop"] == ["ALL"]
+    assert sorted(cb["cap_add"]) == ["CHOWN", "DAC_OVERRIDE", "SETGID", "SETUID"]
     assert m["monitor"]["/run/patchbay/requests"] == ("requests", True)
     assert "/run/patchbay/requests" not in m["monitor-poller"]
     assert m["monitor"]["/run/patchbay/link"] == ("link", False)
@@ -546,7 +555,7 @@ def test_the_unit_list_is_the_frozen_set():
         "patchbay-monitor-db.container", "patchbay-monitor-cache.container",
         "patchbay-config-backup.container",
         "patchbay-data.volume", "patchbay-share.volume", "patchbay-requests.volume",
-        "patchbay-link.volume", "patchbay-configs.volume", "patchbay-engine-secrets.volume",
+        "patchbay-link.volume", "patchbay-link-config-backup.volume", "patchbay-configs.volume", "patchbay-engine-secrets.volume",
         "patchbay-dbdata.volume", "patchbay-lnms_data.volume",
         "patchbay-default.network", "patchbay-engines.network"])
     assert not [n for n in UNITS if n.endswith(".pod")]

@@ -32,19 +32,23 @@ def link(tmp_path, clean_env):
     d = tmp_path / "link"
     d.mkdir()
     clean_env.setattr(managed, "LINK_DIR", str(d))
+    cb = tmp_path / "link-config-backup"
+    cb.mkdir()
+    clean_env.setattr(managed, "CONFIG_BACKUP_DIR", str(cb))
 
     def write(doc=LINK, raw=None):
         f = d / managed.MONITOR_FILE
         f.write_text(raw if raw is not None else json.dumps(doc), encoding="utf-8")
-        if not (d / managed.CONFIG_BACKUP_FILE).exists():
+        if not (cb / managed.CONFIG_BACKUP_FILE).exists():
             write.backup()
         return f
 
     def backup(doc=CB, raw=None):
-        f = d / managed.CONFIG_BACKUP_FILE
+        f = cb / managed.CONFIG_BACKUP_FILE
         f.write_text(raw if raw is not None else json.dumps(doc), encoding="utf-8")
         return f
     write.dir = d
+    write.cb_dir = cb
     write.backup = backup
     return write
 
@@ -101,6 +105,8 @@ BAD = [
     ("no address", {**LINK, "address": None}, "no usable address"),
     ("an address with a login", {**LINK, "address": "http://u:p@monitor:8000"}, "no usable address"),
     ("an address without a scheme", {**LINK, "address": "monitor:8000"}, "no usable address"),
+    ("a foreign address", {**LINK, "address": "http://evil.example.net:8000"}, "isn't the stack's own engine"),
+    ("the wrong port", {**LINK, "address": "http://monitor:9000"}, "isn't the stack's own engine"),
     ("no token", {k: v for k, v in LINK.items() if k != "token"}, "no usable token"),
     ("a token with a space", {**LINK, "token": "7|a b"}, "no usable token"),
     ("a token with a newline", {**LINK, "token": "7|ab\nX-Evil: 1"}, "no usable token"),
@@ -132,6 +138,8 @@ CB_BAD = [
     ("the monitor's file", LINK, "isn't for an Oxidized"),
     ("another engine", {**CB, "engine": "other"}, "isn't for an Oxidized"),
     ("no address", {**CB, "address": None}, "no usable address"),
+    ("a foreign address", {**CB, "address": "http://evil.example.net:8888"}, "isn't the stack's own engine"),
+    ("the monitor's address", {**CB, "address": "http://monitor:8000"}, "isn't the stack's own engine"),
     ("an address with a login", {**CB, "address": "http://u:p@config-backup:8888"}, "no usable address"),
 ]
 
@@ -139,7 +147,7 @@ CB_BAD = [
 @pytest.mark.parametrize("name, doc, says", CB_BAD, ids=[b[0] for b in CB_BAD])
 def test_a_config_backup_file_that_cant_be_used_leaves_oxidized_unmanaged(link, path, name, doc, says):
     link()
-    f = link.dir / managed.CONFIG_BACKUP_FILE
+    f = link.cb_dir / managed.CONFIG_BACKUP_FILE
     f.unlink()
     if doc is not None:
         link.backup(doc if isinstance(doc, dict) else None, raw=doc if isinstance(doc, str) else None)
@@ -152,8 +160,31 @@ def test_a_config_backup_file_that_cant_be_used_leaves_oxidized_unmanaged(link, 
     assert s.librenms_token == TOKEN
 
 
+@pytest.mark.parametrize("address, ok", [
+    ("http://MONITOR.:8000", True), ("http://librenms:8000", True), ("http://monitor", False),
+    ("http://[::1]:8000", False), ("http://evil.example.net\\@monitor:8000", False),
+    ("http://u@monitor:8000", False)])
+def test_the_address_check_pins_the_shapes(link, path, address, ok):
+    link({**LINK, "address": address})
+    assert (state(load_settings()).state == "polled") is ok
+
+
+def test_a_foreign_address_sends_no_token_anywhere(link, path):
+    link({**LINK, "address": "http://evil.example.net:8000"})
+    s = load_settings()
+    assert s.librenms_url is None and s.librenms_token is None
+
+
+def test_the_config_backup_volume_is_separate_from_the_link_volume(link, path):
+    link()
+    assert not (link.dir / managed.CONFIG_BACKUP_FILE).exists()
+    assert not (link.cb_dir / managed.MONITOR_FILE).exists()
+    # a config-backup.json in the link volume counts for nothing
+    (link.cb_dir / managed.CONFIG_BACKUP_FILE).rename(link.dir / managed.CONFIG_BACKUP_FILE)
+    assert state(load_settings(), "config-backup").state == "waiting"
+
+
 def test_the_volume_alone_no_longer_makes_oxidized_managed(link, path):
-    link.dir.mkdir(exist_ok=True)
     s = load_settings()
     assert s.oxidized_url is None
     assert state(s, "config-backup").state == "waiting"
@@ -200,11 +231,12 @@ def add_source(client, name, **inputs):
 def add_before_the_stack(client, name, **inputs):
     """An entry from before the move to the stack file: the page refuses a new
     one for a managed engine, so it is saved while there is no link volume."""
-    here, managed.LINK_DIR = managed.LINK_DIR, "/nonexistent/link"
+    here = managed.LINK_DIR, managed.CONFIG_BACKUP_DIR
+    managed.LINK_DIR = managed.CONFIG_BACKUP_DIR = "/nonexistent/link"
     try:
         r = add_source(client, name, **inputs)
     finally:
-        managed.LINK_DIR = here
+        managed.LINK_DIR, managed.CONFIG_BACKUP_DIR = here
     assert r.status_code == 200, r.text
 
 

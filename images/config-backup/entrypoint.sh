@@ -15,17 +15,19 @@
 # source (http, sql) starts the engine at once.
 #
 # Before either wait, the script writes the link file
-# /run/patchbay/link/config-backup.json (#408): it tells patchbay that this
+# /run/patchbay/link-config-backup/config-backup.json (#408): it tells patchbay that this
 # engine is managed and where it is. The address is valid whether or not
 # Oxidized is running yet, so the file comes first and never waits for the
 # device list. It holds no token, because Oxidized has no authentication.
 # The file is written whole to a temporary file, then renamed, owned by
 # patchbay's uid and gid 10001 with mode 0400, like the monitoring engine's
-# monitor.json. The script never changes the folder's owner or mode: the
-# monitoring engine's setup sets them, and either container may start first.
+# monitor.json. The folder is a volume of its own, which only this container
+# writes and patchbay reads, so this container (the one that connects to
+# devices) never sees the monitoring token in the `link` volume. The script
+# doesn't change the folder's owner or mode.
 set -eu
 
-link_dir=/run/patchbay/link
+link_dir=/run/patchbay/link-config-backup
 link=$link_dir/config-backup.json
 address=http://config-backup:8888
 reader=10001                           # patchbay's uid and gid
@@ -62,7 +64,7 @@ write_link() {
         printf '{\n  "format": 1,\n  "role": "config-backup",\n  "engine": "oxidized",\n  "address": "%s",\n  "created": "%s"\n}\n' \
             "$address" "$created" > "$tmp"
     ) &&
-    chown "$reader:$reader" "$tmp" && chmod 0400 "$tmp" && mv -f "$tmp" "$link" || {
+    chmod 0400 "$tmp" && chown "$reader:$reader" "$tmp" && mv -f "$tmp" "$link" || {
         rm -f "$tmp"
         return 1
     }

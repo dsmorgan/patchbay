@@ -212,8 +212,8 @@ modes=$(dc exec -T monitor stat -c '%u %g %a' /run/patchbay/link /run/patchbay/l
 if dc exec -T -u librenms monitor cat /run/patchbay/link/monitor.json > /dev/null 2>&1; then
     fail "the engine's own user reads the link file"
 fi
-[ "$(dc exec -T monitor-poller ls -A /run/patchbay/link | tr -d '\r' | tr '\n' ' ')" = "config-backup.json monitor.json " ] \
-    || fail "the link volume holds more than the two link files"
+[ "$(dc exec -T monitor-poller ls -A /run/patchbay/link | tr -d '\r')" = monitor.json ] \
+    || fail "the link volume holds more than the link file"
 api() { # api <token> <path>: the HTTP status of one read from patchbay's poller
     dc exec -T poller python -c "
 import sys, urllib.request as u, urllib.error as e
@@ -311,10 +311,19 @@ running config-backup || fail "the config backup engine stopped"
     || fail "the config backup engine restarted"
 
 step "the config backup engine writes its own link file (#408)"
-cbfile=/run/patchbay/link/config-backup.json
+cbfile=/run/patchbay/link-config-backup/config-backup.json
 cbmodes=$(dc exec -T config-backup stat -c '%u %g %a' $cbfile | tr -d '\r')
 [ "$cbmodes" = "10001 10001 400" ] || fail "the config backup link file's owner and mode are: $cbmodes"
 cbdoc=$(dc exec -T poller python -c "import json; d = json.load(open('$cbfile')); print(d['format'], d['role'], d['engine'], d['address'], sorted(d))" | tr -d '\r')
+# the config backup engine never sees the monitoring token's volume
+if dc exec -T config-backup test -e /run/patchbay/link; then
+    fail "the config backup engine mounts the link volume"
+fi
+[ "$(dc exec -T poller ls -A /run/patchbay/link-config-backup | tr -d '\r')" = config-backup.json ] \
+    || fail "the config backup link volume holds more than its link file"
+if dc exec -T poller sh -c ': > /run/patchbay/link-config-backup/x' 2> /dev/null; then
+    fail "patchbay writes the config backup link volume"
+fi
 [ "$cbdoc" = "1 config-backup oxidized http://config-backup:8888 ['address', 'created', 'engine', 'format', 'role']" ] \
     || fail "the config backup link file says: $cbdoc"
 
