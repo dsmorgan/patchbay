@@ -118,7 +118,7 @@ INIT_ENV_FILE = "%E/patchbay/init.env"
 # What Podman 4.9's Quadlet accepts (pkg/systemd/quadlet at v4.9.0). The bundle
 # may use these keys and no others; unit_for checks every key it emits.
 CONTAINER_KEYS = frozenset({
-    "ContainerName", "DropCapability", "Environment", "EnvironmentFile", "Exec",
+    "AddCapability", "ContainerName", "DropCapability", "Environment", "EnvironmentFile", "Exec",
     "HealthCmd", "HealthInterval", "HealthRetries", "HealthStartPeriod", "HealthTimeout",
     "Image", "Network", "NoNewPrivileges", "PodmanArgs", "PublishPort", "Tmpfs", "Volume",
 })
@@ -133,7 +133,7 @@ START_TIMEOUT = "15min"
 
 _SERVICE_KEYS = {"image", "command", "entrypoint", "environment", "volumes", "tmpfs", "ports",
                  "networks", "network_mode", "depends_on", "healthcheck", "security_opt",
-                 "cap_drop", "group_add", "restart", "stop_grace_period"}
+                 "cap_drop", "cap_add", "group_add", "restart", "stop_grace_period"}
 # Variables that the .env supplies to a container as itself: the unit reads
 # the .env through EnvironmentFile=, so the Compose line has no unit line.
 _PASSTHROUGH = {"TZ": "UTC"}
@@ -442,6 +442,8 @@ def unit_for(name: str, svc: dict, desc: str, version: str, revision: int,
         cont.append(("NoNewPrivileges", "true"))
     for cap in svc.get("cap_drop") or []:
         cont.append(("DropCapability", cap))
+    for cap in svc.get("cap_add") or []:
+        cont.append(("AddCapability", cap))
     for gid in svc.get("group_add") or []:
         args.append(f"--group-add={gid}")       # 4.9 has no GroupAdd=
 

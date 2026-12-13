@@ -12,14 +12,19 @@ The link file `monitor.json` (format 1, written by images/monitor/setup.sh):
      "address": "http://monitor:8000", "account": "patchbay",
      "token_id": 1, "token": "1|<secret>", "created": "..."}
 
-A reader ignores keys it doesn't know. The token is never a setting. It lives
+Each file's address must reach the stack's own engine (monitor or librenms
+on port 8000; config-backup or oxidized on port 8888): a file can't point
+patchbay, or the token, at another server. A reader ignores keys it doesn't know. The token is never a setting. It lives
 in the fields of `config.Settings` for the length of one load, which is read
 again for every poll and every page, so a new token needs no restart. The
 text this module hands out for display (`Managed`, the reasons, the review
 item) never holds it.
 
 The config backup engine writes `config-backup.json` the same way
-(images/config-backup/entrypoint.sh), with no account and no token, because
+(images/config-backup/entrypoint.sh) into a volume of its own,
+`link-config-backup`, mounted at /run/patchbay/link-config-backup, so that
+the container that connects to devices never sees the monitoring token. The
+file has no account and no token, because
 Oxidized has no authentication:
 
     {"format": 1, "role": "config-backup", "engine": "oxidized",
@@ -43,6 +48,7 @@ from urllib.parse import urlsplit
 from . import review, sources
 
 LINK_DIR = "/run/patchbay/link"        # where the stack file mounts the link volume
+CONFIG_BACKUP_DIR = "/run/patchbay/link-config-backup"   # and the config backup engine's own volume
 MONITOR_FILE = "monitor.json"
 CONFIG_BACKUP_FILE = "config-backup.json"
 FORMAT = 1
@@ -149,7 +155,9 @@ def _read_doc(link_dir: str | None, name: str, who: str) -> dict:
     return doc
 
 
-def _address(doc: dict) -> str:
+def _address(doc: dict, source: str) -> str:
+    """The file's address, only when it reaches the built-in engine of this
+    source: a link file never points patchbay (and a token) at another server."""
     address = doc.get("address")
     try:
         if not isinstance(address, str):
@@ -160,6 +168,8 @@ def _address(doc: dict) -> str:
             raise ValueError
     except ValueError:
         raise LinkProblem("the link file has no usable address") from None
+    if not points_at_built_in(source, address):
+        raise LinkProblem("the link file's address isn't the stack's own engine")
     return address
 
 
@@ -168,7 +178,7 @@ def read_link(link_dir: str | None = None) -> Link:
     doc = _read_doc(link_dir, MONITOR_FILE, "monitoring engine")
     if doc.get("role") != "monitor" or doc.get("engine") != "librenms":
         raise LinkProblem("the link file isn't for a LibreNMS monitoring engine")
-    address, token, token_id = _address(doc), doc.get("token"), doc.get("token_id")
+    address, token, token_id = _address(doc, "librenms"), doc.get("token"), doc.get("token_id")
     if not isinstance(token, str) or not re.fullmatch(r"[\x21-\x7e]{1,512}", token):
         raise LinkProblem("the link file has no usable token")
     if isinstance(token_id, bool) or not isinstance(token_id, (int, type(None))):
@@ -178,23 +188,25 @@ def read_link(link_dir: str | None = None) -> Link:
 
 def read_config_backup_link(link_dir: str | None = None) -> str:
     """The config backup engine's address, or LinkProblem."""
-    doc = _read_doc(link_dir, CONFIG_BACKUP_FILE, "config backup engine")
+    doc = _read_doc(link_dir or CONFIG_BACKUP_DIR, CONFIG_BACKUP_FILE, "config backup engine")
     if doc.get("role") != "config-backup" or doc.get("engine") != "oxidized":
         raise LinkProblem("the link file isn't for an Oxidized config backup engine")
-    return _address(doc)
+    return _address(doc, "oxidized")
 
 
-def resolve(typed: Mapping[str, str | None], link_dir: str | None = None
-            ) -> tuple[dict[str, str | None], tuple[Managed, ...]]:
+def resolve(typed: Mapping[str, str | None], link_dir: str | None = None,
+            config_backup_dir: str | None = None) -> tuple[dict[str, str | None], tuple[Managed, ...]]:
     """The fields of Settings that managed engines fill, and how each engine
     stands. `typed` maps each source that has an entry to its address (None
     when unknown): that entry wins, so an engine never has two. Nothing is
-    managed without the link volume."""
-    if not dir_present(link_dir):
-        return {}, ()
+    managed without its link volume: `link` for the monitoring engine,
+    `link-config-backup` for the config backup engine."""
+    dirs = {"monitor": link_dir or LINK_DIR, "config-backup": config_backup_dir or CONFIG_BACKUP_DIR}
     fields: dict[str, str | None] = {}
     out = []
     for role, (source, title) in ROLES.items():
+        if not dir_present(dirs[role]):
+            continue
         if source in typed:
             there = typed[source]
             kind = "built-in" if there and points_at_built_in(source, there) else "other"
@@ -209,7 +221,7 @@ def resolve(typed: Mapping[str, str | None], link_dir: str | None = None
                 out.append(Managed(role, source, title, "polled", address=link.address))
         else:
             try:
-                address = read_config_backup_link(link_dir)
+                address = read_config_backup_link(dirs[role])
             except LinkProblem as e:
                 out.append(Managed(role, source, title, "waiting", why=str(e)))
             else:

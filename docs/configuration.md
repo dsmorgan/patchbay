@@ -776,9 +776,10 @@ the address that the source finally answers at.
 
 With the stack file, the monitoring engine (LibreNMS) and the config backup
 engine (Oxidized) are *managed*: the stack runs them for patchbay, and each
-writes its own file into the `link` volume, which patchbay mounts read-only at
-`/run/patchbay/link`: `monitor.json` with the monitoring engine's address and API
-token, and `config-backup.json` with the config backup engine's address (no token).
+writes its own file into its own volume, which patchbay mounts read-only: `monitor.json` in `link`
+(`/run/patchbay/link`) with the monitoring engine's address and API token, and `config-backup.json`
+in `link-config-backup` (`/run/patchbay/link-config-backup`) with the config backup engine's
+address (no token).
 An engine counts as managed only when its file is valid. patchbay reads the files for
 every poll and every page, so it polls both engines with no data source and no
 variable, and a new token needs no restart

@@ -92,7 +92,8 @@ right owners:
 | `share` | Copies that leave the host (`/share`) | `patchbay`, `poller` |
 | `configs` | The config backup engine's config, device list, and repository | `config-backup`; `patchbay` and `poller`, through the engine's group (30000) |
 | `requests` | What patchbay asks of the engines | `patchbay` and `poller` write; `monitor` reads |
-| `link` | The engines' addresses and tokens for patchbay | `monitor` writes; `monitor-poller`, `patchbay`, and `poller` read |
+| `link` | The monitoring engine's address and token for patchbay | `monitor` writes; `monitor-poller`, `patchbay`, and `poller` read |
+| `link-config-backup` | The config backup engine's address for patchbay (`/run/patchbay/link-config-backup`) | `config-backup` writes; `patchbay` and `poller` read |
 | `engine-secrets` | The monitoring database's password | `init` and `monitor` write; `monitor-poller` and `monitor-db` read |
 | `dbdata` | The monitoring database | `monitor-db` |
 | `lnms_data` | The monitoring engine's files and graphs | `monitor`, `monitor-poller` |
@@ -1610,7 +1611,7 @@ background, once the engine's API answers (`patchbay-setup` in the image,
   it, writes it, and then revokes the account's other tokens, which nothing
   reads. When it can't check the token, it keeps the token and checks again
   at the next start.
-- **The link file**, `/run/patchbay/link/monitor.json` in the `link` volume.
+- **The link file**, `/run/patchbay/link/monitor.json` in the `link` volume. (The config backup engine's file is described after the key table.)
 - **What you ask for on Ops**: a new API token, a new database password,
   and the state of each rotation. See
   [Rotate the engine's credentials](#rotate-the-engines-credentials).
@@ -1642,17 +1643,21 @@ entry and no restart when the token changes. **Settings**, under **Data
 sources**, lists the monitoring engine and the config backup engine as managed,
 by role, with no credential to enter, and offers no way to add, edit, or remove
 them. The config backup engine writes its own file, `config-backup.json`,
-when it starts: format 1 with `format`, `role` (`config-backup`), `engine`
+when it starts, into a volume of its own, `link-config-backup`, so that the
+engine that connects to your devices never mounts `link`, which holds the monitoring
+token. Format 1 has `format`, `role` (`config-backup`), `engine`
 (`oxidized`), `address` (`http://config-backup:8888`), and `created`. It has
 no token, because Oxidized has no authentication. The file has the same
-owner and mode as `monitor.json`. The engine writes it before it waits for a
-device list, because the address is valid either way, and it never changes
-the folder's owner or mode. patchbay counts the config backup engine as
+owner and mode as `monitor.json`. It runs with `no-new-privileges` and only the
+capabilities that Oxidized's start needs (`CHOWN`, `DAC_OVERRIDE`, `SETUID`, `SETGID`). The engine writes it before it waits for a
+device list, because the address is valid either way. patchbay counts the config backup engine as
 managed only when that file is valid, so **Settings** says "not polled" with
 the reason until the engine has started. If the
 file is missing, can't be read, isn't valid, or has a `format` that this
 release doesn't read, patchbay doesn't poll that engine, and **Settings**, **Ops**,
-and the poll's log say why, without the token. A source entry that you type
+and the poll's log say why, without the token. Each file's address must be the stack's own engine (`monitor` or `librenms` on
+port 8000, `config-backup` or `oxidized` on port 8888); a file that names another server
+is refused, so a link file can't send the token elsewhere. A source entry that you type
 for LibreNMS or Oxidized takes the place of the managed engine, so an engine
 is never polled twice; see [Managed engines](configuration.md#managed-engines).
 

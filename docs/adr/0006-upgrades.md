@@ -117,7 +117,7 @@ The layout is what an install, or a script around it, can depend on:
   `PATCHBAY_ENGINES`, `PATCHBAY_PORT`, `PATCHBAY_BIND`, `PATCHBAY_DATA`,
   `PATCHBAY_CONFIGS`, `PATCHBAY_SHARE`, and `TZ`
 - the one published port, which belongs to `patchbay`
-- the files in the `link` and `requests` volumes, through which the engines
+- the files in the `link`, `link-config-backup`, and `requests` volumes, through which the engines
   and patchbay pass addresses, tokens, and requests: their names and keys.
   Each carries a `format` number, which only a major changes; a minor only
   adds keys (#350, #353: the link file, the rotation requests and the

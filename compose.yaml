@@ -34,7 +34,8 @@ x-patchbay: &patchbay
     - ${PATCHBAY_DATA:-data}:/data                       # patchbay.db, patchbay.key, backups, snapshots
     - ${PATCHBAY_SHARE:-share}:/share                    # copies that leave the host
     - requests:/run/patchbay/requests                    # what patchbay asks of the engines
-    - link:/run/patchbay/link:ro                         # the engines' addresses and tokens
+    - link:/run/patchbay/link:ro                         # the monitoring engine's address and token
+    - link-config-backup:/run/patchbay/link-config-backup:ro   # the config backup engine's address
     - ${PATCHBAY_CONFIGS:-configs}:/run/patchbay/configs # the config backup engine's files
   # the config backup engine's group, which owns the configs volume: the
   # engine gives its files back to uid and gid 30000 at every start
@@ -184,7 +185,15 @@ services:
       TZ: ${TZ:-UTC}
     volumes:
       - ${PATCHBAY_CONFIGS:-configs}:/home/oxidized/.config/oxidized
-      - link:/run/patchbay/link
+      - link-config-backup:/run/patchbay/link-config-backup
+    # Oxidized's own start (runit) gives the configs volume back to its user
+    # (CHOWN, DAC_OVERRIDE) and drops to that user (SETUID, SETGID); the
+    # entrypoint writes the link file as root and hands it to patchbay's uid
+    # (CHOWN). Nothing else. This container never mounts the `link` volume,
+    # which holds the monitoring engine's token.
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, SETUID, SETGID]
     networks:
       default:
         aliases: [oxidized]
@@ -232,6 +241,7 @@ volumes:
   share:
   requests:
   link:
+  link-config-backup:
   configs:
   engine-secrets:
   dbdata:
