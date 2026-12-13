@@ -178,8 +178,35 @@ fetch("/ops/stack-health", {headers: {"Accept": "text/html"}}).then(r => r.ok ? 
   {% endif %}
 {% endmacro %}
 
-{% if rotation %}
+{% if rotation or engine_db %}
 <h2 id="engine-credentials">Engine credentials</h2>
+{% endif %}
+{% if engine_db %}
+<div id="engine-db-refused" style="max-width: 62ch">
+  <p><strong style="color: var(--crit)">The monitoring engine can't sign in to its
+  database</strong>{% if engine_db.ago is not none %} (seen {{ engine_db.ago }} min ago){% endif %}.
+  The database refuses the password in the <span class="mono">engine-secrets</span> volume.
+  That happens when <span class="mono">dbdata</span> was restored without the
+  <span class="mono">engine-secrets</span> from the same time, or when
+  <span class="mono">engine-secrets</span> was removed and made again. To set the database's
+  password to the one in <span class="mono">engine-secrets</span>, run this where the stack file
+  is. It stops the engine and its database for a few seconds, reads the password inside the
+  database's container, and never prints it. If a step fails, the rest don't run, and the
+  engine and its database stay stopped: fix what it says, and run it again.</p>
+  <pre class="mono" id="engine-db-reset" style="background: var(--card); border: 1px solid var(--line);
+    border-radius: 8px; padding: 0.5rem 1rem; font-size: 0.8rem; overflow-x: auto">{{ engine_db.reset }}</pre>
+  <div class="muted" style="font-size: 0.78rem">With the Podman units, run this instead
+    (without <span class="mono">--user</span>, and as root, for a rootful install):</div>
+  <pre class="mono" id="engine-db-reset-units" style="background: var(--card); border: 1px solid var(--line);
+    border-radius: 8px; padding: 0.5rem 1rem; font-size: 0.8rem; overflow-x: auto">{{ engine_db.reset_units }}</pre>
+  <div class="muted" style="font-size: 0.78rem">If <span class="mono">engine-secrets</span> was
+    made again while <span class="mono">.env</span> set <span class="mono">MYSQL_PASSWORD</span>,
+    the database then takes that password, which <span class="mono">.env</span> holds in plain
+    text: remove it from <span class="mono">.env</span>, and once the engine is back, rotate the
+    database password.</div>
+</div>
+{% endif %}
+{% if rotation %}
 <p class="muted" style="max-width: 62ch; margin-top: 0.2rem">The monitoring engine that the
 stack file runs keeps an API token for patchbay and a password for its own database. patchbay
 never shows either. Rotating one replaces it in the engine and in the volumes that the stack

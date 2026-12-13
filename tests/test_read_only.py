@@ -587,11 +587,11 @@ def test_the_engine_setup_runs_only_listed_engine_commands():
             # the stack's own account: by id, name, kind, and mark
             assert w.startswith("update users set password = null where user_id = ")
             assert all(k in w for k in ("username = '$account'", "auth_type = 'mysql'", "descr = '$mark'"))
-    # with the old or new password (#353), only reads
+    # with the old or new password (#353), or to check the file's (#404), only reads
     # sql_pw <password> <statement>: the statement is the last argument
     with_pw = [re.findall(r'"([^"]*)"', ln)[-1] for ln in code.splitlines()
                if re.search(r"\bsql_pw ", ln) and not ln.lstrip().startswith("sql_pw()")]
-    assert with_pw == ["select 1", "select 1"]
+    assert with_pw == ["select 1"] * 4
 
 
 # Each read of a shared volume, by module (#351, ADR-0007): the one module that
@@ -599,7 +599,8 @@ def test_the_engine_setup_runs_only_listed_engine_commands():
 SHARED_READS = {
     "managed.py": "monitor.json (the monitoring engine's address and token) and "
                   "config-backup.json (the config backup engine's address) in the link volume",
-    "rotation.py": "the engine's state of each rotation, in the link volume (#353)",
+    "rotation.py": "the engine's state of each rotation, and whether its database refuses "
+                   "the password file, in the link volume (#353, #404)",
 }
 
 
@@ -612,6 +613,36 @@ def test_the_engines_password_change_is_its_one_database_write():
     # the change, and setting the old one back, each as the stored form
     assert code.count("'SET PASSWORD = ' . $db->quote(stored(") == 2
     assert "FOR " not in code                              # never another account's
+
+
+def test_the_reset_on_ops_sets_only_the_engines_own_password():
+    """The reset that Ops shows when the engine's database refuses its
+    password (#404). patchbay never runs it; the operator does, on the host.
+    Its one change is SET PASSWORD on the engine's own account, in the stored
+    form, read from the file inside the container: no password, hash, or
+    argument that carries one is in the command."""
+    from patchbay import rotation
+    script = rotation.RESET_SCRIPT
+    sql = re.findall(r"printf '([^']*)'", script)
+    statements = [s for s in sql if "PRIVILEGES" in s or "PASSWORD" in s]
+    assert statements == ['FLUSH PRIVILEGES;\\nSET PASSWORD FOR librenms@"%%" = "*%s";\\n']
+    # the stack's account, as the stack file makes it
+    root = ENGINE_SETUP.parents[2]
+    template = (root / "stack" / "compose.template.yaml").read_text(encoding="utf-8")
+    assert "MARIADB_USER: librenms\n" in template and "DB_USER: librenms\n" in template
+    assert " -p" not in script and "--password" not in script and "MYSQL_PWD=$(cat \"$file\")" in script
+    assert "--skip-networking" in script and "file=/run/patchbay/engine/db-password\n" in script
+    assert not re.search(r"[0-9A-Fa-f]{32}", rotation.RESET + rotation.RESET_UNITS)
+    # the Podman variant names the bundle's image and volumes
+    unit = (root / "quadlet" / "patchbay-monitor-db.container").read_text(encoding="utf-8")
+    assert f"Image={rotation.UNITS_DB_IMAGE}\n" in unit
+    assert "Volume=patchbay-dbdata.volume:/var/lib/mysql\n" in unit
+    assert "Volume=patchbay-engine-secrets.volume:/run/patchbay/engine:ro\n" in unit
+    for name in ("dbdata", "engine-secrets"):
+        assert f"VolumeName=patchbay-{name}\n" in (
+            root / "quadlet" / f"patchbay-{name}.volume").read_text(encoding="utf-8")
+    assert "-v patchbay-dbdata:/var/lib/mysql " in rotation.RESET_UNITS
+    assert "-v patchbay-engine-secrets:/run/patchbay/engine:ro " in rotation.RESET_UNITS
 
 
 def test_only_the_engines_write_the_link_volume():

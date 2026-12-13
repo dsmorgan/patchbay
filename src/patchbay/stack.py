@@ -140,7 +140,8 @@ def init(directory: str, adopt: str | None) -> str:
         secrets.token_hex(16), "made a new password for the monitoring database. If this "
                                "install already has a monitoring database, set its password as "
                                "MYSQL_PASSWORD in .env, remove the engine-secrets volume, and "
-                               "start again")
+                               "start again; or, when nobody knows its password, run the reset "
+                               "that Ops shows, which sets it to the new one")
     tmp = f"{path}.tmp"
     try:
         os.unlink(tmp)          # a run that stopped part way

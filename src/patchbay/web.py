@@ -2220,6 +2220,8 @@ def ops(request: Request):
         # asking each engine takes a moment
         "stack_health": bool(settings.managed),
         "bundle_allowed": sources.signed_in(environment()),
+        # the engine's database refuses its password (#404): the reset to run
+        "engine_db": rotation.db_refused(),
         "rotation_note": ROTATION_NOTES.get(request.query_params.get("rotated", "")),
         "backup": backup,
         "review_items": review_items,

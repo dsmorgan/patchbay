@@ -645,3 +645,116 @@ def test_a_refused_token_while_a_rotation_waits_keeps_the_others(engine):
     engine.run("rotate-token")
     assert token_ids(engine) == [newer]
     assert state(engine, "monitor-token")["state"] == "done"
+
+# --- a database on another password (#404) -----------------------------------
+
+def db_state(e):
+    f = e.link_dir / "monitor-db-state.json"
+    return json.loads(f.read_text()) if f.exists() else None
+
+
+def restore_old_dbdata(e, password="restored-old-pw"):
+    """A dbdata from another time: the database takes another password than
+    the file's."""
+    e.edit(db_password=password)
+
+
+def test_a_database_that_takes_the_password_writes_nothing(engine):
+    rc, out = engine.run("check-db")
+    assert rc == 0 and out == ""
+    assert db_state(engine) is None
+    assert [c for c in engine.load()["calls"] if c[0] != "sql"] == []
+
+
+def test_a_database_that_refuses_the_password_says_so_for_ops(engine):
+    restore_old_dbdata(engine)
+    rc, out = engine.run("check-db")
+    assert rc == 0, out
+    st = db_state(engine)
+    assert st["format"] == 1 and st["state"] == "refused" and re.fullmatch(
+        r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", st["at"])
+    assert sorted(st) == ["at", "format", "state"]
+    f = engine.link_dir / "monitor-db-state.json"
+    assert f.stat().st_mode & 0o777 == 0o400
+    assert engine.load()["owners"][str(f.stat().st_ino)] == "10001 10001"
+    assert "refuses the password in engine-secrets: Ops shows" in out
+    # nothing changes a password, and nothing else is kept
+    assert engine.pw.read_text() == "db-pw-0123" and db(engine) == "restored-old-pw"
+    assert not any(c[0] == "php" for c in engine.load()["calls"])
+    assert sorted(p.name for p in engine.tmp.glob("pw*")) == ["pw"]
+    no_secret(engine, out)
+    assert "restored-old-pw" not in out
+
+    # the reset from Ops: the database takes the file's password again
+    engine.edit(db_password="db-pw-0123")
+    rc, out = engine.run("check-db")
+    assert rc == 0 and db_state(engine) is None
+    assert "takes the password in engine-secrets again" in out
+
+
+def test_a_database_that_doesnt_answer_leaves_the_state_as_it_is(engine):
+    restore_old_dbdata(engine)
+    engine.run("check-db")
+    engine.edit(db="down", db_password="db-pw-0123")
+    rc, out = engine.run("check-db")
+    assert rc == 0 and "couldn't reach the engine's database" in out
+    assert db_state(engine)["state"] == "refused"
+
+
+def test_a_start_skips_the_setup_while_the_database_refuses(tmp_path):
+    from tests.test_engine_setup import Engine
+    e = Engine(tmp_path)
+    restore_old_dbdata(e)
+    p = subprocess.Popen(["sh", str(e.script), "start"], env=e.env, text=True,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        end = time.time() + 30
+        while db_state(e) is None:
+            assert time.time() < end and p.poll() is None
+            time.sleep(0.1)
+        time.sleep(0.5)
+    finally:
+        p.terminate()
+        out, _ = p.communicate(timeout=10)
+    assert "nothing set up at this start" in out
+    assert e.lnms_calls() == [] and not e.link.exists()
+    assert "to finish by hand" not in out      # the fallback can't help here
+
+
+def test_a_rotation_waits_while_the_database_refuses(engine):
+    restore_old_dbdata(engine)
+    ask(engine, "monitor-db-password")
+    started = time.time()
+    rc, out = engine.run("rotate-db")
+    assert rc == 0, out
+    assert time.time() - started < 5            # a refusal isn't waited out
+    st = state(engine, "monitor-db-password")
+    assert st["state"] == "waiting" and "Ops shows how to set the database" in st["reason"]
+    assert engine.pw.read_text() == "db-pw-0123" and not (engine.tmp / "pw.next").exists()
+    assert not any(c[0] == "php" for c in engine.load()["calls"])
+    # after the reset, the next start applies the request
+    engine.edit(db_password="db-pw-0123")
+    engine.run("rotate-db")
+    assert state(engine, "monitor-db-password")["state"] == "done"
+
+
+def test_both_files_stay_while_the_database_refuses_both(engine):
+    restore_old_dbdata(engine)
+    (engine.tmp / "pw.next").write_text("c" * 32)
+    rc, out = engine.run("rotate-db")
+    assert rc == 0 and "refuses both password files" in out
+    assert (engine.tmp / "pw.next").read_text() == "c" * 32
+    assert engine.pw.read_text() == "db-pw-0123"
+
+
+def test_a_cut_off_change_isnt_a_refusal(engine):
+    """A stop after SET PASSWORD, before the rename, and a database that the
+    start's rotate-db couldn't reach: the database takes db-password.next,
+    which the next start keeps. Ops mustn't offer a reset that undoes it."""
+    new = "a" * 32
+    (engine.tmp / "pw.next").write_text(new)
+    engine.edit(db_password=new)
+    rc, out = engine.run("check-db")
+    assert rc == 0 and db_state(engine) is None
+    assert "the next start finishes that change" in out
+    no_secret(engine, out)

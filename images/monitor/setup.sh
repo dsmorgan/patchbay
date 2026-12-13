@@ -20,6 +20,9 @@
 #                          dispatcher reads both only when it starts
 #   patchbay-setup watch   the dispatcher's container, beside upstream:
 #                          restarts the container when the password changes
+#   patchbay-setup check-db
+#                          whether the engine's database takes the password
+#                          file (#404); `start` runs it first
 #
 # What it writes, and nothing else (ADR-0007, "Setup by the image"; the list
 # in tests/test_read_only.py):
@@ -62,6 +65,11 @@
 #     with the link file's owner and mode; and, at a start, the removal of
 #     upstream's cached config when it is older than the password file,
 #     because it holds the old password.
+#   - at a start, when the engine's database refuses the password file
+#     (#404): a state file in the link folder that says so, with the link
+#     file's owner and mode, which the next start that signs in removes. The
+#     script changes no password for it and keeps no other password: **Ops**
+#     shows the command that sets the database's password to the file's.
 #
 # The token never reaches a log, a process list, or an error message: it
 # passes between commands in variables and in files that only root reads and
@@ -86,6 +94,7 @@ rotate_wait_s=180                      # in the dispatcher, for a password chang
 watch_s=15                             # in the dispatcher, between looks at the password file
 halt=/run/s6/basedir/bin/halt          # stops the container; its restart policy starts it again
 rotate_php=/usr/local/lib/patchbay/rotate-db.php
+db_state=$link_dir/monitor-db-state.json     # the database refuses the password file (#404)
 config_cache=/opt/librenms/bootstrap/cache/config.php  # upstream's cached config, with the password
 
 breach_set=0                           # 1 while the breach check is off
@@ -632,9 +641,15 @@ serve() {
     done
 }
 
-# start: the engine's container, in the background of the startup script
+# start: the engine's container, in the background of the startup script.
+# Without a database that takes its password, the engine's API never answers:
+# the setup would only wait, then log a fallback that can't work either.
 start() {
-    sh "$0" setup || true
+    if check_db; then
+        sh "$0" setup || true
+    else
+        log "nothing set up at this start: the engine can't sign in to its database"
+    fi
     serve
 }
 
@@ -644,18 +659,29 @@ sql_pw() {
         -P "${DB_PORT:-3306}" -u "${DB_USER:-librenms}" "${DB_NAME:-librenms}"
 }
 
+# is_refusal <client error>: whether the database answered and refused the
+# password (error 1045), which waiting doesn't change. Only the number is
+# read: the text names the account and the client's address.
+is_refusal() { printf '%s\n' "$1" | grep -q '^ERROR 1045 '; }
+
 # db_takes: which password file the database takes now, "current" or
-# "next", trying both until one works; "none" when neither does in time
+# "next", trying both until one works; "refused" at once when the database
+# refuses each of them (#404); "none" when neither works in time
 db_takes() {
     end=$(( $(date +%s) + db_wait_s ))
     n=0
     while :; do
-        if sql_pw "$(cat "$pw_file")" "select 1" > /dev/null 2>&1; then
+        if said=$(sql_pw "$(cat "$pw_file")" "select 1" 2>&1 > /dev/null); then
             echo current
             return
         fi
-        if [ -f "$pw_next" ] && sql_pw "$(cat "$pw_next")" "select 1" > /dev/null 2>&1; then
+        said_next="ERROR 1045 "     # no db-password.next: nothing else to try
+        if [ -f "$pw_next" ] && said_next=$(sql_pw "$(cat "$pw_next")" "select 1" 2>&1 > /dev/null); then
             echo next
+            return
+        fi
+        if is_refusal "$said" && is_refusal "$said_next"; then
+            echo refused
             return
         fi
         if [ "$(date +%s)" -ge "$end" ]; then
@@ -676,6 +702,8 @@ keep_next() {
     rm -f "$config_cache"
     mv -f "$pw_next" "$pw_file" && sync
 }
+
+refused_reason="The engine's database refuses its password file, so nothing changed. Ops shows how to set the database to that password; the next start then tries again."
 
 rotate_db() {
     kind=monitor-db-password
@@ -714,6 +742,10 @@ rotate_db() {
                     write_state "$kind" "$s_nonce" done ""
                     [ "$s_nonce" != "$nonce" ] || pending=
                 fi ;;
+            refused)
+                log "the engine's database refuses both password files: they stay as they are"
+                [ -z "$pending" ] || write_state "$kind" "$nonce" waiting "$refused_reason"
+                return 0 ;;
             *)
                 log "couldn't reach the engine's database: the password files stay as they are, and the next start checks again"
                 [ -z "$pending" ] || write_state "$kind" "$nonce" waiting "The engine couldn't reach its database at its last start. The next start tries again."
@@ -722,11 +754,17 @@ rotate_db() {
     fi
     [ -n "$pending" ] || return 0
 
-    if [ "$(db_takes)" != current ]; then
-        log "couldn't reach the engine's database: the password is unchanged, and the next start tries again"
-        write_state "$kind" "$nonce" waiting "The engine couldn't reach its database at its last start. The next start tries again."
-        return 0
-    fi
+    case "$(db_takes)" in
+        current) ;;
+        refused)
+            log "the engine's database refuses its password file: the password is unchanged"
+            write_state "$kind" "$nonce" waiting "$refused_reason"
+            return 0 ;;
+        *)
+            log "couldn't reach the engine's database: the password is unchanged, and the next start tries again"
+            write_state "$kind" "$nonce" waiting "The engine couldn't reach its database at its last start. The next start tries again."
+            return 0 ;;
+    esac
     write_state "$kind" "$nonce" in-progress "" || return 0
     log "changing the engine's database password, as patchbay asked"
     new=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
@@ -833,6 +871,73 @@ watch() { # [<cksum of the password file before upstream started>]
     done
 }
 
+# --- a database on another password (#404) -----------------------------------
+#
+# A dbdata restored without the engine-secrets from the same time, or an
+# engine-secrets volume made again (init then writes a new password, or adopts
+# MYSQL_PASSWORD from .env), leaves the database on a password that the file
+# doesn't have, and nothing in the stack knows the database's own. At each
+# start, the script asks the database whether it takes the file's password.
+# When the database refuses it, the script says so in a state file, and Ops
+# shows the command that sets the database's password to the file's while
+# monitor-db is stopped (rotation.RESET in patchbay). The script changes no
+# password for it, and no earlier password is kept anywhere to fall back on.
+
+# write_db_state <state>: the state file, written whole and renamed, like the
+# link file. It holds no secret.
+write_db_state() {
+    tmp=$link_dir/.monitor-db-state.json.$$
+    (
+        umask 077
+        python3 -I -c '
+import json, sys, time
+print(json.dumps({"format": 1, "state": sys.argv[1],
+                  "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}, indent=2))' "$1" > "$tmp"
+    ) && chown "$reader:$reader" "$tmp" && chmod 0400 "$tmp" && mv -f "$tmp" "$db_state" || {
+        rm -f "$tmp"
+        log "couldn't write $db_state"
+        return 1
+    }
+}
+
+# check_db: whether the database takes the password file. Fails only when the
+# database refuses it, after it writes the state file. The state file goes once
+# the database takes the password; it stays as it is when the database doesn't
+# answer in time.
+check_db() {
+    pw_file=${DB_PASSWORD_FILE:-}
+    [ -d "$link_dir" ] && [ -n "$pw_file" ] && [ -f "$pw_file" ] || return 0
+    end=$(( $(date +%s) + db_wait_s ))
+    n=0
+    while :; do
+        if said=$(sql_pw "$(cat "$pw_file")" "select 1" 2>&1 > /dev/null); then
+            if [ -e "$db_state" ]; then
+                rm -f "$db_state"
+                log "the engine's database takes the password in engine-secrets again"
+            fi
+            return 0
+        fi
+        # a change that a stop cut off, which the next start finishes: the
+        # database may take the new password beside the file
+        if [ -f "$pw_file.next" ] && sql_pw "$(cat "$pw_file.next")" "select 1" > /dev/null 2>&1; then
+            log "the engine's database takes the new password beside the file: the next start finishes that change"
+            return 0
+        fi
+        if is_refusal "$said"; then
+            log "the engine's database refuses the password in engine-secrets: Ops shows the command that sets the database to it"
+            write_db_state refused || true
+            return 1
+        fi
+        if [ "$(date +%s)" -ge "$end" ]; then
+            log "couldn't reach the engine's database to check its password"
+            return 0
+        fi
+        [ $((n % 12)) -ne 1 ] || log "waiting for the engine's database"
+        n=$((n + 1))
+        sleep "$wait_s"
+    done
+}
+
 case "${1:-}" in
     setup) setup ;;
     start) start ;;
@@ -840,5 +945,6 @@ case "${1:-}" in
     wait) wait_rotation; wait_discovery ;;
     rotate-db) rotate_db "${2:-}" || true; [ "${2:-}" != --at-start ] || forget_config_cache ;;
     watch) watch "${2:-}" ;;
-    *) echo "usage: $0 setup|start|rotate-token|rotate-db|wait|watch" >&2; exit 2 ;;
+    check-db) check_db || true ;;
+    *) echo "usage: $0 setup|start|rotate-token|rotate-db|wait|watch|check-db" >&2; exit 2 ;;
 esac

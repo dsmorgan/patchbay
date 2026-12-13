@@ -28,8 +28,19 @@ In the link volume, written by the engine:
   "state": "in-progress" | "waiting" | "done" | "failed", "reason": "<text>",
   "at": "<UTC time>"}`, and for the token, `"token_id": <the new token's id>`.
 
+- `monitor-db-state.json` (#404): `{"format": 1, "state": "refused",
+  "at": "<UTC time>"}` while the engine's database refuses the password in
+  engine-secrets, as after a `dbdata` restored without the engine-secrets of
+  the same time, or an engine-secrets volume made again. The next start of
+  the engine that signs in removes it.
+
 No file holds a secret. The history records that a rotation was asked for
 and how it ended, never a value.
+
+Nothing in the stack knows a password that such a database takes, and the
+stack keeps no earlier one to fall back on: **Ops** shows `RESET`, which sets
+the database's password to the one in engine-secrets while `monitor-db` is
+stopped. patchbay never runs it.
 """
 
 from __future__ import annotations
@@ -64,6 +75,65 @@ STATES = ("in-progress", "waiting", "done", "failed")
 RESTART = "docker compose restart monitor monitor-poller"
 # the same with the Podman unit bundle (#344); a rootful install drops --user
 RESTART_UNITS = "systemctl --user restart patchbay-monitor patchbay-monitor-poller"
+
+DB_STATE = "monitor-db-state.json"     # the database refuses the password file (#404)
+
+# The reset that Ops shows when the engine's database refuses the password in
+# engine-secrets (#404). It runs in a one-off container of the database's own
+# image, as root, on the database's volume while monitor-db is stopped: a
+# private server with no network and no grant tables, then FLUSH PRIVILEGES
+# and SET PASSWORD on the engine's own account (librenms, as the stack file
+# makes it). The password stays in the file: the script hashes it into the
+# stored form (mysql_native_password), so no argument, statement, or log holds
+# it. It prints neither, and of a database error only its number. It checks
+# that the file's password signs in, then stops the server. A running
+# monitor-db holds InnoDB's lock, and the private server refuses to start
+# beside it.
+RESET_SCRIPT = r"""set -eu
+file=/run/patchbay/engine/db-password
+[ -s "$file" ] || { echo "engine-secrets has no password: nothing changed"; exit 1; }
+h=$(printf %s "$(cat "$file")" | sha1sum | cut -c1-40)
+h=$(printf "$(printf %s "$h" | sed 's/../\\x&/g')" | sha1sum | cut -c1-40)
+sock=/tmp/reset.sock
+mariadbd --user=mysql --skip-grant-tables --skip-networking --socket="$sock" > /tmp/reset.log 2>&1 &
+pid=$!
+trap 'kill "$pid" 2> /dev/null; wait "$pid" || true' EXIT
+n=0
+until mariadb-admin --socket="$sock" ping > /dev/null 2>&1; do
+  kill -0 "$pid" 2> /dev/null || { echo "the database didn't start: stop monitor-db first"; exit 1; }
+  n=$((n + 1)); [ "$n" -lt 900 ] || { echo "the database didn't answer in 15 minutes: nothing changed"; exit 1; }
+  sleep 1
+done
+if ! said=$(printf 'FLUSH PRIVILEGES;\nSET PASSWORD FOR librenms@"%%" = "*%s";\n' "${h^^}" | mariadb --socket="$sock" 2>&1); then
+  echo "the database refused the change ($(printf %s "$said" | grep -o '^ERROR [0-9]*' | head -n 1)): nothing changed"; exit 1
+fi
+rc=0
+if MYSQL_PWD=$(cat "$file") mariadb --socket="$sock" -u librenms -e "select 1" librenms > /dev/null; then
+  echo "the monitoring database takes the password in engine-secrets again"
+else
+  echo "the database still refuses the password in engine-secrets"; rc=1
+fi
+exit $rc"""
+# the database's image and volumes in the Podman unit bundle (quadlet/); a
+# drop-in that changes the unit's Image= needs its own image here
+UNITS_DB_IMAGE = "docker.io/library/mariadb:10.11"
+# Each command runs only when the one before it worked, so a reset that fails
+# leaves the engine and its database stopped, and the whole command fails.
+RESET = "\n".join([
+    "docker compose stop -t 60 monitor monitor-poller monitor-db &&",
+    "docker compose run --rm --no-deps -T --entrypoint bash monitor-db -s <<'EOF' &&",
+    RESET_SCRIPT,
+    "EOF",
+    "docker compose up -d",
+])
+RESET_UNITS = "\n".join([
+    "systemctl --user stop patchbay-monitor patchbay-monitor-poller patchbay-monitor-db &&",
+    "podman run --rm -i --network none --entrypoint bash -v patchbay-dbdata:/var/lib/mysql "
+    f"-v patchbay-engine-secrets:/run/patchbay/engine:ro {UNITS_DB_IMAGE} -s <<'EOF' &&",
+    RESET_SCRIPT,
+    "EOF",
+    "systemctl --user start patchbay-monitor-db patchbay-monitor patchbay-monitor-poller",
+])
 
 HISTORY_NAME = "engine_credential"     # history's name for a rotation
 HISTORY_ENGINE = "monitoring engine"   # history's `who` for how one ended
@@ -212,6 +282,18 @@ def status(kind: str) -> dict | None:
     return {"state": st["state"], "ago": _age(st.get("at")),
             "reason": reason[:300] if isinstance(reason, str) else "",
             "token_id": st["token_id"] if _number(st.get("token_id")) else None}
+
+
+def db_refused() -> dict | None:
+    """What Ops shows while the engine says that its database refuses the
+    password in engine-secrets (#404), or None: how long ago the engine said
+    so, and the commands that reset the database's password. Needs only the
+    link folder: the engine writes the file before its setup, so a link file
+    isn't needed."""
+    doc = _read(os.path.join(LINK_DIR, DB_STATE))
+    if doc is None or doc.get("state") != "refused":
+        return None
+    return {"ago": _age(doc.get("at")), "reset": RESET, "reset_units": RESET_UNITS}
 
 
 def view(signed_in: bool) -> dict | None:

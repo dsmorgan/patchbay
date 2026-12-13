@@ -1748,6 +1748,29 @@ from before it needs the password file from the same time. Don't remove the
 or adopt `MYSQL_PASSWORD` from `.env`, and neither is the one the database
 takes.
 
+If it happens anyway, `monitor` finds at its next start that the database
+refuses the password in `engine-secrets`. It logs that, skips its setup, and
+writes `monitor-db-state.json` in the `link` volume, and **Ops**, under
+**Engine credentials**, shows the commands that set the database's password
+to the one in `engine-secrets` (#404). They stop `monitor`, `monitor-poller`,
+and `monitor-db`, start a private copy of the database server on `dbdata` in
+a one-off container of `monitor-db`'s image, with no network and no grant
+tables, and run `SET PASSWORD` on the engine's own account (`librenms`).
+The script reads the password from the file inside that container and hashes
+it there, so the password reaches no command line or log, the one statement
+holds only its stored hash, and the script prints neither. It checks that the
+password signs in, stops the private server, and the last command starts the
+stack again. Each command runs only when the one before it worked: a reset
+that fails leaves the engine and its database stopped, and says why; fix that
+and run the commands again. The private server refuses to start while
+`monitor-db` runs. The Podman commands name the bundle's database image: if a
+drop-in changes `Image=` in `patchbay-monitor-db.container`, put that image in
+the `podman run` command. The stack keeps no earlier password
+to fall back on: the commands are the way back. If `engine-secrets` was made
+again while `.env` set `MYSQL_PASSWORD`, the database then takes that
+password: remove it from `.env`, and rotate the password once the engine is
+back.
+
 The request files are in the `requests` volume, which `patchbay` and `poller`
 mount read-write and `monitor` mounts read-only; patchbay writes them whole
 and renames them into place, with mode 0600. The engine reads them strictly:
@@ -1762,6 +1785,7 @@ rules as the link file.
 | `requests/monitor-token.json`, `requests/monitor-db-password.json` | patchbay, on **Ops** | `format` (1), `rotate` (the file's name without `.json`), `nonce` (32 lowercase hex digits, new for each request), `requested` (UTC time) |
 | `requests/monitor-token-ack.json` | patchbay's poller | `format` (1), `token_id` (the token in the link file that a poll used), `acknowledged` (UTC time) |
 | `link/monitor-token-state.json`, `link/monitor-db-password-state.json` | the engine | `format` (1), `rotate`, `nonce` (the request's), `state` (`in-progress`, `waiting`, `done`, or `failed`), `reason` (text, for a failed or waiting one), `at` (UTC time), and for the token, `token_id` (the new token's id) |
+| `link/monitor-db-state.json` | the engine, at a start | `format` (1), `state` (`refused`: the database refuses the password in `engine-secrets`), `at` (UTC time). The next start that signs in removes it |
 
 A new request replaces the last one of its kind. To run one step of a token
 rotation at once, run `docker compose exec monitor patchbay-setup rotate-token`.
