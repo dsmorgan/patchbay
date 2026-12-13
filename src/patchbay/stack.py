@@ -20,15 +20,29 @@ import os
 import secrets
 from typing import Mapping
 
+from . import __version__
+
 # The stack revision this release ships. scripts/stack_file.py writes it into
 # compose.yaml and compose.app.yaml; raise it only with a layout change.
 REVISION = 1
 
 ASSETS = "https://github.com/dsmorgan/patchbay/releases/latest/download"
-# What refreshes the file, run where it is. compose.app.yaml is saved as
-# compose.yaml, so every other command is the same for both files.
+# What installs the newest file, run where it is (the quick start). Ops shows
+# refresh() instead. compose.app.yaml is saved as compose.yaml, so every other
+# command is the same for both files.
 REFRESH = (f"curl -fsSLO {ASSETS}/compose.yaml", "docker compose up -d")
 REFRESH_APP = (f"curl -fsSL -o compose.yaml {ASSETS}/compose.app.yaml", "docker compose up -d")
+
+
+def refresh(app: bool = False) -> tuple[str, str]:
+    """The commands that Ops shows: the file of the running release, which
+    has the revision this release ships and its major's tag. The latest
+    release's file could name the next major's images, and ADR-0006 allows a
+    move to a major only from the last minor before it."""
+    name = "compose.app.yaml" if app else "compose.yaml"
+    url = f"https://github.com/dsmorgan/patchbay/releases/download/v{__version__}/{name}"
+    get = f"curl -fsSL -o compose.yaml {url}" if app else f"curl -fsSLO {url}"
+    return get, "docker compose up -d"
 
 # Where the init service mounts the engine-secrets volume, and the file in it.
 SECRETS_DIR = "/run/patchbay/engine"
@@ -61,8 +75,8 @@ def view(env: Mapping[str, str]) -> dict | None:
         "behind": number is not None and number < REVISION,
         "newer": number is not None and number > REVISION,
         "unknown": number is None,
-        "commands": "\n".join(REFRESH),
-        "commands_app": "\n".join(REFRESH_APP),
+        "commands": "\n".join(refresh()),
+        "commands_app": "\n".join(refresh(app=True)),
     }
 
 
@@ -95,7 +109,10 @@ def init(directory: str, adopt: str | None) -> str:
     # hex: the engine's startup scripts pass it through a shell unquoted
     password, said = (adopt, "adopted MYSQL_PASSWORD from .env as the monitoring "
                              "database's password") if adopt else (
-        secrets.token_hex(16), "made a new password for the monitoring database")
+        secrets.token_hex(16), "made a new password for the monitoring database. If this "
+                               "install already has a monitoring database, set its password as "
+                               "MYSQL_PASSWORD in .env, remove the engine-secrets volume, and "
+                               "start again")
     tmp = f"{path}.tmp"
     try:
         os.unlink(tmp)          # a run that stopped part way
