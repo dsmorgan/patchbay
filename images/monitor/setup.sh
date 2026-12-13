@@ -10,7 +10,7 @@
 #                          requests for the API token (#353)
 #   patchbay-setup rotate-token
 #                          one step of the API token's rotation, at once
-#   patchbay-setup rotate-db
+#   patchbay-setup rotate-db --at-start
 #                          the engine's own container, before upstream starts:
 #                          changes the database password when patchbay asked
 #                          for it, or finishes a change that a stop cut off
@@ -86,7 +86,6 @@ watch_s=15                             # in the dispatcher, between looks at the
 halt=/run/s6/basedir/bin/halt          # stops the container; its restart policy starts it again
 rotate_php=/usr/local/lib/patchbay/rotate-db.php
 config_cache=/opt/librenms/bootstrap/cache/config.php  # upstream's cached config, with the password
-s6_running=/run/s6/basedir             # exists once upstream's /init has started
 
 breach_set=0                           # 1 while the breach check is off
 breach_prior=                          # its saved value: empty when the engine had none
@@ -667,10 +666,10 @@ keep_next() {
 
 rotate_db() {
     kind=monitor-db-password
-    if [ -e "$s6_running" ]; then
-        # upstream already read the password: a change now would cut the
-        # running engine off from its database until its next start
-        log "rotate-db runs only at the start of the engine's container, before upstream: nothing changed"
+    if [ "${1:-}" != --at-start ]; then
+        # by hand, upstream has already read the password: a change now would
+        # cut the running engine off from its database until its next start
+        log "rotate-db runs only from the startup script, before upstream starts: nothing changed"
         return 0
     fi
     pw_file=${DB_PASSWORD_FILE:-}
@@ -827,7 +826,7 @@ case "${1:-}" in
     start) start ;;
     rotate-token) if serve_prepare; then rotate_token; fi ;;
     wait) wait_rotation; wait_discovery ;;
-    rotate-db) rotate_db || true; forget_config_cache ;;
+    rotate-db) rotate_db "${2:-}" || true; forget_config_cache ;;
     watch) watch "${2:-}" ;;
     *) echo "usage: $0 setup|start|rotate-token|rotate-db|wait|watch" >&2; exit 2 ;;
 esac

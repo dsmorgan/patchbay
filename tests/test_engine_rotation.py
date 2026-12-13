@@ -578,10 +578,11 @@ def test_a_start_after_a_cut_off_change_removes_the_cached_config(engine):
 def test_rotate_db_by_hand_on_a_running_engine_changes_nothing(engine):
     """Upstream read the password at the start: a change now would cut the
     running engine off from its database."""
-    (engine.tmp / "s6").mkdir()
     ask(engine, "monitor-db-password")
-    rc, out = engine.run("rotate-db")
-    assert rc == 0 and "runs only at the start" in out
+    p = subprocess.run(["sh", str(engine.script), "rotate-db"], env=engine.env, text=True,
+                       capture_output=True, timeout=30)
+    rc, out = p.returncode, p.stdout + p.stderr
+    assert rc == 0 and "runs only from the startup script" in out
     assert engine.pw.read_text() == "db-pw-0123" == db(engine)
     assert not any(c[0] == "php" for c in engine.load()["calls"])
 
