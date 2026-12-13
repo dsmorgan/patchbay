@@ -1593,6 +1593,11 @@ the `config` beside it is missing (a new install), or has a `default: csv`
 line under `source:`, as in step 2 of the setup. If your `config` selects
 another source, such as `http` or `sql`, the image starts Oxidized at once.
 
+At each start, before it waits, the image makes the folder Oxidized's own,
+writable by Oxidized's group (mode 2770), so that patchbay, which is in that
+group, can write the device list there, whichever container made the volume
+first.
+
 After the start, a watcher in the image (one more runit service) checks both
 files every 5 seconds, while Oxidized reads that list: it has Oxidized reload
 a changed list, restarts Oxidized for a changed config, and stops Oxidized

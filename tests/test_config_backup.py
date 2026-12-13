@@ -281,6 +281,27 @@ def test_nothing_is_written_while_a_typed_source_takes_the_engines_place(conn, e
     assert cb.write(conn, env, load_settings()).state == "off"
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes anywhere")
+def test_a_folder_its_group_cant_write_says_what_makes_it_writable(conn, env, engine,
+                                                                  monkeypatch):
+    # a volume that patchbay's container made first, mode 0755: the engine of
+    # this release makes it 2770 when it starts
+    engine.configs.chmod(0o555)
+    try:
+        _two(conn, env)
+        done = cb.write(conn, env, load_settings())
+        assert done.state == "unreachable" and "mode 555" in done.why
+        assert "makes the folder writable by its group each time it starts" in done.why
+        # patchbay outside the folder's group: the stack file is the fix
+        monkeypatch.setattr(cb.os, "getgroups", lambda: [])
+        monkeypatch.setattr(cb.os, "getegid", lambda: -1)
+        done = cb.write(conn, env, load_settings())
+        assert "isn't in the group that owns it" in done.why and "Download the stack file" in done.why
+        assert list(engine.configs.iterdir()) == []
+    finally:
+        engine.configs.chmod(0o755)
+
+
 def test_a_stack_file_without_the_folder_says_so(conn, env, engine):
     shutil.rmtree(engine.configs)
     _two(conn, env)

@@ -28,7 +28,7 @@
 # monitor.json. The folder is a volume of its own, which only this container
 # writes and patchbay reads, so this container (the one that connects to
 # devices) never sees the monitoring token in the `link` volume. The script
-# doesn't change the folder's owner or mode.
+# doesn't change that folder's owner or mode.
 set -eu
 
 link_dir=/run/patchbay/link-config-backup
@@ -63,6 +63,21 @@ else
     # a failure doesn't stop the engine: it backs up configs either way
     write_link && echo "patchbay-config-backup: wrote $link" \
         || echo "patchbay-config-backup: couldn't write $link: patchbay won't count this engine as managed"
+fi
+
+# patchbay (uid 10001, in group 30000) writes the device list into the
+# folder (#356), so the folder must be writable by group 30000, whichever
+# container made the volume. A volume that the engine made first is a copy of
+# the image's folder, mode 0770; one that patchbay's container made first is
+# patchbay's, mode 0755, and Oxidized's own start gives it to 30000 but keeps
+# that mode. So make it the engine's, 2770 (setgid: what patchbay creates there
+# stays in the group), every start. chmod as the folder's owner: this
+# container has no CAP_FOWNER. The files in it keep their modes.
+if [ -d "$dir" ]; then
+    chown oxidized:oxidized "$dir" 2>/dev/null \
+        && chpst -u oxidized:oxidized chmod 2770 "$dir" 2>/dev/null \
+        && echo "patchbay-config-backup: $dir is writable by the engine's group, which patchbay is in" \
+        || echo "patchbay-config-backup: couldn't make $dir writable by the engine's group: patchbay can't write the device list there"
 fi
 
 if gated; then
