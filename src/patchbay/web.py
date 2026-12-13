@@ -2033,10 +2033,8 @@ def _env_config(s) -> list[tuple[str, list[tuple[str, str]]]]:
         ]),
         ("snapshots", [
             ("PATCHBAY_SNAPSHOT_DIR", s.snapshot_dir),
-            ("snapshot delivery folder",
-             f"{s.snapshot_deliver_dir} · from the env file"
-             if s.snapshot_deliver_from == "env" else
-             f"{s.snapshot_deliver_dir} · the share" if s.snapshot_deliver_dir else "—"),
+            ("PATCHBAY_SNAPSHOT_DELIVER_DIR",
+             s.snapshot_deliver_dir if s.snapshot_deliver_from == "env" else "—"),
         ]),
     ]
 
