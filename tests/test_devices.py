@@ -148,9 +148,10 @@ def secret_of(raw):
     ({"name": "a", "version": "v3", "user": "u", "level": "authNoPriv"}, "auth_protocol"),
     ({"name": "a", "version": "v3", "user": "u", "level": "authNoPriv", "auth_protocol": "SHA",
       "privacy_protocol": "AES"}, "privacy_protocol"),
-    ({"name": "a", "version": "v2c", "community_env": "PATCHBAY_DB"}, "patchbay's own"),
-    ({"name": "a", "version": "v2c", "community_env": "LIBRENMS_TOKEN"}, "patchbay's own"),
-    ({"name": "a", "version": "v2c", "community_env": "MYSQL_PASSWORD"}, "patchbay's own"),
+    ({"name": "a", "version": "v2c", "community_env": "PATCHBAY_DB"}, "must end in"),
+    ({"name": "a", "version": "v2c", "community_env": "PATCHBAY_X_PASSWORD"}, "for itself"),
+    ({"name": "a", "version": "v2c", "community_env": "OPNSENSE_API_SECRET"}, "for itself"),
+    ({"name": "a", "version": "v2c", "community_env": "MYSQL_PASSWORD"}, "for itself"),
     ({"name": "a", "version": "v2c", "community_env": "A B"}, "name of an environment"),
     ({"name": "a", "version": "v2c", "community_env": "HOME"}, "must end in"),
     ({"name": "a", "version": "v2c", "community_env": "SWITCH_TOKEN"}, "must end in"),
@@ -416,6 +417,20 @@ def test_removal_asks_first_and_says_what_the_engine_deletes(engine, signed_in):
     assert r.status_code == 200 and "Removed sw1.example.net from patchbay and from the" in r.text
     assert [q.url.path for q in engine.seen if q.method == "DELETE"] == ["/api/v0/devices/1"]
     assert stored().doc.get("devices", []) == []
+
+
+def test_removing_a_device_takes_its_config_backup_login_with_it(engine, signed_in):
+    form_credential(signed_in, V2C)
+    signed_in.post("/settings/devices/add", data=DEVICE, headers=SAME)
+    with db.connect(load_settings().db_path) as c:
+        store.change_logins(c, environment(), "test", lambda doc, saved: ({
+            **doc, "logins": [{"name": "backup", "user": "reader"}],
+            "device_logins": [{"device": DEVICE["name"], "login": "backup", "model": "ios"}]},
+            {}))
+    signed_in.post("/settings/devices/remove", data={"name": DEVICE["name"], "confirmed": "yes"},
+                   headers=SAME)
+    doc = stored().doc
+    assert not doc.get("devices") and not doc.get("device_logins") and doc["logins"]
 
 
 def test_removing_a_device_the_engine_lacks_takes_it_off_the_list(engine, signed_in):

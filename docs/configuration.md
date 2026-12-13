@@ -836,7 +836,7 @@ then outlives the engine: a new host gets its devices back from a backup.
   nothing unless the engine took the device.
 - **Removing** a device asks first, because the engine deletes its graphs, ports,
   event log, and alert history with it. patchbay then removes it from the engine and
-  from its list.
+  from its list, with its config backup login, if it has one.
 - **Restore:** at each poll, patchbay adds again each device on its list that the
   engine lacks, as on a new host after a restore. A device that the engine refuses
   waits an hour before the next try, and **Settings** shows the engine's answer.

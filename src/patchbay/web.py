@@ -3146,7 +3146,10 @@ def devices_remove(request: Request, _: None = Depends(_device_editor),
                             deletes=managed_devices.DELETES)
 
     def edit(doc: dict) -> dict:
-        return {**doc, "devices": [d for d in doc.get("devices", []) if d["name"] != name]}
+        # and its config backup login (#356): a login names devices on the list
+        return {**doc, "devices": [d for d in doc.get("devices", []) if d["name"] != name],
+                **({"device_logins": [e for e in doc["device_logins"] if e["device"] != name]}
+                   if "device_logins" in doc else {})}
 
     with _device_busy(name):
         try:

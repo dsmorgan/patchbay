@@ -64,8 +64,24 @@ def conn(env):
 
 
 def _set(conn, env, doc_part, entered=None):
+    doc_part = dict(doc_part)
+    if "devices" in doc_part:
+        _devices(conn, env, doc_part.pop("devices"))
     return st.change_logins(conn, env, "operator",
                             lambda doc, saved: ({**doc, **doc_part}, entered or {}))
+
+
+def _devices(conn, env, devices):
+    """The device list, as Settings changes it (#354): a device is removed
+    and added again, never edited."""
+    def drop(doc):
+        return {**doc, "devices": [d for d in doc.get("devices", []) if d in devices]}
+
+    def add(doc):
+        have = doc.get("devices", [])
+        return {**doc, "devices": have + [d for d in devices if d not in have]}
+    st.change_devices(conn, env, "operator", drop)
+    st.change_devices(conn, env, "operator", add)
 
 
 def _two(conn, env, password=SECRET):
