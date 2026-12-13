@@ -19,6 +19,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -35,6 +36,8 @@ FULL, APP = ROOT / "compose.yaml", ROOT / "compose.app.yaml"
 _spec = importlib.util.spec_from_file_location("stack_file", ROOT / "scripts" / "stack_file.py")
 gen = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(gen)
+sys.path.insert(0, str(ROOT / "scripts"))
+import check_bundle_parity as parity    # noqa: E402  (the #345 check; imports stack_file)
 
 # ADR-0006, amendment: the keys of the optional .env
 ENV_KEYS = {"PATCHBAY_VERSION", "PATCHBAY_ENGINES", "PATCHBAY_PORT", "PATCHBAY_BIND",
@@ -684,39 +687,151 @@ def test_a_service_in_a_profile_is_not_in_the_bundle():
 
 
 def test_the_bundle_matches_what_compose_reads(full):
-    """Parity with `docker compose config` (the CI check of #345 does the same
-    against the release asset): image, volumes and modes, environment, port,
-    networks and aliases, and the privilege settings of every service."""
-    for service, c in full["services"].items():
-        stem = "patchbay" if service == "patchbay" else f"patchbay-{service}"
-        u = _unit(f"{stem}.container")["Container"]
-        image = c["image"]
-        want = image.rsplit(":", 1)[0] + ":" + TAG if image.startswith(PATCHBAY_IMAGE) else image
-        if "/" not in want:
-            want = f"docker.io/library/{want}"      # Podman 4.9 needs a full name
-        assert u["Image"] == [want], service
-        mounts = sorted(f"patchbay-{v['source']}.volume:{v['target']}" + (":ro" if v.get("read_only") else "")
-                        for v in c.get("volumes", []) if v["type"] == "volume")
-        assert sorted(u.get("Volume", [])) == mounts, service
-        assert sorted(u.get("Tmpfs", [])) == sorted(c.get("tmpfs", [])), service
-        env = {k: v for k, v in c.get("environment", {}).items() if k not in ("TZ", "MYSQL_PASSWORD")}
-        assert sorted(u.get("Environment", [])) == sorted(f"{k}={v}" for k, v in env.items()), service
-        ports = [f"{p['host_ip']}:{p['published']}:{p['target']}/{p['protocol']}"
-                 for p in c.get("ports", [])]
-        assert u.get("PublishPort", []) == ports, service
-        nets = c.get("networks", {"default": None}) if c.get("network_mode") != "none" else {}
-        want_nets = sorted(
-            f"patchbay-{n}.network:" + ",".join(f"alias={a}" for a in [service, *((cfg or {}).get("aliases", []))])
-            for n, cfg in nets.items())
-        assert sorted(u.get("Network", [])) == (want_nets or ["none"]), service
-        assert ("NoNewPrivileges" in u) == ("no-new-privileges:true" in c.get("security_opt", [])), service
-        assert u.get("DropCapability", []) == c.get("cap_drop", []), service
-        groups = [a for a in u.get("PodmanArgs", []) if a.startswith("--group-add=")]
-        assert groups == [f"--group-add={g}" for g in c.get("group_add", [])], service
-    assert sorted(n for n in UNITS if n.endswith(".volume")) == \
-        sorted(f"patchbay-{v}.volume" for v in full["volumes"])
-    assert _unit("patchbay-engines.network")["Network"]["Internal"] == ["true"]
-    assert "Internal" not in _unit("patchbay-default.network")["Network"]
+    """Parity with `docker compose config` (#345): scripts/check_bundle_parity.py
+    compares every service, field by field, with the differences listed in
+    ALLOWED. CI runs the same script as its own step."""
+    failures, applied = parity.check(full, QUADLET)
+    assert failures == []
+    assert applied                                  # the .env and tag differences are listed, not hidden
+
+
+def _parity(full, tmp_path, mutate_compose=None, mutate_units=None, allowed=None):
+    compose = json.loads(json.dumps(full))
+    if mutate_compose:
+        mutate_compose(compose)
+    quadlet = tmp_path / "quadlet"
+    shutil.copytree(QUADLET, quadlet, dirs_exist_ok=True)
+    if mutate_units:
+        mutate_units(quadlet)
+    return parity.check(compose, quadlet, allowed)[0]
+
+
+def _edit(name, old, new):
+    def go(quadlet):
+        path = quadlet / name
+        assert old in path.read_text(), (name, old)
+        path.write_text(path.read_text().replace(old, new, 1))
+    return go
+
+
+@pytest.mark.parametrize("what, compose, unit, want", [
+    ("an image", lambda c: c["services"]["monitor-cache"].update(image="redis:8-alpine"), None,
+     "monitor-cache: image: compose redis:8-alpine, unit redis:7-alpine"),
+    ("a read-only flag", lambda c: c["services"]["monitor"]["volumes"][3].pop("read_only"), None,
+     "monitor: volume[/run/patchbay/requests]: compose ('volume', 'requests', False, ()), unit ('volume', 'requests', True, ())"),
+    ("a mount target", None, _edit("patchbay-monitor-db.container", ":/var/lib/mysql", ":/var/lib/mariadb"),
+     "monitor-db: volume[/var/lib/mysql]"),
+    ("an environment value", lambda c: c["services"]["config-backup"]["environment"].update(NEW="1"), None,
+     "config-backup: env[NEW]: compose 1, unit (none)"),
+    ("a unit's environment", None, _edit("patchbay-monitor-db.container", "MARIADB_USER=librenms", "MARIADB_USER=root"),
+     "monitor-db: env[MARIADB_USER]: compose librenms, unit root"),
+    ("the published port", None, _edit("patchbay.container", ":8113:", ":8114:"),
+     "patchbay: port[8080/tcp]"),
+    ("the bind address", None, _edit("patchbay.container", "0.0.0.0:8113", "8113"),
+     "patchbay: port[8080/tcp]"),
+    ("a second published port", lambda c: c["services"]["monitor-cache"].update(
+        ports=[{"target": 6379, "published": "6379", "host_ip": "", "protocol": "tcp"}]), None,
+     "monitor-cache: port[6379/tcp]"),
+    ("an alias", None, _edit("patchbay-monitor.container", "alias=librenms", "alias=libre"),
+     "monitor: network[default]: compose ('librenms', 'monitor'), unit ('libre', 'monitor')"),
+    ("a network", None, _edit("patchbay-monitor-cache.container", "patchbay-engines.network", "patchbay-default.network"),
+     "monitor-cache: network[default]"),
+    ("internal", None, _edit("patchbay-engines.network", "Internal=true\n", ""),
+     "(stack): network[engines].internal: compose True, unit False"),
+    ("a dropped capability", None, _edit("patchbay-poller.container", "DropCapability=ALL\n", ""),
+     "poller: cap_drop: compose ('ALL',), unit ()"),
+    ("no-new-privileges", None, _edit("patchbay.container", "NoNewPrivileges=true\n", ""),
+     "patchbay: no_new_privileges: compose True, unit False"),
+    ("a group", None, _edit("patchbay-poller.container", "--group-add=30000", "--group-add=30001"),
+     "poller: group_add: compose ('30000',), unit ('30001',)"),
+    ("a user", lambda c: c["services"]["poller"].update(user="1000"), None,
+     "poller: user: compose 1000, unit (none)"),
+    ("the entrypoint", None, _edit("patchbay-init.container", "--entrypoint=patchbay", "--entrypoint=sh"),
+     "init: entrypoint: compose patchbay, unit sh"),
+    ("the command", None, _edit("patchbay-poller.container", "Exec=patchbay poller", "Exec=patchbay web"),
+     "poller: argv"),
+    ("the stop timeout", None, _edit("patchbay-poller.container", "--stop-timeout=60", "--stop-timeout=10"),
+     "poller: stop_timeout: compose 60, unit 10"),
+    ("a health check", None, _edit("patchbay-monitor-db.container", "HealthRetries=30", "HealthRetries=3"),
+     "monitor-db: healthcheck.retries: compose 30, unit 3"),
+    ("a restart policy", None, _edit("patchbay-monitor-cache.container", "Restart=always\n", ""),
+     "monitor-cache: restart: compose always, unit no"),
+    ("an ordering", None, _edit("patchbay-monitor-poller.container", "After=patchbay-monitor.service\n", ""),
+     "monitor-poller: waits_for[monitor]"),
+    ("a volume", lambda c: c["volumes"].update(extra={}), None, "(stack): volume[extra]"),
+    ("a key that the check doesn't read", lambda c: c["services"]["monitor-cache"].update(privileged=True), None,
+     "monitor-cache: unhandled[privileged]"),
+    ("a unit key that the check doesn't read", None,
+     _edit("patchbay-monitor-cache.container", "[Container]\n", "[Container]\nAddDevice=/dev/fuse\n"),
+     "monitor-cache: unhandled[AddDevice]"),
+    ("a PodmanArgs line", None,
+     _edit("patchbay-monitor-cache.container", "[Container]\n", "[Container]\nPodmanArgs=--privileged\n"),
+     "unhandled[PodmanArgs --privileged]"),
+])
+def test_parity_fails_on_a_difference_and_names_the_service_and_field(full, tmp_path, what, compose, unit, want):
+    failures = _parity(full, tmp_path, compose, unit)
+    assert any(f.startswith(want) or want in f for f in failures), (what, failures)
+
+
+def test_parity_fails_on_a_service_without_a_unit_and_a_unit_without_a_service(full, tmp_path):
+    def add(c):
+        c["services"]["extra"] = {**c["services"]["monitor-cache"], "image": "redis:7-alpine"}
+    assert "extra: the stack file has this service and the bundle has no unit for it" in \
+        _parity(full, tmp_path, add)
+
+    def drop(c):
+        del c["services"]["config-backup"]
+    assert "config-backup: the bundle has this unit and the stack file has no service for it" in \
+        _parity(full, tmp_path, drop)
+
+
+def test_a_service_in_a_profile_has_no_unit_and_that_is_fine(full, tmp_path):
+    def profiled(c):
+        c["services"]["debug"] = {"image": "busybox", "profiles": ["debug"]}
+    assert _parity(full, tmp_path, profiled) == []
+
+    def has_a_unit(c):
+        c["services"]["monitor-cache"]["profiles"] = ["debug"]
+    assert any("monitor-cache: has a unit, but its service is in a profile" in f
+               for f in _parity(full, tmp_path, has_a_unit))
+
+
+def test_an_allowed_difference_covers_only_its_exact_values(full, tmp_path):
+    # TZ is allowed to be UTC in the file and absent in the unit; another value, or
+    # a unit that sets it, is a difference again
+    def other_tz(c):
+        c["services"]["monitor-cache"]["environment"]["TZ"] = "Europe/Paris"
+    assert any(f.startswith("monitor-cache: env[TZ]") for f in _parity(full, tmp_path, other_tz))
+    unit_tz = _edit("patchbay-monitor-cache.container", "[Container]\n", "[Container]\nEnvironment=TZ=Europe/Paris\n")
+    assert any(f.startswith("monitor-cache: env[TZ]") for f in _parity(full, tmp_path, None, unit_tz))
+    # a tag that isn't this release's
+    assert any(f.startswith("poller: image") for f in _parity(
+        full, tmp_path, None, _edit("patchbay-poller.container", f"patchbay:{TAG}", "patchbay:9.9.9")))
+
+
+def test_an_allowed_difference_that_no_longer_exists_fails(full, tmp_path):
+    extra = parity.ALLOWED + [("monitor-cache", "restart", "no", "always", "a reason")]
+    failures = _parity(full, tmp_path, allowed=extra)
+    assert failures == ["allowed difference that no longer exists: monitor-cache: restart: no -> always "
+                        "(remove it from ALLOWED)"]
+
+
+def test_every_allowed_difference_has_a_reason(full):
+    assert len({a[:2] for a in parity.ALLOWED}) == len(parity.ALLOWED)       # one entry per field
+    assert all(len(a[4]) > 40 for a in parity.ALLOWED)
+
+
+def test_the_parity_script_runs_and_fails_with_a_message(full, tmp_path, capsys):
+    if not shutil.which("docker"):
+        pytest.skip("docker isn't installed")
+    assert parity.main([]) == 0
+    assert "the bundle matches compose.yaml" in capsys.readouterr().out
+    bad = tmp_path / "quadlet"
+    shutil.copytree(QUADLET, bad)
+    _edit("patchbay.container", ":8113:", ":8114:")(bad)
+    assert parity.main(["--quadlet", str(bad)]) == 1
+    err = capsys.readouterr().err
+    assert "DIFFERS  patchbay: port[8080/tcp]" in err and "ALLOWED" in err
 
 
 def test_a_unit_makes_the_env_file_it_reads_and_claims_no_4_9_drop_ins():
