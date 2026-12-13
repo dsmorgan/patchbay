@@ -292,8 +292,31 @@ def test_serve_rotates_in_the_background(engine):
     finally:
         p.terminate()
         out, _ = p.communicate(timeout=10)
-    assert p.returncode == 143
+    assert p.returncode == 143, out
     no_secret(engine, out)
+
+
+def test_a_stop_between_two_sleeps_still_exits_143(engine):
+    """The stop trap killed the last sleeper, a process that had finished by
+    then whenever the stop landed during a step; under `set -e` the failed
+    kill ended the script with status 1 instead of 143."""
+    p = subprocess.Popen(["sh", str(engine.script), "start"], env=engine.env, text=True,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        end = time.time() + 60
+        ask(engine, "monitor-token")
+        while (state(engine, "monitor-token") or {}).get("state") != "waiting":
+            assert time.time() < end and p.poll() is None
+            time.sleep(0.05)                       # a first step, so a sleeper has come and gone
+        engine.edit(slow="api:token-create")       # the next step takes 2 seconds
+        ask(engine, "monitor-token", nonce="b" * 32)
+        while not any(c[:2] == ["lnms", "api:token-create"] for c in engine.load()["calls"][-3:]):
+            assert time.time() < end and p.poll() is None
+            time.sleep(0.02)
+    finally:
+        p.terminate()
+        out, _ = p.communicate(timeout=20)
+    assert p.returncode == 143, out
 
 
 def test_no_requests_volume_turns_rotation_off(engine):

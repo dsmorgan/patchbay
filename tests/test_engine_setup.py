@@ -69,7 +69,9 @@ class Engine:
         return json.loads(self.state.read_text())
 
     def save(self, s):
-        self.state.write_text(json.dumps(s))
+        tmp = self.state.with_name("state.json.test")
+        tmp.write_text(json.dumps(s))
+        os.replace(tmp, self.state)       # the fake reads it while the test saves
 
     def edit(self, **kw):
         s = self.load()

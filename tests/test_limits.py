@@ -286,6 +286,10 @@ def test_healthz_answers_while_pages_wait_for_a_source(clean_env, client, path, 
     from patchbay import web
     monkeypatch.setattr(web, "_ox_client", impatient)
     clean_env.setenv("OXIDIZED_URL", f"http://127.0.0.1:{serve_raw(DRIPS['body'])}")
+    # A start migrates before it serves (premigrate.prepare, under the lock);
+    # 45 requests that each run init on a new file would race the ADD COLUMNs.
+    with pdb.connect(path) as conn:
+        pdb.init(conn)
     with client, ThreadPoolExecutor(45) as many:        # one event loop for them all
         assert client.get("/healthz").status_code in (200, 503)
         pages = [many.submit(client.get, "/configs") for _ in range(45)]

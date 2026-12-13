@@ -400,7 +400,7 @@ setup() {
 wait_discovery() {
     # without the link volume the engine sets nothing up: nothing to wait for
     [ -d "$link_dir" ] || return 0
-    trap '[ "$sleeper" = 0 ] || kill "$sleeper" 2>/dev/null; exit 0' TERM INT
+    trap '[ "$sleeper" = 0 ] || kill "$sleeper" 2>/dev/null || true; exit 0' TERM INT
     sleeper=0
     end=$(( $(date +%s) + discovery_wait_s ))
     n=0
@@ -622,7 +622,7 @@ serve_prepare() {
     work=$(mktemp -d)
     sleeper=0
     trap 'rm -rf "$work"' EXIT
-    trap '[ "$sleeper" = 0 ] || kill "$sleeper" 2>/dev/null; rm -rf "$work"; exit 143' TERM INT HUP
+    trap '[ "$sleeper" = 0 ] || kill "$sleeper" 2>/dev/null || true; rm -rf "$work"; exit 143' TERM INT HUP
     if flock -w 60 9; then
         rm -f "$link_dir"/.monitor-*-state.json.*    # a write that a stop cut off
         flock -u 9
