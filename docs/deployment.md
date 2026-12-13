@@ -1611,6 +1611,9 @@ background, once the engine's API answers (`patchbay-setup` in the image,
   reads. When it can't check the token, it keeps the token and checks again
   at the next start.
 - **The link file**, `/run/patchbay/link/monitor.json` in the `link` volume.
+- **What you ask for on Ops**: a new API token, a new database password,
+  and the state of each rotation. See
+  [Rotate the engine's credentials](#rotate-the-engines-credentials).
 
 The link file is written whole to a temporary file and renamed into place, so
 a reader never sees half of it. It's owned by uid and gid 10001, patchbay's
@@ -1657,6 +1660,67 @@ file, and once it does, the typed source takes the place of the managed engine):
 ```sh
 docker compose exec monitor sh -c 'lnms user:add -r admin -p "$(head -c 24 /dev/urandom | base64)" patchbay-manual && lnms api:token-create patchbay-manual'
 ```
+
+### Rotate the engine's credentials
+
+**Ops**, under **Engine credentials**, rotates the monitoring engine's API
+token and its database password. It shows where each rotation stands
+(requested, in progress, waiting, done, or failed with the engine's reason),
+never a token or a password, and only a signed-in session can start one; with
+sign-in off, `PATCHBAY_OPEN_SOURCE_EDITING` doesn't open it. The history on
+**Settings** records that a rotation was requested, by whom, and how it
+ended, under **Engine credentials**. patchbay never holds the database
+password, joins the engines' network, or uses the Docker socket: it writes a
+request file, and the engine's script does the work
+([ADR-0007](adr/0007-managed-engines.md)).
+
+- **The API token.** Within about ten seconds, the engine makes a new token,
+  checks that it works, and writes it to the link file. The old token keeps
+  working. patchbay's poller reads the link file at each poll, and after a
+  poll in which the engine answered to the new token, it writes the token's
+  id to an acknowledgment file. Only then does the engine revoke the
+  account's other tokens, so no poll uses a revoked token. Until patchbay
+  polls the engine without a source entry (#351), a LibreNMS entry on
+  **Settings** keeps the token that you saved: the poller then acknowledges
+  nothing, and the engine keeps both tokens until you save the new one there.
+- **The database password.** The engine and its dispatcher read the password
+  only when their containers start, so the change waits for a restart. After
+  you ask, run this where the stack file is:
+
+  ```sh
+  docker compose restart monitor monitor-poller
+  ```
+
+  At its start, before LibreNMS reads the password, `monitor` writes the new
+  password beside the old one in `engine-secrets` (`db-password.next`),
+  changes it with `SET PASSWORD` on its own account, checks it on a new
+  connection, and then renames the new file over `db-password`. When the
+  check fails, it sets the old password back on the connection that it kept
+  open. `monitor-poller` waits for the change before its dispatcher reads the
+  file. `monitor-db` keeps the password in its own data, so it needs no
+  restart. If a stop cuts the change off at any step, the next start of
+  `monitor` finds which of the two files the database takes and keeps that
+  one. If `monitor` starts alone and changes the password, `monitor-poller`
+  restarts itself within 15 seconds, through its restart policy, to read the
+  new one.
+
+The request files are in the `requests` volume, which `patchbay` and `poller`
+mount read-write and `monitor` mounts read-only; patchbay writes them whole
+and renames them into place, with mode 0600. The engine reads them strictly:
+a file that isn't a regular format-1 file of at most 4 KiB, with every key
+below in its form, is ignored. The engine's state files are in the `link`
+volume beside `monitor.json`, with its owner and mode. No file holds a
+secret. Their names and keys are part of the stack's layout, with the same
+rules as the link file.
+
+| File | Written by | Keys |
+|---|---|---|
+| `requests/monitor-token.json`, `requests/monitor-db-password.json` | patchbay, on **Ops** | `format` (1), `rotate` (the file's name without `.json`), `nonce` (32 lowercase hex digits, new for each request), `requested` (UTC time) |
+| `requests/monitor-token-ack.json` | patchbay's poller | `format` (1), `token_id` (the token in the link file that a poll used), `acknowledged` (UTC time) |
+| `link/monitor-token-state.json`, `link/monitor-db-password-state.json` | the engine | `format` (1), `rotate`, `nonce` (the request's), `state` (`in-progress`, `waiting`, `done`, or `failed`), `reason` (text, for a failed or waiting one), `at` (UTC time), and for the token, `token_id` (the new token's id) |
+
+A new request replaces the last one of its kind. To run one step of a token
+rotation at once, run `docker compose exec monitor patchbay-setup rotate-token`.
 
 ## Where the state lives
 
