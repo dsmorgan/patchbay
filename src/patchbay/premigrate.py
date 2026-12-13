@@ -957,8 +957,10 @@ def run_restore(db_path: str, file: str | None, pre_upgrade: bool) -> int:
         return _fail(what, f"{problem}. Nothing was changed.")
     if os.path.exists(db_path) and os.path.samefile(backup, db_path):
         return _fail(what, f"{backup} is the database itself")
+    from .config import environment
+    from .stack import stop_command
     stop = ("Stop the web service and the poller, then run it again: "
-            "`docker compose stop patchbay patchbay-poller`.")
+            f"`{stop_command(environment())}`.")
     try:
         fd = os.open(os.path.join(directory, IN_USE_NAME), os.O_RDWR | os.O_CREAT, 0o600)
     except OSError as e:

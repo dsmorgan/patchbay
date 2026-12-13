@@ -110,6 +110,35 @@ document.getElementById("review").addEventListener("click", async e => {
 </div>
 {% endif %}
 
+{% if stack %}
+<div id="stack-file" style="margin: 0.8rem 0; max-width: 62ch">
+  {% if stack.behind %}
+  <div><strong style="color: var(--warn)">Your stack file is behind.</strong>
+  It is revision <span class="mono">{{ stack.revision }}</span>, and this release ships
+  revision <span class="mono">{{ stack.ships }}</span>. It keeps working, but it lacks what
+  the later revisions add. To refresh it, run these where the file is:</div>
+  <pre class="mono" style="background: var(--card); border: 1px solid var(--line);
+    border-radius: 8px; padding: 0.5rem 1rem; font-size: 0.8rem">{{ stack.commands }}</pre>
+  <div class="muted" style="font-size: 0.78rem">If you run patchbay alone, from
+    <span class="mono">compose.app.yaml</span>, run these instead:</div>
+  <pre class="mono" style="background: var(--card); border: 1px solid var(--line);
+    border-radius: 8px; padding: 0.5rem 1rem; font-size: 0.8rem">{{ stack.commands_app }}</pre>
+  {% elif stack.newer %}
+  <div class="muted" style="font-size: 0.78rem">Stack file revision
+    <span class="mono">{{ stack.revision }}</span>, which is later than revision
+    <span class="mono">{{ stack.ships }}</span> that this release ships. That works: this
+    release ignores what the later revision adds.</div>
+  {% elif stack.unknown %}
+  <div class="muted" style="font-size: 0.78rem"><span class="mono">PATCHBAY_STACK</span> is
+    <span class="mono">{{ stack.revision }}</span>, which isn't a stack revision. The stack
+    file sets it: download the file again, and remove any value that you set yourself.</div>
+  {% else %}
+  <div class="muted" style="font-size: 0.78rem">Stack file revision
+    <span class="mono">{{ stack.revision }}</span>, the one this release ships.</div>
+  {% endif %}
+</div>
+{% endif %}
+
 <h2>Collect now</h2>
 <p class="muted" style="max-width: 62ch; margin-top: 0.2rem">Run the collectors now
 instead of waiting for the next poll. Each source button runs that source alone.

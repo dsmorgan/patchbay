@@ -33,7 +33,7 @@ from . import alert_view, alerting, db, expected_tunnels, known_cables, silences
 from . import access, mcp_token
 from . import config_view, device_view, dns_fallback, limits, routed, settings_store, settings_view, shortcuts
 from . import (pins, premigrate, review, scheduled_backup, source_check, source_view, sources, spare_ports,
-               update_check, upgrade_notes)
+               stack, update_check, upgrade_notes)
 from .attention import (CATEGORIES, DEVICE_STALE_S, EVENT_WINDOW_S, PORT_DOWN_STATES, STALE_MIN,
                         device_totals, drift_report,
                         gateway_state, human_age, human_speed, ip_sort_key, ipam_link,
@@ -2199,6 +2199,8 @@ def ops(request: Request):
         "reached": reached,
         "pins": pin_panel,
         "update": update,
+        # read from the process, so it shows even when the database can't be read
+        "stack": stack.view(environment()),
         "backup": backup,
         "review_items": review_items,
         # open UI + any Host accepted: a web page the operator visits can

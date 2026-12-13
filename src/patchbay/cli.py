@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from typing import Iterator
 
 from . import (__version__, access, db, device_view, dns_fallback, pins, poll, premigrate,
-               scheduled_backup, settings_store, update_check, upgrade_report)
+               scheduled_backup, settings_store, stack, update_check, upgrade_report)
 from .collectors import all_collectors, available
 from . import sources
 from .data_modes import tighten_at_start
@@ -931,6 +931,22 @@ def cmd_pin_ips(args: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
+def cmd_stack_init(args: argparse.Namespace) -> int:
+    """The stack file's one-time `init` service (#337): the monitoring
+    database's password, written once into the engine-secrets volume. Reads
+    no settings and opens no database."""
+    try:
+        said = stack.init(stack.SECRETS_DIR, os.environ.get(stack.ADOPT_VAR))
+    except OSError as e:
+        print(f"patchbay stack init: can't write {stack.SECRETS_DIR}/{stack.DB_PASSWORD} "
+              f"as uid {os.getuid()}: {e.strerror or e}. The engine-secrets volume must "
+              f"be writable by the image's user; remove the volume and start again if "
+              f"something else created it.", file=sys.stderr)
+        return 1
+    print(f"patchbay stack init: {said}", flush=True)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="patchbay", description="homelab network console")
     parser.add_argument("--version", action="version", version=f"patchbay {__version__}")
@@ -1036,6 +1052,13 @@ def main(argv: list[str] | None = None) -> int:
                               "for scripts: docker compose exec -T patchbay patchbay access "
                               "set-password --stdin")
     p_setpw.set_defaults(func=cmd_access_set_password)
+
+    p_stack = sub.add_parser("stack", help="the stack file's own steps")
+    which_stack = p_stack.add_subparsers(dest="stack_command", required=True)
+    p_stack_init = which_stack.add_parser(
+        "init", help="the init service: write the monitoring database's password once "
+                     f"into {stack.SECRETS_DIR}, adopting {stack.ADOPT_VAR} if it is set")
+    p_stack_init.set_defaults(func=cmd_stack_init)
 
     args = parser.parse_args(argv)
     # The database holds the session secret, the redaction key, and alert

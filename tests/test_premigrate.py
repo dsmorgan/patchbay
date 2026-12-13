@@ -739,7 +739,13 @@ def test_restore_refuses_what_is_not_a_patchbay_database(home, capsys):
     assert not os.path.exists(path + "-wal")
 
 
-def test_restore_refuses_while_a_service_holds_the_database(home, capsys):
+@pytest.mark.parametrize("stack_file, stop", [
+    (None, "docker compose stop patchbay patchbay-poller"),   # the earlier compose files
+    ("1", "docker compose stop patchbay poller")])            # the stack file (#337)
+def test_restore_refuses_while_a_service_holds_the_database(home, capsys, clean_env,
+                                                             stack_file, stop):
+    if stack_file:
+        clean_env.setenv("PATCHBAY_STACK", stack_file)
     tmp, path = home
     make(path, "0.1.0")
     b = str(tmp / "mine.db")
@@ -751,7 +757,7 @@ def test_restore_refuses_while_a_service_holds_the_database(home, capsys):
     try:
         assert premigrate.run_restore(path, b, False) == 1
         err = capsys.readouterr().err
-        assert "docker compose stop patchbay patchbay-poller" in err
+        assert stop in err
         assert fingerprint(path) == changed
     finally:
         proc.kill()
