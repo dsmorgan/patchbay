@@ -394,18 +394,10 @@ echo "::add-mask::$token"
 sleep 25
 in_state monitor-token waiting || fail "the rotation ended without an acknowledgment"
 [ "$(api "$old" /api/v0/system)" = 200 ] || fail "the engine revoked the old token before the acknowledgment"
-# --- until #351: patchbay polls with the source entry, so save the link
-# file's new token there first, as an operator would. #351 drops this.
-# The page names the entry it changes: a save without its id gets 409 with it.
-curl -s --max-time 20 -o answer -H "Origin: $base" -H 'Content-Type: application/json' -b "$jar" \
-    -d '{"source":"librenms","inputs":{}}' "$base/settings/source"
-rid=$(python3 -c "import json; print(json.load(open('answer'))['detail']['now']['id'])") \
-    || fail "Settings didn't name the LibreNMS entry"
-save "{\"source\":\"librenms\",\"id\":\"$rid\",\"inputs\":{\"address\":\"$address\",\"token\":\"$token\"}}"
-# ---
+# patchbay reads the new token from the link file (#351)
 poll=$(dc exec -T poller patchbay poll) || { echo "$poll"; fail "the poll with the new token failed"; }
 echo "$poll"
-# this poll, or the poller's own poll since the save, acknowledged the token
+# this poll, or the poller's own poll before it, acknowledged the token
 acked=$(dc exec -T poller python -c "import json; print(json.load(open('/run/patchbay/requests/monitor-token-ack.json'))['token_id'])" | tr -d '\r')
 [ "$acked" = "${token%%|*}" ] || fail "no poll acknowledged the new token (the file names $acked)"
 until_ok 120 "the engine to revoke the old token" in_state monitor-token done

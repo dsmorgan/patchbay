@@ -14,7 +14,7 @@ put.
 
 ### Security
 - The stack's monitoring service account, `patchbay`, no longer keeps its random password. Right after `user:add` makes the account, the setup script sets the account's password to NULL, which no sign-in to LibreNMS accepts; the account works through its API token alone. Around that one `user:add` call, the script also turns LibreNMS's `password.uncompromised` off, so the random password isn't sent to the public breach check (Have I Been Pwned), then puts the earlier value back (or removes the row when there was none), also when the call fails or a stop cuts the script off. Passwords that people set keep the check. (#399)
-- The stack file mounts the `link` volume read-only in `monitor-poller`, which only looks for the folder; only `monitor` writes there. The Podman unit bundle matches. Stack revision 1 isn't frozen until 1.0, so the revision stays 1. (#400)
+- The stack file mounts the `link` volume read-only in `monitor-poller`, whose dispatcher only reads there; only `monitor` writes there. The Podman unit bundle matches. Stack revision 1 isn't frozen until 1.0, so the revision stays 1. (#400)
 
 ### Fixed
 - A start that finds a `.migrating` file from a cut-off migration no longer puts the backup back over edits that an older release made in its web service alone. While it migrates, patchbay now touches the file every two seconds, so the file's modification time says when the migration died, and a database or `-wal` modified ten seconds or more later was written by someone else: patchbay logs `[fail]`, exits with status 1, and changes nothing, as it did for a poll, and you choose between restoring the backup and removing the file. A `.migrating` file from 0.35.0 has no such time, so only the poll check applies to it. (#371)

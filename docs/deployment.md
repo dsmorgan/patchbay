@@ -1679,14 +1679,12 @@ request file, and the engine's script does the work
   working. patchbay's poller reads the link file at each poll, and after a
   poll in which the engine answered to the new token, it writes the token's
   id to an acknowledgment file. Only then does the engine revoke the
-  account's other tokens, so no poll uses a revoked token. Until patchbay
-  polls the engine without a source entry (#351), a LibreNMS entry on
-  **Settings** keeps the token that you saved: the poller then acknowledges
-  nothing, and the engine keeps both tokens until you save the new one there.
-  Print the new token with the command in
-  [Finish the setup](#finish-the-setup), step 3. Each request in the
-  meantime adds a token, and the acknowledgment revokes them all but the
-  newest.
+  account's other tokens, so no poll uses a revoked token. If you saved a
+  LibreNMS entry on **Settings**, that entry wins over the link file and its
+  token is the one patchbay polls with: the poller then acknowledges nothing,
+  and the engine keeps both tokens until you remove the entry. Each request
+  in the meantime adds a token, and the acknowledgment revokes them all but
+  the newest.
 - **The database password.** The engine and its dispatcher read the password
   only when their containers start, so the change waits for a restart. After
   you ask, run this where the stack file is:
@@ -1710,7 +1708,8 @@ request file, and the engine's script does the work
   `monitor` finds which of the two files the database takes and keeps that
   one. LibreNMS caches its config, password included, and its start runs
   the database migrations with the cached copy before it caches a new one,
-  so `monitor` removes a cached config that is older than the password file.
+  so `monitor` removes the cached config before it puts the new password
+  file in place.
   If `monitor` starts alone and changes the password, `monitor-poller`
   restarts itself within 15 seconds, through its restart policy, to read the
   new one.
