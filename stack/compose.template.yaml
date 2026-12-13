@@ -214,7 +214,8 @@ services:
   # own UIs on 127.0.0.1 of the Docker host, 8000 for the monitoring engine
   # and 8888 for the config backup engine, and nothing else. Open it with
   # `docker compose --profile debug up -d debug-proxy`, close it with
-  # `docker compose rm -sf debug-proxy`.
+  # `docker compose rm -sf debug-proxy`. It forwards nothing without the
+  # password that each start writes to `docker compose logs debug-proxy`.
   debug-proxy:
     image: ghcr.io/dsmorgan/patchbay:${PATCHBAY_VERSION:-@TAG@}
     profiles: [debug]
