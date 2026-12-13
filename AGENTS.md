@@ -423,7 +423,7 @@ open engine updates: an engine's security update ships as a patch release,
 even when patchbay's own code didn't change. The `stack-test` workflow (`stack-test.yml`, #338) starts the whole stack file
 with the images that the commit builds, from the setup code to a good poll. It
 runs on the release pull request, because the commit changes the version, and
-on the tag; check that it passed on the pull request before you tag, and for a
+on the tag. Its `stack-test` check reports on every pull request and push to main (it passes without running the stack when no relevant path changed), so it can be a required check. Check that it passed on the pull request before you tag, and for a
 release that has no pull request, run it with `gh workflow run stack-test.yml
 --ref <branch>`. A failure of the engines' latest MariaDB or Redis shows in
 its weekly run. Create the GitHub release `X.Y.Z` with the changelog section as its body. Publishing it runs
