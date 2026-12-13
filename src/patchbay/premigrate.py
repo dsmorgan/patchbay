@@ -95,7 +95,7 @@ except ImportError:     # Windows: a development run, never the image
     fcntl = None        # type: ignore[assignment]
     import msvcrt
 
-from . import db, release
+from . import access, db, release
 
 KEEP = 3
 LOCK_WAIT = 120.0           # seconds to wait for a peer that is migrating
@@ -380,6 +380,16 @@ def refusal(path: str, what: str) -> int | None:
     return _fail(what, start.refusal) if start.refusal else None
 
 
+def _first_run_of_a_stack() -> bool:
+    """A new database that the stack file started (#335): the stack file passes
+    PATCHBAY_STACK, and an env file that sets the sign-in mode or a password
+    keeps its say. A checkout, the demo, and any compose install without the
+    variable never get setup mode."""
+    from .config import environment
+    env = environment()
+    return bool((env.get("PATCHBAY_STACK") or "").strip()) and access.env_lock(env) is None
+
+
 def prepare(path: str, what: str, *, create: bool = True,
             wait: float = LOCK_WAIT) -> int | None:
     """See the module doc. Returns None to go on, or the exit status.
@@ -415,6 +425,8 @@ def prepare(path: str, what: str, *, create: bool = True,
                     with db.connect(path) as conn:
                         conn.execute("PRAGMA busy_timeout = 30000")
                         db.init(conn)
+                        if _first_run_of_a_stack():
+                            access.mark_setup(conn)
                 return None
             if not start.is_upgrade:
                 return None

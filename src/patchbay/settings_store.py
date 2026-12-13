@@ -598,7 +598,7 @@ def describe(name: str, value: Any) -> str:
         return "; ".join(value)
     if isinstance(spec, Value):
         return spec.show(value)
-    if name == "mcp_token":     # "created", "revoked", or "set": never the token
+    if name in ("mcp_token", "password"):   # "created", "set", or "changed": never the secret
         return str(value)
     if name == CREDENTIAL:
         return f"{SOURCES[value['source']].title}: credential {value['what']}"
@@ -1206,6 +1206,6 @@ def unused_lines(env: ChainMap, names: Iterable[str] = VARS) -> list[tuple[str, 
     where it is set. Names only, never values. An empty one in the process
     environment is how compose passes an unset variable. With src.VARS, the
     same for the sources, once the database owns them."""
-    process, file = env.maps
+    process, file = env.maps[:2]
     return ([(v, "env file") for v in names if v in file]
             + [(v, "environment") for v in names if process.get(v)])

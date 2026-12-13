@@ -178,6 +178,31 @@ discover (cables to dumb devices, patch panels, internet connections) on the
 lists what you can add. To load them all from a file instead, see
 [The settings file](configuration.md#the-settings-file).
 
+### Set the first password
+
+A new install from the stack file starts in setup mode and needs no env file:
+patchbay serves only `/setup` until you set a password. The log shows the
+address and a setup code:
+
+```sh
+docker compose logs patchbay
+```
+
+```text
+patchbay 1.0.0, stack revision 1
+This install has no password yet.
+Open http://<this host>:8080/setup and enter the setup code 4F7K-92QM
+```
+
+Open the address on the port that your compose file publishes, enter the code
+and a password of at least 8 characters, and sign-in is on from then. The log
+shows a new code at every start until someone uses one. To set the password
+from the command line instead, or to reset a forgotten one, run
+`docker compose exec patchbay patchbay access set-password`. See
+[First-run setup and the stored password](configuration.md#first-run-setup-and-the-stored-password).
+This applies only to a database that the stack file creates: a compose install
+that already has `data/.env` or a database keeps the sign-in mode it has.
+
 If you leave sign-in off (`PATCHBAY_AUTH=none`), also set
 `PATCHBAY_ALLOWED_HOSTS` in `data/.env` to the names you open patchbay by,
 for example `PATCHBAY_ALLOWED_HOSTS=patchbay.example.net`, and restart the

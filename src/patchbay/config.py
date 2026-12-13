@@ -19,7 +19,7 @@ from typing import Any, Mapping
 
 from dotenv.main import DotEnv
 
-from . import settings_store, sources
+from . import access, settings_store, sources
 from .retention import DEFAULT_SPEC, KeepSpec, parse_keep_spec
 from .settings_store import DeclarationReadError
 from .vault import KeyProblem, Vault
@@ -31,13 +31,18 @@ POLL_INTERVAL_DEFAULT = 300.0
 def environment() -> ChainMap:
     """The process environment over the env file, which is read afresh and
     not loaded: the poller's supervisor must not hand its child polls an old
-    copy. `maps` keeps the two apart."""
+    copy. `maps` keeps them apart: the process, the file, and, below both, what
+    the database stands in for (access.derive)."""
     process = dict(os.environ)
     if not (process.get("PATCHBAY_POLL_INTERVAL") or "").strip():
         process.pop("PATCHBAY_POLL_INTERVAL", None)   # compose passes unset as empty
     file = DotEnv(process.get("PATCHBAY_ENV", ".env"), encoding="utf-8",
                   override=False).dict()
-    return ChainMap(process, {k: v for k, v in file.items() if v is not None})
+    file = {k: v for k, v in file.items() if v is not None}
+    # The stored password stands in for PATCHBAY_AUTH and the hash when the
+    # env file sets neither (#335). Lowest, so the env file wins, and a map of
+    # its own, so nothing can set the setup flag from outside.
+    return ChainMap(process, file, access.derive(process, file))
 
 
 def read_poll_interval(env: ChainMap) -> float:
@@ -255,6 +260,9 @@ class Settings:
     # returns config text (PATCHBAY_MCP_CONFIG_DIFFS, ADR-0004 Decision 4).
     # Env-only: config content leaving the host is the owner's call.
     mcp_config_diffs: bool = False
+    # Setup mode (#335): a new install from the stack file with no password
+    # yet. The web service serves only the setup page and /healthz.
+    setup: bool = False
     # Each source's own certificate check, where it has one: vCenter often
     # serves a self-signed cert, so it can relax alone without weakening the
     # rest.
@@ -488,5 +496,6 @@ def load_settings(*, read_db: bool = True) -> Settings:
         allowed_hosts=allowed_hosts,
         mcp_token=(env("PATCHBAY_MCP_TOKEN") or "").strip() or None,
         mcp_config_diffs=mcp_config_diffs,
+        setup=environ.maps[2].get(access.SETUP_FLAG) == "1",
     )
     return settings

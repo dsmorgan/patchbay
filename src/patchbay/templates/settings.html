@@ -418,6 +418,31 @@ and HTTPS stay in your env file.</p>
   {% endif %}
 </section>
 
+<h2>Sign-in</h2>
+<section class="set" id="access" aria-labelledby="h-access">
+  <h3 id="h-access">Password</h3>
+  {% if password_note %}<p role="status" style="color: var(--{{ 'ok' if password_note[0] == 'ok' else 'crit' }})">{{ password_note[1] }}</p>{% endif %}
+  {% if signin.locked %}
+  <p class="help">The env file sets <span class="mono">{{ signin.locked }}</span> (in
+  <span class="mono">{{ env_file }}</span>), so it owns sign-in and these controls are off. Change it there
+  and restart. A password created before that stays in the database, unused, while the variable is set.</p>
+  {% elif signin.changeable %}
+  <p class="help">Changing the password signs out every other session. Settings never turns sign-in off.
+  If you forget the password, run <span class="mono">patchbay access set-password</span> on the host,
+  for example with <span class="mono">docker compose exec patchbay patchbay access set-password</span>.</p>
+  <form method="post" action="/settings/password" autocomplete="off">
+    <p><label>Current password<br><input type="password" name="current" required autocomplete="current-password"></label></p>
+    <p><label>New password<br><input type="password" name="new" required minlength="8" autocomplete="new-password"></label></p>
+    <p><label>New password again<br><input type="password" name="again" required autocomplete="new-password"></label></p>
+    <button type="submit">Change the password</button>
+  </form>
+  {% else %}
+  <p class="help">Sign-in is off. Run <span class="mono">patchbay access set-password</span> on the host to
+  set a password and turn it on, for example with
+  <span class="mono">docker compose exec patchbay patchbay access set-password</span>.</p>
+  {% endif %}
+</section>
+
 <h2>Files and history</h2>
 <section class="set" id="file">
   <h3>Settings file</h3>

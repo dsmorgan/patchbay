@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 import pytest
 from fastapi.testclient import TestClient
 
-from patchbay import auth, db, demo, mcp_server
+from patchbay import access, auth, db, demo, mcp_server
 from patchbay.config import load_settings
 
 TOKEN = "mcp-test-token-4f9c2a"
@@ -1692,7 +1692,8 @@ def test_a_busy_declarations_read_says_retry(clean_env, demo_db, monkeypatch,
     real = sqlite3.connect
 
     def connect(database, *a, timeout=5.0, **kw):
-        if timeout == 10:                 # config's declaration read
+        if timeout in (10, access.PEEK_TIMEOUT):    # config's declaration read, and the
+                                          # sign-in peek that precedes it
             return real(database, *a, timeout=0.1, **kw)
         holder.rollback()                 # the poll commits before the query
         return real(database, *a, timeout=timeout, **kw)

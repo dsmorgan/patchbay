@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% set bare = true %}{# no rail: nothing behind this page answers until a password is set #}
+{% block title %}set up — patchbay{% endblock %}
+{% block main %}
+{% set field = "width: 100%; padding: 0.5rem 0.7rem; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); font: inherit" %}
+<div class="card" style="max-width: 380px; margin: 3rem auto; padding: 1.4rem">
+  <div class="name" style="margin-bottom: 0.4rem">Set up patchbay</div>
+  <p class="help" style="margin-top: 0">This install has no password yet. Enter the setup code from the
+  container log (<span class="mono">docker compose logs patchbay</span>) and choose a password.</p>
+  {% if error %}<p role="alert" style="color: var(--crit); font-size: 0.85rem">{{ error }}</p>{% endif %}
+  <form method="post" action="/setup" autocomplete="off">
+    <p style="margin: 0.6rem 0 0.2rem"><label for="setup-code">Setup code</label></p>
+    <input id="setup-code" class="mono" type="text" name="code" placeholder="4F7K-92QM" required autofocus
+           autocapitalize="characters" spellcheck="false" style="{{ field }}">
+    <p style="margin: 0.8rem 0 0.2rem"><label for="setup-password">New password</label></p>
+    <input id="setup-password" type="password" name="password" required minlength="{{ min_length }}"
+           autocomplete="new-password" style="{{ field }}">
+    <p class="hint" style="margin: 0.2rem 0 0">At least {{ min_length }} characters.</p>
+    <p style="margin: 0.8rem 0 0.2rem"><label for="setup-again">Again</label></p>
+    <input id="setup-again" type="password" name="again" required autocomplete="new-password" style="{{ field }}">
+    <button type="submit"
+            style="margin-top: 1rem; width: 100%; padding: 0.5rem; border-radius: 6px;
+                   border: 1px solid var(--accent); background: transparent; color: var(--accent);
+                   font: inherit; cursor: pointer">set the password</button>
+  </form>
+  <p class="hint" style="margin-bottom: 0">Forgot the code? Restart patchbay: the log shows a new one at every start.</p>
+</div>
+{% endblock %}
