@@ -91,7 +91,7 @@ right owners:
 | `share` | Copies that leave the host (`/share`) | `patchbay`, `poller` |
 | `configs` | The config backup engine's config, device list, and repository | `config-backup`; `patchbay` and `poller`, through the engine's group (30000) |
 | `requests` | What patchbay asks of the engines | `patchbay` and `poller` write; `monitor` reads |
-| `link` | The engines' addresses and tokens for patchbay | `monitor` and `monitor-poller` write; `patchbay` and `poller` read |
+| `link` | The engines' addresses and tokens for patchbay | `monitor` writes; `monitor-poller`, `patchbay`, and `poller` read |
 | `engine-secrets` | The monitoring database's password | `init` and `monitor` write; `monitor-poller` and `monitor-db` read |
 | `dbdata` | The monitoring database | `monitor-db` |
 | `lnms_data` | The monitoring engine's files and graphs | `monitor`, `monitor-poller` |

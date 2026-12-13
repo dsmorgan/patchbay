@@ -298,8 +298,8 @@ setup() {
         return 0
     fi
     work=$(mktemp -d)
-    trap 'breach_restore; rm -rf "$work"' EXIT
-    trap 'breach_restore; rm -rf "$work"; exit 143' TERM INT HUP
+    trap 'breach_restore || true; rm -rf "$work"' EXIT
+    trap 'breach_restore || true; rm -rf "$work"; exit 143' TERM INT HUP
     # only root and patchbay's group open the folder
     if ! { chown "0:$reader" "$link_dir" && chmod 0750 "$link_dir"; }; then
         log "couldn't set the owner and mode of $link_dir: run the setup as root"
