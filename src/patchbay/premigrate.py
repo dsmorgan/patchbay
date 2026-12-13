@@ -38,7 +38,8 @@ true`), so the marker's modification time is when the migration last lived.
 A database or -wal modified `WRITTEN_AFTER` seconds past that was written by
 another process, such as the web service of an older release, which writes
 settings without ever polling. A marker without `"beat"` (0.35.0) has no such
-time, and only the poll check applies. `restore`
+time, and only the poll check applies. The check can't see a write made while
+the migration still ran, or within `WRITTEN_AFTER` of its death. `restore`
 removes the marker too, so a backup that `patchbay restore` (#328) puts back is
 never replaced at the next start.
 
@@ -495,7 +496,7 @@ def prepare(path: str, what: str, *, create: bool = True,
     try:
         with _locked(directory, what, wait) as beat:
             if os.path.exists(marker_path(path)):   # still there under the lock
-                code = _recover(path, what)
+                code = _recover(path, what, beat)
                 if code is not None:
                     return code
             start = release.assess(path)    # a peer may have migrated meanwhile
@@ -579,7 +580,7 @@ def _written_since(path: str, info: dict) -> float | None:
     return newest
 
 
-def _recover(path: str, what: str) -> int | None:
+def _recover(path: str, what: str, beat: _Beat) -> int | None:
     """A migration was cut off: put back the backup that its marker names.
     Returns None to go on, or the exit status. Under the lock."""
     marker = marker_path(path)
@@ -634,12 +635,19 @@ def _recover(path: str, what: str) -> int | None:
             f"since (last at {when}). Nothing was changed. To go back to the "
             f"database as it was before that upgrade, restore {backup}; to keep "
             f"the database as it is now, remove {marker}. Then start again."))
+    # the restore rewrites the database, so keep dating the marker while it
+    # runs: a kill partway leaves a marker as new as the pages, and the next
+    # start restores again instead of taking the rewrite for someone's write
+    beat.marker = marker
+    beat.touch()
     try:
         restore(backup, path)
     except OSError as e:
+        beat.marker = None
         return _fail(what, (
             f"{cut}, and restoring the backup it took ({backup}) failed: {e}. "
             f"The next start tries again."))
+    beat.marker = None
     _note_restored(path, backup)
     _info(what, f"{cut}; restored it from {backup}")
     return None
@@ -760,13 +768,15 @@ def _backup_and_migrate(path: str, what: str, start: release.Start,
             conn.execute("PRAGMA busy_timeout = 30000")
             db.init(conn)
     except Exception as e:
-        beat.marker = None
+        beat.touch()
         try:
-            restore(dest, path)
+            restore(dest, path)     # the marker is beaten until it is cleared
         except OSError as e2:
+            beat.marker = None
             return _fail(what, f"the migration failed ({e}) and restoring the "
                                f"backup failed too ({e2}). The backup is {dest}; "
                                f"the next start tries the restore again.")
+        beat.marker = None
         _note_restored(path, dest)
         # a restart loop while something keeps writing takes a backup each
         # time: keep the newest few of this move, and every other move's
