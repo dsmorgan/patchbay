@@ -23,9 +23,9 @@ name: Stack test
 #   - a manual run: `gh workflow run stack-test.yml --ref <branch>`.
 on:
   pull_request:
-    branches: [main]
+    branches: [main, scratch-stackgate-base]
   push:
-    branches: [main]
+    branches: [main, scratch-stackgate-base]
     tags: ["v*"]
   schedule:
     - cron: "17 5 * * 1"
