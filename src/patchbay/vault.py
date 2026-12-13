@@ -136,7 +136,6 @@ class Vault:
             raise KeyProblem("The saved credential is for another address.")
         return value
 
-
     def reveal(self, stored: str) -> tuple[Any, Any]:
         """`stored` decrypted, with the purpose it was encrypted for, which the
         caller checks: a login's password goes to the devices it was saved

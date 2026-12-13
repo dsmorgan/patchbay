@@ -196,7 +196,7 @@ def _config_backup(conn: sqlite3.Connection, settings, report: Report) -> None:
         _rollback(conn)
         report.say(f"[warn] config backup engine: {type(e).__name__}", err=True)
         return
-    if done.why:
+    if done.why and not done.quiet:
         report.say(f"[warn] config backup engine: {done.why}", err=True)
     for device, why in done.left_out.items():
         report.say(f"[warn] config backup engine: {device} isn't in its device list: {why}",

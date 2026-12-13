@@ -212,6 +212,20 @@ def test_a_hand_written_file_is_never_overwritten(conn, env, engine, name):
     assert sorted(p.name for p in engine.configs.iterdir()) == [name]
 
 
+def test_hand_written_files_dont_warn_before_there_is_a_login(conn, env, engine):
+    (engine.configs / "router.db").write_text("sw1:192.0.2.10:ios\n")
+    _set(conn, env, {"devices": DEVICES})
+    report = poll.Report()
+    poll._config_backup(conn, load_settings(), report)
+    assert report.lines == []
+    done = cb.status(conn, env, load_settings())
+    assert done.state == "hand-written" and done.quiet
+    # once a login exists, patchbay has something to write, so it says why it can't
+    _two(conn, env)
+    poll._config_backup(conn, load_settings(), report)
+    assert "not patchbay's" in "\n".join(report.lines)
+
+
 def test_a_link_in_the_folder_is_not_followed(conn, env, engine, tmp_path):
     outside = tmp_path / "outside"
     outside.write_text(cb.MARK + "\n")
@@ -397,7 +411,9 @@ def test_the_import_takes_the_password_from_the_variable_it_names(tmp_path, conn
     assert "login switches: password saved" in out.out and SECRET not in out.out + out.err
     stored = st.read(conn)
     assert len(cb.nodes(stored.doc, stored.login_secrets, st.Vault(os.environ))[0]) == 1
-    # a job that repeats the import changes nothing
+    # a job that repeats the import changes nothing, and a dry run says so too
+    assert _import(tmp_path, env, FILE, "--dry-run") == 0
+    assert "password saved" not in capsys.readouterr().out
     assert _import(tmp_path, env, FILE) == 0
     assert "already match" in capsys.readouterr().err
     # and the export names the variable, never the value
@@ -412,6 +428,15 @@ def test_an_import_without_logins_keeps_them(tmp_path, conn, env, clean_env):
     assert st.read(conn).doc["logins"] == [
         {"name": "switches", "user": "backup", "password_env": "SWITCH_BACKUP_PASSWORD"}]
     assert st.read(conn).login_secrets
+
+
+def test_an_import_without_devices_keeps_where_the_password_goes(tmp_path, conn, env, clean_env):
+    clean_env.setenv("SWITCH_BACKUP_PASSWORD", SECRET)
+    _import(tmp_path, env, FILE)
+    _import(tmp_path, env, 'poll_interval = 300\n')
+    stored = st.read(conn)
+    assert [e["device"] for e in stored.doc["device_logins"]] == ["sw1"]
+    assert len(cb.nodes(stored.doc, stored.login_secrets, st.Vault(os.environ))[0]) == 1
 
 
 def test_a_file_cant_name_patchbays_own_variable(tmp_path, conn, env, capsys):
@@ -474,6 +499,14 @@ def test_the_watcher_only_signals_oxidized_and_writes_no_file():
                            capture_output=True, text=True).stdout
     if modes:       # an export without git has no modes to check
         assert any(ln.startswith("100755") and ln.endswith("watch.sh") for ln in modes.splitlines())
+
+
+def test_the_watcher_is_quiet_about_a_file_that_isnt_there(tmp_path):
+    line = next(ln for ln in (IMAGE / "watch.sh").read_text().splitlines()
+                if ln.startswith("sum()"))
+    run = subprocess.run(["sh", "-c", f'{line}\nsum "$1"', "sh", str(tmp_path / "missing")],
+                         capture_output=True, text=True)
+    assert (run.stdout, run.stderr) == ("none\n", "")
 
 
 def test_patchbay_and_the_image_agree_on_the_mark():

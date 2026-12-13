@@ -629,16 +629,22 @@ def read_file(path: str, *, optional: bool = False) -> dict[str, Any] | None:
     return from_toml(text)
 
 
+LOGIN_KEPT = ("logins", "device_logins", "devices")
+
+
 def with_file(doc: Mapping[str, Any], file: Mapping[str, Any]) -> dict[str, Any]:
     """What importing all of `file` makes of `doc`: the file, except for the
     sources. While the env file owns them, the file can't change them. And a
     file that says nothing about sources leaves them alone, because removing
     one also deletes its credential: `sources = []` removes them all. The
-    same goes for `logins`."""
+    same goes for `logins`, `device_logins`, and `devices`."""
     rest = {k: v for k, v in file.items() if k != "sources"}
-    # likewise the config backup logins (#356): removing one deletes its password
-    if "logins" in doc and "logins" not in file:
-        rest["logins"] = doc["logins"]
+    # likewise the config backup logins (#356): removing a login deletes its
+    # password, and removing a device or its login narrows where the password
+    # goes, so it must be entered again to go back
+    for name in LOGIN_KEPT:
+        if name in doc and name not in file:
+            rest[name] = doc[name]
     if "sources" not in doc:
         return rest
     return {**rest, "sources": file.get("sources", doc["sources"])}

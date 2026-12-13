@@ -779,8 +779,10 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
             found, problems = settings_store.login_secrets_from_env(env, doc["logins"])
             login_notes[:] = problems
             passwords.clear()
+            # compared with the key file itself, also in a dry run, whose
+            # scratch vault can't open what is saved (reading changes nothing)
             passwords.update(settings_store.new_login_secrets(
-                vault, settings_store.read(conn).login_secrets, new, found))
+                Vault(env), settings_store.read(conn).login_secrets, new, found))
         if not owned or "sources" not in doc:
             return new, {}
         return new, settings_store.new_credentials(

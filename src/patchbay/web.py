@@ -2801,9 +2801,14 @@ def _login_change(request: Request, edit) -> Response:
     try:
         with _saving_settings() as (conn, env):
             settings_store.change_logins(conn, env, _author(request, settings), edit)
-            # the poll writes them too, and says why it can't
-            with contextlib.suppress(OSError, sqlite3.Error, settings_store.DeclarationReadError):
+            # the poll writes them too, and says why it can't. The change is
+            # saved by now, so nothing here may turn the answer into an error
+            try:
                 config_backup.write(conn, env, load_settings())
+            except Exception as e:
+                import logging
+                logging.getLogger(__name__).warning("config backup engine: %s",
+                                                    type(e).__name__)
     except settings_view.Refused as e:
         raise HTTPException(409 if e.stale else 400, str(e))
     return Response(status_code=303, headers={"Location": "/settings?logins=saved#logins",
