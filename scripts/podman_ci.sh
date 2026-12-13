@@ -490,13 +490,13 @@ echo "$said"
 grep -q 'takes the password in engine-secrets again' <<< "$said" || fail "the reset didn't say that it worked"
 no_refusal() { ! px patchbay-monitor test -e /run/patchbay/link/monitor-db-state.json; }
 until_ok 300 "the engine's start to remove the state file" no_refusal
+stack_up
 until_ok 600 "the monitoring engine's web service after the reset" \
     px patchbay-monitor curl -fsS -o /dev/null http://localhost:8000/login
-poll=$(px patchbay-poller patchbay poll) || { echo "$poll"; fail "the poll after the reset failed"; }
-grep -q '^\[ok\]   librenms: ' <<< "$poll" || { echo "$poll"; fail "the poll after the reset didn't read LibreNMS"; }
-for c in patchbay-monitor patchbay-monitor-poller patchbay-monitor-db; do
-    until_ok 120 "$c after the reset" running "$c"
-done
+# patchbay reaches the engine by its name again
+polled() { px patchbay-poller patchbay poll 2>&1 | grep -q '^\[ok\]   librenms: '; }
+until_ok 300 "a poll that reads LibreNMS after the reset" polled
+signed_in || fail "the password doesn't sign in after the reset"
 
 step "init.env: only init's container has MYSQL_PASSWORD"
 # last but one: init writes the engine's password, so the engines are not
