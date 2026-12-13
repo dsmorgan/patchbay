@@ -346,6 +346,8 @@ echo "sim1:192.0.2.1:ios" > $d/router.db
 chown oxidized:oxidized $d/config $d/router.db'
 until_ok 180 "Oxidized to serve its API through the alias" \
     px patchbay-poller python -c "import urllib.request as u; u.urlopen('http://oxidized:8888/nodes.json', timeout=5)"
+px -u oxidized patchbay-config-backup sh -c 'touch /home/oxidized/.config/oxidized/.ci && rm /home/oxidized/.config/oxidized/.ci' \
+    || fail "the config backup engine can't write its volume as 30000 once it has a device list"
 
 step "sources: patchbay saves both engines' addresses, and a poll reaches both through the aliases"
 save() {
