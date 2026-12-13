@@ -420,7 +420,13 @@ platforms. The first publish of each package is private on GitHub: make it
 public once, in the package settings. Before tagging, look at the pinned
 engine versions in `images/*/Dockerfile` and merge or decline Dependabot's
 open engine updates: an engine's security update ships as a patch release,
-even when patchbay's own code didn't change. Create the GitHub release `X.Y.Z` with the changelog section as its body. Publishing it runs
+even when patchbay's own code didn't change. The `stack-test` workflow (`stack-test.yml`, #338) starts the whole stack file
+with the images that the commit builds, from the setup code to a good poll. It
+runs on the release pull request, because the commit changes the version, and
+on the tag; check that it passed on the pull request before you tag, and for a
+release that has no pull request, run it with `gh workflow run stack-test.yml
+--ref <branch>`. A failure of the engines' latest MariaDB or Redis shows in
+its weekly run. Create the GitHub release `X.Y.Z` with the changelog section as its body. Publishing it runs
 `release.yml`, which checks the stack files of the tag's commit and attaches
 `compose.yaml` and `compose.app.yaml` to the release; check that both assets
 are there, since the quick start downloads them from
