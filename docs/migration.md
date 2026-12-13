@@ -385,8 +385,9 @@ old file needs it. Keep the copies that you made too.
 
 - **Ports.** Only patchbay publishes a port. LibreNMS on 8000 and Oxidized on
   8888 are no longer published. patchbay reaches both on the Compose network.
-  To open the LibreNMS UI from the host while you work, see
-  [Finish the setup](deployment.md#finish-the-setup).
+  To open the LibreNMS or Oxidized UI from the host while you work, start the
+  `debug-proxy` service, which publishes both on `127.0.0.1` behind a
+  password, as [Finish the setup](deployment.md#finish-the-setup) describes.
 - **Service names.** A script that names a service needs the new name:
 
   | Service today | Service in the stack file |
