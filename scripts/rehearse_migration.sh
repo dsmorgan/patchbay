@@ -215,6 +215,8 @@ grep -q '^MYSQL_PASSWORD=.' .env || fail "no MYSQL_PASSWORD in .env"
 VOLS=$(sed -n 's/^  VOLS="\(.*\)"$/\1/p' check.txt)     # the VOLS line that the check printed
 [ "$(printf '%s\n' $VOLS | sort | tr '\n' ' ')" = "${proj}_dbdata ${proj}_lnms_data " ] || fail "the volumes are: $VOLS"
 docker volume inspect $VOLS > /dev/null || fail "the volumes don't exist"
+FOLDERS=$(sed -n 's/^  FOLDERS="\(.*\)"$/\1/p' check.txt)
+[ "$FOLDERS" = ./oxidized ] || fail "the folders are: $FOLDERS"
 was=$(old exec -T librenms /opt/librenms/lnms --version | tr -d '\r')
 will=$(docker run --rm --entrypoint /opt/librenms/lnms "$registry/patchbay-monitor:$new" --version | tr -d '\r')
 echo "LibreNMS: $was -> $will"
