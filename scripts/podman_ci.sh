@@ -494,8 +494,16 @@ stack_up
 until_ok 600 "the monitoring engine's web service after the reset" \
     px patchbay-monitor curl -fsS -o /dev/null http://localhost:8000/login
 # patchbay reaches the engine by its name again
-polled() { px patchbay-poller patchbay poll 2>&1 | grep -q '^\[ok\]   librenms: '; }
-until_ok 300 "a poll that reads LibreNMS after the reset" polled
+last_poll=$scratch/last-poll
+polled() {
+    px patchbay-poller patchbay poll > "$last_poll" 2>&1 || true
+    grep -q '^\[ok\]   librenms: ' "$last_poll"
+}
+end=$((SECONDS + 300))
+until polled; do
+    [ "$SECONDS" -lt "$end" ] || { cat "$last_poll"; fail "no poll read LibreNMS in 300s after the reset"; }
+    sleep 3
+done
 signed_in || fail "the password doesn't sign in after the reset"
 
 step "init.env: only init's container has MYSQL_PASSWORD"
