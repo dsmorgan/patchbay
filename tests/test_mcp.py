@@ -270,6 +270,22 @@ def test_overlapping_lifespans_both_serve(mcp_client):
     assert mcp_client.post("/mcp", headers=HEADERS, json=INIT).status_code == 200
 
 
+def test_overlapping_lifespans_on_one_loop_both_serve():
+    import asyncio
+
+    from patchbay import mcp_server
+
+    async def go():
+        endpoint = mcp_server.HTTPEndpoint()
+        async with endpoint.run():
+            outer = endpoint._manager
+            async with endpoint.run():
+                assert endpoint._manager is not outer
+            assert endpoint._manager is outer
+        assert endpoint._manager is None
+    asyncio.run(go())
+
+
 def test_ops_says_whether_mcp_is_on_never_the_token(mcp_client):
     body = mcp_client.get("/ops").text
     assert "PATCHBAY_MCP_TOKEN" in body and "/mcp answers" in body

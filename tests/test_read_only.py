@@ -297,6 +297,7 @@ RAW_MODULES = {"asyncio", "socket", "subprocess", "urllib.request", "http.client
 ALLOWED_RAW_IMPORTS = {
     ("auth.py", "asyncio"),               # sleeps only
     ("web.py", "asyncio"),                # sleeps and event loop helpers only
+    ("mcp_server.py", "asyncio"),         # which event loop a request is on, nothing else (#450)
     ("debug_proxy.py", "asyncio"),        # a forwarder to two fixed engines (#339): no patchbay data
     ("cli.py", "socket"),                 # poller --wait: a TCP connect, no data sent
     ("cli.py", "subprocess"),             # poller: runs `patchbay poll`

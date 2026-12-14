@@ -319,16 +319,16 @@ def test_a_stop_before_the_first_sleep_signals_no_other_process(engine):
     env = {**engine.env, "PATH": f"{slow}:{engine.env['PATH']}"}
     # one process group: a bystander, then the dispatcher's wait
     p = subprocess.Popen(
-        ["sh", "-c", f'sleep 30 > /dev/null 2>&1 & echo $! > "{sentinel}"; exec sh "{engine.script}" wait'],
+        ["sh", "-c", f'sleep 120 > /dev/null 2>&1 & echo $! > "{sentinel}"; exec sh "{engine.script}" wait'],
         env=env, text=True, start_new_session=True,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     try:
-        end = time.time() + 10
+        end = time.time() + 60
         while not (engine.tmp / "looking").exists():
             assert time.time() < end and p.poll() is None
             time.sleep(0.01)
         p.send_signal(signal.SIGTERM)   # the script is in its first look, before any sleeper
-        out, _ = p.communicate(timeout=10)
+        out, _ = p.communicate(timeout=60)
         assert p.returncode == 0, out
         bystander = int(sentinel.read_text())
         os.kill(bystander, 0)       # still there

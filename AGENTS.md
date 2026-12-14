@@ -56,6 +56,8 @@ locally administered MACs (`02:...`), as `demo.py` does.
   fail one, so rerun it alone.
   A test still running after 120 s dumps every thread's stack
   (`faulthandler_timeout` in `pyproject.toml`); read the dump to find a hang.
+  One still running after 240 s (`TEST_LIMIT_S` in `tests/conftest.py`) dumps
+  the stacks again and stops the run (no junit or coverage file is written), so a hang ends the job in minutes.
   CI stops the job at 15 minutes.
 - **In a git worktree, test the worktree's code explicitly.** A worktree has
   no `.venv` of its own, and the main checkout's editable install points at the main

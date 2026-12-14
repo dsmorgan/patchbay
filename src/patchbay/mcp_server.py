@@ -12,6 +12,7 @@ can return a secret, a setting's value, or a raw payload.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 import sqlite3
@@ -2033,15 +2034,21 @@ class HTTPEndpoint:
     fresh server for each app lifespan (a test client starts one per
     `with` block). The endpoint is a module singleton that web.app routes
     to, so lifespans can overlap (two test clients at once): each keeps
-    its own manager on a stack, requests go to the newest one still
-    running, and stateless managers are interchangeable."""
+    its own manager, and a request goes to the manager of the event loop
+    it arrives on. A manager's task group belongs to its loop, so handing
+    it a request from another loop can leave a task that the lifespan's
+    exit then waits for forever."""
 
     def __init__(self) -> None:
-        self._managers: list = []
+        self._managers: dict = {}       # running loop -> its managers, oldest first
 
     @property
     def _manager(self):
-        return self._managers[-1] if self._managers else None
+        with contextlib.suppress(RuntimeError):     # no loop: a caller outside a request
+            if stack := self._managers.get(asyncio.get_running_loop()):
+                return stack[-1]
+        newest = next(reversed(self._managers.values()), None)
+        return newest[-1] if newest else None
 
     @contextlib.asynccontextmanager
     async def run(self) -> AsyncIterator[None]:
@@ -2050,11 +2057,15 @@ class HTTPEndpoint:
                                    transport_security=transport_security(None))
         manager = server.session_manager
         async with manager.run():
-            self._managers.append(manager)
+            loop = asyncio.get_running_loop()
+            self._managers.setdefault(loop, []).append(manager)
             try:
                 yield
             finally:
-                self._managers.remove(manager)
+                stack = self._managers[loop]
+                stack.remove(manager)
+                if not stack:
+                    del self._managers[loop]
 
     async def __call__(self, scope, receive, send) -> None:
         from starlette.concurrency import run_in_threadpool
