@@ -198,4 +198,10 @@ def test_each_image_is_one_pinned_upstream_plus_its_scripts(name, upstream):
                                  # its watcher, one more runit service (#356)
                                  ["watch.sh", "/etc/service/patchbay-watch/run"]]}
     assert copies == scripts[name]
-    assert not any(ln.split()[0] in {"RUN", "ADD", "USER", "ENV"} for ln in lines)
+    assert not any(ln.split()[0] in {"ADD", "USER", "ENV"} for ln in lines)
+    # the one RUN makes the link volume's mount point, as the engine's setup
+    # leaves it, so a new volume's first mount copies that owner (#438)
+    mount = {"monitor": "/run/patchbay/link", "config-backup": "/run/patchbay/link-config-backup"}[name]
+    runs = [ln for ln in text.replace("\\\n", " ").splitlines() if ln.startswith("RUN ")]
+    assert len(runs) == 1
+    assert f"mkdir -m 750 {mount} " in runs[0] + " " and f"chown 0:10001 {mount}" in runs[0]

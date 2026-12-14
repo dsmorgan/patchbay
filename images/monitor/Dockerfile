@@ -7,6 +7,13 @@
 # (.github/dependabot.yml); a merged bump ships in the next release.
 FROM librenms/librenms:26.11.0@sha256:5c630444fb305d3f45a7855d33c5eb73a61449aed4b6bc6c2dcd99651f727515
 
+# The link volume's mount point, as the setup leaves it (root, group 10001,
+# mode 0750): a new named volume copies the owner and mode of the folder in
+# the first image that mounts it, whichever container starts first (#438).
+RUN mkdir -p /run/patchbay \
+ && mkdir -m 750 /run/patchbay/link \
+ && chown 0:10001 /run/patchbay/link
+
 # the scripts keep their executable bits from git
 COPY entrypoint.sh /usr/local/bin/patchbay-entrypoint
 COPY setup.sh /usr/local/bin/patchbay-setup

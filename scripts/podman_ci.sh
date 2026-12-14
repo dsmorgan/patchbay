@@ -169,6 +169,15 @@ is_healthy() { [ "$(health "$1")" = healthy ]; }
 code() { curl -s --max-time 20 -o /dev/null -w '%{http_code}' "$@"; }
 post() { curl -s --max-time 20 -o /dev/null -w '%{http_code} %{redirect_url}' -H "Origin: $base" "$@"; }
 px() { podman exec "$@"; }
+# check_link_dir <volume>: the volume's folder, in the user namespace, is root's
+# with group 10001 and mode 0750 (#438)
+check_link_dir() {
+    local dir got
+    dir=$(podman volume inspect --format '{{.Mountpoint}}' "$1") || fail "can't find the $1 volume"
+    got=$(podman unshare stat -c '%u:%g %a' "$dir") || fail "can't stat the $1 volume's folder"
+    [ "$got" = "0:10001 750" ] || fail "the $1 volume's folder is $got after the first start, not 0:10001 750"
+    echo "the $1 volume's folder: $got"
+}
 running() {
     [ "$(podman inspect --format '{{.State.Status}} {{.State.Restarting}}' "$1" 2> /dev/null)" = "running false" ]
 }
@@ -403,6 +412,10 @@ if px patchbay-monitor sh -c 'command -v patchbay-setup' > /dev/null 2>&1; then
     modes=$(px patchbay-monitor stat -c '%u %g %a' /run/patchbay/link /run/patchbay/link/monitor.json | tr -d '\r' | tr '\n' ' ')
     [ "$modes" = "0 10001 750 10001 10001 400 " ] || fail "the link volume's owners and modes are: $modes"
     echo "the link volume, as the engine sees it: $modes"
+    # the first start alone, with no restart (#438): Podman gives a new volume
+    # the owner of the first mount point it copies, so the folder, seen from
+    # the user namespace, must already be the setup's, whichever container won
+    check_link_dir patchbay-link
     for c in patchbay patchbay-poller; do
         px -u 10001 "$c" python -c "import json; json.load(open('/run/patchbay/link/monitor.json'))" \
             || fail "$c can't read the link file as 10001"
@@ -478,6 +491,7 @@ step "the config backup engine's own link file (#408): owner, mode, and no mount
 cbm=$(px patchbay-config-backup stat -c '%u %g %a' /run/patchbay/link-config-backup/config-backup.json | tr -d '\r')
 [ "$cbm" = "10001 10001 400" ] || fail "the config backup link file's owner and mode are: $cbm"
 ! px patchbay-config-backup test -e /run/patchbay/link || fail "the config backup engine mounts the link volume"
+check_link_dir patchbay-link-config-backup    # after the first start, with no restart (#438)
 
 step "sources: no source entry; Settings lists both engines as managed (#351)"
 # patchbay reads the link file itself: nothing is typed, saved, or set
@@ -502,6 +516,7 @@ while :; do
     sleep 5
 done
 echo "$poll"
+! grep -q "can't open the link file" <<< "$poll" || fail "the poll can't open a link file (#438)"
 grep -q '^\[ok\]   librenms: ' <<< "$poll" || fail "the poll didn't read LibreNMS"
 grep -q '^\[ok\]   oxidized: ' <<< "$poll" || fail "the poll didn't read Oxidized"
 ! grep -q '^\[fail\]' <<< "$poll" || fail "the poll has a source error"
