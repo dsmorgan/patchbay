@@ -27,7 +27,7 @@ set -u
 svc=/etc/service/oxidized
 every=5
 
-sum() { { cksum < "$1"; } 2>/dev/null || echo none; }
+sum() { plain "$1" && { cksum < "$1"; } 2>/dev/null || echo none; }   # plain: devices.sh
 
 # whether runit keeps Oxidized up: running and not being stopped, or down
 # for a moment between a crash and its restart
