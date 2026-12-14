@@ -119,7 +119,7 @@ def resolve(names: Iterable[str], timeout: float | None = None,
     """What the host's resolver answers for each name, /etc/hosts included,
     within `timeout` seconds for all of them. A name with no answer gets one
     more try with its own `timeout`, since one lost UDP packet makes the
-    system resolver wait about 5 seconds, past the limit (#467): a lookup
+    system resolver wait about 5 seconds, past the limit (#467): the call
     takes 2 x `timeout` at most, and a name that fails both tries has no
     answer, an empty set, never an error. A resolver can't be interrupted, so
     a lookup still waiting is left to a daemon thread, which doesn't hold up
