@@ -353,8 +353,11 @@ def test_the_image_owns_the_mount_points_that_patchbay_writes():
         assert re.search(rf"mkdir -m {mode} [^\n]*{re.escape(path)}( |$)", text, re.M), path
         assert re.search(rf"chown patchbay:patchbay [^\n]*{re.escape(path)}( |$)", text, re.M), path
     assert "mkdir -m 755 /run/patchbay " in text
-    for path in ("/run/patchbay/link", "/run/patchbay/configs"):    # the engines write these
-        assert path not in text
+    assert "/run/patchbay/configs" not in text    # the config backup engine writes it
+    # the link mount points are root's, group 10001, mode 0750, as the engines' setup
+    # leaves them, so a first mount by this image gives a new volume that owner (#438)
+    assert re.search(r"mkdir -m 750 /run/patchbay/link /run/patchbay/link-config-backup", text)
+    assert re.search(r"chown 0:10001 /run/patchbay/link /run/patchbay/link-config-backup", text)
 
 
 def test_the_release_attaches_the_files_and_the_unit_bundle():

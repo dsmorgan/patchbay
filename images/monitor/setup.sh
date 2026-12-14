@@ -105,7 +105,7 @@ log() { echo "patchbay-setup: $*"; }
 fallback() {
     # podman sets container=podman in every container it runs
     if [ "${container:-}" = podman ]; then
-        run="podman exec monitor"
+        run="podman exec patchbay-monitor"
     else
         run="docker compose exec monitor"
     fi
@@ -583,19 +583,19 @@ rotate_token_locked() { # <state's nonce> <state's state>
     cur=$(field token_id)
     case "$cur" in ''|*[!0-9]*)
         log "no API token in $link to rotate: the engine's setup didn't finish"
-        write_state "$kind" "$nonce" failed "The engine's setup didn't finish, so it has no token to replace. See docker compose logs monitor."
+        write_state "$kind" "$nonce" failed "The engine's setup didn't finish, so it has no token to replace. See the log of the monitor container."
         return 0 ;;
     esac
     if ! uid=$(service_uid); then
         log "couldn't find the service account $account: no token rotated"
-        write_state "$kind" "$nonce" failed "The engine couldn't find its service account. See docker compose logs monitor."
+        write_state "$kind" "$nonce" failed "The engine couldn't find its service account. See the log of the monitor container."
         return 0
     fi
     if [ "$1" != "$nonce" ]; then
         # a new request: the token in the link file now is the one to replace
         log "rotating the API token (id $cur), as patchbay asked"
         if ! make_token "$uid"; then
-            write_state "$kind" "$nonce" failed "The engine couldn't make a new API token. See docker compose logs monitor."
+            write_state "$kind" "$nonce" failed "The engine couldn't make a new API token. See the log of the monitor container."
             return 0
         fi
         cur=${token%%|*}
@@ -827,7 +827,7 @@ rotate_db() {
         current)
             rm -f "$pw_next"
             log "the database kept its old password"
-            write_state "$kind" "$nonce" failed "${kept:-The database kept its old password. See docker compose logs monitor.}" ;;
+            write_state "$kind" "$nonce" failed "${kept:-The database kept its old password. See the log of the monitor container.}" ;;
         next)
             if keep_next; then
                 write_state "$kind" "$nonce" done ""

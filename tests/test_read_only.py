@@ -677,7 +677,9 @@ def test_only_the_engines_write_the_link_volume():
                      if p.is_file() and LINK_PATH in p.read_text(encoding="utf-8", errors="ignore"))
     # the two engines' writers: the monitoring engine's setup and the config
     # backup engine's entrypoint (#408)
-    assert writers == ["images/config-backup/entrypoint.sh", "images/monitor/setup.sh"]
+    # (and each image's Dockerfile, which makes the mount point, #438)
+    assert writers == ["images/config-backup/Dockerfile", "images/config-backup/entrypoint.sh",
+                       "images/monitor/Dockerfile", "images/monitor/setup.sh"]
 
 
 def test_only_the_rotation_module_writes_the_requests_volume():
