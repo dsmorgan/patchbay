@@ -3,8 +3,9 @@
 
 # patchbay-config-backup: records each device's SSH host key (#425), so that
 # Oxidized can check it. runit runs it beside Oxidized
-# (/etc/service/patchbay-hostkeys), as root, like the watcher; the
-# entrypoint runs one pass (`--once`) while it waits for a device.
+# (/etc/service/patchbay-hostkeys), started as root like the watcher, but
+# each pass works as the engine's user (see below); the entrypoint runs one
+# pass (`--once`) while it waits for a device.
 #
 # Oxidized 0.38.1 checks host keys or doesn't (`input: ssh: secure:`), with
 # nothing like trust on first use, so this fills known_hosts itself. It acts
@@ -36,7 +37,16 @@
 # group reads known_hosts and state.json (mode 0640). Its copy of the list
 # holds the logins, so it is mode 0400: only the engine's user reads it.
 # Each file is written whole to a temporary file, then renamed, and only
-# when it changes. It never writes a login into a log line, never writes
+# when it changes.
+#
+# patchbay's group can write in the engine's folder, so it could put a
+# symlink where this looks. Each pass runs in a child process that reads
+# patchbay's requests as root (they are patchbay's user's, mode 0600), then
+# drops to the engine's user for good, with no capability left, before it
+# touches the engine's folder (`drop`). It takes hostkeys/ only as a real
+# folder of the engine's user (lstat), works from inside it, so a folder
+# swapped in later changes nothing, and opens every file with O_NOFOLLOW:
+# a symlink is refused, with nothing read or written through it. It never writes a login into a log line, never writes
 # router.db or the config, and sends nothing over the network but the key
 # exchanges of `fetch`.
 
@@ -67,15 +77,45 @@ class PatchbayHostKeys
     @mounts = mounts
     @list = File.join(dir, 'router.db')
     @keys_dir = File.join(dir, 'hostkeys')
-    @known = File.join(@keys_dir, 'known_hosts')
-    @keyed = File.join(@keys_dir, 'router.db')
-    @state = File.join(@keys_dir, 'state.json')
-    @owner = begin
-      pw = Etc.getpwnam('oxidized')
-      Process.uid.zero? ? [pw.uid, pw.gid] : nil
-    rescue ArgumentError
-      nil
+    # names inside hostkeys/, once a pass works from inside it (`enter`)
+    @known = 'known_hosts'
+    @keyed = 'router.db'
+    @state = 'state.json'
+  end
+
+  class Refused < StandardError; end
+
+  # Become the engine's user for good: its groups, then its gids, then its
+  # uids, so nothing of root is left to follow a symlink with. Not root (as
+  # in the tests): nothing to drop.
+  def drop
+    return unless Process.uid.zero? || Process.euid.zero?
+
+    pw = Etc.getpwnam('oxidized')
+    Process.groups = [pw.gid]
+    Process::Sys.setresgid(pw.gid, pw.gid, pw.gid)
+    Process::Sys.setresuid(pw.uid, pw.uid, pw.uid)
+    return if [Process.uid, Process.euid, Process.gid, Process.egid] == [pw.uid, pw.uid, pw.gid, pw.gid]
+
+    raise Refused, "couldn't become the engine's user"
+  rescue ArgumentError
+    raise Refused, "the image has no user oxidized"
+  end
+
+  # a regular file's text, read with O_NOFOLLOW: nil when it is missing,
+  # and Refused when it is a symlink or not a regular file
+  def read_file(path, max, own: false)
+    File.open(path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |f|
+      st = f.stat
+      raise Refused, "#{path} isn't a regular file" unless st.file?
+      raise Refused, "#{path} isn't the engine's user's" if own && st.uid != Process.euid
+
+      f.read(max).to_s
     end
+  rescue Errno::ENOENT
+    nil
+  rescue Errno::ELOOP, Errno::EMLINK
+    raise Refused, "#{path} is a symlink"
   end
 
   def say(text)
@@ -90,15 +130,21 @@ class PatchbayHostKeys
     address.downcase
   end
 
+  LIST_MAX = 16 * 1024 * 1024
+
   def owned?(path)
-    File.file?(path) && File.open(path, 'r') { |f| f.gets&.chomp == MARK }
+    text = read_file(path, LIST_MAX)
+    !text.nil? && text.lines.first&.chomp == MARK
   rescue SystemCallError
+    false
+  rescue Refused => e
+    say "host keys: #{e.message}"
     false
   end
 
   # [[name, address, line]] for each device line of patchbay's list
   def devices
-    File.readlines(@list, chomp: true).map do |line|
+    read_file(@list, LIST_MAX).to_s.split("\n").map do |line|
       next if line.strip.empty? || line.lstrip.start_with?('#')
 
       fields = line.split("\t", -1)
@@ -120,7 +166,7 @@ class PatchbayHostKeys
   end
 
   def known_lines
-    File.file?(@known) ? File.readlines(@known, chomp: true).reject { |l| l.strip.empty? } : []
+    read_file(@known, LIST_MAX, own: true).to_s.split("\n").reject { |l| l.strip.empty? }
   end
 
   def index(lines)
@@ -132,7 +178,7 @@ class PatchbayHostKeys
   end
 
   def load_state
-    doc = JSON.parse(File.read(@state, 1_000_001))
+    doc = JSON.parse(read_file(@state, 1_000_001, own: true).to_s)
     doc.is_a?(Hash) && doc['format'] == 1 ? doc : {}
   rescue SystemCallError, JSON::ParserError, TypeError
     {}
@@ -146,14 +192,16 @@ class PatchbayHostKeys
     false
   end
 
+  # patchbay's requests, read as root, each with O_NOFOLLOW: one that is a
+  # symlink, or isn't a regular file, is skipped
   def requests
     return [] unless File.directory?(@requests)
 
     Dir.children(@requests).grep(FORGET).sort.map do |name|
-      path = File.join(@requests, name)
-      next unless File.lstat(path).file? && File.size(path) <= REQUEST_MAX
+      text = read_file(File.join(@requests, name), REQUEST_MAX + 1)
+      next if text.nil? || text.bytesize > REQUEST_MAX
 
-      doc = JSON.parse(File.read(path, REQUEST_MAX + 1))
+      doc = JSON.parse(text)
       next unless doc.is_a?(Hash) && doc['format'] == 1 && doc['forget'] == 'host-key'
       next unless doc['nonce'].is_a?(String) && doc['nonce'].match?(NONCE)
       next unless doc['name'].is_a?(String) && doc['address'].is_a?(String) && doc['address'].match?(ADDRESS)
@@ -161,7 +209,7 @@ class PatchbayHostKeys
                   doc['keys'].all? { |k| k.is_a?(String) && k.match?(FINGERPRINT) }
 
       doc
-    rescue SystemCallError, JSON::ParserError
+    rescue SystemCallError, JSON::ParserError, Refused
       nil
     end.compact
   end
@@ -240,17 +288,18 @@ class PatchbayHostKeys
     []
   end
 
+  # inside hostkeys/: a new temporary file (O_EXCL, so no symlink is
+  # followed), then a rename over the name, which replaces a symlink itself
   def write(path, text, mode)
-    return false if File.file?(path) && !File.symlink?(path) && File.read(path) == text
+    return false if (read_file(path, text.bytesize + 1, own: true) rescue nil) == text
 
     tmp = "#{path}.tmp.#{Process.pid}"
-    File.open(tmp, File::WRONLY | File::CREAT | File::EXCL, mode) do |f|
+    File.open(tmp, File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, mode) do |f|
+      f.chmod(mode)
       f.write(text)
       f.flush
       f.fsync
     end
-    File.chmod(mode, tmp)
-    File.chown(*@owner, tmp) if @owner
     File.rename(tmp, path)
     true
   rescue SystemCallError
@@ -258,37 +307,45 @@ class PatchbayHostKeys
     raise
   end
 
-  # The folder: the engine's user's, mode 2750. The mode first, then the
-  # owner: root here has no CAP_FOWNER, so it can change the mode only of a
-  # folder that it still owns.
-  def prepare
-    unless File.directory?(@keys_dir)
+  # Work from inside hostkeys/, the engine's user's own folder, mode 2750,
+  # made here when it's missing (create). lstat first, so a symlink in its
+  # place is refused, then the folder entered is checked to be that one.
+  def enter(create: true)
+    st = begin
+      File.lstat(@keys_dir)
+    rescue Errno::ENOENT
+      raise unless create
+
       Dir.mkdir(@keys_dir, 0o750)
-      File.chmod(0o2750, @keys_dir)
-      File.chown(*@owner, @keys_dir) if @owner
+      File.lstat(@keys_dir)
     end
-    st = File.stat(@keys_dir)
-    if st.mode & 0o7777 != 0o2750
-      if st.uid == Process.uid
-        File.chmod(0o2750, @keys_dir)
-      else
-        say "#{@keys_dir} has mode #{format('%o', st.mode & 0o7777)}, not 2750"
-      end
-    end
-    Dir.children(@keys_dir).grep(/\.tmp\.\d+\z/).each { |n| File.unlink(File.join(@keys_dir, n)) }
+    raise Refused, "#{@keys_dir} isn't a folder" unless st.directory?
+    raise Refused, "#{@keys_dir} isn't the engine's user's" unless st.uid == Process.euid
+
+    Dir.chdir(@keys_dir)
+    here = File.lstat('.')
+    raise Refused, "#{@keys_dir} changed while it was opened" unless [here.dev, here.ino] == [st.dev, st.ino]
+
+    File.chmod(0o2750, '.') if here.mode & 0o7777 != 0o2750
+    Dir.children('.').grep(/\.tmp\.\d+\z/).each { |n| File.unlink(n) }
   end
 
-  def pass(now = Time.now.to_i)
+  # One pass, as the engine's user (see `drop`): `asked` holds patchbay's
+  # requests, read before, as root, when the volume is `mounted`.
+  def pass(now, mounted, asked)
     unless owned?(@list)
       # its copy of a list that is gone, or no longer patchbay's, holds logins
       # that patchbay no longer lists
-      if File.exist?(@keyed)
+      begin
+        enter(create: false)
         File.unlink(@keyed)
-        say "removed #{@keyed}: #{@list} isn't patchbay's"
+        say "removed #{File.join(@keys_dir, @keyed)}: #{@list} isn't patchbay's"
+      rescue Errno::ENOENT
+        nil
       end
       return
     end
-    prepare
+    enter
     listed = devices
     lines = known_lines
     state = load_state
@@ -301,9 +358,7 @@ class PatchbayHostKeys
       tried[[name, info['address']]] = info['tried']
     end
 
-    mounted = requests_mounted?
     if mounted
-      asked = requests
       asked.each do |req|
         next if forgotten.key?(req['nonce'])
 
@@ -368,13 +423,46 @@ class PatchbayHostKeys
     write(@state, "#{JSON.pretty_generate(doc)}\n", 0o640)
   end
 
+  # each pass in a child process: patchbay's requests as root, then the
+  # rest as the engine's user, for good
+  def one_pass
+    mounted = requests_mounted?
+    asked = mounted ? requests : []
+    drop
+    pass(Time.now.to_i, mounted, asked)
+  end
+
   def run(once)
-    loop do
-      begin
-        pass
-      rescue SystemCallError, IOError => e
-        say "host keys: #{e.class.name.split('::').last}: #{e.message.split(' @ ').first}"
+    unless @keyscan     # the key exchange's library, loaded once, before any fork
+      require 'logger'
+      require 'net/ssh'
+      require 'timeout'
+    end
+    %w[TERM INT].each do |sig|
+      trap(sig) do
+        begin
+          Process.kill('TERM', @child) if @child
+        rescue SystemCallError
+          nil
+        end
+        exit 0
       end
+    end
+    loop do
+      @child = fork do
+        %w[TERM INT].each { |sig| trap(sig, 'DEFAULT') }
+        begin
+          one_pass
+          exit!(0)
+        rescue Refused => e
+          say "host keys: #{e.message}"
+        rescue SystemCallError, IOError => e
+          say "host keys: #{e.class.name.split('::').last}: #{e.message.split(' @ ').first}"
+        end
+        exit!(1)
+      end
+      Process.wait(@child)
+      @child = nil
       break if once
 
       sleep EVERY

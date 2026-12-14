@@ -347,6 +347,98 @@ def test_the_service_leaves_a_hand_written_list_alone(tmp_path):
     assert not (folder / "hostkeys" / "known_hosts").exists()
 
 
+# patchbay's group can write in the engine's folder, so it could put a
+# symlink where the service looks: each is refused, with nothing read or
+# written through it
+
+@needs_ruby
+def test_a_symlink_for_the_hostkeys_folder_is_refused(tmp_path):
+    folder, _, run = _service(tmp_path, {"192.0.2.10": ED_A})
+    (folder / "router.db").write_text(_list(("sw1", "192.0.2.10", "ios", "u", SECRET, "nil")))
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir(mode=0o700)
+    (folder / "hostkeys").symlink_to(elsewhere)
+    done = run()
+    assert "isn't a folder" in done.stdout
+    assert list(elsewhere.iterdir()) == [] and oct(elsewhere.stat().st_mode)[-4:] == "0700"
+    assert (folder / "hostkeys").is_symlink()
+
+
+@needs_ruby
+def test_a_symlink_for_known_hosts_is_refused_and_not_read(tmp_path):
+    folder, _, run = _service(tmp_path, {"192.0.2.10": ED_A})
+    (folder / "router.db").write_text(_list(("sw1", "192.0.2.10", "ios", "u", SECRET, "nil"),
+                                            ("sw2", "192.0.2.11", "ios", "u", SECRET, "nil")))
+    run()
+    keyed = (folder / "hostkeys" / "router.db").read_text()
+    # a file the service may read, with a key for sw2 that it never recorded
+    other = tmp_path / "other"
+    other.write_text(_line("192.0.2.11", ED_B))
+    known = folder / "hostkeys" / "known_hosts"
+    known.unlink()
+    known.symlink_to(other)
+    done = run()
+    assert "is a symlink" in done.stdout
+    assert other.read_text() == _line("192.0.2.11", ED_B)
+    assert known.is_symlink() and (folder / "hostkeys" / "router.db").read_text() == keyed
+    assert "sw2" not in keyed
+
+
+@needs_ruby
+def test_a_symlink_for_the_engines_copy_of_the_list_is_replaced_not_written_through(tmp_path):
+    folder, _, run = _service(tmp_path, {"192.0.2.10": ED_A})
+    (folder / "router.db").write_text(_list(("sw1", "192.0.2.10", "ios", "u", SECRET, "nil")))
+    run()
+    target = tmp_path / "target"
+    target.write_text("someone else's file\n")
+    keyed = folder / "hostkeys" / "router.db"
+    keyed.unlink()
+    keyed.symlink_to(target)
+    run()
+    assert target.read_text() == "someone else's file\n"
+    assert not keyed.is_symlink() and SECRET in keyed.read_text()
+    assert oct(keyed.stat().st_mode)[-3:] == "400"
+
+
+@needs_ruby
+def test_a_symlink_for_patchbays_list_or_a_request_is_refused(tmp_path):
+    folder, requests, run = _service(tmp_path, {"192.0.2.10": ED_A})
+    real = tmp_path / "list"
+    real.write_text(_list(("sw1", "192.0.2.10", "ios", "u", SECRET, "nil")))
+    (folder / "router.db").symlink_to(real)
+    done = run()
+    assert "is a symlink" in done.stdout and SECRET not in done.stdout
+    assert not (folder / "hostkeys" / "known_hosts").exists()
+    # a request that is a symlink is no request
+    (folder / "router.db").unlink()
+    (folder / "router.db").write_text(real.read_text())
+    run()
+    elsewhere = tmp_path / "request.json"
+    elsewhere.write_text(json.dumps(
+        {"format": 1, "forget": "host-key", "name": "sw1", "address": "192.0.2.10",
+         "keys": [host_keys.fingerprint(ED_A)], "nonce": "e" * 32,
+         "requested": "2026-12-13T00:00:00Z"}))
+    (requests / "host-key-forget-0123456789abcdef.json").symlink_to(elsewhere)
+    done = run()
+    assert "forgot" not in done.stdout
+    assert (folder / "hostkeys" / "known_hosts").read_text().strip()
+
+
+def test_the_service_drops_root_before_it_touches_the_engines_folder():
+    text = (IMAGE / "hostkeys.rb").read_text()
+    code = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
+    one = code.split("def one_pass", 1)[1].split("\n  end", 1)[0]
+    # the requests as root, then the drop, then the pass
+    assert one.index("requests") < one.index("drop") < one.index("pass(")
+    drop = code.split("def drop", 1)[1].split("\n  end", 1)[0]
+    assert drop.index("Process.groups") < drop.index("setresgid") < drop.index("setresuid")
+    # every file opened in the folder goes through O_NOFOLLOW, and no chown or
+    # follow-the-link call is left
+    assert "File::NOFOLLOW" in code
+    for call in ("File.read(", "File.readlines(@list", "File.chown", "File.stat(", "File.file?("):
+        assert call not in code, call
+
+
 def test_the_service_only_reads_the_requests_and_sends_no_login():
     text = (IMAGE / "hostkeys.rb").read_text()
     code = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
