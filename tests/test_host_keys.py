@@ -489,6 +489,44 @@ def test_forgetting_a_recorded_key_without_a_fingerprint_trusts_the_next_one(con
                               ("sw1", "192.0.2.10", FP_B): "trusted"}
 
 
+def test_a_forget_while_one_waits_for_the_engine_is_refused(conn, env, engine, requests_dir,
+                                                            client):
+    """A page loaded before the first request would replace it, and drop the
+    key that it expects."""
+    _written(conn, env, engine)
+    _recorded(engine)
+    _poll(conn)
+    (engine.configs / "status").mkdir(exist_ok=True)
+    (engine.configs / "status" / "sw1").write_text(
+        f"1\tsw1\tno_connection\t2000\tIOS\tNet::SSH::HostKeyMismatch\t{FP_B}\n")
+    host_keys.forget(conn, load_settings(), "sw1", "operator", FP_B)
+    [req] = list(requests_dir.iterdir())
+    was = req.read_text()
+    assert _sw1(conn).state == "forgetting"
+    for shown in ("", FP_B):
+        r = client.post("/settings/logins/host-key/forget",
+                        data={"device": "sw1", "fingerprint": shown}, headers=SAME)
+        assert r.status_code == 409 and "already waits for the engine" in r.text
+    assert req.read_text() == was and json.loads(was)["expect"] == FP_B
+
+
+def test_the_history_never_commits_a_callers_transaction(conn, env, engine, requests_dir):
+    _written(conn, env, engine)
+    _recorded(engine)
+    view = host_keys.read(load_settings(), conn=conn)
+    conn.execute("INSERT INTO app_state (key, value) VALUES ('caller', 'open')")
+    assert conn.in_transaction
+    host_keys.record(conn, view)        # records nothing, and leaves it open
+    assert conn.in_transaction and _history(conn) == {}
+    with pytest.raises(RuntimeError):
+        host_keys.forget(conn, load_settings(), "sw1", "operator")
+    assert conn.in_transaction and not list(requests_dir.iterdir())
+    conn.rollback()
+    assert conn.execute("SELECT 1 FROM app_state WHERE key = 'caller'").fetchone() is None
+    host_keys.record(conn, view)
+    assert _history(conn) == {("sw1", "192.0.2.10", FP_A): "trusted"}
+
+
 def test_a_forget_saved_after_the_poll_read_the_engine_stands(conn, env, engine, requests_dir):
     """The poll reads, a page forgets the key, then the poll records: the
     forget's marks stay, so the engine's next key isn't taken for a change."""
@@ -715,8 +753,8 @@ def test_a_request_read_again_removes_no_key_recorded_since(tmp_path):
     assert "d" * 32 not in json.loads((folder / "hostkeys" / "state.json").read_text())["forgotten"]
 
 
-def _forget(requests, keys, nonce, **extra):
-    (requests / "host-key-forget-0123456789abcdef.json").write_text(json.dumps(
+def _forget(requests, keys, nonce, file="host-key-forget-0123456789abcdef.json", **extra):
+    (requests / file).write_text(json.dumps(
         {"format": 1, "forget": "host-key", "name": "sw1", "address": "192.0.2.10",
          "keys": keys, "nonce": nonce, "requested": "2026-12-13T00:00:00Z", **extra}))
 
@@ -807,6 +845,93 @@ def test_a_request_with_a_bad_expected_key_or_nothing_to_do_is_ignored(tmp_path,
     assert "forgot" not in done.stdout
     assert json.loads((folder / "hostkeys" / "state.json").read_text())["forgotten"] == {}
     assert (folder / "hostkeys" / "known_hosts").read_text() == _line("192.0.2.10")
+
+
+@needs_ruby
+def test_a_request_of_a_device_that_left_the_address_holds_nothing_back(tmp_path):
+    """A request stays until patchbay writes another for the device: one of a
+    device that patchbay removed, or that moved, never makes the engine
+    decline the key of the device at that address now."""
+    folder, requests, run = _service(tmp_path, {"192.0.2.10": _blob("ssh-ed25519", b"C" * 32),
+                                                "192.0.2.11": _blob("ssh-ed25519", b"C" * 32)})
+    # sw1 was at 192.0.2.10, expecting FP_B; now sw2 is there
+    _forget(requests, [FP_A], "e" * 32, file="host-key-forget-ffffffffffffffff.json", expect=FP_B)
+    (folder / "router.db").write_text(_list(("sw2", "192.0.2.10", "ios", "u", "p", "nil")))
+    done = run()
+    assert "didn't record" not in done.stdout
+    assert host_keys.parse_known((folder / "hostkeys" / "known_hosts").read_text()) == {
+        "192.0.2.10": [host_keys.Key("ED25519", FP_C)]}
+    # sw2's own request counts, whichever file sorts last
+    (folder / "hostkeys" / "known_hosts").write_text("")
+    (requests / "host-key-forget-0000000000000000.json").write_text(json.dumps(
+        {"format": 1, "forget": "host-key", "name": "sw2", "address": "192.0.2.10",
+         "keys": [], "nonce": "f" * 32, "requested": "2026-12-13T00:00:00Z", "expect": FP_C}))
+    _ask_again(folder)
+    done = run()
+    assert "didn't record" not in done.stdout
+    assert host_keys.parse_known((folder / "hostkeys" / "known_hosts").read_text()) == {
+        "192.0.2.10": [host_keys.Key("ED25519", FP_C)]}
+    # sw1 moved to 192.0.2.11: its request for 192.0.2.10 doesn't follow it
+    (folder / "router.db").write_text(_list(("sw1", "192.0.2.11", "ios", "u", "p", "nil")))
+    _ask_again(folder)
+    done = run()
+    assert "didn't record" not in done.stdout
+    assert FP_C in [k.fingerprint for k in host_keys.parse_known(
+        (folder / "hostkeys" / "known_hosts").read_text())["192.0.2.11"]]
+
+
+# fetch_expected with a stand-in for the key exchange and the clock: each
+# exchange takes `cost` seconds, and the device has a key of each type
+FETCH_STUB = r"""
+require ARGV[0]
+class PatchbayHostKeys
+  attr_reader :calls
+  def monotonic
+    @now ||= 0.0
+  end
+
+  def fetch(address, prefer = nil, limit = FETCH_MAX)
+    (@calls ||= []) << [Array(prefer).first, limit]
+    @now = monotonic + [limit, Float(ENV['COST'])].min
+    type = host_key_order(prefer).first || 'ssh-ed25519'
+    type = 'ssh-rsa' if type.start_with?('rsa-sha2')
+    blob = [type.bytesize].pack('N') + type + [4].pack('N') + type[-4..]
+    "#{address} #{type} #{Base64.strict_encode64(blob)}"
+  end
+end
+s = PatchbayHostKeys.new(dir: '/nonexistent', requests: '/x', keyscan: nil)
+want = { 'fingerprint' => ENV['WANT'], 'types' => ['ecdsa-sha2-nistp256'] }
+line = s.fetch_expected('192.0.2.10', want)
+puts s.fingerprint(line)
+s.calls.each { |c| puts c.join(' ') }
+"""
+
+
+def _stub_fetch(want: str, cost: float) -> list[str]:
+    done = subprocess.run(["ruby", "-e", FETCH_STUB, str(IMAGE / "hostkeys.rb")],
+                          capture_output=True, text=True, timeout=30,
+                          env={**os.environ, "WANT": want, "COST": str(cost)})
+    assert done.returncode == 0, done.stderr
+    return done.stdout.splitlines()
+
+
+def _stub_print(kind: str) -> str:
+    tail = kind[-4:].encode()
+    return host_keys.fingerprint(_blob(kind, tail))
+
+
+@needs_ruby
+def test_the_other_key_types_are_asked_within_the_time_left():
+    # the forgotten type first, then each other type until the expected key
+    out = _stub_fetch(_stub_print("ssh-rsa"), 1)
+    assert out[0] == _stub_print("ssh-rsa")
+    assert out[1:] == ["ecdsa-sha2-nistp256 20", "ssh-ed25519 20", "ecdsa-sha2-nistp384 19.0",
+                       "ecdsa-sha2-nistp521 18.0", "ssh-rsa 17.0"]
+    # slow exchanges: each gets only the time left, and the asking stops
+    # within EXPECT_MAX seconds of the first one, with the first key
+    out = _stub_fetch("SHA256:" + "Q" * 43, 15)
+    assert out[0] == _stub_print("ecdsa-sha2-nistp256")
+    assert out[1:] == ["ecdsa-sha2-nistp256 20", "ssh-ed25519 20", "ecdsa-sha2-nistp384 5.0"]
 
 
 @needs_ruby
