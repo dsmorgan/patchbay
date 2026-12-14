@@ -878,6 +878,7 @@ remove_secrets
 printf 'MYSQL_PASSWORD=%s\n' "$third_pw" > .env
 dc up -d --pull never
 until_ok 300 "the monitoring database to be healthy" healthy monitor-db
+until_ok 60 "the engine's container" running monitor
 grep -q 'adopted MYSQL_PASSWORD from .env' <<< "$(dc logs --no-color init)" \
     || fail "init doesn't say that it adopted MYSQL_PASSWORD"
 [ "$(pw)" = "$third_pw" ] || fail "engine-secrets doesn't hold the password from .env"
@@ -885,6 +886,7 @@ until_ok 300 "the engine to be healthy with the adopted password" healthy monito
 until_ok 300 "the dispatcher to be healthy with the adopted password" healthy monitor-poller
 until_ok 300 "the engine's API after the adoption" api_ok
 ! db_refused || fail "the engine says that its database refuses a password that .env gave it"
+! grep -qF "$third_pw" <<< "$(dc logs --no-color 2>&1)" || fail "a container log holds the password that .env gave init"
 rm -f .env
 
 step "engine-secrets removed, with no .env: the engine's token rotation fails with the reset, and the reset recovers (#424)"

@@ -1065,7 +1065,9 @@ forget_config_cache() {
 wait_rotation() {
     [ -n "${DB_PASSWORD_FILE:-}" ] && rotating || return 0
     # a database that refuses the password file takes no change until the
-    # reset on Ops: the change waits for that, not this container (#424)
+    # reset on Ops: the change waits for that, not this container (#424). The
+    # file may still be there just after the reset, since the engine removes it
+    # at its start; `watch` picks up a change that lands later.
     ! db_refuses || { log "the engine's database refuses its password: not waiting for a change"; return 0; }
     log "waiting for the monitoring engine to finish changing its database password"
     end=$(( $(date +%s) + rotate_wait_s ))
