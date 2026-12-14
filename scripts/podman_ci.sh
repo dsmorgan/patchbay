@@ -359,7 +359,7 @@ set_password
 [ "$(code "$base/healthz")" = 200 ] || fail "/healthz isn't 200 after setup"
 
 step "each container writes its volumes, as its own user (10001, 30000, 1000, 999)"
-for d in /data /share /run/patchbay/requests; do
+for d in /data /share /run/patchbay/requests /run/patchbay/requests-config-backup; do
     px -u 10001 patchbay sh -c "touch $d/.ci && rm $d/.ci" || fail "patchbay can't write $d as 10001"
 done
 px -u 10001 patchbay-poller sh -c 'touch /data/.ci && rm /data/.ci' || fail "the poller can't write /data as 10001"

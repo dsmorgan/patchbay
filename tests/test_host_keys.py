@@ -50,7 +50,7 @@ def _line(address: str, blob: bytes = ED_A) -> str:
 def requests_dir(tmp_path, monkeypatch):
     d = tmp_path / "requests"
     d.mkdir()
-    monkeypatch.setattr(rotation, "REQUESTS_DIR", str(d))
+    monkeypatch.setattr(rotation, "CB_REQUESTS_DIR", str(d))
     return d
 
 
@@ -145,7 +145,7 @@ def test_forgetting_writes_a_request_with_no_secret_and_records_it(conn, env, en
 
 
 @pytest.mark.parametrize("why,setup", [
-    ("doesn't see the requests volume", lambda c: _engine_state(c, {}, requests=False)),
+    ("doesn't see its requests volume", lambda c: _engine_state(c, {}, requests=False)),
     ("no host key recorded", lambda c: _engine_state(c, {})),
 ])
 def test_forgetting_is_refused_when_it_couldnt_work(conn, env, engine, requests_dir, why, setup):

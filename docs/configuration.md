@@ -1029,9 +1029,9 @@ key as its SHA-256 fingerprint, as `ssh-keygen -l` writes it. After you
 replace a device or its key, **Forget key** has the engine remove the key
 that it recorded for the device's address; it then records the key that
 the device presents next and backs the device up within a minute or so. Forgetting a key takes a signed-in
-session, and the history records it. patchbay asks through the `requests`
-volume, which the stack file of this release mounts read-only in the engine
-(see [What the engines share with patchbay](deployment.md#what-the-engines-share-with-patchbay)).
+session, and the history records it. patchbay asks through the engine's own
+`requests-config-backup` volume, which the stack file of this release mounts
+read-only in the engine (see [What the engines share with patchbay](deployment.md#what-the-engines-share-with-patchbay)).
 
 Toward a `config` that you wrote yourself, nothing changes: Oxidized checks
 host keys only if your config says `secure: true`, against

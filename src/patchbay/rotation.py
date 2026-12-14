@@ -6,12 +6,17 @@ a change of an SNMP credential's secret that devices use, from **Settings**
 patchbay asks, and the engine acts: patchbay never holds the database
 password, joins the engines' network, or uses the Docker socket. This module
 is the only one that writes to the requests volume, which the stack file
-mounts read-write in `patchbay` and `poller` and read-only in `monitor` and
-`config-backup`. The engine's script (images/monitor/setup.sh) reads it as
-root, and says how each rotation went in a state file in the link volume,
-which patchbay reads. The config backup engine's requests to forget a
-device's SSH host key (#425) go through `put_request` too, from
-host_keys.py, which documents them.
+mounts read-write in `patchbay` and `poller`, and in `monitor`, which
+removes an SNMP request once it has read it. The engine's script
+(images/monitor/setup.sh) reads it as root, and says how each rotation went
+in a state file in the link volume, which patchbay reads.
+
+It also writes the config backup engine's own requests volume,
+`requests-config-backup` (#425): read-write in `patchbay` and `poller`,
+read-only in `config-backup`, and in no other container, so the config
+backup engine never sees an SNMP secret. Its requests to forget a device's
+SSH host key go through `put_request`, from host_keys.py, which documents
+them.
 
 The files, whose names and keys are part of the stack's layout (ADR-0006,
 amendment of #334). Each has a `format` number, which only a major changes;
@@ -77,6 +82,7 @@ import time
 from . import db, managed, settings_store
 
 REQUESTS_DIR = "/run/patchbay/requests"
+CB_REQUESTS_DIR = "/run/patchbay/requests-config-backup"   # the config backup engine's (#425)
 LINK_DIR = "/run/patchbay/link"
 LINK_FILE = managed.MONITOR_FILE
 
@@ -208,11 +214,12 @@ def _read(path: str, limit: int = MAX_BYTES) -> dict | None:
     return doc
 
 
-def _write(name: str, doc: dict) -> None:
-    """Write DOC to NAME in the requests volume: whole, to a new file beside
-    it, then renamed over it. Raises OSError."""
-    path = os.path.join(REQUESTS_DIR, name)
-    tmp = os.path.join(REQUESTS_DIR, f".{name}.{os.getpid()}.{secrets.token_hex(4)}")
+def _write(name: str, doc: dict, folder: str | None = None) -> None:
+    """Write DOC to NAME in the requests volume (or FOLDER): whole, to a new
+    file beside it, then renamed over it. Raises OSError."""
+    folder = folder or REQUESTS_DIR
+    path = os.path.join(folder, name)
+    tmp = os.path.join(folder, f".{name}.{os.getpid()}.{secrets.token_hex(4)}")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -225,7 +232,7 @@ def _write(name: str, doc: dict) -> None:
             os.unlink(tmp)
         raise
     with contextlib.suppress(OSError):
-        dfd = os.open(REQUESTS_DIR, os.O_RDONLY)
+        dfd = os.open(folder, os.O_RDONLY)
         try:
             os.fsync(dfd)
         finally:
@@ -233,24 +240,25 @@ def _write(name: str, doc: dict) -> None:
 
 
 def put_request(name: str, doc: dict) -> None:
-    """Write another engine's request into the requests volume (#425): the
-    one way into it besides this module's own. NAME is a plain file name.
-    Raises OSError."""
+    """Write a request into the config backup engine's requests volume
+    (#425). NAME is a plain file name. Raises OSError."""
     if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,95}\.json", name):
         raise ValueError(name)
-    _write(name, doc)
+    _write(name, doc, CB_REQUESTS_DIR)
 
 
 def read_request(name: str) -> dict | None:
-    """A request in the requests volume, as `put_request` wrote it, or None."""
+    """A request in the config backup engine's requests volume, as
+    `put_request` wrote it, or None."""
     if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,95}\.json", name):
         raise ValueError(name)
-    return _read(os.path.join(REQUESTS_DIR, name))
+    return _read(os.path.join(CB_REQUESTS_DIR, name))
 
 
 def requests_writable() -> bool:
-    """Whether the stack file mounts the requests volume, writable, here."""
-    return os.path.isdir(REQUESTS_DIR) and os.access(REQUESTS_DIR, os.W_OK | os.X_OK)
+    """Whether the stack file mounts the config backup engine's requests
+    volume, writable, here."""
+    return os.path.isdir(CB_REQUESTS_DIR) and os.access(CB_REQUESTS_DIR, os.W_OK | os.X_OK)
 
 
 def _number(v) -> bool:

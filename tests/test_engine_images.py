@@ -210,6 +210,7 @@ def test_each_image_is_one_pinned_upstream_plus_its_scripts(name, upstream):
     runs = [ln for ln in text.replace("\\\n", " ").splitlines() if ln.startswith("RUN ")]
     assert len(runs) == 1
     assert f"mkdir -m 750 {mount} " in runs[0] + " " and f"chown 0:10001 {mount}" in runs[0]
-    if name == "config-backup":     # the requests volume's, as patchbay's image makes it (#425)
-        assert "mkdir -m 700 /run/patchbay/requests " in runs[0] + " "
-        assert "chown 10001:10001 /run/patchbay/requests" in runs[0]
+    if name == "config-backup":     # its own requests volume's, as patchbay's image makes it (#425)
+        assert "mkdir -m 700 /run/patchbay/requests-config-backup " in runs[0] + " "
+        assert "chown 10001:10001 /run/patchbay/requests-config-backup" in runs[0]
+        assert "/run/patchbay/requests " not in runs[0] + " "   # never the monitoring engine's

@@ -24,14 +24,15 @@ folder, written by the engine:
 - `hostkeys/state.json`: `{"format": 1, "requests": <bool>, "devices":
   {<name>: {"address": ..., "state": "recorded" | "waiting", "since":
   <epoch>, "tried": <epoch>}}, "forgotten": {<nonce>: {"name": ...,
-  "at": <epoch>}}}`. `requests` says whether the engine sees the requests
+  "at": <epoch>}}}`. `requests` says whether the engine sees its requests
   volume. A reader ignores keys it doesn't know.
 
 patchbay never reads the engine's `hostkeys/router.db`, which holds the
 logins.
 
 To forget a key, as after a device was replaced, a signed-in session on
-Settings writes a request into the requests volume (through
+Settings writes a request into the engine's own requests volume,
+`requests-config-backup` (through
 rotation.put_request, the volume's one writer), one file for each device:
 `host-key-forget-<16 hex digits of the name's SHA-256>.json`, `{"format": 1,
 "forget": "host-key", "name": ..., "address": ..., "keys": [<fingerprint>,
@@ -121,7 +122,7 @@ class Device:
 @dataclass(frozen=True)
 class View:
     devices: tuple[Device, ...] = ()
-    requests: bool = False      # the engine sees the requests volume
+    requests: bool = False      # the engine sees its requests volume
     writable: bool = False      # ...and patchbay may write there
     ready: bool = False         # the engine has written its state
     problems: list[str] = field(default_factory=list)
@@ -264,10 +265,11 @@ def forget(conn: sqlite3.Connection, settings: Any, name: str, who: str,
         raise Unavailable("patchbay doesn't write the config backup engine's config, so the "
                           "engine checks no host key.")
     if not view.writable:
-        raise Unavailable("patchbay can't write to the requests volume. Download the stack file "
-                          "of this release again, then run `docker compose up -d`.")
+        raise Unavailable("patchbay can't write to the config backup engine's requests volume. "
+                          "Download the stack file of this release again, then run "
+                          "`docker compose up -d`.")
     if not view.requests:
-        raise Unavailable("the config backup engine doesn't see the requests volume. Download "
+        raise Unavailable("the config backup engine doesn't see its requests volume. Download "
                           "the stack file of this release again, then run "
                           "`docker compose up -d`.")
     device = next((d for d in view.devices if d.name == name), None)
