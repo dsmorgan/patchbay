@@ -24,7 +24,7 @@ from . import __version__
 
 # The stack revision this release ships. scripts/stack_file.py writes it into
 # compose.yaml and compose.app.yaml; raise it only with a layout change.
-REVISION = 1
+REVISION = 2
 
 ASSETS = "https://github.com/dsmorgan/patchbay/releases/latest/download"
 # What installs the newest file, run where it is (the quick start). Ops shows

@@ -414,7 +414,7 @@ Each start in setup mode makes a setup code, such as `4F7K-92QM`, and prints
 it in the log with the address:
 
 ```text
-patchbay 1.0.0, stack revision 1
+patchbay 1.0.0, stack revision 2
 This install has no password yet.
 Open http://<this host>:8080/setup and enter the setup code 4F7K-92QM
 ```

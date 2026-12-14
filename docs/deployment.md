@@ -632,7 +632,7 @@ docker compose logs patchbay
 ```
 
 ```text
-patchbay 1.0.0, stack revision 1
+patchbay 1.0.0, stack revision 2
 This install has no password yet.
 Open http://<this host>:8080/setup and enter the setup code 4F7K-92QM
 ```
@@ -1921,8 +1921,8 @@ that fails a check, which ends as failed when its nonce can be read. The engine'
 beside `monitor.json`, with its owner and mode. One file holds a secret:
 `monitor-snmp.json`, the new secret of an SNMP credential, from patchbay's
 write until the engine has said how the change ended; then the engine removes
-it, and patchbay does too when it records the end (with a stack file from
-before 0.39.0, `monitor` mounts the volume read-only, and only patchbay
+it, and patchbay does too when it records the end (with a stack file of revision 1,
+from before 0.39.0, `monitor` mounts the volume read-only, and only patchbay
 removes it). The engine applies an SNMP request only when it is at most 15
 minutes old; an older one, as a copy of an old request would be, ends as
 failed with nothing changed. Their names and keys are part of the stack's
