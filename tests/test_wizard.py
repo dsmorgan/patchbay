@@ -346,3 +346,60 @@ def test_the_wizard_state_stays_out_of_exports(client, stack):
     with db.connect(stack.path) as c:
         db.init(c)
         assert wizard.KEY not in store.to_toml(store.read(c).doc)
+
+
+# --- Poll now and Stop offering setup (#457) -------------------------------------------------
+
+def test_the_two_new_routes_take_a_session_and_the_same_site_check(client, stack):
+    with TestClient(_web().app, follow_redirects=False) as other:
+        for p in ("poll", "dismiss"):
+            assert other.post(wizard.path(p), headers=SAME).status_code == 401
+    for p in ("poll", "dismiss"):
+        assert client.post(wizard.path(p)).status_code == 403
+    assert _wizard(stack.path) == {"steps": {}, "finished": False}
+
+
+def test_poll_now_runs_the_ops_poll_and_comes_back(client, stack, monkeypatch):
+    calls = []
+    monkeypatch.setattr(_web(), "_run_poll", lambda source=None: calls.append(source) or [])
+    assert "Poll now" in client.get(wizard.path("neighbors")).text
+    r = client.post(wizard.path("poll"), headers=SAME)
+    assert r.status_code == 303 and r.headers["location"] == wizard.path("neighbors") + "?poll=done"
+    assert calls == [None]
+    page = client.get(r.headers["location"]).text
+    assert "fills in once" in page
+
+
+def test_poll_now_while_a_poll_runs_says_so(client, stack, monkeypatch):
+    from fastapi import HTTPException
+
+    def busy(source=None):
+        raise HTTPException(409, "a poll is already running")
+    monkeypatch.setattr(_web(), "_run_poll", busy)
+    r = client.post(wizard.path("poll"), headers=SAME)
+    assert r.headers["location"].endswith("?poll=busy")
+    assert "already running" in client.get(r.headers["location"]).text
+
+
+def test_stopping_setup_removes_the_box_and_keeps_the_wizard(client, stack):
+    assert "Continue setup" in client.get("/settings").text
+    r = client.post(wizard.path("dismiss"), headers=SAME)
+    assert r.status_code == 303 and r.headers["location"] == "/settings"
+    assert _wizard(stack.path) == {"steps": {}, "finished": False, "dismissed": True}
+    page = client.get("/settings").text
+    assert "Continue setup" not in page and "Open the setup wizard" in page
+    assert client.get(wizard.path("device")).status_code == 200
+    # progress and Finish still work, and keep the flag
+    client.post(wizard.path("device"), headers=SAME, data={"go": "skip"})
+    assert _wizard(stack.path)["dismissed"] is True
+    client.post(wizard.path("finish"), headers=SAME, data={"go": "finish"})
+    page = client.get("/settings").text
+    assert _wizard(stack.path)["finished"] and "Open the setup wizard" not in page
+
+
+def test_stopping_setup_twice_or_after_finishing_changes_nothing(tmp_path):
+    with sqlite3.connect(tmp_path / "x.db") as c:
+        wizard.mark_new(c)
+        assert wizard.dismiss(c) and wizard.dismiss(c)
+        assert not wizard.pending(c) and wizard.read(c).dismissed
+        assert wizard.finish(c) and not wizard.dismiss(c)
