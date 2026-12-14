@@ -244,7 +244,10 @@ def reads_repo(settings: Any, configs_dir: str | None = None) -> bool:
 def _read(folder: int, name: str) -> bytes | None:
     """A file in the folder, None when it isn't there. A link, a folder, or
     anything else that isn't a regular file raises OSError: it isn't
-    patchbay's, so it stays."""
+    patchbay's, so it stays. NAME is one name in the folder, never a path,
+    since O_NOFOLLOW guards only a path's last part."""
+    if "/" in name or name in ("", ".", ".."):
+        raise ValueError(f"not a file's name: {name!r}")
     try:
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
     except FileNotFoundError:

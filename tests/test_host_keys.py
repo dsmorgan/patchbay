@@ -13,11 +13,13 @@ and appears nowhere patchbay serves.
 """
 
 import base64
+import contextlib
 import json
 import re
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -116,6 +118,83 @@ def test_each_device_says_how_its_key_stands(conn, env, engine, requests_dir):
     assert host_keys.read(settings).devices[0].state == "recorded"
 
 
+def test_a_device_whose_model_the_engine_lacks_is_named_on_settings_and_in_the_poll(
+        conn, env, engine, requests_dir, client):
+    _written(conn, env, engine)
+    _engine_state(engine.configs, {
+        "sw1": {"address": "192.0.2.10", "state": "recorded", "since": 1000},
+        "sw2": {"address": "2001:db8::2", "state": "unknown_model", "model": "procurve"}})
+    (engine.configs / "hostkeys" / "known_hosts").write_text(_line("192.0.2.10"))
+    settings = load_settings()
+    # the engine's own word for one device
+    sw1, sw2 = host_keys.read(settings).devices
+    assert (sw1.state, sw2.state) == ("recorded", "unknown_model")
+    assert "no model procurve" in sw2.why and "no login and no backup" in sw2.why
+    assert host_keys.warnings(host_keys.read(settings)) == [f"sw2: {sw2.why}"]
+    # the engine's list of models, which says the same for every device
+    doc = json.loads((engine.configs / "hostkeys" / "state.json").read_text())
+    doc["devices"] = {"sw1": doc["devices"]["sw1"]}
+    doc["models"] = ["cisco", "junos", "bad name!"]
+    (engine.configs / "hostkeys" / "state.json").write_text(json.dumps(doc))
+    view = host_keys.read(settings)
+    assert [d.state for d in view.devices] == ["unknown_model", "unknown_model"]
+    assert view.models == frozenset({"cisco", "junos"})
+    assert view.lacks("ios") and not view.lacks("cisco")
+    report = poll.Report(echo=False)
+    poll._config_backup(conn, settings, report)
+    said = "\n".join(report.lines)
+    assert "[warn] config backup engine: sw2: the engine's Oxidized has no model procurve" in said
+    assert SECRET not in said
+    # Settings marks the model where the login lists its devices
+    page = client.get("/settings/logins").text
+    assert "the engine&#39;s Oxidized has no model ios" in page
+    assert "the engine&#39;s Oxidized has no model procurve" in page
+    assert SECRET not in page
+    # an engine that hasn't said which models it has: no mark
+    doc.pop("models")
+    (engine.configs / "hostkeys" / "state.json").write_text(json.dumps(doc))
+    assert host_keys.read(settings).models is None
+    assert "has no model" not in client.get("/settings/logins").text
+
+
+def test_the_host_keys_folder_is_never_read_through_a_link(conn, env, engine, requests_dir,
+                                                          tmp_path):
+    _written(conn, env, engine)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "state.json").write_text(json.dumps(
+        {"format": 1, "requests": True, "devices": {}, "forgotten": {}}))
+    (elsewhere / "known_hosts").write_text(_line("192.0.2.10"))
+    (engine.configs / "hostkeys").symlink_to(elsewhere)
+    view = host_keys.read(load_settings())
+    assert not view.ready and all(not d.keys for d in view.devices)
+    # nor is a name with a slash read at all
+    folder = os.open(engine.configs, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for name in ("hostkeys/state.json", "", ".", ".."):
+            with pytest.raises(ValueError):
+                config_repo._read_file(folder, name, 100)
+            with pytest.raises(ValueError):
+                cb._read(folder, name)
+    finally:
+        os.close(folder)
+
+
+def test_a_state_file_nested_past_pythons_limits_is_no_state(conn, env, engine, requests_dir,
+                                                            client):
+    _written(conn, env, engine)
+    _engine_state(engine.configs, {})
+    (engine.configs / "hostkeys" / "state.json").write_text("[" * 200_000 + "]" * 200_000)
+    (engine.configs / "hostkeys" / "known_hosts").write_text(_line("192.0.2.10"))
+    assert not host_keys.read(load_settings()).ready
+    # forgetting says why it can't, and Settings shows: never a server error
+    with pytest.raises(host_keys.Unavailable):
+        host_keys.forget(conn, load_settings(), "sw1", "operator")
+    r = client.post("/settings/logins/host-key/forget", data={"device": "sw1"}, headers=SAME)
+    assert r.status_code == 409
+    assert client.get("/settings/logins").status_code == 200
+
+
 def test_nothing_is_read_while_patchbay_doesnt_write_the_config(conn, env, engine):
     _two(conn, env)
     (engine.configs / "config").write_text("hand-written\n")
@@ -212,22 +291,26 @@ needs_ruby = pytest.mark.skipif(not _ruby_ok(), reason="needs ruby")
 
 def _service(tmp_path, keys: dict[str, bytes], mounted=True):
     """hostkeys.rb, pointed at a folder of the test's own, with a stand-in
-    for the key exchange that prints ssh-keyscan's lines."""
+    for the key exchange that prints ssh-keyscan's lines (and records whom
+    it was asked about in `asked`), and a list of models of its own."""
     folder, requests = tmp_path / "ox", tmp_path / "requests"
     folder.mkdir(exist_ok=True)
     requests.mkdir(exist_ok=True)
     fake = tmp_path / "keyscan"
     lines = "".join(_line(a, b) for a, b in keys.items())
-    fake.write_text(f"#!/bin/sh\ncat <<'EOF'\n{lines}EOF\n")
+    fake.write_text(f"#!/bin/sh\necho \"$@\" >> '{tmp_path / 'asked'}'\ncat <<'EOF'\n{lines}EOF\n")
     fake.chmod(0o755)
     mounts = tmp_path / "mountinfo"
     mounts.write_text(f"1 2 0:1 / {requests} ro - tmpfs x ro\n" if mounted else "")
+    models = tmp_path / "models"
+    if not models.exists():
+        models.write_text("cisco\nios\njunos\n")
 
     def run():
         return subprocess.run(["ruby", str(IMAGE / "hostkeys.rb"), "--once", "--dir", str(folder),
                                "--requests", str(requests), "--keyscan", str(fake),
-                               "--mounts", str(mounts)], capture_output=True, text=True,
-                              timeout=30)
+                               "--mounts", str(mounts), "--models", str(models)],
+                              capture_output=True, text=True, timeout=30)
     return folder, requests, run
 
 
@@ -345,6 +428,110 @@ def test_the_service_leaves_a_hand_written_list_alone(tmp_path):
     # its copy of a list that isn't patchbay's anymore goes
     assert not (folder / "hostkeys" / "router.db").exists()
     assert not (folder / "hostkeys" / "known_hosts").exists()
+
+
+@needs_ruby
+def test_a_device_whose_model_oxidized_hasnt_got_stays_out_of_its_list(tmp_path):
+    """Oxidized logs the whole node, logins included, for a model that it
+    hasn't got (nodes.rb, `rescue ModelNotFound`): such a device never
+    reaches its list, nor is it asked for its key, and state.json names it."""
+    folder, _, run = _service(tmp_path, {"192.0.2.10": ED_A, "192.0.2.11": ED_A,
+                                         "192.0.2.12": ED_A, "192.0.2.13": ED_A})
+    (folder / "model").mkdir()
+    (folder / "model" / "mine.rb").write_text("class Mine < Oxidized::Model; end\n")
+    (folder / "model" / "linked.rb").symlink_to(folder / "model" / "mine.rb")
+    (folder / "router.db").write_text(_list(
+        ("sw1", "192.0.2.10", "ios", "backup", SECRET, ENABLE),
+        ("sw2", "192.0.2.11", "iso", "backup", SECRET, ENABLE),       # a typo
+        ("sw3", "192.0.2.12", "cisco", "backup", SECRET, ENABLE),     # one of Oxidized's aliases
+        ("sw4", "192.0.2.13", "mine", "backup", SECRET, ENABLE),      # the engine's own model
+        ("sw5", "192.0.2.14", "linked", "backup", SECRET, ENABLE)))   # ...but never through a link
+    done = run()
+    assert done.returncode == 0, done.stderr
+    out = done.stdout + done.stderr
+    assert SECRET not in out and ENABLE not in out
+    assert "left sw2 out of Oxidized's list: Oxidized has no model iso" in out
+    assert "left sw5 out" in out
+    keyed = (folder / "hostkeys" / "router.db").read_text()
+    assert [ln.split("\t")[0] for ln in keyed.splitlines()[3:]] == ["sw1", "sw3", "sw4"]
+    # nobody asked sw2 or sw5 for a key
+    asked = (tmp_path / "asked").read_text()
+    assert "192.0.2.11" not in asked and "192.0.2.14" not in asked and "192.0.2.10" in asked
+    state = json.loads((folder / "hostkeys" / "state.json").read_text())
+    assert state["devices"]["sw2"] == {"address": "192.0.2.11", "state": "unknown_model",
+                                       "model": "iso"}
+    assert state["devices"]["sw5"]["state"] == "unknown_model"
+    assert state["models"] == ["cisco", "ios", "junos", "mine"]
+    assert SECRET not in json.dumps(state) and ENABLE not in json.dumps(state)
+    # said once, not at every pass
+    assert "left sw2" not in run().stdout
+    # the model fixed: the engine lists it as soon as it has its key
+    (folder / "router.db").write_text(_list(
+        ("sw2", "192.0.2.11", "ios", "backup", SECRET, ENABLE)))
+    run()
+    assert "sw2\t192.0.2.11\tios" in (folder / "hostkeys" / "router.db").read_text()
+
+
+@needs_ruby
+def test_without_the_list_of_models_no_device_reaches_oxidized(tmp_path):
+    folder, _, run = _service(tmp_path, {"192.0.2.10": ED_A})
+    (tmp_path / "models").unlink()
+    (folder / "router.db").write_text(_list(("sw1", "192.0.2.10", "ios", "u", SECRET, "nil")))
+    run()
+    assert "sw1" not in (folder / "hostkeys" / "router.db").read_text()
+    assert json.loads((folder / "hostkeys" / "state.json").read_text())["devices"]["sw1"][
+        "state"] == "unknown_model"
+
+
+@needs_ruby
+def test_a_pass_ends_with_the_service_even_where_it_cant_be_signaled(tmp_path):
+    """The service's pass runs as the engine's user, and the container has no
+    KILL capability, so the service (root) can't signal it: the pass leaves
+    by itself once the service has ended (a pipe closes), so a stop never
+    leaves it running. The service sends it no signal at all."""
+    folder, requests, _ = _service(tmp_path, {})
+    slow = tmp_path / "slow"
+    marks = tmp_path / "marks"
+    slow.write_text(f"#!/bin/sh\necho \"$PPID $$\" > '{marks}'\nexec sleep 60\n")
+    slow.chmod(0o755)
+    (folder / "router.db").write_text(_list(("sw1", "192.0.2.10", "ios", "u", SECRET, "nil")))
+    service = subprocess.Popen(
+        ["ruby", str(IMAGE / "hostkeys.rb"), "--dir", str(folder), "--requests", str(requests),
+         "--keyscan", str(slow), "--mounts", str(tmp_path / "mountinfo"),
+         "--models", str(tmp_path / "models")],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    sleeper = None
+    try:
+        for _ in range(200):
+            if marks.exists() and marks.read_text().strip():
+                break
+            time.sleep(0.05)
+        child, sleeper = (int(x) for x in marks.read_text().split())
+        assert child != service.pid
+        service.terminate()
+        assert service.wait(timeout=10) == 0
+
+        def gone(pid):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return True
+            stat = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True,
+                                  text=True).stdout.strip()
+            return stat.startswith("Z") or not stat
+        for _ in range(100):
+            if gone(child):
+                break
+            time.sleep(0.05)
+        assert gone(child)
+    finally:
+        service.kill()
+        if sleeper:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(sleeper, 9)
+    code = "\n".join(ln for ln in (IMAGE / "hostkeys.rb").read_text().splitlines()
+                     if not ln.lstrip().startswith("#"))
+    assert "Process.kill" not in code and "IO.pipe" in code
 
 
 # patchbay's group can write in the engine's folder, so it could put a
@@ -483,12 +670,12 @@ def test_oxidized_looks_for_the_keys_where_the_service_records_them():
 def _shell_lib(tmp_path):
     folder, models = tmp_path / "ox", tmp_path / "models"
     folder.mkdir()
-    models.mkdir()
-    (models / "ios.rb").write_text("")
+    models.write_text("cisco\nios\n")
     text = (IMAGE / "devices.sh").read_text()
     text = text.replace("dir=/home/oxidized/.config/oxidized", f"dir={folder}")
-    text = text.replace("model_dir=$(ruby", f"model_dir={models} #")
+    text = text.replace("models=/usr/local/lib/patchbay/models", f"models={models}")
     lib = tmp_path / "devices.sh"
+    text = text.replace("lib=/usr/local/lib/patchbay/devices.sh", f"lib={lib}")
     lib.write_text(text)
     return lib, folder
 
@@ -525,9 +712,39 @@ def test_the_gate_never_reads_a_fifo_or_a_link_in_the_engines_folder(tmp_path):
     text = (IMAGE / "devices.sh").read_text()
     for fn in ("gated", "owned", "reads", "file_sum", "list_sum", "usable", "why"):
         assert re.search(rf"^{fn}\(\) {{ as_engine {fn}_here\b", text, re.M), fn
-    assert "timeout 10 chpst -u oxidized:oxidized" in text
+    assert 'chpst -u oxidized:oxidized timeout -k 2 "$limit" ' in text
     watch = (IMAGE / "watch.sh").read_text()
     assert "cksum" not in watch and watch.count('file_sum "$config"') == 2
+
+
+@pytest.mark.skipif(not shutil.which("timeout"), reason="needs timeout")
+def test_the_time_limit_runs_as_the_engines_user_and_ends_a_blocked_read(tmp_path):
+    """As root, as_engine switches to the engine's user first (chpst), then
+    runs `timeout`: the container has no KILL capability, so a `timeout`
+    running as root couldn't signal the engine user's shell, and a read
+    blocked on a FIFO would hang the watcher and the entrypoint for good."""
+    text = (IMAGE / "devices.sh").read_text()
+    assert ('chpst -u oxidized:oxidized timeout -k 2 "$limit" sh -c '
+            '\'. "$0" && "$@"\' "$lib" "$@"') in text
+    assert "timeout 10 chpst" not in text and "limit=10\n" in text
+    # the root branch, with chpst standing in (the test isn't root): a read
+    # of a FIFO with no writer ends within the limit
+    lib, folder = _shell_lib(tmp_path)
+    lib.write_text(lib.read_text().replace("limit=10\n", "limit=1\n"))
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo)
+    script = (f'id() {{ echo 0; }}; chpst() {{ shift 2; "$@"; }}; . "{lib}"; '
+              f'as_engine cat "{fifo}"; echo "rc=$?"')
+    began = time.monotonic()
+    done = subprocess.run(["sh", "-c", script], capture_output=True, text=True, timeout=20)
+    assert time.monotonic() - began < 8
+    assert done.stdout.strip().endswith(("rc=124", "rc=137")), done.stdout + done.stderr
+    # and a check that answers in time answers as before
+    (folder / "router.db").write_text(_list(("sw1", "192.0.2.10", "ios", "u", "p", "nil")))
+    done = subprocess.run(["sh", "-c", f'id() {{ echo 0; }}; chpst() {{ shift 2; "$@"; }}; '
+                                       f'. "{lib}"; usable; echo "rc=$?"'],
+                          capture_output=True, text=True, timeout=20)
+    assert done.stdout.strip() == "rc=0", done.stdout + done.stderr
 
 
 def test_with_patchbays_config_the_engine_waits_for_a_device_with_a_key(tmp_path):

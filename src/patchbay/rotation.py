@@ -207,7 +207,7 @@ def _read(path: str, limit: int = MAX_BYTES) -> dict | None:
         return None
     try:
         doc = json.loads(raw.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError, RecursionError):   # past Python's own limits, too
         return None
     if not isinstance(doc, dict) or doc.get("format") != 1 or type(doc["format"]) is not int:
         return None

@@ -13,7 +13,10 @@ patchbay writes has Oxidized read. A device without a recorded key stays out
 of Oxidized's list, so its login goes nowhere. A device whose key changed
 stays in, and Oxidized refuses the key before it sends the login: the image's
 hook records the error, Net::SSH::HostKeyMismatch, in `status/<name>`
-(config_repo.Run), and this module says so.
+(config_repo.Run), and this module says so. A device whose model Oxidized
+hasn't got stays out too, unasked for its key: Oxidized would log its whole
+node, logins included. This module says that too, and Settings marks each
+model that the engine doesn't have.
 
 patchbay itself contacts no device. It reads these files in the engine's
 folder, written by the engine:
@@ -22,10 +25,15 @@ folder, written by the engine:
   device's address, the key's type, and the key. patchbay shows each key's
   SHA-256 fingerprint, as `ssh-keygen -l` writes it.
 - `hostkeys/state.json`: `{"format": 1, "requests": <bool>, "devices":
-  {<name>: {"address": ..., "state": "recorded" | "waiting", "since":
-  <epoch>, "tried": <epoch>}}, "forgotten": {<nonce>: {"name": ...,
-  "at": <epoch>}}}`. `requests` says whether the engine sees its requests
-  volume. A reader ignores keys it doesn't know.
+  {<name>: {"address": ..., "state": "recorded" | "waiting" |
+  "unknown_model", "since": <epoch>, "tried": <epoch>, "model": ...}},
+  "forgotten": {<nonce>: {"name": ..., "at": <epoch>}}, "models": [...]}`.
+  `requests` says whether the engine sees its requests volume, and `models`
+  lists the models that its Oxidized has (images/config-backup/models.rb).
+  A reader ignores keys it doesn't know.
+
+Both are read from inside `hostkeys/`, opened as a real folder: a link in
+its place is refused, as a link at either file is.
 
 patchbay never reads the engine's `hostkeys/router.db`, which holds the
 logins.
@@ -62,8 +70,11 @@ from typing import Any
 
 from . import config_backup, config_repo, rotation, settings_store
 
-STATE = f"{config_backup.HOSTKEYS}/state.json"
-KNOWN = f"{config_backup.HOSTKEYS}/known_hosts"
+STATE_FILE, KNOWN_FILE = "state.json", "known_hosts"     # in hostkeys/
+STATE = f"{config_backup.HOSTKEYS}/{STATE_FILE}"
+KNOWN = f"{config_backup.HOSTKEYS}/{KNOWN_FILE}"
+MODEL = re.compile(r"[a-z0-9_]{1,40}")
+MODELS_MAX = 5000
 STATE_MAX = 1_000_000
 KNOWN_MAX = 4_000_000
 FORGET = "host-key-forget-{}.json"
@@ -88,8 +99,9 @@ class Key:
 class Device:
     """One device's host key, for Settings and the poll. `state`: recorded,
     waiting (no key yet), changed (Oxidized refused the key that it
-    presented), forgetting (a request waits for the engine), or unknown (the
-    engine hasn't said yet)."""
+    presented), forgetting (a request waits for the engine), unknown_model
+    (the engine's Oxidized has no such model, so the device stays out of its
+    list), or unknown (the engine hasn't said yet)."""
     name: str
     address: str
     state: str
@@ -97,6 +109,7 @@ class Device:
     since: int | None = None
     tried: int | None = None
     presented: str = ""
+    model: str = ""
 
     @property
     def why(self) -> str:
@@ -114,6 +127,10 @@ class Device:
         if self.state == "forgetting":
             return ("the recorded key is being forgotten: the engine records the key that the "
                     "device presents next")
+        if self.state == "unknown_model":
+            return (f"the engine's Oxidized has no model {self.model or 'by that name'}, so the "
+                    "engine leaves the device out of Oxidized's list: it gets no login and no "
+                    "backup. Pick one of the engine's models for it under Config backup logins")
         if self.state == "unknown":
             return "the engine hasn't read its SSH host key yet"
         return ""
@@ -126,10 +143,16 @@ class View:
     writable: bool = False      # ...and patchbay may write there
     ready: bool = False         # the engine has written its state
     problems: list[str] = field(default_factory=list)
+    # the models that the engine's Oxidized has, None when it hasn't said
+    models: frozenset[str] | None = None
 
     @property
     def can_forget(self) -> bool:
         return self.requests and self.writable
+
+    def lacks(self, model: str) -> bool:
+        """Whether the engine said which models it has, and MODEL isn't one."""
+        return self.models is not None and model not in self.models
 
 
 def _when(epoch: int | None) -> str:
@@ -176,11 +199,20 @@ def _int(v: Any) -> int | None:
     return v if type(v) is int and 0 < v < 2 ** 40 else None
 
 
-def _read(folder: int, name: str, most: int) -> bytes | None:
+def _read(folder: int | None, name: str, most: int) -> bytes | None:
+    if folder is None:
+        return None
     try:
         return config_repo._read_file(folder, name, most)
     except OSError:
         return None
+
+
+def _models(state: dict) -> frozenset[str] | None:
+    got = state.get("models")
+    if not isinstance(got, list) or len(got) > MODELS_MAX:
+        return None
+    return frozenset(m for m in got if isinstance(m, str) and MODEL.fullmatch(m))
 
 
 def _forget_file(name: str) -> str:
@@ -198,15 +230,26 @@ def read(settings: Any, configs_dir: str | None = None) -> View | None:
         folder = os.open(folder_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError:
         return None
+    keys_dir = None
     try:
         listing = config_repo._list(_read(folder, config_backup.LIST, config_repo.LIST_MAX))
-        raw_state = _read(folder, STATE, STATE_MAX)
-        known = parse_known((_read(folder, KNOWN, KNOWN_MAX) or b"").decode("utf-8", "replace"))
+        # the engine's own folder, never a link in its place, and its files
+        # read from inside it, as config_repo._status reads status/
+        try:
+            keys_dir = os.open(config_backup.HOSTKEYS,
+                               os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=folder)
+        except OSError:
+            pass
+        raw_state = _read(keys_dir, STATE_FILE, STATE_MAX)
+        known = parse_known((_read(keys_dir, KNOWN_FILE, KNOWN_MAX) or b"").decode("utf-8",
+                                                                                   "replace"))
         try:
             runs = config_repo._status(folder)
         except OSError:
             runs = {}
     finally:
+        if keys_dir is not None:
+            os.close(keys_dir)
         os.close(folder)
     state: dict = {}
     if raw_state is not None:
@@ -214,13 +257,14 @@ def read(settings: Any, configs_dir: str | None = None) -> View | None:
             doc = json.loads(raw_state.decode("utf-8"))
             if isinstance(doc, dict) and doc.get("format") == 1 and type(doc["format"]) is int:
                 state = doc
-        except (ValueError, UnicodeDecodeError):
+        except (ValueError, UnicodeDecodeError, RecursionError):    # past Python's own limits, too
             pass
     devices = state.get("devices") if isinstance(state.get("devices"), dict) else {}
     forgotten = state.get("forgotten") if isinstance(state.get("forgotten"), dict) else {}
+    models = _models(state)
     writable = rotation.requests_writable()
     out = []
-    for name, address, _model in listing:
+    for name, address, model in listing:
         keys = tuple(known.get(_host(address), ()))
         info = devices.get(name) if isinstance(devices.get(name), dict) else {}
         since, tried = _int(info.get("since")), _int(info.get("tried"))
@@ -231,8 +275,13 @@ def read(settings: Any, configs_dir: str | None = None) -> View | None:
                    and isinstance(asked.get("nonce"), str) and NONCE.fullmatch(asked["nonce"])
                    and asked["nonce"] not in forgotten)
         run = runs.get(name)
+        odd = ((models is not None and model not in models)
+               or (info.get("state") == "unknown_model" and info.get("model") == model
+                   and info.get("address") == address))
         if pending:
             st = "forgetting"
+        elif odd:
+            st = "unknown_model"
         elif keys and run and run.error in CHANGED and (since is None or (run.end or 0) >= since):
             st = "changed"
         elif keys:
@@ -242,16 +291,19 @@ def read(settings: Any, configs_dir: str | None = None) -> View | None:
         else:
             st = "unknown"
         out.append(Device(name, address, st, keys, since, tried,
-                          run.presented if run and st == "changed" else ""))
-    return View(tuple(out), state.get("requests") is True, writable, bool(state))
+                          run.presented if run and st == "changed" else "",
+                          model if MODEL.fullmatch(model) else ""))
+    return View(tuple(out), state.get("requests") is True, writable, bool(state), models=models)
 
 
 def warnings(view: View | None) -> list[str]:
-    """The poll's lines: a device whose key changed, and one that the engine
-    tried and couldn't read a key from."""
+    """The poll's lines: a device whose key changed, one that the engine
+    tried and couldn't read a key from, and one whose model the engine's
+    Oxidized hasn't got."""
     if view is None:
         return []
-    return [f"{d.name}: {d.why}" for d in view.devices if d.state in ("changed", "waiting")]
+    return [f"{d.name}: {d.why}" for d in view.devices
+            if d.state in ("changed", "waiting", "unknown_model")]
 
 
 def forget(conn: sqlite3.Connection, settings: Any, name: str, who: str,

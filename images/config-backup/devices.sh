@@ -7,7 +7,9 @@
 # password, enable password. A model that this Oxidized doesn't have makes
 # Oxidized skip the device, and a list of skipped devices is as empty as no
 # list: Oxidized exits at once, and runit would restart it in a loop. So for
-# patchbay's list, a usable device line also names a model that Oxidized has.
+# patchbay's list, a usable device line also names a model that Oxidized has:
+# one on the image's list of them (models.rb, which hostkeys.rb reads too),
+# or one in the engine's own folder, model/<name>.rb.
 #
 # patchbay's config has Oxidized check each device's SSH host key (#425) and
 # read its devices from the engine's copy of the list, hostkeys/router.db,
@@ -19,10 +21,10 @@ list=$dir/router.db
 config=$dir/config
 keyed=$dir/hostkeys/router.db
 MARK='# patchbay: managed file, format 1'
-
-# (`|| true`: the entrypoint runs with `set -e`)
-[ -n "${model_dir:-}" ] ||
-    model_dir=$(ruby -e 'print Gem::Specification.find_by_name("oxidized").gem_dir' 2>/dev/null || true)/lib/oxidized/model
+models=/usr/local/lib/patchbay/models   # the models that this Oxidized has (models.rb)
+lib=/usr/local/lib/patchbay/devices.sh  # this file, as the image installs it
+# the seconds that one check may take (as_engine)
+limit=10
 
 # Every read of the engine's folder happens as the engine's user, never as
 # root: patchbay's group can write in that folder (#425), so a name there
@@ -30,13 +32,17 @@ MARK='# patchbay: managed file, format 1'
 # runs its _here twin through as_engine, under a time limit, so a link to a
 # FIFO, which `plain` refuses before the read but which could be swapped in
 # after it, blocks nothing for more than a few seconds.
+#
+# The limit runs as the engine's user too: chpst switches users first, then
+# runs `timeout`. The container has no KILL capability, so a `timeout` that
+# ran as root couldn't signal the engine user's shell, and a read blocked on
+# a FIFO would block it forever. `-k 2` kills what TERM didn't stop.
 
 # as_engine FUNCTION ARGS...: one of these functions, as the engine's user
-# when this runs as root, within 10 seconds
+# when this runs as root, within `limit` seconds (it fails after that)
 as_engine() {
     if [ "$(id -u)" = 0 ]; then
-        timeout 10 chpst -u oxidized:oxidized env model_dir="$model_dir" \
-            sh -c '. /usr/local/lib/patchbay/devices.sh && "$@"' devices "$@"
+        chpst -u oxidized:oxidized timeout -k 2 "$limit" sh -c '. "$0" && "$@"' "$lib" "$@"
     else
         "$@"
     fi
@@ -87,11 +93,16 @@ usable_here() {
     src=$(reads_here)
     plain "$src" && [ -r "$src" ] || return 1
     if owned_here "$src"; then
-        # a device line whose third field is a model of this Oxidized
-        awk -F '\t' -v g="$model_dir" -v l="$dir/model" '
+        # a device line whose third field is a model of this Oxidized: on the
+        # image's list, or a plain file model/<name>.rb in the engine's
+        # folder (hostkeys.rb's `known_model?` makes the same check)
+        awk -F '\t' -v m="$models" -v l="$dir/model" '
+            BEGIN { while ((getline n < m) > 0) known[n] = 1 }
             /^[[:space:]]*#/ || !/[^[:space:]]/ { next }
-            $3 ~ /^[a-z0-9_]+$/ && (system("test -f \"" g "/" $3 ".rb\"") == 0 ||
-                                     system("test -f \"" l "/" $3 ".rb\"") == 0) { found = 1; exit }
+            $3 ~ /^[a-z0-9_]+$/ && length($3) <= 40 && (($3 in known) ||
+                system("test ! -L \"" l "\" && test -f \"" l "/" $3 ".rb\" && test ! -L \"" l "/" $3 ".rb\"") == 0) {
+                found = 1; exit
+            }
             END { exit !found }' "$src" 2>/dev/null
     else
         # a device line has something other than whitespace before any '#'

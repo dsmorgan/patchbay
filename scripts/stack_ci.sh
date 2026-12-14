@@ -7,7 +7,7 @@
 # removed, with and without MYSQL_PASSWORD in .env (#404, #424), the config
 # backup engine's device list that patchbay writes (#356), and the device SSH
 # host keys that the engine records and checks (#425), with a login's enable
-# password (#426).
+# password (#426) and a device whose model Oxidized hasn't got.
 #
 #   scripts/stack_ci.sh full   compose.yaml: patchbay and both engines
 #   scripts/stack_ci.sh app    compose.app.yaml: patchbay alone
@@ -674,6 +674,10 @@ sed "s/SSH_IP/$ssh_ip/" <<'EOF_TOML' | settings_import > /dev/null || fail "the 
 name = "sim2"
 address = "SSH_IP"
 
+[[devices]]
+name = "sim3"
+address = "192.0.2.3"
+
 [[logins]]
 name = "ci"
 user = "backup"
@@ -684,6 +688,12 @@ enable_env = "CI_ENABLE_SECRET"
 device = "sim2"
 login = "ci"
 model = "ios"
+
+# a typo for a model (#425)
+[[device_logins]]
+device = "sim3"
+login = "ci"
+model = "iso"
 EOF_TOML
 poll=$(dc exec -T poller patchbay poll 2>&1) || { echo "$poll"; fail "the poll with a login failed"; }
 grep -q "^\[warn\] config backup engine: The config backup engine's config and router.db are not patchbay's" <<< "$poll" \
@@ -700,7 +710,7 @@ cb_started=$(docker inspect --format '{{.State.StartedAt}}' "$(dc ps -q config-b
 poll=$(dc exec -T poller patchbay poll 2>&1) || true
 ! grep -v '^\[fail\] oxidized: ' <<< "$poll" | grep -q '^\[fail\]' \
     || { echo "$poll"; fail "the poll that writes the list has a source error"; }
-grep -q '^\[ok\]   config backup engine: wrote its device list (1 device)' <<< "$poll" \
+grep -q '^\[ok\]   config backup engine: wrote its device list (2 devices)' <<< "$poll" \
     || { echo "$poll"; fail "patchbay didn't write the engine's device list"; }
 for f in config router.db; do
     modes=$(dc exec -T config-backup stat -c '%a %g' "$cbdir/$f" | tr -d '\r')
@@ -731,6 +741,59 @@ until_ok 180 "Oxidized to sign in to the device with the recorded key" signed_in
 # patchbay's config has no web listener (#357): the engine's hook records the run
 run_recorded() { dc exec -T config-backup test -s "$cbdir/status/sim2"; }
 until_ok 300 "the engine's hook to record the device's run" run_recorded
+
+step "a check of the engine's folder ends within its time limit, without the KILL capability (#425)"
+# the shell gate and the watcher read the engine's folder as its user, under
+# a limit that runs as that user too: a FIFO swapped in for a file blocks a
+# check for 10 seconds at most. A limit that ran as root couldn't signal the
+# engine user's read, and it would block for good
+took=$(timeout 60 docker compose exec -T config-backup sh -c 'rm -f /tmp/ci-fifo && mkfifo -m 644 /tmp/ci-fifo &&
+    . /usr/local/lib/patchbay/devices.sh && s=$(date +%s) && { as_engine cat /tmp/ci-fifo; echo "$? $(( $(date +%s) - s ))"; }
+    rm -f /tmp/ci-fifo' | tr -d '\r') || true
+case "$took" in
+    "124 1"[0-3]|"137 1"[0-3]) echo "a check blocked on a FIFO ended (status, seconds): $took" ;;
+    *) fail "a check blocked on a FIFO didn't end within its limit: ${took:-no answer in 60s}" ;;
+esac
+
+step "a device whose model Oxidized hasn't got stays out of its list, and its login out of every log (#425)"
+# sim3's model is a typo, iso. For a model that it hasn't got, Oxidized logs
+# the whole node, password and enable password included (lib/oxidized/nodes.rb,
+# `rescue ModelNotFound`), so the engine keeps the device out of Oxidized's
+# list. A host key recorded for it by hand, as the engine's user, as if it had
+# answered, so that only its model keeps it out
+odd_key() {
+    dc exec -T -u oxidized config-backup sh -c "
+        grep -q '^192.0.2.3 ' $cbdir/hostkeys/known_hosts && exit 0
+        rm -f /tmp/ci-odd /tmp/ci-odd.pub && ssh-keygen -q -t ed25519 -N '' -f /tmp/ci-odd &&
+            awk '{print \"192.0.2.3\", \$1, \$2}' /tmp/ci-odd.pub >> $cbdir/hostkeys/known_hosts
+        exit 1"
+}
+until_ok 60 "a host key recorded for the device with a typo for a model" odd_key
+odd_state() { dc exec -T config-backup grep -q '"state": "unknown_model"' "$cbdir/hostkeys/state.json"; }
+until_ok 60 "the engine to leave out the device with a typo for a model" odd_state
+[ "$(dc exec -T config-backup awk -F '\t' '$1 == "sim3" { print $3 }' "$cbdir/router.db" | tr -d '\r')" = iso ] \
+    || fail "patchbay's list lacks the device with a typo for a model"
+! dc exec -T -u oxidized config-backup grep -q '^sim3' "$cbdir/hostkeys/router.db" \
+    || fail "the device with a typo for a model is in Oxidized's list"
+# Oxidized loads its list at its start: restart it, and wait until it has
+loads() { dc logs --no-color config-backup 2>&1 | grep -c 'Oxidized::Nodes -- Loaded' || true; }
+loaded=$(loads)
+dc exec -T config-backup sh -c 'chpst -u oxidized:oxidized kill -TERM "$(cat /etc/service/oxidized/supervise/pid)"' \
+    || fail "Oxidized didn't restart"
+loaded_again() { [ "$(loads)" -gt "$loaded" ]; }
+until_ok 120 "Oxidized to load its list again" loaded_again
+cblogs=$(dc logs --no-color config-backup 2>&1; dc exec -T config-backup sh -c "cat $cbdir/logs/* 2> /dev/null" || true)
+for secret in "$login_pw" "$enable_pw"; do
+    ! grep -qF "$secret" <<< "$cblogs" || fail "the config backup engine's log holds a login's secret"
+done
+! grep -q 'ModelNotFound' <<< "$cblogs" || fail "Oxidized was given a model that it hasn't got"
+grep -q "left sim3 out of Oxidized's list: Oxidized has no model iso" <<< "$cblogs" \
+    || fail "the engine's log doesn't say why it left the device out"
+poll=$(dc exec -T poller patchbay poll 2>&1) || true
+grep -q "^\[warn\] config backup engine: sim3: the engine's Oxidized has no model iso" <<< "$poll" \
+    || { echo "$poll"; fail "the poll doesn't say that the engine has no such model"; }
+grep -q 'Oxidized has no model iso' <<< "$(curl -s --max-time 20 -b "$jar" "$base/settings/logins")" \
+    || fail "Settings doesn't say that the engine has no such model"
 page=$(curl -s --max-time 20 -b "$jar" "$base/settings/logins") || fail "Settings didn't answer"
 grep -qF "$first_print" <<< "$page" || fail "Settings doesn't show the recorded fingerprint"
 grep -q 'Forget key' <<< "$page" || fail "Settings doesn't offer to forget the key"

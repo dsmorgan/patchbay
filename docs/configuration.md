@@ -61,7 +61,7 @@ variable. [Data sources](#data-sources) has the variables of each source:
 | Data sources | `[[sources]]` | `source`, `address`, `app_id` (phpIPAM only), optional `verify_certificate` (`true`, `false`, or the path of a CA file) | See [Data sources](#data-sources) |
 | Devices | `[[devices]]` | `name`, `address` (an IP address), `snmp` (an SNMP credential's name) | None. See [Devices](#devices) |
 | SNMP credentials | `[[snmp_credentials]]` | `name`, `version` (`"v2c"` or `"v3"`), and for v3 `user`, `level`, `auth_protocol`, `privacy_protocol`; optional `community_env`, `auth_password_env`, `privacy_password_env` | None. See [Devices](#devices) |
-| Config backup logins | `[[logins]]` | `name`, `user`, optional `password_env` (the variable an import reads the password from, ending in `_PASSWORD`, `_SECRET`, or `_COMMUNITY`) | None. See [Config backup logins](#config-backup-logins) |
+| Config backup logins | `[[logins]]` | `name`, `user`, optional `password_env` (the variable an import reads the password from, ending in `_PASSWORD`, `_SECRET`, or `_COMMUNITY`) and `enable_env` (the variable an import reads the enable password from, under the same rule) | None. See [Config backup logins](#config-backup-logins) |
 | The login of each device | `[[device_logins]]` | `device`, `login`, `model` (an Oxidized model, such as `ios`) | None. See [Config backup logins](#config-backup-logins) |
 | Cables | `[[cables]]` | `from`, `to` | `PATCHBAY_LINKS` |
 | Same device, different name | `[[aliases]]` | `name`, `device` | `PATCHBAY_ALIASES` |
@@ -1023,6 +1023,13 @@ device.
 - **The first key is trusted as it comes**, so add devices from a network
   that you trust, and compare the fingerprints on **Settings** with the
   devices' own (`show ip ssh`, `show crypto key mypubkey`, and the like).
+- **A device whose model Oxidized hasn't got gets no login and no backup**,
+  and the engine doesn't ask it for its key: for such a model, Oxidized
+  writes the device's whole entry, password and enable password included, to
+  its log. The engine's models are the ones that its Oxidized loads, with
+  Oxidized's aliases `cisco`, `juniper`, and `yunshan`, and any
+  `model/<name>.rb` in the engine's folder. **Settings** marks each device
+  whose model isn't one of them, and the poll's log names the device.
 
 **Settings**, under **Config backup logins**, shows each device's recorded
 key as its SHA-256 fingerprint, as `ssh-keygen -l` writes it. After you

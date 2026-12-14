@@ -195,6 +195,8 @@ def test_each_image_is_one_pinned_upstream_plus_its_scripts(name, upstream):
                            ["rotate-snmp.php", "/usr/local/lib/patchbay/rotate-snmp.php"]],
                "config-backup": [["entrypoint.sh", "/usr/local/bin/patchbay-entrypoint"],
                                  ["devices.sh", "/usr/local/lib/patchbay/devices.sh"],
+                                 # what lists the models that this Oxidized has (#425)
+                                 ["models.rb", "/usr/local/lib/patchbay/models.rb"],
                                  # its run hook, which records each run (#357)
                                  ["status.sh", "/usr/local/lib/patchbay/status.sh"],
                                  # its watcher, one more runit service (#356)
@@ -204,11 +206,17 @@ def test_each_image_is_one_pinned_upstream_plus_its_scripts(name, upstream):
                                  ["ssh_config", "/etc/ssh/ssh_config.d/patchbay.conf"]]}
     assert copies == scripts[name]
     assert not any(ln.split()[0] in {"ADD", "USER", "ENV"} for ln in lines)
-    # the one RUN makes the link volume's mount point, as the engine's setup
+    # the first RUN makes the link volume's mount point, as the engine's setup
     # leaves it, so a new volume's first mount copies that owner (#438)
     mount = {"monitor": "/run/patchbay/link", "config-backup": "/run/patchbay/link-config-backup"}[name]
     runs = [ln for ln in text.replace("\\\n", " ").splitlines() if ln.startswith("RUN ")]
-    assert len(runs) == 1
+    # config-backup has a second: the list of its models (#425), from
+    # Oxidized's own loader, which the build checks
+    assert len(runs) == {"monitor": 1, "config-backup": 2}[name]
+    if name == "config-backup":
+        assert runs[1].startswith("RUN ruby /usr/local/lib/patchbay/models.rb > "
+                                  "/usr/local/lib/patchbay/models ")
+        assert "grep -qx ios" in runs[1] and "grep -qx cisco" in runs[1]
     assert f"mkdir -m 750 {mount} " in runs[0] + " " and f"chown 0:10001 {mount}" in runs[0]
     if name == "config-backup":     # its own requests volume's, as patchbay's image makes it (#425)
         assert "mkdir -m 700 /run/patchbay/requests-config-backup " in runs[0] + " "
