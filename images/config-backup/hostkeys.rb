@@ -49,7 +49,9 @@
 #   (`fetch_expected`). Another key is declined:
 #   the device stays out of Oxidized's list, and state.json names the key
 #   it presented (`refused`) and the one expected. A request without
-#   `expect` leaves the first key trusted, as before. Such a request may
+#   `expect` leaves the first key trusted, as before. Only the request of
+#   the device that patchbay lists at that address counts, never one left
+#   behind by a device that was removed or moved. A request with `expect` may
 #   name no key to forget (`keys` empty): it then only sets what to record.
 #   The engine of an earlier release ignores `expect`, and skips a request
 #   with no keys.
@@ -99,10 +101,14 @@ class PatchbayHostKeys
   CHECK_LIMIT = 10    # seconds that Oxidized's loader may take for one of the engine folder's models
   CHECK_MAX = 60      # ...and for all of them
   RETRY = 60          # seconds before a device without a key is asked again
-  EXPECT_MAX = 30     # seconds for the other key types of a device that expects one (#460)
+  FETCH_MAX = 20      # seconds for one key exchange
+  EXPECT_MAX = 20     # ...and for all the other key types of a device that expects one (#460)
   EVERY = 10          # seconds between passes
   BATCH = 64          # devices asked at once
-  SCAN_MAX = 128      # devices asked in one pass, so a pass ends within a minute
+  # devices asked in one pass: BATCH at once, each within FETCH_MAX seconds,
+  # or FETCH_MAX + EXPECT_MAX for one that expects a key, so a pass ends
+  # within 40 seconds, or 80 when some device expects a key
+  SCAN_MAX = 128
 
   def initialize(dir:, requests:, keyscan:, mounts: '/proc/self/mountinfo',
                  models: '/usr/local/lib/patchbay/models',
@@ -468,13 +474,14 @@ class PatchbayHostKeys
   # of the type that Oxidized then prefers. Nil when the exchange fails.
   # PREFER: the key types to ask for first (`host_key_order`), as Oxidized
   # does for a key that it has on file.
-  def fetch(address, prefer = nil)
+  # LIMIT: the seconds that the exchange may take, at most FETCH_MAX.
+  def fetch(address, prefer = nil, limit = FETCH_MAX)
     cap = Capture.new
-    opts = { port: 22, timeout: 10, verify_host_key: cap, append_all_supported_algorithms: true,
-             logger: Logger.new(File::NULL) }
+    opts = { port: 22, timeout: [10, limit].min, verify_host_key: cap,
+             append_all_supported_algorithms: true, logger: Logger.new(File::NULL) }
     order = host_key_order(prefer)
     opts[:host_key] = order unless order.empty?
-    Timeout.timeout(20) do
+    Timeout.timeout([FETCH_MAX, limit].min) do
       session = Net::SSH::Transport::Session.new(address, **opts)
       session.close
     end
@@ -502,15 +509,21 @@ class PatchbayHostKeys
     first = fetch(address, want && want['types'])
     return first unless want && first && fingerprint(first) != want['fingerprint']
 
-    # the other types within EXPECT_MAX seconds in all, so the pass ends
-    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + EXPECT_MAX
+    # the other types within EXPECT_MAX seconds in all, each exchange
+    # within the time left, so the pass ends
+    deadline = monotonic + EXPECT_MAX
     (TYPES - Array(want['types'])).each do |type|
-      break if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+      left = deadline - monotonic
+      break if left < 1
 
-      line = fetch(address, [type])
+      line = fetch(address, [type], [FETCH_MAX, left].min)
       return line if line && fingerprint(line) == want['fingerprint']
     end
     first
+  end
+
+  def monotonic
+    Process.clock_gettime(Process::CLOCK_MONOTONIC)
   end
 
   # known_hosts lines for these addresses: from `fetch`, several at a time,
@@ -638,9 +651,13 @@ class PatchbayHostKeys
     end
     # the key that each address may record next, where a request names one
     # (#460), and the key types to ask for first
+    # Only a request of a device that patchbay lists at that address counts:
+    # one left behind by a device that patchbay removed, or that moved to
+    # another address, never holds the address back from another device.
     @expected = {}
+    here = listed.map { |n, a, _| [n, host(a)] }
     asked.each do |req|
-      next unless req['expect']
+      next unless req['expect'] && here.include?([req['name'], host(req['address'])])
 
       was = forgotten[req['nonce']]
       types = was.is_a?(Hash) && was['types'].is_a?(Array) ? was['types'].select { |t| TYPES.include?(t) } : []

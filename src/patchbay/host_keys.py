@@ -63,7 +63,10 @@ was forgotten.
 warning, such as the key that Oxidized refused, which the operator confirms
 by forgetting the key. The engine then records only a key with that
 fingerprint, so nothing else is trusted in the window after **Forget key**.
-Without it, the engine trusts the next key, as before. A request with
+Without it, the engine trusts the next key, as before. The engine counts a
+request only while patchbay lists its device at its address, so one left
+behind by a device that was removed or moved holds no address back. A
+forget while one waits for the engine is refused. A request with
 `expect` may name no key to forget (`keys: []`), to confirm a key that the
 engine declined. The engine image of 0.39.0 ignores `expect`, a key it
 doesn't know, and trusts the next key (the history below then warns), and
@@ -438,7 +441,8 @@ def read(settings: Any, configs_dir: str | None = None,
 def record(conn: sqlite3.Connection, view: View | None) -> None:
     """Record the fingerprints of the keys that the engine recorded and that
     patchbay expected, or that came first (#460). The poll calls this, in a
-    transaction of its own, and commits it. A device whose key is being
+    transaction of its own, and commits it; with a caller's transaction
+    open, it records nothing, and the next poll does. A device whose key is being
     forgotten, or that patchbay didn't expect, changes nothing: its warning
     stays until the key is forgotten. Each device is judged again inside the
     transaction, against the history and the request as they are then, so
@@ -446,10 +450,8 @@ def record(conn: sqlite3.Connection, view: View | None) -> None:
     if view is None:
         return
     candidates = [d for d in view.devices if d.keys and d.state in ("recorded", "changed")]
-    if not candidates:
+    if not candidates or conn.in_transaction:     # never a caller's open transaction
         return
-    if conn.in_transaction:
-        conn.commit()
     conn.execute("BEGIN IMMEDIATE")
     try:
         history, now = _history(conn), time.time()
@@ -513,6 +515,11 @@ def forget(conn: sqlite3.Connection, settings: Any, name: str, who: str,
     device = next((d for d in view.devices if d.name == name), None)
     if device is None:
         raise Unavailable(f"{name} isn't in the engine's device list. Reload the page.")
+    if device.state == "forgetting":
+        # a page loaded before the request: another would replace it, and
+        # the key that it expects
+        raise Unavailable(f"a request to forget the key of {name} already waits for the engine. "
+                          "Reload the page.")
     if not device.keys and device.state != "refused":
         raise Unavailable(f"the engine has no host key recorded for {name}.")
     if fingerprint != device.confirm:
@@ -525,7 +532,7 @@ def forget(conn: sqlite3.Connection, settings: Any, name: str, who: str,
     if fingerprint:
         request["expect"] = fingerprint
     if conn.in_transaction:
-        conn.commit()
+        raise RuntimeError("host_keys.forget needs a connection without an open transaction")
     conn.execute("BEGIN IMMEDIATE")
     try:
         settings_store._record(conn, who, [(settings_store.HOST_KEY, None, (

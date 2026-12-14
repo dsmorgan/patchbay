@@ -1041,16 +1041,35 @@ def test_only_the_poll_and_the_forget_route_write_the_host_key_history():
                and "host_key_history" in n.value
                and re.search(r"\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER)\b", n.value)}
     assert writers == HOST_KEY_HISTORY_WRITERS
+    # the table's name: in its schema, and in host_keys.py alone
+    assert {rel for rel, tree in trees.items() for n in ast.walk(tree)
+            if isinstance(n, ast.Constant) and isinstance(n.value, str)
+            and "host_key_history" in n.value} == {"db.py", "host_keys.py"}
+    # host_keys reaches every other module as `host_keys`, never by a name
+    # imported from it or another alias, so the callers below are all of them
+    for rel, tree in trees.items():
+        for n in ast.walk(tree):
+            if isinstance(n, ast.ImportFrom):
+                assert n.module not in ("host_keys", "patchbay.host_keys"), rel
+                assert all(a.asname in (None, "host_keys") for a in n.names
+                           if a.name == "host_keys"), rel
+            elif isinstance(n, ast.Import):
+                assert not any(a.name.endswith("host_keys") for a in n.names), rel
+    # every mention of each writer, called or passed along
     for func, callers in HOST_KEY_HISTORY_CALLERS.items():
         assert {(rel, f.name) for rel, tree in trees.items() for f in _functions(tree)
-                for c in ast.walk(f) if isinstance(c, ast.Call)
-                and ast.unparse(c.func) == func} == callers, func
+                for n in ast.walk(f) if isinstance(n, ast.Attribute)
+                and ast.unparse(n) == func} == callers, func
     # a forget request's `expect` (#460): the engine records only that key,
-    # and only through the filter that declines every other one
+    # and only through the filter that declines every other one: known_hosts
+    # is written from `lines`, which grows in one place, after the filter
     hostkeys = (Path(__file__).resolve().parents[1] / "images" / "config-backup"
                 / "hostkeys.rb").read_text(encoding="utf-8")
-    assert "got = expected_only(got, due)\n    lines.concat(got)" in hostkeys
-    assert hostkeys.count("lines.concat(") == 1
+    code = "\n".join(ln for ln in hostkeys.splitlines() if not ln.lstrip().startswith("#"))
+    assert "got = expected_only(got, due)\n    lines.concat(got)" in code
+    assert re.findall(r"\blines\s*(?:\.(?:concat|push|append|unshift|insert|prepend|replace)\b|<<|\+=|\|=)",
+                      code) == ["lines.concat"]
+    assert re.findall(r"write\(@known, ([^,]+),", code) == ["lines.map { |l| \"#{l}\\n\" }.join"]
 
 
 # --- adoption (#359, ADR-0007) ------------------------------------------------
