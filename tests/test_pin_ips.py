@@ -334,6 +334,17 @@ def test_two_misses_are_no_answer_and_only_missed_names_are_retried():
     assert time.monotonic() - start < 2
 
 
+def test_a_resolver_that_always_hangs_costs_two_timeouts_at_most():
+    hang = threading.Event()
+    start = time.monotonic()
+    got = pin_ips.resolve(["sw1.example.net"], timeout=0.3,
+                          lookup=lambda name: hang.wait(30) and frozenset())
+    elapsed = time.monotonic() - start
+    hang.set()
+    assert got == {"sw1.example.net": frozenset()}
+    assert elapsed < 1.5
+
+
 def test_a_dns_failure_is_no_answer(monkeypatch):
     import socket
 
