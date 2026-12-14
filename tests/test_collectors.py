@@ -6030,6 +6030,7 @@ class _LnmsUptimeClient(_LnmsClient):
     test sets; None leaves the key out of the answer."""
     uptime = 86_400
     last_change = 4_320_000      # ifLastChange: 12 hours of ticks (1/100 s)
+    last_polled = None
 
     def get(self, url, **kw):
         r = super().get(url, **kw)
@@ -6040,6 +6041,8 @@ class _LnmsUptimeClient(_LnmsClient):
                    "ip": "192.0.2.2", "overwrite_ip": None}
             if outer.uptime is not None:
                 dev["uptime"] = outer.uptime
+            if outer.last_polled is not None:
+                dev["last_polled"] = outer.last_polled
             r.json = lambda: {"devices": [dev]}
         elif "/ports?columns=" in url:
             port = {"port_id": 7, "ifName": "1/0/5", "ifIndex": 5,
@@ -6196,3 +6199,54 @@ def test_a_reboot_event_names_the_device_by_its_canonical_name(conn):
     (ev,) = _reboots(conn)
     assert ev["key"] == "rebooted:sw1" and ev["href"] == "/device/sw1"
     assert pdb.boot_info(conn, "sw1")["booted_at"] == 1290.0
+
+
+def test_two_devices_with_one_name_are_no_reboot_of_each_other(conn):
+    """#468: rows are keyed by the source's own id, so two devices that share
+    a name don't overwrite each other's boot time poll after poll."""
+    for ts in (1000.0, 1300.0, 1600.0):
+        pdb.record_boot(conn, "sw1", "librenms", ref=1, uptime_s=50_000 + ts, ts=ts)
+        pdb.record_boot(conn, "sw1", "librenms", ref=2, uptime_s=900 + ts, ts=ts)
+    assert _reboots(conn) == []
+    assert conn.execute("SELECT count(*) FROM device_boot").fetchone()[0] == 2
+    pdb.record_boot(conn, "sw1", "librenms", ref=2, uptime_s=20, ts=1900.0)
+    assert len(_reboots(conn)) == 1
+
+
+def test_an_uptime_that_dips_for_one_poll_is_no_reboot(conn):
+    pdb.record_boot(conn, "sw1", "librenms", ref=1, uptime_s=86_400, ts=1_000_000.0)
+    pdb.record_boot(conn, "sw1", "librenms", ref=1, uptime_s=86_000, ts=1_000_300.0)
+    assert _reboots(conn) == []
+    assert pdb.boot_info(conn, "sw1")["booted_at"] == 1_000_000.0 - 86_400
+    pdb.record_boot(conn, "sw1", "librenms", ref=1, uptime_s=86_700, ts=1_000_600.0)
+    assert _reboots(conn) == []
+    pdb.record_boot(conn, "sw1", "librenms", ref=1, uptime_s=40, ts=1_000_900.0)
+    assert len(_reboots(conn)) == 1
+
+
+def test_librenms_boot_time_counts_from_last_polled(conn, clean_env, monkeypatch):
+    _LnmsUptimeClient.last_polled = "2026-12-14T21:57:12.000000Z"
+    try:
+        polled = 1_797_285_432.0     # that instant, UTC
+        _lnms_uptime(conn, clean_env, monkeypatch, polled + 200, 86_400)
+        assert pdb.boot_info(conn, "sw1")["booted_at"] == polled - 86_400
+        # polled again 5 minutes on with no new LibreNMS poll: the same boot
+        _lnms_uptime(conn, clean_env, monkeypatch, polled + 500, 86_400)
+        assert pdb.boot_info(conn, "sw1")["booted_at"] == polled - 86_400
+        # no zone, or none at all: poll time stands
+        _LnmsUptimeClient.last_polled = "2026-12-14 21:57:12"
+        _lnms_uptime(conn, clean_env, monkeypatch, polled + 800, 87_000)
+        assert abs(pdb.boot_info(conn, "sw1")["booted_at"] - (polled - 86_400)) < 900
+    finally:
+        _LnmsUptimeClient.last_polled = None
+
+
+def test_librenms_no_last_change_past_the_uptime_wrap(conn, clean_env, monkeypatch):
+    """The listing's uptime is the most of three clocks and ifLastChange
+    counts from sysUpTime only, which wraps: no telling the two apart."""
+    _lnms_uptime(conn, clean_env, monkeypatch, 1_000_000.0, 86_400)
+    before = conn.execute("SELECT last_change FROM interfaces").fetchone()[0]
+    assert before is not None
+    _lnms_uptime(conn, clean_env, monkeypatch, 1_000_300.0, pdb.UPTIME_WRAP_S + 5,
+                 4_000_000)
+    assert conn.execute("SELECT last_change FROM interfaces").fetchone()[0] == before

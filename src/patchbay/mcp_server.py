@@ -564,8 +564,8 @@ class Port(BaseModel):
     last_change: str | None = Field(
         description="When the link last changed state (UTC), from the "
                     "device's own counter and its uptime; null when the "
-                    "source doesn't report it, or the port hasn't changed "
-                    "since the device booted")
+                    "source doesn't report it. A port that hasn't changed "
+                    "since the device booted reports the boot time")
     counters: PortCounters | None = Field(
         description="Error and discard history, only when the call names "
                     "the port; null otherwise")
