@@ -667,10 +667,17 @@ def cmd_access_set_password(args: argparse.Namespace) -> int:
     if refused:
         return refused
     try:
-        with db.connect(path) as conn:
+        # the migration lock, so a setup restore can't swap its backup in between
+        # (and over) this write; a restore holds it for seconds
+        with premigrate._locked(os.path.dirname(os.path.abspath(path)), "access", 15.0,
+                                ceiling=15.0), db.connect(path) as conn:
             conn.execute("PRAGMA busy_timeout = 30000")
             db.init(conn)
             access.set_password(conn, settings_store.COMMAND_LINE, hash_password(password))
+    except premigrate.LockTimeout as e:
+        print(f"{e}. A restore or a start may be running. Nothing changed; try again in a "
+              "minute.", file=sys.stderr)
+        return 1
     except sqlite3.Error as e:
         print(f"patchbay couldn't write the password: {e}. Nothing changed.", file=sys.stderr)
         return 1

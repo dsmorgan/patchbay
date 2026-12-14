@@ -358,6 +358,7 @@ def _check_key(path: str, raw: bytes | None) -> tuple[bytes | None, int, int]:
                           "that you copied from the install that made the backup.") from None
     with contextlib.closing(sqlite3.connect(
             f"file:{quote(path)}?mode=ro", uri=True, timeout=10)) as conn:
+        conn.execute("PRAGMA trusted_schema = OFF")     # a crafted backup's views and triggers
         opened, total = vault.readable(conn, key)
     if total and key is None:
         raise Refused(f"The backup holds {total} saved credential{'s' if total > 1 else ''} "
@@ -412,6 +413,7 @@ def _stage(path: str, owner: str, live_code: str) -> bool:
     this restore's poll lease, none of the old engine's restore state, and a
     pending setup code when it has no password. Returns whether setup stays."""
     with contextlib.closing(sqlite3.connect(path, timeout=10)) as conn:
+        conn.execute("PRAGMA trusted_schema = OFF")     # before db.init reads or migrates it
         db.init(conn)
         conn.execute("BEGIN IMMEDIATE")
         keys = (db.POLL_LEASE, *ENGINE_STATE)
@@ -510,6 +512,7 @@ def _swap(db_path: str, key_path: str, key: bytes | None, upload: Upload, owner:
             raise Refused("Setup ended while the backup uploaded: sign in instead.")
     # the lease that the copy carries starts its time now, not at staging
     with contextlib.closing(sqlite3.connect(upload.path, timeout=10)) as staged:
+        staged.execute("PRAGMA trusted_schema = OFF")
         db.set_state(staged, db.POLL_LEASE, json.dumps(
             {"owner": owner, "until": db.now() + db.POLL_LEASE_TTL}))
         staged.commit()
@@ -527,6 +530,7 @@ def _swap(db_path: str, key_path: str, key: bytes | None, upload: Upload, owner:
         log.warning("setup restore: the backup is in place, but %s", e)
     with contextlib.suppress(sqlite3.Error):
         with contextlib.closing(sqlite3.connect(db_path, timeout=10)) as conn:
+            conn.execute("PRAGMA trusted_schema = OFF")     # it holds the backup's schema now
             db.claim_poll_lease(conn, owner)        # renewed at once after a long copy
             conn.execute("DELETE FROM app_state WHERE key = ?", (MARK_KEY,))
             # the backup has its devices and settings: no setup wizard (#358)

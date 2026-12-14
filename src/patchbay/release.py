@@ -162,6 +162,8 @@ def assess(path: str, running: str | None = None) -> Start:
     except sqlite3.Error:       # no file yet (a read-only open creates none)
         return Start("new", running)
     try:
+        # a crafted file's triggers and views mustn't call functions with side effects
+        conn.execute("PRAGMA trusted_schema = OFF")
         if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'devices'").fetchone():
             return Start("new", running)
         text = recorded_release(conn)

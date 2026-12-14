@@ -1781,6 +1781,15 @@ config_changes.__doc__ = config_changes.__doc__.format(
     default_h=CHANGES_HOURS, max_h=CHANGES_HOURS_MAX, limit=CHANGES_LIMIT)
 
 
+HISTORY_CUT_MERGE = ("The config backup engine's history was read only up to a merge "
+                     "commit, which Oxidized never makes, so older revisions aren't "
+                     "listed: one that isn't found may exist, and the oldest listed "
+                     "revision isn't the first capture.")
+HISTORY_CUT_CAP = ("The config backup engine's history is longer than patchbay reads in "
+                   "one go, so older revisions aren't listed: one that isn't found may "
+                   "exist, and the oldest listed revision isn't the first capture.")
+
+
 class ConfigDiff(BaseModel):
     device: str = Field(description="The device the call named")
     device_found: bool
@@ -1796,12 +1805,21 @@ class ConfigDiff(BaseModel):
     lines_added: int | None = Field(description="In the whole diff, not only "
                                     "the lines shown")
     lines_removed: int | None
-    withheld: Literal["baseline", "small", "rewrite"] | None = Field(
+    withheld: Literal["baseline", "small", "rewrite", "cut"] | None = Field(
         description="Why no diff lines are shown: baseline, a device's first "
-                    "capture, which has nothing to diff against; small, a "
+                    "capture, which has nothing to diff against; cut, the "
+                    "oldest revision patchbay reads, whose previous revision "
+                    "lies beyond the cut history (history_cut), so it isn't "
+                    "a first capture; small, a "
                     f"revision under {DIFF_MIN_FILE_LINES} lines; rewrite, a "
                     "diff whose lines would be half or more of either "
                     "revision. Null when the diff is shown")
+    history_cut: Literal["cap", "merge"] | None = Field(
+        description="Why the config backup engine's history was read only in part: "
+                    "merge, a merge commit that Oxidized never makes; cap, more "
+                    "history than patchbay reads in one go. A revision older "
+                    "than the cut isn't listed and reads as not found")
+    history_note: str | None = Field(description="What a cut history means for this answer")
     diff_line_count: int = Field(description="Lines in the whole diff, headers included")
     diff: list[str] = Field(description="Unified diff lines: ---/+++ headers, "
                             "@@ hunks, + added, - removed, space for context")
@@ -1836,8 +1854,9 @@ def config_diff(
                  "node": None, "label": None, "source": None, "revision": revision,
                  "previous": None, "at": None, "message": None, "author": None,
                  "lines_added": None, "lines_removed": None, "withheld": None,
-                 "diff_line_count": 0, "diff": [], "truncated": False}
+                 "history_cut": None, "history_note": None, "diff_line_count": 0, "diff": [], "truncated": False}
     old = new = None
+    oldest_of_cut = False
     with _read_only(settings) as conn:
         canon = config_view.canon_names(conn)
         node = next((d for d in config_view.held_devices(conn)
@@ -1872,6 +1891,9 @@ def config_diff(
                 for ox_node in candidates:
                     due()
                     raw = config_view.ox_versions(client, ox_node)
+                    cut = config_view.as_reader(client).history_cut
+                    if cut:
+                        out["history_cut"] = cut
                     i = next((i for i, x in enumerate(raw)
                               if x.get("oid") == revision), None)
                     if node is None and not out["device_found"] or i is not None:
@@ -1891,6 +1913,8 @@ def config_diff(
                         old = config_view.ox_scrubbed_text(settings, client, ox_node,
                                                            prev)[0]
                     labels = ((row["prev"] or "")[:10], revision[:10])
+                    if cut and row["prev"] is None:
+                        oldest_of_cut = True    # its parent is beyond what was read
                     break
         except Exception as exc:
             if node is None or out["found"]:
@@ -1900,10 +1924,16 @@ def config_diff(
             # Oxidized can't say otherwise right now
             out.update(device_found=True, node=node, label=node, source="patchbay",
                        found=False, previous=None, at=None, message=None, author=None)
+    cut = out["history_cut"]
+    if cut:
+        out["history_note"] = (
+            HISTORY_CUT_MERGE if cut == "merge" else HISTORY_CUT_CAP)
     if not out["found"]:
         return ConfigDiff(**out)
     if old is None:
-        out["withheld"] = "baseline"
+        # the oldest revision patchbay read is a baseline only when the
+        # history ends there; a cut one has older revisions it never reached
+        out["withheld"] = "cut" if oldest_of_cut else "baseline"
         return ConfigDiff(**out)
     # both texts came through config_view.shown_text, as the page's do
     lines = config_view.diff_lines(old, new, *labels)

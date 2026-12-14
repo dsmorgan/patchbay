@@ -768,6 +768,23 @@ def waiting(conn: sqlite3.Connection, doc: Mapping[str, Any], settings: Any) -> 
     return engine_plan(rows, doc).devices if rows is not None else []
 
 
+def has_device_line(router_db: bytes) -> bool:
+    """Whether router.db has a line that isn't empty or a comment. Counts
+    lines; parses nothing, so no credential is read."""
+    return any(ln.strip() and not ln.lstrip().startswith(b"#")
+               for ln in router_db.splitlines())
+
+
+def hand_written(settings: Any) -> dict[str, bytes | None] | None:
+    """`config_backup.hand_written`, offered for adoption only when the
+    router.db has a device line: an empty one, or one of comments, has
+    nothing to adopt."""
+    have = config_backup.hand_written(settings)
+    if have is None or not has_device_line(have[config_backup.LIST] or b""):
+        return None
+    return have
+
+
 def page(conn: sqlite3.Connection, doc: Mapping[str, Any], settings: Any,
          signed_in: bool) -> dict[str, Any]:
     """The adoption part of Settings > Devices: what the monitoring engine has
@@ -785,7 +802,7 @@ def page(conn: sqlite3.Connection, doc: Mapping[str, Any], settings: Any,
                 "skipped": plan.skipped,
                 "candidates": [{**d, "snmp": snmp_text(plan.groups[d["group"]].shape)}
                                for d in plan.devices]}
-    have = config_backup.hand_written(settings)
+    have = hand_written(settings)
     if have is not None:
         out["backup"] = {"files": [n for n, v in have.items() if v is not None and
                                    v.split(b"\n", 1)[0] != config_backup.MARK.encode()],
@@ -799,4 +816,4 @@ def offered(conn: sqlite3.Connection, settings: Any) -> bool:
     doc = store.read(conn).doc
     if waiting(conn, doc, settings):
         return True
-    return config_backup.hand_written(settings) is not None
+    return hand_written(settings) is not None
