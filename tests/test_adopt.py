@@ -488,13 +488,13 @@ def test_a_delimiter_is_one_character_and_never_a_pattern(kind, text, sep):
 
 
 # every character but \n that str.splitlines() splits on: none ends a line
-# for Oxidized (Ruby's each_line), so none may end one here, or a piece of a
-# password would read as a device's name or a user name
+# of router.db for Oxidized (Ruby's each_line), so none may end one here, or
+# a piece of a password cell would read as a device's name
 SPLITLINES_ONLY = ["\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029", "\r"]
 
 
 @pytest.mark.parametrize("brk", SPLITLINES_ONLY, ids=[hex(ord(b)) for b in SPLITLINES_ONLY])
-def test_router_db_and_the_config_end_lines_at_newline_alone(brk):
+def test_router_db_ends_lines_at_newline_alone(brk):
     fmt = adopt.list_format(HAND_CONFIG.encode())
     # a password cell with the break in it, followed by text that would read
     # as another device's line to a reader that split there
@@ -502,14 +502,104 @@ def test_router_db_and_the_config_end_lines_at_newline_alone(brk):
     rows = adopt.list_rows(data, fmt)
     assert [(r["line"], r["name"]) for r in rows] == [(1, "sw1"), (2, "sw2")]
     assert "leak" not in json.dumps(rows)
-    # the config: a password's line stays one line, so no piece of it reads
-    # as a user name
-    fields = adopt.config_fields(f"password: pw{brk}username: leak\nmodel: ios\r\n")
-    assert "username" not in fields and fields["model"] == ("text", "ios")
-    assert "leak" not in json.dumps(fields)
     # a comment line with the break in it is still one comment line
     assert not adopt.has_device_line(f"# a comment{brk}sw1:192.0.2.2:ios\n".encode())
     assert adopt.has_device_line(b"# a comment\r\nsw1:192.0.2.2:ios")
+
+
+# libyaml, which reads the config for Oxidized, ends lines at these, and at
+# no other character: the config's reader ends them where libyaml does
+YAML_BREAKS = ["\r", "\x85", "\u2028", "\u2029"]
+# characters that libyaml doesn't end a line at, and refuses in a config
+NOT_YAML_BREAKS = ["\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x00", "\x7f", "\x9f"]
+
+
+@pytest.mark.parametrize("brk", YAML_BREAKS + NOT_YAML_BREAKS,
+                         ids=[hex(ord(b)) for b in YAML_BREAKS + NOT_YAML_BREAKS])
+def test_no_piece_of_a_line_beside_a_password_reads_as_a_setting(brk):
+    for text in (f"password: {FILE_PW}{brk}username: leak\nmodel: ios\n",
+                 f"username: leak{brk}password: {FILE_PW}\nmodel: ios\n",
+                 f"source:\n  csv:\n    password: {FILE_PW}{brk}    file: /leak\n"
+                 "    delimiter: ':'\nmodel: ios\n",
+                 f"enable: {FILE_PW}{brk}source:{brk}  default: leak\nmodel: ios\n"):
+        fields = adopt.config_fields(text)
+        assert fields["model"] == ("text", "ios")
+        assert "leak" not in json.dumps(fields) and FILE_PW not in json.dumps(fields)
+        assert all(v == adopt.REFUSED or not adopt.UNSAFE.search(v[1]) for v in fields.values())
+    # a line that ends at \r\n is one line, and so is a line beside it
+    fields = adopt.config_fields(f"password: {FILE_PW}\r\nusername: u\r\nmodel: ios\r\n")
+    assert fields == {"username": ("text", "u"), "model": ("text", "ios")}
+
+
+@pytest.mark.parametrize("brk", YAML_BREAKS, ids=[hex(ord(b)) for b in YAML_BREAKS])
+def test_the_config_ends_lines_where_libyaml_ends_them(brk):
+    # no secret on the line: each piece is a line of its own, as for libyaml
+    fields = adopt.config_fields(f"source:{brk}  csv:{brk}    file: /x{brk}model: ios\n")
+    assert fields == {"source.csv.file": ("text", "/x"), "model": ("text", "ios")}
+    # a value with the break in it, which a reader that ends lines at \n
+    # alone would keep whole: a piece of it never reads as the value
+    fields = adopt.config_fields(f"username: u1{brk}model: ios\n")
+    assert fields == {"username": ("text", "u1"), "model": ("text", "ios")}
+
+
+@pytest.mark.parametrize("text", [
+    f'password: "{FILE_PW}\nusername: leak"\n',               # a quoted value goes on
+    f"password: '{FILE_PW}\nusername: leak'\n",
+    f'password: "{FILE_PW}\\"\nusername: leak"\n',            # an escaped quote
+    f"password: '{FILE_PW}''\nusername: leak'\n",
+    f"password: |\n  {FILE_PW}\n  username: leak\n",          # a block value
+    f"password: >-\n  {FILE_PW}\n  username: leak\n",
+    f"password: {FILE_PW}\n  username: leak\n",               # a plain one
+    f"password:\n  \"{FILE_PW}\nusername: leak\"\n",          # under its key
+    f'vars:\n  enable:\n    ios: "{FILE_PW}\nusername: leak"\n',   # under a secret's key
+    f'- password: "{FILE_PW}\nusername: leak"\n',             # in a list
+    f'groups:\n  g: {{password: "{FILE_PW}, username: leak"}}\n',  # a quoted comma
+    f'groups:\n  g: {{password: [{FILE_PW},\nusername: leak]}}\n',  # a flow value goes on
+    f'? password\n: "{FILE_PW}\nusername: leak"\n',           # a complex key
+    f'password: !!str &p "{FILE_PW}\nusername: leak"\n',      # with a tag and an anchor
+])
+def test_a_password_over_more_than_one_line_never_reads_as_a_setting(text):
+    fields = adopt.config_fields(text + "model: ios\n")
+    assert fields.get("model") == ("text", "ios")
+    assert "username" not in fields and "groups.g.username" not in fields
+    assert "leak" not in json.dumps(fields) and FILE_PW not in json.dumps(fields)
+
+
+@pytest.mark.parametrize("value", [
+    '"a\\nb"', '"a\\x0cb"', '"a\\Lb"', '"a\\u2029b"', '"a\\N"', '"\\ud800"',  # escapes
+    "'a\n  b'", '"a\n  b"', "a\n  b", "|\n  a", ">\n  a",                  # several lines
+    "x" * 1001,                                                           # too long
+])
+def test_a_setting_that_isnt_one_plain_line_is_refused_and_the_config_with_it(value):
+    for path, text in (("username", "username: {}\n"),
+                       ("source.csv.file", "source:\n  csv:\n    file: {}\n"),
+                       ("output.git.repo", "output:\n  git:\n    repo: {}\n"),
+                       ("groups.g.username", "groups:\n  g:\n    username: {}\n")):
+        # a value's next lines are deeper than its key
+        text = text.format(value.replace("\n", "\n" + "  " * path.count(".")))
+        assert adopt.config_fields(text)[path] == adopt.REFUSED
+        fmt = adopt.list_format(text.encode())
+        assert "is on more than one line" in fmt.problem and fmt.repo is None
+    # a setting that list_format doesn't read doesn't stop it
+    fmt = adopt.list_format(f"interval: {value}\n".encode())
+    assert fmt.problem is None and fmt.columns == adopt.DEFAULT_MAP
+
+
+def test_a_flow_map_over_more_than_one_line_is_refused():
+    text = "source:\n  csv:\n    map: {name: 0,\n      model: 1}\n"
+    assert adopt.config_fields(text) == {"source.csv.map": adopt.REFUSED}
+    assert "is on more than one line" in adopt.list_format(text.encode()).problem
+
+
+def test_a_tab_delimiter_and_the_other_forms_of_a_value_still_read():
+    text = ('\ufeffusername: &u bob  # the default\nmodel: "ios"\n'
+            'source:\n  csv:\n    delimiter: "\\t"\n    map: {"name": 0, model: 1, password: 2}\n')
+    assert adopt.config_fields(text) == {
+        "username": ("text", "bob"), "model": ("text", "ios"),
+        "source.csv.delimiter": ("text", "\t"),
+        "source.csv.map.name": ("text", "0"), "source.csv.map.model": ("text", "1")}
+    fmt = adopt.list_format(text.encode())
+    assert fmt.problem is None and fmt.split("a\tb") == ["a", "b"]
 
 
 def test_a_long_line_of_a_config_is_skipped_quickly():
