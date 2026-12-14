@@ -137,17 +137,39 @@ def test_a_link_with_the_old_query_goes_to_its_section(client):
 
 # --- forms come back to their section -------------------------------------------
 
-def test_the_forms_come_back_to_their_section(path, client, clean_env):
-    at = TestClient(client.app, follow_redirects=False)
-    r = at.post("/settings/mcp-token/revoke?expect=", headers=SAME)
-    if r.status_code == 303:
-        assert r.headers["location"] == "/settings/access#mcp"
-    # the routes: each Location that a Settings form gets is a section's
+def test_the_forms_come_back_to_their_section():
+    """Each POST's own test asserts where it goes: test_access (password),
+    test_config_backup (logins), test_devices (SNMP credentials),
+    test_neighbors (dismiss, restore), test_mcp_token (revoke), test_wizard.
+    This one makes sure that no Location in web.py still names the single
+    page."""
     import patchbay.web as web
     source = Path(web.__file__).read_text(encoding="utf-8")
-    for where in re.findall(r'"Location": ([^,}]+)', source):
-        if "/settings" in where or "settings_nav" in where:
-            assert "/settings#" not in where and "/settings?" not in where, where
+    found = re.findall(r'"Location": ([^,}]+)', source)
+    assert len(found) >= 6
+    for where in found:
+        assert "/settings#" not in where and "/settings?" not in where, where
+
+
+def test_a_row_or_a_box_of_the_old_page_goes_to_its_section():
+    for anchor, slug in (("device-core1", "devices"), ("neighbor-3", "devices"),
+                         ("snmp-public", "snmp"), ("login-1", "logins"),
+                         ("managed-monitor", "sources"), ("row-librenms", "sources"),
+                         ("h-snmp", "snmp"), ("h-cables", "cables"), ("leftout", None),
+                         ("row-0123abcd", None), ("", None)):
+        s = nav.section_of(anchor)
+        assert (s.slug if s else None) == slug, anchor
+        assert nav.url(anchor) == (f"/settings/{slug}#{anchor}" if slug else "/settings"), anchor
+    assert {p: s for p, s in nav.PREFIXES.items()} == {
+        "device-": "devices", "neighbor-": "devices", "snmp-": "snmp", "login-": "logins",
+        "managed-": "sources"}
+
+
+def test_every_search_result_lands_on_an_element(path, client):
+    put(path, AWKWARD)
+    pages = {s.slug: client.get(f"/settings/{s.slug}").text for s in nav.SECTIONS}
+    for e in nav.INDEX:
+        assert f' id="{e.anchor}"' in pages[e.section.slug], e
 
 
 # --- the search --------------------------------------------------------------

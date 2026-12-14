@@ -17,6 +17,7 @@ on the context that the page already built.
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass, field
 from typing import Any, Mapping
@@ -24,6 +25,8 @@ from typing import Any, Mapping
 from . import settings_view as view
 from .attention import STALE_MIN
 from .sources import SOURCES
+
+log = logging.getLogger(__name__)
 
 QUERY_MAX = 200         # characters of a search
 RESULTS_MAX = 60
@@ -77,7 +80,7 @@ SECTIONS: tuple[Section, ...] = (
                ("neighbors", "Neighbors not monitored yet",
                 "Devices that your switches hear over LLDP or CDP and that nothing monitors. "
                 "Add or dismiss each one."),
-               ("adopt", "Adopt devices",
+               ("devices", "Adopt devices",
                 "Devices that the monitoring engine or the config backup engine has and "
                 "patchbay's list doesn't."))),
     Section(
@@ -148,7 +151,7 @@ SECTIONS: tuple[Section, ...] = (
                 "These settings as a settings file, without credentials and webhook URLs."),
                ("changes", "Recent changes",
                 "History: who changed which setting, when, before and after."),
-               ("unusedlines", "Lines that no longer do anything",
+               ("file", "Lines that no longer do anything",
                 "Env file lines that patchbay read only on its first start."))),
 )
 
@@ -167,7 +170,8 @@ def _anchors() -> dict[str, Section]:
                 names += [f"live-{n}" for n in g[2]]
         for a in names:
             out.setdefault(a, s)
-            out.setdefault(f"h-{a}", s)
+            if not a.startswith("live-"):
+                out.setdefault(f"h-{a}", s)
     # a source's row is row-<source>; an entry's row is row-<hash>, which
     # names no setting, so it goes to the overview
     for name in SOURCES:
@@ -208,9 +212,8 @@ def url(anchor: str) -> str:
 
 def setting_section(name: str) -> Section | None:
     """The section that shows a setting, by its name in settings_store."""
-    if name in ("sources", "mcp_token", "password"):
-        return BY_SLUG[{"sources": "sources", "mcp_token": "access", "password": "access"}[name]]
-    return section_of(view.anchor(name))
+    own = {"sources": "sources", "mcp_token": "access", "password": "access"}
+    return BY_SLUG[own[name]] if name in own else section_of(view.anchor(name))
 
 
 def redirects() -> dict[str, str]:
@@ -343,25 +346,33 @@ def _value(v: Mapping[str, Any], name: str) -> dict[str, Any] | None:
 def states(v: Mapping[str, Any]) -> dict[str, dict[str, str]]:
     """Each section's state, in a few words, from the page's own context:
     what the overview's cards and the section links say. Empty when the page
-    couldn't read the settings."""
+    couldn't read the settings. A section whose part of the context isn't
+    what this expects says nothing, rather than closing every page."""
     if not v.get("readable"):
         return {}
     out: dict[str, dict[str, str]] = {}
+    for slug, how in _STATES.items():
+        try:
+            out[slug] = how(v)
+        except (KeyError, TypeError, AttributeError, ValueError):
+            log.warning("settings: no state for the %s section", slug, exc_info=True)
+    return out
 
+
+def _sources(v: Mapping[str, Any]) -> dict[str, str]:
     src = v["sources"]
     ages = v.get("ages") or {}
     fresh = sum(1 for a in ages.values() if a is not None and a <= STALE_MIN)
     if src.get("locked") or src.get("locked_webhooks"):
-        out["sources"] = _state("credentials unreadable", "!", "warn")
-    elif ages:
-        out["sources"] = _state(f"{fresh} of {len(ages)} fresh", f"{fresh}/{len(ages)}",
-                                "ok" if fresh == len(ages) else "warn")
-    elif src["rows"] or src["managed"]:
-        out["sources"] = _state(_n(len(src["rows"]) + len(src["managed"]), "source"),
-                                str(len(src["rows"]) + len(src["managed"])))
-    else:
-        out["sources"] = _state("none yet", "", "warn")
+        return _state("credentials unreadable", "!", "warn")
+    if ages:
+        return _state(f"{fresh} of {len(ages)} fresh", f"{fresh}/{len(ages)}",
+                      "ok" if fresh == len(ages) else "warn")
+    n = len(src["rows"]) + len(src["managed"])
+    return _state(_n(n, "source"), str(n)) if n else _state("none yet", "", "warn")
 
+
+def _devices(v: Mapping[str, Any]) -> dict[str, str]:
     dv, nb = v["device_list"], v.get("neighbor_list") or {}
     missing = sum(1 for d in dv["devices"] if d["missing"])
     heard = len(nb.get("shown", ()))
@@ -370,75 +381,95 @@ def states(v: Mapping[str, Any]) -> dict[str, dict[str, str]]:
         parts.append(f"{missing} not in the engine")
     if heard:
         parts.append(f"{heard} suggested")
-    out["devices"] = _state(", ".join(parts), str(len(dv["devices"])),
-                            "warn" if missing else "info" if heard else "")
+    return _state(", ".join(parts), str(len(dv["devices"])),
+                  "warn" if missing else "info" if heard else "")
 
-    needs = sum(1 for c in dv["credentials"] if c["needs"] and not c["saved"])
-    out["snmp"] = _state(_n(len(dv["credentials"]), "credential")
-                         + (f", {needs} without a secret" if needs else ""),
-                         str(len(dv["credentials"])), "warn" if needs else "")
 
+def _snmp(v: Mapping[str, Any]) -> dict[str, str]:
+    credentials = v["device_list"]["credentials"]
+    needs = sum(1 for c in credentials if c["needs"] and not c["saved"])
+    return _state(_n(len(credentials), "credential")
+                  + (f", {needs} without a secret" if needs else ""),
+                  str(len(credentials)), "warn" if needs else "")
+
+
+def _logins(v: Mapping[str, Any]) -> dict[str, str]:
     lg = v["logins"]
     unsaved = sum(1 for r in lg["rows"] if r["state"] != "saved")
     engine = lg["engine"]
     trouble = engine.state in ("unreachable", "hand-written") and not engine.quiet
-    out["logins"] = _state(_n(len(lg["rows"]), "login")
-                           + (f", {unsaved} without a password" if unsaved else "")
-                           + (", engine files not written" if trouble else ""),
-                           str(len(lg["rows"])), "warn" if unsaved or trouble else "")
+    return _state(_n(len(lg["rows"]), "login")
+                  + (f", {unsaved} without a password" if unsaved else "")
+                  + (", engine files not written" if trouble else ""),
+                  str(len(lg["rows"])), "warn" if unsaved or trouble else "")
 
+
+def _cables(v: Mapping[str, Any]) -> dict[str, str]:
     conflicts = len(v.get("conflicts") or ())
     n = _entries(v, BY_SLUG["cables"].tables)
-    out["cables"] = _state(_n(n, "entry", "entries")
-                           + (f", {conflicts} disagree with the network" if conflicts else ""),
-                           str(n), "warn" if conflicts else "")
+    return _state(_n(n, "entry", "entries")
+                  + (f", {conflicts} disagree with the network" if conflicts else ""),
+                  str(n), "warn" if conflicts else "")
 
+
+def _internet(v: Mapping[str, Any]) -> dict[str, str]:
     lines = next((t for t in v["tables"] if t["name"] == "internet"), {"rows": []})["rows"]
     off_map = sum(1 for r in lines if any(c.get("warn") for c in r["cells"]))
     n = _entries(v, BY_SLUG["internet"].tables)
-    out["internet"] = _state(_n(len(lines), "line") + (f", {off_map} not on the map" if off_map
-                                                       else ""),
-                             str(n), "warn" if off_map else "")
+    return _state(_n(len(lines), "line") + (f", {off_map} not on the map" if off_map else ""),
+                  str(n), "warn" if off_map else "")
 
+
+def _vlans(v: Mapping[str, Any]) -> dict[str, str]:
     n = _entries(v, BY_SLUG["vlans"].tables)
-    out["vlans"] = _state(_n(n, "entry", "entries"), str(n))
+    return _state(_n(n, "entry", "entries"), str(n))
 
+
+def _panels(v: Mapping[str, Any]) -> dict[str, str]:
     n = _entries(v, ("patch_panels",))
-    out["panels"] = _state(_n(n, "panel") if n else "looks for [12]", str(n) if n else "")
+    return _state(_n(n, "panel") if n else "looks for [12]", str(n) if n else "")
 
+
+def _polling(v: Mapping[str, Any]) -> dict[str, str]:
     poll = _value(v, "poll_interval")
     every = (poll["inputs"][""] or poll["single"].default) if poll else ""
     updates = _value(v, "update_check")
-    out["polling"] = _state(f"every {every} s"
-                            + ("" if not updates or updates["inputs"][""] else ", no update check"),
-                            f"{every} s")
+    return _state(f"every {every} s"
+                  + ("" if not updates or updates["inputs"][""] else ", no update check"),
+                  f"{every} s")
 
+
+def _backups(v: Mapping[str, Any]) -> dict[str, str]:
     b = v.get("backups") or {}
     if b.get("tried") and not b.get("ok"):
-        out["backups"] = _state("last backup failed", "failed", "warn")
-    elif b.get("mode") == "off":
-        out["backups"] = _state("scheduled backups off", "off", "warn")
-    elif b.get("mode") == "waiting":
-        out["backups"] = _state("waiting for your choice on Ops", "?", "warn")
-    elif b.get("tried"):
-        out["backups"] = _state(f"last backup {b['ago_text']} ago", "on", "ok")
-    else:
-        out["backups"] = _state("daily backups on", "on", "")
+        return _state("last backup failed", "failed", "warn")
+    if b.get("mode") == "off":
+        return _state("scheduled backups off", "off", "warn")
+    if b.get("mode") == "waiting":
+        return _state("waiting for your choice on Ops", "?", "warn")
+    if b.get("tried"):
+        return _state(f"last backup {b.get('ago_text')} ago", "on", "ok")
+    return _state("daily backups on", "on", "")
 
+
+def _access(v: Mapping[str, Any]) -> dict[str, str]:
     si, mcp = v["signin"], v["mcp"]
     on = si["mode"] not in ("none", "", None)
-    out["access"] = _state(("sign-in on" if on else "sign-in off")
-                           + (", MCP token set" if mcp["exists"] or mcp["env"] else ""),
-                           "on" if on else "off", "" if on else "warn")
+    return _state(("sign-in on" if on else "sign-in off")
+                  + (", MCP token set" if mcp["exists"] or mcp["env"] else ""),
+                  "on" if on else "off", "" if on else "warn")
 
+
+def _file(v: Mapping[str, Any]) -> dict[str, str]:
     f = v["file"]
     if f.get("errors"):
-        out["file"] = _state("patchbay can't use the file", "!", "warn")
-    elif f.get("changes"):
-        out["file"] = _state(f"the file differs: {_n(len(f['changes']), 'difference')}",
-                             str(len(f["changes"])), "info")
-    elif f.get("found"):
-        out["file"] = _state("the file matches", "", "ok")
-    else:
-        out["file"] = _state("no settings file", "")
-    return out
+        return _state("patchbay can't use the file", "!", "warn")
+    if f.get("changes"):
+        return _state(f"the file differs: {_n(len(f['changes']), 'difference')}",
+                      str(len(f["changes"])), "info")
+    return _state("the file matches", "", "ok") if f.get("found") else _state("no settings file")
+
+
+_STATES = {"sources": _sources, "devices": _devices, "snmp": _snmp, "logins": _logins,
+           "cables": _cables, "internet": _internet, "vlans": _vlans, "panels": _panels,
+           "polling": _polling, "backups": _backups, "access": _access, "file": _file}
