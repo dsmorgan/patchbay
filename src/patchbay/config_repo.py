@@ -122,7 +122,10 @@ def _list(data: bytes | None) -> list[tuple[str, str, str]]:
     blank lines and lines that start with # skipped. The other fields hold the
     login and its enable password, and are dropped here."""
     out = []
-    for line in (data or b"").decode("utf-8", "replace").splitlines():
+    # lines end at \n alone, as Ruby's each_line ends them for Oxidized: never
+    # at the other breaks that str.splitlines() knows, such as U+2028
+    for raw in (data or b"").split(b"\n"):
+        line = raw.removesuffix(b"\r").decode("utf-8", "replace")
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         fields = line.split("\t")
