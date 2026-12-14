@@ -739,13 +739,13 @@ def test_router_db_waits_for_the_engines_adoption(engine, backup, signed_in, cle
 @pytest.mark.parametrize("text", ["", "\n\n  \n", "# only a comment\n   # and another\n"])
 def test_a_router_db_with_no_device_line_is_not_offered(backup, signed_in, text):
     (backup.configs / "router.db").write_text(text)
-    assert 'action="/settings/devices/adopt/backup"' not in signed_in.get("/settings").text
+    assert 'action="/settings/devices/adopt/backup"' not in signed_in.get("/settings/devices").text
     assert post(signed_in, "/settings/devices/adopt/backup", {}).status_code == 409
     with db.connect(load_settings().db_path) as c:
         db.init(c)
         assert upgrade_notes.CHECKS["adoptable"](c, load_settings()) is False
     (backup.configs / "router.db").write_text(text + "core-switch:192.0.2.2:ios\n")
-    assert 'action="/settings/devices/adopt/backup"' in signed_in.get("/settings").text
+    assert 'action="/settings/devices/adopt/backup"' in signed_in.get("/settings/devices").text
 
 
 @pytest.mark.parametrize("path", ["/settings/devices/adopt/backup", "/settings/logins"])
