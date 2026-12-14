@@ -563,10 +563,10 @@ def test_the_watcher_only_signals_oxidized_and_writes_no_file():
 
 
 def test_the_watcher_is_quiet_about_a_file_that_isnt_there(tmp_path):
-    line = next(ln for ln in (IMAGE / "watch.sh").read_text().splitlines()
-                if ln.startswith("sum()"))
-    run = subprocess.run(["sh", "-c", f'{line}\nsum "$1"', "sh", str(tmp_path / "missing")],
-                         capture_output=True, text=True)
+    # the watcher's checksum comes from devices.sh (file_sum, #425)
+    lib = IMAGE / "devices.sh"
+    run = subprocess.run(["sh", "-c", f'model_dir=/x . "{lib}"; file_sum "$1"', "sh",
+                          str(tmp_path / "missing")], capture_output=True, text=True)
     assert (run.stdout, run.stderr) == ("none\n", "")
 
 
