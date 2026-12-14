@@ -1139,7 +1139,12 @@ signed-in session, like every change to devices.
   model, and user name. patchbay reads the list's format and the user names from
   the `config` beside it, and never a password: the review asks for each login's
   password, once for each user name. The format must split on one character,
-  such as `:` or a tab. A line that patchbay can't take is named by its line
+  such as `:` or a tab. patchbay reads the settings that it needs in the block
+  style that Oxidized writes, and refuses a `config` that YAML could read
+  another way or that Oxidized fails on, with the reason: for example a flow map
+  or list (`{...}`, `[...]`) for those settings (an empty `{}` is fine), a tag
+  other than `!!str` or `!ruby/regexp`, or a directive other than `%YAML`. A
+  line that patchbay can't take is named by its line
   number, never by what it holds. A device needs an address in `router.db`, or
   must be on patchbay's list; a device that the monitoring engine has too waits
   until you adopt it from there, so that it keeps its SNMP credential. Lines that

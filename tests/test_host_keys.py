@@ -354,6 +354,9 @@ needs_ruby = pytest.mark.skipif(not _ruby_ok(), reason="needs ruby")
 # lib/oxidized/manager.rb has it: the tests have no Oxidized of their own
 OXIDIZED_LOADER = """module Oxidized
   class Model; end
+  class Config
+    MODEL_DIR = File.join(__dir__, 'gem')
+  end
   class Manager
     def self.load(dir, file, namespace)
       require File.join dir, file + '.rb'
@@ -390,8 +393,10 @@ def _service(tmp_path, keys: dict[str, bytes], mounted=True, check_limit=10):
         models.write_text("cisco\nios\njunos\n")
     aliases.write_text("cisco ios\n")
     rubylib = tmp_path / "rubylib"
-    rubylib.mkdir(exist_ok=True)
+    (rubylib / "gem").mkdir(parents=True, exist_ok=True)
     (rubylib / "oxidized.rb").write_text(OXIDIZED_LOADER)
+    for name, cls in (("ios", "IOS"), ("junos", "JunOS")):      # the gem's models
+        (rubylib / "gem" / f"{name}.rb").write_text(f"class {cls} < Oxidized::Model; end\n")
 
     def run():
         return subprocess.run(["ruby", str(IMAGE / "hostkeys.rb"), "--once", "--dir", str(folder),
@@ -616,7 +621,8 @@ def test_a_model_is_one_of_oxidizeds_and_a_file_that_fails_to_load_counts_not(tm
     that replaces one of the image's models and fails to load stops
     Oxidized: that model and its aliases no longer count. One that loads
     without the class leaves the model to the gem's file, as the loader
-    does. A file named after an alias is never loaded."""
+    does, in the same process: the gem's file must still load after it and
+    define the model. A file named after an alias is never loaded."""
     folder, _, run = _service(tmp_path, {f"192.0.2.{n}": ED_A for n in range(10, 14)})
     model = folder / "model"
     model.mkdir()
@@ -648,11 +654,20 @@ def test_a_model_is_one_of_oxidizeds_and_a_file_that_fails_to_load_counts_not(tm
     (model / "ios.rb").write_text("class IOS < Oxidized::Model; end\n")
     run()
     assert listed() == ["sw2", "sw3", "sw4"]
-    # a class of that name that isn't one of Oxidized's models
-    (model / "junos.rb").write_text("class JunOS; end\n")
+    # a file without the class that keeps the gem's file from defining
+    # it: the loader falls back to the gem's file, and finds no model
+    (model / "junos.rb").write_text(
+        "class Oxidized::Model\n  def self.inherited(_)\n    raise 'no'\n  end\nend\n")
     done = run()
     assert listed() == ["sw2", "sw3"]
     assert "left sw4 out of Oxidized's list: Oxidized's loader doesn't take model/junos.rb" in done.stdout
+    (model / "junos.rb").write_text("module Kernel\n  def require(_)\n    false\n  end\nend\n")
+    run()
+    assert listed() == ["sw2", "sw3"]
+    # a class of that name that isn't one of Oxidized's models
+    (model / "junos.rb").write_text("class JunOS; end\n")
+    run()
+    assert listed() == ["sw2", "sw3"]
     # a link, which the loader follows, even to a good file; and its aliases
     (tmp_path / "aliases").write_text("cisco ios\n")
     good = tmp_path / "junos.rb"

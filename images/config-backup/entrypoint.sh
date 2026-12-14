@@ -84,8 +84,11 @@ record_keys() {
 # As root, and never through a link: a symlink in hostkeys/'s place is left
 # alone; the folder is entered (cd -P) and checked to be the one that stat
 # saw, so one swapped in since changes nothing; and each name in it changes
-# with chown -h, relative to it, so a symlink there changes itself, and a
-# folder there isn't entered.
+# with chown -h, relative to it (./name: GNU stat reads stdin for -), so a
+# symlink there changes itself, and a folder there isn't entered. It reads
+# keys_max names at most: hostkeys.rb keeps a few files there, and a folder
+# with many more would hold each start back one stat at a time.
+keys_max=1000
 keys_back() {
     uid=$(id -u oxidized 2>/dev/null) && gid=$(id -g oxidized 2>/dev/null) || return 0
     keys=$dir/hostkeys
@@ -98,11 +101,16 @@ keys_back() {
             echo "patchbay-config-backup: $keys changed while it was opened: left as it is"
             exit 0
         fi
-        n=0
+        n=0 names=0
         for f in .[!.]* ..?* *; do
-            [ -e "$f" ] || [ -L "$f" ] || continue      # a pattern that matched nothing
-            [ "$(stat -c '%u:%g' -- "$f" 2>/dev/null)" != "$uid:$gid" ] || continue
-            chown -h oxidized:oxidized -- "$f" 2>/dev/null && n=$((n + 1))
+            [ -e "./$f" ] || [ -L "./$f" ] || continue      # a pattern that matched nothing
+            names=$((names + 1))
+            if [ "$names" -gt "$keys_max" ]; then
+                echo "patchbay-config-backup: $keys has more than $keys_max names: the rest are left as they are"
+                break
+            fi
+            [ "$(stat -c '%u:%g' -- "./$f" 2>/dev/null)" != "$uid:$gid" ] || continue
+            chown -h oxidized:oxidized -- "./$f" 2>/dev/null && n=$((n + 1))
         done
         if [ "${seen##*|}" != "$uid:$gid" ] || [ "$n" -gt 0 ]; then
             if chown -h oxidized:oxidized . 2>/dev/null; then

@@ -246,7 +246,7 @@ def test_gives_hostkeys_back_to_the_engines_user_without_following_a_link(engine
     out, _ = start(env, script).communicate(timeout=10)
     here = os.path.realpath(keys)
     got = [ln for ln in calls.read_text().splitlines() if ln.startswith(f"{here}|")]
-    assert sorted(got) == sorted(f"{here}|-h oxidized:oxidized -- {n}"
+    assert sorted(got) == sorted(f"{here}|-h oxidized:oxidized -- ./{n}"
                                  for n in (".hidden", "-n", "known_hosts", "link", "sub")) + [
         f"{here}|-h oxidized:oxidized ."]
     assert "deeper" not in calls.read_text() and str(outside) not in calls.read_text()
@@ -271,6 +271,48 @@ def test_gives_hostkeys_back_to_the_engines_user_without_following_a_link(engine
     assert f"{keys} changed while it was opened: left as it is" in out
     assert not any(ln.startswith(f"{here}|") for ln in calls.read_text().splitlines())
     assert "starting Oxidized" in out
+
+
+@pytest.mark.skipif(not _gnu_stat(), reason="needs GNU stat, as the image has")
+def test_hostkeys_names_read_as_files_a_dash_too_and_no_more_than_a_cap(engine, tmp_path):
+    """GNU stat reads stdin for a name that is `-`, so the script reads
+    ./- instead: a folder that is already the engine's user's changes
+    nothing, at each start. It reads keys_max names at most."""
+    env, args, script, conf = engine
+    calls = tmp_path / "calls"
+    (tmp_path / "bin" / "chown").write_text(f'#!/bin/sh\necho "$PWD|$*" >> "{calls}"\n')
+    real = subprocess.run(["sh", "-c", "command -v id"], capture_output=True, text=True).stdout.strip()
+    (tmp_path / "bin" / "id").write_text(   # the engine's user is the test's own
+        f'#!/bin/sh\n[ "$2" = oxidized ] && exec {real} "$1"\nexec {real} "$@"\n')
+    for tool in ("chown", "id"):
+        (tmp_path / "bin" / tool).chmod(0o755)
+    (conf / "config").write_text(CSV)
+    (conf / "router.db").write_text("sw1.example.net:192.0.2.1:ios\n")
+    keys = conf / "hostkeys"
+    keys.mkdir()
+    for name in ("-", "known_hosts"):
+        (keys / name).write_text("")
+
+    here = os.path.realpath(keys)
+
+    def run():
+        p = subprocess.Popen(["sh", str(script), "runsvdir", "-P", "/etc/service"], env=env,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True)
+        return p.communicate(timeout=60)[0]
+
+    def changed():
+        lines = calls.read_text().splitlines() if calls.exists() else []
+        return [ln for ln in lines if ln.startswith(f"{here}|")]
+    out = run()
+    assert changed() == [] and "gave" not in out and "starting Oxidized" in out
+    # more names than the cap: the rest are left, and the start goes on
+    cap = int(re.search(r"^keys_max=(\d+)$", BACKUP.read_text(), re.M).group(1))
+    for i in range(cap):
+        (keys / f"n{i:05}").write_text("")
+    out = run()
+    assert f"{keys} has more than {cap} names: the rest are left as they are" in out
+    assert changed() == [] and "starting Oxidized" in out
 
 
 def test_the_monitor_script_ends_by_handing_over_to_upstream_init(tmp_path):
