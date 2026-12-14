@@ -37,13 +37,21 @@ as_engine() {
     fi
 }
 
+# plain FILE: a regular file, not a symlink. patchbay's group can write in
+# the engine's folder, so a name there could be a link to a FIFO or a device,
+# where a read would block, or to a file that only root reads (#425): each
+# file is checked before it is read.
+plain() { [ -f "$1" ] && [ ! -L "$1" ]; }
+
 # Oxidized reads its devices from router.db: the config is missing (a new
 # install), or selects the csv source
 gated() {
-    [ ! -e "$config" ] || grep -q -E '^[[:space:]]*default:[[:space:]]*csv([[:space:]]|$)' "$config" 2>/dev/null
+    if [ ! -e "$config" ] && [ ! -L "$config" ]; then return 0; fi
+    plain "$config" && grep -q -E '^[[:space:]]*default:[[:space:]]*csv([[:space:]]|$)' "$config" 2>/dev/null
 }
 
 owned() {           # owned FILE: patchbay wrote it
+    plain "$1" || return 1
     first=
     IFS= read -r first 2>/dev/null < "$1" || [ -n "$first" ] || return 1
     [ "$first" = "$MARK" ]
@@ -64,11 +72,11 @@ usable() { as_engine usable_here; }
 # list_sum: a checksum of the list that Oxidized reads, read as the engine's
 # user, or "none"
 list_sum() { as_engine list_sum_here; }
-list_sum_here() { { cksum < "$(reads)"; } 2>/dev/null || echo none; }
+list_sum_here() { src=$(reads); plain "$src" && { cksum < "$src"; } 2>/dev/null || echo none; }
 
 usable_here() {
     src=$(reads)
-    [ -f "$src" ] && [ -r "$src" ] || return 1
+    plain "$src" && [ -r "$src" ] || return 1
     if owned "$src"; then
         # a device line whose third field is a model of this Oxidized
         awk -F '\t' -v g="$model_dir" -v l="$dir/model" '

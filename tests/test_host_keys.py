@@ -496,6 +496,33 @@ def _sh(lib, what):
     return subprocess.run(["sh", "-c", f'. "{lib}"; {what}'], capture_output=True, text=True)
 
 
+def test_the_gate_never_reads_a_fifo_or_a_link_in_the_engines_folder(tmp_path):
+    """A link that patchbay's group put in the engine's folder, to a FIFO or
+    to a file elsewhere: the gate and the watcher's checks answer at once,
+    without reading through it."""
+    lib, folder = _shell_lib(tmp_path)
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.write_text(cb.LIST_HEAD + "sw1\t192.0.2.10\tios\tu\tp\tnil\n")
+    for target in (fifo, elsewhere):
+        for name in ("config", "router.db"):
+            (folder / name).unlink(missing_ok=True)
+        (folder / "router.db").symlink_to(target)
+        (folder / "config").symlink_to(target)
+        for what, code in (("owned " + str(folder / "router.db"), 1), ("owned " + str(folder / "config"), 1),
+                           ("usable", 1), ("gated", 1)):
+            done = subprocess.run(["sh", "-c", f'. "{lib}"; {what}'], capture_output=True,
+                                  text=True, timeout=10)
+            assert done.returncode == code, (target, what)
+        assert _sh(lib, "list_sum").stdout.strip() == "none"
+    # the fifo was never opened for a read: a writer would block forever
+    assert fifo.exists()
+    # the watcher's checksum of the config, the same
+    watch = (IMAGE / "watch.sh").read_text()
+    assert 'sum() { plain "$1" && ' in watch
+
+
 def test_with_patchbays_config_the_engine_waits_for_a_device_with_a_key(tmp_path):
     lib, folder = _shell_lib(tmp_path)
     (folder / "router.db").write_text(_list(("sw1", "192.0.2.10", "ios", "u", "p", "nil")))
