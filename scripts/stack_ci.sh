@@ -68,6 +68,7 @@ cleanup() {
         echo "::group::stack state at the failure"
         dc ps -a || true
         dc logs --no-color --tail 150 || true
+        docker logs --tail 100 "$legacy_sim" 2>&1 || true
         echo "::endgroup::"
     fi
     remove > /dev/null
@@ -930,7 +931,9 @@ step "a device that offers only legacy SSH algorithms: the engine backs it up wi
 # shell is bash, which Oxidized's linuxgeneric model backs up: busybox's sh
 # asks the terminal for its cursor position after the prompt, so the prompt
 # that Oxidized waits for doesn't end the line, and the backup times out
-docker network create --subnet 192.0.2.0/24 "$legacy_net" > /dev/null || fail "the legacy device's network failed"
+# (a /28, so that the engine gets no route to the other 192.0.2.x addresses
+# that this script uses as ones where nothing answers)
+docker network create --subnet 192.0.2.16/28 "$legacy_net" > /dev/null || fail "the legacy device's network failed"
 docker run -d --name "$legacy_sim" --network "$legacy_net" --ip 192.0.2.20 --hostname legacy-sw \
     -e "CI_LOGIN=$login_pw" --entrypoint sh ghcr.io/dsmorgan/patchbay-monitor:ci -c \
     'apk add --no-cache openssh-server bash > /dev/null && ssh-keygen -q -t rsa -b 3072 -N "" -f /etc/ssh/ssh_host_rsa_key &&
@@ -939,7 +942,7 @@ docker run -d --name "$legacy_sim" --network "$legacy_net" --ip 192.0.2.20 --hos
             -o Ciphers=aes256-cbc -o HostKeyAlgorithms=ssh-rsa -o LogLevel=DEBUG1 &&
      /usr/sbin/sshd -T "$@" | grep -E "^(kexalgorithms|ciphers|hostkeyalgorithms) " &&
      exec /usr/sbin/sshd -D -e "$@"' > /dev/null
-legacy_ready() { docker logs "$legacy_sim" 2>&1 | grep -q 'Server listening'; }
+legacy_ready() { grep -q 'Server listening' <<< "$(docker logs "$legacy_sim" 2>&1)"; }
 until_ok 120 "the legacy SSH device to listen" legacy_ready
 offers=$(docker logs "$legacy_sim" 2>&1 | grep -E '^(kexalgorithms|ciphers|hostkeyalgorithms) ' | sort)
 [ "$offers" = "$(printf 'ciphers aes256-cbc\nhostkeyalgorithms ssh-rsa\nkexalgorithms diffie-hellman-group1-sha1')" ] \
@@ -976,8 +979,8 @@ poll=$(dc exec -T poller patchbay poll 2>&1) || true     # another source's trou
 # the engine's config names no SSH algorithm, for any model
 ! dc exec -T config-backup grep -qE '^models:|ssh_(kex|encryption|hmac|host_key)' "$cbdir/config" \
     || fail "the engine's config has SSH settings"
-dc exec -T config-backup grep -q '^legacy-sw.example.net	192.0.2.20	linuxgeneric	backup	' "$cbdir/router.db" \
-    || fail "patchbay's list lacks the legacy device"
+dc exec -T config-backup grep -q '^legacy-sw\.example\.net	192\.0\.2\.20	linuxgeneric	backup	' "$cbdir/router.db" \
+    || { echo "$poll"; fail "patchbay's list lacks the legacy device"; }
 legacy_key() { dc exec -T config-backup grep -q '^192.0.2.20 ssh-rsa ' "$cbdir/hostkeys/known_hosts"; }
 until_ok 180 "the engine to record the legacy device's ssh-rsa host key" legacy_key
 legacy_print=$(dc exec -T config-backup ssh-keygen -lf "$cbdir/hostkeys/known_hosts" | awk '$3 == "192.0.2.20" {print $2}' | head -n 1 | tr -d '\r')
