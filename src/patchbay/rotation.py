@@ -6,9 +6,12 @@ a change of an SNMP credential's secret that devices use, from **Settings**
 patchbay asks, and the engine acts: patchbay never holds the database
 password, joins the engines' network, or uses the Docker socket. This module
 is the only one that writes to the requests volume, which the stack file
-mounts read-write in `patchbay` and `poller` and read-only in `monitor`. The
-engine's script (images/monitor/setup.sh) reads it as root, and says how each
-rotation went in a state file in the link volume, which patchbay reads.
+mounts read-write in `patchbay` and `poller` and read-only in `monitor` and
+`config-backup`. The engine's script (images/monitor/setup.sh) reads it as
+root, and says how each rotation went in a state file in the link volume,
+which patchbay reads. The config backup engine's requests to forget a
+device's SSH host key (#425) go through `put_request` too, from
+host_keys.py, which documents them.
 
 The files, whose names and keys are part of the stack's layout (ADR-0006,
 amendment of #334). Each has a `format` number, which only a major changes;
@@ -227,6 +230,27 @@ def _write(name: str, doc: dict) -> None:
             os.fsync(dfd)
         finally:
             os.close(dfd)
+
+
+def put_request(name: str, doc: dict) -> None:
+    """Write another engine's request into the requests volume (#425): the
+    one way into it besides this module's own. NAME is a plain file name.
+    Raises OSError."""
+    if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,95}\.json", name):
+        raise ValueError(name)
+    _write(name, doc)
+
+
+def read_request(name: str) -> dict | None:
+    """A request in the requests volume, as `put_request` wrote it, or None."""
+    if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,95}\.json", name):
+        raise ValueError(name)
+    return _read(os.path.join(REQUESTS_DIR, name))
+
+
+def requests_writable() -> bool:
+    """Whether the stack file mounts the requests volume, writable, here."""
+    return os.path.isdir(REQUESTS_DIR) and os.access(REQUESTS_DIR, os.W_OK | os.X_OK)
 
 
 def _number(v) -> bool:

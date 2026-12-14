@@ -13,6 +13,12 @@
 # Oxidized when the list empties, starts it again, and has it pick up each
 # change.
 #
+# With patchbay's config (#425), Oxidized reads the engine's copy of the list,
+# which holds only the devices whose SSH host key the engine has recorded,
+# and that copy is what must be usable. The engine records the keys
+# (hostkeys.rb, a runit service), and runit starts only after this wait, so
+# each check runs one pass of it first.
+#
 # The script gates only when Oxidized reads its devices from that file: the
 # config beside it is missing (a new install), or has a line `default: csv`
 # (the source Oxidized's CSV reader uses, as in docs/deployment.md). Any other
@@ -41,8 +47,21 @@ reader=10001                           # patchbay's uid and gid
 wait_s=10
 log_every=6   # one "waiting" line per this many checks
 
-# dir, list, config, gated, usable, why
+# dir, list, config, gated, owned, usable, why
 . /usr/local/lib/patchbay/devices.sh
+hostkeys=/etc/service/patchbay-hostkeys/run
+
+# record_keys: one pass of hostkeys.rb, for a list that patchbay wrote. In
+# the background, and waited for, so that a stop signal ends the wait at once
+# even while the pass waits on a device that doesn't answer
+keys_pid=0
+record_keys() {
+    [ -f "$hostkeys" ] && owned "$list" || return 0
+    ruby "$hostkeys" --once &
+    keys_pid=$!
+    wait "$keys_pid" || true
+    keys_pid=0
+}
 
 # set_dir: root, group 10001, 0750: only root and patchbay's group open it
 set_dir() {
@@ -115,10 +134,10 @@ done
 
 if gated; then
     # leave at once on a stop signal; `wait` lets the trap run mid-sleep
-    trap 'kill "$sleeper" 2>/dev/null || true; echo "patchbay-config-backup: stopped while waiting for devices"; exit 0' TERM INT
+    trap 'for p in "$sleeper" "$keys_pid"; do [ "$p" = 0 ] || kill "$p" 2>/dev/null || true; done; echo "patchbay-config-backup: stopped while waiting for devices"; exit 0' TERM INT
     sleeper=0
     n=0
-    until usable; do
+    until record_keys; usable; do
         if [ $((n % log_every)) -eq 0 ]; then
             echo "patchbay-config-backup: waiting for a device list: $list $(why). Give a device a config backup login on patchbay's Settings, or write the file yourself (see docs/deployment.md); checking every ${wait_s}s."
         fi

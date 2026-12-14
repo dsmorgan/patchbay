@@ -256,6 +256,15 @@ def _config_backup(conn: sqlite3.Connection, settings, report: Report) -> None:
     if done.state == "written":
         report.say(f"[ok]   config backup engine: wrote its device list "
                    f"({done.devices} device{'' if done.devices == 1 else 's'})")
+    # each device whose SSH host key changed, or that the engine couldn't
+    # read one from (#425): the engine sends neither one a login
+    from . import host_keys
+    try:
+        lines = host_keys.warnings(host_keys.read(settings))
+    except Exception as e:      # a bug here must not fail the poll
+        lines = [f"host keys: {type(e).__name__}"]
+    for line in lines:
+        report.say(f"[warn] config backup engine: {line}", err=True)
 
 
 def _record_rotations(conn: sqlite3.Connection, report: Report) -> None:

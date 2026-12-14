@@ -186,8 +186,9 @@ services:
 
   # The config backup engine: Oxidized today. It waits until its device list
   # has a device. When patchbay writes its config, it has no web listener:
-  # patchbay reads its git repository in the configs volume. A config that
-  # you wrote keeps its listener, which the alias oxidized reaches.
+  # patchbay reads its git repository in the configs volume. It also records
+  # each device's SSH host key there and checks it. A config that you wrote
+  # keeps its listener, which the alias oxidized reaches.
   config-backup:
     image: ghcr.io/dsmorgan/patchbay-config-backup:${PATCHBAY_ENGINES:-latest}
     environment:
@@ -195,6 +196,7 @@ services:
     volumes:
       - ${PATCHBAY_CONFIGS:-configs}:/home/oxidized/.config/oxidized
       - link-config-backup:/run/patchbay/link-config-backup
+      - requests:/run/patchbay/requests:ro                # patchbay's requests to forget a host key
     # Oxidized's own start (runit) gives the configs volume back to its user
     # (CHOWN, DAC_OVERRIDE) and drops to that user (SETUID, SETGID); the
     # entrypoint writes the link file as root and hands it to patchbay's uid

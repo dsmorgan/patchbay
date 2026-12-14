@@ -100,11 +100,17 @@ SECTIONS: tuple[Section, ...] = (
         "logins", "Data", "Config backup logins",
         "The read-only logins that the config backup engine signs in to devices with, to read "
         "their configs.",
-        ("logins", "loginsengine", "loginsleft", "loginslocked"),
+        ("logins", "loginsengine", "loginsleft", "loginslocked", "hostkeys"),
         items=(("logins", "Add a config backup login",
                 "The login, user name, and password that Oxidized uses to read a device's "
                 "config over SSH, and the devices and models that use it. The engine's "
-                "device list, router.db."),)),
+                "device list, router.db."),
+               ("logins", "Enable password",
+                "A login's optional enable password, for privileged mode: the node's enable "
+                "variable. enable_env for patchbay settings import."),
+               ("hostkeys", "SSH host keys",
+                "Each device's recorded SSH host key fingerprint, known_hosts, a changed or "
+                "refused key, and Forget key after a device was replaced."))),
     Section(
         "cables", "Your network", "Cables and names",
         "What nothing can discover: cables, other names for a device, switches that can't "

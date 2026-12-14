@@ -6,6 +6,11 @@ one keeps what is saved, but only for the devices it was saved for
 (ADR-0007): giving the login another device, renaming it, or a device that
 moved to another address needs the password again.
 
+A login may also have an enable password (#426), for devices whose config
+takes privileged mode. It is optional, sealed with the password, for the
+same devices, and follows the same rules. A form without its inputs keeps
+what is saved.
+
 Entries have no id of their own. `login_id` names a login by its entry, its
 devices, and its password's random revision, so a login that changed since
 the page opened is no longer found.
@@ -17,7 +22,7 @@ import json
 import sqlite3
 from typing import Any, Mapping
 
-from . import config_backup, settings_store as store
+from . import config_backup, host_keys, settings_store as store
 from .settings_view import TEXT_MAX, Refused
 from .vault import KeyProblem, Vault
 
@@ -52,11 +57,34 @@ def _fix(errors: Mapping[str, str]) -> Refused:
                                                     errors.items()), errors)
 
 
+def _saved_enable(vault: Vault | None, saved: Mapping[str, tuple[str, str]], name: str) -> bool:
+    if vault is None or name not in saved:
+        return False
+    try:
+        return store.open_login_all(vault, name, saved[name][0])[2] is not None
+    except KeyProblem:
+        return False
+
+
+def _unreadable(vault: Vault | None, saved: Mapping[str, tuple[str, str]], name: str) -> bool:
+    """The login's saved password is there, but the key file can't open it."""
+    if vault is None or name not in saved:
+        return False
+    try:
+        store.open_login_all(vault, name, saved[name][0])
+    except KeyProblem:
+        return True
+    return False
+
+
 def save(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
-         form: Mapping[str, list[str]]) -> tuple[dict[str, Any], dict[str, str | None]]:
+         form: Mapping[str, list[str]], vault: Vault | None = None,
+         ) -> tuple[dict[str, Any], dict[str, "str | store.Typed | None"]]:
     """Add or change a login, and the devices that use it. `form` has each
     field's values as the page posts them, unstripped: a space can be part of
-    a password."""
+    a password. The enable password's inputs (`enable`, `no_enable`,
+    `enable_env`) are optional (#426). With `vault`, a password entered for
+    new devices also asks for the saved enable password again."""
     def one(key: str) -> str:
         v = form.get(key, [""])
         return v[0] if v else ""
@@ -85,6 +113,12 @@ def save(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
             entry["password_env"] = store.check_env_name(env_name)
         except ValueError as e:
             errors["Variable"] = f"this {e}."
+    enable_env = one("enable_env").strip()
+    if enable_env:
+        try:
+            entry["enable_env"] = store.check_env_name(enable_env)
+        except ValueError as e:
+            errors["Enable variable"] = f"this {e}."
     password, remove = one("password"), one("no_password") == "on"
     if password:
         try:
@@ -93,6 +127,18 @@ def save(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
             errors["Password"] = f"this {e}."
     if password and remove:
         errors["Password"] = "either enter one, or select to remove the saved one."
+    enable, no_enable = one("enable"), one("no_enable") == "on"
+    if enable:
+        try:
+            store.check_login_part(enable)
+        except ValueError as e:
+            errors["Enable password"] = f"this {e}."
+        if remove:
+            errors["Enable password"] = "it goes with the password: keep the password to keep one."
+        elif not password and (old not in saved or _unreadable(vault, saved, old)):
+            errors["Enable password"] = "enter the login's password too."
+    if enable and no_enable:
+        errors["Enable password"] = "either enter one, or select to remove the saved one."
     devices = {d["name"] for d in doc.get("devices", ())}
     picked: dict[str, str] = {}
     for device in dict.fromkeys(form.get("device", [])):
@@ -124,11 +170,20 @@ def save(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
             raise _fix({"Password": "enter it again: patchbay sends a saved password only to "
                                     f"the devices it was saved for, and {', '.join(added)} "
                                     f"{'is' if len(added) == 1 else 'are'} new."})
-    entered: dict[str, str | None] = {}
-    if password:
-        entered[name] = password
-    elif remove:
+    if (password and not enable and not no_enable and old in saved
+            and _saved_enable(vault, saved, old)
+            and (name != old or any(t not in store.login_targets(doc, old)
+                                    for t in store.login_targets(new, name)))):
+        raise _fix({"Enable password": "enter it again too: a login with a new name needs it."
+                    if name != old else "enter it again too: patchbay sends a saved enable "
+                                        "password only to the devices it was saved for."})
+    entered: dict[str, str | store.Typed | None] = {}
+    if remove:
         entered[name] = None
+    elif enable or no_enable:
+        entered[name] = store.Typed(password or None, enable or None, no_enable and not enable)
+    elif password:
+        entered[name] = password
     return new, entered
 
 
@@ -150,15 +205,18 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
     for e in doc.get("logins", ()):
         name = e["name"]
         targets = store.login_targets(doc, name)
+        enable = False
         if name not in saved:
             state = "none"
         else:
             try:
-                was_for = store.open_login(vault, name, saved[name][0])[0]
+                was_for, _, has = store.open_login_all(vault, name, saved[name][0])
                 state = "saved" if all(t in was_for for t in targets) else "partly"
+                enable = has is not None
             except KeyProblem:
                 state = "unreadable"
         rows.append({"name": name, "user": e["user"], "env": e.get("password_env", ""),
+                     "enable_env": e.get("enable_env", ""), "enable": enable,
                      "id": login_id(doc, saved, name), "state": state,
                      "state_text": STATES[state], "saved": name in saved,
                      "devices": [{"name": d["device"], "model": d["model"]}
@@ -169,11 +227,15 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
         engine = config_backup.status(conn, env, settings)
     except (sqlite3.Error, store.DeclarationReadError):
         engine = config_backup.Status("unreachable", "patchbay can't read its settings.")
+    try:
+        keys = host_keys.read(settings)
+    except Exception:       # the section shows without them, never an error page
+        keys = None
     return {
         "rows": rows, "editable": signed_in and not blocked, "signed_in": signed_in,
         "devices": [{"name": d["name"], "address": d["address"],
                      "login": uses.get(d["name"], {}).get("login"),
                      "model": uses.get(d["name"], {}).get("model", "")}
                     for d in doc.get("devices", ())],
-        "engine": engine, "models": MODELS,
+        "engine": engine, "models": MODELS, "host_keys": keys,
     }

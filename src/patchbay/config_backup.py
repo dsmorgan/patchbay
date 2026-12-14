@@ -11,9 +11,21 @@ only then, patchbay writes two files there:
   history in the git repository where docs/deployment.md has it. Its web
   listener is off (#357): it has no authentication, and patchbay reads the
   repository instead (config_repo.py, chosen by `reads_repo`). A hook that
-  the image ships records each device's last run beside it.
+  the image ships records each device's last run beside it. It checks each
+  device's SSH host key (`secure: true`, #425), and reads its devices from
+  the engine's copy of the list, `hostkeys/router.db`, which holds only the
+  devices whose host key the engine has recorded (host_keys.py).
 - `router.db`: one line for each device that has a login and a model, with
-  its name, address, model, user, and password.
+  its name, address, model, user, password, and enable password (#426), or
+  `nil` for none: Oxidized's CSV reader reads that word as no value.
+
+The enable password reaches Oxidized as the node's `enable` variable. Its
+web API would show each node's variables to anyone who reaches its port,
+which is why the enable password is written only into the list that goes
+with this config, whose web listener is off: patchbay writes both files or
+neither, and only while both are its own. So no API serves it; the list's
+readers are the engine's user, patchbay's containers (the engine's group),
+and whoever can read the `configs` volume on the host.
 
 Each file starts with MARK. patchbay never writes over a file without it, so
 a hand-written config or device list stays as it is, and it claims none until
@@ -53,6 +65,9 @@ from .vault import KeyProblem, Vault
 
 CONFIGS_DIR = "/run/patchbay/configs"   # where the stack file mounts the engine's folder
 CONFIG, LIST = "config", "router.db"
+HOSTKEYS = "hostkeys"                   # the engine's own folder for host keys (#425)
+KEYED = f"{HOSTKEYS}/router.db"         # its copy of the list: the devices with a recorded key
+ENGINE_DIR = "/home/oxidized/.config/oxidized"  # the same folder, inside the engine
 MARK = "# patchbay: managed file, format 1"
 READ_MAX = 4_000_000
 TEMP = ".patchbay-"                     # what each temporary file's name starts with
@@ -68,6 +83,8 @@ interval: 3600
 resolve_dns: false
 input:
   default: ssh
+  ssh:
+    secure: true
 extensions:
   oxidized-web:
     load: false
@@ -86,7 +103,7 @@ output:
 source:
   default: csv
   csv:
-    file: "/home/oxidized/.config/oxidized/router.db"
+    file: "/home/oxidized/.config/oxidized/hostkeys/router.db"
     delimiter: !!str "\\t"
     map:
       name: 0
@@ -94,14 +111,21 @@ source:
       model: 2
       username: 3
       password: 4
+    vars_map:
+      enable: 5
 """
 
 LIST_HEAD = f"""{MARK}
 # patchbay writes this list for the config backup engine that the stack runs,
 # from the devices with a config backup login on Settings. patchbay replaces
 # it, so a change here wouldn't last. Fields, separated by tabs: name,
-# address, model, user, password.
+# address, model, user, password, enable password (nil for none). The engine
+# copies the line of each device whose SSH host key it has recorded into
+# hostkeys/router.db, which Oxidized reads.
 """
+# Oxidized's CSV reader: no value. Safe because check_login_part refuses the
+# word "nil" as a password or an enable password, so no real one reads as it.
+NO_ENABLE = "nil"
 
 
 @dataclass(frozen=True)
@@ -111,6 +135,7 @@ class Node:
     model: str
     user: str
     password: str
+    enable: str | None = None
 
     def __repr__(self) -> str:      # the password never reaches a log through a repr
         return f"Node(name={self.name!r}, address={self.address!r}, model={self.model!r})"
@@ -141,7 +166,7 @@ def nodes(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
     it was saved for."""
     devices = {d["name"]: d for d in doc.get("devices", ())}
     logins = {e["name"]: e for e in doc.get("logins", ())}
-    opened: dict[str, tuple[list[list[str]], str] | str] = {}
+    opened: dict[str, tuple[list[list[str]], str, str | None] | str] = {}
     out, left = [], {}
     for e in doc.get("device_logins", ()):
         name, login = e["device"], e["login"]
@@ -156,27 +181,27 @@ def nodes(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
                 opened[login] = "its login has no password: enter one on Settings"
             else:
                 try:
-                    opened[login] = store.open_login(vault, login, saved[login][0])
+                    opened[login] = store.open_login_all(vault, login, saved[login][0])
                 except KeyProblem as why:
                     opened[login] = f"patchbay can't read its login's password. {why}"
         got = opened[login]
         if isinstance(got, str):
             left[name] = got
             continue
-        was_for, password = got
+        was_for, password, enable = got
         address = devices[name]["address"]
         if [name, address] not in was_for:
             left[name] = (f"its login's password was saved before {name} had that login, or "
                           "that address: enter the password again on Settings")
             continue
-        out.append(Node(name, address, e["model"], logins[login]["user"], password))
+        out.append(Node(name, address, e["model"], logins[login]["user"], password, enable))
     return sorted(out, key=lambda n: n.name), left
 
 
 def render_list(found: list[Node]) -> str:
     lines = []
     for n in found:
-        fields = (n.name, n.address, n.model, n.user, n.password)
+        fields = (n.name, n.address, n.model, n.user, n.password, n.enable or NO_ENABLE)
         # the settings' checks already refuse these; a line must never split
         if any(not f or any(c in f for c in "\t\r\n") for f in fields):
             continue

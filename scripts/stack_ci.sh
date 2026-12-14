@@ -4,8 +4,10 @@
 # monitoring engine's token and database password from Ops (#353), the change
 # of a device's SNMP community from Settings (#415), the way back from an older
 # dbdata restored without its engine-secrets, and an engine-secrets volume
-# removed, with and without MYSQL_PASSWORD in .env (#404, #424), and the config backup
-# engine's device list that patchbay writes (#356).
+# removed, with and without MYSQL_PASSWORD in .env (#404, #424), the config
+# backup engine's device list that patchbay writes (#356), and the device SSH
+# host keys that the engine records and checks (#425), with a login's enable
+# password (#426).
 #
 #   scripts/stack_ci.sh full   compose.yaml: patchbay and both engines
 #   scripts/stack_ci.sh app    compose.app.yaml: patchbay alone
@@ -45,13 +47,14 @@ cp "$here/$file" "$scratch/compose.yaml"
 cd "$scratch"
 jar=$scratch/cookies
 sim=$COMPOSE_PROJECT_NAME-sim
+ssh_sim=$COMPOSE_PROJECT_NAME-ssh
 
 step() { printf '\n== %s\n' "$*"; }
 fail() { echo "::error::$*"; exit 1; }
 dc() { docker compose "$@"; }
 
 remove() {
-    docker rm -f "$sim" > /dev/null 2>&1 || true
+    docker rm -f "$sim" "$ssh_sim" > /dev/null 2>&1 || true
     dc down -v --remove-orphans 2>&1 || true
 }
 
@@ -104,7 +107,8 @@ finish() {
     left=$( { docker ps -aq --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME"
               docker volume ls -q --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME"
               docker network ls -q --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME"
-              docker ps -aq --filter "name=^$sim\$"; } | grep -c . || true)
+              docker ps -aq --filter "name=^$sim\$"
+              docker ps -aq --filter "name=^$ssh_sim\$"; } | grep -c . || true)
     [ "$left" = 0 ] || fail "down -v left $left containers, volumes, or networks"
     trap - EXIT
     cd / && rm -rf "$scratch"
@@ -638,24 +642,43 @@ until_ok 300 "the engine's API after its own restart" api_ok
 step "config backup logins: patchbay leaves a hand-written config alone (#356)"
 login_pw="ci-login-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
 echo "::add-mask::$login_pw"
+enable_pw="ci-enable-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+echo "::add-mask::$enable_pw"
+# the device that the config backup engine backs up: an SSH server in the
+# monitoring engine's image (Alpine), with the login's user and password.
+# Its shell isn't a switch's, so Oxidized signs in and then fails at the
+# prompt: what counts here is the host key, and whether the login reached it
+docker run -d --name "$ssh_sim" --network "${COMPOSE_PROJECT_NAME}_default" \
+    -e "CI_LOGIN=$login_pw" --entrypoint sh ghcr.io/dsmorgan/patchbay-monitor:ci -c \
+    'apk add --no-cache openssh-server > /dev/null && ssh-keygen -A > /dev/null &&
+     adduser -D backup && printf "backup:%s\n" "$CI_LOGIN" | chpasswd > /dev/null 2>&1 &&
+     exec /usr/sbin/sshd -D -e' > /dev/null
+ssh_ready() { docker logs "$ssh_sim" 2>&1 | grep -q 'Server listening'; }
+until_ok 120 "the simulated SSH device to listen" ssh_ready
+ssh_ip=$(docker inspect --format "{{(index .NetworkSettings.Networks \"${COMPOSE_PROJECT_NAME}_default\").IPAddress}}" "$ssh_sim")
+[ -n "$ssh_ip" ] || fail "the simulated SSH device has no address"
+# sim_prints: the SHA-256 fingerprints of the device's host keys, as it has them
+sim_prints() { docker exec "$ssh_sim" sh -c 'for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$f"; done' | awk '{print $2}'; }
+accepted() { docker logs "$ssh_sim" 2>&1 | grep -c 'Accepted password for backup' || true; }
 cbdir=/home/oxidized/.config/oxidized
 sums() { dc exec -T config-backup sh -c "cat $cbdir/config $cbdir/router.db 2>/dev/null | cksum" | tr -d '\r'; }
 hand=$(sums)
 # a device and a login, through the settings file: the password comes from
 # the variable that the file names
 settings_import() { # settings_import <extra TOML>
-    dc exec -T -e "CI_LOGIN_PASSWORD=$login_pw" poller sh -c \
+    dc exec -T -e "CI_LOGIN_PASSWORD=$login_pw" -e "CI_ENABLE_SECRET=$enable_pw" poller sh -c \
         'patchbay settings export > /tmp/ci.toml && cat >> /tmp/ci.toml && patchbay settings import /tmp/ci.toml && rm /tmp/ci.toml'
 }
-settings_import <<'EOF_TOML' > /dev/null || fail "the settings import of a login failed"
+sed "s/SSH_IP/$ssh_ip/" <<'EOF_TOML' | settings_import > /dev/null || fail "the settings import of a login failed"
 [[devices]]
 name = "sim2"
-address = "192.0.2.2"
+address = "SSH_IP"
 
 [[logins]]
 name = "ci"
 user = "backup"
 password_env = "CI_LOGIN_PASSWORD"
+enable_env = "CI_ENABLE_SECRET"
 
 [[device_logins]]
 device = "sim2"
@@ -685,10 +708,85 @@ for f in config router.db; do
 done
 dc exec -T config-backup grep -qF "$login_pw" "$cbdir/router.db" || fail "the list lacks the login"
 ! dc exec -T config-backup grep -qF "$login_pw" "$cbdir/config" || fail "the config holds the password"
-# patchbay's config has no web listener (#357): the engine loads the list,
-# tries the device (192.0.2.2 doesn't answer), and its hook records the run
+# the enable password (#426): in the device list, as its sixth field, and
+# nowhere else
+[ "$(dc exec -T config-backup awk -F '\t' '$1 == "sim2" { print $6 }' "$cbdir/router.db" | tr -d '\r')" = "$enable_pw" ] \
+    || fail "the device list lacks the enable password"
+! dc exec -T config-backup grep -qF "$enable_pw" "$cbdir/config" || fail "the config holds the enable password"
+
+step "the engine records the device's SSH host key, and Oxidized signs in with it (#425)"
+recorded() { dc exec -T config-backup grep -q "^$ssh_ip " "$cbdir/hostkeys/known_hosts"; }
+until_ok 120 "the engine to record the device's host key" recorded
+# the key that the engine recorded is one that the device has
+recorded_print() { dc exec -T config-backup ssh-keygen -lf "$cbdir/hostkeys/known_hosts" | awk -v ip="$ssh_ip" '$3 == ip {print $2}' | head -n 1 | tr -d '\r'; }
+first_print=$(recorded_print)
+grep -qxF "$first_print" <<< "$(sim_prints)" || fail "the recorded key ($first_print) isn't the device's"
+for f in known_hosts state.json router.db; do
+    echo "hostkeys/$f: $(dc exec -T config-backup stat -c '%a %U' "$cbdir/hostkeys/$f" | tr -d '\r')"
+done
+[ "$(dc exec -T config-backup stat -c '%a %U' "$cbdir/hostkeys/router.db" | tr -d '\r')" = "400 oxidized" ] \
+    || fail "the engine's copy of the list, which holds the logins, isn't the engine user's alone"
+signed_in() { [ "$(accepted)" -gt 0 ]; }
+until_ok 180 "Oxidized to sign in to the device with the recorded key" signed_in
+# patchbay's config has no web listener (#357): the engine's hook records the run
 run_recorded() { dc exec -T config-backup test -s "$cbdir/status/sim2"; }
 until_ok 300 "the engine's hook to record the device's run" run_recorded
+page=$(curl -s --max-time 20 -b "$jar" "$base/settings") || fail "Settings didn't answer"
+grep -qF "$first_print" <<< "$page" || fail "Settings doesn't show the recorded fingerprint"
+grep -q 'Forget key' <<< "$page" || fail "Settings doesn't offer to forget the key"
+for secret in "$login_pw" "$enable_pw"; do
+    ! grep -qF "$secret" <<< "$page" || fail "Settings shows a login's secret"
+done
+# nor does anything else that patchbay serves (#426)
+for path in /configs /configs/sim2 /ops /healthz; do
+    ! curl -s --max-time 20 -b "$jar" "$base$path" | grep -qF "$enable_pw" \
+        || fail "$path shows the login's enable password"
+done
+! dc exec -T poller patchbay settings export | grep -qF "$enable_pw" \
+    || fail "the settings export holds the login's enable password"
+
+step "a changed host key: the engine refuses it and sends no login (#425)"
+docker exec "$ssh_sim" sh -c 'for t in ed25519 ecdsa rsa; do printf "y\n" | ssh-keygen -q -t $t -N "" -f /etc/ssh/ssh_host_${t}_key > /dev/null; done; kill -HUP 1' \
+    || fail "the simulated device's host keys didn't change"
+! grep -qxF "$first_print" <<< "$(sim_prints)" || fail "the simulated device still has its first key"
+before=$(accepted)
+# Oxidized tries each device at its start: restart it, as the watcher does
+dc exec -T config-backup sh -c 'chpst -u oxidized:oxidized kill -TERM "$(cat /etc/service/oxidized/supervise/pid)"' \
+    || fail "Oxidized didn't restart"
+refused() { dc exec -T config-backup grep -q 'Net::SSH::HostKeyMismatch' "$cbdir/status/sim2"; }
+until_ok 240 "Oxidized to refuse the changed key" refused
+[ "$(accepted)" = "$before" ] || fail "the login reached the device that presented another key"
+poll=$(dc exec -T poller patchbay poll 2>&1) || true
+grep -q '^\[warn\] config backup engine: sim2: its SSH host key changed' <<< "$poll" \
+    || { echo "$poll"; fail "the poll doesn't say that the device's key changed"; }
+grep -q 'its SSH host key changed' <<< "$(curl -s --max-time 20 -b "$jar" "$base/settings")" \
+    || fail "Settings doesn't say that the device's key changed"
+[ "$(recorded_print)" = "$first_print" ] || fail "the engine replaced the recorded key by itself"
+
+step "Forget key on Settings: the engine records the new key, and Oxidized signs in again (#425)"
+forget_requests() { dc exec -T poller sh -c 'ls /run/patchbay/requests/ | grep -c "^host-key-forget-" || true' | tr -d '\r'; }
+# it takes a signed-in session
+[ "$(post -d "device=sim2" "$base/settings/logins/host-key/forget" | cut -d' ' -f1)" = 403 ] \
+    || fail "Settings forgot a key without a signed-in session"
+[ "$(forget_requests)" = 0 ] || fail "a request to forget a key without a signed-in session"
+[ "$(post -b "$jar" -d "device=sim2" "$base/settings/logins/host-key/forget" | cut -d' ' -f1)" = 303 ] \
+    || fail "Settings didn't forget the key"
+[ "$(forget_requests)" = 1 ] || fail "Settings wrote no request to forget the key"
+request=$(dc exec -T poller sh -c 'cat /run/patchbay/requests/host-key-forget-*.json')
+grep -qF "$first_print" <<< "$request" || fail "the request doesn't name the key it forgets"
+for secret in "$login_pw" "$enable_pw"; do
+    ! grep -qF "$secret" <<< "$request" || fail "the request holds a login's secret"
+done
+new_print() { p=$(recorded_print); [ -n "$p" ] && [ "$p" != "$first_print" ]; }
+until_ok 180 "the engine to record the device's new key" new_print
+grep -qxF "$(recorded_print)" <<< "$(sim_prints)" || fail "the new recorded key isn't the device's"
+grep -q 'forgot the SSH host key of sim2' <<< "$(dc logs --no-color config-backup)" \
+    || fail "the engine's log doesn't say that it forgot the key"
+before=$(accepted)
+signed_in_again() { [ "$(accepted)" -gt "$before" ]; }
+until_ok 240 "Oxidized to sign in to the device with its new key" signed_in_again
+grep -qF "sim2 at $ssh_ip: forgotten" <<< "$(curl -s --max-time 20 -b "$jar" "$base/settings")" \
+    || fail "the history doesn't record the forgotten key"
 [ "$(dc exec -T config-backup cut -f1,2 "$cbdir/status/sim2" | tr -d '\r')" = "$(printf '1\tsim2')" ] \
     || fail "the hook's record of the run says: $(dc exec -T config-backup cat "$cbdir/status/sim2")"
 [ "$(docker inspect --format '{{.State.StartedAt}}' "$(dc ps -q config-backup)")" = "$cb_started" ] \
@@ -760,6 +858,7 @@ until_ok 120 "Oxidized to start again with the hand-written list" oxidized_answe
 step "no token or database password in any log"
 logs=$(dc logs --no-color 2>&1)
 ! grep -qF "$login_pw" <<< "$logs" || fail "a container log holds the login's password"
+! grep -qF "$enable_pw" <<< "$logs" || fail "a container log holds the login's enable password"
 for t in "$first" "$old" "$token"; do
     ! grep -qF "${t#*|}" <<< "$logs" || fail "a container log holds an API token"
     # and the engine's own log files

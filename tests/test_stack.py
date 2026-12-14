@@ -286,6 +286,8 @@ def test_volumes_are_named_and_each_has_its_writers(full):
     assert cb["security_opt"] == ["no-new-privileges:true"] and cb["cap_drop"] == ["ALL"]
     assert sorted(cb["cap_add"]) == ["CHOWN", "DAC_OVERRIDE", "SETGID", "SETUID"]
     assert m["monitor"]["/run/patchbay/requests"] == ("requests", False)  # #415: removes an SNMP request
+    # #425: the config backup engine reads the requests to forget a host key
+    assert m["config-backup"]["/run/patchbay/requests"] == ("requests", True)
     assert "/run/patchbay/requests" not in m["monitor-poller"]
     assert m["monitor"]["/run/patchbay/link"] == ("link", False)
     assert m["monitor-poller"]["/run/patchbay/link"] == ("link", True)    # #400: it only looks

@@ -198,7 +198,10 @@ def test_each_image_is_one_pinned_upstream_plus_its_scripts(name, upstream):
                                  # its run hook, which records each run (#357)
                                  ["status.sh", "/usr/local/lib/patchbay/status.sh"],
                                  # its watcher, one more runit service (#356)
-                                 ["watch.sh", "/etc/service/patchbay-watch/run"]]}
+                                 ["watch.sh", "/etc/service/patchbay-watch/run"],
+                                 # the host keys, one more runit service (#425)
+                                 ["hostkeys.rb", "/etc/service/patchbay-hostkeys/run"],
+                                 ["ssh_config", "/etc/ssh/ssh_config.d/patchbay.conf"]]}
     assert copies == scripts[name]
     assert not any(ln.split()[0] in {"ADD", "USER", "ENV"} for ln in lines)
     # the one RUN makes the link volume's mount point, as the engine's setup
@@ -207,3 +210,6 @@ def test_each_image_is_one_pinned_upstream_plus_its_scripts(name, upstream):
     runs = [ln for ln in text.replace("\\\n", " ").splitlines() if ln.startswith("RUN ")]
     assert len(runs) == 1
     assert f"mkdir -m 750 {mount} " in runs[0] + " " and f"chown 0:10001 {mount}" in runs[0]
+    if name == "config-backup":     # the requests volume's, as patchbay's image makes it (#425)
+        assert "mkdir -m 700 /run/patchbay/requests " in runs[0] + " "
+        assert "chown 10001:10001 /run/patchbay/requests" in runs[0]

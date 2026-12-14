@@ -199,7 +199,8 @@ def test_patchbay_writes_both_files_whole_for_the_engines_group_alone(conn, env,
         assert p.stat().st_gid == engine.configs.stat().st_gid
         assert p.read_text().splitlines()[0] == cb.MARK
     assert listing.read_text().splitlines()[-2:] == [
-        f"sw1\t192.0.2.10\tios\tbackup\t{SECRET}", f"sw2\t2001:db8::2\tprocurve\tbackup\t{SECRET}"]
+        f"sw1\t192.0.2.10\tios\tbackup\t{SECRET}\tnil",
+        f"sw2\t2001:db8::2\tprocurve\tbackup\t{SECRET}\tnil"]
     text = config.read_text()
     assert "resolve_dns: false" in text and "default: csv" in text and SECRET not in text
     assert not [p for p in engine.configs.iterdir() if p.name.startswith(".patchbay-")]
@@ -215,7 +216,14 @@ def test_the_config_is_valid_yaml_with_a_tab_delimiter():
     assert doc["source"]["csv"]["delimiter"] == "\t"
     assert doc["source"]["csv"]["map"] == {"name": 0, "ip": 1, "model": 2, "username": 3,
                                            "password": 4}
-    assert "vars_map" not in doc["source"]["csv"]     # the web API shows vars
+    # the enable password (#426), as the node's `enable` variable, which every
+    # model with privileged mode reads (vars(:enable), IronWare's included)
+    assert doc["source"]["csv"]["vars_map"] == {"enable": 5}
+    # ...and only beside a config whose web listener, which would show vars, is off
+    assert doc["extensions"]["oxidized-web"]["load"] is False
+    # host keys checked (#425), and the devices read from the engine's copy of the list
+    assert doc["input"]["ssh"]["secure"] is True
+    assert doc["source"]["csv"]["file"] == f"{cb.ENGINE_DIR}/{cb.KEYED}"
 
 
 def test_nothing_is_claimed_before_a_device_has_a_login(conn, env, engine):

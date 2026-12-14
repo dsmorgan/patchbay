@@ -3067,8 +3067,8 @@ def settings_logins(request: Request, form: dict = Depends(_login_editor)):
     """Add a config backup login, or with `old` and `rid`, change it."""
     from . import login_view
 
-    return _login_change(request, lambda doc, saved: login_view.save(doc, saved, form),
-                         _back(form.get("next", [""])[0]))
+    return _login_change(request, lambda doc, saved: login_view.save(
+        doc, saved, form, Vault(environment())), _back(form.get("next", [""])[0]))
 
 
 @app.post("/settings/logins/delete")
@@ -3077,6 +3077,28 @@ def settings_logins_delete(request: Request, form: dict = Depends(_login_editor)
 
     name, rid = (form.get(k, [""])[0] for k in ("name", "rid"))
     return _login_change(request, lambda doc, saved: login_view.remove(doc, saved, name, rid))
+
+
+@app.post("/settings/logins/host-key/forget")
+def settings_host_key_forget(request: Request, form: dict = Depends(_login_editor)):
+    """Ask the config backup engine to forget the SSH host key that it
+    recorded for one device (#425), as after the device was replaced. The
+    engine records the key that the device presents next. patchbay itself
+    sends nothing to the device."""
+    from . import host_keys
+
+    name = (form.get("device") or [""])[0]
+    settings = load_settings(read_db=False)
+    try:
+        with _saving_settings() as (conn, env):
+            host_keys.forget(conn, load_settings(), name, _author(request, settings))
+    except host_keys.Unavailable as e:
+        raise HTTPException(409, f"The key wasn't forgotten: {e}")
+    except OSError as e:
+        raise HTTPException(503, "The key wasn't forgotten: patchbay couldn't write the request "
+                                 f"({e.strerror or type(e).__name__}).")
+    return Response(status_code=303, headers={"Location": "/settings/logins?hostkey=forgotten#hostkeys",
+                                              "Cache-Control": "no-store"})
 
 
 # The data sources. Every route here asks _source_editor first: hiding the

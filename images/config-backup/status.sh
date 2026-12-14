@@ -7,7 +7,11 @@
 #
 # One file for each device, status/<name>, one line of fields separated by
 # tabs: the format (1), the name, the run's status (success, no_connection,
-# ...), when it ended (epoch seconds, UTC), and the model's name in Oxidized.
+# ...), when it ended (epoch seconds, UTC), the model's name in Oxidized,
+# and since #425 the error's class (such as Net::SSH::HostKeyMismatch, when
+# the device presented another SSH host key than the recorded one) and the
+# SHA-256 fingerprint that the error names, each empty without one. A
+# reader takes the fields it knows: the format only adds fields.
 # Written whole to a temporary file, then renamed, as Oxidized's user: the
 # folder's group, which patchbay is in, can read it.
 #
@@ -35,9 +39,18 @@ case $model in
     *[!A-Za-z0-9_:]*) model= ;;
 esac
 
+error=${OX_ERR_TYPE:-}
+case $error in
+    *[!A-Za-z0-9_:]*) error= ;;
+esac
+[ ${#error} -le 128 ] || error=
+# only a fingerprint from the error's text, never the rest of it
+presented=$(printf '%s' "${OX_ERR_REASON:-}" | grep -o 'SHA256:[A-Za-z0-9+/]\{43\}' | head -n 1)
+
 mkdir -p "$dir" 2> /dev/null
 tmp="$dir/.$name.$$"
-if printf '1\t%s\t%s\t%s\t%s\n' "$name" "$status" "$(date -u +%s)" "$model" > "$tmp" 2> /dev/null; then
+if printf '1\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$status" "$(date -u +%s)" "$model" \
+        "$error" "$presented" > "$tmp" 2> /dev/null; then
     mv -f "$tmp" "$dir/$name" 2> /dev/null || rm -f "$tmp"
 else
     rm -f "$tmp"

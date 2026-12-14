@@ -930,9 +930,9 @@ The import reads each secret from the variable that `community_env`,
 
 **Settings** has **Config backup logins**: the login that the config backup
 engine signs in to a device with, to read its config. A login has a name, a
-user name, and a password, and any number of devices use it. Each device that
-uses a login also has its Oxidized model, such as `ios` or `procurve`. Use a
-read-only account.
+user name, a password, and optionally an enable password, and any number of
+devices use it. Each device that uses a login also has its Oxidized model,
+such as `ios` or `procurve`. Use a read-only account.
 
 A login's password follows the rules of a source's credential: patchbay
 encrypts it with [the key file](#the-key-file), never shows it again, leaves it
@@ -962,14 +962,81 @@ stays as it is, and **Settings** says so. To have patchbay write them, move
 both files out of the engine's folder. Toward an Oxidized of your own,
 patchbay writes nothing.
 
-The list keeps a login's password in the user and password fields. This
-release has no field for an enable password.
+#### Enable passwords
 
-The engine doesn't check a device's SSH host key: Oxidized's default. So
-anything that answers at a device's address receives that device's login.
-Use a read-only account that can do nothing else, keep the devices'
-addresses on a network that you trust, and use a login for each group of
-devices that you'd rather not expose together.
+A login's enable password is for devices whose config takes privileged mode:
+the engine enters it with `enable` after it signs in. It's optional, and it
+follows the password's rules: encrypted with the key file, never shown again,
+left out of exports, recorded in the history without the secret, and sent
+only to the devices that it was saved for. Give the login another device and
+you enter both again. Removing the login's password removes it too. A form
+that doesn't post it, and an import that doesn't set its variable, keep the
+saved one.
+
+The list carries it in a sixth field, which Oxidized reads into the node's
+`enable` variable, where every Oxidized model with privileged mode looks for
+it (IronWare, IOS, and the rest). A device without one gets `nil`, which
+Oxidized reads as no value. Oxidized's web API shows each node's variables,
+so patchbay writes an enable password only into the list that goes with its
+own config, which turns that API off: it writes both files or neither, and
+only while both are its own. No API then serves the enable password. Who can
+read it is who can read the list: the engine's user (uid 30000), patchbay's
+`patchbay` and `poller` containers (uid 10001, in the engine's group), and
+anyone who can read the `configs` volume on the host, root included. patchbay
+reads the list itself only to show devices on **Configs**, and drops every
+field after the model as it reads.
+
+`patchbay settings import` reads the enable password from the variable that
+the login's `enable_env` names, under the same rule as `password_env`: the
+name ends in `_PASSWORD`, `_SECRET`, or `_COMMUNITY`, and isn't one of
+patchbay's own variables.
+
+```toml
+[[logins]]
+name = "switches"
+user = "backup"
+password_env = "SWITCH_BACKUP_PASSWORD"
+enable_env = "SWITCH_ENABLE_SECRET"
+```
+
+#### SSH host keys
+
+Oxidized can check each device's SSH host key against the keys that it has
+on file (`secure: true`), but it can't record a key on first contact. So the
+managed engine records them itself (#425): for each device in patchbay's
+list that has no recorded key, it runs a key exchange with Oxidized's own
+SSH library, with the same algorithms, legacy ones included (such as
+`diffie-hellman-group1-sha1`, `aes256-cbc`, and an `ssh-rsa` host key). The
+exchange sends no login and no command. The engine records the key in its
+own volume, `hostkeys/known_hosts` in the `configs` volume, and the config
+that patchbay writes has Oxidized check it. patchbay itself never contacts a
+device.
+
+- **A device without a recorded key gets no login and no backup.** The
+  engine keeps it out of Oxidized's list until it has the key, and asks it
+  again every minute. **Settings** and the poll's log say why, as for a
+  device that doesn't answer on port 22, or whose SSH algorithms Oxidized's
+  library doesn't share: Oxidized couldn't back such a device up either.
+- **A device that presents another key is refused** before the engine sends
+  its login. **Settings** and the poll's log name the device and the
+  fingerprint that it presented.
+- **The first key is trusted as it comes**, so add devices from a network
+  that you trust, and compare the fingerprints on **Settings** with the
+  devices' own (`show ip ssh`, `show crypto key mypubkey`, and the like).
+
+**Settings**, under **Config backup logins**, shows each device's recorded
+key as its SHA-256 fingerprint, as `ssh-keygen -l` writes it. After you
+replace a device or its key, **Forget key** has the engine remove the key
+that it recorded for the device's address; it then records the key that
+the device presents next and backs the device up within a minute or so. Forgetting a key takes a signed-in
+session, and the history records it. patchbay asks through the `requests`
+volume, which the stack file of this release mounts read-only in the engine
+(see [What the engines share with patchbay](deployment.md#what-the-engines-share-with-patchbay)).
+
+Toward a `config` that you wrote yourself, nothing changes: Oxidized checks
+host keys only if your config says `secure: true`, against
+`~/.ssh/known_hosts` in the container and the engine's file, and the engine
+records keys only for a list that patchbay wrote.
 
 The engine also picks up a `config` or `router.db` that you wrote yourself, in
 the same way: a changed list reloads Oxidized, and a changed config restarts
@@ -985,7 +1052,9 @@ turns the web listener off, and patchbay reads what the API served from the
 - the device list from `router.db`, which patchbay wrote. patchbay keeps only
   each device's name, address, and model from it.
 - each device's last run from `status/`, where a hook in the engine's image
-  records the run's status and end after each device's run.
+  records the run's status and end after each device's run, and the error's
+  class, such as a refused SSH host key.
+- each device's recorded SSH host key from `hostkeys/`.
 - the versions and the config text from Oxidized's git repository,
   `repo/configs.git`.
 

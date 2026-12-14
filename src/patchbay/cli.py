@@ -765,7 +765,8 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
     The credentials of the sources in it come from the environment, and only
     of those in it: anyone who may edit sources can change the address of one
     that the file doesn't settle. So does the password of each login in it,
-    from the variable that its `password_env` names (#356)."""
+    from the variable that its `password_env` names (#356), and its enable
+    password, from `enable_env` (#426)."""
     if args.dry_run:    # reads only: no backup, no migration
         refused = premigrate.refusal(
             environment().get("PATCHBAY_DB", "patchbay.db"), "settings import")
@@ -776,8 +777,9 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
     env = environment()
     owned = ignored = False
     held = None
-    # the logins' passwords (#356), each from the variable its entry names
-    passwords: dict[str, str] = {}
+    # the logins' passwords (#356), each from the variable its entry names,
+    # with their enable passwords (#426)
+    passwords: dict[str, str | settings_store.Typed] = {}
     login_notes: list[str] = []
 
     def apply(old: dict, saved: dict, vault: Vault, conn: sqlite3.Connection) -> tuple[dict, dict]:
@@ -792,7 +794,7 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
             # compared with the key file itself, also in a dry run, whose
             # scratch vault can't open what is saved (reading changes nothing)
             passwords.update(settings_store.new_login_secrets(
-                Vault(env), settings_store.read(conn).login_secrets, new, found))
+                Vault(env), settings_store.read(conn).login_secrets, new, found, login_notes))
         if not owned or "sources" not in doc:
             return new, {}
         return new, settings_store.new_credentials(
@@ -822,9 +824,8 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
                 old, saved, vault = settings_store.preview(conn, env)
                 new, entered = apply(old, saved, vault, conn)
                 changes = settings_store.diff(old, new)
-                changes += [settings_store.Change(
-                    settings_store.LOGIN_SECRET, "credential", (name,), None,
-                    {"login": name, "what": "saved"}) for name in passwords]
+                changes += [line for name, typed in passwords.items()
+                            for line in settings_store.typed_lines(name, typed)]
                 changes += settings_store.credential_changes(settings_store.merge_credentials(
                     vault, saved, old.get("sources", []), new.get("sources", []),
                     entered)[0], new.get("sources", []))

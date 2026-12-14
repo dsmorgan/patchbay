@@ -4,14 +4,20 @@
 # patchbay may write the device list and the config itself (#356). It marks
 # each file it owns with MARK on the first line, and it never writes over a
 # file without it. Its list is tab-separated: name, address, model, user,
-# password. A model that this Oxidized doesn't have makes Oxidized skip the
-# device, and a list of skipped devices is as empty as no list: Oxidized exits
-# at once, and runit would restart it in a loop. So for patchbay's list, a
-# usable device line also names a model that Oxidized has.
+# password, enable password. A model that this Oxidized doesn't have makes
+# Oxidized skip the device, and a list of skipped devices is as empty as no
+# list: Oxidized exits at once, and runit would restart it in a loop. So for
+# patchbay's list, a usable device line also names a model that Oxidized has.
+#
+# patchbay's config has Oxidized check each device's SSH host key (#425) and
+# read its devices from the engine's copy of the list, hostkeys/router.db,
+# which hostkeys.rb writes with only the devices whose key it has recorded.
+# Then that copy is the list that must be usable.
 
 dir=/home/oxidized/.config/oxidized
 list=$dir/router.db
 config=$dir/config
+keyed=$dir/hostkeys/router.db
 MARK='# patchbay: managed file, format 1'
 
 # (`|| true`: the entrypoint runs with `set -e`)
@@ -29,23 +35,36 @@ owned() {           # owned FILE: patchbay wrote it
     [ "$first" = "$MARK" ]
 }
 
+# reads: the list that Oxidized reads. The engine's copy when the config is
+# patchbay's and names it, router.db otherwise
+reads() {
+    if owned "$config" && grep -q -F "file: \"$keyed\"" "$config" 2>/dev/null; then
+        echo "$keyed"
+    else
+        echo "$list"
+    fi
+}
+
 usable() {
-    [ -f "$list" ] && [ -r "$list" ] || return 1
-    if owned "$list"; then
+    src=$(reads)
+    [ -f "$src" ] && [ -r "$src" ] || return 1
+    if owned "$src"; then
         # a device line whose third field is a model of this Oxidized
         awk -F '\t' -v g="$model_dir" -v l="$dir/model" '
             /^[[:space:]]*#/ || !/[^[:space:]]/ { next }
             $3 ~ /^[a-z0-9_]+$/ && (system("test -f \"" g "/" $3 ".rb\"") == 0 ||
                                      system("test -f \"" l "/" $3 ".rb\"") == 0) { found = 1; exit }
-            END { exit !found }' "$list" 2>/dev/null
+            END { exit !found }' "$src" 2>/dev/null
     else
         # a device line has something other than whitespace before any '#'
-        grep -q -E '^[[:space:]]*[^[:space:]#]' "$list" 2>/dev/null
+        grep -q -E '^[[:space:]]*[^[:space:]#]' "$src" 2>/dev/null
     fi
 }
 
 why() {
-    if [ ! -e "$list" ]; then echo "does not exist"
+    if [ "$(reads)" = "$keyed" ] && owned "$list"; then
+        echo "has no device whose SSH host key the engine has recorded yet, with a model that Oxidized has: the engine asks each device for its key on port 22, and backs it up once it has one"
+    elif [ ! -e "$list" ]; then echo "does not exist"
     elif [ -d "$list" ]; then echo "is a directory, not a file"
     elif [ ! -r "$list" ]; then echo "is not readable by uid $(id -u)"
     elif owned "$list"; then echo "has no device with a model that Oxidized has"

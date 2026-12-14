@@ -6,13 +6,17 @@ anything that reached its port could read every config. patchbay reads what
 the listener served from the folder that the two share instead:
 
 - the device list: the engine's `router.db`, which patchbay wrote. Only the
-  name, address, and model of each line are kept: the login fields are
-  dropped as each line is read, and never leave this module.
+  name, address, and model of each line are kept: the login fields, the
+  enable password's included (#426), are dropped as each line is read, and
+  never leave this module.
 - each device's last run: the engine image's hook
   (images/config-backup/status.sh), which Oxidized runs after each device's
   run, writes one file for each device under `status/`, one line of fields
   separated by tabs: the format (1), the name, the run's status, when it
-  ended (epoch seconds), and the model's name in Oxidized.
+  ended (epoch seconds), and the model's name in Oxidized. Since #425, two
+  more: the error's class, such as Net::SSH::HostKeyMismatch, and the SSH
+  host key fingerprint that the error names. A reader takes the first five
+  of a line with more, as the format allows.
 - the versions and the config text: Oxidized's git repository,
   `repo/configs.git`, where the config that patchbay writes keeps it.
 
@@ -52,6 +56,7 @@ import threading
 import zlib
 from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
+from typing import NamedTuple
 
 from dulwich.object_store import DiskObjectStore, tree_lookup_path
 from dulwich.objects import Commit, ShaFile, Tree, hex_to_filename
@@ -79,6 +84,8 @@ DELTA_DEPTH = 50                                 # a packed object's chain of de
 INFLATE_BUDGET = 2                               # all that one read inflates: this many times the limit
 _CHUNK = 65536
 _OID = re.compile(r"[0-9a-f]{40}")
+_ERROR = re.compile(r"[A-Za-z0-9_:]{1,128}")          # a Ruby class name, as the hook keeps it
+_FINGERPRINT = re.compile(r"SHA256:[A-Za-z0-9+/]{43}")  # OpenSSH's form of a key's SHA-256
 
 
 class RepoProblem(Exception):
@@ -113,7 +120,7 @@ def _list(data: bytes | None) -> list[tuple[str, str, str]]:
     """(name, address, model) for each device line of router.db, as Oxidized's
     CSV source reads the list that patchbay writes: fields separated by tabs,
     blank lines and lines that start with # skipped. The other fields hold the
-    login, and are dropped here."""
+    login and its enable password, and are dropped here."""
     out = []
     for line in (data or b"").decode("utf-8", "replace").splitlines():
         if not line.strip() or line.lstrip().startswith("#"):
@@ -146,14 +153,23 @@ def _commit_time(epoch: int, offset_s: int) -> str:
         return ""
 
 
-def _status(folder: int) -> dict[str, tuple[str, int | None, str]]:
-    """name -> (status, end, model) from the hook's files. A file that doesn't
+class Run(NamedTuple):
+    """A device's last run, as the hook recorded it."""
+    status: str
+    end: int | None
+    model: str
+    error: str = ""             # the error's class, "" without one (#425)
+    presented: str = ""         # the host key fingerprint that the error names (#425)
+
+
+def _status(folder: int) -> dict[str, Run]:
+    """name -> its last Run, from the hook's files. A file that doesn't
     parse is skipped: it tells nothing."""
     try:
         sub = os.open(STATUS, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=folder)
     except FileNotFoundError:
         return {}
-    out: dict[str, tuple[str, int | None, str]] = {}
+    out: dict[str, Run] = {}
     try:
         for entry in sorted(os.listdir(sub))[:STATUS_FILES_MAX]:
             if entry.startswith("."):
@@ -163,11 +179,14 @@ def _status(folder: int) -> dict[str, tuple[str, int | None, str]]:
             except OSError:
                 continue
             fields = (data or b"").decode("utf-8", "replace").rstrip("\n").split("\t")
-            if len(fields) != 5 or fields[0] != STATUS_FORMAT or fields[1] != entry:
+            if len(fields) < 5 or fields[0] != STATUS_FORMAT or fields[1] != entry:
                 continue
-            _, name, status, end, model = fields
+            _, name, status, end, model = fields[:5]
+            error, presented = (fields[5:7] + ["", ""])[:2]
             ok = end.isascii() and end.isdigit() and len(end) <= 11
-            out[name] = (status or "never", int(end) if ok else None, model)
+            out[name] = Run(status or "never", int(end) if ok else None, model,
+                            error if _ERROR.fullmatch(error) else "",
+                            presented if _FINGERPRINT.fullmatch(presented) else "")
     finally:
         os.close(sub)
     return out
@@ -755,7 +774,7 @@ class RepoReader:
                     "model": model, "last": None, "vars": {}, "mtime": "unknown",
                     "status": "never", "time": "never"}
             if run is not None:
-                status, end, model_name = run
+                status, end, model_name = run[:3]
                 node["model"] = model_name or model
                 node["last"] = {"start": None, "end": _when(end), "status": status, "time": None}
                 node["status"], node["time"] = status, node["last"]["end"]

@@ -7,9 +7,10 @@
     config. Use a read-only account. patchbay encrypts each password with the key file, never shows it
     again, and leaves it out of exports. For the engine that the stack runs, patchbay writes the
     device list, with each device's address, and the engine picks it up by itself.</p>
-  <p class="help">The engine doesn't check a device's SSH host key, so anything that answers at a
-    device's address receives that device's login. Use a read-only account that can do nothing
-    else, on a network that you trust.</p>
+  <p class="help">The engine records each device's SSH host key the first time the device answers, and
+    from then on refuses a device that presents another key, before it sends the login. A device
+    without a recorded key gets no login and no backup. The first key is trusted as it comes, so add
+    devices from a network that you trust.</p>
   {% set E = logins.engine %}
   {% if request.query_params.get("logins") == "saved" %}<p role="status" style="color: var(--ok)">Saved.</p>{% endif %}
   {% if E.state == "off" %}
@@ -40,12 +41,13 @@
   {% if logins.rows %}
   <table class="rows">
     <thead><tr><th scope="col">Login</th><th scope="col">User name</th><th scope="col">Password</th>
-      <th scope="col">Devices</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
+      <th scope="col">Enable password</th><th scope="col">Devices</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
     <tbody>
     {% for r in logins.rows %}
     <tr id="login-{{ loop.index }}">
       <td>{{ r.name }}</td><td class="mono">{{ r.user }}</td>
       <td>{% if r.state == "saved" %}{{ r.state_text }}{% else %}<span class="tag warn">{{ r.state_text }}</span>{% endif %}</td>
+      <td>{{ "saved" if r.enable else "none" }}</td>
       <td>{% for d in r.devices %}{{ d.name }} <span class="muted">({{ d.model }})</span>{{ ", " if not loop.last }}{% else %}<span class="muted">none</span>{% endfor %}</td>
       <td class="acts">{% if logins.editable %}
         <form method="post" action="/settings/logins/delete" style="display:inline"
@@ -54,7 +56,7 @@
           <button type="submit" class="lk del">Remove</button></form>{% endif %}</td>
     </tr>
     {% if logins.editable %}
-    <tr><td colspan="5"><details><summary>Edit {{ r.name }}</summary>{{ login_form(r, logins) }}</details></td></tr>
+    <tr><td colspan="6"><details><summary>Edit {{ r.name }}</summary>{{ login_form(r, logins) }}</details></td></tr>
     {% endif %}
     {% endfor %}
     </tbody>
@@ -65,5 +67,29 @@
   {% if logins.editable %}
   <details><summary>Add a login</summary>{{ login_form(None, logins) }}</details>
   <datalist id="oxidized-models">{% for m in logins.models %}<option value="{{ m }}">{% endfor %}</datalist>
+  {% endif %}
+  {% set K = logins.host_keys %}
+  {% if K and K.devices %}
+  <h4 id="hostkeys">SSH host keys</h4>
+  {% if request.query_params.get("hostkey") == "forgotten" %}<p role="status" style="color: var(--ok)">Asked the engine to forget the key. It records the key that the device presents next.</p>{% endif %}
+  {% if not K.ready %}<p class="help">The engine hasn't said which keys it has recorded yet.</p>
+  {% elif not K.can_forget %}<p class="help">To forget a key here, download the stack file of this release again, then run
+    <span class="mono">docker compose up -d</span>: it lets the engine read patchbay's requests.</p>{% endif %}
+  <table class="rows" aria-label="SSH host keys">
+    <thead><tr><th scope="col">Device</th><th scope="col">Address</th><th scope="col">Host key</th>
+      <th scope="col"><span class="sr">Actions</span></th></tr></thead>
+    <tbody>
+    {% for d in K.devices %}
+    <tr><td>{{ d.name }}</td><td class="mono">{{ d.address }}</td>
+      <td>{% for k in d.keys %}<span class="mono">{{ k.kind }} {{ k.fingerprint }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}
+        {% if d.state != "recorded" %}{% if d.keys %}<br>{% endif %}<span class="tag warn">{{ d.why }}</span>{% endif %}</td>
+      <td class="acts">{% if logins.editable and K.can_forget and d.keys and d.state != "forgetting" %}
+        <form method="post" action="/settings/logins/host-key/forget" style="display:inline"
+              data-confirm="Forget the SSH host key of {{ d.name }}? The engine then trusts the key that {{ d.address }} presents next. Do it only after you replaced the device or its key.">
+          <input type="hidden" name="device" value="{{ d.name }}">
+          <button type="submit" class="lk del">Forget key</button></form>{% endif %}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
   {% endif %}
 </section>
