@@ -1044,7 +1044,27 @@ key as its SHA-256 fingerprint, as `ssh-keygen -l` writes it. After you
 replace a device or its key, **Forget key** has the engine remove the key
 that it recorded for the device's address; it then records the key that
 the device presents next and backs the device up within a minute or so. Forgetting a key takes a signed-in
-session, and the history records it. patchbay asks through the engine's own
+session, and the history records it.
+
+patchbay also remembers the fingerprints that it saw the engine record, for
+each device and address, in its database (#460). If the engine loses its
+`hostkeys/` folder, as after a restore or a recreated volume, it trusts the
+key that each device presents next. When that key isn't the one that
+patchbay saw before, **Settings** and the poll's log say that the key
+changed without a forget request, with both fingerprints. Oxidized sends
+that device its login, so compare the new fingerprint with the device's
+own.
+
+Where **Settings** shows a fingerprint with a device's warning (the key that
+Oxidized refused, the key that changed without a forget request, or a key
+that the engine declined), **Forget key** confirms that fingerprint: the
+engine then records a key for the device only if its fingerprint is that
+one, so nothing else is trusted in the minute before the engine asks the
+device again. A device that presents another key gets no login, and
+**Settings** names the key that it presented. **Forget key** on a device
+without a warning works as before: the engine trusts the next key. Forgetting
+the key is the one way to clear a warning, so every key that the engine
+records after one went through that check. patchbay asks through the engine's own
 `requests-config-backup` volume, which the stack file of this release mounts
 read-only in the engine (see [What the engines share with patchbay](deployment.md#what-the-engines-share-with-patchbay)).
 

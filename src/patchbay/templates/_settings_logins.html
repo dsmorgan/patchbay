@@ -75,7 +75,8 @@
   {% elif not K.devices %}
   <p class="help">No device in the engine's list yet.</p>
   {% else %}
-  {% if request.query_params.get("hostkey") == "forgotten" %}<p role="status" style="color: var(--ok)">Asked the engine to forget the key. It records the key that the device presents next.</p>{% endif %}
+  {% if request.query_params.get("hostkey") == "forgotten" %}<p role="status" style="color: var(--ok)">Asked the engine to forget the key. It records the key that the device presents next.</p>
+  {% elif request.query_params.get("hostkey") == "expecting" %}<p role="status" style="color: var(--ok)">Asked the engine to forget the key. It records the next key only if its fingerprint is the one that you confirmed.</p>{% endif %}
   {% for p in K.problems %}<p role="status" style="color: var(--warn)">{{ p }}</p>{% endfor %}
   {% if not K.ready %}<p class="help">The engine hasn't said which keys it has recorded yet.</p>
   {% elif not K.can_forget %}<p class="help">To forget a key here, download the stack file of this release again, then run
@@ -88,10 +89,12 @@
     <tr><td>{{ d.name }}</td><td class="mono">{{ d.address }}</td>
       <td>{% for k in d.keys %}<span class="mono">{{ k.kind }} {{ k.fingerprint }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}
         {% if d.state != "recorded" %}{% if d.keys %}<br>{% endif %}<span class="tag warn">{{ d.why }}</span>{% endif %}</td>
-      <td class="acts">{% if logins.editable and K.can_forget and d.keys and d.state != "forgetting" %}
+      <td class="acts">{% if logins.editable and K.can_forget and (d.keys or d.state == "refused") and d.state != "forgetting" %}
         <form method="post" action="/settings/logins/host-key/forget" style="display:inline"
-              data-confirm="Forget the SSH host key of {{ d.name }}? The engine then trusts the key that {{ d.address }} presents next. Do it only after you replaced the device or its key.">
+              {% if d.confirm %}data-confirm="Forget the SSH host key of {{ d.name }}? The engine then records the key that {{ d.address }} presents only if its fingerprint is {{ d.confirm }}. Check that this is the device's own fingerprint first."
+              {% else %}data-confirm="Forget the SSH host key of {{ d.name }}? The engine then trusts the key that {{ d.address }} presents next. Do it only after you replaced the device or its key."{% endif %}>
           <input type="hidden" name="device" value="{{ d.name }}">
+          <input type="hidden" name="fingerprint" value="{{ d.confirm }}">
           <button type="submit" class="lk del">Forget key</button></form>{% endif %}</td></tr>
     {% endfor %}
     </tbody>

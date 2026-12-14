@@ -8,6 +8,10 @@ put.
 
 ## [Unreleased]
 
+### Added
+- patchbay remembers the SSH host key fingerprints that the config backup engine recorded, for each device and address, in its database. When the engine records another key without a forget request, as after it lost its `hostkeys/` folder and trusted the next key again, **Settings** and the poll's log say so, with both fingerprints, until you forget the key. (#460)
+- **Forget key** on a device whose warning shows a fingerprint (the key that Oxidized refused, a key that changed without a forget request, or a key that the engine declined) confirms that fingerprint: the forget request names it, and the engine records only a key with that fingerprint, asking the device for the key type that it forgot first, then for each other type. A device that presents another key gets no login, and **Settings** names the key that it presented. Without a warning, **Forget key** trusts the next key, as before. The config backup engine of 0.39.0 ignores the fingerprint and trusts the next key; patchbay then warns if that isn't the confirmed one. (#460)
+
 ### Changed
 - **Ops** says when the stack file mounts the `link` volume but not `link-config-backup`, which is why patchbay doesn't poll the config backup engine, next to the stack file revision note. The monitoring engine's setup script now stops before the rename when writing the temporary link file fails. (#411)
 

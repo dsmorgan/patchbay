@@ -41,6 +41,18 @@
 #   device leave Oxidized's list and come back, and Oxidized backs it up at
 #   once. A request names the keys it forgets, so one read again (say, after
 #   state.json is lost) removes nothing that the engine recorded since.
+# - A request may also name the key to record next (`expect`, #460): the
+#   fingerprint that the operator saw, such as the one that Oxidized's
+#   refusal named. Then the engine records a key for that address only when
+#   its fingerprint is that one. It asks first for a key of the type that it
+#   forgot, as Oxidized does for a key on file, then for each other type
+#   (`fetch_expected`). Another key is declined:
+#   the device stays out of Oxidized's list, and state.json names the key
+#   it presented (`refused`) and the one expected. A request without
+#   `expect` leaves the first key trusted, as before. Such a request may
+#   name no key to forget (`keys` empty): it then only sets what to record.
+#   The engine of an earlier release ignores `expect`, and skips a request
+#   with no keys.
 # - It says how each device stands in hostkeys/state.json, which patchbay
 #   reads.
 #
@@ -408,8 +420,11 @@ class PatchbayHostKeys
       next unless doc['nonce'].is_a?(String) && doc['nonce'].match?(NONCE)
       next unless doc['name'].is_a?(String) && doc['name'].match?(NAME)
       next unless doc['address'].is_a?(String) && doc['address'].match?(ADDRESS)
-      next unless doc['keys'].is_a?(Array) && !doc['keys'].empty? &&
+      next unless doc['keys'].is_a?(Array) &&
                   doc['keys'].all? { |k| k.is_a?(String) && k.match?(FINGERPRINT) }
+      # the key to record next (#460): with one, the request may forget none
+      next unless doc['expect'].nil? || (doc['expect'].is_a?(String) && doc['expect'].match?(FINGERPRINT))
+      next if doc['keys'].empty? && doc['expect'].nil?
 
       doc
     rescue SystemCallError, JSON::ParserError, Refused, ArgumentError, EncodingError
@@ -450,13 +465,16 @@ class PatchbayHostKeys
   # older ones included, such as diffie-hellman-group1-sha1, aes256-cbc, and
   # an ssh-rsa key), so that any device that Oxidized can reach gets a key,
   # of the type that Oxidized then prefers. Nil when the exchange fails.
-  def fetch(address)
+  # PREFER: the key types to ask for first (`host_key_order`), as Oxidized
+  # does for a key that it has on file.
+  def fetch(address, prefer = nil)
     cap = Capture.new
+    opts = { port: 22, timeout: 10, verify_host_key: cap, append_all_supported_algorithms: true,
+             logger: Logger.new(File::NULL) }
+    order = host_key_order(prefer)
+    opts[:host_key] = order unless order.empty?
     Timeout.timeout(20) do
-      session = Net::SSH::Transport::Session.new(
-        address, port: 22, timeout: 10, verify_host_key: cap, append_all_supported_algorithms: true,
-                 logger: Logger.new(File::NULL)
-      )
+      session = Net::SSH::Transport::Session.new(address, **opts)
       session.close
     end
     cap.type && "#{host(address)} #{cap.type} #{Base64.strict_encode64(cap.blob)}"
@@ -464,9 +482,36 @@ class PatchbayHostKeys
     nil
   end
 
+  # The host key algorithms to ask for first, for keys of these TYPES: an
+  # ssh-rsa key also signs with rsa-sha2-512 and rsa-sha2-256, which come
+  # first, as net-ssh orders them for a key on file. The library appends
+  # every other algorithm that it has (append_all_supported_algorithms).
+  def host_key_order(types)
+    Array(types).select { |t| TYPES.include?(t) }
+                .flat_map { |t| t == 'ssh-rsa' ? %w[rsa-sha2-512 rsa-sha2-256 ssh-rsa] : [t] }.uniq
+  end
+
+  # One device's key, as `fetch` gets it. For an address that expects a key
+  # (WANT, #460), the exchange asks first for the types of the key that it
+  # forgot, and when the device presents another key, it asks for each other
+  # type in turn, until the device presents the expected one: a device has a
+  # key of each of several types, and which one an exchange gets depends on
+  # the order asked in. Otherwise the first key, which the engine declines.
+  def fetch_expected(address, want)
+    first = fetch(address, want && want['types'])
+    return first unless want && first && fingerprint(first) != want['fingerprint']
+
+    (TYPES - Array(want['types'])).each do |type|
+      line = fetch(address, [type])
+      return line if line && fingerprint(line) == want['fingerprint']
+    end
+    first
+  end
+
   # known_hosts lines for these addresses: from `fetch`, several at a time,
-  # or from a program that prints ssh-keyscan's lines (the tests' stand-in)
-  def scan(addresses)
+  # or from a program that prints ssh-keyscan's lines (the tests' stand-in).
+  # EXPECTED: host => the key that a request expects there (@expected).
+  def scan(addresses, expected = {})
     found = []
     addresses.each_slice(BATCH) do |batch|
       lines = if @keyscan
@@ -475,7 +520,7 @@ class PatchbayHostKeys
                 require 'logger'
                 require 'net/ssh'
                 require 'timeout'
-                batch.map { |a| Thread.new { fetch(a) } }.map(&:value).compact
+                batch.map { |a| Thread.new { fetch_expected(a, expected[host(a)]) } }.map(&:value).compact
               end
       wanted = batch.map { |a| host(a) }
       lines.each do |line|
@@ -576,12 +621,34 @@ class PatchbayHostKeys
         next if gone.empty?
 
         lines -= gone
+        # the types of the keys forgotten, which the next exchange asks for first
+        types = gone.map { |l| l.split[1] }.select { |t| TYPES.include?(t) }.uniq
+        forgotten[req['nonce']]['types'] = types unless types.empty?
         listed.each { |n, a, _| tried[[n, a]] = now if host(a) == h }
         say "forgot the SSH host key of #{req['name']} at #{h}, as patchbay asked"
       end
       # a request stays until patchbay writes another for the device
       keep = asked.map { |r| r['nonce'] }
       forgotten.select! { |nonce, _| keep.include?(nonce) }
+    end
+    # the key that each address may record next, where a request names one
+    # (#460), and the key types to ask for first
+    @expected = {}
+    asked.each do |req|
+      next unless req['expect']
+
+      was = forgotten[req['nonce']]
+      types = was.is_a?(Hash) && was['types'].is_a?(Array) ? was['types'].select { |t| TYPES.include?(t) } : []
+      @expected[host(req['address'])] = { 'fingerprint' => req['expect'], 'types' => types }
+    end
+    # the key that a device presented and the engine declined, as the last
+    # pass said
+    @declined = {}
+    seen.each do |name, info|
+      next unless info.is_a?(Hash) && info['address'].is_a?(String) &&
+                  info['refused'].is_a?(String) && info['refused'].match?(FINGERPRINT)
+
+      @declined[[name, info['address']]] = info['refused']
     end
 
     odd.each do |n, _, m|
@@ -614,7 +681,8 @@ class PatchbayHostKeys
                 .first(SCAN_MAX)
     return if due.empty?
 
-    got = scan(due.map { |_, a, _| a }.uniq)
+    got = scan(due.map { |_, a, _| a }.uniq, @expected)
+    got = expected_only(got, due)
     lines.concat(got)
     due.each { |n, a, _| tried[[n, a]] = now }
     got.map { |l| hosts_of(l).first }.uniq.each do |h|
@@ -624,6 +692,32 @@ class PatchbayHostKeys
     # the list as patchbay has it now, not as it was before the scan
     listed, odd = sort_out(devices, models) if owned?(@list)
     save(listed, odd, models, lines, seen, tried, forgotten, mounted, now)
+  end
+
+  # GOT, without each key for an address that expects another (#460): the
+  # devices at that address are declined (@declined) until one presents
+  # the expected key, and the log says so once
+  def expected_only(got, due)
+    kept = []
+    got.group_by { |l| hosts_of(l).first }.each do |h, found|
+      want = @expected[h]
+      next kept.concat(found) unless want
+
+      match = found.select { |l| fingerprint(l) == want['fingerprint'] }
+      names = due.select { |_, a, _| host(a) == h }
+      names.each do |n, a, _|
+        if match.empty?
+          shown = fingerprint(found.first)
+          say "didn't record the SSH host key that #{n} at #{h} presented (#{shown}): patchbay's " \
+              "request named #{want['fingerprint']}" unless @declined[[n, a]] == shown
+          @declined[[n, a]] = shown
+        else
+          @declined.delete([n, a])
+        end
+      end
+      kept.concat(match)
+    end
+    kept
   end
 
   def save(listed, odd, models, lines, seen, tried, forgotten, mounted, now)
@@ -639,6 +733,13 @@ class PatchbayHostKeys
       prior = seen[name].is_a?(Hash) && seen[name]['state'] == 'recorded' && seen[name]['address'] == address
       entry['since'] = (prior && since[[name, address]]) || now if has
       entry['tried'] = tried[[name, address]] if tried[[name, address]]
+      # the key that the device presented and the engine declined, while a
+      # request still expects another (#460)
+      want = @expected && @expected[host(address)]
+      if !has && want && (shown = @declined && @declined[[name, address]])
+        entry['refused'] = shown
+        entry['expect'] = want['fingerprint']
+      end
       devices_state[name] = entry
     end
     odd.each do |name, address, model|

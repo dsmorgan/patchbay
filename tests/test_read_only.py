@@ -1025,6 +1025,34 @@ def test_the_host_key_reader_writes_nothing_in_the_engines_folder():
     assert writes == {("forget", "rotation.put_request")}
 
 
+# the fingerprints that patchbay saw the config backup engine record (#460):
+# the functions that write them, and who calls each one. The poll records
+# them; only the signed-in forget route marks them forgotten or expected. A
+# page that only reads never writes them.
+HOST_KEY_HISTORY_WRITERS = {("host_keys.py", "record"), ("host_keys.py", "forget")}
+HOST_KEY_HISTORY_CALLERS = {"host_keys.record": {("poll.py", "_config_backup")},
+                            "host_keys.forget": FORGET_ROUTES}
+
+
+def test_only_the_poll_and_the_forget_route_write_the_host_key_history():
+    trees = dict(_sources())
+    writers = {(rel, f.name) for rel, tree in trees.items() for f in _functions(tree)
+               for n in ast.walk(f) if isinstance(n, ast.Constant) and isinstance(n.value, str)
+               and "host_key_history" in n.value
+               and re.search(r"\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER)\b", n.value)}
+    assert writers == HOST_KEY_HISTORY_WRITERS
+    for func, callers in HOST_KEY_HISTORY_CALLERS.items():
+        assert {(rel, f.name) for rel, tree in trees.items() for f in _functions(tree)
+                for c in ast.walk(f) if isinstance(c, ast.Call)
+                and ast.unparse(c.func) == func} == callers, func
+    # a forget request's `expect` (#460): the engine records only that key,
+    # and only through the filter that declines every other one
+    hostkeys = (Path(__file__).resolve().parents[1] / "images" / "config-backup"
+                / "hostkeys.rb").read_text(encoding="utf-8")
+    assert "got = expected_only(got, due)\n    lines.concat(got)" in hostkeys
+    assert hostkeys.count("lines.concat(") == 1
+
+
 # --- adoption (#359, ADR-0007) ------------------------------------------------
 
 def test_adoption_only_reads_the_engine():
