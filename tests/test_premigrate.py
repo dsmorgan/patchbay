@@ -1596,3 +1596,16 @@ def test_a_crafted_backup_cannot_call_functions_from_its_triggers_or_views(home,
         premigrate.restore(backup, live, keep_signin=True)
     premigrate.restore(backup, live)    # the page copy alone fires nothing
     assert boom == []
+
+
+def test_a_restored_database_with_a_function_trigger_is_inert_through_db_connect(home, boom):
+    tmp, live = home
+    make(live, "0.1.0")
+    backup = str(tmp / "crafted.db")
+    _crafted(backup)
+    premigrate.restore(backup, live)
+    boom.clear()
+    with pytest.raises(sqlite3.OperationalError, match="unsafe use of boom"):
+        with db.connect(live) as conn:
+            conn.execute("UPDATE app_state SET value = 'x' WHERE key = 'marker'")
+    assert boom == []
