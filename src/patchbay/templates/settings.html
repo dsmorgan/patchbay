@@ -11,7 +11,8 @@
 <script>
 (() => {
   // an old link, such as /settings#backups, goes to the section that has it
-  const at = decodeURIComponent(location.hash.slice(1));
+  let at;
+  try { at = decodeURIComponent(location.hash.slice(1)); } catch (e) { return; }
   if (!at) return;
   const moved = JSON.parse(document.getElementById("setmoved").textContent);
   const prefixes = {{ prefixes | tojson }};

@@ -12,14 +12,17 @@
   <form class="setfind" method="get" action="/settings/search" role="search">
     <label for="setfind-q" class="sr">Find a setting</label>
     <input id="setfind-q" type="search" name="q" value="{{ query or '' }}" placeholder="Find a setting"
-      autocomplete="off" spellcheck="false" maxlength="200" aria-describedby="setfind-hint">
+      autocomplete="off" spellcheck="false" maxlength="200" aria-describedby="setfind-hint"
+      aria-controls="setquick" aria-expanded="false">
     <button type="submit" class="sr">Search</button>
     <span id="setfind-hint" class="sr">Press Enter for every match.</span>
+    <span id="setfind-count" class="sr" aria-live="polite"></span>
     <ul class="setquick" id="setquick" hidden aria-label="Matching settings"></ul>
   </form>
   <div id="live-setnav" data-live>
   <a class="setlink{{ ' on' if settings_page == 'overview' }}" href="/settings"
-     {%- if settings_page == 'overview' %} aria-current="page"{% endif %}>Overview</a>
+     {%- if settings_page == 'overview' %} aria-current="page"{% endif %}><span>Overview</span>
+    {%- if left_out %}<span class="st warn"><span class="sr">: {{ left_out | length }} value{{ "" if left_out | length == 1 else "s" }} not imported</span><span aria-hidden="true">{{ left_out | length }}</span></span>{% endif %}</a>
   {% for g in nav_groups %}
   <div class="setgroup">
     <div class="setgroup-head">{{ g.name }}</div>
@@ -63,8 +66,9 @@
 <script type="application/json" id="setindex">{{ search_index | tojson }}</script>
 {% include "_settings_style.html" %}
 {% include "_settings_nav_style.html" %}
-{% include "_settings_nav_script.html" %}
 {% if readable and settings_script %}
 {% include "_settings_script.html" %}
 {% endif %}
+{# after the page's script: it adds to that one's patchbayHold #}
+{% include "_settings_nav_script.html" %}
 {% endblock %}

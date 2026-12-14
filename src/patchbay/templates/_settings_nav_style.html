@@ -4,7 +4,7 @@
   .setframe { display: grid; grid-template-columns: 13.5rem minmax(0, 1fr); gap: 0 1.6rem;
               align-items: start; }
   .setnav { position: sticky; top: 0.8rem; display: flex; flex-direction: column; gap: 0.6rem;
-            font-size: 0.83rem; }
+            font-size: 0.83rem; max-height: calc(100vh - 1.6rem); overflow-y: auto; }
   #live-setnav { display: flex; flex-direction: column; gap: 0.15rem; }
   .setfind { position: relative; margin: 0 0 0.2rem; }
   .setfind input { box-sizing: border-box; width: 100%; background: var(--card); color: var(--ink);
@@ -66,11 +66,12 @@
   /* narrow: the column goes above the page, its links in rows */
   @media (max-width: 900px) {
     .setframe { grid-template-columns: minmax(0, 1fr); }
-    .setnav { position: static; margin-bottom: 1rem; padding-bottom: 0.8rem;
+    .setnav { position: static; max-height: none; overflow: visible; margin-bottom: 1rem; padding-bottom: 0.8rem;
               border-bottom: 1px solid var(--grid); }
     #live-setnav { flex-direction: row; flex-wrap: wrap; gap: 0.35rem; align-items: center; }
     .setgroup { display: contents; }
-    .setgroup-head { display: none; }
+    .setgroup-head { position: absolute; width: 1px; height: 1px; overflow: hidden;
+                     clip-path: inset(50%); padding: 0; }   /* still read aloud */
     .setlink { border: 1px solid var(--line); border-radius: 999px; padding: 0.15rem 0.65rem;
                font-size: 0.78rem; }
     .setlink.on { border-color: var(--accent); }
