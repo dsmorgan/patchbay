@@ -19,7 +19,7 @@
 <p role="status">The engine's device list has {{ status.devices }} device{{ "" if status.devices == 1 else "s" }}. The engine picks it up by itself.</p>
 {% else %}
 <p role="alert" class="warn">{{ status.why or "patchbay didn't write the engine's files." }}
-  patchbay tries again at each poll, and keeps copies of your files when it does.</p>
+  patchbay tries again at each poll for a week, and keeps copies of your files first when it does.</p>
 {% endif %}
 {% if status.left_out %}
 <ul>{% for device, why in status.left_out.items() %}<li><b>{{ device }}</b> is left out of the engine's list: {{ why }}.</li>{% endfor %}</ul>
