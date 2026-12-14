@@ -505,6 +505,9 @@ def connect(path: str) -> Iterator[sqlite3.Connection]:
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    # a restored backup is the live database: its views and triggers mustn't
+    # call functions with side effects
+    conn.execute("PRAGMA trusted_schema = OFF")
     try:
         yield conn
         conn.commit()
