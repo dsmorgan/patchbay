@@ -376,7 +376,8 @@ def _merge_group(conn: sqlite3.Connection, rows: list[sqlite3.Row],
                 fields["last_speed_at"] = dup["last_speed_at"]
             if fresher:
                 fields.update({f: dup[f] for f in ("admin_status", "oper_status",
-                                                   "speed_bps", "in_bps", "out_bps")
+                                                   "speed_bps", "in_bps", "out_bps",
+                                                   "last_change")
                                if dup[f] is not None})
                 # the port was reported this recently: without this, a port
                 # that only the duplicate reports keeps the time of the first
@@ -2047,6 +2048,9 @@ def normalize(conn: sqlite3.Connection, seed_aliases: dict[str, str] | None = No
     # (#53), and a site fed by UniFi alone would have kept every sample.
     conn.execute("DELETE FROM rate_history WHERE ts < ?",
                  (db.now() - 7 * 86400,))
+    # ...boot times of devices no source has reported for a month go (#468)
+    conn.execute("DELETE FROM device_boot WHERE seen_at < ?",
+                 (db.now() - 30 * 86400,))
     # ...and alert history keeps a quarter, capped by count (ADR-0003)
     alerting.prune_history(conn)
     # ...and stale endpoint observations age out (see ENDPOINT_TTL): live

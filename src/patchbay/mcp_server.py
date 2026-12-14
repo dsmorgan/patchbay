@@ -339,7 +339,7 @@ class SilencedItem(AlertItem):
 class AlertEvent(BaseModel):
     at: str
     event: str = Field(description="raised, active, cleared, notified, silenced, "
-                       "or delivery_failed")
+                       "delivery_failed, or rebooted (a device restarted)")
     rule: str
     category: str
     severity: str
@@ -485,6 +485,32 @@ class Cable(BaseModel):
                         "declared, fdb-uplink, vsphere-hint")
 
 
+class CounterHistory(BaseModel):
+    rate_per_s: float | None = Field(
+        description="Frames a second at the newest sample, when it is under "
+                    "30 minutes old and the device is up; null otherwise")
+    total_24h: float | None = Field(
+        description="Estimated frames in the last 24 hours: each sample's rate "
+                    "times the time since the sample before it (gaps over 30 "
+                    "minutes count as 30). Null when no sample in the window "
+                    "reported the counter")
+    total_7d: float | None = Field(description="The same over the last 7 days, "
+                                   "the length of the history patchbay keeps")
+
+
+class PortCounters(BaseModel):
+    in_errors: CounterHistory | None = Field(
+        description="Null when the source never reported it in 7 days, which "
+                    "is not the same as none: the port may carry no errors "
+                    "the source can count")
+    out_errors: CounterHistory | None
+    in_discards: CounterHistory | None = Field(
+        description="LibreNMS reports discards only for a port with a stated "
+                    "cable to other infrastructure, and only when it is set "
+                    "to (the discards setting)")
+    out_discards: CounterHistory | None
+
+
 class Port(BaseModel):
     name: str
     kind: str = Field(description="physical, kernel (a hypervisor vmk port: "
@@ -535,6 +561,14 @@ class Port(BaseModel):
     endpoints: list[PortEndpoint] = Field(
         description=f"The first {PORT_ENDPOINT_LIMIT} of them, or "
                     f"{find_mod.FIND_LIMIT} when the call names the port")
+    last_change: str | None = Field(
+        description="When the link last changed state (UTC), from the "
+                    "device's own counter and its uptime; null when the "
+                    "source doesn't report it, or the port hasn't changed "
+                    "since the device booted")
+    counters: PortCounters | None = Field(
+        description="Error and discard history, only when the call names "
+                    "the port; null otherwise")
     last_seen: str | None
 
 
@@ -590,6 +624,13 @@ class DeviceInfo(BaseModel):
                                         "last good one")
     cpus: int | None
     mem_bytes: int | None
+    booted_at: str | None = Field(
+        description="When the device last booted (UTC): the freshest of what "
+                    "its sources report, only while it is up and not stale. "
+                    "A reboot also shows in alerts(history=true) as an event "
+                    "named rebooted")
+    uptime_s: int | None = Field(description="Seconds since booted_at; null "
+                                 "with it")
     source: str = Field(description="The collector that owns the record")
 
 
@@ -676,13 +717,18 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
     other logical ports (LAGs, VLAN interfaces) only while up; set
     `show_all` to list every port. Set `port` to one port's name to get
     only that port, hidden or not, with up to {port_named} of its
-    endpoints instead of {per_port}; port_found says whether it exists."""
+    endpoints instead of {per_port}; port_found says whether it exists.
+    With `port`, the port also has counters: its error and discard rates
+    now and estimated totals over the last 24 hours and 7 days, from the
+    samples patchbay keeps. A counter the source doesn't report is null,
+    not 0."""
     from .ports import port_kind
 
     settings = load_settings()
     # a named port must be found even where the page would hide it, and
     # its endpoints and cables fold onto it only when it is shown
     show_all = show_all or port is not None
+    history: dict[str, dict] = {}
     out: dict = {"query": name, "found": False, "alias_of": None, "device": None,
                  "show_all": show_all, "port_found": None,
                  "hidden_ports": {}, "ports": [],
@@ -698,6 +744,12 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
             if canonical:
                 page = device_view.device_page(conn, canonical, settings.capacities,
                                                show_all=show_all)
+        if page is not None and port is not None:
+            # a named port's error and discard history, read while the
+            # connection is open
+            history = {p["name"]: db.port_counters(conn, page["d"]["name"], p["name"])
+                       for p in page["ports"] + page["vnic_ports"] + page["kernel_ports"]
+                       if port in (p["name"], p["name"].removeprefix("ethernet"))}
     if page is None:
         return DeviceDetail(**out)
     d = page["d"]
@@ -716,7 +768,11 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
         **_mgmt(d["mgmt_ip"]), parent=d["parent"], vendor=d["vendor"],
         model=d["model"], os=d["os"], serial=_col(d, "serial"),
         temperature_c=_col(d, "temperature") if live else None,
-        cpus=_col(d, "cpus"), mem_bytes=_col(d, "mem_bytes"), source=d["source"])
+        cpus=_col(d, "cpus"), mem_bytes=_col(d, "mem_bytes"),
+        booted_at=iso_utc(page["booted_at"]),
+        uptime_s=(None if page["booted_at"] is None
+                  else max(0, int(db.now() - page["booted_at"]))),
+        source=d["source"])
     out["hidden_ports"] = page["hidden"]
 
     ports = page["ports"] + page["vnic_ports"] + page["kernel_ports"]
@@ -727,6 +783,14 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
     ep_limit = find_mod.FIND_LIMIT if port is not None else PORT_ENDPOINT_LIMIT
     built = []
     for p in _cap(ports, DEVICE_PORT_LIMIT, out):
+        counters = None
+        if p["name"] in history:
+            got = history[p["name"]]
+            counters = PortCounters(**{
+                c: (CounterHistory(rate_per_s=got[c]["rate"] if live else None,
+                                   total_24h=got[c]["total_24h"],
+                                   total_7d=got[c]["total_7d"])
+                    if c in got else None) for c in db.RATE_COUNTERS})
         vp = device_view.for_port(page["port_vlans"], p["name"])
         role = device_view.for_port(page["port_roles"], p["name"])
         eps = page["endpoints_by_port"].get(p["name"], [])
@@ -750,6 +814,8 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
                     for link in page["links_by_port"].get(p["name"], [])],
             endpoint_count=len(eps),
             endpoints=[PortEndpoint(**_endpoint(e)) for e in _cap(eps, ep_limit, out)],
+            last_change=iso_utc(_col(p, "last_change")),
+            counters=counters,
             last_seen=iso_utc(p["last_seen"])))
     out["ports"] = built
     out["links"] = [_cable(link, dev_name)

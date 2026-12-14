@@ -2144,7 +2144,9 @@ def test_librenms_refused_speed_columns_degrade_to_the_old_listing(
     port, asked = _speed_poll(conn, clean_env, monkeypatch, {
         "ifOperStatus": "down", "ifSpeed": 0, "ifSpeed_prev": 10_000_000_000,
         "ifDescr": "TenGigabitEthernet1/0/5"}, refuse=refuse)
-    extras = [set(a) - set(PORTS_COLUMNS.split(",")) for a in asked]
+    # ifLastChange (#468) is asked for too, and this LibreNMS takes it
+    extras = [set(a) - set(PORTS_COLUMNS.split(",")) - {"ifLastChange"}
+              for a in asked]
     assert extras[0] == {"poll_time", "ifSpeed_prev", "ifDescr"}
     assert extras[-1] == then
     assert all(e & refuse for e in extras[:-1])
@@ -6019,3 +6021,178 @@ def test_type_listing_keeps_on_none_and_wrong_shape_only():
         notes.clear()
         assert type_listing(body, "a", notes, key=key) is None
         assert notes == ["a: not a list, kept the last good rows"]
+
+
+# --- uptime, reboots, and link changes (#468) -------------------------------
+
+class _LnmsUptimeClient(_LnmsClient):
+    """_LnmsClient with one switch whose uptime and port last-change ticks the
+    test sets; None leaves the key out of the answer."""
+    uptime = 86_400
+    last_change = 4_320_000      # ifLastChange: 12 hours of ticks (1/100 s)
+
+    def get(self, url, **kw):
+        r = super().get(url, **kw)
+        outer = self
+        if url.endswith("/devices"):
+            dev = {"device_id": 1, "sysName": "sw1", "hardware": "M4300-16X",
+                   "os": "netgear", "status": 1, "disabled": 0, "serial": None,
+                   "ip": "192.0.2.2", "overwrite_ip": None}
+            if outer.uptime is not None:
+                dev["uptime"] = outer.uptime
+            r.json = lambda: {"devices": [dev]}
+        elif "/ports?columns=" in url:
+            port = {"port_id": 7, "ifName": "1/0/5", "ifIndex": 5,
+                    "ifAdminStatus": "up", "ifOperStatus": "up",
+                    "ifSpeed": 1_000_000_000}
+            if outer.last_change is not None:
+                port["ifLastChange"] = outer.last_change
+            r.json = lambda: {"ports": [port]}
+        return r
+
+
+def _lnms_uptime(conn, clean_env, monkeypatch, at, uptime, last_change=4_320_000):
+    from patchbay.collectors.librenms import LibreNmsCollector
+    _LnmsUptimeClient.uptime, _LnmsUptimeClient.last_change = uptime, last_change
+    monkeypatch.setattr(httpx, "Client", _LnmsUptimeClient)
+    monkeypatch.setattr(pdb, "now", lambda: at)
+    LibreNmsCollector().collect(_lnms_settings(clean_env), conn)
+
+
+def _reboots(conn):
+    return conn.execute("SELECT * FROM alert_events WHERE event = 'rebooted' "
+                        "ORDER BY id").fetchall()
+
+
+def test_librenms_stores_boot_time_and_port_last_change(conn, clean_env, monkeypatch):
+    _lnms_uptime(conn, clean_env, monkeypatch, 1_000_000.0, 86_400)
+    boot = pdb.boot_info(conn, "sw1")["booted_at"]
+    assert boot == 1_000_000.0 - 86_400
+    # 43,200 s after boot: 12 hours of the device's 24
+    assert conn.execute("SELECT last_change FROM interfaces WHERE name = '1/0/5'"
+                        ).fetchone()[0] == boot + 43_200
+    assert _reboots(conn) == []       # the first sight of a device is no reboot
+
+
+def test_librenms_uptime_that_drops_is_one_reboot(conn, clean_env, monkeypatch):
+    _lnms_uptime(conn, clean_env, monkeypatch, 1_000_000.0, 86_400)
+    _lnms_uptime(conn, clean_env, monkeypatch, 1_000_300.0, 86_700)   # uptime grows
+    assert _reboots(conn) == []
+    _lnms_uptime(conn, clean_env, monkeypatch, 1_000_600.0, 120, None)
+    _lnms_uptime(conn, clean_env, monkeypatch, 1_000_900.0, 420, None)
+    (ev,) = _reboots(conn)
+    assert (ev["rule"], ev["category"], ev["alert_id"]) == ("rebooted", "device", None)
+    assert ev["text"] == "sw1 rebooted" and ev["ts"] == 1_000_600.0
+    assert conn.execute("SELECT count(*) FROM alerts").fetchone()[0] == 0
+    assert pdb.boot_info(conn, "sw1")["booted_at"] == 1_000_600.0 - 120
+
+
+def test_librenms_a_missing_uptime_gives_no_reboot_and_keeps_last_change(
+        conn, clean_env, monkeypatch):
+    _lnms_uptime(conn, clean_env, monkeypatch, 1_000_000.0, 86_400)
+    before = conn.execute("SELECT last_change FROM interfaces").fetchone()[0]
+    for at, up in ((1_000_300.0, None), (1_000_600.0, 0)):
+        _lnms_uptime(conn, clean_env, monkeypatch, at, up)
+    assert _reboots(conn) == []
+    # a poll with no uptime can't convert the ticks, and leaves the time
+    assert conn.execute("SELECT last_change FROM interfaces").fetchone()[0] == before
+    # and the uptime that returns is compared with the last good one
+    _lnms_uptime(conn, clean_env, monkeypatch, 1_000_900.0, 87_000)
+    assert _reboots(conn) == []
+
+
+def test_librenms_a_wrapped_uptime_counter_is_no_reboot(conn, clean_env, monkeypatch):
+    near_wrap = pdb.UPTIME_WRAP_S - 100
+    _lnms_uptime(conn, clean_env, monkeypatch, 1_000_000.0, near_wrap)
+    _lnms_uptime(conn, clean_env, monkeypatch, 1_000_300.0, 200)   # wrapped past 2**32
+    assert _reboots(conn) == []
+    _lnms_uptime(conn, clean_env, monkeypatch, 1_000_600.0, 5)     # a real restart
+    assert len(_reboots(conn)) == 1
+
+
+def test_librenms_ticks_past_the_uptime_give_no_last_change(conn, clean_env, monkeypatch):
+    _lnms_uptime(conn, clean_env, monkeypatch, 1_000_000.0, 3_600, 3_600 * 100 * 5)
+    assert conn.execute("SELECT last_change FROM interfaces").fetchone()[0] is None
+    _lnms_uptime(conn, clean_env, monkeypatch, 1_000_300.0, 3_900, 0)   # none since boot
+    assert conn.execute("SELECT last_change FROM interfaces").fetchone()[0] == (
+        pdb.boot_info(conn, "sw1")["booted_at"])
+
+
+def test_librenms_a_down_device_reports_no_boot_time(conn, clean_env, monkeypatch):
+    class Down(_LnmsUptimeClient):
+        def get(self, url, **kw):
+            r = super().get(url, **kw)
+            if url.endswith("/devices"):
+                body = r.json()
+                body["devices"][0]["status"] = 0
+                r.json = lambda: body
+            return r
+    from patchbay.collectors.librenms import LibreNmsCollector
+    monkeypatch.setattr(httpx, "Client", Down)
+    LibreNmsCollector().collect(_lnms_settings(clean_env), conn)
+    assert pdb.boot_info(conn, "sw1") is None
+
+
+def test_librenms_refused_last_change_column_still_collects(conn, clean_env, monkeypatch):
+    class Refuses(_LnmsUptimeClient):
+        def get(self, url, **kw):
+            r = super().get(url, **kw)
+            if "/ports?columns=" in url and "ifLastChange" in url:
+                def boom(): raise httpx.HTTPStatusError(
+                    "422", request=httpx.Request("GET", url),
+                    response=httpx.Response(422))
+                r.status_code, r.raise_for_status = 422, boom
+            elif "/ports?columns=" in url:
+                body = r.json()
+                body["ports"][0].pop("ifLastChange", None)
+                r.json = lambda: body
+            return r
+    from patchbay.collectors.librenms import LibreNmsCollector
+    monkeypatch.setattr(httpx, "Client", Refuses)
+    LibreNmsCollector().collect(_lnms_settings(clean_env), conn)
+    assert conn.execute("SELECT oper_status, last_change FROM interfaces"
+                        ).fetchone()[:] == ("up", None)
+
+
+def test_vsphere_boot_time_moving_forward_is_one_reboot(conn, clean_env, monkeypatch):
+    from datetime import datetime, timezone
+    from patchbay.collectors.vsphere import VsphereCollector
+    booted = datetime(2026, 12, 1, 8, 0, tzinfo=timezone.utc)
+    for at, when in ((1_800_000_000.0, booted), (1_800_000_300.0, booted),
+                     (1_800_000_600.0, booted.replace(day=14)), (1_800_000_900.0, booted.replace(day=14))):
+        hyp = _vs_host("hyp1")
+        hyp.runtime.bootTime = when
+        _vs_stub(monkeypatch, [hyp], [])
+        monkeypatch.setattr(pdb, "now", lambda at=at: at)
+        VsphereCollector().collect(_vs_settings(clean_env), conn)
+    (ev,) = _reboots(conn)
+    assert ev["text"] == "hyp1 rebooted"
+    assert pdb.boot_info(conn, "hyp1")["booted_at"] == booted.replace(day=14).timestamp()
+
+
+def test_vsphere_without_a_boot_time_or_while_disconnected_records_none(
+        conn, clean_env, monkeypatch):
+    from datetime import datetime, timezone
+    from patchbay.collectors.vsphere import VsphereCollector
+    gone = _vs_host("hyp2", state="notResponding")
+    gone.runtime.bootTime = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    _vs_stub(monkeypatch, [_vs_host("hyp1"), gone], [])
+    VsphereCollector().collect(_vs_settings(clean_env), conn)
+    assert conn.execute("SELECT count(*) FROM device_boot").fetchone()[0] == 0
+
+
+def test_one_reboot_two_sources_is_one_event(conn):
+    pdb.record_boot(conn, "sw1", "librenms", uptime_s=5000, ts=1000.0)
+    pdb.record_boot(conn, "sw1", "vsphere", booted_at=1000.0 - 5000, ts=1000.0)
+    pdb.record_boot(conn, "sw1", "librenms", uptime_s=60, ts=1200.0)
+    pdb.record_boot(conn, "sw1", "vsphere", booted_at=1140.0, ts=1210.0)
+    assert len(_reboots(conn)) == 1
+
+
+def test_a_reboot_event_names_the_device_by_its_canonical_name(conn):
+    conn.execute("INSERT INTO aliases (alias, canonical) VALUES ('SW1.example.net', 'sw1')")
+    pdb.record_boot(conn, "SW1.example.net", "librenms", uptime_s=5000, ts=1000.0)
+    pdb.record_boot(conn, "SW1.example.net", "librenms", uptime_s=10, ts=1300.0)
+    (ev,) = _reboots(conn)
+    assert ev["key"] == "rebooted:sw1" and ev["href"] == "/device/sw1"
+    assert pdb.boot_info(conn, "sw1")["booted_at"] == 1290.0

@@ -210,6 +210,22 @@ other write. It returns `False` and writes nothing when every figure is `None`.
 - **Samples age out after 7 days.** The normalizer prunes `rate_history` on
   every poll, so you never delete from it.
 
+### Boot times and link changes
+
+A collector that can read a device's uptime or boot time calls
+`db.record_boot(conn, device, NAME, uptime_s=…)` (seconds, as LibreNMS
+reports it) or `booted_at=…` (epoch seconds, as vCenter does), once per
+device per poll, and only for a device that is up: a down device's figure is
+its last. It keeps one row per device and source, so a source is always
+compared with its own last report. It returns the boot time (or `None`) and
+records one `rebooted` event in the alert history when the uptime fell
+(a 32-bit counter's wrap excepted) or the boot time moved forward. Pass
+nothing for a figure the source doesn't report: a missing one changes
+nothing. A port's last change is the `last_change` field of
+`upsert_interface`, epoch seconds, or `None` to leave the stored one.
+LibreNMS's `ifLastChange` is the port's sysUpTime in hundredths of a second
+when the link last changed state, so the collector adds it to the boot time.
+
 ### How the canaries read the samples
 
 The `port-canary` rule judges one counter at a time (`in_errors`,

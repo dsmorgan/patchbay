@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import sqlite3
 import ssl
+from datetime import datetime, timezone
 from typing import Any
 
 from ..config import Settings
@@ -39,6 +40,16 @@ def _dvpg_vlan(pg: Any) -> int | None:
     if isinstance(vid, list):  # trunk range(s)
         return VGT_TRUNK if vid else None
     return None
+
+
+def _epoch(when: Any) -> float | None:
+    """A vCenter datetime (a host's bootTime) as epoch seconds; one with no
+    time zone is UTC, as vCenter sends them. None for anything else."""
+    if not isinstance(when, datetime):
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return when.timestamp()
 
 
 def _stored_row(conn: sqlite3.Connection, name: str) -> sqlite3.Row | None:
@@ -121,9 +132,12 @@ class VsphereCollector:
             host_view = content.viewManager.CreateContainerView(
                 content.rootFolder, [vim.HostSystem], True)
             for host in host_view.view:
-                state = host.runtime.connectionState
+                host_runtime = host.runtime
+                state = host_runtime.connectionState
                 hosts.append({
                     "name": host.name, "state": state,
+                    # the same data object as the state: no further call (#468)
+                    "boot_time": getattr(host_runtime, "bootTime", None),
                     "config": host.config, "hardware": host.hardware,
                     # network hints need a live host to answer
                     "hints": (list(host.configManager.networkSystem.QueryNetworkHint())
@@ -237,6 +251,9 @@ class VsphereCollector:
             )
             n_hosts += 1
             live = host["state"] == "connected"
+            if live:
+                db.record_boot(conn, name, NAME,
+                               booted_at=_epoch(host.get("boot_time")))
             if live:
                 live_hosts.add(vc_name)
 

@@ -195,6 +195,21 @@ templates.env.filters["settings_link"] = settings_link
 templates.env.globals["settings_url"] = settings_nav.url
 templates.env.filters["speed"] = human_speed
 templates.env.filters["age"] = human_age
+
+
+def stamp(ts) -> str:
+    """An epoch time as the local date and minute, for a tooltip or a line
+    of text (#468)."""
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts else ""
+
+
+def ago(ts) -> str:
+    """How long ago an epoch time was, as human_age words it (#468)."""
+    return human_age(max(0, (db.now() - ts) / 60)) if ts else ""
+
+
+templates.env.filters["stamp"] = stamp
+templates.env.filters["ago"] = ago
 templates.env.filters["gateway_state"] = gateway_state
 
 

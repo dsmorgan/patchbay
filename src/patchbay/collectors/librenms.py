@@ -208,6 +208,11 @@ POLL_TIME_COLUMN = "poll_time"
 # LibreNMS that refuses one keeps the other. (`ifHighSpeed` is no column
 # there: naming it refuses the listing.)
 SPEED_COLUMNS = ("ifSpeed_prev", "ifDescr")
+# `ifLastChange` is the port's sysUpTime, in hundredths of a second, when its
+# link last changed state (#468); the device's `uptime` turns it into a time.
+# An extra for the same reason as the others, named last so that the
+# retries for a refused poll_time or speed column stay as they were.
+LAST_CHANGE_COLUMN = "ifLastChange"
 
 
 POLL_TIMES_STATE_KEY = "librenms_port_poll_times"
@@ -249,6 +254,27 @@ def _poll_time(raw: Any) -> float | None:
     except (TypeError, ValueError):
         return None
     return t if math.isfinite(t) and t > 0 else None
+
+
+def _last_change(raw: Any, boot: float | None, uptime: Any) -> float | None:
+    """When a port's link last changed (epoch seconds): the device's boot
+    time plus the port's ifLastChange ticks. None when either is missing,
+    or when the ticks are past
+    the uptime they are counted against, which is how a counter that wrapped
+    or a reading from another boot looks."""
+    up = db.positive_seconds(uptime)
+    if boot is None or up is None or raw is None or isinstance(raw, bool):
+        return None
+    try:
+        ticks = float(raw)
+    except (TypeError, ValueError):
+        return None
+    secs = ticks / 100
+    if not math.isfinite(secs) or secs < 0 or secs > up + 60:
+        return None
+    # 0: no change since boot, so the boot is the last change; it also
+    # replaces a time stored before a restart
+    return boot + secs
 
 
 def _rate_sample(p: dict) -> tuple | None:
@@ -530,7 +556,7 @@ class LibreNmsCollector:
             failed: dict[Any, str] = {}
             last_error: Exception | None = None
             in_a_row = 0
-            extras = (POLL_TIME_COLUMN, *SPEED_COLUMNS)
+            extras = (POLL_TIME_COLUMN, *SPEED_COLUMNS, LAST_CHANGE_COLUMN)
             for d in devices:
                 if d.get("sysName") or d.get("hostname"):
                     try:
@@ -609,6 +635,10 @@ class LibreNmsCollector:
             )
             id_to_name[d["device_id"]] = name
             n_devices += 1
+            # boot time and reboots (#468): the listing already carries
+            # `uptime`. A down device's is its last, so it is not read.
+            boot = (db.record_boot(conn, name, NAME, uptime_s=d.get("uptime"))
+                    if status == "up" else None)
             if d["device_id"] in failed:
                 # its interfaces, rates and FDB rows stay as the last good
                 # poll left them (#207)
@@ -646,6 +676,10 @@ class LibreNmsCollector:
                                      or (0 if "ifDescr" in p else None)),
                     mac=_colon_mac(p.get("ifPhysAddress")),
                     description=_descr(p.get("ifAlias"), p["ifName"]),
+                    # None keeps the stored time: a poll with no uptime
+                    # can't say, and says nothing against it
+                    last_change=_last_change(p.get(LAST_CHANGE_COLUMN), boot,
+                                             d.get("uptime")),
                     # librenms rates are octets/sec from the 5-min poller
                     in_bps=(int(p["ifInOctets_rate"] * 8)
                             if p.get("ifInOctets_rate") is not None else None),

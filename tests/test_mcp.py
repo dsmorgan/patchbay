@@ -2623,3 +2623,109 @@ def test_config_diff_of_a_whole_history_still_calls_the_oldest_a_baseline(
     _ox_mock(monkeypatch, _ox_handler)
     out = mcp_server.config_diff("core9.example.net", "8b8b8b8b8b8b")
     assert out.withheld == "baseline" and out.history_cut is None and out.history_note is None
+
+
+# --- uptime, last change, and port counters (#468) ----------------------------
+
+def _first_port(client, device="core1"):
+    return _call(client, "device", {"name": device})["ports"][0]["name"]
+
+
+def test_device_reports_boot_time_and_port_last_change(mcp_client, demo_db):
+    port = _first_port(mcp_client)
+    base = _call(mcp_client, "device", {"name": "core1"})
+    assert base["device"]["booted_at"] is None and base["device"]["uptime_s"] is None
+    assert all(p["last_change"] is None for p in base["ports"])
+    booted, changed = db.now() - 3 * 86400, db.now() - 7200
+    _seed(demo_db,
+          ("INSERT INTO device_boot VALUES ('core1', 'librenms', 259200, ?, ?)",
+           (booted, db.now())),
+          ("UPDATE interfaces SET last_change = ? WHERE name = ? AND device_id = "
+           "(SELECT id FROM devices WHERE name = 'core1')", (changed, port)))
+    out = _call(mcp_client, "device", {"name": "core1"})
+    assert out["device"]["booted_at"] == datetime.fromtimestamp(
+        booted, timezone.utc).isoformat(timespec="seconds")
+    assert abs(out["device"]["uptime_s"] - 3 * 86400) < 5
+    assert {p["name"]: p["last_change"] for p in out["ports"]}[port] == datetime.fromtimestamp(
+        changed, timezone.utc).isoformat(timespec="seconds")
+    page = mcp_client.get("/device/core1").text
+    assert "up since" in page and "the link last changed state" in page
+
+
+def test_device_gives_no_boot_time_while_down(mcp_client, demo_db):
+    _seed(demo_db,
+          ("INSERT INTO device_boot VALUES ('core1', 'librenms', 5, ?, ?)",
+           (db.now() - 5, db.now())),
+          ("UPDATE devices SET status = 'down' WHERE name = 'core1'", ()))
+    out = _call(mcp_client, "device", {"name": "core1"})
+    assert out["device"]["booted_at"] is None and out["device"]["uptime_s"] is None
+    assert "up since" not in mcp_client.get("/device/core1").text
+
+
+def _history(demo_db, port, rows):
+    """Replace core1's samples on `port`: (age_s, in_errors, out_errors,
+    in_discards, out_discards) rows."""
+    now = db.now()
+    _seed(demo_db, ("DELETE FROM rate_history WHERE device = 'core1' AND interface = ?",
+                    (port,)),
+          *[("INSERT INTO rate_history (device, interface, ts, in_bps, in_errors, "
+             "out_errors, in_discards, out_discards) VALUES ('core1', ?, ?, 1, ?, ?, ?, ?)",
+             (port, now - age, *vals)) for age, *vals in rows])
+    return now
+
+
+def test_device_port_totals_match_rate_history(mcp_client, demo_db):
+    port = _first_port(mcp_client)
+    # samples 5 minutes apart: 2 e/s for the 3 before the newest, then 4 e/s;
+    # and one older than a day, and one older than a week
+    _history(demo_db, port, [
+        (8 * 86400, 100.0, None, None, None),     # past the retention: ignored
+        (2 * 86400, 1.0, None, None, None),
+        (900, 2.0, None, None, None), (600, 2.0, None, None, None),
+        (300, 2.0, None, None, None), (10, 4.0, None, None, None)])
+    out = _call(mcp_client, "device", {"name": "core1", "port": port})
+    (p,) = out["ports"]
+    c = p["counters"]
+    assert c["in_errors"]["rate_per_s"] == 4.0
+    # in the last 24 h: the sample 900 s ago covers back to the one 2 days
+    # before it, clipped to the window and the 30-minute gap cap, so the
+    # first adds 1800 * 2, then 300 * 2 each, then 290 * 4
+    assert c["in_errors"]["total_24h"] == pytest.approx(1800 * 2 + 300 * 2 + 300 * 2
+                                                        + 290 * 4)
+    # the 7-day total adds the one 2 days ago, whose own predecessor is
+    # past the retention: 1800 * 1 (gap cap) on top
+    assert c["in_errors"]["total_7d"] == pytest.approx(
+        c["in_errors"]["total_24h"] + 1800 * 1.0)
+
+
+def test_device_port_omits_counters_the_source_never_reported(mcp_client, demo_db):
+    port = _first_port(mcp_client)
+    _history(demo_db, port, [(600, 1.0, None, None, None), (300, 1.0, None, None, None)])
+    c = _call(mcp_client, "device", {"name": "core1", "port": port})["ports"][0]["counters"]
+    assert c["in_errors"] is not None
+    assert c["out_errors"] is None and c["in_discards"] is None
+    assert c["out_discards"] is None      # null, not a zero
+    # without `port`, no port carries counters
+    assert all(p["counters"] is None
+               for p in _call(mcp_client, "device", {"name": "core1"})["ports"])
+
+
+def test_device_port_counters_rate_is_null_for_a_down_device(mcp_client, demo_db):
+    port = _first_port(mcp_client)
+    _history(demo_db, port, [(600, 1.0, None, None, None), (300, 1.0, None, None, None)])
+    _seed(demo_db, ("UPDATE devices SET status = 'down' WHERE name = 'core1'", ()))
+    c = _call(mcp_client, "device", {"name": "core1", "port": port})["ports"][0]["counters"]
+    assert c["in_errors"]["rate_per_s"] is None and c["in_errors"]["total_24h"] > 0
+
+
+def test_alerts_history_lists_a_reboot(mcp_client, demo_db):
+    c = sqlite3.connect(demo_db)
+    c.row_factory = sqlite3.Row
+    db.record_boot(c, "core1", "librenms", uptime_s=90_000, ts=db.now() - 600)
+    db.record_boot(c, "core1", "librenms", uptime_s=30, ts=db.now() - 60)
+    c.commit()
+    c.close()
+    out = _call(mcp_client, "alerts", {"history": True})
+    (ev,) = [e for e in out["history"] if e["event"] == "rebooted"]
+    assert ev["text"] == "core1 rebooted" and ev["rule"] == "rebooted"
+    assert not any("rebooted" in a["text"] for a in out["active"])

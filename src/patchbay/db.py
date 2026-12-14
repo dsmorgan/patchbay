@@ -18,6 +18,7 @@ import sqlite3
 import time
 from contextlib import contextmanager
 from typing import Any, Iterable, Iterator
+from urllib.parse import quote
 
 from . import redact, release, upgrade_notes
 from .ports import link_rate
@@ -77,7 +78,10 @@ CREATE TABLE IF NOT EXISTS interfaces (
     speed_bps INTEGER,
     mac TEXT,
     description TEXT,
+    -- last_change is epoch seconds of the link's last state change (#468)
+    -- or NULL when the source does not say; LibreNMS ifLastChange and uptime
     last_seen REAL,
+    last_change REAL,
     UNIQUE (device_id, name)
 );
 CREATE TABLE IF NOT EXISTS links (
@@ -263,6 +267,19 @@ CREATE TABLE IF NOT EXISTS vnic_vlans (
     vid INTEGER NOT NULL,
     portgroup TEXT,
     source TEXT NOT NULL
+);
+-- when each device last booted, per reporting source (#468): the
+-- collectors' own name for it, so the previous poll's figure is always the
+-- same source's, and the normalizer's merging never moves it. `uptime_s` is
+-- what the source reported at `seen_at`; `booted_at` its boot time, epoch
+-- seconds. Read through boot_info.
+CREATE TABLE IF NOT EXISTS device_boot (
+    device TEXT NOT NULL,
+    source TEXT NOT NULL,
+    uptime_s INTEGER,
+    booted_at REAL NOT NULL,
+    seen_at REAL NOT NULL,
+    PRIMARY KEY (device, source)
 );
 CREATE TABLE IF NOT EXISTS rate_history (
     device TEXT NOT NULL,      -- one sample per port per poll; feeds the
@@ -664,6 +681,169 @@ def port_peaks(conn: sqlite3.Connection, since: float) -> dict[tuple[str, str], 
         (RATE_SLACK, since, 1_000_000, 800_000_000_000)) if r[2] is not None}
 
 
+# --- boot times and reboots (#468) -------------------------------------------
+# sysUpTime counts hundredths of a second in 32 bits: it wraps to zero after
+# this many seconds without the device having restarted
+UPTIME_WRAP_S = 2 ** 32 // 100
+# a wrap is told from a restart by the uptime before it being within this of
+# the ceiling and the one after it being this small
+WRAP_MARGIN_S = 7200
+# A source that reports uptime gives a boot time of "now minus uptime", which
+# moves by up to its own polling interval from one poll to the next: a boot
+# time within this of the stored one is the same boot, and keeps the stored one
+BOOT_STICKY_S = 900
+# a source that reports the boot time itself: it moved forward by more than
+# this when the device restarted
+BOOT_MOVE_S = 600
+# one restart seen by two sources is one event
+REBOOT_DEDUPE_S = 1800
+
+
+def positive_seconds(raw: Any) -> int | None:
+    """A reported uptime as whole seconds; None when it is missing, not a
+    number, or not above zero (a down device reports 0)."""
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        v = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return int(v) if math.isfinite(v) and v >= 1 else None
+
+
+def record_boot(conn: sqlite3.Connection, device: str, source: str, *,
+                uptime_s: Any = None, booted_at: float | None = None,
+                ts: float | None = None) -> float | None:
+    """Store one device's boot time as `source` reports it, and record a
+    `rebooted` event in the alert history when it restarted since the
+    source's last report (an event, not an alert: nothing opens or notifies).
+    Pass the uptime (seconds, as LibreNMS reports it) or the boot time
+    itself (epoch seconds, as vCenter reports it). A restart is an uptime
+    that fell, unless it is a 32-bit counter wrapping, or a boot time that
+    moved forward. The first report of a device, and one with no usable
+    figure, record no event; a missing figure leaves the stored one alone.
+    Returns the boot time to use (epoch seconds), None without a figure.
+    Never commits: the caller owns the transaction."""
+    ts = now() if ts is None else ts
+    prev = conn.execute(
+        "SELECT uptime_s, booted_at FROM device_boot WHERE device = ? AND source = ?",
+        (device, source)).fetchone()
+    up = positive_seconds(uptime_s)
+    if booted_at is not None and (isinstance(booted_at, bool)
+                                  or not isinstance(booted_at, (int, float))
+                                  or not math.isfinite(booted_at)
+                                  or booted_at <= 0 or booted_at > ts + 300):
+        booted_at = None
+    if booted_at is not None:
+        boot = float(booted_at)
+        up = max(1, int(ts - boot))
+        rebooted = prev is not None and boot > prev["booted_at"] + BOOT_MOVE_S
+    elif up is not None:
+        boot = ts - up
+        rebooted = False
+        if prev is not None and prev["uptime_s"] is not None:
+            wrapped = (prev["uptime_s"] > UPTIME_WRAP_S - WRAP_MARGIN_S
+                       and up < WRAP_MARGIN_S)
+            rebooted = up < prev["uptime_s"] and not wrapped
+            if not rebooted and abs(boot - prev["booted_at"]) < BOOT_STICKY_S:
+                boot = prev["booted_at"]
+    else:
+        return None
+    conn.execute(
+        "INSERT INTO device_boot (device, source, uptime_s, booted_at, seen_at) "
+        "VALUES (?, ?, ?, ?, ?) ON CONFLICT(device, source) DO UPDATE SET "
+        "uptime_s = excluded.uptime_s, booted_at = excluded.booted_at, "
+        "seen_at = excluded.seen_at", (device, source, up, boot, ts))
+    if rebooted:
+        _log_reboot(conn, device, boot, ts)
+    return boot
+
+
+def _log_reboot(conn: sqlite3.Connection, device: str, boot: float, ts: float) -> None:
+    row = conn.execute("SELECT canonical FROM aliases WHERE lower(alias) = ?",
+                       (device.lower(),)).fetchone()
+    name = row[0] if row else device
+    key = f"rebooted:{name}"
+    if conn.execute("SELECT 1 FROM alert_events WHERE key = ? AND event = 'rebooted' "
+                    "AND ts >= ?", (key, ts - REBOOT_DEDUPE_S)).fetchone():
+        return
+    conn.execute(
+        "INSERT INTO alert_events (alert_id, ts, event, key, rule, category, "
+        "severity, text, href, detail) VALUES (NULL, ?, 'rebooted', ?, 'rebooted', "
+        "'device', 'info', ?, ?, ?)",
+        (ts, key, f"{name} rebooted", f"/device/{quote(name, safe='')}",
+         "booted at " + time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(boot))))
+
+
+def boot_info(conn: sqlite3.Connection, name: str) -> dict | None:
+    """The freshest boot time any source reported for the device `name`
+    (under that name or an alias of it): {"booted_at", "source"}, or None
+    when none did, or the database predates the table. The caller says
+    whether the device is live: a down device's figure is its last."""
+    try:
+        r = conn.execute(
+            "SELECT booted_at, source FROM device_boot WHERE device = ? "
+            "OR device IN (SELECT alias FROM aliases WHERE canonical = ?) "
+            "ORDER BY seen_at DESC LIMIT 1", (name, name)).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    return None if r is None else {"booted_at": r["booted_at"], "source": r["source"]}
+
+
+# a sample's rate covers the time since the sample before it, and no more than
+# this: a gap longer than that is a time nothing polled, not a time at the rate
+COUNTER_GAP_S = 1800
+COUNTER_WINDOWS = {"total_24h": 86400, "total_7d": 7 * 86400}
+
+
+def port_counters(conn: sqlite3.Connection, device: str, iface: str, *,
+                  at: float | None = None) -> dict[str, dict]:
+    """One port's error and discard counters from rate_history (#468), for
+    each of RATE_COUNTERS the source reported in the last 7 days (the
+    retention): {counter: {"rate", "total_24h", "total_7d"}}. A counter the
+    source never reported there is not in the answer, and a missing sample
+    adds nothing to a total. `rate` is the newest reported per-second
+    figure, None when it is older than COUNTER_GAP_S. A total estimates the
+    frames in the window: each sample's rate times the time since the sample
+    before it (at most COUNTER_GAP_S, and from the window's start for the
+    first), so a window with one sample and no earlier one totals 0. A total
+    is None when no sample in its window reported the counter."""
+    at = now() if at is None else at
+    since = at - max(COUNTER_WINDOWS.values())
+    cols = ", ".join(RATE_COUNTERS)
+    have = {r[1] for r in conn.execute("PRAGMA table_info(rate_history)")}
+    if not set(RATE_COUNTERS) <= have:    # a database from before #64
+        return {}
+    rows = conn.execute(
+        f"SELECT ts, {cols} FROM rate_history WHERE device = ? AND interface = ? "
+        "AND ts <= ? ORDER BY ts DESC LIMIT 1", (device, iface, since)).fetchall()
+    rows += conn.execute(
+        f"SELECT ts, {cols} FROM rate_history WHERE device = ? AND interface = ? "
+        "AND ts > ? AND ts <= ? ORDER BY ts", (device, iface, since, at)).fetchall()
+    out: dict[str, dict] = {}
+    for col in RATE_COUNTERS:
+        seen = [r for r in rows if r[col] is not None and r["ts"] > since]
+        if not seen:
+            continue
+        entry: dict = {"rate": seen[-1][col] if at - seen[-1]["ts"] <= COUNTER_GAP_S
+                       else None}
+        for key, span in COUNTER_WINDOWS.items():
+            start = at - span
+            total, any_in = 0.0, False
+            for i, r in enumerate(rows):
+                if r[col] is None or r["ts"] <= start:
+                    continue
+                any_in = True
+                if i == 0:    # nothing before it says how long it covers
+                    continue
+                prev = rows[i - 1]
+                total += r[col] * max(0.0, min(r["ts"] - max(prev["ts"], start),
+                                               COUNTER_GAP_S))
+            entry[key] = total if any_in else None
+        out[col] = entry
+    return out
+
+
 def init(conn: sqlite3.Connection) -> None:
     # what this start came from, before the migrations and the record change it (#326)
     came_from = release.recorded_release(conn)
@@ -704,6 +884,8 @@ def init(conn: sqlite3.Connection) -> None:
             conn.execute(f"ALTER TABLE interfaces ADD COLUMN {col} INTEGER")
     if "last_speed_at" not in icols:  # when patchbay saw it; null = seeded
         conn.execute("ALTER TABLE interfaces ADD COLUMN last_speed_at REAL")
+    if "last_change" not in icols:  # #468: when the link last changed state
+        conn.execute("ALTER TABLE interfaces ADD COLUMN last_change REAL")
     hcols = {r[1] for r in conn.execute("PRAGMA table_info(rate_history)")}
     for col in RATE_COUNTERS:  # #64: port-counter canaries
         if col not in hcols:
