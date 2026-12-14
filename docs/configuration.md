@@ -63,6 +63,7 @@ variable. [Data sources](#data-sources) has the variables of each source:
 | SNMP credentials | `[[snmp_credentials]]` | `name`, `version` (`"v2c"` or `"v3"`), and for v3 `user`, `level`, `auth_protocol`, `privacy_protocol`; optional `community_env`, `auth_password_env`, `privacy_password_env` | None. See [Devices](#devices) |
 | Config backup logins | `[[logins]]` | `name`, `user`, optional `password_env` (the variable an import reads the password from, ending in `_PASSWORD`, `_SECRET`, or `_COMMUNITY`) and `enable_env` (the variable an import reads the enable password from, under the same rule) | None. See [Config backup logins](#config-backup-logins) |
 | The login of each device | `[[device_logins]]` | `device`, `login`, `model` (an Oxidized model, such as `ios`) | None. See [Config backup logins](#config-backup-logins) |
+| SSH algorithms by model | `[[ssh_algorithms]]` | `model` (an Oxidized model), and at least one of `kex`, `encryption`, `hmac`, `host_key`: each a list of names from a fixed list | None. See [SSH algorithms by model](#ssh-algorithms-by-model) |
 | Cables | `[[cables]]` | `from`, `to` | `PATCHBAY_LINKS` |
 | Same device, different name | `[[aliases]]` | `name`, `device` | `PATCHBAY_ALIASES` |
 | Unmanaged switches | `[[unmanaged_switches]]` | `port`, optional `name` | `PATCHBAY_UNMANAGED` |
@@ -210,10 +211,12 @@ in `password_env`, in the same way. The name must end in `_PASSWORD`,
 `_SECRET`, or `_COMMUNITY`, such as `SWITCH_BACKUP_PASSWORD`, and can't be one
 of the variables that patchbay or the stack reads for itself. If that variable isn't set, the saved
 password stays. A file that doesn't list `logins` leaves the logins and their
-passwords as they are, and the same goes for `devices` and `device_logins`:
+passwords as they are, and the same goes for `devices`, `device_logins`, and
+`ssh_algorithms`:
 removing a device, or its login, means that you enter the password again to
 give it back. To remove them all, write `device_logins = []`. The **Import** on **Settings** never reads a password,
-and it imports changes to the logins only for a signed-in session.
+and it imports changes to the logins, and to the SSH algorithms by model, only
+for a signed-in session.
 
 The command works while sign-in is off too, after the database has taken over the
 sources. Until then, it imports the rest and says that it ignores the sources in the file.
@@ -1107,6 +1110,67 @@ records keys only for a list that patchbay wrote.
 The engine also picks up a `config` or `router.db` that you wrote yourself, in
 the same way: a changed list reloads Oxidized, and a changed config restarts
 it.
+
+#### SSH algorithms by model
+
+Oxidized's SSH library offers every algorithm that it has, legacy ones
+included, so the managed engine reaches most older devices as they are. For
+a device that needs another order, such as one that offers a modern
+algorithm that it gets wrong, or an older switch that you want reached with
+`diffie-hellman-group1-sha1`, `aes256-cbc`, and its `ssh-rsa` host key,
+**Config backup logins** has **SSH algorithms by model** (#448). For an
+Oxidized model, it takes the key exchange, ciphers, MACs, and host key types
+to try first, in order. Oxidized then offers every other algorithm that it
+has after them, so a name here never turns one off. Each input takes only
+these names (none of them is a secret, and `none` is never one):
+
+| Kind | Oxidized variable | Names |
+|---|---|---|
+| Key exchange | `ssh_kex` | `curve25519-sha256`, `curve25519-sha256@libssh.org`, `ecdh-sha2-nistp521`, `ecdh-sha2-nistp384`, `ecdh-sha2-nistp256`, `diffie-hellman-group-exchange-sha256`, `diffie-hellman-group14-sha256`, `diffie-hellman-group14-sha1`, `diffie-hellman-group-exchange-sha1`, `diffie-hellman-group1-sha1` |
+| Ciphers | `ssh_encryption` | `chacha20-poly1305@openssh.com`, `aes256-gcm@openssh.com`, `aes128-gcm@openssh.com`, `aes256-ctr`, `aes192-ctr`, `aes128-ctr`, `aes256-cbc`, `aes192-cbc`, `aes128-cbc`, `3des-cbc` |
+| MACs | `ssh_hmac` | `hmac-sha2-512-etm@openssh.com`, `hmac-sha2-256-etm@openssh.com`, `hmac-sha1-etm@openssh.com`, `hmac-sha2-512`, `hmac-sha2-256`, `hmac-sha1`, `hmac-sha1-96`, `hmac-md5` |
+| Host key types | `ssh_host_key` | `ssh-ed25519`, `ecdsa-sha2-nistp521`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp256`, `rsa-sha2-512`, `rsa-sha2-256`, `ssh-rsa` |
+
+patchbay writes them into the config that it writes for the managed engine,
+under `models:`, and checks each name against the list again as it writes:
+an entry with any other name, which neither **Settings** nor the import
+takes, stays out of the config, and the poll's log says so. Without any,
+the config has no `models:`, as before.
+
+```yaml
+models:
+  "ios":
+    vars:
+      ssh_kex: "diffie-hellman-group1-sha1"
+      ssh_encryption: "aes256-cbc"
+      ssh_host_key: "ssh-rsa"
+```
+
+- **Name the model as Oxidized reads its settings.** Oxidized reads a
+  model's settings under its class's name: a device whose model is the alias
+  `cisco`, or `iosxe` (which is Oxidized's `ios`), gets the settings of
+  `ios`. **Settings** says so beside an entry for such a name, and beside
+  one for a model that the engine doesn't have.
+- **The host key scan uses them too.** The engine records each device's key
+  with the algorithms of its model first, as Oxidized then connects, so it
+  records the key of the type that Oxidized asks for. When you change a
+  model's host key types after its devices' keys were recorded, Oxidized may
+  ask a device for a key of another type, which the engine hasn't recorded:
+  **Settings** then says that the key changed. Compare the fingerprint with
+  the device's own, and use **Forget key**.
+- A change takes a signed-in session, as a login does, and the history
+  records it. The engine picks up the new config by itself and restarts
+  Oxidized.
+
+In the settings file:
+
+```toml
+[[ssh_algorithms]]
+model = "ios"
+kex = ["diffie-hellman-group1-sha1"]
+encryption = ["aes256-cbc"]
+host_key = ["ssh-rsa"]
+```
 
 ### Config history from the engine's files
 

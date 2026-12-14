@@ -15,6 +15,10 @@ only then, patchbay writes two files there:
   device's SSH host key (`secure: true`, #425), and reads its devices from
   the engine's copy of the list, `hostkeys/router.db`, which holds only the
   devices whose host key the engine has recorded (host_keys.py).
+  For each model with SSH algorithms on Settings (#448), it sets Oxidized's
+  `ssh_kex`, `ssh_encryption`, `ssh_hmac`, and `ssh_host_key` under
+  `models:`, only with names from settings_store.SSH_ALGORITHMS, checked
+  again here as it writes them (`ssh_models`).
 - `router.db`: one line for each device that has a login and a model, with
   its name, address, model, user, password, and enable password (#426), or
   `nil` for none: Oxidized's CSV reader reads that word as no value.
@@ -57,6 +61,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import secrets
 import sqlite3
 import stat
@@ -120,6 +125,64 @@ source:
       enable: 5
 """
 
+# Oxidized 0.38.1's variable for each kind of SSH algorithm: its SSH input
+# (lib/oxidized/input/sshbase.rb) splits each one on commas and hands it to
+# net-ssh, which puts these names first and then offers every other
+# algorithm that it has (append_all_supported_algorithms)
+SSH_VARS = {"kex": "ssh_kex", "encryption": "ssh_encryption", "hmac": "ssh_hmac",
+            "host_key": "ssh_host_key"}
+# what a model and an algorithm's name may be, checked once more right where
+# they go into the config, in quotes: no quote, backslash, colon, space, or
+# line break can reach it. And never `none`, which turns encryption or the
+# MAC off in net-ssh
+_MODEL = re.compile(r"[a-z0-9_]{1,40}")
+_ALGORITHM = re.compile(r"[a-z0-9][a-z0-9@.-]{0,63}")
+
+
+def ssh_models(doc: Mapping[str, Any]) -> tuple[dict[str, dict[str, list[str]]], list[str]]:
+    """The SSH algorithms of each model, as the config gets them, and the
+    entries that it doesn't get, in words ("model ios", or "an entry"): an entry that
+    isn't one that Settings takes, a name off the list included. Settings
+    and the import refuse those already, and reading the settings drops
+    them; this is the last check before the engine's config."""
+    out: dict[str, dict[str, list[str]]] = {}
+    skipped: list[str] = []
+    rows = doc.get("ssh_algorithms") or []
+    if not isinstance(rows, list):
+        return {}, ["an entry"]
+    for raw in rows:
+        model = raw.get("model") if isinstance(raw, dict) else None
+        named = (f"model {model}" if isinstance(model, str) and _MODEL.fullmatch(model)
+                 else "an entry")
+        try:
+            e = store.check_entry("ssh_algorithms", raw)
+        except ValueError:
+            skipped.append(named)
+            continue
+        names = {k: e[k] for k in SSH_VARS if k in e}
+        if (e["model"] in out or not _MODEL.fullmatch(e["model"])
+                or any(n not in store.SSH_ALGORITHMS[k] or not _ALGORITHM.fullmatch(n)
+                       or n == "none" for k, v in names.items() for n in v)):
+            skipped.append(named)
+            continue
+        out[e["model"]] = names
+    return out, skipped
+
+
+def render_config(doc: Mapping[str, Any]) -> tuple[str, list[str]]:
+    """Oxidized's config for these settings, and the models whose SSH
+    algorithms it leaves out (`ssh_models`). Without any, it is CONFIG_TEXT
+    as it was before #448, so an upgrade doesn't restart Oxidized."""
+    models, skipped = ssh_models(doc)
+    if not models:
+        return CONFIG_TEXT, skipped
+    lines = ["models:"]
+    for model in sorted(models):
+        lines += [f'  "{model}":', "    vars:"]
+        lines += [f'      {SSH_VARS[k]}: "{",".join(v)}"' for k, v in models[model].items()]
+    return CONFIG_TEXT + "".join(f"{ln}\n" for ln in lines), skipped
+
+
 LIST_HEAD = f"""{MARK}
 # patchbay writes this list for the config backup engine that the stack runs,
 # from the devices with a config backup login on Settings. patchbay replaces
@@ -166,6 +229,9 @@ class Status:
     # that patchbay's list would have, for the switch's review
     foreign: tuple[str, ...] = ()
     listed: tuple[str, ...] = ()
+    # the models whose SSH algorithms the config leaves out (#448), as
+    # `ssh_models` names them
+    ssh_skipped: tuple[str, ...] = ()
 
     def switch_id(self) -> str:
         """What a review of the switch to patchbay's files showed: the
@@ -421,11 +487,16 @@ def _sync(conn: sqlite3.Connection, env: Mapping[str, str], settings: Any,
                 fcntl.flock(folder, fcntl.LOCK_EX)
         stored = store.read(conn)       # under the lock: the newest settings win
         found, left = nodes(stored.doc, stored.login_secrets, Vault(env))
+        config, skipped = render_config(stored.doc)
+
+        def done(*args: Any, **kwargs: Any) -> Status:
+            return Status(*args, **kwargs, ssh_skipped=tuple(skipped))
+
         text = render_list(found)
         try:
             have = {n: _read(folder, n) for n in (CONFIG, LIST)}
         except OSError as e:
-            return Status("unreachable", UNREACHABLE.format(
+            return done("unreachable", UNREACHABLE.format(
                 path=configs_dir, what=f"it can't read the files there "
                                        f"({e.strerror or type(e).__name__})"),
                 len(found), left)
@@ -437,7 +508,7 @@ def _sync(conn: sqlite3.Connection, env: Mapping[str, str], settings: Any,
             _done_keeping(conn)
         keep = apply and bool(foreign) and bool(found) and _asked(conn)
         if foreign and not keep:
-            return Status("hand-written", (
+            return done("hand-written", (
                 f"The config backup engine's {' and '.join(foreign)} "
                 f"{'are' if len(foreign) > 1 else 'is'} not patchbay's, so patchbay leaves "
                 "both files as they are. To have patchbay write them, add the devices and "
@@ -447,12 +518,12 @@ def _sync(conn: sqlite3.Connection, env: Mapping[str, str], settings: Any,
                 quiet=not stored.doc.get("logins"), foreign=tuple(foreign),
                 listed=tuple(n.name for n in found))
         if have[LIST] is None and not found:
-            return Status("idle", None, 0, left)
-        want = {CONFIG: CONFIG_TEXT.encode(), LIST: text.encode()}
+            return done("idle", None, 0, left)
+        want = {CONFIG: config.encode(), LIST: text.encode()}
         if all(have[n] == want[n] for n in want):
-            return Status("current", None, len(found), left)
+            return done("current", None, len(found), left)
         if not apply:
-            return Status("pending", None, len(found), left)
+            return done("pending", None, len(found), left)
         st = os.fstat(folder)
         group = st.st_gid
         kept: list[str] = []
@@ -468,20 +539,20 @@ def _sync(conn: sqlite3.Connection, env: Mapping[str, str], settings: Any,
                     _put(folder, n, want[n].decode(), group)
         except PermissionError:
             if group not in (os.getegid(), *os.getgroups()):
-                return Status("unreachable", UNREACHABLE.format(
+                return done("unreachable", UNREACHABLE.format(
                     path=configs_dir, what="patchbay isn't in the group that owns it"),
                     len(found), left, kept=tuple(kept))
-            return Status("unreachable", NOT_WRITABLE.format(
+            return done("unreachable", NOT_WRITABLE.format(
                 path=configs_dir, mode=f"{stat.S_IMODE(st.st_mode):o}"), len(found), left,
                 kept=tuple(kept))
         except OSError as e:
             what = e.strerror or type(e).__name__
-            return Status("unreachable", UNREACHABLE.format(
+            return done("unreachable", UNREACHABLE.format(
                 path=configs_dir, what=f"it can't write there ({what})"), len(found), left,
                 kept=tuple(kept))
         if keep:
             _done_keeping(conn)
-        return Status("written", None, len(found), left, kept=tuple(kept))
+        return done("written", None, len(found), left, kept=tuple(kept))
     finally:
         os.close(folder)
 

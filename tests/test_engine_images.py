@@ -362,12 +362,19 @@ def test_each_image_is_one_pinned_upstream_plus_its_scripts(name, upstream):
     mount = {"monitor": "/run/patchbay/link", "config-backup": "/run/patchbay/link-config-backup"}[name]
     runs = [ln for ln in text.replace("\\\n", " ").splitlines() if ln.startswith("RUN ")]
     # config-backup has a second: the list of its models (#425), from
-    # Oxidized's own loader, which the build checks
-    assert len(runs) == {"monitor": 1, "config-backup": 2}[name]
+    # Oxidized's own loader, which the build checks, and a third: the check
+    # that its net-ssh has each SSH algorithm that patchbay's settings take
+    # (#448). Neither writes outside /usr/local/lib/patchbay
+    assert len(runs) == {"monitor": 1, "config-backup": 3}[name]
     if name == "config-backup":
         assert runs[1].startswith("RUN ruby /usr/local/lib/patchbay/models.rb > "
                                   "/usr/local/lib/patchbay/models ")
         assert "grep -qx ios" in runs[1] and "grep -qx cisco" in runs[1]
+        assert "--classes > /usr/local/lib/patchbay/model_classes" in runs[1]
+        assert "grep -qx 'iosxe ios'" in runs[1]
+        assert runs[2].startswith("RUN ruby -e 'load \"/etc/service/patchbay-hostkeys/run\";")
+        assert "PatchbayHostKeys::SSH_ALGORITHMS" in runs[2] and "abort(" in runs[2]
+        assert not re.search(r"File\.(write|open)|>|rm |mv |chmod|chown", runs[2].split("'", 1)[1])
     assert f"mkdir -m 750 {mount} " in runs[0] + " " and f"chown 0:10001 {mount}" in runs[0]
     if name == "config-backup":     # its own requests volume's, as patchbay's image makes it (#425)
         assert "mkdir -m 700 /run/patchbay/requests-config-backup " in runs[0] + " "

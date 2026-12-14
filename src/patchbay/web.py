@@ -3005,7 +3005,7 @@ def settings_value(request: Request, body: dict = Depends(_settings_body)):
 # and PATCHBAY_OPEN_SOURCE_EDITING doesn't open them (ADR-0007). Plain form
 # posts, like /ops/rotate: the answer to a save is the page again.
 
-LOGIN_SETTINGS = ("logins", "device_logins")
+LOGIN_SETTINGS = ("logins", "device_logins", "ssh_algorithms")
 LOGINS_TAKE_SIGN_IN = ("Config backup logins take sign-in, so they can't be changed while "
                        "sign-in is off.")
 
@@ -3145,6 +3145,26 @@ def settings_logins_switch(request: Request, form: dict = Depends(_login_editor)
         written = config_backup.Status("unreachable", "patchbay couldn't write the engine's "
                                                       "files yet. Each poll tries again.")
     return answer(done=True, written=written)
+
+
+@app.post("/settings/logins/ssh")
+def settings_logins_ssh(request: Request, form: dict = Depends(_login_editor)):
+    """Add a model's SSH algorithms (#448), or with `old` and `rid`, change
+    them. They go into the engine's config, so they take what the logins
+    take: a signed-in session."""
+    from . import login_view
+
+    return _login_change(request, lambda doc, saved: (login_view.save_ssh(doc, form), {}),
+                         "/settings/logins?ssh=saved#ssh-algorithms")
+
+
+@app.post("/settings/logins/ssh/delete")
+def settings_logins_ssh_delete(request: Request, form: dict = Depends(_login_editor)):
+    from . import login_view
+
+    model, rid = (form.get(k, [""])[0] for k in ("model", "rid"))
+    return _login_change(request, lambda doc, saved: (login_view.remove_ssh(doc, model, rid), {}),
+                         "/settings/logins?ssh=saved#ssh-algorithms")
 
 
 @app.post("/settings/logins/host-key/forget")

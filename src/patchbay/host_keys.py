@@ -7,7 +7,9 @@ a key on first use, so the engine's image fills `known_hosts` itself
 (images/config-backup/hostkeys.rb): it reads the address of each device in
 patchbay's `router.db` that has no recorded key, asks it for its host key
 with a key exchange of Oxidized's own SSH library, net-ssh, with every
-algorithm that library has (it sends no login), records the key, and copies that
+algorithm that library has, in the order that the config that patchbay
+writes gives the device's model (#448), as Oxidized connects with them (it
+sends no login), records the key, and copies that
 device's line into its own list, `hostkeys/router.db`, which the config that
 patchbay writes has Oxidized read. A device without a recorded key stays out
 of Oxidized's list, so its login goes nowhere. A device whose key changed
@@ -35,8 +37,10 @@ folder, written by the engine:
   lists the models that its Oxidized has (images/config-backup/models.rb,
   and each model/<name>.rb of the engine's folder that Oxidized's loader
   takes). A device's `model_file` says that the engine's folder has a file
-  for its model that the loader doesn't take. A reader ignores keys it
-  doesn't know.
+  for its model that the loader doesn't take. `settings_names` maps each
+  model whose settings Oxidized reads under another model's name to that
+  name (#448): `{"cisco": "ios", "iosxe": "ios", ...}`. A reader ignores
+  keys it doesn't know.
 
 Both are read from inside `hostkeys/`, opened as a real folder: a link in
 its place is refused, as a link at either file is.
@@ -212,6 +216,10 @@ class View:
     models: frozenset[str] | None = None
     # the nonces of the requests that the engine has done
     forgotten: frozenset[str] = frozenset()
+    # the models whose settings Oxidized reads under another model's name
+    # (#448): an alias (cisco: ios), or a model that is another's class
+    # (iosxe: ios)
+    settings_names: dict[str, str] = field(default_factory=dict)
 
     @property
     def can_forget(self) -> bool:
@@ -301,6 +309,14 @@ def _models(state: dict) -> frozenset[str] | None:
     if not isinstance(got, list) or len(got) > MODELS_MAX:
         return None
     return frozenset(m for m in got if isinstance(m, str) and MODEL.fullmatch(m))
+
+
+def _settings_names(state: dict) -> dict[str, str]:
+    got = state.get("settings_names")
+    if not isinstance(got, dict) or len(got) > MODELS_MAX:
+        return {}
+    return {m: to for m, to in got.items() if isinstance(m, str) and isinstance(to, str)
+            and MODEL.fullmatch(m) and MODEL.fullmatch(to) and m != to}
 
 
 def _forget_file(name: str) -> str:
@@ -434,7 +450,7 @@ def read(settings: Any, configs_dir: str | None = None,
                           model if MODEL.fullmatch(model) else "", was,
                           declined[1] if st == "refused" else ""))
     return View(tuple(out), state.get("requests") is True, writable, bool(state), problems,
-                models=models,
+                models=models, settings_names=_settings_names(state),
                 forgotten=frozenset(n for n in forgotten if isinstance(n, str)))
 
 

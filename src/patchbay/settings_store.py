@@ -433,6 +433,51 @@ def _model(v: Any) -> str:
     return v
 
 
+# SSH algorithms for a config backup model (#448): the names that patchbay
+# writes into the managed engine's config, as Oxidized's `ssh_kex`,
+# `ssh_encryption`, `ssh_hmac`, and `ssh_host_key` variables, and that the
+# engine's host key scan (images/config-backup/hostkeys.rb, which has the
+# same lists) uses too. Every one is a name that Oxidized's SSH library
+# (net-ssh 8.2.0, in Oxidized 0.38.1) has; the image's build checks that.
+# Never `none`: net-ssh offers no encryption or no MAC only when it is named.
+SSH_ALGORITHMS: dict[str, tuple[str, ...]] = {
+    "kex": ("curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp521",
+            "ecdh-sha2-nistp384", "ecdh-sha2-nistp256", "diffie-hellman-group-exchange-sha256",
+            "diffie-hellman-group14-sha256", "diffie-hellman-group14-sha1",
+            "diffie-hellman-group-exchange-sha1", "diffie-hellman-group1-sha1"),
+    "encryption": ("chacha20-poly1305@openssh.com", "aes256-gcm@openssh.com",
+                   "aes128-gcm@openssh.com", "aes256-ctr", "aes192-ctr", "aes128-ctr",
+                   "aes256-cbc", "aes192-cbc", "aes128-cbc", "3des-cbc"),
+    "hmac": ("hmac-sha2-512-etm@openssh.com", "hmac-sha2-256-etm@openssh.com",
+             "hmac-sha1-etm@openssh.com", "hmac-sha2-512", "hmac-sha2-256", "hmac-sha1",
+             "hmac-sha1-96", "hmac-md5"),
+    "host_key": ("ssh-ed25519", "ecdsa-sha2-nistp521", "ecdsa-sha2-nistp384",
+                 "ecdsa-sha2-nistp256", "rsa-sha2-512", "rsa-sha2-256", "ssh-rsa"),
+}
+# each one's words, for history, and its title on the page
+SSH_WORDS = {"kex": "key exchange", "encryption": "ciphers", "hmac": "MACs",
+             "host_key": "host key types"}
+SSH_TITLES = {"kex": "Key exchange", "encryption": "Ciphers", "hmac": "MACs",
+              "host_key": "Host key types"}
+
+
+def _algorithms(kind: str) -> Callable[[Any], list[str]]:
+    allowed = SSH_ALGORITHMS[kind]
+
+    def check(v: Any) -> list[str]:
+        if (not isinstance(v, list) or not v or len(v) > len(allowed)
+                or any(not isinstance(n, str) or n not in allowed for n in v)
+                or len(set(v)) != len(v)):
+            raise ValueError(f"must list, once each, names from: {', '.join(allowed)}")
+        return list(v)
+    return check
+
+
+def _show_ssh(e: Mapping[str, Any]) -> str:
+    parts = [f"{SSH_WORDS[k]} {', '.join(e[k])}" for k in SSH_ALGORITHMS if k in e]
+    return f"model {e['model']}: " + ("; ".join(parts) or "no SSH algorithms")
+
+
 def _show_login(e: Mapping[str, Any]) -> str:
     return (f"{e['name']}: user {e['user']}"
             + (f", password from {e['password_env']} on import" if "password_env" in e else "")
@@ -587,6 +632,11 @@ SETTINGS: dict[str, Value | Rows] = {
     "device_logins": Rows(
         (), {"device": _device_name, "login": _login_name, "model": _model}, _by("device"),
         lambda e: f"{e['device']} uses login {e['login']}, model {e['model']}", unique=True),
+    # the SSH algorithms that the config backup engine puts first for the
+    # devices of one Oxidized model (#448): only names from SSH_ALGORITHMS
+    "ssh_algorithms": Rows(
+        (), {"model": _model, **{k: _algorithms(k) for k in SSH_ALGORITHMS}}, _by("model"),
+        _show_ssh, optional=tuple(SSH_ALGORITHMS), unique=True),
     "aliases": Rows(
         ("PATCHBAY_ALIASES",), {"name": _text, "device": _text}, _by("name"),
         lambda e: f"{e['name']} is {e['device']}",
@@ -659,6 +709,8 @@ def _check_entry(spec: Rows, raw: Any) -> dict:
         raise ValueError("has an app_id, which only phpipam uses")
     if spec is SETTINGS["snmp_credentials"]:
         _check_snmp(out)
+    if spec is SETTINGS["ssh_algorithms"] and not any(k in out for k in SSH_ALGORITHMS):
+        raise ValueError(f"names no algorithms: give at least one of {', '.join(SSH_ALGORITHMS)}")
     if not out.get("note"):
         out.pop("note", None)
     return out
@@ -835,7 +887,7 @@ def read_file(path: str, *, optional: bool = False) -> dict[str, Any] | None:
     return from_toml(text)
 
 
-LOGIN_KEPT = ("logins", "device_logins", "devices")
+LOGIN_KEPT = ("logins", "device_logins", "devices", "ssh_algorithms")
 
 
 def with_file(doc: Mapping[str, Any], file: Mapping[str, Any]) -> dict[str, Any]:
@@ -843,7 +895,8 @@ def with_file(doc: Mapping[str, Any], file: Mapping[str, Any]) -> dict[str, Any]
     sources. While the env file owns them, the file can't change them. And a
     file that says nothing about sources leaves them alone, because removing
     one also deletes its credential: `sources = []` removes them all. The
-    same goes for `logins`, `device_logins`, `devices`, and
+    same goes for `logins`, `device_logins`, `devices`, `ssh_algorithms`
+    (#448: a device that needs them would lose its backups), and
     `snmp_credentials`."""
     rest = {k: v for k, v in file.items() if k != "sources"}
     # likewise the config backup logins (#356): removing a login deletes its

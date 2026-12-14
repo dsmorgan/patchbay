@@ -36,3 +36,20 @@
   <button type="submit">Save</button>
 </form>
 {% endmacro %}
+
+{# One model's SSH algorithms (#448). Each input takes names from the list under it. #}
+{% macro ssh_form(r, L) %}
+<form method="post" action="/settings/logins/ssh" autocomplete="off" class="plain">
+  <input type="hidden" name="old" value="{{ r.model if r else '' }}">
+  <input type="hidden" name="rid" value="{{ r.id if r else '' }}">
+  <p><label>Oxidized model<br><input name="model" required maxlength="40" list="oxidized-models" spellcheck="false" value="{{ r.model if r else '' }}"></label>
+    <br><span class="hint">The model's own name, as Oxidized has it: <span class="mono">ios</span> also
+    covers the alias <span class="mono">cisco</span> and the model <span class="mono">iosxe</span>.</span></p>
+  {% for k in L.ssh_kinds %}
+  <p><label>{{ k.title }} (optional)<br>
+    <input name="{{ k.kind }}" spellcheck="false" size="60" value="{{ r.values[k.kind] if r else '' }}"></label>
+    <br><span class="hint">In order, separated by commas: <span class="mono">{{ k.allowed|join(", ") }}</span></span></p>
+  {% endfor %}
+  <button type="submit">Save</button>
+</form>
+{% endmacro %}

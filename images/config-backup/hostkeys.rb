@@ -14,7 +14,10 @@
 # - It asks each device of router.db that has no recorded key for its host
 #   key, with a key exchange of Oxidized's own SSH library (net-ssh) and its
 #   algorithms, legacy ones included, that sends no login (`fetch`), and
-#   records the key in hostkeys/known_hosts. A device that doesn't answer,
+#   records the key in hostkeys/known_hosts. The exchange puts first the
+#   algorithms that patchbay's config gives the device's model (#448), under
+#   `models:` (`ssh_settings`), as Oxidized does when it connects, so the
+#   device presents the key of the type that Oxidized then asks for. A device that doesn't answer,
 #   or whose algorithms the library doesn't share, is asked again after
 #   RETRY seconds, and stays out of Oxidized's list until then.
 # - It copies the line of each device with a recorded key into
@@ -82,6 +85,7 @@ require 'io/wait'
 require 'ipaddr'
 require 'json'
 require 'rbconfig'
+require 'yaml'
 
 class PatchbayHostKeys
   MARK = '# patchbay: managed file, format 1'
@@ -100,6 +104,29 @@ class PatchbayHostKeys
   LOCAL_MODEL = /\A[a-z0-9_]{1,40}\.rb\z/n
   CHECK_LIMIT = 10    # seconds that Oxidized's loader may take for one of the engine folder's models
   CHECK_MAX = 60      # ...and for all of them
+  # The SSH algorithms that patchbay's settings take (#448), by Oxidized's
+  # variable: src/patchbay/settings_store.py has the same lists, and the
+  # image's build checks that its net-ssh has each name. A variable with any
+  # other name is left out whole, as patchbay never writes one.
+  SSH_ALGORITHMS = {
+    'ssh_kex' => %w[curve25519-sha256 curve25519-sha256@libssh.org ecdh-sha2-nistp521
+                    ecdh-sha2-nistp384 ecdh-sha2-nistp256 diffie-hellman-group-exchange-sha256
+                    diffie-hellman-group14-sha256 diffie-hellman-group14-sha1
+                    diffie-hellman-group-exchange-sha1 diffie-hellman-group1-sha1].freeze,
+    'ssh_encryption' => %w[chacha20-poly1305@openssh.com aes256-gcm@openssh.com
+                           aes128-gcm@openssh.com aes256-ctr aes192-ctr aes128-ctr
+                           aes256-cbc aes192-cbc aes128-cbc 3des-cbc].freeze,
+    'ssh_hmac' => %w[hmac-sha2-512-etm@openssh.com hmac-sha2-256-etm@openssh.com
+                     hmac-sha1-etm@openssh.com hmac-sha2-512 hmac-sha2-256 hmac-sha1
+                     hmac-sha1-96 hmac-md5].freeze,
+    'ssh_host_key' => %w[ssh-ed25519 ecdsa-sha2-nistp521 ecdsa-sha2-nistp384
+                         ecdsa-sha2-nistp256 rsa-sha2-512 rsa-sha2-256 ssh-rsa].freeze
+  }.freeze
+  # net-ssh's option for each variable, as Oxidized's SSH input passes it
+  # (lib/oxidized/input/sshbase.rb, `make_ssh_opts`)
+  SSH_OPTIONS = { 'ssh_kex' => :kex, 'ssh_encryption' => :encryption, 'ssh_hmac' => :hmac,
+                  'ssh_host_key' => :host_key }.freeze
+  CONFIG_MAX = 1_000_000
   RETRY = 60          # seconds before a device without a key is asked again
   FETCH_MAX = 20      # seconds for one key exchange
   EXPECT_MAX = 20     # ...and for all the other key types of a device that expects one (#460)
@@ -113,9 +140,11 @@ class PatchbayHostKeys
   def initialize(dir:, requests:, keyscan:, mounts: '/proc/self/mountinfo',
                  models: '/usr/local/lib/patchbay/models',
                  aliases: '/usr/local/lib/patchbay/model_aliases',
+                 classes: '/usr/local/lib/patchbay/model_classes',
                  checker: '/usr/local/lib/patchbay/models.rb', check_limit: CHECK_LIMIT)
     @dir = dir
     @aliases = aliases
+    @classes = classes
     @checker = checker
     @check_limit = check_limit
     @requests = requests
@@ -124,6 +153,7 @@ class PatchbayHostKeys
     @models = models
     @local_models = File.join(dir, 'model')
     @list = File.join(dir, 'router.db')
+    @config = File.join(dir, 'config')
     @keys_dir = File.join(dir, 'hostkeys')
     # names inside hostkeys/, once a pass works from inside it (`enter`)
     @known = 'known_hosts'
@@ -221,6 +251,8 @@ class PatchbayHostKeys
     listed = read_file(@models, MODELS_MAX).to_s.split("\n").select { |m| m.match?(MODEL) }.uniq.sort
     @local_files = local_models
     @alias_of = aliases
+    @class_of = classes
+    @local_ok = []
     @checked = nil
     asked = @local_files - @alias_of.keys
     @refused = asked + (@linked - @alias_of.keys)
@@ -258,6 +290,7 @@ class PatchbayHostKeys
   # that the loader takes, count; a model whose file it doesn't take
   # (@refused) doesn't, nor an alias of it, even when the image has it.
   def with_local(listed, got)
+    @local_ok = got
     @refused -= got
     gone = @refused + @alias_of.select { |_, to| @refused.include?(to) }.keys
     ((listed - gone) + got).uniq.sort
@@ -274,6 +307,76 @@ class PatchbayHostKeys
     read_file(@aliases, MODELS_MAX).to_s.split("\n").map(&:split)
                                    .select { |pair| pair.size == 2 && pair.all? { |m| m.match?(MODEL) } }.to_h
   rescue Refused
+    {}
+  end
+
+  # The models whose Oxidized class has another model's name, as the image
+  # lists them (models.rb --classes): model => that name. Oxidized reads a
+  # model's settings under its class's name (lib/oxidized/config/vars.rb),
+  # so an iosxe device, whose class is IOS, has the settings of ios.
+  def classes
+    read_file(@classes, MODELS_MAX).to_s.split("\n").map(&:split)
+                                   .select { |pair| pair.size == 2 && pair.all? { |m| m.match?(MODEL) } }.to_h
+  rescue Refused
+    {}
+  end
+
+  # The name that Oxidized reads a device's settings under, for its model
+  # in router.db: an alias's model, then that model's class, unless the
+  # engine's folder has a file for the model that the loader takes, whose
+  # class has the file's name (the loader takes only a class named like the
+  # file; a constant that names another class there is read as the file's).
+  def settings_name(model)
+    to = @alias_of.fetch(model, model)
+    return to if (@local_ok || []).include?(to)
+
+    (@class_of || {}).fetch(to, to)
+  end
+
+  # every model whose settings Oxidized reads under another name, for
+  # state.json: patchbay's Settings says so beside the model's algorithms
+  def settings_names(models)
+    (models + (@class_of || {}).keys).uniq.sort.each_with_object({}) do |m, out|
+      to = settings_name(m)
+      out[m] = to unless to == m
+    end
+  end
+
+  # The SSH algorithms of each model in patchbay's config (#448), by the
+  # name Oxidized reads them under: { 'ios' => { kex: [...], ... } }. Only
+  # from a config that patchbay wrote, read with YAML's safe loader (no
+  # object, no alias), and only names from SSH_ALGORITHMS: a variable with
+  # any other name is left out whole, and said once. A config that can't
+  # be read gives none, so the exchange offers net-ssh's own order.
+  def ssh_settings
+    text = read_file(@config, CONFIG_MAX + 1)
+    return {} if text.nil? || text.bytesize > CONFIG_MAX || text.lines.first&.chomp != MARK
+
+    doc = YAML.safe_load(text, permitted_classes: [], permitted_symbols: [], aliases: false)
+    models = doc.is_a?(Hash) ? doc['models'] : nil
+    return {} unless models.is_a?(Hash)
+
+    models.each_with_object({}) do |(model, cfg), out|
+      next unless model.is_a?(String) && model.match?(MODEL) && cfg.is_a?(Hash) && cfg['vars'].is_a?(Hash)
+
+      opts = {}
+      cfg['vars'].each do |var, value|
+        next unless SSH_ALGORITHMS.key?(var)
+
+        names = value.is_a?(String) ? value.split(/,\s*/) : []
+        if names.empty? || names.uniq.size != names.size || !(names - SSH_ALGORITHMS[var]).empty?
+          said = (@said_ssh ||= [])
+          unless said.include?([model, var])
+            said << [model, var]
+            say "left #{var} of model #{model} out of the host key scan: it isn't one that patchbay writes"
+          end
+          next
+        end
+        opts[SSH_OPTIONS[var]] = names
+      end
+      out[model] = opts unless opts.empty?
+    end
+  rescue Psych::Exception, Refused, SystemCallError, EncodingError
     {}
   end
 
@@ -362,11 +465,11 @@ class PatchbayHostKeys
     end
   end
 
-  # patchbay's devices: [[name, address, line]] of those whose model Oxidized
-  # has, and [[name, address, model]] of the others
+  # patchbay's devices: [[name, address, line, model]] of those whose model
+  # Oxidized has, and [[name, address, model]] of the others
   def sort_out(all, models)
     known, odd = all.partition { |_, _, m, _| models.include?(m) }
-    [known.map { |n, a, _, l| [n, a, l] }, odd.map { |n, a, m, _| [n, a, m] }]
+    [known.map { |n, a, m, l| [n, a, l, m] }, odd.map { |n, a, m, _| [n, a, m] }]
   end
 
   # a model's name for a log line or state.json: never anything else from
@@ -473,14 +576,16 @@ class PatchbayHostKeys
   # an ssh-rsa key), so that any device that Oxidized can reach gets a key,
   # of the type that Oxidized then prefers. Nil when the exchange fails.
   # PREFER: the key types to ask for first (`host_key_order`), as Oxidized
-  # does for a key that it has on file.
+  # does for a key that it has on file; then the model's host key types.
   # LIMIT: the seconds that the exchange may take, at most FETCH_MAX.
-  def fetch(address, prefer = nil, limit = FETCH_MAX)
+  # OPTS: the algorithms of the device's model (`ssh_settings`), first, as
+  # Oxidized passes them (#448).
+  def fetch(address, prefer = nil, limit = FETCH_MAX, opts = {})
     cap = Capture.new
     opts = { port: 22, timeout: [10, limit].min, verify_host_key: cap,
-             append_all_supported_algorithms: true, logger: Logger.new(File::NULL) }
+             append_all_supported_algorithms: true, logger: Logger.new(File::NULL) }.merge(opts)
     order = host_key_order(prefer)
-    opts[:host_key] = order unless order.empty?
+    opts[:host_key] = (order + Array(opts[:host_key])).uniq unless order.empty?
     Timeout.timeout([FETCH_MAX, limit].min) do
       session = Net::SSH::Transport::Session.new(address, **opts)
       session.close
@@ -499,14 +604,15 @@ class PatchbayHostKeys
                 .flat_map { |t| t == 'ssh-rsa' ? %w[rsa-sha2-512 rsa-sha2-256 ssh-rsa] : [t] }.uniq
   end
 
-  # One device's key, as `fetch` gets it. For an address that expects a key
+  # One device's key, as `fetch` gets it, with OPTS, its model's algorithms.
+  # For an address that expects a key
   # (WANT, #460), the exchange asks first for the types of the key that it
   # forgot, and when the device presents another key, it asks for each other
   # type in turn, until the device presents the expected one: a device has a
   # key of each of several types, and which one an exchange gets depends on
   # the order asked in. Otherwise the first key, which the engine declines.
-  def fetch_expected(address, want)
-    first = fetch(address, want && want['types'])
+  def fetch_expected(address, want, opts = {})
+    first = fetch(address, want && want['types'], FETCH_MAX, opts)
     return first unless want && first && fingerprint(first) != want['fingerprint']
 
     # the other types within EXPECT_MAX seconds in all, each exchange
@@ -516,7 +622,7 @@ class PatchbayHostKeys
       left = deadline - monotonic
       break if left < 1
 
-      line = fetch(address, [type], [FETCH_MAX, left].min)
+      line = fetch(address, [type], [FETCH_MAX, left].min, opts)
       return line if line && fingerprint(line) == want['fingerprint']
     end
     first
@@ -526,21 +632,26 @@ class PatchbayHostKeys
     Process.clock_gettime(Process::CLOCK_MONOTONIC)
   end
 
-  # known_hosts lines for these addresses: from `fetch`, several at a time,
-  # or from a program that prints ssh-keyscan's lines (the tests' stand-in).
+  # known_hosts lines for these [address, opts] pairs: from `fetch`,
+  # several at a time, or from a program that prints ssh-keyscan's lines (the
+  # tests' stand-in), asked once for each set of algorithms, which it gets
+  # as options (--kex a,b --host-key c ... -- address...).
   # EXPECTED: host => the key that a request expects there (@expected).
-  def scan(addresses, expected = {})
+  def scan(asks, expected = {})
     found = []
-    addresses.each_slice(BATCH) do |batch|
+    asks.each_slice(BATCH) do |batch|
       lines = if @keyscan
-                IO.popen([@keyscan, '--', *batch], err: File::NULL, &:read).to_s.lines
+                batch.group_by { |_, o| o }.flat_map do |opts, pairs|
+                  flags = opts.sort_by { |k, _| k.to_s }.flat_map { |k, v| ["--#{k.to_s.tr('_', '-')}", v.join(',')] }
+                  IO.popen([@keyscan, *flags, '--', *pairs.map(&:first)], err: File::NULL, &:read).to_s.lines
+                end
               else
                 require 'logger'
                 require 'net/ssh'
                 require 'timeout'
-                batch.map { |a| Thread.new { fetch_expected(a, expected[host(a)]) } }.map(&:value).compact
+                batch.map { |a, o| Thread.new { fetch_expected(a, expected[host(a)], o) } }.map(&:value).compact
               end
-      wanted = batch.map { |a| host(a) }
+      wanted = batch.map { |a, _| host(a) }
       lines.each do |line|
         name, type, b64 = line.split
         next unless name && wanted.include?(host(name)) && valid_key?(type, b64.to_s)
@@ -704,7 +815,12 @@ class PatchbayHostKeys
                 .first(SCAN_MAX)
     return if due.empty?
 
-    got = scan(due.map { |_, a, _| a }.uniq, @expected)
+    # one exchange for each address, with the algorithms of the first device
+    # there: known_hosts holds one key for an address, of the type it presented
+    ssh = ssh_settings
+    asks = {}
+    due.each { |_, a, _, m| asks[host(a)] ||= [a, ssh.fetch(settings_name(m), {})] }
+    got = scan(asks.values, @expected)
     got = expected_only(got, due)
     lines.concat(got)
     due.each { |n, a, _| tried[[n, a]] = now }
@@ -777,7 +893,7 @@ class PatchbayHostKeys
            "# host key it has recorded. Oxidized reads it.\n"
     write(@keyed, head + keyed.map { |_, _, l| "#{l}\n" }.join, 0o400)
     doc = { 'format' => 1, 'requests' => mounted, 'devices' => devices_state, 'forgotten' => forgotten,
-            'models' => models }
+            'models' => models, 'settings_names' => settings_names(models) }
     doc['local_models'] = @checked if @checked
     write(@state, "#{JSON.pretty_generate(doc)}\n", 0o640)
   end
@@ -848,6 +964,7 @@ if $PROGRAM_NAME == __FILE__
                        mounts: opt.call('--mounts', '/proc/self/mountinfo'),
                        models: opt.call('--models', '/usr/local/lib/patchbay/models'),
                        aliases: opt.call('--aliases', '/usr/local/lib/patchbay/model_aliases'),
+                       classes: opt.call('--classes', '/usr/local/lib/patchbay/model_classes'),
                        checker: opt.call('--checker', '/usr/local/lib/patchbay/models.rb'),
                        check_limit: Integer(opt.call('--check-limit', PatchbayHostKeys::CHECK_LIMIT)))
                   .run(args.include?('--once'))

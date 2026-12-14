@@ -442,6 +442,7 @@ GROUPS = (
 OWN_SECTIONS = {
     "logins": ("Config backup logins", "logins"),
     "device_logins": ("Config backup logins", "logins"),
+    "ssh_algorithms": ("Config backup logins", "ssh-algorithms"),
     store.LOGIN_SECRET: ("Config backup logins", "logins"),
     "devices": ("Devices", "devices"),
     "snmp_credentials": ("SNMP credentials", "snmp_credentials"),

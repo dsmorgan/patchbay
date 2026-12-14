@@ -30,11 +30,13 @@ COPY devices.sh /usr/local/lib/patchbay/devices.sh
 COPY models.rb /usr/local/lib/patchbay/models.rb
 RUN ruby /usr/local/lib/patchbay/models.rb > /usr/local/lib/patchbay/models \
  && ruby /usr/local/lib/patchbay/models.rb --aliases > /usr/local/lib/patchbay/model_aliases \
+ && ruby /usr/local/lib/patchbay/models.rb --classes > /usr/local/lib/patchbay/model_classes \
  && [ "$(grep -c . /usr/local/lib/patchbay/models)" -ge 100 ] \
  && grep -qx ios /usr/local/lib/patchbay/models \
  && grep -qx cisco /usr/local/lib/patchbay/models \
  && ! grep -qxE 'model|outputs|macros' /usr/local/lib/patchbay/models \
- && grep -qx 'cisco ios' /usr/local/lib/patchbay/model_aliases
+ && grep -qx 'cisco ios' /usr/local/lib/patchbay/model_aliases \
+ && grep -qx 'iosxe ios' /usr/local/lib/patchbay/model_classes
 # Oxidized's hook for each device's run (#357): the config that patchbay
 # writes names it, and patchbay reads what it records
 COPY status.sh /usr/local/lib/patchbay/status.sh
@@ -45,6 +47,13 @@ COPY watch.sh /etc/service/patchbay-watch/run
 # one more (#425): records each device's SSH host key, which the config that
 # patchbay writes has Oxidized check, and forgets one when patchbay asks
 COPY hostkeys.rb /etc/service/patchbay-hostkeys/run
+# the SSH algorithms that patchbay's settings take (#448), which it lists
+# like patchbay: each must be one that this Oxidized's net-ssh has, or the
+# build fails, say after a version bump
+RUN ruby -e 'load "/etc/service/patchbay-hostkeys/run"; require "net/ssh"; \
+      have = Net::SSH::Transport::Algorithms::ALGORITHMS; \
+      off = PatchbayHostKeys::SSH_ALGORITHMS.flat_map { |var, names| names - have[PatchbayHostKeys::SSH_OPTIONS[var]] }; \
+      abort("net-ssh lacks: #{off.join(", ")}") unless off.empty?'
 # where Oxidized's SSH library finds those keys: in the engine's own volume
 COPY ssh_config /etc/ssh/ssh_config.d/patchbay.conf
 

@@ -44,6 +44,13 @@
 # so that hostkeys.rb can leave out an alias of a model whose file in the
 # engine's folder fails.
 #
+#     models.rb --classes
+#
+# prints each model whose class has another model's name, with that name
+# ("iosxe ios": iosxe.rb says IOSXE = IOS). Oxidized reads a model's settings,
+# such as the SSH algorithms under `models:` (#448), under its class's name,
+# so hostkeys.rb scans an iosxe device with the algorithms of ios.
+#
 # Why it matters: Oxidized logs the whole node, password and enable password
 # included, for a device whose model it hasn't got (lib/oxidized/nodes.rb,
 # `rescue ModelNotFound`), at each start and each reload. So hostkeys.rb
@@ -130,6 +137,7 @@ map = Dir.mktmpdir do |home|
 end
 
 dir = File.join(Gem::Specification.find_by_name('oxidized').gem_dir, 'lib', 'oxidized', 'model')
+classes = {}
 models = Dir.children(dir).sort.filter_map do |file|
   name = file.delete_suffix('.rb')
   next unless file.end_with?('.rb') && name.match?(NAME)
@@ -139,7 +147,12 @@ models = Dir.children(dir).sort.filter_map do |file|
   rescue StandardError, ScriptError
     false
   end
-  name if model?(loaded, name)
+  next unless model?(loaded, name)
+
+  # the name Oxidized reads the model's settings under (lib/oxidized/config/vars.rb)
+  read_as = loaded[name].name.to_s.downcase
+  classes[name] = read_as if read_as != name && read_as.match?(NAME)
+  name
 end
 
 aliases = []
@@ -149,6 +162,8 @@ end
 
 if ARGV.first == '--aliases'
   puts(aliases.sort.map { |pair| pair.join(' ') })
+elsif ARGV.first == '--classes'
+  puts(classes.select { |_, to| models.include?(to) }.sort.map { |pair| pair.join(' ') })
 else
   puts((models + aliases.map(&:first)).uniq.sort)
 end

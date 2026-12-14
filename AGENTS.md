@@ -281,7 +281,11 @@ map positions); the MCP tools and `/healthz` open the database read-only.
   that writes the managed engine's folder (`/run/patchbay/configs`), only
   for a managed, polled engine, and only over files that start with its mark;
   `login_view.py` is the Settings section. The engine image's watcher
-  (`images/config-backup/watch.sh`) picks up each change.
+  (`images/config-backup/watch.sh`) picks up each change. A model's SSH
+  algorithms (#448) reach the config's `models:` only as names from
+  `settings_store.SSH_ALGORITHMS`, checked again as `config_backup.ssh_models`
+  writes them; `images/config-backup/hostkeys.rb` has the same lists, and
+  its scan reads them from that config.
 - **Config history from the engine's files** (#357): the config that
   `config_backup.py` writes turns Oxidized's web listener off, and
   `config_repo.py` reads the engine's `router.db`, its hook's `status/`

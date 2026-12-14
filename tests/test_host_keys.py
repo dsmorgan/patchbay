@@ -609,10 +609,12 @@ def _service(tmp_path, keys: dict[str, bytes], mounted=True, check_limit=10):
     fake.chmod(0o755)
     mounts = tmp_path / "mountinfo"
     mounts.write_text(f"1 2 0:1 / {requests} ro - tmpfs x ro\n" if mounted else "")
-    models, aliases = tmp_path / "models", tmp_path / "aliases"
+    models, aliases, classes = tmp_path / "models", tmp_path / "aliases", tmp_path / "classes"
     if not models.exists():
         models.write_text("cisco\nios\njunos\n")
     aliases.write_text("cisco ios\n")
+    if not classes.exists():
+        classes.write_text("iosxe ios\n")      # as models.rb --classes has it (#448)
     rubylib = tmp_path / "rubylib"
     (rubylib / "gem").mkdir(parents=True, exist_ok=True)
     (rubylib / "oxidized.rb").write_text(OXIDIZED_LOADER)
@@ -623,7 +625,8 @@ def _service(tmp_path, keys: dict[str, bytes], mounted=True, check_limit=10):
         return subprocess.run(["ruby", str(IMAGE / "hostkeys.rb"), "--once", "--dir", str(folder),
                                "--requests", str(requests), "--keyscan", str(fake),
                                "--mounts", str(mounts), "--models", str(models),
-                               "--aliases", str(aliases), "--checker", str(IMAGE / "models.rb"),
+                               "--aliases", str(aliases), "--classes", str(classes),
+                               "--checker", str(IMAGE / "models.rb"),
                                "--check-limit", str(check_limit)],
                               capture_output=True, text=True, timeout=60,
                               env={**os.environ, "RUBYLIB": str(rubylib)})
@@ -890,7 +893,7 @@ class PatchbayHostKeys
     @now ||= 0.0
   end
 
-  def fetch(address, prefer = nil, limit = FETCH_MAX)
+  def fetch(address, prefer = nil, limit = FETCH_MAX, _opts = {})
     (@calls ||= []) << [Array(prefer).first, limit]
     @now = monotonic + [limit, Float(ENV['COST'])].min
     type = host_key_order(prefer).first || 'ssh-ed25519'
@@ -946,8 +949,9 @@ def test_the_key_exchange_asks_first_for_the_type_of_the_key_forgotten():
     assert done.stdout.splitlines() == [
         "rsa-sha2-512,rsa-sha2-256,ssh-rsa,ecdsa-sha2-nistp256", "[]"], done.stderr
     text = (IMAGE / "hostkeys.rb").read_text()
-    assert "opts[:host_key] = order unless order.empty?" in text
-    assert "fetch_expected(a, expected[host(a)])" in text
+    # before the model's own host key types (#448)
+    assert "opts[:host_key] = (order + Array(opts[:host_key])).uniq unless order.empty?" in text
+    assert "fetch_expected(a, expected[host(a)], o)" in text
 
 
 @needs_ruby

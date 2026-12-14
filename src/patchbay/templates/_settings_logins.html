@@ -1,6 +1,6 @@
 {# Settings > Config backup logins (#356). #}
 {% from "_settings_macros.html" import box %}
-{% from "_login_form.html" import login_form %}
+{% from "_login_form.html" import login_form, ssh_form %}
 <section class="set" id="logins" aria-labelledby="h-logins">
   <h3 id="h-logins">Config backup logins</h3>
   <p class="help">The login that the config backup engine signs in to a device with, to read its
@@ -75,6 +75,44 @@
   {% if logins.editable %}
   <details><summary>Add a login</summary>{{ login_form(None, logins) }}</details>
   <datalist id="oxidized-models">{% for m in logins.models %}<option value="{{ m }}">{% endfor %}</datalist>
+  {% endif %}
+  <h4 id="ssh-algorithms">SSH algorithms by model</h4>
+  <p class="help">For devices that need older SSH algorithms, such as a switch that offers only
+    <span class="mono">diffie-hellman-group1-sha1</span>, <span class="mono">aes256-cbc</span>, and an
+    <span class="mono">ssh-rsa</span> host key. The engine tries the names here first, in their order, for
+    each device of the model, and then every other algorithm that Oxidized's SSH library has, so a
+    name here never turns one off. Its host key check uses the same order. Each input takes only
+    names from the list under it. None of them is a secret.</p>
+  {% if request.query_params.get("ssh") == "saved" %}<p role="status" style="color: var(--ok)">Saved.</p>{% endif %}
+  {% if logins.ssh %}
+  <table class="rows" aria-label="SSH algorithms by model">
+    <thead><tr><th scope="col">Model</th>{% for k in logins.ssh_kinds %}<th scope="col">{{ k.title }}</th>{% endfor %}
+      <th scope="col"><span class="sr">Actions</span></th></tr></thead>
+    <tbody>
+    {% for r in logins.ssh %}
+    <tr id="ssh-{{ loop.index }}">
+      <td>{{ r.model }}
+        {% if r.renamed %}<br><span class="tag warn">Oxidized reads the settings of {{ r.model }} devices under {{ r.renamed }}: give these to {{ r.renamed }}</span>
+        {% elif r.odd %}<br><span class="tag warn">the engine's Oxidized has no model {{ r.model }}</span>
+        {% elif r.readers and r.readers != [r.model] %}<br><span class="muted">for models {{ r.readers|join(", ") }}</span>{% endif %}</td>
+      {% for k in r.kinds %}<td class="mono">{% if k.names %}{{ k.names|join(", ") }}{% else %}<span class="muted">Oxidized's order</span>{% endif %}</td>{% endfor %}
+      <td class="acts">{% if logins.editable %}
+        <form method="post" action="/settings/logins/ssh/delete" style="display:inline"
+              onsubmit="return confirm('Remove the SSH algorithms of {{ r.model }}? The engine then uses Oxidized\'s own order for its devices.')">
+          <input type="hidden" name="model" value="{{ r.model }}"><input type="hidden" name="rid" value="{{ r.id }}">
+          <button type="submit" class="lk del">Remove</button></form>{% endif %}</td>
+    </tr>
+    {% if logins.editable %}
+    <tr><td colspan="{{ logins.ssh_kinds|length + 2 }}"><details><summary>Edit {{ r.model }}</summary>{{ ssh_form(r, logins) }}</details></td></tr>
+    {% endif %}
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="none">None: the engine uses Oxidized's own order for every model.</p>
+  {% endif %}
+  {% if logins.editable %}
+  <details><summary>Add SSH algorithms for a model</summary>{{ ssh_form(None, logins) }}</details>
   {% endif %}
   {% set K = logins.host_keys %}
   <h4 id="hostkeys">SSH host keys</h4>

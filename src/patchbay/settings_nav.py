@@ -100,7 +100,7 @@ SECTIONS: tuple[Section, ...] = (
         "logins", "Data", "Config backup logins",
         "The read-only logins that the config backup engine signs in to devices with, to read "
         "their configs.",
-        ("logins", "loginsengine", "loginsleft", "loginslocked", "hostkeys"),
+        ("logins", "loginsengine", "loginsleft", "loginslocked", "ssh-algorithms", "hostkeys"),
         items=(("logins", "Add a config backup login",
                 "The login, user name, and password that Oxidized uses to read a device's "
                 "config over SSH, and the devices and models that use it. The engine's "
@@ -111,6 +111,11 @@ SECTIONS: tuple[Section, ...] = (
                ("logins", "Switch to patchbay's files",
                 "A hand-written config and router.db: once the devices and their logins are "
                 "here, patchbay keeps a copy of each file beside it and writes its own."),
+               ("ssh-algorithms", "SSH algorithms by model",
+                "Key exchange, ciphers, MACs, and host key types that the engine tries first "
+                "for a model's devices, such as diffie-hellman-group1-sha1, aes256-cbc, and "
+                "ssh-rsa for an older switch: Oxidized's ssh_kex, ssh_encryption, ssh_hmac, "
+                "and ssh_host_key."),
                ("hostkeys", "SSH host keys",
                 "Each device's recorded SSH host key fingerprint, known_hosts, a changed or "
                 "refused key, and Forget key after a device was replaced."))),

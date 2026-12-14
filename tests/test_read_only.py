@@ -776,7 +776,7 @@ def test_only_the_rotation_module_writes_the_requests_volume():
     # (models.rb --local), which writes nothing of its own
     assert re.findall(r"\b(?:Process\.spawn|IO\.popen|system|exec|spawn|Open3\.\w+)\(|`", code) == [
         "Process.spawn(", "IO.popen("]
-    assert "IO.popen([@keyscan, '--', *batch]" in code        # the tests' stand-in (--keyscan)
+    assert "IO.popen([@keyscan, *flags, '--', *pairs.map(&:first)]" in code   # the tests' stand-in (--keyscan)
     assert "Process.spawn(RbConfig.ruby, @checker, '--local'" in code
     models = "\n".join(ln for ln in (root / "images" / "config-backup" / "models.rb").read_text(
         encoding="utf-8").splitlines() if not ln.lstrip().startswith("#"))

@@ -253,6 +253,9 @@ def _config_backup(conn: sqlite3.Connection, settings, report: Report) -> None:
     for device, why in done.left_out.items():
         report.say(f"[warn] config backup engine: {device} isn't in its device list: {why}",
                    err=True)
+    for model in done.ssh_skipped:
+        report.say(f"[warn] config backup engine: the SSH algorithms of {model} aren't in its "
+                   "config: they aren't ones that Settings takes", err=True)
     if done.state == "written":
         report.say(f"[ok]   config backup engine: wrote its device list "
                    f"({done.devices} device{'' if done.devices == 1 else 's'})")
