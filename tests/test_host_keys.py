@@ -400,6 +400,23 @@ def test_a_symlink_for_the_engines_copy_of_the_list_is_replaced_not_written_thro
 
 
 @needs_ruby
+def test_a_symlink_at_a_temporary_name_is_removed_not_followed(tmp_path):
+    folder, _, run = _service(tmp_path, {"192.0.2.10": ED_A})
+    (folder / "router.db").write_text(_list(("sw1", "192.0.2.10", "ios", "u", SECRET, "nil")))
+    run()
+    target = tmp_path / "target"
+    target.write_text("someone else's file\n")
+    for name in ("known_hosts.tmp.1", "router.db.tmp.2", "state.json.tmp.3"):
+        (folder / "hostkeys" / name).symlink_to(target)
+    (folder / "router.db").write_text(_list(("sw1", "192.0.2.10", "ios", "u2", SECRET, "nil")))
+    run()
+    assert target.read_text() == "someone else's file\n"
+    assert sorted(p.name for p in (folder / "hostkeys").iterdir()) == [
+        "known_hosts", "router.db", "state.json"]
+    assert "\tu2\t" in (folder / "hostkeys" / "router.db").read_text()
+
+
+@needs_ruby
 def test_a_symlink_for_patchbays_list_or_a_request_is_refused(tmp_path):
     folder, requests, run = _service(tmp_path, {"192.0.2.10": ED_A})
     real = tmp_path / "list"

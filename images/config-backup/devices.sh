@@ -21,7 +21,21 @@ keyed=$dir/hostkeys/router.db
 MARK='# patchbay: managed file, format 1'
 
 # (`|| true`: the entrypoint runs with `set -e`)
-model_dir=$(ruby -e 'print Gem::Specification.find_by_name("oxidized").gem_dir' 2>/dev/null || true)/lib/oxidized/model
+[ -n "${model_dir:-}" ] ||
+    model_dir=$(ruby -e 'print Gem::Specification.find_by_name("oxidized").gem_dir' 2>/dev/null || true)/lib/oxidized/model
+
+# as_engine FUNCTION ARGS...: one of these functions, as the engine's user
+# when this runs as root. patchbay's group can write in the engine's folder,
+# so it could put a symlink there (#425): read as the engine's user, it
+# reaches nothing that Oxidized itself couldn't read.
+as_engine() {
+    if [ "$(id -u)" = 0 ]; then
+        chpst -u oxidized:oxidized env model_dir="$model_dir" \
+            sh -c '. /usr/local/lib/patchbay/devices.sh && "$@"' devices "$@"
+    else
+        "$@"
+    fi
+}
 
 # Oxidized reads its devices from router.db: the config is missing (a new
 # install), or selects the csv source
@@ -45,7 +59,14 @@ reads() {
     fi
 }
 
-usable() {
+usable() { as_engine usable_here; }
+
+# list_sum: a checksum of the list that Oxidized reads, read as the engine's
+# user, or "none"
+list_sum() { as_engine list_sum_here; }
+list_sum_here() { { cksum < "$(reads)"; } 2>/dev/null || echo none; }
+
+usable_here() {
     src=$(reads)
     [ -f "$src" ] && [ -r "$src" ] || return 1
     if owned "$src"; then

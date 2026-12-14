@@ -303,7 +303,11 @@ class PatchbayHostKeys
     File.rename(tmp, path)
     true
   rescue SystemCallError
-    File.unlink(tmp) if tmp && File.exist?(tmp)
+    begin
+      File.unlink(tmp) if tmp
+    rescue SystemCallError
+      nil
+    end
     raise
   end
 
