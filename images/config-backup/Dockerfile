@@ -11,13 +11,14 @@ FROM oxidized/oxidized:0.38.1@sha256:bc73a214316c18ab50a3021a34ab99eb72eb9845e13
 # The link volume's mount point, as the entrypoint leaves it (root, group
 # 10001, mode 0750): a new named volume copies the owner and mode of the
 # folder in the first image that mounts it (#438).
-# The requests volume's mount point, as patchbay's image makes it (uid and gid
-# 10001, mode 0700), for the same reason: the engine only reads it (#425).
+# The mount point of its own requests volume, requests-config-backup, as
+# patchbay's image makes it (uid and gid 10001, mode 0700), for the same
+# reason: the engine only reads it (#425).
 RUN mkdir -p /run/patchbay \
  && mkdir -m 750 /run/patchbay/link-config-backup \
  && chown 0:10001 /run/patchbay/link-config-backup \
- && mkdir -m 700 /run/patchbay/requests \
- && chown 10001:10001 /run/patchbay/requests
+ && mkdir -m 700 /run/patchbay/requests-config-backup \
+ && chown 10001:10001 /run/patchbay/requests-config-backup
 
 COPY entrypoint.sh /usr/local/bin/patchbay-entrypoint
 COPY devices.sh /usr/local/lib/patchbay/devices.sh

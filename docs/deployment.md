@@ -113,7 +113,8 @@ right owners:
 | `data` | `patchbay.db`, `patchbay.key`, backups, and snapshots (`/data`) | `patchbay`, `poller` |
 | `share` | Copies that leave the host (`/share`) | `patchbay`, `poller` |
 | `configs` | The config backup engine's config, device list, and repository | `config-backup`; `patchbay` and `poller`, through the engine's group (30000), write the config and the device list when they are patchbay's |
-| `requests` | What patchbay asks of the engines | `patchbay` and `poller` write; `monitor` and `config-backup` read |
+| `requests` | What patchbay asks of the monitoring engine | `patchbay` and `poller` write; `monitor` reads, and removes an SNMP request once it has read it |
+| `requests-config-backup` | What patchbay asks of the config backup engine: to forget a device's SSH host key (#425) | `patchbay` and `poller` write; `config-backup` reads |
 | `link` | The monitoring engine's address and token for patchbay | `monitor` writes; `monitor-poller`, `patchbay`, and `poller` read |
 | `link-config-backup` | The config backup engine's address for patchbay (`/run/patchbay/link-config-backup`) | `config-backup` writes; `patchbay` and `poller` read |
 | `engine-secrets` | The monitoring database's password | `init` and `monitor` write; `monitor-poller` and `monitor-db` read |
@@ -1833,7 +1834,7 @@ volume, beside the config, the device list, and the repository (#425):
   it as the engine's group. Oxidized's SSH library looks there too
   (`/etc/ssh/ssh_config.d/patchbay.conf` in the image).
 - `hostkeys/state.json`: how each device stands, which patchbay reads. Format
-  1 has `format`, `requests` (whether the engine sees the `requests` volume),
+  1 has `format`, `requests` (whether the engine sees the `requests-config-backup` volume),
   `devices` (each device's `address`, `state`, which is `recorded` or
   `waiting`, `since`, and `tried`, in epoch seconds), and `forgotten` (the
   nonce of each request to forget a key that the engine has done).
@@ -1850,12 +1851,14 @@ every file with `O_NOFOLLOW`, so a symlink put in the folder is refused and
 nothing is read or written through it.
 
 To forget a key, patchbay writes `host-key-forget-<16 hex digits>.json` into
-the `requests` volume, one file for each device, mode 0600: `format` (1),
+the `requests-config-backup` volume, one file for each device, mode 0600: `format` (1),
 `forget` (`host-key`), `name`, `address`, `keys` (the SHA-256 fingerprints
 of the keys to forget), `nonce` (32 hex digits), and `requested` (UTC). It
 holds no secret. The engine removes only the keys that the request names, so
 a request that it reads twice can't remove a key recorded after it. The
-engine mounts the volume read-only. A stack file from an earlier release doesn't mount it there:
+engine mounts the volume read-only, and no other container mounts it, so the
+config backup engine never sees the `requests` volume, which can hold an SNMP
+secret. A stack file from an earlier release doesn't have the volume:
 **Settings** then says to download the stack file of this release again, and
 the engine keeps every key that it recorded.
 

@@ -23,8 +23,9 @@
 #   whose key changed stays in, and Oxidized refuses the key it presents,
 #   before it sends the login; the run hook records that error.
 # - It reads the requests that patchbay writes to forget a device's key
-#   (host-key-forget-*.json in the requests volume, which it mounts
-#   read-only; src/patchbay/host_keys.py has their format), removes the
+#   (host-key-forget-*.json in its own requests volume,
+#   requests-config-backup, which it mounts read-only and which holds
+#   nothing else; src/patchbay/host_keys.py has their format), removes the
 #   keys recorded for that address that the request names by fingerprint,
 #   and asks the device again after RETRY seconds, so the watcher sees the
 #   device leave Oxidized's list and come back, and Oxidized backs it up at
@@ -478,7 +479,7 @@ if $PROGRAM_NAME == __FILE__
   args = ARGV.dup
   opt = ->(flag, default) { (i = args.index(flag)) ? args[i + 1] : default }
   PatchbayHostKeys.new(dir: opt.call('--dir', '/home/oxidized/.config/oxidized'),
-                       requests: opt.call('--requests', '/run/patchbay/requests'),
+                       requests: opt.call('--requests', '/run/patchbay/requests-config-backup'),
                        keyscan: opt.call('--keyscan', nil),
                        mounts: opt.call('--mounts', '/proc/self/mountinfo'))
                   .run(args.include?('--once'))

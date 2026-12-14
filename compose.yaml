@@ -34,6 +34,7 @@ x-patchbay: &patchbay
     - ${PATCHBAY_DATA:-data}:/data                       # patchbay.db, patchbay.key, backups, snapshots
     - ${PATCHBAY_SHARE:-share}:/share                    # copies that leave the host
     - requests:/run/patchbay/requests                    # what patchbay asks of the engines
+    - requests-config-backup:/run/patchbay/requests-config-backup   # what it asks of the config backup engine
     - link:/run/patchbay/link:ro                         # the monitoring engine's address and token
     - link-config-backup:/run/patchbay/link-config-backup:ro   # the config backup engine's address
     - ${PATCHBAY_CONFIGS:-configs}:/run/patchbay/configs # the config backup engine's files
@@ -196,7 +197,9 @@ services:
     volumes:
       - ${PATCHBAY_CONFIGS:-configs}:/home/oxidized/.config/oxidized
       - link-config-backup:/run/patchbay/link-config-backup
-      - requests:/run/patchbay/requests:ro                # patchbay's requests to forget a host key
+      # patchbay's requests to forget a host key (#425): its own volume, so the
+      # engine never sees the monitoring engine's requests, which can hold a secret
+      - requests-config-backup:/run/patchbay/requests-config-backup:ro
     # Oxidized's own start (runit) gives the configs volume back to its user
     # (CHOWN, DAC_OVERRIDE) and drops to that user (SETUID, SETGID); the
     # entrypoint writes the link file as root and hands it to patchbay's uid
@@ -248,6 +251,7 @@ volumes:
   data:
   share:
   requests:
+  requests-config-backup:
   link:
   link-config-backup:
   configs:

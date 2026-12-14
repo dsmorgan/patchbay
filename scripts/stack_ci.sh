@@ -764,7 +764,7 @@ grep -q 'its SSH host key changed' <<< "$(curl -s --max-time 20 -b "$jar" "$base
 [ "$(recorded_print)" = "$first_print" ] || fail "the engine replaced the recorded key by itself"
 
 step "Forget key on Settings: the engine records the new key, and Oxidized signs in again (#425)"
-forget_requests() { dc exec -T poller sh -c 'ls /run/patchbay/requests/ | grep -c "^host-key-forget-" || true' | tr -d '\r'; }
+forget_requests() { dc exec -T poller sh -c 'ls /run/patchbay/requests-config-backup/ | grep -c "^host-key-forget-" || true' | tr -d '\r'; }
 # it takes a signed-in session: sign-in refuses the request (401), and the
 # route itself checks the session too (403)
 case "$(post -d "device=sim2" "$base/settings/logins/host-key/forget" | cut -d' ' -f1)" in
@@ -775,7 +775,7 @@ esac
 [ "$(post -b "$jar" -d "device=sim2" "$base/settings/logins/host-key/forget" | cut -d' ' -f1)" = 303 ] \
     || fail "Settings didn't forget the key"
 [ "$(forget_requests)" = 1 ] || fail "Settings wrote no request to forget the key"
-request=$(dc exec -T poller sh -c 'cat /run/patchbay/requests/host-key-forget-*.json')
+request=$(dc exec -T poller sh -c 'cat /run/patchbay/requests-config-backup/host-key-forget-*.json')
 grep -qF "$first_print" <<< "$request" || fail "the request doesn't name the key it forgets"
 for secret in "$login_pw" "$enable_pw"; do
     ! grep -qF "$secret" <<< "$request" || fail "the request holds a login's secret"

@@ -267,13 +267,15 @@ def test_aliases_keep_the_old_names_resolving(full):
 
 
 def test_volumes_are_named_and_each_has_its_writers(full):
-    assert set(full["volumes"]) == {"data", "share", "requests", "link", "link-config-backup",
-                                    "configs", "engine-secrets", "dbdata", "lnms_data"}
+    assert set(full["volumes"]) == {"data", "share", "requests", "requests-config-backup", "link",
+                                    "link-config-backup", "configs", "engine-secrets", "dbdata",
+                                    "lnms_data"}
     m = {name: _mounts(s) for name, s in full["services"].items()}
     for name in ("patchbay", "poller"):
         assert m[name]["/data"] == ("data", False)
         assert m[name]["/share"] == ("share", False)
         assert m[name]["/run/patchbay/requests"] == ("requests", False)    # #353: patchbay writes
+        assert m[name]["/run/patchbay/requests-config-backup"] == ("requests-config-backup", False)
         assert m[name]["/run/patchbay/link"] == ("link", True)             # the engine writes
         assert m[name]["/run/patchbay/configs"] == ("configs", False)
         assert m[name]["/run/patchbay/link-config-backup"] == ("link-config-backup", True)
@@ -286,8 +288,13 @@ def test_volumes_are_named_and_each_has_its_writers(full):
     assert cb["security_opt"] == ["no-new-privileges:true"] and cb["cap_drop"] == ["ALL"]
     assert sorted(cb["cap_add"]) == ["CHOWN", "DAC_OVERRIDE", "SETGID", "SETUID"]
     assert m["monitor"]["/run/patchbay/requests"] == ("requests", False)  # #415: removes an SNMP request
-    # #425: the config backup engine reads the requests to forget a host key
-    assert m["config-backup"]["/run/patchbay/requests"] == ("requests", True)
+    # #425: the config backup engine reads its own requests, to forget a host
+    # key, and never the requests volume, which can hold an SNMP secret
+    assert "/run/patchbay/requests" not in m["config-backup"]
+    assert m["config-backup"]["/run/patchbay/requests-config-backup"] == (
+        "requests-config-backup", True)
+    assert not any("/run/patchbay/requests-config-backup" in m[n] for n in m if n not in
+                   ("patchbay", "poller", "config-backup"))
     assert "/run/patchbay/requests" not in m["monitor-poller"]
     assert m["monitor"]["/run/patchbay/link"] == ("link", False)
     assert m["monitor-poller"]["/run/patchbay/link"] == ("link", True)    # #400: it only looks
@@ -351,6 +358,7 @@ def test_the_image_owns_the_mount_points_that_patchbay_writes():
     these, the quick start would need a chown."""
     text = (ROOT / "Dockerfile").read_text()
     for path, mode in (("/data", 700), ("/run/patchbay/requests", 700),
+                       ("/run/patchbay/requests-config-backup", 700),
                        ("/run/patchbay/engine", 700), ("/share", 755)):   # a sync client reads it
         assert re.search(rf"mkdir -m {mode} [^\n]*{re.escape(path)}( |$)", text, re.M), path
         assert re.search(rf"chown patchbay:patchbay [^\n]*{re.escape(path)}( |$)", text, re.M), path
@@ -590,6 +598,7 @@ def test_the_unit_list_is_the_frozen_set():
         "patchbay-monitor-db.container", "patchbay-monitor-cache.container",
         "patchbay-config-backup.container",
         "patchbay-data.volume", "patchbay-share.volume", "patchbay-requests.volume",
+        "patchbay-requests-config-backup.volume",
         "patchbay-link.volume", "patchbay-link-config-backup.volume", "patchbay-configs.volume", "patchbay-engine-secrets.volume",
         "patchbay-dbdata.volume", "patchbay-lnms_data.volume",
         "patchbay-default.network", "patchbay-engines.network"])

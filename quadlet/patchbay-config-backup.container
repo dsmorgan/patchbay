@@ -18,7 +18,7 @@ Image=ghcr.io/dsmorgan/patchbay-config-backup:0.38.0
 EnvironmentFile=%E/patchbay/.env
 Volume=patchbay-configs.volume:/home/oxidized/.config/oxidized
 Volume=patchbay-link-config-backup.volume:/run/patchbay/link-config-backup
-Volume=patchbay-requests.volume:/run/patchbay/requests:ro
+Volume=patchbay-requests-config-backup.volume:/run/patchbay/requests-config-backup:ro
 Network=patchbay-default.network:alias=config-backup,alias=oxidized
 NoNewPrivileges=true
 DropCapability=ALL

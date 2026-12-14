@@ -577,13 +577,29 @@ LINK_PATH = "/run/patchbay/link"
 # removes one file there, the request to change an SNMP credential's secret
 # (#415), the one request that holds a secret
 REQUESTS_PATH = "/run/patchbay/requests"
-# the one patchbay module that writes the requests volume
+# the config backup engine's own requests volume (#425): patchbay writes it,
+# and only that engine reads it, so it never sees an SNMP secret
+CB_REQUESTS_PATH = "/run/patchbay/requests-config-backup"
+# the one patchbay module that writes both volumes
 REQUESTS_WRITERS = {"rotation.py": "the rotation requests, the poller's acknowledgment, the "
                                    "request to change an SNMP credential's secret (#415), and "
                                    "through put_request, the config backup engine's requests "
                                    "to forget a host key (#425)"}
-# who calls rotation.put_request, the other engines' way into the volume
+# who calls rotation.put_request, the config backup engine's way in, and the
+# signed-in routes that call that caller
 PUT_REQUEST_CALLERS = {("host_keys.py", "forget")}
+FORGET_ROUTES = {("web.py", "settings_host_key_forget")}
+# what the config backup engine's host key service changes, in its own
+# folder (hostkeys/), as the engine's user: never router.db or the config
+HOSTKEYS_WRITES = {
+    "known_hosts": "a device's recorded key; the lines of a forgotten key are removed",
+    "router.db": "its copy of patchbay's list, with the devices that have a key",
+    "state.json": "how each device stands, which patchbay reads"}
+
+
+def _mentions(text: str, path: str) -> bool:
+    """Whether TEXT names PATH itself, not a longer path that starts with it."""
+    return re.search(re.escape(path) + r"(?![-\w])", text) is not None
 # the change of an SNMP credential's secret in the engine (#415): its script,
 # and the one way that it changes the engine, through LibreNMS's models
 ENGINE_ROTATE_SNMP = ENGINE_SETUP.with_name("rotate-snmp.php")
@@ -701,20 +717,26 @@ def test_only_the_rotation_module_writes_the_requests_volume():
     """patchbay writes the requests volume from one module (#353). The
     engine's setup reads it, and removes only the SNMP request (#415), which
     holds a secret, once its state file says how the change ended."""
-    assert [rel for rel, _ in _sources()
-            if REQUESTS_PATH in (SRC / rel).read_text(encoding="utf-8")] == sorted(REQUESTS_WRITERS)
+    for path in (REQUESTS_PATH, CB_REQUESTS_PATH):
+        assert [rel for rel, _ in _sources()
+                if _mentions((SRC / rel).read_text(encoding="utf-8"), path)] == sorted(REQUESTS_WRITERS)
     root = ENGINE_SETUP.parents[2]
-    readers = sorted(str(p.relative_to(root)) for p in (root / "images").rglob("*")
-                     if p.is_file() and REQUESTS_PATH in p.read_text(encoding="utf-8", errors="ignore"))
-    # the monitoring engine's setup, and the config backup engine's host key
-    # service, which reads the requests to forget a key (#425), and the
-    # mount point that the config backup image makes for the volume (#438)
-    assert readers == ["images/config-backup/Dockerfile", "images/config-backup/hostkeys.rb",
-                       "images/monitor/setup.sh"]
+
+    def readers(path):
+        return sorted(str(p.relative_to(root)) for p in (root / "images").rglob("*") if p.is_file()
+                      and _mentions(p.read_text(encoding="utf-8", errors="ignore"), path))
+    # the requests volume: the monitoring engine's setup alone
+    assert readers(REQUESTS_PATH) == ["images/monitor/setup.sh"]
+    # the config backup engine's: its host key service, and the mount point
+    # that its image makes for the volume (#438)
+    assert readers(CB_REQUESTS_PATH) == ["images/config-backup/Dockerfile",
+                                         "images/config-backup/hostkeys.rb"]
     template = (root / "stack" / "compose.template.yaml").read_text(encoding="utf-8")
     assert f"- requests:{REQUESTS_PATH}  " in template                  # patchbay and its poller
     assert f"      - requests:{REQUESTS_PATH}                  # removes an SNMP request" in template
-    assert template.count(f"- requests:{REQUESTS_PATH}:ro") == 1        # the config backup engine (#425)
+    assert f"- requests:{REQUESTS_PATH}:ro" not in template
+    assert template.count(f"- requests-config-backup:{CB_REQUESTS_PATH}  ") == 1     # patchbay, poller
+    assert template.count(f"- requests-config-backup:{CB_REQUESTS_PATH}:ro") == 1    # config-backup
     # the host key service only reads there: it opens, lists, and parses
     hostkeys = (root / "images" / "config-backup" / "hostkeys.rb").read_text(encoding="utf-8")
     uses = [ln for ln in hostkeys.splitlines() if "@requests" in ln]
@@ -724,6 +746,26 @@ def test_only_the_rotation_module_writes_the_requests_volume():
                for c in ast.walk(f) if isinstance(c, ast.Call)
                and ast.unparse(c.func) == "rotation.put_request"}
     assert callers == PUT_REQUEST_CALLERS
+    # host_keys.forget: called only from its route, which takes a signed-in
+    # session on this site (_login_editor)
+    trees = dict(_sources())
+    forgets = {(rel, f.name) for rel, tree in trees.items() for f in _functions(tree)
+               for c in ast.walk(f) if isinstance(c, ast.Call)
+               and ast.unparse(c.func) == "host_keys.forget"}
+    assert forgets == FORGET_ROUTES
+    for _, route in FORGET_ROUTES:
+        assert "Depends(_login_editor)" in ast.unparse(_function(trees["web.py"], route))
+    # the host key service writes only its own files in hostkeys/ (through
+    # write), and removes only known_hosts lines that a request names, its
+    # leftover temporary files, and its copy of a list that isn't patchbay's
+    written = set(re.findall(r"write\(@(known|keyed|state),", hostkeys))
+    assert written == {"known", "keyed", "state"}
+    names = dict(re.findall(r"@(known|keyed|state) = '([a-z_.]+)'", hostkeys))
+    assert sorted(names.values()) == sorted(HOSTKEYS_WRITES)
+    assert "lines -= gone" in hostkeys and "req['keys'].include?(fingerprint(l))" in hostkeys
+    unlinks = sorted(set(re.findall(r"File\.unlink\(([^)]+)\)", hostkeys)))
+    assert unlinks == ["@keyed", "n", "tmp"]
+    assert "File.rename(tmp, path)" in hostkeys and hostkeys.count("File.rename(") == 1
     # the engine's one removal there: the SNMP request, by its variable
     code = "\n".join(ln for ln in ENGINE_SETUP.read_text(encoding="utf-8").splitlines()
                      if not ln.lstrip().startswith("#"))
