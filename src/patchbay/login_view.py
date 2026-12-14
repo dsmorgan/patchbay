@@ -199,8 +199,19 @@ def remove(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
 
 def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
          env: Mapping[str, str], settings: Any, blocked: bool) -> dict[str, Any]:
-    """The section's context. Holds no password, and no hash of one."""
+    """The section's context. Holds no password, and no hash of one. Each
+    device's `odd` says that the engine's Oxidized has no such model (#425):
+    the engine names its models in the state file that the host keys come
+    from, so this costs no request."""
     vault, saved = Vault(env), stored.login_secrets
+    try:
+        keys = host_keys.read(settings)
+    except Exception:       # the section shows without them, never an error page
+        keys = None
+
+    def odd(model: str) -> bool:
+        return keys is not None and bool(model) and keys.lacks(model)
+
     rows = []
     for e in doc.get("logins", ()):
         name = e["name"]
@@ -219,7 +230,7 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
                      "enable_env": e.get("enable_env", ""), "enable": enable,
                      "id": login_id(doc, saved, name), "state": state,
                      "state_text": STATES[state], "saved": name in saved,
-                     "devices": [{"name": d["device"], "model": d["model"]}
+                     "devices": [{"name": d["device"], "model": d["model"], "odd": odd(d["model"])}
                                  for d in _mine(doc, name)]})
     uses = {e["device"]: e for e in doc.get("device_logins", ())}
     signed_in = settings.auth_mode in ("password", "oidc")
@@ -227,15 +238,12 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
         engine = config_backup.status(conn, env, settings)
     except (sqlite3.Error, store.DeclarationReadError):
         engine = config_backup.Status("unreachable", "patchbay can't read its settings.")
-    try:
-        keys = host_keys.read(settings)
-    except Exception:       # the section shows without them, never an error page
-        keys = None
     return {
         "rows": rows, "editable": signed_in and not blocked, "signed_in": signed_in,
         "devices": [{"name": d["name"], "address": d["address"],
                      "login": uses.get(d["name"], {}).get("login"),
-                     "model": uses.get(d["name"], {}).get("model", "")}
+                     "model": uses.get(d["name"], {}).get("model", ""),
+                     "odd": odd(uses.get(d["name"], {}).get("model", ""))}
                     for d in doc.get("devices", ())],
         "engine": engine, "models": MODELS, "host_keys": keys,
     }

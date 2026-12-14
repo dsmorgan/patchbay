@@ -102,7 +102,13 @@ def _what(e: BaseException) -> str:
 
 def _read_file(folder: int, name: str, most: int) -> bytes | None:
     """A regular file in the folder, None when it isn't there. Never follows
-    a link: a link, a folder, or anything else raises OSError."""
+    a link: a link, a folder, or anything else raises OSError. NAME is one
+    name in the folder, never a path: O_NOFOLLOW guards only a path's last
+    part, so a folder on the way could be a link. Open such a folder first,
+    with O_DIRECTORY and O_NOFOLLOW, and read from inside it, as `_status`
+    does."""
+    if "/" in name or name in ("", ".", ".."):
+        raise ValueError(f"not a file's name: {name!r}")
     try:
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
     except FileNotFoundError:

@@ -22,6 +22,13 @@
 #   A device without a key stays out of it, so its login goes nowhere. One
 #   whose key changed stays in, and Oxidized refuses the key it presents,
 #   before it sends the login; the run hook records that error.
+# - It copies only a device whose model Oxidized has: one on the image's
+#   list (models.rb, which devices.sh reads too), or a plain file
+#   model/<name>.rb in the engine's folder. For any other model, Oxidized
+#   would log the whole node, its password and enable password included
+#   (lib/oxidized/nodes.rb, `rescue ModelNotFound`), at each start and each
+#   reload. Such a device stays out, unasked for its key, as unknown_model
+#   in state.json, which names the models too, so that patchbay can say so.
 # - It reads the requests that patchbay writes to forget a device's key
 #   (host-key-forget-*.json in its own requests volume,
 #   requests-config-backup, which it mounts read-only and which holds
@@ -66,16 +73,21 @@ class PatchbayHostKeys
   FORGET = /\Ahost-key-forget-\h{16}\.json\z/
   FINGERPRINT = %r{\ASHA256:[A-Za-z0-9+/]{43}\z}
   REQUEST_MAX = 4096
+  MODEL = /\A[a-z0-9_]{1,40}\z/   # a model's name, as Oxidized's files and patchbay's settings have it
+  MODELS_MAX = 65_536
   RETRY = 60          # seconds before a device without a key is asked again
   EVERY = 10          # seconds between passes
   BATCH = 64          # devices asked at once
   SCAN_MAX = 128      # devices asked in one pass, so a pass ends within a minute
 
-  def initialize(dir:, requests:, keyscan:, mounts: '/proc/self/mountinfo')
+  def initialize(dir:, requests:, keyscan:, mounts: '/proc/self/mountinfo',
+                 models: '/usr/local/lib/patchbay/models')
     @dir = dir
     @requests = requests
     @keyscan = keyscan
     @mounts = mounts
+    @models = models
+    @local_models = File.join(dir, 'model')
     @list = File.join(dir, 'router.db')
     @keys_dir = File.join(dir, 'hostkeys')
     # names inside hostkeys/, once a pass works from inside it (`enter`)
@@ -143,7 +155,7 @@ class PatchbayHostKeys
     false
   end
 
-  # [[name, address, line]] for each device line of patchbay's list
+  # [[name, address, model, line]] for each device line of patchbay's list
   def devices
     read_file(@list, LIST_MAX).to_s.split("\n").map do |line|
       next if line.strip.empty? || line.lstrip.start_with?('#')
@@ -151,8 +163,42 @@ class PatchbayHostKeys
       fields = line.split("\t", -1)
       next unless fields.size >= 5 && !fields[0].empty? && fields[1].match?(ADDRESS)
 
-      [fields[0], fields[1], line]
+      [fields[0], fields[1], fields[2], line]
     end.compact
+  end
+
+  # The models that this Oxidized has: the image's list, which models.rb
+  # made with Oxidized's own loader, and each plain file model/<name>.rb in
+  # the engine's folder (a real folder), which Oxidized's loader tries
+  # first. devices.sh (`usable_here`) makes the same check.
+  def known_models
+    listed = read_file(@models, MODELS_MAX).to_s.split("\n").select { |m| m.match?(MODEL) }
+    local = begin
+      if File.lstat(@local_models).directory?
+        Dir.children(@local_models).map do |f|
+          m = f.delete_suffix('.rb')
+          m if f.end_with?('.rb') && m.match?(MODEL) && File.lstat(File.join(@local_models, f)).file?
+        end.compact
+      else
+        []
+      end
+    rescue SystemCallError
+      []
+    end
+    (listed + local).uniq.sort
+  end
+
+  # patchbay's devices: [[name, address, line]] of those whose model Oxidized
+  # has, and [[name, address, model]] of the others
+  def sort_out(all, models)
+    known, odd = all.partition { |_, _, m, _| models.include?(m) }
+    [known.map { |n, a, _, l| [n, a, l] }, odd.map { |n, a, m, _| [n, a, m] }]
+  end
+
+  # a model's name for a log line or state.json: never anything else from
+  # the line
+  def shown(model)
+    model.match?(/\A[A-Za-z0-9_.-]{1,64}\z/) ? model : ''
   end
 
   # a known_hosts line's key, as `ssh-keygen -l` prints it
@@ -351,7 +397,8 @@ class PatchbayHostKeys
       return
     end
     enter
-    listed = devices
+    models = known_models
+    listed, odd = sort_out(devices, models)
     lines = known_lines
     state = load_state
     seen = state['devices'].is_a?(Hash) ? state['devices'] : {}
@@ -381,10 +428,17 @@ class PatchbayHostKeys
       forgotten.select! { |nonce, _| keep.include?(nonce) }
     end
 
+    odd.each do |n, _, m|
+      was = seen[n]
+      next if was.is_a?(Hash) && was['state'] == 'unknown_model' && was['model'] == shown(m)
+
+      say "left #{n} out of Oxidized's list: Oxidized has no model #{shown(m).empty? ? '(unreadable)' : shown(m)}"
+    end
+
     # first what changes without a scan, which can take a while: a device
     # or a login that patchbay removed leaves Oxidized's list at once, and a
     # forgotten key goes at once
-    save(listed, lines, seen, tried, forgotten, mounted, now)
+    save(listed, odd, models, lines, seen, tried, forgotten, mounted, now)
     keys = index(lines)
     due = listed.reject { |n, a, _| keys.key?(host(a)) }
                 .select { |n, a, _| (t = tried[[n, a]]).nil? || now - t >= RETRY }
@@ -399,11 +453,11 @@ class PatchbayHostKeys
       say "recorded the SSH host key of #{names.join(', ')} at #{h}"
     end
     # the list as patchbay has it now, not as it was before the scan
-    listed = devices if owned?(@list)
-    save(listed, lines, seen, tried, forgotten, mounted, now)
+    listed, odd = sort_out(devices, models) if owned?(@list)
+    save(listed, odd, models, lines, seen, tried, forgotten, mounted, now)
   end
 
-  def save(listed, lines, seen, tried, forgotten, mounted, now)
+  def save(listed, odd, models, lines, seen, tried, forgotten, mounted, now)
     keys = index(lines)
     since = {}
     seen.each do |name, info|
@@ -418,13 +472,17 @@ class PatchbayHostKeys
       entry['tried'] = tried[[name, address]] if tried[[name, address]]
       devices_state[name] = entry
     end
+    odd.each do |name, address, model|
+      devices_state[name] = { 'address' => address, 'state' => 'unknown_model', 'model' => shown(model) }
+    end
 
     write(@known, lines.map { |l| "#{l}\n" }.join, 0o640)
     keyed = listed.select { |_, a, _| keys.key?(host(a)) }
     head = "#{MARK}\n# The config backup engine writes this copy of router.db: the devices whose SSH\n" \
            "# host key it has recorded. Oxidized reads it.\n"
     write(@keyed, head + keyed.map { |_, _, l| "#{l}\n" }.join, 0o400)
-    doc = { 'format' => 1, 'requests' => mounted, 'devices' => devices_state, 'forgotten' => forgotten }
+    doc = { 'format' => 1, 'requests' => mounted, 'devices' => devices_state, 'forgotten' => forgotten,
+            'models' => models }
     write(@state, "#{JSON.pretty_generate(doc)}\n", 0o640)
   end
 
@@ -437,25 +495,27 @@ class PatchbayHostKeys
     pass(Time.now.to_i, mounted, asked)
   end
 
+  # A pass's child leaves as soon as this process ends, on a stop signal
+  # or otherwise: it watches a pipe whose one writer this process holds.
+  # Signaling the child wouldn't do: it runs as the engine's user, and the
+  # container has no KILL capability, so this process, root, may not signal
+  # it.
   def run(once)
     unless @keyscan     # the key exchange's library, loaded once, before any fork
       require 'logger'
       require 'net/ssh'
       require 'timeout'
     end
-    %w[TERM INT].each do |sig|
-      trap(sig) do
-        begin
-          Process.kill('TERM', @child) if @child
-        rescue SystemCallError
-          nil
-        end
-        exit 0
-      end
-    end
+    watch, alive = IO.pipe
+    %w[TERM INT].each { |sig| trap(sig) { exit 0 } }
     loop do
       @child = fork do
         %w[TERM INT].each { |sig| trap(sig, 'DEFAULT') }
+        alive.close
+        Thread.new do
+          watch.read            # returns once this process's parent has ended
+          exit!(1)
+        end
         begin
           one_pass
           exit!(0)
@@ -481,6 +541,7 @@ if $PROGRAM_NAME == __FILE__
   PatchbayHostKeys.new(dir: opt.call('--dir', '/home/oxidized/.config/oxidized'),
                        requests: opt.call('--requests', '/run/patchbay/requests-config-backup'),
                        keyscan: opt.call('--keyscan', nil),
-                       mounts: opt.call('--mounts', '/proc/self/mountinfo'))
+                       mounts: opt.call('--mounts', '/proc/self/mountinfo'),
+                       models: opt.call('--models', '/usr/local/lib/patchbay/models'))
                   .run(args.include?('--once'))
 end

@@ -28,7 +28,8 @@
     <tr><td><label class="check"><input type="checkbox" name="device" value="{{ d.name }}" {% if mine %}checked{% endif %}> {{ d.name }}</label>
       {% if d.login and not mine %}<span class="muted">uses {{ d.login }} now</span>{% endif %}</td>
       <td class="mono">{{ d.address }}</td>
-      <td><input name="model.{{ d.name }}" list="oxidized-models" value="{{ d.model if mine else '' }}" spellcheck="false" aria-label="Model of {{ d.name }}"></td></tr>
+      <td><input name="model.{{ d.name }}" list="oxidized-models" value="{{ d.model if mine else '' }}" spellcheck="false" aria-label="Model of {{ d.name }}">
+        {% if mine and d.odd %}<br><span class="tag warn">the engine's Oxidized has no model {{ d.model }}</span>{% endif %}</td></tr>
     {% endfor %}
     </tbody></table></fieldset>
   {% else %}<p class="hint">No devices yet. Add them under Devices, then give them this login.</p>{% endif %}

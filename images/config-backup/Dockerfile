@@ -22,6 +22,16 @@ RUN mkdir -p /run/patchbay \
 
 COPY entrypoint.sh /usr/local/bin/patchbay-entrypoint
 COPY devices.sh /usr/local/lib/patchbay/devices.sh
+# the models that this Oxidized has, listed with its own code (#425): only a
+# device with one of them reaches Oxidized's list, since Oxidized logs the
+# whole node, logins included, for a model that it hasn't got. The checks
+# fail the build if the list looks wrong, say after a version bump
+COPY models.rb /usr/local/lib/patchbay/models.rb
+RUN ruby /usr/local/lib/patchbay/models.rb > /usr/local/lib/patchbay/models \
+ && [ "$(grep -c . /usr/local/lib/patchbay/models)" -ge 100 ] \
+ && grep -qx ios /usr/local/lib/patchbay/models \
+ && grep -qx cisco /usr/local/lib/patchbay/models \
+ && ! grep -qxE 'model|outputs|macros' /usr/local/lib/patchbay/models
 # Oxidized's hook for each device's run (#357): the config that patchbay
 # writes names it, and patchbay reads what it records
 COPY status.sh /usr/local/lib/patchbay/status.sh

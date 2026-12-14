@@ -139,6 +139,13 @@ def test_a_state_file_that_isnt_format_1_is_ignored(volumes, conn, raw):
     assert rotation.status(rotation.TOKEN)["state"] == "requested"
 
 
+def test_a_file_nested_past_pythons_limits_reads_as_none(tmp_path):
+    # the SNMP request's limit lets a file nest deeper than json.loads can go
+    path = tmp_path / "deep.json"
+    path.write_text("[" * 100_000 + "]" * 100_000)
+    assert rotation._read(str(path), rotation.SNMP_MAX_BYTES) is None
+
+
 # --- the poller's acknowledgment ---------------------------------------------
 
 def settings_with(token):

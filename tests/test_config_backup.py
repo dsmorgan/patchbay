@@ -509,15 +509,15 @@ def test_a_file_cant_name_patchbays_own_variable(tmp_path, conn, env, capsys):
 # --- the engine's image -----------------------------------------------------------------
 
 def _shell_lib(tmp_path):
-    """devices.sh, pointed at a folder and a model folder of the test's own."""
+    """devices.sh, pointed at a folder and a list of models of the test's own
+    (the image's list, which models.rb makes, #425)."""
     folder, models = tmp_path / "ox", tmp_path / "models"
     folder.mkdir()
-    models.mkdir()
-    (models / "ios.rb").write_text("")
+    models.write_text("cisco\nios\njunos\n")
     text = (IMAGE / "devices.sh").read_text()
     text = text.replace("dir=/home/oxidized/.config/oxidized", f"dir={folder}")
-    text = text.replace("model_dir=$(ruby", f"model_dir={models} #")
-    assert f"model_dir={models} #" in text
+    text = text.replace("models=/usr/local/lib/patchbay/models", f"models={models}")
+    assert f"models={models}" in text
     lib = tmp_path / "devices.sh"
     lib.write_text(text)
     return lib, folder
@@ -538,6 +538,18 @@ def test_the_image_counts_only_devices_with_a_model_it_has(tmp_path):
     assert not _usable(lib)                 # Oxidized would skip it and exit
     listing.write_text(cb.LIST_HEAD + "sw9\t192.0.2.9\tnosuchmodel\tu\tp\n"
                        "sw1\t192.0.2.10\tios\tu\tp\n")
+    assert _usable(lib)
+    # one of Oxidized's aliases, which the image's list names (#425)
+    listing.write_text(cb.LIST_HEAD + "sw2\t192.0.2.11\tcisco\tu\tp\n")
+    assert _usable(lib)
+    # a model of the engine's own folder: a plain file, never a link
+    listing.write_text(cb.LIST_HEAD + "sw3\t192.0.2.12\tmine\tu\tp\n")
+    assert not _usable(lib)
+    (folder / "model").mkdir()
+    (folder / "model" / "mine.rb").symlink_to(tmp_path / "models")
+    assert not _usable(lib)
+    (folder / "model" / "mine.rb").unlink()
+    (folder / "model" / "mine.rb").write_text("class Mine < Oxidized::Model; end\n")
     assert _usable(lib)
     listing.write_text("sw1:192.0.2.10:anything\n")     # hand-written: any device line
     assert _usable(lib)
@@ -565,7 +577,7 @@ def test_the_watcher_only_signals_oxidized_and_writes_no_file():
 def test_the_watcher_is_quiet_about_a_file_that_isnt_there(tmp_path):
     # the watcher's checksum comes from devices.sh (file_sum, #425)
     lib = IMAGE / "devices.sh"
-    run = subprocess.run(["sh", "-c", f'model_dir=/x . "{lib}"; file_sum "$1"', "sh",
+    run = subprocess.run(["sh", "-c", f'. "{lib}"; file_sum "$1"', "sh",
                           str(tmp_path / "missing")], capture_output=True, text=True)
     assert (run.stdout, run.stderr) == ("none\n", "")
 
