@@ -765,9 +765,12 @@ grep -q 'its SSH host key changed' <<< "$(curl -s --max-time 20 -b "$jar" "$base
 
 step "Forget key on Settings: the engine records the new key, and Oxidized signs in again (#425)"
 forget_requests() { dc exec -T poller sh -c 'ls /run/patchbay/requests/ | grep -c "^host-key-forget-" || true' | tr -d '\r'; }
-# it takes a signed-in session
-[ "$(post -d "device=sim2" "$base/settings/logins/host-key/forget" | cut -d' ' -f1)" = 403 ] \
-    || fail "Settings forgot a key without a signed-in session"
+# it takes a signed-in session: sign-in refuses the request (401), and the
+# route itself checks the session too (403)
+case "$(post -d "device=sim2" "$base/settings/logins/host-key/forget" | cut -d' ' -f1)" in
+    401|403) ;;
+    *) fail "Settings forgot a key without a signed-in session" ;;
+esac
 [ "$(forget_requests)" = 0 ] || fail "a request to forget a key without a signed-in session"
 [ "$(post -b "$jar" -d "device=sim2" "$base/settings/logins/host-key/forget" | cut -d' ' -f1)" = 303 ] \
     || fail "Settings didn't forget the key"
