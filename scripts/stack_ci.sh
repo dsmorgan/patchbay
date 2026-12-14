@@ -731,14 +731,14 @@ until_ok 180 "Oxidized to sign in to the device with the recorded key" signed_in
 # patchbay's config has no web listener (#357): the engine's hook records the run
 run_recorded() { dc exec -T config-backup test -s "$cbdir/status/sim2"; }
 until_ok 300 "the engine's hook to record the device's run" run_recorded
-page=$(curl -s --max-time 20 -b "$jar" "$base/settings") || fail "Settings didn't answer"
+page=$(curl -s --max-time 20 -b "$jar" "$base/settings/logins") || fail "Settings didn't answer"
 grep -qF "$first_print" <<< "$page" || fail "Settings doesn't show the recorded fingerprint"
 grep -q 'Forget key' <<< "$page" || fail "Settings doesn't offer to forget the key"
 for secret in "$login_pw" "$enable_pw"; do
     ! grep -qF "$secret" <<< "$page" || fail "Settings shows a login's secret"
 done
 # nor does anything else that patchbay serves (#426)
-for path in /configs /configs/sim2 /ops /healthz; do
+for path in /configs /configs/sim2 /ops /healthz /settings /settings/file /settings/devices; do
     ! curl -s --max-time 20 -b "$jar" "$base$path" | grep -qF "$enable_pw" \
         || fail "$path shows the login's enable password"
 done
@@ -759,7 +759,7 @@ until_ok 240 "Oxidized to refuse the changed key" refused
 poll=$(dc exec -T poller patchbay poll 2>&1) || true
 grep -q '^\[warn\] config backup engine: sim2: its SSH host key changed' <<< "$poll" \
     || { echo "$poll"; fail "the poll doesn't say that the device's key changed"; }
-grep -q 'its SSH host key changed' <<< "$(curl -s --max-time 20 -b "$jar" "$base/settings")" \
+grep -q 'its SSH host key changed' <<< "$(curl -s --max-time 20 -b "$jar" "$base/settings/logins")" \
     || fail "Settings doesn't say that the device's key changed"
 [ "$(recorded_print)" = "$first_print" ] || fail "the engine replaced the recorded key by itself"
 
@@ -788,7 +788,7 @@ grep -q 'forgot the SSH host key of sim2' <<< "$(dc logs --no-color config-backu
 before=$(accepted)
 signed_in_again() { [ "$(accepted)" -gt "$before" ]; }
 until_ok 240 "Oxidized to sign in to the device with its new key" signed_in_again
-grep -qF "sim2 at $ssh_ip: forgotten" <<< "$(curl -s --max-time 20 -b "$jar" "$base/settings")" \
+grep -qF "sim2 at $ssh_ip: forgotten" <<< "$(curl -s --max-time 20 -b "$jar" "$base/settings/file")" \
     || fail "the history doesn't record the forgotten key"
 [ "$(dc exec -T config-backup cut -f1,2 "$cbdir/status/sim2" | tr -d '\r')" = "$(printf '1\tsim2')" ] \
     || fail "the hook's record of the run says: $(dc exec -T config-backup cat "$cbdir/status/sim2")"
