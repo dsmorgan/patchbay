@@ -438,6 +438,7 @@ UNSAFE = re.compile("[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]")
 # a value that config_fields found and didn't keep: over more than one
 # line, longer than LINE_MAX, or with a character that UNSAFE matches
 REFUSED = ("refused", "")
+NULL = ("null", "")     # a key with no value, or one that Psych reads as nil
 # the escapes of a double-quoted YAML scalar that stand for one character
 ESCAPES = {"0": "\x00", "a": "\x07", "b": "\x08", "t": "\t", "\t": "\t", "n": "\n",
            "v": "\x0b", "f": "\x0c", "r": "\r", "e": "\x1b", " ": " ", '"': '"', "/": "/",
@@ -452,12 +453,16 @@ def _props(v: str) -> int:
 
 def _scalar(v: str) -> tuple[str, str]:
     """A YAML scalar as ("text" or "regexp", its value), for the few forms an
-    Oxidized config uses: plain, quoted, `!!str`, and `!ruby/regexp`."""
-    kind = "text"
+    Oxidized config uses: plain, quoted, `!!str`, and `!ruby/regexp`. A
+    plain one that Psych reads as nil (`~`, `null`, nothing) is NULL."""
+    kind, tagged, props = "text", False, False
     while (prop := re.match(r"([&!]\S*)[ \t]*", v)) and prop.end():
         if prop.group(1).startswith("!"):
-            kind = "regexp" if "regexp" in prop.group(1) else "text"
-        v = v[prop.end():]
+            kind = "regexp" if prop.group(1) == "!ruby/regexp" else "text"
+            tagged = True
+        v, props = v[prop.end():], True
+    if props and v.startswith("#"):
+        v = ""                  # a comment after the anchor or tag: no value
     if v.startswith('"'):
         out, i = [], 1
         while i < len(v) and v[i] != '"':
@@ -480,7 +485,11 @@ def _scalar(v: str) -> tuple[str, str]:
     else:
         comment = re.search(r"[ \t]#", v)
         v = (v[:comment.start()] if comment else v).strip(" \t")
+        if not tagged and v in ("", "~", "null", "Null", "NULL"):
+            return NULL
     if kind == "regexp" and len(v) >= 2 and v.startswith("/") and v.rfind("/") > 0:
+        if v[v.rfind("/") + 1:]:
+            return REFUSED      # a flag: x skips spaces and #, i matches either case
         v = v[1:v.rfind("/")]
     return kind, v
 
@@ -528,6 +537,40 @@ def _open(value: str) -> tuple[int, str | None] | None:
         return None
     depth, quote, end = _scan(v, 0, None)
     return None if end >= 0 else (depth, quote)
+
+
+def _flow(value: str) -> bool:
+    """Whether a value is a flow collection (`{...}`, `[...]`)."""
+    return value[_props(value):][:1] in ("{", "[")
+
+
+def _odd_in_flow(parts: list[str]) -> bool:
+    """Whether a flow map's pair, as _split_flow splits it, has what libyaml
+    may read otherwise: a tag, an anchor, or an alias; a quote inside a plain
+    scalar; an escape in a quoted key; or a key that Psych reads as a Ruby
+    symbol (`:name`, which _split_flow splits at its colon), or no key."""
+    for n, token in enumerate(t.strip(" \t") for t in parts):
+        quoted = token[:1] in ('"', "'")
+        if token[:1] in ("!", "&", "*") or (not quoted and ('"' in token or "'" in token)):
+            return True
+        if n == 0 and ((not token and len(parts) > 1) or token.lstrip("\"'").startswith(":")
+                       or (quoted and "\\" in token)):
+            return True
+    return False
+
+
+def _odd_pair(raw: str) -> bool:
+    """Whether a flow map's pair, unsplit, is one that _split_flow would
+    split otherwise than libyaml: an explicit key (`? k`), or a plain key
+    whose first colon has no blank after it, which libyaml reads as part of
+    the key (`username:2` is the key "username:2", with no value)."""
+    t = raw.strip(" \t")
+    if t[:1] == "?":
+        return True
+    if t[:1] in ('"', "'"):
+        return False
+    c = t.find(":")
+    return c >= 0 and t[c + 1:c + 2] not in ("", " ", "\t")
 
 
 def _split_flow(s: str, sep: str, once: bool = False) -> list[str]:
@@ -605,9 +648,14 @@ def config_fields(text: str) -> dict[str, tuple[str, str]]:
     REFUSED, and the caller refuses a config whose fields that it reads are:
     a value over more than one line, longer than LINE_MAX, with a character
     that UNSAFE matches, an alias, a list, a flow map with more after it, a
-    key set twice, a merge (`<<`), and at ROOT, a line that isn't a key of
-    a block mapping, one less indented than the first, or one that a hidden
-    break hides."""
+    key set twice, a merge (`<<`), a key that Psych reads as another (an
+    escape in a quoted key, a Ruby symbol such as `:name`), a tag, an
+    anchor, an alias, or a quote inside a plain scalar in a flow map, and at
+    ROOT, a line that isn't a key of a block mapping, one less indented than
+    the first, one that a hidden break hides, a flow collection that goes on
+    past its line anywhere, and a byte order mark anywhere (libyaml skips one
+    at the start of any line). A key with no value, or a plain one that
+    Psych reads as nil, is NULL."""
     out: dict[str, tuple[str, str]] = {}
     twice: set[str] = set()     # the paths that a key set twice
     seen: set[str] = set()
@@ -620,7 +668,10 @@ def config_fields(text: str) -> dict[str, tuple[str, str]]:
     under_path: str | None = None               # that value's path, where it is kept
     going: tuple[int, str | None] | None = None   # a quoted or flow value that goes on
     root: int | None = None     # the indent of the document's first line
-    for physical in re.split("\r?\n", text.removeprefix("\ufeff")):
+    if "\ufeff" in text:
+        out[ROOT] = REFUSED
+        return out
+    for physical in re.split("\r?\n", text):
         pieces = YAML_BREAK.split(physical)
         hide = len(pieces) > 1 and any(SECRET_KEY.search(p) for p in pieces)
         if hide:
@@ -654,6 +705,13 @@ def config_fields(text: str) -> dict[str, tuple[str, str]]:
                 out[ROOT] = REFUSED
             while stack and stack[-1][0] >= indent:
                 stack.pop()
+            if stack and out.get(top := ".".join(k for _, k, _ in stack)) == NULL:
+                # a key with a value under it after all: a mapping, read on,
+                # or a list, which no setting that patchbay reads is
+                if re.match(r"-(?:[ \t]|$)", body):
+                    out[top] = REFUSED
+                else:
+                    del out[top]
             hidden = hide or any(h for _, _, h in stack)
             # a list's item: nothing in one is kept, but its lines are read,
             # so that a value in one ends where libyaml ends it
@@ -671,14 +729,23 @@ def config_fields(text: str) -> dict[str, tuple[str, str]]:
                 # a value on a line of its own, a complex key's (`? k`, `: v`),
                 # or a key with a tag or an anchor: kept nowhere, and it may
                 # go on past its line
-                under, going = indent, _open(kv[1] if kv else body)
+                rest = kv[1] if kv else body[re.match(r"(?:[?:](?:[ \t]+|$))*", body).end():]
+                under, going = indent, _open(rest)
+                if going is not None and _flow(rest):
+                    out[ROOT] = REFUSED             # a flow over more than one line
                 if not hidden:
                     keep(parent, REFUSED)
                 continue
             key, value = kv
             path = f"{parent}.{key}" if parent else key
             named = parent in ("groups", "models")     # its keys are names
-            secret = (hidden or "." in key or bool(UNSAFE.search(key))
+            # a key that Psych reads as another: one with an escape in quotes
+            # ("n\x61me" is name), or a Ruby symbol (:name), which Oxidized
+            # reads as the key name too
+            odd = (body[:1] in ('"', "'") and "\\" in key) or key.startswith(":")
+            if odd and not hidden:
+                keep(parent, REFUSED)
+            secret = (odd or hidden or "." in key or bool(UNSAFE.search(key))
                       or (not named and bool(SECRET_KEY.search(key))))
             if key == "<<" and not hidden:
                 keep(parent, REFUSED)       # a merge: the mapping takes another's keys
@@ -688,9 +755,13 @@ def config_fields(text: str) -> dict[str, tuple[str, str]]:
                     keep(path, REFUSED)     # libyaml keeps the last value, whole
                 seen.add(path)
             if not value or value.startswith("#"):
+                if not secret and key != "<<":
+                    keep(path, NULL)        # until a line under it gives it keys
                 stack.append((indent, key, secret))
                 continue
             under, going = indent, _open(value)
+            if going is not None and _flow(value):
+                out[ROOT] = REFUSED         # a flow over more than one line
             if secret or key == "<<":
                 continue                    # a password stays where it is, unread
             under_path = path
@@ -704,11 +775,18 @@ def config_fields(text: str) -> dict[str, tuple[str, str]]:
                     keep(path, REFUSED)
                     continue
                 flow_named = path in ("groups", "models")
-                for pair in _split_flow(v[1:end - 1], ","):
-                    k, *rest = _split_flow(pair, ":", once=True)
+                raw = _split_flow(v[1:end - 1], ",")
+                pairs = [_split_flow(pair, ":", once=True) for pair in raw]
+                if any(map(_odd_pair, raw)) or any(_odd_in_flow(pair) for pair in pairs):
+                    keep(path, REFUSED)
+                    continue
+                for k, *rest in pairs:
                     k, v2 = k.strip(" \t").strip("\"'"), "".join(rest).strip(" \t")
-                    if (not rest or not k or "." in k or UNSAFE.search(k)
+                    if (not k or "." in k or UNSAFE.search(k)
                             or (not flow_named and SECRET_KEY.search(k))):
+                        continue
+                    if not rest:
+                        keep(f"{path}.{k}", NULL)   # a key with no value
                         continue
                     if k == "<<" or v2[_props(v2):][:1] in ("{", "[", "*", "|", ">"):
                         keep(path if k == "<<" else f"{path}.{k}", REFUSED)
@@ -732,7 +810,9 @@ class ListFormat:
 
 
 def _int(v: tuple[str, str] | None) -> int | None:
-    return int(v[1]) if v and re.fullmatch(r"[0-9]{1,4}", v[1]) else None
+    """A column's number. Not one with a leading zero: Psych reads 010 as
+    octal, 8."""
+    return int(v[1]) if v and re.fullmatch(r"0|[1-9][0-9]{0,3}", v[1]) else None
 
 
 # what a one-character regexp can't be on its own: it would mean something else
@@ -741,6 +821,14 @@ REGEXP_SPECIAL = set(".^$*+?()[]{}|\\")
 # model's user name
 READS = ("source.default", "source.csv.gpg", "source.csv.file", "source.csv.delimiter",
          "source.csv.map", "username", "model", "output.git.repo")
+
+
+def _leaf(path: str) -> bool:
+    """Whether list_format reads the field at path as a value of its own,
+    so that one with no value can't stand for its default."""
+    parts = path.split(".")
+    return (path in READS or (parts[:3] == ["source", "csv", "map"] and len(parts) == 4)
+            or (len(parts) == 3 and parts[0] in ("groups", "models") and parts[2] == "username"))
 
 
 def _reads(path: str) -> bool:
@@ -758,14 +846,22 @@ def delimiter(kind: str, text: str) -> str | None:
     """The one character that a config's delimiter splits on, or None. Only
     a literal character, or one escaped character in a regexp (`/:/`,
     `/\\|/`, `/\\t/`), which is what Oxidized configs use: a pattern from a
-    file that the engine can write never reaches the regexp engine."""
+    file that the engine can write never reaches the regexp engine.
+
+    Not whitespace other than a tab, nor `~`: Ruby's split(" ") and split(nil)
+    (YAML's ~, or no value) split at runs of whitespace, tabs included, and
+    drop leading whitespace, so a cell would read as another column."""
     if kind == "regexp" and len(text) == 2 and text[0] == "\\":
         if text[1] == "t":
             return "\t"
-        return None if text[1].isalnum() else text[1]
-    if len(text) != 1 or text in "\r\n" or (kind == "regexp" and text in REGEXP_SPECIAL):
+        sep = None if text[1].isalnum() else text[1]
+    elif len(text) != 1 or (kind == "regexp" and text in REGEXP_SPECIAL):
         return None
-    return text
+    else:
+        sep = text
+    if sep is None or sep == "~" or (sep.isspace() and sep != "\t"):
+        return None
+    return sep
 
 
 def list_format(config: bytes | None) -> ListFormat:
@@ -790,7 +886,15 @@ def list_format(config: bytes | None) -> ListFormat:
         fail.problem = ("patchbay can't read your config the way the engine does: a setting that "
                         "patchbay reads is on more than one line, in a flow map, list, or alias, "
                         f"set twice, over {LINE_MAX:,} characters long, or has a control "
-                        "character in it. Write those settings in block style, one to a line.")
+                        "character in it, or the config has a form that YAML may read otherwise, "
+                        "such as a flow map over more than one line, an escape in a quoted key, "
+                        "or a byte order mark. Write those settings in block style, one to a "
+                        "line.")
+        return fail
+    if any(v == NULL and _leaf(p) for p, v in f.items()):
+        fail.problem = ("A setting that patchbay reads, such as the delimiter, is empty or null (~) "
+                        "in your config, and the engine doesn't read that as the default. Give it "
+                        "a value, or leave the line out.")
         return fail
     source = f.get("source.default", ("text", "csv"))[1]
     if source != "csv":
@@ -810,8 +914,16 @@ def list_format(config: bytes | None) -> ListFormat:
         fail.problem = ("patchbay reads a router.db whose delimiter is one character, such as : "
                         "or a tab, and your config's isn't.")
         return fail
-    columns = {k: n for k in ("name", "ip", "model", "username", "group")
-               if (n := _int(f.get(f"source.csv.map.{k}"))) is not None}
+    columns = {}
+    for k in ("name", "ip", "model", "username", "group"):
+        if (got := f.get(f"source.csv.map.{k}")) is None:
+            continue
+        if (n := _int(got)) is None:
+            fail.problem = (f"The column that your config's map gives for {k} isn't a plain number, "
+                            "such as 2, so patchbay can't tell which column the engine reads (it "
+                            "reads a number with a leading 0 as octal).")
+            return fail
+        columns[k] = n
     if not any(p.startswith("source.csv.map.") for p in f):
         columns = dict(DEFAULT_MAP)
     if "name" not in columns:

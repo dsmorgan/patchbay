@@ -53,14 +53,65 @@ hostkeys=/etc/service/patchbay-hostkeys/run
 
 # record_keys: one pass of hostkeys.rb, for a list that patchbay wrote. In
 # the background, and waited for, so that a stop signal ends the wait at once
-# even while the pass waits on a device that doesn't answer
+# even while the pass waits on a device that doesn't answer. What it prints
+# goes through a file of root's own (mktemp, outside the engine's folder),
+# so that `stopped` holds why the pass refused to run, if it did: the
+# waiting line names that, not the devices.
 keys_pid=0
+keys_out=$(mktemp 2>/dev/null) || keys_out=
+stopped=
 record_keys() {
+    stopped=
     [ -f "$hostkeys" ] && owned "$list" || return 0
-    ruby "$hostkeys" --once &
+    if [ -n "$keys_out" ]; then
+        ruby "$hostkeys" --once > "$keys_out" &
+    else
+        ruby "$hostkeys" --once &
+    fi
     keys_pid=$!
     wait "$keys_pid" || true
     keys_pid=0
+    [ -n "$keys_out" ] || return 0
+    cat "$keys_out"
+    stopped=$(sed -n 's/^patchbay-config-backup: host keys: //p' "$keys_out" | tail -n 1)
+}
+
+# keys_back: hostkeys/ and the names directly in it back to the engine's
+# user (#425). hostkeys.rb takes the folder only as the engine's user's, so
+# after a restore or a volume move with other owners, every pass would
+# refuse it and Oxidized would never start. Upstream's run script gives the
+# whole folder back (chown -R) only when Oxidized starts, after this wait.
+# As root, and never through a link: a symlink in hostkeys/'s place is left
+# alone; the folder is entered (cd -P) and checked to be the one that stat
+# saw, so one swapped in since changes nothing; and each name in it changes
+# with chown -h, relative to it, so a symlink there changes itself, and a
+# folder there isn't entered.
+keys_back() {
+    uid=$(id -u oxidized 2>/dev/null) && gid=$(id -g oxidized 2>/dev/null) || return 0
+    keys=$dir/hostkeys
+    seen=$(stat -c '%F|%d:%i|%u:%g' "$keys" 2>/dev/null) || return 0
+    case $seen in directory\|*) ;; *) return 0 ;; esac
+    (
+        cd -P "$keys" 2>/dev/null || exit 0
+        here=$(stat -c '%F|%d:%i' . 2>/dev/null)
+        if [ "$here" != "${seen%|*}" ]; then
+            echo "patchbay-config-backup: $keys changed while it was opened: left as it is"
+            exit 0
+        fi
+        n=0
+        for f in .[!.]* ..?* *; do
+            [ -e "$f" ] || [ -L "$f" ] || continue      # a pattern that matched nothing
+            [ "$(stat -c '%u:%g' -- "$f" 2>/dev/null)" != "$uid:$gid" ] || continue
+            chown -h oxidized:oxidized -- "$f" 2>/dev/null && n=$((n + 1))
+        done
+        if [ "${seen##*|}" != "$uid:$gid" ] || [ "$n" -gt 0 ]; then
+            if chown -h oxidized:oxidized . 2>/dev/null; then
+                echo "patchbay-config-backup: gave $keys and $n of the names in it back to the engine's user (it was: ${seen##*|})"
+            else
+                echo "patchbay-config-backup: couldn't give $keys back to the engine's user (it is: ${seen##*|}): the engine can't record SSH host keys"
+            fi
+        fi
+    )
 }
 
 # set_dir: root, group 10001, 0750: only root and patchbay's group open it
@@ -132,13 +183,17 @@ for sub in "$dir/repo" "$dir/status"; do
         || echo "patchbay-config-backup: couldn't make $sub readable by the engine's group: patchbay can't read the config history there"
 done
 
+[ ! -d "$dir" ] || keys_back
+
 if gated; then
     # leave at once on a stop signal; `wait` lets the trap run mid-sleep
-    trap 'for p in "$sleeper" "$keys_pid"; do [ "$p" = 0 ] || kill "$p" 2>/dev/null || true; done; echo "patchbay-config-backup: stopped while waiting for devices"; exit 0' TERM INT
+    trap 'for p in "$sleeper" "$keys_pid"; do [ "$p" = 0 ] || kill "$p" 2>/dev/null || true; done; [ -z "$keys_out" ] || rm -f "$keys_out"; echo "patchbay-config-backup: stopped while waiting for devices"; exit 0' TERM INT
     sleeper=0
     n=0
     until record_keys; usable; do
-        if [ $((n % log_every)) -eq 0 ]; then
+        if [ $((n % log_every)) -eq 0 ] && [ -n "$stopped" ]; then
+            echo "patchbay-config-backup: waiting: the engine can't record SSH host keys, so Oxidized has no device list: $stopped; checking every ${wait_s}s."
+        elif [ $((n % log_every)) -eq 0 ]; then
             echo "patchbay-config-backup: waiting for a device list: $list $(why). Give a device a config backup login on patchbay's Settings, or write the file yourself (see docs/deployment.md); checking every ${wait_s}s."
         fi
         n=$((n + 1))
@@ -149,5 +204,6 @@ if gated; then
     trap - TERM INT
     echo "patchbay-config-backup: device list found, starting Oxidized"
 fi
+[ -z "$keys_out" ] || rm -f "$keys_out"
 
 exec dumb-init -- "$@"

@@ -1029,8 +1029,12 @@ device.
   its log. The engine's models are the ones that its Oxidized loads, with
   Oxidized's aliases `cisco`, `juniper`, and `yunshan`, and each
   `model/<name>.rb` in the engine's folder that Oxidized's loader takes: the
-  file must load and define a class with the file's name, in any case, such
-  as `class Mymodel` for `mymodel.rb`. **Settings** marks each device whose
+  file must load and define a model class with the file's name, in any case,
+  such as `class Mymodel < Oxidized::Model` for `mymodel.rb`. A file that
+  replaces one of Oxidized's own models, such as `model/ios.rb`, must be a
+  plain file that loads, or that model and its aliases (`cisco`, for `ios`)
+  don't count.
+  **Settings** marks each device whose
   model isn't one of them, and the poll's log names the device. The
   engine's log says when it leaves a device out because the loader doesn't
   take its model's file.

@@ -16,17 +16,31 @@
 #   line's model through it before it looks the model up. The config that
 #   patchbay writes sets no model_map of its own.
 #
+# A model counts only as a class that is one of Oxidized's models
+# (`model?`): the loader itself takes any top-level constant with the
+# file's name, so model/set.rb would find Ruby's Set, and Oxidized would
+# fail on each run ("undefined method `prompt' for Set").
+#
 # A model in the engine's own folder (model/<name>.rb, which Oxidized's
 # loader tries first) counts too, when the loader accepts it: the file must
-# load, and define a class whose name is the file's, in any case. Else the
-# loader falls back to the gem's models, and finds none. hostkeys.rb asks
-# for that at run time, as the engine's user, under a time limit:
+# load, and define a model class whose name is the file's, in any case.
+# Else the loader falls back to the gem's models, and finds none. A file
+# that overrides one of the gem's models (+NAME below) may also leave the
+# model to the gem's file, which the loader falls back to, but it must not
+# fail as it loads: Oxidized would stop. hostkeys.rb asks for that at run
+# time, as the engine's user, under a time limit:
 #
-#     models.rb --local DIR SECONDS NAME...
+#     models.rb --local DIR SECONDS NAME|+NAME...
 #
 # prints each NAME whose DIR/NAME.rb Oxidized's loader accepts, and ?NAME
 # for each one that took over SECONDS to load. What a model prints as it
 # loads goes nowhere.
+#
+#     models.rb --aliases
+#
+# prints each alias of the default model_map with its model ("cisco ios"),
+# so that hostkeys.rb can leave out an alias of a model whose file in the
+# engine's folder fails.
 #
 # Why it matters: Oxidized logs the whole node, password and enable password
 # included, for a device whose model it hasn't got (lib/oxidized/nodes.rb,
@@ -39,6 +53,11 @@ require 'tmpdir'
 
 NAME = /\A[a-z0-9_]{1,40}\z/
 
+# whether what Oxidized::Manager.load returned is the model NAME
+def model?(loaded, name)
+  loaded.is_a?(Hash) && loaded[name].is_a?(Class) && loaded[name] < Oxidized::Model ? true : false
+end
+
 if ARGV.first == '--local'
   dir = ARGV[1].to_s
   limit = Float(ARGV[2])
@@ -47,7 +66,9 @@ if ARGV.first == '--local'
   # each file in a process of its own: a class that one file defines, or an
   # exit in one, changes nothing for the next, as in Oxidized, which loads
   # only the models that its devices name
-  said = ARGV.drop(3).map do |name|
+  said = ARGV.drop(3).map do |arg|
+    override = arg.start_with?('+')       # the gem has this model too
+    name = arg.delete_prefix('+')
     next unless name.match?(NAME) && File.lstat(File.join(dir, "#{name}.rb")).file?
 
     r, w = IO.pipe
@@ -56,9 +77,11 @@ if ARGV.first == '--local'
       loaded = begin
         Oxidized::Manager.load(dir, name, Object)
       rescue StandardError, ScriptError
-        false
+        nil                 # Oxidized would stop: the loader rescues LoadError alone
       end
-      w.write('1') if loaded.is_a?(Hash) && loaded.key?(name)
+      # false: no class of that name, or a LoadError, so the loader falls
+      # back to the gem's file
+      w.write('1') if model?(loaded, name) || (override && loaded == false)
       w.close
       exit!(0)
     end
@@ -113,12 +136,16 @@ models = Dir.children(dir).sort.filter_map do |file|
   rescue StandardError, ScriptError
     false
   end
-  name if loaded.is_a?(Hash) && loaded.key?(name)
+  name if model?(loaded, name)
 end
 
 aliases = []
 map.each do |from, to|
-  aliases << from if from.is_a?(String) && from.match?(NAME) && models.include?(to.to_s)
+  aliases << [from, to.to_s] if from.is_a?(String) && from.match?(NAME) && models.include?(to.to_s)
 end
 
-puts((models + aliases).uniq.sort)
+if ARGV.first == '--aliases'
+  puts(aliases.sort.map { |pair| pair.join(' ') })
+else
+  puts((models + aliases.map(&:first)).uniq.sort)
+end

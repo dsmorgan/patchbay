@@ -174,6 +174,105 @@ def test_a_stop_signal_ends_the_wait_quickly(engine):
     assert not args.exists()
 
 
+def _gnu_stat() -> bool:
+    return subprocess.run(["stat", "-c", "%u", "/"], capture_output=True).returncode == 0
+
+
+def _patchbays_list(conf):
+    """patchbay's config, which has Oxidized read the engine's copy of the
+    list (#425), and patchbay's list, with one device."""
+    from patchbay import config_backup as cb
+    (conf / "config").write_text(cb.CONFIG_TEXT.replace(cb.ENGINE_DIR, str(conf)))
+    (conf / "router.db").write_text(cb.LIST_HEAD + "sw1\t192.0.2.10\tios\tu\tp\tnil\n")
+
+
+def test_the_wait_names_why_the_host_key_service_refused_to_run(engine, tmp_path):
+    """A pass that refuses hostkeys/ stops the engine for good: the waiting
+    line says so, and doesn't blame the devices."""
+    env, args, script, conf = engine
+    _patchbays_list(conf)
+    service = tmp_path / "hostkeys.rb"
+    service.write_text("# a stand-in\n")
+    script.write_text(script.read_text().replace("hostkeys=/etc/service/patchbay-hostkeys/run\n",
+                                                 f"hostkeys={service}\n"))
+    fake = tmp_path / "bin" / "ruby"
+    fake.write_text(f'#!/bin/sh\necho "patchbay-config-backup: host keys: {conf}/hostkeys isn\'t '
+                    'the engine\'s user\'s"\n')
+    fake.chmod(0o755)
+    p = start(env, script)
+    time.sleep(1.5)
+    p.send_signal(signal.SIGTERM)
+    out, _ = p.communicate(timeout=5)
+    assert (f"waiting: the engine can't record SSH host keys, so Oxidized has no device list: "
+            f"{conf}/hostkeys isn't the engine's user's") in out
+    assert "whose SSH host key the engine has recorded" not in out and not args.exists()
+    # and with nothing refused, the line names the devices, as before
+    fake.write_text("#!/bin/sh\necho 'patchbay-config-backup: recorded nothing'\n")
+    p = start(env, script)
+    time.sleep(1.5)
+    p.send_signal(signal.SIGTERM)
+    out, _ = p.communicate(timeout=5)
+    assert "recorded nothing" in out and "whose SSH host key the engine has recorded" in out
+
+
+@pytest.mark.skipif(not _gnu_stat(), reason="needs GNU stat, as the image has")
+def test_gives_hostkeys_back_to_the_engines_user_without_following_a_link(engine, tmp_path):
+    """After a restore with other owners, hostkeys.rb refuses hostkeys/ on
+    every pass. As root, before the wait, the script gives the folder and
+    the names directly in it back, with chown -h from inside the folder: a
+    link there changes itself, a folder there isn't entered, and a link in
+    the folder's place is left alone."""
+    env, args, script, conf = engine
+    calls = tmp_path / "calls"
+    (tmp_path / "bin" / "chown").write_text(f'#!/bin/sh\necho "$PWD|$*" >> "{calls}"\n')
+    (tmp_path / "bin" / "id").write_text(
+        '#!/bin/sh\n[ "$2" = oxidized ] && { echo 4242; exit 0; }\n'
+        f'exec {subprocess.run(["sh", "-c", "command -v id"], capture_output=True, text=True).stdout.strip()} "$@"\n')
+    for tool in ("chown", "id"):
+        (tmp_path / "bin" / tool).chmod(0o755)
+    (conf / "config").write_text(CSV)
+    (conf / "router.db").write_text("sw1.example.net:192.0.2.1:ios\n")
+    keys = conf / "hostkeys"
+    keys.mkdir()
+    (keys / "known_hosts").write_text("")
+    (keys / ".hidden").write_text("")
+    (keys / "-n").write_text("")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret").write_text("")
+    (keys / "link").symlink_to(outside / "secret")
+    (keys / "sub").mkdir()
+    (keys / "sub" / "deeper").write_text("")
+    out, _ = start(env, script).communicate(timeout=10)
+    here = os.path.realpath(keys)
+    got = [ln for ln in calls.read_text().splitlines() if ln.startswith(f"{here}|")]
+    assert sorted(got) == sorted(f"{here}|-h oxidized:oxidized -- {n}"
+                                 for n in (".hidden", "-n", "known_hosts", "link", "sub")) + [
+        f"{here}|-h oxidized:oxidized ."]
+    assert "deeper" not in calls.read_text() and str(outside) not in calls.read_text()
+    assert f"gave {keys} and 5 of the names in it back to the engine's user" in out
+    assert "starting Oxidized" in out
+    # a link in the folder's place: nothing changes
+    calls.unlink()
+    os.rename(keys, conf / "elsewhere")
+    keys.symlink_to(outside)
+    out, _ = start(env, script).communicate(timeout=10)
+    assert not calls.exists() or str(outside) not in calls.read_text()
+    assert "gave" not in out
+    # a folder swapped in after stat saw it: cd -P lands elsewhere, and the
+    # folder entered isn't the one seen (a stat that says so stands in)
+    keys.unlink()
+    os.rename(conf / "elsewhere", keys)
+    real = subprocess.run(["sh", "-c", "command -v stat"], capture_output=True, text=True).stdout.strip()
+    (tmp_path / "bin" / "stat").write_text(
+        f'#!/bin/sh\n[ "$3" = . ] && {{ echo "directory|0:0"; exit 0; }}\nexec {real} "$@"\n')
+    (tmp_path / "bin" / "stat").chmod(0o755)
+    out, _ = start(env, script).communicate(timeout=10)
+    assert f"{keys} changed while it was opened: left as it is" in out
+    assert not any(ln.startswith(f"{here}|") for ln in calls.read_text().splitlines())
+    assert "starting Oxidized" in out
+
+
 def test_the_monitor_script_ends_by_handing_over_to_upstream_init(tmp_path):
     body = [ln for ln in MONITOR.read_text().splitlines()
             if ln.strip() and not ln.lstrip().startswith("#")]
