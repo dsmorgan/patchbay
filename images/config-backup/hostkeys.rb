@@ -82,7 +82,8 @@ class PatchbayHostKeys
   MODELS_MAX = 65_536
   LOCAL_MODELS_MAX = 1000         # the engine folder's own models that one pass reads
   LOCAL_MODEL = /\A[a-z0-9_]{1,40}\.rb\z/n
-  CHECK_LIMIT = 30    # seconds that Oxidized's loader may take for the engine folder's models
+  CHECK_LIMIT = 10    # seconds that Oxidized's loader may take for one of the engine folder's models
+  CHECK_MAX = 60      # ...and for all of them
   RETRY = 60          # seconds before a device without a key is asked again
   EVERY = 10          # seconds between passes
   BATCH = 64          # devices asked at once
@@ -184,8 +185,9 @@ class PatchbayHostKeys
   # loader doesn't accept, such as model/foo.rb without a class Foo, makes
   # Oxidized fall back to the gem's models, find none, and log the node.
   # The loader's answer is kept in state.json (local_models) until a file
-  # there, or the image's list, changes; one that failed is asked again
-  # after RETRY seconds.
+  # there, the image's list, or models.rb changes. An answer with a file
+  # that took too long, or no answer, is asked for again after RETRY
+  # seconds (`at`).
   def known_models(state, now)
     listed = read_file(@models, MODELS_MAX).to_s.split("\n").select { |m| m.match?(MODEL) }.uniq.sort
     @local_files = local_models
@@ -197,24 +199,28 @@ class PatchbayHostKeys
     return listed if sig.empty?
 
     was = state['local_models'].is_a?(Hash) ? state['local_models'] : {}
-    ok = if was['sig'] == sig && was['models'].is_a?(Array)
-           @checked = was
-           was['models'].select { |m| m.is_a?(String) && fresh.include?(m) }
-         elsif was['sig'] == sig && was['at'].is_a?(Integer) && now - was['at'] < RETRY
-           @checked = was
-           []
-         elsif (got = check_models(fresh))
-           @checked = { 'sig' => sig, 'models' => got }
-           got
-         else
-           unless was['sig'] == sig
-             say "couldn't ask Oxidized's loader about the engine's own models " \
-                 "(#{fresh.join(', ')}): devices with them stay out of Oxidized's list"
-           end
-           @checked = { 'sig' => sig, 'at' => now }
-           []
-         end
-    (listed + ok).uniq.sort
+    if was['sig'] == sig && (!was['at'].is_a?(Integer) || now - was['at'] < RETRY)
+      @checked = was
+      got = was['models'].is_a?(Array) ? was['models'] : []
+      return (listed + got.select { |m| m.is_a?(String) && fresh.include?(m) }).uniq.sort
+    end
+
+    again = was['sig'] == sig     # said already
+    got, slow = check_models(fresh)
+    if got.nil?
+      say "couldn't ask Oxidized's loader about the engine's own models (#{fresh.join(', ')}): " \
+          "devices with them stay out of Oxidized's list" unless again
+      @checked = { 'sig' => sig, 'at' => now }
+      return listed
+    end
+    @checked = { 'sig' => sig, 'models' => got }
+    unless slow.empty?
+      @checked['at'] = now
+      say "Oxidized's loader took over #{@check_limit} seconds for " \
+          "#{slow.map { |m| "model/#{m}.rb" }.join(', ')}: devices with it stay out of " \
+          "Oxidized's list, and the engine asks again in a minute" unless again
+    end
+    (listed + got).uniq.sort
   end
 
   # the plain files model/<name>.rb of the engine's folder (a real folder),
@@ -230,28 +236,34 @@ class PatchbayHostKeys
     []
   end
 
-  # what the loader's answer depends on: each file, and the image's list
+  # what the loader's answer depends on: each file, the image's list, and
+  # models.rb, which an image of another Oxidized replaces
   def signature(names, listed)
     parts = names.map do |n|
       st = File.lstat(File.join(@local_models, "#{n}.rb"))
       [n, st.ino, st.size, st.mtime.to_r, st.ctime.to_r].join(':')
     end
+    st = File.lstat(@checker)     # the image's own file, outside the engine's folder
+    parts << [@checker, st.ino, st.size, st.mtime.to_r, @check_limit].join(':')
     Digest::SHA256.hexdigest((parts + listed).join("\n"))
   rescue SystemCallError
     ''
   end
 
-  # The names that Oxidized's own loader accepts from the engine's folder,
-  # or nil when it couldn't say: models.rb --local, in a process of its own,
-  # as the engine's user (this pass's), killed after check_limit seconds.
-  # A model's code runs there as it would in Oxidized, and never in this
-  # process.
+  # What Oxidized's own loader says of the engine folder's models: the
+  # names that it accepts, and those that took over check_limit seconds
+  # each, or nil when it couldn't say. models.rb --local, in a process of
+  # its own (and each file in one of its own), as the engine's user (this
+  # pass's), killed after CHECK_MAX seconds in all. A model's code runs
+  # there as it would in Oxidized, and never in this process.
   def check_models(names)
     out, wr = IO.pipe
-    pid = @checking = Process.spawn(RbConfig.ruby, @checker, '--local', @local_models, *names,
-                                    in: File::NULL, out: wr, err: File::NULL, pgroup: true, chdir: '/')
+    pid = @checking = Process.spawn(RbConfig.ruby, @checker, '--local', @local_models, @check_limit.to_s,
+                                    *names, in: File::NULL, out: wr, err: File::NULL, pgroup: true,
+                                    chdir: '/')
     wr.close
-    text = read_until(out, Process.clock_gettime(Process::CLOCK_MONOTONIC) + @check_limit)
+    limit = [(@check_limit * names.size) + 10, CHECK_MAX].min
+    text = read_until(out, Process.clock_gettime(Process::CLOCK_MONOTONIC) + limit)
     begin
       Process.kill('KILL', -pid) if text.nil?   # its own process group, as this user
     rescue SystemCallError
@@ -261,7 +273,9 @@ class PatchbayHostKeys
     @checking = nil
     return nil if text.nil? || !status.success?
 
-    text.split("\n").select { |m| m.match?(MODEL) && names.include?(m) }
+    said = text.split("\n")
+    [said.select { |m| m.match?(MODEL) && names.include?(m) },
+     said.map { |m| m[1..] if m.start_with?('?') }.compact.select { |m| names.include?(m) }]
   rescue SystemCallError
     nil
   ensure
@@ -354,8 +368,8 @@ class PatchbayHostKeys
                   doc['keys'].all? { |k| k.is_a?(String) && k.match?(FINGERPRINT) }
 
       doc
-    rescue SystemCallError, JSON::ParserError, Refused
-      nil
+    rescue SystemCallError, JSON::ParserError, Refused, ArgumentError, EncodingError
+      nil          # ArgumentError: a field with bytes that aren't UTF-8
     end.compact
   end
 

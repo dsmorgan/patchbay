@@ -585,6 +585,9 @@ SECRET_KEY = re.compile(r"pass|secret|enable|key|token|community|credential", re
 LINE_MAX = 1000         # a longer line of a config is no setting that adoption reads
 
 
+ROOT = ""            # the path of the whole config: REFUSED there refuses all of it
+
+
 def config_fields(text: str) -> dict[str, tuple[str, str]]:
     """The scalars of an Oxidized config by dotted path, such as
     `source.csv.delimiter`: a reader for its block mappings and one-line
@@ -594,81 +597,125 @@ def config_fields(text: str) -> dict[str, tuple[str, str]]:
     It reads lines the way libyaml does for Oxidized: it ends them where
     libyaml ends them, and a quoted, flow, or block value that goes on past
     its line goes on here too, so that no piece of a value reads as a
-    setting. Nothing is kept from under a key that looks like a secret's,
-    from a list, or from a line that ends at a break other than \\n with a
-    piece that looks like a secret's. A value over more than one line,
-    longer than LINE_MAX, or with a character that UNSAFE matches is
-    REFUSED: the caller refuses a config whose fields that it reads are."""
+    setting. It reads the first document only, as Oxidized does. Nothing is
+    kept from under a key that looks like a secret's (a group's or a
+    model's name is a name, not a key), from a list, from under a dotted
+    key, or from a line that ends at a break other than \\n with a piece
+    that looks like a secret's. What it can't read as libyaml would is
+    REFUSED, and the caller refuses a config whose fields that it reads are:
+    a value over more than one line, longer than LINE_MAX, with a character
+    that UNSAFE matches, an alias, a list, a flow map with more after it, a
+    key set twice, a merge (`<<`), and at ROOT, a line that isn't a key of
+    a block mapping, one less indented than the first, or one that a hidden
+    break hides."""
     out: dict[str, tuple[str, str]] = {}
+    twice: set[str] = set()     # the paths that a key set twice
+    seen: set[str] = set()
+
+    def keep(path: str, value: tuple[str, str]) -> None:
+        out[path] = REFUSED if path in twice or UNSAFE.search(value[1]) else value
+
     stack: list[tuple[int, str, bool]] = []   # indent, key, and whether it is hidden
     under: int | None = None    # a deeper line belongs to the value above it
     under_path: str | None = None               # that value's path, where it is kept
     going: tuple[int, str | None] | None = None   # a quoted or flow value that goes on
+    root: int | None = None     # the indent of the document's first line
     for physical in re.split("\r?\n", text.removeprefix("\ufeff")):
         pieces = YAML_BREAK.split(physical)
         hide = len(pieces) > 1 and any(SECRET_KEY.search(p) for p in pieces)
+        if hide:
+            out[ROOT] = REFUSED     # what the line hides could be a setting
         for line in pieces:
             if going is not None:
                 depth, quote, end = _scan(line, *going)
                 going = None if end >= 0 else (depth, quote)
                 continue
             body = line.strip(" \t")
-            if not body or body.startswith("#") or body in ("---", "..."):
+            if not body or body.startswith("#"):
                 continue
+            if re.match(r"(---|\.\.\.)([ \t]|$)", line):    # a document's start or end
+                if root is not None or line.startswith("..."):
+                    return out                      # Oxidized reads the first one alone
+                if line[3:].strip(" \t") and not line[3:].lstrip(" \t").startswith("#"):
+                    out[ROOT] = REFUSED             # the document starts on this line
+                    return out
+                continue
+            if root is None and body.startswith("%"):
+                continue                            # a directive, before the document
             indent = len(line) - len(line.lstrip(" "))
             if under is not None and indent > under:
                 if under_path is not None:
-                    out[under_path] = REFUSED   # its value goes on over this line
+                    keep(under_path, REFUSED)       # its value goes on over this line
                 continue
             under = under_path = None
+            if root is None:
+                root = indent
+            elif indent < root:
+                out[ROOT] = REFUSED
             while stack and stack[-1][0] >= indent:
                 stack.pop()
             hidden = hide or any(h for _, _, h in stack)
             # a list's item: nothing in one is kept, but its lines are read,
             # so that a value in one ends where libyaml ends it
-            while body[:1] == "-" and body[1:2] in ("", " ", "\t"):
+            dashes = re.match(r"(?:-(?:[ \t]+|$))+", body)
+            if dashes:
                 stack.append((indent, "-", True))
                 hidden = True
-                rest = body[1:].lstrip(" \t")
-                indent += len(body) - len(rest)
-                body = rest
+                indent += dashes.end()
+                body = body[dashes.end():]
             if not body:
                 continue
+            parent = ".".join(k for _, k, _ in stack)
             kv = _key_value(body)
             if kv is None or not kv[0]:
-                # a value on a line of its own, or a complex key's (`? k`,
-                # `: v`): kept nowhere, and it may go on past its line
+                # a value on a line of its own, a complex key's (`? k`, `: v`),
+                # or a key with a tag or an anchor: kept nowhere, and it may
+                # go on past its line
                 under, going = indent, _open(kv[1] if kv else body)
-                if stack and not hidden:
-                    out[".".join(k for _, k, _ in stack)] = REFUSED
+                if not hidden:
+                    keep(parent, REFUSED)
                 continue
             key, value = kv
-            secret = hidden or bool(SECRET_KEY.search(key) or UNSAFE.search(key))
+            path = f"{parent}.{key}" if parent else key
+            named = parent in ("groups", "models")     # its keys are names
+            secret = (hidden or "." in key or bool(UNSAFE.search(key))
+                      or (not named and bool(SECRET_KEY.search(key))))
+            if key == "<<" and not hidden:
+                keep(parent, REFUSED)       # a merge: the mapping takes another's keys
+            elif not secret:
+                if path in seen:
+                    twice.add(path)
+                    keep(path, REFUSED)     # libyaml keeps the last value, whole
+                seen.add(path)
             if not value or value.startswith("#"):
                 stack.append((indent, key, secret))
                 continue
             under, going = indent, _open(value)
-            if secret:
+            if secret or key == "<<":
                 continue                    # a password stays where it is, unread
-            path = ".".join([k for _, k, _ in stack] + [key])
             under_path = path
             v = value[_props(value):]
-            if going is not None or len(line) > LINE_MAX or v[:1] in ("|", ">"):
-                out[path] = REFUSED
-            elif v.startswith("{") and v.endswith("}"):
-                for pair in _split_flow(v[1:-1], ","):
+            if going is not None or len(line) > LINE_MAX or v[:1] in ("|", ">", "*", "["):
+                keep(path, REFUSED)
+            elif v[:1] == "{":
+                end = _scan(v, 0, None)[2]
+                after = v[end:].strip(" \t")
+                if after and not after.startswith("#"):
+                    keep(path, REFUSED)
+                    continue
+                flow_named = path in ("groups", "models")
+                for pair in _split_flow(v[1:end - 1], ","):
                     k, *rest = _split_flow(pair, ":", once=True)
                     k, v2 = k.strip(" \t").strip("\"'"), "".join(rest).strip(" \t")
-                    if (not rest or not k or SECRET_KEY.search(k) or UNSAFE.search(k)
-                            or v2[_props(v2):][:1] in ("{", "[")):
+                    if (not rest or not k or "." in k or UNSAFE.search(k)
+                            or (not flow_named and SECRET_KEY.search(k))):
                         continue
-                    kind, text2 = _scalar(v2)
-                    out[f"{path}.{k}"] = REFUSED if UNSAFE.search(text2) else (kind, text2)
-            elif v.startswith("["):
-                continue                    # a list: nothing in one is kept
+                    if k == "<<" or v2[_props(v2):][:1] in ("{", "[", "*", "|", ">"):
+                        keep(path if k == "<<" else f"{path}.{k}", REFUSED)
+                        continue
+                    keep(f"{path}.{k}", _scalar(v2))
             else:
-                kind, text2 = _scalar(value)
-                out[path] = REFUSED if UNSAFE.search(text2) else (kind, text2)
+                keep(path, _scalar(value))
     return out
 
 
@@ -685,7 +732,7 @@ class ListFormat:
 
 
 def _int(v: tuple[str, str] | None) -> int | None:
-    return int(v[1]) if v and v[1].isdigit() else None
+    return int(v[1]) if v and re.fullmatch(r"[0-9]{1,4}", v[1]) else None
 
 
 # what a one-character regexp can't be on its own: it would mean something else
@@ -698,6 +745,8 @@ READS = ("source.default", "source.csv.gpg", "source.csv.file", "source.csv.deli
 
 def _reads(path: str) -> bool:
     """Whether list_format reads the field at path, or one under it."""
+    if path == ROOT:
+        return True
     parts = path.split(".")
     if parts[0] in ("groups", "models"):
         return len(parts) < 3 or (len(parts) == 3 and parts[2] == "username")
@@ -738,9 +787,10 @@ def list_format(config: bytes | None) -> ListFormat:
     # such as the source, the file, and the repo: none has a control
     # character or a line break in it
     if any(_reads(p) and (v == REFUSED or UNSAFE.search(v[1])) for p, v in f.items()):
-        fail.problem = ("A setting in your config that patchbay reads is on more than one line, is "
-                        f"over {LINE_MAX:,} characters long, or has a control character in it, so "
-                        "patchbay doesn't read your config. Put that setting on one line.")
+        fail.problem = ("patchbay can't read your config the way the engine does: a setting that "
+                        "patchbay reads is on more than one line, in a flow map, list, or alias, "
+                        f"set twice, over {LINE_MAX:,} characters long, or has a control "
+                        "character in it. Write those settings in block style, one to a line.")
         return fail
     source = f.get("source.default", ("text", "csv"))[1]
     if source != "csv":
