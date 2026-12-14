@@ -202,8 +202,9 @@ def render_list(found: list[Node]) -> str:
     lines = []
     for n in found:
         fields = (n.name, n.address, n.model, n.user, n.password, n.enable or NO_ENABLE)
-        # the settings' checks already refuse these; a line must never split
-        if any(not f or any(c in f for c in "\t\r\n") for f in fields):
+        # the settings' checks already refuse these, but not always did: a
+        # line must never split, for any reader (settings_store.fits_a_field)
+        if any(not f or not store.fits_a_field(f) for f in fields):
             continue
         lines.append("\t".join(fields))
     return LIST_HEAD + "".join(f"{ln}\n" for ln in lines)

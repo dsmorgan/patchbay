@@ -155,7 +155,7 @@ def parse_known(text: str) -> dict[str, list[Key]]:
     @cert-authority), a hashed host, or a key that doesn't decode are
     skipped: the engine writes none."""
     out: dict[str, list[Key]] = {}
-    for line in text.splitlines():
+    for line in text.split("\n"):
         parts = line.split()
         if len(parts) < 3 or parts[0].startswith(("#", "@", "|")) or parts[1] not in TYPES:
             continue

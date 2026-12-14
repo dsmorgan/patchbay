@@ -35,6 +35,7 @@ import re
 import secrets
 import sqlite3
 import time
+import unicodedata
 import tomllib
 from collections import ChainMap, Counter
 from dataclasses import dataclass, field
@@ -397,6 +398,19 @@ def _login_name(v: Any) -> str:
     return v
 
 
+# what may never be in a field of the engine's device list: a control
+# character (Cc: a tab, \r, \n, \x1c-\x1e, \x85), a line or paragraph
+# separator (Zl, Zp: U+2028, U+2029), or a lone surrogate. Every character
+# that str.splitlines() splits on is among them, so no reader of the list
+# can split a line in two.
+_NOT_IN_A_FIELD = ("Cc", "Zl", "Zp", "Cs")
+
+
+def fits_a_field(v: str) -> bool:
+    """Whether V can be one field of one line of the engine's device list."""
+    return not any(unicodedata.category(c) in _NOT_IN_A_FIELD for c in v)
+
+
 def check_login_part(v: Any) -> str:
     """A login's user name or password, as the engine's device list can carry
     it: one line of tab-separated fields, read by Oxidized's CSV reader."""
@@ -404,8 +418,8 @@ def check_login_part(v: Any) -> str:
         raise ValueError("is empty")
     if len(v) > 1024:
         raise ValueError("is longer than 1024 characters")
-    if re.search(r"[\x00-\x1f\x7f]", v) or any(0xD800 <= ord(c) <= 0xDFFF for c in v):
-        raise ValueError("has a control character in it, such as a tab")
+    if not fits_a_field(v):
+        raise ValueError("has a control character or a line break in it, such as a tab")
     if v in OXIDIZED_KEYWORDS:
         # (never the value in the message, even this one)
         raise ValueError("can't be only nil, true, or false, which Oxidized reads as keywords")

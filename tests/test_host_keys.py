@@ -760,3 +760,38 @@ def test_find_a_setting_finds_host_keys_and_the_enable_password(client):
                         ("enable password", "/settings/logins#logins")):
         assert href in [r["href"] for r in settings_nav.search(words)], words
     assert 'id="hostkeys"' in client.get("/settings/logins").text
+
+
+# --- a field that would split a line of the device list ---------------------------
+
+BREAKS = ["\x85", " ", " ", "\x1c", "\x1d", "\x1e", "\x0b", "\x0c", "\r", "\n", "\t"]
+
+
+@pytest.mark.parametrize("brk", BREAKS, ids=[hex(ord(b)) for b in BREAKS])
+def test_a_login_part_with_a_line_break_is_refused(brk):
+    for value in (f"admin{brk}x", f"pass{brk}word"):
+        with pytest.raises(ValueError, match="control character or a line break"):
+            st.check_login_part(value)
+    # every character that str.splitlines() splits on is refused
+    assert len(f"a{brk}b".splitlines()) == 1 or not st.fits_a_field(brk)
+
+
+def test_every_line_break_of_splitlines_is_refused():
+    breaks = [chr(i) for i in range(0x110000) if 0xD800 > i or i > 0xDFFF
+              if len(f"a{chr(i)}b".splitlines()) > 1]
+    assert breaks and not [b for b in breaks if st.fits_a_field(b)]
+
+
+def test_a_saved_user_name_with_a_separator_never_reaches_the_list_or_the_page(engine):
+    """The reproduction: a user name `admin<U+2028>x`, saved before the check
+    refused it, with the 6th field, would give a reader that splits on
+    U+2028 a node ('x', password, enable)."""
+    node = cb.Node("sw1", "192.0.2.10", "ios", "admin x", SECRET, ENABLE)
+    good = cb.Node("sw2", "192.0.2.11", "ios", "backup", SECRET, ENABLE)
+    text = cb.render_list([node, good])
+    assert "sw1" not in text and " " not in text and "sw2" in text
+    # patchbay's reader splits on \n alone, as Oxidized does
+    line = f"sw1\t192.0.2.10\tios\tadmin x\t{SECRET}\t{ENABLE}\n".encode()
+    assert config_repo._list(line) == [("sw1", "192.0.2.10", "ios")]
+    data = "sw1\t192.0.2.10\tios\r\nsw2\t192.0.2.11\tios\x85x\t\u2029\n".encode()
+    assert config_repo._list(data) == [("sw1", "192.0.2.10", "ios"), ("sw2", "192.0.2.11", "ios\x85x")]
