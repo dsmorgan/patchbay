@@ -719,9 +719,15 @@ def _key_value(body: str) -> tuple[str, str] | None:
 # secret, a key, wherever they are in the config
 SECRET_KEY = re.compile(r"pass|secret|enable|key|token|community|credential", re.I)
 LINE_MAX = 1000         # a longer line of a config is no setting that adoption reads
-# the mappings whose keys are names, not settings: a group's, a model's, and
-# a field's in the list's column map, whose value is a column's number
-NAMED = ("groups", "models", "source.csv.map")
+# the mappings whose keys are names, not settings: a group's, a model's, a
+# field's in the list's column map, whose value is a column's number, and
+# a model's or a group's alias, whose value is the name that it maps to
+NAMED = ("groups", "models", "source.csv.map", "model_map", "group_map")
+# Oxidized's own model_map (0.38.1), which it merges a config's into: the
+# CSV source maps a model column's cell through it, and Oxidized then reads
+# a model's settings under the name that it maps to (models.ios.username
+# for a cell that says cisco)
+MODEL_MAP = {"juniper": "junos", "cisco": "ios", "yunshan": "vrp"}
 
 
 ROOT = ""            # the path of the whole config: REFUSED there refuses all of it
@@ -747,18 +753,19 @@ def config_fields(text: str) -> dict[str, tuple[str, str]]:
     LINE_MAX, with a character that UNSAFE matches, a flow collection other
     than `{}`, an alias, a list, a key set twice, a merge (`<<`), a key that
     Psych reads as another (an escape in a quoted key, a Ruby symbol such as
-    `:name`), a tag other than TAGS, and a list or a value of its own under
-    a key; and at ROOT, a line that isn't a key of a block mapping, one less
-    indented than the first, one indented with a tab, one that a hidden
-    break hides, a flow collection that goes on past its line anywhere, a
-    directive other than one `%YAML` (with `---` after it), a character
-    that libyaml refuses anywhere, a byte order mark anywhere (libyaml skips
-    one at the start of any line), and what libyaml or Psych fails on
-    anywhere in the first document, as far as this reader tells: a value
-    that is BROKEN (`_scalar`), a quote or a flow that never ends, keys or
-    items that don't line up, a key beside a list's items, a line under a
-    value that takes none, an alias to no anchor, and a mapping tagged
-    !!str. A key with no value, or a plain one that Psych reads as nil, is
+    `:name`), a tag other than TAGS, a list or a value of its own under a
+    key, and a name in a NAMED map that has a dot or a control character in
+    it or ends in ? or =; and at ROOT, a line that isn't a key of a block
+    mapping, one less indented than the first, one indented with a tab, one
+    that a hidden break hides, a flow collection that goes on past its line
+    anywhere, a directive other than one `%YAML` (with `---` after it), a
+    character that libyaml refuses anywhere, a byte order mark anywhere
+    (libyaml skips one at the start of any line), and some of what libyaml
+    or Psych fails on anywhere in the first document, not all of it: a
+    value that is BROKEN (`_scalar`), a quote or a flow that never ends,
+    keys or items that don't line up, a key beside a list's items, a line
+    under a value that takes none, an alias to no anchor, and a mapping
+    tagged !!str. A key with no value, or a plain one that Psych reads as nil, is
     NULL, and a first document with nothing in it is NO_DOCUMENT at ROOT."""
     out: dict[str, tuple[str, str]] = {}
     twice: set[str] = set()     # the paths that a key set twice
@@ -955,6 +962,12 @@ def config_fields(text: str) -> dict[str, tuple[str, str]]:
             if (parent in NAMED and not hidden and body[:1] not in ('"', "'")
                     and not _psych_text(key)):
                 keep(parent, REFUSED)
+            # a name that this reader keeps nothing under (a dot, a control
+            # character), or that asetus reads as another: Oxidized's
+            # groups["core?"] is group core, and groups["core="] is nil
+            if (parent in NAMED and not hidden
+                    and ("." in key or UNSAFE.search(key) or key[-1:] in ("?", "="))):
+                keep(parent, REFUSED)
             secret = (odd or hidden or "." in key or bool(UNSAFE.search(key))
                       or (parent not in NAMED and bool(SECRET_KEY.search(key))))
             if key == "<<" and not hidden:
@@ -1132,7 +1145,8 @@ def list_format(config: bytes | None) -> ListFormat:
         fail.problem = ("patchbay can't read your config the way the engine does: a setting that "
                         "patchbay reads is on more than one line, in a flow map ({...}) or list, "
                         f"an alias, set twice, over {LINE_MAX:,} characters long, has a tag other "
-                        "than !!str or !ruby/regexp, or has a control character in it; or YAML "
+                        "than !!str, !str, or !ruby/regexp, or has a control character in it; a "
+                        "group's or a model's name has a dot in it or ends in ? or =; or YAML "
                         "reads the config otherwise or fails on it, for example at a %TAG "
                         "directive, an escape in a quoted key, a tab or an uneven indent, a quote "
                         "that doesn't end, or a byte order mark. Write those settings in block "
@@ -1195,6 +1209,33 @@ def list_format(config: bytes | None) -> ListFormat:
     if "name" not in columns:
         fail.problem = "Your config doesn't say which column of router.db has the name."
         return fail
+    # where Oxidized finds a device's user name besides its cell, its
+    # group's, its model's, and the config's own: under a model in a group,
+    # under the name that a group or a model maps to, or in a group's model
+    # for a device without one. patchbay reads the last three only as
+    # Oxidized's defaults
+    for path in f:
+        parts = path.split(".")
+        if (parts[0] == "groups" and len(parts) == 3 and parts[2] in ("model", "models")
+                and (parts[2] == "model" or f[path] != EMPTY)):
+            fail.problem = ("Your config sets a model, or a model's settings, inside a group, and "
+                            "patchbay doesn't read those, so it can't tell which user name the "
+                            "engine uses for each device in that group.")
+            return fail
+    if f.get("group_map", EMPTY) not in (EMPTY, NULL):
+        fail.problem = ("Your config maps group names to others (group_map), and patchbay doesn't "
+                        "read that map, so it can't tell which group's user name the engine uses "
+                        "for each device.")
+        return fail
+    aliases = {p.removeprefix("model_map."): v for p, v in f.items() if p.startswith("model_map.")}
+    if f.get("model_map", EMPTY) not in (EMPTY, MAPPING) or not all(
+            MODEL_MAP.get(k) == v[1] and (v[0] == "text" or v[0] == "plain" and _psych_text(v[1]))
+            for k, v in aliases.items()):
+        fail.problem = ("Your config's model_map maps models otherwise than the engine's own "
+                        "(cisco: ios, juniper: junos, and yunshan: vrp, in block style), and "
+                        "patchbay doesn't read that, so it can't tell which model's user name "
+                        "the engine uses for each device.")
+        return fail
     users = {"": f["username"][1]} if "username" in f else {}
     for path, (_, v) in f.items():
         parts = path.split(".")
@@ -1225,8 +1266,10 @@ def list_rows(data: bytes, fmt: ListFormat) -> list[dict]:
             i = fmt.columns.get(k)
             return cells[i].strip() if i is not None and i < len(cells) else ""
         model, group = cell("model") or fmt.model, cell("group")
+        # Oxidized maps a model's cell through its model_map, and only a cell
         user = (cell("username") or fmt.users.get(f"group:{group}") or
-                fmt.users.get(f"model:{model}") or fmt.users.get("", ""))
+                fmt.users.get(f"model:{MODEL_MAP.get(cell('model'), model)}")
+                or fmt.users.get("", ""))
         out.append({"line": n, "name": cell("name"), "ip": cell("ip"), "model": model,
                     "user": user})
     return out

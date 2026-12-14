@@ -284,7 +284,10 @@ def test_hostkeys_names_read_as_files_a_dash_too_and_no_more_than_a_cap(engine, 
     real = subprocess.run(["sh", "-c", "command -v id"], capture_output=True, text=True).stdout.strip()
     (tmp_path / "bin" / "id").write_text(   # the engine's user is the test's own
         f'#!/bin/sh\n[ "$2" = oxidized ] && exec {real} "$1"\nexec {real} "$@"\n')
-    for tool in ("chown", "id"):
+    stats = tmp_path / "stats"
+    real = subprocess.run(["sh", "-c", "command -v stat"], capture_output=True, text=True).stdout.strip()
+    (tmp_path / "bin" / "stat").write_text(f'#!/bin/sh\necho "$PWD|$*" >> "{stats}"\nexec {real} "$@"\n')
+    for tool in ("chown", "id", "stat"):
         (tmp_path / "bin" / tool).chmod(0o755)
     (conf / "config").write_text(CSV)
     (conf / "router.db").write_text("sw1.example.net:192.0.2.1:ios\n")
@@ -304,15 +307,22 @@ def test_hostkeys_names_read_as_files_a_dash_too_and_no_more_than_a_cap(engine, 
     def changed():
         lines = calls.read_text().splitlines() if calls.exists() else []
         return [ln for ln in lines if ln.startswith(f"{here}|")]
+
+    def read():     # the names that the script asked stat about, and empties the log
+        lines = stats.read_text().splitlines() if stats.exists() else []
+        stats.unlink(missing_ok=True)
+        return [ln.split(" -- ", 1)[1] for ln in lines
+                if ln.startswith(f"{here}|") and " -- " in ln]
     out = run()
     assert changed() == [] and "gave" not in out and "starting Oxidized" in out
+    assert sorted(read()) == ["./-", "./known_hosts"]
     # more names than the cap: the rest are left, and the start goes on
     cap = int(re.search(r"^keys_max=(\d+)$", BACKUP.read_text(), re.M).group(1))
     for i in range(cap):
         (keys / f"n{i:05}").write_text("")
     out = run()
     assert f"{keys} has more than {cap} names: the rest are left as they are" in out
-    assert changed() == [] and "starting Oxidized" in out
+    assert changed() == [] and "starting Oxidized" in out and len(read()) == cap
 
 
 def test_the_monitor_script_ends_by_handing_over_to_upstream_init(tmp_path):

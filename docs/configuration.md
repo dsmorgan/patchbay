@@ -1143,8 +1143,11 @@ signed-in session, like every change to devices.
   style that Oxidized writes, and refuses a `config` that YAML could read
   another way or that Oxidized fails on, with the reason: for example a flow map
   or list (`{...}`, `[...]`) for those settings (an empty `{}` is fine), a tag
-  other than `!!str` or `!ruby/regexp`, or a directive other than `%YAML`. A
-  line that patchbay can't take is named by its line
+  other than `!!str`, `!str`, or `!ruby/regexp`, or a directive other than
+  `%YAML`. It also refuses settings that change which user name the engine
+  uses for a device and that patchbay doesn't read: a model or a model's
+  settings inside a group, a `group_map`, and a `model_map` other than
+  Oxidized's own. A line that patchbay can't take is named by its line
   number, never by what it holds. A device needs an address in `router.db`, or
   must be on patchbay's list; a device that the monitoring engine has too waits
   until you adopt it from there, so that it keeps its SNMP credential. Lines that
