@@ -8,6 +8,9 @@ put.
 
 ## [Unreleased]
 
+### Changed
+- **Ops** says when the stack file mounts the `link` volume but not `link-config-backup`, which is why patchbay doesn't poll the config backup engine, next to the stack file revision note. The monitoring engine's setup script now stops before the rename when writing the temporary link file fails. (#411)
+
 ## [0.39.0] — 2026-12-14
 
 ### Upgrade notes

@@ -145,6 +145,12 @@ document.getElementById("review").addEventListener("click", async e => {
   <div class="muted" style="font-size: 0.78rem">Stack file revision
     <span class="mono">{{ stack.revision }}</span>, the one this release ships.</div>
   {% endif %}
+  {% if stack.no_backup_link %}
+  <div style="margin-top: 0.4rem"><strong style="color: var(--warn)">Your stack file lacks the
+  <span class="mono">link-config-backup</span> volume.</strong> Without it, patchbay doesn't
+  poll the config backup engine (Oxidized) that the stack runs. Download the stack file (or the
+  Podman units) of this release again, as the deployment guide says.</div>
+  {% endif %}
 </div>
 {% endif %}
 

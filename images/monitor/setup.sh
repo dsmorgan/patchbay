@@ -310,8 +310,7 @@ write_link() { # write_link <token> <created>
         umask 077
         printf '{\n  "format": 1,\n  "role": "monitor",\n  "engine": "librenms",\n  "address": "%s",\n  "account": "%s",\n  "token_id": %s,\n  "token": "%s",\n  "created": "%s"\n}\n' \
             "$address" "$account" "${1%%|*}" "$1" "$2" > "$tmp"
-    )
-    chown "$reader:$reader" "$tmp" && chmod 0400 "$tmp" && mv -f "$tmp" "$link" || {
+    ) && chown "$reader:$reader" "$tmp" && chmod 0400 "$tmp" && mv -f "$tmp" "$link" || {
         rm -f "$tmp"
         log "couldn't write $link"
         return 1
