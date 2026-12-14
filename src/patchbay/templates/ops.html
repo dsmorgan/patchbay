@@ -148,7 +148,7 @@ document.getElementById("review").addEventListener("click", async e => {
   {% if stack.no_backup_link %}
   <div style="margin-top: 0.4rem"><strong style="color: var(--warn)">Your stack file lacks the
   <span class="mono">link-config-backup</span> volume.</strong> Without it, patchbay doesn't
-  poll the config backup engine (Oxidized) that the stack runs. Download the stack file (or the
+  poll the stack's config backup engine (Oxidized), if you run it. Download the stack file (or the
   Podman units) of this release again, as the deployment guide says.</div>
   {% endif %}
 </div>
