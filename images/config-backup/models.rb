@@ -22,10 +22,11 @@
 # loader falls back to the gem's models, and finds none. hostkeys.rb asks
 # for that at run time, as the engine's user, under a time limit:
 #
-#     models.rb --local DIR NAME...
+#     models.rb --local DIR SECONDS NAME...
 #
-# prints each NAME whose DIR/NAME.rb Oxidized's loader accepts. What a model
-# prints as it loads goes nowhere.
+# prints each NAME whose DIR/NAME.rb Oxidized's loader accepts, and ?NAME
+# for each one that took over SECONDS to load. What a model prints as it
+# loads goes nowhere.
 #
 # Why it matters: Oxidized logs the whole node, password and enable password
 # included, for a device whose model it hasn't got (lib/oxidized/nodes.rb,
@@ -40,17 +41,57 @@ NAME = /\A[a-z0-9_]{1,40}\z/
 
 if ARGV.first == '--local'
   dir = ARGV[1].to_s
+  limit = Float(ARGV[2])
   out = $stdout.dup
   $stdout.reopen(File::NULL)
-  accepted = ARGV.drop(2).select do |name|
-    next false unless name.match?(NAME) && File.lstat(File.join(dir, "#{name}.rb")).file?
+  # each file in a process of its own: a class that one file defines, or an
+  # exit in one, changes nothing for the next, as in Oxidized, which loads
+  # only the models that its devices name
+  said = ARGV.drop(3).map do |name|
+    next unless name.match?(NAME) && File.lstat(File.join(dir, "#{name}.rb")).file?
 
-    loaded = Oxidized::Manager.load(dir, name, Object)
-    loaded.is_a?(Hash) && loaded.key?(name)
-  rescue StandardError, ScriptError
-    false
-  end
-  out.puts(accepted)
+    r, w = IO.pipe
+    pid = fork do
+      r.close
+      loaded = begin
+        Oxidized::Manager.load(dir, name, Object)
+      rescue StandardError, ScriptError
+        false
+      end
+      w.write('1') if loaded.is_a?(Hash) && loaded.key?(name)
+      w.close
+      exit!(0)
+    end
+    w.close
+    text = +''
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + limit
+    done = loop do
+      left = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      break false if left <= 0 || !IO.select([r], nil, nil, left)
+
+      chunk = r.read_nonblock(16, exception: false)
+      break true if chunk.nil?
+      next if chunk == :wait_readable
+
+      text << chunk
+      break true if text.bytesize >= 16
+    end
+    r.close
+    begin
+      Process.kill('KILL', pid) unless done
+    rescue SystemCallError
+      nil
+    end
+    Process.wait(pid)
+    if !done
+      "?#{name}"            # it took longer than the limit
+    elsif text == '1'
+      name
+    end
+  rescue SystemCallError
+    nil
+  end.compact
+  out.puts(said)
   out.flush
   exit!(0)
 end

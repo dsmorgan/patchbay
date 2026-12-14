@@ -602,6 +602,89 @@ def test_a_tab_delimiter_and_the_other_forms_of_a_value_still_read():
     assert fmt.problem is None and fmt.split("a\tb") == ["a", "b"]
 
 
+def test_a_flow_map_with_a_comment_after_it_still_reads():
+    # a reader that missed this map would fall back to name in column 0:
+    # here, the password's
+    config = ("source:\n  csv:\n    delimiter: ':'\n"
+              "    map: {name: 1, model: 2, password: 0}   # the password first\n")
+    fmt = adopt.list_format(config.encode())
+    assert fmt.problem is None and fmt.columns == {"name": 1, "model": 2}
+    plan = adopt.backup_plan({"config": config.encode(),
+                              "router.db": f"{FILE_PW}:sw1:ios\n".encode()}, {})
+    assert list(plan.skipped) == ["line 1 (sw1)"] and FILE_PW not in repr(plan)
+
+
+@pytest.mark.parametrize("config", [
+    "source: {default: csv, csv: {map: {name: 1, model: 2}}}\n",       # a nested flow map
+    '{"source": {"csv": {"map": {"name": 1}}}}\n',                      # a flow map for the root
+    "source:\n  csv:\n    map: *m\n",                                   # an alias
+    "source:\n  csv:\n    map: [1, 2]\n",                               # a list
+    "source:\n  csv:\n    map: {name: 1} x\n",                          # more after the map
+    "source:\n  csv:\n    <<: *base\n",                                 # a merge
+    "source:\n  csv:\n    map: {<<: *m, name: 1}\n",
+    "&a source:\n  default: csv\n",                                     # an anchored key
+    "!!str source:\n  default: csv\n",                                  # a tagged key
+    "? source\n: {default: csv}\n",                                     # a complex key
+    "source:\n  ? csv\n  : x\n",
+    f"username: u\rpassword: {FILE_PW}\rsource:\r  csv:\r    map: {{name: 1}}\r",  # \r alone
+    f"model: ios  # password\u2028source:\n",                           # a break that hides
+    "  source:\n    default: csv\nmodel: ios\n",                        # less indented than the first
+    "source:\n  csv:\n    file: /a\nsource:\n  default: csv\n",         # a key set twice
+    "username: a\nusername: b\n",
+    "--- {source: x}\n",                                                # the document on its line
+    "groups:\n  g: 'a\n    b'\n",                                       # a group's value, multi-line
+])
+def test_a_config_that_libyaml_reads_otherwise_is_refused(config):
+    fmt = adopt.list_format(config.encode())
+    assert fmt.problem and "can't read your config the way the engine does" in fmt.problem
+    assert fmt.columns == {} and fmt.repo is None and FILE_PW not in fmt.problem
+
+
+def test_names_of_groups_and_models_are_names_not_secret_keys():
+    config = ("models:\n  keymile:\n    username: kuser\n    password: x1\n"
+              "groups:\n  bypass:\n    username: buser\n"
+              "  g2: {username: guser, password: x2}\n")
+    fields = adopt.config_fields(config)
+    assert fields == {"models.keymile.username": ("text", "kuser"),
+                      "groups.bypass.username": ("text", "buser"),
+                      "groups.g2.username": ("text", "guser")}
+    # a group's other settings are its own: one on several lines isn't read
+    fmt = adopt.list_format(b"models:\n  ios:\n    vars: 'a\n      b'\n")
+    assert fmt.problem is None
+
+
+def test_the_first_document_alone_is_read_and_a_dotted_key_is_no_path():
+    assert adopt.config_fields("---\nusername: a\n---\nusername: b\n") == {"username": ("text", "a")}
+    assert adopt.config_fields("username: a\n...\nusername: b\n") == {"username": ("text", "a")}
+    assert adopt.config_fields("%YAML 1.1\n---\nusername: a\n") == {"username": ("text", "a")}
+    # Oxidized reads no setting from a dotted key
+    fmt = adopt.list_format(b"source.csv.map.name: 3\n")
+    assert fmt.problem is None and fmt.columns == adopt.DEFAULT_MAP
+
+
+def test_a_column_that_isnt_a_plain_number_is_none():
+    for v in ("\u00b2", "-1", "1e3", "99999", " 1"):
+        assert adopt._int(("text", v)) is None
+    fmt = adopt.list_format("source:\n  csv:\n    map:\n      name: \u00b2\n".encode())
+    assert "which column of router.db has the name" in fmt.problem
+
+
+def test_a_quote_inside_a_plain_value_starts_nothing():
+    # in a flow map, a quote starts a value only after `{`, `,`, or `:`
+    fields = adopt.config_fields("map: {note: it's, name: 1, model: 2}\n")
+    assert fields["map.name"] == ("text", "1") and fields["map.model"] == ("text", "2")
+    # and a quote inside a plain value never opens one that goes on
+    fields = adopt.config_fields("note: it's here\nusername: u\n")
+    assert fields == {"note": ("text", "it's here"), "username": ("text", "u")}
+
+
+def test_a_line_of_list_dashes_is_read_quickly():
+    import time
+    started = time.monotonic()
+    adopt.config_fields("- " * 400_000 + "\nusername: u\n")
+    assert time.monotonic() - started < 2
+
+
 def test_a_long_line_of_a_config_is_skipped_quickly():
     import time
     started = time.monotonic()

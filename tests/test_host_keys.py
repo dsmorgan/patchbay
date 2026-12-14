@@ -335,7 +335,7 @@ end
 """
 
 
-def _service(tmp_path, keys: dict[str, bytes], mounted=True, check_limit=30):
+def _service(tmp_path, keys: dict[str, bytes], mounted=True, check_limit=10):
     """hostkeys.rb, pointed at a folder of the test's own, with a stand-in
     for the key exchange that prints ssh-keyscan's lines (and records whom
     it was asked about in `asked`), a list of models of its own, and the
@@ -448,6 +448,21 @@ def test_a_request_whose_name_isnt_a_devices_is_ignored(tmp_path, name):
     assert "forgot" not in done.stdout and "forged" not in done.stdout
     assert json.loads((folder / "hostkeys" / "state.json").read_text())["forgotten"] == {}
     assert (folder / "hostkeys" / "known_hosts").read_text() == _line("192.0.2.10")
+
+
+@needs_ruby
+def test_a_request_with_bytes_that_arent_utf8_stops_no_pass(tmp_path):
+    folder, requests, run = _service(tmp_path, {"192.0.2.10": ED_A, "192.0.2.11": ED_A})
+    (folder / "router.db").write_text(_list(("sw1", "192.0.2.10", "ios", "u", "p", "nil")))
+    run()
+    (requests / "host-key-forget-0123456789abcdef.json").write_bytes(
+        b'{"format": 1, "forget": "host-key", "name": "sw1\xff", "address": "192.0.2.10", '
+        b'"keys": ["' + host_keys.fingerprint(ED_A).encode() + b'"], "nonce": "' + b"c" * 32 + b'"}')
+    (folder / "router.db").write_text(_list(("sw1", "192.0.2.10", "ios", "u", "p", "nil"),
+                                            ("sw2", "192.0.2.11", "ios", "u", "p", "nil")))
+    done = run()
+    assert "failed" not in done.stdout and "forgot" not in done.stdout, done.stdout + done.stderr
+    assert "sw2\t192.0.2.11" in (folder / "hostkeys" / "router.db").read_text()
 
 
 @needs_ruby
@@ -608,25 +623,52 @@ def test_the_loaders_answer_is_kept_until_a_model_file_changes(tmp_path):
 
 @needs_ruby
 def test_a_model_that_never_loads_is_ended_and_asked_again_later(tmp_path):
-    folder, _, run = _service(tmp_path, {"192.0.2.10": ED_A}, check_limit=2)
+    folder, _, run = _service(tmp_path, {"192.0.2.10": ED_A, "192.0.2.12": ED_A}, check_limit=2)
     (folder / "model").mkdir()
     (folder / "model" / "slow.rb").write_text("sleep 120\nclass Slow < Oxidized::Model; end\n")
+    (folder / "model" / "fine.rb").write_text("class Fine < Oxidized::Model; end\n")
     (folder / "router.db").write_text(_list(("sw1", "192.0.2.10", "slow", "u", SECRET, "nil"),
-                                            ("sw2", "192.0.2.11", "ios", "u", SECRET, "nil")))
+                                            ("sw2", "192.0.2.11", "ios", "u", SECRET, "nil"),
+                                            ("sw3", "192.0.2.12", "fine", "u", SECRET, "nil")))
     began = time.monotonic()
     done = run()
     assert time.monotonic() - began < 20, done.stdout + done.stderr
-    assert "couldn't ask Oxidized's loader about the engine's own models (slow)" in done.stdout
-    assert "sw1" not in (folder / "hostkeys" / "router.db").read_text()
+    assert "Oxidized's loader took over 2 seconds for model/slow.rb" in done.stdout
+    keyed = (folder / "hostkeys" / "router.db").read_text()
+    assert "sw1" not in keyed and "sw3\t192.0.2.12\tfine" in keyed     # the others still count
     state = json.loads((folder / "hostkeys" / "state.json").read_text())
     assert state["devices"]["sw1"]["state"] == "unknown_model" and "at" in state["local_models"]
     # within RETRY seconds, not asked again, and not said again
     began = time.monotonic()
     done = run()
-    assert time.monotonic() - began < 10 and "couldn't ask" not in done.stdout
+    assert time.monotonic() - began < 10 and "took over" not in done.stdout
+    assert "sw3" in (folder / "hostkeys" / "router.db").read_text()
     # nothing of the loader's is left running
     assert str(folder / "model") not in subprocess.run(["ps", "-A", "-o", "command"],
                                                        capture_output=True, text=True).stdout
+
+
+@needs_ruby
+def test_each_model_file_is_loaded_on_its_own(tmp_path):
+    """Oxidized loads only the models that its devices name: a class that
+    another file defines, or an exit in another file, makes no model of a
+    file that doesn't define its own."""
+    folder, _, run = _service(tmp_path, {"192.0.2.10": ED_A, "192.0.2.11": ED_A,
+                                         "192.0.2.12": ED_A})
+    (folder / "model").mkdir()
+    (folder / "model" / "x.rb").write_text("class Y < Oxidized::Model; end\n")
+    (folder / "model" / "y.rb").write_text("# no class here\n")
+    (folder / "model" / "a.rb").write_text("exit 0\n")
+    (folder / "model" / "b.rb").write_text("class B < Oxidized::Model; end\n")
+    (folder / "router.db").write_text(_list(("sw1", "192.0.2.10", "y", "u", SECRET, "nil"),
+                                            ("sw2", "192.0.2.11", "a", "u", SECRET, "nil"),
+                                            ("sw3", "192.0.2.12", "b", "u", SECRET, "nil")))
+    done = run()
+    assert done.returncode == 0, done.stderr
+    keyed = (folder / "hostkeys" / "router.db").read_text()
+    assert "sw1" not in keyed and "sw2" not in keyed and "sw3\t192.0.2.12\tb" in keyed
+    assert json.loads((folder / "hostkeys" / "state.json").read_text())["local_models"][
+        "models"] == ["b"]
 
 
 @needs_ruby
@@ -1212,7 +1254,7 @@ def test_find_a_setting_finds_host_keys_and_the_enable_password(client):
 
 # --- a field that would split a line of the device list ---------------------------
 
-BREAKS = ["\x85", " ", " ", "\x1c", "\x1d", "\x1e", "\x0b", "\x0c", "\r", "\n", "\t"]
+BREAKS = ["\x85", "\u2028", "\u2029", "\x1c", "\x1d", "\x1e", "\x0b", "\x0c", "\r", "\n", "\t"]
 
 
 @pytest.mark.parametrize("brk", BREAKS, ids=[hex(ord(b)) for b in BREAKS])
@@ -1234,12 +1276,12 @@ def test_a_saved_user_name_with_a_separator_never_reaches_the_list_or_the_page(e
     """The reproduction: a user name `admin<U+2028>x`, saved before the check
     refused it, with the 6th field, would give a reader that splits on
     U+2028 a node ('x', password, enable)."""
-    node = cb.Node("sw1", "192.0.2.10", "ios", "admin x", SECRET, ENABLE)
+    node = cb.Node("sw1", "192.0.2.10", "ios", "admin\u2028x", SECRET, ENABLE)
     good = cb.Node("sw2", "192.0.2.11", "ios", "backup", SECRET, ENABLE)
     text = cb.render_list([node, good])
-    assert "sw1" not in text and " " not in text and "sw2" in text
+    assert "sw1" not in text and "\u2028" not in text and "sw2" in text
     # patchbay's reader splits on \n alone, as Oxidized does
-    line = f"sw1\t192.0.2.10\tios\tadmin x\t{SECRET}\t{ENABLE}\n".encode()
+    line = f"sw1\t192.0.2.10\tios\tadmin\u2028x\t{SECRET}\t{ENABLE}\n".encode()
     assert config_repo._list(line) == [("sw1", "192.0.2.10", "ios")]
     data = "sw1\t192.0.2.10\tios\r\nsw2\t192.0.2.11\tios\x85x\t\u2029\n".encode()
     assert config_repo._list(data) == [("sw1", "192.0.2.10", "ios"), ("sw2", "192.0.2.11", "ios\x85x")]
