@@ -488,6 +488,20 @@ CREATE TABLE IF NOT EXISTS snmp_secrets (
     sealed TEXT NOT NULL,
     revision TEXT NOT NULL
 );
+
+-- The SSH host keys that patchbay saw the config backup engine record
+-- (#460, host_keys.py), by fingerprint only, for each device and address:
+-- a key that isn't one of them warns. state: trusted (seen, and expected),
+-- expected (a forget request named it as the key to record next), or
+-- forgotten. Only host_keys.record (the poll) and host_keys.forget write it.
+CREATE TABLE IF NOT EXISTS host_key_history (
+    name TEXT NOT NULL,
+    address TEXT NOT NULL,     -- as Oxidized connects to it
+    fingerprint TEXT NOT NULL, -- SHA256:..., as ssh-keygen -l writes it
+    state TEXT NOT NULL,
+    since REAL NOT NULL,
+    PRIMARY KEY (name, address, fingerprint)
+);
 """
 
 

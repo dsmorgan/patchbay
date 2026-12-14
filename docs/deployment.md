@@ -1836,8 +1836,11 @@ volume, beside the config, the device list, and the repository (#425):
 - `hostkeys/state.json`: how each device stands, which patchbay reads. Format
   1 has `format`, `requests` (whether the engine sees the `requests-config-backup` volume),
   `devices` (each device's `address`, `state`, which is `recorded` or
-  `waiting`, `since`, and `tried`, in epoch seconds), and `forgotten` (the
-  nonce of each request to forget a key that the engine has done).
+  `waiting`, `since`, and `tried`, in epoch seconds, and for a device whose
+  key the engine declined, `refused` and `expect`: the fingerprint that it
+  presented and the one that a forget request expects, #460), and
+  `forgotten` (the nonce of each request to forget a key that the engine
+  has done, with the types of the keys that it forgot).
 - `hostkeys/router.db`: the engine's copy of patchbay's device list, with
   only the devices whose key it has recorded, which Oxidized reads. It holds
   the logins, so it's mode 0400, for the engine's user alone. patchbay never

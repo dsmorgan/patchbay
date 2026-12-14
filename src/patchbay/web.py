@@ -3095,21 +3095,26 @@ def settings_logins_delete(request: Request, form: dict = Depends(_login_editor)
 def settings_host_key_forget(request: Request, form: dict = Depends(_login_editor)):
     """Ask the config backup engine to forget the SSH host key that it
     recorded for one device (#425), as after the device was replaced. The
-    engine records the key that the device presents next. patchbay itself
-    sends nothing to the device."""
+    engine records the key that the device presents next, or, with the
+    fingerprint that the page showed with the device's warning, only a key
+    with that fingerprint (#460). patchbay itself sends nothing to the
+    device."""
     from . import host_keys
 
     name = (form.get("device") or [""])[0]
+    fingerprint = (form.get("fingerprint") or [""])[0]
     settings = load_settings(read_db=False)
     try:
         with _saving_settings() as (conn, env):
-            host_keys.forget(conn, load_settings(), name, _author(request, settings))
+            host_keys.forget(conn, load_settings(), name, _author(request, settings),
+                             fingerprint)
     except host_keys.Unavailable as e:
         raise HTTPException(409, f"The key wasn't forgotten: {e}")
     except OSError as e:
         raise HTTPException(503, "The key wasn't forgotten: patchbay couldn't write the request "
                                  f"({e.strerror or type(e).__name__}).")
-    return Response(status_code=303, headers={"Location": "/settings/logins?hostkey=forgotten#hostkeys",
+    said = "expecting" if fingerprint else "forgotten"
+    return Response(status_code=303, headers={"Location": f"/settings/logins?hostkey={said}#hostkeys",
                                               "Cache-Control": "no-store"})
 
 

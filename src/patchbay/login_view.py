@@ -205,7 +205,7 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
     from, so this costs no request."""
     vault, saved = Vault(env), stored.login_secrets
     try:
-        keys = host_keys.read(settings)
+        keys = host_keys.read(settings, conn=conn)
     except Exception:       # the section shows without them, never an error page
         keys = None
 

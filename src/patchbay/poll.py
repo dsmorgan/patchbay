@@ -257,12 +257,21 @@ def _config_backup(conn: sqlite3.Connection, settings, report: Report) -> None:
         report.say(f"[ok]   config backup engine: wrote its device list "
                    f"({done.devices} device{'' if done.devices == 1 else 's'})")
     # each device whose SSH host key changed, or that the engine couldn't
-    # read one from (#425): the engine sends neither one a login
+    # read one from (#425): the engine sends neither one a login. The
+    # fingerprints that patchbay expected are recorded here, and a key that
+    # changed without a forget request warns (#460)
     from . import host_keys
+    lines: list[str] = []
     try:
-        lines = host_keys.warnings(host_keys.read(settings))
+        view = host_keys.read(settings, conn=conn)
+        lines = host_keys.warnings(view)
+        host_keys.record(conn, view)
+    except sqlite3.Error as e:
+        _rollback(conn)
+        lines.append(f"host keys: couldn't record the fingerprints ({e})")
     except Exception as e:      # a bug here must not fail the poll
-        lines = [f"host keys: {type(e).__name__}"]
+        _rollback(conn)
+        lines.append(f"host keys: {type(e).__name__}")
     for line in lines:
         report.say(f"[warn] config backup engine: {line}", err=True)
 

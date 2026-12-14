@@ -26,8 +26,11 @@ folder, written by the engine:
   SHA-256 fingerprint, as `ssh-keygen -l` writes it.
 - `hostkeys/state.json`: `{"format": 1, "requests": <bool>, "devices":
   {<name>: {"address": ..., "state": "recorded" | "waiting" |
-  "unknown_model", "since": <epoch>, "tried": <epoch>, "model": ...}},
-  "forgotten": {<nonce>: {"name": ..., "at": <epoch>}}, "models": [...]}`.
+  "unknown_model", "since": <epoch>, "tried": <epoch>, "model": ...,
+  "refused": <fingerprint>, "expect": <fingerprint>}}, "forgotten": {<nonce>:
+  {"name": ..., "at": <epoch>, "types": [...]}}, "models": [...]}`.
+  `refused` (#460): the key that the device presented, which the engine
+  declined because a forget request expects another one, `expect`.
   `requests` says whether the engine sees its requests volume, and `models`
   lists the models that its Oxidized has (images/config-backup/models.rb,
   and each model/<name>.rb of the engine's folder that Oxidized's loader
@@ -47,14 +50,34 @@ Settings writes a request into the engine's own requests volume,
 rotation.put_request, the volume's one writer), one file for each device:
 `host-key-forget-<16 hex digits of the name's SHA-256>.json`, `{"format": 1,
 "forget": "host-key", "name": ..., "address": ..., "keys": [<fingerprint>,
-...], "nonce": <32 hex digits>, "requested": <UTC time>}`. It holds no
-secret. The engine removes the keys recorded for that address whose
-fingerprints the request names, records the nonce under `forgotten`, and
-records the key that the device presents next. Because the request names
-its keys, one that the engine reads again, say after `state.json` is lost,
-removes nothing that it recorded since. A new request for the
-same device replaces the last one. The history records that a key was
-forgotten.
+...], "expect": <fingerprint>, "nonce": <32 hex digits>, "requested": <UTC
+time>}`. It holds no secret. The engine removes the keys recorded for that
+address whose fingerprints the request names, records the nonce under
+`forgotten`, and records the key that the device presents next. Because the
+request names its keys, one that the engine reads again, say after
+`state.json` is lost, removes nothing that it recorded since. A new request
+for the same device replaces the last one. The history records that a key
+was forgotten.
+
+`expect` (#460) is optional: the fingerprint that Settings showed with the
+warning, such as the key that Oxidized refused, which the operator confirms
+by forgetting the key. The engine then records only a key with that
+fingerprint, so nothing else is trusted in the window after **Forget key**.
+Without it, the engine trusts the next key, as before. A request with
+`expect` may name no key to forget (`keys: []`), to confirm a key that the
+engine declined. The engine image of 0.39.0 ignores `expect`, a key it
+doesn't know, and trusts the next key (the history below then warns), and
+it skips a request without keys.
+
+patchbay keeps the fingerprints that it saw the engine record, by device and
+address, in its database (`host_key_history`, #460). The poll records them
+(`record`), never a page. A recorded key that isn't one of them, or isn't
+the one that a forget request expects, is `unexpected`, on Settings and in
+the poll, as after the engine lost its `hostkeys/` folder and trusted the
+next key again. Forgetting the key clears it, and the engine records the
+key again only if the device still presents the one that the warning
+showed. That is the one way to clear it, so every new key that patchbay
+trusts went through the engine's check.
 """
 from __future__ import annotations
 
@@ -84,6 +107,7 @@ KNOWN_LINES = 10_000    # lines of known_hosts, and addresses in them, that patc
 KEYS_MAX = 16           # keys for one address: the engine records one
 FORGET = "host-key-forget-{}.json"
 NONCE = re.compile(r"[0-9a-f]{32}")
+FINGERPRINT = re.compile(r"SHA256:[A-Za-z0-9+/]{43}")
 # the errors that Oxidized raises when a key doesn't match the recorded one
 CHANGED = ("Net::SSH::HostKeyMismatch",)
 TYPES = {"ssh-ed25519": "ED25519", "ecdsa-sha2-nistp256": "ECDSA", "ecdsa-sha2-nistp384": "ECDSA",
@@ -104,9 +128,12 @@ class Key:
 class Device:
     """One device's host key, for Settings and the poll. `state`: recorded,
     waiting (no key yet), changed (Oxidized refused the key that it
-    presented), forgetting (a request waits for the engine), unknown_model
-    (the engine's Oxidized has no such model, so the device stays out of its
-    list), or unknown (the engine hasn't said yet)."""
+    presented), unexpected (the engine recorded a key that patchbay didn't
+    expect, #460; `was` names the ones it did), refused (the engine declined
+    the key that the device presented, `presented`, because a forget
+    request expects another, `expect`), forgetting (a request waits for the
+    engine), unknown_model (the engine's Oxidized has no such model, so the
+    device stays out of its list), or unknown (the engine hasn't said yet)."""
     name: str
     address: str
     state: str
@@ -115,6 +142,20 @@ class Device:
     tried: int | None = None
     presented: str = ""
     model: str = ""
+    was: tuple[str, ...] = ()
+    expect: str = ""
+
+    @property
+    def confirm(self) -> str:
+        """The fingerprint that Settings shows with the warning, which a
+        forget request then expects (#460): the key that Oxidized refused,
+        the one that the engine declined, or the unexpected one that it
+        recorded. Empty otherwise, and the engine then trusts the next key."""
+        if self.state in ("changed", "refused"):
+            return self.presented
+        if self.state == "unexpected" and len(self.keys) == 1:
+            return self.keys[0].fingerprint
+        return ""
 
     @property
     def why(self) -> str:
@@ -128,7 +169,21 @@ class Device:
             shown = f" ({self.presented})" if self.presented else ""
             return (f"its SSH host key changed: the engine refused the key that {self.address} "
                     f"presented{shown}, and sent no login. If you replaced the device or its "
-                    "key, forget the recorded key on Settings")
+                    "key, forget the recorded key on Settings"
+                    + (": the engine then records only this key" if self.presented else ""))
+        if self.state == "unexpected":
+            return (f"its SSH host key changed without a forget request: the engine has "
+                    f"{', '.join(k.fingerprint for k in self.keys)}, and patchbay expected "
+                    f"{', '.join(self.was)}. The engine trusts the next key when it loses its "
+                    "hostkeys folder, and Oxidized sends this device the login. Compare the "
+                    "fingerprint with the device's own: if it is right, forget the key on "
+                    "Settings, and the engine records it again only if the device still "
+                    "presents it")
+        if self.state == "refused":
+            return (f"the engine didn't record the key that {self.address} presented "
+                    f"({self.presented}): the forget request expects {self.expect}, so the "
+                    "device gets no login. If the device's own fingerprint is the one "
+                    "presented, forget the key again on Settings to record that one")
         if self.state == "forgetting":
             return ("the recorded key is being forgotten: the engine records the key that the "
                     "device presents next")
@@ -152,6 +207,8 @@ class View:
     problems: list[str] = field(default_factory=list)
     # the models that the engine's Oxidized has, None when it hasn't said
     models: frozenset[str] | None = None
+    # the nonces of the requests that the engine has done
+    forgotten: frozenset[str] = frozenset()
 
     @property
     def can_forget(self) -> bool:
@@ -247,9 +304,48 @@ def _forget_file(name: str) -> str:
     return FORGET.format(hashlib.sha256(name.encode()).hexdigest()[:16])
 
 
-def read(settings: Any, configs_dir: str | None = None) -> View | None:
+def _pending(name: str, forgotten: Any, writable: bool) -> bool:
+    """Whether a request to forget NAME's key waits for the engine."""
+    asked = rotation.read_request(_forget_file(name)) if writable else None
+    return (asked is not None and asked.get("name") == name
+            and isinstance(asked.get("nonce"), str) and bool(NONCE.fullmatch(asked["nonce"]))
+            and asked["nonce"] not in forgotten)
+
+
+# --- the fingerprints that patchbay saw (#460) -----------------------------------
+
+TRUSTED, EXPECTED, FORGOTTEN = "trusted", "expected", "forgotten"
+
+
+def _history(conn: sqlite3.Connection) -> dict[tuple[str, str], dict[str, str]]:
+    """(name, address as Oxidized connects to it) -> {fingerprint: state}."""
+    out: dict[tuple[str, str], dict[str, str]] = {}
+    for name, address, fp, state in conn.execute(
+            "SELECT name, address, fingerprint, state FROM host_key_history"):
+        out.setdefault((name, address), {})[fp] = state
+    return out
+
+
+def _unexpected(keys: tuple[Key, ...], rows: dict[str, str]) -> tuple[str, ...]:
+    """The fingerprints that patchbay expected, when the recorded KEYS aren't
+    among them; () when they are, or when patchbay expects nothing yet (the
+    device's first key, or the first after a forget without a fingerprint,
+    which the engine trusts as it comes)."""
+    now = {k.fingerprint for k in keys}
+    expected = sorted(fp for fp, st in rows.items() if st == EXPECTED)
+    trusted = sorted(fp for fp, st in rows.items() if st == TRUSTED)
+    if expected:        # a forget request named the key to record next
+        return () if now <= {*expected, *trusted} else tuple(expected)
+    if not trusted or now <= set(trusted):
+        return ()
+    return tuple(trusted)
+
+
+def read(settings: Any, configs_dir: str | None = None,
+         conn: sqlite3.Connection | None = None) -> View | None:
     """The host keys of the devices in patchbay's device list, or None when
     patchbay doesn't write the engine's config, which alone checks them.
+    With CONN, a key that patchbay didn't expect is `unexpected` (#460).
     Reads only."""
     folder_path = configs_dir or config_backup.CONFIGS_DIR
     if not config_backup.reads_repo(settings, folder_path):
@@ -297,6 +393,7 @@ def read(settings: Any, configs_dir: str | None = None) -> View | None:
     forgotten = state.get("forgotten") if isinstance(state.get("forgotten"), dict) else {}
     models = _models(state)
     writable = rotation.requests_writable()
+    history = _history(conn) if conn is not None else {}
     out = []
     for name, address, model in listing:
         keys = tuple(known.get(_host(address), ()))
@@ -304,51 +401,104 @@ def read(settings: Any, configs_dir: str | None = None) -> View | None:
         since, tried = _int(info.get("since")), _int(info.get("tried"))
         if info.get("address") != address:
             since = tried = None        # what the engine said was about another address
-        asked = rotation.read_request(_forget_file(name)) if writable else None
-        pending = (asked is not None and asked.get("name") == name
-                   and isinstance(asked.get("nonce"), str) and NONCE.fullmatch(asked["nonce"])
-                   and asked["nonce"] not in forgotten)
         run = runs.get(name)
         odd = ((models is not None and model not in models)
                or (info.get("state") == "unknown_model" and info.get("model") == model
                    and info.get("address") == address))
-        if pending:
+        was = _unexpected(keys, history.get((name, _host(address)), {})) if keys else ()
+        declined = [info.get(k) if isinstance(info.get(k), str) and FINGERPRINT.fullmatch(info[k])
+                    else "" for k in ("refused", "expect")]
+        presented = ""
+        if _pending(name, forgotten, writable):
             st = "forgetting"
         elif odd:
             st = "unknown_model"
+        elif was:
+            st = "unexpected"
         elif (keys and run and run.status != "success" and run.error in CHANGED
               and (since is None or (run.end or 0) >= since)):
-            st = "changed"
+            st, presented = "changed", run.presented
         elif keys:
             st = "recorded"
+        elif (info.get("state") == "waiting" and info.get("address") == address
+              and all(declined)):
+            st, presented = "refused", declined[0]
         elif info.get("state") == "waiting" and tried:
             st = "waiting"
         else:
             st = "unknown"
-        out.append(Device(name, address, st, keys, since, tried,
-                          run.presented if run and st == "changed" else "",
-                          model if MODEL.fullmatch(model) else ""))
+        out.append(Device(name, address, st, keys, since, tried, presented,
+                          model if MODEL.fullmatch(model) else "", was,
+                          declined[1] if st == "refused" else ""))
     return View(tuple(out), state.get("requests") is True, writable, bool(state), problems,
-                models=models)
+                models=models,
+                forgotten=frozenset(n for n in forgotten if isinstance(n, str)))
+
+
+def record(conn: sqlite3.Connection, view: View | None) -> None:
+    """Record the fingerprints of the keys that the engine recorded and that
+    patchbay expected, or that came first (#460). The poll calls this, in a
+    transaction of its own, and commits it. A device whose key is being
+    forgotten, or that patchbay didn't expect, changes nothing: its warning
+    stays until the key is forgotten. Each device is judged again inside the
+    transaction, against the history and the request as they are then, so
+    a forget that a page saved since the poll read the engine stands."""
+    if view is None:
+        return
+    candidates = [d for d in view.devices if d.keys and d.state in ("recorded", "changed")]
+    if not candidates:
+        return
+    if conn.in_transaction:
+        conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        history, now = _history(conn), time.time()
+        for d in candidates:
+            address = _host(d.address)
+            rows = history.get((d.name, address), {})
+            fps = {k.fingerprint for k in d.keys}
+            if (_unexpected(d.keys, rows) or _pending(d.name, view.forgotten, view.writable)
+                    or (all(rows.get(fp) == TRUSTED for fp in fps)
+                        and EXPECTED not in rows.values())):
+                continue
+            for fp in sorted(fps):
+                conn.execute(
+                    "INSERT INTO host_key_history (name, address, fingerprint, state, since) "
+                    "VALUES (?, ?, ?, ?, ?) ON CONFLICT (name, address, fingerprint) DO UPDATE "
+                    "SET since = CASE WHEN state = ? THEN since ELSE excluded.since END, "
+                    "state = excluded.state", (d.name, address, fp, TRUSTED, now, TRUSTED))
+            # what a forget request expected is done with
+            conn.execute("UPDATE host_key_history SET state = ?, since = ? WHERE name = ? "
+                         "AND address = ? AND state = ?",
+                         (FORGOTTEN, now, d.name, address, EXPECTED))
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
 
 
 def warnings(view: View | None) -> list[str]:
     """The poll's lines: what patchbay couldn't read, a device whose key
-    changed, one that the engine tried and couldn't read a key from, and one
+    changed, or changed without a forget request, or that the engine
+    declined, one that the engine tried and couldn't read a key from, and one
     whose model the engine's Oxidized hasn't got."""
     if view is None:
         return []
-    return [*view.problems, *(f"{d.name}: {d.why}" for d in view.devices
-                              if d.state in ("changed", "waiting", "unknown_model"))]
+    return [*view.problems, *(f"{d.name}: {d.why}" for d in view.devices if d.state in (
+        "changed", "unexpected", "refused", "waiting", "unknown_model"))]
 
 
 def forget(conn: sqlite3.Connection, settings: Any, name: str, who: str,
-           configs_dir: str | None = None) -> None:
+           fingerprint: str = "", configs_dir: str | None = None) -> None:
     """Ask the engine to forget the host key recorded for the device NAME, at
-    its address in patchbay's list, and record that in the history. Raises
-    Unavailable, or OSError when the request can't be written (nothing is
-    then recorded)."""
-    view = read(settings, configs_dir)
+    its address in patchbay's list, and record that in the history. With
+    FINGERPRINT, the one that Settings showed with the device's warning
+    (`Device.confirm`), the engine records only a key with that fingerprint
+    next (#460); it must be the one that the device shows now, or the
+    request is refused, so that what the operator confirmed is what the
+    engine expects. Raises Unavailable, or OSError when the request can't be
+    written (nothing is then recorded)."""
+    view = read(settings, configs_dir, conn)
     if view is None:
         raise Unavailable("patchbay doesn't write the config backup engine's config, so the "
                           "engine checks no host key.")
@@ -363,20 +513,36 @@ def forget(conn: sqlite3.Connection, settings: Any, name: str, who: str,
     device = next((d for d in view.devices if d.name == name), None)
     if device is None:
         raise Unavailable(f"{name} isn't in the engine's device list. Reload the page.")
-    if not device.keys:
+    if not device.keys and device.state != "refused":
         raise Unavailable(f"the engine has no host key recorded for {name}.")
+    if fingerprint != device.confirm:
+        raise Unavailable(f"the key that the page showed for {name} isn't the one that the "
+                          "engine has now. Reload the page.")
+    address, now = _host(device.address), time.time()
+    request = {"format": 1, "forget": "host-key", "name": name, "address": device.address,
+               "keys": [k.fingerprint for k in device.keys], "nonce": secrets.token_hex(16),
+               "requested": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    if fingerprint:
+        request["expect"] = fingerprint
     if conn.in_transaction:
         conn.commit()
     conn.execute("BEGIN IMMEDIATE")
     try:
-        settings_store._record(conn, who, [(settings_store.HOST_KEY, None,
-                                            f"{name} at {device.address}: forgotten")])
-        rotation.put_request(_forget_file(name), {
-            "format": 1, "forget": "host-key", "name": name, "address": device.address,
-            "keys": [k.fingerprint for k in device.keys], "nonce": secrets.token_hex(16),
-            "requested": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+        settings_store._record(conn, who, [(settings_store.HOST_KEY, None, (
+            f"{name} at {device.address}: forgotten"
+            + (f"; the engine records only {fingerprint}" if fingerprint else "")))])
+        # what patchbay expected of the device is done with: the next key
+        # that the engine records is the one expected, or the first
+        conn.execute("UPDATE host_key_history SET state = ?, since = ? WHERE name = ? "
+                     "AND address = ? AND state != ?", (FORGOTTEN, now, name, address, FORGOTTEN))
+        if fingerprint:
+            conn.execute(
+                "INSERT INTO host_key_history (name, address, fingerprint, state, since) "
+                "VALUES (?, ?, ?, ?, ?) ON CONFLICT (name, address, fingerprint) DO UPDATE "
+                "SET state = excluded.state, since = excluded.since",
+                (name, address, fingerprint, EXPECTED, now))
+        rotation.put_request(_forget_file(name), request)
         conn.commit()
     except BaseException:
         conn.rollback()
         raise
-

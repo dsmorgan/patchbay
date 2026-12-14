@@ -327,6 +327,189 @@ def test_with_sign_in_off_nobody_forgets_a_key(clean_env, engine, requests_dir):
     assert r.status_code == 403 and not list(requests_dir.iterdir())
 
 
+# --- the fingerprints that patchbay saw (#460) -----------------------------------------
+
+FP_A, FP_B = host_keys.fingerprint(ED_A), host_keys.fingerprint(ED_B)
+FP_C = host_keys.fingerprint(_blob("ssh-ed25519", b"C" * 32))
+
+
+def _history(conn):
+    return {(r[0], r[1], r[2]): r[3] for r in conn.execute(
+        "SELECT name, address, fingerprint, state FROM host_key_history")}
+
+
+def _poll(conn) -> str:
+    report = poll.Report(echo=False)
+    poll._config_backup(conn, load_settings(), report)
+    return "\n".join(report.lines)
+
+
+def _recorded(engine, blob=ED_A, devices=None, forgotten=None):
+    _engine_state(engine.configs, devices or {"sw1": {"address": "192.0.2.10",
+                                                      "state": "recorded", "since": 1000}},
+                  forgotten=forgotten)
+    (engine.configs / "hostkeys" / "known_hosts").write_text(_line("192.0.2.10", blob))
+
+
+def _sw1(conn):
+    return host_keys.read(load_settings(), conn=conn).devices[0]
+
+
+def test_the_poll_records_the_first_key_and_warns_when_it_changes_unasked(conn, env, engine,
+                                                                         requests_dir, client):
+    """The engine lost its hostkeys folder and trusted the next key: patchbay
+    remembers the earlier one, and says so until the key is forgotten."""
+    _written(conn, env, engine)
+    _recorded(engine)
+    assert "sw1" not in _poll(conn)
+    assert _history(conn) == {("sw1", "192.0.2.10", FP_A): "trusted"}
+    # without the database, nothing to compare with
+    _recorded(engine, ED_B)
+    assert host_keys.read(load_settings()).devices[0].state == "recorded"
+    sw1 = _sw1(conn)
+    assert (sw1.state, sw1.was, sw1.confirm) == ("unexpected", (FP_A,), FP_B)
+    assert "without a forget request" in sw1.why and FP_A in sw1.why and FP_B in sw1.why
+    # the poll says so, and doesn't take the new key: the next poll says it again
+    for _ in range(2):
+        said = _poll(conn)
+        assert f"[warn] config backup engine: sw1: {sw1.why}" in said
+        assert _history(conn) == {("sw1", "192.0.2.10", FP_A): "trusted"}
+    # Settings shows it, and its Forget key confirms the key that it shows
+    page = client.get("/settings/logins").text
+    assert "without a forget request" in page
+    assert f'name="fingerprint" value="{FP_B}"' in page
+    assert f"only if its fingerprint is {FP_B}" in page
+    # a page writes nothing
+    before = _history(conn)
+    client.get("/settings/logins")
+    assert _history(conn) == before
+
+
+def test_forgetting_an_unexpected_key_expects_it_and_the_warning_clears(conn, env, engine,
+                                                                       requests_dir, client):
+    _written(conn, env, engine)
+    _recorded(engine)
+    _poll(conn)
+    _recorded(engine, ED_B)
+    # a page that showed another key, or none: refused, nothing written
+    for shown in ("", FP_A):
+        r = client.post("/settings/logins/host-key/forget",
+                        data={"device": "sw1", "fingerprint": shown}, headers=SAME)
+        assert r.status_code == 409 and "Reload the page" in r.text
+    assert not list(requests_dir.iterdir())
+    r = client.post("/settings/logins/host-key/forget",
+                    data={"device": "sw1", "fingerprint": FP_B}, headers=SAME)
+    assert r.status_code == 303 and "hostkey=expecting" in r.headers["location"]
+    [req] = list(requests_dir.iterdir())
+    doc = json.loads(req.read_text())
+    assert (doc["keys"], doc["expect"]) == ([FP_B], FP_B)
+    assert _history(conn) == {("sw1", "192.0.2.10", FP_A): "forgotten",
+                              ("sw1", "192.0.2.10", FP_B): "expected"}
+    assert f"sw1 at 192.0.2.10: forgotten; the engine records only {FP_B}" in client.get(
+        "/settings/file").text
+    assert _sw1(conn).state == "forgetting"
+    _poll(conn)     # a pending request: nothing recorded
+    assert _history(conn)[("sw1", "192.0.2.10", FP_B)] == "expected"
+    # the engine did it, and recorded the key again
+    _recorded(engine, ED_B, forgotten={doc["nonce"]: {"name": "sw1", "at": 1}})
+    assert _sw1(conn).state == "recorded"
+    assert "sw1" not in _poll(conn)
+    assert _history(conn) == {("sw1", "192.0.2.10", FP_A): "forgotten",
+                              ("sw1", "192.0.2.10", FP_B): "trusted"}
+
+
+def test_an_engine_that_records_another_key_than_the_expected_one_warns(conn, env, engine,
+                                                                       requests_dir):
+    """Oxidized refused a key, and the operator confirmed it: an engine of an
+    earlier release ignores `expect` and records whatever comes next."""
+    _written(conn, env, engine)
+    _recorded(engine)
+    _poll(conn)
+    (engine.configs / "status").mkdir(exist_ok=True)
+    (engine.configs / "status" / "sw1").write_text(
+        f"1\tsw1\tno_connection\t2000\tIOS\tNet::SSH::HostKeyMismatch\t{FP_B}\n")
+    sw1 = _sw1(conn)
+    assert (sw1.state, sw1.confirm) == ("changed", FP_B)
+    assert "the engine then records only this key" in sw1.why
+    with pytest.raises(host_keys.Unavailable, match="Reload the page"):
+        host_keys.forget(conn, load_settings(), "sw1", "operator")
+    host_keys.forget(conn, load_settings(), "sw1", "operator", FP_B)
+    doc = json.loads(next(requests_dir.iterdir()).read_text())
+    assert (doc["keys"], doc["expect"]) == ([FP_A], FP_B)
+    (engine.configs / "status" / "sw1").unlink()
+    _recorded(engine, _blob("ssh-ed25519", b"C" * 32),
+              forgotten={doc["nonce"]: {"name": "sw1", "at": 1}})
+    sw1 = _sw1(conn)
+    assert (sw1.state, sw1.was) == ("unexpected", (FP_B,))
+    assert "sw1: its SSH host key changed without a forget request" in _poll(conn)
+    assert ("sw1", "192.0.2.10", FP_C) not in _history(conn)
+
+
+def test_a_key_that_the_engine_declined_is_shown_and_can_be_confirmed(conn, env, engine,
+                                                                     requests_dir, client):
+    _written(conn, env, engine)
+    _engine_state(engine.configs, {"sw1": {"address": "192.0.2.10", "state": "waiting",
+                                           "tried": 1000, "refused": FP_C, "expect": FP_B}})
+    sw1 = _sw1(conn)
+    assert (sw1.state, sw1.presented, sw1.expect, sw1.confirm) == ("refused", FP_C, FP_B, FP_C)
+    assert FP_C in sw1.why and FP_B in sw1.why and "no login" in sw1.why
+    assert f"sw1: {sw1.why}" in host_keys.warnings(host_keys.read(load_settings()))
+    page = client.get("/settings/logins").text
+    assert "Forget key" in page and f'name="fingerprint" value="{FP_C}"' in page
+    r = client.post("/settings/logins/host-key/forget",
+                    data={"device": "sw1", "fingerprint": FP_C}, headers=SAME)
+    assert r.status_code == 303
+    doc = json.loads(next(requests_dir.iterdir()).read_text())
+    assert (doc["keys"], doc["expect"]) == ([], FP_C)
+    # what the engine says about another address, or a field that isn't a
+    # fingerprint, is no refusal
+    for info in ({"address": "192.0.2.99", "refused": FP_C, "expect": FP_B},
+                 {"address": "192.0.2.10", "refused": "SHA256:short", "expect": FP_B},
+                 {"address": "192.0.2.10", "refused": FP_C}):
+        _engine_state(engine.configs, {"sw1": {"state": "waiting", "tried": 1000, **info}},
+                      forgotten={doc["nonce"]: {"name": "sw1", "at": 1}})
+        assert _sw1(conn).state != "refused"
+
+
+def test_forgetting_a_recorded_key_without_a_fingerprint_trusts_the_next_one(conn, env, engine,
+                                                                            requests_dir):
+    _written(conn, env, engine)
+    _recorded(engine)
+    _poll(conn)
+    assert _sw1(conn).confirm == ""
+    with pytest.raises(host_keys.Unavailable, match="Reload the page"):
+        host_keys.forget(conn, load_settings(), "sw1", "operator", FP_A)
+    host_keys.forget(conn, load_settings(), "sw1", "operator")
+    doc = json.loads(next(requests_dir.iterdir()).read_text())
+    assert "expect" not in doc
+    _recorded(engine, ED_B, forgotten={doc["nonce"]: {"name": "sw1", "at": 1}})
+    assert _sw1(conn).state == "recorded"
+    _poll(conn)
+    assert _history(conn) == {("sw1", "192.0.2.10", FP_A): "forgotten",
+                              ("sw1", "192.0.2.10", FP_B): "trusted"}
+
+
+def test_a_forget_saved_after_the_poll_read_the_engine_stands(conn, env, engine, requests_dir):
+    """The poll reads, a page forgets the key, then the poll records: the
+    forget's marks stay, so the engine's next key isn't taken for a change."""
+    _written(conn, env, engine)
+    _recorded(engine)
+    view = host_keys.read(load_settings(), conn=conn)
+    host_keys.forget(conn, load_settings(), "sw1", "operator")
+    host_keys.record(conn, view)
+    assert _history(conn) == {}
+    _poll(conn)         # the request still waits for the engine
+    assert _history(conn) == {}
+    for f in requests_dir.iterdir():
+        f.unlink()
+    _poll(conn)
+    assert _history(conn) == {("sw1", "192.0.2.10", FP_A): "trusted"}
+    view = host_keys.read(load_settings(), conn=conn)
+    host_keys.forget(conn, load_settings(), "sw1", "operator")
+    host_keys.record(conn, view)
+    assert _history(conn) == {("sw1", "192.0.2.10", FP_A): "forgotten"}
+
+
 def test_the_poll_says_which_device_has_no_key_and_why(conn, env, engine, requests_dir):
     _two(conn, env)
     _engine_state(engine.configs, {"sw1": {"address": "192.0.2.10", "state": "waiting",
@@ -530,6 +713,111 @@ def test_a_request_read_again_removes_no_key_recorded_since(tmp_path):
          "nonce": "d" * 32, "requested": "2026-12-13T00:00:00Z"}))
     run()
     assert "d" * 32 not in json.loads((folder / "hostkeys" / "state.json").read_text())["forgotten"]
+
+
+def _forget(requests, keys, nonce, **extra):
+    (requests / "host-key-forget-0123456789abcdef.json").write_text(json.dumps(
+        {"format": 1, "forget": "host-key", "name": "sw1", "address": "192.0.2.10",
+         "keys": keys, "nonce": nonce, "requested": "2026-12-13T00:00:00Z", **extra}))
+
+
+def _ask_again(folder):
+    """The minute before the service asks a device again, gone by."""
+    path = folder / "hostkeys" / "state.json"
+    doc = json.loads(path.read_text())
+    for info in doc["devices"].values():
+        info["tried"] = 1
+    path.write_text(json.dumps(doc))
+
+
+@needs_ruby
+def test_a_request_that_expects_a_key_records_only_that_one(tmp_path):
+    """#460: the key that Oxidized refused, which the operator confirmed, is
+    the only one that the engine records after it forgets the old one."""
+    folder, requests, run = _service(tmp_path, {"192.0.2.10": ED_A})
+    (folder / "router.db").write_text(_list(("sw1", "192.0.2.10", "ios", "u", SECRET, "nil")))
+    run()
+    _forget(requests, [FP_A], "e" * 32, expect=FP_B)
+    # the device presents yet another key: declined, and the device stays out
+    _, _, run_c = _service(tmp_path, {"192.0.2.10": _blob("ssh-ed25519", b"C" * 32)})
+    done = run_c()
+    assert "forgot the SSH host key of sw1" in done.stdout
+    state = json.loads((folder / "hostkeys" / "state.json").read_text())
+    assert state["forgotten"]["e" * 32]["types"] == ["ssh-ed25519"]
+    _ask_again(folder)
+    done = run_c()
+    said = f"didn't record the SSH host key that sw1 at 192.0.2.10 presented ({FP_C})"
+    assert said in done.stdout and FP_B in done.stdout and SECRET not in done.stdout
+    assert (folder / "hostkeys" / "known_hosts").read_text() == ""
+    assert "sw1" not in (folder / "hostkeys" / "router.db").read_text()
+    sw1 = json.loads((folder / "hostkeys" / "state.json").read_text())["devices"]["sw1"]
+    assert (sw1["state"], sw1["refused"], sw1["expect"]) == ("waiting", FP_C, FP_B)
+    # asked again, it says so once, and keeps saying it in state.json
+    _ask_again(folder)
+    done = run_c()
+    assert said not in done.stdout
+    assert json.loads((folder / "hostkeys" / "state.json").read_text())[
+        "devices"]["sw1"]["refused"] == FP_C
+    # the device presents the expected key: recorded
+    _, _, run_b = _service(tmp_path, {"192.0.2.10": ED_B})
+    _ask_again(folder)
+    run_b()
+    assert host_keys.parse_known((folder / "hostkeys" / "known_hosts").read_text()) == {
+        "192.0.2.10": [host_keys.Key("ED25519", FP_B)]}
+    sw1 = json.loads((folder / "hostkeys" / "state.json").read_text())["devices"]["sw1"]
+    assert sw1["state"] == "recorded" and "refused" not in sw1
+    assert "sw1\t192.0.2.10" in (folder / "hostkeys" / "router.db").read_text()
+
+
+@needs_ruby
+def test_a_request_that_forgets_no_key_confirms_the_declined_one(tmp_path):
+    folder, requests, run = _service(tmp_path, {"192.0.2.10": ED_B})
+    (folder / "router.db").write_text(_list(("sw1", "192.0.2.10", "ios", "u", "p", "nil")))
+    _forget(requests, [], "e" * 32, expect=FP_A)
+    run()
+    assert json.loads((folder / "hostkeys" / "state.json").read_text())[
+        "devices"]["sw1"]["refused"] == FP_B
+    _forget(requests, [], "f" * 32, expect=FP_B)
+    _ask_again(folder)
+    run()
+    assert host_keys.parse_known((folder / "hostkeys" / "known_hosts").read_text()) == {
+        "192.0.2.10": [host_keys.Key("ED25519", FP_B)]}
+    # with the key recorded, a lost known_hosts takes the same key only
+    (folder / "hostkeys" / "known_hosts").write_text("")
+    _, _, run_a = _service(tmp_path, {"192.0.2.10": ED_A})
+    _ask_again(folder)
+    run_a()
+    assert (folder / "hostkeys" / "known_hosts").read_text() == ""
+
+
+@needs_ruby
+@pytest.mark.parametrize("extra", [{"expect": "SHA256:short"}, {"expect": ["x"]},
+                                   {"keys": []}, {"keys": [], "expect": None}])
+def test_a_request_with_a_bad_expected_key_or_nothing_to_do_is_ignored(tmp_path, extra):
+    folder, requests, run = _service(tmp_path, {"192.0.2.10": ED_A})
+    (folder / "router.db").write_text(_list(("sw1", "192.0.2.10", "ios", "u", "p", "nil")))
+    run()
+    _forget(requests, **{"keys": [FP_A], "nonce": "e" * 32, **extra})
+    done = run()
+    assert "forgot" not in done.stdout
+    assert json.loads((folder / "hostkeys" / "state.json").read_text())["forgotten"] == {}
+    assert (folder / "hostkeys" / "known_hosts").read_text() == _line("192.0.2.10")
+
+
+@needs_ruby
+def test_the_key_exchange_asks_first_for_the_type_of_the_key_forgotten():
+    """As net-ssh does for a key on file, so the engine sees the key that
+    Oxidized saw: an RSA key signs with the SHA-2 algorithms first."""
+    code = ("require ARGV[0]; s = PatchbayHostKeys.new(dir: '/nonexistent', requests: '/x', "
+            "keyscan: nil); puts s.host_key_order(%w[ssh-rsa bogus ecdsa-sha2-nistp256]).join(',');"
+            " puts s.host_key_order(nil).inspect")
+    done = subprocess.run(["ruby", "-e", code, str(IMAGE / "hostkeys.rb")],
+                          capture_output=True, text=True, timeout=30)
+    assert done.stdout.splitlines() == [
+        "rsa-sha2-512,rsa-sha2-256,ssh-rsa,ecdsa-sha2-nistp256", "[]"], done.stderr
+    text = (IMAGE / "hostkeys.rb").read_text()
+    assert "opts[:host_key] = order unless order.empty?" in text
+    assert "fetch_expected(a, expected[host(a)])" in text
 
 
 @needs_ruby
