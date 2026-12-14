@@ -69,8 +69,12 @@
   <datalist id="oxidized-models">{% for m in logins.models %}<option value="{{ m }}">{% endfor %}</datalist>
   {% endif %}
   {% set K = logins.host_keys %}
-  {% if K and K.devices %}
   <h4 id="hostkeys">SSH host keys</h4>
+  {% if not K %}
+  <p class="help">The config backup engine records each device's SSH host key once patchbay writes its config and device list.</p>
+  {% elif not K.devices %}
+  <p class="help">No device in the engine's list yet.</p>
+  {% else %}
   {% if request.query_params.get("hostkey") == "forgotten" %}<p role="status" style="color: var(--ok)">Asked the engine to forget the key. It records the key that the device presents next.</p>{% endif %}
   {% if not K.ready %}<p class="help">The engine hasn't said which keys it has recorded yet.</p>
   {% elif not K.can_forget %}<p class="help">To forget a key here, download the stack file of this release again, then run

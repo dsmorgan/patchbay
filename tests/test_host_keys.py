@@ -164,7 +164,7 @@ def test_a_signed_in_session_forgets_a_key_from_settings(client, conn, env, engi
     _engine_state(engine.configs, {"sw1": {"address": "192.0.2.10", "state": "recorded",
                                            "since": 1}})
     (engine.configs / "hostkeys" / "known_hosts").write_text(_line("192.0.2.10"))
-    page = client.get("/settings").text
+    page = client.get("/settings/logins").text
     assert host_keys.fingerprint(ED_A) in page and 'id="hostkeys"' in page
     assert "Forget key" in page and SECRET not in page
     assert 'data-confirm="Forget the SSH host key of sw1?' in page
@@ -174,8 +174,7 @@ def test_a_signed_in_session_forgets_a_key_from_settings(client, conn, env, engi
     r = client.post("/settings/logins/host-key/forget", data={"device": "sw1"}, headers=SAME)
     assert r.status_code == 303 and r.headers["location"].endswith("#hostkeys")
     assert len(list(requests_dir.iterdir())) == 1
-    page = client.get("/settings").text
-    assert "sw1 at 192.0.2.10: forgotten" in page
+    assert "sw1 at 192.0.2.10: forgotten" in client.get("/settings/file").text
     r = client.post("/settings/logins/host-key/forget", data={"device": "nope"}, headers=SAME)
     assert r.status_code == 409
 
@@ -558,7 +557,7 @@ def test_the_enable_password_reaches_only_the_engines_device_list(conn, env, eng
         f"sw1\t192.0.2.10\tios\tbackup\t{SECRET}\t{ENABLE}",
         f"sw2\t2001:db8::2\tprocurve\tbackup\t{SECRET}\t{ENABLE}"]
     assert ENABLE not in (engine.configs / "config").read_text()
-    page = client.get("/settings").text
+    page = client.get("/settings/logins").text
     assert ENABLE not in page and "Enable password" in page
     for path in ("/configs", "/api/configs", "/settings/export"):
         r = client.get(path)
@@ -595,7 +594,7 @@ def test_the_page_takes_an_optional_enable_password(client, conn, env, engine):
     r = client.post("/settings/logins", data=_form(enable=ENABLE), headers=SAME)
     assert r.status_code == 303
     assert ENABLE in (engine.configs / "router.db").read_text()
-    page = client.get("/settings").text
+    page = client.get("/settings/logins").text
     assert ENABLE not in page and "Remove the saved enable password" in page
     # a form without the enable inputs (as another form that reuses it) keeps it
     doc = st.read(conn)
@@ -735,3 +734,12 @@ def test_an_enable_variable_alone_for_a_login_without_a_password_is_left_out(
 def test_an_enable_variable_follows_the_password_variables_rule(tmp_path, conn, env, capsys):
     assert _import(tmp_path, env, FILE.replace("SWITCH_ENABLE_SECRET", "SWITCH_ENABLE")) == 1
     assert "enable_env" in capsys.readouterr().err
+
+
+def test_find_a_setting_finds_host_keys_and_the_enable_password(client):
+    from patchbay import settings_nav
+    for words, href in (("host key", "/settings/logins#hostkeys"),
+                        ("forget key", "/settings/logins#hostkeys"),
+                        ("enable password", "/settings/logins#logins")):
+        assert href in [r["href"] for r in settings_nav.search(words)], words
+    assert 'id="hostkeys"' in client.get("/settings/logins").text
