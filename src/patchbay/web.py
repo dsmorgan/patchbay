@@ -14,6 +14,7 @@ import ipaddress
 import json
 import logging
 import math
+import os
 import re
 import sqlite3
 import time
@@ -33,7 +34,7 @@ from fastapi.templating import Jinja2Templates
 from . import alert_view, alerting, db, expected_tunnels, known_cables, silences, transports
 from . import access, config, mcp_token, rotation
 from . import devices as managed_devices
-from . import neighbors
+from . import neighbors, wizard
 from . import config_backup, config_view, device_view, dns_fallback, limits, routed, settings_store, settings_view, shortcuts
 from . import (managed, pins, premigrate, review, scheduled_backup, source_check, source_view, sources, spare_ports,
                stack, stack_health, update_check, upgrade_notes)
@@ -2148,6 +2149,7 @@ def _read_settings_page(view: dict) -> None:
             file=file, export=None if blocked else settings_store.to_toml(doc),
             changes=settings_store.history(conn, SETTINGS_HISTORY_SHOWN,
                                            settings_view.value_text),
+            wizard_open=wizard.pending(conn),
             **_header(conn, settings))
     finally:
         conn.close()
@@ -2164,6 +2166,132 @@ def settings_page(request: Request):
     with contextlib.suppress(sqlite3.Error, settings_store.DeclarationReadError):
         _read_settings_page(view)
     return templates.TemplateResponse(request, "settings.html", view)
+
+
+# The setup wizard (#358): what a new install asks after its first password.
+# Every screen is a part of Settings, drawn from the same context
+# (_read_settings_page), and every form on it posts to a Settings route with
+# `next`, the screen to come back to. These routes only show the screens and
+# remember how far you got (wizard.py). They take a signed-in session: the
+# wizard comes after the password, never with the setup code alone.
+
+def _wizard_session(request: Request) -> None:
+    if not _signed_in(request, load_settings(read_db=False)):
+        raise HTTPException(403, "The setup wizard takes a signed-in session.")
+
+
+def _wizard_state() -> wizard.State | None:
+    conn = _conn()
+    try:
+        db.init(conn)
+        return wizard.read(conn)
+    except sqlite3.Error:
+        raise HTTPException(409, "patchbay can't read its database. Try again.")
+    finally:
+        conn.close()
+
+
+def _see(where: str) -> Response:
+    return Response(status_code=303, headers={"Location": where, "Cache-Control": "no-store"})
+
+
+def _done_with_wizard() -> Response:
+    return _see("/settings")
+
+
+def _key_file_view(env) -> dict:
+    """The key file's place in the container, and the commands that copy it
+    out (decision 9: no download). The service is `patchbay` in the stack
+    file, and so is the container in the Podman units."""
+    path = os.path.abspath(key_file(env))
+    return {"path": path, "exists": Vault(env).exists(),
+            "docker": f"docker compose cp patchbay:{path} ./patchbay.key",
+            "podman": f"podman cp patchbay:{path} ./patchbay.key"}
+
+
+def _wizard_page(request: Request, step: str, status: int = 200, **extra) -> Response:
+    settings = load_settings()
+    order = wizard.steps(settings)
+    view: dict = {"readable": False, "editable": False, "title_of": settings_view.title,
+                  "asked": None, "value_text": settings_view.value_text,
+                  "singles": settings_view.SINGLES}
+    with contextlib.suppress(sqlite3.Error, settings_store.DeclarationReadError):
+        _read_settings_page(view)
+    state = _wizard_state() or wizard.State()
+    env = environment()
+    backups_group = next((g for g in view.get("groups", ()) if g["anchor"] == "backups"), None)
+    view.update(
+        step=step, order=order, titles=wizard.TITLES, seen=state.steps, next=wizard.path(step),
+        devices_href="#devices", wizard_base=wizard.BASE,
+        monitor=next((m for m in settings.managed if m.role == "monitor"), None),
+        backup_item=next((v for v in backups_group["items"] if v["name"] == "backup_schedule"),
+                         None) if backups_group else None,
+        backup_dir=premigrate.backup_dir(settings.db_path), key=_key_file_view(env),
+        poll_minutes=max(1, round(settings.poll_interval / 60)), **extra)
+    response = templates.TemplateResponse(request, "wizard.html", view, status_code=status)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.get(wizard.BASE)
+def wizard_start(request: Request, _: None = Depends(_wizard_session)):
+    """Pick up where you left off: the first screen you haven't seen."""
+    state = _wizard_state()
+    if state is None or state.finished:
+        return _done_with_wizard()
+    return _see(wizard.path(wizard.resume(state, wizard.steps(load_settings()))))
+
+
+@app.get(wizard.BASE + "/{step}", response_class=HTMLResponse)
+def wizard_screen(request: Request, step: str, _: None = Depends(_wizard_session)):
+    if step not in wizard.STEPS:
+        raise HTTPException(404, "There is no such setup screen.")
+    state = _wizard_state()
+    if state is None or state.finished:
+        return _done_with_wizard()
+    if step not in wizard.steps(load_settings()):
+        # the device screens, with engines that you run yourself
+        return _see(wizard.BASE)
+    return _wizard_page(request, step)
+
+
+@app.post(wizard.BASE + "/{step}")
+def wizard_move(request: Request, step: str, _: None = Depends(_wizard_session),
+                f: dict[str, str] = Depends(_form)):
+    """Go on from a screen (`go`: next or finish), or skip it. Finishing
+    takes the confirmation that you saved the key file, once there is one."""
+    if step not in wizard.STEPS:
+        raise HTTPException(404, "There is no such setup screen.")
+    if not auth.same_site(request):
+        raise HTTPException(403, "The request doesn't say where it came from.")
+    order = wizard.steps(load_settings())
+    go = f.get("go", "")
+    if go not in ("next", "skip", "finish") or step not in order:
+        raise HTTPException(400, "That isn't a step of the setup.")
+    if go == "finish":
+        if step != order[-1]:
+            raise HTTPException(400, "Setup finishes on its last screen.")
+        if Vault(environment()).exists() and f.get("key_saved") != "yes":
+            return _wizard_page(request, step, 400, key_error=(
+                "Nothing changed. Copy the key file first, then confirm that you saved it."))
+    conn = _conn()
+    try:
+        db.init(conn)
+        if go == "finish":
+            moved = wizard.finish(conn)
+        else:
+            moved = wizard.record(conn, step, wizard.DONE if go == "next" else wizard.SKIPPED)
+    except sqlite3.Error:
+        raise HTTPException(409, "patchbay can't write to its database. Try again.")
+    finally:
+        conn.close()
+    if not moved:
+        return _done_with_wizard()
+    if go == "finish":
+        return _see("/topology")
+    following = wizard.after(step, order)
+    # skipping the last screen leaves the setup open: Settings links back
+    return _see(wizard.path(following) if following else "/")
 
 
 @app.get("/ops", response_class=HTMLResponse)
@@ -2803,9 +2931,10 @@ async def _login_editor(request: Request) -> dict[str, list[str]]:
     return parse_qs(body.decode("utf-8", "replace"), keep_blank_values=True)
 
 
-def _login_change(request: Request, edit) -> Response:
+def _login_change(request: Request, edit, back: str | None = None) -> Response:
     """Save a change to the logins, then write the engine's files at once,
-    so the engine needn't wait for the next poll."""
+    so the engine needn't wait for the next poll. `back`: the setup wizard's
+    screen that posted it (#358)."""
     from . import config_backup
 
     settings = load_settings(read_db=False)
@@ -2822,7 +2951,7 @@ def _login_change(request: Request, edit) -> Response:
                                                     type(e).__name__)
     except settings_view.Refused as e:
         raise HTTPException(409 if e.stale else 400, str(e))
-    return Response(status_code=303, headers={"Location": "/settings?logins=saved#logins",
+    return Response(status_code=303, headers={"Location": back or "/settings?logins=saved#logins",
                                               "Cache-Control": "no-store"})
 
 
@@ -2831,7 +2960,8 @@ def settings_logins(request: Request, form: dict = Depends(_login_editor)):
     """Add a config backup login, or with `old` and `rid`, change it."""
     from . import login_view
 
-    return _login_change(request, lambda doc, saved: login_view.save(doc, saved, form))
+    return _login_change(request, lambda doc, saved: login_view.save(doc, saved, form),
+                         _back(form.get("next", [""])[0]))
 
 
 @app.post("/settings/logins/delete")
@@ -2956,9 +3086,16 @@ def _device_settings():
     return settings
 
 
+def _back(raw: str | None) -> str | None:
+    """Where a Settings form goes back to when the setup wizard showed it
+    (#358): one of the wizard's screens, never another address."""
+    return wizard.safe_return(raw)
+
+
 def _device_page(request: Request, status: int = 200, **view) -> Response:
     response = templates.TemplateResponse(request, "device_action.html",
-                                          {"heading": "Devices", **view}, status_code=status)
+                                          {"heading": "Devices", "back": None, **view},
+                                          status_code=status)
     response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -2987,6 +3124,7 @@ def devices_credential_add(request: Request, _: None = Depends(_device_editor),
     """Add a named SNMP credential. Its secret is encrypted, and never shown
     again. A credential is added and removed, never changed."""
     _device_settings()
+    back = _back(f.get("next"))
     typed = {k: v.strip() for k, v in f.items()
              if k in ("name", "version", "user", "level", "auth_protocol", "privacy_protocol",
                       "note")}
@@ -2996,7 +3134,7 @@ def devices_credential_add(request: Request, _: None = Depends(_device_editor),
     try:
         entry = settings_store.check_entry("snmp_credentials", entry)
     except ValueError as e:
-        return _device_page(request, 400, heading="SNMP credential not added",
+        return _device_page(request, 400, heading="SNMP credential not added", back=back,
                             error=f"Nothing was saved. The credential {e}.")
     secret = {p: f.get(p, "") for p in settings_store.snmp_parts(entry)}
 
@@ -3008,9 +3146,9 @@ def devices_credential_add(request: Request, _: None = Depends(_device_editor),
         return {**doc, "snmp_credentials": [*have, entry]}
 
     if why := _device_change(request, edit, {entry["name"]: secret}):
-        return _device_page(request, 400, heading="SNMP credential not added",
+        return _device_page(request, 400, heading="SNMP credential not added", back=back,
                             error=f"Nothing was saved. {why}")
-    return Response(status_code=303, headers={"Location": "/settings#snmp_credentials"})
+    return Response(status_code=303, headers={"Location": back or "/settings#snmp_credentials"})
 
 
 @app.post("/settings/devices/credential/remove")
@@ -3068,14 +3206,15 @@ def devices_add(request: Request, _: None = Depends(_device_editor),
     page shows what the engine found, or its error. Nothing is saved unless
     the engine took it."""
     settings = _device_settings()
+    back = _back(f.get("next"))
     raw = {k: f[k] for k in ("name", "address", "snmp", "note") if f.get(k)}
     if not raw.get("snmp"):
-        return _device_page(request, 400, heading="Device not added",
+        return _device_page(request, 400, heading="Device not added", back=back,
                             error="Nothing was saved. Pick an SNMP credential.")
     try:
         entry = settings_store.check_entry("devices", raw)
     except ValueError as e:
-        return _device_page(request, 400, heading="Device not added",
+        return _device_page(request, 400, heading="Device not added", back=back,
                             error=f"Nothing was saved. The device's {e}.")
     env = environment()
     conn = _conn()
@@ -3103,7 +3242,7 @@ def devices_add(request: Request, _: None = Depends(_device_editor),
         if secret is None and settings_store.snmp_parts(credential) and why is None:
             why = "That SNMP credential has no saved secret. Add a new one."
     if why:
-        return _device_page(request, 409, heading="Device not added",
+        return _device_page(request, 409, heading="Device not added", back=back,
                             error=f"Nothing was saved. {why}")
 
     def edit(doc: dict) -> dict:
@@ -3113,14 +3252,14 @@ def devices_add(request: Request, _: None = Depends(_device_editor),
         try:
             found = managed_devices.add(settings, entry, credential, secret or {})
         except managed_devices.EngineError as e:
-            return _device_page(request, 502, heading="Device not added",
+            return _device_page(request, 502, heading="Device not added", back=back,
                                 error=f"Nothing was saved. {e}")
         why = _device_change(request, edit)
     if why:
-        return _device_page(request, 409, heading="Device added to the engine only",
+        return _device_page(request, 409, heading="Device added to the engine only", back=back,
                             error=f"The monitoring engine added {entry['name']}, but patchbay "
                                   f"couldn't add it to its own list. {why}", found=found)
-    return _device_page(request, heading="Device added", found=found,
+    return _device_page(request, heading="Device added", found=found, back=back,
                         said=f"Added {entry['name']} at {entry['address']} to the monitoring "
                              "engine, which monitors it by that address.")
 
@@ -3201,12 +3340,14 @@ def _neighbor_change(request: Request, f: dict[str, str], change) -> Response:
         if not change(conn, f.get("key", ""), f.get("name", ""),
                       _author(request, load_settings(read_db=False))):
             return _device_page(request, 400, heading="Neighbor not changed",
+                                back=_back(f.get("next")),
                                 error="That isn't a neighbor name, address, or MAC.")
     except sqlite3.Error:
         raise HTTPException(409, "patchbay can't write to its database. Try again.")
     finally:
         conn.close()
-    return Response(status_code=303, headers={"Location": "/settings#neighbors"})
+    return Response(status_code=303,
+                    headers={"Location": _back(f.get("next")) or "/settings#neighbors"})
 
 
 # Adoption (#359): devices that an engine has and patchbay doesn't. A review

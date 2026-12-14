@@ -1,0 +1,97 @@
+{# Macros that the Settings page and the setup wizard (#358) share. #}
+
+{% macro box(heading, id="", color="--warn") %}
+<div class="note-box" {% if id %}id="{{ id }}"{% endif %} style="border-color: var({{ color }})">
+  <div class="head" {% if color == "--warn" %}style="color: var(--warn)"{% endif %}>{{ heading }}</div>
+  {{ caller() }}
+</div>
+{% endmacro %}
+
+{# one text input. `list` names what it offers: the script opens it as a
+   combobox, and a name that isn't on the list is as good as one that is. #}
+{% macro entry(scope, name, label, list="", cls="", mode="", own=false, quiet=false, placeholder="") %}
+{% set id = "i-" ~ scope ~ "-" ~ name %}
+<div class="in {{ cls }}"><label for="{{ id }}">{{ label }}</label>
+  <span class="pick"><input id="{{ id }}" data-f="{{ name }}" autocomplete="off" spellcheck="false"
+    {%- if mode %} inputmode="{{ mode }}"{% endif %}{% if placeholder %} placeholder="{{ placeholder }}"{% endif %}
+    {%- if list %} data-list="{{ list }}" role="combobox" aria-expanded="false"
+    aria-autocomplete="list"{% endif %}{% if own %} data-own{% endif %}{% if quiet %} data-quiet{% endif %}
+    aria-describedby="{{ id }}-e {{ id }}-h"></span>
+  <span class="err" id="{{ id }}-e" data-err="{{ name }}"></span>
+  <span class="seen" id="{{ id }}-h" data-seen="{{ name }}"></span></div>
+{% endmacro %}
+
+{% macro field(scope, name, f, own_name) %}
+{% set kind = f.input.__class__.__name__ %}
+<fieldset class="f">
+  <legend>{{ f.label }}</legend>
+  <div class="ins">
+  {% if kind in ("Port", "FarEnd") %}
+    {{ entry(scope, name ~ ".device", "Device or name", "names", own=own_name) if kind == "FarEnd"
+       else entry(scope, name ~ ".device", "Device", "devices", own=own_name) }}
+    {{ entry(scope, name ~ ".port", "Port", "ports") }}
+  {% elif kind in ("Device", "OtherName") %}
+    {{ entry(scope, name, "Name", "names", own=own_name, quiet=kind == "OtherName") }}
+  {% elif kind == "Network" %}{{ entry(scope, name, "VLAN or name", "networks") }}
+  {% elif kind == "Vlans" %}{{ entry(scope, name, "Numbers", "vlans") }}
+  {% elif kind == "Capacity" %}
+    {{ entry(scope, name ~ ".number", "Speed", cls="short", mode="decimal") }}
+    <label class="in short">Unit <select data-f="{{ name }}.unit">
+      <option value="G">Gbit/s</option><option value="M">Mbit/s</option></select></label>
+  {% elif kind == "Pattern" %}
+    {{ entry(scope, name ~ ".text", "What to look for") }}
+    <label class="in">Written as <select data-f="{{ name }}.how">
+      <option value="text">text, with # for the number</option>
+      <option value="regex">a regular expression</option></select></label>
+  {% elif kind == "Size" %}{{ entry(scope, name, "Number", cls="short", mode="numeric", placeholder="automatic") }}
+  {% else %}{{ entry(scope, name, "Name", cls="solo" if f.label.startswith("Name") else "") }}{% endif %}
+  </div>
+  {% if f.hint %}<p class="hint">{{ f.hint }}</p>{% endif %}
+</fieldset>
+{% endmacro %}
+
+{% macro value_inputs(v) %}
+{% set label = v.single.title %}
+{% if v.kind == "flag" %}
+  <label class="check"><input type="checkbox" data-f="value" aria-describedby="e-{{ v.name }}-" {{ "checked" if v.inputs[""] }}> On</label>
+{% elif v.kind == "choice" %}
+  <select data-f="value" aria-labelledby="l-{{ v.name }}" aria-describedby="e-{{ v.name }}-">
+  {% for value, words in v.single.input.options %}<option value="{{ value }}" {{ "selected" if v.inputs[""] == value }}>{{ words }}</option>{% endfor %}
+  </select>
+{% elif v.kind == "clock" %}
+  <input type="time" data-f="value" value="{{ v.inputs[''] }}" aria-labelledby="l-{{ v.name }}" aria-describedby="e-{{ v.name }}-">
+{% elif v.kind == "keep" %}
+  <div class="keep">
+    <div class="tiers">
+    {% for tier, word in (("daily", "days"), ("weekly", "weeks"), ("monthly", "months"), ("yearly", "years")) %}
+      <label><input data-f="value.{{ tier }}" aria-describedby="e-{{ v.name }}-{{ tier }}" inputmode="numeric" autocomplete="off" value="{{ v.inputs[tier] }}"> {{ word }}</label>
+    {% endfor %}
+      <label class="check"><input type="checkbox" data-f="value.first" {{ "checked" if v.inputs["first"] }}> the first one ever</label>
+    </div>
+    <label class="check"><input type="checkbox" data-f="value.all" {{ "checked" if v.inputs["all"] }}> Keep every snapshot instead</label>
+  </div>
+{% else %}
+  <input class="num" data-f="value" inputmode="decimal" autocomplete="off" value="{{ v.inputs[''] }}"
+         placeholder="{{ v.single.default }}" aria-labelledby="l-{{ v.name }}" aria-describedby="e-{{ v.name }}-"> {{ v.single.unit }}
+{% endif %}
+{% endmacro %}
+
+{# one setting with one value: the form the page's script saves through
+   /settings/value, in its own live region #}
+{% macro value_form(v, editable) %}
+  <div id="live-{{ v.name }}" data-live>
+  <form class="val" data-setting="{{ v.name }}" data-id="{{ v.id }}" autocomplete="off" novalidate>
+    <fieldset {{ "disabled" if not editable }}>
+    <legend id="l-{{ v.name }}">{{ v.single.title }}</legend>
+    <div class="line">{{ value_inputs(v) }}
+      <span class="when-dirty"><button class="go">Save</button>
+        <button type="button" class="lk" data-do="undo">Cancel</button></span>
+      {% if v.set %}<button type="button" class="lk when-clean" data-do="default">Use the default{% if v.kind != "keep" %} ({{ v.default }}){% endif %}</button>{% endif %}
+      <span class="said" role="status"></span></div>
+    {% for part in v.single.input.parts %}<span class="err" id="e-{{ v.name }}-{{ part }}" data-err="{{ 'value.' ~ part if part else 'value' }}"></span>{% endfor %}
+    <p class="msg" role="alert"></p>
+    <p class="hint">{{ v.single.help }}</p>
+    </fieldset>
+  </form>
+  </div>
+{% endmacro %}

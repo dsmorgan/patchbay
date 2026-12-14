@@ -248,7 +248,11 @@ set_password() {
     esac
     rm -f "$jar"
     right=$(post -c "$jar" -d "code=$code&password=$password&again=$password" "$base/setup")
-    [ "$right" = "303 $base/" ] || fail "the setup code gave: $right"
+    # 0.39.0 and later go on into the setup wizard (#358); the previous bundle may not
+    case "$right" in
+        "303 $base/" | "303 $base/setup/wizard") ;;
+        *) fail "the setup code gave: $right" ;;
+    esac
     [ "$(code -b "$jar" "$base/")" = 200 ] || fail "the browser that set the password isn't signed in"
     [ "$(code "$base/")" = 303 ] || fail "sign-in isn't required after setup"
     rm -f "$jar"

@@ -23,11 +23,24 @@ patchbay  | This install has no password yet.
 patchbay  | Open http://<this host>:8080/setup and enter the setup code 4F7K-92QM
 ```
 
-The log names the container's port, 8080. Open
-`http://<this host>:8113/setup`, the port that the stack file publishes, enter
-the code, and choose a password. Sign-in is on from then. See
-[Set the first password](#set-the-first-password) for the details, and
-[Finish the setup](#finish-the-setup) for what comes next.
+The log names the container's port, 8080. The browser takes it from there, on
+`http://<this host>:8113/setup`, the port that the stack file publishes. A new
+install takes 7 actions in all: the 4 commands above, and then 3 screens.
+
+5. **A password.** Enter the setup code, and choose a password. Sign-in is on
+   from then. See [Set the first password](#set-the-first-password).
+6. **Your first switch.** Enter its address and an SNMP credential, and, if
+   you want its config backed up, a read-only login. patchbay adds the switch
+   to the monitoring engine, and to the config backup engine when you give it
+   a login, and shows what the monitoring engine found.
+7. **Its neighbors.** patchbay lists the devices that the switch hears over
+   LLDP or CDP and that nothing monitors yet. Add the ones that you want.
+
+A last screen offers what SNMP can't see: the firewall, the wireless
+controller, the hypervisor, and IPAM, each with **Test connection**. It shows
+the command that copies the key file off the host, and the switch for
+scheduled backups. You edit no file. See [Finish the setup](#finish-the-setup)
+for each screen.
 
 **Requirements:** Docker Engine 24.0 or later, with Docker Compose 2.20.1 or
 later (the `docker compose` plugin, not the old `docker-compose`). Check with
@@ -175,55 +188,95 @@ makes a service account and its API token, sets its discovery interval to one
 hour, and writes its address and the token into the `link` volume. See
 [What the engines share with patchbay](#what-the-engines-share-with-patchbay).
 patchbay reads that volume by itself and polls both engines, so you add no
-data source for them: **Settings** lists them as managed. Until patchbay also
-adds your devices (phase 4 of the [lifecycle plan](plan/install-lifecycle.md)),
-you do two things by hand after the quick start.
+data source for them: **Settings** lists them as managed.
 
-1. **Add your devices to LibreNMS.** You don't need its UI for this:
+After the password, a new install goes on to the setup wizard. Each screen is
+a part of **Settings**, and saves through it, so anything that you skip is
+there later. Until you finish, **Settings** links back to the wizard. An
+install that you upgraded, moved, or restored has its devices already, and
+doesn't show the wizard.
 
-   ```sh
-   docker compose exec -u librenms monitor lnms device:add --v2c -c <community> sw1.example.net
-   ```
-
-   Run `lnms device:add --help` in the same container for SNMPv3. Enable LLDP
-   or CDP on your switches, as in
-   [step 4](#4-set-up-librenms-and-onboard-devices). To use the LibreNMS UI
-   anyway, make an account of your own with
-   `docker compose exec -u librenms monitor lnms user:add -r admin <name>`.
-   The stack file publishes no engine port, so start the debug proxy, which
-   publishes LibreNMS on `http://127.0.0.1:8000` of the Docker host, and read
-   the password it made for this start:
-
-   ```sh
-   docker compose --profile debug up -d debug-proxy
-   docker compose logs debug-proxy
-   ```
-
-   Sign in to the proxy as `debug` with that password, then to LibreNMS
-   with your account. On another machine, use an SSH tunnel, as
-   [Troubleshoot](#troubleshoot) describes. Close the proxy when you're done:
-   patchbay doesn't need it.
-
-   ```sh
-   docker compose rm -sf debug-proxy
-   ```
-
-2. **Configure Oxidized.** Give your devices a login under **Config backup
-   logins** on **Settings**: patchbay writes the engine's device list and
-   config, and the engine starts by itself
-   ([Config backup logins](configuration.md#config-backup-logins)). Or write
-   the `config` and `router.db` of [step 2](#2-configure-oxidized) on the
-   host, then copy them into the `configs` volume. patchbay never writes over
-   files that you wrote. The engine waits until the device list has a device,
-   and then starts by itself:
+1. **Your first switch.** Add an SNMP credential (a v2c community, or a v3
+   user), then the switch, by name and address. patchbay asks the monitoring
+   engine to add it, monitored by that address, and shows what the engine
+   found: its name, operating system, and hardware. The engine checks the
+   switch over SNMP first, which can take up to a minute. For config backup,
+   add a read-only login for the switch too: patchbay writes the config backup
+   engine's device list, and the engine starts by itself
+   ([Config backup logins](configuration.md#config-backup-logins)). The
+   engine doesn't check a device's SSH host key, so use an account that can
+   do nothing else, on a network that you trust. On a new install the
+   monitoring engine can take a few minutes to set itself up; until then the
+   screen says what it waits for.
+2. **Its neighbors.** patchbay lists the devices that your switches hear over
+   LLDP or CDP and that match no device it knows. The list comes from the
+   polls: it fills once the engine has read the new switch and patchbay has
+   polled it, usually within 15 minutes. Add the ones that you want, with the
+   same SNMP credential or another, or dismiss them. Enable LLDP or CDP on
+   your switches, as in [step 4](#4-set-up-librenms-and-onboard-devices).
+3. **Platforms, key file, and backups.** Add the platform APIs that you run
+   (OPNsense or pfSense, UniFi, vSphere, phpIPAM) as data sources, and use
+   **Test connection**. Then copy the key file off the host. In the folder of
+   your `compose.yaml`:
 
    ```sh
-   docker compose cp config config-backup:/home/oxidized/.config/oxidized/config
-   docker compose cp router.db config-backup:/home/oxidized/.config/oxidized/router.db
+   docker compose cp patchbay:/data/patchbay.key ./patchbay.key
+   chmod 600 patchbay.key
    ```
 
-Add the platform APIs that you run (OPNsense, UniFi, phpIPAM, and the rest) as
-data sources on **Settings**, and use **Test connection**.
+   With Podman, `podman cp patchbay:/data/patchbay.key ./patchbay.key`. Keep
+   the copy apart from the database backups ([Back up the key
+   file](#back-up-the-key-file)). patchbay offers no download of the key
+   file, because a download would send it across the network, unencrypted on
+   an install without HTTPS. The screen asks you to confirm that you saved
+   it, and has the switch for [scheduled backups](#scheduled-backups), which
+   is on: one backup a day into the `backups` folder of the `data` volume
+   (`/data/backups` in the container). **Finish setup** takes you to the map.
+
+With engines that you run yourself (`compose.app.yaml`), patchbay adds no
+devices, so the wizard skips the first two screens: add your devices in your
+own LibreNMS. The same goes for an Oxidized that you run yourself: write its
+`config` and `router.db` as in [step 2](#2-configure-oxidized).
+
+To add devices to the stack's monitoring engine without patchbay, or to use
+the LibreNMS UI anyway, run `lnms` in its container:
+
+```sh
+docker compose exec -u librenms monitor lnms device:add --v2c -c <community> sw1.example.net
+```
+
+patchbay doesn't list a device added that way on **Settings** until you
+[adopt it](configuration.md#adopt-devices). To use the LibreNMS UI, make an
+account of your own with
+`docker compose exec -u librenms monitor lnms user:add -r admin <name>`.
+The stack file publishes no engine port, so start the debug proxy, which
+publishes LibreNMS on `http://127.0.0.1:8000` of the Docker host, and read the
+password it made for this start:
+
+```sh
+docker compose --profile debug up -d debug-proxy
+docker compose logs debug-proxy
+```
+
+Sign in to the proxy as `debug` with that password, then to LibreNMS with your
+account. On another machine, use an SSH tunnel, as
+[Troubleshoot](#troubleshoot) describes. Close the proxy when you're done:
+patchbay doesn't need it.
+
+```sh
+docker compose rm -sf debug-proxy
+```
+
+To configure the stack's Oxidized by hand instead of with logins, write the
+`config` and `router.db` of [step 2](#2-configure-oxidized) on the host, then
+copy them into the `configs` volume. patchbay never writes over files that you
+wrote. The engine waits until the device list has a device, and then starts by
+itself:
+
+```sh
+docker compose cp config config-backup:/home/oxidized/.config/oxidized/config
+docker compose cp router.db config-backup:/home/oxidized/.config/oxidized/router.db
+```
 
 Then check the poller's log with `docker compose logs -f poller`: every
 source should report `[ok]`, as [step 6](#6-verify) describes.
@@ -584,7 +637,9 @@ Open http://<this host>:8080/setup and enter the setup code 4F7K-92QM
 
 Open the address on the port that your compose file publishes (8113 unless
 `PATCHBAY_PORT` in `.env` says otherwise), enter the code
-and a password of at least 8 characters, and sign-in is on from then. The log
+and a password of at least 8 characters, and sign-in is on from then: the
+browser that set it is signed in, and goes on to the
+[setup wizard](#finish-the-setup). The log
 shows a new code at every start until someone uses one. To set the password
 from the command line instead, or to reset a forgotten one, run
 `docker compose exec patchbay patchbay access set-password`. See

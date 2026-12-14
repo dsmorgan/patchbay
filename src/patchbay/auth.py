@@ -27,7 +27,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from . import access, db, mcp_token, setup_restore
+from . import access, db, mcp_token, setup_restore, wizard
 from .config import Settings
 
 PBKDF2_ITERATIONS = 260_000
@@ -678,13 +678,21 @@ def build_router(templates, get_settings) -> APIRouter:
         if problem:
             return _setup_redirect(problem)
 
-        def store() -> bool | None:
+        def store() -> str | bool | None:
+            """Where to go next once the password is set, False for a wrong
+            code, None while a restore runs."""
             if not setup_restore.BUSY.acquire(blocking=False):
                 return None         # a restore is replacing the database
             try:
                 with db.connect(settings.db_path) as conn:
-                    return access.set_password(conn, "setup", hash_password(password),
-                                               code=form.get("code", ""))
+                    if not access.set_password(conn, "setup", hash_password(password),
+                                               code=form.get("code", "")):
+                        return False
+                    # a new install goes on to the setup wizard (#358)
+                    try:
+                        return wizard.BASE if wizard.pending(conn) else "/"
+                    except sqlite3.Error:
+                        return "/"
             finally:
                 setup_restore.BUSY.release()
         stored = await run_in_threadpool(store)
@@ -696,7 +704,7 @@ def build_router(templates, get_settings) -> APIRouter:
         # sign-in is on from here: this browser is signed in under the new
         # password, so it doesn't land on a sign-in page it just set up
         fresh = await run_in_threadpool(get_settings)
-        resp = RedirectResponse("/", status_code=303)
+        resp = RedirectResponse(stored, status_code=303)
         await run_in_threadpool(set_session, resp, request, fresh, "operator")
         resp.headers["Cache-Control"] = "no-store"
         return resp

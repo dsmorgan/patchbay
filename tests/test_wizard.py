@@ -1,0 +1,348 @@
+"""The setup wizard (#358): a new install goes on from its first password to
+its first switch, the switch's neighbors, and a last screen with the
+platform sources, the key file, and scheduled backups. Every screen is a part
+of Settings, and its forms post to the Settings routes. The engine is a
+recording fake, and every name, address, and secret is invented."""
+
+import json
+import sqlite3
+
+import pytest
+from fastapi.testclient import TestClient
+
+from patchbay import access, auth, db, managed, premigrate, settings_store as store, wizard
+from patchbay.config import load_settings
+from tests.test_devices import COMMUNITY, Engine, LINK  # noqa: F401
+from tests.test_setup_restore import _client as restore_client, _old_install, _post, new  # noqa: F401
+
+SAME = {"Origin": "http://testserver"}
+PASSWORD = "correct horse"
+
+
+def _web():
+    from patchbay import web
+    return web
+
+
+def _state(path):
+    with sqlite3.connect(path) as c:
+        return dict(c.execute("SELECT key, value FROM app_state"))
+
+
+def _wizard(path):
+    raw = _state(path).get(wizard.KEY)
+    return None if raw is None else json.loads(raw)
+
+
+@pytest.fixture()
+def stack(clean_env, tmp_path):
+    """A new install from the stack file, made the way the web service's
+    first start makes it, with the monitoring engine managed."""
+    link = tmp_path / "link"
+    link.mkdir()
+    (link / managed.MONITOR_FILE).write_text(json.dumps(LINK))
+    clean_env.setattr(managed, "LINK_DIR", str(link))
+    clean_env.setattr(managed, "CONFIG_BACKUP_DIR", str(tmp_path / "no-config-backup"))
+    fake = Engine()
+    import httpx
+    from patchbay import devices
+    clean_env.setattr(devices, "_client", lambda settings, poll: httpx.Client(
+        transport=httpx.MockTransport(fake)))
+    clean_env.setattr(auth, "LOGIN_DELAY", 0.01)
+    clean_env.setattr(auth, "_login_next_slot", 0.0)
+    clean_env.setenv("PATCHBAY_STACK", "1")
+    path = str(tmp_path / "test.db")
+    assert premigrate.prepare(path, "web") is None
+    fake.path, fake.link = path, link
+    return fake
+
+
+def _set_password(client, path):
+    with db.connect(path) as conn:
+        code = access.issue_code(conn)
+    return client.post("/setup", headers=SAME, data={"code": code, "password": PASSWORD,
+                                                     "again": PASSWORD})
+
+
+@pytest.fixture()
+def client(stack):
+    """A browser that has just set the first password: signed in."""
+    with TestClient(_web().app, follow_redirects=False) as c:
+        r = _set_password(c, stack.path)
+        assert r.status_code == 303 and r.headers["location"] == wizard.BASE
+        yield c
+
+
+CREDENTIAL = {"name": "switches", "version": "v2c", "community": COMMUNITY}
+DEVICE = {"name": "sw1.example.net", "address": "192.0.2.10", "snmp": "switches"}
+
+
+# --- which installs see it ----------------------------------------------------------------
+
+def test_a_new_stack_install_is_offered_the_wizard(stack):
+    assert _wizard(stack.path) == {"steps": {}, "finished": False}
+
+
+def test_an_install_without_the_stack_file_isnt(clean_env, tmp_path):
+    path = str(tmp_path / "test.db")
+    assert premigrate.prepare(path, "web") is None
+    assert wizard.KEY not in _state(path)
+
+
+def test_an_upgraded_install_isnt(clean_env, tmp_path):
+    """A database that an earlier release made, which the stack file then
+    starts: no marker, so no wizard, even in setup mode or with no devices."""
+    path = str(tmp_path / "test.db")
+    assert premigrate.prepare(path, "web") is None
+    clean_env.setenv("PATCHBAY_STACK", "1")
+    assert premigrate.prepare(path, "web") is None
+    assert wizard.KEY not in _state(path)
+    clean_env.setenv("PATCHBAY_AUTH", "password")
+    clean_env.setenv("PATCHBAY_PASSWORD_HASH", auth.hash_password("pw"))
+    with TestClient(_web().app, follow_redirects=False) as c:
+        c.cookies.set(auth.SESSION_COOKIE, auth.session_token(load_settings(), "operator"))
+        assert c.get(wizard.BASE).headers["location"] == "/settings"
+        assert c.get(wizard.path("finish")).headers["location"] == "/settings"
+        assert "Continue setup" not in c.get("/settings").text
+
+
+def test_the_password_screen_goes_on_into_the_wizard(client, stack):
+    r = client.get(wizard.BASE)
+    assert r.status_code == 303 and r.headers["location"] == wizard.path("device")
+    page = client.get(wizard.path("device"))
+    assert page.status_code == 200 and page.headers["cache-control"] == "no-store"
+    assert "Your first switch" in page.text
+    # Settings links back until it's finished
+    assert 'href="/setup/wizard"' in client.get("/settings").text
+
+
+def test_a_set_password_without_the_marker_goes_home(clean_env, tmp_path):
+    clean_env.setenv("PATCHBAY_STACK", "1")
+    path = str(tmp_path / "test.db")
+    assert premigrate.prepare(path, "web") is None
+    with sqlite3.connect(path) as c:
+        c.execute("DELETE FROM app_state WHERE key = ?", (wizard.KEY,))
+    with TestClient(_web().app, follow_redirects=False) as c:
+        assert _set_password(c, path).headers["location"] == "/"
+
+
+# --- who may open it ------------------------------------------------------------------------
+
+def test_setup_mode_never_serves_the_wizard(stack):
+    with TestClient(_web().app, follow_redirects=False) as c:
+        for p in (wizard.BASE, wizard.path("device"), wizard.path("finish")):
+            assert c.get(p).headers["location"] == "/setup"
+        assert c.post(wizard.path("device"), headers=SAME, data={"go": "next"}).status_code == 403
+
+
+def test_every_screen_takes_a_signed_in_session(client, stack):
+    with TestClient(_web().app, follow_redirects=False) as other:
+        for p in (wizard.BASE, wizard.path("device"), wizard.path("neighbors"), wizard.path("finish")):
+            assert other.get(p).headers["location"].startswith("/login"), p
+        assert other.post(wizard.path("device"), headers=SAME, data={"go": "skip"}).status_code == 401
+    assert _wizard(stack.path)["steps"] == {}
+
+
+def test_with_sign_in_off_the_wizard_refuses(clean_env, tmp_path):
+    path = str(tmp_path / "test.db")
+    assert premigrate.prepare(path, "web") is None
+    with db.connect(path) as c:
+        wizard.mark_new(c)
+        c.commit()
+    with TestClient(_web().app, follow_redirects=False) as c:
+        assert c.get(wizard.BASE).status_code == 403
+        assert c.get(wizard.path("finish")).status_code == 403
+        assert c.post(wizard.path("finish"), headers=SAME, data={"go": "finish"}).status_code == 403
+    assert not _wizard(path)["finished"]
+
+
+def test_a_move_needs_to_say_where_it_came_from(client, stack):
+    assert client.post(wizard.path("device"), data={"go": "next"}).status_code == 403
+    assert _wizard(stack.path)["steps"] == {}
+
+
+# --- the screens ---------------------------------------------------------------------------
+
+def test_the_whole_way_through(client, stack):
+    # 1. the SNMP credential, with the Settings route, back to the screen
+    r = client.post("/settings/devices/credential", headers=SAME,
+                    data={**CREDENTIAL, "next": wizard.path("device")})
+    assert r.status_code == 303 and r.headers["location"] == wizard.path("device")
+    page = client.get(wizard.path("device")).text
+    assert COMMUNITY not in page
+    assert 'action="/settings/devices/add"' in page and 'value="/setup/wizard/device"' in page
+    # 2. the switch: the engine's answer, and the way on
+    r = client.post("/settings/devices/add", headers=SAME,
+                    data={**DEVICE, "next": wizard.path("device")})
+    assert r.status_code == 200 and "Device added" in r.text and "WS-C2960" in r.text
+    assert 'href="/setup/wizard/device"' in r.text and "Continue setup" in r.text
+    assert COMMUNITY not in r.text
+    assert len(stack.posts()) == 1
+    page = client.get(wizard.path("device")).text
+    assert "sw1.example.net" in page and 'action="/settings/logins"' in page
+    # 3. on, to the neighbors
+    r = client.post(wizard.path("device"), headers=SAME, data={"go": "next"})
+    assert r.headers["location"] == wizard.path("neighbors")
+    page = client.get(wizard.path("neighbors"))
+    assert page.status_code == 200 and "Neighbors not monitored yet" in page.text
+    r = client.post(wizard.path("neighbors"), headers=SAME, data={"go": "skip"})
+    assert r.headers["location"] == wizard.path("finish")
+    assert _wizard(stack.path)["steps"] == {"device": "done", "neighbors": "skipped"}
+    # 4. the last screen
+    page = client.get(wizard.path("finish")).text
+    key = load_settings().db_path.rsplit("/", 1)[0] + "/patchbay.key"
+    assert f"docker compose cp patchbay:{key} ./patchbay.key" in page
+    assert f"podman cp patchbay:{key} ./patchbay.key" in page
+    assert "Test connection" in page and 'id="sources"' in page
+    assert 'data-setting="backup_schedule"' in page and "/backups" in page
+    # decision 9: the key file is copied on the host, never downloaded
+    keyfile = page.split('id="keyfile"')[1].split("</section>")[0]
+    assert "href" not in keyfile and "patchbay.key" in keyfile
+    # finishing takes the confirmation, once there is a key file to save
+    r = client.post(wizard.path("finish"), headers=SAME, data={"go": "finish"})
+    assert r.status_code == 400 and "confirm that you saved it" in r.text
+    assert not _wizard(stack.path)["finished"]
+    r = client.post(wizard.path("finish"), headers=SAME, data={"go": "finish", "key_saved": "yes"})
+    assert r.status_code == 303 and r.headers["location"] == "/topology"
+    assert _wizard(stack.path)["finished"]
+    assert client.get(wizard.BASE).headers["location"] == "/settings"
+    assert client.get(wizard.path("device")).headers["location"] == "/settings"
+    assert 'href="/setup/wizard"' not in client.get("/settings").text
+    # nothing secret reached the wizard's state
+    assert COMMUNITY not in json.dumps(_state(stack.path)[wizard.KEY])
+
+
+def test_you_can_skip_everything_and_come_back(client, stack):
+    for step, following in (("device", "neighbors"), ("neighbors", "finish")):
+        r = client.post(wizard.path(step), headers=SAME, data={"go": "skip"})
+        assert r.headers["location"] == wizard.path(following)
+    # skipping the last screen leaves it open
+    r = client.post(wizard.path("finish"), headers=SAME, data={"go": "skip"})
+    assert r.headers["location"] == "/"
+    state = _wizard(stack.path)
+    assert not state["finished"] and set(state["steps"]) == {"device", "neighbors", "finish"}
+    assert "Continue setup" in client.get("/settings").text
+    assert client.get(wizard.BASE).headers["location"] == wizard.path("finish")
+    # any screen opens again
+    assert client.get(wizard.path("device")).status_code == 200
+
+
+def test_finishing_without_a_key_file_needs_no_confirmation(client, stack):
+    assert not (stack.link.parent / "patchbay.key").exists()
+    page = client.get(wizard.path("finish")).text
+    assert 'name="key_saved"' not in page and "when you save the first credential" in page
+    r = client.post(wizard.path("finish"), headers=SAME, data={"go": "finish"})
+    assert r.headers["location"] == "/topology" and _wizard(stack.path)["finished"]
+
+
+def test_a_move_is_one_of_the_screens(client, stack):
+    assert client.post(wizard.path("nowhere"), headers=SAME, data={"go": "next"}).status_code == 404
+    assert client.get(wizard.path("nowhere")).status_code == 404
+    assert client.post(wizard.path("device"), headers=SAME, data={"go": "jump"}).status_code == 400
+    assert client.post(wizard.path("device"), headers=SAME, data={"go": "finish"}).status_code == 400
+    assert _wizard(stack.path) == {"steps": {}, "finished": False}
+
+
+def test_engines_that_you_run_yourself_skip_the_device_screens(client, stack, clean_env, tmp_path):
+    clean_env.setattr(managed, "LINK_DIR", str(tmp_path / "no-link"))
+    assert client.get(wizard.BASE).headers["location"] == wizard.path("finish")
+    assert client.get(wizard.path("device")).headers["location"] == wizard.BASE
+    assert client.post(wizard.path("device"), headers=SAME, data={"go": "next"}).status_code == 400
+    page = client.get(wizard.path("finish")).text
+    assert "Your first switch" not in page
+
+
+def test_an_engine_still_setting_itself_up_keeps_the_device_screens(client, stack):
+    (stack.link / managed.MONITOR_FILE).unlink()
+    page = client.get(wizard.path("device"))
+    assert page.status_code == 200 and "still setting itself up" in page.text
+    assert 'action="/settings/devices/add"' not in page.text
+
+
+# --- the Settings routes go back only to a wizard screen ---------------------------------
+
+@pytest.mark.parametrize("bad", ["//evil.example/x", "https://evil.example", "/\\evil.example",
+                                 "/settings/devices/remove", "/setup/wizard/device?x=1",
+                                 "/setup/wizard/../../logout", ""])
+def test_next_is_only_a_wizard_screen(client, stack, bad):
+    r = client.post("/settings/devices/credential", headers=SAME,
+                    data={**CREDENTIAL, "name": f"c{abs(hash(bad))}", "next": bad})
+    assert r.status_code == 303 and r.headers["location"] == "/settings#snmp_credentials"
+    assert wizard.safe_return(bad) is None
+
+
+def test_the_other_settings_routes_go_back_too(client, stack):
+    r = client.post("/settings/devices/neighbors/dismiss", headers=SAME,
+                    data={"key": "ap9", "name": "ap9.example.net",
+                          "next": wizard.path("neighbors")})
+    assert r.headers["location"] == wizard.path("neighbors")
+    r = client.post("/settings/devices/neighbors/restore", headers=SAME,
+                    data={"key": "ap9", "next": "https://evil.example"})
+    assert r.headers["location"] == "/settings#neighbors"
+    r = client.post("/settings/logins", headers=SAME,
+                    data={"name": "core", "user": "backup", "password": "l0ginCANARY",
+                          "next": wizard.path("device")})
+    assert r.status_code == 303 and r.headers["location"] == wizard.path("device")
+    assert "l0ginCANARY" not in client.get(wizard.path("device")).text
+    # a failed add says where to go back to
+    r = client.post("/settings/devices/add", headers=SAME,
+                    data={**DEVICE, "snmp": "", "next": wizard.path("neighbors")})
+    assert r.status_code == 400 and 'href="/setup/wizard/neighbors"' in r.text
+
+
+# --- a restore takes it away -------------------------------------------------------------
+
+def test_a_restore_on_the_setup_page_ends_the_wizard(tmp_path, new):
+    backup, key = _old_install(tmp_path, new.env)
+    with sqlite3.connect(backup) as c:      # a backup of an install in the middle of its wizard
+        wizard.mark_new(c)
+        c.commit()
+    code = new.start()
+    assert wizard.KEY in _state(new.db)
+    with restore_client() as c:
+        assert _post(c, code, backup.read_bytes(), key).status_code == 200
+    assert wizard.KEY not in _state(new.db)
+
+
+def test_patchbay_restore_of_a_file_ends_the_wizard(clean_env, tmp_path):
+    clean_env.setenv("PATCHBAY_STACK", "1")
+    live = str(tmp_path / "test.db")
+    assert premigrate.prepare(live, "web") is None
+    backup = tmp_path / "elsewhere" / "patchbay-old.db"
+    backup.parent.mkdir()
+    db.backup(live, str(backup))
+    assert premigrate.run_restore(live, str(backup), False) == 0
+    assert wizard.KEY not in _state(live)
+
+
+# --- the state -------------------------------------------------------------------------
+
+def test_the_state_reads_what_it_wrote_and_nothing_else(tmp_path):
+    with sqlite3.connect(tmp_path / "x.db") as c:
+        assert wizard.read(c) is None                       # no table at all
+        wizard.mark_new(c)
+        assert wizard.pending(c)
+        assert wizard.record(c, "device", wizard.SKIPPED)
+        with pytest.raises(ValueError):
+            wizard.record(c, "elsewhere", wizard.DONE)
+        assert wizard.read(c).steps == {"device": "skipped"}
+        assert wizard.finish(c) and not wizard.pending(c)
+        assert not wizard.record(c, "neighbors", wizard.DONE) and not wizard.finish(c)
+        c.execute("UPDATE app_state SET value = 'not json' WHERE key = ?", (wizard.KEY,))
+        assert wizard.read(c) is None
+        wizard.clear(c)
+        assert wizard.read(c) is None
+
+
+def test_the_order_and_where_to_pick_up():
+    order = wizard.STEPS
+    assert wizard.after("device", order) == "neighbors" and wizard.after("finish", order) is None
+    assert wizard.resume(wizard.State({"device": "done"}), order) == "neighbors"
+    assert wizard.resume(wizard.State({s: "done" for s in order}), order) == "finish"
+    assert wizard.safe_return("/setup/wizard/finish") == "/setup/wizard/finish"
+
+
+def test_the_wizard_state_stays_out_of_exports(client, stack):
+    with db.connect(stack.path) as c:
+        db.init(c)
+        assert wizard.KEY not in store.to_toml(store.read(c).doc)

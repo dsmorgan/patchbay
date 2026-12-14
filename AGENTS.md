@@ -122,6 +122,14 @@ map positions); the MCP tools and `/healthz` open the database read-only.
   `change_devices`, then `config_backup.ask_keep` has the next write (or a
   poll's, if that one fails) keep copies of the hand-written files beside
   patchbay's. It never imports `devices.py` and writes nothing to an engine.
+- `wizard.py` — the setup wizard (#358): which installs get it (a marker
+  that only premigrate's first start of a new stack install writes, and a
+  restore removes), and how far it got, in `app_state`. Its screens
+  (`templates/wizard.html`) are parts of Settings, drawn from
+  `_read_settings_page` and the shared partials (`_settings_sources.html`,
+  `_device_add_form.html`, ...), and their forms post to the Settings
+  routes with `next`, which `wizard.safe_return` allows only for a wizard
+  screen. Never add a save path of its own.
 - `attention.py` — the check rules. `alerting.py`, `transports.py`,
   `silences.py`, `expected_tunnels.py`, `known_cables.py` — the alert engine
   around them (ADR-0003).

@@ -1,0 +1,551 @@
+{# The Settings page's script (ADR-0005), which the setup wizard (#358) shares:
+   it needs a #known element, and redraws the page's [data-live] regions. #}
+<script>
+(() => {
+  const $ = (sel, at = document) => at.querySelector(sel);
+  const $$ = (sel, at = document) => [...at.querySelectorAll(sel)];
+  const make = (tag, cls, text = "") => {
+    const e = document.createElement(tag);
+    e.className = cls;
+    e.textContent = text;
+    return e;
+  };
+  const known = JSON.parse($("#known").textContent);
+  const lists = {names: known.devices, devices: known.devices.filter(d => !d.host),
+                 networks: known.networks, vlans: known.networks.filter(n => n.vlan)};
+
+  // --- talking to the server ---
+  // Resolves to {ok, ...} or to what went wrong, never throws: the typed text
+  // stays on the page whatever happened.
+  const LOST = "patchbay didn't answer, so this might not be saved. Try again: patchbay tells you if it was.";
+  async function post(url, body, lost = LOST) {
+    let r;
+    try {
+      r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"},
+                            body: JSON.stringify(body)});
+    } catch (e) { return {message: lost}; }
+    if (r.status === 401) return {message:
+      "Nothing was saved: your session ended. Sign in again in another tab, and then save."};
+    try {
+      const answer = await r.json();
+      if (r.ok) return answer;
+      return typeof answer.detail === "string" ? {message: answer.detail} : answer.detail;
+    } catch (e) { return {message: lost}; }       // not patchbay's answer: a proxy's
+  }
+  const asked = new Map();
+  function lookup(name) {
+    if (!asked.has(name)) asked.set(name,
+      fetch(`/settings/device?name=${encodeURIComponent(name)}`)
+        .then(r => r.ok && !r.redirected ? r.json() : Promise.reject())
+        .catch(() => { asked.delete(name); return null; }));
+    return asked.get(name);
+  }
+
+  // --- forms ---
+  const inputs = form => $$("[data-f]", form);
+  // a time with a part missing reads as empty, which would mean "no time"
+  const partial = i => !!i.validity?.badInput;
+  const changed = i => partial(i) || (i.type === "checkbox" ? i.checked !== i.defaultChecked
+    : i.tagName === "SELECT" ? ![...i.options].find(o => o.selected).defaultSelected
+    : i.value !== i.defaultValue);
+  const dirty = form => inputs(form).some(changed);
+  const typed = form => Object.fromEntries(inputs(form).map(
+    i => [i.dataset.f, i.type === "checkbox" ? (i.checked ? "on" : "") : i.value]));
+  const fill = (form, values) => inputs(form).forEach(i => {
+    const v = values[i.dataset.f] ?? "";
+    if (i.tagName === "SELECT") for (const o of i.options) o.defaultSelected = o.selected = o.value === v;
+    else i.value = i.defaultValue = v;
+  });
+  function say(at, text, no = false) {
+    const s = $(".said", at.matches(".set") ? $(":scope > .foot", at) : at);
+    s.classList.toggle("no", no);
+    s.textContent = text;
+  }
+  // what to fix, beside each field; what happened, above the buttons
+  function problem(form, p) {
+    let first = null;
+    for (const slot of $$("[data-err]", form)) {
+      const why = p?.errors?.[slot.dataset.err] ?? "";
+      slot.textContent = why;
+      const i = inputs(form).find(x => x.dataset.f === slot.dataset.err);
+      if (i) i.setAttribute("aria-invalid", String(!!why));
+      if (why && !first) first = i;
+    }
+    let text = p?.message ?? "";
+    if (p?.stale) {
+      const entry = form.matches(".ed");
+      text += p.now ? ` It's now: ${p.now.text}. To replace that with what you typed, save again. To keep it, cancel.`
+        : " To add what you typed as a new entry, save again.";
+      form.dataset.id = p.now ? p.now.id : "";
+      form.dataset.stale = "1";
+      $(".go", form).textContent = p.now || !entry ? "Replace it" : "Add it";
+    }
+    $(".msg", form).textContent = text;
+    // whoever went on to another field stays there
+    if (p && idle()) (first ?? $(".go", form)).focus();
+    if (p && idle()) inputs(form)[0].focus();
+  }
+  const idle = () => !document.activeElement || document.activeElement === document.body;
+  // What is being saved can't be edited, canceled, or saved again meanwhile: a
+  // save can wait for a poll. After a success, the caller ends that.
+  async function send(form, url, body) {
+    if (form.inert) return null;
+    problem(form, null);
+    form.inert = true;
+    const r = await post(url, body);
+    if (r.ok) return r;
+    form.inert = false;
+    problem(form, r);
+    return null;
+  }
+  async function hold(region, work) {
+    region.inert = true;
+    try { return await work(); } finally { region.inert = false; }
+  }
+
+  // --- fresh regions ---
+  // After a change, draw what is stored now. A region with an edit in it
+  // stays as it is, and its save is refused if what it edits has changed.
+  const busy = at => !!$("form.ed", at) || $$("form.val", at).some(f => f.inert || dirty(f))
+    || $$(".import", at).some(changed);
+  // One at a time, so an older answer never replaces a newer one.
+  let drawn = Promise.resolve();
+  const refresh = (...force) => drawn = drawn.then(() => draw(force));
+  async function draw(force) {
+    let page;
+    try {
+      const r = await fetch(location.pathname, {cache: "no-store"});
+      if (!r.ok || r.redirected) return;
+      page = new DOMParser().parseFromString(await r.text(), "text/html");
+    } catch (e) { return; }
+    for (const old of $$("[data-live]")) {
+      const fresh = page.getElementById(old.id);
+      if (!fresh || (busy(old) && !force.includes(old.id))) continue;
+      const find = $("[data-find]", old)?.value, all = $(".rows.all", old);
+      const open = $("details", old)?.open;
+      old.replaceWith(fresh);
+      if (open && $("details", fresh)) $("details", fresh).open = true;
+      if (all) $(".rows", fresh)?.classList.add("all");
+      if (find && $("[data-find]", fresh)) {
+        $("[data-find]", fresh).value = find;
+        filter(fresh);
+      }
+    }
+  }
+
+  // --- a list's filter ---
+  function filter(region) {
+    const words = $("[data-find]", region).value.toLowerCase().split(/\s+/).filter(Boolean);
+    const rows = $$(".row", region);
+    rows.forEach(r => r.hidden = !words.every(w => `${r.dataset.text} ${$(".note", r).textContent}`
+      .toLowerCase().includes(w)));
+    $(".rows", region).classList.toggle("all", !!words.length);
+    $("[data-do=all]", region).hidden = !!words.length;
+    $("[data-found]", region).textContent = words.length
+      ? `${rows.filter(r => !r.hidden).length} of ${rows.length}` : "";
+  }
+
+  // --- editing an entry ---
+  function close(form) {
+    const row = form.closest(".edrow");
+    if (row) { row.previousElementSibling.classList.remove("editing"); row.remove(); }
+    else form.remove();
+  }
+  // One editor at a time in a list. An untouched one gives way.
+  function free(section) {
+    const form = $("form.ed", section);
+    if (form?.inert) return false;
+    if (form && dirty(form)) {
+      say(section, "First save or cancel the entry you're editing.", true);
+      inputs(form)[0].focus();
+      return false;
+    }
+    if (form) close(form);
+    say(section, "");
+    return true;
+  }
+  // `link` is what a link from another page fills in. Those inputs count as
+  // typed, so nothing replaces them without asking.
+  function edit(section, row, link = null) {
+    if (!free(section)) return;
+    const source = section.id === "sources";
+    const kind = source && (row ? row.dataset.kind : $("[data-kinds]", section)?.value);
+    const template = $(source ? `template[data-kind="${kind}"]` : "template", section);
+    if (!template) return;
+    const form = document.importNode(template.content, true).firstElementChild;
+    if (row && "saved" in row.dataset) {
+      form.dataset.saved = "";
+      $$("[data-secret]", form).forEach(i => i.placeholder = "saved");
+    }
+    fill(form, JSON.parse(row ? row.dataset.inputs : template.dataset.blank));
+    form.dataset.id = row ? row.dataset.id : "";
+    if (row) {
+      const at = make("tr", "edrow"), cell = make("td", "");
+      cell.colSpan = row.cells.length;
+      cell.append(form);
+      at.append(cell);
+      row.after(at);
+      row.classList.add("editing");
+    } else $(".slot", section).append(form);
+    if (link) for (const i of inputs(form)) i.value = link.inputs[i.dataset.f] ?? i.value;
+    $$("[data-list]", form).forEach(check);
+    if (link && !link.ours) {       // not focused: a stray Enter would save it
+      $(".msg", form).textContent = "A link filled this in. Check it before you save.";
+    } else {
+      (link && inputs(form).find(i => !i.value && i.dataset.f !== "note") || inputs(form)[0]).focus();
+    }
+    form.scrollIntoView({block: link ? "center" : "nearest"});
+  }
+  function point(row) {
+    row.hidden = false;
+    row.classList.remove("over");
+    row.classList.add("fresh");
+    setTimeout(() => row.classList.remove("fresh"), 2500);
+  }
+  async function saveEntry(form) {
+    const section = form.closest(".set");
+    const kind = form.dataset.kind;
+    const r = kind ? await send(form, "/settings/source",
+        {source: kind, id: form.dataset.id || null, inputs: typed(form)})
+      : await send(form, "/settings/entry",
+        {setting: section.dataset.setting, id: form.dataset.id || null, inputs: typed(form)});
+    if (!r) return;
+    close(form);
+    await refresh();
+    say(section, "Saved. It applies from the next poll.");
+    const row = document.getElementById(`row-${kind ?? r.id}`), stay = !idle();
+    if (!row) { if (!stay) $("[data-do=add]", section).focus(); return; }
+    point(row);
+    if (stay) return;
+    $("[data-do=edit]", row).focus({preventScroll: true});
+    row.scrollIntoView({block: "nearest"});
+  }
+  // Connects with what is typed, and saves nothing.
+  async function test(form) {
+    if (form.inert) return;
+    const said = $(".tested", form);
+    problem(form, null);
+    said.classList.remove("no");
+    said.textContent = "Testing…";
+    form.inert = true;
+    const r = await post("/settings/source/test",
+      {source: form.dataset.kind, id: form.dataset.id || null, inputs: typed(form)},
+      "patchbay didn't answer. Nothing was saved. Try the test again.");
+    form.inert = false;
+    said.textContent = r.ok ? r.message : "";
+    said.classList.toggle("no", !r.connected);
+    if (!r.ok) problem(form, r);
+    else if (idle()) $("[data-do=test]", form).focus();
+  }
+  async function remove(section, row) {
+    const kind = row.dataset.kind;
+    if (!free(section) || !confirm(kind
+      ? `Remove ${row.dataset.title}?\n\npatchbay stops polling it and deletes its saved credential.`
+      : `Delete this entry?\n\n${row.dataset.text}`)) return;
+    const r = await hold(row.closest("[data-live]"), async () => {
+      const answer = kind
+        ? await post("/settings/source/delete", {source: kind, id: row.dataset.id})
+        : await post("/settings/entry/delete", {setting: section.dataset.setting, id: row.dataset.id});
+      await refresh();
+      return answer;
+    });
+    say(section, r.ok ? "Deleted. It applies from the next poll."
+      : r.stale ? `${r.message} Nothing was deleted, and the list is now up to date.` : r.message, !r.ok);
+    if (idle()) $("[data-do=add]", section).focus();
+  }
+  async function move(section, row, way) {
+    if (!free(section)) return;
+    if ($("[data-find]", section)?.value) { say(section, "To change the order, clear the filter.", true); return; }
+    const other = way === "up" ? row.previousElementSibling : row.nextElementSibling;
+    const [first, second] = way === "up" ? [other, row] : [row, other];
+    const r = await hold(row.closest("[data-live]"), async () => {
+      const answer = await post("/settings/entry/swap", {setting: section.dataset.setting,
+        first: first.dataset.id, second: second.dataset.id});
+      await refresh();
+      return answer;
+    });
+    say(section, r.ok ? "Moved. The new order applies from the next poll." : r.message, !r.ok);
+    // stay on the entry, so the same key moves it again
+    const now = document.getElementById(row.id);
+    if (now && idle()) ($(`[data-do=${way}]:not(:disabled)`, now) ?? $(".mv:not(:disabled)", now))?.focus();
+  }
+
+  // --- settings with one value ---
+  async function saveValue(form, values) {
+    const name = form.dataset.setting, gap = inputs(form).find(partial);
+    if (gap && values) {
+      problem(form, {message: "Nothing was saved. Fix what's marked, and save again.",
+        errors: {[gap.dataset.f]: "Enter the whole time, such as 03:30. To have none, clear every part."}});
+      gap.focus();
+      return;
+    }
+    if (!await send(form, "/settings/value", {setting: name, id: form.dataset.id, inputs: values})) return;
+    await refresh(`live-${name}`);
+    form.inert = false;         // still there if the fresh page didn't come
+    const now = $(`form.val[data-setting="${name}"]`);
+    say(now, "Saved. It applies from the next poll.");
+    if (idle()) inputs(now)[0].focus();
+  }
+
+  // --- names patchbay knows: the combobox, and what it says about a name ---
+  const deviceOf = port => inputs(port.form).find(
+    i => i.dataset.f === port.dataset.f.replace(/\.port$/, ".device"));
+  const portOf = device => inputs(device.form).find(
+    i => i.dataset.list === "ports" && deviceOf(i) === device);
+  const seen = (input, text) => { $$("[data-seen]", input.form).find(
+    s => s.dataset.seen === input.dataset.f).textContent = text; };
+
+  async function check(input) {
+    const list = input.dataset.list, name = input.value.trim();
+    if (list === "networks") {
+      const n = name.toLowerCase();
+      seen(input, !n || lists.networks.some(x => x.v.toLowerCase() === n
+        || (x.vlan && x.d.toLowerCase() === n)) ? ""
+        : "patchbay hasn't discovered this network. You can still save it.");
+    } else if (list === "names" || list === "devices") {
+      const found = name ? await lookup(name) : null;
+      if (input.value.trim() !== name) return;      // typed on since
+      seen(input, !found ? ""
+        : !found.name ? "patchbay hasn't discovered this name. You can still save it."
+        : found.name !== name && !("quiet" in input.dataset) && ("own" in input.dataset || found.host)
+        ? `patchbay calls this ${found.name}. Use that name here.` : "");
+      const port = portOf(input);
+      if (port) check(port);
+    } else if (list === "ports") {
+      const device = deviceOf(input).value.trim(), found = device && name ? await lookup(device) : null;
+      if (input.value.trim() !== name || deviceOf(input).value.trim() !== device) return;
+      seen(input, found?.all_ports.length && !found.all_ports.includes(name)
+        ? `patchbay hasn't discovered this port on ${device}. You can still save it.` : "");
+    }
+  }
+
+  const SHOWN = 60;
+  const box = make("ul", "choices");
+  box.id = "choices";
+  box.setAttribute("role", "listbox");
+  let openFor = null, at = -1, turn = 0;
+  // in a list of VLANs, the number being typed is the last one
+  const lastTerm = input => input.dataset.list === "vlans"
+    ? input.value.slice(input.value.lastIndexOf(",") + 1) : input.value;
+
+  function hide() {
+    turn++;
+    if (!openFor) return;
+    openFor.setAttribute("aria-expanded", "false");
+    openFor.removeAttribute("aria-activedescendant");
+    openFor.removeAttribute("aria-controls");
+    box.remove();
+    openFor = null;
+  }
+  async function show(input, everything) {
+    const mine = ++turn;
+    let choices = lists[input.dataset.list], none = "Nothing matches. You can use what you typed.";
+    if (input.dataset.list === "ports") {
+      const device = deviceOf(input).value.trim();
+      const found = device ? await lookup(device) : null;
+      if (mine !== turn || document.activeElement !== input) return;
+      choices = found?.ports ?? [];
+      if (!choices.length) none = device ? "patchbay knows no ports here. Type the port's name."
+                                         : "Choose the device first, or type the port's name.";
+    } else if (!choices.length) none = "patchbay hasn't discovered any yet. Type a name.";
+    const words = everything ? [] : lastTerm(input).toLowerCase().split(/\s+/).filter(Boolean);
+    const has = (text, w) => text.toLowerCase().includes(w);
+    const hits = choices.filter(c => words.every(w => has(`${c.v} ${c.d}`, w)));
+    if (words.length) hits.sort((a, b) => has(b.v, words[0]) - has(a.v, words[0]));
+    box.replaceChildren(...hits.slice(0, SHOWN).map((c, i) => {
+      const li = make("li", "", c.v);
+      li.id = `choice-${i}`;
+      li.dataset.v = c.v;
+      li.setAttribute("role", "option");
+      li.setAttribute("aria-selected", "false");
+      if (c.d) li.append(make("span", "", c.d));
+      return li;
+    }));
+    if (!hits.length || hits.length > SHOWN) {
+      const li = make("li", "info", hits.length
+        ? `${hits.length - SHOWN} more. Type to narrow the list.` : none);
+      li.setAttribute("role", "presentation");
+      box.append(li);
+    }
+    if (openFor !== input) {
+      if (openFor) openFor.setAttribute("aria-expanded", "false");
+      input.after(box);
+    }
+    openFor = input;
+    at = -1;
+    input.setAttribute("aria-expanded", "true");
+    input.setAttribute("aria-controls", "choices");
+    input.removeAttribute("aria-activedescendant");
+    const current = everything ? $$("[role=option]", box).findIndex(o => o.dataset.v === input.value) : -1;
+    if (current >= 0) mark(current);
+    else box.scrollTop = 0;
+  }
+  function mark(i) {
+    const options = $$("[role=option]", box);
+    if (!options.length) return;
+    options[at]?.setAttribute("aria-selected", "false");
+    at = (i + options.length) % options.length;
+    options[at].setAttribute("aria-selected", "true");
+    openFor.setAttribute("aria-activedescendant", options[at].id);
+    // within the list only: the page must not jump
+    const o = options[at];
+    if (o.offsetTop < box.scrollTop) box.scrollTop = o.offsetTop;
+    else if (o.offsetTop + o.offsetHeight > box.scrollTop + box.clientHeight)
+      box.scrollTop = o.offsetTop + o.offsetHeight - box.clientHeight;
+  }
+  function choose(option) {
+    const input = openFor;
+    if (input.dataset.list === "vlans") {
+      const before = input.value.slice(0, input.value.lastIndexOf(",") + 1);
+      input.value = (before ? `${before} ` : "") + option.dataset.v;
+    } else input.value = option.dataset.v;
+    hide();
+    check(input);
+    const port = portOf(input);
+    if (port && !port.value) { port.focus(); show(port, true); }
+  }
+
+  // --- events, delegated so that fresh regions work too ---
+  document.addEventListener("input", e => {
+    const t = e.target;
+    if (t.matches("[data-find]")) filter(t.closest("[data-live]"));
+    if (t.matches("[data-list]")) { seen(t, ""); show(t, false); }
+    const tested = t.closest("form.source")?.querySelector(".tested");
+    if (tested) tested.textContent = "";        // it was about what was typed before
+    const val = t.closest("form.val");
+    if (val) { val.classList.toggle("dirty", dirty(val)); say(val, ""); }
+  });
+  // half a time raises no input event
+  document.addEventListener("keyup", e => {
+    if (e.target.matches("[type=time]")) e.target.form.classList.toggle("dirty", dirty(e.target.form));
+  });
+  document.addEventListener("focusout", e => {
+    if (e.target.matches("[data-list]")) { if (openFor === e.target) hide(); check(e.target); }
+  });
+  document.addEventListener("keydown", e => {
+    const t = e.target;
+    if (!t.matches("[data-list]") || e.isComposing) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (openFor !== t) show(t, true);
+      else mark(e.key === "ArrowDown" ? at + 1 : at < 0 ? -1 : at - 1);
+    } else if (e.key === "Enter" && openFor === t && at >= 0) {
+      e.preventDefault();
+      choose($$("[role=option]", box)[at]);
+    } else if (e.key === "Escape" && openFor === t) { e.preventDefault(); hide(); }
+  });
+  // keep the focus in the input while the list is clicked or scrolled
+  box.addEventListener("mousedown", e => e.preventDefault());
+  box.addEventListener("click", e => {
+    const option = e.target.closest("[role=option]");
+    if (option) choose(option);
+  });
+  document.addEventListener("submit", e => {
+    if (!e.target.matches("form.ed, form.val")) return;
+    e.preventDefault();
+    hide();
+    if (e.target.matches("form.ed")) saveEntry(e.target);
+    else saveValue(e.target, typed(e.target));
+  });
+  document.addEventListener("click", async e => {
+    const t = e.target;
+    if (t.matches("input[data-list]") && openFor !== t) { show(t, true); return; }
+    const b = t.closest("button[data-do]");
+    if (!b || b.closest("[inert]")) return;
+    const section = b.closest(".set"), row = b.closest(".row"), form = b.closest("form");
+    switch (b.dataset.do) {
+      case "add": edit(section, null); break;
+      case "edit": edit(section, row); break;
+      case "delete": remove(section, row); break;
+      case "test": test(form); break;
+      case "up": case "down": move(section, row, b.dataset.do); break;
+      case "all": $(".rows", section).classList.add("all"); b.hidden = true; break;
+      case "cancel": {
+        const was = form.closest(".edrow")?.previousElementSibling, stale = form.dataset.stale;
+        close(form);
+        say(section, "");
+        if (stale) await refresh();
+        (was?.isConnected ? $("[data-do=edit]", was) : $("[data-do=add]", section)).focus();
+        break;
+      }
+      case "undo":
+        form.reset();
+        form.classList.remove("dirty");
+        problem(form, null);
+        if (form.dataset.stale) await refresh();
+        break;
+      case "default": saveValue(form, null); break;
+      case "dismiss": {
+        const r = await hold(b.closest("[data-live]"), () => post("/settings/dismiss", {line: b.dataset.line}));
+        if (r.ok) refresh(); else alert(r.message);
+        break;
+      }
+      case "start": {     // the editors aren't on this page yet, so load it again
+        const r = await hold(b.closest("[data-live]"), () => post("/settings/source/start",
+          {without: JSON.parse(b.dataset.without)}));
+        if (r.ok) location.reload(); else $(".msg", b.parentElement).textContent = r.message;
+        break;
+      }
+      case "import": {
+        const picks = $$(".import:checked").map(i => i.value), msg = $(".msg", b.parentElement);
+        if (!picks.length) { msg.textContent = "Select at least one entry to import."; break; }
+        const r = await hold(b.closest("[data-live]"), async () => {
+          const answer = await post("/settings/import", {picks});
+          if (answer.ok) await refresh("live-file");
+          return answer;
+        });
+        if (!r.ok) msg.textContent = r.message;
+      }
+    }
+  });
+
+  // a reload would lose an open editor, a change that isn't saved, or a filter
+  window.patchbayHold = () => busy(document) || $$("[data-find]").some(i => i.value);
+
+  // --- arriving from another page ---
+  // A link (settings_view.asked) opens an editor or points at an entry, once:
+  // it leaves the address bar, so a reload doesn't open the editor again. The
+  // way back stays, because the reload after a poll is when you want it.
+  const PAGES = {"/topology": "Topology", "/routed": "Routed", "/alerts": "Alerts"};
+  function cameFrom() {
+    try {
+      const from = new URL(document.referrer), device = from.pathname.match(/^\/device\/(.+)$/);
+      const name = device ? decodeURIComponent(device[1]) : PAGES[from.pathname];
+      return from.origin === location.origin && name ? {name, href: from.pathname + from.search} : null;
+    } catch (e) { return null; }        // no referrer
+  }
+  function arrive({setting, inputs: values, entry}, back) {
+    const section = document.getElementById(setting);
+    history.replaceState({setting, back}, "", location.pathname);
+    if (values) { edit(section, null, {inputs: values, ours: !!back}); return; }
+    const row = $$(".row", section).find(r => r.dataset.id === entry);
+    if (!row) {
+      say(section, "That entry changed or is gone. This is what's there now.", true);
+      section.scrollIntoView();
+      return;
+    }
+    // the page of the switch that this entry names moves if you rename it; the
+    // address that has its port doesn't
+    const now = JSON.parse(row.dataset.inputs), at = now["port.device"];
+    if (setting === "unmanaged_switches" && back?.name === now.name && known.devices.some(d => d.v === at)) {
+      back.href = `/device/${encodeURIComponent(`unmanaged@${at}:${now["port.port"]}`)}`;
+      history.replaceState({setting, back}, "", location.pathname);
+    }
+    point(row);
+    $("[data-do=edit]", row).focus({preventScroll: true});
+    row.scrollIntoView({block: "center"});
+  }
+  function wayBack({setting, back}) {
+    const a = make("a", "back", `Back to ${back.name}`);
+    a.href = back.href;
+    $(":scope > .foot", document.getElementById(setting))?.append(a);
+  }
+  if (known.asked) arrive(known.asked, cameFrom());
+  if (history.state?.back) wayBack(history.state);
+
+  // a link to the export opens it
+  const opened = () => { if (location.hash === "#export" && $("details#export")) $("details#export").open = true; };
+  window.addEventListener("hashchange", opened);
+  opened();
+})();
+</script>

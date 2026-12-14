@@ -76,7 +76,7 @@ from urllib.parse import quote
 
 from python_multipart.multipart import MultipartParseError, MultipartParser, parse_options_header
 
-from . import access, config_backup, db, premigrate, release, settings_store, vault
+from . import access, config_backup, db, premigrate, release, settings_store, vault, wizard
 
 BACKUP_MAX = 4 * 1024 ** 3          # the largest backup the page takes
 KEY_MAX = 1000                      # vault reads no more of a key file
@@ -529,7 +529,16 @@ def _swap(db_path: str, key_path: str, key: bytes | None, upload: Upload, owner:
         with contextlib.closing(sqlite3.connect(db_path, timeout=10)) as conn:
             db.claim_poll_lease(conn, owner)        # renewed at once after a long copy
             conn.execute("DELETE FROM app_state WHERE key = ?", (MARK_KEY,))
+            # the backup has its devices and settings: no setup wizard (#358)
+            wizard.clear(conn)
             conn.commit()
+    # again on its own, in case the step above couldn't write
+    try:
+        with contextlib.closing(sqlite3.connect(db_path, timeout=10)) as conn:
+            wizard.clear(conn)
+            conn.commit()
+    except sqlite3.Error as e:
+        log.warning("setup restore: couldn't end the setup wizard (%s)", e)
     # an earlier restore's note doesn't describe this one (premigrate.run_restore)
     with contextlib.suppress(OSError):
         os.remove(premigrate._restored_path(db_path))

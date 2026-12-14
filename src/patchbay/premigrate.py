@@ -123,7 +123,7 @@ except ImportError:     # Windows: a development run, never the image
     fcntl = None        # type: ignore[assignment]
     import msvcrt
 
-from . import access, db, mcp_token, release
+from . import access, db, mcp_token, release, wizard
 
 KEEP = 3
 LOCK_WAIT = 120.0           # seconds a waiting start tolerates no sign of life from the holder
@@ -679,6 +679,9 @@ def prepare(path: str, what: str, *, create: bool = True,
                     try:
                         with db.connect(path) as conn:
                             conn.execute("PRAGMA busy_timeout = 30000")
+                            # the setup wizard (#358) is for this install
+                            # alone: mark_setup commits the two together
+                            wizard.mark_new(conn)
                             access.mark_setup(conn)
                     except sqlite3.Error as e:
                         return _fail(what, f"can't mark the new database for setup ({e}); "
@@ -1135,6 +1138,18 @@ def _say_signin(notes: list[str], with_backup_signin: bool) -> None:
               "`--with-backup-signin` takes the backup's instead")
 
 
+def _end_wizard(db_path: str) -> None:
+    """Take the setup wizard (#358) away from a restored database. Best
+    effort: a wizard left over offers screens, and changes nothing."""
+    try:
+        with contextlib.closing(sqlite3.connect(db_path, timeout=30)) as conn:
+            wizard.clear(conn)
+            conn.commit()
+    except sqlite3.Error as e:
+        print(f"note: couldn't end the setup wizard in the restored database ({e}); "
+              f"finish or skip it on Settings")
+
+
 def run_restore(db_path: str, file: str | None, pre_upgrade: bool,
                 with_backup_signin: bool = False) -> int:
     """`patchbay restore`: put `file`, or the newest pre-upgrade backup, back
@@ -1210,6 +1225,11 @@ def run_restore(db_path: str, file: str | None, pre_upgrade: bool,
                 else:   # an earlier restore's note doesn't describe this one
                     with contextlib.suppress(OSError):
                         os.remove(_restored_path(db_path))
+                    # a backup of another install, or of this one, put back:
+                    # its devices and settings are there, so no setup wizard
+                    # (#358). Going back one upgrade (a pre-upgrade backup)
+                    # is the same install, and keeps where its wizard stood.
+                    _end_wizard(db_path)
                 if still_open:
                     _say_signin(done.notes, with_backup_signin)
                     return _fail(what, (

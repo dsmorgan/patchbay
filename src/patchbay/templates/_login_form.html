@@ -1,0 +1,30 @@
+{# A config backup login's form (#356): Settings and the setup wizard (#358). #}
+{% macro login_form(r, L, next='') %}
+<form method="post" action="/settings/logins" autocomplete="off" class="plain">
+  {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+  <input type="hidden" name="old" value="{{ r.name if r else '' }}">
+  <input type="hidden" name="rid" value="{{ r.id if r else '' }}">
+  <p><label>Name<br><input name="name" required maxlength="64" value="{{ r.name if r else '' }}"></label></p>
+  <p><label>User name<br><input name="user" required autocomplete="off" spellcheck="false" value="{{ r.user if r else '' }}"></label></p>
+  <p><label>Password<br><input type="password" name="password" autocomplete="new-password" spellcheck="false"></label>
+  {% if r and r.saved %}<br><span class="hint">A saved password is never shown. Leave this empty to keep it. Give the
+    login another device, or rename it, and you enter it again.</span>
+  <br><label class="check"><input type="checkbox" name="no_password"> Remove the saved password</label>{% endif %}</p>
+  <p><label>Variable for <span class="mono">patchbay settings import</span> (optional)<br>
+    <input name="password_env" spellcheck="false" placeholder="SWITCH_BACKUP_PASSWORD" value="{{ r.env if r else '' }}"></label>
+    <br><span class="hint">An import reads the password from this environment variable. The settings file never holds it.</span></p>
+  {% if L.devices %}
+  <fieldset><legend>Devices that use this login</legend>
+    <table class="rows"><thead><tr><th scope="col">Device</th><th scope="col">Address</th><th scope="col">Oxidized model</th></tr></thead><tbody>
+    {% for d in L.devices %}
+    {% set mine = r and d.login == r.name %}
+    <tr><td><label class="check"><input type="checkbox" name="device" value="{{ d.name }}" {% if mine %}checked{% endif %}> {{ d.name }}</label>
+      {% if d.login and not mine %}<span class="muted">uses {{ d.login }} now</span>{% endif %}</td>
+      <td class="mono">{{ d.address }}</td>
+      <td><input name="model.{{ d.name }}" list="oxidized-models" value="{{ d.model if mine else '' }}" spellcheck="false" aria-label="Model of {{ d.name }}"></td></tr>
+    {% endfor %}
+    </tbody></table></fieldset>
+  {% else %}<p class="hint">No devices yet. Add them under Devices, then give them this login.</p>{% endif %}
+  <button type="submit">Save</button>
+</form>
+{% endmacro %}

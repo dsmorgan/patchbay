@@ -1,0 +1,133 @@
+{# The Settings page's styles, which the setup wizard (#358) shares. #}
+<style>
+  .settings { max-width: 940px; }
+  .settings .lead, .settings .help { max-width: 70ch; margin: 0.2rem 0 0.7rem; font-size: 0.85rem; }
+  .settings .help, .settings .hint { color: var(--muted); }
+  .settings .hint { max-width: 70ch; margin: 0.3rem 0 0; font-size: 0.78rem; }
+  .settings .none { color: var(--muted); margin: 0.3rem 0; font-size: 0.85rem; }
+  .settings h3 { margin: 0; font-size: 0.98rem; font-weight: 600; color: var(--ink); }
+  .settings .warn { color: var(--warn); }
+  .settings .any { overflow-wrap: anywhere; min-width: 8rem; white-space: pre-line; }
+  .settings .nowrap { white-space: nowrap; }
+  .fchip b { color: var(--ink2); font-weight: 600; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .set { background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+         padding: 0.9rem 1.1rem; margin: 0 0 0.9rem; scroll-margin-top: 0.8rem; }
+  .set pre { background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
+             padding: 0.7rem 1rem; font-size: 0.78rem; white-space: pre-wrap; }
+  .set summary { cursor: pointer; color: var(--accent); font-size: 0.85rem; }
+  .note-box { border: 1px solid; border-radius: 8px; padding: 0.6rem 1rem; margin: 0 0 0.9rem;
+              font-size: 0.82rem; }
+  .note-box .head { font-weight: 600; font-size: 0.85rem; }
+  .note-box p { color: var(--muted); margin: 0.3rem 0; max-width: 74ch; }
+  .note-box ul { margin: 0.3rem 0; padding-left: 1.1rem; }
+  .note-box li { margin: 0.2rem 0; overflow-wrap: anywhere; }
+  .settings [inert] { opacity: 0.6; }
+  /* entries */
+  .rows td { vertical-align: top; overflow-wrap: anywhere; }
+  .rows .port { color: var(--ink2); }
+  .rows .note { font-size: 0.8rem; white-space: pre-line; }
+  .rows .acts { white-space: nowrap; text-align: right; padding-right: 0; width: 1%; }
+  .rows:not(.all) .over { display: none; }
+  .rows tr.editing { display: none; }
+  .rows .edrow > td { padding: 0.5rem 0; }
+  .tag { font-size: 0.72rem; color: var(--muted); border: 1px solid var(--line);
+         border-radius: 999px; padding: 0 0.45rem; white-space: nowrap; }
+  .tag.warn { border-color: var(--warn); white-space: normal; }
+  .row.fresh td { background: var(--selected); }
+  .find { display: flex; flex-wrap: wrap; gap: 0.4rem 0.9rem; align-items: center; margin: 0 0 0.4rem;
+          font-size: 0.82rem; }
+  /* buttons */
+  .settings .go { background: var(--bg); color: var(--ink); border: 1px solid var(--accent);
+                  border-radius: 999px; padding: 0.3rem 0.9rem; font-size: 0.83rem; cursor: pointer; }
+  .settings .go:hover { background: var(--hover); }
+  .settings .go:disabled { opacity: 0.5; cursor: wait; }
+  .settings .lk { background: none; border: 0; padding: 0.15rem 0.3rem; font: inherit; font-size: 0.82rem;
+                  color: var(--accent); cursor: pointer; }
+  .settings .lk:hover { text-decoration: underline; }
+  .settings .lk.del { color: var(--crit); }
+  .settings .mv { background: none; border: 1px solid var(--line); border-radius: 5px; color: var(--ink2);
+                  min-width: 1.6rem; padding: 0.05rem 0.3rem; cursor: pointer; }
+  .settings .mv:disabled { opacity: 0.3; cursor: default; }
+  .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.8rem; margin: 0.6rem 0 0; }
+  .said { color: var(--ok); font-size: 0.82rem; }
+  .said.no { color: var(--warn); }
+  .back { font-size: 0.82rem; }
+  .set:has(form.ed) .back { display: none; }
+  /* inputs */
+  .settings input:not([type=checkbox]), .settings select, .settings textarea {
+    background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 6px;
+    padding: 0.35rem 0.5rem; font-size: 0.85rem; color-scheme: dark; }
+  .settings [aria-invalid="true"] { border-color: var(--crit) !important; }
+  .settings input[type=checkbox] { accent-color: var(--accent); margin: 0 0.3rem 0 0; }
+  .settings fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+  .solo label { opacity: 0; }   /* the legend says it; the line keeps inputs level */
+  .set details { margin-top: 0.7rem; }
+  .settings legend { padding: 0; font-size: 0.85rem; font-weight: 600; color: var(--ink2); }
+  .ed { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+        gap: 0.8rem 1.4rem; background: var(--bg); border: 1px solid var(--accent); border-radius: 8px;
+        padding: 0.8rem 1rem; margin: 0.3rem 0; }
+  .ed input:not([type=checkbox]), .ed select, .ed textarea { width: 100%; background: var(--card); }
+  .ed .wide, .ed > .msg, .ed > .foot { grid-column: 1 / -1; margin-top: 0; margin-bottom: 0; }
+  .ins { display: flex; flex-wrap: wrap; gap: 0.5rem 0.6rem; margin-top: 0.2rem; }
+  .in { flex: 1 1 8rem; min-width: 0; font-size: 0.75rem; color: var(--muted); }
+  .devform .in { display: flex; flex-direction: column; gap: 0.2rem; }
+  .devform .in input, .devform .in select { width: 100%; box-sizing: border-box; }
+  .in.short { flex: 0 1 7rem; }
+  .pick { position: relative; display: block; }
+  .pick:has([data-list])::after { content: ""; position: absolute; right: 0.6rem; top: calc(50% - 4px);
+    width: 5px; height: 5px; border: solid var(--muted); border-width: 0 1.5px 1.5px 0;
+    transform: rotate(45deg); pointer-events: none; }
+  .settings .pick input[data-list] { padding-right: 1.5rem; }
+  .set:has(> .slot > form) > .foot :is([data-do=add], [data-kinds]),
+  .foot:has(.allset) [data-do=add] { display: none; }
+  /* data sources */
+  .ed.source .hint { margin: 0.3rem 0 0; }
+  .ed.source:not([data-saved]) .only-saved { display: none; }
+  .ed.source:not(:has([data-f=verify] option[value=file]:checked)) .ca { display: none; }
+  .ed.source .check { display: block; font-size: 0.82rem; margin-top: 0.4rem; }
+  .tested { font-size: 0.82rem; color: var(--ok); }
+  .tested.no { color: var(--warn); }
+  .err, .seen { display: block; font-size: 0.78rem; overflow-wrap: anywhere; }
+  .err { color: var(--crit); }
+  .seen { color: var(--warn); }
+  .settings .msg { color: var(--warn); font-size: 0.82rem; overflow-wrap: anywhere; }
+  .settings .msg:empty { display: none; }
+  .choices { position: absolute; z-index: 5; top: calc(100% + 2px); left: 0; min-width: 100%;
+             width: max-content; max-width: min(26rem, 78vw); max-height: 16rem; overflow-y: auto;
+             margin: 0; padding: 0.25rem; list-style: none; background: var(--card); color: var(--ink);
+             border: 1px solid var(--accent); border-radius: 6px; font-size: 0.83rem;
+             box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5); }
+  .choices li { padding: 0.25rem 0.5rem; border-radius: 4px; cursor: pointer; overflow-wrap: anywhere; }
+  .choices li span { color: var(--muted); font-size: 0.76rem; margin-left: 0.5rem; }
+  .choices li[role=option]:hover { background: var(--hover); }
+  .choices li[aria-selected="true"] { background: var(--selected); box-shadow: inset 2px 0 var(--accent); }
+  .choices .info { color: var(--muted); cursor: default; }
+  /* settings with one value */
+  .val { border-top: 1px solid var(--grid); padding: 0.7rem 0; margin-top: 0.6rem; }
+  .val .line { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.8rem; margin-top: 0.3rem;
+               font-size: 0.85rem; }
+  .val .num { width: 7rem; }
+  .val .when-dirty { display: none; }
+  .val.dirty .when-dirty { display: inline-flex; gap: 0.4rem; }
+  .val.dirty .when-clean { display: none; }
+  .keep .tiers { display: flex; flex-wrap: wrap; gap: 0.4rem 1rem; align-items: center; margin-bottom: 0.4rem; }
+  .keep .tiers input:not([type=checkbox]) { width: 3.6rem; }
+  .keep:has([data-f="value.all"]:checked) .tiers { opacity: 0.45; }
+  @media (max-width: 760px) {
+    .set { padding: 0.8rem; }
+    .settings .nowrap { white-space: normal; }
+    .settings .any { min-width: 5rem; }
+    .solo label { display: block; height: 0; overflow: hidden; }
+    .rows, .rows tbody { display: block; }
+    .rows thead { display: none; }
+    .rows .row { display: flex; flex-wrap: wrap; gap: 0 1rem; padding: 0.4rem 0;
+                 border-bottom: 1px solid var(--grid); }
+    .rows .edrow, .rows .edrow > td { display: block; }
+    .rows td { border: 0; padding: 0.1rem 0; }
+    .rows .note { flex-basis: 100%; order: 2; }
+    .rows .note:empty { display: none; }
+    .rows .acts { margin-left: auto; width: auto; }
+    .rows:not(.all) .over, .rows tr.editing, .rows .row[hidden] { display: none; }
+  }
+</style>
