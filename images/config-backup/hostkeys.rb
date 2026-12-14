@@ -99,6 +99,7 @@ class PatchbayHostKeys
   CHECK_LIMIT = 10    # seconds that Oxidized's loader may take for one of the engine folder's models
   CHECK_MAX = 60      # ...and for all of them
   RETRY = 60          # seconds before a device without a key is asked again
+  EXPECT_MAX = 30     # seconds for the other key types of a device that expects one (#460)
   EVERY = 10          # seconds between passes
   BATCH = 64          # devices asked at once
   SCAN_MAX = 128      # devices asked in one pass, so a pass ends within a minute
@@ -501,7 +502,11 @@ class PatchbayHostKeys
     first = fetch(address, want && want['types'])
     return first unless want && first && fingerprint(first) != want['fingerprint']
 
+    # the other types within EXPECT_MAX seconds in all, so the pass ends
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + EXPECT_MAX
     (TYPES - Array(want['types'])).each do |type|
+      break if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+
       line = fetch(address, [type])
       return line if line && fingerprint(line) == want['fingerprint']
     end
@@ -642,11 +647,12 @@ class PatchbayHostKeys
       @expected[host(req['address'])] = { 'fingerprint' => req['expect'], 'types' => types }
     end
     # the key that a device presented and the engine declined, as the last
-    # pass said
+    # pass said, while the request expects the same key
     @declined = {}
     seen.each do |name, info|
       next unless info.is_a?(Hash) && info['address'].is_a?(String) &&
                   info['refused'].is_a?(String) && info['refused'].match?(FINGERPRINT)
+      next unless (want = @expected[host(info['address'])]) && want['fingerprint'] == info['expect']
 
       @declined[[name, info['address']]] = info['refused']
     end
