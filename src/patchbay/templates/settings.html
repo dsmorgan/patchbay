@@ -35,6 +35,9 @@ Sign-in and HTTPS stay in your env file.</p>
   and the key file. Everything on them is in these sections too.
   <a href="/setup/wizard">Continue setup</a></p>
 {% endcall %}
+{% elif wizard_stopped %}
+<p class="muted">You stopped setup before finishing it. <a href="/setup/wizard">Open the setup wizard</a>
+  to pick it up again.</p>
 {% endif %}
 
 <div id="live-leftout" data-live>

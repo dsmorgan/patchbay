@@ -18,6 +18,11 @@ snapshot, or the history reads, and it holds no credential:
 
     {"steps": {"device": "done", "neighbors": "skipped"}, "finished": false}
 
+**Stop offering setup** (`dismiss`, #457) adds `"dismissed": true`: Settings
+stops showing "Continue setup", and the sign-in after a password no longer
+leads here, but the screens stay open at `/setup/wizard` (Settings links to
+them) and **Finish** still ends the wizard. Nothing takes the flag back.
+
 A screen counts as seen once you go on from it or skip it. You can open any
 screen again until you finish, and **Settings** links back here until then.
 Finishing takes the confirmation that you saved the key file, when there is
@@ -52,6 +57,7 @@ RETURNS = frozenset(path(s) for s in STEPS)
 class State:
     steps: dict[str, str] = field(default_factory=dict)
     finished: bool = False
+    dismissed: bool = False
 
 
 def mark_new(conn: sqlite3.Connection) -> None:
@@ -76,7 +82,7 @@ def _parse(raw: str | None) -> State | None:
         return None
     steps = doc.get("steps") if isinstance(doc.get("steps"), dict) else {}
     return State({k: v for k, v in steps.items() if k in STEPS and v in (DONE, SKIPPED)},
-                 doc.get("finished") is True)
+                 doc.get("finished") is True, doc.get("dismissed") is True)
 
 
 def read(conn: sqlite3.Connection) -> State | None:
@@ -92,14 +98,16 @@ def read(conn: sqlite3.Connection) -> State | None:
 
 
 def pending(conn: sqlite3.Connection) -> bool:
-    """Whether the wizard is offered and not finished."""
+    """Whether the wizard is offered: there, not finished, not dismissed."""
     state = read(conn)
-    return state is not None and not state.finished
+    return state is not None and not state.finished and not state.dismissed
 
 
 def _write(conn: sqlite3.Connection, state: State) -> None:
-    conn.execute("UPDATE app_state SET value = ? WHERE key = ?",
-                 (json.dumps({"steps": state.steps, "finished": state.finished}), KEY))
+    doc: dict[str, Any] = {"steps": state.steps, "finished": state.finished}
+    if state.dismissed:
+        doc["dismissed"] = True
+    conn.execute("UPDATE app_state SET value = ? WHERE key = ?", (json.dumps(doc), KEY))
 
 
 def record(conn: sqlite3.Connection, step: str, how: str) -> bool:
@@ -115,7 +123,26 @@ def record(conn: sqlite3.Connection, step: str, how: str) -> bool:
         if state is None or state.finished:
             conn.rollback()
             return False
-        _write(conn, State({**state.steps, step: how}, False))
+        _write(conn, State({**state.steps, step: how}, False, state.dismissed))
+        conn.commit()
+        return True
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def dismiss(conn: sqlite3.Connection) -> bool:
+    """Stop offering the wizard without finishing it. False when it wasn't
+    open (not there, or finished). Doing it twice is fine. Commits."""
+    if conn.in_transaction:
+        conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        state = read(conn)
+        if state is None or state.finished:
+            conn.rollback()
+            return False
+        _write(conn, State(state.steps, False, True))
         conn.commit()
         return True
     except BaseException:
@@ -133,7 +160,7 @@ def finish(conn: sqlite3.Connection) -> bool:
         if state is None or state.finished:
             conn.rollback()
             return False
-        _write(conn, State({**state.steps, "finish": DONE}, True))
+        _write(conn, State({**state.steps, "finish": DONE}, True, state.dismissed))
         conn.commit()
         return True
     except BaseException:

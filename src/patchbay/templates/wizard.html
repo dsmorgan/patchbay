@@ -98,6 +98,17 @@ here, and everything on these screens is on Settings too.</p>
 <p class="help">patchbay lists these once the monitoring engine has read your switch and patchbay has
   polled it: usually within {{ poll_minutes + 10 }} minutes of the add. If the list is empty, reload this
   page later, or skip it and come back from Settings.</p>
+{% if poll_result == "done" %}
+<p class="help" role="status">patchbay polled just now. The list fills in once the monitoring engine has read
+  your switch and a poll has seen it: if it is still empty, try <b>Poll now</b> again in a few minutes.</p>
+{% elif poll_result == "busy" %}
+<p class="help" role="status">A poll is already running, or the database is busy. The list fills in once the poll finishes:
+  reload this page in a minute.</p>
+{% endif %}
+<form method="post" action="{{ wizard_base }}/poll" class="wpoll">
+  <button type="submit" class="go">Poll now</button>
+  <span class="muted">Runs the poll that <a href="/ops">Ops</a> runs; it can take a minute.</span>
+</form>
 {% include "_neighbor_suggestions.html" %}
 
 {% else %}
@@ -148,6 +159,7 @@ here, and everything on these screens is on Settings too.</p>
   <button type="submit" class="go" name="go" value="next">Next: {{ titles[order[order.index(step) + 1]] | lower }}</button>
   <button type="submit" class="lk" name="go" value="skip">Skip this screen</button>
   {% endif %}
+  <button type="submit" class="lk" formaction="{{ wizard_base }}/dismiss" formnovalidate>Stop offering setup</button>
 </form>
 
 <script type="application/json" id="known">{{ {"devices": [], "networks": [], "asked": none} | tojson }}</script>
@@ -163,6 +175,7 @@ here, and everything on these screens is on Settings too.</p>
   .wsteps li.here { color: var(--ink); font-weight: 600; }
   .wsteps .muted { font-weight: normal; font-size: 0.78rem; margin-left: 0.2rem; }
   .wnav { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; margin: 1rem 0 2rem; }
+  .wpoll { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; margin: 0.6rem 0; }
   .wnav p { flex-basis: 100%; margin: 0; font-size: 0.85rem; }
   .wizard a.go { text-decoration: none; display: inline-block; }
 </style>

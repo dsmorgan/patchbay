@@ -2152,9 +2152,16 @@ def _read_settings_page(view: dict) -> None:
             changes=settings_store.history(conn, SETTINGS_HISTORY_SHOWN,
                                            settings_view.value_text),
             wizard_open=wizard.pending(conn),
+            wizard_stopped=_wizard_stopped(conn),
             **_header(conn, settings))
     finally:
         conn.close()
+
+
+def _wizard_stopped(conn) -> bool:
+    """Setup was stopped (#457), not finished: Settings still links to it."""
+    state = wizard.read(conn)
+    return state is not None and state.dismissed and not state.finished
 
 
 def _settings_view(request: Request, page: str, section: settings_nav.Section | None = None,
@@ -2295,7 +2302,48 @@ def wizard_screen(request: Request, step: str, _: None = Depends(_wizard_session
     if step not in wizard.steps(load_settings()):
         # the device screens, with engines that you run yourself
         return _see(wizard.BASE)
-    return _wizard_page(request, step)
+    polled = request.query_params.get("poll") if step == "neighbors" else None
+    return _wizard_page(request, step, poll_result=polled if polled in ("done", "busy") else None)
+
+
+def _wizard_post(request: Request) -> None:
+    if not auth.same_site(request):
+        raise HTTPException(403, "The request doesn't say where it came from.")
+
+
+@app.post(wizard.BASE + "/dismiss")
+def wizard_dismiss(request: Request, _: None = Depends(_wizard_session)):
+    """Stop offering setup without finishing it (#457): Settings drops
+    "Continue setup" and keeps a link to the wizard."""
+    _wizard_post(request)
+    conn = _conn()
+    try:
+        db.init(conn)
+        wizard.dismiss(conn)
+    except sqlite3.Error:
+        raise HTTPException(409, "patchbay can't write to its database. Try again.")
+    finally:
+        conn.close()
+    return _see("/settings")
+
+
+@app.post(wizard.BASE + "/poll")
+def wizard_poll(request: Request, _: None = Depends(_wizard_session)):
+    """Poll now, on the neighbors screen (#457): the poll that Ops runs, then
+    back to the screen. The engine is not asked anything: the poll reads what
+    the engines already have."""
+    _wizard_post(request)
+    state = _wizard_state()
+    if state is None or state.finished:
+        return _done_with_wizard()
+    try:
+        _run_poll()
+        how = "done"
+    except HTTPException as e:
+        if e.status_code not in (409, 503):
+            raise
+        how = "busy"
+    return _see(wizard.path("neighbors") + f"?poll={how}")
 
 
 @app.post(wizard.BASE + "/{step}")
@@ -2305,8 +2353,7 @@ def wizard_move(request: Request, step: str, _: None = Depends(_wizard_session),
     takes the confirmation that you saved the key file, once there is one."""
     if step not in wizard.STEPS:
         raise HTTPException(404, "There is no such setup screen.")
-    if not auth.same_site(request):
-        raise HTTPException(403, "The request doesn't say where it came from.")
+    _wizard_post(request)
     order = wizard.steps(load_settings())
     go = f.get("go", "")
     if go not in ("next", "skip", "finish") or step not in order:
@@ -3760,8 +3807,9 @@ import threading
 _ops_lock = threading.Lock()
 
 
-@app.post("/ops/poll")
-def ops_poll(source: str | None = None):
+def _run_poll(source: str | None = None) -> list[str]:
+    """One poll cycle on request, what /ops/poll and the setup wizard's
+    **Poll now** (#457) run: raises 409 when an action or a poll is running."""
     from contextlib import ExitStack
 
     from . import poll
@@ -3808,11 +3856,16 @@ def ops_poll(source: str | None = None):
             conn.close()
             _ops_lock.release()
     if not cycle.ran:
-        return {"lines": report.lines}
+        return report.lines
     # after commit: a receiver never holds the database or the lock
     poll.deliver(settings, cycle.notes, report)
     _save_last_poll(report.lines, cycle.started)   # now with the dispatch and snapshot lines
-    return {"lines": report.lines}
+    return report.lines
+
+
+@app.post("/ops/poll")
+def ops_poll(source: str | None = None):
+    return {"lines": _run_poll(source)}
 
 
 def _save_last_poll(lines: list[str], started: float | None = None) -> None:

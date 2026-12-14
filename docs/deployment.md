@@ -192,7 +192,9 @@ data source for them: **Settings** lists them as managed.
 
 After the password, a new install goes on to the setup wizard. Each screen is
 a part of **Settings**, and saves through it, so anything that you skip is
-there later. Until you finish, **Settings** links back to the wizard. An
+there later. Until you finish, **Settings** links back to the wizard, and
+**Stop offering setup** on any screen takes the "Continue setup" box away while
+leaving the screens open. An
 install that you upgraded, moved, or restored has its devices already, and
 doesn't show the wizard.
 
