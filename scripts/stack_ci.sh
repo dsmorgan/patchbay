@@ -875,17 +875,28 @@ case "$(post -d "device=sim2" "$base/settings/logins/host-key/forget" | cut -d' 
     *) fail "Settings forgot a key without a signed-in session" ;;
 esac
 [ "$(forget_requests)" = 0 ] || fail "a request to forget a key without a signed-in session"
-[ "$(post -b "$jar" -d "device=sim2" "$base/settings/logins/host-key/forget" | cut -d' ' -f1)" = 303 ] \
+# Forget key confirms the fingerprint that the page shows with the warning,
+# the key that Oxidized refused (#460): without it, the route refuses
+[ "$(post -b "$jar" -d "device=sim2" "$base/settings/logins/host-key/forget" | cut -d' ' -f1)" = 409 ] \
+    || fail "Settings forgot the key without the fingerprint that it showed"
+[ "$(forget_requests)" = 0 ] || fail "a request to forget a key without the fingerprint shown"
+shown=$(curl -s --max-time 20 -b "$jar" "$base/settings/logins" \
+        | grep -o 'name="fingerprint" value="SHA256:[A-Za-z0-9+/]\{43\}"' | head -n 1 | cut -d'"' -f4)
+grep -qxF "$shown" <<< "$(sim_prints)" || fail "Settings shows no fingerprint of the device's new keys ($shown)"
+[ "$(post -b "$jar" -d "device=sim2" --data-urlencode "fingerprint=$shown" \
+      "$base/settings/logins/host-key/forget" | cut -d' ' -f1)" = 303 ] \
     || fail "Settings didn't forget the key"
 [ "$(forget_requests)" = 1 ] || fail "Settings wrote no request to forget the key"
 request=$(dc exec -T poller sh -c 'cat /run/patchbay/requests-config-backup/host-key-forget-*.json')
 grep -qF "$first_print" <<< "$request" || fail "the request doesn't name the key it forgets"
+grep -qF "\"expect\": \"$shown\"" <<< "$request" || fail "the request doesn't name the key to record"
 for secret in "$login_pw" "$enable_pw"; do
     ! grep -qF "$secret" <<< "$request" || fail "the request holds a login's secret"
 done
 new_print() { p=$(recorded_print); [ -n "$p" ] && [ "$p" != "$first_print" ]; }
 until_ok 180 "the engine to record the device's new key" new_print
 grep -qxF "$(recorded_print)" <<< "$(sim_prints)" || fail "the new recorded key isn't the device's"
+[ "$(recorded_print)" = "$shown" ] || fail "the engine recorded another key than the one confirmed"
 grep -q 'forgot the SSH host key of sim2' <<< "$(dc logs --no-color config-backup)" \
     || fail "the engine's log doesn't say that it forgot the key"
 before=$(accepted)
