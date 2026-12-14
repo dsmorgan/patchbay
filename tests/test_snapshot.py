@@ -33,6 +33,16 @@ tacacs-server key sharedkey
     assert n >= 5
 
 
+@pytest.mark.parametrize("brk", ["\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028",
+                                 "\u2029"])
+def test_scrub_config_keeps_a_secrets_line_whole_across_other_breaks(brk):
+    """Only \\n, \\r\\n, and \\r end a line: a secret with another of
+    str.splitlines()'s breaks in it is redacted whole, never only up to it."""
+    out, n = scrub_config(f"hostname sw1\r\nusername admin password abc{brk}def\rend\n")
+    assert "def" not in out and n == 1
+    assert out == "hostname sw1\nusername admin password <redacted>\nend"
+
+
 def test_scrub_config_drops_private_key_blocks():
     cfg = ("interface 1\n-----BEGIN RSA PRIVATE KEY-----\nMIIabc\nMIIdef\n"
            "-----END RSA PRIVATE KEY-----\ninterface 2\n")

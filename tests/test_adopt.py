@@ -487,6 +487,31 @@ def test_a_delimiter_is_one_character_and_never_a_pattern(kind, text, sep):
     assert adopt.delimiter(kind, text) == sep
 
 
+# every character but \n that str.splitlines() splits on: none ends a line
+# for Oxidized (Ruby's each_line), so none may end one here, or a piece of a
+# password would read as a device's name or a user name
+SPLITLINES_ONLY = ["\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029", "\r"]
+
+
+@pytest.mark.parametrize("brk", SPLITLINES_ONLY, ids=[hex(ord(b)) for b in SPLITLINES_ONLY])
+def test_router_db_and_the_config_end_lines_at_newline_alone(brk):
+    fmt = adopt.list_format(HAND_CONFIG.encode())
+    # a password cell with the break in it, followed by text that would read
+    # as another device's line to a reader that split there
+    data = f"sw1:192.0.2.2:ios:pw{brk}leak:192.0.2.9:ios\r\nsw2:192.0.2.3:ios\n".encode()
+    rows = adopt.list_rows(data, fmt)
+    assert [(r["line"], r["name"]) for r in rows] == [(1, "sw1"), (2, "sw2")]
+    assert "leak" not in json.dumps(rows)
+    # the config: a password's line stays one line, so no piece of it reads
+    # as a user name
+    fields = adopt.config_fields(f"password: pw{brk}username: leak\nmodel: ios\r\n")
+    assert "username" not in fields and fields["model"] == ("text", "ios")
+    assert "leak" not in json.dumps(fields)
+    # a comment line with the break in it is still one comment line
+    assert not adopt.has_device_line(f"# a comment{brk}sw1:192.0.2.2:ios\n".encode())
+    assert adopt.has_device_line(b"# a comment\r\nsw1:192.0.2.2:ios")
+
+
 def test_a_long_line_of_a_config_is_skipped_quickly():
     import time
     started = time.monotonic()
