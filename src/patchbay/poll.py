@@ -184,6 +184,32 @@ def _restore(conn: sqlite3.Connection, settings, report: Report, since: float) -
         report.say(line, err=line.startswith("[warn]"))
 
 
+def _snmp_rotation(conn: sqlite3.Connection, report: Report) -> None:
+    """Record how a change of an SNMP credential's secret ended in the
+    monitoring engine, and save the new secret when it was done (#415),
+    before the restore step adds a device with it. Never fails the poll."""
+    from . import snmp_rotation
+
+    try:
+        last = snmp_rotation.finish(conn)
+    except sqlite3.Error as e:
+        _rollback(conn)
+        report.say(f"[warn] devices: {e}", err=True)
+        return
+    except Exception as e:      # a bug here must not fail the poll
+        _rollback(conn)
+        report.say(f"[warn] devices: SNMP credential change: {type(e).__name__}", err=True)
+        return
+    if last is None:
+        return
+    if last["state"] == "done":
+        report.say(f"[ok]   devices: the monitoring engine changed the secret of the SNMP "
+                   f"credential {last['credential']}: {last['reason']}")
+    else:
+        report.say(f"[warn] devices: the monitoring engine kept the old secret of the SNMP "
+                   f"credential {last['credential']}: {last['reason']}", err=True)
+
+
 def _acknowledge(settings, report: Report) -> None:
     """Tell the managed monitoring engine that this poll used the token in
     its link file (rotation.acknowledge). Never fails the poll."""
@@ -336,6 +362,9 @@ def _run(conn, settings, collectors, report, configured, full, normalize) -> Cyc
         elif "librenms" in collectors:
             report.say("[warn] pin: skipped, because this poll has no new data from "
                        "librenms", err=True)
+
+    # a new SNMP secret that the engine took, before the restore step uses it (#415)
+    _snmp_rotation(conn, report)
 
     # a device that patchbay has and the managed engine lacks goes back (#354)
     if "librenms" in landed:

@@ -39,6 +39,10 @@ class Engine:
             f = bin_dir / name
             f.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE}" {name} "$@"\n')
             f.chmod(0o755)
+        # gosu runs the rest as the user it names: here, as the test's user
+        gosu = bin_dir / "gosu"
+        gosu.write_text('#!/bin/sh\nRUN_AS=$1; export RUN_AS; shift\nexec "$@"\n')
+        gosu.chmod(0o755)
         self.pw = tmp / "pw"
         self.pw.write_text("db-pw-0123")
         self.pw.chmod(0o600)

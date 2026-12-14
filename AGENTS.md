@@ -121,6 +121,12 @@ map positions); the MCP tools and `/healthz` open the database read-only.
   The devices and their SNMP credentials are settings (`DEVICE_SETTINGS`):
   only `change_devices` and the command line's import change them, and the
   secrets are sealed in `snmp_secrets`, never in an entry.
+- `snmp_rotation.py` — a new secret for an SNMP credential that devices use
+  (#415): the request (through `rotation.write_snmp`, the one request file
+  with a secret), the wait for the engine's state file, and the save, only
+  after the engine says done for the nonce that patchbay waits for
+  (`settings_store.save_rotated_snmp`). The engine's side is
+  `images/monitor/setup.sh` (`rotate-snmp`) and `rotate-snmp.php`.
 - `adopt.py` — adoption (#359): the devices that an engine has and patchbay's
   list doesn't, from the stored LibreNMS list, a fresh read of it (one GET, for
   the SNMP credentials), and a hand-written `router.db` (never its passwords).

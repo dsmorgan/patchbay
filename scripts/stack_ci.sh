@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Start the stack file as a user would, with the images this checkout built,
 # and check it from the setup code to a good poll (#338), the rotation of the
-# monitoring engine's token and database password from Ops (#353), and the
-# way back from an older dbdata restored without its engine-secrets (#404),
-# and the config backup engine's device list that patchbay writes (#356).
+# monitoring engine's token and database password from Ops (#353), the change
+# of a device's SNMP community from Settings (#415), the way back from an older
+# dbdata restored without its engine-secrets (#404), and the config backup
+# engine's device list that patchbay writes (#356).
 #
 #   scripts/stack_ci.sh full   compose.yaml: patchbay and both engines
 #   scripts/stack_ci.sh app    compose.app.yaml: patchbay alone
@@ -261,14 +262,16 @@ done
 hashes=$(dc exec -T monitor sh -c 'MYSQL_PWD=$(cat "$DB_PASSWORD_FILE") mariadb -N -B -h "$DB_HOST" -u "$DB_USER" "$DB_NAME" \
     -e "select username, password is null from users order by username"' | tr -d '\r' | tr '\t\n' ' ')
 [ "$hashes" = "citest 0 patchbay 1 " ] || fail "the accounts' password hashes are not as expected: $hashes"
-# the device is the engine image's own snmpd, so no other image is pulled
-cat > snmpd.conf <<'EOF'
+# the device is the engine image's own snmpd, so no other image is pulled. Its
+# folder is mounted, not the file, so that a HUP reads a new config (#415)
+mkdir snmp
+cat > snmp/snmpd.conf <<'EOF'
 agentaddress udp:161
 rocommunity cipublic default
 sysName sim1.example.net
 EOF
 docker run -d --name "$sim" --network "${COMPOSE_PROJECT_NAME}_default" \
-    --network-alias snmp-sim -v "$scratch/snmpd.conf:/etc/snmp/snmpd.conf:ro" \
+    --network-alias snmp-sim -v "$scratch/snmp:/etc/snmp:ro" \
     --entrypoint snmpd ghcr.io/dsmorgan/patchbay-monitor:ci -f -Lo -C -c /etc/snmp/snmpd.conf > /dev/null
 until_ok 60 "the simulated device to answer" \
     dc exec -T monitor snmpget -v2c -c cipublic -t 2 -r 0 snmp-sim 1.3.6.1.2.1.1.5.0
@@ -420,6 +423,76 @@ import json, sys, urllib.request as u
 r = u.Request(sys.argv[1] + '/api/v0/devices/snmp-sim', headers={'X-Auth-Token': sys.argv[2]})
 print(json.load(u.urlopen(r, timeout=10))['devices'][0]['overwrite_ip'])" "$address" "$token" | tr -d '\r')
 [ "$override" = "$sim_ip" ] || fail "the pin set the IP override to '$override', not the device's address"
+
+step "Settings changes the simulated device's SNMP community; the engine keeps its graphs (#415)"
+# device <key>: one value of the engine's record of the simulated device
+device() {
+    dc exec -T poller python -c "
+import json, sys, urllib.request as u
+r = u.Request(sys.argv[1] + '/api/v0/devices/snmp-sim', headers={'X-Auth-Token': sys.argv[2]})
+print(json.load(u.urlopen(r, timeout=10))['devices'][0][sys.argv[3]])" "$address" "$token" "$1" | tr -d '\r'
+}
+rrds() { dc exec -T monitor sh -c 'find /data/rrd/snmp-sim -name "*.rrd" | wc -l' | tr -d '\r '; }
+snmp_request() { dc exec -T poller test -e /run/patchbay/requests/monitor-snmp.json; }
+change_secret() { # change_secret <community>: the page's answer, then its status
+    curl -s --max-time 180 -b "$jar" -H "Origin: $base" -w '\n%{http_code}' \
+        -d "name=ci&step=save&community=$1" "$base/settings/devices/credential/rotate"
+}
+device_id=$(device device_id)
+graphs=$(rrds)
+[ "$graphs" -gt 0 ] || fail "the engine has no graphs for the device"
+echo "the engine has device $device_id with $graphs graph files"
+# a community that the device refuses: the engine keeps the old one, and
+# Settings shows why
+answer=$(change_secret ci-wrong-community)
+[ "${answer##*$'\n'}" = 409 ] || { echo "$answer" | sed 's/<[^>]*>//g' | grep -v '^\s*$' | tail -20; fail "a refused community didn't fail"; }
+grep -q "kept the old secret of ci" <<< "$answer" || fail "the page doesn't say that the engine kept the old secret"
+grep -q "snmp-sim didn.*t answer over SNMP with the new secret" <<< "$answer" \
+    || fail "the page doesn't show the engine's reason"
+grep -q "snmp-sim didn.*t answer over SNMP" <<< "$(curl -s --max-time 20 -b "$jar" "$base/settings")" \
+    || fail "Settings doesn't show the engine's reason"
+! snmp_request || fail "the request, which holds the secret, is still there after the failure"
+lnms device:poll snmp-sim > /dev/null
+[ "$(device sysName)" = sim1.example.net ] || fail "the engine doesn't poll the device with the old community"
+# the device moves to a new community, with a new name to tell its answers apart
+printf 'agentaddress udp:161\nrocommunity cinewcommunity default\nsysName sim2.example.net\n' > snmp/snmpd.conf
+docker kill -s HUP "$sim" > /dev/null
+until_ok 60 "the simulated device to take the new community" \
+    dc exec -T monitor snmpget -v2c -c cinewcommunity -t 2 -r 0 snmp-sim 1.3.6.1.2.1.1.5.0
+answer=$(change_secret cinewcommunity)
+[ "${answer##*$'\n'}" = 200 ] || { echo "$answer" | sed 's/<[^>]*>//g' | grep -v '^\s*$' | tail -20; fail "Settings didn't change the community"; }
+grep -q 'Secret changed' <<< "$answer" || fail "the page doesn't say that the secret changed"
+! grep -qF cinewcommunity <<< "$answer" || fail "the page shows the new community"
+! snmp_request || fail "the request, which holds the secret, is still there after the change"
+# the engine polls with the new community, and the device refuses the old one
+lnms device:discover snmp-sim > /dev/null
+lnms device:poll snmp-sim > /dev/null
+[ "$(device sysName)" = sim2.example.net ] || fail "the engine doesn't poll the device with the new community"
+if dc exec -T monitor snmpget -v2c -c cipublic -t 2 -r 0 snmp-sim 1.3.6.1.2.1.1.5.0 > /dev/null 2>&1; then
+    fail "the device still answers the old community"
+fi
+# the same device, with its graphs
+[ "$(device device_id)" = "$device_id" ] || fail "the device has another id after the change"
+[ "$(rrds)" -ge "$graphs" ] || fail "the device lost graphs in the change"
+for text in "$(curl -s --max-time 20 -b "$jar" "$base/settings")" \
+            "$(dc logs --no-color patchbay poller monitor 2>&1)"; do
+    ! grep -qF cinewcommunity <<< "$text" || fail "a page or a log holds the new community"
+done
+changes=$(dc exec -T poller python -c "
+import sqlite3
+c = sqlite3.connect('file:/data/patchbay.db?mode=ro', uri=True)
+print(' '.join(r[0] for r in c.execute(\"select coalesce(new, '') from settings_history where setting = 'snmp_secret'\")))" | tr -d '\r')
+grep -q 'rotation requested' <<< "$changes" && grep -q '"rotated"' <<< "$changes" \
+    && grep -q 'rotation failed' <<< "$changes" || fail "the history doesn't record the changes: $changes"
+! grep -qF cinewcommunity <<< "$changes" || fail "the history holds the new community"
+# patchbay saved the new community: the restore step adds the device again
+# with it, and the engine checks it with the device's only community
+lnms device:remove snmp-sim > /dev/null
+poll=$(dc exec -T poller patchbay poll) || { echo "$poll"; fail "the poll after the community change failed"; }
+grep -q '^\[ok\]   devices: added 1 that the monitoring engine lacked: snmp-sim' <<< "$poll" \
+    || { echo "$poll"; fail "patchbay didn't add the device again with the new community"; }
+lnms device:discover snmp-sim > /dev/null
+lnms device:poll snmp-sim > /dev/null
 
 step "a restart keeps the token; a token that stops working is replaced at the next start"
 setup_lines() { dc logs --no-color monitor | grep -c "patchbay-setup: $1" || true; }

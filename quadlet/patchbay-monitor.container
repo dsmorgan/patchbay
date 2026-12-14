@@ -33,7 +33,7 @@ EnvironmentFile=%E/patchbay/.env
 Volume=patchbay-lnms_data.volume:/data
 Volume=patchbay-engine-secrets.volume:/run/patchbay/engine
 Volume=patchbay-link.volume:/run/patchbay/link
-Volume=patchbay-requests.volume:/run/patchbay/requests:ro
+Volume=patchbay-requests.volume:/run/patchbay/requests
 Network=patchbay-engines.network:alias=monitor
 Network=patchbay-default.network:alias=monitor,alias=librenms
 

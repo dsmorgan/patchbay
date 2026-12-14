@@ -34,7 +34,7 @@ from fastapi.templating import Jinja2Templates
 from . import alert_view, alerting, db, expected_tunnels, known_cables, silences, transports
 from . import access, config, mcp_token, rotation
 from . import devices as managed_devices
-from . import neighbors, wizard
+from . import neighbors, snmp_rotation, wizard
 from . import config_backup, config_view, device_view, dns_fallback, limits, routed, settings_nav, settings_store, settings_view, shortcuts
 from . import (managed, pins, premigrate, review, scheduled_backup, source_check, source_view, sources, spare_ports,
                stack, stack_health, update_check, upgrade_notes)
@@ -2139,6 +2139,7 @@ def _read_settings_page(view: dict) -> None:
             device_list=managed_devices.page(conn, stored, doc, settings,
                                              sources.signed_in(env) and not blocked),
             neighbor_list=neighbors.page(conn, doc),
+            snmp_change=snmp_rotation.view(conn),
             adopt=adopt.page(conn, doc, settings, sources.signed_in(env) and not blocked),
             unused=settings_store.unused_lines(env) if stored.seeded else [],
             unused_sources=settings_store.unused_lines(env, sources.VARS)
@@ -3272,12 +3273,129 @@ def devices_credential_remove(request: Request, _: None = Depends(_device_editor
         if users:
             raise settings_store.DevicesRefused(
                 f"Devices use it: {', '.join(users)}. Remove them first.")
+        if busy == name:
+            raise settings_store.DevicesRefused(SNMP_BUSY.format(name=name))
         return {**doc, "snmp_credentials": [e for e in have if e["name"] != name]}
+
+    busy = _snmp_busy()
 
     if why := _device_change(request, edit):
         return _device_page(request, 409, heading="SNMP credential not removed",
                             error=f"Nothing was removed. {why}")
     return Response(status_code=303, headers={"Location": settings_nav.url("snmp_credentials")})
+
+
+# while the monitoring engine changes a credential's secret (#415)
+SNMP_BUSY = ("The monitoring engine is changing the secret of the SNMP credential {name}. Wait "
+             "until it ends, on Settings under SNMP credentials.")
+SNMP_LABELS = {"community": "Community", "auth_password": "Authentication password",
+               "privacy_password": "Privacy password"}
+
+
+def _snmp_busy() -> str | None:
+    """The SNMP credential whose new secret the engine is changing, or None."""
+    conn = _conn()
+    try:
+        return snmp_rotation.busy(conn)
+    except sqlite3.Error:
+        raise HTTPException(409, "patchbay can't read its settings. Try again.")
+    finally:
+        conn.close()
+
+
+def _snmp_page(request: Request, status: int = 200, **view) -> Response:
+    response = templates.TemplateResponse(request, "snmp_rotate.html",
+                                          {"heading": "SNMP credentials", **view},
+                                          status_code=status)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.post("/settings/devices/credential/rotate")
+def devices_credential_rotate(request: Request, _: None = Depends(_device_editor),
+                              f: dict[str, str] = Depends(_rule_form)):
+    """A new secret for an SNMP credential (#415). Without `step=save`, the
+    answer is the form. For a credential that devices use, the monitoring
+    engine checks each device with the new secret and changes it there
+    first, through its own script (snmp_rotation.py): this waits for its
+    answer, and patchbay saves the secret only once the engine says done. A
+    credential that no device uses saves it at once. No answer shows the
+    secret."""
+    settings = _device_settings()
+    name = f.get("name", "")
+    conn = _conn()
+    try:
+        db.init(conn)
+        doc = settings_store.read(conn).doc
+        waiting = snmp_rotation.pending(conn)
+    except (sqlite3.Error, settings_store.DeclarationReadError):
+        raise HTTPException(409, "patchbay can't read its settings. Try again.")
+    finally:
+        conn.close()
+    entry = next((e for e in doc.get("snmp_credentials", ()) if e["name"] == name), None)
+    if entry is None:
+        return _snmp_page(request, 409, heading="Secret not changed",
+                          error="That SNMP credential is gone.")
+    parts = settings_store.snmp_parts(entry)
+    if not parts:
+        return _snmp_page(request, 409, heading="Secret not changed",
+                          error=f"The SNMP credential {name} has no secret to change.")
+    users = snmp_rotation.users(doc, name)
+    if f.get("step") != "save":
+        return _snmp_page(request, heading=f"New secret for {name}", users=users,
+                          waiting=waiting, form={"name": name, "parts": parts,
+                                                 "labels": SNMP_LABELS})
+    given = {p: f.get(p, "") for p in parts}
+    if not users:
+        def edit(doc: dict) -> dict:
+            if not any(e["name"] == name for e in doc.get("snmp_credentials", ())):
+                raise settings_store.DevicesRefused("That SNMP credential is gone.")
+            if snmp_rotation.users(doc, name):
+                raise settings_store.DevicesRefused(
+                    "A device uses it now. Open Change secret again.")
+            return doc
+
+        if why := _device_change(request, edit, {name: given}):
+            return _snmp_page(request, 409, heading="Secret not changed",
+                              error=f"Nothing was saved. {why}")
+        return _snmp_page(request, heading="Secret changed",
+                          said=f"Saved the new secret of {name}. No device uses it, so the "
+                               "monitoring engine had nothing to change.")
+    env = environment()
+    conn = _conn()
+    try:
+        nonce = snmp_rotation.ask(conn, env, _author(request, load_settings(read_db=False)),
+                                  name, given)
+        ended = snmp_rotation.wait(conn, nonce)
+    except snmp_rotation.Refused as e:
+        return _snmp_page(request, 409, heading="Secret not changed", error=f"Nothing changed. {e}")
+    except rotation.Unavailable:
+        return _snmp_page(request, 409, heading="Secret not changed",
+                          error="Nothing changed. patchbay can't reach the monitoring engine's "
+                                "requests folder, or the engine hasn't written its link file.")
+    except KeyProblem as e:
+        return _snmp_page(request, 409, heading="Secret not changed",
+                          error=f"Nothing changed, because patchbay can't encrypt the secret. {e}")
+    except OSError as e:
+        return _snmp_page(request, 503, heading="Secret not changed",
+                          error=f"Nothing changed. patchbay couldn't write the request: "
+                                f"{e.strerror or type(e).__name__}.")
+    except sqlite3.Error:
+        raise HTTPException(503, db.BUSY_TEXT)
+    finally:
+        conn.close()
+    if ended is None:
+        return _snmp_page(request, 202, heading="Secret change under way",
+                          said=f"The monitoring engine is still checking the devices that use "
+                               f"{name}. patchbay saves the new secret once the engine says it's "
+                               "done, at the latest at the next poll. Settings shows how it ends.")
+    if ended["state"] == "done":
+        return _snmp_page(request, heading="Secret changed", reason=ended["reason"],
+                          said=f"The monitoring engine changed the secret of {name} for the "
+                               "devices that use it, and patchbay saved it.")
+    return _snmp_page(request, 409, heading="Secret not changed", reason=ended["reason"],
+                      error=f"The monitoring engine kept the old secret of {name}, and so did "
+                            "patchbay.")
 
 
 @contextlib.contextmanager
@@ -3334,7 +3452,9 @@ def devices_add(request: Request, _: None = Depends(_device_editor),
     doc = stored.doc
     credential = next((e for e in doc.get("snmp_credentials", ()) if e["name"] == entry["snmp"]),
                       None)
+    busy = _snmp_busy()
     why = ("That SNMP credential is gone." if credential is None else
+           SNMP_BUSY.format(name=busy) if busy == entry["snmp"] else
            next((p.partition(": ")[2].capitalize() + "." for p in settings_store.device_problems(
                {**doc, "devices": [*doc.get("devices", ()), entry]})), None)
            or next((f"There is a device called {entry['name']} already."

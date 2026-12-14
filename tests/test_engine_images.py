@@ -190,7 +190,9 @@ def test_each_image_is_one_pinned_upstream_plus_its_scripts(name, upstream):
     copies = [ln.split()[1:] for ln in lines if ln.startswith("COPY ")]
     scripts = {"monitor": [["entrypoint.sh", "/usr/local/bin/patchbay-entrypoint"],
                            ["setup.sh", "/usr/local/bin/patchbay-setup"],
-                           ["rotate-db.php", "/usr/local/lib/patchbay/rotate-db.php"]],
+                           ["rotate-db.php", "/usr/local/lib/patchbay/rotate-db.php"],
+                           # the change of an SNMP credential's secret (#415)
+                           ["rotate-snmp.php", "/usr/local/lib/patchbay/rotate-snmp.php"]],
                "config-backup": [["entrypoint.sh", "/usr/local/bin/patchbay-entrypoint"],
                                  ["devices.sh", "/usr/local/lib/patchbay/devices.sh"],
                                  # its run hook, which records each run (#357)

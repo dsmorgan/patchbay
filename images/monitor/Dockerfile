@@ -1,6 +1,7 @@
 # patchbay-monitor: the monitoring engine (LibreNMS today) at the version this
 # release was tested with, plus a startup script and the setup it starts
-# (#350), and the rotation of its credentials from Ops (#353). Nothing else in the upstream image changes: its user, files,
+# (#350), the rotation of its credentials from Ops (#353), and the change of
+# an SNMP credential's secret for its devices (#415). Nothing else in the upstream image changes: its user, files,
 # licenses, health check, and service layout stay as shipped.
 #
 # The tag AND the digest pin the engine. Dependabot proposes both together
@@ -17,8 +18,10 @@ RUN mkdir -p /run/patchbay \
 # the scripts keep their executable bits from git
 COPY entrypoint.sh /usr/local/bin/patchbay-entrypoint
 COPY setup.sh /usr/local/bin/patchbay-setup
-# the database password's rotation from Ops (#353), which setup.sh runs
+# the database password's rotation from Ops (#353), and the change of an SNMP
+# credential that devices use (#415), which setup.sh runs
 COPY rotate-db.php /usr/local/lib/patchbay/rotate-db.php
+COPY rotate-snmp.php /usr/local/lib/patchbay/rotate-snmp.php
 
 # Upstream's ENTRYPOINT is /init (s6-overlay) with no CMD. The script passes
 # every argument and the whole environment through to it, so the web service
