@@ -1030,6 +1030,21 @@ password_env = "SWITCH_BACKUP_PASSWORD"
 enable_env = "SWITCH_ENABLE_SECRET"
 ```
 
+**With the `linuxgeneric` model, an enable password runs `su -`.** Oxidized
+enters the enable password at `su -` after it signs in. On a Linux host whose
+root account is locked, `su -` fails, and the backup times out. Give such
+hosts a login without an enable password.
+
+#### Legacy SSH algorithms
+
+The managed engine reaches devices that offer only legacy SSH algorithms,
+such as the key exchange `diffie-hellman-group1-sha1`, the cipher
+`aes256-cbc`, and an `ssh-rsa` host key, without any settings. Oxidized adds
+every algorithm that its SSH library supports to the ones it offers, legacy
+ones included, so the device and the engine settle on one that they share.
+The engine's host key check uses the same algorithms (see
+[SSH host keys](#ssh-host-keys)).
+
 #### SSH host keys
 
 Oxidized can check each device's SSH host key against the keys that it has

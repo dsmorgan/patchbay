@@ -7,7 +7,8 @@
 # removed, with and without MYSQL_PASSWORD in .env (#404, #424), the config
 # backup engine's device list that patchbay writes (#356), and the device SSH
 # host keys that the engine records and checks (#425), with a login's enable
-# password (#426) and a device whose model Oxidized hasn't got.
+# password (#426) and a device whose model Oxidized hasn't got, and a backup of
+# a device that offers only legacy SSH algorithms, with no SSH settings (#448).
 #
 #   scripts/stack_ci.sh full   compose.yaml: patchbay and both engines
 #   scripts/stack_ci.sh app    compose.app.yaml: patchbay alone
@@ -48,14 +49,17 @@ cd "$scratch"
 jar=$scratch/cookies
 sim=$COMPOSE_PROJECT_NAME-sim
 ssh_sim=$COMPOSE_PROJECT_NAME-ssh
+legacy_sim=$COMPOSE_PROJECT_NAME-legacy
+legacy_net=$COMPOSE_PROJECT_NAME-legacy
 
 step() { printf '\n== %s\n' "$*"; }
 fail() { echo "::error::$*"; exit 1; }
 dc() { docker compose "$@"; }
 
 remove() {
-    docker rm -f "$sim" "$ssh_sim" > /dev/null 2>&1 || true
+    docker rm -f "$sim" "$ssh_sim" "$legacy_sim" > /dev/null 2>&1 || true
     dc down -v --remove-orphans 2>&1 || true
+    docker network rm "$legacy_net" > /dev/null 2>&1 || true
 }
 
 cleanup() {
@@ -108,7 +112,9 @@ finish() {
               docker volume ls -q --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME"
               docker network ls -q --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME"
               docker ps -aq --filter "name=^$sim\$"
-              docker ps -aq --filter "name=^$ssh_sim\$"; } | grep -c . || true)
+              docker ps -aq --filter "name=^$ssh_sim\$"
+              docker ps -aq --filter "name=^$legacy_sim\$"
+              docker network ls -q --filter "name=^$legacy_net\$"; } | grep -c . || true)
     [ "$left" = 0 ] || fail "down -v left $left containers, volumes, or networks"
     trap - EXIT
     cd / && rm -rf "$scratch"
@@ -910,6 +916,93 @@ grep -qF "sim2 at $ssh_ip: forgotten" <<< "$(curl -s --max-time 20 -b "$jar" "$b
     || fail "the config backup engine's container restarted"
 ! dc exec -T config-backup grep -rqF "$login_pw" /home/oxidized/.config/oxidized/logs 2> /dev/null \
     || fail "the engine's log holds the login's password"
+
+step "a device that offers only legacy SSH algorithms: the engine backs it up with no SSH settings (#448)"
+# (a login of its own, legacy, without an enable password: with one,
+# linuxgeneric runs su, which root's locked password fails, and times out.
+# The step removes the login at its end, so a later step's removal of the
+# login ci empties the list; the network that the engine joins here lasts as
+# long as its container, which no later step recreates)
+# legacy-sw.example.net at 192.0.2.20, on a network of its own that the
+# config backup engine joins: an SSH server that offers only the key exchange
+# diffie-hellman-group1-sha1, the cipher aes256-cbc, and an ssh-rsa host key,
+# in the monitoring engine's image (Alpine), as the device above. Its login
+# shell is bash, which Oxidized's linuxgeneric model backs up: busybox's sh
+# asks the terminal for its cursor position after the prompt, so the prompt
+# that Oxidized waits for doesn't end the line, and the backup times out
+docker network create --subnet 192.0.2.0/24 "$legacy_net" > /dev/null || fail "the legacy device's network failed"
+docker run -d --name "$legacy_sim" --network "$legacy_net" --ip 192.0.2.20 --hostname legacy-sw \
+    -e "CI_LOGIN=$login_pw" --entrypoint sh ghcr.io/dsmorgan/patchbay-monitor:ci -c \
+    'apk add --no-cache openssh-server bash > /dev/null && ssh-keygen -q -t rsa -b 3072 -N "" -f /etc/ssh/ssh_host_rsa_key &&
+     adduser -D -s /bin/bash backup && printf "backup:%s\n" "$CI_LOGIN" | chpasswd > /dev/null 2>&1 &&
+     set -- -o HostKey=/etc/ssh/ssh_host_rsa_key -o KexAlgorithms=diffie-hellman-group1-sha1 \
+            -o Ciphers=aes256-cbc -o HostKeyAlgorithms=ssh-rsa -o LogLevel=DEBUG1 &&
+     /usr/sbin/sshd -T "$@" | grep -E "^(kexalgorithms|ciphers|hostkeyalgorithms) " &&
+     exec /usr/sbin/sshd -D -e "$@"' > /dev/null
+legacy_ready() { docker logs "$legacy_sim" 2>&1 | grep -q 'Server listening'; }
+until_ok 120 "the legacy SSH device to listen" legacy_ready
+offers=$(docker logs "$legacy_sim" 2>&1 | grep -E '^(kexalgorithms|ciphers|hostkeyalgorithms) ' | sort)
+[ "$offers" = "$(printf 'ciphers aes256-cbc\nhostkeyalgorithms ssh-rsa\nkexalgorithms diffie-hellman-group1-sha1')" ] \
+    || fail "the legacy device offers more than the legacy algorithms: $offers"
+docker network connect "$legacy_net" "$(dc ps -q config-backup)" || fail "the config backup engine didn't join the legacy device's network"
+# Oxidized's SSH library with only its default algorithms can't reach it;
+# Oxidized itself adds every algorithm that the library supports
+modern=$(dc exec -T -u oxidized config-backup ruby -rnet/ssh -rlogger -e '
+    begin
+      Net::SSH::Transport::Session.new("192.0.2.20", timeout: 10, verify_host_key: :never, logger: Logger.new(File::NULL)).close
+      puts "reached"
+    rescue Net::SSH::Exception => e
+      puts "refused: #{e.message[/could not settle on \w+ algorithm/]}"
+    end' 2>&1 | tr -d '\r')
+[ "$modern" = "refused: could not settle on kex algorithm" ] \
+    || fail "a client with only modern algorithms didn't fail on the key exchange: $modern"
+sed "s/LEGACY_IP/192.0.2.20/" <<'EOF_TOML' | settings_import > /dev/null || fail "the settings import of the legacy device failed"
+[[devices]]
+name = "legacy-sw.example.net"
+address = "LEGACY_IP"
+
+[[logins]]
+name = "legacy"
+user = "backup"
+password_env = "CI_LOGIN_PASSWORD"
+
+[[device_logins]]
+device = "legacy-sw.example.net"
+login = "legacy"
+model = "linuxgeneric"
+EOF_TOML
+# the poll writes the config and the list (or the poller's own poll did)
+poll=$(dc exec -T poller patchbay poll 2>&1) || true     # another source's trouble is checked elsewhere
+# the engine's config names no SSH algorithm, for any model
+! dc exec -T config-backup grep -qE '^models:|ssh_(kex|encryption|hmac|host_key)' "$cbdir/config" \
+    || fail "the engine's config has SSH settings"
+dc exec -T config-backup grep -q '^legacy-sw.example.net	192.0.2.20	linuxgeneric	backup	' "$cbdir/router.db" \
+    || fail "patchbay's list lacks the legacy device"
+legacy_key() { dc exec -T config-backup grep -q '^192.0.2.20 ssh-rsa ' "$cbdir/hostkeys/known_hosts"; }
+until_ok 180 "the engine to record the legacy device's ssh-rsa host key" legacy_key
+legacy_print=$(dc exec -T config-backup ssh-keygen -lf "$cbdir/hostkeys/known_hosts" | awk '$3 == "192.0.2.20" {print $2}' | head -n 1 | tr -d '\r')
+[ "$legacy_print" = "$(docker exec "$legacy_sim" ssh-keygen -lf /etc/ssh/ssh_host_rsa_key.pub | awk '{print $2}')" ] \
+    || fail "the recorded key ($legacy_print) isn't the legacy device's"
+backed_up() { [ "$(dc exec -T config-backup cut -f3 "$cbdir/status/legacy-sw.example.net" 2> /dev/null | tr -d '\r')" = success ]; }
+until_ok 300 "the engine to back the legacy device up" backed_up
+legacy_logs=$(docker logs "$legacy_sim" 2>&1)
+grep -q 'Accepted password for backup' <<< "$legacy_logs" || fail "the login didn't reach the legacy device"
+grep -q 'kex: algorithm: diffie-hellman-group1-sha1' <<< "$legacy_logs" || fail "the legacy device's log names no group1 key exchange"
+grep -q 'kex: client->server cipher: aes256-cbc' <<< "$legacy_logs" || fail "the legacy device's log names no aes256-cbc"
+poll=$(dc exec -T poller patchbay poll 2>&1) || true
+current=$(curl -s --max-time 20 -b "$jar" "$base/configs/legacy-sw.example.net?v=current") \
+    || fail "the legacy device's config page didn't answer"
+grep -q 'THE HOSTNAME' <<< "$current" && grep -q 'legacy-sw' <<< "$current" \
+    || fail "the legacy device's page doesn't show its backed-up config"
+! grep -qF "$login_pw" <<< "$current" || fail "the legacy device's page shows the login's password"
+page=$(curl -s --max-time 20 -b "$jar" "$base/settings/logins") || fail "Settings didn't answer"
+rid=$(grep -o 'name="name" value="legacy"><input type="hidden" name="rid" value="[0-9a-f]*"' <<< "$page" \
+      | sed 's/.*value="//; s/"$//')
+[ -n "$rid" ] || fail "Settings doesn't list the login legacy"
+[ "$(post -b "$jar" --data-urlencode "name=legacy" --data-urlencode "rid=$rid" "$base/settings/logins/delete" | cut -d' ' -f1)" = 303 ] \
+    || fail "Settings didn't remove the login legacy"
+! dc exec -T config-backup grep -q '^legacy-sw.example.net	' "$cbdir/router.db" \
+    || fail "the list still holds the legacy device after its login went"
 
 step "the config backup engine has no listener, and patchbay reads its repository (#357)"
 # no socket listens on 8888 (0x22B8) in the engine's container, and nothing answers there
