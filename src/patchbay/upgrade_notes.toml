@@ -104,3 +104,11 @@ kind = "decide"
 title = "Adopt your devices into patchbay's list?"
 body = """Your monitoring engine, or the hand-written `router.db` of the config backup engine, has devices that patchbay's device list doesn't. On Settings, under Devices, a signed-in session can adopt them: patchbay keeps them on its own list, with their SNMP credentials or config backup logins, so the list outlives the engines and a restore adds them again. Nothing changes until you confirm. From a LibreNMS that you run yourself, patchbay only reads. Adopting from `router.db` writes the engine's files and keeps yours beside them. If you'd rather not, dismiss this: your install keeps working as it does (#359)."""
 applies = "adoptable"
+
+[[note]]
+id = "snmp-change-secret"
+release = "0.39.0"
+kind = "confirm"
+title = "Settings changes the secret of an SNMP credential that devices use"
+body = """On Settings, under SNMP credentials, **Change secret** gives a credential a new secret. For a credential that devices use, the monitoring engine checks each device over SNMP with the new secret first, changes it for all of them only when every one answers, and keeps their graphs and history; patchbay saves the secret after the engine says it's done. Give the devices the new secret first. Pull the new monitoring engine image with patchbay's, and download the new `compose.yaml` (or Podman bundle): `monitor` now mounts the `requests` volume read-write, so that it removes the request, which holds the new secret, as soon as it has read it. With the old file, patchbay removes the request when it records how the change ended (#415)."""
+applies = "managed_monitor"

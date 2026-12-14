@@ -1,5 +1,7 @@
 """Rotation of the monitoring engine's credentials from **Ops** (#353,
-ADR-0007): its API token and its database password.
+ADR-0007): its API token and its database password; and the request file for
+a change of an SNMP credential's secret that devices use, from **Settings**
+(#415, snmp_rotation.py).
 
 patchbay asks, and the engine acts: patchbay never holds the database
 password, joins the engines' network, or uses the Docker socket. This module
@@ -20,13 +22,25 @@ In the requests volume, written whole and renamed, mode 600:
 - `monitor-token-ack.json`: the poller's acknowledgment, after a poll in
   which the engine answered to the token in the link file.
   `{"format": 1, "token_id": <id>, "acknowledged": "<UTC time>"}`
+- `monitor-snmp.json` (#415): a change of an SNMP credential's secret.
+  `{"format": 1, "rotate": "monitor-snmp", "nonce": "<32 hex digits>",
+  "requested": "<UTC time>", "credential": "<name>", "devices": ["<name>",
+  ...], "snmp": {"version": "v2c", "community": "<secret>"}}`, or for v3
+  `"snmp": {"version": "v3", "user": ..., "level": ..., "auth_protocol": ...,
+  "auth_password": ..., "privacy_protocol": ..., "privacy_password": ...}`
+  with the parts that its level uses. At most 256 KiB. It is the one file
+  that holds a secret: the engine reads it, says how the change ended in its
+  state file, and removes it; patchbay removes it too when it records the end.
 
 In the link volume, written by the engine:
 
-- `monitor-token-state.json`, `monitor-db-password-state.json`:
+- `monitor-token-state.json`, `monitor-db-password-state.json`,
+  `monitor-snmp-state.json`:
   `{"format": 1, "rotate": "<kind>", "nonce": "<the request's>",
   "state": "in-progress" | "waiting" | "done" | "failed", "reason": "<text>",
   "at": "<UTC time>"}`, and for the token, `"token_id": <the new token's id>`.
+  An SNMP change is never waiting, and its reason names devices, never a
+  secret.
 
 - `monitor-db-state.json` (#404): `{"format": 1, "state": "refused",
   "at": "<UTC time>"}` while the engine's database refuses the password in
@@ -34,8 +48,9 @@ In the link volume, written by the engine:
   the same time, or an engine-secrets volume made again. The next start of
   the engine that signs in removes it.
 
-No file holds a secret. The history records that a rotation was asked for
-and how it ended, never a value.
+No file holds a secret but `monitor-snmp.json`, for the seconds between
+patchbay's write and the engine's read. The history records that a rotation
+was asked for and how it ended, never a value.
 
 Nothing in the stack knows a password that such a database takes, and the
 stack keeps no earlier one to fall back on: **Ops** shows `RESET`, which sets
@@ -143,6 +158,9 @@ HISTORY_ENGINE = "monitoring engine"   # history's `who` for how one ended
 RECORDED_KEY = "rotation_recorded"
 
 MAX_BYTES = 4096
+
+SNMP = "monitor-snmp"           # a change of an SNMP credential's secret (#415)
+SNMP_MAX_BYTES = 262144
 NONCE = re.compile(r"[0-9a-f]{32}")
 WHEN = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
 
@@ -162,7 +180,7 @@ def available() -> bool:
             and os.path.isfile(os.path.join(LINK_DIR, LINK_FILE)))
 
 
-def _read(path: str) -> dict | None:
+def _read(path: str, limit: int = MAX_BYTES) -> dict | None:
     """A small JSON object from a file, or None: the file is opened without
     following a link or blocking, and must be a regular file."""
     try:
@@ -173,10 +191,10 @@ def _read(path: str) -> dict | None:
         with os.fdopen(fd, "rb") as f:
             if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
                 return None
-            raw = f.read(MAX_BYTES + 1)
+            raw = f.read(limit + 1)
     except OSError:
         return None
-    if len(raw) > MAX_BYTES:
+    if len(raw) > limit:
         return None
     try:
         doc = json.loads(raw.decode("utf-8"))
@@ -230,6 +248,36 @@ def _state(kind: str) -> dict | None:
             and NONCE.fullmatch(doc["nonce"]) and doc.get("state") in STATES):
         return doc
     return None
+
+
+def write_snmp(doc: dict) -> None:
+    """Write the request for a change of an SNMP credential's secret (#415):
+    whole, mode 600, renamed into place. The caller holds the transaction
+    that records it. Raises Unavailable, ValueError for a request that isn't
+    one, or OSError."""
+    if not available():
+        raise Unavailable
+    if doc.get("rotate") != SNMP or doc.get("format") != 1 or not NONCE.fullmatch(
+            str(doc.get("nonce"))) or len(json.dumps(doc, indent=2)) + 1 > SNMP_MAX_BYTES:
+        raise ValueError("not an SNMP request")
+    _write(f"{SNMP}.json", doc)
+
+
+def snmp_state() -> dict | None:
+    """The engine's state file for the last SNMP change, checked, or None."""
+    return _state(SNMP)
+
+
+def discard_snmp(nonce: str) -> bool:
+    """Remove the SNMP request with this nonce, which the engine has ended or
+    can no longer apply: it holds a secret. A request with another nonce
+    stays. Returns whether it removed one. Raises OSError."""
+    path = os.path.join(REQUESTS_DIR, f"{SNMP}.json")
+    doc = _read(path, SNMP_MAX_BYTES)
+    if doc is None or doc.get("rotate") != SNMP or doc.get("nonce") != nonce:
+        return False
+    os.unlink(path)
+    return True
 
 
 def ask(conn: sqlite3.Connection, kind: str, who: str) -> str:

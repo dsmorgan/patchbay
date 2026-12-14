@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}{{ heading }} — patchbay{% endblock %}
+{% block main %}
+<h1>{{ heading }}</h1>
+{% if error %}<p role="alert" class="warn">{{ error }}</p>{% endif %}
+{% if said %}<p role="status">{{ said }}</p>{% endif %}
+{% if reason %}<p>The monitoring engine said: {{ reason }}</p>{% endif %}
+{% if form %}
+{% if users %}
+<p>{{ users|length }} device{{ "" if users|length == 1 else "s" }} use{{ "s" if users|length == 1 else "" }}
+  <b>{{ form.name }}</b>: <span class="mono">{{ users|join(", ") }}</span>. The monitoring engine checks each
+  one over SNMP with the new secret first. Only when every device answers does it change the secret, for all
+  of them at once, and each device keeps its graphs and history. patchbay saves the new secret after the
+  engine says it's done. If a device doesn't answer, nothing changes, here or in the engine.</p>
+<p>So give the devices the new secret first, or let them take both for a while, and then enter it here.</p>
+{% else %}
+<p>No device uses <b>{{ form.name }}</b>, so patchbay saves the new secret at once.</p>
+{% endif %}
+{% if waiting %}
+<p role="alert" class="warn">The monitoring engine is still changing the secret of the SNMP credential
+  {{ waiting.credential }}. Wait until it ends.</p>
+{% endif %}
+<form method="post" action="/settings/devices/credential/rotate" class="devform" autocomplete="off">
+  <input type="hidden" name="name" value="{{ form.name }}">
+  <input type="hidden" name="step" value="save">
+  <fieldset class="f"><legend>New secret for {{ form.name }}</legend><div class="ins">
+    {% for p in form.parts %}
+    <label class="in">{{ form.labels[p] }} <input name="{{ p }}" type="password" required
+      autocomplete="new-password" spellcheck="false"></label>
+    {% endfor %}
+  </div>
+  {% if users %}<p class="hint">The engine checks every device before it answers, which can take a minute or
+    two.</p>{% endif %}
+  <p><button type="submit" class="go">Change the secret</button></p></fieldset>
+</form>
+{% endif %}
+<p><a href="{{ settings_url('snmp_credentials') }}">Back to Settings</a></p>
+{% endblock %}

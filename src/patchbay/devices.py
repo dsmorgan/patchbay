@@ -32,7 +32,7 @@ from urllib.parse import quote
 
 import httpx
 
-from . import db, limits, settings_store as store, sources
+from . import db, limits, settings_store as store, snmp_rotation, sources
 from .dns_fallback import name_key
 from .vault import KeyProblem, Vault
 
@@ -265,7 +265,11 @@ def restore_step(conn: sqlite3.Connection, settings: Any, env: Mapping[str, str]
                if "snmp" in d and name_key(d["name"]) not in have]
     refused, now, vault = _refusals(conn), db.now(), Vault(env)
     busy = _refusals(conn, BUSY_KEY)        # read after the list: see mark()
-    missing = [d for d in missing if not _busy(busy.get(d["name"]), since, now)]
+    # while the engine changes a credential's secret (#415), its devices wait:
+    # an add now would take the secret that the change replaces
+    held = snmp_rotation.busy(conn)
+    missing = [d for d in missing if not _busy(busy.get(d["name"]), since, now)
+               and d["snmp"] != held]
     added, waiting, lines = [], 0, []
     for d in missing:
         last = refused.get(d["name"])

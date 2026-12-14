@@ -853,14 +853,25 @@ then outlives the engine: a new host gets its devices back from a backup.
   engine lacks, as on a new host after a restore. A device that the engine refuses
   waits an hour before the next try, and **Settings** shows the engine's answer.
 
+- **Change secret** gives a credential a new secret (#415). For a credential that
+  devices use, the engine checks each of those devices over SNMP with the new
+  secret first, and only when every one answers does it change the secret, for all
+  of them at once. Each device keeps its graphs and history. patchbay saves the new
+  secret only after the engine says it's done, and the page waits for that, which
+  can take a minute or two. If a device doesn't answer, nothing changes, in the
+  engine or in patchbay, and **Settings** shows the engine's reason. So give the
+  devices the new secret first, or let them take both for a while. One change runs
+  at a time, and meanwhile **Settings** adds no device with that credential. A
+  credential that no device uses saves the new secret at once. The history records
+  that a change was asked for and how it ended, never a value.
+
 The scope is add, remove, and credentials. Everything else about a device stays in
 the engine. A device is never edited: to change its address or its credential,
-remove it and add it again. A credential is added and removed, never changed, and
-one that devices use can't be removed. To change the credential of devices, add a
-new one. patchbay doesn't yet change a credential that devices use, because the
-engine's API can't change the SNMP credential of a device that exists. Devices that
-you added in the engine yourself stay there, and **Settings** offers to
-[adopt them](#adopt-devices).
+remove it and add it again. A credential's version, user, level, and protocols
+never change: to change those, add a new credential. One that devices use can't be
+removed. `patchbay settings import` doesn't change the secret of a credential that
+devices use: use **Change secret**. Devices that you added in the engine yourself
+stay there, and **Settings** offers to [adopt them](#adopt-devices).
 
 Changes need a signed-in session. `PATCHBAY_OPEN_SOURCE_EDITING` doesn't open them.
 With a LibreNMS that you run yourself, the section is read-only, and patchbay writes

@@ -1340,9 +1340,10 @@ def snmp_purpose(name: str) -> list[str]:
     return ["snmp", name]
 
 
-ROTATION = ("The SNMP credential {name} is in use, so patchbay doesn't change it: the monitoring "
-            "engine keeps its own copy, and its API can't change a device's credential. Add a "
-            "new credential instead. Changing one in use is planned.")
+ROTATION = ("The SNMP credential {name} is in use, and the monitoring engine keeps its own copy for "
+            "each device. Change its secret on Settings, under SNMP credentials: the engine checks "
+            "each device with the new secret and changes it there first (#415). To change its "
+            "version, user, level, or protocols, add a new credential.")
 
 
 def _snmp_shape(e: Mapping[str, Any]) -> dict[str, Any]:
@@ -1399,6 +1400,22 @@ def _sync_snmp(conn: sqlite3.Connection, vault: Vault, saved: Mapping[str, tuple
                               {"name": name, "what": "removed"}))
     conn.executemany("DELETE FROM snmp_secrets WHERE name = ?", [(n,) for n in drop])
     return out
+
+
+def save_rotated_snmp(conn: sqlite3.Connection, name: str, shape: Mapping[str, Any],
+                      sealed: str) -> bool:
+    """Save the secret that the monitoring engine changed for the devices
+    that use the SNMP credential `name` (#415, snmp_rotation.py), sealed for
+    it, in the caller's transaction. Only while the credential is there with
+    the shape it had when the change was asked for. Returns whether it saved
+    it. The caller records the history's line."""
+    entry = next((e for e in read(conn).doc.get("snmp_credentials", ()) if e["name"] == name),
+                 None)
+    if entry is None or _snmp_shape(entry) != dict(shape):
+        return False
+    conn.execute("INSERT OR REPLACE INTO snmp_secrets (name, sealed, revision) VALUES (?, ?, ?)",
+                 (name, sealed, secrets.token_hex(8)))
+    return True
 
 
 def snmp_secret(vault: Vault, stored: Stored, name: str) -> dict[str, str] | None:

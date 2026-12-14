@@ -573,10 +573,19 @@ ENGINE_DB_WRITES = {"SET PASSWORD": "the engine's own database password, on a ro
 # rotations' state files in the link folder, and the database password in
 # engine-secrets (#353)
 LINK_PATH = "/run/patchbay/link"
-# the requests volume (#353): patchbay writes it, the engine only reads it
+# the requests volume (#353): patchbay writes it; the engine reads it, and
+# removes one file there, the request to change an SNMP credential's secret
+# (#415), the one request that holds a secret
 REQUESTS_PATH = "/run/patchbay/requests"
 # the one patchbay module that writes the requests volume
-REQUESTS_WRITERS = {"rotation.py": "the rotation requests and the poller's acknowledgment"}
+REQUESTS_WRITERS = {"rotation.py": "the rotation requests, the poller's acknowledgment, and the "
+                                   "request to change an SNMP credential's secret (#415)"}
+# the change of an SNMP credential's secret in the engine (#415): its script,
+# and the one way that it changes the engine, through LibreNMS's models
+ENGINE_ROTATE_SNMP = ENGINE_SETUP.with_name("rotate-snmp.php")
+ENGINE_SNMP_WRITES = {"$secret->save()": "the secret row that only the request's devices use",
+                      "$own->save()": "a new secret row for devices that shared theirs",
+                      "$dpm->save()": "those devices' SNMP method, which points at the new row"}
 
 
 def test_the_engine_setup_runs_only_listed_engine_commands():
@@ -685,8 +694,9 @@ def test_only_the_engines_write_the_link_volume():
 
 
 def test_only_the_rotation_module_writes_the_requests_volume():
-    """patchbay writes the requests volume from one module, and the engine's
-    setup only reads it, from a read-only mount (#353)."""
+    """patchbay writes the requests volume from one module (#353). The
+    engine's setup reads it, and removes only the SNMP request (#415), which
+    holds a secret, once its state file says how the change ended."""
     assert [rel for rel, _ in _sources()
             if REQUESTS_PATH in (SRC / rel).read_text(encoding="utf-8")] == sorted(REQUESTS_WRITERS)
     root = ENGINE_SETUP.parents[2]
@@ -694,8 +704,61 @@ def test_only_the_rotation_module_writes_the_requests_volume():
                      if p.is_file() and REQUESTS_PATH in p.read_text(encoding="utf-8", errors="ignore"))
     assert readers == ["images/monitor/setup.sh"]
     template = (root / "stack" / "compose.template.yaml").read_text(encoding="utf-8")
-    assert f"- requests:{REQUESTS_PATH}:ro" in template                 # the engine
     assert f"- requests:{REQUESTS_PATH}  " in template                  # patchbay and its poller
+    assert f"      - requests:{REQUESTS_PATH}                  # removes an SNMP request" in template
+    assert f"- requests:{REQUESTS_PATH}:ro" not in template
+    # the engine's one removal there: the SNMP request, by its variable
+    code = "\n".join(ln for ln in ENGINE_SETUP.read_text(encoding="utf-8").splitlines()
+                     if not ln.lstrip().startswith("#"))
+    removals = [ln.strip() for ln in code.splitlines() if re.search(r"\brm\b", ln)
+                and "requests" in ln or re.search(r'rm -f "\$req"', ln)]
+    assert removals == ['rm -f "$req" 2> /dev/null || log "couldn\'t remove the SNMP request: '
+                        'patchbay removes it when it records how the change ended"']
+    assert 'req=$requests_dir/$kind.json' in code and "kind=monitor-snmp" in code
+    # patchbay's own removal: that request, with the nonce it waits for
+    tree = ast.parse((SRC / "rotation.py").read_text(encoding="utf-8"))
+    unlinks = [f.name for f in _functions(tree) if any(
+        isinstance(n, ast.Call) and ast.unparse(n.func) in ("os.unlink", "os.remove")
+        for n in ast.walk(f))]
+    # (and _write's own temporary file, when its write fails)
+    assert unlinks == ["_write", "discard_snmp"]
+
+
+def test_the_snmp_request_is_the_one_file_with_a_secret():
+    """The request to change an SNMP credential's secret (#415) is written
+    whole, mode 600, and renamed into place; no other request carries more
+    than a nonce."""
+    tree = ast.parse((SRC / "rotation.py").read_text(encoding="utf-8"))
+    write = ast.unparse(_function(tree, "_write"))
+    assert ", 384)" in write and "os.O_EXCL" in write       # 0o600 and "os.replace(tmp, path)" in write
+    snmp = ast.unparse(_function(tree, "write_snmp"))
+    assert "_write(f'{SNMP}.json', doc)" in snmp
+    # snmp_rotation.py hands the request to rotation.py and never names the folder
+    text = (SRC / "snmp_rotation.py").read_text(encoding="utf-8")
+    assert "rotation.write_snmp(" in text and "open(" not in text
+
+
+def test_the_engines_snmp_change_writes_only_through_its_models():
+    """rotate-snmp.php changes the engine only by saving LibreNMS's models:
+    a secret row, a new one, and a device's SNMP method. No SQL of its own,
+    no removal, no program, and it checks every device before the one
+    transaction that saves."""
+    code = "\n".join(ln for ln in ENGINE_ROTATE_SNMP.read_text(encoding="utf-8").splitlines()
+                     if not ln.lstrip().startswith("//"))
+    assert sorted(set(re.findall(r"\$\w+->save\(\)", code))) == sorted(ENGINE_SNMP_WRITES)
+    for banned in ("DB::statement", "DB::insert", "DB::update", "DB::delete", "DB::unprepared",
+                   "->delete(", "->forceDelete(", "->update(", "->insert(", "exec(", "shell_exec",
+                   "system(", "passthru", "proc_open", "popen", "`", "->exec(", "->query("):
+        assert banned not in code, banned
+    assert code.count("DB::transaction(") == 1
+    # the check over SNMP comes before the transaction
+    assert code.index("->probe(") < code.index("DB::transaction(")
+    # it prints only its two lines, through one function
+    assert re.findall(r"\b(?:echo|print|printf|var_dump|print_r)\b", code) == ["echo"]
+    # setup.sh runs it as the engine's own user, with the request on stdin
+    setup = ENGINE_SETUP.read_text(encoding="utf-8")
+    assert 'gosu librenms:librenms php "$snmp_php" < "$req"' in setup
+    assert "snmp_php=/usr/local/lib/patchbay/rotate-snmp.php\n" in setup
 
 
 # The config backup engine's folder (#356, ADR-0007): patchbay writes its
@@ -774,9 +837,15 @@ def test_the_device_writes_go_only_to_the_managed_engine():
     for name in ("add", "remove"):
         assert "base = _base(settings)" in ast.unparse(_function(trees["devices.py"], name))
     for route in ("devices_add", "devices_remove", "devices_credential_add",
-                  "devices_credential_remove"):
+                  "devices_credential_remove", "devices_credential_rotate"):
         assert "_device_settings()" in ast.unparse(_function(trees["web.py"], route))
         assert "Depends(_device_editor)" in ast.unparse(_function(trees["web.py"], route))
+    # the change of an SNMP credential's secret (#415): only that signed-in
+    # route asks the engine for it
+    asks = {(rel, f.name) for rel, tree in trees.items() for f in _functions(tree)
+            for n in ast.walk(f) if isinstance(n, ast.Call)
+            and ast.unparse(n.func) in ("snmp_rotation.ask", "rotation.write_snmp")}
+    assert asks == {("web.py", "devices_credential_rotate"), ("snmp_rotation.py", "ask")}
 
     class Unmanaged:
         librenms_url, librenms_token, managed = "http://librenms.example.net", "t", ()

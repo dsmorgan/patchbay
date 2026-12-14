@@ -1,11 +1,26 @@
-{# Settings > SNMP credentials (#354). #}
+{# Settings > SNMP credentials (#354), and Change secret (#415). #}
 {% set dv = device_list %}
 <section class="set" id="snmp_credentials" aria-labelledby="h-snmp">
   <h3 id="h-snmp">SNMP credentials</h3>
   <p class="help">Named, so that many devices can share one. A secret is encrypted with the key file,
-    never shown again, and left out of exports. The engine keeps a copy of it for each device. A
-    credential is added and removed, not changed. To change one that devices use, add a new
-    credential.</p>
+    never shown again, and left out of exports. The engine keeps a copy of it for each device. To give
+    a credential a new secret, use <b>Change secret</b>: for one that devices use, the engine checks each
+    device with the new secret and changes it there first, and the devices keep their history. To change
+    a credential's version, user, level, or protocols, add a new credential.</p>
+  {% set sc = snmp_change %}
+  {% if sc and sc.pending %}
+  <p role="status" class="tag">The monitoring engine is {{ "checking the devices that use" if sc.pending.state == "in-progress" else "about to change the secret of" }}
+    {{ sc.pending.credential }} ({{ sc.pending.devices }} device{{ "" if sc.pending.devices == 1 else "s" }}), asked
+    {{ sc.pending.ago }} minute{{ "" if sc.pending.ago == 1 else "s" }} ago. patchbay saves the new secret once the engine
+    says it's done.</p>
+  {% endif %}
+  {% if sc and sc.last %}
+  <p role="status">{% if sc.last.state == "done" %}The monitoring engine changed the secret of {{ sc.last.credential }},
+    and patchbay saved it{% elif sc.last.state == "unsaved" %}<span class="tag warn">The monitoring engine changed the secret of
+    {{ sc.last.credential }}, and patchbay didn't save it</span>{% else %}<span class="tag warn">The monitoring engine kept the old secret of
+    {{ sc.last.credential }}, and so did patchbay</span>{% endif %}, {{ sc.last.ago }} minute{{ "" if sc.last.ago == 1 else "s" }} ago.
+    {% if sc.last.reason %}The engine said: {{ sc.last.reason }}{% endif %}</p>
+  {% endif %}
   {% if dv.credentials %}
   <table class="rows" aria-label="SNMP credentials">
     <thead><tr><th scope="col">Credential</th><th scope="col">Secret</th><th scope="col">Devices</th>
@@ -14,10 +29,14 @@
     {% for c in dv.credentials %}
     <tr id="snmp-{{ c.name }}">
       <td>{{ c.text }}</td>
-      <td>{% if c.saved %}saved{% elif c.needs %}<span class="tag warn">none: add a new credential</span>{% else %}<span class="muted">none needed</span>{% endif %}</td>
+      <td>{% if c.saved %}saved{% elif c.needs %}<span class="tag warn">none: change the secret</span>{% else %}<span class="muted">none needed</span>{% endif %}</td>
       <td>{{ c.used or "none" }}</td>
       <td class="note muted">{{ c.note }}</td>
-      <td class="acts">{% if dv.editable and not c.used %}
+      <td class="acts">{% if dv.editable and c.needs %}
+        <form method="post" action="/settings/devices/credential/rotate" style="display:inline">
+          <input type="hidden" name="name" value="{{ c.name }}">
+          <button type="submit" class="lk" aria-label="Change the secret of {{ c.name }}">Change secret</button></form>
+        {% endif %}{% if dv.editable and not c.used %}
         <form method="post" action="/settings/devices/credential/remove" style="display:inline">
           <input type="hidden" name="name" value="{{ c.name }}">
           <button type="submit" class="lk del" aria-label="Remove {{ c.name }}">Remove</button></form>

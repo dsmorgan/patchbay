@@ -1908,24 +1908,33 @@ again while `.env` set `MYSQL_PASSWORD`, the database then takes that
 password: remove it from `.env`, and rotate the password once the engine is
 back.
 
-The request files are in the `requests` volume, which `patchbay` and `poller`
-mount read-write and `monitor` mounts read-only; patchbay writes them whole
-and renames them into place, with mode 0600. The engine reads them strictly:
-a file that isn't a regular format-1 file of at most 4 KiB, with every key
-below in its form, is ignored. The engine's state files are in the `link`
-volume beside `monitor.json`, with its owner and mode. No file holds a
-secret. Their names and keys are part of the stack's layout, with the same
-rules as the link file.
+The request files are in the `requests` volume, which `patchbay`, `poller`,
+and `monitor` mount read-write; patchbay writes them whole and renames them
+into place, with mode 0600. The engine reads them strictly: a file that isn't
+a regular format-1 file of at most 4 KiB (256 KiB for `monitor-snmp.json`),
+with every key below in its form, is ignored, and an SNMP request that it
+can't read is removed. The engine's state files are in the `link` volume
+beside `monitor.json`, with its owner and mode. One file holds a secret:
+`monitor-snmp.json`, the new secret of an SNMP credential, from patchbay's
+write until the engine has said how the change ended; then the engine removes
+it, and patchbay does too when it records the end (with a stack file from
+before 0.39.0, `monitor` mounts the volume read-only, and only patchbay
+removes it). The engine applies an SNMP request only when it is at most 15
+minutes old; an older one, as a copy of an old request would be, ends as
+failed with nothing changed. Their names and keys are part of the stack's
+layout, with the same rules as the link file.
 
 | File | Written by | Keys |
 |---|---|---|
 | `requests/monitor-token.json`, `requests/monitor-db-password.json` | patchbay, on **Ops** | `format` (1), `rotate` (the file's name without `.json`), `nonce` (32 lowercase hex digits, new for each request), `requested` (UTC time) |
 | `requests/monitor-token-ack.json` | patchbay's poller | `format` (1), `token_id` (the token in the link file that a poll used), `acknowledged` (UTC time) |
-| `link/monitor-token-state.json`, `link/monitor-db-password-state.json` | the engine | `format` (1), `rotate`, `nonce` (the request's), `state` (`in-progress`, `waiting`, `done`, or `failed`), `reason` (text, for a failed or waiting one), `at` (UTC time), and for the token, `token_id` (the new token's id) |
+| `requests/monitor-snmp.json` | patchbay, on **Settings** (#415) | `format` (1), `rotate` (`monitor-snmp`), `nonce`, `requested`, `credential` (the SNMP credential's name), `devices` (the names of the devices that use it), `snmp`: `version` (`v2c` or `v3`), and for v2c `community`; for v3 `user`, `level`, and the `auth_protocol`, `auth_password`, `privacy_protocol`, and `privacy_password` that its level uses |
+| `link/monitor-token-state.json`, `link/monitor-db-password-state.json`, `link/monitor-snmp-state.json` | the engine | `format` (1), `rotate`, `nonce` (the request's), `state` (`in-progress`, `waiting`, `done`, or `failed`), `reason` (text, for a failed or waiting one, and for an SNMP change, what it changed; it names devices, never a secret), `at` (UTC time), and for the token, `token_id` (the new token's id) |
 | `link/monitor-db-state.json` | the engine, at a start | `format` (1), `state` (`refused`: the database refuses the password in `engine-secrets`), `at` (UTC time). The next start that signs in removes it |
 
 A new request replaces the last one of its kind. To run one step of a token
-rotation at once, run `docker compose exec monitor patchbay-setup rotate-token`.
+rotation at once, run `docker compose exec monitor patchbay-setup rotate-token`,
+and for an SNMP change, `patchbay-setup rotate-snmp`.
 
 ## Where the state lives
 

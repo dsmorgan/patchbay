@@ -91,7 +91,11 @@ SECTIONS: tuple[Section, ...] = (
         items=(("snmp_credentials", "Add an SNMP credential",
                 "Named, so that many devices can share one. SNMP v1, v2c community, or v3 user "
                 "with authentication and privacy. Add a credential, remove one that no device "
-                "uses."),)),
+                "uses."),
+               ("snmp_credentials", "Change an SNMP credential's secret",
+                "Change secret gives a credential a new community or new passwords. For one "
+                "that devices use, the monitoring engine checks each device with the new "
+                "secret and changes it there first, and the devices keep their history."))),
     Section(
         "logins", "Data", "Config backup logins",
         "The read-only logins that the config backup engine signs in to devices with, to read "
@@ -387,6 +391,10 @@ def _devices(v: Mapping[str, Any]) -> dict[str, str]:
 
 def _snmp(v: Mapping[str, Any]) -> dict[str, str]:
     credentials = v["device_list"]["credentials"]
+    change = (v.get("snmp_change") or {}).get("pending")
+    if change:      # a new secret that the engine is changing (#415)
+        return _state(f"changing the secret of {change['credential']}",
+                      str(len(credentials)), "info")
     needs = sum(1 for c in credentials if c["needs"] and not c["saved"])
     return _state(_n(len(credentials), "credential")
                   + (f", {needs} without a secret" if needs else ""),

@@ -151,7 +151,7 @@ services:
       - lnms_data:/data
       - engine-secrets:/run/patchbay/engine
       - link:/run/patchbay/link
-      - requests:/run/patchbay/requests:ro
+      - requests:/run/patchbay/requests                  # removes an SNMP request once read (#415)
     networks:
       engines:
       default:

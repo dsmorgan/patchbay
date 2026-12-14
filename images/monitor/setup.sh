@@ -7,9 +7,12 @@
 #                          its API token, and writes the link file
 #   patchbay-setup start   the engine's own container, in the background of
 #                          the startup script: setup, then serves rotation
-#                          requests for the API token (#353)
+#                          requests for the API token (#353) and changes of
+#                          an SNMP credential that devices use (#415)
 #   patchbay-setup rotate-token
 #                          one step of the API token's rotation, at once
+#   patchbay-setup rotate-snmp
+#                          one step of an SNMP credential's change, at once
 #   patchbay-setup rotate-db --at-start
 #                          the engine's own container, before upstream starts:
 #                          changes the database password when patchbay asked
@@ -65,6 +68,12 @@
 #     with the link file's owner and mode; and, at a start, the removal of
 #     upstream's cached config when it is older than the password file,
 #     because it holds the old password.
+#   - when patchbay asks for it (#415): the secret of an SNMP credential for
+#     the devices that use it, through LibreNMS's own models (rotate-snmp.php),
+#     after each device answered over SNMP with the new secret; a state file
+#     in the link folder, with the link file's owner and mode; and the
+#     removal of the request, the one file that holds a secret, once the
+#     state file says how it ended.
 #   - at a start, when the engine's database refuses the password file
 #     (#404): a state file in the link folder that says so, with the link
 #     file's owner and mode, which the next start that signs in removes. The
@@ -73,7 +82,8 @@
 #
 # The token never reaches a log, a process list, or an error message: it
 # passes between commands in variables and in files that only root reads and
-# that the script removes at once, and the SQL goes in on stdin.
+# that the script removes at once, and the SQL goes in on stdin. An SNMP
+# secret goes from the request file straight to rotate-snmp.php's stdin.
 set -eu
 
 link_dir=/run/patchbay/link
@@ -94,6 +104,9 @@ rotate_wait_s=180                      # in the dispatcher, for a password chang
 watch_s=15                             # in the dispatcher, between looks at the password file
 halt=/run/s6/basedir/bin/halt          # stops the container; its restart policy starts it again
 rotate_php=/usr/local/lib/patchbay/rotate-db.php
+snmp_php=/usr/local/lib/patchbay/rotate-snmp.php
+snmp_fresh_s=900                       # an SNMP request older than this never applies (#415)
+snmp_give_up_s=3600                    # a change that never finishes ends as failed after this
 db_state=$link_dir/monitor-db-state.json     # the database refuses the password file (#404)
 config_cache=/opt/librenms/bootstrap/cache/config.php  # upstream's cached config, with the password
 
@@ -475,21 +488,24 @@ wait_discovery() {
 #   ack       the token id that patchbay's poller acknowledged
 #   state     "<nonce> <state> <token_id>" of this script's state file for
 #             <kind>, with - for a value that isn't there
+#   snmp      "<nonce> <age in seconds>" of a request to change an SNMP
+#             credential (#415), after a check of every field; at most 256 KiB
 jread() {
     python3 -I - "$@" 2>/dev/null <<'PY' || true
-import json, os, re, stat, sys
+import calendar, json, os, re, stat, sys, time
 
 what, path = sys.argv[1], sys.argv[2]
 kind = sys.argv[3] if len(sys.argv) > 3 else ""
+limit = 262144 if what == "snmp" else 4096
 try:
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
 except OSError:
     sys.exit(0)
 with os.fdopen(fd, "rb") as f:
     st = os.fstat(f.fileno())
-    if not stat.S_ISREG(st.st_mode) or st.st_size > 4096:
+    if not stat.S_ISREG(st.st_mode) or st.st_size > limit:
         sys.exit(0)
-    raw = f.read(4097)
+    raw = f.read(limit + 1)
 
 def unique(pairs):
     keys = [k for k, _ in pairs]
@@ -522,6 +538,41 @@ elif what == "state":
     if d.get("rotate") == kind and good_nonce and d.get("state") in states:
         tid = d.get("token_id")
         print(nonce, d["state"], tid if number(tid) else "-")
+elif what == "snmp":
+    when = d.get("requested")
+    if d.get("rotate") != kind or not good_nonce or not isinstance(when, str) \
+            or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", when):
+        sys.exit(0)
+
+    def text(v, most, least=1):
+        return isinstance(v, str) and least <= len(v) <= most and v.isprintable()
+
+    names, snmp = d.get("devices"), d.get("snmp")
+    if not text(d.get("credential"), 64) or not isinstance(names, list) \
+            or not 0 < len(names) <= 5000 or not isinstance(snmp, dict):
+        sys.exit(0)
+    if not all(text(n, 253) and not any(c.isspace() for c in n) for n in names):
+        sys.exit(0)
+    if snmp.get("version") == "v2c":
+        if not text(snmp.get("community"), 128):
+            sys.exit(0)
+    elif snmp.get("version") == "v3":
+        level = snmp.get("level")
+        parts = {"noAuthNoPriv": (), "authNoPriv": ("auth",),
+                 "authPriv": ("auth", "privacy")}.get(level)
+        if parts is None or not text(snmp.get("user"), 128):
+            sys.exit(0)
+        for p in parts:
+            if not text(snmp.get(p + "_protocol"), 16) \
+                    or not text(snmp.get(p + "_password"), 128, 8):
+                sys.exit(0)
+    else:
+        sys.exit(0)
+    try:
+        then = calendar.timegm(time.strptime(when, "%Y-%m-%dT%H:%M:%SZ"))
+    except (ValueError, OverflowError):
+        sys.exit(0)
+    print(nonce, int(time.time() - then))
 PY
 }
 
@@ -634,6 +685,95 @@ note_db_request() {
     flock -u 9
 }
 
+# --- an SNMP credential that devices use (#415) -------------------------------
+#
+# patchbay asks for a new secret for one of its SNMP credentials with a request
+# file: the credential's name, the devices that use it, and the new secret. It
+# is the one request that holds a secret. rotate-snmp.php checks each device
+# over SNMP with the new secret, and only when every device that the engine has
+# answers does it change the secret, for all of them in one transaction,
+# through LibreNMS's own models, so each device keeps its graphs and history.
+# The state file says how it ended, never the secret; then the request goes.
+#
+# Only a fresh request starts: one older than snmp_fresh_s, as a copy of an
+# old request would be, ends as failed with nothing changed, and a request
+# whose nonce the state file already ended is only removed. A change that a
+# stop cut off (in progress, the request still there) runs again: a device
+# that already has the new secret counts as done, so a stop after the commit
+# finishes as done.
+
+# rotate_snmp: one step of a change of an SNMP credential's secret, when
+# patchbay asked for one. Holds the lock on the link folder while it works.
+rotate_snmp() {
+    kind=monitor-snmp
+    req=$requests_dir/$kind.json
+    [ -e "$req" ] || return 0
+    flock -w 60 9 || return 0
+    rotate_snmp_locked || true
+    flock -u 9
+}
+
+# forget_request: the request holds the new secret, so it goes once the state
+# file says how the change ended. patchbay removes it too when it records the
+# end, for a stack file that mounts the requests volume read-only here.
+forget_request() {
+    rm -f "$req" 2> /dev/null || log "couldn't remove the SNMP request: patchbay removes it when it records how the change ended"
+}
+
+rotate_snmp_locked() {
+    [ -e "$req" ] || return 0
+    # shellcheck disable=SC2046
+    set -- $(jread snmp "$req" "$kind") - -
+    nonce=$1 age=$2
+    if [ "$nonce" = - ]; then
+        log "removed a request to change an SNMP credential that the engine couldn't read"
+        forget_request
+        return 0
+    fi
+    # shellcheck disable=SC2046
+    set -- $(jread state "$link_dir/$kind-state.json" "$kind") - - -
+    if [ "$1" = "$nonce" ] && { [ "$2" = done ] || [ "$2" = failed ]; }; then
+        forget_request          # it ended: a request left behind
+        return 0
+    fi
+    if [ "$1" != "$nonce" ] || [ "$2" != in-progress ]; then
+        # a new request: only a fresh one starts, and never one from the future
+        if [ "$age" -gt "$snmp_fresh_s" ] || [ "$age" -lt "-$snmp_fresh_s" ]; then
+            log "a request to change an SNMP credential was $((age / 60)) minutes old: nothing changed"
+            write_state "$kind" "$nonce" failed "The request was more than $((snmp_fresh_s / 60)) minutes old when the engine saw it, so the engine didn't apply it. Nothing changed." \
+                && forget_request
+            return 0
+        fi
+        write_state "$kind" "$nonce" in-progress "" || return 0
+        log "changing the secret of an SNMP credential for its devices, as patchbay asked"
+    fi
+    # the request goes to the script on stdin, as root opened it: the script
+    # runs as the engine's own user, as lnms does
+    said=$(gosu librenms:librenms php "$snmp_php" < "$req" 2> /dev/null || true)
+    result=$(printf '%s\n' "$said" | sed -n 1p)
+    reason=$(printf '%s\n' "$said" | sed -n 2p | tr -d '\r' | cut -c 1-1000)
+    case "$result" in
+        done)
+            write_state "$kind" "$nonce" done "$reason" || return 0
+            log "changed the secret of the SNMP credential: $reason"
+            forget_request ;;
+        failed)
+            write_state "$kind" "$nonce" failed "$reason" || return 0
+            log "didn't change the secret of the SNMP credential: $reason"
+            forget_request ;;
+        *)
+            # the script stopped without a word: the next look runs it again,
+            # until the request is snmp_give_up_s old
+            if [ "$age" -gt "$snmp_give_up_s" ]; then
+                log "the change of an SNMP credential didn't finish in $((snmp_give_up_s / 60)) minutes: it ends as failed"
+                write_state "$kind" "$nonce" failed "The engine's change script didn't finish in $((snmp_give_up_s / 60)) minutes. See the log of the monitor container." \
+                    && forget_request
+            else
+                log "the change script for the SNMP credential stopped without an answer: trying again"
+            fi ;;
+    esac
+}
+
 # serve_prepare: what serve and rotate-token need: the link folder open on
 # descriptor 9 for the lock, and a work folder
 serve_prepare() {
@@ -653,13 +793,15 @@ serve_prepare() {
     fi
 }
 
-# serve: the API token's rotation, for as long as the engine runs
+# serve: the API token's rotation and SNMP credential changes, for as long
+# as the engine runs
 serve() {
     serve_prepare || return 0
     while :; do
         ensure_link_dir || true
         rotate_token || true
         note_db_request || true
+        rotate_snmp || true
         sleep "$serve_s" &
         sleeper=$!
         wait "$sleeper" || true
@@ -967,9 +1109,10 @@ case "${1:-}" in
     setup) setup ;;
     start) start ;;
     rotate-token) if serve_prepare; then rotate_token; fi ;;
+    rotate-snmp) if serve_prepare; then rotate_snmp; fi ;;
     wait) wait_rotation; wait_discovery ;;
     rotate-db) rotate_db "${2:-}" || true; [ "${2:-}" != --at-start ] || forget_config_cache ;;
     watch) watch "${2:-}" ;;
     check-db) check_db || true ;;
-    *) echo "usage: $0 setup|start|rotate-token|rotate-db|wait|watch|check-db" >&2; exit 2 ;;
+    *) echo "usage: $0 setup|start|rotate-token|rotate-snmp|rotate-db|wait|watch|check-db" >&2; exit 2 ;;
 esac

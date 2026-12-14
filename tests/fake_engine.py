@@ -198,6 +198,8 @@ def php(args):
     state picks what happens: refuse, revert, or a stop before or after the
     change (no output, as a killed process)."""
     s = load()
+    if args and args[0].endswith("rotate-snmp.php"):
+        return rotate_snmp(s, args)
     assert args and args[0].endswith("rotate-db.php"), args
     old = sys.stdin.readline().rstrip("\n")
     new = sys.stdin.readline().rstrip("\n")
@@ -227,6 +229,43 @@ def php(args):
         return 1
     save(s)
     print("changed")
+    return 0
+
+
+def rotate_snmp(s, args):
+    """rotate-snmp.php (#415): the request on stdin. Each device in
+    `snmp_devices` has its `secret` and the secrets it `answers` to; the
+    change happens only when every device that the engine has answers to
+    the new one. `snmp_php` picks a stop: "die-before", or "die-after" the
+    change (no output, as a killed process)."""
+    assert len(args) == 1, "the request goes on stdin, never in the arguments"
+    assert os.environ.get("RUN_AS") == "librenms:librenms", "the script runs as the engine's user"
+    req = json.loads(sys.stdin.read())
+    call(s, "php", "rotate-snmp", req["nonce"])
+    snmp = {k: v for k, v in req["snmp"].items()}
+    mode = s.get("snmp_php")
+    if mode == "die-before":
+        save(s)
+        return 137
+    have = s.setdefault("snmp_devices", {})
+    found = [n for n in req["devices"] if n in have]
+    absent = [n for n in req["devices"] if n not in have]
+    new = [n for n in found if have[n]["secret"] != snmp]
+    silent = [n for n in new if snmp not in have[n].get("answers", [])]
+    if silent:
+        save(s)
+        print("failed")
+        print(", ".join(silent) + " didn't answer over SNMP with the new secret, so the engine "
+              "kept the old one for every device.")
+        return 1
+    for n in new:
+        have[n]["secret"] = snmp
+    save(s)
+    if mode == "die-after":
+        return 137
+    print("done")
+    print(f"Changed it for {len(found)} devices." + (f" The engine doesn't have {', '.join(absent)}."
+                                                    if absent else ""))
     return 0
 
 
