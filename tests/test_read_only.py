@@ -755,9 +755,16 @@ def test_the_engines_snmp_change_writes_only_through_its_models():
     assert code.index("->probe(") < code.index("DB::transaction(")
     # it prints only its two lines, through one function
     assert re.findall(r"\b(?:echo|print|printf|var_dump|print_r)\b", code) == ["echo"]
-    # setup.sh runs it as the engine's own user, with the request on stdin
+    # it never opens a file: the request comes on stdin
+    assert "fopen(" not in code and "file_get_contents(" not in code
+    assert "stream_get_contents(STDIN" in code
+    # setup.sh runs it as the engine's own user, with the request that jread
+    # read from its one descriptor on stdin, never the path, which patchbay's
+    # user could swap for a link after the checks
     setup = ENGINE_SETUP.read_text(encoding="utf-8")
-    assert 'gosu librenms:librenms php "$snmp_php" < "$req"' in setup
+    assert ('sed -n 2p | gosu librenms:librenms php "$snmp_php" "$nonce"') in setup
+    assert '< "$req"' not in setup
+    assert setup.count('jread snmp "$req" "$kind" "$requester"') == 1
     assert "snmp_php=/usr/local/lib/patchbay/rotate-snmp.php\n" in setup
 
 

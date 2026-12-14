@@ -212,19 +212,117 @@ def test_a_state_for_another_change_never_saves(engine, signed_in, answers, clea
     assert os.listdir(rotation.REQUESTS_DIR) == []
 
 
-def test_a_change_under_way_never_expires(engine, signed_in, answers):
+def test_a_change_under_way_outlasts_the_expiry_but_not_two_hours(engine, signed_in, answers):
+    """The engine checks each device, which takes time: a change it started
+    doesn't expire after 20 minutes. One it never ends (its container gone)
+    ends as failed after 2 hours, and Settings can ask again."""
     with_device(signed_in)
     answers.state = None
     rotate(signed_in, community=NEW)
     [(doc, _)] = answers.seen
     answers.say(doc["nonce"], "in-progress")
+
+    def age(seconds):
+        with conn() as c:
+            p = snmp_rotation.pending(c)
+            p["requested"] = time.time() - seconds
+            db.set_state(c, snmp_rotation.PENDING_KEY, json.dumps(p))
+            c.commit()
+
+    age(snmp_rotation.STUCK_S - 60)
     with conn() as c:
-        p = snmp_rotation.pending(c)
-        p["requested"] -= snmp_rotation.EXPIRE_S * 10
-        db.set_state(c, snmp_rotation.PENDING_KEY, json.dumps(p))
-        c.commit()
         assert snmp_rotation.finish(c) is None
     assert "checking the devices that use" in signed_in.get("/settings").text
+    age(snmp_rotation.STUCK_S + 1)
+    with conn() as c:
+        last = snmp_rotation.finish(c)
+    assert last["state"] == "failed" and "didn't end it within 2 hours" in last["reason"]
+    assert saved() == {"community": COMMUNITY}
+    assert "monitor-snmp.json" not in os.listdir(rotation.REQUESTS_DIR)
+    assert lines()[-1][1]["what"] == "rotation failed"
+    answers.state = "done"
+    assert rotate(signed_in, community=NEW).status_code == 200
+
+
+def test_a_change_that_ended_since_the_last_poll_doesnt_block_the_next(
+        engine, signed_in, answers):
+    with_device(signed_in)
+    answers.state = None
+    rotate(signed_in, community=NEW)
+    [(doc, _)] = answers.seen
+    answers.say(doc["nonce"], "failed", "sw1.example.net didn't answer over SNMP.")
+    answers.state = "done"
+    r = rotate(signed_in, community="an0therCOMMUNITY")
+    assert r.status_code == 200, r.text
+    assert saved() == {"community": "an0therCOMMUNITY"}
+    assert [w["what"] for _, w in lines()[-4:]] == [
+        "rotation requested", "rotation failed", "rotation requested", "rotated"]
+
+
+def test_a_request_that_cant_be_written_ends_the_change(engine, signed_in, answers, clean_env):
+    """patchbay records the change before it writes the request: when the
+    write fails, the change ends as failed at once, and nothing waits."""
+    with_device(signed_in)
+
+    def full(doc):
+        raise OSError(28, "No space left on device")
+    clean_env.setattr(rotation, "write_snmp", full)
+    r = rotate(signed_in, community=NEW)
+    assert r.status_code == 503 and "No space left on device" in r.text
+    with conn() as c:
+        assert snmp_rotation.pending(c) is None
+    assert saved() == {"community": COMMUNITY}
+    assert [w["what"] for _, w in lines()[-2:]] == ["rotation requested", "rotation failed"]
+    page = signed_in.get("/settings").text
+    assert "couldn&#39;t write the request" in page or "couldn't write the request" in page
+    assert NEW not in everything_written() + page
+
+
+def test_a_request_is_written_only_after_its_change_is_recorded(engine, signed_in, answers,
+                                                                clean_env):
+    with_device(signed_in)
+    answers.state = None
+    seen = []
+    original = rotation.write_snmp
+
+    def write(doc):
+        with conn() as c:
+            p = snmp_rotation.pending(c)
+        seen.append(p and p["nonce"] == doc["nonce"])
+        original(doc)
+    clean_env.setattr(rotation, "write_snmp", write)
+    assert rotate(signed_in, community=NEW).status_code == 202
+    assert seen == [True]
+
+
+def test_settings_adds_no_device_with_a_credential_whose_change_began_meanwhile(
+        engine, signed_in, answers, clean_env):
+    """The add checks for a change before it asks the engine, and again under
+    the write lock before it saves the device to patchbay's list."""
+    from patchbay import web
+    with_device(signed_in)
+    answers.state = None
+    calls = []
+    real = web._snmp_busy
+
+    def busy():
+        calls.append(1)
+        if len(calls) == 1:
+            return None             # the first check, before the change began
+        return real()
+    original_add = web.managed_devices.add
+
+    def add(*a, **k):
+        found = original_add(*a, **k)
+        assert rotate(signed_in, community=NEW).status_code == 202
+        return found
+    clean_env.setattr(web, "_snmp_busy", busy)
+    clean_env.setattr(web.managed_devices, "add", add)
+    r = signed_in.post("/settings/devices/add",
+                       data={"name": "sw2.example.net", "address": "192.0.2.11",
+                             "snmp": "switches"}, headers=SAME)
+    assert r.status_code == 409 and "is changing the secret" in r.text
+    assert "sw2.example.net" not in [d["name"] for d in stored().doc["devices"]]
 
 
 def test_one_change_at_a_time_and_never_to_the_same_secret(engine, signed_in, answers):
@@ -326,8 +424,11 @@ def test_a_secret_saved_after_the_credential_changed_isnt_saved(engine, signed_i
     answers.say(doc["nonce"], "done", "Changed it for 1 device.")
     with conn() as c:
         last = snmp_rotation.finish(c)
-    assert last["state"] == "done" and "didn't save it" in last["reason"]
+    assert last["state"] == "unsaved" and "didn't save it" in last["reason"]
     assert saved() is None
+    assert lines()[-1][1]["what"] == "rotated in the engine only"
+    page = signed_in.get("/settings").text
+    assert "patchbay didn&#39;t save it" in page or "patchbay didn't save it" in page
 
 
 def test_the_import_command_still_refuses_a_new_secret_in_use_and_says_where(engine, signed_in):

@@ -233,14 +233,18 @@ def php(args):
 
 
 def rotate_snmp(s, args):
-    """rotate-snmp.php (#415): the request on stdin. Each device in
+    """rotate-snmp.php (#415): the request on stdin, its nonce in the
+    arguments. Each device in
     `snmp_devices` has its `secret` and the secrets it `answers` to; the
     change happens only when every device that the engine has answers to
     the new one. `snmp_php` picks a stop: "die-before", or "die-after" the
     change (no output, as a killed process)."""
-    assert len(args) == 1, "the request goes on stdin, never in the arguments"
+    assert len(args) == 2, "the request goes on stdin, never in the arguments: only its nonce"
     assert os.environ.get("RUN_AS") == "librenms:librenms", "the script runs as the engine's user"
-    req = json.loads(sys.stdin.read())
+    raw = sys.stdin.read()
+    assert raw.count("\n") == 1 and raw.endswith("\n"), "one line: the request that setup.sh checked"
+    req = json.loads(raw)
+    assert req["nonce"] == args[1], "the nonce in the arguments is the request's"
     call(s, "php", "rotate-snmp", req["nonce"])
     snmp = {k: v for k, v in req["snmp"].items()}
     mode = s.get("snmp_php")

@@ -285,7 +285,7 @@ def test_volumes_are_named_and_each_has_its_writers(full):
     cb = full["services"]["config-backup"]
     assert cb["security_opt"] == ["no-new-privileges:true"] and cb["cap_drop"] == ["ALL"]
     assert sorted(cb["cap_add"]) == ["CHOWN", "DAC_OVERRIDE", "SETGID", "SETUID"]
-    assert m["monitor"]["/run/patchbay/requests"] == ("requests", True)
+    assert m["monitor"]["/run/patchbay/requests"] == ("requests", False)  # #415: removes an SNMP request
     assert "/run/patchbay/requests" not in m["monitor-poller"]
     assert m["monitor"]["/run/patchbay/link"] == ("link", False)
     assert m["monitor-poller"]["/run/patchbay/link"] == ("link", True)    # #400: it only looks
@@ -760,8 +760,8 @@ def _edit(name, old, new):
 @pytest.mark.parametrize("what, compose, unit, want", [
     ("an image", lambda c: c["services"]["monitor-cache"].update(image="redis:8-alpine"), None,
      "monitor-cache: image: compose redis:8-alpine, unit redis:7-alpine"),
-    ("a read-only flag", lambda c: c["services"]["monitor"]["volumes"][3].pop("read_only"), None,
-     "monitor: volume[/run/patchbay/requests]: compose ('volume', 'requests', False, ()), unit ('volume', 'requests', True, ())"),
+    ("a read-only flag", lambda c: c["services"]["monitor-poller"]["volumes"][2].pop("read_only"), None,
+     "monitor-poller: volume[/run/patchbay/link]: compose ('volume', 'link', False, ()), unit ('volume', 'link', True, ())"),
     ("a mount target", None, _edit("patchbay-monitor-db.container", ":/var/lib/mysql", ":/var/lib/mariadb"),
      "monitor-db: volume[/var/lib/mysql]"),
     ("an environment value", lambda c: c["services"]["config-backup"]["environment"].update(NEW="1"), None,

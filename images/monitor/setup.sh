@@ -97,7 +97,7 @@ interval=3600
 wait_s=5                               # between checks
 api_wait_s=1800                        # for the engine's API: a first start migrates
 discovery_wait_s=900                   # in the dispatcher, for the setting
-requests_dir=/run/patchbay/requests    # what patchbay asks: read-only here (#353)
+requests_dir=/run/patchbay/requests    # what patchbay asks (#353); only an SNMP request goes from here
 serve_s=10                             # between looks at the requests folder
 db_wait_s=120                          # at a start, for the engine's database
 rotate_wait_s=180                      # in the dispatcher, for a password change under way
@@ -107,6 +107,7 @@ rotate_php=/usr/local/lib/patchbay/rotate-db.php
 snmp_php=/usr/local/lib/patchbay/rotate-snmp.php
 snmp_fresh_s=900                       # an SNMP request older than this never applies (#415)
 snmp_give_up_s=3600                    # a change that never finishes ends as failed after this
+requester=10001                        # patchbay's uid: the owner of an SNMP request
 db_state=$link_dir/monitor-db-state.json     # the database refuses the password file (#404)
 config_cache=/opt/librenms/bootstrap/cache/config.php  # upstream's cached config, with the password
 
@@ -457,7 +458,7 @@ wait_discovery() {
 # --- rotation from Ops (#353) ------------------------------------------------
 #
 # patchbay asks for a rotation with a request file in the requests volume,
-# which it writes and this script reads, as root, from a read-only mount. The
+# which it writes and this script reads, as root; it removes only an SNMP one. The
 # script says how a rotation went in a state file in the link volume, which
 # patchbay reads. The formats are in docs/deployment.md ("What the engines
 # share with patchbay").
@@ -480,16 +481,20 @@ wait_discovery() {
 # change waits or is under way, and `watch` restarts it when the file changes
 # under it, so it never keeps a password that no longer works.
 
-# jread <what> <file> [<kind>]: one checked value of a JSON file, or nothing.
-# The file is opened without following a link and without blocking, must be a
-# regular file of at most 4 KiB, and must be a format-1 object; nothing of its
-# content but a checked value leaves this function. <what>:
+# jread <what> <file> [<kind> [<owner>]]: one checked value of a JSON file, or
+# nothing. The file is opened once, without following a link and without
+# blocking, and every check is on that descriptor: a regular file of at most
+# 4 KiB, holding a format-1 object; nothing of its content but a checked value
+# leaves this function. <what>:
 #   request   the nonce of a request for <kind>
 #   ack       the token id that patchbay's poller acknowledged
 #   state     "<nonce> <state> <token_id>" of this script's state file for
 #             <kind>, with - for a value that isn't there
-#   snmp      "<nonce> <age in seconds>" of a request to change an SNMP
-#             credential (#415), after a check of every field; at most 256 KiB
+#   snmp      a request to change an SNMP credential (#415), at most 256 KiB,
+#             which <owner> owns with mode 0600: "ok <nonce> <age in seconds>"
+#             and, on a second line, the whole request, every field checked,
+#             for rotate-snmp.php, which never opens the file; "bad <nonce>"
+#             for one whose fields fail a check; nothing for any other file
 jread() {
     python3 -I - "$@" 2>/dev/null <<'PY' || true
 import calendar, json, os, re, stat, sys, time
@@ -505,7 +510,12 @@ with os.fdopen(fd, "rb") as f:
     st = os.fstat(f.fileno())
     if not stat.S_ISREG(st.st_mode) or st.st_size > limit:
         sys.exit(0)
+    if what == "snmp" and (len(sys.argv) < 5 or str(st.st_uid) != sys.argv[4]
+                           or stat.S_IMODE(st.st_mode) != 0o600):
+        sys.exit(0)
     raw = f.read(limit + 1)
+    if len(raw) > limit:
+        sys.exit(0)
 
 def unique(pairs):
     keys = [k for k, _ in pairs]
@@ -540,9 +550,15 @@ elif what == "state":
         print(nonce, d["state"], tid if number(tid) else "-")
 elif what == "snmp":
     when = d.get("requested")
-    if d.get("rotate") != kind or not good_nonce or not isinstance(when, str) \
-            or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", when):
+    if d.get("rotate") != kind or not good_nonce:
         sys.exit(0)
+
+    def bad():
+        print("bad", nonce)
+        sys.exit(0)
+
+    if not isinstance(when, str) or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", when):
+        bad()
 
     def text(v, most, least=1):
         return isinstance(v, str) and least <= len(v) <= most and v.isprintable()
@@ -550,29 +566,30 @@ elif what == "snmp":
     names, snmp = d.get("devices"), d.get("snmp")
     if not text(d.get("credential"), 64) or not isinstance(names, list) \
             or not 0 < len(names) <= 5000 or not isinstance(snmp, dict):
-        sys.exit(0)
+        bad()
     if not all(text(n, 253) and not any(c.isspace() for c in n) for n in names):
-        sys.exit(0)
+        bad()
     if snmp.get("version") == "v2c":
         if not text(snmp.get("community"), 128):
-            sys.exit(0)
+            bad()
     elif snmp.get("version") == "v3":
         level = snmp.get("level")
         parts = {"noAuthNoPriv": (), "authNoPriv": ("auth",),
                  "authPriv": ("auth", "privacy")}.get(level)
         if parts is None or not text(snmp.get("user"), 128):
-            sys.exit(0)
+            bad()
         for p in parts:
             if not text(snmp.get(p + "_protocol"), 16) \
                     or not text(snmp.get(p + "_password"), 128, 8):
-                sys.exit(0)
+                bad()
     else:
-        sys.exit(0)
+        bad()
     try:
         then = calendar.timegm(time.strptime(when, "%Y-%m-%dT%H:%M:%SZ"))
     except (ValueError, OverflowError):
-        sys.exit(0)
-    print(nonce, int(time.time() - then))
+        bad()
+    print("ok", nonce, int(time.time() - then))
+    print(json.dumps(d, ensure_ascii=True, separators=(",", ":")))
 PY
 }
 
@@ -707,7 +724,7 @@ note_db_request() {
 rotate_snmp() {
     kind=monitor-snmp
     req=$requests_dir/$kind.json
-    [ -e "$req" ] || return 0
+    [ -e "$req" ] || [ -L "$req" ] || return 0
     flock -w 60 9 || return 0
     rotate_snmp_locked || true
     flock -u 9
@@ -721,35 +738,56 @@ forget_request() {
 }
 
 rotate_snmp_locked() {
-    [ -e "$req" ] || return 0
+    [ -e "$req" ] || [ -L "$req" ] || return 0
+    # The one read of the request: jread opens it once, without following a
+    # link, checks the descriptor (a regular file that patchbay's user owns,
+    # mode 0600) and every field, and prints the request; what goes to the
+    # script is those bytes, from this variable, never the path again.
+    got=$(jread snmp "$req" "$kind" "$requester")
     # shellcheck disable=SC2046
-    set -- $(jread snmp "$req" "$kind") - -
-    nonce=$1 age=$2
-    if [ "$nonce" = - ]; then
-        log "removed a request to change an SNMP credential that the engine couldn't read"
-        forget_request
-        return 0
-    fi
+    set -- $(printf '%s\n' "$got" | sed -n 1p) - - -
+    verdict=$1 nonce=$2 age=$3
+    case "$verdict" in
+        ok|bad) ;;
+        *)
+            # a link, another user's file, a folder, a pipe: rm takes away the
+            # name only, never what a link points at
+            got=
+            log "removed a request to change an SNMP credential that the engine couldn't read"
+            forget_request
+            return 0 ;;
+    esac
     # shellcheck disable=SC2046
     set -- $(jread state "$link_dir/$kind-state.json" "$kind") - - -
     if [ "$1" = "$nonce" ] && { [ "$2" = done ] || [ "$2" = failed ]; }; then
+        got=
         forget_request          # it ended: a request left behind
+        return 0
+    fi
+    if [ "$verdict" = bad ]; then
+        got=
+        log "a request to change an SNMP credential didn't pass the engine's checks: nothing changed"
+        write_state "$kind" "$nonce" failed "The engine couldn't read patchbay's request. Nothing changed." \
+            && forget_request
         return 0
     fi
     if [ "$1" != "$nonce" ] || [ "$2" != in-progress ]; then
         # a new request: only a fresh one starts, and never one from the future
         if [ "$age" -gt "$snmp_fresh_s" ] || [ "$age" -lt "-$snmp_fresh_s" ]; then
             log "a request to change an SNMP credential was $((age / 60)) minutes old: nothing changed"
+            got=
             write_state "$kind" "$nonce" failed "The request was more than $((snmp_fresh_s / 60)) minutes old when the engine saw it, so the engine didn't apply it. Nothing changed." \
                 && forget_request
             return 0
         fi
-        write_state "$kind" "$nonce" in-progress "" || return 0
+        write_state "$kind" "$nonce" in-progress "" || { got=; return 0; }
         log "changing the secret of an SNMP credential for its devices, as patchbay asked"
     fi
-    # the request goes to the script on stdin, as root opened it: the script
-    # runs as the engine's own user, as lnms does
-    said=$(gosu librenms:librenms php "$snmp_php" < "$req" 2> /dev/null || true)
+    # the checked request goes to the script on stdin (printf is the shell's
+    # own, so the secret is in no program's arguments); the script runs as the
+    # engine's own user, as lnms does
+    said=$(printf '%s\n' "$got" | sed -n 2p | gosu librenms:librenms php "$snmp_php" "$nonce" 2> /dev/null || true)
+    got=
     result=$(printf '%s\n' "$said" | sed -n 1p)
     reason=$(printf '%s\n' "$said" | sed -n 2p | tr -d '\r' | cut -c 1-1000)
     case "$result" in

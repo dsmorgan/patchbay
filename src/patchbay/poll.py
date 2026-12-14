@@ -205,6 +205,10 @@ def _snmp_rotation(conn: sqlite3.Connection, report: Report) -> None:
     if last["state"] == "done":
         report.say(f"[ok]   devices: the monitoring engine changed the secret of the SNMP "
                    f"credential {last['credential']}: {last['reason']}")
+    elif last["state"] == "unsaved":
+        report.say(f"[warn] devices: the monitoring engine changed the secret of the SNMP "
+                   f"credential {last['credential']}, and patchbay didn't save it: "
+                   f"{last['reason']}", err=True)
     else:
         report.say(f"[warn] devices: the monitoring engine kept the old secret of the SNMP "
                    f"credential {last['credential']}: {last['reason']}", err=True)

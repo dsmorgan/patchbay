@@ -1912,8 +1912,12 @@ The request files are in the `requests` volume, which `patchbay`, `poller`,
 and `monitor` mount read-write; patchbay writes them whole and renames them
 into place, with mode 0600. The engine reads them strictly: a file that isn't
 a regular format-1 file of at most 4 KiB (256 KiB for `monitor-snmp.json`),
-with every key below in its form, is ignored, and an SNMP request that it
-can't read is removed. The engine's state files are in the `link` volume
+with every key below in its form, is ignored. The engine opens
+`monitor-snmp.json` once, without following a link, and reads it only when it
+is a regular file that patchbay's user (uid 10001) owns with mode 0600; its
+change script gets the bytes that the engine checked, never the path. A link,
+a pipe, or another user's file in its place is removed, and so is a request
+that fails a check, which ends as failed when its nonce can be read. The engine's state files are in the `link` volume
 beside `monitor.json`, with its owner and mode. One file holds a secret:
 `monitor-snmp.json`, the new secret of an SNMP credential, from patchbay's
 write until the engine has said how the change ended; then the engine removes

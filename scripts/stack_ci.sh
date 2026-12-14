@@ -478,6 +478,9 @@ for text in "$(curl -s --max-time 20 -b "$jar" "$base/settings")" \
             "$(dc logs --no-color patchbay poller monitor 2>&1)"; do
     ! grep -qF cinewcommunity <<< "$text" || fail "a page or a log holds the new community"
 done
+if dc exec -T monitor grep -rqF cinewcommunity /data/logs; then
+    fail "the engine's own log holds the new community"
+fi
 changes=$(dc exec -T poller python -c "
 import sqlite3
 c = sqlite3.connect('file:/data/patchbay.db?mode=ro', uri=True)
