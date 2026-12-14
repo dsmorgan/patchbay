@@ -437,6 +437,185 @@ def test_the_page_edit_refuses_what_the_list_cant_carry():
                                   _form(**{"model.sw2": ""}).items()})
 
 
+# --- the switch from hand-written files (#470) -------------------------------------
+
+FILE_PW = "fileSWITCHpasswordCANARY"     # in the hand-written files: never read, never shown
+HAND_CONFIG = f"""---
+username: backup-user
+password: {FILE_PW}
+rest: 0.0.0.0:8888
+source:
+  default: csv
+  csv:
+    file: "/home/oxidized/.config/oxidized/router.db"
+    delimiter: !!str ":"
+"""
+HAND_LIST = f"sw1:192.0.2.10:ios\n{FILE_PW}:192.0.2.99:ios\n"
+
+
+@pytest.fixture()
+def hand(engine):
+    (engine.configs / "config").write_text(HAND_CONFIG)
+    (engine.configs / "router.db").write_text(HAND_LIST)
+    return engine
+
+
+def _keep_asked(conn):
+    return conn.execute("SELECT 1 FROM app_state WHERE key = ?", (cb.KEEP_KEY,)).fetchone()
+
+
+def _review(client):
+    return client.post("/settings/logins/switch", data={}, headers=SAME)
+
+
+def _confirm(client, page):
+    plan = page.split('name="plan" value="', 1)[1].split('"', 1)[0]
+    return client.post("/settings/logins/switch", data={"plan": plan, "confirmed": "yes"},
+                       headers=SAME)
+
+
+def test_settings_offers_the_switch_once_devices_have_logins(client, conn, env, hand):
+    _set(conn, env, {"devices": DEVICES})
+    page = client.get("/settings/logins").text
+    assert 'action="/settings/logins/switch"' not in page       # nothing to write yet
+    _two(conn, env)
+    page = client.get("/settings/logins").text
+    assert 'action="/settings/logins/switch"' in page
+    import html
+    assert "switch the engine to patchbay's files" in html.unescape(" ".join(page.split()))
+    assert FILE_PW not in page and SECRET not in page
+    # adoption from router.db is gone (#470)
+    assert 'action="/settings/devices/adopt/backup"' not in client.get("/settings/devices").text
+    assert client.post("/settings/devices/adopt/backup", data={}, headers=SAME).status_code in (404, 405)
+
+
+def test_the_switch_review_changes_nothing_and_reads_no_file(client, conn, env, hand, monkeypatch):
+    _two(conn, env)
+    before = sorted((p.name, p.read_bytes()) for p in hand.configs.iterdir()), _everywhere(conn, env)
+    r = _review(client)
+    assert r.status_code == 200, r.text
+    import html
+    text = html.unescape(" ".join(r.text.split()))
+    assert "Your hand-written <span class=\"mono\">config</span> and <span class=\"mono\">router.db</span> are kept" in text
+    assert '<span class="mono">sw1</span>, <span class="mono">sw2</span>' in text
+    assert "stops being backed up" in text and "turns off Oxidized's web listener" in text
+    assert cb.ENGINE_REPO in text and cb.ENGINE_REPO in cb.CONFIG_TEXT
+    assert FILE_PW not in r.text and SECRET not in r.text
+    after = sorted((p.name, p.read_bytes()) for p in hand.configs.iterdir()), _everywhere(conn, env)
+    assert after == before and not _keep_asked(conn)
+
+
+def test_confirming_the_switch_keeps_copies_and_writes_patchbays(client, conn, env, hand, caplog):
+    import logging
+    caplog.set_level(logging.DEBUG)
+    _two(conn, env)
+    assert not cb.reads_repo(load_settings(), str(hand.configs))     # yours: the web API
+    r = _confirm(client, _review(client).text)
+    assert r.status_code == 200, r.text
+    names = sorted(p.name for p in hand.configs.iterdir())
+    kept = [n for n in names if ".hand-written-" in n]
+    assert len(kept) == 2 and {n.split(".hand-written-")[0] for n in kept} == {"config", "router.db"}
+    by = {n.split(".hand-written-")[0]: hand.configs / n for n in kept}
+    assert by["config"].read_text() == HAND_CONFIG and by["router.db"].read_text() == HAND_LIST
+    assert {stat.S_IMODE(p.stat().st_mode) for p in by.values()} == {0o440}
+    written = (hand.configs / "router.db").read_text()
+    assert written.startswith(cb.MARK) and SECRET in written and FILE_PW not in written
+    assert (hand.configs / "config").read_text() == cb.CONFIG_TEXT
+    assert cb.reads_repo(load_settings(), str(hand.configs))
+    assert all(n in r.text for n in kept) and "2 devices" in r.text
+    assert not _keep_asked(conn)
+    assert FILE_PW not in r.text + caplog.text and SECRET not in r.text + caplog.text
+    # done: the files are patchbay's, so there is nothing more to switch
+    assert _review(client).status_code == 409
+    assert 'action="/settings/logins/switch"' not in client.get("/settings/logins").text
+
+
+def test_the_switch_with_no_device_to_write_changes_nothing(client, conn, env, hand):
+    _set(conn, env, {"devices": DEVICES})
+    r = client.post("/settings/logins/switch", data={"confirmed": "yes", "plan": "x"}, headers=SAME)
+    assert r.status_code == 409 and "Add the devices and their logins" in r.text
+    assert sorted(p.name for p in hand.configs.iterdir()) == ["config", "router.db"]
+    assert not _keep_asked(conn)
+
+
+def test_a_switch_whose_review_went_stale_changes_nothing(client, conn, env, hand):
+    _two(conn, env)
+    page = _review(client).text
+    _set(conn, env, {"device_logins": [{"device": "sw1", "login": "switches", "model": "ios"}]})
+    r = _confirm(client, page)
+    assert r.status_code == 409 and "changed since you opened the review" in r.text
+    assert sorted(p.name for p in hand.configs.iterdir()) == ["config", "router.db"]
+    assert (hand.configs / "router.db").read_text() == HAND_LIST and not _keep_asked(conn)
+
+
+def test_the_switch_takes_a_signed_in_session_from_this_site(client, conn, env, hand, clean_env):
+    _two(conn, env)
+    page = _review(client).text
+    plan = page.split('name="plan" value="', 1)[1].split('"', 1)[0]
+    data = {"plan": plan, "confirmed": "yes"}
+    assert client.post("/settings/logins/switch", data=data,
+                       headers={"Origin": "http://elsewhere.example.net"}).status_code == 403
+    client.cookies.clear()
+    assert client.post("/settings/logins/switch", data=data, headers=SAME).status_code in (
+        303, 401, 403)
+    clean_env.setenv("PATCHBAY_AUTH", "none")
+    from patchbay import web
+    with TestClient(web.app, follow_redirects=False) as c:
+        assert c.post("/settings/logins/switch", data=data, headers=SAME).status_code == 403
+    assert sorted(p.name for p in hand.configs.iterdir()) == ["config", "router.db"]
+    assert not _keep_asked(conn)
+
+
+def test_a_failed_switch_is_finished_by_the_poll(client, conn, env, hand, monkeypatch):
+    _two(conn, env)
+    real = cb._put
+
+    def refused(*a, **k):
+        raise PermissionError(13, "Permission denied")
+    monkeypatch.setattr(cb, "_put", refused)
+    r = _confirm(client, _review(client).text)
+    assert r.status_code == 200 and "tries again at each poll" in r.text
+    assert (hand.configs / "router.db").read_text() == HAND_LIST     # never missing
+    assert _keep_asked(conn)
+    monkeypatch.setattr(cb, "_put", real)
+    report = poll.Report()
+    poll._config_backup(conn, load_settings(), report)
+    assert (hand.configs / "router.db").read_text().startswith(cb.MARK)
+    kept = sorted(p.name for p in hand.configs.iterdir() if ".hand-written-" in p.name)
+    assert len(kept) == 2       # the failed try's copies are reused, never piled up
+    assert not _keep_asked(conn)
+
+
+def test_a_copy_that_cant_be_kept_leaves_the_file_as_it_is(conn, env, hand, monkeypatch):
+    _two(conn, env)
+    cb.ask_keep(conn)
+
+    def no_copy(*a, **k):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(cb, "_keep", no_copy)
+    assert cb.write(conn, env, load_settings()).state == "unreachable"
+    assert (hand.configs / "config").read_text() == HAND_CONFIG
+    assert (hand.configs / "router.db").read_text() == HAND_LIST
+    assert _keep_asked(conn)
+
+
+def test_the_files_stay_unless_the_switch_asked(conn, env, hand):
+    _set(conn, env, {"devices": DEVICES})
+    status = cb.write(conn, env, load_settings())
+    assert status.state == "hand-written" and status.kept == ()
+    cb.ask_keep(conn)          # asked, but no device to write: the engine keeps its list
+    status = cb.write(conn, env, load_settings())
+    assert status.state == "hand-written" and status.kept == ()
+    assert sorted(p.name for p in hand.configs.iterdir()) == ["config", "router.db"]
+
+
+def test_a_request_to_keep_the_files_lasts_a_week(conn, monkeypatch):
+    cb.ask_keep(conn)
+    assert cb._asked(conn)
+    monkeypatch.setattr(cb.time, "time", lambda: 1e12)
+    assert not cb._asked(conn)
+
+
 # --- the settings file ---------------------------------------------------------------
 
 def _import(tmp_path, env_vars, text, *dry):

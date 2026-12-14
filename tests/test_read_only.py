@@ -859,8 +859,8 @@ def test_only_the_config_backup_module_writes_the_engines_folder():
     assert {"os.rename", "os.fchown", "os.fchmod"} <= calls
     assert not any(c.startswith(("httpx", "subprocess", "socket", "urllib")) for c in calls)
     # only the poll's step, the login routes, the setup page's restore
-    # (#360, once the backup is in place), and adoption from a hand-written
-    # router.db (#359), once confirmed, call its write
+    # (#360, once the backup is in place), and the switch of a hand-written
+    # engine to patchbay's files (#470), once confirmed, call its write
     callers = set()
     for rel, tree in _sources():
         for fn in (n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef,
@@ -870,13 +870,15 @@ def test_only_the_config_backup_module_writes_the_engines_folder():
                 callers.add((rel, fn.name))
     assert callers == {("poll.py", "_config_backup"), ("web.py", "_login_change"),
                        ("setup_restore.py", "_after"),
-                       ("web.py", "devices_adopt_backup")}
-    # and only a confirmed adoption asks it to keep copies of the hand-written
-    # files and replace them
+                       ("web.py", "settings_logins_switch")}
+    # and only a confirmed switch, from a signed-in session on this site,
+    # asks it to keep copies of the hand-written files and replace them
     keeping = {(rel, fn.name) for rel, tree in _sources() for fn in _functions(tree)
                for c in ast.walk(fn) if isinstance(c, ast.Call)
                and ast.unparse(c.func) == "config_backup.ask_keep"}
-    assert keeping == {("web.py", "devices_adopt_backup")}
+    assert keeping == {("web.py", "settings_logins_switch")}
+    assert "Depends(_login_editor)" in ast.unparse(
+        _function(dict(_sources())["web.py"], "settings_logins_switch"))
     template = (SRC.parents[1] / "stack" / "compose.template.yaml").read_text(encoding="utf-8")
     assert "/run/patchbay/configs # the config backup engine's files" in template
 
@@ -1087,8 +1089,26 @@ def test_adoption_only_reads_the_engine():
     assert re.fullmatch(PATHS["librenms"], "/api/v0/devices")
     assert 'API = "/api/v0/devices"' in (SRC / "adopt.py").read_text(encoding="utf-8")
     assert not _imports_of(tree, "devices")
-    for route in ("devices_adopt_engine", "devices_adopt_backup"):
-        assert "Depends(_adopt_form)" in ast.unparse(_function(trees["web.py"], route))
+    assert "Depends(_adopt_form)" in ast.unparse(_function(trees["web.py"], "devices_adopt_engine"))
+
+
+def test_nothing_reads_a_hand_written_router_db_or_config():
+    """#470: adoption from a hand-written router.db is gone, and with it the
+    only parser of a file that patchbay didn't write. adopt.py doesn't touch
+    the config backup engine's folder; config_backup.py reads the files only
+    to compare their first line with MARK and to copy them whole
+    (`_ours`, `_keep`); config_repo.py reads router.db only when it is
+    patchbay's."""
+    trees = dict(_sources())
+    assert not _imports_of(trees["adopt.py"], "config_backup")
+    for rel, tree in trees.items():
+        names = {n.name for n in ast.walk(tree)
+                 if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        assert not names & {"hand_written", "backup_plan", "list_rows", "list_format",
+                            "config_fields"}, rel
+    nodes = ast.unparse(next(n for n in ast.walk(trees["config_repo.py"])
+                             if isinstance(n, ast.FunctionDef) and n.name == "_nodes"))
+    assert nodes.index("config_backup._ours(listed)") < nodes.index("_list(listed)")
 
 
 def test_adoption_sends_one_get_to_a_librenms_you_run(clean_env, monkeypatch):

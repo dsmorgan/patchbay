@@ -1,8 +1,9 @@
 {% extends "base.html" %}
 {% block title %}{{ heading }} — patchbay{% endblock %}
-{# Adoption's review and its answer (#359). The review changes nothing: its
-   form, posted with `confirmed`, saves. No secret is ever on this page: a
-   secret input starts empty, and the plan's id names none. #}
+{# Adoption's review and its answer (#359), from the monitoring engine. The
+   review changes nothing: its form, posted with `confirmed`, saves. No
+   secret is ever on this page: a secret input starts empty, and the plan's
+   id names none. #}
 {% block main %}
 <h1>{{ heading }}</h1>
 {% if error %}<p role="alert" class="warn">{{ error }}</p>{% endif %}
@@ -11,22 +12,6 @@
 {% set typed = typed or {} %}
 
 {% if done %}
-{% set status = written %}
-{% if status %}
-{% if status.kept %}
-<p>Copies of your hand-written files are beside the engine's: {% for n in status.kept %}<span class="mono">{{ n }}</span>{{ ", " if not loop.last }}{% endfor %}.
-  patchbay never deletes them. Remove them yourself once you no longer need them: they can hold passwords.</p>
-{% endif %}
-{% if status.state in ("written", "current") %}
-<p>The engine's device list has {{ status.devices }} device{{ "" if status.devices == 1 else "s" }}. The engine picks it up by itself.</p>
-{% else %}
-<p role="alert" class="warn">{{ status.why or "patchbay didn't write the engine's files." }}
-  patchbay tries again at each poll, and keeps copies of your files when it does.</p>
-{% endif %}
-{% if status.left_out %}
-<ul>{% for device, why in status.left_out.items() %}<li><b>{{ device }}</b> is left out of the engine's list: {{ why }}.</li>{% endfor %}</ul>
-{% endif %}
-{% endif %}
 <p><a href="{{ settings_url('devices') }}">Back to Settings</a></p>
 
 {% elif plan and kind == "engine" %}
@@ -81,69 +66,6 @@ monitoring engine that the stack runs, patchbay adds these devices to it.{% endi
 {% if plan.skipped %}<p>Left out:</p>
 <ul>{% for name, why in plan.skipped.items() %}<li><b>{{ name }}</b>: {{ why }}.</li>{% endfor %}</ul>{% endif %}
 {% if not plan.devices %}<p><a href="{{ settings_url('devices') }}">Back to Settings</a></p>{% endif %}
-
-{% elif plan and kind == "backup" %}
-{% if plan.rows and not plan.problem %}
-<p>patchbay adds these devices to its list, gives them the logins below, and then writes the config backup
-engine's <span class="mono">router.db</span> and <span class="mono">config</span>. Nothing changes until you
-select <b>Adopt</b>.</p>
-<p>Your hand-written {% for n in plan.files %}<span class="mono">{{ n }}</span>{{ " and " if not loop.last }}{% endfor %}
-{{ "are" if plan.files | length > 1 else "is" }} kept beside the engine's, as copies named
-<span class="mono">&lt;name&gt;.hand-written-&lt;time&gt;</span>. patchbay never deletes {{ "them" if plan.files | length > 1 else "it" }}.
-patchbay's config replaces yours: anything in yours beyond the device list, such as an enable password,
-per-model settings, or another interval, doesn't carry over. patchbay's config also turns off
-Oxidized's web listener, which has no authentication: patchbay reads the history from the engine's folder
-instead, and anything else that used Oxidized's web pages or API loses them.</p>
-{% if plan.repo and plan.repo != engine_repo %}
-<p role="alert" class="warn">Your config keeps the config history in <span class="mono">{{ plan.repo }}</span>, and
-patchbay's keeps it in <span class="mono">{{ engine_repo }}</span>. After the adoption, <b>Configs</b> starts a new
-history there. The old one stays where it is.</p>
-{% endif %}
-<form method="post" action="/settings/devices/adopt/backup" autocomplete="off" class="adoptform">
-  <input type="hidden" name="plan" value="{{ plan.id() }}">
-  <input type="hidden" name="confirmed" value="yes">
-  <table class="rows" aria-label="Devices to adopt">
-    <thead><tr><th scope="col">Device</th><th scope="col">On patchbay's list</th><th scope="col">Address</th>
-      <th scope="col">Oxidized model</th><th scope="col">Login</th></tr></thead>
-    <tbody>{% for r in plan.rows %}
-    <tr><td class="mono">{{ r.device }}</td>
-      <td>{% if r.new %}<span class="muted">not yet: patchbay adds it</span>{% else %}yes{% endif %}</td>
-      <td class="mono">{{ r.address }}</td>
-      <td><input name="model.{{ r.key }}" value="{{ typed.get('model.' ~ r.key, r.model) }}" required spellcheck="false" aria-label="Model of {{ r.device }}">
-        {% if errs[r.key] %}<br><span class="warn">{{ errs[r.key] }}</span>{% endif %}</td>
-      <td>{{ r.login + 1 }}</td></tr>
-    {% endfor %}</tbody>
-  </table>
-  <p class="hint">patchbay doesn't read passwords from your files: enter each login's password once, for all of
-    its devices. patchbay encrypts it with the key file, never shows it again, and leaves it out of exports.
-    Use a read-only account.</p>
-  {% for g in plan.logins %}
-  {% set i = loop.index0 %}
-  <fieldset><legend>Login {{ loop.index }}, for {{ g.devices | join(", ") }}</legend>
-    {% if errs["Login " ~ loop.index] %}<p role="alert" class="warn">{{ errs["Login " ~ loop.index] }}</p>{% endif %}
-    <p><label>Name<br><input name="login.{{ i }}" required maxlength="64" spellcheck="false" value="{{ typed.get('login.' ~ i, g.name) }}"></label></p>
-    <p><label>User name<br><input name="user.{{ i }}" required autocomplete="off" spellcheck="false" value="{{ typed.get('user.' ~ i, g.user) }}"></label>
-      {% if g.user %}<br><span class="hint">From your files.</span>{% endif %}</p>
-    <p><label>Password<br><input type="password" name="password.{{ i }}" required autocomplete="new-password" spellcheck="false"></label></p>
-  </fieldset>
-  {% endfor %}
-  {% if plan.skipped %}
-  <fieldset><legend>Lines of router.db that adoption leaves out</legend>
-    <p class="warn">After the adoption, the engine no longer backs these up: its list has only the devices
-      on patchbay's list with a login. Fix them first, or select below.</p>
-    <ul>{% for line, why in plan.skipped.items() %}<li><b>{{ line }}</b>: {{ why }}.</li>{% endfor %}</ul>
-    {% if errs["Left out"] %}<p role="alert" class="warn">{{ errs["Left out"] }}</p>{% endif %}
-    <p><label><input type="checkbox" name="drop" value="yes"> Adopt the rest: these lines stop being backed up</label></p>
-  </fieldset>
-  {% endif %}
-  <p><button type="submit">Adopt {{ plan.rows | length }} device{{ "" if plan.rows | length == 1 else "s" }}</button>
-    <a href="{{ settings_url('devices') }}">Cancel</a></p>
-</form>
-{% elif not plan.problem %}
-<p>None of the devices in router.db can be adopted now.</p>
-{% if plan.skipped %}<ul>{% for line, why in plan.skipped.items() %}<li><b>{{ line }}</b>: {{ why }}.</li>{% endfor %}</ul>{% endif %}
-{% endif %}
-{% if not plan.rows or plan.problem %}<p><a href="{{ settings_url('devices') }}">Back to Settings</a></p>{% endif %}
 
 {% else %}
 <p><a href="{{ settings_url('devices') }}">Back to Settings</a></p>

@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block title %}Switch to patchbay's files — patchbay{% endblock %}
+{# The switch of a hand-written config backup engine to patchbay's files
+   (#470): its review and its answer. The review changes nothing: its form,
+   posted with `confirmed`, asks the next write to keep the hand-written
+   files and replace them. Nothing here reads what those files say, and no
+   secret is on this page. #}
+{% block main %}
+<h1>Switch the config backup engine to patchbay's files</h1>
+{% if error %}<p role="alert" class="warn">{{ error }}</p>{% endif %}
+
+{% if done %}
+{% set status = written %}
+{% if status.kept %}
+<p>Copies of your hand-written files are beside the engine's: {% for n in status.kept %}<span class="mono">{{ n }}</span>{{ ", " if not loop.last }}{% endfor %}.
+  patchbay never deletes them. Remove them yourself once you no longer need them: they can hold passwords.</p>
+{% endif %}
+{% if status.state in ("written", "current") %}
+<p role="status">The engine's device list has {{ status.devices }} device{{ "" if status.devices == 1 else "s" }}. The engine picks it up by itself.</p>
+{% else %}
+<p role="alert" class="warn">{{ status.why or "patchbay didn't write the engine's files." }}
+  patchbay tries again at each poll, and keeps copies of your files when it does.</p>
+{% endif %}
+{% if status.left_out %}
+<ul>{% for device, why in status.left_out.items() %}<li><b>{{ device }}</b> is left out of the engine's list: {{ why }}.</li>{% endfor %}</ul>
+{% endif %}
+<p><a href="{{ settings_url('logins') }}">Back to Settings</a></p>
+
+{% elif engine and engine.listed and not error %}
+{% set files = engine.foreign %}
+<p>Your hand-written {% for n in files %}<span class="mono">{{ n }}</span>{{ " and " if not loop.last }}{% endfor %}
+  {{ "are" if files | length > 1 else "is" }} kept beside the engine's, as
+  {{ "copies" if files | length > 1 else "a copy" }} named <span class="mono">&lt;name&gt;.hand-written-&lt;time&gt;</span>,
+  and patchbay writes its own in {{ "their" if files | length > 1 else "its" }} place. patchbay never deletes
+  {{ "them" if files | length > 1 else "it" }}, and never reads what {{ "they say" if files | length > 1 else "it says" }}.
+  Nothing changes until you select <b>Switch</b>.</p>
+<p>patchbay's device list has the {{ engine.listed | length }} device{{ "" if engine.listed | length == 1 else "s" }}
+  with a login on Settings: {% for n in engine.listed %}<span class="mono">{{ n }}</span>{{ ", " if not loop.last }}{% endfor %}.
+  <b>A device of your router.db that isn't one of {{ "these" if engine.listed | length > 1 else "this" }} stops being
+  backed up.</b> Add it on Settings, with its login, first.</p>
+{% if engine.left_out %}
+<p>These devices have a login and are left out of the list:</p>
+<ul>{% for device, why in engine.left_out.items() %}<li><b>{{ device }}</b>: {{ why }}.</li>{% endfor %}</ul>
+{% endif %}
+<p>patchbay's config replaces yours: anything in yours beyond the device list, such as per-model settings,
+  groups, or another interval, doesn't carry over. patchbay's config also turns off Oxidized's web listener,
+  which has no authentication: patchbay reads the history from the engine's folder instead, and anything else
+  that used Oxidized's web pages or API loses them. If your config keeps the config history somewhere other
+  than <span class="mono">{{ engine_repo }}</span>, <b>Configs</b> starts a new history there. The old one stays
+  where it is.</p>
+<form method="post" action="/settings/logins/switch" class="plain">
+  <input type="hidden" name="plan" value="{{ engine.switch_id() }}">
+  <input type="hidden" name="confirmed" value="yes">
+  <p><button type="submit">Switch</button> <a href="{{ settings_url('logins') }}">Cancel</a></p>
+</form>
+
+{% else %}
+<p><a href="{{ settings_url('logins') }}">Back to Settings</a></p>
+{% endif %}
+{% endblock %}

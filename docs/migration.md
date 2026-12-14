@@ -16,7 +16,8 @@ The move keeps:
   database, so an existing one never goes back to it.
 - LibreNMS's database and files, in the volumes `dbdata` and `lnms_data`.
 - Oxidized's `config`, `router.db`, and `repo/`, in the folder where they are.
-  A hand-written `config` keeps working.
+  A hand-written `config` keeps working until you switch the engine to
+  [patchbay's files](configuration.md#switch-from-your-own-files).
 - Saved addresses such as `http://librenms:8000` and `http://oxidized:8888`.
   Network aliases keep both names resolving.
 

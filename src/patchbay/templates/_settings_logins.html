@@ -27,6 +27,14 @@
   {% else %}
   <p class="help">The engine's device list has {{ E.devices }} device{{ "" if E.devices == 1 else "s" }}.</p>
   {% endif %}
+  {% if E.state == "hand-written" and E.listed and logins.editable %}
+  <form method="post" action="/settings/logins/switch" class="plain">
+    <p class="help">patchbay's list would have {{ E.listed | length }} device{{ "" if E.listed | length == 1 else "s" }}.
+      The switch keeps a copy of each hand-written file beside the engine's, and never reads what it says.
+      Nothing changes until you confirm on the next page.</p>
+    <p><button type="submit" class="go">Review the switch to patchbay's files</button></p>
+  </form>
+  {% endif %}
   {% if E.left_out %}
   {% call box("Devices left out of the engine's list", "loginsleft") %}
     <ul>{% for device, why in E.left_out.items() %}<li><b>{{ device }}</b>: {{ why }}.</li>{% endfor %}</ul>
