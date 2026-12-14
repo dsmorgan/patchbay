@@ -27,7 +27,6 @@ set -u
 svc=/etc/service/oxidized
 every=5
 
-sum() { plain "$1" && { cksum < "$1"; } 2>/dev/null || echo none; }   # plain: devices.sh
 
 # whether runit keeps Oxidized up: running and not being stopped, or down
 # for a moment between a crash and its restart
@@ -54,12 +53,12 @@ signal() {
 # runsv may not have its control pipe yet in the first second
 sleep 1
 last_list=$(list_sum)
-last_config=$(sum "$config")
+last_config=$(file_sum "$config")
 
 while :; do
     sleep "$every"
     now_list=$(list_sum)
-    now_config=$(sum "$config")
+    now_config=$(file_sum "$config")
     if gated; then
         if ! usable; then
             if wanted; then

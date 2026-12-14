@@ -14,6 +14,7 @@ and appears nowhere patchbay serves.
 
 import base64
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -518,9 +519,15 @@ def test_the_gate_never_reads_a_fifo_or_a_link_in_the_engines_folder(tmp_path):
         assert _sh(lib, "list_sum").stdout.strip() == "none"
     # the fifo was never opened for a read: a writer would block forever
     assert fifo.exists()
-    # the watcher's checksum of the config, the same
+    assert _sh(lib, f"file_sum {folder / 'config'}").stdout.strip() == "none"
+    # as root, every read of the engine's folder runs as the engine's user,
+    # under a time limit: each public function goes through as_engine
+    text = (IMAGE / "devices.sh").read_text()
+    for fn in ("gated", "owned", "reads", "file_sum", "list_sum", "usable", "why"):
+        assert re.search(rf"^{fn}\(\) {{ as_engine {fn}_here\b", text, re.M), fn
+    assert "timeout 10 chpst -u oxidized:oxidized" in text
     watch = (IMAGE / "watch.sh").read_text()
-    assert 'sum() { plain "$1" && ' in watch
+    assert "cksum" not in watch and watch.count('file_sum "$config"') == 2
 
 
 def test_with_patchbays_config_the_engine_waits_for_a_device_with_a_key(tmp_path):
