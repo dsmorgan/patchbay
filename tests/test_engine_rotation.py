@@ -783,3 +783,65 @@ def test_a_cut_off_change_isnt_a_refusal(engine):
     assert rc == 0 and db_state(engine) is None
     assert "the next start finishes that change" in out
     no_secret(engine, out)
+
+
+# --- the database refuses while a rotation is asked for (#424) ---------------
+
+def say_refused(e):
+    e.edit(db_password="restored-old-pw")
+    e.run("check-db")
+    assert db_state(e)["state"] == "refused"
+
+
+def test_a_token_rotation_fails_with_the_reset_while_the_database_refuses(engine):
+    old = engine.fields()["token_id"]
+    say_refused(engine)
+    ask(engine, "monitor-token")
+    rc, out = engine.run("rotate-token")
+    assert rc == 0, out
+    st = state(engine, "monitor-token")
+    assert (st["nonce"], st["state"]) == (NONCE, "failed")
+    assert "run the reset on Ops" in st["reason"] and "token" not in st["reason"].lower()
+    assert token_ids(engine) == [old] and engine.fields()["token_id"] == old
+    assert not any(c[0].startswith("api:token") for c in engine.lnms_calls())
+    no_secret(engine, out)
+    # a failed request isn't tried again; after the reset, a new one works
+    engine.edit(db_password="db-pw-0123")
+    engine.run("check-db")
+    assert db_state(engine) is None
+    ask(engine, "monitor-token", nonce=OTHER)
+    engine.run("rotate-token")
+    assert state(engine, "monitor-token")["state"] == "waiting"
+
+
+def test_a_waiting_token_rotation_stays_while_the_database_refuses(engine):
+    ask(engine, "monitor-token")
+    engine.run("rotate-token")
+    before = state(engine, "monitor-token")
+    say_refused(engine)
+    ack(engine, before["token_id"])
+    rc, out = engine.run("rotate-token")
+    assert rc == 0 and state(engine, "monitor-token") == before
+    assert not any(c[0] == "api:token-revoke" for c in engine.lnms_calls())
+
+
+def test_the_dispatcher_doesnt_wait_while_the_database_refuses(engine):
+    engine.edit(config={"service_discovery_frequency": "3600"})
+    (engine.tmp / "pw.next").write_text("d" * 32)
+    say_refused(engine)
+    started = time.time()
+    rc, out = engine.run("wait")
+    assert rc == 0 and time.time() - started < 5
+    assert "not waiting for a change" in out and "finish changing" not in out
+
+
+def test_the_dispatcher_stops_waiting_when_the_engine_says_it_refuses(engine):
+    engine.edit(config={"service_discovery_frequency": "3600"})
+    (engine.tmp / "pw.next").write_text("d" * 32)
+    p = subprocess.Popen(["sh", str(engine.script), "wait"], env=engine.env, text=True,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    time.sleep(0.5)
+    assert p.poll() is None
+    say_refused(engine)
+    out, _ = p.communicate(timeout=10)
+    assert p.returncode == 0 and "not waiting for the change" in out

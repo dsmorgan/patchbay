@@ -490,6 +490,8 @@ wait_discovery() {
 #   ack       the token id that patchbay's poller acknowledged
 #   state     "<nonce> <state> <token_id>" of this script's state file for
 #             <kind>, with - for a value that isn't there
+#   dbstate   "refused" when the state file of a database that refuses the
+#             password file (#404) says so; nothing otherwise
 #   snmp      a request to change an SNMP credential (#415), at most 256 KiB,
 #             which <owner> owns with mode 0600: "ok <nonce> <age in seconds>"
 #             and, on a second line, the whole request, every field checked,
@@ -548,6 +550,9 @@ elif what == "state":
     if d.get("rotate") == kind and good_nonce and d.get("state") in states:
         tid = d.get("token_id")
         print(nonce, d["state"], tid if number(tid) else "-")
+elif what == "dbstate":
+    if d.get("state") == "refused":
+        print("refused")
 elif what == "snmp":
     when = d.get("requested")
     if d.get("rotate") != kind or not good_nonce:
@@ -647,7 +652,20 @@ rotate_token() {
     flock -u 9
 }
 
+# db_refuses: whether the engine's state file says that its database refuses
+# the password file (#404). Nothing that needs the database can work then.
+db_refuses() { [ "$(jread dbstate "$db_state")" = refused ]; }
+
 rotate_token_locked() { # <state's nonce> <state's state>
+    if db_refuses; then
+        # no token can be made, checked, or revoked: a new request ends as
+        # failed with the reason, and one that waits stays as it is
+        if [ "$1" != "$nonce" ]; then
+            log "the engine's database refuses its password: no token rotated"
+            write_state "$kind" "$nonce" failed "The engine can't reach its database: run the reset on Ops, then ask again."
+        fi
+        return 0
+    fi
     cur=$(field token_id)
     case "$cur" in ''|*[!0-9]*)
         log "no API token in $link to rotate: the engine's setup didn't finish"
@@ -1046,9 +1064,17 @@ forget_config_cache() {
 # that a restart of both containers starts the dispatcher with the new one
 wait_rotation() {
     [ -n "${DB_PASSWORD_FILE:-}" ] && rotating || return 0
+    # a database that refuses the password file takes no change until the
+    # reset on Ops: the change waits for that, not this container (#424)
+    ! db_refuses || { log "the engine's database refuses its password: not waiting for a change"; return 0; }
     log "waiting for the monitoring engine to finish changing its database password"
     end=$(( $(date +%s) + rotate_wait_s ))
     while rotating; do
+        # the engine may say so while this container waits
+        if db_refuses; then
+            log "the engine's database refuses its password: not waiting for the change"
+            return 0
+        fi
         if [ "$(date +%s)" -ge "$end" ]; then
             log "the change isn't finished after ${rotate_wait_s}s: starting with the password file as it is"
             return 0
