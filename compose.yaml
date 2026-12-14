@@ -1,4 +1,4 @@
-# patchbay stack file, revision 1: patchbay and its engines.
+# patchbay stack file, revision 2: patchbay and its engines.
 #
 # Don't edit this file. To refresh it, download it again. Put local values in
 # an optional .env beside it, and local changes in compose.override.yaml: both
@@ -29,7 +29,7 @@ x-patchbay: &patchbay
   image: ghcr.io/dsmorgan/patchbay:${PATCHBAY_VERSION:-latest}
   environment:
     TZ: ${TZ:-UTC}
-    PATCHBAY_STACK: "1"   # this file's revision
+    PATCHBAY_STACK: "2"   # this file's revision
   volumes:
     - ${PATCHBAY_DATA:-data}:/data                       # patchbay.db, patchbay.key, backups, snapshots
     - ${PATCHBAY_SHARE:-share}:/share                    # copies that leave the host
@@ -95,7 +95,7 @@ services:
     entrypoint: ["patchbay", "stack", "init"]
     environment:
       TZ: ${TZ:-UTC}
-      PATCHBAY_STACK: "1"
+      PATCHBAY_STACK: "2"
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:-}
     volumes:
       - engine-secrets:/run/patchbay/engine
@@ -223,7 +223,7 @@ services:
     entrypoint: ["patchbay", "stack", "proxy"]
     environment:
       TZ: ${TZ:-UTC}
-      PATCHBAY_STACK: "1"
+      PATCHBAY_STACK: "2"
     ports:
       - target: 8000
         published: "8000"

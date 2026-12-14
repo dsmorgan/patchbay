@@ -897,8 +897,8 @@ def test_mysql_password_reaches_init_alone(full, tmp_path):
     # and the parity check fails on a unit that gets it, however it gets it
     for edit in (_edit("patchbay-poller.container", "EnvironmentFile=%E/patchbay/.env",
                        "EnvironmentFile=%E/patchbay/.env\nEnvironmentFile=%E/patchbay/init.env"),
-                 _edit("patchbay-poller.container", "Environment=PATCHBAY_STACK=1",
-                       "Environment=MYSQL_PASSWORD=x\nEnvironment=PATCHBAY_STACK=1")):
+                 _edit("patchbay-poller.container", f"Environment=PATCHBAY_STACK={stack.REVISION}",
+                       f"Environment=MYSQL_PASSWORD=x\nEnvironment=PATCHBAY_STACK={stack.REVISION}")):
         assert any("poller: MYSQL_PASSWORD reaches it" in f for f in _parity(full, tmp_path, None, edit))
     assert any("init: must read" in f for f in _parity(
         full, tmp_path, None, _edit("patchbay-init.container", "init.env\n", ".env\n")))

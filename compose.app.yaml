@@ -1,4 +1,4 @@
-# patchbay stack file, revision 1: patchbay alone, for an install that
+# patchbay stack file, revision 2: patchbay alone, for an install that
 # uses a LibreNMS and an Oxidized of its own. Save it as compose.yaml.
 #
 # Don't edit this file. To refresh it, download it again. Put local values in
@@ -27,7 +27,7 @@ x-patchbay: &patchbay
   image: ghcr.io/dsmorgan/patchbay:${PATCHBAY_VERSION:-latest}
   environment:
     TZ: ${TZ:-UTC}
-    PATCHBAY_STACK: "1"   # this file's revision
+    PATCHBAY_STACK: "2"   # this file's revision
   volumes:
     - ${PATCHBAY_DATA:-data}:/data                       # patchbay.db, patchbay.key, backups, snapshots
     - ${PATCHBAY_SHARE:-share}:/share                    # copies that leave the host

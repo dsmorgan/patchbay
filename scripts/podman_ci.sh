@@ -354,7 +354,7 @@ esac
 
 step "the setup code, from the log; the password; sign-in; /healthz"
 logs=$(podman logs patchbay 2>&1)
-grep -q '^patchbay .*, stack revision 1$' <<< "$logs" || fail "the log doesn't name the stack revision"
+grep -q '^patchbay .*, stack revision 2$' <<< "$logs" || fail "the log doesn't name the stack revision"
 set_password
 [ "$(code "$base/healthz")" = 200 ] || fail "/healthz isn't 200 after setup"
 
@@ -672,7 +672,7 @@ sudo mkdir -p "$override_dir"
 sudo cp -a "$units"/patchbay* "$override_dir"/
 rm -f "$units"/patchbay*
 cp "$override_dir/patchbay-poller.container" "$units/patchbay-poller.container"
-sed -i 's/^Environment=PATCHBAY_STACK=1$/Environment=PATCHBAY_STACK=1\nEnvironment=PATCHBAY_CI_OVERRIDE=kept/' "$units/patchbay-poller.container"
+sed -i 's/^\(Environment=PATCHBAY_STACK=[0-9]*\)$/\1\nEnvironment=PATCHBAY_CI_OVERRIDE=kept/' "$units/patchbay-poller.container"
 grep -q PATCHBAY_CI_OVERRIDE "$units/patchbay-poller.container" || fail "the override copy didn't change"
 sctl daemon-reload
 sctl restart patchbay-poller
