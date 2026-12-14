@@ -76,6 +76,7 @@
   <p class="help">No device in the engine's list yet.</p>
   {% else %}
   {% if request.query_params.get("hostkey") == "forgotten" %}<p role="status" style="color: var(--ok)">Asked the engine to forget the key. It records the key that the device presents next.</p>{% endif %}
+  {% for p in K.problems %}<p role="status" style="color: var(--warn)">{{ p }}</p>{% endfor %}
   {% if not K.ready %}<p class="help">The engine hasn't said which keys it has recorded yet.</p>
   {% elif not K.can_forget %}<p class="help">To forget a key here, download the stack file of this release again, then run
     <span class="mono">docker compose up -d</span>: it lets the engine read patchbay's requests.</p>{% endif %}

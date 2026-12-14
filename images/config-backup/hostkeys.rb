@@ -24,7 +24,9 @@
 #   before it sends the login; the run hook records that error.
 # - It copies only a device whose model Oxidized has: one on the image's
 #   list (models.rb), or a plain file model/<name>.rb in the engine's folder
-#   that Oxidized's loader accepts (`known_models`). For any other model,
+#   that Oxidized's loader accepts (`known_models`), but not a model, or an
+#   alias of one, whose file in that folder fails to load: Oxidized loads
+#   that file first, and stops. For any other model,
 #   Oxidized would log the whole node, its password and enable password
 #   included (lib/oxidized/nodes.rb, `rescue ModelNotFound`), at each start
 #   and each reload. Such a device stays out, unasked for its key, as
@@ -91,8 +93,10 @@ class PatchbayHostKeys
 
   def initialize(dir:, requests:, keyscan:, mounts: '/proc/self/mountinfo',
                  models: '/usr/local/lib/patchbay/models',
+                 aliases: '/usr/local/lib/patchbay/model_aliases',
                  checker: '/usr/local/lib/patchbay/models.rb', check_limit: CHECK_LIMIT)
     @dir = dir
+    @aliases = aliases
     @checker = checker
     @check_limit = check_limit
     @requests = requests
@@ -184,6 +188,10 @@ class PatchbayHostKeys
   # folder that the loader accepts (`check_models`). A file there that the
   # loader doesn't accept, such as model/foo.rb without a class Foo, makes
   # Oxidized fall back to the gem's models, find none, and log the node.
+  # A file that overrides a model on the image's list is asked about too:
+  # one that fails to load stops Oxidized, so that model and its aliases
+  # no longer count (`with_local`). A file named after an alias is never
+  # loaded: the CSV source maps the alias to its model first.
   # The loader's answer is kept in state.json (local_models) until a file
   # there, the image's list, or models.rb changes. An answer with a file
   # that took too long, or no answer, is asked for again after RETRY
@@ -191,27 +199,29 @@ class PatchbayHostKeys
   def known_models(state, now)
     listed = read_file(@models, MODELS_MAX).to_s.split("\n").select { |m| m.match?(MODEL) }.uniq.sort
     @local_files = local_models
-    fresh = @local_files - listed
+    @alias_of = aliases
     @checked = nil
-    return listed if fresh.empty?
+    asked = @local_files - @alias_of.keys
+    @refused = asked + (@linked - @alias_of.keys)
+    return with_local(listed, []) if asked.empty?
 
-    sig = signature(fresh, listed)
-    return listed if sig.empty?
+    sig = signature(asked, listed)
+    return with_local(listed, []) if sig.empty?
 
     was = state['local_models'].is_a?(Hash) ? state['local_models'] : {}
     if was['sig'] == sig && (!was['at'].is_a?(Integer) || now - was['at'] < RETRY)
       @checked = was
       got = was['models'].is_a?(Array) ? was['models'] : []
-      return (listed + got.select { |m| m.is_a?(String) && fresh.include?(m) }).uniq.sort
+      return with_local(listed, got.select { |m| m.is_a?(String) && asked.include?(m) })
     end
 
     again = was['sig'] == sig     # said already
-    got, slow = check_models(fresh)
+    got, slow = check_models(asked, listed)
     if got.nil?
-      say "couldn't ask Oxidized's loader about the engine's own models (#{fresh.join(', ')}): " \
+      say "couldn't ask Oxidized's loader about the engine's own models (#{asked.join(', ')}): " \
           "devices with them stay out of Oxidized's list" unless again
       @checked = { 'sig' => sig, 'at' => now }
-      return listed
+      return with_local(listed, [])
     end
     @checked = { 'sig' => sig, 'models' => got }
     unless slow.empty?
@@ -220,18 +230,47 @@ class PatchbayHostKeys
           "#{slow.map { |m| "model/#{m}.rb" }.join(', ')}: devices with it stay out of " \
           "Oxidized's list, and the engine asks again in a minute" unless again
     end
-    (listed + got).uniq.sort
+    with_local(listed, got)
+  end
+
+  # The image's models and the engine folder's own: GOT, the files there
+  # that the loader takes, count; a model whose file it doesn't take
+  # (@refused) doesn't, nor an alias of it, even when the image has it.
+  def with_local(listed, got)
+    @refused -= got
+    gone = @refused + @alias_of.select { |_, to| @refused.include?(to) }.keys
+    ((listed - gone) + got).uniq.sort
+  end
+
+  # whether the engine's folder has model/<m>.rb, which Oxidized loads for
+  # M: not for an alias, which it maps to its model first
+  def model_file?(model)
+    (@local_files.include?(model) || @linked.include?(model)) && !@alias_of.key?(model)
+  end
+
+  # Oxidized's default model_map, as the image lists it: alias => model
+  def aliases
+    read_file(@aliases, MODELS_MAX).to_s.split("\n").map(&:split)
+                                   .select { |pair| pair.size == 2 && pair.all? { |m| m.match?(MODEL) } }.to_h
+  rescue Refused
+    {}
   end
 
   # the plain files model/<name>.rb of the engine's folder (a real folder),
-  # by name. A name is matched as bytes: one that isn't UTF-8 is no model
+  # by name. A name is matched as bytes: one that isn't UTF-8 is no model.
+  # @linked names the others (a symlink, a FIFO): never counted, and
+  # Oxidized's loader, which follows a link, would load one first for an
+  # image's model too
   def local_models
+    @linked = []
     return [] unless File.lstat(@local_models).directory?
 
-    Dir.children(@local_models).select { |f| f.b.match?(LOCAL_MODEL) }.sort
-       .first(LOCAL_MODELS_MAX)
-       .select { |f| File.lstat(File.join(@local_models, f)).file? }
-       .map { |f| f.b.delete_suffix('.rb').force_encoding(Encoding::UTF_8) }
+    named = ->(f) { f.b.delete_suffix('.rb').force_encoding(Encoding::UTF_8) }
+    plain, other = Dir.children(@local_models).select { |f| f.b.match?(LOCAL_MODEL) }.sort
+                      .first(LOCAL_MODELS_MAX)
+                      .partition { |f| File.lstat(File.join(@local_models, f)).file? }
+    @linked = other.map(&named)
+    plain.map(&named)
   rescue SystemCallError
     []
   end
@@ -255,11 +294,14 @@ class PatchbayHostKeys
   # each, or nil when it couldn't say. models.rb --local, in a process of
   # its own (and each file in one of its own), as the engine's user (this
   # pass's), killed after CHECK_MAX seconds in all. A model's code runs
-  # there as it would in Oxidized, and never in this process.
-  def check_models(names)
+  # there as it would in Oxidized, and never in this process. A name on the
+  # image's list (LISTED) goes as +NAME: the loader may fall back to the
+  # gem's file for it.
+  def check_models(names, listed)
+    args = names.map { |n| listed.include?(n) ? "+#{n}" : n }
     out, wr = IO.pipe
     pid = @checking = Process.spawn(RbConfig.ruby, @checker, '--local', @local_models, @check_limit.to_s,
-                                    *names, in: File::NULL, out: wr, err: File::NULL, pgroup: true,
+                                    *args, in: File::NULL, out: wr, err: File::NULL, pgroup: true,
                                     chdir: '/')
     wr.close
     limit = [(@check_limit * names.size) + 10, CHECK_MAX].min
@@ -543,12 +585,17 @@ class PatchbayHostKeys
     odd.each do |n, _, m|
       was = seen[n]
       next if was.is_a?(Hash) && was['state'] == 'unknown_model' && was['model'] == shown(m) &&
-              (was['model_file'] == true) == @local_files.include?(m)
+              (was['model_file'] == true) == model_file?(m)
 
       why = if shown(m).empty?
               'Oxidized has no model (unreadable)'
-            elsif @local_files.include?(m)
-              "Oxidized's loader doesn't take model/#{m}.rb, which needs a class named #{m} in any case"
+            elsif @refused.include?(@alias_of[m])
+              "Oxidized maps #{m} to #{@alias_of[m]}, and its loader doesn't take model/#{@alias_of[m]}.rb"
+            elsif @linked.include?(m)
+              "model/#{m}.rb isn't a plain file"
+            elsif model_file?(m)
+              "Oxidized's loader doesn't take model/#{m}.rb, which needs to load and define a " \
+                "model class named #{m} in any case"
             else
               "Oxidized has no model #{m}"
             end
@@ -595,7 +642,7 @@ class PatchbayHostKeys
     odd.each do |name, address, model|
       devices_state[name] = { 'address' => address, 'state' => 'unknown_model', 'model' => shown(model) }
       # the engine's folder has model/<model>.rb, which the loader doesn't take
-      devices_state[name]['model_file'] = true if @local_files.include?(model)
+      devices_state[name]['model_file'] = true if model_file?(model)
     end
 
     write(@known, lines.map { |l| "#{l}\n" }.join, 0o640)
@@ -674,6 +721,7 @@ if $PROGRAM_NAME == __FILE__
                        keyscan: opt.call('--keyscan', nil),
                        mounts: opt.call('--mounts', '/proc/self/mountinfo'),
                        models: opt.call('--models', '/usr/local/lib/patchbay/models'),
+                       aliases: opt.call('--aliases', '/usr/local/lib/patchbay/model_aliases'),
                        checker: opt.call('--checker', '/usr/local/lib/patchbay/models.rb'),
                        check_limit: Integer(opt.call('--check-limit', PatchbayHostKeys::CHECK_LIMIT)))
                   .run(args.include?('--once'))

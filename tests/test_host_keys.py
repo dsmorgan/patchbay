@@ -89,6 +89,42 @@ def test_known_hosts_lines_are_read_by_address_in_its_short_form():
     assert set(host_keys.parse_known(text)) == {"2001:db8::2"}
 
 
+def test_a_known_hosts_past_its_limits_is_refused_in_linear_time():
+    """A list scan for each line took minutes on ~160k distinct keys for one
+    address, which fit under KNOWN_MAX, on each poll and each load of
+    Settings."""
+    keys = [base64.b64encode(i.to_bytes(3, "big")).decode() for i in range(160_000)]
+    many = "".join(f"192.0.2.10 ssh-rsa {k}\n" for k in keys)
+    assert len(many) < host_keys.KNOWN_MAX
+    cases = [(many, "lines"),
+             (many[:host_keys.KNOWN_LINES * 24], "keys for one address"),
+             ("192.0.2.10," * 300_000 + " ssh-rsa AAAA\n", "addresses")]
+    for text, why in cases:
+        began = time.monotonic()
+        with pytest.raises(host_keys.TooMany, match=why):
+            host_keys.parse_known(text)
+        assert time.monotonic() - began < 1, why
+    # within the limits, each key is read: 16 for each of 250 addresses
+    text = "".join(f"192.0.2.{n % 250} ssh-rsa {k}\n" for n, k in enumerate(keys[:4000]))
+    began = time.monotonic()
+    got = host_keys.parse_known(text)
+    assert time.monotonic() - began < 1
+    assert len(got) == 250 and {len(v) for v in got.values()} == {host_keys.KEYS_MAX}
+
+
+def test_a_known_hosts_past_its_limits_says_so(conn, env, engine, requests_dir):
+    _written(conn, env, engine)
+    _engine_state(engine.configs, {"sw1": {"address": "192.0.2.10", "state": "recorded"}})
+    (engine.configs / "hostkeys" / "known_hosts").write_text("".join(
+        _line("192.0.2.10", _blob("ssh-ed25519", bytes([n]) * 32)) for n in range(17)))
+    view = host_keys.read(load_settings())
+    assert [d.keys for d in view.devices] == [(), ()]
+    assert view.problems == ["patchbay reads none of the engine's known_hosts: it has more than "
+                             "16 keys for one address, and the engine records one key for each "
+                             "device"]
+    assert host_keys.warnings(view)[0] == view.problems[0]
+
+
 def test_each_device_says_how_its_key_stands(conn, env, engine, requests_dir):
     _written(conn, env, engine)
     settings = load_settings()
@@ -349,9 +385,10 @@ def _service(tmp_path, keys: dict[str, bytes], mounted=True, check_limit=10):
     fake.chmod(0o755)
     mounts = tmp_path / "mountinfo"
     mounts.write_text(f"1 2 0:1 / {requests} ro - tmpfs x ro\n" if mounted else "")
-    models = tmp_path / "models"
+    models, aliases = tmp_path / "models", tmp_path / "aliases"
     if not models.exists():
         models.write_text("cisco\nios\njunos\n")
+    aliases.write_text("cisco ios\n")
     rubylib = tmp_path / "rubylib"
     rubylib.mkdir(exist_ok=True)
     (rubylib / "oxidized.rb").write_text(OXIDIZED_LOADER)
@@ -360,7 +397,7 @@ def _service(tmp_path, keys: dict[str, bytes], mounted=True, check_limit=10):
         return subprocess.run(["ruby", str(IMAGE / "hostkeys.rb"), "--once", "--dir", str(folder),
                                "--requests", str(requests), "--keyscan", str(fake),
                                "--mounts", str(mounts), "--models", str(models),
-                               "--checker", str(IMAGE / "models.rb"),
+                               "--aliases", str(aliases), "--checker", str(IMAGE / "models.rb"),
                                "--check-limit", str(check_limit)],
                               capture_output=True, text=True, timeout=60,
                               env={**os.environ, "RUBYLIB": str(rubylib)})
@@ -544,7 +581,7 @@ def test_a_device_whose_model_oxidized_hasnt_got_stays_out_of_its_list(tmp_path)
     assert "left sw2 out of Oxidized's list: Oxidized has no model iso" in out
     assert "left sw5 out" in out
     assert ("left sw6 out of Oxidized's list: Oxidized's loader doesn't take model/foo.rb, "
-            "which needs a class named foo in any case") in out
+            "which needs to load and define a model class named foo in any case") in out
     keyed = (folder / "hostkeys" / "router.db").read_text()
     assert [ln.split("\t")[0] for ln in keyed.splitlines()[3:]] == ["sw1", "sw3", "sw4"]
     # nobody asked sw2 or sw5 for a key
@@ -570,6 +607,64 @@ def test_a_device_whose_model_oxidized_hasnt_got_stays_out_of_its_list(tmp_path)
         ("sw2", "192.0.2.11", "ios", "backup", SECRET, ENABLE)))
     run()
     assert "sw2\t192.0.2.11\tios" in (folder / "hostkeys" / "router.db").read_text()
+
+
+@needs_ruby
+def test_a_model_is_one_of_oxidizeds_and_a_file_that_fails_to_load_counts_not(tmp_path):
+    """The loader takes any top-level constant with the file's name, so
+    model/set.rb finds Ruby's Set, and Oxidized fails on each run. A file
+    that replaces one of the image's models and fails to load stops
+    Oxidized: that model and its aliases no longer count. One that loads
+    without the class leaves the model to the gem's file, as the loader
+    does. A file named after an alias is never loaded."""
+    folder, _, run = _service(tmp_path, {f"192.0.2.{n}": ED_A for n in range(10, 14)})
+    model = folder / "model"
+    model.mkdir()
+    (model / "set.rb").write_text("require 'set'\n")
+    (model / "ios.rb").write_text("class IOS < Oxidized::Model\n  def oops(\nend\n")
+    (model / "junos.rb").write_text("# the gem's model, as it is\n")
+    (model / "cisco.rb").write_text("raise 'never loaded'\n")
+    (folder / "router.db").write_text(_list(
+        ("sw1", "192.0.2.10", "set", "u", SECRET, "nil"),
+        ("sw2", "192.0.2.11", "ios", "u", SECRET, "nil"),
+        ("sw3", "192.0.2.12", "cisco", "u", SECRET, "nil"),
+        ("sw4", "192.0.2.13", "junos", "u", SECRET, "nil")))
+
+    def listed():
+        keyed = (folder / "hostkeys" / "router.db").read_text().splitlines()[3:]
+        return [ln.split("\t")[0] for ln in keyed]
+    done = run()
+    assert done.returncode == 0, done.stderr
+    assert listed() == ["sw4"]
+    assert "left sw1 out of Oxidized's list: Oxidized's loader doesn't take model/set.rb" in done.stdout
+    assert "left sw2 out of Oxidized's list: Oxidized's loader doesn't take model/ios.rb" in done.stdout
+    assert ("left sw3 out of Oxidized's list: Oxidized maps cisco to ios, and its loader doesn't "
+            "take model/ios.rb") in done.stdout
+    state = json.loads((folder / "hostkeys" / "state.json").read_text())
+    assert state["models"] == ["junos"] and state["local_models"]["models"] == ["junos"]
+    assert [state["devices"][n]["state"] for n in ("sw1", "sw2", "sw3", "sw4")] == [
+        "unknown_model", "unknown_model", "unknown_model", "recorded"]
+    # the file fixed: ios, and its alias, count again
+    (model / "ios.rb").write_text("class IOS < Oxidized::Model; end\n")
+    run()
+    assert listed() == ["sw2", "sw3", "sw4"]
+    # a class of that name that isn't one of Oxidized's models
+    (model / "junos.rb").write_text("class JunOS; end\n")
+    done = run()
+    assert listed() == ["sw2", "sw3"]
+    assert "left sw4 out of Oxidized's list: Oxidized's loader doesn't take model/junos.rb" in done.stdout
+    # a link, which the loader follows, even to a good file; and its aliases
+    (tmp_path / "aliases").write_text("cisco ios\n")
+    good = tmp_path / "junos.rb"
+    good.write_text("class JUNOS < Oxidized::Model; end\n")
+    (model / "junos.rb").unlink()
+    (model / "junos.rb").symlink_to(good)
+    (model / "ios.rb").unlink()
+    (model / "ios.rb").symlink_to(good)
+    done = run()
+    assert listed() == []       # sw4 stays out, said once already
+    assert "left sw2 out of Oxidized's list: model/ios.rb isn't a plain file" in done.stdout
+    assert "left sw3 out of Oxidized's list: Oxidized maps cisco to ios" in done.stdout
 
 
 @needs_ruby

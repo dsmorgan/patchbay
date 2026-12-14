@@ -80,6 +80,8 @@ MODEL = re.compile(r"[a-z0-9_]{1,40}")
 MODELS_MAX = 5000
 STATE_MAX = 1_000_000
 KNOWN_MAX = 4_000_000
+KNOWN_LINES = 10_000    # lines of known_hosts, and addresses in them, that patchbay reads
+KEYS_MAX = 16           # keys for one address: the engine records one
 FORGET = "host-key-forget-{}.json"
 NONCE = re.compile(r"[0-9a-f]{32}")
 # the errors that Oxidized raises when a key doesn't match the recorded one
@@ -134,8 +136,8 @@ class Device:
             return (f"the engine's Oxidized has no model {self.model or 'by that name'}, so the "
                     "engine leaves the device out of Oxidized's list: it gets no login and no "
                     "backup. Pick one of the engine's models for it under Config backup logins, "
-                    "or, for a model file of your own in the engine's folder, give it a class "
-                    "with the file's name")
+                    "or, for a model file of your own in the engine's folder, make it load and "
+                    "give it a model class with the file's name")
         if self.state == "unknown":
             return "the engine hasn't read its SSH host key yet"
         return ""
@@ -179,13 +181,25 @@ def fingerprint(blob: bytes) -> str:
     return "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
 
 
+class TooMany(ValueError):
+    """known_hosts holds more than the engine ever writes: patchbay reads
+    none of it."""
+
+
 def parse_known(text: str) -> dict[str, list[Key]]:
     """address -> its keys, from known_hosts. Lines with a marker (@revoked,
     @cert-authority), a hashed host, or a key that doesn't decode are
-    skipped: the engine writes none."""
+    skipped: the engine writes none. Raises TooMany past KNOWN_LINES lines
+    or addresses, or past KEYS_MAX keys for one address, in time linear in
+    the text: the engine records one key for each device, and this runs on
+    each poll and each load of Settings."""
+    if text.count("\n") > KNOWN_LINES:
+        raise TooMany(f"more than {KNOWN_LINES:,} lines")
     out: dict[str, list[Key]] = {}
+    seen: dict[str, set[Key]] = {}
+    names = 0
     for line in text.split("\n"):
-        parts = line.split()
+        parts = line.split(None, 3)
         if len(parts) < 3 or parts[0].startswith(("#", "@", "|")) or parts[1] not in TYPES:
             continue
         try:
@@ -193,10 +207,19 @@ def parse_known(text: str) -> dict[str, list[Key]]:
         except (binascii.Error, ValueError):
             continue
         key = Key(TYPES[parts[1]], fingerprint(blob))
-        for host in parts[0].split(","):
-            have = out.setdefault(_host(host), [])
-            if key not in have:
-                have.append(key)
+        hosts = parts[0].split(",", KNOWN_LINES)
+        names += len(hosts)
+        if names > KNOWN_LINES:
+            raise TooMany(f"more than {KNOWN_LINES:,} addresses")
+        for host in hosts:
+            addr = _host(host)
+            have = seen.setdefault(addr, set())
+            if key in have:
+                continue
+            if len(have) >= KEYS_MAX:
+                raise TooMany(f"more than {KEYS_MAX} keys for one address")
+            have.add(key)
+            out.setdefault(addr, []).append(key)
     return out
 
 
@@ -246,8 +269,14 @@ def read(settings: Any, configs_dir: str | None = None) -> View | None:
         except OSError:
             pass
         raw_state = _read(keys_dir, STATE_FILE, STATE_MAX)
-        known = parse_known((_read(keys_dir, KNOWN_FILE, KNOWN_MAX) or b"").decode("utf-8",
-                                                                                   "replace"))
+        problems = []
+        try:
+            known = parse_known((_read(keys_dir, KNOWN_FILE, KNOWN_MAX) or b"").decode(
+                "utf-8", "replace"))
+        except TooMany as e:
+            known = {}
+            problems.append(f"patchbay reads none of the engine's known_hosts: it has {e}, and the "
+                            "engine records one key for each device")
         try:
             runs = config_repo._status(folder)
         except OSError:
@@ -299,17 +328,18 @@ def read(settings: Any, configs_dir: str | None = None) -> View | None:
         out.append(Device(name, address, st, keys, since, tried,
                           run.presented if run and st == "changed" else "",
                           model if MODEL.fullmatch(model) else ""))
-    return View(tuple(out), state.get("requests") is True, writable, bool(state), models=models)
+    return View(tuple(out), state.get("requests") is True, writable, bool(state), problems,
+                models=models)
 
 
 def warnings(view: View | None) -> list[str]:
-    """The poll's lines: a device whose key changed, one that the engine
-    tried and couldn't read a key from, and one whose model the engine's
-    Oxidized hasn't got."""
+    """The poll's lines: what patchbay couldn't read, a device whose key
+    changed, one that the engine tried and couldn't read a key from, and one
+    whose model the engine's Oxidized hasn't got."""
     if view is None:
         return []
-    return [f"{d.name}: {d.why}" for d in view.devices
-            if d.state in ("changed", "waiting", "unknown_model")]
+    return [*view.problems, *(f"{d.name}: {d.why}" for d in view.devices
+                              if d.state in ("changed", "waiting", "unknown_model"))]
 
 
 def forget(conn: sqlite3.Connection, settings: Any, name: str, who: str,

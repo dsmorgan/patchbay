@@ -482,9 +482,95 @@ def test_a_list_that_patchbay_cant_read_says_why(config, why):
 @pytest.mark.parametrize("kind, text, sep", [
     ("regexp", ":", ":"), ("regexp", "\\|", "|"), ("regexp", "\\t", "\t"), ("text", "\t", "\t"),
     ("text", ",", ","), ("regexp", "|", None), ("regexp", ".", None), ("regexp", "\\d", None),
-    ("regexp", "(a+)+$", None), ("text", "::", None), ("text", "", None)])
+    ("regexp", "(a+)+$", None), ("text", "::", None), ("text", "", None),
+    # Ruby splits at runs of whitespace for " " and nil
+    ("text", " ", None), ("regexp", "\\ ", None), ("regexp", " ", None), ("text", "~", None),
+    ("text", "\x0b", None), ("text", "\u00a0", None), ("text", "\u3000", None),
+    adopt.NULL + (None,), adopt.REFUSED + (None,)])
 def test_a_delimiter_is_one_character_and_never_a_pattern(kind, text, sep):
     assert adopt.delimiter(kind, text) == sep
+
+
+LIST_HEAD = ("source:\n  default: csv\n  csv:\n    file: /home/oxidized/.config/oxidized/router.db\n")
+MAP = "    map:\n      name: 0\n      model: 1\n      username: 2\n      password: 3\n"
+
+
+@pytest.mark.parametrize("delim", ["' '", '" "', "~", "null", "", "# none", '"~"', '"\\u00a0"',
+                                   "!ruby/regexp / /", "!ruby/regexp /\\ /", "!ruby/regexp '/ /x'",
+                                   "!ruby/regexp /#/x", "!ruby/regexp /a/i"])
+def test_a_delimiter_that_ruby_splits_at_whitespace_is_refused(delim):
+    """Ruby's split(" ") and split(nil) (YAML's ~, or no value) split at runs
+    of whitespace, tabs included: with ' ', `sw1 ios<tab>admin <password>`
+    gave the password as the user name."""
+    config = f"{LIST_HEAD}    delimiter: {delim}\n{MAP}".encode()
+    assert adopt.list_format(config).problem
+    plan = adopt.backup_plan({"config": config, "router.db": f"sw1 ios\tadmin {FILE_PW}\n".encode()},
+                             {"devices": [{"name": "sw1", "address": "192.0.2.10"}]})
+    assert plan.problem and not plan.rows and not plan.logins and FILE_PW not in repr(plan)
+
+
+def test_a_setting_with_no_value_is_refused_not_read_as_its_default():
+    for line in ("model:", "username: ~", "source:\n  csv:\n    map:\n      name: null"):
+        assert "empty or null" in adopt.list_format(f"{line}\n".encode()).problem, line
+    # a flow map's key with no value, too
+    config = f"{LIST_HEAD}    delimiter: ':'\n    map: {{name, model: 1}}\n".encode()
+    assert "empty or null" in adopt.list_format(config).problem
+    # nor a list, under its key or beside it
+    for line in ("delimiter:\n      - ':'", "delimiter:\n    - ':'"):
+        config = f"{LIST_HEAD}    {line}\n{MAP}".encode()
+        assert adopt.list_format(config).problem, line
+    assert adopt.list_format(f"{LIST_HEAD}    map:\n      - 0\n".encode()).problem
+    # a mapping with nothing in it reads as before
+    assert adopt.list_format(b"groups:\nmodels:\nusername: u\n").problem is None
+
+
+@pytest.mark.parametrize("config", [
+    # a quoted key with an escape: Psych reads it as name
+    LIST_HEAD + "    map:\n      name: 3\n      \"n\\x61me\": 0\n      model: 1\n",
+    LIST_HEAD + "    map: {name: 3, \"n\\x61me\": 0, model: 1}\n",
+    # a Ruby symbol, which Oxidized reads as name too
+    LIST_HEAD + "    map:\n      name: 3\n      :name: 0\n      model: 1\n",
+    LIST_HEAD + "    map: {name: 3, :name: 0, model: 1}\n",
+    ":username: u\nusername: v\n",
+    # a leading zero: Psych reads 010 as octal
+    LIST_HEAD + "    map:\n      name: 010\n      model: 1\n",
+    # a tag, an anchor, or an alias in a flow map
+    LIST_HEAD + "    map: {name: !!int 0, model: 1}\n",
+    LIST_HEAD + "    map: {name: &n 0, model: 1}\n",
+    "groups:\n  g1: {password: !!str 'pw, username: u'}\n",
+    # a quote inside a plain scalar in a flow map
+    LIST_HEAD + "    map: {name: 0, model: a'b}\n",
+    "x: {a:'b}\npassword: '}pw\nusername: u'\n",
+    # a flow collection over more than one line, anywhere
+    "x: {a: b\n 'c, d: e}\npassword: '}pw\nusername: u'\n",
+    "x:\n  - [a,\n  b]\nusername: u\n",
+    "vars: {enable: e,\n  more: f}\nusername: u\n",
+    "? [a,\n  b]\n: c\nusername: u\n",
+    # a colon with no blank after it, which libyaml reads as part of the
+    # key, and an explicit key: the password's column read as the user's
+    LIST_HEAD + "    map: {name: 0, password: 2, username:2}\n",
+    LIST_HEAD + "    map: {name: 0, password: 2, username :2}\n",
+    LIST_HEAD + "    map: {name: 0, password: 2, username:\"2\"}\n",
+    LIST_HEAD + "    map: {name: 0, password: 2, username: 2, ? username: 1}\n",
+    # a comment after an anchor or a tag: no value, not `#`
+    LIST_HEAD + "    delimiter: &a #\n" + MAP,
+    LIST_HEAD + "    delimiter: !!str #\n" + MAP,
+    # a tag that only looks like Psych's regexp: the text "/:/"
+    LIST_HEAD + "    delimiter: !xruby/regexp /:/\n" + MAP,
+    # a byte order mark: libyaml skips one at the start of any line
+    "\ufeffusername: u\n",
+    "groups:\n  g1:\n    username: a\n\ufeff  password: pw\nusername: u\n",
+], ids=["escaped-key", "escaped-flow-key", "symbol-key", "symbol-flow-key", "symbol-root",
+        "octal", "flow-tag", "flow-anchor", "flow-tagged-password", "flow-plain-quote",
+        "flow-colon-quote", "flow-two-lines", "flow-in-list", "flow-secret-two-lines",
+        "flow-complex-key", "flow-colon-no-blank", "flow-space-colon", "flow-colon-quote-value",
+        "flow-explicit-key", "anchor-comment", "tag-comment", "not-regexp-tag", "bom",
+        "bom-midline"])
+def test_a_config_that_psych_reads_otherwise_is_refused(config):
+    assert adopt.list_format(config.encode()).problem
+    plan = adopt.backup_plan({"config": config.encode(), "router.db": f"sw1:ios:{FILE_PW}\n".encode()},
+                             {"devices": [{"name": "sw1", "address": "192.0.2.10"}]})
+    assert not plan.logins and FILE_PW not in repr(plan)
 
 
 # every character but \n that str.splitlines() splits on: none ends a line
@@ -587,12 +673,13 @@ def test_a_setting_that_isnt_one_plain_line_is_refused_and_the_config_with_it(va
 
 def test_a_flow_map_over_more_than_one_line_is_refused():
     text = "source:\n  csv:\n    map: {name: 0,\n      model: 1}\n"
-    assert adopt.config_fields(text) == {"source.csv.map": adopt.REFUSED}
+    assert adopt.config_fields(text) == {"source.csv.map": adopt.REFUSED,
+                                         adopt.ROOT: adopt.REFUSED}
     assert "is on more than one line" in adopt.list_format(text.encode()).problem
 
 
 def test_a_tab_delimiter_and_the_other_forms_of_a_value_still_read():
-    text = ('\ufeffusername: &u bob  # the default\nmodel: "ios"\n'
+    text = ('username: &u bob  # the default\nmodel: "ios"\n'
             'source:\n  csv:\n    delimiter: "\\t"\n    map: {"name": 0, model: 1, password: 2}\n')
     assert adopt.config_fields(text) == {
         "username": ("text", "bob"), "model": ("text", "ios"),
@@ -666,13 +753,14 @@ def test_a_column_that_isnt_a_plain_number_is_none():
     for v in ("\u00b2", "-1", "1e3", "99999", " 1"):
         assert adopt._int(("text", v)) is None
     fmt = adopt.list_format("source:\n  csv:\n    map:\n      name: \u00b2\n".encode())
-    assert "which column of router.db has the name" in fmt.problem
+    assert "for name isn't a plain number" in fmt.problem
 
 
 def test_a_quote_inside_a_plain_value_starts_nothing():
-    # in a flow map, a quote starts a value only after `{`, `,`, or `:`
-    fields = adopt.config_fields("map: {note: it's, name: 1, model: 2}\n")
-    assert fields["map.name"] == ("text", "1") and fields["map.model"] == ("text", "2")
+    # in a flow map, a quote inside a plain value refuses the map: libyaml
+    # may read it otherwise
+    assert adopt.config_fields("map: {note: it's, name: 1, model: 2}\n") == {
+        "map": adopt.REFUSED}
     # and a quote inside a plain value never opens one that goes on
     fields = adopt.config_fields("note: it's here\nusername: u\n")
     assert fields == {"note": ("text", "it's here"), "username": ("text", "u")}
