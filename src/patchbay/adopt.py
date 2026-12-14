@@ -425,20 +425,50 @@ DEFAULT_MAP = {"name": 0, "model": 1}
 DEFAULT_MODEL = "junos"
 
 
+# where libyaml, which reads the config for Oxidized, ends a line. Ruby's
+# each_line ends lines at \n alone, and str.splitlines() at more breaks
+# than libyaml: a reader that ends a line where libyaml doesn't, or doesn't
+# end one where libyaml does, reads a piece of a line as a setting that
+# Oxidized doesn't have, and the piece can be a password's
+YAML_BREAK = re.compile("\r\n|[\r\n\x85\u2028\u2029]")
+# what no value that config_fields keeps has in it: a control character, a
+# line break, or half of a surrogate pair (from an escape). A tab stays: it
+# is a tab-separated router.db's delimiter, and no reader ends a line at one
+UNSAFE = re.compile("[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]")
+# a value that config_fields found and didn't keep: over more than one
+# line, longer than LINE_MAX, or with a character that UNSAFE matches
+REFUSED = ("refused", "")
+# the escapes of a double-quoted YAML scalar that stand for one character
+ESCAPES = {"0": "\x00", "a": "\x07", "b": "\x08", "t": "\t", "\t": "\t", "n": "\n",
+           "v": "\x0b", "f": "\x0c", "r": "\r", "e": "\x1b", " ": " ", '"': '"', "/": "/",
+           "\\": "\\", "N": "\x85", "_": "\xa0", "L": "\u2028", "P": "\u2029"}
+HEX_ESCAPES = {"x": 2, "u": 4, "U": 8}
+
+
+def _props(v: str) -> int:
+    """Where a YAML value starts, past its anchor (`&a`) and tag (`!!str`)."""
+    return re.match(r"(?:[&!]\S*(?:[ \t]+|$))*", v).end()
+
+
 def _scalar(v: str) -> tuple[str, str]:
     """A YAML scalar as ("text" or "regexp", its value), for the few forms an
     Oxidized config uses: plain, quoted, `!!str`, and `!ruby/regexp`."""
     kind = "text"
-    tag = re.match(r"(!\S*)\s*", v)
-    if tag:
-        kind = "regexp" if "regexp" in tag.group(1) else "text"
-        v = v[tag.end():]
+    while (prop := re.match(r"([&!]\S*)[ \t]*", v)) and prop.end():
+        if prop.group(1).startswith("!"):
+            kind = "regexp" if "regexp" in prop.group(1) else "text"
+        v = v[prop.end():]
     if v.startswith('"'):
         out, i = [], 1
         while i < len(v) and v[i] != '"':
             if v[i] == "\\" and i + 1 < len(v):
-                out.append({"t": "\t", "n": "\n", "\\": "\\", '"': '"', "/": "/"}.get(
-                    v[i + 1], "\\" + v[i + 1]))
+                c = v[i + 1]
+                n, h = HEX_ESCAPES.get(c, 0), v[i + 2:i + 2 + HEX_ESCAPES.get(c, 0)]
+                if n and len(h) == n and re.fullmatch(r"[0-9A-Fa-f]+", h):
+                    out.append(chr(min(int(h, 16), 0x10FFFF)))
+                    i += 2 + n
+                    continue
+                out.append(ESCAPES.get(c, "\\" + c))
                 i += 2
                 continue
             out.append(v[i])
@@ -448,10 +478,105 @@ def _scalar(v: str) -> tuple[str, str]:
         end = re.match(r"'((?:[^']|'')*)'", v)
         v = end.group(1).replace("''", "'") if end else v[1:]
     else:
-        v = re.split(r"\s+#", v, 1)[0].strip()
+        comment = re.search(r"[ \t]#", v)
+        v = (v[:comment.start()] if comment else v).strip(" \t")
     if kind == "regexp" and len(v) >= 2 and v.startswith("/") and v.rfind("/") > 0:
         v = v[1:v.rfind("/")]
     return kind, v
+
+
+def _scan(s: str, depth: int, quote: str | None) -> tuple[int, str | None, int]:
+    """Read s from inside a quoted or flow (`{...}`, `[...]`) value the way
+    libyaml reads it, from the state the line before left: the nesting depth
+    and the open quote after s, and where in s the value ends (-1 where it
+    goes on past s)."""
+    prev, i = "", 0
+    while i < len(s):
+        c = s[i]
+        if quote:
+            if quote == '"' and c == "\\":
+                i += 2
+                continue
+            if c == quote:
+                if quote == "'" and s[i + 1:i + 2] == "'":
+                    i += 2
+                    continue
+                quote = None
+                if depth <= 0:
+                    return depth, None, i + 1
+        elif c in "\"'" and prev in "{[,:":     # where a scalar starts ("" too)
+            quote = c
+        elif c in "{[":
+            depth += 1
+        elif c in "}]":
+            depth -= 1
+            if depth <= 0:
+                return depth, None, i + 1
+        elif c == "#" and (i == 0 or s[i - 1] in " \t"):
+            break                               # a comment, to the end of the line
+        if c not in " \t":
+            prev = c
+        i += 1
+    return depth, quote, -1
+
+
+def _open(value: str) -> tuple[int, str | None] | None:
+    """The state that a quoted or flow value leaves open past its line, or
+    None for one that ends on it and for any other value."""
+    v = value[_props(value):]
+    if v[:1] not in ('"', "'", "{", "["):
+        return None
+    depth, quote, end = _scan(v, 0, None)
+    return None if end >= 0 else (depth, quote)
+
+
+def _split_flow(s: str, sep: str, once: bool = False) -> list[str]:
+    """s split at each `sep` outside quotes and nested `{}` and `[]`."""
+    parts, depth, quote, start, prev, i = [], 0, None, 0, "", 0
+    while i < len(s):
+        c = s[i]
+        if quote:
+            if quote == '"' and c == "\\":
+                i += 2
+                continue
+            if c == quote:
+                if quote == "'" and s[i + 1:i + 2] == "'":
+                    i += 2
+                    continue
+                quote = None
+        elif c in "\"'" and prev in "{[,:":
+            quote = c
+        elif c in "{[":
+            depth += 1
+        elif c in "}]":
+            depth -= 1
+        elif c == sep and depth == 0 and not (once and len(parts)):
+            parts.append(s[start:i])
+            start = i + 1
+        if c not in " \t":
+            prev = c
+        i += 1
+    return [*parts, s[start:]]
+
+
+def _key_value(body: str) -> tuple[str, str] | None:
+    """A block mapping line's key and value, split where libyaml splits
+    them: at the first `: ` (or `:` at the end) past the key's quotes. None
+    for a line that isn't one, such as a scalar or a complex key."""
+    if body[:1] in ('"', "'"):
+        end = _scan(body, 0, None)[2]
+        if end < 0:
+            return None
+        key, rest = body[1:end - 1], body[end:].lstrip(" \t")
+        if not rest.startswith(":") or rest[1:2] not in ("", " ", "\t"):
+            return None
+        return key, rest[1:].strip(" \t")
+    if body[:1] in "{[]},&*!|>%@`?#":
+        return None
+    m = re.search(r":(?=[ \t]|$)|[ \t]#", body)
+    if m is None or m.group().endswith("#"):
+        return None
+    return body[:m.start()].rstrip(" \t"), body[m.end():].strip(" \t")
 
 
 # the keys whose values config_fields never keeps: a password, an enable
@@ -464,41 +589,86 @@ def config_fields(text: str) -> dict[str, tuple[str, str]]:
     """The scalars of an Oxidized config by dotted path, such as
     `source.csv.delimiter`: a reader for its block mappings and one-line
     `{a: 1, b: 2}` maps, enough for the device list's format and the user
-    names. Lists and anything else are skipped. The caller reads only the
-    fields it names, never a password."""
+    names. The caller reads only the fields it names, never a password.
+
+    It reads lines the way libyaml does for Oxidized: it ends them where
+    libyaml ends them, and a quoted, flow, or block value that goes on past
+    its line goes on here too, so that no piece of a value reads as a
+    setting. Nothing is kept from under a key that looks like a secret's,
+    from a list, or from a line that ends at a break other than \\n with a
+    piece that looks like a secret's. A value over more than one line,
+    longer than LINE_MAX, or with a character that UNSAFE matches is
+    REFUSED: the caller refuses a config whose fields that it reads are."""
     out: dict[str, tuple[str, str]] = {}
-    stack: list[tuple[int, str]] = []
-    # lines end at \n alone (rstrip drops a \r before it), never at the
-    # other breaks that str.splitlines() knows, such as \x0c or U+2028: a
-    # password's line, which is skipped, stays one line, and no piece of it
-    # reads as another key
-    for raw in text.split("\n"):
-        line = raw.rstrip()
-        if (not line.strip() or len(line) > LINE_MAX or line.lstrip().startswith("#")
-                or line.strip() in ("---", "...")):
-            continue
-        indent = len(line) - len(line.lstrip(" "))
-        body = line.strip()
-        while stack and stack[-1][0] >= indent:
-            stack.pop()
-        if body.startswith("-"):
-            continue
-        m = re.match(r"""("[^"]*"|'[^']*'|[^:#\s][^:#]*):(?:\s+(.*))?$""", body)
-        if not m:
-            continue
-        key, value = m.group(1).strip().strip("\"'"), (m.group(2) or "").strip()
-        path = [k for _, k in stack] + [key]
-        if not value or value.startswith("#"):
-            stack.append((indent, key))
-        elif SECRET_KEY.search(key):
-            continue            # a password stays where it is, unread
-        elif value.startswith("{") and value.endswith("}"):
-            for pair in value[1:-1].split(","):
-                k, sep, v = pair.partition(":")
-                if sep and k.strip() and not SECRET_KEY.search(k):
-                    out[".".join(path + [k.strip().strip("\"'")])] = _scalar(v.strip())
-        else:
-            out[".".join(path)] = _scalar(value)
+    stack: list[tuple[int, str, bool]] = []   # indent, key, and whether it is hidden
+    under: int | None = None    # a deeper line belongs to the value above it
+    under_path: str | None = None               # that value's path, where it is kept
+    going: tuple[int, str | None] | None = None   # a quoted or flow value that goes on
+    for physical in re.split("\r?\n", text.removeprefix("\ufeff")):
+        pieces = YAML_BREAK.split(physical)
+        hide = len(pieces) > 1 and any(SECRET_KEY.search(p) for p in pieces)
+        for line in pieces:
+            if going is not None:
+                depth, quote, end = _scan(line, *going)
+                going = None if end >= 0 else (depth, quote)
+                continue
+            body = line.strip(" \t")
+            if not body or body.startswith("#") or body in ("---", "..."):
+                continue
+            indent = len(line) - len(line.lstrip(" "))
+            if under is not None and indent > under:
+                if under_path is not None:
+                    out[under_path] = REFUSED   # its value goes on over this line
+                continue
+            under = under_path = None
+            while stack and stack[-1][0] >= indent:
+                stack.pop()
+            hidden = hide or any(h for _, _, h in stack)
+            # a list's item: nothing in one is kept, but its lines are read,
+            # so that a value in one ends where libyaml ends it
+            while body[:1] == "-" and body[1:2] in ("", " ", "\t"):
+                stack.append((indent, "-", True))
+                hidden = True
+                rest = body[1:].lstrip(" \t")
+                indent += len(body) - len(rest)
+                body = rest
+            if not body:
+                continue
+            kv = _key_value(body)
+            if kv is None or not kv[0]:
+                # a value on a line of its own, or a complex key's (`? k`,
+                # `: v`): kept nowhere, and it may go on past its line
+                under, going = indent, _open(kv[1] if kv else body)
+                if stack and not hidden:
+                    out[".".join(k for _, k, _ in stack)] = REFUSED
+                continue
+            key, value = kv
+            secret = hidden or bool(SECRET_KEY.search(key) or UNSAFE.search(key))
+            if not value or value.startswith("#"):
+                stack.append((indent, key, secret))
+                continue
+            under, going = indent, _open(value)
+            if secret:
+                continue                    # a password stays where it is, unread
+            path = ".".join([k for _, k, _ in stack] + [key])
+            under_path = path
+            v = value[_props(value):]
+            if going is not None or len(line) > LINE_MAX or v[:1] in ("|", ">"):
+                out[path] = REFUSED
+            elif v.startswith("{") and v.endswith("}"):
+                for pair in _split_flow(v[1:-1], ","):
+                    k, *rest = _split_flow(pair, ":", once=True)
+                    k, v2 = k.strip(" \t").strip("\"'"), "".join(rest).strip(" \t")
+                    if (not rest or not k or SECRET_KEY.search(k) or UNSAFE.search(k)
+                            or v2[_props(v2):][:1] in ("{", "[")):
+                        continue
+                    kind, text2 = _scalar(v2)
+                    out[f"{path}.{k}"] = REFUSED if UNSAFE.search(text2) else (kind, text2)
+            elif v.startswith("["):
+                continue                    # a list: nothing in one is kept
+            else:
+                kind, text2 = _scalar(value)
+                out[path] = REFUSED if UNSAFE.search(text2) else (kind, text2)
     return out
 
 
@@ -520,6 +690,19 @@ def _int(v: tuple[str, str] | None) -> int | None:
 
 # what a one-character regexp can't be on its own: it would mean something else
 REGEXP_SPECIAL = set(".^$*+?()[]{}|\\")
+# the fields of a config that list_format reads, besides each group's and
+# model's user name
+READS = ("source.default", "source.csv.gpg", "source.csv.file", "source.csv.delimiter",
+         "source.csv.map", "username", "model", "output.git.repo")
+
+
+def _reads(path: str) -> bool:
+    """Whether list_format reads the field at path, or one under it."""
+    parts = path.split(".")
+    if parts[0] in ("groups", "models"):
+        return len(parts) < 3 or (len(parts) == 3 and parts[2] == "username")
+    return path.startswith("source.csv.map.") or any(r == path or r.startswith(path + ".")
+                                                      for r in READS)
 
 
 def delimiter(kind: str, text: str) -> str | None:
@@ -551,6 +734,14 @@ def list_format(config: bytes | None) -> ListFormat:
                         "out of the engine's folder, or put your config back beside it.")
         return fail
     f = config_fields(text)
+    # a field that config_fields refused, and a value that a page shows,
+    # such as the source, the file, and the repo: none has a control
+    # character or a line break in it
+    if any(_reads(p) and (v == REFUSED or UNSAFE.search(v[1])) for p, v in f.items()):
+        fail.problem = ("A setting in your config that patchbay reads is on more than one line, is "
+                        f"over {LINE_MAX:,} characters long, or has a control character in it, so "
+                        "patchbay doesn't read your config. Put that setting on one line.")
+        return fail
     source = f.get("source.default", ("text", "csv"))[1]
     if source != "csv":
         fail.problem = (f"Your config has the engine read its devices from its {source[:40]} "
