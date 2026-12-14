@@ -468,7 +468,11 @@ def config_fields(text: str) -> dict[str, tuple[str, str]]:
     fields it names, never a password."""
     out: dict[str, tuple[str, str]] = {}
     stack: list[tuple[int, str]] = []
-    for raw in text.splitlines():
+    # lines end at \n alone (rstrip drops a \r before it), never at the
+    # other breaks that str.splitlines() knows, such as \x0c or U+2028: a
+    # password's line, which is skipped, stays one line, and no piece of it
+    # reads as another key
+    for raw in text.split("\n"):
         line = raw.rstrip()
         if (not line.strip() or len(line) > LINE_MAX or line.lstrip().startswith("#")
                 or line.strip() in ("---", "...")):
@@ -588,7 +592,12 @@ def list_rows(data: bytes, fmt: ListFormat) -> list[dict]:
     is unchecked, so it may be anything, a password included: the plan
     shows only what passes its checks."""
     out = []
-    for n, line in enumerate(data.decode("utf-8", "replace").splitlines(), 1):
+    # lines end at \n alone, as Ruby's each_line ends them for Oxidized
+    # (config_repo._list): never at the other breaks that str.splitlines()
+    # knows, such as \x0b, \x1c, or U+2028, or a piece of a password cell
+    # would read as a device's name
+    for n, raw in enumerate(data.decode("utf-8", "replace").split("\n"), 1):
+        line = raw.removesuffix("\r")
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         cells = fmt.split(line)
@@ -771,8 +780,9 @@ def waiting(conn: sqlite3.Connection, doc: Mapping[str, Any], settings: Any) -> 
 def has_device_line(router_db: bytes) -> bool:
     """Whether router.db has a line that isn't empty or a comment. Counts
     lines; parses nothing, so no credential is read."""
+    # lines end at \n alone, as Oxidized reads the file (list_rows)
     return any(ln.strip() and not ln.lstrip().startswith(b"#")
-               for ln in router_db.splitlines())
+               for ln in router_db.split(b"\n"))
 
 
 def hand_written(settings: Any) -> dict[str, bytes | None] | None:

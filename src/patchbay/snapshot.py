@@ -174,6 +174,21 @@ def _key_markers(line: str) -> tuple[bool, str | None]:
     return "BEGIN" in kinds, last
 
 
+_LINE_END = re.compile(r"\r\n|\r|\n")
+
+
+def _config_lines(text: str) -> list[str]:
+    """A config's lines, ended by \\n, \\r\\n, or \\r, as str.splitlines() ends
+    them, but never by the other breaks that it knows (\\x0b, \\x0c,
+    \\x1c-\\x1e, \\x85, U+2028, U+2029), which a device's own text can hold:
+    a secret's line stays one line, and the keyword rules redact the rest of
+    it, never only the part before such a character."""
+    lines = _LINE_END.split(text)
+    if lines and lines[-1] == "":
+        lines.pop()
+    return lines
+
+
 def scrub_config(text: str, keep_stamps: bool = False) -> tuple[str, int]:
     """Redact secrets from a device config; returns (scrubbed text, count).
     Secret-bearing XML elements (a config.xml Oxidized backed up from a
@@ -201,7 +216,7 @@ def scrub_config(text: str, keep_stamps: bool = False) -> tuple[str, int]:
     text = SCRUB_TAGS.sub(scrub_tag, text)
     out: list[str] = []
     in_key_block = False
-    for line in text.splitlines():
+    for line in _config_lines(text):
         opens, last = _key_markers(line)
         if in_key_block or opens:
             if not in_key_block:
