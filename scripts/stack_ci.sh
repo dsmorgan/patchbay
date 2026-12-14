@@ -919,9 +919,11 @@ grep -qF "sim2 at $ssh_ip: forgotten" <<< "$(curl -s --max-time 20 -b "$jar" "$b
     || fail "the engine's log holds the login's password"
 
 step "a device that offers only legacy SSH algorithms: its model's settings, and the engine backs it up (#448)"
-# (the device stays in the list until a later step removes the login ci,
-# which empties it; the network that the engine joins here lasts as long as
-# its container, which no later step recreates)
+# (a login of its own, legacy, without an enable password: with one,
+# linuxgeneric runs su, which root's locked password fails, and times out.
+# The step removes the login at its end, so a later step's removal of the
+# login ci empties the list; the network that the engine joins here lasts as
+# long as its container, which no later step recreates)
 # legacy-sw.example.net at 192.0.2.20, on a network of its own that the
 # config backup engine joins: an SSH server that offers only the key exchange
 # diffie-hellman-group1-sha1, the cipher aes256-cbc, and an ssh-rsa host key,
@@ -959,9 +961,14 @@ sed "s/LEGACY_IP/192.0.2.20/" <<'EOF_TOML' | settings_import > /dev/null || fail
 name = "legacy-sw.example.net"
 address = "LEGACY_IP"
 
+[[logins]]
+name = "legacy"
+user = "backup"
+password_env = "CI_LOGIN_PASSWORD"
+
 [[device_logins]]
 device = "legacy-sw.example.net"
-login = "ci"
+login = "legacy"
 model = "linuxgeneric"
 
 [[ssh_algorithms]]
@@ -1000,6 +1007,13 @@ grep -q 'THE HOSTNAME' <<< "$current" && grep -q 'legacy-sw' <<< "$current" \
 page=$(curl -s --max-time 20 -b "$jar" "$base/settings/logins") || fail "Settings didn't answer"
 grep -q 'id="ssh-algorithms"' <<< "$page" && grep -q 'diffie-hellman-group1-sha1' <<< "$page" \
     || fail "Settings doesn't show the model's SSH algorithms"
+rid=$(grep -o 'name="name" value="legacy"><input type="hidden" name="rid" value="[0-9a-f]*"' <<< "$page" \
+      | sed 's/.*value="//; s/"$//')
+[ -n "$rid" ] || fail "Settings doesn't list the login legacy"
+[ "$(post -b "$jar" --data-urlencode "name=legacy" --data-urlencode "rid=$rid" "$base/settings/logins/delete" | cut -d' ' -f1)" = 303 ] \
+    || fail "Settings didn't remove the login legacy"
+! dc exec -T config-backup grep -q '^legacy-sw.example.net	' "$cbdir/router.db" \
+    || fail "the list still holds the legacy device after its login went"
 
 step "the config backup engine has no listener, and patchbay reads its repository (#357)"
 # no socket listens on 8888 (0x22B8) in the engine's container, and nothing answers there
