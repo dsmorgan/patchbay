@@ -5,7 +5,9 @@
 // log, and alert history.
 //
 // stdin:  patchbay's request, format 1: the credential's name, the devices
-//         that use it, and the new secret
+//         that use it, and the new secret, as setup.sh read and checked it
+//         from the one descriptor it opened; the script never opens the file
+// argv:   the request's nonce, which the request on stdin must carry
 // stdout: two lines: "done" or "failed", then what happened, in this
 //         script's own words and the devices' names
 //
@@ -46,6 +48,11 @@ function text(mixed $v, int $most, int $least = 1): bool
         && mb_strlen($v, 'UTF-8') >= $least && mb_strlen($v, 'UTF-8') <= $most;
 }
 
+function key_of(mixed $name): string
+{
+    return is_string($name) ? strtolower(rtrim(trim($name), '.')) : '';
+}
+
 function names(array $names): string
 {
     $shown = array_slice($names, 0, 10);
@@ -54,8 +61,9 @@ function names(array $names): string
     return implode(', ', $shown) . ($more > 0 ? " and $more more" : '');
 }
 
+$nonce = $argv[1] ?? '';
 $raw = stream_get_contents(STDIN, MOST_BYTES + 1);
-if (! is_string($raw) || strlen($raw) > MOST_BYTES) {
+if (! is_string($raw) || strlen($raw) > MOST_BYTES || preg_match('/^[0-9a-f]{32}$/', $nonce) !== 1) {
     answer('failed', "The engine couldn't read patchbay's request. Nothing changed.");
 }
 $request = json_decode($raw, true, 8);
@@ -63,7 +71,8 @@ $snmp = is_array($request) ? ($request['snmp'] ?? null) : null;
 $devices = is_array($request) ? ($request['devices'] ?? null) : null;
 if (! is_array($request) || ($request['format'] ?? null) !== 1 || ($request['rotate'] ?? null) !== 'monitor-snmp'
         || ! text($request['credential'] ?? null, 64) || ! is_array($snmp) || ! is_array($devices)
-        || ! array_is_list($devices) || count($devices) === 0 || count($devices) > 5000) {
+        || ! array_is_list($devices) || count($devices) === 0 || count($devices) > 5000
+        || ($request['nonce'] ?? null) !== $nonce) {
     answer('failed', "The engine couldn't read patchbay's request. Nothing changed.");
 }
 foreach ($devices as $name) {
@@ -146,7 +155,14 @@ try {
     $absent = [];
     $done = [];       // already have the new secret
     foreach ($devices as $name) {
-        $device = Device::where('hostname', $name)->first();
+        // a hostname as patchbay compares it: case and a trailing dot ignored
+        $bare = rtrim($name, '.');
+        $matches = Device::whereIn('hostname', [$bare, "$bare."])->get()
+            ->filter(fn ($d) => key_of($d->hostname) === key_of($name))->values();
+        if ($matches->count() > 1) {
+            answer('failed', "The engine has $name more than once, so it changed nothing.");
+        }
+        $device = $matches->first();
         if ($device === null) {
             $absent[] = $name;
             continue;

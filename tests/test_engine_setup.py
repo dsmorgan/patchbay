@@ -55,6 +55,7 @@ class Engine:
                          ("discovery_wait_s=900 ", "discovery_wait_s=4 "),
                          ("requests_dir=/run/patchbay/requests ", f"requests_dir={self.requests} "),
                          ("serve_s=10 ", "serve_s=0.1 "),
+                         ("requester=10001 ", f"requester={os.getuid()} "),
                          ("db_wait_s=120 ", "db_wait_s=1 "),
                          ("rotate_wait_s=180 ", "rotate_wait_s=8 "),
                          ("watch_s=15 ", "watch_s=0.1 "),

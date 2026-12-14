@@ -194,10 +194,22 @@ def test_a_change_that_never_finishes_ends_as_failed(engine):
     assert not req.exists()
 
 
+@pytest.mark.parametrize("bad", ["not json", {"rotate": "monitor-token"}, {"nonce": "short"}])
+def test_a_request_without_a_nonce_is_removed_and_never_runs(engine, bad):
+    f = ask(engine)
+    if isinstance(bad, str):
+        f.write_text(bad)
+    else:
+        doc = json.loads(f.read_text())
+        doc.update(bad)
+        f.write_text(json.dumps(doc))
+    rc, out = engine.run("rotate-snmp")
+    assert rc == 0
+    assert php_calls(engine) == [] and state(engine) is None and not f.exists()
+    assert "couldn't read" in out
+
+
 @pytest.mark.parametrize("bad", [
-    "not json",
-    {"rotate": "monitor-token"},
-    {"nonce": "short"},
     {"requested": "yesterday"},
     {"devices": []},
     {"devices": ["two words"]},
@@ -210,18 +222,78 @@ def test_a_change_that_never_finishes_ends_as_failed(engine):
               "auth_password": "short"}},
     {"snmp": {"version": "v1", "community": "x"}},
 ])
-def test_a_request_that_cant_be_read_is_removed_and_never_runs(engine, bad):
+def test_a_request_that_fails_a_check_ends_as_failed_and_never_runs(engine, bad):
+    """patchbay waits for the nonce, so a request it can't apply says so
+    rather than leaving patchbay to wait out the expiry."""
     f = ask(engine)
-    if isinstance(bad, str):
-        f.write_text(bad)
-    else:
-        doc = json.loads(f.read_text())
-        doc.update(bad)
-        f.write_text(json.dumps(doc))
+    doc = json.loads(f.read_text())
+    doc.update(bad)
+    f.write_text(json.dumps(doc))
+    rc, out = engine.run("rotate-snmp")
+    assert rc == 0
+    assert php_calls(engine) == [] and not f.exists()
+    st = state(engine)
+    assert (st["nonce"], st["state"]) == (NONCE, "failed")
+    assert "couldn't read patchbay's request" in st["reason"]
+    assert secrets_of(engine) == {"sw1.example.net": OLD, "sw2.example.net": OLD}
+
+
+def test_a_link_in_place_of_the_request_is_removed_and_never_followed(engine, tmp_path):
+    """patchbay's user owns the requests folder: a link there to a file that
+    only root reads must never bring that file to the script."""
+    target = tmp_path / "engine-secrets"
+    good = ask(engine)
+    target.write_text(good.read_text())   # a valid request, so only the link stops it
+    target.chmod(0o600)
+    good.unlink()
+    good.symlink_to(target)
+    rc, out = engine.run("rotate-snmp")
+    assert rc == 0
+    assert php_calls(engine) == [] and state(engine) is None
+    assert not good.is_symlink() and not good.exists()
+    assert target.exists() and json.loads(target.read_text())["nonce"] == NONCE
+    assert "couldn't read" in out
+
+
+def test_a_dangling_link_is_removed(engine, tmp_path):
+    f = engine.requests / f"{KIND}.json"
+    f.symlink_to(tmp_path / "nothing-here")
+    rc, out = engine.run("rotate-snmp")
+    assert rc == 0 and not f.is_symlink() and php_calls(engine) == []
+
+
+def test_a_request_that_others_can_read_never_runs(engine):
+    f = ask(engine)
+    f.chmod(0o644)
     rc, out = engine.run("rotate-snmp")
     assert rc == 0
     assert php_calls(engine) == [] and state(engine) is None and not f.exists()
-    assert "couldn't read" in out
+
+
+def test_a_request_of_another_user_never_runs(engine):
+    text = engine.script.read_text()
+    me = f"requester={os.getuid()} "
+    assert me in text
+    engine.script.write_text(text.replace(me, f"requester={os.getuid() + 1} "))
+    f = ask(engine)
+    rc, out = engine.run("rotate-snmp")
+    assert rc == 0
+    assert php_calls(engine) == [] and state(engine) is None and not f.exists()
+
+
+def test_a_pipe_in_place_of_the_request_never_blocks_or_runs(engine):
+    f = engine.requests / f"{KIND}.json"
+    os.mkfifo(f, 0o600)
+    rc, out = engine.run("rotate-snmp", timeout=20)
+    assert rc == 0
+    assert php_calls(engine) == [] and state(engine) is None and not f.exists()
+
+
+def test_the_script_gets_the_checked_bytes_never_the_path(engine):
+    text = engine.script.read_text()
+    body = text[text.index("rotate_snmp_locked() {"):text.index("# serve_prepare")]
+    assert '< "$req"' not in body and 'php "$snmp_php" "$nonce"' in body
+    assert body.count('jread snmp "$req"') == 1
 
 
 def test_a_large_request_is_read(engine):

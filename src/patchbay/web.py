@@ -3273,11 +3273,10 @@ def devices_credential_remove(request: Request, _: None = Depends(_device_editor
         if users:
             raise settings_store.DevicesRefused(
                 f"Devices use it: {', '.join(users)}. Remove them first.")
-        if busy == name:
+        # read again under the write lock: a change asked for since counts
+        if _snmp_busy() == name:
             raise settings_store.DevicesRefused(SNMP_BUSY.format(name=name))
         return {**doc, "snmp_credentials": [e for e in have if e["name"] != name]}
-
-    busy = _snmp_busy()
 
     if why := _device_change(request, edit):
         return _device_page(request, 409, heading="SNMP credential not removed",
@@ -3393,6 +3392,11 @@ def devices_credential_rotate(request: Request, _: None = Depends(_device_editor
         return _snmp_page(request, heading="Secret changed", reason=ended["reason"],
                           said=f"The monitoring engine changed the secret of {name} for the "
                                "devices that use it, and patchbay saved it.")
+    if ended["state"] == "unsaved":
+        return _snmp_page(request, 409, heading="Secret changed in the engine only",
+                          reason=ended["reason"],
+                          error=f"The monitoring engine changed the secret of {name}, and "
+                                "patchbay didn't save it.")
     return _snmp_page(request, 409, heading="Secret not changed", reason=ended["reason"],
                       error=f"The monitoring engine kept the old secret of {name}, and so did "
                             "patchbay.")
@@ -3472,6 +3476,10 @@ def devices_add(request: Request, _: None = Depends(_device_editor),
                             error=f"Nothing was saved. {why}")
 
     def edit(doc: dict) -> dict:
+        # read again under the write lock: a change asked for since the check
+        # above didn't name this device, so the engine may keep its old secret
+        if _snmp_busy() == entry["snmp"]:
+            raise settings_store.DevicesRefused(SNMP_BUSY.format(name=entry["snmp"]))
         return {**doc, "devices": [*doc.get("devices", []), entry]}
 
     with _device_busy(entry["name"]):
