@@ -5,8 +5,11 @@ addresses, fake names); see CONTRIBUTING.md.
 
 from __future__ import annotations
 
+import faulthandler
 import os
 import sqlite3
+import sys
+import threading
 import time
 
 import pytest
@@ -138,3 +141,47 @@ def _no_scheduled_backup(monkeypatch):
     from patchbay import scheduled_backup
 
     monkeypatch.setattr(scheduled_backup, "run", lambda settings, now=None: [])
+
+
+# A test that runs this long is hung (the slowest takes about 6 s): print what
+# it was and where every thread is, then stop the run, so a hang ends the job
+# in minutes with the stacks in the log, and not at the job's stop.
+# faulthandler_timeout only reports.
+TEST_LIMIT_S = 240
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item, nextitem):
+    def hung():
+        try:
+            # the test's output capture would swallow all of this
+            if capture := item.config.pluginmanager.getplugin("capturemanager"):
+                capture.suspend_global_capture(in_=True)
+            out = sys.__stderr__
+            out.write(f"\n{item.nodeid} ran for more than {TEST_LIMIT_S} s: stopping the run\n")
+            out.flush()
+            faulthandler.dump_traceback(file=out, all_threads=True)
+        finally:
+            os._exit(1)
+    done = threading.Event()        # not a Timer: tests count those
+
+    def watch():
+        if not done.wait(TEST_LIMIT_S):
+            hung()
+    threading.Thread(target=watch, daemon=True).start()
+    try:
+        return (yield)
+    finally:
+        done.set()
+
+
+RAW_STOPS = []      # what tests.test_sources.serve_raw adds: ends a listener
+
+
+@pytest.fixture(autouse=True)
+def _end_raw_servers():
+    """The listeners that serve_raw opened, ended with the test: the accepting
+    threads would otherwise stay for the whole run."""
+    yield
+    while RAW_STOPS:
+        RAW_STOPS.pop()()

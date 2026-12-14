@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.conftest import RAW_STOPS
 from patchbay import cli, settings_store as store, source_check, sources, vault
 from patchbay import db as pdb
 from patchbay.collectors import available
@@ -1199,10 +1200,13 @@ def test_a_test_with_the_saved_credential(opened, client, stub):
 
 
 def serve_raw(answer, context=None):
-    """A server that calls answer(connection) for each one. Returns its port."""
+    """A server that calls answer(connection) for each one. Returns its port;
+    it stops when the test ends."""
     import socket
 
     listener = socket.create_server(("127.0.0.1", 0))
+    listener.settimeout(0.1)
+    done = threading.Event()
 
     def one(raw):
         with contextlib.suppress(OSError), raw:     # the test hung up
@@ -1213,10 +1217,18 @@ def serve_raw(answer, context=None):
                     answer(raw)
 
     def serve():
-        with contextlib.suppress(OSError):
-            while True:
-                threading.Thread(target=one, args=(listener.accept()[0],), daemon=True).start()
-    threading.Thread(target=serve, daemon=True).start()
+        with listener:
+            while not done.is_set():
+                try:
+                    conn = listener.accept()[0]
+                except TimeoutError:
+                    continue
+                except OSError:
+                    return
+                threading.Thread(target=one, args=(conn,), daemon=True).start()
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    RAW_STOPS.append(lambda: (done.set(), thread.join(2)))
     return listener.getsockname()[1]
 
 
