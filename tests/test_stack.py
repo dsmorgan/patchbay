@@ -1316,3 +1316,22 @@ def test_init_says_both_ways_out_when_the_kept_password_differs(tmp_path):
     assert "s3kr1t" not in said
     assert "remove MYSQL_PASSWORD from .env" in said
     assert "remove the engine-secrets volume" in said
+
+
+def test_ops_flags_a_stack_file_without_the_config_backup_link_volume(settings, clean_env, monkeypatch, tmp_path):
+    from patchbay import managed
+    (tmp_path / "link").mkdir()
+    monkeypatch.setattr(managed, "LINK_DIR", str(tmp_path / "link"))
+    monkeypatch.setattr(managed, "CONFIG_BACKUP_DIR", str(tmp_path / "link-config-backup"))
+    clean_env.setenv("PATCHBAY_STACK", str(stack.REVISION))
+    assert "lacks the link-config-backup volume" in _ops()
+    (tmp_path / "link-config-backup").mkdir()
+    assert "link-config-backup" not in _ops()
+
+
+def test_ops_is_quiet_about_the_volume_without_a_stack_file(settings, clean_env, monkeypatch, tmp_path):
+    from patchbay import managed
+    (tmp_path / "link").mkdir()
+    monkeypatch.setattr(managed, "LINK_DIR", str(tmp_path / "link"))
+    monkeypatch.setattr(managed, "CONFIG_BACKUP_DIR", str(tmp_path / "none"))
+    assert "link-config-backup" not in _ops()

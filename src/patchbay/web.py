@@ -2446,7 +2446,7 @@ def ops(request: Request):
         "pins": pin_panel,
         "update": update,
         # read from the process, so it shows even when the database can't be read
-        "stack": stack.view(environment()),
+        "stack": _stack_view(),
         # the engines' credentials (#353): read from the shared volumes
         "rotation": rotation.view(settings.auth_mode in ("password", "oidc")),
         # the engines the stack runs (#352); the panel fills in after the page, as
@@ -2505,6 +2505,16 @@ def backups_download(request: Request, name: str = "", _: None = Depends(_backup
         raise HTTPException(404, "That isn't a backup patchbay offers.")
     return FileResponse(path, media_type="application/octet-stream", filename=name,
                         headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+
+def _stack_view() -> dict | None:
+    """What Ops shows about the stack file. A file that mounts `link` but not
+    `link-config-backup` is older than the config backup engine's own link
+    file (#408): patchbay can't poll Oxidized from it, so Ops says so (#411)."""
+    view = stack.view(environment())
+    if view is not None:
+        view["no_backup_link"] = (managed.dir_present() and not managed.dir_present(managed.CONFIG_BACKUP_DIR))
+    return view
 
 
 @app.get("/ops/stack-health", response_class=HTMLResponse)
