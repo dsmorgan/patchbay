@@ -1,12 +1,11 @@
-{# Adopt devices (#359): what the engines have that patchbay's list doesn't.
-   Included in Settings > Devices; adopt.page builds `adopt`, which holds no
-   secret. Each form opens a review, which changes nothing. #}
+{# Adopt devices (#359): what the monitoring engine has that patchbay's list
+   doesn't. Included in Settings > Devices; adopt.page builds `adopt`, which
+   holds no secret. The form opens a review, which changes nothing. #}
 {% set A = adopt %}
-{% if A and (A.engine or A.backup) %}
+{% if A and A.engine %}
 <div class="adopt" id="adopt">
   <h4>Adopt devices</h4>
   {% set E = A.engine %}
-  {% if E %}
   {% set origin = "The monitoring engine" if E.managed else "Your LibreNMS" %}
   {% set origin_in = "the monitoring engine" if E.managed else "your LibreNMS" %}
   {% if E.candidates %}
@@ -37,25 +36,6 @@
     {{ origin_in }} that patchbay can't adopt</summary>
     <ul>{% for name, why in E.skipped.items() %}<li><b>{{ name }}</b>: {{ why }}.</li>{% endfor %}</ul>
   </details>
-  {% endif %}
-  {% endif %}
-
-  {% set B = A.backup %}
-  {% if B %}
-  <p class="help">The config backup engine's {{ B.files | join(" and ") }} {{ "are" if B.files | length > 1 else "is" }}
-    hand-written. Adopt the devices of its router.db, and patchbay keeps them on its list with a config
-    backup login and their model, and writes the engine's files, with copies of yours beside them. The
-    review reads router.db and changes nothing.</p>
-  {% if B.engine_first %}
-  <p class="help"><b>Adopt from {{ origin_in }} first:</b> a device that router.db adds has no SNMP
-    credential, and patchbay doesn't give a device one later, so the review leaves out the devices
-    that {{ origin_in }} has too.</p>
-  {% endif %}
-  {% if A.signed_in %}
-  <form method="post" action="/settings/devices/adopt/backup" class="plain">
-    <p><button type="submit" class="go">Review adopting router.db</button></p>
-  </form>
-  {% endif %}
   {% endif %}
   {% if not A.signed_in %}
   <p class="help">Adoption saves device credentials, so it takes a signed-in session.</p>

@@ -568,7 +568,9 @@ Tracking issue: [#321].
   listener (M, [#357])
 - Setup wizard: first device, neighbors, platform sources, and key file (M,
   [#358])
-- Adopt devices from an existing LibreNMS and `router.db` (M, [#359])
+- Adopt devices from an existing LibreNMS (M, [#359]). Adoption from a
+  hand-written `router.db` was removed again ([#470]): you add those devices
+  and their logins on **Settings**, then switch the engine to patchbay's files
 - Restore from a backup on the setup page (M, [#360])
 
 ### Phase 5: native config backup (L)
@@ -664,5 +666,6 @@ in the tracking issue until the phase starts.
 [#357]: https://github.com/dsmorgan/patchbay/issues/357
 [#358]: https://github.com/dsmorgan/patchbay/issues/358
 [#359]: https://github.com/dsmorgan/patchbay/issues/359
+[#470]: https://github.com/dsmorgan/patchbay/issues/470
 [#360]: https://github.com/dsmorgan/patchbay/issues/360
 [#415]: https://github.com/dsmorgan/patchbay/issues/415

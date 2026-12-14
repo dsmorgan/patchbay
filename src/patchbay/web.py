@@ -3091,6 +3091,62 @@ def settings_logins_delete(request: Request, form: dict = Depends(_login_editor)
     return _login_change(request, lambda doc, saved: login_view.remove(doc, saved, name, rid))
 
 
+@app.post("/settings/logins/switch")
+def settings_logins_switch(request: Request, form: dict = Depends(_login_editor)):
+    """Switch a hand-written config backup engine to patchbay's files
+    (#470), once the devices and their logins are on Settings. The review
+    changes nothing; posted with `confirmed` and the review's id, it asks
+    config_backup to keep a copy of each hand-written file beside it and
+    write patchbay's in its place. Neither step reads what the hand-written
+    files say."""
+    from . import config_backup
+
+    def answer(status: int = 200, **view) -> Response:
+        response = templates.TemplateResponse(request, "switch.html", view, status_code=status)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    env, settings = environment(), load_settings()
+    conn = _conn()
+    try:
+        db.init(conn)
+        now = config_backup.status(conn, env, settings)
+    except (sqlite3.Error, settings_store.DeclarationReadError):
+        raise HTTPException(409, "patchbay can't read its settings. Try again.")
+    finally:
+        conn.close()
+    if now.state != "hand-written":
+        return answer(409, error="Nothing changed. " + {
+            "off": "This install has no config backup engine that the stack file runs.",
+            "unreachable": now.why or "patchbay can't reach the engine's folder.",
+        }.get(now.state, "The config backup engine's files are patchbay's already."))
+    if not now.listed:
+        return answer(409, error=(
+            "Nothing changed. patchbay's list would have no device, and the engine would "
+            "back up nothing. Add the devices and their logins on Settings first."), engine=now)
+    confirmed = (form.get("confirmed") or [""])[0] == "yes"
+    if confirmed and (form.get("plan") or [""])[0] != now.switch_id():
+        return answer(409, engine=now, error=(
+            "The engine's files or patchbay's devices changed since you opened the review. "
+            "Nothing changed. Review it again."))
+    if not confirmed:
+        return answer(engine=now, engine_repo=config_backup.ENGINE_REPO)
+    # the request stays until a write has kept the files: a write that fails
+    # here leaves it for the next one, the poll's included
+    try:
+        conn = _conn()
+        try:
+            config_backup.ask_keep(conn)
+            written = config_backup.write(conn, env, load_settings())
+        finally:
+            conn.close()
+    except Exception as e:
+        logging.getLogger(__name__).warning("config backup engine: %s", type(e).__name__)
+        written = config_backup.Status("unreachable", "patchbay couldn't write the engine's "
+                                                      "files yet. Each poll tries again.")
+    return answer(done=True, written=written)
+
+
 @app.post("/settings/logins/host-key/forget")
 def settings_host_key_forget(request: Request, form: dict = Depends(_login_editor)):
     """Ask the config backup engine to forget the SSH host key that it
@@ -3618,11 +3674,9 @@ def _neighbor_change(request: Request, f: dict[str, str], change) -> Response:
                     headers={"Location": _back(f.get("next")) or settings_nav.url("neighbors")})
 
 
-# Adoption (#359): devices that an engine has and patchbay doesn't. A review
-# changes nothing; the form it shows, posted with `confirmed`, saves. From the
-# monitoring engine, nothing is written to the engine, whoever runs it; from a
-# hand-written router.db, config_backup writes the engine's folder after the
-# save, keeping the hand-written files beside its own.
+# Adoption (#359): devices that the monitoring engine has and patchbay
+# doesn't. A review changes nothing; the form it shows, posted with
+# `confirmed`, saves. Nothing is written to the engine, whoever runs it.
 
 async def _adopt_form(request: Request) -> dict[str, list[str]]:
     """The posted form, each field's values unstripped (a secret can have a
@@ -3664,7 +3718,7 @@ def _adopt_save(request: Request, adoption) -> str | None:
         with _saving_settings() as (conn, env):
             settings_store.change_devices(
                 conn, env, _author(request, load_settings(read_db=False)), adoption.edit,
-                adoption.snmp, adoption.logins)
+                adoption.snmp)
     except settings_store.DevicesRefused as e:
         return str(e)
     return None
@@ -3718,70 +3772,6 @@ def devices_adopt_engine(request: Request, form: dict = Depends(_adopt_form)):
                                "on, patchbay adds each one again where the engine lacks it."
                                if view["managed"] else
                                "patchbay only read your LibreNMS: nothing changed there.")))
-
-
-@app.post("/settings/devices/adopt/backup")
-def devices_adopt_backup(request: Request, form: dict = Depends(_adopt_form)):
-    """Adopt the devices of a hand-written router.db for the config backup
-    engine that the stack runs: the review reads and parses it, which
-    nothing else does. Once confirmed: save the devices, logins, and
-    models, then write the engine's files, keeping copies of the
-    hand-written ones beside them."""
-    from . import adopt, config_backup
-
-    settings = load_settings()
-    if not settings.declarations_readable:
-        raise HTTPException(409, "patchbay can't read its settings. Try again.")
-    have = adopt.hand_written(settings)
-    if have is None:
-        return _adopt_page(request, 409, heading="Devices not adopted",
-                           error="Nothing was saved. The config backup engine's folder has no "
-                                 "hand-written router.db with a device line that patchbay "
-                                 "can read.")
-    env = environment()
-    stored = _adopt_stored(env)
-    conn = _conn()
-    try:
-        waiting = adopt.waiting(conn, stored.doc, settings)
-    except sqlite3.Error:
-        raise HTTPException(409, "patchbay can't read its database. Try again.")
-    finally:
-        conn.close()
-    plan = adopt.backup_plan(have, stored.doc, waiting)
-    view = {"heading": "Adopt devices from router.db", "kind": "backup", "plan": plan,
-            "engine_repo": adopt.ENGINE_REPO}
-    if plan.problem:
-        return _adopt_page(request, 409, **view, error=f"Nothing was saved. {plan.problem}")
-    confirmed = adopt._one(form, "confirmed") == "yes"
-    if confirmed and adopt._one(form, "plan") != plan.id():
-        return _adopt_page(request, 409, **view, error=adopt.STALE)
-    if not confirmed or not plan.rows:
-        return _adopt_page(request, **view)
-    try:
-        adoption = adopt.backup_apply(plan, have, waiting, stored.doc, form)
-    except settings_view.Refused as e:
-        return _adopt_page(request, 400, **view, error=str(e), errors=e.detail["errors"],
-                           typed={k: v[0] for k, v in form.items()
-                                  if k.startswith(("model.", "login.", "user."))})
-    if why := _adopt_save(request, adoption):
-        return _adopt_page(request, 409, **view, error=f"Nothing was saved. {why}")
-    # the adoption is saved by now: nothing here may turn the answer into an
-    # error. A write that fails leaves the request to keep the files for the
-    # next one, the poll's included
-    try:
-        conn = _conn()
-        try:
-            config_backup.ask_keep(conn)
-            written = config_backup.write(conn, env, load_settings())
-        finally:
-            conn.close()
-    except Exception as e:
-        logging.getLogger(__name__).warning("config backup engine: %s", type(e).__name__)
-        written = config_backup.Status("unreachable", "patchbay couldn't write the engine's "
-                                                      "files yet. Each poll tries again.")
-    return _adopt_page(request, heading="Devices adopted", done=True, written=written, said=(
-        f"Added {adoption.count} device{'s' if adoption.count != 1 else ''} from router.db, "
-        "with their logins and models."))
 
 
 def _mcp_token_editor(request: Request, expect: str = "") -> None:

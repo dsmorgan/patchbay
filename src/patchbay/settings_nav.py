@@ -71,7 +71,8 @@ SECTIONS: tuple[Section, ...] = (
     Section(
         "devices", "Data", "Devices",
         "The devices that the monitoring engine checks over SNMP, the neighbors that your "
-        "switches hear, and the devices that the engines have and patchbay's list doesn't.",
+        "switches hear, and the devices that the monitoring engine has and patchbay's list "
+        "doesn't.",
         ("devices", "deviceslocked", "devicessignin", "neighbors", "neighborslocked",
          "neighborssignin", "adopt"),
         items=(("devices", "Add a device",
@@ -81,8 +82,7 @@ SECTIONS: tuple[Section, ...] = (
                 "Devices that your switches hear over LLDP or CDP and that nothing monitors. "
                 "Add or dismiss each one."),
                ("devices", "Adopt devices",
-                "Devices that the monitoring engine or the config backup engine has and "
-                "patchbay's list doesn't."))),
+                "Devices that the monitoring engine has and patchbay's list doesn't."))),
     Section(
         "snmp", "Data", "SNMP credentials",
         "The communities and SNMPv3 users that devices share. A secret is encrypted with the "
@@ -108,6 +108,9 @@ SECTIONS: tuple[Section, ...] = (
                ("logins", "Enable password",
                 "A login's optional enable password, for privileged mode: the node's enable "
                 "variable. enable_env for patchbay settings import."),
+               ("logins", "Switch to patchbay's files",
+                "A hand-written config and router.db: once the devices and their logins are "
+                "here, patchbay keeps a copy of each file beside it and writes its own."),
                ("hostkeys", "SSH host keys",
                 "Each device's recorded SSH host key fingerprint, known_hosts, a changed or "
                 "refused key, and Forget key after a device was replaced."))),

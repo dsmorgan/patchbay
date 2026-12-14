@@ -958,9 +958,40 @@ engine stops Oxidized and waits, instead of restarting it in a loop.
 patchbay writes these files only for the engine that the stack runs, and only
 files that it wrote itself: each starts with the line
 `# patchbay: managed file, format 1`. A `config` or `router.db` that you wrote
-stays as it is, and **Settings** says so. To have patchbay write them, move
+stays as it is, and keeps working: **Settings** says so. To have patchbay
+write them, [switch to patchbay's files](#switch-from-your-own-files), or move
 both files out of the engine's folder. Toward an Oxidized of your own,
 patchbay writes nothing.
+
+#### Switch from your own files
+
+patchbay doesn't read a `config` or `router.db` that you wrote, so it can't
+take the devices from them: you add them on **Settings** yourself.
+
+1. Under **Devices**, add each device, or [adopt it](#adopt-devices) from the
+   monitoring engine. `patchbay settings import` can add them too.
+2. Under **Config backup logins**, add the logins, with each device and its
+   model.
+3. Under **Config backup logins**, select **Review the switch to patchbay's
+   files**. The review lists the devices that patchbay's list would have, and
+   changes nothing. A device of your `router.db` that isn't on it stops being
+   backed up.
+4. Select **Switch**.
+
+patchbay then keeps a copy of each of your files beside it,
+`router.db.hand-written-<time>` and `config.hand-written-<time>`, mode 0440 in
+the engine's group, and writes its own in their place. It copies your files
+without reading what they say, and never deletes the copies: remove them
+yourself when you no longer need them, since they can hold passwords. If it
+can't write the files then, each poll in the next week tries again, and still
+keeps the copies first. patchbay's config replaces yours, so settings in yours
+beyond the device list, such as per-model settings, groups, or another
+interval, don't carry over, and if yours keeps the config history in another
+folder, **Configs** starts a new history. patchbay's config also turns off
+Oxidized's web listener, as
+[Config history from the engine's files](#config-history-from-the-engines-files)
+says: anything else that used Oxidized's web pages or API loses them. The
+switch takes a signed-in session, like every change to logins.
 
 #### Enable passwords
 
@@ -1111,10 +1142,10 @@ the source stays unused on **Settings**, and **Ops** says so once.
 
 ### Adopt devices
 
-An install from before 0.38.0 has its devices in the engines. Under **Devices**,
-**Settings** lists the devices that an engine has and patchbay's list doesn't,
-and offers to adopt them, so that the list outlives the engines and a restore
-adds them again. Adoption is an offer: if you decline, the install keeps working
+An install from before 0.38.0 has its devices in the monitoring engine. Under
+**Devices**, **Settings** lists the devices that the engine has and patchbay's
+list doesn't, and offers to adopt them, so that the list outlives the engine
+and a restore adds them again. Adoption is an offer: if you decline, the install keeps working
 as it does. **Ops** offers it once after the upgrade; dismissing that is final.
 
 Each adoption has a review, which changes nothing. Its form, once you confirm,
@@ -1122,48 +1153,22 @@ saves. A device that patchbay has already, by name (case ignored, with or
 without the domain) or by address, is never added again. Adoption takes a
 signed-in session, like every change to devices.
 
-- **From the monitoring engine**, the one that the stack runs or a LibreNMS that
-  you run yourself, the list comes from the last poll. The review reads the
-  engine's device list again, with one read through its API, for the SNMP
-  credentials. Devices that share a credential share one named credential, which
-  you can name, or give the name of a credential that patchbay has. Where the
-  engine doesn't return a secret (it returns them only to an admin token), the
-  review asks for it, once for each credential. Adoption writes nothing to the
-  engine: the devices are there already. Toward a LibreNMS that you run yourself,
-  patchbay only reads, now and later; if you move to the stack's engine, patchbay
-  adds the adopted devices to it. A device that the engine checks by ping only,
-  or over SNMP v1, can't be adopted.
-- **From a hand-written `router.db`** in the config backup engine that the stack
-  runs, **Settings** says that the file is hand-written and offers a review. Only
-  the review, from a signed-in session, reads it: each device's name, address,
-  model, and user name. patchbay reads the list's format and the user names from
-  the `config` beside it, and never a password: the review asks for each login's
-  password, once for each user name. The format must split on one character,
-  such as `:` or a tab. patchbay reads the settings that it needs in the block
-  style that Oxidized writes, and refuses a `config` that YAML could read
-  another way or that Oxidized fails on, with the reason: for example a flow map
-  or list (`{...}`, `[...]`) for those settings (an empty `{}` is fine), a tag
-  other than `!!str`, `!str`, or `!ruby/regexp`, or a directive other than
-  `%YAML`. It also refuses settings that change which user name the engine
-  uses for a device and that patchbay doesn't read: a model or a model's
-  settings inside a group, a `group_map`, and a `model_map` other than
-  Oxidized's own. A line that patchbay can't take is named by its line
-  number, never by what it holds. A device needs an address in `router.db`, or
-  must be on patchbay's list; a device that the monitoring engine has too waits
-  until you adopt it from there, so that it keeps its SNMP credential. Lines that
-  the adoption leaves out stop being backed up, so the review asks you to agree
-  to that separately. Once you confirm, patchbay adds the devices to its list,
-  saves the logins, and writes the engine's `router.db` and `config`, with a copy
-  of each of your files beside them, `router.db.hand-written-<time>` and
-  `config.hand-written-<time>`, mode 0440 in the engine's group. If it can't
-  write them then, each poll tries again. patchbay never deletes the copies:
-  remove them yourself when you no longer need them, since they can hold
-  passwords. patchbay's config replaces yours, so settings in yours beyond the
-  device list don't carry over, and the review says so when your config keeps
-  the config history in another folder. patchbay's config also turns off
-  Oxidized's web listener, as
-  [Config history from the engine's files](#config-history-from-the-engines-files)
-  says: anything else that used Oxidized's web pages or API loses them.
+The monitoring engine is the one that the stack runs or a LibreNMS that you
+run yourself, and the list comes from the last poll. The review reads the
+engine's device list again, with one read through its API, for the SNMP
+credentials. Devices that share a credential share one named credential, which
+you can name, or give the name of a credential that patchbay has. Where the
+engine doesn't return a secret (it returns them only to an admin token), the
+review asks for it, once for each credential. Adoption writes nothing to the
+engine: the devices are there already. Toward a LibreNMS that you run yourself,
+patchbay only reads, now and later; if you move to the stack's engine, patchbay
+adds the adopted devices to it. A device that the engine checks by ping only,
+or over SNMP v1, can't be adopted.
+
+patchbay doesn't adopt devices from a `router.db` that you wrote for the config
+backup engine. That engine keeps working with your files as it is. To move it
+to patchbay's files, add the devices and their logins on **Settings**, and then
+[switch](#switch-from-your-own-files).
 
 ### Limits for a slow or very large answer
 

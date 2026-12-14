@@ -102,7 +102,7 @@ id = "adopt-devices"
 release = "0.38.0"
 kind = "decide"
 title = "Adopt your devices into patchbay's list?"
-body = """Your monitoring engine, or the hand-written `router.db` of the config backup engine, has devices that patchbay's device list doesn't. On Settings, under Devices, a signed-in session can adopt them: patchbay keeps them on its own list, with their SNMP credentials or config backup logins, so the list outlives the engines and a restore adds them again. Nothing changes until you confirm. From a LibreNMS that you run yourself, patchbay only reads. Adopting from `router.db` writes the engine's files and keeps yours beside them. If you'd rather not, dismiss this: your install keeps working as it does (#359)."""
+body = """Your monitoring engine has devices that patchbay's device list doesn't. On Settings, under Devices, a signed-in session can adopt them: patchbay keeps them on its own list, with their SNMP credentials, so the list outlives the engine and a restore adds them again. Nothing changes until you confirm. From a LibreNMS that you run yourself, patchbay only reads. If you'd rather not, dismiss this: your install keeps working as it does (#359)."""
 applies = "adoptable"
 
 [[note]]

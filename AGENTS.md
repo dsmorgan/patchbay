@@ -129,14 +129,16 @@ map positions); the MCP tools and `/healthz` open the database read-only.
   after the engine says done for the nonce that patchbay waits for
   (`settings_store.save_rotated_snmp`). The engine's side is
   `images/monitor/setup.sh` (`rotate-snmp`) and `rotate-snmp.php`.
-- `adopt.py` — adoption (#359): the devices that an engine has and patchbay's
-  list doesn't, from the stored LibreNMS list, a fresh read of it (one GET, for
-  the SNMP credentials), and a hand-written `router.db` (never its passwords).
-  Only a signed-in review parses `router.db`, splitting on one literal
-  character. It plans and checks; the Settings routes save through
-  `change_devices`, then `config_backup.ask_keep` has the next write (or a
-  poll's, if that one fails) keep copies of the hand-written files beside
-  patchbay's. It never imports `devices.py` and writes nothing to an engine.
+- `adopt.py` — adoption (#359): the devices that the monitoring engine has
+  and patchbay's list doesn't, from the stored LibreNMS list and a fresh read
+  of it (one GET, for the SNMP credentials). It plans and checks; the Settings
+  route saves through `change_devices`. It never imports `devices.py` and
+  writes nothing to an engine. Nothing reads a hand-written `router.db` or
+  Oxidized config (#470): the switch to patchbay's files
+  (`/settings/logins/switch`, a signed-in review and confirm) calls
+  `config_backup.ask_keep`, so the next write (or a poll's, if that one
+  fails) keeps a copy of each hand-written file beside patchbay's, by its
+  bytes alone.
 - `wizard.py` — the setup wizard (#358): which installs get it (a marker
   that only premigrate's first start of a new stack install writes, and a
   restore removes), and how far it got, in `app_state`. Its screens

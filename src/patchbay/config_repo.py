@@ -5,7 +5,8 @@ turns Oxidized's web listener off: the listener has no authentication, so
 anything that reached its port could read every config. patchbay reads what
 the listener served from the folder that the two share instead:
 
-- the device list: the engine's `router.db`, which patchbay wrote. Only the
+- the device list: the engine's `router.db`, which patchbay wrote (one that
+  doesn't start with config_backup.MARK is never read, #470). Only the
   name, address, and model of each line are kept: the login fields, the
   enable password's included (#426), are dropped as each line is read, and
   never leave this module.
@@ -767,11 +768,18 @@ class RepoReader:
                               f"({_what(e)})") from None
         try:
             try:
-                devices = _list(_read_file(folder, config_backup.LIST, LIST_MAX))
+                listed = _read_file(folder, config_backup.LIST, LIST_MAX)
                 runs = _status(folder)
             except OSError as e:
                 raise RepoProblem("patchbay can't read the config backup engine's device "
                                   f"list ({_what(e)})") from None
+            # a list that someone wrote by hand beside patchbay's config is
+            # never read (#470): its fields could hold anything
+            if not config_backup._ours(listed):
+                raise RepoProblem("The config backup engine's router.db isn't patchbay's, so "
+                                  "patchbay doesn't read it. Switch the engine to patchbay's "
+                                  "files on Settings, under Config backup logins.")
+            devices = _list(listed)
         finally:
             os.close(folder)
         out = []

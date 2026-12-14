@@ -281,6 +281,10 @@ docker compose cp config config-backup:/home/oxidized/.config/oxidized/config
 docker compose cp router.db config-backup:/home/oxidized/.config/oxidized/router.db
 ```
 
+To move to logins later, add the devices and their logins on **Settings**,
+then [switch to patchbay's files](configuration.md#switch-from-your-own-files).
+patchbay doesn't read your files to do that.
+
 Then check the poller's log with `docker compose logs -f poller`: every
 source should report `[ok]`, as [step 6](#6-verify) describes.
 

@@ -268,6 +268,16 @@ def test_the_reader_answers_in_the_web_apis_shapes(engine):
     assert "login-Pa55" not in repr(nodes) and "backup" not in repr(nodes)
 
 
+def test_a_hand_written_router_db_beside_patchbays_config_is_never_read(engine):
+    """#470: patchbay reads only a device list that it wrote. One that
+    someone wrote by hand could have a password in any column."""
+    (engine.configs / "router.db").write_text("login-Pa55\t192.0.2.10\tios\n")
+    with config_repo.RepoReader() as r:
+        with pytest.raises(config_repo.RepoProblem, match="isn't patchbay's") as e:
+            r.nodes()
+    assert "login-Pa55" not in str(e.value)
+
+
 def test_a_device_without_a_run_on_file_hasnt_run_yet(engine):
     """The first runs after an upgrade, before the hook has written: as the
     web API says of a node that Oxidized hasn't run since it started."""

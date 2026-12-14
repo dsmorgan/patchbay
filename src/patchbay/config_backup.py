@@ -29,12 +29,14 @@ and whoever can read the `configs` volume on the host.
 
 Each file starts with MARK. patchbay never writes over a file without it, so
 a hand-written config or device list stays as it is, and it claims none until
-it has a device to write. The one exception is adoption (#359): once someone
-confirmed it on Settings (`ask_keep`), `write` keeps a copy of each
-hand-written file beside it, `<name>.hand-written-<time>`, and then writes
-patchbay's in its place, never deleting a copy. A write that can't do it
-leaves the request for the next one, the poll's included. `hand_written`
-reads the files for adoption. A file is written whole: to a
+it has a device to write. The one exception is the switch to patchbay's
+files (#359, #470): once a signed-in session confirmed it on Settings, after
+adding the devices and their logins there (`ask_keep`), `write` keeps a copy
+of each hand-written file beside it, `<name>.hand-written-<time>`, and then
+writes patchbay's in its place, never deleting a copy. A write that can't do
+it leaves the request for the next one, the poll's included. patchbay never
+reads what a hand-written file says: it compares the file's first line with
+MARK, and copies its bytes. A file is written whole: to a
 temporary file of mode 0440 in the engine's group, then renamed, so the
 engine's user and patchbay can read it and nobody else. The engine's image
 picks up each change (images/config-backup/watch.sh): it has Oxidized reload
@@ -52,6 +54,8 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import hashlib
+import json
 import os
 import secrets
 import sqlite3
@@ -68,6 +72,7 @@ CONFIG, LIST = "config", "router.db"
 HOSTKEYS = "hostkeys"                   # the engine's own folder for host keys (#425)
 KEYED = f"{HOSTKEYS}/router.db"         # its copy of the list: the devices with a recorded key
 ENGINE_DIR = "/home/oxidized/.config/oxidized"  # the same folder, inside the engine
+ENGINE_REPO = f"{ENGINE_DIR}/repo/configs.git"  # where patchbay's config keeps the history
 MARK = "# patchbay: managed file, format 1"
 READ_MAX = 4_000_000
 TEMP = ".patchbay-"                     # what each temporary file's name starts with
@@ -156,7 +161,19 @@ class Status:
     devices: int = 0
     left_out: dict[str, str] = field(default_factory=dict)
     quiet: bool = False
-    kept: tuple[str, ...] = ()      # adoption: the hand-written files moved aside, by new name
+    kept: tuple[str, ...] = ()      # the switch: the hand-written files kept aside, by new name
+    # hand-written only: the files that aren't patchbay's, and the devices
+    # that patchbay's list would have, for the switch's review
+    foreign: tuple[str, ...] = ()
+    listed: tuple[str, ...] = ()
+
+    def switch_id(self) -> str:
+        """What a review of the switch to patchbay's files showed: the
+        hand-written files by name, and the devices that patchbay's list
+        would have and leave out. A confirmation that doesn't match it is
+        stale. Names no secret."""
+        parts = [list(self.foreign), list(self.listed), sorted(self.left_out)]
+        return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:16]
 
 
 def nodes(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
@@ -315,41 +332,21 @@ NOT_WRITABLE = ("patchbay can't write in the config backup engine's folder at {p
 
 
 KEPT = ".hand-written-"                  # what a kept hand-written file's name has after its own
-KEEP_KEY = "config_backup_keep"         # app_state: adoption asked the next write to keep them
+KEEP_KEY = "config_backup_keep"         # app_state: the switch asked the next write to keep them
 KEEP_S = 7 * 86400                      # ...and how long that request lasts
 
 
-def hand_written(settings: Any, configs_dir: str | None = None) -> dict[str, bytes | None] | None:
-    """The engine's `config` and `router.db` (None for one that isn't there),
-    when the engine is managed and router.db isn't patchbay's: what
-    adoption reads (#359). None otherwise, and when the folder or a file
-    can't be read. Writes nothing."""
-    if not engine_managed(settings):
-        return None
-    try:
-        folder = _open_folder(configs_dir or CONFIGS_DIR)
-    except OSError:
-        return None
-    try:
-        have = {n: _read(folder, n) for n in (CONFIG, LIST)}
-    except OSError:
-        return None
-    finally:
-        os.close(folder)
-    return have if have[LIST] is not None and not _ours(have[LIST]) else None
-
-
 def ask_keep(conn: sqlite3.Connection) -> None:
-    """Adoption was confirmed and saved (#359): the next write keeps the
-    hand-written files beside patchbay's and replaces them, and so does
-    each one after it until one has. Commits."""
+    """A signed-in session confirmed the switch to patchbay's files (#470):
+    the next write keeps the hand-written files beside patchbay's and
+    replaces them, and so does each one after it until one has. Commits."""
     conn.execute("INSERT INTO app_state (key, value) VALUES (?, ?) ON CONFLICT(key) "
                  "DO UPDATE SET value = excluded.value", (KEEP_KEY, str(time.time())))
     conn.commit()
 
 
 def _asked(conn: sqlite3.Connection) -> bool:
-    """Whether an adoption asked to keep the files, in the last KEEP_S: a
+    """Whether the switch asked to keep the files, in the last KEEP_S: a
     request that never could be met doesn't wait for a router.db that
     someone writes months later."""
     row = conn.execute("SELECT value FROM app_state WHERE key = ?", (KEEP_KEY,)).fetchone()
@@ -433,7 +430,7 @@ def _sync(conn: sqlite3.Connection, env: Mapping[str, str], settings: Any,
                                        f"({e.strerror or type(e).__name__})"),
                 len(found), left)
         foreign = [n for n in (CONFIG, LIST) if not _ours(have[n])]
-        # adoption, once confirmed: patchbay's files take the place of the
+        # the switch, once confirmed: patchbay's files take the place of the
         # hand-written ones, which stay beside them. Only with a device to
         # write, or the engine would be left with no list at all
         if not foreign and apply and _asked(conn):
@@ -443,10 +440,12 @@ def _sync(conn: sqlite3.Connection, env: Mapping[str, str], settings: Any,
             return Status("hand-written", (
                 f"The config backup engine's {' and '.join(foreign)} "
                 f"{'are' if len(foreign) > 1 else 'is'} not patchbay's, so patchbay leaves "
-                "both files as they are. To have patchbay write them, adopt the devices of "
-                "router.db under Devices, or move both files out of the engine's folder."),
+                "both files as they are. To have patchbay write them, add the devices and "
+                "their logins on Settings, then switch the engine to patchbay's files under "
+                "Config backup logins, or move both files out of the engine's folder."),
                 len(found), left,
-                quiet=not stored.doc.get("logins"))
+                quiet=not stored.doc.get("logins"), foreign=tuple(foreign),
+                listed=tuple(n.name for n in found))
         if have[LIST] is None and not found:
             return Status("idle", None, 0, left)
         want = {CONFIG: CONFIG_TEXT.encode(), LIST: text.encode()}
@@ -497,7 +496,7 @@ def write(conn: sqlite3.Connection, env: Mapping[str, str], settings: Any,
           configs_dir: str | None = None) -> Status:
     """Write the engine's config and device list from the settings, when the
     engine is managed and the files are patchbay's. Writes only what changed.
-    After adoption (`ask_keep`), hand-written files are kept beside
+    After the switch (`ask_keep`), hand-written files are kept beside
     patchbay's and replaced, when there is a device to write: `Status.kept`
     names the copies. Raises sqlite3.Error and DeclarationReadError; any
     trouble with the folder is in the Status."""
