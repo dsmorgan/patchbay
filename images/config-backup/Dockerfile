@@ -8,6 +8,13 @@
 FROM oxidized/oxidized:0.38.1@sha256:bc73a214316c18ab50a3021a34ab99eb72eb9845e13f0e7513f459546d411fc6
 
 # the scripts keep their executable bits from git
+# The link volume's mount point, as the entrypoint leaves it (root, group
+# 10001, mode 0750): a new named volume copies the owner and mode of the
+# folder in the first image that mounts it (#438).
+RUN mkdir -p /run/patchbay \
+ && mkdir -m 750 /run/patchbay/link-config-backup \
+ && chown 0:10001 /run/patchbay/link-config-backup
+
 COPY entrypoint.sh /usr/local/bin/patchbay-entrypoint
 COPY devices.sh /usr/local/lib/patchbay/devices.sh
 # Oxidized's hook for each device's run (#357): the config that patchbay

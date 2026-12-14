@@ -103,8 +103,30 @@ breach_prior=                          # its saved value: empty when the engine 
 log() { echo "patchbay-setup: $*"; }
 
 fallback() {
+    # podman sets container=podman in every container it runs
+    if [ "${container:-}" = podman ]; then
+        run="podman exec monitor"
+    else
+        run="docker compose exec monitor"
+    fi
     log "to finish by hand, make a token and save it as the LibreNMS source on Settings, address http://monitor:8000:"
-    log "  docker compose exec monitor sh -c 'lnms user:add -r admin -p \"\$(head -c 24 /dev/urandom | base64)\" patchbay-manual && lnms api:token-create patchbay-manual'"
+    log "  $run sh -c 'lnms user:add -r admin -p \"\$(head -c 24 /dev/urandom | base64)\" patchbay-manual && lnms api:token-create patchbay-manual'"
+}
+
+# ensure_link_dir: the link folder is root's, group 10001, mode 0750: only
+# root and patchbay's group open it. A new named volume's first mount can
+# leave it as another owner (a container that mounts it read-only, under
+# Podman, can win that race), so every look at or write to the link sets it
+# again and says so when it had to (#438). Fails when it can't.
+ensure_link_dir() {
+    was=$(stat -c '%u %g %a' "$link_dir" 2>/dev/null || echo unknown)
+    [ "$was" != "0 $reader 750" ] || return 0
+    if chown "0:$reader" "$link_dir" && chmod 0750 "$link_dir"; then
+        log "set the owner and mode of $link_dir to 0:$reader, 0750 (it was: $was)"
+    else
+        log "couldn't set the owner and mode of $link_dir (it is: $was): run the setup as root"
+        return 1
+    fi
 }
 
 # sql <statement>: the rows, tab-separated. The statement goes in on stdin and
@@ -268,6 +290,7 @@ account() {
 }
 
 write_link() { # write_link <token> <created>
+    ensure_link_dir || return 1
     tmp=$link_dir/.monitor.json.$$
     (
         umask 077
@@ -361,8 +384,7 @@ setup() {
     trap 'breach_restore || true; rm -rf "$work"' EXIT
     trap 'breach_restore || true; rm -rf "$work"; exit 143' TERM INT HUP
     # only root and patchbay's group open the folder
-    if ! { chown "0:$reader" "$link_dir" && chmod 0750 "$link_dir"; }; then
-        log "couldn't set the owner and mode of $link_dir: run the setup as root"
+    if ! ensure_link_dir; then
         fallback
         return 1
     fi
@@ -378,6 +400,7 @@ setup() {
         code=$(status "$token")
         case "$code" in
             200)
+                ensure_link_dir || return 1
                 created=$(field created)
                 # an older layout of the same token: write it again, same token
                 if [ "$(field address)" != "$address" ] || [ "$(field format)" != 1 ] || [ -z "$created" ] \
@@ -506,6 +529,7 @@ PY
 # a rotation, written whole and renamed, like the link file. <reason> is the
 # script's own text, never a secret.
 write_state() {
+    ensure_link_dir || return 1
     tmp=$link_dir/.$1-state.json.$$
     (
         umask 077
@@ -633,6 +657,7 @@ serve_prepare() {
 serve() {
     serve_prepare || return 0
     while :; do
+        ensure_link_dir || true
         rotate_token || true
         note_db_request || true
         sleep "$serve_s" &

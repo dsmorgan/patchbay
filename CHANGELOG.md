@@ -8,6 +8,9 @@ put.
 
 ## [Unreleased]
 
+### Fixed
+- On a new install under Podman 5, the link folders could start out owned by the wrong user or group, so patchbay couldn't open the link file until a restart. Podman gives a new volume the owner of the first mount point it copies, and any of the containers that mount a link volume can be first. Now the patchbay, monitoring engine, and config backup images each create their link mount points as root's, group 10001, mode 0750, which is how the engines leave them, so the first mount gets the right owner in any start order. Each engine also sets the folder again whenever it checks or writes its link file, and logs when it had to. When the monitoring engine's setup can't finish, its by-hand fallback shows the `podman exec` command on a Podman host. The Podman and Docker stack tests check the owner and mode after the first start, with no restart. (#438)
+
 ## [0.38.0] — 2026-12-13
 
 ### Upgrade notes

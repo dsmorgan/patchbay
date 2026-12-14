@@ -341,6 +341,8 @@ step "the config backup engine writes its own link file (#408)"
 cbfile=/run/patchbay/link-config-backup/config-backup.json
 cbmodes=$(dc exec -T config-backup stat -c '%u %g %a' $cbfile | tr -d '\r')
 [ "$cbmodes" = "10001 10001 400" ] || fail "the config backup link file's owner and mode are: $cbmodes"
+cbdir_modes=$(dc exec -T config-backup stat -c '%u %g %a' /run/patchbay/link-config-backup | tr -d '\r')
+[ "$cbdir_modes" = "0 10001 750" ] || fail "the config backup link folder's owner and mode are: $cbdir_modes (#438)"
 cbdoc=$(dc exec -T poller python -c "import json; d = json.load(open('$cbfile')); print(d['format'], d['role'], d['engine'], d['address'], sorted(d))" | tr -d '\r')
 # the config backup engine never sees the monitoring token's volume
 if dc exec -T config-backup test -e /run/patchbay/link; then

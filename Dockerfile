@@ -36,8 +36,12 @@ ENV PATH="/app/.venv/bin:$PATH"
 # The stack file (#337) mounts named volumes at the other paths that patchbay
 # writes: /share, and the requests and engine-secrets volumes under
 # /run/patchbay. Each exists here, owned by that user, so a new volume
-# inherits the owner too, and the quick start needs no chown. The link,
-# link-config-backup, and configs mount points are left out on purpose: the engines write those.
+# inherits the owner too, and the quick start needs no chown. The configs mount
+# point is left out on purpose: the config backup engine writes it. The two link
+# mount points are root's, group 10001, mode 0750, which is how the engines'
+# setup leaves them: Podman gives a new volume the owner and mode of the folder
+# in the first image that mounts it, and any of the four containers that mount
+# a link volume can be that one (#438).
 # /share is 755: what patchbay copies there is for a sync client, which often
 # runs as another user.
 RUN groupadd --gid 10001 patchbay \
@@ -45,7 +49,9 @@ RUN groupadd --gid 10001 patchbay \
     --shell /usr/sbin/nologin patchbay \
  && mkdir -m 755 /run/patchbay /share \
  && mkdir -m 700 /data /run/patchbay/requests /run/patchbay/engine \
- && chown patchbay:patchbay /data /share /run/patchbay/requests /run/patchbay/engine
+ && chown patchbay:patchbay /data /share /run/patchbay/requests /run/patchbay/engine \
+ && mkdir -m 750 /run/patchbay/link /run/patchbay/link-config-backup \
+ && chown 0:10001 /run/patchbay/link /run/patchbay/link-config-backup
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
 # bake the build identity in (shown in the UI header): pass

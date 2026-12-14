@@ -27,8 +27,11 @@
 # patchbay's uid and gid 10001 with mode 0400, like the monitoring engine's
 # monitor.json. The folder is a volume of its own, which only this container
 # writes and patchbay reads, so this container (the one that connects to
-# devices) never sees the monitoring token in the `link` volume. The script
-# doesn't change that folder's owner or mode.
+# devices) never sees the monitoring token in the `link` volume. The folder is
+# root's, group 10001, mode 0750, like the monitoring engine's: the image
+# makes it so, and the script sets it again at each start and each write, and
+# says so when it had to (#438), because a new volume's first mount under
+# Podman can leave another owner.
 set -eu
 
 link_dir=/run/patchbay/link-config-backup
@@ -41,7 +44,20 @@ log_every=6   # one "waiting" line per this many checks
 # dir, list, config, gated, usable, why
 . /usr/local/lib/patchbay/devices.sh
 
+# set_dir: root, group 10001, 0750: only root and patchbay's group open it
+set_dir() {
+    was=$(stat -c '%u %g %a' "$link_dir" 2>/dev/null || echo unknown)
+    [ "$was" != "0 $reader 750" ] || return 0
+    if chown "0:$reader" "$link_dir" && chmod 0750 "$link_dir"; then
+        echo "patchbay-config-backup: set the owner and mode of $link_dir to 0:$reader, 0750 (it was: $was)"
+    else
+        echo "patchbay-config-backup: couldn't set the owner and mode of $link_dir (it is: $was)"
+        return 1
+    fi
+}
+
 write_link() {
+    set_dir || return 1
     created=$(sed -n 's/^  "created": "\([^"]*\)",\{0,1\}$/\1/p' "$link" 2>/dev/null | head -n 1)
     [ -n "$created" ] || created=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     tmp=$link_dir/.config-backup.json.$$

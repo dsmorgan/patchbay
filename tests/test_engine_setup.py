@@ -506,3 +506,27 @@ def test_the_lock_touches_the_stacks_own_row_only(engine):
     [update] = [c[1] for c in s["calls"] if c[0] == "sql" and c[1].startswith("update")]
     assert update == ("update users set password = null where user_id = 2 and username = 'patchbay' "
                       "and auth_type = 'mysql' and descr = 'made by the patchbay stack'")
+
+
+def test_the_link_folder_is_set_again_when_a_first_mount_left_another_owner(engine):
+    """#438: Podman gives a new volume the owner of the first mount point it
+    copies; the setup puts the folder right at each check and says so."""
+    engine.run()
+    s = engine.load()
+    s["owners"][str(engine.link_dir.stat().st_ino)] = "0 0"   # as a first mount left it
+    engine.save(s)
+    rc, out = engine.run()
+    assert rc == 0, out
+    assert "set the owner and mode of" in out and "(it was: 0 0 750)" in out
+    assert ["chown", "0:10001", "link"] in engine.load()["calls"]
+    # right already: no second message
+    rc, out = engine.run()
+    assert "set the owner and mode of" not in out
+
+
+def test_the_manual_fallback_names_podman_under_podman(engine):
+    engine.edit(api="down")
+    engine.env["container"] = "podman"
+    rc, out = engine.run()
+    assert rc != 0
+    assert "podman exec monitor sh -c" in out and "docker compose" not in out
