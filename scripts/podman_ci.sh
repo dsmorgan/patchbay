@@ -561,6 +561,25 @@ for f in config router.db; do
     modes=$(px patchbay-config-backup stat -c '%a %g' "$cbdir/$f" | tr -d '\r')
     [ "$modes" = "440 30000" ] || fail "the engine's $f has mode and group: $modes"
 done
+# the engine asks the device for its SSH host key (#425): 192.0.2.2 doesn't
+# answer, so it stays out of Oxidized's list, and the poll says why
+waiting() { px patchbay-config-backup sh -c "grep -q '\"state\": \"waiting\"' $cbdir/hostkeys/state.json && grep -q '\"tried\"' $cbdir/hostkeys/state.json"; }
+until_ok 120 "the engine to try the device for its SSH host key" waiting
+poll=$(px patchbay-poller patchbay poll 2>&1) || true
+grep -q "^\[warn\] config backup engine: sim2: the engine hasn't recorded its SSH host key yet" <<< "$poll" \
+    || { echo "$poll"; fail "the poll doesn't say that the device has no host key"; }
+! px --user oxidized patchbay-config-backup grep -q '^sim2' "$cbdir/hostkeys/router.db" \
+    || fail "a device without a host key is in Oxidized's list"
+# a key recorded for it, as the engine's user, as if it had answered: the
+# engine lists the device, Oxidized tries it, and its hook records the run
+record_key() {
+    px --user oxidized patchbay-config-backup sh -c "
+        grep -q '^192.0.2.2 ' $cbdir/hostkeys/known_hosts 2> /dev/null || {
+            rm -f /tmp/ci-key /tmp/ci-key.pub && ssh-keygen -q -t ed25519 -N '' -f /tmp/ci-key &&
+            awk '{print \"192.0.2.2\", \$1, \$2}' /tmp/ci-key.pub >> $cbdir/hostkeys/known_hosts; }
+        grep -q '^sim2' $cbdir/hostkeys/router.db"
+}
+until_ok 120 "the engine to list the device once it has a key" record_key
 # patchbay's config has no web listener (#357): the engine loads the list,
 # tries the device (192.0.2.2 doesn't answer), and its hook records the run
 run_recorded() { px patchbay-config-backup test -s "$cbdir/status/sim2"; }
