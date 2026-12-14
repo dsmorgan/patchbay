@@ -449,7 +449,7 @@ answer=$(change_secret ci-wrong-community)
 grep -q "kept the old secret of ci" <<< "$answer" || fail "the page doesn't say that the engine kept the old secret"
 grep -q "snmp-sim didn.*t answer over SNMP with the new secret" <<< "$answer" \
     || fail "the page doesn't show the engine's reason"
-grep -q "snmp-sim didn.*t answer over SNMP" <<< "$(curl -s --max-time 20 -b "$jar" "$base/settings")" \
+grep -q "snmp-sim didn.*t answer over SNMP" <<< "$(curl -s --max-time 20 -b "$jar" "$base/settings/snmp")" \
     || fail "Settings doesn't show the engine's reason"
 ! snmp_request || fail "the request, which holds the secret, is still there after the failure"
 lnms device:poll snmp-sim > /dev/null
@@ -474,7 +474,7 @@ fi
 # the same device, with its graphs
 [ "$(device device_id)" = "$device_id" ] || fail "the device has another id after the change"
 [ "$(rrds)" -ge "$graphs" ] || fail "the device lost graphs in the change"
-for text in "$(curl -s --max-time 20 -b "$jar" "$base/settings")" \
+for text in "$(curl -s --max-time 20 -b "$jar" "$base/settings/snmp")" \
             "$(dc logs --no-color patchbay poller monitor 2>&1)"; do
     ! grep -qF cinewcommunity <<< "$text" || fail "a page or a log holds the new community"
 done

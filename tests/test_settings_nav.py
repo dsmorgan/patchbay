@@ -273,7 +273,8 @@ def test_no_second_copy_of_a_form():
         users = [f.name for f in TEMPLATES.glob("*.html") if form in f.read_text(encoding="utf-8")]
         assert "wizard.html" in users and any(u.startswith("_settings_") or u == "settings_section.html"
                                               for u in users), form
-    for action in ("/settings/devices/credential", "/settings/devices/add", "/settings/logins\""):
+    # the add form only: rotate and remove post to longer paths (#415)
+    for action in ("/settings/devices/credential\"", "/settings/devices/add", "/settings/logins\""):
         holders = [f.name for f in TEMPLATES.glob("*.html")
                    if f'action="{action}' in f.read_text(encoding="utf-8")]
         assert all(h.startswith("_") or h == "adopt.html" for h in holders), (action, holders)
