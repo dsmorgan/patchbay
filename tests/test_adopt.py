@@ -734,3 +734,53 @@ def test_router_db_waits_for_the_engines_adoption(engine, backup, signed_in, cle
     review = post(signed_in, "/settings/devices/adopt/backup", {}).text
     assert "<b>line 2 (core-switch)</b>: the monitoring engine has it too" in review
     assert 'name="model.core-switch"' not in review
+
+
+@pytest.mark.parametrize("text", ["", "\n\n  \n", "# only a comment\n   # and another\n"])
+def test_a_router_db_with_no_device_line_is_not_offered(backup, signed_in, text):
+    (backup.configs / "router.db").write_text(text)
+    assert 'action="/settings/devices/adopt/backup"' not in signed_in.get("/settings").text
+    assert post(signed_in, "/settings/devices/adopt/backup", {}).status_code == 409
+    with db.connect(load_settings().db_path) as c:
+        db.init(c)
+        assert upgrade_notes.CHECKS["adoptable"](c, load_settings()) is False
+    (backup.configs / "router.db").write_text(text + "core-switch:192.0.2.2:ios\n")
+    assert 'action="/settings/devices/adopt/backup"' in signed_in.get("/settings").text
+
+
+@pytest.mark.parametrize("path", ["/settings/devices/adopt/backup", "/settings/logins"])
+def test_an_oversized_form_is_refused_before_it_is_read(signed_in, path):
+    from patchbay import web
+    # by its declared length: the body isn't read at all
+    r = signed_in.post(path, content=b"", headers={**SAME, "Content-Length": "2000000",
+                                                    "Content-Type": "application/x-www-form-urlencoded"})
+    assert r.status_code == 413
+    # a chunked body, which declares nothing, stops at the cap
+
+    def chunks():
+        for _ in range(100):
+            yield b"a=" + b"x" * 100_000 + b"&"
+
+    r = signed_in.post(path, content=chunks(), headers={
+        **SAME, "Content-Type": "application/x-www-form-urlencoded"})
+    assert r.status_code == 413
+    assert web.FORM_MAX == 1_000_000
+
+
+def test_a_chunked_body_is_not_pulled_past_the_cap():
+    import asyncio
+    from fastapi import HTTPException
+    from patchbay import web
+    pulled = []
+
+    class Request:
+        headers = {}
+
+        async def stream(self):
+            for _ in range(1000):
+                pulled.append(1)
+                yield b"x" * 100_000
+
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(web._bounded_body(Request()))
+    assert e.value.status_code == 413 and len(pulled) <= 11

@@ -1545,3 +1545,54 @@ _real_connect = sqlite3.connect
 def _short(p, *a, **k):
     k["timeout"] = 0.1
     return _real_connect(p, *a, **k)
+
+
+# --- a crafted backup (#360 follow-up) ---------------------------------------------------
+
+def _crafted(path):
+    """A backup whose view and trigger call a function with side effects."""
+    make(path, "0.1.0")
+    conn = sqlite3.connect(path)
+    conn.executescript("""
+        CREATE VIEW sneaky AS SELECT boom() AS x;
+        CREATE TRIGGER sneaky_t AFTER UPDATE ON app_state BEGIN SELECT boom(); END;
+        CREATE TRIGGER sneaky_i AFTER INSERT ON app_state BEGIN SELECT boom(); END;
+        CREATE TRIGGER sneaky_d AFTER DELETE ON app_state BEGIN SELECT boom(); END;
+    """)
+    conn.commit()
+    conn.close()
+
+
+@pytest.fixture()
+def boom(monkeypatch):
+    """Every connection patchbay opens knows a `boom()` function; a call to it
+    from a view or trigger of a distrusted schema is refused, not run."""
+    calls = []
+    real = sqlite3.connect
+
+    def connect(*a, **kw):
+        conn = real(*a, **kw)
+        conn.create_function("boom", 0, lambda: calls.append(1))
+        return conn
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    return calls
+
+
+def test_a_crafted_backup_cannot_call_functions_from_its_triggers_or_views(home, boom):
+    from patchbay import setup_restore
+    tmp, live = home
+    make(live, "0.1.0")
+    backup = str(tmp / "crafted.db")
+    _crafted(backup)
+    boom.clear()
+    assert premigrate.not_a_database(backup) is None        # integrity and table checks
+    assert release.assess(backup).kind != "refused"
+    setup_restore._check_key(backup, None)
+    # editing app_state fires the triggers: refused as unsafe, never run
+    with pytest.raises(sqlite3.OperationalError, match="unsafe use of boom"):
+        setup_restore._stage(backup, "owner", "code")
+    with pytest.raises(premigrate.Unchanged):
+        premigrate.restore(backup, live, keep_signin=True)
+    premigrate.restore(backup, live)    # the page copy alone fires nothing
+    assert boom == []

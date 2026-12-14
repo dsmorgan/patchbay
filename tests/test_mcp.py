@@ -2578,3 +2578,32 @@ def test_device_gives_a_vms_adapters_their_port_groups_vlan(mcp_client, demo_db)
     page = mcp_client.get("/device/vm-web1").text
     assert "Virtual NICs" in page and "VLAN 20 · port group pg-servers" in page
     assert "vmk" not in page
+
+
+@pytest.mark.parametrize("cut", ["merge", "cap"])
+def test_config_diff_says_when_the_history_was_cut_short(clean_env, demo_db, monkeypatch, cut):
+    """#357: a revision older than the cut isn't "not found" without a word, and
+    the oldest listed revision isn't presented as a first capture."""
+    from patchbay import config_view
+    clean_env.setenv("OXIDIZED_URL", "https://oxidized.example.net")
+    clean_env.setenv("PATCHBAY_MCP_CONFIG_DIFFS", "on")
+    monkeypatch.setattr(config_view.ApiReader, "history_cut", cut)
+    _ox_mock(monkeypatch, _ox_handler)
+    newest = mcp_server.config_diff("core9.example.net", "9a9a9a9a9a9a")
+    assert newest.found and newest.history_cut == cut and newest.history_note
+    assert newest.withheld is None and newest.diff
+    oldest = mcp_server.config_diff("core9.example.net", "8b8b8b8b8b8b")
+    assert oldest.found and oldest.withheld == "cut"
+    assert oldest.history_cut == cut and "isn't the first capture" in oldest.history_note
+    missing = mcp_server.config_diff("core9.example.net", "0c0c0c0c0c0c")
+    assert not missing.found and missing.device_found
+    assert missing.history_cut == cut and "may exist" in missing.history_note
+
+
+def test_config_diff_of_a_whole_history_still_calls_the_oldest_a_baseline(
+        clean_env, demo_db, monkeypatch):
+    clean_env.setenv("OXIDIZED_URL", "https://oxidized.example.net")
+    clean_env.setenv("PATCHBAY_MCP_CONFIG_DIFFS", "on")
+    _ox_mock(monkeypatch, _ox_handler)
+    out = mcp_server.config_diff("core9.example.net", "8b8b8b8b8b8b")
+    assert out.withheld == "baseline" and out.history_cut is None and out.history_note is None

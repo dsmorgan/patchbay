@@ -2784,6 +2784,24 @@ def _signed_in(request: Request, settings) -> bool:
     return settings.auth_mode in ("password", "oidc") and bool(who) and who != "-"
 
 
+FORM_MAX = 1_000_000
+
+
+async def _bounded_body(request: Request, limit: int = FORM_MAX) -> bytes:
+    """The request body, refused as too large before it is all read: by its
+    Content-Length, and while streaming for a body that doesn't say."""
+    too_large = HTTPException(413, "Nothing was saved: the form is too large.")
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > limit:
+        raise too_large
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > limit:
+            raise too_large
+    return bytes(body)
+
+
 async def _login_editor(request: Request) -> dict[str, list[str]]:
     """The posted form, each field's values unstripped (a space can be part
     of a password), once the request is from a signed-in session on this
@@ -2797,9 +2815,7 @@ async def _login_editor(request: Request) -> dict[str, list[str]]:
         raise HTTPException(403, LOGINS_TAKE_SIGN_IN)
     if not auth.same_site(request):
         raise HTTPException(403, "The request doesn't say where it came from.")
-    body = await request.body()
-    if len(body) > 1_000_000:
-        raise HTTPException(413, "Nothing was saved: the form is too large.")
+    body = await _bounded_body(request)
     return parse_qs(body.decode("utf-8", "replace"), keep_blank_values=True)
 
 
@@ -3228,9 +3244,7 @@ async def _adopt_form(request: Request) -> dict[str, list[str]]:
         raise HTTPException(403, "Sign-in is off, so devices can't be adopted here.")
     if not auth.same_site(request):
         raise HTTPException(403, "The request doesn't say where it came from.")
-    body = await request.body()
-    if len(body) > 1_000_000:
-        raise HTTPException(413, "Nothing was saved: the form is too large.")
+    body = await _bounded_body(request)
     return parse_qs(body.decode("utf-8", "replace"), keep_blank_values=True)
 
 
@@ -3325,11 +3339,12 @@ def devices_adopt_backup(request: Request, form: dict = Depends(_adopt_form)):
     settings = load_settings()
     if not settings.declarations_readable:
         raise HTTPException(409, "patchbay can't read its settings. Try again.")
-    have = config_backup.hand_written(settings)
+    have = adopt.hand_written(settings)
     if have is None:
         return _adopt_page(request, 409, heading="Devices not adopted",
                            error="Nothing was saved. The config backup engine's folder has no "
-                                 "hand-written router.db that patchbay can read.")
+                                 "hand-written router.db with a device line that patchbay "
+                                 "can read.")
     env = environment()
     stored = _adopt_stored(env)
     conn = _conn()

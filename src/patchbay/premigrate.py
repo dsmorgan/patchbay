@@ -347,9 +347,11 @@ def _stage(backup_path: str, staging: str, db_path: str) -> Restored:
         os.close(os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
         src = sqlite3.connect(backup_path, timeout=30)
         try:
+            src.execute("PRAGMA trusted_schema = OFF")
             src.execute("PRAGMA query_only = ON")
             staged = sqlite3.connect(staging)
             try:
+                staged.execute("PRAGMA trusted_schema = OFF")
                 staged.execute("PRAGMA synchronous = OFF")  # scratch: a crash loses only it
                 src.backup(staged)
                 staged.execute("CREATE TABLE IF NOT EXISTS app_state ("
@@ -368,6 +370,7 @@ def _stage(backup_path: str, staging: str, db_path: str) -> Restored:
                          "so the sign-in state is the backup's"])
     try:
         with contextlib.closing(sqlite3.connect(staging)) as staged:
+            staged.execute("PRAGMA trusted_schema = OFF")
             before = _signin_rows(staged)
             notes = _carry(staged, live)
             staged.commit()
@@ -383,6 +386,7 @@ def _restore_live(backup_path: str, db_path: str) -> None:
     # connection that may write cleans up the -wal and -shm it opens with
     src = sqlite3.connect(backup_path, timeout=30)
     try:
+        src.execute("PRAGMA trusted_schema = OFF")
         src.execute("PRAGMA query_only = ON")
         dst = sqlite3.connect(db_path, timeout=30)
         try:
@@ -1088,6 +1092,7 @@ def not_a_database(path: str) -> str | None:
     try:
         with contextlib.closing(sqlite3.connect(
                 f"file:{quote(os.path.abspath(path))}?mode=ro", uri=True, timeout=30)) as conn:
+            conn.execute("PRAGMA trusted_schema = OFF")     # a crafted file's views and triggers
             verdict = conn.execute("PRAGMA integrity_check").fetchone()[0]
             if verdict != "ok":
                 return f"{path} failed its integrity check: {verdict}"

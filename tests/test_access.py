@@ -526,3 +526,28 @@ def test_an_empty_env_value_does_not_hide_the_stored_password(clean_env, tmp_pat
         clean_env.delenv(name)
     clean_env.setenv("PATCHBAY_ENV", str(envfile))
     assert load_settings(read_db=False).auth_mode == "password"
+
+
+def test_set_password_waits_for_the_migration_lock_and_gives_up_clearly(clean_env, tmp_path,
+                                                                        monkeypatch, capsys):
+    import fcntl
+    import os
+    from patchbay import premigrate
+    path = str(tmp_path / "test.db")
+    assert premigrate.prepare(path, "web") is None
+    monkeypatch.setattr(premigrate, "_locked", _short_wait(premigrate._locked))
+    fd = os.open(str(tmp_path / premigrate.LOCK_NAME), os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)      # a setup restore is swapping
+    try:
+        code, out = _run(monkeypatch, capsys, "a fine password")
+    finally:
+        os.close(fd)
+    assert code == 1 and "migration lock" in out and "Nothing changed" in out
+    assert access.HASH_KEY not in _state(path)
+    assert _run(monkeypatch, capsys, "a fine password")[0] == 0     # free again
+
+
+def _short_wait(real):
+    def locked(directory, what, wait, ceiling=None):
+        return real(directory, what, 0.5, ceiling=0.5)
+    return locked
