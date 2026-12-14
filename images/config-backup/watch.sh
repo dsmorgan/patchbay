@@ -53,12 +53,12 @@ signal() {
 
 # runsv may not have its control pipe yet in the first second
 sleep 1
-last_list=$(sum "$(reads)")
+last_list=$(list_sum)
 last_config=$(sum "$config")
 
 while :; do
     sleep "$every"
-    now_list=$(sum "$(reads)")
+    now_list=$(list_sum)
     now_config=$(sum "$config")
     if gated; then
         if ! usable; then
