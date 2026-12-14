@@ -26,9 +26,11 @@
 # load, and define a model class whose name is the file's, in any case.
 # Else the loader falls back to the gem's models, and finds none. A file
 # that overrides one of the gem's models (+NAME below) may also leave the
-# model to the gem's file, which the loader falls back to, but it must not
-# fail as it loads: Oxidized would stop. hostkeys.rb asks for that at run
-# time, as the engine's user, under a time limit:
+# model to the gem's file, which the loader falls back to, in the same
+# process: the gem's file must then still load, after the engine's ran, and
+# define the model. Neither file may fail as it loads: Oxidized would stop.
+# hostkeys.rb asks for that at run time, as the engine's user, under a time
+# limit:
 #
 #     models.rb --local DIR SECONDS NAME|+NAME...
 #
@@ -75,13 +77,14 @@ if ARGV.first == '--local'
     pid = fork do
       r.close
       loaded = begin
-        Oxidized::Manager.load(dir, name, Object)
+        got = Oxidized::Manager.load(dir, name, Object)
+        # false: no class of that name, or a LoadError, so the loader falls
+        # back to the gem's file, as here, after the engine's file ran
+        got == false && override ? Oxidized::Manager.load(Oxidized::Config::MODEL_DIR, name, Object) : got
       rescue StandardError, ScriptError
         nil                 # Oxidized would stop: the loader rescues LoadError alone
       end
-      # false: no class of that name, or a LoadError, so the loader falls
-      # back to the gem's file
-      w.write('1') if model?(loaded, name) || (override && loaded == false)
+      w.write('1') if model?(loaded, name)
       w.close
       exit!(0)
     end

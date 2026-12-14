@@ -424,8 +424,8 @@ def backup(tmp_path, clean_env):
 def test_the_documented_config_gives_the_format_and_the_user_but_no_password():
     fields = adopt.config_fields(HAND_CONFIG)
     assert fields["source.csv.delimiter"] == ("text", ":")
-    assert fields["username"] == ("text", "backup-user")
-    assert fields["model"] == ("text", "junos")
+    assert fields["username"] == ("plain", "backup-user")
+    assert fields["model"] == ("plain", "junos")
     assert "password" not in fields and FILE_PW not in json.dumps(fields)
     fmt = adopt.list_format(HAND_CONFIG.encode())
     assert fmt.problem is None and fmt.columns == {"name": 0, "ip": 1, "model": 2}
@@ -444,7 +444,12 @@ def test_a_list_with_its_own_columns_and_groups_gives_each_user():
   csv:
     file: ~/.config/oxidized/router.db
     delimiter: !ruby/regexp /\\|/
-    map: {{name: 0, model: 1, username: 2, password: 3, group: 4}}
+    map:
+      name: 0
+      model: 1
+      username: 2
+      password: 3
+      group: 4
 groups:
   lab:
     username: lab-user
@@ -512,16 +517,16 @@ def test_a_delimiter_that_ruby_splits_at_whitespace_is_refused(delim):
 def test_a_setting_with_no_value_is_refused_not_read_as_its_default():
     for line in ("model:", "username: ~", "source:\n  csv:\n    map:\n      name: null"):
         assert "empty or null" in adopt.list_format(f"{line}\n".encode()).problem, line
-    # a flow map's key with no value, too
-    config = f"{LIST_HEAD}    delimiter: ':'\n    map: {{name, model: 1}}\n".encode()
-    assert "empty or null" in adopt.list_format(config).problem
     # nor a list, under its key or beside it
     for line in ("delimiter:\n      - ':'", "delimiter:\n    - ':'"):
         config = f"{LIST_HEAD}    {line}\n{MAP}".encode()
         assert adopt.list_format(config).problem, line
     assert adopt.list_format(f"{LIST_HEAD}    map:\n      - 0\n".encode()).problem
-    # a mapping with nothing in it reads as before
-    assert adopt.list_format(b"groups:\nmodels:\nusername: u\n").problem is None
+    # Oxidized fails on a null where a map belongs (groups.has_key? on nil),
+    # and so on its source: `{}` is the empty one
+    for line in ("groups:", "models:", "source:", "source:\n  csv:", "groups:\n  g1:"):
+        assert "empty or null" in adopt.list_format(f"{line}\nusername: u\n".encode()).problem
+    assert adopt.list_format(b"groups: {}\nmodels: {}\nusername: u\n").problem is None
 
 
 @pytest.mark.parametrize("config", [
@@ -609,23 +614,24 @@ def test_no_piece_of_a_line_beside_a_password_reads_as_a_setting(brk):
                  "    delimiter: ':'\nmodel: ios\n",
                  f"enable: {FILE_PW}{brk}source:{brk}  default: leak\nmodel: ios\n"):
         fields = adopt.config_fields(text)
-        assert fields["model"] == ("text", "ios")
+        assert fields.get("model") == ("plain", "ios") or fields[adopt.ROOT] == adopt.REFUSED
         assert "leak" not in json.dumps(fields) and FILE_PW not in json.dumps(fields)
         assert all(v == adopt.REFUSED or not adopt.UNSAFE.search(v[1]) for v in fields.values())
     # a line that ends at \r\n is one line, and so is a line beside it
     fields = adopt.config_fields(f"password: {FILE_PW}\r\nusername: u\r\nmodel: ios\r\n")
-    assert fields == {"username": ("text", "u"), "model": ("text", "ios")}
+    assert fields == {"username": ("plain", "u"), "model": ("plain", "ios")}
 
 
 @pytest.mark.parametrize("brk", YAML_BREAKS, ids=[hex(ord(b)) for b in YAML_BREAKS])
 def test_the_config_ends_lines_where_libyaml_ends_them(brk):
     # no secret on the line: each piece is a line of its own, as for libyaml
     fields = adopt.config_fields(f"source:{brk}  csv:{brk}    file: /x{brk}model: ios\n")
-    assert fields == {"source.csv.file": ("text", "/x"), "model": ("text", "ios")}
+    assert fields == {"source": adopt.MAPPING, "source.csv": adopt.MAPPING,
+                      "source.csv.file": ("plain", "/x"), "model": ("plain", "ios")}
     # a value with the break in it, which a reader that ends lines at \n
     # alone would keep whole: a piece of it never reads as the value
     fields = adopt.config_fields(f"username: u1{brk}model: ios\n")
-    assert fields == {"username": ("text", "u1"), "model": ("text", "ios")}
+    assert fields == {"username": ("plain", "u1"), "model": ("plain", "ios")}
 
 
 @pytest.mark.parametrize("text", [
@@ -646,13 +652,14 @@ def test_the_config_ends_lines_where_libyaml_ends_them(brk):
 ])
 def test_a_password_over_more_than_one_line_never_reads_as_a_setting(text):
     fields = adopt.config_fields(text + "model: ios\n")
-    assert fields.get("model") == ("text", "ios")
+    # the next line reads, or the config is one that libyaml fails on
+    assert fields.get("model") == ("plain", "ios") or fields[adopt.ROOT] == adopt.REFUSED
     assert "username" not in fields and "groups.g.username" not in fields
     assert "leak" not in json.dumps(fields) and FILE_PW not in json.dumps(fields)
 
 
 @pytest.mark.parametrize("value", [
-    '"a\\nb"', '"a\\x0cb"', '"a\\Lb"', '"a\\u2029b"', '"a\\N"', '"\\ud800"',  # escapes
+    '"a\\nb"', '"a\\x0cb"', '"a\\Lb"', '"a\\u2029b"', '"a\\N"',          # escapes
     "'a\n  b'", '"a\n  b"', "a\n  b", "|\n  a", ">\n  a",                  # several lines
     "x" * 1001,                                                           # too long
 ])
@@ -673,32 +680,66 @@ def test_a_setting_that_isnt_one_plain_line_is_refused_and_the_config_with_it(va
 
 def test_a_flow_map_over_more_than_one_line_is_refused():
     text = "source:\n  csv:\n    map: {name: 0,\n      model: 1}\n"
-    assert adopt.config_fields(text) == {"source.csv.map": adopt.REFUSED,
+    assert adopt.config_fields(text) == {"source": adopt.MAPPING, "source.csv": adopt.MAPPING,
+                                         "source.csv.map": adopt.REFUSED,
                                          adopt.ROOT: adopt.REFUSED}
     assert "is on more than one line" in adopt.list_format(text.encode()).problem
 
 
 def test_a_tab_delimiter_and_the_other_forms_of_a_value_still_read():
     text = ('username: &u bob  # the default\nmodel: "ios"\n'
-            'source:\n  csv:\n    delimiter: "\\t"\n    map: {"name": 0, model: 1, password: 2}\n')
+            'source:\n  csv:\n    file: ~/.config/oxidized/router.db\n    delimiter: "\\t"\n'
+            '    map:\n      "name": 0\n      model: 1 # a comment\n      password: 2\n')
     assert adopt.config_fields(text) == {
-        "username": ("text", "bob"), "model": ("text", "ios"),
-        "source.csv.delimiter": ("text", "\t"),
-        "source.csv.map.name": ("text", "0"), "source.csv.map.model": ("text", "1")}
+        "username": ("plain", "bob"), "model": ("text", "ios"), "source": adopt.MAPPING,
+        "source.csv": adopt.MAPPING,
+        "source.csv.file": ("plain", "~/.config/oxidized/router.db"),
+        "source.csv.delimiter": ("text", "\t"), "source.csv.map": adopt.MAPPING,
+        "source.csv.map.name": ("plain", "0"), "source.csv.map.model": ("plain", "1"),
+        "source.csv.map.password": ("plain", "2")}
     fmt = adopt.list_format(text.encode())
     assert fmt.problem is None and fmt.split("a\tb") == ["a", "b"]
+    assert fmt.columns == {"name": 0, "model": 1}
 
 
-def test_a_flow_map_with_a_comment_after_it_still_reads():
-    # a reader that missed this map would fall back to name in column 0:
+@pytest.mark.parametrize("config", [
+    # a reader that missed the map would fall back to name in column 0:
     # here, the password's
-    config = ("source:\n  csv:\n    delimiter: ':'\n"
-              "    map: {name: 1, model: 2, password: 0}   # the password first\n")
+    "source:\n  csv:\n    delimiter: ':'\n    map: {name: 1, model: 2, password: 0}   # c\n",
+    "source:\n  csv: {delimiter: ':', map: {name: 1, model: 2, password: 0}}\n",
+    "source: {csv: {delimiter: ':', map: {name: 1, model: 2, password: 0}}}\n",
+    "source:\n  csv:\n    delimiter: ':'\n    map: [1, 2, 0]\n",
+    "source:\n  csv:\n    delimiter: ':'\n    map: {name: 1, model: 2, password: 0} x\n",
+    "source:\n  csv:\n    file: [~/.config/oxidized/router.db]\n",
+    "groups: {g1: {username: u}}\n",
+    "groups:\n  g1: {username: u, password: p}\n",
+    "models:\n  ios: [u]\n",
+    "output: {git: {repo: /x}}\n",
+    "username: [u]\n",
+], ids=["map-comment", "csv-flow", "source-flow", "map-list", "map-more", "file-list",
+        "groups-flow", "group-flow", "model-list", "output-flow", "username-list"])
+def test_a_flow_collection_where_adoption_reads_is_refused_not_parsed(config):
+    """Oxidized writes these settings in block style, and so do its docs:
+    a flow map or list (`{...}`, `[...]`) where adoption reads is refused,
+    so that no reading of one can put the password's column in the name's."""
     fmt = adopt.list_format(config.encode())
-    assert fmt.problem is None and fmt.columns == {"name": 1, "model": 2}
+    assert "can't read your config the way the engine does" in fmt.problem
+    assert fmt.columns == {} and fmt.users == {}
     plan = adopt.backup_plan({"config": config.encode(),
                               "router.db": f"{FILE_PW}:sw1:ios\n".encode()}, {})
-    assert list(plan.skipped) == ["line 1 (sw1)"] and FILE_PW not in repr(plan)
+    assert plan.problem and not plan.rows and FILE_PW not in repr(plan)
+
+
+def test_an_empty_flow_map_is_the_empty_map_that_it_was():
+    config = (LIST_HEAD + "    delimiter: ':'\n" + MAP
+              + "groups: {}\nmodels: { }  # none\nvars: {}\noutput:\n  git: {}\n")
+    fmt = adopt.list_format(config.encode())
+    assert fmt.problem is None and fmt.columns == {"name": 0, "model": 1, "username": 2}
+    fields = adopt.config_fields(config)
+    assert fields["groups"] == fields["models"] == fields["output.git"] == adopt.EMPTY
+    # a csv source with nothing in it: the engine writes its defaults, and reads them
+    fmt = adopt.list_format(b"source:\n  default: csv\n  csv: {}\n")
+    assert fmt.problem is None and fmt.columns == adopt.DEFAULT_MAP
 
 
 @pytest.mark.parametrize("config", [
@@ -730,20 +771,24 @@ def test_a_config_that_libyaml_reads_otherwise_is_refused(config):
 def test_names_of_groups_and_models_are_names_not_secret_keys():
     config = ("models:\n  keymile:\n    username: kuser\n    password: x1\n"
               "groups:\n  bypass:\n    username: buser\n"
-              "  g2: {username: guser, password: x2}\n")
+              "  g2:\n    username: guser\n    password: x2\n")
     fields = adopt.config_fields(config)
-    assert fields == {"models.keymile.username": ("text", "kuser"),
-                      "groups.bypass.username": ("text", "buser"),
-                      "groups.g2.username": ("text", "guser")}
+    assert fields == {"models": adopt.MAPPING, "models.keymile": adopt.MAPPING,
+                      "models.keymile.username": ("plain", "kuser"),
+                      "groups": adopt.MAPPING, "groups.bypass": adopt.MAPPING,
+                      "groups.bypass.username": ("plain", "buser"),
+                      "groups.g2": adopt.MAPPING, "groups.g2.username": ("plain", "guser")}
     # a group's other settings are its own: one on several lines isn't read
     fmt = adopt.list_format(b"models:\n  ios:\n    vars: 'a\n      b'\n")
     assert fmt.problem is None
 
 
 def test_the_first_document_alone_is_read_and_a_dotted_key_is_no_path():
-    assert adopt.config_fields("---\nusername: a\n---\nusername: b\n") == {"username": ("text", "a")}
-    assert adopt.config_fields("username: a\n...\nusername: b\n") == {"username": ("text", "a")}
-    assert adopt.config_fields("%YAML 1.1\n---\nusername: a\n") == {"username": ("text", "a")}
+    a = {"username": ("plain", "a")}
+    assert adopt.config_fields("---\nusername: a\n---\nusername: b\n") == a
+    assert adopt.config_fields("username: a\n...\nusername: b\n") == a
+    assert adopt.config_fields("%YAML 1.1\n---\nusername: a\n") == a
+    assert adopt.config_fields("%YAML 1.2 # c\n--- # c\nusername: a\n") == a
     # Oxidized reads no setting from a dotted key
     fmt = adopt.list_format(b"source.csv.map.name: 3\n")
     assert fmt.problem is None and fmt.columns == adopt.DEFAULT_MAP
@@ -763,7 +808,173 @@ def test_a_quote_inside_a_plain_value_starts_nothing():
         "map": adopt.REFUSED}
     # and a quote inside a plain value never opens one that goes on
     fields = adopt.config_fields("note: it's here\nusername: u\n")
-    assert fields == {"note": ("text", "it's here"), "username": ("text", "u")}
+    assert fields == {"note": ("plain", "it's here"), "username": ("plain", "u")}
+
+
+# a readable config whose router.db has the password in column 0: a reader
+# that missed its map would read the default, name in column 0
+PW_FIRST = (LIST_HEAD + "    delimiter: ':'\n"
+            "    map:\n      password: 0\n      name: 1\n      model: 2\n")
+
+
+def _refused_without_the_password(config):
+    fmt = adopt.list_format(config.encode())
+    assert fmt.problem and fmt.columns == {}
+    plan = adopt.backup_plan({"config": config.encode(),
+                              "router.db": f"{FILE_PW}:sw1:ios\n".encode()},
+                             {"devices": [{"name": "sw1", "address": "192.0.2.10"}]})
+    assert plan.problem and not plan.rows and not plan.logins and FILE_PW not in repr(plan)
+    return fmt.problem
+
+
+def test_the_config_with_the_password_first_reads():
+    fmt = adopt.list_format(PW_FIRST.encode())
+    assert fmt.problem is None and fmt.columns == {"name": 1, "model": 2}
+
+
+@pytest.mark.parametrize("head", [
+    "%TAG ! tag:yaml.org,2002:\n---\n",           # !str is then !!str's long form
+    "%TAG !! tag:example.net,2000:\n---\n",
+    "%FOO bar\n---\n",
+    "%YAML 1.1\n%YAML 1.1\n---\n",
+    "%YAML 1.1\n%TAG ! !x\n---\n",
+    "%YAML 1.3\n---\n",
+    "%YAML 2.0\n---\n",
+    "%YAML 1.1\n",                                 # no --- after it
+])
+def test_a_directive_other_than_one_yaml_directive_is_refused(head):
+    assert "can't read your config" in _refused_without_the_password(head + PW_FIRST)
+
+
+@pytest.mark.parametrize("value", [
+    "!!binary c3cx", "!foo sw", "! sw", "!!int 1", "!!float 1", "!!bool yes", "!!null",
+    "!<tag:yaml.org,2002:str> sw", "!ruby/string sw", "!ruby/sym sw", "!!str:x sw",
+    "!ruby/regexp /:/i",
+])
+def test_a_tag_other_than_str_or_regexp_is_refused(value):
+    for config in (PW_FIRST + f"username: {value}\n", PW_FIRST + f"model: {value}\n",
+                   PW_FIRST.replace("delimiter: ':'", f"delimiter: {value}"),
+                   PW_FIRST.replace("name: 1", f"name: {value}"),
+                   PW_FIRST + f"groups:\n  g1:\n    username: {value}\n"):
+        _refused_without_the_password(config)
+
+
+def test_the_tags_that_psych_reads_as_text_or_a_regexp_still_read():
+    config = (PW_FIRST.replace("delimiter: ':'", "delimiter: !ruby/regexp /:/")
+              + "username: !!str 123\nmodel: !str ios\n")
+    fmt = adopt.list_format(config.encode())
+    assert fmt.problem is None and fmt.users == {"": "123"} and fmt.model == "ios"
+
+
+@pytest.mark.parametrize("line, why", [
+    ("    delimiter: 1", "YAML reads as a number"),           # an Integer: no split on it
+    ("    delimiter: 0", "YAML reads as a number"),
+    ("      name: '1'", "for name isn't a plain number"),     # a String: no cell for it
+    ('      name: "1"', "for name isn't a plain number"),
+    ("      name: !!str 1", "for name isn't a plain number"),
+    ("      model: '2'", "for model isn't a plain number"),
+    ("      password: '0'", "for a field isn't a plain number"),
+])
+def test_a_setting_that_oxidized_fails_on_is_refused(line, why):
+    key = line.split(":")[0]
+    config = "".join(line + "\n" if ln.split(":")[0] == key else ln + "\n"
+                     for ln in PW_FIRST.splitlines())
+    assert why in _refused_without_the_password(config)
+
+
+@pytest.mark.parametrize("config", [
+    "", "\n  \n", "# only a comment\n", "---\n", "--- # c\n# c\n", "---\n...\n",
+    f"---\n---\n{PW_FIRST}", f"...\n{PW_FIRST}", f"---\n...\n---\n{PW_FIRST}",
+    f"%YAML 1.1\n---\n---\n{PW_FIRST}",
+])
+def test_an_empty_first_document_is_refused(config):
+    """Oxidized reads the first document alone: an empty one is no config,
+    and it stops (asetus writes its defaults, and raises NoConfig)."""
+    assert "your config is empty" in _refused_without_the_password(config).lower()
+
+
+def test_a_csv_source_without_its_file_or_delimiter_is_refused():
+    for key in ("file", "delimiter"):
+        config = "".join(ln + "\n" for ln in PW_FIRST.splitlines()
+                         if not ln.strip().startswith(key + ":"))
+        assert "doesn't name its file or its delimiter" in _refused_without_the_password(config)
+
+
+@pytest.mark.parametrize("value, gpg", [
+    ("no", False), ("NO", False), ("false", False), ("False", False), ("off", False),
+    ("OFF", False),
+    # anything else is true to Ruby, even a string that reads false
+    ("yes", True), ("y", True), ("n", True), ("0", True), ("1", True), ("'false'", True),
+    ('"no"', True), ("!!str false", True), ("true", True), ("on", True), ("x", True),
+])
+def test_gpg_is_true_unless_ruby_reads_it_as_false(value, gpg):
+    config = PW_FIRST + f"    gpg: {value}\n"
+    problem = adopt.list_format(config.encode()).problem
+    assert ("GPG" in (problem or "")) is gpg and (gpg or problem is None)
+
+
+@pytest.mark.parametrize("config", [
+    # a quote that never ends: what follows it is its text to a reader that
+    # goes on, and the map is missed
+    "note: 'it\n" + PW_FIRST,
+    'note: "it\n' + PW_FIRST,
+    "note: [a,\n" + PW_FIRST,
+    # a quote with a document's end inside it
+    "note: 'a\n---\n'\n" + PW_FIRST,
+    # more after a value that ends over more than one line
+    "note: 'a\n  b' x\n" + PW_FIRST,
+    # a key under a plain value: libyaml fails, and a reader that took it
+    # as the value's next line would miss the map under it
+    "note: x\n  " + PW_FIRST.replace("\n", "\n  ").rstrip(" "),
+    "note: x # c\n  more\n" + PW_FIRST,
+    "note:\n  - x\n  y\n" + PW_FIRST,
+    # keys or items that don't line up
+    "note:\n    a: 1\n  b: 2\n" + PW_FIRST,
+    "note:\n    - a\n  - b\n" + PW_FIRST,
+    "note:\n  a: 1\n  - b\n" + PW_FIRST,
+    "- a\n" + PW_FIRST,
+    # a line under a value that takes none
+    "note: 'a'\n  b\n" + PW_FIRST,
+    "note: {}\n  b\n" + PW_FIRST,
+    # a block scalar's text less deep than its first line, or past a comment
+    "note: |\n    a\n  b\n" + PW_FIRST,
+    "note: |\n  a\n# c\n  b\n" + PW_FIRST,
+    "note: |2\n a\n" + PW_FIRST,
+    "note: | x\n" + PW_FIRST,
+    # values that libyaml or Psych fails on, wherever they are
+    "note: @x\n" + PW_FIRST, "note: `x\n" + PW_FIRST, "note: %x\n" + PW_FIRST,
+    "note: ,x\n" + PW_FIRST, "note: ]\n" + PW_FIRST, "note: - x\n" + PW_FIRST,
+    "note: a: b\n" + PW_FIRST, "note: ? x\n" + PW_FIRST, 'note: "\\q"\n' + PW_FIRST,
+    'note: "\\ud800"\n' + PW_FIRST, "note: 'a' b\n" + PW_FIRST,
+    "note: !!str !!str x\n" + PW_FIRST, "note: &a &b x\n" + PW_FIRST,
+    "note: &a.b x\n" + PW_FIRST, "note: !ruby/regexp x\n" + PW_FIRST,
+    "note: !ruby/regexp /a/\n  b\n" + PW_FIRST, "note: *nowhere\n" + PW_FIRST,
+    "note: !!str\n  a: 1\n" + PW_FIRST, "note:\n  - @x\n" + PW_FIRST,
+    f"password: {FILE_PW}: x\n" + PW_FIRST,
+], ids=lambda c: c.split("\nsource")[0][:30])
+def test_a_config_that_libyaml_or_psych_fails_on_is_refused(config):
+    """Oxidized stops on these, so there is nothing that it reads to match:
+    each is refused, and none reads the map's name in the password's column."""
+    _refused_without_the_password(config)
+
+
+@pytest.mark.parametrize("extra", [
+    "hooks:\n  push:\n    type: githubrepo\n    events: [post_store]\n",
+    "input:\n  ssh:\n    keys:\n    - /home/oxidized/.ssh/id_ed25519\n    - /x\n",
+    "x:\n  - name: a\n    value: b\n  - - c\n    - d\n  -\n    e: f\n",
+    "note: a long text\n  over two lines\n",
+    "note: |\n  text\n    deeper\n  # text, not a comment\nnext: 1\n",
+    "note: >-\n\n  folded\n",
+    "a:\n  b: 1\n# a comment at the left\n      # and one further in\n  c: 2\n",
+    "base: &b\n  k: v\ncopy: *b\ntext: &t x\nagain: *t\n",
+    "tagged: !!map\n  k: v\nlist: !!str\n- a\n",
+    "prompt: !ruby/regexp /^([\\w.@-]+[#>]\\s?)$/\nrest: 127.0.0.1:8888\n",
+    "vars: {}\ngroups: {}\nmodels: {}\n",
+])
+def test_the_forms_that_an_oxidized_config_uses_still_read(extra):
+    for config in (PW_FIRST + extra, extra + PW_FIRST):
+        fmt = adopt.list_format(config.encode())
+        assert fmt.problem is None and fmt.columns == {"name": 1, "model": 2}, config
 
 
 def test_a_line_of_list_dashes_is_read_quickly():

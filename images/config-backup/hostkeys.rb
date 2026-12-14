@@ -189,8 +189,10 @@ class PatchbayHostKeys
   # loader doesn't accept, such as model/foo.rb without a class Foo, makes
   # Oxidized fall back to the gem's models, find none, and log the node.
   # A file that overrides a model on the image's list is asked about too:
-  # one that fails to load stops Oxidized, so that model and its aliases
-  # no longer count (`with_local`). A file named after an alias is never
+  # when it fails to load, Oxidized stops, and when it leaves the model to
+  # the gem's file but keeps that file from defining it, Oxidized has no
+  # such model. Either way, that model and its aliases no longer count
+  # (`with_local`). A file named after an alias is never
   # loaded: the CSV source maps the alias to its model first.
   # The loader's answer is kept in state.json (local_models) until a file
   # there, the image's list, or models.rb changes. An answer with a file
@@ -296,7 +298,7 @@ class PatchbayHostKeys
   # pass's), killed after CHECK_MAX seconds in all. A model's code runs
   # there as it would in Oxidized, and never in this process. A name on the
   # image's list (LISTED) goes as +NAME: the loader may fall back to the
-  # gem's file for it.
+  # gem's file for it, in the same process.
   def check_models(names, listed)
     args = names.map { |n| listed.include?(n) ? "+#{n}" : n }
     out, wr = IO.pipe
