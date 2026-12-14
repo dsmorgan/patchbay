@@ -271,13 +271,16 @@ CREATE TABLE IF NOT EXISTS vnic_vlans (
 -- when each device last booted, per reporting source (#468): by the
 -- source's own id, so the previous poll's figure is always the same
 -- source's, and the normalizer's merging never moves it. `uptime_s` is
--- what the source reported at `seen_at`; `booted_at` its boot time, epoch
--- seconds. Read through boot_info.
+-- what the source reported, as of `as_of` (when the source read it, which
+-- a frozen figure doesn't move); `booted_at` its boot time, epoch seconds;
+-- `seen_at` when patchbay last polled it. Derived data only: init drops and
+-- recreates a table of another shape. Read through boot_info.
 CREATE TABLE IF NOT EXISTS device_boot (
     device TEXT NOT NULL,
     source TEXT NOT NULL,
     ref TEXT NOT NULL,         -- the source's own id for the device, so two
     uptime_s INTEGER,          -- devices with one name keep their own rows
+    as_of REAL NOT NULL,
     booted_at REAL NOT NULL,
     seen_at REAL NOT NULL,
     PRIMARY KEY (source, ref)
@@ -689,15 +692,21 @@ UPTIME_WRAP_S = 2 ** 32 // 100
 # a wrap is told from a restart by the uptime before it being within this of
 # the ceiling and the one after it being this small
 WRAP_MARGIN_S = 7200
-# A source that reports uptime gives a boot time of "now minus uptime", which
+# A source that reports uptime gives a boot time of "as of minus uptime", which
 # moves by up to its own polling interval from one poll to the next: a boot
 # time within this of the stored one is the same boot, and keeps the stored one
 BOOT_STICKY_S = 900
+# a source's own "as of" time (LibreNMS's last_polled) stands only when it is
+# no later than patchbay's poll and at most this much before it; past that, a
+# clock that runs behind would shift the boot time, so the poll time stands
+AS_OF_WINDOW_S = 1800
 # a source that reports the boot time itself: it moved forward by more than
 # this when the device restarted
 BOOT_MOVE_S = 600
 # one restart seen by two sources is one event
 REBOOT_DEDUPE_S = 1800
+DEVICE_BOOT_COLUMNS = frozenset(
+    {"device", "source", "ref", "uptime_s", "as_of", "booted_at", "seen_at"})
 
 
 def positive_seconds(raw: Any) -> int | None:
@@ -724,20 +733,28 @@ def record_boot(conn: sqlite3.Connection, device: str, source: str, *,
     and so never read as each other's reboot. It defaults to the name.
     Pass the uptime (seconds, as LibreNMS reports it) or the boot time
     itself (epoch seconds, as vCenter reports it). `as_of` is when the
-    uptime was read (LibreNMS's last_polled), `ts` when patchbay asked; the
-    boot time is as_of minus the uptime, and as_of must not be in the future
-    or older than a day, else `ts` stands. A restart is an uptime that fell
-    to a boot time after the previous report (less BOOT_STICKY_S: an uptime
-    that merely dips for one poll isn't one), unless it is a 32-bit counter
-    wrapping; or a boot time that moved forward. The first report of a
-    device, and one with no usable figure, record no event; a missing figure
-    leaves the stored one alone. Returns the boot time to use (epoch
-    seconds), None without a figure. Never commits: the caller owns the
+    source read the uptime (LibreNMS's last_polled), `ts` when patchbay
+    asked; `as_of` stands only within AS_OF_WINDOW_S before `ts`, else `ts`
+    does. The boot time is as_of minus the uptime.
+
+    A restart is an uptime that fell to a boot time after the previous
+    reading's as_of (less BOOT_STICKY_S), unless it is a 32-bit counter
+    wrapping; or a boot time that moved forward. Both times of that test
+    are the same clock's. An uptime that fell to a boot time before the
+    previous reading is a dip (LibreNMS reports the most of three clocks,
+    and a poll can read a lower one): no event and the stored boot time
+    stays, but the reading is kept, so the next poll compares with it and
+    a restart misjudged as a dip corrects its boot time then. The same
+    uptime as last time is the same reading (the source hasn't polled
+    since) and changes nothing but `seen_at`. The first report of a device,
+    and one with no usable figure, record no event; a missing figure leaves
+    the stored one alone. Returns the boot time to use (epoch seconds),
+    None without a figure. Never commits: the caller owns the
     transaction."""
     ts = now() if ts is None else ts
     ref = str(device if ref is None else ref)
     prev = conn.execute(
-        "SELECT uptime_s, booted_at, seen_at FROM device_boot "
+        "SELECT uptime_s, as_of, booted_at FROM device_boot "
         "WHERE source = ? AND ref = ?", (source, ref)).fetchone()
     up = positive_seconds(uptime_s)
     if booted_at is not None and (isinstance(booted_at, bool)
@@ -746,37 +763,45 @@ def record_boot(conn: sqlite3.Connection, device: str, source: str, *,
                                   or booted_at <= 0 or booted_at > ts + 300):
         booted_at = None
     if (isinstance(as_of, bool) or not isinstance(as_of, (int, float))
-            or not math.isfinite(as_of) or as_of > ts + 60 or as_of < ts - 86400):
+            or not math.isfinite(as_of) or as_of > ts or as_of < ts - AS_OF_WINDOW_S):
         as_of = ts
     if booted_at is not None:
-        boot = float(booted_at)
+        boot, as_of = float(booted_at), ts
         up = max(1, int(ts - boot))
         rebooted = prev is not None and boot > prev["booted_at"] + BOOT_MOVE_S
     elif up is not None:
         boot = as_of - up
         rebooted = False
         if prev is not None and prev["uptime_s"] is not None:
-            wrapped = (prev["uptime_s"] > UPTIME_WRAP_S - WRAP_MARGIN_S
-                       and up < WRAP_MARGIN_S)
-            fell = up < prev["uptime_s"] and not wrapped
-            rebooted = fell and boot > prev["seen_at"] - BOOT_STICKY_S
-            if fell and not rebooted:
-                # a dip: LibreNMS reports the most of three clocks, and one
-                # poll can read a lower one. Nothing moved; remember the look
+            if up == prev["uptime_s"]:
+                # the same reading: the source hasn't polled the device since,
+                # so its as_of stays that of the reading
                 conn.execute("UPDATE device_boot SET device = ?, seen_at = ? "
                              "WHERE source = ? AND ref = ?",
                              (device, ts, source, ref))
+                return prev["booted_at"]
+            wrapped = (prev["uptime_s"] > UPTIME_WRAP_S - WRAP_MARGIN_S
+                       and up < WRAP_MARGIN_S)
+            fell = up < prev["uptime_s"] and not wrapped
+            rebooted = fell and boot > prev["as_of"] - BOOT_STICKY_S
+            if fell and not rebooted:
+                # a dip: the boot time stays; the reading is the one the next
+                # poll compares with
+                conn.execute("UPDATE device_boot SET device = ?, uptime_s = ?, "
+                             "as_of = ?, seen_at = ? WHERE source = ? AND ref = ?",
+                             (device, up, as_of, ts, source, ref))
                 return prev["booted_at"]
             if not rebooted and abs(boot - prev["booted_at"]) < BOOT_STICKY_S:
                 boot = prev["booted_at"]
     else:
         return None
     conn.execute(
-        "INSERT INTO device_boot (device, source, ref, uptime_s, booted_at, seen_at) "
-        "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(source, ref) DO UPDATE SET "
+        "INSERT INTO device_boot (device, source, ref, uptime_s, as_of, booted_at, "
+        "seen_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(source, ref) DO UPDATE SET "
         "device = excluded.device, uptime_s = excluded.uptime_s, "
-        "booted_at = excluded.booted_at, seen_at = excluded.seen_at",
-        (device, source, ref, up, boot, ts))
+        "as_of = excluded.as_of, booted_at = excluded.booted_at, "
+        "seen_at = excluded.seen_at",
+        (device, source, ref, up, as_of, boot, ts))
     if rebooted:
         _log_reboot(conn, device, boot, ts)
     return boot
@@ -876,6 +901,12 @@ def init(conn: sqlite3.Connection) -> None:
     existed = came_from is not None or (conn.execute(
         "SELECT 1 FROM sqlite_master WHERE name = 'devices'").fetchone() is not None
         and conn.execute("SELECT 1 FROM devices LIMIT 1").fetchone() is not None)
+    # device_boot (#468) holds only derived data and was reshaped before its
+    # release: a development database's earlier shape is dropped, and the
+    # schema below recreates it
+    boot_cols = {r[1] for r in conn.execute("PRAGMA table_info(device_boot)")}
+    if boot_cols and boot_cols != DEVICE_BOOT_COLUMNS:
+        conn.execute("DROP TABLE device_boot")
     conn.executescript(SCHEMA)
     # lightweight migration: add columns that predate an existing db file
     cols = {r[1] for r in conn.execute("PRAGMA table_info(devices)")}

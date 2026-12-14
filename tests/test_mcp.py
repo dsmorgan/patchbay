@@ -2638,8 +2638,8 @@ def test_device_reports_boot_time_and_port_last_change(mcp_client, demo_db):
     assert all(p["last_change"] is None for p in base["ports"])
     booted, changed = db.now() - 3 * 86400, db.now() - 7200
     _seed(demo_db,
-          ("INSERT INTO device_boot VALUES ('core1', 'librenms', '1', 259200, ?, ?)",
-           (booted, db.now())),
+          ("INSERT INTO device_boot VALUES ('core1', 'librenms', '1', 259200, ?, ?, ?)",
+           (db.now(), booted, db.now())),
           ("UPDATE interfaces SET last_change = ? WHERE name = ? AND device_id = "
            "(SELECT id FROM devices WHERE name = 'core1')", (changed, port)))
     out = _call(mcp_client, "device", {"name": "core1"})
@@ -2654,8 +2654,8 @@ def test_device_reports_boot_time_and_port_last_change(mcp_client, demo_db):
 
 def test_device_gives_no_boot_time_while_down(mcp_client, demo_db):
     _seed(demo_db,
-          ("INSERT INTO device_boot VALUES ('core1', 'librenms', '1', 5, ?, ?)",
-           (db.now() - 5, db.now())),
+          ("INSERT INTO device_boot VALUES ('core1', 'librenms', '1', 5, ?, ?, ?)",
+           (db.now(), db.now() - 5, db.now())),
           ("UPDATE devices SET status = 'down' WHERE name = 'core1'", ()))
     out = _call(mcp_client, "device", {"name": "core1"})
     assert out["device"]["booted_at"] is None and out["device"]["uptime_s"] is None

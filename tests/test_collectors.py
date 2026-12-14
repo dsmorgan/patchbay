@@ -6241,6 +6241,142 @@ def test_librenms_boot_time_counts_from_last_polled(conn, clean_env, monkeypatch
         _LnmsUptimeClient.last_polled = None
 
 
+def _iso(t):
+    from datetime import datetime, timezone
+    return datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000000Z")
+
+
+def test_librenms_a_stalled_poller_then_a_reboot_is_one_reboot(conn, clean_env, monkeypatch):
+    """#468: LibreNMS's API answers while its poller stalls for an hour, so
+    its uptime and last_polled stand still; the device restarts 40 minutes
+    before polling resumes. The frozen figure is one reading, judged
+    against the time LibreNMS read it, not against patchbay's polls."""
+    polled, up = 1_800_000_000.0, 23 * 86_400
+    try:
+        _LnmsUptimeClient.last_polled = _iso(polled)
+        for at in range(0, 3_601, 300):     # the stall: the same figure
+            _lnms_uptime(conn, clean_env, monkeypatch, polled + 60 + at, up)
+        assert _reboots(conn) == []
+        assert pdb.boot_info(conn, "sw1")["booted_at"] == polled - up
+        resumed = polled + 3_900
+        _LnmsUptimeClient.last_polled = _iso(resumed)
+        _lnms_uptime(conn, clean_env, monkeypatch, resumed + 60, 2_400)
+        assert len(_reboots(conn)) == 1
+        assert pdb.boot_info(conn, "sw1")["booted_at"] == resumed - 2_400
+        _LnmsUptimeClient.last_polled = _iso(resumed + 300)
+        _lnms_uptime(conn, clean_env, monkeypatch, resumed + 360, 2_700)
+        assert len(_reboots(conn)) == 1
+    finally:
+        _LnmsUptimeClient.last_polled = None
+
+
+def test_librenms_a_clock_hours_behind_neither_hides_a_reboot_nor_shifts_times(
+        conn, clean_env, monkeypatch):
+    """#468: a last_polled 3 hours behind patchbay's poll is not taken as
+    when the uptime was read; the poll time stands."""
+    t0, up, behind = 1_800_000_000.0, 23 * 86_400, 3 * 3_600
+    try:
+        for i in range(3):
+            at = t0 + 300 * i
+            _LnmsUptimeClient.last_polled = _iso(at - behind - 30)
+            _lnms_uptime(conn, clean_env, monkeypatch, at, up + 300 * i, 0)
+        assert _reboots(conn) == []
+        assert pdb.boot_info(conn, "sw1")["booted_at"] == t0 - up
+        # ifLastChange 0: no change since boot, so the boot is the change
+        assert conn.execute("SELECT last_change FROM interfaces").fetchone()[0] == t0 - up
+        at = t0 + 900
+        _LnmsUptimeClient.last_polled = _iso(at - behind - 30)
+        _lnms_uptime(conn, clean_env, monkeypatch, at, 120, 0)
+        (ev,) = _reboots(conn)
+        assert pdb.boot_info(conn, "sw1")["booted_at"] == at - 120
+        assert conn.execute("SELECT last_change FROM interfaces").fetchone()[0] == at - 120
+    finally:
+        _LnmsUptimeClient.last_polled = None
+
+
+def test_a_source_time_counts_only_within_the_window_before_the_poll(conn):
+    ts = 1_000_000.0
+    for as_of, want in ((ts - 600, ts - 600), (ts - pdb.AS_OF_WINDOW_S, ts - pdb.AS_OF_WINDOW_S),
+                        (ts - pdb.AS_OF_WINDOW_S - 1, ts), (ts + 5, ts),
+                        (float("nan"), ts), (True, ts), (None, ts)):
+        conn.execute("DELETE FROM device_boot")
+        assert pdb.record_boot(conn, "sw1", "librenms", uptime_s=5_000,
+                               as_of=as_of, ts=ts) == want - 5_000
+        assert conn.execute("SELECT as_of FROM device_boot").fetchone()[0] == want
+
+
+def test_a_restart_judged_a_dip_corrects_its_boot_time_on_the_next_poll(conn):
+    """#468: a dip keeps the boot time but stores the reading, so the next
+    poll compares with it; a restart misjudged as a dip (here, a source
+    time accepted 28 minutes behind after one that wasn't) moves the boot
+    time then, instead of staying weeks early until the uptime catches up."""
+    ts = 1_000_000.0
+    pdb.record_boot(conn, "sw1", "librenms", ref=1, uptime_s=86_400, ts=ts)
+    lag = 1_700
+    pdb.record_boot(conn, "sw1", "librenms", ref=1, uptime_s=1_200,
+                    as_of=ts + 300 - lag, ts=ts + 300)
+    assert _reboots(conn) == []
+    assert pdb.boot_info(conn, "sw1")["booted_at"] == ts - 86_400
+    pdb.record_boot(conn, "sw1", "librenms", ref=1, uptime_s=1_500,
+                    as_of=ts + 600 - lag, ts=ts + 600)
+    assert pdb.boot_info(conn, "sw1")["booted_at"] == ts + 600 - lag - 1_500
+    assert _reboots(conn) == []
+
+
+def test_an_uptime_that_dips_then_resumes_keeps_the_boot_time(conn):
+    """A one-poll fallback to a smaller clock, stored as the reading, is no
+    reboot and doesn't move the boot time when the larger clock returns."""
+    ts = 1_000_000.0
+    pdb.record_boot(conn, "sw1", "librenms", ref=1, uptime_s=86_400, ts=ts)
+    pdb.record_boot(conn, "sw1", "librenms", ref=1, uptime_s=80_000, ts=ts + 300)
+    pdb.record_boot(conn, "sw1", "librenms", ref=1, uptime_s=87_000, ts=ts + 600)
+    pdb.record_boot(conn, "sw1", "librenms", ref=1, uptime_s=87_300, ts=ts + 900)
+    assert _reboots(conn) == []
+    assert pdb.boot_info(conn, "sw1")["booted_at"] == ts - 86_400
+
+
+def test_a_lower_clock_for_several_polls_is_no_reboot(conn):
+    """A lower clock that lasts two polls is no reboot. The boot time follows
+    it while it lasts (the cost of a misjudged restart correcting on the next
+    poll) and comes back, within BOOT_STICKY_S, when the larger one returns."""
+    ts = 1_000_000.0
+    for i, up in enumerate((86_400, 80_000, 80_300, 87_600)):
+        pdb.record_boot(conn, "sw1", "librenms", ref=1, uptime_s=up, ts=ts + 300 * i)
+    assert _reboots(conn) == []
+    assert abs(pdb.boot_info(conn, "sw1")["booted_at"] - (ts - 86_400)) < pdb.BOOT_STICKY_S
+
+
+@pytest.mark.parametrize("old,row", [
+    ("CREATE TABLE device_boot (device TEXT NOT NULL, source TEXT NOT NULL, "
+     "uptime_s INTEGER, booted_at REAL NOT NULL, seen_at REAL NOT NULL, "
+     "PRIMARY KEY (device, source))",
+     "INSERT INTO device_boot VALUES ('sw1', 'librenms', 100, 1.0, 2.0)"),
+    ("CREATE TABLE device_boot (device TEXT NOT NULL, source TEXT NOT NULL, "
+     "ref TEXT NOT NULL, uptime_s INTEGER, booted_at REAL NOT NULL, "
+     "seen_at REAL NOT NULL, PRIMARY KEY (source, ref))",
+     "INSERT INTO device_boot VALUES ('sw1', 'librenms', '1', 100, 1.0, 2.0)"),
+])
+def test_init_recreates_a_development_device_boot_table(tmp_path, old, row):
+    """#468: device_boot changed shape before its release; a development
+    database's earlier table is dropped (derived data only) and recreated."""
+    import sqlite3
+    path = tmp_path / "dev.db"
+    c = sqlite3.connect(path)
+    c.execute(old)
+    c.execute(row)
+    c.commit()
+    c.close()
+    with pdb.connect(str(path)) as c:
+        pdb.init(c)
+        cols = {r[1] for r in c.execute("PRAGMA table_info(device_boot)")}
+        assert cols == pdb.DEVICE_BOOT_COLUMNS
+        assert c.execute("SELECT count(*) FROM device_boot").fetchone()[0] == 0
+        assert pdb.record_boot(c, "sw1", "librenms", ref=1, uptime_s=60, ts=1000.0) == 940.0
+    with pdb.connect(str(path)) as c:   # a second start keeps the rows
+        pdb.init(c)
+        assert c.execute("SELECT count(*) FROM device_boot").fetchone()[0] == 1
+
+
 def test_librenms_no_last_change_past_the_uptime_wrap(conn, clean_env, monkeypatch):
     """The listing's uptime is the most of three clocks and ifLastChange
     counts from sysUpTime only, which wraps: no telling the two apart."""
