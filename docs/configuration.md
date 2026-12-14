@@ -1027,9 +1027,13 @@ device.
   and the engine doesn't ask it for its key: for such a model, Oxidized
   writes the device's whole entry, password and enable password included, to
   its log. The engine's models are the ones that its Oxidized loads, with
-  Oxidized's aliases `cisco`, `juniper`, and `yunshan`, and any
-  `model/<name>.rb` in the engine's folder. **Settings** marks each device
-  whose model isn't one of them, and the poll's log names the device.
+  Oxidized's aliases `cisco`, `juniper`, and `yunshan`, and each
+  `model/<name>.rb` in the engine's folder that Oxidized's loader takes: the
+  file must load and define a class with the file's name, in any case, such
+  as `class Mymodel` for `mymodel.rb`. **Settings** marks each device whose
+  model isn't one of them, and the poll's log names the device. The
+  engine's log says when it leaves a device out because the loader doesn't
+  take its model's file.
 
 **Settings**, under **Config backup logins**, shows each device's recorded
 key as its SHA-256 fingerprint, as `ssh-keygen -l` writes it. After you

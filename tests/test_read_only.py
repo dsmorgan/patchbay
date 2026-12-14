@@ -595,6 +595,8 @@ HOSTKEYS_WRITES = {
     "known_hosts": "a device's recorded key; the lines of a forgotten key are removed",
     "router.db": "its copy of patchbay's list, with the devices that have a key",
     "state.json": "how each device stands, which patchbay reads"}
+# ...and the folder itself: made when it's missing, and kept at mode 2750
+HOSTKEYS_FOLDER_WRITES = ["Dir.mkdir(@keys_dir, 0o750)", "File.chmod(0o2750, '.')"]
 
 
 def _mentions(text: str, path: str) -> bool:
@@ -766,6 +768,20 @@ def test_only_the_rotation_module_writes_the_requests_volume():
     unlinks = sorted(set(re.findall(r"File\.unlink\(([^)]+)\)", hostkeys)))
     assert unlinks == ["@keyed", "n", "tmp"]
     assert "File.rename(tmp, path)" in hostkeys and hostkeys.count("File.rename(") == 1
+    code = "\n".join(ln for ln in hostkeys.splitlines() if not ln.lstrip().startswith("#"))
+    assert re.findall(r"(?:Dir\.mkdir|File\.chmod|FileUtils\.\w+|File\.chown|File\.symlink|"
+                      r"File\.link|File\.truncate|Dir\.rmdir)\([^)]*\)", code) == HOSTKEYS_FOLDER_WRITES
+    # the one process it starts, besides a test's stand-in for the key
+    # exchange: Oxidized's loader, for the engine folder's own models
+    # (models.rb --local), which writes nothing of its own
+    assert re.findall(r"\b(?:Process\.spawn|IO\.popen|system|exec|spawn|Open3\.\w+)\(|`", code) == [
+        "Process.spawn(", "IO.popen("]
+    assert "IO.popen([@keyscan, '--', *batch]" in code        # the tests' stand-in (--keyscan)
+    assert "Process.spawn(RbConfig.ruby, @checker, '--local'" in code
+    models = "\n".join(ln for ln in (root / "images" / "config-backup" / "models.rb").read_text(
+        encoding="utf-8").splitlines() if not ln.lstrip().startswith("#"))
+    assert "--local" in models and not re.search(r"File\.(write|open|unlink|delete|rename|chmod|chown)|FileUtils|Dir\.mkdir|"
+                         r"\bsystem\(|`|IO\.popen|Process\.spawn", models.split("map = Dir.mktmpdir")[0])
     # the engine's one removal there: the SNMP request, by its variable
     code = "\n".join(ln for ln in ENGINE_SETUP.read_text(encoding="utf-8").splitlines()
                      if not ln.lstrip().startswith("#"))
@@ -986,6 +1002,27 @@ def test_the_repository_reader_writes_nothing():
     assert not {c for c in used if c.endswith((".add_object", ".add_objects", ".set_symbolic_ref",
                                                ".set_if_equals", ".add_if_new", ".remove_if_equals",
                                                ".pack_loose_objects", ".repack", ".add_pack"))}
+
+
+def test_the_host_key_reader_writes_nothing_in_the_engines_folder():
+    """host_keys.py reads the engine's folder, which it reaches through
+    config_backup.CONFIGS_DIR, so the literal-path test above misses it: it
+    opens read-only, calls nothing that writes, renames, removes, or changes
+    a mode, and reaches the engine only through the requests volume
+    (rotation.put_request, in forget)."""
+    tree = ast.parse((SRC / "host_keys.py").read_text(encoding="utf-8"))
+    calls = [ast.unparse(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)]
+    assert not FILE_WRITES & set(calls)
+    flags = {ast.unparse(n) for n in ast.walk(tree) if isinstance(n, ast.Attribute)
+             and isinstance(n.value, ast.Name) and n.value.id == "os" and n.attr.startswith("O_")}
+    assert flags <= {"os.O_RDONLY", "os.O_NOFOLLOW", "os.O_NONBLOCK", "os.O_DIRECTORY"}
+    assert not any(c.startswith(("httpx", "subprocess", "socket", "urllib", "shutil")) for c in calls)
+    assert {c for c in calls if c.startswith("os.")} <= {"os.open", "os.close", "os.read", "os.fstat"}
+    assert "config_backup.CONFIGS_DIR" in ast.unparse(tree)
+    writes = {(f.name, ast.unparse(c.func)) for f in _functions(tree) for c in ast.walk(f)
+              if isinstance(c, ast.Call) and ast.unparse(c.func).startswith("rotation.")
+              and not ast.unparse(c.func).startswith(("rotation.read_", "rotation.requests_"))}
+    assert writes == {("forget", "rotation.put_request")}
 
 
 # --- adoption (#359, ADR-0007) ------------------------------------------------

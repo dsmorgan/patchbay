@@ -17,7 +17,15 @@
 #   patchbay writes sets no model_map of its own.
 #
 # A model in the engine's own folder (model/<name>.rb, which Oxidized's
-# loader tries first) counts too; the readers check for one at run time.
+# loader tries first) counts too, when the loader accepts it: the file must
+# load, and define a class whose name is the file's, in any case. Else the
+# loader falls back to the gem's models, and finds none. hostkeys.rb asks
+# for that at run time, as the engine's user, under a time limit:
+#
+#     models.rb --local DIR NAME...
+#
+# prints each NAME whose DIR/NAME.rb Oxidized's loader accepts. What a model
+# prints as it loads goes nowhere.
 #
 # Why it matters: Oxidized logs the whole node, password and enable password
 # included, for a device whose model it hasn't got (lib/oxidized/nodes.rb,
@@ -29,6 +37,23 @@ require 'oxidized'
 require 'tmpdir'
 
 NAME = /\A[a-z0-9_]{1,40}\z/
+
+if ARGV.first == '--local'
+  dir = ARGV[1].to_s
+  out = $stdout.dup
+  $stdout.reopen(File::NULL)
+  accepted = ARGV.drop(2).select do |name|
+    next false unless name.match?(NAME) && File.lstat(File.join(dir, "#{name}.rb")).file?
+
+    loaded = Oxidized::Manager.load(dir, name, Object)
+    loaded.is_a?(Hash) && loaded.key?(name)
+  rescue StandardError, ScriptError
+    false
+  end
+  out.puts(accepted)
+  out.flush
+  exit!(0)
+end
 
 # the defaults that Oxidized::Config sets, from a config of its own, in a
 # folder that goes away afterward
