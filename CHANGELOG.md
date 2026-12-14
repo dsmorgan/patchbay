@@ -22,6 +22,7 @@ put.
 
 ### Fixed
 - The LibreNMS pin check looks a name up again, once, when its first lookup gets no answer, and counts "no DNS answer" only when both fail. One lost DNS packet made the system resolver wait about 5 seconds, past the 3-second limit, and raised the `librenms-pin` alert for a poll. A name that never resolves still has no answer in the same poll, and the lookups take 6 seconds at most. (#467)
+- patchbay manages an engine only when the stack file's `link` (or `link-config-backup`) volume is mounted. The image has a folder of each name of its own, and the check counted that folder, so "no volume, nothing managed" held only while the folder stayed empty. (#465)
 - The config backup engine's model check follows Oxidized's loader when a file in the engine's `model/` folder that overrides one of Oxidized's models loads without that model: it loads Oxidized's own model in the same process, after the file, and counts the model only if that defines it. Before, such a file could leave Oxidized with no model for its devices, and Oxidized then logs each such device's entry, logins included. At each start, the engine reads each name in `hostkeys/` as `./name`, since GNU `stat` reads stdin for a name that is `-` (the engine logged an owner repair at every start), and reads 1,000 names at most. (#461)
 
 ## [0.39.0] — 2026-12-14

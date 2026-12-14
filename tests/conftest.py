@@ -100,6 +100,15 @@ def _no_pin_dns(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _link_dirs_are_volumes(monkeypatch):
+    """managed.dir_present counts only a mount (#465), and a tmp_path folder
+    isn't one: in tests, an existing folder stands for the stack file's volume.
+    A test of the mount check sets managed.is_volume back to the real one."""
+    from patchbay import managed
+    monkeypatch.setattr(managed, "is_volume", os.path.isdir)
+
+
+@pytest.fixture(autouse=True)
 def update_requests(monkeypatch):
     """The poller's daily check for a newer release (#331) asks GitHub: no
     test may. Every poll in the suite runs with the check on, so `fetch` is

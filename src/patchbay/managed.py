@@ -99,10 +99,17 @@ class Managed:
     typed: str | None = None            # None, "built-in", or "other"
 
 
+def is_volume(path: str) -> bool:
+    """Whether `path` is a mount. The image has a `link` and a
+    `link-config-backup` folder of its own, so a folder isn't enough (#465)."""
+    return os.path.ismount(path)
+
+
 def dir_present(link_dir: str | None = None) -> bool:
     """Whether this install runs the stack file's volume. Without it nothing
-    is managed, and an install with its own engines works as before."""
-    return os.path.isdir(link_dir or LINK_DIR)
+    is managed, and an install with its own engines works as before. Only a
+    mount counts: the folder that the image bakes in says nothing."""
+    return is_volume(link_dir or LINK_DIR)
 
 
 def _port(parts) -> int | None:
