@@ -3,7 +3,8 @@
 # and check it from the setup code to a good poll (#338), the rotation of the
 # monitoring engine's token and database password from Ops (#353), the change
 # of a device's SNMP community from Settings (#415), the way back from an older
-# dbdata restored without its engine-secrets (#404), and the config backup
+# dbdata restored without its engine-secrets, and an engine-secrets volume
+# removed, with and without MYSQL_PASSWORD in .env (#404, #424), and the config backup
 # engine's device list that patchbay writes (#356).
 #
 #   scripts/stack_ci.sh full   compose.yaml: patchbay and both engines
@@ -852,5 +853,66 @@ done
 for service in monitor monitor-db monitor-cache config-backup patchbay poller monitor-poller; do
     [ "$(docker inspect --format '{{.State.Status}} {{.State.Restarting}}' "$(dc ps -q "$service")")" = "running false" ] \
         || fail "$service isn't running after the reset"
+done
+
+step "the reset says to stop monitor-db first, and changes nothing while it runs (#424)"
+# the commands from Ops without their first line (the stop) and their last (the
+# start): the one-off server can't open the database that monitor-db holds
+running_reset=$(sed -e 1d -e '$d' -e '2s/ &&$//' <<< "$reset")
+grep -q '^docker compose run ' <<< "$running_reset" || fail "the reset's second line isn't the run: $running_reset"
+if said=$(bash -c "$running_reset" 2>&1); then echo "$said"; fail "the reset worked beside a running monitor-db"; fi
+grep -q 'stop monitor-db first' <<< "$said" || { echo "$said"; fail "the reset doesn't say to stop monitor-db first"; }
+db_direct "$third_pw" || fail "the database stopped taking the file's password"
+running monitor-db || fail "monitor-db isn't running after the refused reset"
+
+# remove_secrets: the engine-secrets volume goes, with the containers that
+# hold it; the database and its data stay
+remove_secrets() {
+    dc stop monitor-poller monitor monitor-db
+    dc rm -f init monitor-poller monitor monitor-db > /dev/null
+    docker volume rm "${COMPOSE_PROJECT_NAME}_engine-secrets" > /dev/null || fail "the engine-secrets volume didn't go"
+}
+
+step "engine-secrets removed, with the database's password in .env: init adopts it, and nothing refuses (#424)"
+remove_secrets
+printf 'MYSQL_PASSWORD=%s\n' "$third_pw" > .env
+dc up -d --pull never
+until_ok 300 "the monitoring database to be healthy" healthy monitor-db
+grep -q 'adopted MYSQL_PASSWORD from .env' <<< "$(dc logs --no-color init)" \
+    || fail "init doesn't say that it adopted MYSQL_PASSWORD"
+[ "$(pw)" = "$third_pw" ] || fail "engine-secrets doesn't hold the password from .env"
+until_ok 300 "the engine to be healthy with the adopted password" healthy monitor
+until_ok 300 "the dispatcher to be healthy with the adopted password" healthy monitor-poller
+until_ok 300 "the engine's API after the adoption" api_ok
+! db_refused || fail "the engine says that its database refuses a password that .env gave it"
+rm -f .env
+
+step "engine-secrets removed, with no .env: the engine's token rotation fails with the reset, and the reset recovers (#424)"
+remove_secrets
+dc up -d --pull never
+until_ok 300 "the monitoring database to be healthy" healthy monitor-db
+grep -q 'made a new password for the monitoring database' <<< "$(dc logs --no-color init)" \
+    || fail "init doesn't say that it made a new password"
+fourth_pw=$(pw)
+echo "::add-mask::$fourth_pw"
+[ -n "$fourth_pw" ] && [ "$fourth_pw" != "$third_pw" ] || fail "init didn't make a new password"
+until_ok 300 "the engine to say that its database refuses its password" db_refused
+# a token rotation asked for now ends at once, with the way out
+[ "$(rotate monitor-token)" = 303 ] || fail "Ops didn't take the request to rotate the token"
+until_ok 120 "the engine to answer the token rotation" in_state monitor-token failed
+grep -q 'run the reset on Ops' <<< "$(state monitor-token reason)" \
+    || fail "the failed rotation doesn't say to run the reset: $(state monitor-token reason)"
+ops=$(curl -s --max-time 20 -b "$jar" "$base/ops")
+grep -q 'id="engine-db-refused"' <<< "$ops" || fail "Ops doesn't offer the reset after engine-secrets was removed"
+reset=$(shown engine-db-reset <<< "$ops")
+said=$(bash -c "$reset" 2>&1) || { echo "$said"; fail "the reset from Ops failed after engine-secrets was removed"; }
+grep -q 'takes the password in engine-secrets again' <<< "$said" || fail "the reset didn't say that it worked"
+db_direct "$fourth_pw" || fail "the database doesn't take the new file's password after the reset"
+until_ok 300 "the engine to find that its database takes its password again" no_refusal
+until_ok 300 "the engine to be healthy after the reset" healthy monitor
+until_ok 300 "the engine's API after the reset" api_ok
+logs=$(dc logs --no-color 2>&1)
+for p in "$fourth_pw"; do
+    ! grep -qF "$p" <<< "$logs$said" || fail "a container log or the reset's output holds a database password"
 done
 finish
