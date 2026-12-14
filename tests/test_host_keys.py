@@ -778,6 +778,11 @@ def test_a_request_that_forgets_no_key_confirms_the_declined_one(tmp_path):
     assert json.loads((folder / "hostkeys" / "state.json").read_text())[
         "devices"]["sw1"]["refused"] == FP_B
     _forget(requests, [], "f" * 32, expect=FP_B)
+    # a request that expects another key: the key declined for the last one
+    # isn't said again before the device is asked
+    run()
+    assert "refused" not in json.loads((folder / "hostkeys" / "state.json").read_text())[
+        "devices"]["sw1"]
     _ask_again(folder)
     run()
     assert host_keys.parse_known((folder / "hostkeys" / "known_hosts").read_text()) == {
