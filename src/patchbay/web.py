@@ -2513,7 +2513,9 @@ def _stack_view() -> dict | None:
     file (#408): patchbay can't poll Oxidized from it, so Ops says so (#411)."""
     view = stack.view(environment())
     if view is not None:
-        view["no_backup_link"] = (managed.dir_present() and not managed.dir_present(managed.CONFIG_BACKUP_DIR))
+        # the image has both folders of its own, so only a mount counts
+        view["no_backup_link"] = (os.path.ismount(managed.LINK_DIR)
+                                  and not os.path.ismount(managed.CONFIG_BACKUP_DIR))
     return view
 
 
