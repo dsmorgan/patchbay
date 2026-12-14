@@ -169,6 +169,8 @@ def test_the_search_finds_a_setting_of_each_section(client, section):
 def test_the_search_reads_descriptions_and_every_word(client):
     # a word only in the help text of Daily backup at
     assert "/settings/backups#live-backup_at" in [r["href"] for r in nav.search("tried again")]
+    # and the heading of a value's block, which its text doesn't repeat
+    assert "/settings/polling#live-update_check" in [r["href"] for r in nav.search("updates")]
     assert nav.search("backup snapshot share") and all(
         "backup" in (r["entry"].title + r["entry"].text).lower() for r in nav.search("backup"))
     assert nav.search("") == [] and nav.search("   ") == []

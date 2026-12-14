@@ -85,7 +85,7 @@ SECTIONS: tuple[Section, ...] = (
         "The communities and SNMPv3 users that devices share. A secret is encrypted with the "
         "key file and never shown again.",
         ("snmp_credentials",),
-        items=(("snmp_credentials", "SNMP credentials",
+        items=(("snmp_credentials", "Add an SNMP credential",
                 "Named, so that many devices can share one. SNMP v1, v2c community, or v3 user "
                 "with authentication and privacy. Add a credential, remove one that no device "
                 "uses."),)),
@@ -94,7 +94,7 @@ SECTIONS: tuple[Section, ...] = (
         "The read-only logins that the config backup engine signs in to devices with, to read "
         "their configs.",
         ("logins", "loginsengine", "loginsleft", "loginslocked"),
-        items=(("logins", "Config backup logins",
+        items=(("logins", "Add a config backup login",
                 "The login, user name, and password that Oxidized uses to read a device's "
                 "config over SSH, and the devices and models that use it. The engine's "
                 "device list, router.db."),)),
@@ -234,6 +234,7 @@ class Entry:
     anchor: str
     title: str
     text: str
+    also: str = ""          # more words that find it, such as its block's heading
 
     @property
     def href(self) -> str:
@@ -253,7 +254,7 @@ def _index() -> tuple[Entry, ...]:
                 continue
             for n in names:
                 v = view.SINGLES[n]
-                out.append(Entry(s, f"live-{n}", v.title, f"{heading}. {v.help}"))
+                out.append(Entry(s, f"live-{n}", v.title, v.help, heading))
         for anchor, title, words in s.items:
             out.append(Entry(s, anchor, title, words))
     return tuple(out)
@@ -275,7 +276,7 @@ def search(q: str) -> list[dict[str, Any]]:
     hits = []
     for i, e in enumerate(INDEX):
         title = e.title.lower()
-        whole = f"{title} {e.text.lower()}"
+        whole = f"{title} {e.text.lower()} {e.also.lower()}"
         if all(w in whole for w in words):
             hits.append((not all(w in title for w in words), i, e))
     hits.sort(key=lambda h: (h[0], h[1]))
@@ -316,7 +317,8 @@ def marks(text: str, words: list[str]) -> list[tuple[str, bool]]:
 def index_for_page() -> list[dict[str, str]]:
     """The index as the page's own script reads it, to offer matches as you
     type. The no-script search is the results page."""
-    return [{"s": e.section.title, "t": e.title, "d": e.text, "h": e.href} for e in INDEX]
+    return [{"s": e.section.title, "t": e.title, "d": f"{e.text} {e.also}".strip(), "h": e.href}
+            for e in INDEX]
 
 
 # --- each section's state -------------------------------------------------------
