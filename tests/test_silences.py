@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from patchbay import alerting, attention, auth, silences, transports
 from patchbay import db as pdb
 from patchbay.config import load_settings
+from tests.test_settings import settings_text
 
 T0 = 1_800_000_000.0
 DAY = 86400.0
@@ -432,7 +433,7 @@ def test_poll_output_never_mentions_expect(clean_env, tmp_path):
 
 def test_ops_shows_no_expect_and_refuses_it(clean_env, tmp_path):
     dbp, client = _web(clean_env, tmp_path, PATCHBAY_EXPECT="sw1:1/0/1,hyp1")
-    assert "PATCHBAY_EXPECT" not in client.get("/ops").text + client.get("/settings").text
+    assert "PATCHBAY_EXPECT" not in client.get("/ops").text + settings_text(client)
     r = client.post("/settings/entry", json={"setting": "expect", "inputs": {"name": "hyp1"}})
     assert r.status_code == 400
     assert client.post("/ops/expect/import").status_code in (404, 405)

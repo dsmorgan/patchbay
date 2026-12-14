@@ -27,7 +27,7 @@
 <ul>{% for device, why in status.left_out.items() %}<li><b>{{ device }}</b> is left out of the engine's list: {{ why }}.</li>{% endfor %}</ul>
 {% endif %}
 {% endif %}
-<p><a href="/settings#devices">Back to Settings</a></p>
+<p><a href="{{ settings_url('devices') }}">Back to Settings</a></p>
 
 {% elif plan and kind == "engine" %}
 {% if plan.devices %}
@@ -72,7 +72,7 @@ monitoring engine that the stack runs, patchbay adds these devices to it.{% endi
   </fieldset>
   {% endfor %}
   <p><button type="submit">Adopt {{ plan.devices | length }} device{{ "" if plan.devices | length == 1 else "s" }}</button>
-    <a href="/settings#devices">Cancel</a></p>
+    <a href="{{ settings_url('devices') }}">Cancel</a></p>
 </form>
 {% else %}
 <p>None of the devices you selected can be adopted now.</p>
@@ -80,7 +80,7 @@ monitoring engine that the stack runs, patchbay adds these devices to it.{% endi
 {% if plan.matched %}<p class="muted">On patchbay's list already, so left as they are: {{ plan.matched | join(", ") }}.</p>{% endif %}
 {% if plan.skipped %}<p>Left out:</p>
 <ul>{% for name, why in plan.skipped.items() %}<li><b>{{ name }}</b>: {{ why }}.</li>{% endfor %}</ul>{% endif %}
-{% if not plan.devices %}<p><a href="/settings#devices">Back to Settings</a></p>{% endif %}
+{% if not plan.devices %}<p><a href="{{ settings_url('devices') }}">Back to Settings</a></p>{% endif %}
 
 {% elif plan and kind == "backup" %}
 {% if plan.rows and not plan.problem %}
@@ -137,16 +137,16 @@ history there. The old one stays where it is.</p>
   </fieldset>
   {% endif %}
   <p><button type="submit">Adopt {{ plan.rows | length }} device{{ "" if plan.rows | length == 1 else "s" }}</button>
-    <a href="/settings#devices">Cancel</a></p>
+    <a href="{{ settings_url('devices') }}">Cancel</a></p>
 </form>
 {% elif not plan.problem %}
 <p>None of the devices in router.db can be adopted now.</p>
 {% if plan.skipped %}<ul>{% for line, why in plan.skipped.items() %}<li><b>{{ line }}</b>: {{ why }}.</li>{% endfor %}</ul>{% endif %}
 {% endif %}
-{% if not plan.rows or plan.problem %}<p><a href="/settings#devices">Back to Settings</a></p>{% endif %}
+{% if not plan.rows or plan.problem %}<p><a href="{{ settings_url('devices') }}">Back to Settings</a></p>{% endif %}
 
 {% else %}
-<p><a href="/settings#devices">Back to Settings</a></p>
+<p><a href="{{ settings_url('devices') }}">Back to Settings</a></p>
 {% endif %}
 <style>
   .adoptform fieldset { margin: 0.8rem 0; max-width: 60ch; }

@@ -194,7 +194,7 @@ def test_settings_lists_what_the_engine_has_and_patchbay_doesnt(engine, signed_i
     change(lambda doc: {**doc, "snmp_credentials": [{"name": "s", "version": "v2c"}],
                         "devices": [{"name": "sw2", "address": "192.0.2.11", "snmp": "s"}]},
            {"s": {"community": OTHER}})
-    page = signed_in.get("/settings").text
+    page = signed_in.get("/settings/devices").text
     assert 'action="/settings/devices/adopt/engine"' in page
     assert 'value="sw1.example.net"' in page and 'value="sw2.example.net"' not in page
     assert " ".join(page.split()).count("1 more is on patchbay's list already") == 1
@@ -238,7 +238,7 @@ def test_confirming_saves_the_devices_and_the_engines_credentials(engine, signed
     assert store.snmp_secret(Vault(environment()), s, "core v3") == {
         "auth_password": AUTH_PW, "privacy_password": PRIV_PW}
     assert {x.method for x in engine.seen} == {"GET"}     # nothing written to the engine
-    assert_no_secret(r.text, caplog.text, everything(), signed_in.get("/settings").text)
+    assert_no_secret(r.text, caplog.text, everything(), signed_in.get("/settings/devices").text)
 
 
 def test_where_the_engine_gives_no_secret_the_review_asks_once(engine, signed_in):
@@ -338,7 +338,7 @@ def test_from_a_librenms_you_run_adoption_only_reads(engine, signed_in, clean_en
     clean_env.setenv("LIBRENMS_TOKEN", TOKEN)
     engine.rows = [row("sw1", "192.0.2.10")]
     engine.store()
-    page = signed_in.get("/settings").text
+    page = signed_in.get("/settings/devices").text
     assert "Your LibreNMS has 1 device" in page and "nothing changes there" in page
     review = review_engine(signed_in, ["sw1"]).text
     assert "only reads your LibreNMS" in review
@@ -366,7 +366,7 @@ def test_with_sign_in_off_nothing_is_adopted(engine, clean_env):
     with TestClient(web.app, follow_redirects=False) as c:
         r = c.post("/settings/devices/adopt/engine", data={"pick": "sw1"}, headers=SAME)
         assert r.status_code == 403
-        page = c.get("/settings").text
+        page = c.get("/settings/devices").text
     assert "takes a signed-in session" in page
     assert "Review the adoption" not in page
 
@@ -499,7 +499,7 @@ def test_settings_offers_router_db_without_parsing_it(backup, signed_in, monkeyp
         raise AssertionError("parsed on a render")
     monkeypatch.setattr(adopt, "list_rows", never)
     monkeypatch.setattr(adopt, "list_format", never)
-    page = signed_in.get("/settings").text
+    page = signed_in.get("/settings/devices").text
     assert 'action="/settings/devices/adopt/backup"' in page
     assert "config and router.db are\n    hand-written" in page
     assert "core-switch" not in page
@@ -517,7 +517,7 @@ def test_patchbays_router_db_beside_a_hand_written_config_is_never_parsed(backup
         f"{cb.MARK}\n# fields\ncore-switch\t192.0.2.2\tios\tbackup-user\t{FILE_PW}\n")
     (backup.configs / "config").write_text(HAND_CONFIG.replace('!!str ":"', '!!str "\\t"')
                                            .replace("name: 0", "name: 4"))
-    page = signed_in.get("/settings").text
+    page = signed_in.get("/settings/devices").text
     assert 'action="/settings/devices/adopt/backup"' not in page
     r = post(signed_in, "/settings/devices/adopt/backup", {})
     assert r.status_code == 409
@@ -591,7 +591,7 @@ def test_adopting_router_db_writes_the_engines_files_and_keeps_yours(backup, sig
     assert kept[0] in r.text
     with db.connect(load_settings().db_path) as c:
         assert c.execute("SELECT 1 FROM app_state WHERE key = ?", (cb.KEEP_KEY,)).fetchone() is None
-    assert_no_secret(r.text, caplog.text, everything(), signed_in.get("/settings").text)
+    assert_no_secret(r.text, caplog.text, everything(), signed_in.get("/settings/devices").text)
 
 
 def test_a_failed_write_after_the_save_is_retried_by_the_poll(backup, signed_in, monkeypatch):
@@ -729,7 +729,7 @@ def test_router_db_waits_for_the_engines_adoption(engine, backup, signed_in, cle
     clean_env.setattr(managed, "LINK_DIR", str(engine.link))       # both engines managed
     engine.rows = [row("core-switch.example.net", "192.0.2.2")]
     engine.store()
-    page = " ".join(signed_in.get("/settings").text.split())
+    page = " ".join(signed_in.get("/settings/devices").text.split())
     assert "Adopt from the monitoring engine first:</b>" in page
     review = post(signed_in, "/settings/devices/adopt/backup", {}).text
     assert "<b>line 2 (core-switch)</b>: the monitoring engine has it too" in review

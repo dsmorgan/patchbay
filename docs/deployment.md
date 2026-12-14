@@ -977,7 +977,7 @@ then start the poller:
 ```sh
 docker compose stop poller
 docker compose pull && docker compose up -d patchbay   # the web service alone: no poll
-# choose the mode on Settings > Polling
+# choose the mode on Settings > Polling and updates
 docker compose up -d poller
 ```
 

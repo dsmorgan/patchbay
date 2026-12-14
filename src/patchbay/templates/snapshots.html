@@ -43,7 +43,7 @@ these snapshots are safe to share.</p>
 {% include "_pager.html" %}
 {% else %}
 <p class="muted">No snapshot yet. Take one now, or set a time for a
-daily one on <a href="/settings#snapshots">Settings</a>.</p>
+daily one on <a href="{{ settings_url('snapshots') }}">Settings</a>.</p>
 {% endif %}
 </div>
 
@@ -74,7 +74,7 @@ after the poll that raises it.{% endif %}</p>
 {% endif %}
 <p class="muted" style="font-size: 0.82rem">Snapshot on critical:
 {{ alert_cfg.text }}{% if alert_cfg.on %}, apart from the tiers above{% endif %} ·
-change this on <a href="/settings#alert-snapshots">Settings</a>.</p>
+change this on <a href="{{ settings_url('alert-snapshots') }}">Settings</a>.</p>
 </div>
 
 <h2>Where they go</h2>
@@ -87,7 +87,7 @@ Written to <span class="mono">{{ settings_view.dir }}</span>{% if settings_view.
 {% if settings_view.keep %}keeping {{ settings_view.keep.describe() }}.
 {% else %}pruning nothing this run, because patchbay can't read how many to keep
 from the database.{% endif %}
-Change the time and how many to keep on <a href="/settings#snapshots">Settings</a>.</p>
+Change the time and how many to keep on <a href="{{ settings_url('snapshots') }}">Settings</a>.</p>
 {% for w in settings_view.keep_warnings %}
 <p class="muted" style="font-size: 0.82rem">⚠ {{ w }}</p>
 {% endfor %}

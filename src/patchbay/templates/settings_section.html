@@ -1,0 +1,31 @@
+{% extends "_settings_frame.html" %}
+{% block title %}{{ section.title | lower }} — settings — patchbay{% endblock %}
+{# One section of Settings (#447, settings_nav.SECTIONS), at /settings/<slug>.
+   Every section draws from the same context and the same partials as the
+   setup wizard, so there is one copy of each form. #}
+{% block breadcrumb %}<nav class="breadcrumb" aria-label="Breadcrumb"><a href="/settings">Settings</a> / {{ section.group }} / {{ section.title }}</nav>{% endblock %}
+{% block page_title %}{{ section.title }}{% endblock %}
+{% block purpose %}{{ section.description }}{% endblock %}
+
+{% block settings_body %}
+{% set slug = section.slug %}
+{% if slug == "sources" %}
+{% include "_settings_sources.html" %}
+{% elif slug == "devices" %}
+{% include "_settings_devices.html" %}
+{% elif slug == "snmp" %}
+{% include "_settings_snmp.html" %}
+{% elif slug == "logins" %}
+{% include "_settings_logins.html" %}
+{% elif slug == "access" %}
+{% include "_settings_access.html" %}
+{% elif slug == "file" %}
+{% include "_settings_file.html" %}
+{% endif %}
+{% for t in tables if t.name in section.tables %}
+{% include "_settings_table.html" %}
+{% endfor %}
+{% for g in groups if g.anchor in section.groups %}
+{% include "_settings_values.html" %}
+{% endfor %}
+{% endblock %}

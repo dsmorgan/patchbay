@@ -4,7 +4,7 @@
 
 {% if error == "unconfigured" %}
 <p class="muted">To see config history here, add Oxidized under
-<a href="/settings#sources">Data sources</a>.
+<a href="{{ settings_url('sources') }}">Data sources</a>.
 The Oxidized container must also publish its REST API: bind
 <span class="mono">rest: 0.0.0.0:8888</span> in its config and map the port in
 docker-compose.</p>
@@ -67,5 +67,5 @@ The timeline starts no new Oxidized read after {{ "%g" | format(budget) }} secon
 {% endif %}
 
 <p class="muted">Firewall config history keeps {{ keep_text }}. Change it on
-<a href="/settings#config-history">Settings</a>.</p>
+<a href="{{ settings_url('config-history') }}">Settings</a>.</p>
 {% endblock %}

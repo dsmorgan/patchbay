@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{# The frame of every Settings page (#447): the second column, with the search
+   and a link to each section, and the boxes that hold on every section. A
+   page fills `settings_body`. The server draws everything that is stored; the
+   script only opens an editor, posts it, and swaps the fresh [data-live]
+   regions in. Names come from the network, so the script writes text with
+   textContent and .value, never as HTML. #}
+{% from "_settings_macros.html" import box %}
+{% block main %}
+<div class="setframe">
+<nav class="setnav" aria-label="Settings sections">
+  <form class="setfind" method="get" action="/settings/search" role="search">
+    <label for="setfind-q" class="sr">Find a setting</label>
+    <input id="setfind-q" type="search" name="q" value="{{ query or '' }}" placeholder="Find a setting"
+      autocomplete="off" spellcheck="false" maxlength="200" aria-describedby="setfind-hint">
+    <button type="submit" class="sr">Search</button>
+    <span id="setfind-hint" class="sr">Press Enter for every match.</span>
+    <ul class="setquick" id="setquick" hidden aria-label="Matching settings"></ul>
+  </form>
+  <div id="live-setnav" data-live>
+  <a class="setlink{{ ' on' if settings_page == 'overview' }}" href="/settings"
+     {%- if settings_page == 'overview' %} aria-current="page"{% endif %}>Overview</a>
+  {% for g in nav_groups %}
+  <div class="setgroup">
+    <div class="setgroup-head">{{ g.name }}</div>
+    {% for s in g.sections %}{% set st = section_states.get(s.slug) %}
+    <a class="setlink{{ ' on' if section and section.slug == s.slug }}" href="/settings/{{ s.slug }}"
+       {%- if section and section.slug == s.slug %} aria-current="page"{% endif %}
+       {%- if st %} title="{{ st.text }}"{% endif %}>
+      <span>{{ s.title }}</span>
+      {%- if st and st.short %}<span class="st {{ st.tone }}"><span class="sr">: {{ st.text }}</span><span aria-hidden="true">{{ st.short }}</span></span>{% endif %}</a>
+    {% endfor %}
+  </div>
+  {% endfor %}
+  </div>
+</nav>
+
+<div class="settings">
+{% if not readable %}
+{% call box("⚠ Could not read the settings") %}
+  <p>The database is locked or damaged. Your settings aren't lost, but patchbay can't show
+  or save them, and it doesn't poll until it can read them. Reload this page to try again. If
+  this lasts longer than a poll, restore a backup.</p>
+{% endcall %}
+{% if show_export_note %}<p class="muted">Export unavailable: patchbay could not read the settings.</p>{% endif %}
+{% else %}
+{% if blocked %}
+{% call box("⚠ patchbay can't use the settings file", "fileblocked") %}
+  <p>Fix <span class="mono">{{ file.path }}</span>. Until then, patchbay doesn't import its
+  settings or poll, and you can't change anything here. The settings are incomplete.
+  <a href="/settings/file">Settings file</a></p>
+  {% for e in file.errors %}<div class="mono">{{ e }}</div>{% endfor %}
+{% endcall %}
+{% endif %}
+{% block settings_body %}{% endblock %}
+{% if settings_script %}
+<script type="application/json" id="known">{{ {"devices": devices, "networks": networks, "asked": asked if editable else none} | tojson }}</script>
+{% endif %}
+{% endif %}
+</div>
+</div>
+
+<script type="application/json" id="setindex">{{ search_index | tojson }}</script>
+{% include "_settings_style.html" %}
+{% include "_settings_nav_style.html" %}
+{% include "_settings_nav_script.html" %}
+{% if readable and settings_script %}
+{% include "_settings_script.html" %}
+{% endif %}
+{% endblock %}

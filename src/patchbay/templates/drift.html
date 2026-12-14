@@ -121,7 +121,7 @@
 {% if pinning %}
 <h2 id="unpinned">LibreNMS pins to fix</h2>
 <p class="muted" style="max-width: 70ch; margin-top: 0.2rem">patchbay pins each
-LibreNMS device to the address DNS gives for its name (<a href="/settings#polling">Pin
+LibreNMS device to the address DNS gives for its name (<a href="{{ settings_url('polling') }}">Pin
 LibreNMS devices to their DNS addresses</a>). These need a look: a pin that differs from
 DNS and that nothing changes by itself, a name DNS doesn't answer for, a write that
 failed, DNS and IPAM giving different addresses, or LibreNMS refusing patchbay's writes. <a href="/ops#pins">Ops</a>

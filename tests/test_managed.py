@@ -277,7 +277,7 @@ def test_an_oxidized_entry_for_the_stack_engine_gives_way_to_it(link, opened, cl
     assert not managed.CHECKS["managed:oxidized"](None, s)
     client.get("/ops")
     assert not any(i["key"] == "managed:oxidized" for i in ops_items(path))
-    page = client.get("/settings").text
+    page = client.get("/settings/sources").text
     section = page.split('id="managed-config-backup"')[1].split("</tr>")[0]
     assert "points at this engine" in section and "use it" in section
     assert "oxidized" in shown(client)                  # the entry stays, to remove
@@ -403,7 +403,7 @@ def test_switching_takes_sign_in_or_the_override(link, clean_env, path):
 
 def test_settings_shows_the_engines_by_role_with_nothing_to_edit(link, opened, client):
     link()
-    page = client.get("/settings").text
+    page = client.get("/settings/sources").text
     section = page.split('<section class="set" id="sources"')[1].split("</section>")[0]
     assert 'id="managed-monitor"' in section and "Monitoring engine" in section
     assert 'id="managed-config-backup"' in section and "Config backup engine" in section
@@ -415,7 +415,7 @@ def test_settings_shows_the_engines_by_role_with_nothing_to_edit(link, opened, c
 
 def test_settings_says_why_an_engine_isnt_polled(link, opened, client):
     link(raw="{ no")
-    page = client.get("/settings").text
+    page = client.get("/settings/sources").text
     assert "not polled: the link file isn&#39;t valid JSON" in page or "isn't valid JSON" in page
 
 

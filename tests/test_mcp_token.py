@@ -69,7 +69,7 @@ def test_created_token_opens_mcp_at_once_and_revoking_closes_it(signed_in):
     assert c.post("/mcp", headers=_bearer(token), json=INIT).status_code == 200
     assert c.post("/mcp", headers=_bearer(token + "x"), json=INIT).status_code == 401
     r = c.post(f"/settings/mcp-token/revoke?expect={_expect(c)}", headers=SAME)
-    assert r.status_code == 303 and r.headers["location"] == "/settings#mcp"
+    assert r.status_code == 303 and r.headers["location"] == "/settings/access#mcp"
     assert c.post("/mcp", headers=_bearer(token), json=INIT).status_code == 404
 
 
@@ -124,15 +124,15 @@ def test_the_token_is_in_no_other_output(signed_in, clean_env, tmp_path, caplog,
 def test_history_records_create_and_revoke_without_the_token(signed_in):
     token = _create(signed_in)
     signed_in.post(f"/settings/mcp-token/revoke?expect={_expect(signed_in)}", headers=SAME)
-    html = signed_in.get("/settings").text
+    html = signed_in.get("/settings/file").text
     assert "MCP token" in html and "created" in html and "revoked" in html
     assert token not in html and mcp_token.digest(token) not in html
 
 
 def test_settings_says_when_it_was_created(signed_in):
-    assert "No token is set" in signed_in.get("/settings").text
+    assert "No token is set" in signed_in.get("/settings/access").text
     _create(signed_in)
-    html = signed_in.get("/settings").text
+    html = signed_in.get("/settings/access").text
     assert "A token exists, created" in html and "Revoke the token" in html
 
 
@@ -142,7 +142,7 @@ def test_env_token_wins_and_disables_the_controls(signed_in, clean_env):
     assert signed_in.post("/mcp", headers=_bearer(ENV_TOKEN), json=INIT).status_code == 200
     # the stored token doesn't open /mcp while the env one is set
     assert signed_in.post("/mcp", headers=_bearer(token), json=INIT).status_code == 401
-    html = signed_in.get("/settings").text
+    html = signed_in.get("/settings/access").text
     assert "The env file sets the token" in html and "Revoke the token" not in html
     assert signed_in.post("/settings/mcp-token", headers=SAME).status_code == 409
     assert signed_in.post(f"/settings/mcp-token/revoke?expect={_expect(signed_in)}", headers=SAME).status_code == 409
@@ -153,7 +153,7 @@ def test_env_token_wins_and_disables_the_controls(signed_in, clean_env):
 def test_sign_in_off_has_no_controls(clean_env):
     from patchbay import web
     with TestClient(web.app, follow_redirects=False) as c:
-        html = c.get("/settings").text
+        html = c.get("/settings/access").text
         assert "Sign-in is off, so the token can't be created here" in html
         assert "Create a token" not in html
         assert c.post("/settings/mcp-token", headers=SAME).status_code == 403
@@ -172,7 +172,7 @@ def test_create_needs_a_session_and_the_csrf_check(signed_in):
 
 def test_revoke_without_a_token_is_harmless(signed_in):
     assert signed_in.post(f"/settings/mcp-token/revoke?expect={_expect(signed_in)}", headers=SAME).status_code == 303
-    html = signed_in.get("/settings").text
+    html = signed_in.get("/settings/access").text
     assert "revoked" not in html
 
 

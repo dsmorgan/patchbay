@@ -254,7 +254,7 @@ def seed_neighbor():
 def test_settings_lists_a_neighbor_and_the_add_form_posts_to_the_devices_route(engine, signed_in):
     form_credential(signed_in, V2C)
     seed_neighbor()
-    page = signed_in.get("/settings").text
+    page = signed_in.get("/settings/devices").text
     assert 'id="neighbors"' in page and "ap-lobby.example.net" in page
     assert 'action="/settings/devices/add"' in page
     assert "/settings/devices/neighbors/dismiss" in page
@@ -266,11 +266,11 @@ def test_a_dismissal_from_settings_hides_the_neighbor_and_sends_nothing(engine, 
     seed_neighbor()
     r = signed_in.post("/settings/devices/neighbors/dismiss",
                        data={"key": "ap-lobby", "name": "ap-lobby.example.net"}, headers=SAME)
-    assert r.status_code == 303 and r.headers["location"] == "/settings#neighbors"
-    page = signed_in.get("/settings").text
+    assert r.status_code == 303 and r.headers["location"] == "/settings/devices#neighbors"
+    page = signed_in.get("/settings/devices").text
     assert "Dismissed (1)" in page and 'aria-label="Dismiss ap-lobby' not in page
     signed_in.post("/settings/devices/neighbors/restore", data={"key": "ap-lobby"}, headers=SAME)
-    assert 'aria-label="Dismiss ap-lobby' in signed_in.get("/settings").text
+    assert 'aria-label="Dismiss ap-lobby' in signed_in.get("/settings/devices").text
     assert engine.seen == []
 
 
@@ -286,7 +286,7 @@ def test_an_added_neighbor_leaves_the_list(engine, signed_in):
     r = signed_in.post("/settings/devices/add", data={
         "name": "ap-lobby.example.net", "address": "192.0.2.40", "snmp": "switches"}, headers=SAME)
     assert r.status_code == 200
-    page = signed_in.get("/settings").text
+    page = signed_in.get("/settings/devices").text
     assert 'id="neighbor-1"' not in page
 
 
@@ -303,7 +303,7 @@ def test_the_list_shows_read_only_without_a_managed_engine(clean_env, tmp_path):
     from fastapi.testclient import TestClient
     from patchbay import web
     seed_neighbor()
-    page = TestClient(web.app).get("/settings").text
+    page = TestClient(web.app).get("/settings/devices").text
     assert 'id="neighbors"' in page and "ap-lobby.example.net" in page
     assert "neighborslocked" in page
     assert 'action="/settings/devices/add"' not in page

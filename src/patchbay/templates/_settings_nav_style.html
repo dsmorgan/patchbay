@@ -1,0 +1,78 @@
+{# The Settings frame (#447): the second column, the overview's cards, and the
+   search results. Colors are the theme's tokens (_style.html). #}
+<style>
+  .setframe { display: grid; grid-template-columns: 13.5rem minmax(0, 1fr); gap: 0 1.6rem;
+              align-items: start; }
+  .setnav { position: sticky; top: 0.8rem; display: flex; flex-direction: column; gap: 0.6rem;
+            font-size: 0.83rem; }
+  #live-setnav { display: flex; flex-direction: column; gap: 0.15rem; }
+  .setfind { position: relative; margin: 0 0 0.2rem; }
+  .setfind input { box-sizing: border-box; width: 100%; background: var(--card); color: var(--ink);
+                   border: 1px solid var(--line); border-radius: 6px; padding: 0.38rem 0.55rem;
+                   font-size: 0.83rem; color-scheme: dark; }
+  .setfind input:focus { border-color: var(--accent); outline: none; }
+  .setquick { position: absolute; z-index: 6; top: calc(100% + 3px); left: 0;
+              width: max(100%, 20rem); max-width: 80vw; margin: 0; padding: 0.25rem;
+              list-style: none; background: var(--card); border: 1px solid var(--accent);
+              border-radius: 6px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5); }
+  .setquick a { display: block; padding: 0.3rem 0.5rem; border-radius: 4px; color: var(--ink); }
+  .setquick a:hover, .setquick a:focus-visible { background: var(--hover); text-decoration: none; }
+  .setquick .where, .setresults .where { color: var(--muted); font-size: 0.74rem; }
+  .setquick a .where { display: block; }
+  .setquick .more { padding: 0.3rem 0.5rem; color: var(--muted); font-size: 0.78rem; }
+  .setgroup { display: flex; flex-direction: column; gap: 1px; margin-top: 0.55rem; }
+  .setgroup-head { padding: 0 0.55rem 0.2rem; color: var(--muted); font-size: 0.68rem;
+                   font-weight: 600; text-transform: uppercase; letter-spacing: 0.1em; }
+  .setlink { display: flex; align-items: baseline; gap: 0.5rem; padding: 0.3rem 0.55rem;
+             border-left: 2px solid transparent; border-radius: 0 6px 6px 0; color: var(--ink2); }
+  .setlink:hover { background: var(--hover); color: var(--ink); text-decoration: none; }
+  .setlink.on { background: var(--selected); color: var(--ink); border-left-color: var(--accent); }
+  .setlink .st { margin-left: auto; color: var(--muted); font-size: 0.72rem;
+                 font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .st.ok, .state.ok { color: var(--ok); }
+  .st.warn, .state.warn { color: var(--warn); }
+  .st.info, .state.info { color: var(--accent); }
+  /* the overview */
+  .setcards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr));
+              gap: 0.7rem; }
+  .setcard { display: flex; flex-direction: column; gap: 0.3rem; color: var(--ink); }
+  .setcard:hover { background: var(--hover); border-color: var(--accent); text-decoration: none; }
+  .setcard .name { font-size: 0.9rem; }
+  .setcard .sub { flex: 1; }
+  .setcard .state { color: var(--muted); font-size: 0.8rem; display: flex; align-items: center;
+                    gap: 0.4rem; }
+  .setcard .tone { width: 7px; height: 7px; border-radius: 50%; background: var(--line); flex: none; }
+  .setcard .state.ok .tone { background: var(--ok); }
+  .setcard .state.warn .tone { background: var(--warn); }
+  .setcard .state.info .tone { background: var(--accent); }
+  .settings > h2:first-of-type { margin-top: 0.4rem; }
+  /* the results */
+  .setresults { list-style: none; padding: 0; margin: 0; }
+  .setresults li { padding: 0.6rem 0; border-bottom: 1px solid var(--grid); }
+  .setresults a { font-weight: 600; }
+  .setresults .where { margin-left: 0.5rem; }
+  .setresults p { margin: 0.2rem 0 0; color: var(--muted); font-size: 0.83rem; max-width: 74ch; }
+  mark { background: none; color: var(--accent); font-weight: 600; }
+  /* where a link or a search lands */
+  .settings :target { scroll-margin-top: 0.8rem; }
+  .settings .set:target, .settings [data-live]:target, .settings .adopt:target {
+    box-shadow: 0 0 0 2px var(--accent); border-radius: 8px; }
+  @media (prefers-reduced-motion: no-preference) {
+    .settings .set:target, .settings [data-live]:target, .settings .adopt:target {
+      animation: setlanded 2.4s ease-out 1 forwards; }
+    @keyframes setlanded { 0%, 60% { box-shadow: 0 0 0 2px var(--accent); }
+                           100% { box-shadow: 0 0 0 1px var(--line); } }
+  }
+  /* narrow: the column goes above the page, its links in rows */
+  @media (max-width: 900px) {
+    .setframe { grid-template-columns: minmax(0, 1fr); }
+    .setnav { position: static; margin-bottom: 1rem; padding-bottom: 0.8rem;
+              border-bottom: 1px solid var(--grid); }
+    #live-setnav { flex-direction: row; flex-wrap: wrap; gap: 0.35rem; align-items: center; }
+    .setgroup { display: contents; }
+    .setgroup-head { display: none; }
+    .setlink { border: 1px solid var(--line); border-radius: 999px; padding: 0.15rem 0.65rem;
+               font-size: 0.78rem; }
+    .setlink.on { border-color: var(--accent); }
+  }
+</style>

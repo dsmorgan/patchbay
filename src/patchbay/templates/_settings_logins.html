@@ -1,0 +1,69 @@
+{# Settings > Config backup logins (#356). #}
+{% from "_settings_macros.html" import box %}
+{% from "_login_form.html" import login_form %}
+<section class="set" id="logins" aria-labelledby="h-logins">
+  <h3 id="h-logins">Config backup logins</h3>
+  <p class="help">The login that the config backup engine signs in to a device with, to read its
+    config. Use a read-only account. patchbay encrypts each password with the key file, never shows it
+    again, and leaves it out of exports. For the engine that the stack runs, patchbay writes the
+    device list, with each device's address, and the engine picks it up by itself.</p>
+  <p class="help">The engine doesn't check a device's SSH host key, so anything that answers at a
+    device's address receives that device's login. Use a read-only account that can do nothing
+    else, on a network that you trust.</p>
+  {% set E = logins.engine %}
+  {% if request.query_params.get("logins") == "saved" %}<p role="status" style="color: var(--ok)">Saved.</p>{% endif %}
+  {% if E.state == "off" %}
+  <p class="help">This install has no config backup engine that the stack file runs, so patchbay writes no
+    device list. A login saved here waits for one.</p>
+  {% elif E.state in ("unreachable", "hand-written") and E.quiet %}
+  <p class="help">{{ E.why }}</p>
+  {% elif E.state in ("unreachable", "hand-written") %}
+  {% call box("⚠ patchbay doesn't write the config backup engine's files", "loginsengine") %}<p>{{ E.why }}</p>{% endcall %}
+  {% elif E.state == "idle" %}
+  <p class="help">patchbay writes the engine's device list once a device has a login with a password.</p>
+  {% elif E.state == "pending" %}
+  <p class="help">patchbay writes the engine's device list ({{ E.devices }} device{{ "" if E.devices == 1 else "s" }}) at the next poll.</p>
+  {% else %}
+  <p class="help">The engine's device list has {{ E.devices }} device{{ "" if E.devices == 1 else "s" }}.</p>
+  {% endif %}
+  {% if E.left_out %}
+  {% call box("Devices left out of the engine's list", "loginsleft") %}
+    <ul>{% for device, why in E.left_out.items() %}<li><b>{{ device }}</b>: {{ why }}.</li>{% endfor %}</ul>
+  {% endcall %}
+  {% endif %}
+  {% if not logins.signed_in %}
+  {% call box("Read-only while sign-in is off", "loginslocked", "--line") %}
+    <p>Device credentials take sign-in, even where everyone may edit the data sources.
+    Turn on sign-in to change them here, or use <span class="mono">patchbay settings import</span>.</p>
+  {% endcall %}
+  {% endif %}
+  {% if logins.rows %}
+  <table class="rows">
+    <thead><tr><th scope="col">Login</th><th scope="col">User name</th><th scope="col">Password</th>
+      <th scope="col">Devices</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
+    <tbody>
+    {% for r in logins.rows %}
+    <tr id="login-{{ loop.index }}">
+      <td>{{ r.name }}</td><td class="mono">{{ r.user }}</td>
+      <td>{% if r.state == "saved" %}{{ r.state_text }}{% else %}<span class="tag warn">{{ r.state_text }}</span>{% endif %}</td>
+      <td>{% for d in r.devices %}{{ d.name }} <span class="muted">({{ d.model }})</span>{{ ", " if not loop.last }}{% else %}<span class="muted">none</span>{% endfor %}</td>
+      <td class="acts">{% if logins.editable %}
+        <form method="post" action="/settings/logins/delete" style="display:inline"
+              onsubmit="return confirm('Remove the login {{ r.name }}? Its password is deleted, and its devices leave the engine\'s device list. Their backups so far stay.')">
+          <input type="hidden" name="name" value="{{ r.name }}"><input type="hidden" name="rid" value="{{ r.id }}">
+          <button type="submit" class="lk del">Remove</button></form>{% endif %}</td>
+    </tr>
+    {% if logins.editable %}
+    <tr><td colspan="5"><details><summary>Edit {{ r.name }}</summary>{{ login_form(r, logins) }}</details></td></tr>
+    {% endif %}
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="none">None yet.</p>
+  {% endif %}
+  {% if logins.editable %}
+  <details><summary>Add a login</summary>{{ login_form(None, logins) }}</details>
+  <datalist id="oxidized-models">{% for m in logins.models %}<option value="{{ m }}">{% endfor %}</datalist>
+  {% endif %}
+</section>
