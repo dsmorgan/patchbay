@@ -529,4 +529,4 @@ def test_the_manual_fallback_names_podman_under_podman(engine):
     engine.env["container"] = "podman"
     rc, out = engine.run()
     assert rc != 0
-    assert "podman exec monitor sh -c" in out and "docker compose" not in out
+    assert "podman exec patchbay-monitor sh -c" in out and "docker compose" not in out
