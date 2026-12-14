@@ -86,17 +86,8 @@ def _lookup(name: str) -> frozenset[str]:
     return dns_fallback.lookup(name)
 
 
-def resolve(names: Iterable[str], timeout: float | None = None,
-            lookup: Callable[[str], frozenset[str]] | None = None
-            ) -> dict[str, frozenset[str]]:
-    """What the host's resolver answers for each name, /etc/hosts included,
-    within `timeout` seconds for all of them. A name that fails or takes
-    longer has no answer: an empty set, never an error. A resolver can't be
-    interrupted, so a lookup still waiting is left to a daemon thread, which
-    doesn't hold up the poll or the command's exit."""
-    lookup = lookup or _lookup
-    timeout = DNS_TIMEOUT_S if timeout is None else timeout
-    names = list(dict.fromkeys(n for n in names if n))
+def _resolve_once(names: list[str], timeout: float,
+                  lookup: Callable[[str], frozenset[str]]) -> dict[str, frozenset[str]]:
     found: dict[str, frozenset[str]] = {}
     lock = threading.Lock()
     todo = iter(names)
@@ -120,6 +111,27 @@ def resolve(names: Iterable[str], timeout: float | None = None,
         t.join(max(0.0, end - time.monotonic()))
     with lock:
         return {n: found.get(n, frozenset()) for n in names}
+
+
+def resolve(names: Iterable[str], timeout: float | None = None,
+            lookup: Callable[[str], frozenset[str]] | None = None
+            ) -> dict[str, frozenset[str]]:
+    """What the host's resolver answers for each name, /etc/hosts included,
+    within `timeout` seconds for all of them. A name with no answer gets one
+    more try with its own `timeout`, since one lost UDP packet makes the
+    system resolver wait about 5 seconds, past the limit (#467): a lookup
+    takes 2 x `timeout` at most, and a name that fails both tries has no
+    answer, an empty set, never an error. A resolver can't be interrupted, so
+    a lookup still waiting is left to a daemon thread, which doesn't hold up
+    the poll or the command's exit."""
+    lookup = lookup or _lookup
+    timeout = DNS_TIMEOUT_S if timeout is None else timeout
+    names = list(dict.fromkeys(n for n in names if n))
+    found = _resolve_once(names, timeout, lookup)
+    missed = [n for n in names if not found[n]]
+    if missed:
+        found.update(_resolve_once(missed, timeout, lookup))
+    return found
 
 
 # --- the plan ---------------------------------------------------------------------

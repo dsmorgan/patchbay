@@ -293,6 +293,47 @@ def test_a_hung_resolver_is_no_answer_and_does_not_hold_up_the_command():
     hang.set()
 
 
+def test_one_missed_lookup_is_tried_again_and_answers():
+    calls = []
+
+    def lookup(name):
+        calls.append(name)
+        return frozenset() if len(calls) == 1 else frozenset({"192.0.2.1"})
+
+    got = pin_ips.resolve(["sw1.example.net"], timeout=1, lookup=lookup)
+    assert got == {"sw1.example.net": frozenset({"192.0.2.1"})}
+    assert calls == ["sw1.example.net"] * 2
+
+
+def test_a_slow_first_lookup_does_not_cost_the_answer():
+    hang = threading.Event()
+    calls = []
+
+    def lookup(name):
+        calls.append(name)
+        if len(calls) == 1:
+            hang.wait(30)                       # a lost packet: past the limit
+        return frozenset({"192.0.2.1"})
+
+    got = pin_ips.resolve(["sw1.example.net"], timeout=0.3, lookup=lookup)
+    hang.set()
+    assert got == {"sw1.example.net": frozenset({"192.0.2.1"})}
+
+
+def test_two_misses_are_no_answer_and_only_missed_names_are_retried():
+    calls = []
+
+    def lookup(name):
+        calls.append(name)
+        return frozenset({"192.0.2.1"}) if name == "ok.example.net" else frozenset()
+
+    start = time.monotonic()
+    got = pin_ips.resolve(["ok.example.net", "gone.example.net"], timeout=1, lookup=lookup)
+    assert got == {"ok.example.net": frozenset({"192.0.2.1"}), "gone.example.net": frozenset()}
+    assert sorted(calls) == ["gone.example.net"] * 2 + ["ok.example.net"]
+    assert time.monotonic() - start < 2
+
+
 def test_a_dns_failure_is_no_answer(monkeypatch):
     import socket
 
