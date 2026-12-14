@@ -1,0 +1,170 @@
+{% extends "base.html" %}
+{% block title %}set up: {{ titles[step] | lower }} — patchbay{% endblock %}
+{# The setup wizard (#358, wizard.py). Each screen is a part of Settings, from
+   the same context and the same partials, and its forms post to the Settings
+   routes with `next`, so they come back here. The buttons at the bottom only
+   move through the screens. #}
+{% from "_settings_macros.html" import box, entry, value_form %}
+{% from "_login_form.html" import login_form %}
+{% block main %}
+<div class="settings wizard">
+<h1>Set up patchbay</h1>
+<ol class="wsteps" aria-label="Setup screens">
+  <li class="seen">Password <span class="muted">done</span></li>
+  {% for s in order %}
+  <li class="{{ 'here' if s == step }}{{ ' seen' if s in seen }}"{% if s == step %} aria-current="step"{% endif %}>
+    {% if s == step %}{{ titles[s] }}{% else %}<a href="{{ wizard_base }}/{{ s }}">{{ titles[s] }}</a>{% endif %}
+    {% if seen[s] == "skipped" %}<span class="muted">skipped</span>{% elif seen[s] %}<span class="muted">done</span>{% endif %}</li>
+  {% endfor %}
+</ol>
+<p class="muted lead">You can skip any screen. Until you finish, <a href="/settings">Settings</a> links back
+here, and everything on these screens is on Settings too.</p>
+
+{% if not readable %}
+{% call box("⚠ Could not read the settings") %}
+  <p>The database is locked or damaged, so patchbay can't show this screen. Reload the page to try
+  again.</p>
+{% endcall %}
+{% else %}
+{% set dv = device_list %}
+
+{% if step == "device" %}
+<section class="set" id="devices" aria-labelledby="h-devices">
+  <h3 id="h-devices">Your first switch</h3>
+  <p class="help">Give patchbay one switch, and an SNMP credential for it. patchbay adds the switch to
+    the monitoring engine, which checks it over SNMP and shows what it found. Use a switch that runs
+    LLDP or CDP: the next screen lists the devices that it hears.</p>
+  {% if monitor and monitor.state == "waiting" %}
+  {% call box("The monitoring engine is still setting itself up", "monitorwaiting", "--line") %}
+    <p>On a new install that takes a few minutes. {% if monitor.why %}{{ monitor.why[:1] | upper }}{{ monitor.why[1:] }}.{% endif %} Reload this page in a
+    minute.</p>
+  {% endcall %}
+  {% elif not dv.signed_in %}
+  {% call box("Read-only while sign-in is off", "devicessignin", "--line") %}
+    <p>Adding a device changes the monitoring engine, so it takes a signed-in session.</p>
+  {% endcall %}
+  {% endif %}
+  {% if dv.devices %}
+  <table class="rows" aria-label="Devices">
+    <thead><tr><th scope="col">Name</th><th scope="col">Address</th><th scope="col">In the engine</th></tr></thead>
+    <tbody>{% for d in dv.devices %}
+    <tr><td class="mono">{{ d.name }}</td><td class="mono">{{ d.address }}</td>
+      <td>{% if d.missing %}<span class="tag warn">{{ d.engine }}</span>{% else %}{{ d.engine }}{% endif %}</td></tr>
+    {% endfor %}</tbody>
+  </table>
+  {% endif %}
+  {% if dv.editable %}
+  <h4>1. An SNMP credential</h4>
+  {% if dv.credentials %}
+  <p class="help">Saved: {% for c in dv.credentials %}{{ c.text }}{{ ", " if not loop.last }}{% endfor %}.</p>
+  <details><summary>Add another SNMP credential</summary>
+    {% include "_snmp_credential_form.html" %}
+  </details>
+  {% else %}
+  <p class="help">patchbay encrypts the secret with the key file, never shows it again, and leaves it
+    out of exports.</p>
+  {% include "_snmp_credential_form.html" %}
+  {% endif %}
+  <h4>2. The switch</h4>
+  {% if dv.usable %}
+  {% include "_device_add_form.html" %}
+  {% else %}
+  <p class="help">Add the SNMP credential first.</p>
+  {% endif %}
+  {% endif %}
+</section>
+
+<section class="set" id="logins" aria-labelledby="h-logins">
+  <h3 id="h-logins">3. Config backup (optional)</h3>
+  <p class="help">To back up the switch's config, give it a read-only login. patchbay encrypts the
+    password, never shows it again, and writes the device list of the config backup engine, which picks
+    it up by itself. The engine doesn't check a device's SSH host key, so use an account that can do
+    nothing else, on a network that you trust.</p>
+  {% if logins.rows %}
+  <p class="help">Saved: {% for r in logins.rows %}{{ r.name }} ({{ r.devices | map(attribute="name") | join(", ") or "no devices" }}){{ ", " if not loop.last }}{% endfor %}.
+    Change them on <a href="/settings#logins">Settings</a>.</p>
+  {% endif %}
+  {% if not logins.editable %}
+  <p class="help">Device credentials take sign-in.</p>
+  {% elif dv.devices %}
+  <details {{ "open" if not logins.rows }}><summary>Add a login</summary>{{ login_form(None, logins, next) }}</details>
+  <datalist id="oxidized-models">{% for m in logins.models %}<option value="{{ m }}">{% endfor %}</datalist>
+  {% else %}
+  <p class="help">Add the switch first.</p>
+  {% endif %}
+</section>
+
+{% elif step == "neighbors" %}
+<p class="help">patchbay lists these once the monitoring engine has read your switch and patchbay has
+  polled it: usually within {{ poll_minutes + 10 }} minutes of the add. If the list is empty, reload this
+  page later, or skip it and come back from Settings.</p>
+{% include "_neighbor_suggestions.html" %}
+
+{% else %}
+<p class="help">What SNMP can't see: add the firewall, the wireless controller, the hypervisor, and
+  IPAM that you run, and use <b>Test connection</b>. Add none, some, or all of them.</p>
+{% include "_settings_sources.html" %}
+
+<section class="set" id="keyfile" aria-labelledby="h-keyfile">
+  <h3 id="h-keyfile">Save the key file</h3>
+  <p class="help">The key file, <span class="mono">{{ key.path }}</span> in the container, decrypts the
+    credentials and webhook URLs in the database. A backup doesn't hold it. Without it, a restore brings
+    back everything except those, and you enter them again. Copy it now, on the host, in the folder of
+    your <span class="mono">compose.yaml</span>:</p>
+  <pre class="mono">{{ key.docker }}</pre>
+  <p class="help">With Podman (add <span class="mono">sudo</span> for a rootful install):</p>
+  <pre class="mono">{{ key.podman }}</pre>
+  <p class="help">Then run <span class="mono">chmod 600 patchbay.key</span>, and keep the copy away
+    from the database backups, for example in a password manager: someone who has both can read every
+    credential. patchbay never offers the key file for download, because a download would send it
+    across the network, unencrypted on an install without HTTPS.</p>
+  {% if not key.exists %}
+  <p class="help">patchbay creates the key file when you save the first credential. Copy it then, with
+    the same command.</p>
+  {% endif %}
+</section>
+
+<section class="set" id="backups" aria-labelledby="h-backups">
+  <h3 id="h-backups">Scheduled backups</h3>
+  <p class="help">The poller backs up the database once a day into
+    <span class="mono">{{ backup_dir }}</span> in the container: the <span class="mono">backups</span>
+    folder of the data volume (or of the folder that <span class="mono">PATCHBAY_DATA</span> names). Copy
+    them off the host from time to time, apart from the key file.</p>
+  {% if backup_item %}{{ value_form(backup_item, editable) }}{% endif %}
+  {% include "_backups_status.html" %}
+</section>
+{% endif %}
+
+<form method="post" action="{{ wizard_base }}/{{ step }}" class="wnav">
+  {% if step == order[-1] %}
+  {% if key.exists %}
+  <p><label class="check"><input type="checkbox" name="key_saved" value="yes" required>
+    I saved a copy of the key file.</label></p>
+  {% endif %}
+  {% if key_error %}<p role="alert" class="warn">{{ key_error }}</p>{% endif %}
+  <button type="submit" class="go" name="go" value="finish">Finish setup</button>
+  <button type="submit" class="lk" name="go" value="skip" formnovalidate>Skip for now</button>
+  {% else %}
+  <button type="submit" class="go" name="go" value="next">Next: {{ titles[order[order.index(step) + 1]] | lower }}</button>
+  <button type="submit" class="lk" name="go" value="skip">Skip this screen</button>
+  {% endif %}
+</form>
+
+<script type="application/json" id="known">{{ {"devices": [], "networks": [], "asked": none} | tojson }}</script>
+{% endif %}
+</div>
+{% include "_settings_style.html" %}
+<style>
+  .wizard h4 { margin: 0.9rem 0 0.3rem; font-size: 0.88rem; color: var(--ink2); }
+  .wsteps { display: flex; flex-wrap: wrap; gap: 0.3rem 1.2rem; padding: 0; margin: 0 0 0.6rem;
+            list-style: none; font-size: 0.85rem; counter-reset: wstep; }
+  .wsteps li { counter-increment: wstep; color: var(--ink2); }
+  .wsteps li::before { content: counter(wstep) ". "; color: var(--muted); }
+  .wsteps li.here { color: var(--ink); font-weight: 600; }
+  .wsteps .muted { font-weight: normal; font-size: 0.78rem; margin-left: 0.2rem; }
+  .wnav { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; margin: 1rem 0 2rem; }
+  .wnav p { flex-basis: 100%; margin: 0; font-size: 0.85rem; }
+  .wizard a.go { text-decoration: none; display: inline-block; }
+</style>
+{% if readable %}{% include "_settings_script.html" %}{% endif %}
+{% endblock %}

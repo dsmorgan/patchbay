@@ -185,8 +185,11 @@ logs=$(dc logs --no-color --no-log-prefix patchbay)
 setup_code=$(sed -n 's/.*enter the setup code \([A-Z0-9-]*\).*/\1/p' <<< "$logs" | tail -1)
 [[ "$setup_code" =~ ^[A-Z0-9]{4}-[A-Z0-9]{4}$ ]] || fail "no setup code in the log"
 echo "::add-mask::$setup_code"
-[ "$(post -c "$jar" -d "code=$setup_code&password=$password&again=$password" "$base/setup")" = "303 $base/" ] \
-    || fail "the setup code didn't set the password"
+# the previous release goes home, or on into the setup wizard (#358) from 0.39.0
+case "$(post -c "$jar" -d "code=$setup_code&password=$password&again=$password" "$base/setup")" in
+    "303 $base/" | "303 $base/setup/wizard") ;;
+    *) fail "the setup code didn't set the password" ;;
+esac
 rm -f "$jar"
 [ "$(post -c "$jar" -d "password=$password" "$base/login")" = "303 $base/" ] || fail "sign-in failed"
 [ "$(code -b "$jar" "$base/")" = 200 ] || fail "the sign-in cookie isn't accepted"

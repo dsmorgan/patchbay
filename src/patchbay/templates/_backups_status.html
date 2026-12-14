@@ -1,0 +1,25 @@
+{# Where scheduled backups stand (#341): Settings and the setup wizard (#358). #}
+  <div id="live-backups" data-live class="help">
+    {% if backups.mode == "waiting" %}
+    <p>Scheduled backups wait for your choice on <a href="/ops#review">Ops</a>.</p>
+    {% elif backups.mode == "off" %}
+    <p>Scheduled backups are off.</p>
+    {% else %}
+    <p>Next backup: every day at <span class="mono">{{ backups.at }}</span>, keeping
+      {% if backups.keep == 0 %}every one{% else %}the newest {{ backups.keep }}{% endif %}.</p>
+    {% endif %}
+    {% if backups.tried and backups.ok %}
+    <p>Last backup: <span class="mono">{{ backups.name }}</span>, {{ "{:,}".format(backups.size) }} bytes,
+      {{ backups.ago_text }} ago.</p>
+    {% elif backups.tried %}
+    <p class="warn">⚠ The last backup failed {{ backups.ago_text }} ago: {{ backups.error }}</p>
+    {% elif backups.mode == "on" %}
+    <p>No scheduled backup has run yet.</p>
+    {% endif %}
+    {% if backups.signed_in %}
+    <p><a href="/backups">Download a backup</a>{% if backups.count %} ({{ backups.count }} in the folder){% endif %}</p>
+    {% else %}
+    <p>Sign-in is off, so patchbay offers no download. The backups are in the
+      <span class="mono">backups</span> folder of the data directory.</p>
+    {% endif %}
+  </div>

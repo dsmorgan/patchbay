@@ -1,0 +1,158 @@
+{# The Data sources section (ADR-0005), shared by Settings and the last
+   screen of the setup wizard (#358). Takes `sources` and `env_file`. #}
+{% from "_settings_macros.html" import box, entry %}
+<section class="set" id="sources" data-setting="sources" aria-labelledby="h-sources">
+  <h3 id="h-sources">Data sources</h3>
+  <p class="help">The tools patchbay reads from. It never changes anything in them. Collectors that
+    you installed yourself keep their own environment variables and aren't listed here.</p>
+  <div id="live-sources" data-live>
+  {% if sources.open and (sources.owned or sources.editable) %}
+  {% call box("⚠ Anyone who can open patchbay can change these", "opensources") %}
+    <p>Sign-in is off, and <span class="mono">{{ sources.override }}</span> is on. They still can't
+    see a saved credential, or send it to another address.
+    {% if sources.any_host %}Any web page you visit can do the same through your browser, until you
+    set <span class="mono">PATCHBAY_ALLOWED_HOSTS</span>.{% endif %} To limit who can edit, turn on sign-in or
+    remove that line from your env file.</p>
+  {% endcall %}
+  {% endif %}
+  {% if sources.locked or sources.locked_webhooks %}
+  {% call box("⚠ patchbay can't read some saved credentials", "locked") %}
+    {% for why in (sources.locked.values() | list + sources.locked_webhooks.values() | list) | unique %}
+    <p>{{ why }} So these can't be read:</p>
+    <ul>
+    {% for name, w in sources.locked.items() if w == why %}<li>{{ name }}</li>{% endfor %}
+    {% for name, w in sources.locked_webhooks.items() if w == why %}<li>The webhook URL of
+      <a href="/alerts?tab=transports">{{ name }}</a></li>{% endfor %}
+    </ul>
+    {% endfor %}
+    <p>If you have a copy of the key file, put it back, and everything works again. If not, enter
+    each of these again. Don't do both: what you enter now is encrypted with the key that's there
+    now. Until then, patchbay doesn't connect to them, and keeps what it already collected.</p>
+  {% endcall %}
+  {% endif %}
+  {% if not sources.allowed %}
+  {% call box("Read-only while sign-in is off", "sourceslocked", "--line") %}
+    <p>Without sign-in, anyone who can open patchbay could change what it connects to.
+    {% if sources.owned %}patchbay still polls these sources from its database, whatever your env
+    file says about them.{% else %}So these sources stay in your env file,
+    <span class="mono">{{ env_file }}</span>.{% endif %}</p>
+    <p>To edit them here, turn on sign-in, or set <span class="mono">{{ sources.override }}=on</span>
+    in your env file to let everyone edit them. Then restart patchbay.</p>
+  {% endcall %}
+  {% elif sources.held %}
+  {% call box("These sources are still in your env file" if sources.rows or sources.without else "You can't add data sources yet", "sourcesheld") %}<p>{{ sources.held }}</p>
+    {% if sources.without %}<p><button type="button" class="go" data-do="start" data-without='{{ sources.held.without|tojson }}'>Go on without {{ sources.without }}</button>
+    <span class="msg" role="alert"></span></p>{% endif %}{% endcall %}
+  {% endif %}
+  {% if sources.unlisted %}
+  {% call box("patchbay polls these sources, but can't list them", "sourcesunlisted") %}
+    <ul>{% for title, why in sources.unlisted.items() %}<li>{{ title }}. {{ why }}.</li>{% endfor %}</ul>
+    <p>Fix that in your env file, <span class="mono">{{ env_file }}</span>, and restart patchbay.</p>
+  {% endcall %}
+  {% endif %}
+  {% if sources.managed %}
+    <table class="rows managed" aria-label="Engines the stack manages">
+      <thead><tr><th scope="col">Role</th><th scope="col">Engine</th><th scope="col">Address</th>
+        <th scope="col">Credential</th><th scope="col">State</th></tr></thead>
+      <tbody>
+      {% for m in sources.managed %}
+      <tr id="managed-{{ m.role }}">
+        <td>{{ m.title }}</td><td>{{ m.engine }}</td>
+        <td>{% if m.address %}<span class="mono">{{ m.address }}</span>{% else %}<span class="muted">none</span>{% endif %}</td>
+        <td class="muted">from the stack, nothing to enter</td>
+        <td>{% if m.state == "polled" %}managed by the stack file
+          {%- if m.typed %}<span class="muted">: the {{ m.engine }} source below points at this engine,
+          and patchbay doesn't use it</span>{% endif %}
+          {%- elif m.state == "shadowed" %}<span class="tag warn">not used: a {{ m.engine }} source below takes its place</span>
+          {%- else %}<span class="tag warn">not polled: {{ m.why }}</span>{% endif %}</td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    <p class="help">The stack file runs these engines and tells patchbay where they are, so there is
+      nothing to add, edit, or remove here.</p>
+  {% endif %}
+  {% if sources.rows %}
+    <table class="rows">
+      <thead><tr><th scope="col">Source</th><th scope="col">Address</th><th scope="col">Credential</th>
+        <th scope="col">Certificate check</th><th scope="col">Note</th>
+        <th scope="col"><span class="sr">Actions</span></th></tr></thead>
+      <tbody>
+      {% for r in sources.rows %}
+      <tr class="row" id="row-{{ r.name }}" data-kind="{{ r.name }}" data-id="{{ r.id }}"
+          data-text="{{ r.text }}" data-title="{{ r.title }}" {% if r.saved %}data-saved{% endif %}
+          {% if sources.editable %}data-inputs='{{ r.inputs | tojson }}'{% endif %}>
+        <td>{{ r.title }}</td>
+        <td><span class="mono">{{ r.address }}</span>{% if r.app_id %} <span class="muted">app {{ r.app_id }}</span>{% endif %}</td>
+        <td>{% if r.state == "saved" %}{{ "saved" if sources.owned else "in your env file" }}{% elif r.state == "none" %}<span class="muted">none</span>
+          {%- elif r.state == "missing" %}<span class="tag warn">incomplete: patchbay doesn't poll it</span>
+          {%- else %}<span class="tag warn">can't be read: enter it again</span>{% endif %}</td>
+        <td>{% if r.unchecked %}<span class="warn">{{ r.check }}</span>{% else %}{{ r.check }}{% endif %}</td>
+        <td class="note muted">{{ r.note }}</td>
+        <td class="acts">{% if sources.editable %}
+          <button type="button" class="lk" data-do="edit" aria-label="Edit {{ r.title }}">Edit</button>
+          <button type="button" class="lk del" data-do="delete" aria-label="Remove {{ r.title }}">Remove</button>
+          {% endif %}</td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  {% elif not sources.unlisted and not sources.managed %}
+    <p class="none">None yet.</p>
+  {% endif %}
+  </div>
+  {% if sources.editable %}
+  <div class="slot"></div>
+  <div class="foot"><span id="live-kinds" data-live>
+    {% if sources.kinds | rejectattr("here") | list %}
+    <select data-kinds aria-label="Source to add">{% for k in sources.kinds if not k.here %}
+      <option value="{{ k.name }}">{{ k.title }}</option>{% endfor %}</select>
+    {% else %}<span class="muted allset">Every source that patchbay knows is set up.</span>{% endif %}
+    </span>
+    <button type="button" class="go" data-do="add">Add this source</button>
+    <span class="said" role="status"></span></div>
+  {% for k in sources.kinds %}
+  {% set scope = "src-" ~ k.name %}
+  <template data-kind="{{ k.name }}" data-blank='{{ {"verify": ""} | tojson }}'>
+    <form class="ed source" autocomplete="off" novalidate data-kind="{{ k.name }}">
+      <p class="wide hint"><b>{{ k.title }}.</b> {{ k.hint }}</p>
+      <fieldset class="f"><legend>Connection</legend><div class="ins">
+        {{ entry(scope, "address", "Address", placeholder=k.example) }}
+        {% if k.name == "phpipam" %}{{ entry(scope, "app_id", "App ID", cls="short") }}{% endif %}
+      </div></fieldset>
+      <fieldset class="f"><legend>Credential</legend><div class="ins">
+        {% for part, (label, hidden) in k.parts.items() %}
+        {% set id = "i-" ~ scope ~ "-" ~ part %}
+        <div class="in"><label for="{{ id }}">{{ label }}</label>
+          <input id="{{ id }}" data-f="{{ part }}" data-secret spellcheck="false"
+            {% if hidden %}type="password" autocomplete="new-password"{% else %}autocomplete="off"{% endif %}
+            aria-describedby="{{ id }}-e">
+          <span class="err" id="{{ id }}-e" data-err="{{ part }}"></span></div>
+        {% endfor %}
+      </div>
+      {% if k.name == "oxidized" %}<label class="check only-saved"><input type="checkbox" data-f="no_login">
+        Remove the saved user name and password</label>{% endif %}
+      <p class="hint only-saved">A saved credential is never shown. Leave this empty to keep it. If you
+        change the address or the certificate check, enter it again.</p>
+      </fieldset>
+      <fieldset class="f"><legend>Certificate check</legend><div class="ins">
+        <label class="in">For https addresses <select data-f="verify">
+          <option value="">use the default: {{ sources.default_check }}</option>
+          <option value="on">on</option>
+          <option value="file">on, with a CA file</option>
+          <option value="off">off: accept any certificate</option></select></label>
+        {{ entry(scope, "ca_file", "CA file where patchbay runs", cls="ca", placeholder="/data/ca.pem") }}
+      </div></fieldset>
+      <fieldset class="f"><legend>Note (optional)</legend>
+        <textarea data-f="note" rows="2" aria-label="Note" aria-describedby="i-{{ scope }}-note-e"></textarea>
+        <span class="err" id="i-{{ scope }}-note-e" data-err="note"></span></fieldset>
+      <p class="msg" role="alert"></p>
+      <p class="foot"><button class="go">Save</button>
+        <button type="button" class="go" data-do="test">Test connection</button>
+        <button type="button" class="lk" data-do="cancel">Cancel</button>
+        <span class="tested" role="status"></span></p>
+    </form>
+  </template>
+  {% endfor %}
+  {% endif %}
+</section>

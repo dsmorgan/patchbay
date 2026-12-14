@@ -86,8 +86,17 @@ drop-in override (Podman 5.0 and later) and a rootful install.
 
 1. Open `http://<this host>:8113/setup`, which is the port that the unit
    publishes (the log names the container's port, 8080), enter the code, and
-   choose a password. See [Finish the setup](deployment.md#finish-the-setup)
-   for what comes next.
+   choose a password. The browser goes on to the setup wizard: your first
+   switch, its neighbors, and a last screen with the platform sources, the key
+   file, and scheduled backups. See
+   [Finish the setup](deployment.md#finish-the-setup). The last screen's
+   command for the key file is the Podman one (add `sudo` for a rootful
+   install):
+
+   ```sh
+   podman cp patchbay:/data/patchbay.key ./patchbay.key
+   chmod 600 patchbay.key
+   ```
 
    If the page opens on the host (`curl -s http://127.0.0.1:8113/healthz`
    prints `ok`) but not from another machine, the host's firewall blocks the

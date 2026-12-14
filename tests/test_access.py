@@ -123,7 +123,8 @@ def test_the_right_code_sets_the_password_once(client, stack):
     assert _setup(client, "WRONG-CODE").headers["location"] == "/setup?error=code"
     assert access.CODE_KEY in _state(stack)
     r = _setup(client, code.lower().replace("-", ""))      # case and dash don't matter
-    assert r.status_code == 303 and r.headers["location"] == "/"
+    # a new install goes on into the setup wizard (#358)
+    assert r.status_code == 303 and r.headers["location"] == "/setup/wizard"
     assert r.headers["cache-control"] == "no-store"
     state = _state(stack)
     assert access.CODE_KEY not in state and state[access.HASH_KEY].startswith("pbkdf2$")
@@ -145,7 +146,7 @@ def test_setup_refuses_a_bad_password_without_spending_the_code(client, stack):
     assert _setup(client, code, "long enough", again="different").headers["location"] \
         == "/setup?error=mismatch"
     assert access.CODE_KEY in _state(stack) and access.HASH_KEY not in _state(stack)
-    assert _setup(client, code).headers["location"] == "/"
+    assert _setup(client, code).headers["location"] == "/setup/wizard"
 
 
 def test_setup_post_needs_to_say_where_it_came_from(client, stack):

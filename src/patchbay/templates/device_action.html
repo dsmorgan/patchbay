@@ -24,6 +24,7 @@ even if you add the device again.</p>
   {% endfor %}
 </table>
 {% endif %}
-<p><a href="/settings#devices">Back to Settings</a></p>
+{% if back %}<p><a class="go" href="{{ back }}">{{ "Continue setup" if found or said else "Back to setup" }}</a></p>
+{% else %}<p><a href="/settings#devices">Back to Settings</a></p>{% endif %}
 {% endif %}
 {% endblock %}

@@ -156,7 +156,11 @@ case "$wrong" in
     *) fail "a wrong setup code gave: $wrong" ;;
 esac
 right=$(post -c "$jar" -d "code=$setup_code&password=$password&again=$password" "$base/setup")
-[ "$right" = "303 $base/" ] || fail "the setup code gave: $right"
+# a new install goes on into the setup wizard (#358)
+[ "$right" = "303 $base/setup/wizard" ] || fail "the setup code gave: $right"
+[ "$(code -b "$jar" "$base/setup/wizard")" = 303 ] || fail "the wizard doesn't open for the browser that set the password"
+[ "$(code -b "$jar" "$base/setup/wizard/finish")" = 200 ] || fail "the wizard's last screen isn't served"
+[ "$(code "$base/setup/wizard/finish")" = 303 ] || fail "the wizard is served without sign-in"
 [ "$(code -b "$jar" "$base/")" = 200 ] || fail "the browser that set the password isn't signed in"
 [ "$(code "$base/")" = 303 ] || fail "sign-in isn't required after setup"
 [ "$(code "$base/setup")" != 200 ] || fail "the setup page is still served"
