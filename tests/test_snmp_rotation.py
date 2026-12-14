@@ -91,7 +91,7 @@ def conn():
 
 def test_change_secret_asks_for_the_new_secret_first(engine, signed_in, answers):
     with_device(signed_in)
-    page = signed_in.get("/settings").text
+    page = signed_in.get("/settings/snmp").text
     assert "/settings/devices/credential/rotate" in page and "Change secret" in page
     r = signed_in.post("/settings/devices/credential/rotate", data={"name": "switches"},
                        headers=SAME)
@@ -120,7 +120,7 @@ def test_the_engine_changes_it_and_then_patchbay_saves_it(engine, signed_in, ans
     assert lines()[-2:] == [
         ("operator", {"name": "switches", "what": "rotation requested"}),
         ("monitoring engine", {"name": "switches", "what": "rotated"})]
-    page = signed_in.get("/settings").text
+    page = signed_in.get("/settings/snmp").text
     assert "changed the secret of switches" in page
     with conn() as c:
         assert snmp_rotation.pending(c) is None
@@ -154,7 +154,7 @@ def test_a_failed_check_keeps_the_old_secret_and_shows_the_engines_reason(
     assert "sw1.example.net didn&#39;t answer over SNMP" in r.text
     assert saved() == {"community": COMMUNITY}
     assert lines()[-1] == ("monitoring engine", {"name": "switches", "what": "rotation failed"})
-    page = signed_in.get("/settings").text
+    page = signed_in.get("/settings/snmp").text
     assert "kept the old secret of" in page and "didn&#39;t answer over SNMP" in page
     assert os.listdir(rotation.REQUESTS_DIR) == []
     assert NEW not in everything_written() + page
@@ -166,7 +166,7 @@ def test_a_slow_engine_is_finished_by_the_poll(engine, signed_in, answers, clean
     r = rotate(signed_in, community=NEW)
     assert r.status_code == 202 and "still checking" in r.text
     assert saved() == {"community": COMMUNITY}
-    page = signed_in.get("/settings").text
+    page = signed_in.get("/settings/snmp").text
     assert "about to change the secret of" in page
     # meanwhile, Settings adds no device with that credential
     r = signed_in.post("/settings/devices/add",
@@ -232,7 +232,7 @@ def test_a_change_under_way_outlasts_the_expiry_but_not_two_hours(engine, signed
     age(snmp_rotation.STUCK_S - 60)
     with conn() as c:
         assert snmp_rotation.finish(c) is None
-    assert "checking the devices that use" in signed_in.get("/settings").text
+    assert "checking the devices that use" in signed_in.get("/settings/snmp").text
     age(snmp_rotation.STUCK_S + 1)
     with conn() as c:
         last = snmp_rotation.finish(c)
@@ -273,7 +273,7 @@ def test_a_request_that_cant_be_written_ends_the_change(engine, signed_in, answe
         assert snmp_rotation.pending(c) is None
     assert saved() == {"community": COMMUNITY}
     assert [w["what"] for _, w in lines()[-2:]] == ["rotation requested", "rotation failed"]
-    page = signed_in.get("/settings").text
+    page = signed_in.get("/settings/snmp").text
     assert "couldn&#39;t write the request" in page or "couldn't write the request" in page
     assert NEW not in everything_written() + page
 
@@ -427,7 +427,7 @@ def test_a_secret_saved_after_the_credential_changed_isnt_saved(engine, signed_i
     assert last["state"] == "unsaved" and "didn't save it" in last["reason"]
     assert saved() is None
     assert lines()[-1][1]["what"] == "rotated in the engine only"
-    page = signed_in.get("/settings").text
+    page = signed_in.get("/settings/snmp").text
     assert "patchbay didn&#39;t save it" in page or "patchbay didn't save it" in page
 
 
@@ -472,3 +472,16 @@ def test_wait_returns_once_the_engine_ends_it(engine, requests_dir, signed_in, c
         assert snmp_rotation.wait(c, "a" * 32, timeout=5, step=0.01) == {"state": "done"}
         assert time.monotonic() - start < 2
         assert snmp_rotation.wait(c, "b" * 32, timeout=0.05, step=0.01) is None
+
+
+def test_the_search_finds_change_secret_and_the_overview_shows_a_change(
+        engine, signed_in, answers):
+    from patchbay import settings_nav
+    hits = settings_nav.search("change secret")
+    assert any("".join(part for part, _ in h["title"]) == "Change an SNMP credential's secret"
+               and h["href"] == "/settings/snmp#snmp_credentials" for h in hits)
+    with_device(signed_in)
+    answers.state = None
+    rotate(signed_in, community=NEW)
+    overview = signed_in.get("/settings").text
+    assert "changing the secret of switches" in overview
