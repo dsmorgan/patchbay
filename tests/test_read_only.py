@@ -1059,6 +1059,16 @@ def test_nothing_reads_a_hand_written_router_db_or_config():
                  if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
         assert not names & {"hand_written", "backup_plan", "list_rows", "list_format",
                             "config_fields"}, rel
+    # config_backup reads the engine's files into `have`, and hands them only
+    # to the MARK check and the byte copy, or compares them with its own
+    for node in ast.walk(trees["config_backup.py"]):
+        if isinstance(node, ast.Call):
+            used = [a for a in [*node.args, *(k.value for k in node.keywords)]
+                    if "have[" in ast.unparse(a) and not isinstance(a, ast.Call)]
+            # (all(): the comparison with its own files)
+            assert not used or ast.unparse(node.func) in ("_ours", "_keep", "all"), ast.unparse(node)
+            if isinstance(node.func, ast.Attribute):
+                assert "have" not in ast.unparse(node.func.value), ast.unparse(node)
     nodes = ast.unparse(next(n for n in ast.walk(trees["config_repo.py"])
                              if isinstance(n, ast.FunctionDef) and n.name == "_nodes"))
     assert nodes.index("config_backup._ours(listed)") < nodes.index("_list(listed)")

@@ -777,8 +777,10 @@ class RepoReader:
             # never read (#470): its fields could hold anything
             if not config_backup._ours(listed):
                 raise RepoProblem("The config backup engine's router.db isn't patchbay's, so "
-                                  "patchbay doesn't read it. Switch the engine to patchbay's "
-                                  "files on Settings, under Config backup logins.")
+                                  "patchbay doesn't read it. If you switched the engine to "
+                                  "patchbay's files, the next poll finishes the switch; "
+                                  "otherwise, switch it on Settings, under Config backup "
+                                  "logins.")
             devices = _list(listed)
         finally:
             os.close(folder)

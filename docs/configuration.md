@@ -1145,8 +1145,9 @@ the source stays unused on **Settings**, and **Ops** says so once.
 An install from before 0.38.0 has its devices in the monitoring engine. Under
 **Devices**, **Settings** lists the devices that the engine has and patchbay's
 list doesn't, and offers to adopt them, so that the list outlives the engine
-and a restore adds them again. Adoption is an offer: if you decline, the install keeps working
-as it does. **Ops** offers it once after the upgrade; dismissing that is final.
+and a restore adds them again. Adoption is an offer: if you decline, the
+install keeps working as it does. **Ops** offers it once after the upgrade;
+dismissing that is final.
 
 Each adoption has a review, which changes nothing. Its form, once you confirm,
 saves. A device that patchbay has already, by name (case ignored, with or

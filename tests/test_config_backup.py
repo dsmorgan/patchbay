@@ -530,6 +530,27 @@ def test_confirming_the_switch_keeps_copies_and_writes_patchbays(client, conn, e
     assert 'action="/settings/logins/switch"' not in client.get("/settings/logins").text
 
 
+@pytest.mark.parametrize("mine", ["config", "router.db"])
+def test_the_switch_keeps_only_the_file_that_is_hand_written(client, conn, env, engine, mine):
+    """One file is patchbay's and one isn't, as after a switch that stopped
+    between the two writes: only the hand-written one is kept, and patchbay's
+    files then replace both."""
+    _two(conn, env)
+    ours = {"config": cb.CONFIG_TEXT, "router.db": cb.LIST_HEAD}
+    (engine.configs / "config").write_text(HAND_CONFIG if mine == "config" else ours["config"])
+    (engine.configs / "router.db").write_text(HAND_LIST if mine == "router.db" else ours["router.db"])
+    page = _review(client).text
+    assert f'<span class="mono">{mine}</span>' in page and FILE_PW not in page
+    r = _confirm(client, page)
+    assert r.status_code == 200, r.text
+    kept = [p.name for p in engine.configs.iterdir() if ".hand-written-" in p.name]
+    assert len(kept) == 1 and kept[0].startswith(mine + ".hand-written-")
+    assert (engine.configs / kept[0]).read_text() == (HAND_CONFIG if mine == "config" else HAND_LIST)
+    assert (engine.configs / "config").read_text() == cb.CONFIG_TEXT
+    assert (engine.configs / "router.db").read_text().startswith(cb.MARK)
+    assert not _keep_asked(conn)
+
+
 def test_the_switch_with_no_device_to_write_changes_nothing(client, conn, env, hand):
     _set(conn, env, {"devices": DEVICES})
     r = client.post("/settings/logins/switch", data={"confirmed": "yes", "plan": "x"}, headers=SAME)
