@@ -1842,6 +1842,13 @@ volume, beside the config, the device list, and the repository (#425):
   the logins, so it's mode 0400, for the engine's user alone. patchbay never
   reads it.
 
+The image's `patchbay-hostkeys` service writes these files. Each of its
+passes reads patchbay's requests as root, then drops to the engine's user,
+with no capability left, before it touches the engine's folder. It takes
+`hostkeys/` only as a real folder that the engine's user owns, and opens
+every file with `O_NOFOLLOW`, so a symlink put in the folder is refused and
+nothing is read or written through it.
+
 To forget a key, patchbay writes `host-key-forget-<16 hex digits>.json` into
 the `requests` volume, one file for each device, mode 0600: `format` (1),
 `forget` (`host-key`), `name`, `address`, `keys` (the SHA-256 fingerprints
