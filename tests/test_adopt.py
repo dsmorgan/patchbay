@@ -970,11 +970,66 @@ def test_a_config_that_libyaml_or_psych_fails_on_is_refused(config):
     "tagged: !!map\n  k: v\nlist: !!str\n- a\n",
     "prompt: !ruby/regexp /^([\\w.@-]+[#>]\\s?)$/\nrest: 127.0.0.1:8888\n",
     "vars: {}\ngroups: {}\nmodels: {}\n",
+    # Oxidized's own model_map and group_map, as it writes them
+    "model_map:\n  juniper: junos\n  cisco: ios\n  yunshan: vrp\ngroup_map: {}\n",
+    "model_map:\n  'cisco': \"ios\"\ngroup_map:\n",
+    "groups:\n  g1:\n    username: u1\n    models: {}\n",
 ])
 def test_the_forms_that_an_oxidized_config_uses_still_read(extra):
     for config in (PW_FIRST + extra, extra + PW_FIRST):
         fmt = adopt.list_format(config.encode())
         assert fmt.problem is None and fmt.columns == {"name": 1, "model": 2}, config
+
+
+@pytest.mark.parametrize("extra, why", [
+    ("groups:\n  g1:\n    models:\n      ios:\n        username: u2\n", "inside a group"),
+    ("groups:\n  g1:\n    models:\n", "inside a group"),
+    ("groups:\n  g1:\n    models: {ios: {username: u2}}\n", "inside a group"),
+    ("groups:\n  g1:\n    model: ios\n", "inside a group"),
+    ("group_map:\n  g2: g1\n", "group_map"),
+    ("group_map: {g2: g1}\n", "group_map"),
+    ("model_map:\n  mine: ios\n", "model_map"),
+    ("model_map:\n  cisco: nxos\n", "model_map"),
+    ("model_map:\n", "model_map"),                     # Oxidized then maps no alias
+    ("model_map: {cisco: ios}\n", "model_map"),
+    ("model_map:\n  !ruby/regexp /c/: ios\n", "model_map"),
+    ("model_map:\n  my.cisco: ios\n", "model_map"),
+    ("model_map:\n  keyswitch: ios\n", "model_map"),   # never hidden as a secret's key
+    ("model_map:\n  cisco: ios\n  cisco: ios\n", "model_map"),
+    ("model_map:\n  cisco:\n    x: ios\n", "model_map"),
+    ("model_map:\n  cisco: !!str ios\n  yunshan: !ruby/regexp /vrp/\n", "model_map"),
+])
+def test_a_setting_that_changes_a_devices_user_name_and_isnt_read_is_refused(extra, why):
+    """Oxidized finds a user name under a model in a group, a group's model,
+    and the names that group_map and model_map map to: patchbay reads none
+    of those, so a config with them is refused, not read without them."""
+    for config in (PW_FIRST + extra, extra + PW_FIRST):
+        assert why in _refused_without_the_password(config), config
+
+
+def test_an_alias_of_oxidizeds_reads_the_user_name_of_its_model():
+    config = (LIST_HEAD + "    delimiter: ':'\n    map:\n      name: 0\n      model: 1\n"
+              "      group: 2\nmodel: cisco\nusername: u0\n"
+              "groups:\n  g1:\n    username: u1\n"
+              "models:\n  ios:\n    username: u2\n  junos:\n    username: u3\n"
+              "  vrp:\n    username: u4\n  cisco:\n    username: u5\n")
+    fmt = adopt.list_format(config.encode())
+    assert fmt.problem is None
+    rows = adopt.list_rows(b"sw1:cisco:\nsw2:juniper:\nsw3:yunshan:\nsw4:ios:\nsw5:cisco:g1\n"
+                           b"sw6\n", fmt)
+    assert [(r["model"], r["user"]) for r in rows] == [
+        ("cisco", "u2"), ("juniper", "u3"), ("yunshan", "u4"), ("ios", "u2"), ("cisco", "u1"),
+        # the config's own model is never mapped: Oxidized maps a cell alone
+        ("cisco", "u5")]
+
+
+@pytest.mark.parametrize("name", ["g1.east", "g1?", "g1=", "'g1.east'", '"g1?"'])
+def test_a_group_or_model_name_that_oxidized_reads_as_another_is_refused(name):
+    """asetus reads groups["g1?"] as group g1, and groups["g1="] as nil, and
+    nothing under a dotted name is kept here."""
+    for parent in ("groups", "models"):
+        config = PW_FIRST + f"{parent}:\n  g1:\n    username: u1\n  {name}:\n    username: u2\n"
+        assert "ends in ? or =" in _refused_without_the_password(config)
 
 
 def test_a_line_of_list_dashes_is_read_quickly():
