@@ -925,13 +925,15 @@ step "a device that offers only legacy SSH algorithms: its model's settings, and
 # legacy-sw.example.net at 192.0.2.20, on a network of its own that the
 # config backup engine joins: an SSH server that offers only the key exchange
 # diffie-hellman-group1-sha1, the cipher aes256-cbc, and an ssh-rsa host key,
-# in the monitoring engine's image (Alpine), as the device above. Its shell is
-# a plain one, which Oxidized's linuxgeneric model backs up
+# in the monitoring engine's image (Alpine), as the device above. Its login
+# shell is bash, which Oxidized's linuxgeneric model backs up: busybox's sh
+# asks the terminal for its cursor position after the prompt, so the prompt
+# that Oxidized waits for doesn't end the line, and the backup times out
 docker network create --subnet 192.0.2.0/24 "$legacy_net" > /dev/null || fail "the legacy device's network failed"
 docker run -d --name "$legacy_sim" --network "$legacy_net" --ip 192.0.2.20 --hostname legacy-sw \
     -e "CI_LOGIN=$login_pw" --entrypoint sh ghcr.io/dsmorgan/patchbay-monitor:ci -c \
-    'apk add --no-cache openssh-server > /dev/null && ssh-keygen -q -t rsa -b 3072 -N "" -f /etc/ssh/ssh_host_rsa_key &&
-     adduser -D backup && printf "backup:%s\n" "$CI_LOGIN" | chpasswd > /dev/null 2>&1 &&
+    'apk add --no-cache openssh-server bash > /dev/null && ssh-keygen -q -t rsa -b 3072 -N "" -f /etc/ssh/ssh_host_rsa_key &&
+     adduser -D -s /bin/bash backup && printf "backup:%s\n" "$CI_LOGIN" | chpasswd > /dev/null 2>&1 &&
      set -- -o HostKey=/etc/ssh/ssh_host_rsa_key -o KexAlgorithms=diffie-hellman-group1-sha1 \
             -o Ciphers=aes256-cbc -o HostKeyAlgorithms=ssh-rsa -o LogLevel=DEBUG1 &&
      /usr/sbin/sshd -T "$@" | grep -E "^(kexalgorithms|ciphers|hostkeyalgorithms) " &&
