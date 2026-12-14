@@ -1342,3 +1342,20 @@ def test_ops_is_quiet_about_the_volume_without_a_stack_file_or_link(settings, cl
     _link_mounts(monkeypatch, tmp_path)
     clean_env.setenv("PATCHBAY_STACK", str(stack.REVISION))
     assert "link-config-backup" not in _ops()           # app-only: no link volume
+
+
+def test_a_baked_in_link_folder_that_is_not_a_mount_manages_nothing(monkeypatch, tmp_path):
+    """The image ships both folders (#465): only a mount makes an engine managed."""
+    from patchbay import managed
+    _link_mounts(monkeypatch, tmp_path)           # folders exist, nothing mounted
+    monkeypatch.setattr(managed, "is_volume", lambda p: os.path.ismount(p))
+    (tmp_path / "link" / "link.json").write_text("{}")   # even with a file in it
+    assert not managed.dir_present()
+    assert not managed.dir_present(str(tmp_path / "link-config-backup"))
+    assert managed.resolve({}) == ({}, ())
+    _link_mounts(monkeypatch, tmp_path, "link")
+    assert managed.dir_present()
+    assert not managed.dir_present(str(tmp_path / "link-config-backup"))
+    assert [m.role for m in managed.resolve({})[1]] == ["monitor"]
+    _link_mounts(monkeypatch, tmp_path, "link", "link-config-backup")
+    assert [m.role for m in managed.resolve({})[1]] == ["monitor", "config-backup"]
