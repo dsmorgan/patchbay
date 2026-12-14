@@ -284,8 +284,10 @@ answer=$(curl -s --max-time 150 -b "$jar" -H "Origin: $base" -w '\n%{http_code}'
 grep -q 'Device added' <<< "$answer" || fail "the page doesn't say that the device was added"
 grep -q 'sim1.example.net' <<< "$answer" || fail "the page doesn't show what the engine found"
 ! grep -qF cipublic <<< "$answer" || fail "the page shows the SNMP community"
-! grep -qF cipublic <<< "$(curl -s --max-time 20 -b "$jar" "$base/settings")" \
-    || fail "Settings shows the SNMP community"
+for section in devices snmp; do
+    ! grep -qF cipublic <<< "$(curl -s --max-time 20 -b "$jar" "$base/settings/$section")" \
+        || fail "Settings > $section shows the SNMP community"
+done
 # the engine has the device, monitored by its address
 override=$(dc exec -T poller python -c "
 import json, sys, urllib.request as u
@@ -362,7 +364,7 @@ fi
 
 step "sources: no source entry; Settings lists both engines as managed (#351)"
 # patchbay reads the link file itself: nothing is typed, saved, or set
-page=$(curl -s --max-time 20 -b "$jar" "$base/settings") || fail "Settings didn't answer"
+page=$(curl -s --max-time 20 -b "$jar" "$base/settings/sources") || fail "Settings didn't answer"
 for role in monitor config-backup; do
     grep -q "id=\"managed-$role\"" <<< "$page" || fail "Settings doesn't list the $role engine as managed"
 done
@@ -653,7 +655,7 @@ grep -q 'hostname sim2' <<< "$current" || fail "the device's page doesn't show i
 
 step "config backup logins: an emptied list stops the engine, without a restart loop (#356)"
 # removed on Settings, by a signed-in session: patchbay writes the list at once
-page=$(curl -s --max-time 20 -b "$jar" "$base/settings") || fail "Settings didn't answer"
+page=$(curl -s --max-time 20 -b "$jar" "$base/settings/logins") || fail "Settings didn't answer"
 ! grep -qF "$login_pw" <<< "$page" || fail "Settings shows the login's password"
 rid=$(grep -o 'name="name" value="ci"><input type="hidden" name="rid" value="[0-9a-f]*"' <<< "$page" \
       | sed 's/.*value="//; s/"$//')

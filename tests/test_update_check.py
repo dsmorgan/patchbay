@@ -257,7 +257,7 @@ def test_the_setting_is_on_unless_turned_off_on_settings(settings):
     from tests.test_settings import set_value
 
     client = TestClient(web.app)
-    box = client.get("/settings").text.split('id="l-update_check"')[1].split("</label>")[0]
+    box = client.get("/settings/polling").text.split('id="l-update_check"')[1].split("</label>")[0]
     assert "checked" in box         # on while nothing is set
     assert set_value(client, "update_check", "").status_code == 200
     assert load_settings().update_check is False

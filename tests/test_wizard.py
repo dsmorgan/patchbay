@@ -267,7 +267,7 @@ def test_an_engine_still_setting_itself_up_keeps_the_device_screens(client, stac
 def test_next_is_only_a_wizard_screen(client, stack, bad):
     r = client.post("/settings/devices/credential", headers=SAME,
                     data={**CREDENTIAL, "name": f"c{abs(hash(bad))}", "next": bad})
-    assert r.status_code == 303 and r.headers["location"] == "/settings#snmp_credentials"
+    assert r.status_code == 303 and r.headers["location"] == "/settings/snmp"
     assert wizard.safe_return(bad) is None
 
 
@@ -278,7 +278,7 @@ def test_the_other_settings_routes_go_back_too(client, stack):
     assert r.headers["location"] == wizard.path("neighbors")
     r = client.post("/settings/devices/neighbors/restore", headers=SAME,
                     data={"key": "ap9", "next": "https://evil.example"})
-    assert r.headers["location"] == "/settings#neighbors"
+    assert r.headers["location"] == "/settings/devices#neighbors"
     r = client.post("/settings/logins", headers=SAME,
                     data={"name": "core", "user": "backup", "password": "l0ginCANARY",
                           "next": wizard.path("device")})

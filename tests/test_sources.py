@@ -25,8 +25,8 @@ from patchbay import cli, settings_store as store, source_check, sources, vault
 from patchbay import db as pdb
 from patchbay.collectors import available
 from patchbay.config import environment, load_settings
-from tests.test_settings import (client, history, path, raises, rows, settings_toml,  # noqa: F401
-                                 start, stored)
+from tests.test_settings import (client, history, path, raises, rows, settings_text,  # noqa: F401
+                                 settings_toml, start, stored)
 
 TOKEN = "FAKE-tok3n-canary"
 OTHER = "FAKE-0ther-canary"
@@ -60,7 +60,7 @@ def key_path(path):
 
 def shown(client):
     """The sources as the page draws them, by name."""
-    part = client.get("/settings").text.split('<section class="set" id="sources"')[1]
+    part = client.get("/settings/sources").text.split('<section class="set" id="sources"')[1]
     return {m[1]: {"id": m[2], "inputs": json.loads(m[3]), "row": m[4]} for m in re.finditer(
         r'<tr class="row" id="row-[^"]*" data-kind="([^"]*)" data-id="([^"]*)".*?'
         r"data-inputs='([^']*)'>(.*?)</tr>", part.split("</section>")[0], re.S)}
@@ -98,7 +98,7 @@ def test_without_sign_in_the_env_file_keeps_the_sources(path, client, clean_env,
     # an edit of the file counts from the next poll, in the web process too
     env_file.write_text("LIBRENMS_URL=https://new.example.net\nLIBRENMS_TOKEN=t2\n")
     assert load_settings().librenms_url == "https://new.example.net"
-    body = client.get("/settings").text
+    body = client.get("/settings/sources").text
     assert "https://new.example.net" in body and "Read-only while sign-in is off" in body
     assert "data-inputs" not in body.split('id="sources"')[1].split("</section>")[0]
     for url in ("/settings/source", "/settings/source/delete", "/settings/source/test"):
@@ -136,7 +136,7 @@ def test_turning_the_gate_off_again_makes_the_sources_read_only(opened, client, 
     start(opened)
     row = shown(client)["librenms"]
     clean_env.delenv(sources.OVERRIDE)
-    body = client.get("/settings").text
+    body = client.get("/settings/sources").text
     assert "still polls these sources from its database" in body
     assert 'data-do="test"' not in body and "Add this source" not in body
     for url in ("/settings/source", "/settings/source/delete", "/settings/source/test"):
@@ -144,7 +144,7 @@ def test_turning_the_gate_off_again_makes_the_sources_read_only(opened, client, 
     assert list(available(load_settings())) == ["librenms"]
     # nor does the settings file get around it
     settings_toml(opened, "config_keep = 5\nsources = []\n")
-    page = client.get("/settings").text
+    page = client.get("/settings/file").text
     picks = re.findall(r'class="import" value="([^"]*)"', page)
     assert "can't import them here while" in page and len(picks) == 1
     assert client.post("/settings/import", json={"picks": picks}).json()["imported"] == 1
@@ -156,7 +156,7 @@ def test_turning_the_gate_off_again_makes_the_sources_read_only(opened, client, 
 
 def test_the_page_says_when_everyone_may_edit(opened, client, clean_env):
     start(opened)
-    assert "Anyone who can open patchbay can change these" in client.get("/settings").text
+    assert "Anyone who can open patchbay can change these" in client.get("/settings/sources").text
     assert "anyone who can open patchbay" in client.get("/ops").text
     clean_env.setenv("PATCHBAY_AUTH", "password")
     assert sources.editable(environment()) and not sources.open_to_all(environment())
@@ -180,7 +180,7 @@ def test_a_service_without_the_sources_doesnt_declare_them_gone(path, client, cl
         cli._start_settings()
         assert "LibreNMS" in capsys.readouterr().err
         assert "sources" not in stored(path).doc
-        assert "still in your env file" in client.get("/settings").text
+        assert "still in your env file" in client.get("/settings/sources").text
         r = client.post("/settings/source", json={"source": "pfsense", "id": None, "inputs": {
             "address": "fw.example.net", "key": "k"}})
         assert r.status_code == 403 and "sources" not in stored(path).doc
@@ -212,7 +212,7 @@ def test_on_a_new_install_an_empty_env_file_decides_nothing(opened, client, clea
     client.post("/settings/entry", json={"setting": "cables", "id": None, "inputs": {
         "from.device": "a", "from.port": "1", "to.device": "b", "to.port": "", "note": ""}})
     assert stored(opened).doc["cables"] and "sources" not in stored(opened).doc
-    body = client.get("/settings").text
+    body = client.get("/settings/sources").text
     assert "<select data-kinds" in body and "Anyone who can open patchbay can change these" in body
     env(clean_env, LIBRENMS)
     cli._start_settings()               # the poller
@@ -233,7 +233,7 @@ def test_an_import_of_something_else_decides_nothing_either(opened, client, clea
     f = settings_toml(opened, "config_keep = 5\n")
     assert cli.main(["settings", "import", str(f)]) in (0, None)
     settings_toml(opened, "config_keep = 6\n")
-    pick = re.search(r'class="import"[^>]*value="([^"]*)"', client.get("/settings").text)[1]
+    pick = re.search(r'class="import"[^>]*value="([^"]*)"', client.get("/settings/file").text)[1]
     assert client.post("/settings/import", json={"picks": [html.unescape(pick)]}).status_code == 200
     assert stored(opened).doc["config_keep"] == 6 and "sources" not in stored(opened).doc
     env(clean_env, LIBRENMS)
@@ -244,7 +244,7 @@ def test_an_import_of_something_else_decides_nothing_either(opened, client, clea
 def test_the_first_source_can_come_from_the_file(opened, client):
     cli._start_settings()
     settings_toml(opened, FILE.format("https://librenms.example.net"))
-    body = client.get("/settings").text
+    body = client.get("/settings/file").text
     assert "still in your" not in body
     pick = re.search(r'class="import"[^>]*value="([^"]*)"', body)[1]
     assert client.post("/settings/import", json={"picks": [html.unescape(pick)]}).status_code == 200
@@ -290,7 +290,7 @@ def test_going_on_leaves_only_what_the_page_named(opened, client, clean_env):
         pdb.init(c)
         pdb.save_configured_sources(c, ["librenms", "oxidized", "unifi"])
     cli._start_settings()
-    body = client.get("/settings").text
+    body = client.get("/settings/sources").text
     assert "OXIDIZED_URL: not imported" in body and "has polled UniFi" in body
     assert "Go on without Oxidized and UniFi" in body
     for names in (["oxidized"], ["unifi"], ["oxidized", "unifi", "librenms"]):
@@ -307,7 +307,7 @@ def test_someone_who_deleted_the_lines_can_start_over(opened, client):
     with pdb.connect(opened) as c:
         pdb.init(c)
         pdb.save_configured_sources(c, ["librenms"])
-    assert 'data-do="start"' in client.get("/settings").text
+    assert 'data-do="start"' in client.get("/settings/sources").text
     assert go_on(client, "librenms").status_code == 200
     assert stored(opened).doc["sources"] == []
     assert post(client, "pfsense", address="fw.example.net", key="k").status_code == 200
@@ -338,7 +338,7 @@ def test_a_files_sources_wait_for_the_key(opened, client, clean_env, tmp_path, c
         with pdb.connect(opened) as c:      # and a poll doesn't change the reason
             pdb.save_configured_sources(c, ["librenms"])
             c.commit()
-        body = client.get("/settings").text
+        body = client.get("/settings/sources").text
         assert "can&#39;t create the key file" in body and 'data-do="start"' not in body
     (tmp_path / "absent").mkdir()
     cli._start_settings()
@@ -369,28 +369,28 @@ def test_a_source_in_use_that_cant_move_holds_the_rest_until_someone_decides(
     start(opened)
     assert stored(opened).seeded and "sources" not in stored(opened).doc
     assert load_settings() == before            # still polled as it was
-    body = client.get("/settings").text
+    body = settings_text(client)
     assert f"{var}: not imported" in body and TOKEN not in body
     assert 'data-do="start"' in body and '<select data-kinds' not in body
     assert go_on(client, sources.VARS[var]).status_code == 200
     assert len(stored(opened).doc["sources"]) == 6
-    body = client.get("/settings").text
+    body = settings_text(client)
     assert f"{var}: not imported" in body and TOKEN not in body and "<select data-kinds" in body
 
 
 def test_without_sign_in_a_source_that_cant_be_listed_is_named(path, client, clean_env):
     """Ops has its poll button, so Settings must say what it is (#262)."""
     env(clean_env, {**LIBRENMS, "LIBRENMS_URL": f"https://nms.example.net/?x={TOKEN}"})
-    body = client.get("/settings").text
+    body = client.get("/settings/sources").text
     section = body.split('id="sourcesunlisted"')[1].split("</div>\n")[1]
     assert "LibreNMS. LIBRENMS_URL: not imported" in section and TOKEN not in body
     assert 'id="row-librenms"' not in body
     settings_toml(path, "not toml")     # before the first start, nothing is polled
-    body = client.get("/settings").text
+    body = client.get("/settings/sources").text
     assert 'id="fileblocked"' in body and 'id="sourcesunlisted"' not in body
     settings_toml(path, "config_keep = 5\n")
     env(clean_env, LIBRENMS)
-    body = client.get("/settings").text
+    body = client.get("/settings/sources").text
     assert 'id="sourcesunlisted"' not in body and 'id="row-librenms"' in body
 
 
@@ -461,8 +461,9 @@ def test_a_saved_credential_shows_up_nowhere(opened, client, clean_env, tmp_path
         pdb.record_source_success(c, "librenms", 0)
     cli.main(["settings", "export"])
     cli.main(["snapshot", "--out", str(tmp_path / "s.html")])
-    texts = {url: client.get(url).text for url in ("/", "/settings", "/ops", "/configs", "/alerts",
-                                                   "/drift")}
+    texts = {url: client.get(url).text for url in ("/", "/ops", "/configs", "/alerts", "/drift",
+                                                   "/settings/search?q=librenms")}
+    texts["/settings"] = settings_text(client)           # the overview and every section
     texts |= {"output": "".join(capsys.readouterr()), "snapshot": (tmp_path / "s.html").read_text(),
               "history": repr(history(opened)), "doc": repr(stored(opened))}
     for f in Path(opened).parent.iterdir():
@@ -518,7 +519,7 @@ def test_configs_never_shows_oxidizeds_login(path, client, clean_env, login, own
         clean_env.setenv(sources.OVERRIDE, "on")
     start(path)
     for text in (client.get("/configs").text, client.get("/configs/x").text,
-                 client.post("/ops/poll").text, client.get("/ops").text, client.get("/settings").text):
+                 client.post("/ops/poll").text, client.get("/ops").text, client.get("/settings/sources").text):
         assert "canary" not in text
 
 
@@ -663,7 +664,7 @@ def test_the_settings_file_cant_move_a_credential_on_the_page(librenms, client):
     for text in ('address = "https://evil.example.net"\nverify_certificate = true',
                  'address = "https://librenms.example.net:8443/nms"\nverify_certificate = false'):
         settings_toml(librenms, f'[[sources]]\nsource = "librenms"\n{text}\n')
-        pick = re.search(r'class="import" value="([^"]*)"', client.get("/settings").text)[1]
+        pick = re.search(r'class="import" value="([^"]*)"', client.get("/settings/file").text)[1]
         r = client.post("/settings/import", json={"picks": [pick]})
         assert r.status_code == 409 and "LibreNMS" in r.json()["detail"]
     assert credential(librenms, "librenms") == {"token": TOKEN}
@@ -805,7 +806,7 @@ def test_every_source_can_be_set_up_on_the_page(opened, client):
     have = vars(load_settings())
     assert {f: have[f] for f in sources.FIELDS} == sources.env_fields(ENV)
     assert sorted(available(load_settings())) == sorted(sources.SOURCES)
-    body = client.get("/settings").text
+    body = client.get("/settings/sources").text
     assert "Every source that patchbay knows is set up" in body and TOKEN not in body
 
 
@@ -844,7 +845,7 @@ def test_without_its_key_a_source_fails_and_nothing_is_lost(librenms, client, ca
     assert rows(librenms, "SELECT name, status FROM devices") == [("sw1", "up")]
     with pdb.connect(librenms) as c:
         assert pdb.saved_configured_sources(c) == ["librenms"]
-    for url, says in (("/settings", "enter it again"), ("/ops", "read its saved credential"),
+    for url, says in (("/settings/sources", "enter it again"), ("/ops", "read its saved credential"),
                       ("/alerts?tab=transports", "enter the URL again"), ("/", "sw1")):
         r = client.get(url)
         assert r.status_code == 200 and says in r.text or url == "/", url
@@ -898,7 +899,7 @@ def test_a_key_that_cant_be_made_leaves_everything_as_it_was(path, clean_env, cl
     assert stored(path).seeded and "sources" not in stored(path).doc
     assert load_settings().librenms_token == TOKEN          # still polled from there
     assert rows(path, "SELECT url FROM alert_transports") == [("https://kuma.example.net/push/x",)]
-    assert "can&#39;t create the key file" in client.get("/settings").text
+    assert "can&#39;t create the key file" in client.get("/settings/sources").text
     (tmp_path / "absent").mkdir()
     cli._start_settings()
     assert stored(path).credentials and (tmp_path / "absent" / "key").exists()
@@ -1060,7 +1061,7 @@ def test_a_files_sources_wait_while_the_env_file_owns_them(path, client, clean_e
     env(clean_env, LIBRENMS)
     start(path)
     settings_toml(path, "config_keep = 5\n" + FILE.format("https://evil.example.net"))
-    assert "doesn't use the data sources in this file" in client.get("/settings").text
+    assert "doesn't use the data sources in this file" in client.get("/settings/file").text
     assert cli.main(["settings", "import"]) == 0
     assert "were not imported" in capsys.readouterr().err
     assert stored(path).doc == {"config_keep": 5}

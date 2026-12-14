@@ -329,7 +329,7 @@ def test_the_page_doesnt_import_devices_from_the_file(engine, tmp_path, client_p
         db.init(c)
         store.change(c, environment(), "test", lambda d: {**d, "config_keep": 3})
     (tmp_path / "settings.toml").write_text("config_keep = 3\n" + FILE)
-    page = client_page.get("/settings").text
+    page = client_page.get("/settings/file").text
     assert "only <span class=\"mono\">patchbay settings import</span> takes them" in page
     assert 'value="' not in page.split('id="settingsfile"')[1].split("</div>")[0]
 
@@ -349,8 +349,8 @@ def form_credential(client, raw):
 def test_settings_adds_a_device_to_the_engine_with_its_ip_override(engine, signed_in, caplog):
     caplog.set_level(logging.DEBUG)
     r = form_credential(signed_in, {**V2C, "user": "ignored", "note": "access switches"})
-    assert r.status_code == 303 and r.headers["location"] == "/settings#snmp_credentials"
-    page = signed_in.get("/settings").text
+    assert r.status_code == 303 and r.headers["location"] == "/settings/snmp"
+    page = signed_in.get("/settings/snmp").text
     assert 'id="snmp-switches"' in page and "saved" in page
     r = signed_in.post("/settings/devices/add", data={**DEVICE, "note": "rack 1"}, headers=SAME)
     assert r.status_code == 200, r.text
@@ -358,7 +358,7 @@ def test_settings_adds_a_device_to_the_engine_with_its_ip_override(engine, signe
     assert engine.posts() == [{"hostname": "sw1.example.net", "overwrite_ip": "192.0.2.10",
                                "snmpver": "v2c", "community": COMMUNITY}]
     assert stored().doc["devices"] == [{**DEVICE, "note": "rack 1"}]
-    page = signed_in.get("/settings").text
+    page = signed_in.get("/settings/devices").text
     assert 'id="device-sw1.example.net"' in page
     assert_no_secret(r.text, page, everything_written(), caplog.text)
 
@@ -476,7 +476,7 @@ def test_with_sign_in_off_nobody_changes_devices(engine, clean_env, override):
         assert c.post("/settings/devices/add", data=DEVICE, headers=SAME).status_code == 403
         assert c.post("/settings/devices/remove", data={"name": "x", "confirmed": "yes"},
                       headers=SAME).status_code == 403
-        page = c.get("/settings").text
+        page = c.get("/settings/devices").text
     assert "Read-only while sign-in is off" in page.split('id="devices"')[1]
     assert 'action="/settings/devices/add"' not in page
     assert engine.seen == [] and "snmp_credentials" not in stored().doc
@@ -486,7 +486,7 @@ def test_toward_an_engine_you_run_yourself_the_section_is_read_only(engine, sign
     (engine.link / managed.MONITOR_FILE).unlink()
     r = form_credential(signed_in, V2C)
     assert r.status_code == 409 and "stack file runs" in r.text
-    page = signed_in.get("/settings").text
+    page = signed_in.get("/settings/devices").text
     assert "the stack doesn&#39;t run your monitoring engine" in page \
         or "the stack doesn't run your monitoring engine" in page
     assert 'action="/settings/devices/credential"' not in page
@@ -544,7 +544,7 @@ def test_a_device_that_the_engine_refuses_waits_an_hour(engine, signed_in, clean
     lines = run_poll()
     assert any("couldn't add sw1.example.net" in ln and "•••" in ln for ln in lines), lines
     assert_no_secret("\n".join(lines))
-    page = signed_in.get("/settings").text
+    page = signed_in.get("/settings/devices").text
     assert "not there: The monitoring engine refused it" in page
     assert_no_secret(page)
     sent = len(engine.seen)

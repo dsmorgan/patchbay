@@ -274,7 +274,7 @@ def test_settings_says_when_the_last_backup_ran_and_how_big_it_was(settings):
     import patchbay.web as web
 
     real_run(settings, at(4))
-    page = TestClient(web.app).get("/settings").text
+    page = TestClient(web.app).get("/settings/backups").text
     assert "Last backup" in page and stored(settings)["name"] in page and "bytes" in page
     assert "every day at" in page and "03:00" in page
 
@@ -285,7 +285,7 @@ def test_a_failed_backup_shows_on_settings_and_ops(settings, monkeypatch):
     monkeypatch.setattr(pdb, "backup", lambda *a, **k: (_ for _ in ()).throw(OSError("no space left")))
     real_run(settings, at(4))
     client = TestClient(web.app)
-    assert "no space left" in client.get("/settings").text
+    assert "no space left" in client.get("/settings/backups").text
     ops = client.get("/ops").text
     assert "The last scheduled backup failed" in ops and "no space left" in ops
 
@@ -400,14 +400,14 @@ def test_with_sign_in_off_the_routes_refuse_and_settings_offers_none(settings):
     for path in ("/backups", "/backups/download?name=scheduled-20261201T030000Z.db"):
         r = c.get(path)
         assert r.status_code == 403 and b"SQLite" not in r.content
-    page = c.get("/settings").text
+    page = c.get("/settings/backups").text
     assert "Download a backup" not in page and "offers no download" in page
 
 
 def test_settings_offers_the_download_when_signed_in(signed_in):
     c, settings = signed_in
     _files(settings)
-    page = c.get("/settings").text
+    page = c.get("/settings/backups").text
     assert 'href="/backups"' in page and "Download a backup" in page
 
 

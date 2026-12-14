@@ -500,7 +500,7 @@ check_link_dir patchbay-link-config-backup    # after the first start, with no r
 step "sources: no source entry; Settings lists both engines as managed (#351)"
 # patchbay reads the link file itself: nothing is typed, saved, or set
 signed_in || fail "sign-in failed"
-page=$(curl -s --max-time 20 -b "$jar" "$base/settings") || fail "Settings didn't answer"
+page=$(curl -s --max-time 20 -b "$jar" "$base/settings/sources") || fail "Settings didn't answer"
 for role in monitor config-backup; do
     grep -q "id=\"managed-$role\"" <<< "$page" || fail "Settings doesn't list the $role engine as managed"
 done

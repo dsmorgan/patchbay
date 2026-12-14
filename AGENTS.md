@@ -95,7 +95,12 @@ map positions); the MCP tools and `/healthz` open the database read-only.
 - `settings_store.py` — the settings the database owns (ADR-0005): their
   table (`SETTINGS`), the first start's seeding, the TOML file, and history.
   `settings_view.py` — the /settings page: each setting's words and inputs
-  (`TABLES`, `SINGLES`), and its edits, which `change` runs. `shortcuts.py` —
+  (`TABLES`, `SINGLES`), and its edits, which `change` runs. `settings_nav.py` —
+  its sections (#447), each at `/settings/<slug>` from the same context and
+  partials: which anchors, tables, and value blocks each one shows, `url()`
+  for a link to an anchor (templates: `settings_url`; never write
+  `/settings#x`), the search index, and each section's state for the
+  overview's cards, from the page's own context. `shortcuts.py` —
   the links to it from the device page, the maps, and /alerts: offer one only
   where the setting changes that page. Anyone can craft such a link, so it
   fills only the inputs in `settings_view.LINKED`, never a source's, and a

@@ -11,6 +11,7 @@ import pytest
 from patchbay import db as pdb, settings_view as view, shortcuts
 from patchbay.config import environment, load_settings
 from patchbay.normalize import normalize
+from patchbay.settings_nav import setting_section
 from tests.test_settings import client, history, path, put, settings_toml, stored  # noqa: F401
 from tests.test_settings_page import HOSTILE, shown
 
@@ -63,6 +64,9 @@ def net(path):
     return path
 
 
+LINK = re.compile(r"/settings(/[a-z]+)?\?")     # a shortcut
+
+
 def made(path):
     with pdb.connect(path) as c:
         return shortcuts.for_page(c, environment())
@@ -72,9 +76,10 @@ def filled(link):
     """The setting that a shortcut opens, and what it fills in."""
     url = urlsplit(link["href"])
     q = {k: v[0] for k, v in parse_qs(url.query).items()}
-    assert url.path == "/settings" and not url.netloc
     asked = view.asked(q)
     assert asked, link          # the page understands every link that a page makes
+    # the section that has the setting (#447)
+    assert url.path == f"/settings/{setting_section(asked['setting']).slug}" and not url.netloc
     if "entry" in asked:
         return asked["setting"], asked["entry"]
     assert set(asked["inputs"]) == set(q) - {"add"}, "the page drops part of this link"
@@ -153,10 +158,10 @@ def test_no_link_works_while_settings_cant_be_edited(client, path, clean_env, ne
     assert asked(client, {"add": "cables", "from.device": "core1"}) is None
     assert made(path) is None
     body, ports = on_device(client, "core1")
-    assert not ports and "/settings?" not in body
+    assert not ports and not LINK.search(body)
     for page in ("/topology", "/routed"):
         assert on_map(client, page) is None
-    assert "/settings?" not in client.get("/alerts").text
+    assert not LINK.search(client.get("/alerts").text)
 
 
 def test_no_shortcuts_with_settings_that_cant_be_read(client, net):
@@ -166,7 +171,7 @@ def test_no_shortcuts_with_settings_that_cant_be_read(client, net):
         c.execute("UPDATE settings SET entry = '{'")
         c.commit()
     assert made(net) is None
-    assert "/settings?" not in client.get("/device/core1").text
+    assert not LINK.search(client.get("/device/core1").text)
 
 
 # --- a device ---------------------------------------------------------------------
@@ -203,10 +208,10 @@ def test_what_a_port_already_has_opens_its_entry(client, net):
 
 def test_the_far_end_that_is_no_device(client, net):
     body, _ = on_device(client, "core1")
-    assert "/settings?add=aliases&amp;name=SN12345" in body
+    assert "/settings/cables?add=aliases&amp;name=SN12345" in body
     assert "/device/SN12345" not in body        # it has no page
     assert "name=edge1" not in body             # an alias doesn't merge two devices
-    assert "/settings?add=aliases&amp;device=core1" in body
+    assert "/settings/cables?add=aliases&amp;device=core1" in body
     with pdb.connect(net) as c:
         normalize(c, seed_aliases={"SN12345": "hyp1"})
         c.commit()
@@ -260,7 +265,7 @@ def test_a_declared_cable_links_to_its_entry(client, net):
         c.commit()
     body, _ = on_device(client, "core1")
     rid = shown(client, "cables")[0]["id"]
-    assert f'/settings?show=cables&amp;entry={rid}' in body
+    assert f'/settings/cables?show=cables&amp;entry={rid}' in body
     assert "name=nas1" not in body              # a name that you chose
 
 
@@ -385,7 +390,7 @@ def test_a_down_cable_of_yours_links_to_its_entry(client, net):
         c.execute("UPDATE interfaces SET oper_status = 'down' WHERE name = '1/0/3'")
         c.commit()
     body = client.get("/alerts").text
-    assert f'/settings?show=cables&amp;entry={shown(client, "cables")[0]["id"]}' in body
+    assert f'/settings/cables?show=cables&amp;entry={shown(client, "cables")[0]["id"]}' in body
 
 
 def test_a_snapshot_has_no_shortcuts(client, net, tmp_path):
@@ -400,4 +405,4 @@ def test_text_about_settings_links_to_the_section():
     from patchbay.web import settings_link
     assert settings_link(f"{HOSTILE} on Settings.", "sources") == (
         html.escape(HOSTILE).replace("&quot;", "&#34;").replace("&#x27;", "&#39;")
-        + ' on <a href="/settings#sources">Settings</a>.')
+        + ' on <a href="/settings/sources">Settings</a>.')

@@ -11,10 +11,10 @@ from html.parser import HTMLParser
 import pytest
 from fastapi.testclient import TestClient
 
-from patchbay import db as pdb, settings_store as store, settings_view as view
+from patchbay import db as pdb, settings_nav, settings_store as store, settings_view as view
 from patchbay.config import load_settings
 from tests.test_settings import (AWKWARD, ROOT, add, add_cable, client, history,  # noqa: F401
-                                 path, put, rows, set_value, stored)
+                                 path, put, rows, set_value, settings_text, stored)
 
 HOSTILE = "\"><img src=x onerror=alert(1)>'</script>"
 
@@ -38,7 +38,7 @@ def network(path):
 
 def shown(client, name):
     """The entries of one setting as the page draws them: id, text, inputs."""
-    part = client.get("/settings").text.split(f'<section class="set" id="{name}"')[1]
+    part = settings_text(client, name).split(f'<section class="set" id="{name}"')[1]
     return [{"id": m[1], "text": html.unescape(m[2]), "inputs": json.loads(m[3]), "row": m[4]}
             for m in re.finditer(r'<tr class="row[^"]*" id="row-[^"]*" data-id="([^"]*)"\s+'
                                  r'data-text="([^"]*)" data-inputs=\'([^\']*)\'>(.*?)</tr>',
@@ -66,12 +66,12 @@ def test_every_setting_has_its_words_and_inputs(client):
     for name, t in view.TABLES.items():
         assert list(t.fields) and set(t.fields) == set(store.SETTINGS[name].fields), name
         assert bool(t.order) == store.SETTINGS[name].ordered, name
-    body = client.get("/settings").text
+    body = settings_text(client)
     for name in store.SETTINGS:
         assert view.title(name) in html.unescape(body)
         assert f'id="{view.anchor(name)}"' in body
     # nobody has to know a variable or a field's stored form
-    main = body.split('<div class="settings">')[1].split("<style>")[0]
+    main = "".join(page.split("<style>")[0] for page in body.split('<div class="settings">')[1:])
     # ... except to open the sources to everyone, which only the env file can do
     main = main.replace("PATCHBAY_OPEN_SOURCE_EDITING=on", "")
     # ... and to set the MCP token with sign-in off, or to see the env file win
@@ -194,7 +194,7 @@ def test_a_refused_entry_names_each_input_and_saves_nothing(path, client, name, 
     for at, says in errors.items():
         assert says in detail["errors"][at]
     # each one has a place on the page, beside its input
-    body = client.get("/settings").text.split(f'<section class="set" id="{name}"')[1]
+    body = settings_text(client, name).split(f'<section class="set" id="{name}"')[1]
     for at in errors:
         assert f'data-err="{at}"' in body.split("</section>")[0]
     assert stored(path) == before
@@ -257,7 +257,7 @@ def test_one_value_settings_save_and_go_back_to_the_default(path, client):
                                ("librenms_pin_ips", "follow", "follow")):
         assert set_value(client, name, typed).status_code == 200
         assert stored(path).doc[name] == value
-    assert 'value="90"' in client.get("/settings").text
+    assert 'value="90"' in client.get("/settings/polling").text
     assert load_settings().librenms_pin_ips == "follow"
     for name in list(stored(path).doc):
         assert set_value(client, name, None).status_code == 200
@@ -268,14 +268,14 @@ def test_one_value_settings_save_and_go_back_to_the_default(path, client):
 
 def test_the_pin_mode_is_a_choice_of_three(path, client):
     """#309: once by default, picked from a list; anything else is refused."""
-    page = client.get("/settings").text
+    page = client.get("/settings/polling").text
     assert '<option value="once" selected>Once</option>' in page
     assert '<option value="follow" >Follow DNS</option>' in page
     assert '<option value="off" >Off</option>' in page
     r = set_value(client, "librenms_pin_ips", "on")
     assert r.status_code == 400 and "Pick one" in r.json()["detail"]["errors"]["value"]
     assert set_value(client, "librenms_pin_ips", "off").status_code == 200
-    assert '<option value="off" selected>Off</option>' in client.get("/settings").text
+    assert '<option value="off" selected>Off</option>' in client.get("/settings/polling").text
 
 
 @pytest.mark.parametrize("written, mode", [("true", "once"), ("false", "off"),
@@ -340,7 +340,7 @@ def test_moving_an_entry(path, client):
 def test_a_list_without_an_order_is_sorted_by_name(path, client):
     put(path, {"cables": [{"from": f"sw1:1/0/{n}", "to": "x"} for n in (10, 9, 1)]})
     assert [r["inputs"]["from.port"] for r in shown(client, "cables")] == ["1/0/1", "1/0/9", "1/0/10"]
-    assert 'data-do="up"' not in client.get("/settings").text
+    assert 'data-do="up"' not in client.get("/settings/cables").text
 
 
 # --- a page that's out of date -------------------------------------------------------
@@ -436,7 +436,7 @@ def test_a_provider_that_isnt_on_the_map_says_so(path, client):
 
 def test_the_pickers_offer_what_patchbay_knows(path, client):
     network(path)
-    known = json.loads(client.get("/settings").text.split('id="known">')[1].split("</script>")[0])
+    known = json.loads(client.get("/settings/cables").text.split('id="known">')[1].split("</script>")[0])
     assert [d["v"] for d in known["devices"]] == ["core1", "fw1", "hyp1", "tv"]
     assert known["networks"] == [{"v": "20", "d": "servers", "vlan": True}]
     d = client.get("/settings/device", params={"name": "ABC123"}).json()
@@ -459,16 +459,19 @@ def test_names_from_the_network_are_text(path, client):
                "aliases": [{"name": HOSTILE, "device": "x"}],
                "patch_panels": [{"name": HOSTILE, "size": 1, "pattern": "(a)" + re.escape(HOSTILE)}],
                "routed_order": [{"network": HOSTILE}, {"network": "20"}]}, who=HOSTILE)
-    body = client.get("/settings").text
+    body = settings_text(client)
     assert "<img" not in body.split("</nav>", 1)[1] and body.count("onerror") >= 5
     row, = shown(client, "cables")
     assert row["inputs"]["note"] == HOSTILE
     known = json.loads(body.split('id="known">')[1].split("</script>")[0])
     assert known["devices"][0]["v"] == HOSTILE
     # the page's script builds its lists from text, never from markup
-    source = (ROOT / "src/patchbay/templates/settings.html").read_text(encoding="utf-8")
-    for markup in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "| safe"):
-        assert markup not in source
+    for name in ("settings.html", "_settings_script.html", "_settings_nav_script.html",
+                 "_settings_frame.html", "settings_section.html", "settings_search.html"):
+        source = (ROOT / "src/patchbay/templates" / name).read_text(encoding="utf-8")
+        for markup in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write",
+                       "| safe"):
+            assert markup not in source, name
 
 
 # --- protections -----------------------------------------------------------------
@@ -509,7 +512,8 @@ def test_every_route_keeps_the_gates(path, clean_env):
     clean_env.setenv("PATCHBAY_PASSWORD", "test-password")
     for url in POSTS + SOURCE_POSTS:
         assert at.post(url, json=cable).status_code == 401
-    for url in ("/settings", "/settings/device?name=a"):
+    for url in ("/settings", "/settings/device?name=a", "/settings/search?q=a",
+                *(f"/settings/{s.slug}" for s in settings_nav.SECTIONS)):
         assert at.get(url).status_code in (302, 303, 307)
     assert len(stored(path).doc["cables"]) == 1
 
@@ -518,7 +522,7 @@ def test_opening_the_page_writes_nothing(path, client, clean_env):
     with pdb.connect(path) as c:
         pdb.init(c)
     clean_env.setenv("PATCHBAY_LINKS", "a:1=b,nope")
-    body = client.get("/settings").text
+    body = settings_text(client)
     assert "a:1 to b" in body and "nope" in body       # what the first start will import
     assert not stored(path).seeded
 
@@ -528,7 +532,7 @@ def test_opening_the_page_writes_nothing(path, client, clean_env):
 def test_the_open_editor_is_outside_what_a_refresh_replaces(client):
     """The page swaps its [data-live] regions by id after a save, and holds
     the timed reload while an edit is open."""
-    body = client.get("/settings").text
+    body = settings_text(client)
     slots, open_divs = [], []
 
     class Page(HTMLParser):

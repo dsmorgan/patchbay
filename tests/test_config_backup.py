@@ -341,9 +341,9 @@ def _form(**extra):
 def test_a_signed_in_session_adds_a_login_and_the_engine_gets_it_at_once(client, conn, env, engine):
     _set(conn, env, {"devices": DEVICES})
     r = client.post("/settings/logins", data=_form(), headers=SAME)
-    assert r.status_code == 303 and r.headers["location"].endswith("#logins")
+    assert r.status_code == 303 and r.headers["location"] == "/settings/logins?logins=saved"
     assert SECRET in (engine.configs / "router.db").read_text()
-    page = client.get("/settings").text
+    page = client.get("/settings/logins").text
     assert 'id="logins"' in page and "switches" in page and SECRET not in page
     assert "The engine's device list has 2 devices." in page
 
@@ -383,7 +383,7 @@ def test_with_sign_in_off_nobody_changes_logins(clean_env, engine, override):
     from patchbay import web
     with TestClient(web.app, follow_redirects=False) as c:
         assert c.post("/settings/logins", data=_form(), headers=SAME).status_code == 403
-        page = c.get("/settings").text
+        page = c.get("/settings/logins").text
     assert "Device credentials take sign-in" in page and "Add a login" not in page
 
 

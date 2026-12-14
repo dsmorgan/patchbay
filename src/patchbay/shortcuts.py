@@ -24,6 +24,7 @@ from .device_view import TOPO_ROLES
 from .normalize import canonical_name, declared_name_resolver, unmanaged_feeds
 from .ports import port_kind
 from .routed import rail_names
+from .settings_nav import setting_section
 from .settings_view import row_ids
 
 Port = tuple[str, str]
@@ -49,11 +50,16 @@ def for_page(conn: sqlite3.Connection, env: Mapping[str, str]) -> Shortcuts | No
 
 def _new(text: str, setting: str, **inputs: str) -> Link:
     filled = {name.replace("__", "."): v for name, v in inputs.items()}
-    return {"text": text, "href": "/settings?" + urlencode({"add": setting, **filled})}
+    return {"text": text, "href": _page(setting) + urlencode({"add": setting, **filled})}
 
 
 def _entry(text: str, setting: str, rid: str) -> Link:
-    return {"text": text, "href": "/settings?" + urlencode({"show": setting, "entry": rid})}
+    return {"text": text, "href": _page(setting) + urlencode({"show": setting, "entry": rid})}
+
+
+def _page(setting: str) -> str:
+    """The Settings section that has the setting (#447), ready for a query."""
+    return f"/settings/{setting_section(setting).slug}?"
 
 
 def _at(text: str) -> Port:

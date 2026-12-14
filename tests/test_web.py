@@ -742,7 +742,7 @@ def test_snapshots_page_empty_state(client):
     r = client.get("/snapshots")
     assert r.status_code == 200
     assert "No snapshot yet" in r.text
-    assert 'href="/settings#snapshots"' in r.text
+    assert 'href="/settings/backups#snapshots"' in r.text
 
 
 def test_ops_no_longer_offers_snapshot_buttons(client):
@@ -990,7 +990,7 @@ def test_attention_section_and_alerts_page(clean_env, tmp_path, client):
 def test_alerts_page_degrades(clean_env, tmp_path, client):
     # empty DB: checks have nothing to look at; seeded clean DB: all clear
     body = client.get("/alerts").text
-    assert "No checks have anything to look at yet" in body and 'href="/settings#sources"' in body
+    assert "No checks have anything to look at yet" in body and 'href="/settings/sources"' in body
     seed(str(tmp_path / "test.db"))
     assert "All clear" in client.get("/alerts").text
 
@@ -2852,7 +2852,7 @@ def test_ops_lists_only_what_the_env_file_sets(clean_env, client):
     assert len(names) == 11 and all(n.startswith("PATCHBAY_") for n in names)
     assert {"PATCHBAY_AUTH", "PATCHBAY_ALLOWED_HOSTS", "PATCHBAY_SNAPSHOT_DIR"} <= set(names)
     assert "librenms.example.net" not in body
-    assert "https://librenms.example.net" in client.get("/settings").text
+    assert "https://librenms.example.net" in client.get("/settings/sources").text
 
 
 def test_configs_keep_line_shows_when_oxidized_unreachable(clean_env, client):
@@ -2979,7 +2979,8 @@ def test_ops_survives_really_corrupt_db(clean_env, client):
     r = client.get("/settings")
     assert r.status_code == 200 and "Could not read the settings" in r.text
     assert "Export unavailable" in r.text
-    assert "<form" not in r.text.split("<main")[1] and "None yet" not in r.text
+    # no form but the search, which reads nothing stored
+    assert "<form" not in r.text.split('<div class="settings">')[1] and "None yet" not in r.text
     r = client.post("/settings/entry", json=cable)
     assert r.status_code == 409 and "could not read" in r.json()["detail"]
 
@@ -3114,7 +3115,7 @@ def test_settings_shows_oxidized_without_userinfo_as_no_credential(clean_env, cl
 
 
 def _source_row(client, name):
-    return client.get("/settings").text.split(f'id="row-{name}"')[1].split("</tr>")[0]
+    return client.get("/settings/sources").text.split(f'id="row-{name}"')[1].split("</tr>")[0]
 
 
 def test_configs_masks_oxidized_userinfo_in_url_and_error(clean_env, monkeypatch, client):

@@ -301,23 +301,23 @@ def test_a_signed_in_session_changes_the_password(signed_in):
     other = TestClient(_web().app, follow_redirects=False)
     other.cookies.set(auth.SESSION_COOKIE, c.cookies.get(auth.SESSION_COOKIE))
     r = _change(c)
-    assert r.status_code == 303 and r.headers["location"] == "/settings?password=changed#access"
-    assert c.get("/settings").status_code == 200                 # this session got a fresh cookie
+    assert r.status_code == 303 and r.headers["location"] == "/settings/access?password=changed"
+    assert c.get("/settings/access").status_code == 200                 # this session got a fresh cookie
     assert other.get("/").headers["location"].startswith("/login")   # the others ended
     fresh = TestClient(_web().app, follow_redirects=False)
     assert fresh.post("/login", headers=SAME, data={"password": "new password"}) \
         .headers["location"] == "/"
-    page = c.get("/settings?password=changed").text
+    page = c.get("/settings/access?password=changed").text
     assert "The password is changed" in page and "old password" not in page
 
 
 def test_a_wrong_current_password_changes_nothing(signed_in, monkeypatch):
     monkeypatch.setattr(auth, "LOGIN_DELAY", 0.01)
     before = _state(load_settings(read_db=False).db_path)[access.HASH_KEY]
-    assert _change(signed_in, current="nope").headers["location"] == "/settings?password=wrong#access"
-    assert _change(signed_in, new="short").headers["location"] == "/settings?password=short#access"
+    assert _change(signed_in, current="nope").headers["location"] == "/settings/access?password=wrong"
+    assert _change(signed_in, new="short").headers["location"] == "/settings/access?password=short"
     assert _change(signed_in, again="x" * 9).headers["location"] \
-        == "/settings?password=mismatch#access"
+        == "/settings/access?password=mismatch"
     assert _state(load_settings(read_db=False).db_path)[access.HASH_KEY] == before
 
 
@@ -331,7 +331,7 @@ def test_the_change_needs_origin_and_a_session(signed_in, client):
 def test_no_route_turns_sign_in_off(signed_in):
     paths = {getattr(r, "path", "") for r in _web().app.routes}
     assert not any("sign" in p and "off" in p for p in paths)
-    assert signed_in.get("/settings").text.count("Change the password") == 1
+    assert signed_in.get("/settings/access").text.count("Change the password") == 1
 
 
 def test_the_env_file_locks_the_control(clean_env, tmp_path):
@@ -341,7 +341,7 @@ def test_the_env_file_locks_the_control(clean_env, tmp_path):
     clean_env.setenv("PATCHBAY_PASSWORD_HASH", auth.hash_password("env password"))
     with TestClient(_web().app, follow_redirects=False) as c:
         c.cookies.set(auth.SESSION_COOKIE, auth.session_token(load_settings(), "operator"))
-        page = c.get("/settings").text
+        page = c.get("/settings/access").text
         assert "owns sign-in" in page and "Change the password" not in page
         assert _change(c, current="env password").status_code == 409
 

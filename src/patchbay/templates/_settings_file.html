@@ -1,0 +1,96 @@
+{# Settings > Settings file and history (ADR-0005 rule 1). #}
+<section class="set" id="file">
+  <h3>Settings file</h3>
+  <div id="live-file" data-live>
+  <div id="settingsfile">
+  {% if file.errors %}
+  <p class="warn">⚠ patchbay can't use <span class="mono">{{ file.path }}</span>:</p>
+  {% for e in file.errors %}<div class="mono warn">{{ e }}</div>{% endfor %}
+  {% elif not file.found %}
+  <p class="help">There's no file at <span class="mono">{{ file.path }}</span>. You don't need one.
+    To import settings from a file, put it there and reload this page.</p>
+  {% elif not file.changes %}
+  <p class="help"><span class="mono">{{ file.path }}</span> matches these settings{% set apart = (["its data sources"] if file.sources_ignored or file.sources_locked else []) + (["its devices"] if file.devices_ignored else []) %}{{ ", apart from " ~ apart | join(" and ") if apart }}.</p>
+  {% else %}
+  <p class="help"><span class="mono">{{ file.path }}</span> differs from these settings. Editing
+    the file changes nothing by itself: select what to import. Removals start unselected, because
+    removing a cable's entry removes the cable from the maps.</p>
+  <div class="scroll"><table>
+    <tr><th></th><th>setting</th><th>now</th><th>in the file</th></tr>
+    {% for c in file.changes %}
+    {% set new, old = value_text(c.setting, c.new), value_text(c.setting, c.old) %}
+    <tr><td><input type="checkbox" class="import" value="{{ c.id }}"
+                   aria-label="{{ 'Remove' if c.kind == 'remove' else 'Import' }} {{ title_of(c.setting) }}: {{ old if c.kind == 'remove' else new }}"
+                   {% if c.kind != "remove" %}checked{% endif %}></td>
+      <td>{{ title_of(c.setting) }}{% if c.kind == "order" %} (order){% endif %}</td>
+      <td class="any">{{ old or "—" }}</td>
+      <td class="any">{% if c.kind == "remove" %}<span class="warn">not in the file: importing {{ "goes back to the default" if c.setting in singles else "removes it" }}</span>{% else %}{{ new }}{% endif %}</td></tr>
+    {% endfor %}
+  </table></div>
+  <p class="foot"><button type="button" class="go" data-do="import">Import selected</button>
+    <span class="msg" role="alert"></span></p>
+  {% endif %}
+  {% if file.devices_ignored %}
+  <p class="help">The devices and SNMP credentials in this file differ too. They change the monitoring
+    engine, so only <span class="mono">patchbay settings import</span> takes them from a file.</p>
+  {% endif %}
+  {% if file.sources_ignored %}
+  <p class="help">patchbay doesn't use the data sources in this file, because they're still in your
+    env file.</p>
+  {% elif file.sources_locked %}
+  <p class="help">The data sources in this file differ too, but you can't import them here while
+    sign-in is off.</p>
+  {% endif %}
+  </div>
+  </div>
+  <div id="live-export" data-live>
+  {% if export is not none %}
+  <details id="export"><summary>Export these settings as a settings file</summary>
+    <p class="hint">Credentials and webhook URLs aren't in it.</p>
+    <pre class="mono">{{ export }}</pre></details>
+  {% else %}
+  <p class="muted" id="export">Export unavailable: fix the settings file first.</p>
+  {% endif %}
+  </div>
+</section>
+
+<section class="set" id="changes">
+  <h3>Recent changes</h3>
+  <div id="live-changes" data-live>
+  {% if changes %}
+  <div class="scroll"><table>
+    <tr><th>when</th><th>who</th><th>setting</th><th>before</th><th>after</th></tr>
+    {% for c in changes %}
+    <tr><td class="mono nowrap">{{ c.when }}</td><td>{{ c.who }}</td>
+      <td>{{ title_of(c.setting) }}</td>
+      <td class="any">{{ c.old or "—" }}</td>
+      <td class="any">{{ c.new or "removed" }}</td></tr>
+    {% endfor %}
+  </table></div>
+  {% else %}<p class="none">None yet.</p>{% endif %}
+  </div>
+</section>
+
+{% macro lines(found) %}
+  {% for where, label in (("env file", "In the env file, " ~ env_file),
+                          ("environment", "In this service's environment, such as environment: in a compose file")) %}
+  {% set names = found | selectattr(1, "equalto", where) | map(attribute=0) | list %}
+  {% if names %}<p class="help">{{ label }}: <span class="mono">{{ names | join(", ") }}</span></p>{% endif %}
+  {% endfor %}
+{% endmacro %}
+{% if unused or unused_sources %}
+<section class="set" id="unusedlines">
+  <h3>Lines that no longer do anything</h3>
+  {% if unused %}
+  <p class="help">patchbay reads these only on its first start. Change the settings above
+    instead, and delete these lines when you're ready.</p>
+  {{ lines(unused) }}
+  {% endif %}
+  {% if unused_sources %}
+  <p class="help">These set your data sources before patchbay moved them into its database. Only
+    <span class="mono">patchbay settings import</span> still reads them, for the credentials. If you
+    don't use that command, delete them, so the credentials aren't lying around in a text file.</p>
+  {{ lines(unused_sources) }}
+  {% endif %}
+</section>
+{% endif %}

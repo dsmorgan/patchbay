@@ -1,0 +1,75 @@
+{# One setting with entries (settings_view.TABLES), as `t`, with its editor. #}
+{% from "_settings_macros.html" import box, field %}
+{% set T = t.table %}
+<section class="set" id="{{ t.name }}" data-setting="{{ t.name }}" aria-labelledby="h-{{ t.name }}">
+  <h3 id="h-{{ t.name }}">{{ T.title }}</h3>
+  <p class="help">{{ T.help }}</p>
+  {% if t.name == "cables" %}
+  <div id="live-conflicts" data-live>
+  {% if conflicts %}
+  {% call box("⚠ Cables that disagree with the network", "conflicts") %}
+    <ul>{% for c in conflicts %}<li>{{ c }}</li>{% endfor %}</ul>
+    <p>A port carries one cable. If a device reports a different cable on the port, patchbay
+    shows that one instead of yours. If only a port description disagrees, patchbay keeps your
+    cable, because a description goes out of date as easily as an entry here.</p>
+  {% endcall %}
+  {% endif %}
+  </div>
+  {% endif %}
+  <div id="live-{{ t.name }}" data-live>
+  {% if t.rows %}
+    {% if t.rows | length > 15 %}
+    <p class="find"><input type="search" data-find placeholder="Filter {{ t.rows | length }} entries"
+      aria-label="Filter {{ T.title }}" autocomplete="off">
+      <button type="button" class="lk" data-do="all">Show all {{ t.rows | length }}</button>
+      <span class="muted" data-found role="status"></span></p>
+    {% endif %}
+    <table class="rows">
+      <thead><tr>{% for f in T.fields.values() %}<th scope="col">{{ f.label | replace(" (optional)", "") }}</th>{% endfor %}
+        <th scope="col">Note</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
+      <tbody>
+      {% for r in t.rows %}
+      <tr class="row{{ ' over' if loop.index > 15 }}" id="row-{{ r.id }}" data-id="{{ r.id }}"
+          data-text="{{ r.text }}" data-inputs='{{ r.inputs | tojson }}'>
+        {% for c in r.cells %}
+        <td><span{% if c.mono %} class="mono"{% endif %}>{{ c.text }}</span>
+          {%- if c.port %} <span class="port mono">{{ c.port }}</span>{% endif %}
+          {%- if c.more %} <span class="muted">{{ c.more }}</span>{% endif %}
+          {%- if c.tag %} <span class="tag{{ ' warn' if c.warn }}" {% if not c.warn %}title="No source reports this. That's fine for something patchbay can't discover. Otherwise, check the spelling."{% endif %}>{{ c.tag }}</span>{% endif %}</td>
+        {% endfor %}
+        <td class="note muted">{{ r.note }}</td>
+        <td class="acts">{% if editable %}
+          {% if t.ordered and t.rows | length > 1 %}
+          <button type="button" class="mv" data-do="up" aria-label="Move {{ r.text }} up" title="Move up" {{ "disabled" if loop.first }}>↑</button>
+          <button type="button" class="mv" data-do="down" aria-label="Move {{ r.text }} down" title="Move down" {{ "disabled" if loop.last }}>↓</button>
+          {% endif %}
+          <button type="button" class="lk" data-do="edit" aria-label="Edit {{ r.text }}">Edit</button>
+          <button type="button" class="lk del" data-do="delete" aria-label="Delete {{ r.text }}">Delete</button>
+          {% endif %}</td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    {% if T.order and t.rows | length > 1 %}<p class="hint">{{ T.order }}</p>{% endif %}
+  {% else %}
+    <p class="none">None yet.</p>
+  {% endif %}
+  </div>
+  {% if editable %}
+  <div class="slot"></div>
+  <p class="foot"><button type="button" class="go" data-do="add">{{ T.add }}</button>
+    <span class="said" role="status"></span></p>
+  <template data-blank='{{ t.blank | tojson }}'>
+    <form class="ed" autocomplete="off" novalidate>
+      {% for name, f in T.fields.items() %}{{ field(t.name, name, f, T.own_name) }}{% endfor %}
+      <fieldset class="f wide"><legend>Note (optional)</legend>
+        <textarea data-f="note" rows="2" aria-label="Note" aria-describedby="i-{{ t.name }}-note-e"
+          placeholder="Anything worth remembering, such as why or since when"></textarea>
+        <span class="err" id="i-{{ t.name }}-note-e" data-err="note"></span></fieldset>
+      <p class="msg" role="alert"></p>
+      <p class="foot"><button class="go">Save</button>
+        <button type="button" class="lk" data-do="cancel">Cancel</button></p>
+    </form>
+  </template>
+  {% endif %}
+</section>

@@ -95,17 +95,17 @@ def test_settings_says_what_holds_each_case(share, clean_env, tmp_path, monkeypa
     import patchbay.web as web
 
     client = TestClient(web.app)
-    page = client.get("/settings").text
+    page = client.get("/settings/backups").text
     assert "Deliver snapshot copies to the share" in page and "PATCHBAY_SHARE" in page
     assert "Snapshot copies don't go there" in page
     switch(True)
-    assert "delivers snapshot copies to the share" in client.get("/settings").text
+    assert "delivers snapshot copies to the share" in client.get("/settings/backups").text
     clean_env.setenv("PATCHBAY_SNAPSHOT_DELIVER_DIR", str(tmp_path / "offsite"))
-    page = client.get("/settings").text
+    page = client.get("/settings/backups").text
     assert "The env file sets the folder" in page and str(tmp_path / "offsite") in page
     clean_env.delenv("PATCHBAY_SNAPSHOT_DELIVER_DIR")
     monkeypatch.setattr(config, "share_mounted", lambda path="/share": False)
-    page = client.get("/settings").text
+    page = client.get("/settings/backups").text
     assert "There is no share" in page and "delivers nothing" in page
 
 

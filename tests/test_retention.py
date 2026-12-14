@@ -290,7 +290,7 @@ def test_snapshots_page_shows_tiers_and_spec(clean_env, tmp_path):
               "patchbay-20250103-033000.html", "patchbay-20250102-091500-alert.html"):
         (d / n).write_text("x")
     body = TestClient(app).get("/snapshots").text
-    assert 'href="/settings#snapshots"' in body
+    assert 'href="/settings/backups#snapshots"' in body
     assert "the first of each of the last 12 months" in body
     row = body[body.index("patchbay-20250101-033000.html"):]
     assert row.index("monthly, first") < row.index("</tr>")

@@ -35,7 +35,7 @@ from . import alert_view, alerting, db, expected_tunnels, known_cables, silences
 from . import access, config, mcp_token, rotation
 from . import devices as managed_devices
 from . import neighbors, wizard
-from . import config_backup, config_view, device_view, dns_fallback, limits, routed, settings_store, settings_view, shortcuts
+from . import config_backup, config_view, device_view, dns_fallback, limits, routed, settings_nav, settings_store, settings_view, shortcuts
 from . import (managed, pins, premigrate, review, scheduled_backup, source_check, source_view, sources, spare_ports,
                stack, stack_health, update_check, upgrade_notes)
 from .attention import (CATEGORIES, DEVICE_STALE_S, EVENT_WINDOW_S, PORT_DOWN_STATES, STALE_MIN,
@@ -187,10 +187,12 @@ def settings_link(text: str, section: str) -> Markup:
     """Text that sends someone to Settings, with that word as a link to the
     section. The rest can quote the network, so it is escaped."""
     return escape(text).replace("on Settings", Markup(
-        'on <a href="/settings#{}">Settings</a>').format(section))
+        'on <a href="{}">Settings</a>').format(settings_nav.url(section)))
 
 
 templates.env.filters["settings_link"] = settings_link
+# the address of a part of Settings, by the anchor that the single page had (#447)
+templates.env.globals["settings_url"] = settings_nav.url
 templates.env.filters["speed"] = human_speed
 templates.env.filters["age"] = human_age
 templates.env.filters["gateway_state"] = gateway_state
@@ -2155,17 +2157,58 @@ def _read_settings_page(view: dict) -> None:
         conn.close()
 
 
-@app.get("/settings", response_class=HTMLResponse)
-def settings_page(request: Request):
+def _settings_view(request: Request, page: str, section: settings_nav.Section | None = None,
+                   ) -> dict:
+    """The context of a Settings page (#447): every section's, so that each
+    page's links and the overview's cards can say how each one stands."""
     view: dict = {"readable": False, "editable": False, "title_of": settings_view.title,
                   "asked": settings_view.asked(request.query_params),
-                  "value_text": settings_view.value_text, "singles": settings_view.SINGLES}
+                  "value_text": settings_view.value_text, "singles": settings_view.SINGLES,
+                  "settings_page": page, "section": section,
+                  "nav_groups": settings_nav.nav(), "search_index": settings_nav.index_for_page(),
+                  "settings_script": page != "search", "show_export_note": page == "overview"}
+    view["password_note"] = PASSWORD_NOTES.get(request.query_params.get("password", ""))
     # corrupt, or locked past the timeout: say so, and show no settings
     # rather than none
-    view["password_note"] = PASSWORD_NOTES.get(request.query_params.get("password", ""))
     with contextlib.suppress(sqlite3.Error, settings_store.DeclarationReadError):
         _read_settings_page(view)
+    view["section_states"] = settings_nav.states(view)
+    return view
+
+
+def _section_for_query(request: Request) -> str | None:
+    """Where a link that still names the single page's query goes: the section
+    of the entry that it opens (shortcuts.py), or of the note a form left."""
+    q = request.query_params
+    for key in ("add", "show"):
+        if (s := settings_nav.setting_section(q.get(key, ""))) is not None:
+            return s.slug
+    if "password" in q:
+        return "access"
+    if "logins" in q:
+        return "logins"
+    return None
+
+
+@app.get("/settings", response_class=HTMLResponse)
+def settings_page(request: Request):
+    """The overview: a card for each section (#447). A link with a query from
+    the single page that Settings used to be goes to its section."""
+    if (slug := _section_for_query(request)) is not None:
+        return _see(f"/settings/{slug}?{request.url.query}")
+    view = _settings_view(request, "overview")
+    view.update(moved=settings_nav.redirects(), prefixes=settings_nav.PREFIXES)
     return templates.TemplateResponse(request, "settings.html", view)
+
+
+@app.get("/settings/search", response_class=HTMLResponse)
+def settings_search(request: Request, q: str = ""):
+    """Find a setting by its name or description (#447): a plain GET, so it
+    works without a script."""
+    q = q[:settings_nav.QUERY_MAX]
+    view = _settings_view(request, "search")
+    view.update(query=q, results=settings_nav.search(q))
+    return templates.TemplateResponse(request, "settings_search.html", view)
 
 
 # The setup wizard (#358): what a new install asks after its first password.
@@ -2951,7 +2994,7 @@ def _login_change(request: Request, edit, back: str | None = None) -> Response:
                                                     type(e).__name__)
     except settings_view.Refused as e:
         raise HTTPException(409 if e.stale else 400, str(e))
-    return Response(status_code=303, headers={"Location": back or "/settings?logins=saved#logins",
+    return Response(status_code=303, headers={"Location": back or "/settings/logins?logins=saved",
                                               "Cache-Control": "no-store"})
 
 
@@ -3148,7 +3191,7 @@ def devices_credential_add(request: Request, _: None = Depends(_device_editor),
     if why := _device_change(request, edit, {entry["name"]: secret}):
         return _device_page(request, 400, heading="SNMP credential not added", back=back,
                             error=f"Nothing was saved. {why}")
-    return Response(status_code=303, headers={"Location": back or "/settings#snmp_credentials"})
+    return Response(status_code=303, headers={"Location": back or settings_nav.url("snmp_credentials")})
 
 
 @app.post("/settings/devices/credential/remove")
@@ -3171,7 +3214,7 @@ def devices_credential_remove(request: Request, _: None = Depends(_device_editor
     if why := _device_change(request, edit):
         return _device_page(request, 409, heading="SNMP credential not removed",
                             error=f"Nothing was removed. {why}")
-    return Response(status_code=303, headers={"Location": "/settings#snmp_credentials"})
+    return Response(status_code=303, headers={"Location": settings_nav.url("snmp_credentials")})
 
 
 @contextlib.contextmanager
@@ -3347,7 +3390,7 @@ def _neighbor_change(request: Request, f: dict[str, str], change) -> Response:
     finally:
         conn.close()
     return Response(status_code=303,
-                    headers={"Location": _back(f.get("next")) or "/settings#neighbors"})
+                    headers={"Location": _back(f.get("next")) or settings_nav.url("neighbors")})
 
 
 # Adoption (#359): devices that an engine has and patchbay doesn't. A review
@@ -3576,7 +3619,7 @@ async def settings_password(request: Request):
 
     def back(code: str) -> Response:
         return Response(status_code=303, headers={
-            "Location": f"/settings?password={code}#access", "Cache-Control": "no-store"})
+            "Location": f"/settings/access?password={code}", "Cache-Control": "no-store"})
 
     if not await auth.login_slot():     # the sign-in page's brake on wrong guesses
         return back("busy")
@@ -3619,7 +3662,7 @@ def settings_mcp_token_create(request: Request, _: None = Depends(_mcp_token_edi
 def settings_mcp_token_revoke(request: Request, _: None = Depends(_mcp_token_editor)):
     with _saving_settings() as (conn, _env):
         mcp_token.revoke(conn, _author(request, load_settings(read_db=False)))
-    return Response(status_code=303, headers={"Location": "/settings#mcp"})
+    return Response(status_code=303, headers={"Location": settings_nav.url("mcp")})
 
 
 @app.post("/settings/dismiss")
@@ -3677,6 +3720,22 @@ def settings_import(request: Request, body: dict = Depends(_settings_body)):
                                  "how it checks the server. Make that change under Data sources, "
                                  "and enter the credential there.")
     return {"ok": True, "imported": len(changes)}
+
+
+@app.get("/settings/{slug}", response_class=HTMLResponse)
+def settings_section(request: Request, slug: str):
+    """One section of Settings (#447). Registered after every other route
+    under /settings, so that none of theirs reads as a section. A link that
+    opens an entry of a setting on another section goes there."""
+    section = settings_nav.BY_SLUG.get(slug)
+    if section is None:
+        raise HTTPException(404, "Settings has no such section.")
+    asked = settings_view.asked(request.query_params)
+    if asked and asked["setting"] not in section.tables:
+        return _see(f"/settings/{settings_nav.setting_section(asked['setting']).slug}"
+                    f"?{request.url.query}")
+    view = _settings_view(request, "section", section)
+    return templates.TemplateResponse(request, "settings_section.html", view)
 
 
 # one operator action at a time: repeated clicks (or a scripted hammering)

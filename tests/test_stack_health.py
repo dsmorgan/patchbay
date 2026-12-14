@@ -304,5 +304,5 @@ def test_a_note_in_a_setting_ships_as_the_export_shows_it(note_file, client, mon
     typed into a setting is in the export, and so in the bundle."""
     c, _ = client
     engines(monkeypatch, healthy)
-    assert "typed-in-a-note-4711" in c.get("/settings").text
+    assert "typed-in-a-note-4711" in c.get("/settings/cables").text
     assert "typed-in-a-note-4711" in c.get("/ops/support-bundle").json()["settings"]

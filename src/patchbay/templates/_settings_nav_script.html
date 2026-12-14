@@ -1,0 +1,60 @@
+{# Find a setting, as you type (#447): the matches from the index that the page
+   carries (settings_nav.index_for_page), as links. Enter, or no script at all,
+   opens the results page, which the server builds from the same index. Text
+   goes in with textContent, never as HTML. #}
+<script>
+(() => {
+  const input = document.getElementById("setfind-q"), list = document.getElementById("setquick");
+  const index = JSON.parse(document.getElementById("setindex").textContent);
+  const SHOWN = 8;
+  const el = (tag, cls, text) => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text) e.textContent = text;
+    return e;
+  };
+  function show() {
+    const words = input.value.toLowerCase().split(/\s+/).filter(Boolean);
+    if (!words.length) { list.hidden = true; list.replaceChildren(); return; }
+    const has = (text, w) => text.toLowerCase().includes(w);
+    const hits = index.filter(e => words.every(w => has(`${e.t} ${e.d}`, w)));
+    hits.sort((a, b) => words.every(w => has(b.t, w)) - words.every(w => has(a.t, w)));
+    const items = hits.slice(0, SHOWN).map(e => {
+      const li = el("li"), a = el("a", "", e.t);
+      a.href = e.h;
+      a.append(el("span", "where", e.s));
+      li.append(a);
+      return li;
+    });
+    const more = el("li", "more", hits.length
+      ? (hits.length > SHOWN ? `${hits.length - SHOWN} more: press Enter to see every match.` : "")
+      : "Nothing matches.");
+    if (more.textContent) items.push(more);
+    list.replaceChildren(...items);
+    list.hidden = false;
+  }
+  input.addEventListener("input", show);
+  input.addEventListener("keydown", e => {
+    if (e.key === "Escape") { list.hidden = true; }
+    else if (e.key === "ArrowDown" && !list.hidden) {
+      e.preventDefault();
+      list.querySelector("a")?.focus();
+    }
+  });
+  list.addEventListener("keydown", e => {
+    const links = [...list.querySelectorAll("a")], i = links.indexOf(document.activeElement);
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const next = i + (e.key === "ArrowDown" ? 1 : -1);
+      (next < 0 ? input : links[Math.min(next, links.length - 1)]).focus();
+    } else if (e.key === "Escape") { list.hidden = true; input.focus(); }
+  });
+  // a click elsewhere closes the list; the focus moving into it doesn't
+  document.addEventListener("click", e => { if (!e.target.closest(".setfind")) list.hidden = true; });
+  // a link to a part of this same page: close the list and let the hash land
+  list.addEventListener("click", e => {
+    const a = e.target.closest("a");
+    if (a && a.pathname === location.pathname) list.hidden = true;
+  });
+})();
+</script>

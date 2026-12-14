@@ -1,0 +1,30 @@
+{% extends "_settings_frame.html" %}
+{% block title %}find a setting — settings — patchbay{% endblock %}
+{# Find a setting (#447): the settings whose name or description has every
+   word, from settings_nav.INDEX. The page works without a script; the
+   second column's script only offers the same matches as you type. #}
+{% block breadcrumb %}<nav class="breadcrumb" aria-label="Breadcrumb"><a href="/settings">Settings</a> / Find a setting</nav>{% endblock %}
+{% block page_title %}Find a setting{% endblock %}
+{% block purpose %}Settings whose name or description has every word that you typed.{% endblock %}
+
+{% macro marked(parts) %}{% for text, hit in parts %}{% if hit %}<mark>{{ text }}</mark>{% else %}{{ text }}{% endif %}{% endfor %}{% endmacro %}
+
+{% block settings_body %}
+{% if not query.strip() %}
+<p class="help">Type a word from a setting's name or description, such as <i>backup</i>,
+  <i>cable</i>, or <i>token</i>.</p>
+{% elif not results %}
+<p class="help" role="status">Nothing matches <b>{{ query }}</b>. Try fewer words, or another
+  word from the setting's description.</p>
+{% else %}
+<p class="help" role="status">{{ results | length }} setting{{ "" if results | length == 1 else "s" }}
+  match <b>{{ query }}</b>.</p>
+<ol class="setresults">
+  {% for r in results %}
+  <li><a href="{{ r.href }}">{{ marked(r.title) }}</a>
+    <span class="where">{{ r.entry.section.group }} / {{ r.entry.section.title }}</span>
+    <p>{{ marked(r.text) }}</p></li>
+  {% endfor %}
+</ol>
+{% endif %}
+{% endblock %}

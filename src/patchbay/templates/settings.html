@@ -1,50 +1,48 @@
-{% extends "base.html" %}
+{% extends "_settings_frame.html" %}
 {% block title %}settings — patchbay{% endblock %}
-{# The Settings page (ADR-0005, build step 2). The server draws everything
-   that is stored; the script only opens an editor, posts it, and swaps the
-   fresh [data-live] regions in. Names come from the network, so the script
-   writes text with textContent and .value, never as HTML. #}
+{# The Settings overview (#447): a card for each section, with its state, and
+   what needs you before anything else. Each section has its own page
+   (settings_section.html). Old links name an anchor of the single page that
+   Settings used to be: the script below sends a known one to its section. #}
+{% from "_settings_macros.html" import box %}
 
-{% from "_settings_macros.html" import box, entry, field, value_inputs, value_form %}
-
-{% block main %}
-<div class="settings">
-{% if not readable %}
-{% call box("⚠ Could not read the settings") %}
-  <p>The database is locked or damaged. Your settings aren't lost, but patchbay can't show
-  or save them, and it doesn't poll until it can read them. Reload this page to try again. If
-  this lasts longer than a poll, restore a backup.</p>
-{% endcall %}
-<p class="muted">Export unavailable: patchbay could not read the settings.</p>
-{% else %}
+{% block settings_body %}
+<script type="application/json" id="setmoved">{{ moved | tojson }}</script>
+<script>
+(() => {
+  // an old link, such as /settings#backups, goes to the section that has it
+  const at = decodeURIComponent(location.hash.slice(1));
+  if (!at) return;
+  const moved = JSON.parse(document.getElementById("setmoved").textContent);
+  const prefixes = {{ prefixes | tojson }};
+  let to = Object.hasOwn(moved, at) ? moved[at] : null;
+  if (!to) {
+    const p = Object.keys(prefixes).find(p => at.startsWith(p));
+    if (p) to = `/settings/${prefixes[p]}#${encodeURIComponent(at)}`;
+  }
+  if (to) location.replace(to);
+})();
+</script>
 
 <p class="muted lead">A change applies from the next poll, with no restart. patchbay keeps these
-settings in its database, so <a href="#export">export them</a> or back up the database. Sign-in
-and HTTPS stay in your env file.</p>
+settings in its database, so <a href="/settings/file#export">export them</a> or back up the database.
+Sign-in and HTTPS stay in your env file.</p>
 
 {% if wizard_open %}
 {% call box("Setup isn't finished", "wizard", "--accent") %}
   <p>The setup wizard has screens left: your first switch, its neighbors, the platform sources,
-  and the key file. Everything on them is here too.
+  and the key file. Everything on them is in these sections too.
   <a href="/setup/wizard">Continue setup</a></p>
-{% endcall %}
-{% endif %}
-
-{% if blocked %}
-{% call box("⚠ patchbay can't use the settings file", "fileblocked") %}
-  <p>Fix <span class="mono">{{ file.path }}</span>. Until then, patchbay doesn't import its
-  settings or poll, and you can't change anything here. The settings below are incomplete.</p>
-  {% for e in file.errors %}<div class="mono">{{ e }}</div>{% endfor %}
 {% endcall %}
 {% endif %}
 
 <div id="live-leftout" data-live>
 {% if left_out %}
 {% call box("⚠ Values that patchbay couldn't import", "leftout") %}
-  <p>These came from your env file or the old Ops page. Add each one below if you still need
-  it, and then dismiss it here.</p>
+  <p>These came from your env file or the old Ops page. Add each one in its section if you still
+  need it, and then dismiss it here.</p>
   <ul>{% for l in left_out %}
-    <li><a href="#{{ l.anchor }}">{{ l.title }}</a>
+    <li><a href="{{ settings_url(l.anchor) }}">{{ l.title }}</a>
       <span class="mono">{{ l.line }}</span>
       {% if editable %}<button type="button" class="lk" data-do="dismiss" data-line="{{ l.line }}"
         aria-label="Dismiss {{ l.line }}">Dismiss</button>{% endif %}</li>
@@ -53,438 +51,16 @@ and HTTPS stay in your env file.</p>
 {% endif %}
 </div>
 
-<div id="live-nav" data-live>
-<nav class="filters" aria-label="Settings on this page">
-  <a class="fchip" href="#sources">Data sources{% if sources.rows %} <b>{{ sources.rows | length }}</b>{% endif %}</a>
-  <a class="fchip" href="#devices">Devices{% if device_list.devices %} <b>{{ device_list.devices | length }}</b>{% endif %}</a>
-  <a class="fchip" href="#logins">Config backup logins{% if logins.rows %} <b>{{ logins.rows | length }}</b>{% endif %}</a>
-  {% for t in tables %}<a class="fchip" href="#{{ t.name }}">{{ t.table.title }}{% if t.rows %} <b>{{ t.rows | length }}</b>{% endif %}</a>
-  {% endfor %}{% for g in groups %}<a class="fchip" href="#{{ g.anchor }}">{{ g.title }}</a>
-  {% endfor %}<a class="fchip" href="#file">Settings file</a>
-  <a class="fchip" href="#changes">Recent changes</a>
-</nav>
-</div>
-
-<h2>Where patchbay gets its data</h2>
-{% include "_settings_sources.html" %}
-
-{% set dv = device_list %}
-<h2>Devices</h2>
-<section class="set" id="devices" aria-labelledby="h-devices">
-  <h3 id="h-devices">Devices</h3>
-  <p class="help">The switches, routers, and other devices that the monitoring engine checks over SNMP.
-    patchbay adds each one to the engine with its address as the IP override, so the engine monitors
-    it by address even when DNS is down, and adds it again where the engine lacks it, as after a
-    restore. Everything else about a device stays in the engine. patchbay itself never connects to a
-    device.</p>
-  {% if not dv.managed %}
-  {% call box("Read-only: the stack doesn't run your monitoring engine", "deviceslocked", "--line") %}
-    <p>patchbay adds devices only to a monitoring engine that the stack file runs. Add devices to
-    your own LibreNMS in its UI.</p>
-  {% endcall %}
-  {% elif not dv.signed_in %}
-  {% call box("Read-only while sign-in is off", "devicessignin", "--line") %}
-    <p>Adding or removing a device changes the monitoring engine, so it takes a signed-in session.
-    <span class="mono">{{ sources.override }}</span> doesn't open it.</p>
-  {% endcall %}
-  {% endif %}
-  {% if dv.devices %}
-  <table class="rows" aria-label="Devices">
-    <thead><tr><th scope="col">Name</th><th scope="col">Address</th><th scope="col">SNMP credential</th>
-      <th scope="col">In the engine</th><th scope="col">Note</th>
-      <th scope="col"><span class="sr">Actions</span></th></tr></thead>
-    <tbody>
-    {% for d in dv.devices %}
-    <tr id="device-{{ d.name }}">
-      <td class="mono">{{ d.name }}</td><td class="mono">{{ d.address }}</td>
-      <td>{{ d.snmp or "none" }}</td>
-      <td>{% if d.missing %}<span class="tag warn">{{ d.engine }}</span>{% else %}{{ d.engine }}{% endif %}</td>
-      <td class="note muted">{{ d.note }}</td>
-      <td class="acts">{% if dv.editable %}
-        <form method="post" action="/settings/devices/remove" style="display:inline">
-          <input type="hidden" name="name" value="{{ d.name }}">
-          <button type="submit" class="lk del" aria-label="Remove {{ d.name }}">Remove</button></form>
-        {% endif %}</td>
-    </tr>
-    {% endfor %}
-    </tbody>
-  </table>
-  {% else %}<p class="none">None yet.</p>{% endif %}
-  {% if dv.editable %}
-  {% if dv.usable %}
-  {% include "_device_add_form.html" %}
-  {% else %}
-  <p class="help">Add an SNMP credential below, and then the devices that use it.</p>
-  {% endif %}
-  {% endif %}
-  {% include "_adopt.html" %}
-</section>
-
-{% include "_neighbor_suggestions.html" %}
-
-<section class="set" id="snmp_credentials" aria-labelledby="h-snmp">
-  <h3 id="h-snmp">SNMP credentials</h3>
-  <p class="help">Named, so that many devices can share one. A secret is encrypted with the key file,
-    never shown again, and left out of exports. The engine keeps a copy of it for each device. A
-    credential is added and removed, not changed. To change one that devices use, add a new
-    credential.</p>
-  {% if dv.credentials %}
-  <table class="rows" aria-label="SNMP credentials">
-    <thead><tr><th scope="col">Credential</th><th scope="col">Secret</th><th scope="col">Devices</th>
-      <th scope="col">Note</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
-    <tbody>
-    {% for c in dv.credentials %}
-    <tr id="snmp-{{ c.name }}">
-      <td>{{ c.text }}</td>
-      <td>{% if c.saved %}saved{% elif c.needs %}<span class="tag warn">none: add a new credential</span>{% else %}<span class="muted">none needed</span>{% endif %}</td>
-      <td>{{ c.used or "none" }}</td>
-      <td class="note muted">{{ c.note }}</td>
-      <td class="acts">{% if dv.editable and not c.used %}
-        <form method="post" action="/settings/devices/credential/remove" style="display:inline">
-          <input type="hidden" name="name" value="{{ c.name }}">
-          <button type="submit" class="lk del" aria-label="Remove {{ c.name }}">Remove</button></form>
-        {% endif %}</td>
-    </tr>
-    {% endfor %}
-    </tbody>
-  </table>
-  {% else %}<p class="none">None yet.</p>{% endif %}
-  {% if dv.editable %}
-  {% include "_snmp_credential_form.html" %}
-  {% endif %}
-</section>
-
-{% from "_login_form.html" import login_form %}
-<section class="set" id="logins" aria-labelledby="h-logins">
-  <h3 id="h-logins">Config backup logins</h3>
-  <p class="help">The login that the config backup engine signs in to a device with, to read its
-    config. Use a read-only account. patchbay encrypts each password with the key file, never shows it
-    again, and leaves it out of exports. For the engine that the stack runs, patchbay writes the
-    device list, with each device's address, and the engine picks it up by itself.</p>
-  <p class="help">The engine doesn't check a device's SSH host key, so anything that answers at a
-    device's address receives that device's login. Use a read-only account that can do nothing
-    else, on a network that you trust.</p>
-  {% set E = logins.engine %}
-  {% if request.query_params.get("logins") == "saved" %}<p role="status" style="color: var(--ok)">Saved.</p>{% endif %}
-  {% if E.state == "off" %}
-  <p class="help">This install has no config backup engine that the stack file runs, so patchbay writes no
-    device list. A login saved here waits for one.</p>
-  {% elif E.state in ("unreachable", "hand-written") and E.quiet %}
-  <p class="help">{{ E.why }}</p>
-  {% elif E.state in ("unreachable", "hand-written") %}
-  {% call box("⚠ patchbay doesn't write the config backup engine's files", "loginsengine") %}<p>{{ E.why }}</p>{% endcall %}
-  {% elif E.state == "idle" %}
-  <p class="help">patchbay writes the engine's device list once a device has a login with a password.</p>
-  {% elif E.state == "pending" %}
-  <p class="help">patchbay writes the engine's device list ({{ E.devices }} device{{ "" if E.devices == 1 else "s" }}) at the next poll.</p>
-  {% else %}
-  <p class="help">The engine's device list has {{ E.devices }} device{{ "" if E.devices == 1 else "s" }}.</p>
-  {% endif %}
-  {% if E.left_out %}
-  {% call box("Devices left out of the engine's list", "loginsleft") %}
-    <ul>{% for device, why in E.left_out.items() %}<li><b>{{ device }}</b>: {{ why }}.</li>{% endfor %}</ul>
-  {% endcall %}
-  {% endif %}
-  {% if not logins.signed_in %}
-  {% call box("Read-only while sign-in is off", "loginslocked", "--line") %}
-    <p>Device credentials take sign-in, even where everyone may edit the data sources.
-    Turn on sign-in to change them here, or use <span class="mono">patchbay settings import</span>.</p>
-  {% endcall %}
-  {% endif %}
-  {% if logins.rows %}
-  <table class="rows">
-    <thead><tr><th scope="col">Login</th><th scope="col">User name</th><th scope="col">Password</th>
-      <th scope="col">Devices</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
-    <tbody>
-    {% for r in logins.rows %}
-    <tr id="login-{{ loop.index }}">
-      <td>{{ r.name }}</td><td class="mono">{{ r.user }}</td>
-      <td>{% if r.state == "saved" %}{{ r.state_text }}{% else %}<span class="tag warn">{{ r.state_text }}</span>{% endif %}</td>
-      <td>{% for d in r.devices %}{{ d.name }} <span class="muted">({{ d.model }})</span>{{ ", " if not loop.last }}{% else %}<span class="muted">none</span>{% endfor %}</td>
-      <td class="acts">{% if logins.editable %}
-        <form method="post" action="/settings/logins/delete" style="display:inline"
-              onsubmit="return confirm('Remove the login {{ r.name }}? Its password is deleted, and its devices leave the engine\'s device list. Their backups so far stay.')">
-          <input type="hidden" name="name" value="{{ r.name }}"><input type="hidden" name="rid" value="{{ r.id }}">
-          <button type="submit" class="lk del">Remove</button></form>{% endif %}</td>
-    </tr>
-    {% if logins.editable %}
-    <tr><td colspan="5"><details><summary>Edit {{ r.name }}</summary>{{ login_form(r, logins) }}</details></td></tr>
-    {% endif %}
-    {% endfor %}
-    </tbody>
-  </table>
-  {% else %}
-  <p class="none">None yet.</p>
-  {% endif %}
-  {% if logins.editable %}
-  <details><summary>Add a login</summary>{{ login_form(None, logins) }}</details>
-  <datalist id="oxidized-models">{% for m in logins.models %}<option value="{{ m }}">{% endfor %}</datalist>
-  {% endif %}
-</section>
-
-<h2>Your network</h2>
-{% for t in tables %}
-{% set T = t.table %}
-<section class="set" id="{{ t.name }}" data-setting="{{ t.name }}" aria-labelledby="h-{{ t.name }}">
-  <h3 id="h-{{ t.name }}">{{ T.title }}</h3>
-  <p class="help">{{ T.help }}</p>
-  {% if t.name == "cables" %}
-  <div id="live-conflicts" data-live>
-  {% if conflicts %}
-  {% call box("⚠ Cables that disagree with the network", "conflicts") %}
-    <ul>{% for c in conflicts %}<li>{{ c }}</li>{% endfor %}</ul>
-    <p>A port carries one cable. If a device reports a different cable on the port, patchbay
-    shows that one instead of yours. If only a port description disagrees, patchbay keeps your
-    cable, because a description goes out of date as easily as an entry here.</p>
-  {% endcall %}
-  {% endif %}
-  </div>
-  {% endif %}
-  <div id="live-{{ t.name }}" data-live>
-  {% if t.rows %}
-    {% if t.rows | length > 15 %}
-    <p class="find"><input type="search" data-find placeholder="Filter {{ t.rows | length }} entries"
-      aria-label="Filter {{ T.title }}" autocomplete="off">
-      <button type="button" class="lk" data-do="all">Show all {{ t.rows | length }}</button>
-      <span class="muted" data-found role="status"></span></p>
-    {% endif %}
-    <table class="rows">
-      <thead><tr>{% for f in T.fields.values() %}<th scope="col">{{ f.label | replace(" (optional)", "") }}</th>{% endfor %}
-        <th scope="col">Note</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
-      <tbody>
-      {% for r in t.rows %}
-      <tr class="row{{ ' over' if loop.index > 15 }}" id="row-{{ r.id }}" data-id="{{ r.id }}"
-          data-text="{{ r.text }}" data-inputs='{{ r.inputs | tojson }}'>
-        {% for c in r.cells %}
-        <td><span{% if c.mono %} class="mono"{% endif %}>{{ c.text }}</span>
-          {%- if c.port %} <span class="port mono">{{ c.port }}</span>{% endif %}
-          {%- if c.more %} <span class="muted">{{ c.more }}</span>{% endif %}
-          {%- if c.tag %} <span class="tag{{ ' warn' if c.warn }}" {% if not c.warn %}title="No source reports this. That's fine for something patchbay can't discover. Otherwise, check the spelling."{% endif %}>{{ c.tag }}</span>{% endif %}</td>
-        {% endfor %}
-        <td class="note muted">{{ r.note }}</td>
-        <td class="acts">{% if editable %}
-          {% if t.ordered and t.rows | length > 1 %}
-          <button type="button" class="mv" data-do="up" aria-label="Move {{ r.text }} up" title="Move up" {{ "disabled" if loop.first }}>↑</button>
-          <button type="button" class="mv" data-do="down" aria-label="Move {{ r.text }} down" title="Move down" {{ "disabled" if loop.last }}>↓</button>
-          {% endif %}
-          <button type="button" class="lk" data-do="edit" aria-label="Edit {{ r.text }}">Edit</button>
-          <button type="button" class="lk del" data-do="delete" aria-label="Delete {{ r.text }}">Delete</button>
-          {% endif %}</td>
-      </tr>
-      {% endfor %}
-      </tbody>
-    </table>
-    {% if T.order and t.rows | length > 1 %}<p class="hint">{{ T.order }}</p>{% endif %}
-  {% else %}
-    <p class="none">None yet.</p>
-  {% endif %}
-  </div>
-  {% if editable %}
-  <div class="slot"></div>
-  <p class="foot"><button type="button" class="go" data-do="add">{{ T.add }}</button>
-    <span class="said" role="status"></span></p>
-  <template data-blank='{{ t.blank | tojson }}'>
-    <form class="ed" autocomplete="off" novalidate>
-      {% for name, f in T.fields.items() %}{{ field(t.name, name, f, T.own_name) }}{% endfor %}
-      <fieldset class="f wide"><legend>Note (optional)</legend>
-        <textarea data-f="note" rows="2" aria-label="Note" aria-describedby="i-{{ t.name }}-note-e"
-          placeholder="Anything worth remembering, such as why or since when"></textarea>
-        <span class="err" id="i-{{ t.name }}-note-e" data-err="note"></span></fieldset>
-      <p class="msg" role="alert"></p>
-      <p class="foot"><button class="go">Save</button>
-        <button type="button" class="lk" data-do="cancel">Cancel</button></p>
-    </form>
-  </template>
-  {% endif %}
-</section>
-{% endfor %}
-
-<h2>How patchbay behaves</h2>
-{% for g in groups %}
-<section class="set" id="{{ g.anchor }}" aria-labelledby="h-{{ g.anchor }}">
-  <h3 id="h-{{ g.anchor }}">{{ g.title }}</h3>
-  {% for v in g["items"] %}
-  {{ value_form(v, editable) }}
+{% for g in nav_groups %}
+<h2>{{ g.name }}</h2>
+<div class="setcards">
+  {% for s in g.sections %}{% set st = section_states.get(s.slug) %}
+  <a class="card setcard" href="/settings/{{ s.slug }}">
+    <span class="name">{{ s.title }}</span>
+    <span class="sub">{{ s.description }}</span>
+    {% if st %}<span class="state {{ st.tone }}"><i class="tone" aria-hidden="true"></i>{{ st.text }}</span>{% endif %}
+  </a>
   {% endfor %}
-  {% if g.anchor == "snapshots" %}
-  <div id="live-share" data-live class="help">
-    {% if share.env_dir %}
-    <p>The env file sets the folder (<span class="mono">PATCHBAY_SNAPSHOT_DELIVER_DIR</span> in
-      <span class="mono">{{ share.env_file }}</span>), and it wins: patchbay delivers snapshot copies to
-      <span class="mono">{{ share.env_dir }}</span>, whatever the switch says. Remove the variable to
-      use the share instead.</p>
-    {% elif not share.mounted %}
-    <p>There is no share: this install doesn't mount <span class="mono">/share</span>, which the
-      stack file does. {% if share.on %}Until it is mounted, patchbay delivers nothing.{% endif %}</p>
-    {% elif share.on %}
-    <p>patchbay delivers snapshot copies to the share, <span class="mono">/share</span>.</p>
-    {% else %}
-    <p>The share, <span class="mono">/share</span>, is mounted. Snapshot copies don't go there.</p>
-    {% endif %}
-  </div>
-  {% endif %}
-  {% if g.anchor == "backups" %}
-  {% include "_backups_status.html" %}
-  {% endif %}
-</section>
-{% endfor %}
-
-<h2>Access for assistants</h2>
-<section class="set" id="mcp" aria-labelledby="h-mcp">
-  <h3 id="h-mcp">MCP token</h3>
-  <p class="help">An AI assistant opens <span class="mono">/mcp</span> with this token as a bearer token.
-  patchbay shows the token once, when you create it, and keeps only a hash. Without a token,
-  <span class="mono">/mcp</span> answers 404.</p>
-  {% if mcp.env %}
-  <p class="help">The env file sets the token (<span class="mono">PATCHBAY_MCP_TOKEN</span> in
-  <span class="mono">{{ env_file }}</span>), and it wins, so these controls are off. Remove the variable and
-  restart to manage the token here.{% if mcp.exists %} A token created here is kept but unused while the
-  variable is set.{% endif %}</p>
-  {% elif not mcp.signed_in %}
-  <p class="help">Sign-in is off, so the token can't be created here. Set
-  <span class="mono">PATCHBAY_MCP_TOKEN</span> in <span class="mono">{{ env_file }}</span> and restart.</p>
-  {% elif mcp.exists %}
-  <p>A token exists{% if mcp.created %}, created <span class="mono">{{ mcp.created }}</span>{% endif %}.</p>
-  <form method="post" action="/settings/mcp-token/revoke?expect={{ mcp.version }}" style="display:inline">
-    <button type="submit">Revoke the token</button></form>
-  <form method="post" action="/settings/mcp-token?expect={{ mcp.version }}" style="display:inline"
-        onsubmit="return confirm('Replace the token? The current one stops working.')">
-    <button type="submit">Create a new token</button></form>
-  {% else %}
-  <p>No token is set.</p>
-  <form method="post" action="/settings/mcp-token?expect={{ mcp.version }}"><button type="submit">Create a token</button></form>
-  {% endif %}
-</section>
-
-<h2>Sign-in</h2>
-<section class="set" id="access" aria-labelledby="h-access">
-  <h3 id="h-access">Password</h3>
-  {% if password_note %}<p role="status" style="color: var(--{{ 'ok' if password_note[0] == 'ok' else 'crit' }})">{{ password_note[1] }}</p>{% endif %}
-  {% if signin.locked %}
-  <p class="help">The env file sets <span class="mono">{{ signin.locked }}</span> (in
-  <span class="mono">{{ env_file }}</span>), so it owns sign-in and these controls are off. Change it there
-  and restart. A password created before that stays in the database, unused, while the variable is set.</p>
-  {% elif signin.changeable %}
-  <p class="help">Changing the password signs out every other session. Settings never turns sign-in off.
-  If you forget the password, run <span class="mono">patchbay access set-password</span> on the host,
-  for example with <span class="mono">docker compose exec patchbay patchbay access set-password</span>.</p>
-  <form method="post" action="/settings/password" autocomplete="off">
-    <p><label>Current password<br><input type="password" name="current" required autocomplete="current-password"></label></p>
-    <p><label>New password<br><input type="password" name="new" required minlength="8" autocomplete="new-password"></label></p>
-    <p><label>New password again<br><input type="password" name="again" required autocomplete="new-password"></label></p>
-    <button type="submit">Change the password</button>
-  </form>
-  {% else %}
-  <p class="help">Sign-in is off. Run <span class="mono">patchbay access set-password</span> on the host to
-  set a password and turn it on, for example with
-  <span class="mono">docker compose exec patchbay patchbay access set-password</span>.</p>
-  {% endif %}
-</section>
-
-<h2>Files and history</h2>
-<section class="set" id="file">
-  <h3>Settings file</h3>
-  <div id="live-file" data-live>
-  <div id="settingsfile">
-  {% if file.errors %}
-  <p class="warn">⚠ patchbay can't use <span class="mono">{{ file.path }}</span>:</p>
-  {% for e in file.errors %}<div class="mono warn">{{ e }}</div>{% endfor %}
-  {% elif not file.found %}
-  <p class="help">There's no file at <span class="mono">{{ file.path }}</span>. You don't need one.
-    To import settings from a file, put it there and reload this page.</p>
-  {% elif not file.changes %}
-  <p class="help"><span class="mono">{{ file.path }}</span> matches these settings{% set apart = (["its data sources"] if file.sources_ignored or file.sources_locked else []) + (["its devices"] if file.devices_ignored else []) %}{{ ", apart from " ~ apart | join(" and ") if apart }}.</p>
-  {% else %}
-  <p class="help"><span class="mono">{{ file.path }}</span> differs from these settings. Editing
-    the file changes nothing by itself: select what to import. Removals start unselected, because
-    removing a cable's entry removes the cable from the maps.</p>
-  <div class="scroll"><table>
-    <tr><th></th><th>setting</th><th>now</th><th>in the file</th></tr>
-    {% for c in file.changes %}
-    {% set new, old = value_text(c.setting, c.new), value_text(c.setting, c.old) %}
-    <tr><td><input type="checkbox" class="import" value="{{ c.id }}"
-                   aria-label="{{ 'Remove' if c.kind == 'remove' else 'Import' }} {{ title_of(c.setting) }}: {{ old if c.kind == 'remove' else new }}"
-                   {% if c.kind != "remove" %}checked{% endif %}></td>
-      <td>{{ title_of(c.setting) }}{% if c.kind == "order" %} (order){% endif %}</td>
-      <td class="any">{{ old or "—" }}</td>
-      <td class="any">{% if c.kind == "remove" %}<span class="warn">not in the file: importing {{ "goes back to the default" if c.setting in singles else "removes it" }}</span>{% else %}{{ new }}{% endif %}</td></tr>
-    {% endfor %}
-  </table></div>
-  <p class="foot"><button type="button" class="go" data-do="import">Import selected</button>
-    <span class="msg" role="alert"></span></p>
-  {% endif %}
-  {% if file.devices_ignored %}
-  <p class="help">The devices and SNMP credentials in this file differ too. They change the monitoring
-    engine, so only <span class="mono">patchbay settings import</span> takes them from a file.</p>
-  {% endif %}
-  {% if file.sources_ignored %}
-  <p class="help">patchbay doesn't use the data sources in this file, because they're still in your
-    env file.</p>
-  {% elif file.sources_locked %}
-  <p class="help">The data sources in this file differ too, but you can't import them here while
-    sign-in is off.</p>
-  {% endif %}
-  </div>
-  </div>
-  <div id="live-export" data-live>
-  {% if export is not none %}
-  <details id="export"><summary>Export these settings as a settings file</summary>
-    <p class="hint">Credentials and webhook URLs aren't in it.</p>
-    <pre class="mono">{{ export }}</pre></details>
-  {% else %}
-  <p class="muted" id="export">Export unavailable: fix the settings file first.</p>
-  {% endif %}
-  </div>
-</section>
-
-<section class="set" id="changes">
-  <h3>Recent changes</h3>
-  <div id="live-changes" data-live>
-  {% if changes %}
-  <div class="scroll"><table>
-    <tr><th>when</th><th>who</th><th>setting</th><th>before</th><th>after</th></tr>
-    {% for c in changes %}
-    <tr><td class="mono nowrap">{{ c.when }}</td><td>{{ c.who }}</td>
-      <td>{{ title_of(c.setting) }}</td>
-      <td class="any">{{ c.old or "—" }}</td>
-      <td class="any">{{ c.new or "removed" }}</td></tr>
-    {% endfor %}
-  </table></div>
-  {% else %}<p class="none">None yet.</p>{% endif %}
-  </div>
-</section>
-
-{% macro lines(found) %}
-  {% for where, label in (("env file", "In the env file, " ~ env_file),
-                          ("environment", "In this service's environment, such as environment: in a compose file")) %}
-  {% set names = found | selectattr(1, "equalto", where) | map(attribute=0) | list %}
-  {% if names %}<p class="help">{{ label }}: <span class="mono">{{ names | join(", ") }}</span></p>{% endif %}
-  {% endfor %}
-{% endmacro %}
-{% if unused or unused_sources %}
-<section class="set" id="unusedlines">
-  <h3>Lines that no longer do anything</h3>
-  {% if unused %}
-  <p class="help">patchbay reads these only on its first start. Change the settings above
-    instead, and delete these lines when you're ready.</p>
-  {{ lines(unused) }}
-  {% endif %}
-  {% if unused_sources %}
-  <p class="help">These set your data sources before patchbay moved them into its database. Only
-    <span class="mono">patchbay settings import</span> still reads them, for the credentials. If you
-    don't use that command, delete them, so the credentials aren't lying around in a text file.</p>
-  {{ lines(unused_sources) }}
-  {% endif %}
-</section>
-{% endif %}
-
-<script type="application/json" id="known">{{ {"devices": devices, "networks": networks, "asked": asked if editable else none} | tojson }}</script>
-{% endif %}
 </div>
-
-{% include "_settings_style.html" %}
-
-{% if readable %}
-{% include "_settings_script.html" %}
-{% endif %}
+{% endfor %}
 {% endblock %}

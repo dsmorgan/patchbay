@@ -1,0 +1,28 @@
+{# One block of settings with one value (settings_view.GROUPS), as `g`. #}
+{% from "_settings_macros.html" import value_form %}
+<section class="set" id="{{ g.anchor }}" aria-labelledby="h-{{ g.anchor }}">
+  <h3 id="h-{{ g.anchor }}">{{ g.title }}</h3>
+  {% for v in g["items"] %}
+  {{ value_form(v, editable) }}
+  {% endfor %}
+  {% if g.anchor == "snapshots" %}
+  <div id="live-share" data-live class="help">
+    {% if share.env_dir %}
+    <p>The env file sets the folder (<span class="mono">PATCHBAY_SNAPSHOT_DELIVER_DIR</span> in
+      <span class="mono">{{ share.env_file }}</span>), and it wins: patchbay delivers snapshot copies to
+      <span class="mono">{{ share.env_dir }}</span>, whatever the switch says. Remove the variable to
+      use the share instead.</p>
+    {% elif not share.mounted %}
+    <p>There is no share: this install doesn't mount <span class="mono">/share</span>, which the
+      stack file does. {% if share.on %}Until it is mounted, patchbay delivers nothing.{% endif %}</p>
+    {% elif share.on %}
+    <p>patchbay delivers snapshot copies to the share, <span class="mono">/share</span>.</p>
+    {% else %}
+    <p>The share, <span class="mono">/share</span>, is mounted. Snapshot copies don't go there.</p>
+    {% endif %}
+  </div>
+  {% endif %}
+  {% if g.anchor == "backups" %}
+  {% include "_backups_status.html" %}
+  {% endif %}
+</section>

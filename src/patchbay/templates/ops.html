@@ -84,7 +84,7 @@ document.getElementById("review").addEventListener("click", async e => {
   <span class="muted">{{ backup.ago_text }} ago</span>
   <div class="mono" style="font-size: 0.8rem">{{ backup.error }}</div>
   <div class="muted" style="font-size: 0.78rem">patchbay tries again an hour later.
-    <a href="/settings#backups">Backups on Settings</a></div>
+    <a href="{{ settings_url('backups') }}">Backups on Settings</a></div>
 </div>
 {% endif %}
 
@@ -330,7 +330,7 @@ every device down. It never changes an override that it didn't set, and never wr
 device marked Don't pin.</p>
 <div id="pins" data-live>
 <p style="font-size: 0.85rem; margin: 0.3rem 0">Mode:
-  <a href="/settings#polling" class="mono">{{ pins.mode }}</a>
+  <a href="{{ settings_url('polling') }}" class="mono">{{ pins.mode }}</a>
   <span class="muted">· {{ pins.mode_text }}</span></p>
 {% if pins.on %}
 <p class="muted" style="font-size: 0.8rem; margin: 0.3rem 0">{% if pins.age %}Last run

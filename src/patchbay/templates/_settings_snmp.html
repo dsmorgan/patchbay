@@ -1,0 +1,33 @@
+{# Settings > SNMP credentials (#354). #}
+{% set dv = device_list %}
+<section class="set" id="snmp_credentials" aria-labelledby="h-snmp">
+  <h3 id="h-snmp">SNMP credentials</h3>
+  <p class="help">Named, so that many devices can share one. A secret is encrypted with the key file,
+    never shown again, and left out of exports. The engine keeps a copy of it for each device. A
+    credential is added and removed, not changed. To change one that devices use, add a new
+    credential.</p>
+  {% if dv.credentials %}
+  <table class="rows" aria-label="SNMP credentials">
+    <thead><tr><th scope="col">Credential</th><th scope="col">Secret</th><th scope="col">Devices</th>
+      <th scope="col">Note</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
+    <tbody>
+    {% for c in dv.credentials %}
+    <tr id="snmp-{{ c.name }}">
+      <td>{{ c.text }}</td>
+      <td>{% if c.saved %}saved{% elif c.needs %}<span class="tag warn">none: add a new credential</span>{% else %}<span class="muted">none needed</span>{% endif %}</td>
+      <td>{{ c.used or "none" }}</td>
+      <td class="note muted">{{ c.note }}</td>
+      <td class="acts">{% if dv.editable and not c.used %}
+        <form method="post" action="/settings/devices/credential/remove" style="display:inline">
+          <input type="hidden" name="name" value="{{ c.name }}">
+          <button type="submit" class="lk del" aria-label="Remove {{ c.name }}">Remove</button></form>
+        {% endif %}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}<p class="none">None yet.</p>{% endif %}
+  {% if dv.editable %}
+  {% include "_snmp_credential_form.html" %}
+  {% endif %}
+</section>

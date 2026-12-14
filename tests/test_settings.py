@@ -68,6 +68,16 @@ def path(clean_env):
     return os.environ["PATCHBAY_DB"]
 
 
+def settings_text(client, *where: str) -> str:
+    """What Settings shows (#447): the sections that have the anchors or
+    slugs in `where`, or the overview and every section, one after another."""
+    from patchbay import settings_nav
+    slugs = list(dict.fromkeys(settings_nav.section_of(w).slug for w in where)) if where \
+        else [s.slug for s in settings_nav.SECTIONS]
+    pages = [] if where else [client.get("/settings").text]
+    return "\n".join(pages + [client.get(f"/settings/{s}").text for s in slugs])
+
+
 def put(path, doc, who="test"):
     with pdb.connect(path) as c:
         pdb.init(c)
@@ -230,7 +240,7 @@ def test_a_malformed_file_seeds_nothing_until_it_is_fixed(path, client, clean_en
     # no poll: it would delete the cables that only the file declares
     assert cli.main(["poll"]) == 1 and client.post("/ops/poll").status_code == 200
     assert not source.seen and declared(path)
-    body = client.get("/settings").text
+    body = settings_text(client)
     assert "Export unavailable" in body and str(f) in body      # it would be incomplete
     assert "data-do=\"add\"" not in body and "fieldset disabled" in body
     with monkeypatch.context() as m:        # nor when a lock kept ensure from the file
@@ -455,7 +465,7 @@ def test_what_the_upgrade_left_out_is_listed_until_settled(path, client, clean_e
     start(path)
     assert stored(path).doc["snapshot_keep"] == "0"     # it pruned nothing; nor may this
     put(path, {**stored(path).doc, "librenms_discards": True})
-    body = client.get("/settings").text
+    body = settings_text(client)
     assert "skipped malformed entry &#39;nope&#39;" in body and "30,12q" in body
     # adding a cable doesn't say what became of the other one
     assert add_cable(client, "sw1:2", "y").status_code == 200
@@ -464,12 +474,12 @@ def test_what_the_upgrade_left_out_is_listed_until_settled(path, client, clean_e
     assert client.post("/settings/dismiss", json={"line": nope}).status_code == 200
     assert client.post("/settings/dismiss", json={"line": nope}).status_code == 200    # twice
     assert client.post("/settings/dismiss", json={"line": "cables"}).status_code == 400
-    body = client.get("/settings").text
+    body = settings_text(client)
     assert "nope" not in body and "30,12q" in body
     assert len(rows(path, "SELECT id FROM settings_history")) == n      # no change to record
     # giving the setting a value does settle it
     assert set_value(client, "snapshot_keep", None).status_code == 200
-    assert "12q" not in client.get("/settings").text.split("Recent changes")[0]
+    assert "12q" not in settings_text(client).split("Recent changes")[0]
     assert not stored(path).skipped
 
 
@@ -487,12 +497,12 @@ def test_unused_lines_are_named_once_and_never_their_values(path, client, clean_
         assert out.count(var) == 1
     assert "POLL_INTERVAL" not in out and "LIBRENMS" not in out
     assert "secret" not in out and "71717" not in out
-    box = client.get("/settings").text.split('id="unusedlines"')[1].split("</section>")[0]
+    box = settings_text(client).split('id="unusedlines"')[1].split("</section>")[0]
     assert "PATCHBAY_LINKS, PATCHBAY_CAPACITY" in box and "PATCHBAY_CONFIG_KEEP" in box
     # deleting the lines clears the list, without a restart
     env_file.write_text("")
     clean_env.delenv("PATCHBAY_CONFIG_KEEP")
-    assert 'id="unusedlines"' not in client.get("/settings").text
+    assert 'id="unusedlines"' not in settings_text(client)
     assert load_settings().links == [("secret-sw", "1", "x", "?")]
 
 
@@ -654,7 +664,7 @@ def test_a_damaged_entry_makes_the_settings_unreadable(path, client, entry):
     damage(path, entry)
     with pytest.raises(store.DeclarationReadError):
         stored(path)
-    assert "Could not read the settings" in client.get("/settings").text
+    assert "Could not read the settings" in settings_text(client)
 
 
 def test_a_damaged_history_row_doesnt_close_the_page(path, client):
@@ -665,7 +675,7 @@ def test_a_damaged_history_row_doesnt_close_the_page(path, client):
                       "VALUES (1, 'x', 'cables', ?), (1, 'x', '*', ?)", (bad, bad))
         c.execute("INSERT INTO settings_history (ts, who, setting) "
                   "VALUES ('then', 'x', 'cables'), (1e300, 'x', 'cables')")
-    r = client.get("/settings")
+    r = client.get("/settings/file")
     assert r.status_code == 200 and "can&#39;t read this change" in r.text
 
 
@@ -733,7 +743,7 @@ def test_no_poll_runs_without_its_settings(path, client, source, capsys):
 def test_no_import_over_a_database_that_cant_be_read(path, client, capsys):
     put(path, {"cables": [{"from": "sw1:p1", "to": "nas"}]})
     f = settings_toml(path, "config_keep = 5\n")
-    pick = picks(client.get("/settings").text)["Import Firewall config versions to keep: 5 versions"][0]
+    pick = picks(settings_text(client))["Import Firewall config versions to keep: 5 versions"][0]
     damage(path)
     bad = Path(path).read_bytes()
     for args in (["import", str(f)], ["import", "--dry-run", str(f)], ["export"]):
@@ -804,7 +814,7 @@ note = "from the file"
 port = "sw1:p1"
 capacity = "2G"
 ''')
-    offered = picks(client.get("/settings").text)
+    offered = picks(settings_text(client))
     assert {k: on for k, (_, on) in offered.items()} == {
         "Import Cables: sw1:p3 to printer (note: from the file)": True,
         "Remove Cables: sw1:p2 to tv": False,
@@ -824,8 +834,8 @@ capacity = "2G"
     for pick in (stale, printer, "x"):
         assert client.post("/settings/import", json={"picks": [pick]}).status_code == 409
     client.post("/settings/import", json={
-        "picks": [i for i, _ in picks(client.get("/settings").text).values()]})
-    assert "matches these settings" in client.get("/settings").text
+        "picks": [i for i, _ in picks(settings_text(client)).values()]})
+    assert "matches these settings" in settings_text(client)
 
 
 def test_picking_everything_gives_the_file_and_nothing_gives_back_the_database():
@@ -948,7 +958,7 @@ def test_history_says_who_changed_what(path, client, clean_env):
         ("alice@example.net", "capacities", "sw1:1 carries 1G", "sw1:1 carries 2G"),
         ("alice@example.net", "config_keep", "", "9"),
         ("command line", "capacities", "", "sw1:1 carries 1G")]
-    body = client.get("/settings").text.split("<h3>Recent changes</h3>")[1]
+    body = settings_text(client).split("<h3>Recent changes</h3>")[1]
     assert "command line" in body and "sw1:1 carries 1G" in body
     assert "9 versions" in body and "the default, 50 versions" in body
 
@@ -968,7 +978,7 @@ def test_history_records_the_oidc_identity(path, clean_env):
                        auth.session_token(load_settings(), "alice@example.net"))
     assert set_value(client, "config_keep", "9").status_code == 200
     settings_toml(path, "config_keep = 10\n")
-    (pick, _), = picks(client.get("/settings").text).values()
+    (pick, _), = picks(settings_text(client)).values()
     client.post("/settings/import", json={"picks": [pick]})
     assert [h["who"] for h in history(path)] == ["alice@example.net"] * 2
 
