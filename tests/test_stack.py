@@ -1326,6 +1326,7 @@ def _link_mounts(monkeypatch, tmp_path, *mounted):
     monkeypatch.setattr(managed, "LINK_DIR", str(tmp_path / "link"))
     monkeypatch.setattr(managed, "CONFIG_BACKUP_DIR", str(tmp_path / "link-config-backup"))
     monkeypatch.setattr("os.path.ismount", lambda p: os.path.basename(p) in mounted)
+    monkeypatch.setattr(managed, "is_volume", lambda p: os.path.ismount(p))
 
 
 def test_ops_flags_a_stack_file_without_the_config_backup_link_volume(settings, clean_env, monkeypatch, tmp_path):
@@ -1348,7 +1349,6 @@ def test_a_baked_in_link_folder_that_is_not_a_mount_manages_nothing(monkeypatch,
     """The image ships both folders (#465): only a mount makes an engine managed."""
     from patchbay import managed
     _link_mounts(monkeypatch, tmp_path)           # folders exist, nothing mounted
-    monkeypatch.setattr(managed, "is_volume", lambda p: os.path.ismount(p))
     (tmp_path / "link" / "link.json").write_text("{}")   # even with a file in it
     assert not managed.dir_present()
     assert not managed.dir_present(str(tmp_path / "link-config-backup"))
