@@ -241,6 +241,7 @@ ALLOWED_WRITE_CALLS = Counter({
     ("transports.py", "client.send"): 1,         # alert webhooks, to the operator's endpoints
     ("alerting.py", "(dispatcher or NullDispatcher()).send"): 1,  # in-process
     ("web.py", "silences.delete"): 1,            # patchbay's own database
+    ("web.py", "request.stream"): 1,             # reads the incoming request body, sends nothing
     ("limits.py", "super().send"): 1,            # pyVmomi's socket, to time its answers
     # LibreNMS's overwrite_ip, from the poll's pin step while its mode isn't
     # off, a Sync on Ops, and pin-ips --apply (#304, #307, #309; the tests
