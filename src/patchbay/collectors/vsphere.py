@@ -138,6 +138,7 @@ class VsphereCollector:
                     "name": host.name, "state": state,
                     # the same data object as the state: no further call (#468)
                     "boot_time": getattr(host_runtime, "bootTime", None),
+                    "moid": getattr(host, "_moId", None),
                     "config": host.config, "hardware": host.hardware,
                     # network hints need a live host to answer
                     "hints": (list(host.configManager.networkSystem.QueryNetworkHint())
@@ -252,7 +253,7 @@ class VsphereCollector:
             n_hosts += 1
             live = host["state"] == "connected"
             if live:
-                db.record_boot(conn, name, NAME,
+                db.record_boot(conn, name, NAME, ref=host.get("moid"),
                                booted_at=_epoch(host.get("boot_time")))
             if live:
                 live_hosts.add(vc_name)

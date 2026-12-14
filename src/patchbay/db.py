@@ -78,10 +78,10 @@ CREATE TABLE IF NOT EXISTS interfaces (
     speed_bps INTEGER,
     mac TEXT,
     description TEXT,
-    -- last_change is epoch seconds of the link's last state change (#468)
-    -- or NULL when the source does not say; LibreNMS ifLastChange and uptime
-    last_seen REAL,
+    -- epoch seconds of the link's last state change (#468) or NULL when
+    -- the source does not say: LibreNMS ifLastChange and the boot time
     last_change REAL,
+    last_seen REAL,
     UNIQUE (device_id, name)
 );
 CREATE TABLE IF NOT EXISTS links (
@@ -268,18 +268,19 @@ CREATE TABLE IF NOT EXISTS vnic_vlans (
     portgroup TEXT,
     source TEXT NOT NULL
 );
--- when each device last booted, per reporting source (#468): the
--- collectors' own name for it, so the previous poll's figure is always the
--- same source's, and the normalizer's merging never moves it. `uptime_s` is
+-- when each device last booted, per reporting source (#468): by the
+-- source's own id, so the previous poll's figure is always the same
+-- source's, and the normalizer's merging never moves it. `uptime_s` is
 -- what the source reported at `seen_at`; `booted_at` its boot time, epoch
 -- seconds. Read through boot_info.
 CREATE TABLE IF NOT EXISTS device_boot (
     device TEXT NOT NULL,
     source TEXT NOT NULL,
-    uptime_s INTEGER,
+    ref TEXT NOT NULL,         -- the source's own id for the device, so two
+    uptime_s INTEGER,          -- devices with one name keep their own rows
     booted_at REAL NOT NULL,
     seen_at REAL NOT NULL,
-    PRIMARY KEY (device, source)
+    PRIMARY KEY (source, ref)
 );
 CREATE TABLE IF NOT EXISTS rate_history (
     device TEXT NOT NULL,      -- one sample per port per poll; feeds the
@@ -712,48 +713,70 @@ def positive_seconds(raw: Any) -> int | None:
 
 
 def record_boot(conn: sqlite3.Connection, device: str, source: str, *,
-                uptime_s: Any = None, booted_at: float | None = None,
+                ref: Any = None, uptime_s: Any = None,
+                booted_at: float | None = None, as_of: float | None = None,
                 ts: float | None = None) -> float | None:
     """Store one device's boot time as `source` reports it, and record a
     `rebooted` event in the alert history when it restarted since the
     source's last report (an event, not an alert: nothing opens or notifies).
+    `ref` is the source's own id for the device (a LibreNMS device_id, a
+    vCenter host's moid): two devices that share a name keep separate rows,
+    and so never read as each other's reboot. It defaults to the name.
     Pass the uptime (seconds, as LibreNMS reports it) or the boot time
-    itself (epoch seconds, as vCenter reports it). A restart is an uptime
-    that fell, unless it is a 32-bit counter wrapping, or a boot time that
-    moved forward. The first report of a device, and one with no usable
-    figure, record no event; a missing figure leaves the stored one alone.
-    Returns the boot time to use (epoch seconds), None without a figure.
-    Never commits: the caller owns the transaction."""
+    itself (epoch seconds, as vCenter reports it). `as_of` is when the
+    uptime was read (LibreNMS's last_polled), `ts` when patchbay asked; the
+    boot time is as_of minus the uptime, and as_of must not be in the future
+    or older than a day, else `ts` stands. A restart is an uptime that fell
+    to a boot time after the previous report (less BOOT_STICKY_S: an uptime
+    that merely dips for one poll isn't one), unless it is a 32-bit counter
+    wrapping; or a boot time that moved forward. The first report of a
+    device, and one with no usable figure, record no event; a missing figure
+    leaves the stored one alone. Returns the boot time to use (epoch
+    seconds), None without a figure. Never commits: the caller owns the
+    transaction."""
     ts = now() if ts is None else ts
+    ref = str(device if ref is None else ref)
     prev = conn.execute(
-        "SELECT uptime_s, booted_at FROM device_boot WHERE device = ? AND source = ?",
-        (device, source)).fetchone()
+        "SELECT uptime_s, booted_at, seen_at FROM device_boot "
+        "WHERE source = ? AND ref = ?", (source, ref)).fetchone()
     up = positive_seconds(uptime_s)
     if booted_at is not None and (isinstance(booted_at, bool)
                                   or not isinstance(booted_at, (int, float))
                                   or not math.isfinite(booted_at)
                                   or booted_at <= 0 or booted_at > ts + 300):
         booted_at = None
+    if (isinstance(as_of, bool) or not isinstance(as_of, (int, float))
+            or not math.isfinite(as_of) or as_of > ts + 60 or as_of < ts - 86400):
+        as_of = ts
     if booted_at is not None:
         boot = float(booted_at)
         up = max(1, int(ts - boot))
         rebooted = prev is not None and boot > prev["booted_at"] + BOOT_MOVE_S
     elif up is not None:
-        boot = ts - up
+        boot = as_of - up
         rebooted = False
         if prev is not None and prev["uptime_s"] is not None:
             wrapped = (prev["uptime_s"] > UPTIME_WRAP_S - WRAP_MARGIN_S
                        and up < WRAP_MARGIN_S)
-            rebooted = up < prev["uptime_s"] and not wrapped
+            fell = up < prev["uptime_s"] and not wrapped
+            rebooted = fell and boot > prev["seen_at"] - BOOT_STICKY_S
+            if fell and not rebooted:
+                # a dip: LibreNMS reports the most of three clocks, and one
+                # poll can read a lower one. Nothing moved; remember the look
+                conn.execute("UPDATE device_boot SET device = ?, seen_at = ? "
+                             "WHERE source = ? AND ref = ?",
+                             (device, ts, source, ref))
+                return prev["booted_at"]
             if not rebooted and abs(boot - prev["booted_at"]) < BOOT_STICKY_S:
                 boot = prev["booted_at"]
     else:
         return None
     conn.execute(
-        "INSERT INTO device_boot (device, source, uptime_s, booted_at, seen_at) "
-        "VALUES (?, ?, ?, ?, ?) ON CONFLICT(device, source) DO UPDATE SET "
-        "uptime_s = excluded.uptime_s, booted_at = excluded.booted_at, "
-        "seen_at = excluded.seen_at", (device, source, up, boot, ts))
+        "INSERT INTO device_boot (device, source, ref, uptime_s, booted_at, seen_at) "
+        "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(source, ref) DO UPDATE SET "
+        "device = excluded.device, uptime_s = excluded.uptime_s, "
+        "booted_at = excluded.booted_at, seen_at = excluded.seen_at",
+        (device, source, ref, up, boot, ts))
     if rebooted:
         _log_reboot(conn, device, boot, ts)
     return boot

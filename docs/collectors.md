@@ -225,6 +225,15 @@ nothing. A port's last change is the `last_change` field of
 `upsert_interface`, epoch seconds, or `None` to leave the stored one.
 LibreNMS's `ifLastChange` is the port's sysUpTime in hundredths of a second
 when the link last changed state, so the collector adds it to the boot time.
+LibreNMS's `uptime` is the most of sysUpTime, snmpEngineTime, and
+hrSystemUptime, and `ifLastChange` counts from sysUpTime only, so a host
+whose snmpd started after the host booted shows a last change early by that
+gap. Past 497 days, where sysUpTime wraps, the collector gives no last change
+and keeps the stored one. A wrap is told from a restart only when a poll
+reads the uptime in the two hours before it. `ref` is the source's own id for
+the device (LibreNMS `device_id`, vCenter's host moid), and `as_of` the time
+the uptime was read (LibreNMS `last_polled`); an uptime that falls to a boot
+time before the previous report is a dip, not a restart.
 
 ### How the canaries read the samples
 

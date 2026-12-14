@@ -256,6 +256,21 @@ def _poll_time(raw: Any) -> float | None:
     return t if math.isfinite(t) and t > 0 else None
 
 
+def _last_polled(raw: Any) -> float | None:
+    """When LibreNMS last polled a device, epoch seconds, from the listing's
+    `last_polled` (ISO 8601 in UTC, such as 2026-12-14T21:57:12.000000Z); the
+    uptime it reports is as of then. None when absent or not that form."""
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        at = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if at.tzinfo is None:
+        return None     # a time with no zone could be any; poll time stands
+    return at.timestamp()
+
+
 def _last_change(raw: Any, boot: float | None, uptime: Any) -> float | None:
     """When a port's link last changed (epoch seconds): the device's boot
     time plus the port's ifLastChange ticks. None when either is missing,
@@ -264,6 +279,11 @@ def _last_change(raw: Any, boot: float | None, uptime: Any) -> float | None:
     or a reading from another boot looks."""
     up = db.positive_seconds(uptime)
     if boot is None or up is None or raw is None or isinstance(raw, bool):
+        return None
+    # LibreNMS's uptime is the most of three clocks, and ifLastChange counts
+    # from sysUpTime only: past the 497 days where that wraps, it is no
+    # telling which one `uptime` is
+    if up >= db.UPTIME_WRAP_S:
         return None
     try:
         ticks = float(raw)
@@ -637,7 +657,9 @@ class LibreNmsCollector:
             n_devices += 1
             # boot time and reboots (#468): the listing already carries
             # `uptime`. A down device's is its last, so it is not read.
-            boot = (db.record_boot(conn, name, NAME, uptime_s=d.get("uptime"))
+            boot = (db.record_boot(conn, name, NAME, ref=d.get("device_id"),
+                                   uptime_s=d.get("uptime"),
+                                   as_of=_last_polled(d.get("last_polled")))
                     if status == "up" else None)
             if d["device_id"] in failed:
                 # its interfaces, rates and FDB rows stay as the last good
