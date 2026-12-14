@@ -578,8 +578,12 @@ LINK_PATH = "/run/patchbay/link"
 # (#415), the one request that holds a secret
 REQUESTS_PATH = "/run/patchbay/requests"
 # the one patchbay module that writes the requests volume
-REQUESTS_WRITERS = {"rotation.py": "the rotation requests, the poller's acknowledgment, and the "
-                                   "request to change an SNMP credential's secret (#415)"}
+REQUESTS_WRITERS = {"rotation.py": "the rotation requests, the poller's acknowledgment, the "
+                                   "request to change an SNMP credential's secret (#415), and "
+                                   "through put_request, the config backup engine's requests "
+                                   "to forget a host key (#425)"}
+# who calls rotation.put_request, the other engines' way into the volume
+PUT_REQUEST_CALLERS = {("host_keys.py", "forget")}
 # the change of an SNMP credential's secret in the engine (#415): its script,
 # and the one way that it changes the engine, through LibreNMS's models
 ENGINE_ROTATE_SNMP = ENGINE_SETUP.with_name("rotate-snmp.php")
@@ -702,11 +706,24 @@ def test_only_the_rotation_module_writes_the_requests_volume():
     root = ENGINE_SETUP.parents[2]
     readers = sorted(str(p.relative_to(root)) for p in (root / "images").rglob("*")
                      if p.is_file() and REQUESTS_PATH in p.read_text(encoding="utf-8", errors="ignore"))
-    assert readers == ["images/monitor/setup.sh"]
+    # the monitoring engine's setup, and the config backup engine's host key
+    # service, which reads the requests to forget a key (#425), and the
+    # mount point that the config backup image makes for the volume (#438)
+    assert readers == ["images/config-backup/Dockerfile", "images/config-backup/hostkeys.rb",
+                       "images/monitor/setup.sh"]
     template = (root / "stack" / "compose.template.yaml").read_text(encoding="utf-8")
     assert f"- requests:{REQUESTS_PATH}  " in template                  # patchbay and its poller
     assert f"      - requests:{REQUESTS_PATH}                  # removes an SNMP request" in template
-    assert f"- requests:{REQUESTS_PATH}:ro" not in template
+    assert template.count(f"- requests:{REQUESTS_PATH}:ro") == 1        # the config backup engine (#425)
+    # the host key service only reads there: it opens, lists, and parses
+    hostkeys = (root / "images" / "config-backup" / "hostkeys.rb").read_text(encoding="utf-8")
+    uses = [ln for ln in hostkeys.splitlines() if "@requests" in ln]
+    assert uses and not [ln for ln in uses if re.search(
+        r"File\.(write|open|unlink|delete|rename|chmod|chown)|FileUtils|Dir\.mkdir", ln)]
+    callers = {(rel, f.name) for rel, tree in _sources() for f in _functions(tree)
+               for c in ast.walk(f) if isinstance(c, ast.Call)
+               and ast.unparse(c.func) == "rotation.put_request"}
+    assert callers == PUT_REQUEST_CALLERS
     # the engine's one removal there: the SNMP request, by its variable
     code = "\n".join(ln for ln in ENGINE_SETUP.read_text(encoding="utf-8").splitlines()
                      if not ln.lstrip().startswith("#"))

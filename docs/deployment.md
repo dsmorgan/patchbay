@@ -113,7 +113,7 @@ right owners:
 | `data` | `patchbay.db`, `patchbay.key`, backups, and snapshots (`/data`) | `patchbay`, `poller` |
 | `share` | Copies that leave the host (`/share`) | `patchbay`, `poller` |
 | `configs` | The config backup engine's config, device list, and repository | `config-backup`; `patchbay` and `poller`, through the engine's group (30000), write the config and the device list when they are patchbay's |
-| `requests` | What patchbay asks of the engines | `patchbay` and `poller` write; `monitor` reads |
+| `requests` | What patchbay asks of the engines | `patchbay` and `poller` write; `monitor` and `config-backup` read |
 | `link` | The monitoring engine's address and token for patchbay | `monitor` writes; `monitor-poller`, `patchbay`, and `poller` read |
 | `link-config-backup` | The config backup engine's address for patchbay (`/run/patchbay/link-config-backup`) | `config-backup` writes; `patchbay` and `poller` read |
 | `engine-secrets` | The monitoring database's password | `init` and `monitor` write; `monitor-poller` and `monitor-db` read |
@@ -1824,6 +1824,33 @@ file, and once it does, the typed source takes the place of the managed engine):
 ```sh
 docker compose exec monitor sh -c 'lnms user:add -r admin -p "$(head -c 24 /dev/urandom | base64)" patchbay-manual && lnms api:token-create patchbay-manual'
 ```
+
+The config backup engine shares these files with patchbay, in the `configs`
+volume, beside the config, the device list, and the repository (#425):
+
+- `hostkeys/known_hosts`: each device's recorded SSH host key, in OpenSSH's
+  format, by address. The engine's user owns it, mode 0640, so patchbay reads
+  it as the engine's group. Oxidized's SSH library looks there too
+  (`/etc/ssh/ssh_config.d/patchbay.conf` in the image).
+- `hostkeys/state.json`: how each device stands, which patchbay reads. Format
+  1 has `format`, `requests` (whether the engine sees the `requests` volume),
+  `devices` (each device's `address`, `state`, which is `recorded` or
+  `waiting`, `since`, and `tried`, in epoch seconds), and `forgotten` (the
+  nonce of each request to forget a key that the engine has done).
+- `hostkeys/router.db`: the engine's copy of patchbay's device list, with
+  only the devices whose key it has recorded, which Oxidized reads. It holds
+  the logins, so it's mode 0400, for the engine's user alone. patchbay never
+  reads it.
+
+To forget a key, patchbay writes `host-key-forget-<16 hex digits>.json` into
+the `requests` volume, one file for each device, mode 0600: `format` (1),
+`forget` (`host-key`), `name`, `address`, `keys` (the SHA-256 fingerprints
+of the keys to forget), `nonce` (32 hex digits), and `requested` (UTC). It
+holds no secret. The engine removes only the keys that the request names, so
+a request that it reads twice can't remove a key recorded after it. The
+engine mounts the volume read-only. A stack file from an earlier release doesn't mount it there:
+**Settings** then says to download the stack file of this release again, and
+the engine keeps every key that it recorded.
 
 ### Rotate the engine's credentials
 

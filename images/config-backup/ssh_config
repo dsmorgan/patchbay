@@ -1,0 +1,6 @@
+# patchbay-config-backup (#425): where Oxidized's SSH library (net-ssh) finds
+# each device's SSH host key. The engine records them in its own volume
+# (/etc/service/patchbay-hostkeys/run), so they outlive the container; the
+# user's own file stays a second place to look. Oxidized checks them only
+# with `input: ssh: secure: true`, which the config that patchbay writes has.
+UserKnownHostsFile /home/oxidized/.config/oxidized/hostkeys/known_hosts ~/.ssh/known_hosts

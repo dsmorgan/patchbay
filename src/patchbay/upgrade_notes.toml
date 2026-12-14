@@ -112,3 +112,11 @@ kind = "confirm"
 title = "Settings changes the secret of an SNMP credential that devices use"
 body = """On Settings, under SNMP credentials, **Change secret** gives a credential a new secret. For a credential that devices use, the monitoring engine checks each device over SNMP with the new secret first, changes it for all of them only when every one answers, and keeps their graphs and history; patchbay saves the secret after the engine says it's done. Give the devices the new secret first. The stack file moves to revision 2: `monitor` now mounts the `requests` volume read-write, so that it removes the request, which holds the new secret, as soon as it has read it. Pull the new monitoring engine image with patchbay's, then refresh the stack file (or the Podman bundle) with the commands that **Ops** shows under **Your stack file is behind**. Until you do, patchbay removes the request itself when it records how the change ended (#415)."""
 applies = "managed_monitor"
+
+[[note]]
+id = "config-backup-host-keys"
+release = "0.39.0"
+kind = "confirm"
+title = "The config backup engine now checks each device's SSH host key"
+body = """When patchbay writes the config backup engine's config, the engine now records each device's SSH host key the first time the device answers, and from then on refuses a device that presents another key, before it sends the login. A device without a recorded key gets no login and no backup until the engine has its key: Settings, under Config backup logins, says why for each one, and shows each recorded key's fingerprint, which you can compare with the device's own. Pull the new config backup image with patchbay's. To forget a key from Settings after you replace a device, download the stack file of this release again and run `docker compose up -d`: it lets the engine read patchbay's requests (#425)."""
+applies = "managed_config_backup"

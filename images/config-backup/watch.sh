@@ -13,7 +13,10 @@
 # - The config changed: it restarts Oxidized, which reads its config only at
 #   its start.
 # - The list changed: it sends Oxidized a HUP, on which Oxidized reloads its
-#   device list and keeps each device's last backup time.
+#   device list and keeps each device's last backup time. The list is the
+#   one that Oxidized reads (`reads`): with patchbay's config, the engine's
+#   copy of router.db, which holds the devices with a recorded SSH host key
+#   (hostkeys.rb, #425).
 #
 # It never reads a password into a log line, never writes either file, and
 # sends nothing over the network.
@@ -50,12 +53,12 @@ signal() {
 
 # runsv may not have its control pipe yet in the first second
 sleep 1
-last_list=$(sum "$list")
+last_list=$(sum "$(reads)")
 last_config=$(sum "$config")
 
 while :; do
     sleep "$every"
-    now_list=$(sum "$list")
+    now_list=$(sum "$(reads)")
     now_config=$(sum "$config")
     if gated; then
         if ! usable; then

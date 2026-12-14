@@ -1,0 +1,645 @@
+"""SSH host keys of the managed config backup engine's devices (#425), and
+config backup logins' enable passwords (#426), ADR-0007.
+
+The engine records each device's host key (images/config-backup/hostkeys.rb)
+and Oxidized checks it (`secure: true`). patchbay reads what the engine
+recorded, says which device can't be backed up and why, and asks the engine
+to forget a key through the requests volume, from a signed-in session. It
+never contacts a device itself.
+
+An enable password is sealed with the login's password, goes only into the
+device list that goes with patchbay's config (whose web listener is off),
+and appears nowhere patchbay serves.
+"""
+
+import base64
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from patchbay import auth, config_backup as cb, config_repo, host_keys, login_view, poll, rotation
+from patchbay import settings_store as st
+from patchbay.config import load_settings
+from patchbay.settings_view import Refused
+from tests.test_config_backup import (DEVICES, SAME, SECRET, _everywhere, _form, _import, _set,  # noqa: F401
+                                      _two, client, conn, engine, env)
+
+ROOT = Path(__file__).resolve().parents[1]
+IMAGE = ROOT / "images" / "config-backup"
+ENABLE = "En4ble secret#1"
+
+
+def _blob(kind: str, body: bytes) -> bytes:
+    return len(kind).to_bytes(4, "big") + kind.encode() + len(body).to_bytes(4, "big") + body
+
+
+ED_A = _blob("ssh-ed25519", b"A" * 32)
+ED_B = _blob("ssh-ed25519", b"B" * 32)
+
+
+def _line(address: str, blob: bytes = ED_A) -> str:
+    return f"{address} ssh-ed25519 {base64.b64encode(blob).decode()}\n"
+
+
+@pytest.fixture()
+def requests_dir(tmp_path, monkeypatch):
+    d = tmp_path / "requests"
+    d.mkdir()
+    monkeypatch.setattr(rotation, "REQUESTS_DIR", str(d))
+    return d
+
+
+def _engine_state(configs: Path, devices: dict, requests=True, forgotten=None) -> None:
+    (configs / "hostkeys").mkdir(exist_ok=True)
+    (configs / "hostkeys" / "state.json").write_text(json.dumps(
+        {"format": 1, "requests": requests, "devices": devices, "forgotten": forgotten or {}}))
+
+
+def _written(conn, env, engine):
+    """sw1 and sw2 on a login, the engine's files written by patchbay."""
+    _two(conn, env)
+    assert cb.write(conn, env, load_settings()).state == "written"
+
+
+# --- what patchbay reads -------------------------------------------------------
+
+def test_a_fingerprint_is_what_ssh_keygen_says(tmp_path):
+    known = tmp_path / "known_hosts"
+    known.write_text(_line("192.0.2.10"))
+    keys = host_keys.parse_known(known.read_text())
+    assert keys == {"192.0.2.10": [host_keys.Key("ED25519", host_keys.fingerprint(ED_A))]}
+    if shutil.which("ssh-keygen"):
+        real = subprocess.run(["ssh-keygen", "-lf", str(known)], capture_output=True, text=True)
+        if real.returncode == 0:        # an ssh-keygen that takes a made-up key
+            assert real.stdout.split()[1] == keys["192.0.2.10"][0].fingerprint
+
+
+def test_known_hosts_lines_are_read_by_address_in_its_short_form():
+    text = (_line("[2001:DB8:0::2]:22") + "@revoked 192.0.2.9 ssh-ed25519 AAAA\n"
+            + "|1|hashed ssh-ed25519 AAAA\n" + "192.0.2.11 ssh-ed25519 not*base64\n"
+            + "192.0.2.12 ssh-dss AAAA\n")
+    assert set(host_keys.parse_known(text)) == {"2001:db8::2"}
+
+
+def test_each_device_says_how_its_key_stands(conn, env, engine, requests_dir):
+    _written(conn, env, engine)
+    settings = load_settings()
+    assert [d.state for d in host_keys.read(settings).devices] == ["unknown", "unknown"]
+    _engine_state(engine.configs, {
+        "sw1": {"address": "192.0.2.10", "state": "recorded", "since": 1000, "tried": 1000},
+        "sw2": {"address": "2001:db8::2", "state": "waiting", "tried": 1000}})
+    (engine.configs / "hostkeys" / "known_hosts").write_text(_line("192.0.2.10"))
+    view = host_keys.read(settings)
+    sw1, sw2 = view.devices
+    assert (sw1.state, sw1.keys[0].fingerprint) == ("recorded", host_keys.fingerprint(ED_A))
+    assert sw2.state == "waiting" and "2001:db8::2" in sw2.why and "port 22" in sw2.why
+    assert view.can_forget and view.ready
+    assert host_keys.warnings(view) == [f"sw2: {sw2.why}"]
+    # Oxidized refused another key: its hook recorded the error after the key's time
+    presented = "SHA256:" + "x" * 43
+    (engine.configs / "status").mkdir(exist_ok=True)
+    (engine.configs / "status" / "sw1").write_text(
+        f"1\tsw1\tno_connection\t2000\tIOS\tNet::SSH::HostKeyMismatch\t{presented}\n")
+    sw1 = host_keys.read(settings).devices[0]
+    assert sw1.state == "changed" and presented in sw1.why and "sent no login" in sw1.why
+    assert any(w.startswith("sw1: its SSH host key changed") for w in
+               host_keys.warnings(host_keys.read(settings)))
+    # a refusal from before the key that the engine recorded since is old news
+    _engine_state(engine.configs, {"sw1": {"address": "192.0.2.10", "state": "recorded",
+                                           "since": 3000}})
+    assert host_keys.read(settings).devices[0].state == "recorded"
+
+
+def test_nothing_is_read_while_patchbay_doesnt_write_the_config(conn, env, engine):
+    _two(conn, env)
+    (engine.configs / "config").write_text("hand-written\n")
+    assert host_keys.read(load_settings()) is None
+    assert host_keys.warnings(None) == []
+
+
+# --- forgetting a key ------------------------------------------------------------
+
+def test_forgetting_writes_a_request_with_no_secret_and_records_it(conn, env, engine, requests_dir):
+    _written(conn, env, engine)
+    _engine_state(engine.configs, {})
+    (engine.configs / "hostkeys" / "known_hosts").write_text(_line("192.0.2.10"))
+    host_keys.forget(conn, load_settings(), "sw1", "operator")
+    [req] = list(requests_dir.iterdir())
+    assert req.name.startswith("host-key-forget-") and oct(req.stat().st_mode)[-3:] == "600"
+    doc = json.loads(req.read_text())
+    assert (doc["format"], doc["forget"], doc["name"], doc["address"]) == (
+        1, "host-key", "sw1", "192.0.2.10")
+    # it names the keys that it forgets
+    assert doc["keys"] == [k.fingerprint for k in host_keys.read(load_settings()).devices[0].keys]
+    assert SECRET not in req.read_text()
+    assert any(h["new"] == "sw1 at 192.0.2.10: forgotten" for h in st.history(conn, 10))
+    assert host_keys.read(load_settings()).devices[0].state == "forgetting"
+    # once the engine has done it, it isn't pending
+    _engine_state(engine.configs, {}, forgotten={doc["nonce"]: {"name": "sw1", "at": 1}})
+    assert host_keys.read(load_settings()).devices[0].state == "recorded"
+
+
+@pytest.mark.parametrize("why,setup", [
+    ("doesn't see the requests volume", lambda c: _engine_state(c, {}, requests=False)),
+    ("no host key recorded", lambda c: _engine_state(c, {})),
+])
+def test_forgetting_is_refused_when_it_couldnt_work(conn, env, engine, requests_dir, why, setup):
+    _written(conn, env, engine)
+    setup(engine.configs)
+    if "requests" in why:
+        (engine.configs / "hostkeys" / "known_hosts").write_text(_line("192.0.2.10"))
+    with pytest.raises(host_keys.Unavailable, match=why):
+        host_keys.forget(conn, load_settings(), "sw1", "operator")
+    assert not list(requests_dir.iterdir())
+    assert not any("forgotten" in str(h["new"]) for h in st.history(conn, 10))
+
+
+def test_a_signed_in_session_forgets_a_key_from_settings(client, conn, env, engine, requests_dir):
+    _written(conn, env, engine)
+    _engine_state(engine.configs, {"sw1": {"address": "192.0.2.10", "state": "recorded",
+                                           "since": 1}})
+    (engine.configs / "hostkeys" / "known_hosts").write_text(_line("192.0.2.10"))
+    page = client.get("/settings").text
+    assert host_keys.fingerprint(ED_A) in page and 'id="hostkeys"' in page
+    assert "Forget key" in page and SECRET not in page
+    assert 'data-confirm="Forget the SSH host key of sw1?' in page
+    # another site can't
+    r = client.post("/settings/logins/host-key/forget", data={"device": "sw1"})
+    assert r.status_code == 403 and not list(requests_dir.iterdir())
+    r = client.post("/settings/logins/host-key/forget", data={"device": "sw1"}, headers=SAME)
+    assert r.status_code == 303 and r.headers["location"].endswith("#hostkeys")
+    assert len(list(requests_dir.iterdir())) == 1
+    page = client.get("/settings").text
+    assert "sw1 at 192.0.2.10: forgotten" in page
+    r = client.post("/settings/logins/host-key/forget", data={"device": "nope"}, headers=SAME)
+    assert r.status_code == 409
+
+
+def test_with_sign_in_off_nobody_forgets_a_key(clean_env, engine, requests_dir):
+    from patchbay import web
+    with TestClient(web.app, follow_redirects=False) as c:
+        r = c.post("/settings/logins/host-key/forget", data={"device": "sw1"}, headers=SAME)
+    assert r.status_code == 403 and not list(requests_dir.iterdir())
+
+
+def test_the_poll_says_which_device_has_no_key_and_why(conn, env, engine, requests_dir):
+    _two(conn, env)
+    _engine_state(engine.configs, {"sw1": {"address": "192.0.2.10", "state": "waiting",
+                                           "tried": 1000}})
+    report = poll.Report(echo=False)
+    poll._config_backup(conn, load_settings(), report)
+    poll._config_backup(conn, load_settings(), report)
+    said = "\n".join(report.lines)
+    assert "[warn] config backup engine: sw1: the engine hasn't recorded its SSH host key" in said
+    assert SECRET not in said
+
+
+# --- the engine's image: the host key service ----------------------------------------
+
+def _ruby_ok() -> bool:
+    if not shutil.which("ruby"):
+        return False
+    return subprocess.run(["ruby", "-e", "exit(RUBY_VERSION >= '2.6' ? 0 : 1)"]).returncode == 0
+
+
+needs_ruby = pytest.mark.skipif(not _ruby_ok(), reason="needs ruby")
+
+
+def _service(tmp_path, keys: dict[str, bytes], mounted=True):
+    """hostkeys.rb, pointed at a folder of the test's own, with a stand-in
+    for the key exchange that prints ssh-keyscan's lines."""
+    folder, requests = tmp_path / "ox", tmp_path / "requests"
+    folder.mkdir(exist_ok=True)
+    requests.mkdir(exist_ok=True)
+    fake = tmp_path / "keyscan"
+    lines = "".join(_line(a, b) for a, b in keys.items())
+    fake.write_text(f"#!/bin/sh\ncat <<'EOF'\n{lines}EOF\n")
+    fake.chmod(0o755)
+    mounts = tmp_path / "mountinfo"
+    mounts.write_text(f"1 2 0:1 / {requests} ro - tmpfs x ro\n" if mounted else "")
+
+    def run():
+        return subprocess.run(["ruby", str(IMAGE / "hostkeys.rb"), "--once", "--dir", str(folder),
+                               "--requests", str(requests), "--keyscan", str(fake),
+                               "--mounts", str(mounts)], capture_output=True, text=True,
+                              timeout=30)
+    return folder, requests, run
+
+
+def _list(*rows):
+    return cb.LIST_HEAD + "".join("\t".join(r) + "\n" for r in rows)
+
+
+@needs_ruby
+def test_the_service_records_keys_and_lists_only_devices_that_have_one(tmp_path):
+    folder, _, run = _service(tmp_path, {"192.0.2.10": ED_A})
+    (folder / "router.db").write_text(_list(
+        ("sw1", "192.0.2.10", "ios", "backup", SECRET, ENABLE),
+        ("sw2", "192.0.2.11", "ios", "backup", SECRET, "nil")))
+    done = run()
+    assert done.returncode == 0, done.stderr
+    assert SECRET not in done.stdout + done.stderr and ENABLE not in done.stdout + done.stderr
+    assert "recorded the SSH host key of sw1" in done.stdout
+    keyed = folder / "hostkeys" / "router.db"
+    assert oct(keyed.stat().st_mode)[-3:] == "400"
+    lines = keyed.read_text().splitlines()
+    assert lines[0] == cb.MARK and lines[-1] == f"sw1\t192.0.2.10\tios\tbackup\t{SECRET}\t{ENABLE}"
+    assert "sw2" not in keyed.read_text()
+    assert host_keys.parse_known((folder / "hostkeys" / "known_hosts").read_text()) == {
+        "192.0.2.10": [host_keys.Key("ED25519", host_keys.fingerprint(ED_A))]}
+    state = json.loads((folder / "hostkeys" / "state.json").read_text())
+    assert state["requests"] is True
+    assert state["devices"]["sw1"]["state"] == "recorded"
+    assert state["devices"]["sw2"]["state"] == "waiting" and state["devices"]["sw2"]["tried"]
+    assert SECRET not in json.dumps(state)
+
+
+@needs_ruby
+def test_a_recorded_key_is_kept_and_never_replaced(tmp_path):
+    folder, _, run = _service(tmp_path, {"192.0.2.10": ED_A})
+    (folder / "router.db").write_text(_list(("sw1", "192.0.2.10", "ios", "u", "p", "nil")))
+    run()
+    # the device presents another key now: the service keeps the first one,
+    # and Oxidized refuses the new one
+    _, _, run2 = _service(tmp_path, {"192.0.2.10": ED_B})
+    run2()
+    keys = host_keys.parse_known((folder / "hostkeys" / "known_hosts").read_text())
+    assert keys["192.0.2.10"] == [host_keys.Key("ED25519", host_keys.fingerprint(ED_A))]
+
+
+@needs_ruby
+def test_a_request_forgets_the_key_once(tmp_path):
+    folder, requests, run = _service(tmp_path, {"192.0.2.10": ED_A})
+    (folder / "router.db").write_text(_list(("sw1", "192.0.2.10", "ios", "u", "p", "nil")))
+    run()
+    nonce = "a" * 32
+    (requests / "host-key-forget-0123456789abcdef.json").write_text(json.dumps(
+        {"format": 1, "forget": "host-key", "name": "sw1", "address": "192.0.2.10",
+         "keys": [host_keys.fingerprint(ED_A)], "nonce": nonce,
+         "requested": "2026-12-13T00:00:00Z"}))
+    _, _, run2 = _service(tmp_path, {"192.0.2.10": ED_B})
+    done = run2()
+    assert "forgot the SSH host key of sw1" in done.stdout
+    state = json.loads((folder / "hostkeys" / "state.json").read_text())
+    assert nonce in state["forgotten"]
+    # the device leaves Oxidized's list until it is asked again, after a minute
+    assert "sw1" not in (folder / "hostkeys" / "router.db").read_text()
+    assert (folder / "hostkeys" / "known_hosts").read_text() == ""
+    # the same request again changes nothing
+    done = run2()
+    assert "forgot" not in done.stdout
+
+
+@needs_ruby
+def test_a_request_read_again_removes_no_key_recorded_since(tmp_path):
+    """A request names the keys it forgets: with state.json lost, the engine
+    reads it again, and keeps the key that it recorded after it."""
+    folder, requests, run = _service(tmp_path, {"192.0.2.10": ED_B})
+    (folder / "router.db").write_text(_list(("sw1", "192.0.2.10", "ios", "u", "p", "nil")))
+    run()
+    (requests / "host-key-forget-0123456789abcdef.json").write_text(json.dumps(
+        {"format": 1, "forget": "host-key", "name": "sw1", "address": "192.0.2.10",
+         "keys": [host_keys.fingerprint(ED_A)], "nonce": "c" * 32,
+         "requested": "2026-12-13T00:00:00Z"}))
+    (folder / "hostkeys" / "state.json").unlink()
+    done = run()
+    assert "forgot" not in done.stdout
+    assert host_keys.parse_known((folder / "hostkeys" / "known_hosts").read_text()) == {
+        "192.0.2.10": [host_keys.Key("ED25519", host_keys.fingerprint(ED_B))]}
+    assert "sw1" in (folder / "hostkeys" / "router.db").read_text()
+    # a request that names no key is no request
+    (requests / "host-key-forget-0123456789abcdef.json").write_text(json.dumps(
+        {"format": 1, "forget": "host-key", "name": "sw1", "address": "192.0.2.10",
+         "nonce": "d" * 32, "requested": "2026-12-13T00:00:00Z"}))
+    run()
+    assert "d" * 32 not in json.loads((folder / "hostkeys" / "state.json").read_text())["forgotten"]
+
+
+@needs_ruby
+def test_without_the_requests_volume_the_service_says_so_and_forgets_nothing(tmp_path):
+    folder, requests, run = _service(tmp_path, {"192.0.2.10": ED_A}, mounted=False)
+    (folder / "router.db").write_text(_list(("sw1", "192.0.2.10", "ios", "u", "p", "nil")))
+    (requests / "host-key-forget-0123456789abcdef.json").write_text(json.dumps(
+        {"format": 1, "forget": "host-key", "name": "sw1", "address": "192.0.2.10",
+         "keys": [host_keys.fingerprint(ED_A)], "nonce": "b" * 32,
+         "requested": "2026-12-13T00:00:00Z"}))
+    run()
+    run()
+    assert json.loads((folder / "hostkeys" / "state.json").read_text())["requests"] is False
+    assert (folder / "hostkeys" / "known_hosts").read_text().strip()
+
+
+@needs_ruby
+def test_the_service_leaves_a_hand_written_list_alone(tmp_path):
+    folder, _, run = _service(tmp_path, {"192.0.2.10": ED_A})
+    (folder / "router.db").write_text("sw1:192.0.2.10:ios\n")
+    (folder / "hostkeys").mkdir()
+    (folder / "hostkeys" / "router.db").write_text("old copy with logins\n")
+    done = run()
+    assert done.returncode == 0
+    # its copy of a list that isn't patchbay's anymore goes
+    assert not (folder / "hostkeys" / "router.db").exists()
+    assert not (folder / "hostkeys" / "known_hosts").exists()
+
+
+def test_the_service_only_reads_the_requests_and_sends_no_login():
+    text = (IMAGE / "hostkeys.rb").read_text()
+    code = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
+    # one key exchange of Oxidized's own library, with every algorithm it has,
+    # and a session that closes before anything is sent in it
+    assert "Net::SSH::Transport::Session.new(" in code and "append_all_supported_algorithms: true" in code
+    assert "Net::SSH.start" not in code and "password" not in code.lower()
+    assert "session.close" in code
+    for word in ("curl", "wget", "TCPSocket", "Net::HTTP", "system(", "`"):
+        assert word not in code
+    docker = (IMAGE / "Dockerfile").read_text()
+    assert "COPY hostkeys.rb /etc/service/patchbay-hostkeys/run" in docker
+    assert os.access(IMAGE / "hostkeys.rb", os.X_OK)
+
+
+def test_oxidized_looks_for_the_keys_where_the_service_records_them():
+    conf = (IMAGE / "ssh_config").read_text()
+    assert f"UserKnownHostsFile {cb.ENGINE_DIR}/{host_keys.KNOWN} " in conf
+    assert f'file: "{cb.ENGINE_DIR}/{cb.KEYED}"' in cb.CONFIG_TEXT
+    assert f"keyed=$dir/{cb.KEYED}\n" in (IMAGE / "devices.sh").read_text()
+
+
+# --- the engine's image: the gate and the hook -------------------------------------------
+
+def _shell_lib(tmp_path):
+    folder, models = tmp_path / "ox", tmp_path / "models"
+    folder.mkdir()
+    models.mkdir()
+    (models / "ios.rb").write_text("")
+    text = (IMAGE / "devices.sh").read_text()
+    text = text.replace("dir=/home/oxidized/.config/oxidized", f"dir={folder}")
+    text = text.replace("model_dir=$(ruby", f"model_dir={models} #")
+    lib = tmp_path / "devices.sh"
+    lib.write_text(text)
+    return lib, folder
+
+
+def _sh(lib, what):
+    return subprocess.run(["sh", "-c", f'. "{lib}"; {what}'], capture_output=True, text=True)
+
+
+def test_with_patchbays_config_the_engine_waits_for_a_device_with_a_key(tmp_path):
+    lib, folder = _shell_lib(tmp_path)
+    (folder / "router.db").write_text(_list(("sw1", "192.0.2.10", "ios", "u", "p", "nil")))
+    # a config of patchbay's that reads the engine's copy
+    (folder / "config").write_text(cb.CONFIG_TEXT.replace(cb.ENGINE_DIR, str(folder)))
+    assert _sh(lib, "reads").stdout.strip() == str(folder / cb.KEYED)
+    assert _sh(lib, "usable").returncode == 1
+    assert "SSH host key" in _sh(lib, "why").stdout
+    (folder / "hostkeys").mkdir()
+    (folder / "hostkeys" / "router.db").write_text(_list(("sw1", "192.0.2.10", "ios", "u", "p",
+                                                          "nil")))
+    assert _sh(lib, "usable").returncode == 0
+    # a hand-written config reads router.db, as before
+    (folder / "config").write_text("source:\n  default: csv\n")
+    assert _sh(lib, "reads").stdout.strip() == str(folder / "router.db")
+
+
+def test_the_hook_records_a_refused_key_and_its_fingerprint_only(tmp_path):
+    script = (IMAGE / "status.sh").read_text().replace(
+        "dir=/home/oxidized/.config/oxidized/status", f"dir={tmp_path}/status")
+    path = tmp_path / "status.sh"
+    path.write_text(script)
+    shown = "SHA256:" + "Ab+/" * 10 + "xyz"
+    subprocess.run(["sh", str(path)], timeout=10, env={
+        "OX_EVENT": "node_fail", "OX_NODE_NAME": "sw1", "OX_JOB_STATUS": "no_connection",
+        "OX_NODE_MODEL": "IOS", "OX_ERR_TYPE": "Net::SSH::HostKeyMismatch",
+        "OX_ERR_REASON": f'fingerprint {shown} does not match for "192.0.2.10" secret-ish text'})
+    text = (tmp_path / "status" / "sw1").read_text()
+    assert "secret-ish" not in text and "192.0.2.10" not in text
+    folder = os.open(tmp_path, os.O_RDONLY)
+    try:
+        run = config_repo._status(folder)["sw1"]
+    finally:
+        os.close(folder)
+    assert (run.status, run.error, run.presented) == (
+        "no_connection", "Net::SSH::HostKeyMismatch", shown)
+
+
+def test_a_status_line_of_five_fields_still_reads(tmp_path):
+    (tmp_path / "status").mkdir()
+    (tmp_path / "status" / "sw1").write_text("1\tsw1\tsuccess\t100\tIOS\n")
+    (tmp_path / "status" / "sw2").write_text("1\tsw2\tfail\t100\tIOS\tbad class!\tnot-a-print\tmore\n")
+    folder = os.open(tmp_path, os.O_RDONLY)
+    try:
+        runs = config_repo._status(folder)
+    finally:
+        os.close(folder)
+    assert runs["sw1"] == config_repo.Run("success", 100, "IOS", "", "")
+    assert (runs["sw2"].error, runs["sw2"].presented) == ("", "")
+
+
+# --- enable passwords (#426) ---------------------------------------------------------------
+
+def _with_enable(conn, env, enable=ENABLE):
+    _two(conn, env)
+    return st.change_logins(conn, env, "operator", lambda doc, saved: (
+        doc, {"switches": st.Typed(None, enable)}))
+
+
+def test_an_enable_password_is_sealed_with_the_login_and_recorded_without_it(conn, env, engine):
+    changes = _with_enable(conn, env)
+    assert [str(c) for c in changes] == ["~ logins: login switches: enable password saved"]
+    sealed = conn.execute("SELECT sealed FROM login_secrets").fetchone()[0]
+    assert ENABLE not in sealed and ENABLE not in _everywhere(conn, env)
+    stored = st.read(conn)
+    was_for, password, enable = st.open_login_all(st.Vault(env), "switches",
+                                                  stored.login_secrets["switches"][0])
+    assert (password, enable) == (SECRET, ENABLE) and len(was_for) == 2
+    assert st.open_login(st.Vault(env), "switches", stored.login_secrets["switches"][0])[1] == SECRET
+
+
+def test_the_enable_password_reaches_only_the_engines_device_list(conn, env, engine, client):
+    _with_enable(conn, env)
+    cb.write(conn, env, load_settings())
+    assert (engine.configs / "router.db").read_text().splitlines()[-2:] == [
+        f"sw1\t192.0.2.10\tios\tbackup\t{SECRET}\t{ENABLE}",
+        f"sw2\t2001:db8::2\tprocurve\tbackup\t{SECRET}\t{ENABLE}"]
+    assert ENABLE not in (engine.configs / "config").read_text()
+    page = client.get("/settings").text
+    assert ENABLE not in page and "Enable password" in page
+    for path in ("/configs", "/api/configs", "/settings/export"):
+        r = client.get(path)
+        assert ENABLE not in r.text
+    # patchbay's own reader of the list drops it, as it drops the login
+    folder = os.open(engine.configs, os.O_RDONLY)
+    try:
+        listed = config_repo._list(config_repo._read_file(folder, "router.db", 10**6))
+    finally:
+        os.close(folder)
+    assert listed == [("sw1", "192.0.2.10", "ios"), ("sw2", "2001:db8::2", "procurve")]
+    assert ENABLE not in repr(cb.nodes(st.read(conn).doc, st.read(conn).login_secrets,
+                                       st.Vault(env)))
+
+
+def test_removing_the_enable_password_and_the_password(conn, env, engine):
+    _with_enable(conn, env)
+    changes = st.change_logins(conn, env, "operator", lambda doc, saved: (
+        doc, {"switches": st.Typed(None, None, True)}))
+    assert [str(c) for c in changes] == ["~ logins: login switches: enable password removed"]
+    cb.write(conn, env, load_settings())
+    assert (engine.configs / "router.db").read_text().splitlines()[-1].endswith("\tnil")
+    _with_enable(conn, env)
+    changes = st.change_logins(conn, env, "operator", lambda doc, saved: (doc, {"switches": None}))
+    assert not st.read(conn).login_secrets
+
+
+def _post(**fields):
+    return {k: v if isinstance(v, list) else [v] for k, v in _form(**fields).items()}
+
+
+def test_the_page_takes_an_optional_enable_password(client, conn, env, engine):
+    _set(conn, env, {"devices": DEVICES})
+    r = client.post("/settings/logins", data=_form(enable=ENABLE), headers=SAME)
+    assert r.status_code == 303
+    assert ENABLE in (engine.configs / "router.db").read_text()
+    page = client.get("/settings").text
+    assert ENABLE not in page and "Remove the saved enable password" in page
+    # a form without the enable inputs (as another form that reuses it) keeps it
+    doc = st.read(conn)
+    rid = login_view.login_id(doc.doc, doc.login_secrets, "switches")
+    r = client.post("/settings/logins", data=_form(old="switches", rid=rid, password=""),
+                    headers=SAME)
+    assert r.status_code == 303 and ENABLE in (engine.configs / "router.db").read_text()
+    doc = st.read(conn)
+    rid = login_view.login_id(doc.doc, doc.login_secrets, "switches")
+    r = client.post("/settings/logins", data=_form(old="switches", rid=rid, password="",
+                                                   no_enable="on"), headers=SAME)
+    assert r.status_code == 303 and ENABLE not in (engine.configs / "router.db").read_text()
+
+
+def test_the_page_refuses_an_enable_password_that_cant_go_anywhere():
+    doc = {"devices": DEVICES}
+    with pytest.raises(Refused, match="Enable password: enter the login's password too"):
+        login_view.save(doc, {}, _post(password="", enable=ENABLE))
+    with pytest.raises(Refused, match="Enable password"):
+        login_view.save(doc, {}, _post(enable="tab\there"))
+    with pytest.raises(Refused, match="Enable password"):
+        login_view.save(doc, {}, _post(enable="nil"))       # Oxidized's word for none
+    with pytest.raises(Refused, match="Enable variable"):
+        login_view.save(doc, {}, _post(enable_env="PATCHBAY_SECRET"))
+
+
+def test_new_devices_need_the_enable_password_again(conn, env, engine):
+    _with_enable(conn, env)
+    stored = st.read(conn)
+    rid = login_view.login_id(stored.doc, stored.login_secrets, "switches")
+    form = _post(old="switches", rid=rid, device=["sw1", "sw2", "sw3"], **{"model.sw3": "ios"})
+    with pytest.raises(Refused, match="Enable password: enter it again too"):
+        login_view.save(stored.doc, stored.login_secrets, form, st.Vault(env))
+    new, entered = login_view.save(stored.doc, stored.login_secrets,
+                                   {**form, "enable": [ENABLE]}, st.Vault(env))
+    assert isinstance(entered["switches"], st.Typed)
+
+
+def test_a_renamed_login_needs_the_enable_password_again(conn, env, engine):
+    _with_enable(conn, env)
+    stored = st.read(conn)
+    rid = login_view.login_id(stored.doc, stored.login_secrets, "switches")
+    form = _post(old="switches", rid=rid, name="renamed")
+    with pytest.raises(Refused, match="Enable password: enter it again too: a login with a new name"):
+        login_view.save(stored.doc, stored.login_secrets, form, st.Vault(env))
+
+
+def test_an_enable_password_alone_needs_a_readable_saved_password(conn, env, engine, monkeypatch):
+    _two(conn, env)
+    stored = st.read(conn)
+    rid = login_view.login_id(stored.doc, stored.login_secrets, "switches")
+    form = _post(old="switches", rid=rid, password="", enable=ENABLE)
+    login_view.save(stored.doc, stored.login_secrets, form, st.Vault(env))     # readable: fine
+
+    def unreadable(*_):
+        raise st.KeyProblem("the key file changed")
+    monkeypatch.setattr(st, "open_login_all", unreadable)
+    with pytest.raises(Refused, match="Enable password: enter the login's password too"):
+        login_view.save(stored.doc, stored.login_secrets, form, st.Vault(env))
+    # and the command line's import leaves it out, and says so
+    notes: list[str] = []
+    assert st.new_login_secrets(st.Vault(env), stored.login_secrets, stored.doc,
+                                {"switches": st.Typed(None, ENABLE)}, notes) == {}
+    assert notes == ["login switches: its enable password isn't imported, because patchbay "
+                     "can't read its saved password. Set its password_env too."]
+
+
+def test_the_store_never_sends_a_kept_enable_password_further(conn, env, engine):
+    """The command line's import may enter only the password for a new
+    device: the enable password then goes, and the history says so."""
+    _with_enable(conn, env)
+    devices = [*DEVICES]
+
+    def edit(doc, saved):
+        return ({**doc, "device_logins": [*doc["device_logins"],
+                                          {"device": "sw3", "login": "switches", "model": "ios"}]},
+                {"switches": SECRET})
+    _set(conn, env, {"devices": devices})
+    changes = st.change_logins(conn, env, "operator", edit)
+    assert "~ logins: login switches: enable password removed" in [str(c) for c in changes]
+    stored = st.read(conn)
+    assert st.open_login_all(st.Vault(env), "switches",
+                             stored.login_secrets["switches"][0])[2] is None
+
+
+FILE = """
+[[devices]]
+name = "sw1"
+address = "192.0.2.10"
+
+[[logins]]
+name = "switches"
+user = "backup"
+password_env = "SWITCH_BACKUP_PASSWORD"
+enable_env = "SWITCH_ENABLE_SECRET"
+
+[[device_logins]]
+device = "sw1"
+login = "switches"
+model = "ios"
+"""
+
+
+def test_the_import_takes_the_enable_password_from_the_variable_it_names(tmp_path, conn, env,
+                                                                         clean_env, capsys):
+    clean_env.setenv("SWITCH_BACKUP_PASSWORD", SECRET)
+    clean_env.setenv("SWITCH_ENABLE_SECRET", ENABLE)
+    assert _import(tmp_path, env, FILE, "--dry-run") == 0
+    assert "login switches: enable password saved" in capsys.readouterr().out
+    assert _import(tmp_path, env, FILE) == 0
+    out = capsys.readouterr()
+    assert "login switches: password saved" in out.out
+    assert "login switches: enable password saved" in out.out
+    assert SECRET not in out.out + out.err and ENABLE not in out.out + out.err
+    stored = st.read(conn)
+    assert [n.enable for n in cb.nodes(stored.doc, stored.login_secrets, st.Vault(os.environ))[0]] \
+        == [ENABLE]
+    # repeated, it changes nothing
+    assert _import(tmp_path, env, FILE) == 0
+    assert "already match" in capsys.readouterr().err
+    exported = st.to_toml(st.read(conn).doc)
+    assert 'enable_env = "SWITCH_ENABLE_SECRET"' in exported and ENABLE not in exported
+
+
+def test_an_enable_variable_alone_for_a_login_without_a_password_is_left_out(
+        tmp_path, conn, env, clean_env, capsys):
+    clean_env.setenv("SWITCH_ENABLE_SECRET", ENABLE)
+    assert _import(tmp_path, env, FILE, "--dry-run") == 0
+    out = capsys.readouterr()
+    assert "enable password saved" not in out.out
+    assert "login switches: its enable password isn't imported" in out.out + out.err
+    assert _import(tmp_path, env, FILE) == 0
+    assert "login switches: its enable password isn't imported" in "".join(capsys.readouterr())
+    assert not st.read(conn).login_secrets
+
+
+def test_an_enable_variable_follows_the_password_variables_rule(tmp_path, conn, env, capsys):
+    assert _import(tmp_path, env, FILE.replace("SWITCH_ENABLE_SECRET", "SWITCH_ENABLE")) == 1
+    assert "enable_env" in capsys.readouterr().err

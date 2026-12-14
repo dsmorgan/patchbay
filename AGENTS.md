@@ -113,7 +113,9 @@ map positions); the MCP tools and `/healthz` open the database read-only.
   the key file, and encryption of credentials and webhook URLs.
 - `config_backup.py` and `config_repo.py` — the managed config backup
   engine's files: the one writes its config and device list (#356), the other
-  reads its history (#357).
+  reads its history (#357). `host_keys.py` reads the SSH host keys that the
+  engine records (images/config-backup/hostkeys.rb) and asks it to forget one
+  through the requests volume (#425); patchbay never contacts a device.
 - `devices.py` — the managed monitoring engine's device list (#354, ADR-0007):
   the add and the removal from **Settings**, which take a signed-in session,
   and the poll's restore step (`poll._restore`), which adds again each device

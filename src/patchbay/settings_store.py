@@ -49,6 +49,7 @@ SEEDED = "settings_seeded"      # the app_state row that says seeding happened
 SOURCES_MOVED = "sources_moved"     # ... that the database owns the sources
 CREDENTIAL = "source_credential"    # history's name for a credential that changed
 LOGIN_SECRET = "login_password"     # ... and for a config backup login's password (#356)
+HOST_KEY = "host_key"               # ... and for a device's SSH host key that was forgotten (#425)
 HISTORY_KEEP = 1000             # changes kept, newest first
 POLL_INTERVAL_MAX = 86400       # a longer one would overflow the poller's timers
 
@@ -420,7 +421,8 @@ def _model(v: Any) -> str:
 
 def _show_login(e: Mapping[str, Any]) -> str:
     return (f"{e['name']}: user {e['user']}"
-            + (f", password from {e['password_env']} on import" if "password_env" in e else ""))
+            + (f", password from {e['password_env']} on import" if "password_env" in e else "")
+            + (f", enable password from {e['enable_env']} on import" if "enable_env" in e else ""))
 
 
 # --- the settings ------------------------------------------------------------
@@ -560,10 +562,12 @@ SETTINGS: dict[str, Value | Rows] = {
                   + (f", SNMP credential {e['snmp']}" if "snmp" in e else ""),
         optional=("snmp",), unique=True),
     # config backup logins (#356), named and reusable. The password is in
-    # login_secrets, encrypted, never in the entry
+    # login_secrets, encrypted, never in the entry, and so is its optional
+    # enable password (#426)
     "logins": Rows(
-        (), {"name": _login_name, "user": check_login_part, "password_env": check_env_name},
-        _by("name"), _show_login, optional=("password_env",), unique=True),
+        (), {"name": _login_name, "user": check_login_part, "password_env": check_env_name,
+             "enable_env": check_env_name},
+        _by("name"), _show_login, optional=("password_env", "enable_env"), unique=True),
     # the login of each device that the config backup engine backs up, and
     # the engine's model for it
     "device_logins": Rows(
@@ -897,12 +901,12 @@ def describe(name: str, value: Any) -> str:
     if isinstance(spec, Value):
         return spec.show(value)
     # "created", "set", "changed", or a rotation's step (#353): never the secret
-    if name in ("mcp_token", "password", "engine_credential"):
+    if name in ("mcp_token", "password", "engine_credential", HOST_KEY):
         return str(value)
     if name == CREDENTIAL:
         return f"{SOURCES[value['source']].title}: credential {value['what']}"
     if name == LOGIN_SECRET:
-        return f"login {value['login']}: password {value['what']}"
+        return f"login {value['login']}: {value.get('secret', 'password')} {value['what']}"
     if name == SNMP_SECRET:
         return f"SNMP credential {value['name']}: secret {value['what']}"
     if spec is None or not isinstance(value, dict):
@@ -1542,7 +1546,7 @@ def _change(conn, env, who, edit, settles, may_change_sources: bool,
             # the first start's settings file: its logins' passwords come from
             # the environment, as its sources' credentials do
             from_env, left = login_secrets_from_env(env, doc.get("logins", ()))
-            skipped = skipped + left
+            skipped = skipped + left + drop_enable_alone(from_env)
         moved, empty = None, False
         if "sources" not in doc and src.editable(env):
             held = None if file is not None else why_not_moved(conn, env)
@@ -1652,13 +1656,44 @@ def login_purpose(name: str, targets: list[list[str]]) -> list[Any]:
     return ["login", name, targets]
 
 
+ENABLE = "enable password"      # a history line's word for a login's enable password (#426)
+
+
+@dataclass(frozen=True)
+class Typed:
+    """What someone entered for a login, when it is more than a password
+    (#426): the password (None keeps the saved one), and the enable password:
+    a new one, `drop_enable` to remove the saved one, or neither to keep it.
+    An `entered` mapping may also hold a plain password, or None to remove
+    the login's secrets."""
+    password: str | None = None
+    enable: str | None = None
+    drop_enable: bool = False
+
+    def __repr__(self) -> str:      # never a secret through a repr
+        return (f"Typed(password={'...' if self.password else None}, "
+                f"enable={'...' if self.enable else None}, drop_enable={self.drop_enable})")
+
+
+def _typed(value: "str | Typed") -> Typed:
+    return value if isinstance(value, Typed) else Typed(password=value)
+
+
 def open_login(vault: Vault, name: str, sealed: str) -> tuple[list[list[str]], str]:
     """A login's password and the devices it was saved for, or KeyProblem."""
+    return open_login_all(vault, name, sealed)[:2]
+
+
+def open_login_all(vault: Vault, name: str, sealed: str
+                   ) -> tuple[list[list[str]], str, str | None]:
+    """A login's password, its enable password or None (#426), and the
+    devices both were saved for, or KeyProblem."""
     was_for, value = vault.reveal(sealed)
     if (not isinstance(was_for, list) or len(was_for) != 3 or was_for[:2] != ["login", name]
-            or not isinstance(value, dict) or not isinstance(value.get("password"), str)):
+            or not isinstance(value, dict) or not isinstance(value.get("password"), str)
+            or not isinstance(value.get("enable", ""), str)):
         raise KeyProblem("The saved password is for another login.")
-    return [list(t) for t in was_for[2]], value["password"]
+    return [list(t) for t in was_for[2]], value["password"], value.get("enable") or None
 
 
 def _login_secrets(conn: sqlite3.Connection,
@@ -1670,18 +1705,40 @@ def _login_secrets(conn: sqlite3.Connection,
 
 
 def _seal_login(conn: sqlite3.Connection, vault: Vault, name: str,
-                targets: list[list[str]], password: str) -> None:
+                targets: list[list[str]], password: str, enable: str | None = None) -> None:
+    value = {"password": password, **({"enable": enable} if enable else {})}
     conn.execute("INSERT OR REPLACE INTO login_secrets (name, sealed, revision) VALUES (?, ?, ?)",
-                 (name, vault.seal(login_purpose(name, targets), {"password": password}),
+                 (name, vault.seal(login_purpose(name, targets), value),
                   secrets.token_hex(8)))
 
 
+def _secret_line(name: str, what: str, secret: str = "password") -> Change:
+    return Change(LOGIN_SECRET, "credential", (name,), None,
+                  {"login": name, "what": what, **({"secret": secret} if secret != "password"
+                                                   else {})})
+
+
+def typed_lines(name: str, value: "str | Typed") -> list[Change]:
+    """The history's lines for what was entered for a login: never a value."""
+    t = _typed(value)
+    return ([_secret_line(name, "saved")] if t.password is not None else []) + (
+        [_secret_line(name, "saved", ENABLE)] if t.enable is not None else
+        [_secret_line(name, "removed", ENABLE)] if t.drop_enable else [])
+
+
 def apply_logins(conn: sqlite3.Connection, vault: Vault, old: Mapping[str, Any],
-                 new: Mapping[str, Any], entered: Mapping[str, str | None]) -> list[Change]:
+                 new: Mapping[str, Any], entered: Mapping[str, "str | Typed | None"]
+                 ) -> list[Change]:
     """Save, remove, and narrow the login passwords that going from `old` to
     `new` calls for, and return a line for each one entered or removed. A
     password whose login is gone goes with it. One that can't be decrypted
-    stays as it is. Never writes a password anywhere else."""
+    stays as it is. Never writes a password anywhere else.
+
+    A login's enable password (#426) is sealed with its password, for the
+    same devices. Entering the password again for more devices than the
+    saved enable password was for removes the enable password, which then
+    goes nowhere: it goes only where it was saved for (ADR-0007). Settings
+    asks for both before it gets here."""
     saved, out = _login_secrets(conn), []
     names = [e["name"] for e in new.get("logins", ())]
     conn.executemany("DELETE FROM login_secrets WHERE name = ?",
@@ -1692,53 +1749,110 @@ def apply_logins(conn: sqlite3.Connection, vault: Vault, old: Mapping[str, Any],
             if entered[name] is None:
                 if name in saved:
                     conn.execute("DELETE FROM login_secrets WHERE name = ?", (name,))
-                    out.append(Change(LOGIN_SECRET, "credential", (name,), None,
-                                      {"login": name, "what": "removed"}))
+                    out.append(_secret_line(name, "removed"))
                 continue
+            t = _typed(entered[name])
+            was_for, old_password, old_enable = [], None, None
+            if name in saved:
+                with contextlib.suppress(KeyProblem):
+                    was_for, old_password, old_enable = open_login_all(vault, name, saved[name][0])
+            if t.password is not None:
+                password, going = check_login_part(t.password), targets
+            elif old_password is not None:
+                password, going = old_password, [x for x in was_for if x in targets]
+            else:
+                continue        # an enable password alone goes nowhere
+            enable = (check_login_part(t.enable) if t.enable is not None
+                      else None if t.drop_enable else old_enable)
+            lines = typed_lines(name, Typed(t.password, t.enable))
+            if t.enable is None and enable is not None and not all(x in was_for for x in going):
+                enable = None
+            if old_enable is not None and enable is None:
+                lines.append(_secret_line(name, "removed", ENABLE))
             vault.create()      # someone is entering a password: they need one
-            _seal_login(conn, vault, name, targets, check_login_part(entered[name]))
-            out.append(Change(LOGIN_SECRET, "credential", (name,), None,
-                              {"login": name, "what": "saved"}))
+            _seal_login(conn, vault, name, going, password, enable)
+            out += lines
         elif name in saved:
             try:
-                was_for, password = open_login(vault, name, saved[name][0])
+                was_for, password, enable = open_login_all(vault, name, saved[name][0])
             except KeyProblem:
                 continue
             kept = [t for t in was_for if t in targets]
             if kept != was_for:
-                _seal_login(conn, vault, name, kept, password)
+                _seal_login(conn, vault, name, kept, password, enable)
     return out
 
 
 def login_secrets_from_env(env: Mapping[str, str], logins: Iterable[Mapping[str, Any]],
-                           ) -> tuple[dict[str, str], list[str]]:
+                           ) -> tuple[dict[str, "str | Typed"], list[str]]:
     """The passwords that the environment holds for these logins, each in
-    the variable its entry names (`password_env`), and a line for each one
-    that can't be used. Never a line with the value."""
-    found, problems = {}, []
+    the variable its entry names (`password_env`), with the enable password
+    from `enable_env` (#426), and a line for each one that can't be used.
+    Never a line with the value."""
+    found: dict[str, str | Typed] = {}
+    problems = []
     for e in logins:
-        var = e.get("password_env")
-        if not var or not env.get(var):
-            continue
-        try:
-            found[e["name"]] = check_login_part(env[var])
-        except ValueError as why:
-            problems.append(f"{var}: not imported as the password of login {e['name']}, "
-                            f"because it {why}")
+        got: dict[str, str] = {}
+        for key, what in (("password_env", "password"), ("enable_env", "enable password")):
+            var = e.get(key)
+            if not var or not env.get(var):
+                continue
+            try:
+                got[key] = check_login_part(env[var])
+            except ValueError as why:
+                problems.append(f"{var}: not imported as the {what} of login {e['name']}, "
+                                f"because it {why}")
+        if "enable_env" in got:
+            found[e["name"]] = Typed(got.get("password_env"), got["enable_env"])
+        elif "password_env" in got:
+            found[e["name"]] = got["password_env"]
     return found, problems
 
 
+def _enable_alone(name: str, why: str) -> str:
+    return (f"login {name}: its enable password isn't imported, because {why}. "
+            "Set its password_env too.")
+
+
+def drop_enable_alone(found: dict[str, "str | Typed"], usable: Iterable[str] = ()) -> list[str]:
+    """Take out of `found` each enable password that comes without a password
+    for a login with no usable saved password (`usable` names those with
+    one): it would go nowhere. A line for each, without the value."""
+    usable, out = set(usable), []
+    for name in list(found):
+        if _typed(found[name]).password is None and name not in usable:
+            del found[name]
+            out.append(_enable_alone(name, "the login has no saved password"))
+    return out
+
+
 def new_login_secrets(vault: Vault, saved: Mapping[str, tuple[str, str]],
-                      new: Mapping[str, Any], found: Mapping[str, str]) -> dict[str, str]:
+                      new: Mapping[str, Any], found: Mapping[str, "str | Typed"],
+                      notes: list[str] | None = None) -> dict[str, "str | Typed"]:
     """The ones in `found` that would change something, for the command line:
-    an import that a job repeats changes nothing the second time."""
+    an import that a job repeats changes nothing the second time. An enable
+    password without a password, for a login whose saved password is missing
+    or can't be read, is left out, with a line in `notes`."""
     out = dict(found)
     for name in found:
-        if name in saved:
-            with contextlib.suppress(KeyProblem):
-                was_for, password = open_login(vault, name, saved[name][0])
-                if password == found[name] and was_for == login_targets(new, name):
-                    del out[name]
+        if name not in saved:
+            continue
+        try:
+            was_for, password, enable = open_login_all(vault, name, saved[name][0])
+        except KeyProblem:
+            if _typed(found[name]).password is None:
+                del out[name]
+                if notes is not None:
+                    notes.append(_enable_alone(name, "patchbay can't read its saved password"))
+            continue
+        t = _typed(found[name])
+        if ((t.password is None or t.password == password)
+                and (t.enable is None or t.enable == enable)
+                and was_for == login_targets(new, name)):
+            del out[name]
+    left = drop_enable_alone(out, saved)
+    if notes is not None:
+        notes += left
     return out
 
 

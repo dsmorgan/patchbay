@@ -1,4 +1,5 @@
-{# A config backup login's form (#356): Settings and the setup wizard (#358). #}
+{# A config backup login's form (#356): Settings and the setup wizard (#358).
+   The enable password's inputs are optional: a post without them keeps it (#426). #}
 {% macro login_form(r, L, next='') %}
 <form method="post" action="/settings/logins" autocomplete="off" class="plain">
   {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
@@ -13,6 +14,12 @@
   <p><label>Variable for <span class="mono">patchbay settings import</span> (optional)<br>
     <input name="password_env" spellcheck="false" placeholder="SWITCH_BACKUP_PASSWORD" value="{{ r.env if r else '' }}"></label>
     <br><span class="hint">An import reads the password from this environment variable. The settings file never holds it.</span></p>
+  <p><label>Enable password (optional)<br><input type="password" name="enable" autocomplete="new-password" spellcheck="false"></label>
+    <br><span class="hint">For devices whose config takes privileged mode: the engine enters it with <span class="mono">enable</span>.
+    {% if r and r.enable %}A saved one is never shown. Leave this empty to keep it.{% endif %}</span>
+  {% if r and r.enable %}<br><label class="check"><input type="checkbox" name="no_enable"> Remove the saved enable password</label>{% endif %}</p>
+  <p><label>Variable for the enable password on import (optional)<br>
+    <input name="enable_env" spellcheck="false" placeholder="SWITCH_ENABLE_SECRET" value="{{ r.enable_env if r else '' }}"></label></p>
   {% if L.devices %}
   <fieldset><legend>Devices that use this login</legend>
     <table class="rows"><thead><tr><th scope="col">Device</th><th scope="col">Address</th><th scope="col">Oxidized model</th></tr></thead><tbody>
