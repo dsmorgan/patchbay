@@ -20,6 +20,7 @@
      last good reading, and "down · 52 °C" would present it as current #}
   <div class="sub">{{ d.os or '' }}{% if d.serial %} · s/n {{ d.serial }}{% endif %}{%
     if d.temperature is not none and live %} · {{ d.temperature | round | int }} °C{% endif %}</div>
+  {% if booted_at %}<div class="sub" title="booted {{ booted_at | stamp }}">up since {{ booted_at | stamp }} · {{ booted_at | ago }}</div>{% endif %}
   <div class="sub mono">{{ d.mgmt_ip or '' }}{% if d.parent %} · on {{ d.parent }}{% endif %}</div>
 </div>
 

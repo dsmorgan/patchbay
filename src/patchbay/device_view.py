@@ -478,7 +478,12 @@ def device_page(conn: sqlite3.Connection, name: str, capacities: dict,
     tunnels = conn.execute(
         "SELECT * FROM tunnels WHERE device = ? ORDER BY type, name", (name,),
     ).fetchall()
+    # when it booted (#468): only while live, like its other readings; a
+    # down device's stored figure is the last one, and "up since" would lie
+    from . import db
+    boot = db.boot_info(conn, name) if liveness["live"] else None
     return {
+        "booted_at": boot["booted_at"] if boot else None,
         "d": dev, "ports": ports, "kernel_ports": kernel_ports,
         "vnic_ports": vnic_ports,
         "hidden": hidden, "show_all": show_all,
