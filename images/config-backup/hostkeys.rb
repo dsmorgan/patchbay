@@ -23,12 +23,13 @@
 #   whose key changed stays in, and Oxidized refuses the key it presents,
 #   before it sends the login; the run hook records that error.
 # - It copies only a device whose model Oxidized has: one on the image's
-#   list (models.rb, which devices.sh reads too), or a plain file
-#   model/<name>.rb in the engine's folder. For any other model, Oxidized
-#   would log the whole node, its password and enable password included
-#   (lib/oxidized/nodes.rb, `rescue ModelNotFound`), at each start and each
-#   reload. Such a device stays out, unasked for its key, as unknown_model
-#   in state.json, which names the models too, so that patchbay can say so.
+#   list (models.rb), or a plain file model/<name>.rb in the engine's folder
+#   that Oxidized's loader accepts (`known_models`). For any other model,
+#   Oxidized would log the whole node, its password and enable password
+#   included (lib/oxidized/nodes.rb, `rescue ModelNotFound`), at each start
+#   and each reload. Such a device stays out, unasked for its key, as
+#   unknown_model in state.json, which names the models too, so that
+#   patchbay and devices.sh (`usable_here`) can tell.
 # - It reads the requests that patchbay writes to forget a device's key
 #   (host-key-forget-*.json in its own requests volume,
 #   requests-config-backup, which it mounts read-only and which holds
@@ -61,8 +62,10 @@
 require 'base64'
 require 'digest'
 require 'etc'
+require 'io/wait'
 require 'ipaddr'
 require 'json'
+require 'rbconfig'
 
 class PatchbayHostKeys
   MARK = '# patchbay: managed file, format 1'
@@ -74,15 +77,23 @@ class PatchbayHostKeys
   FINGERPRINT = %r{\ASHA256:[A-Za-z0-9+/]{43}\z}
   REQUEST_MAX = 4096
   MODEL = /\A[a-z0-9_]{1,40}\z/   # a model's name, as Oxidized's files and patchbay's settings have it
+  # a device's name, as patchbay's settings take it: a hostname or an address
+  NAME = /\A[A-Za-z0-9_:][A-Za-z0-9_.:-]{0,252}\z/
   MODELS_MAX = 65_536
+  LOCAL_MODELS_MAX = 1000         # the engine folder's own models that one pass reads
+  LOCAL_MODEL = /\A[a-z0-9_]{1,40}\.rb\z/n
+  CHECK_LIMIT = 30    # seconds that Oxidized's loader may take for the engine folder's models
   RETRY = 60          # seconds before a device without a key is asked again
   EVERY = 10          # seconds between passes
   BATCH = 64          # devices asked at once
   SCAN_MAX = 128      # devices asked in one pass, so a pass ends within a minute
 
   def initialize(dir:, requests:, keyscan:, mounts: '/proc/self/mountinfo',
-                 models: '/usr/local/lib/patchbay/models')
+                 models: '/usr/local/lib/patchbay/models',
+                 checker: '/usr/local/lib/patchbay/models.rb', check_limit: CHECK_LIMIT)
     @dir = dir
+    @checker = checker
+    @check_limit = check_limit
     @requests = requests
     @keyscan = keyscan
     @mounts = mounts
@@ -161,31 +172,117 @@ class PatchbayHostKeys
       next if line.strip.empty? || line.lstrip.start_with?('#')
 
       fields = line.split("\t", -1)
-      next unless fields.size >= 5 && !fields[0].empty? && fields[1].match?(ADDRESS)
+      next unless fields.size >= 5 && fields[0].match?(NAME) && fields[1].match?(ADDRESS)
 
       [fields[0], fields[1], fields[2], line]
     end.compact
   end
 
   # The models that this Oxidized has: the image's list, which models.rb
-  # made with Oxidized's own loader, and each plain file model/<name>.rb in
-  # the engine's folder (a real folder), which Oxidized's loader tries
-  # first. devices.sh (`usable_here`) makes the same check.
-  def known_models
-    listed = read_file(@models, MODELS_MAX).to_s.split("\n").select { |m| m.match?(MODEL) }
-    local = begin
-      if File.lstat(@local_models).directory?
-        Dir.children(@local_models).map do |f|
-          m = f.delete_suffix('.rb')
-          m if f.end_with?('.rb') && m.match?(MODEL) && File.lstat(File.join(@local_models, f)).file?
-        end.compact
-      else
-        []
-      end
-    rescue SystemCallError
-      []
+  # made with Oxidized's own loader, and each model of the engine's own
+  # folder that the loader accepts (`check_models`). A file there that the
+  # loader doesn't accept, such as model/foo.rb without a class Foo, makes
+  # Oxidized fall back to the gem's models, find none, and log the node.
+  # The loader's answer is kept in state.json (local_models) until a file
+  # there, or the image's list, changes; one that failed is asked again
+  # after RETRY seconds.
+  def known_models(state, now)
+    listed = read_file(@models, MODELS_MAX).to_s.split("\n").select { |m| m.match?(MODEL) }.uniq.sort
+    @local_files = local_models
+    fresh = @local_files - listed
+    @checked = nil
+    return listed if fresh.empty?
+
+    sig = signature(fresh, listed)
+    return listed if sig.empty?
+
+    was = state['local_models'].is_a?(Hash) ? state['local_models'] : {}
+    ok = if was['sig'] == sig && was['models'].is_a?(Array)
+           @checked = was
+           was['models'].select { |m| m.is_a?(String) && fresh.include?(m) }
+         elsif was['sig'] == sig && was['at'].is_a?(Integer) && now - was['at'] < RETRY
+           @checked = was
+           []
+         elsif (got = check_models(fresh))
+           @checked = { 'sig' => sig, 'models' => got }
+           got
+         else
+           unless was['sig'] == sig
+             say "couldn't ask Oxidized's loader about the engine's own models " \
+                 "(#{fresh.join(', ')}): devices with them stay out of Oxidized's list"
+           end
+           @checked = { 'sig' => sig, 'at' => now }
+           []
+         end
+    (listed + ok).uniq.sort
+  end
+
+  # the plain files model/<name>.rb of the engine's folder (a real folder),
+  # by name. A name is matched as bytes: one that isn't UTF-8 is no model
+  def local_models
+    return [] unless File.lstat(@local_models).directory?
+
+    Dir.children(@local_models).select { |f| f.b.match?(LOCAL_MODEL) }.sort
+       .first(LOCAL_MODELS_MAX)
+       .select { |f| File.lstat(File.join(@local_models, f)).file? }
+       .map { |f| f.b.delete_suffix('.rb').force_encoding(Encoding::UTF_8) }
+  rescue SystemCallError
+    []
+  end
+
+  # what the loader's answer depends on: each file, and the image's list
+  def signature(names, listed)
+    parts = names.map do |n|
+      st = File.lstat(File.join(@local_models, "#{n}.rb"))
+      [n, st.ino, st.size, st.mtime.to_r, st.ctime.to_r].join(':')
     end
-    (listed + local).uniq.sort
+    Digest::SHA256.hexdigest((parts + listed).join("\n"))
+  rescue SystemCallError
+    ''
+  end
+
+  # The names that Oxidized's own loader accepts from the engine's folder,
+  # or nil when it couldn't say: models.rb --local, in a process of its own,
+  # as the engine's user (this pass's), killed after check_limit seconds.
+  # A model's code runs there as it would in Oxidized, and never in this
+  # process.
+  def check_models(names)
+    out, wr = IO.pipe
+    pid = @checking = Process.spawn(RbConfig.ruby, @checker, '--local', @local_models, *names,
+                                    in: File::NULL, out: wr, err: File::NULL, pgroup: true, chdir: '/')
+    wr.close
+    text = read_until(out, Process.clock_gettime(Process::CLOCK_MONOTONIC) + @check_limit)
+    begin
+      Process.kill('KILL', -pid) if text.nil?   # its own process group, as this user
+    rescue SystemCallError
+      nil
+    end
+    _, status = Process.wait2(pid)
+    @checking = nil
+    return nil if text.nil? || !status.success?
+
+    text.split("\n").select { |m| m.match?(MODEL) && names.include?(m) }
+  rescue SystemCallError
+    nil
+  ensure
+    out&.close
+  end
+
+  # what a pipe holds until it closes, or nil after the deadline or past
+  # MODELS_MAX bytes
+  def read_until(io, deadline)
+    text = +''
+    loop do
+      left = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      return nil if left <= 0 || !io.wait_readable(left)
+
+      chunk = io.read_nonblock(65_536, exception: false)
+      return text if chunk.nil?
+      next if chunk == :wait_readable
+
+      text << chunk
+      return nil if text.bytesize > MODELS_MAX
+    end
   end
 
   # patchbay's devices: [[name, address, line]] of those whose model Oxidized
@@ -251,7 +348,8 @@ class PatchbayHostKeys
       doc = JSON.parse(text)
       next unless doc.is_a?(Hash) && doc['format'] == 1 && doc['forget'] == 'host-key'
       next unless doc['nonce'].is_a?(String) && doc['nonce'].match?(NONCE)
-      next unless doc['name'].is_a?(String) && doc['address'].is_a?(String) && doc['address'].match?(ADDRESS)
+      next unless doc['name'].is_a?(String) && doc['name'].match?(NAME)
+      next unless doc['address'].is_a?(String) && doc['address'].match?(ADDRESS)
       next unless doc['keys'].is_a?(Array) && !doc['keys'].empty? &&
                   doc['keys'].all? { |k| k.is_a?(String) && k.match?(FINGERPRINT) }
 
@@ -397,10 +495,10 @@ class PatchbayHostKeys
       return
     end
     enter
-    models = known_models
+    state = load_state
+    models = known_models(state, now)
     listed, odd = sort_out(devices, models)
     lines = known_lines
-    state = load_state
     seen = state['devices'].is_a?(Hash) ? state['devices'] : {}
     forgotten = state['forgotten'].is_a?(Hash) ? state['forgotten'] : {}
     tried = {}
@@ -430,9 +528,17 @@ class PatchbayHostKeys
 
     odd.each do |n, _, m|
       was = seen[n]
-      next if was.is_a?(Hash) && was['state'] == 'unknown_model' && was['model'] == shown(m)
+      next if was.is_a?(Hash) && was['state'] == 'unknown_model' && was['model'] == shown(m) &&
+              (was['model_file'] == true) == @local_files.include?(m)
 
-      say "left #{n} out of Oxidized's list: Oxidized has no model #{shown(m).empty? ? '(unreadable)' : shown(m)}"
+      why = if shown(m).empty?
+              'Oxidized has no model (unreadable)'
+            elsif @local_files.include?(m)
+              "Oxidized's loader doesn't take model/#{m}.rb, which needs a class named #{m} in any case"
+            else
+              "Oxidized has no model #{m}"
+            end
+      say "left #{n} out of Oxidized's list: #{why}"
     end
 
     # first what changes without a scan, which can take a while: a device
@@ -474,6 +580,8 @@ class PatchbayHostKeys
     end
     odd.each do |name, address, model|
       devices_state[name] = { 'address' => address, 'state' => 'unknown_model', 'model' => shown(model) }
+      # the engine's folder has model/<model>.rb, which the loader doesn't take
+      devices_state[name]['model_file'] = true if @local_files.include?(model)
     end
 
     write(@known, lines.map { |l| "#{l}\n" }.join, 0o640)
@@ -483,6 +591,7 @@ class PatchbayHostKeys
     write(@keyed, head + keyed.map { |_, _, l| "#{l}\n" }.join, 0o400)
     doc = { 'format' => 1, 'requests' => mounted, 'devices' => devices_state, 'forgotten' => forgotten,
             'models' => models }
+    doc['local_models'] = @checked if @checked
     write(@state, "#{JSON.pretty_generate(doc)}\n", 0o640)
   end
 
@@ -514,6 +623,11 @@ class PatchbayHostKeys
         alive.close
         Thread.new do
           watch.read            # returns once this process's parent has ended
+          begin
+            Process.kill('KILL', -@checking) if @checking   # and the loader's, if it runs
+          rescue SystemCallError
+            nil
+          end
           exit!(1)
         end
         begin
@@ -523,6 +637,9 @@ class PatchbayHostKeys
           say "host keys: #{e.message}"
         rescue SystemCallError, IOError => e
           say "host keys: #{e.class.name.split('::').last}: #{e.message.split(' @ ').first}"
+        rescue StandardError => e
+          # its message could quote a file's text: the class's name only
+          say "host keys: the pass failed (#{e.class.name}); the next one tries again"
         end
         exit!(1)
       end
@@ -542,6 +659,8 @@ if $PROGRAM_NAME == __FILE__
                        requests: opt.call('--requests', '/run/patchbay/requests-config-backup'),
                        keyscan: opt.call('--keyscan', nil),
                        mounts: opt.call('--mounts', '/proc/self/mountinfo'),
-                       models: opt.call('--models', '/usr/local/lib/patchbay/models'))
+                       models: opt.call('--models', '/usr/local/lib/patchbay/models'),
+                       checker: opt.call('--checker', '/usr/local/lib/patchbay/models.rb'),
+                       check_limit: Integer(opt.call('--check-limit', PatchbayHostKeys::CHECK_LIMIT)))
                   .run(args.include?('--once'))
 end

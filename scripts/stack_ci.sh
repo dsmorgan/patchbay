@@ -773,8 +773,9 @@ odd_state() { dc exec -T config-backup grep -q '"state": "unknown_model"' "$cbdi
 until_ok 60 "the engine to leave out the device with a typo for a model" odd_state
 [ "$(dc exec -T config-backup awk -F '\t' '$1 == "sim3" { print $3 }' "$cbdir/router.db" | tr -d '\r')" = iso ] \
     || fail "patchbay's list lacks the device with a typo for a model"
-! dc exec -T -u oxidized config-backup grep -q '^sim3' "$cbdir/hostkeys/router.db" \
-    || fail "the device with a typo for a model is in Oxidized's list"
+# grep -c prints 0 for a file without the line, and nothing for a missing one
+[ "$(dc exec -T -u oxidized config-backup grep -c '^sim3' "$cbdir/hostkeys/router.db" | tr -d '\r')" = 0 ] \
+    || fail "the device with a typo for a model is in Oxidized's list, or the list is missing"
 # Oxidized loads its list at its start: restart it, and wait until it has
 loads() { dc logs --no-color config-backup 2>&1 | grep -c 'Oxidized::Nodes -- Loaded' || true; }
 loaded=$(loads)
@@ -807,6 +808,45 @@ for path in /configs /configs/sim2 /ops /healthz /settings /settings/file /setti
 done
 ! dc exec -T poller patchbay settings export | grep -qF "$enable_pw" \
     || fail "the settings export holds the login's enable password"
+
+step "a model file in the engine's folder that Oxidized's loader doesn't take keeps its device out too (#425)"
+# Oxidized's loader takes model/iso.rb only with a class named iso, in any
+# case. Without one, it falls back to its own models, finds none, and logs
+# the node, logins included, as for a model it hasn't got
+local_model() { # local_model <class>: model/iso.rb, as the engine's user
+    dc exec -T -u oxidized config-backup sh -c "mkdir -p $cbdir/model &&
+        printf 'class %s < Oxidized::Model\nend\n' '$1' > $cbdir/model/.iso.rb && mv -f $cbdir/model/.iso.rb $cbdir/model/iso.rb"
+}
+keyed_has() { # keyed_has <name> <count>: lines for it in Oxidized's list
+    [ "$(dc exec -T -u oxidized config-backup grep -c "^$1	" "$cbdir/hostkeys/router.db" | tr -d '\r')" = "$2" ]
+}
+asked_loader() { dc logs --no-color config-backup 2>&1 | grep -q "left sim3 out of Oxidized's list: Oxidized's loader doesn't take model/iso.rb"; }
+restart_oxidized() {
+    loaded=$(loads)
+    dc exec -T config-backup sh -c 'chpst -u oxidized:oxidized kill -TERM "$(cat /etc/service/oxidized/supervise/pid)"' \
+        || fail "Oxidized didn't restart"
+    until_ok 120 "Oxidized to load its list again" loaded_again
+}
+no_login_in_logs() {
+    cblogs=$(dc logs --no-color config-backup 2>&1; dc exec -T config-backup sh -c "cat $cbdir/logs/* 2> /dev/null" || true)
+    for secret in "$login_pw" "$enable_pw"; do
+        ! grep -qF "$secret" <<< "$cblogs" || fail "the config backup engine's log holds a login's secret ($1)"
+    done
+    ! grep -q 'ModelNotFound' <<< "$cblogs" || fail "Oxidized was given a model that it hasn't got ($1)"
+}
+local_model IsoModel || fail "couldn't write a model file in the engine's folder"
+until_ok 60 "the engine to ask Oxidized's loader about model/iso.rb" asked_loader
+keyed_has sim3 0 || fail "the device whose model file the loader doesn't take is in Oxidized's list"
+restart_oxidized
+no_login_in_logs "a model file without its class"
+# with its class, the loader takes it: the device joins Oxidized's list, and
+# Oxidized loads it without a word about it
+local_model Iso || fail "couldn't write a model file in the engine's folder"
+until_ok 60 "the device with the engine's own model in Oxidized's list" keyed_has sim3 1
+restart_oxidized
+no_login_in_logs "a model file of the engine's own"
+dc exec -T -u oxidized config-backup rm -f "$cbdir/model/iso.rb" || fail "couldn't remove the model file"
+until_ok 60 "the device to leave Oxidized's list again" keyed_has sim3 0
 
 step "a changed host key: the engine refuses it and sends no login (#425)"
 docker exec "$ssh_sim" sh -c 'for t in ed25519 ecdsa rsa; do printf "y\n" | ssh-keygen -q -t $t -N "" -f /etc/ssh/ssh_host_${t}_key > /dev/null; done; kill -HUP 1' \

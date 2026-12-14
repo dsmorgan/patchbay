@@ -10,8 +10,10 @@
 # ...), when it ended (epoch seconds, UTC), the model's name in Oxidized,
 # and since #425 the error's class (such as Net::SSH::HostKeyMismatch, when
 # the device presented another SSH host key than the recorded one) and the
-# SHA-256 fingerprint that the error names, each empty without one. A
-# reader takes the fields it knows: the format only adds fields.
+# SHA-256 fingerprint that the error names, each empty without one, and
+# empty for node_success: Oxidized keeps a node's last error after a run
+# that succeeds. A reader takes the fields it knows: the format only adds
+# fields.
 # Written whole to a temporary file, then renamed, as Oxidized's user: the
 # folder's group, which patchbay is in, can read it.
 #
@@ -39,13 +41,18 @@ case $model in
     *[!A-Za-z0-9_:]*) model= ;;
 esac
 
-error=${OX_ERR_TYPE:-}
-case $error in
-    *[!A-Za-z0-9_:]*) error= ;;
-esac
-[ ${#error} -le 128 ] || error=
-# only a fingerprint from the error's text, never the rest of it
-presented=$(printf '%s' "${OX_ERR_REASON:-}" | grep -o 'SHA256:[A-Za-z0-9+/]\{43\}' | head -n 1)
+# a failed run's error: Oxidized never clears a node's error, so a run that
+# succeeds still has the last failure's
+error= presented=
+if [ "$OX_EVENT" = node_fail ]; then
+    error=${OX_ERR_TYPE:-}
+    case $error in
+        *[!A-Za-z0-9_:]*) error= ;;
+    esac
+    [ ${#error} -le 128 ] || error=
+    # only a fingerprint from the error's text, never the rest of it
+    presented=$(printf '%s' "${OX_ERR_REASON:-}" | grep -o 'SHA256:[A-Za-z0-9+/]\{43\}' | head -n 1)
+fi
 
 mkdir -p "$dir" 2> /dev/null
 tmp="$dir/.$name.$$"

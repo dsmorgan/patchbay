@@ -542,14 +542,28 @@ def test_the_image_counts_only_devices_with_a_model_it_has(tmp_path):
     # one of Oxidized's aliases, which the image's list names (#425)
     listing.write_text(cb.LIST_HEAD + "sw2\t192.0.2.11\tcisco\tu\tp\n")
     assert _usable(lib)
-    # a model of the engine's own folder: a plain file, never a link
+    # a model of the engine's own folder: a file there isn't enough, since
+    # Oxidized's loader may not take it; the host key service's list of the
+    # models that it takes, in state.json, is (never through a link)
     listing.write_text(cb.LIST_HEAD + "sw3\t192.0.2.12\tmine\tu\tp\n")
-    assert not _usable(lib)
     (folder / "model").mkdir()
-    (folder / "model" / "mine.rb").symlink_to(tmp_path / "models")
-    assert not _usable(lib)
-    (folder / "model" / "mine.rb").unlink()
     (folder / "model" / "mine.rb").write_text("class Mine < Oxidized::Model; end\n")
+    assert not _usable(lib)
+    (folder / "hostkeys").mkdir()
+    state = folder / "hostkeys" / "state.json"
+    doc = {"format": 1, "models": ["ios", "mine"],
+           "local_models": {"sig": "x", "models": ["other"]}}
+    elsewhere = tmp_path / "state.json"
+    elsewhere.write_text(json.dumps(doc, indent=2) + "\n")
+    state.symlink_to(elsewhere)
+    assert not _usable(lib)
+    state.unlink()
+    state.write_text(json.dumps({**doc, "models": ["ios"]}, indent=2) + "\n")
+    assert not _usable(lib)
+    listing.write_text(cb.LIST_HEAD + "sw3\t192.0.2.12\tother\tu\tp\n")
+    assert not _usable(lib)             # the loader's cache isn't the list
+    listing.write_text(cb.LIST_HEAD + "sw3\t192.0.2.12\tmine\tu\tp\n")
+    state.write_text(json.dumps(doc, indent=2) + "\n")
     assert _usable(lib)
     listing.write_text("sw1:192.0.2.10:anything\n")     # hand-written: any device line
     assert _usable(lib)

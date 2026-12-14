@@ -8,18 +8,25 @@
 # Oxidized skip the device, and a list of skipped devices is as empty as no
 # list: Oxidized exits at once, and runit would restart it in a loop. So for
 # patchbay's list, a usable device line also names a model that Oxidized has:
-# one on the image's list of them (models.rb, which hostkeys.rb reads too),
-# or one in the engine's own folder, model/<name>.rb.
+# one on the image's list of them (models.rb), or one that hostkeys.rb found
+# Oxidized's loader takes from the engine's own folder, model/<name>.rb, and
+# named in hostkeys/state.json.
 #
 # patchbay's config has Oxidized check each device's SSH host key (#425) and
 # read its devices from the engine's copy of the list, hostkeys/router.db,
 # which hostkeys.rb writes with only the devices whose key it has recorded.
-# Then that copy is the list that must be usable.
+# Then that copy is the list that must be usable. A config of patchbay's that
+# doesn't name the copy is from an earlier release: it has Oxidized read
+# patchbay's list itself, with no host key check, and with devices whose
+# model Oxidized may not have, and Oxidized logs the password of each of
+# those. Until patchbay writes its config again, at its next poll, no list
+# is usable.
 
 dir=/home/oxidized/.config/oxidized
 list=$dir/router.db
 config=$dir/config
 keyed=$dir/hostkeys/router.db
+state=$dir/hostkeys/state.json
 MARK='# patchbay: managed file, format 1'
 models=/usr/local/lib/patchbay/models   # the models that this Oxidized has (models.rb)
 lib=/usr/local/lib/patchbay/devices.sh  # this file, as the image installs it
@@ -69,11 +76,18 @@ owned_here() {
     [ "$first" = "$MARK" ]
 }
 
+# names_keyed_here: the config names the engine's copy of the list
+names_keyed_here() { grep -q -F "file: \"$keyed\"" "$config" 2>/dev/null; }
+
+# early_here: the config is patchbay's from a release before #425, which
+# doesn't name the engine's copy
+early_here() { owned_here "$config" && ! names_keyed_here; }
+
 # reads: the list that Oxidized reads. The engine's copy when the config is
 # patchbay's and names it, router.db otherwise
 reads() { as_engine reads_here; }
 reads_here() {
-    if owned_here "$config" && grep -q -F "file: \"$keyed\"" "$config" 2>/dev/null; then
+    if owned_here "$config" && names_keyed_here; then
         echo "$keyed"
     else
         echo "$list"
@@ -90,19 +104,27 @@ list_sum_here() { file_sum_here "$(reads_here)"; }
 
 usable() { as_engine usable_here; }
 usable_here() {
+    early_here && return 1
     src=$(reads_here)
     plain "$src" && [ -r "$src" ] || return 1
     if owned_here "$src"; then
         # a device line whose third field is a model of this Oxidized: on the
-        # image's list, or a plain file model/<name>.rb in the engine's
-        # folder (hostkeys.rb's `known_model?` makes the same check)
-        awk -F '\t' -v m="$models" -v l="$dir/model" '
-            BEGIN { while ((getline n < m) > 0) known[n] = 1 }
-            /^[[:space:]]*#/ || !/[^[:space:]]/ { next }
-            $3 ~ /^[a-z0-9_]+$/ && length($3) <= 40 && (($3 in known) ||
-                system("test ! -L \"" l "\" && test -f \"" l "/" $3 ".rb\" && test ! -L \"" l "/" $3 ".rb\"") == 0) {
-                found = 1; exit
+        # image's list, or on the list of models in state.json, which
+        # hostkeys.rb writes as the engine's user (pretty-printed JSON: the
+        # top-level "models" array, one name to a line)
+        s=
+        plain "$state" && s=$state
+        awk -F '\t' -v m="$models" -v s="$s" '
+            BEGIN {
+                while ((getline n < m) > 0) known[n] = 1
+                while (s != "" && (getline line < s) > 0) {
+                    if (line ~ /^  "models": \[$/) { on = 1; continue }
+                    if (on && line ~ /^  \]/) break
+                    if (on && line ~ /^    "[a-z0-9_]+",?$/) { gsub(/[ ",]/, "", line); known[line] = 1 }
+                }
             }
+            /^[[:space:]]*#/ || !/[^[:space:]]/ { next }
+            $3 ~ /^[a-z0-9_]+$/ && length($3) <= 40 && ($3 in known) { found = 1; exit }
             END { exit !found }' "$src" 2>/dev/null
     else
         # a device line has something other than whitespace before any '#'
@@ -112,7 +134,9 @@ usable_here() {
 
 why() { as_engine why_here; }
 why_here() {
-    if [ "$(reads_here)" = "$keyed" ] && owned_here "$list"; then
+    if early_here; then
+        echo "is patchbay's, and the config beside it is from an earlier patchbay, which doesn't have Oxidized check SSH host keys: the engine waits until patchbay writes its config again, at its next poll"
+    elif [ "$(reads_here)" = "$keyed" ] && owned_here "$list"; then
         echo "has no device whose SSH host key the engine has recorded yet, with a model that Oxidized has: the engine asks each device for its key on port 22, and backs it up once it has one"
     elif [ ! -e "$list" ]; then echo "does not exist"
     elif [ -d "$list" ]; then echo "is a directory, not a file"

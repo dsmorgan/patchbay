@@ -118,6 +118,31 @@ def test_each_device_says_how_its_key_stands(conn, env, engine, requests_dir):
     assert host_keys.read(settings).devices[0].state == "recorded"
 
 
+def test_a_device_that_recovers_after_a_refused_key_is_recorded_again(conn, env, engine,
+                                                                      requests_dir):
+    """Oxidized keeps a node's last error after a run that succeeds: a run
+    that succeeds says the key stands, whatever error it still names."""
+    _written(conn, env, engine)
+    settings = load_settings()
+    _engine_state(engine.configs, {"sw1": {"address": "192.0.2.10", "state": "recorded",
+                                           "since": 1000}})
+    (engine.configs / "hostkeys" / "known_hosts").write_text(_line("192.0.2.10"))
+    status = engine.configs / "status"
+    status.mkdir(exist_ok=True)
+    presented = "SHA256:" + "x" * 43
+    assert host_keys.read(settings).devices[0].state == "recorded"
+    (status / "sw1").write_text(
+        f"1\tsw1\tno_connection\t2000\tIOS\tNet::SSH::HostKeyMismatch\t{presented}\n")
+    assert host_keys.read(settings).devices[0].state == "changed"
+    # the device presents the recorded key again, and its backup succeeds:
+    # an earlier image's hook still wrote the old error for it
+    (status / "sw1").write_text(
+        f"1\tsw1\tsuccess\t3000\tIOS\tNet::SSH::HostKeyMismatch\t{presented}\n")
+    sw1 = host_keys.read(settings).devices[0]
+    assert sw1.state == "recorded" and presented not in sw1.why
+    assert not [w for w in host_keys.warnings(host_keys.read(settings)) if w.startswith("sw1")]
+
+
 def test_a_device_whose_model_the_engine_lacks_is_named_on_settings_and_in_the_poll(
         conn, env, engine, requests_dir, client):
     _written(conn, env, engine)
@@ -289,10 +314,32 @@ def _ruby_ok() -> bool:
 needs_ruby = pytest.mark.skipif(not _ruby_ok(), reason="needs ruby")
 
 
-def _service(tmp_path, keys: dict[str, bytes], mounted=True):
+# the part of Oxidized 0.38.1 that models.rb --local uses, its loader, as
+# lib/oxidized/manager.rb has it: the tests have no Oxidized of their own
+OXIDIZED_LOADER = """module Oxidized
+  class Model; end
+  class Manager
+    def self.load(dir, file, namespace)
+      require File.join dir, file + '.rb'
+      klass = namespace.constants.find { |const| const.to_s.casecmp(file).zero? }
+      return false unless klass
+      klass = namespace.const_get klass
+      i = klass.new
+      i.setup if i.respond_to? :setup
+      { file => klass }
+    rescue LoadError
+      false
+    end
+  end
+end
+"""
+
+
+def _service(tmp_path, keys: dict[str, bytes], mounted=True, check_limit=30):
     """hostkeys.rb, pointed at a folder of the test's own, with a stand-in
     for the key exchange that prints ssh-keyscan's lines (and records whom
-    it was asked about in `asked`), and a list of models of its own."""
+    it was asked about in `asked`), a list of models of its own, and the
+    image's models.rb to ask Oxidized's loader (OXIDIZED_LOADER)."""
     folder, requests = tmp_path / "ox", tmp_path / "requests"
     folder.mkdir(exist_ok=True)
     requests.mkdir(exist_ok=True)
@@ -305,12 +352,18 @@ def _service(tmp_path, keys: dict[str, bytes], mounted=True):
     models = tmp_path / "models"
     if not models.exists():
         models.write_text("cisco\nios\njunos\n")
+    rubylib = tmp_path / "rubylib"
+    rubylib.mkdir(exist_ok=True)
+    (rubylib / "oxidized.rb").write_text(OXIDIZED_LOADER)
 
     def run():
         return subprocess.run(["ruby", str(IMAGE / "hostkeys.rb"), "--once", "--dir", str(folder),
                                "--requests", str(requests), "--keyscan", str(fake),
-                               "--mounts", str(mounts), "--models", str(models)],
-                              capture_output=True, text=True, timeout=30)
+                               "--mounts", str(mounts), "--models", str(models),
+                               "--checker", str(IMAGE / "models.rb"),
+                               "--check-limit", str(check_limit)],
+                              capture_output=True, text=True, timeout=60,
+                              env={**os.environ, "RUBYLIB": str(rubylib)})
     return folder, requests, run
 
 
@@ -379,6 +432,25 @@ def test_a_request_forgets_the_key_once(tmp_path):
 
 
 @needs_ruby
+@pytest.mark.parametrize("name", ["sw1\nforged line", "sw1 at 192.0.2.99", "", "-sw1", "x" * 254,
+                                  "sw1\x1b[2J", "sw1\u2028x"])
+def test_a_request_whose_name_isnt_a_devices_is_ignored(tmp_path, name):
+    """The name goes into the engine's log and state.json: a request whose
+    name patchbay's settings wouldn't take is no request."""
+    folder, requests, run = _service(tmp_path, {"192.0.2.10": ED_A})
+    (folder / "router.db").write_text(_list(("sw1", "192.0.2.10", "ios", "u", "p", "nil")))
+    run()
+    (requests / "host-key-forget-0123456789abcdef.json").write_text(json.dumps(
+        {"format": 1, "forget": "host-key", "name": name, "address": "192.0.2.10",
+         "keys": [host_keys.fingerprint(ED_A)], "nonce": "b" * 32,
+         "requested": "2026-12-13T00:00:00Z"}))
+    done = run()
+    assert "forgot" not in done.stdout and "forged" not in done.stdout
+    assert json.loads((folder / "hostkeys" / "state.json").read_text())["forgotten"] == {}
+    assert (folder / "hostkeys" / "known_hosts").read_text() == _line("192.0.2.10")
+
+
+@needs_ruby
 def test_a_request_read_again_removes_no_key_recorded_since(tmp_path):
     """A request names the keys it forgets: with state.json lost, the engine
     reads it again, and keeps the key that it recorded after it."""
@@ -438,20 +510,26 @@ def test_a_device_whose_model_oxidized_hasnt_got_stays_out_of_its_list(tmp_path)
     folder, _, run = _service(tmp_path, {"192.0.2.10": ED_A, "192.0.2.11": ED_A,
                                          "192.0.2.12": ED_A, "192.0.2.13": ED_A})
     (folder / "model").mkdir()
-    (folder / "model" / "mine.rb").write_text("class Mine < Oxidized::Model; end\n")
+    (folder / "model" / "mine.rb").write_text("puts 'loaded'\nclass Mine < Oxidized::Model; end\n")
     (folder / "model" / "linked.rb").symlink_to(folder / "model" / "mine.rb")
+    # a file that Oxidized's loader doesn't take: its class has another name,
+    # so Oxidized would fall back to its own models and log the node
+    (folder / "model" / "foo.rb").write_text("class FooModel < Oxidized::Model; end\n")
     (folder / "router.db").write_text(_list(
         ("sw1", "192.0.2.10", "ios", "backup", SECRET, ENABLE),
         ("sw2", "192.0.2.11", "iso", "backup", SECRET, ENABLE),       # a typo
         ("sw3", "192.0.2.12", "cisco", "backup", SECRET, ENABLE),     # one of Oxidized's aliases
         ("sw4", "192.0.2.13", "mine", "backup", SECRET, ENABLE),      # the engine's own model
-        ("sw5", "192.0.2.14", "linked", "backup", SECRET, ENABLE)))   # ...but never through a link
+        ("sw5", "192.0.2.14", "linked", "backup", SECRET, ENABLE),    # ...but never through a link
+        ("sw6", "192.0.2.15", "foo", "backup", SECRET, ENABLE)))      # ...nor one it can't load
     done = run()
     assert done.returncode == 0, done.stderr
     out = done.stdout + done.stderr
-    assert SECRET not in out and ENABLE not in out
+    assert SECRET not in out and ENABLE not in out and "loaded" not in out
     assert "left sw2 out of Oxidized's list: Oxidized has no model iso" in out
     assert "left sw5 out" in out
+    assert ("left sw6 out of Oxidized's list: Oxidized's loader doesn't take model/foo.rb, "
+            "which needs a class named foo in any case") in out
     keyed = (folder / "hostkeys" / "router.db").read_text()
     assert [ln.split("\t")[0] for ln in keyed.splitlines()[3:]] == ["sw1", "sw3", "sw4"]
     # nobody asked sw2 or sw5 for a key
@@ -461,15 +539,94 @@ def test_a_device_whose_model_oxidized_hasnt_got_stays_out_of_its_list(tmp_path)
     assert state["devices"]["sw2"] == {"address": "192.0.2.11", "state": "unknown_model",
                                        "model": "iso"}
     assert state["devices"]["sw5"]["state"] == "unknown_model"
+    assert state["devices"]["sw6"] == {"address": "192.0.2.15", "state": "unknown_model",
+                                       "model": "foo", "model_file": True}
     assert state["models"] == ["cisco", "ios", "junos", "mine"]
+    assert state["local_models"]["models"] == ["mine"]
     assert SECRET not in json.dumps(state) and ENABLE not in json.dumps(state)
     # said once, not at every pass
     assert "left sw2" not in run().stdout
+    # a model file appears for sw2's typo, and the loader doesn't take it:
+    # said again, with the new reason
+    (folder / "model" / "iso.rb").write_text("class IsoModel < Oxidized::Model; end\n")
+    assert "left sw2 out of Oxidized's list: Oxidized's loader doesn't take model/iso.rb" in run().stdout
     # the model fixed: the engine lists it as soon as it has its key
     (folder / "router.db").write_text(_list(
         ("sw2", "192.0.2.11", "ios", "backup", SECRET, ENABLE)))
     run()
     assert "sw2\t192.0.2.11\tios" in (folder / "hostkeys" / "router.db").read_text()
+
+
+@needs_ruby
+def test_a_model_file_whose_name_isnt_utf8_stops_no_pass(tmp_path):
+    """A name in the engine's model folder is matched as bytes: one that
+    isn't UTF-8 is no model, and every pass still runs."""
+    folder, _, run = _service(tmp_path, {"192.0.2.10": ED_A})
+    (folder / "model").mkdir()
+    try:
+        fd = os.open(os.fsencode(folder / "model") + b"/\xff\xfe.rb", os.O_CREAT | os.O_WRONLY,
+                     0o644)
+    except OSError:
+        pytest.skip("this file system takes only UTF-8 names")
+    os.close(fd)
+    (folder / "model" / "mine.rb").write_text("class Mine < Oxidized::Model; end\n")
+    (folder / "router.db").write_text(_list(("sw1", "192.0.2.10", "mine", "u", SECRET, "nil")))
+    done = run()
+    assert done.returncode == 0, done.stderr
+    assert "failed" not in done.stdout and "Error" not in done.stdout
+    assert "sw1\t192.0.2.10\tmine" in (folder / "hostkeys" / "router.db").read_text()
+    assert json.loads((folder / "hostkeys" / "state.json").read_text())["models"][-1] == "mine"
+
+
+def test_a_pass_that_fails_logs_the_errors_class_alone():
+    text = (IMAGE / "hostkeys.rb").read_text()
+    rescue = text[text.index("rescue StandardError => e\n          #"):]
+    line = rescue.split("\n")[2]
+    assert "e.class.name" in line and "e.message" not in line
+
+
+@needs_ruby
+def test_the_loaders_answer_is_kept_until_a_model_file_changes(tmp_path):
+    folder, _, run = _service(tmp_path, {"192.0.2.10": ED_A})
+    (folder / "model").mkdir()
+    loads = tmp_path / "loads"
+    mine = folder / "model" / "mine.rb"
+    mine.write_text(f"File.write({str(loads)!r}, 'x', mode: 'a')\n"
+                    "class Mine < Oxidized::Model; end\n")
+    (folder / "router.db").write_text(_list(("sw1", "192.0.2.10", "mine", "u", SECRET, "nil")))
+    run()
+    run()
+    assert loads.read_text() == "x"
+    assert "sw1\t192.0.2.10\tmine" in (folder / "hostkeys" / "router.db").read_text()
+    # the file changes: the loader is asked again, and no longer takes it
+    mine.write_text(f"File.write({str(loads)!r}, 'x', mode: 'a')\nclass Other; end\n")
+    done = run()
+    assert loads.read_text() == "xx"
+    assert "sw1" not in (folder / "hostkeys" / "router.db").read_text()
+    assert "left sw1 out of Oxidized's list: Oxidized's loader doesn't take" in done.stdout
+
+
+@needs_ruby
+def test_a_model_that_never_loads_is_ended_and_asked_again_later(tmp_path):
+    folder, _, run = _service(tmp_path, {"192.0.2.10": ED_A}, check_limit=2)
+    (folder / "model").mkdir()
+    (folder / "model" / "slow.rb").write_text("sleep 120\nclass Slow < Oxidized::Model; end\n")
+    (folder / "router.db").write_text(_list(("sw1", "192.0.2.10", "slow", "u", SECRET, "nil"),
+                                            ("sw2", "192.0.2.11", "ios", "u", SECRET, "nil")))
+    began = time.monotonic()
+    done = run()
+    assert time.monotonic() - began < 20, done.stdout + done.stderr
+    assert "couldn't ask Oxidized's loader about the engine's own models (slow)" in done.stdout
+    assert "sw1" not in (folder / "hostkeys" / "router.db").read_text()
+    state = json.loads((folder / "hostkeys" / "state.json").read_text())
+    assert state["devices"]["sw1"]["state"] == "unknown_model" and "at" in state["local_models"]
+    # within RETRY seconds, not asked again, and not said again
+    began = time.monotonic()
+    done = run()
+    assert time.monotonic() - began < 10 and "couldn't ask" not in done.stdout
+    # nothing of the loader's is left running
+    assert str(folder / "model") not in subprocess.run(["ps", "-A", "-o", "command"],
+                                                       capture_output=True, text=True).stdout
 
 
 @needs_ruby
@@ -531,7 +688,11 @@ def test_a_pass_ends_with_the_service_even_where_it_cant_be_signaled(tmp_path):
                 os.kill(sleeper, 9)
     code = "\n".join(ln for ln in (IMAGE / "hostkeys.rb").read_text().splitlines()
                      if not ln.lstrip().startswith("#"))
-    assert "Process.kill" not in code and "IO.pipe" in code
+    # the only signal: the pass's own, to the loader's process group, which
+    # it started as its own user (check_models)
+    assert re.findall(r"Process\.kill\([^)]*\)", code) == ["Process.kill('KILL', -pid)",
+                                                           "Process.kill('KILL', -@checking)"]
+    assert "IO.pipe" in code
 
 
 # patchbay's group can write in the engine's folder, so it could put a
@@ -762,6 +923,30 @@ def test_with_patchbays_config_the_engine_waits_for_a_device_with_a_key(tmp_path
     # a hand-written config reads router.db, as before
     (folder / "config").write_text("source:\n  default: csv\n")
     assert _sh(lib, "reads").stdout.strip() == str(folder / "router.db")
+    assert _sh(lib, "usable").returncode == 0
+
+
+def test_with_an_earlier_patchbays_config_the_engine_waits_for_patchbay(tmp_path):
+    """A config of patchbay's from before #425 has Oxidized read patchbay's
+    list itself: no host key check, and a device whose model Oxidized hasn't
+    got would have its password logged. The engine waits until patchbay
+    writes its config again."""
+    lib, folder = _shell_lib(tmp_path)
+    (folder / "router.db").write_text(_list(("sw1", "192.0.2.10", "ios", "u", "p", "nil"),
+                                            ("sw2", "192.0.2.11", "nosuchmodel", "u", "p", "nil")))
+    (folder / "hostkeys").mkdir()
+    (folder / "hostkeys" / "router.db").write_text(_list(("sw1", "192.0.2.10", "ios", "u", "p",
+                                                          "nil")))
+    early = (cb.CONFIG_TEXT.replace(cb.KEYED, cb.LIST).replace("secure: true", "secure: false")
+             .replace(cb.ENGINE_DIR, str(folder)))
+    assert cb.KEYED not in early and early.startswith(cb.MARK)
+    (folder / "config").write_text(early)
+    assert _sh(lib, "reads").stdout.strip() == str(folder / "router.db")
+    assert _sh(lib, "usable").returncode == 1
+    assert "earlier patchbay" in _sh(lib, "why").stdout
+    # patchbay writes its config again
+    (folder / "config").write_text(cb.CONFIG_TEXT.replace(cb.ENGINE_DIR, str(folder)))
+    assert _sh(lib, "usable").returncode == 0
 
 
 def test_the_hook_records_a_refused_key_and_its_fingerprint_only(tmp_path):
@@ -783,6 +968,18 @@ def test_the_hook_records_a_refused_key_and_its_fingerprint_only(tmp_path):
         os.close(folder)
     assert (run.status, run.error, run.presented) == (
         "no_connection", "Net::SSH::HostKeyMismatch", shown)
+    # a run that succeeds: Oxidized still names the last failure's error,
+    # which the hook leaves out
+    subprocess.run(["sh", str(path)], timeout=10, env={
+        "OX_EVENT": "node_success", "OX_NODE_NAME": "sw1", "OX_JOB_STATUS": "success",
+        "OX_NODE_MODEL": "IOS", "OX_ERR_TYPE": "Net::SSH::HostKeyMismatch",
+        "OX_ERR_REASON": f'fingerprint {shown} does not match for "192.0.2.10"'})
+    folder = os.open(tmp_path, os.O_RDONLY)
+    try:
+        run = config_repo._status(folder)["sw1"]
+    finally:
+        os.close(folder)
+    assert (run.status, run.error, run.presented) == ("success", "", "")
 
 
 def test_a_status_line_of_five_fields_still_reads(tmp_path):

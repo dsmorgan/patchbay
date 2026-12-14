@@ -29,8 +29,11 @@ folder, written by the engine:
   "unknown_model", "since": <epoch>, "tried": <epoch>, "model": ...}},
   "forgotten": {<nonce>: {"name": ..., "at": <epoch>}}, "models": [...]}`.
   `requests` says whether the engine sees its requests volume, and `models`
-  lists the models that its Oxidized has (images/config-backup/models.rb).
-  A reader ignores keys it doesn't know.
+  lists the models that its Oxidized has (images/config-backup/models.rb,
+  and each model/<name>.rb of the engine's folder that Oxidized's loader
+  takes). A device's `model_file` says that the engine's folder has a file
+  for its model that the loader doesn't take. A reader ignores keys it
+  doesn't know.
 
 Both are read from inside `hostkeys/`, opened as a real folder: a link in
 its place is refused, as a link at either file is.
@@ -130,7 +133,9 @@ class Device:
         if self.state == "unknown_model":
             return (f"the engine's Oxidized has no model {self.model or 'by that name'}, so the "
                     "engine leaves the device out of Oxidized's list: it gets no login and no "
-                    "backup. Pick one of the engine's models for it under Config backup logins")
+                    "backup. Pick one of the engine's models for it under Config backup logins, "
+                    "or, for a model file of your own in the engine's folder, give it a class "
+                    "with the file's name")
         if self.state == "unknown":
             return "the engine hasn't read its SSH host key yet"
         return ""
@@ -282,7 +287,8 @@ def read(settings: Any, configs_dir: str | None = None) -> View | None:
             st = "forgetting"
         elif odd:
             st = "unknown_model"
-        elif keys and run and run.error in CHANGED and (since is None or (run.end or 0) >= since):
+        elif (keys and run and run.status != "success" and run.error in CHANGED
+              and (since is None or (run.end or 0) >= since)):
             st = "changed"
         elif keys:
             st = "recorded"
