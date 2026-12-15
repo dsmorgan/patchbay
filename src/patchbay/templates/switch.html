@@ -4,8 +4,10 @@
    (#470): its review and its answer. The review changes nothing: its form,
    posted with `confirmed`, asks the next write to keep the hand-written
    files and replace them. Nothing here reads what those files say, and no
-   secret is on this page. #}
+   secret is on this page. It wears the Settings page's styles (#486). #}
+{% from "_settings_macros.html" import box %}
 {% block main %}
+<div class="settings">
 <h1>Switch the config backup engine to patchbay's files</h1>
 {% if error %}<p role="alert" class="warn">{{ error }}</p>{% endif %}
 
@@ -39,8 +41,10 @@
   <b>A device of your router.db that isn't one of {{ "these" if engine.listed | length > 1 else "this" }} stops being
   backed up.</b> Add it on Settings, with its login, first.</p>
 {% if engine.left_out %}
+{% call box("Left out of the list", color="--line") %}
 <p>These devices have a login and are left out of the list:</p>
 <ul>{% for device, why in engine.left_out.items() %}<li><b>{{ device }}</b>: {{ why }}.</li>{% endfor %}</ul>
+{% endcall %}
 {% endif %}
 <p>patchbay's config replaces yours: anything in yours beyond the device list, such as per-model settings,
   groups, or another interval, doesn't carry over. patchbay's config also turns off Oxidized's web listener,
@@ -51,10 +55,12 @@
 <form method="post" action="/settings/logins/switch" class="plain">
   <input type="hidden" name="plan" value="{{ engine.switch_id() }}">
   <input type="hidden" name="confirmed" value="yes">
-  <p><button type="submit">Switch</button> <a href="{{ settings_url('logins') }}">Cancel</a></p>
+  <p class="foot"><button type="submit" class="go">Switch</button> <a href="{{ settings_url('logins') }}">Cancel</a></p>
 </form>
 
 {% else %}
 <p><a href="{{ settings_url('logins') }}">Back to Settings</a></p>
 {% endif %}
+</div>
+{% include "_settings_style.html" %}
 {% endblock %}
