@@ -161,18 +161,154 @@ This `.env` configures Compose. patchbay's own env file is another file,
 `/data/.env` in the container, and the stack needs none: sign-in, data
 sources, and settings live in the database. To set a variable that only the
 env file takes, such as `PATCHBAY_AUTH` or an OIDC setting
-([configuration.md](configuration.md)), keep `/data` in a folder
-(`PATCHBAY_DATA=./data`) and write the file there, private to uid 10001. The
-two files never share keys.
+([configuration.md](configuration.md)), write the file into `/data`, private
+to uid 10001. The two files never share keys. With the default `data` volume,
+put it in with the one-off container that
+[Move files into and out of a volume](#move-files-into-and-out-of-a-volume)
+describes, then restart both services:
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/dsmorgan/patchbay/main/.env.example
+cp .env.example patchbay.env     # edit patchbay.env: uncomment only what you need
+docker compose run --rm --no-deps -T --entrypoint sh patchbay \
+  -c 'umask 077; cat > /data/.env' < patchbay.env
+docker compose restart patchbay poller
+```
+
+With a folder on the host (`PATCHBAY_DATA=./data`), write the file there
+instead:
+
+```sh
 sudo install -o 10001 -g 10001 -m 600 .env.example data/.env
 sudoedit data/.env             # uncomment only what you need
 docker compose restart patchbay poller
 ```
 
-After a later edit, restart both services the same way.
+After a later edit, copy the file out, change it, put it back, and restart
+both services the same way. The file can hold credentials: delete your
+working copy when you finish.
+
+### Move files into and out of a volume
+
+A new install keeps `/data`, `/share`, and the config backup engine's files
+in named volumes. Docker keeps a volume under its own directory, and you
+can't open it with a file manager or write to it as yourself. Commands in this
+guide that name `data/...` assume a folder on the host
+(`PATCHBAY_DATA=./data`). With a volume, use these routes instead. Run every
+command where `compose.yaml` is.
+
+**Copy a file out.** `docker compose cp` copies from a running or a stopped
+service, and the copy belongs to you:
+
+```sh
+docker compose cp patchbay:/data/patchbay.key ./patchbay.key
+chmod 600 patchbay.key
+```
+
+**Put a file in.** Don't use `docker compose cp` for this: it doesn't give the
+file to uid 10001, and patchbay then can't read it. Write the file from a
+one-off container that runs as uid 10001, with the file on its standard input.
+The file belongs to 10001 and has mode 600, and you need no `sudo`:
+
+```sh
+docker compose run --rm --no-deps -T --entrypoint sh patchbay \
+  -c 'umask 077; cat > /data/patchbay.key' < patchbay.key
+```
+
+The same command puts back an env file (`/data/.env`). It runs whether or not
+the services run: restart them afterward.
+
+**Restore a backup of your own.** Put the file in with the same route, then
+name it as the container sees it. The restore needs the services stopped:
+
+```sh
+docker compose stop patchbay poller
+docker compose run --rm --no-deps -T --entrypoint sh patchbay \
+  -c 'umask 077; mkdir -p /data/backups; cat > /data/backups/restore.db' < patchbay-2026-01-01.db
+docker compose run --rm patchbay patchbay restore /data/backups/restore.db
+docker compose up -d
+```
+
+**Copy the config history out and back.** The history is the git repository
+`repo/` in the `configs` volume, and the config backup engine owns it (uid and
+gid 30000). Copy it out of the engine's container:
+
+```sh
+mkdir -p configs-backup
+docker compose cp config-backup:/home/oxidized/.config/oxidized/repo configs-backup/
+```
+
+To put it back, for example on a new host after a restore, copy the `repo`
+folder into the engine's folder, and restart the engine. It gives the files
+back to its own user when it starts Oxidized, and that start needs a device
+in the list. Until then patchbay may not be able to read the copy. A copy over
+an existing `repo` merges with it instead of replacing it:
+
+```sh
+docker compose cp configs-backup/repo config-backup:/home/oxidized/.config/oxidized/
+docker compose restart config-backup
+```
+
+The copy holds your device configs, so treat it like a backup of the database.
+The engine's other files in `configs` (its config, device list, and
+`hostkeys/`) are patchbay's to write, and patchbay writes them again.
+
+#### Move a volume to a folder on the host
+
+Setting `PATCHBAY_DATA=./data` doesn't move anything. The key makes Compose
+mount that folder in place of the volume. If the folder is empty and writable,
+patchbay starts in setup mode on an empty database, while the old one stays in
+the volume. Copy
+first, then set the key:
+
+1. Stop what uses the volume:
+
+   ```sh
+   docker compose stop patchbay poller
+   ```
+
+1. Copy the volume's files into a new folder, and give it to uid 10001:
+
+   ```sh
+   mkdir data
+   docker compose cp patchbay:/data/. data
+   sudo chown -R 10001:10001 data
+   sudo chmod 700 data
+   ```
+
+1. Set the key in the `.env` beside `compose.yaml`, and start:
+
+   ```sh
+   echo 'PATCHBAY_DATA=./data' >> .env
+   docker compose up -d
+   ```
+
+1. Open `/ops` and check the database and the key file are the ones you
+   had: the install lists your sources and shows no setup code.
+   If the page offers a setup code instead, the folder has no database: run
+   `docker compose down`, remove the line from `.env`, and start again. The
+   volume still has everything.
+
+1. When you have a backup of the folder and everything works, remove the old
+   volume. `docker volume ls` shows it as `<directory>_data`, where
+   `<directory>` is the name of the folder that holds `compose.yaml`:
+
+   ```sh
+   docker volume rm <directory>_data
+   ```
+
+The other two volumes move the same way. Stop the services in the third column,
+copy, set the key, and start:
+
+| Volume | Key | Stop | Copy | Owner |
+|---|---|---|---|---|
+| `share` | `PATCHBAY_SHARE` | `patchbay poller` | `docker compose cp patchbay:/share/. share` | `10001:10001` |
+| `configs` | `PATCHBAY_CONFIGS` | `config-backup patchbay poller` | `docker compose cp config-backup:/home/oxidized/.config/oxidized/. configs` | `30000:30000` |
+
+Give the new folder to its owner with `sudo chown -R OWNER FOLDER`. The config
+backup engine sets its folder's mode itself when it starts. To go from a folder
+back to a volume, remove the key and restore a backup, with the key file put
+back as above.
 
 ### Local changes: compose.override.yaml
 
@@ -266,8 +402,10 @@ doesn't show the wizard.
    add a read-only login for the switch too: patchbay writes the config backup
    engine's device list, and the engine starts by itself
    ([Config backup logins](configuration.md#config-backup-logins)). The
-   engine doesn't check a device's SSH host key, so use an account that can
-   do nothing else, on a network that you trust. On a new install the
+   engine checks each device's SSH host key against the one it recorded, and
+   trusts the first key it sees, so add devices from a network that you trust,
+   and use an account that can do nothing else
+   ([SSH host keys](configuration.md#ssh-host-keys)). On a new install the
    monitoring engine can take a few minutes to set itself up; until then the
    screen says what it waits for.
 2. **Its neighbors.** patchbay lists the devices that your switches hear over
@@ -585,7 +723,8 @@ share or the sync.
    PATCHBAY_SHARE=/mnt/offsite/patchbay
    ```
 
-   The folder must be writable by uid 10001
+   The folder must be writable by uid 10001, for example after
+   `sudo chown 10001:10001 /mnt/offsite/patchbay`
    ([Container user and upgrading](#container-user-and-upgrading)). Then, on
    **Settings**, under **Snapshots**, turn on **Deliver snapshot copies to the
    share**. The switch is off until you do, and Settings says "There is no
@@ -1198,8 +1337,10 @@ A backup of `patchbay.db` doesn't cover everything. Also back up
 [the key file](#back-up-the-key-file), `data/.env` (sign-in, and your data sources while
 sign-in is off), and the config backup engine's repository (`repo/` in the
 `configs` volume: device config history), per [Where the state
-lives](#where-the-state-lives). Run the commands in this section from the
-directory that holds `compose.yaml`.
+lives](#where-the-state-lives). On the stack file's volumes, [Move files into
+and out of a volume](#move-files-into-and-out-of-a-volume) copies the env file
+and the repository. Run the commands in this section from the directory that
+holds `compose.yaml`.
 
 ### Scheduled backups
 
@@ -1263,7 +1404,8 @@ docker compose up -d
 `--pre-upgrade` restores the newest backup that an upgrade took, in
 `data/backups/` ([the automatic backup](#the-automatic-backup)). To restore a
 backup of your own, give its path as the container sees it, for example a
-file in `./data`:
+file in a `./data` folder. On the stack file's volume, [put the file
+in](#move-files-into-and-out-of-a-volume) first:
 
 ```sh
 docker compose run --rm patchbay patchbay restore /data/patchbay-2026-01-01.db
@@ -1335,10 +1477,18 @@ docker compose up -d
 ```
 
 If `data/patchbay.key` isn't the file that patchbay used when you made the backup, as on a
-new host, restore your copy of it before you start the services:
+new host, restore your copy of it before you start the services. With a folder
+on the host:
 
 ```sh
 sudo install -m 600 -o 10001 -g 10001 /another/safe/place/patchbay.key data/patchbay.key
+```
+
+With the stack file's `data` volume:
+
+```sh
+docker compose run --rm --no-deps -T --entrypoint sh patchbay \
+  -c 'umask 077; cat > /data/patchbay.key' < /another/safe/place/patchbay.key
 ```
 
 After the start, **Settings** lists any credential or webhook URL that patchbay can't
@@ -1405,8 +1555,10 @@ kept them.
 When patchbay serves plain HTTP (TLS off, and no proxy in front that serves
 HTTPS), the page warns that the upload sends the key file across the network as
 plain text. On a network that you don't trust, restore from the host instead:
-copy the backup and the key file into the data directory, stop the services,
-and run `patchbay restore --with-backup-signin`, as in [Restore](#restore).
+put the backup and the key file into the data directory (on a volume, [with
+the one-off
+container](#move-files-into-and-out-of-a-volume)), stop the services, and run
+`patchbay restore --with-backup-signin`, as in [Restore](#restore).
 Do the same for a backup larger than 4 GiB.
 
 ## Upgrade
@@ -1877,7 +2029,7 @@ removes the named volumes, never a folder.
 | Data | Where | Survives `compose down`? |
 |---|---|---|
 | LibreNMS database + RRD graphs | volumes `dbdata`, `lnms_data` | yes — destroyed only by `down -v` |
-| Device config history (git) | `repo/` in the `configs` volume | yes — destroyed only by `down -v`, and nothing can regenerate it; back it up |
+| Device config history (git) | `repo/` in the `configs` volume | yes — destroyed only by `down -v`, and nothing can regenerate it; [back it up](#move-files-into-and-out-of-a-volume) |
 | patchbay data sources, settings, model, silences, rules, webhooks + snapshots | the `data` volume (`/data`) | yes — `patchbay.db` can't be regenerated; [back it up](#back-up-and-restore) |
 | The key to patchbay's saved credentials | `patchbay.key` in the `data` volume | yes — [back it up](#back-up-the-key-file), apart from the database |
 | LibreNMS API token | inside `dbdata`, and in the `link` volume | destroyed by `down -v`. The stack's engine makes a new one at its next start |

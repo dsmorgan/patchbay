@@ -8,22 +8,58 @@ components out of your way. A
 ([source](install-lifecycle.html)) shows the same plan, and draws the
 architecture today, at the target, and at the north star.
 
-**Status on December 12, 2026:**
+**Status on December 15, 2026 (release 0.42.0):**
 
-- [Decisions](#decisions) 1 to 9 are made.
-- Two [open questions](#open-questions) need evidence, not a decision: an
-  acceptance check in phase 2 answers one, and a spike in phase 4 answers
-  the other.
+- [Decisions](#decisions) 1 to 9 are made, and
+  [questions](#open-questions) 10 and 11 are answered.
+- Phases 1, 2, 2b, 3, and 4 are built and released, and so are the stack
+  file, the engine images, the unit bundle, the first-password setup, the
+  setup wizard, and the commands they need. 0.42.0 removed `patchbay stack
+  check` and the guide to move an existing install, after the one known
+  install from before the stack file had moved (#441).
+- What is left before 1.0: the hand run of a new install on Podman 5 and a
+  rootful Podman install (#346), the upgrade baseline and the removal of
+  older upgrade paths (#441), and the findings of the review in #499. Phases
+  5 and 6 come after 1.0 and haven't started.
 - The follow-up work is filed: a tracking issue for each [phase](#phases),
   and an issue for each item of phases 1 to 4 and 2b, in the
   [1.0 milestone](https://github.com/dsmorgan/patchbay/milestone/1).
-- Built so far: the stack file, the engine images, the first-password setup,
-  the `patchbay stack` (`init` and `check`), `patchbay access`, and
-  `patchbay restore` commands, and the guide to move an existing install.
-  `patchbay stack check` and the guide were removed in 0.42.0, after the one
-  known install from before the stack file had moved (#441). Not built yet: the
-  unit bundle, and the setup screens that add devices and set up the engines
-  (phases 3 and 4).
+
+The build changed some of what the plan says below. These choices were
+made on purpose, and the text that follows is still the plan as written
+unless a line here says otherwise:
+
+- **Holding a version.** To hold the whole stack, set both `PATCHBAY_VERSION`
+  and `PATCHBAY_ENGINES`. The plan names one key.
+- **Which revision freezes.** The one that the 1.0.0 stack file ships, with
+  `stack.REVISION` raised in that commit, so that **Ops** flags a kept older
+  file.
+- **Stack revision 2.** `monitor` mounts `requests` read-write, so that it
+  removes an SNMP request once it has read it (#415).
+- **Two more volumes,** `link-config-backup` and `requests-config-backup`,
+  so that the config backup engine never mounts `link`, which holds the
+  monitoring engine's token (#411, #425).
+- **The debug proxy opens the monitoring engine's UI only.** It asks for a
+  password that each start makes, and stops after two hours. The config
+  backup engine has no UI to open (#339, #357).
+- **Questions 10 and 11 are answered.** Compose 2.20.1 and Docker Engine 24.0
+  are the baseline (#337), and SNMP secrets change through a helper in the
+  engine image (#415).
+- **Devices are added and removed, never edited** (#354). The config backup
+  engine records each device's SSH host key at first contact, and checks it
+  after that (#425).
+- **Podman.** The install is 7 commands and an upgrade is 5. The units pin
+  `Image=` to the release, `MYSQL_PASSWORD` goes in `init.env`, and volumes
+  are named `patchbay-<name>`, with no move from Docker. netavark is
+  required, and Compose's `service_healthy` became start order plus
+  `Restart=always` (#344, #348).
+- **The previous minor against the current engines** is checked from 1.1, not
+  in phase 2 (#428). ADR-0006 still places it in #338.
+- **Before 0.90.0, upgrades come from the previous minor only.** ADR-0006
+  and the deployment guide still say any earlier release; #441 rewrites both.
+- **What to back up.** The scheduled backup and the key file cover patchbay.
+  The config history and the monitoring engine's history sit in other
+  volumes, and the guide says how to copy them.
 
 In this plan, "today" means release 0.34.0. Two terms come up throughout:
 
@@ -143,9 +179,9 @@ loginctl enable-linger "$USER"      # once, so the stack runs after you log out
 journalctl --user -u patchbay       # or: podman logs patchbay
 ```
 
-The log shows the same setup code, and setup continues in the browser. A
-rootful install uses `/etc/containers/systemd/`, drops `--user`, and skips
-`loginctl`. Each piece of the Docker path has a match:
+That is 7 commands, against 4 on Docker. The log shows the same setup code,
+and setup continues in the browser. A rootful install uses
+`/etc/containers/systemd/`, drops `--user`, and skips `loginctl`. Each piece of the Docker path has a match:
 
 | Docker path | Podman path |
 |---|---|
@@ -164,8 +200,8 @@ needs overrides extracts the bundle into `/usr/share/containers/systemd/` and
 keeps its copies in `/etc/containers/systemd/`. A copy doesn't change with an
 upgrade, so an upgrade notes that you compare it with the new unit. The bundle doesn't use
 `AutoUpdate=registry`, because images that are pinned to a release don't
-move. Nothing on the Podman path has run yet, and the CI boot test of
-phase 2b is the first check.
+move. CI boots the bundle rootless on Podman 4.9 for every release. A rootful
+install and Podman 5 have no automatic test yet (#346).
 
 ### Upgrade
 
@@ -187,15 +223,18 @@ The new image then does the following by itself:
    model, and the items to review for the releases that you crossed.
 
 The engines move in the same pull, to the versions that CI tested with that
-release. To hold a version, set `PATCHBAY_VERSION` in `.env`. **Ops** shows
+release. To hold a version, set `PATCHBAY_VERSION` in `.env`, and
+`PATCHBAY_ENGINES` too to hold the engines. **Ops** shows
 when a newer release exists, and the line to run.
 
-On Podman, an upgrade is three commands. The checks run in the image, so
-they work the same way:
+On Podman, an upgrade is five commands. The checks run in the image, so
+they work the same way. Remove the old units first, because a later release
+can drop one:
 
 ```sh
-curl -fsSL https://github.com/dsmorgan/patchbay/releases/latest/download/patchbay-quadlet.tar.gz \
-  | tar -xz -C ~/.config/containers/systemd
+curl -fsSLO https://github.com/dsmorgan/patchbay/releases/latest/download/patchbay-quadlet.tar.gz
+rm -f ~/.config/containers/systemd/patchbay*.container ~/.config/containers/systemd/patchbay*.volume ~/.config/containers/systemd/patchbay*.network
+tar -xz -C ~/.config/containers/systemd -f patchbay-quadlet.tar.gz
 systemctl --user daemon-reload
 systemctl --user restart patchbay
 ```
@@ -241,10 +280,11 @@ Each level needs less of patchbay to work than the one before it:
 1. **In patchbay:** a **Stack health** panel on **Ops** shows each engine by
    role, with its version, its last successful work, and its errors.
 2. **Logs:** `docker compose logs monitor`.
-3. **Engine UIs on localhost:**
-   `docker compose --profile debug up -d debug-proxy` publishes them on
-   `127.0.0.1` of the Docker host, and `docker compose rm -sf debug-proxy`
-   closes them.
+3. **The monitoring engine's UI on localhost:**
+   `docker compose --profile debug up -d debug-proxy` publishes it on
+   `127.0.0.1` of the Docker host, behind a password that each start makes,
+   and `docker compose rm -sf debug-proxy` closes it. The Podman bundle has
+   no debug proxy.
 4. **Engine shell:** `docker compose exec monitor sh`.
 
 ### Move an existing install
@@ -313,7 +353,7 @@ draws the three states with one layout:
 | | Today | Target | North star |
 |---|---|---|---|
 | Containers | 7 | 7, with role names | 2 |
-| Published ports | 8113 and 8000 on every interface, and 8888 on the loopback address | 8113. Engine UIs open on the loopback address through `debug-proxy`, only while you troubleshoot | 8113 |
+| Published ports | 8113 and 8000 on every interface, and 8888 on the loopback address | 8113. The monitoring engine's UI opens on the loopback address through `debug-proxy`, only while you troubleshoot | 8113 |
 | Sign-in | Off by default | On from setup | Same as the target |
 | Images | 5: 1 from ghcr.io and 4 from Docker Hub. 3 use the `latest` tag | 5: `patchbay`, `patchbay-monitor`, and `patchbay-config-backup` from ghcr.io, with engine versions pinned to the release, and 2 from Docker Hub | 1 from ghcr.io |
 | Switches and routers: monitoring | SNMP and ping from the LibreNMS dispatcher. You add each device in the LibreNMS UI | The same connection. patchbay adds the device and its SNMP credential through the engine's API | The same connection, from patchbay's poller |
@@ -414,13 +454,12 @@ The maintainer made these nine decisions on December 12, 2026.
 
 ## Open questions
 
-Two questions need evidence, not a decision. The work answers them.
+Questions 10 and 11 needed evidence, not a decision. Both are answered.
 
-10. **Which Compose version does a NAS bundle?** The first acceptance check
-    of phase 2 answers it ([#337]): run `docker compose version` on a
-    Synology NAS, and then run `docker compose config` on the stack file
-    there. This plan's draft of the stack file passes on Compose 5.8, and no
-    older version has run it.
+10. **Which Compose version does a NAS bundle?** Answered by the first
+    acceptance check of phase 2 ([#337]), run on a Synology NAS: Docker
+    Compose 2.20.1 and Docker Engine 24.0. The stack file needs both, or
+    later, and CI runs it on Compose 2.20.1 for every release.
 11. **How do SNMP credentials rotate?** Answered by the spike in phase 4
     ([#354]): with a helper in the engine image. LibreNMS 26.x keeps SNMP
     credentials in a table of named secrets, encrypted with its own key, and
@@ -431,8 +470,8 @@ Two questions need evidence, not a decision. The work answers them.
     history at every rotation. The maintainer chose the helper on December
     13, 2026: patchbay writes a request with the new secret to the requests
     volume, and the engine's script updates the secret of each device that
-    uses it, which keeps the history. It comes after #354, in [#415].
-    Until then, patchbay refuses to change a credential that devices use.
+    uses it, which keeps the history. It shipped in [#415], and **Settings**
+    changes the secret of a credential that devices use.
 
 ## Phases
 
@@ -473,8 +512,8 @@ The following table shows what an operator does after each phase:
 | Phase 5 | 7 actions | One line | 1 | 6 |
 | Phase 6 | 7 actions | One line | 1 | 2 |
 
-Phase 2b adds a Podman install with two more commands than Docker
-(`daemon-reload` and `loginctl`), and a Podman upgrade of three commands.
+Phase 2b adds a Podman install of 7 commands, against 4 on Docker, and a
+Podman upgrade of 5 commands.
 
 Phases 1 and 2 touch different code and can overlap. Phase 2b needs phase
 2's layout, and can overlap phases 3 and 4. Phase 3 needs phase 2's engine
@@ -513,7 +552,9 @@ of its issues also carry the items under "Before 1.0 ships" in
 
 Tracking issue: [#318].
 
-Phase 2 freezes the layout that 1.0 commits to.
+Phase 2 builds the layout that 1.0 commits to. The revision that the 1.0.0
+stack file ships freezes, not revision 1 ([ADR-0006's third
+amendment](../adr/0006-upgrades.md#amendment-2026-12-15-what-freezes-issues-505-and-506)).
 
 - Amend ADR-0005: the first password comes from a setup code, and new
   installs have sign-in on (S, [#333])

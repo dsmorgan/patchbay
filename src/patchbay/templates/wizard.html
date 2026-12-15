@@ -78,8 +78,9 @@ here, and everything on these screens is on Settings too.</p>
   <h3 id="h-logins">3. Config backup (optional)</h3>
   <p class="help">To back up the switch's config, give it a read-only login. patchbay encrypts the
     password, never shows it again, and writes the device list of the config backup engine, which picks
-    it up by itself. The engine doesn't check a device's SSH host key, so use an account that can do
-    nothing else, on a network that you trust.</p>
+    it up by itself. The engine checks each device's SSH host key against the one it recorded, and it
+    trusts the first key it sees, so add devices from a network that you trust and use an account that can
+    do nothing else (<a href="https://github.com/dsmorgan/patchbay/blob/main/docs/configuration.md#ssh-host-keys">SSH host keys</a>).</p>
   {% if logins.rows %}
   <p class="help">Saved: {% for r in logins.rows %}{{ r.name }} ({{ r.devices | map(attribute="name") | join(", ") or "no devices" }}){{ ", " if not loop.last }}{% endfor %}.
     Change them on <a href="{{ settings_url('logins') }}">Settings</a>.</p>
