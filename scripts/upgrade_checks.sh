@@ -15,6 +15,12 @@
 # by name repeats within a bound, and the last answer is the verdict. An HTTP
 # status from the engine is a verdict at once.
 
+# sim_devices: 1 once the monitoring engine monitors the simulated device, 0
+# before. A caller whose previous release can't add it (a Podman bundle from
+# before #520 has no NET_RAW, so LibreNMS can't ping) sets 0 and adds it after
+# the upgrade.
+sim_devices=1
+
 # py CODE [ARGS...]: Python in the poller
 py() { in_poller python -c "$@" | tr -d '\r'; }
 
@@ -57,8 +63,8 @@ api_status() {
     echo "$status"
 }
 
-# good_poll WHEN: a poll reads LibreNMS (one device and its ports) and
-# Oxidized, and no source fails; it repeats for 90 s while a source fails.
+# good_poll WHEN: a poll reads LibreNMS (the simulated device and its ports,
+# once sim_devices is 1) and Oxidized, and no source fails; it repeats for 90 s while a source fails.
 # Leaves the poll's output in $poll.
 good_poll() {
     local when=$1 end=$((SECONDS + 90))
@@ -71,7 +77,8 @@ good_poll() {
     echo "$poll"
     ! grep -q '^\[fail\]' <<< "$poll" || fail "the poll $when has a source error"
     grep -q '^\[ok\]   oxidized: ' <<< "$poll" || fail "the poll $when didn't read Oxidized"
-    grep -q '^\[ok\]   librenms: 1 devices, [1-9][0-9]* ports' <<< "$poll" \
+    grep -q '^\[ok\]   librenms: ' <<< "$poll" || fail "the poll $when didn't read LibreNMS"
+    [ "$sim_devices" = 0 ] || grep -q '^\[ok\]   librenms: 1 devices, [1-9][0-9]* ports' <<< "$poll" \
         || fail "the poll $when didn't read the device and its ports"
 }
 
@@ -131,11 +138,12 @@ engines_ready() {
     until_ok 120 "the config backup engine's link file" in_poller test -r /run/patchbay/link-config-backup/config-backup.json
 }
 
-# engines_before: with the engines set up, the simulated device added, and
+# engines_before [WHEN]: with the engines set up, the simulated device added, and
 # Oxidized given its list, record what an upgrade must keep: the token (which
 # the engine takes), both link files, and the model after a good poll. Sets
 # token, monitor_sum, backup_sum, devices, and ports.
 engines_before() {
+    local when=${1:-before the upgrade}
     engines_ready
     token=$(link token) || fail "can't read the token from the monitoring engine's link file"
     [ -n "$token" ] || fail "no token in the link file"
@@ -143,12 +151,13 @@ engines_before() {
     [ "$(api_status "$token" /api/v0/system)" = 200 ] || fail "the engine refuses the token from the link file"
     until_ok 180 "Oxidized to serve its API" \
         in_poller python -c "import urllib.request as u; u.urlopen('http://oxidized:8888/nodes.json', timeout=5)"
-    good_poll "before the upgrade"
+    good_poll "$when"
     read -r devices ports <<< "$(model)"
-    [ "$devices" = 1 ] && [ "$ports" -gt 0 ] || fail "the model has $devices devices and $ports ports"
+    [ "$sim_devices" = 0 ] || { [ "$devices" = 1 ] && [ "$ports" -gt 0 ]; } \
+        || fail "the model has $devices devices and $ports ports $when"
     monitor_sum=$(link_sum /run/patchbay/link/monitor.json) || fail "can't read the monitoring engine's link file"
     backup_sum=$(link_sum /run/patchbay/link-config-backup/config-backup.json) || fail "can't read the config backup engine's link file"
-    echo "before the upgrade: $devices device, $ports ports"
+    echo "$when: $devices device, $ports ports"
 }
 
 # engines_kept WHEN: what engines_before recorded is still so, and a poll
