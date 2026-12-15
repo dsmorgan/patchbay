@@ -216,6 +216,10 @@ LAST_CHANGE_COLUMN = "ifLastChange"
 
 
 POLL_TIMES_STATE_KEY = "librenms_port_poll_times"
+# the device names (as reported, and canonical) whose ports the last
+# collection didn't list, because the request failed or the answer named
+# none: normalize._drop_unreported_librenms_ports drops nothing of theirs
+UNPOLLED_STATE_KEY = "librenms_ports_unpolled"
 
 # A switch can answer one poll with only part of its interface data (#302):
 # its fast ports' ifSpeed reads the 32-bit gauge's ceiling, and the counters
@@ -622,6 +626,9 @@ class LibreNmsCollector:
         suspect = set(prev_suspect) if failed else set()
         real = set(prev_real) if failed else set()
         failed_names: dict[str, str] = {}  # device name -> its error
+        # devices whose ports this poll didn't list, failed or empty: the
+        # unreported-port drop leaves theirs alone (#485)
+        unpolled: set[str] = set()
         discards = fetched["discards"]
         n_devices = n_ports = n_links = 0
         # the write phase: no network I/O from here on
@@ -658,6 +665,7 @@ class LibreNmsCollector:
                 # its interfaces, rates and FDB rows stay as the last good
                 # poll left them (#207)
                 failed_names[name] = failed[d["device_id"]]
+                unpolled.add(name)
                 continue
 
             # a port whose speed went from a real one to the ceiling marks
@@ -665,13 +673,15 @@ class LibreNmsCollector:
             dev_ports = fetched["ports"][d["device_id"]]
             bad = any(_bad_poll(p.get("ifSpeed")) and str(p.get("port_id")) in prev_real
                       for p in dev_ports if p.get("port_id"))
+            if not any(p.get("ifName") for p in dev_ports):
+                unpolled.add(name)
             for p in dev_ports:
                 if not p.get("ifName"):
                     continue
                 if p.get("port_id"):
                     port_map[p["port_id"]] = (name, p["ifName"])
                 db.upsert_interface(
-                    conn, device_id=dev_id, name=p["ifName"],
+                    conn, device_id=dev_id, name=p["ifName"], source=NAME,
                     ifindex=p.get("ifIndex"),
                     admin_status=p.get("ifAdminStatus"),
                     oper_status=p.get("ifOperStatus"),
@@ -743,6 +753,9 @@ class LibreNmsCollector:
                                            sample)))
 
         db.set_state(conn, POLL_TIMES_STATE_KEY, json.dumps(seen_times))
+        from ..normalize import canonical_name
+        db.set_state(conn, UNPOLLED_STATE_KEY, json.dumps(
+            sorted({m for n in unpolled for m in (n, canonical_name(n))})))
         db.set_state(conn, SUSPECT_STATE_KEY, json.dumps(
             {"suspect": sorted(suspect), "real": sorted(real)}))
         db.set_state(conn, STATISTICS_STATE_KEY, json.dumps({

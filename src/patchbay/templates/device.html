@@ -100,7 +100,7 @@
   <tr id="port-{{ p.name }}">
     <td class="mono"><a href="#" class="pg" data-if="{{ p.name }}"
       {%- if shortcuts and p.name in shortcuts.ports %} data-shortcuts='{{ shortcuts.ports[p.name] | tojson }}'{% endif %} title="toggle 24h traffic graph">{{ p.name }}</a></td>
-    {{ ui.port_cells(p, vp, pr, caps.get(p.name)) }}
+    {{ ui.port_cells(p, vp, pr, caps.get(p.name), p.name in stale_ports) }}
     <td class="mono">{% if eps %}<a href="#" class="ep" data-if="{{ p.name }}" title="toggle endpoints seen on this port">{{ eps | length }}</a>{% else %}<span class="muted">·</span>{% endif %}</td>
     {% if spares %}{% set sp = spares.get(p.name) %}
     <td class="mono">{% if sp %}<a href="#" class="sp" data-if="{{ p.name }}" title="toggle the free ports that carry this cable's VLANs">{% if sp.reason %}?{% else %}{{ sp.candidates | length + sp.more }}{% endif %}</a>{% else %}<span class="muted">·</span>{% endif %}</td>
@@ -124,7 +124,7 @@
   {% set eps = endpoints_by_port.get(p.name) %}
   <tr>
     <td class="mono">{{ p.name }}</td>
-    {{ ui.port_cells(p, vp, pr, caps.get(p.name)) }}
+    {{ ui.port_cells(p, vp, pr, caps.get(p.name), p.name in stale_ports) }}
     <td class="mono">{% if eps %}<a href="#" class="ep" data-if="{{ p.name }}" title="toggle endpoints seen on this port">{{ eps | length }}</a>{% else %}<span class="muted">·</span>{% endif %}</td>
   </tr>
   {% endfor %}
@@ -143,7 +143,7 @@
   {% set eps = endpoints_by_port.get(p.name) %}
   <tr>
     <td class="mono">{{ p.name }}</td>
-    {{ ui.port_cells(p, vp, pr, caps.get(p.name)) }}
+    {{ ui.port_cells(p, vp, pr, caps.get(p.name), p.name in stale_ports) }}
     <td class="mono">{% if eps %}<a href="#" class="ep" data-if="{{ p.name }}" title="toggle endpoints seen on this port">{{ eps | length }}</a>{% else %}<span class="muted">·</span>{% endif %}</td>
   </tr>
   {% endfor %}

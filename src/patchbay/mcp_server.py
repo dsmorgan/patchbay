@@ -526,7 +526,8 @@ class Port(BaseModel):
                                     "A down device's is from before it went "
                                     "down, which can be longer ago than its "
                                     "last_seen: its source still reports the "
-                                    "device")
+                                    "device. A stale port's (see stale) is "
+                                    "as of the port's last_seen")
     admin_status: str | None
     speed_bps: int | None = Field(description="Negotiated speed in bit/s")
     speed: str = Field(description="The speed as the page shows it, such as 1G")
@@ -542,9 +543,11 @@ class Port(BaseModel):
         description="The service capacity declared for the port, if any: "
                     "utilization divides by it instead of the port speed")
     in_bps: int | None = Field(description="Current inbound rate, bit/s; "
-                               "null while the device is down or stale")
+                               "null while the device or the port is down "
+                               "or stale")
     out_bps: int | None = Field(description="Current outbound rate, bit/s; "
-                                "null while the device is down or stale")
+                                "null while the device or the port is down "
+                                "or stale")
     mac: str | None
     ip: str | None
     ip6: str | None
@@ -570,6 +573,12 @@ class Port(BaseModel):
         description="Error and discard history, only when the call names "
                     "the port; null otherwise")
     last_seen: str | None
+    stale: bool = Field(
+        description="No source has reported the port for 2 hours, the "
+                    "window a device goes stale in: its oper_status and "
+                    "speed are its last. A port only LibreNMS reported, "
+                    "which LibreNMS stopped listing (renamed, or removed), "
+                    "is stale until patchbay drops it a day later")
 
 
 class Guest(BaseModel):
@@ -795,6 +804,7 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
         role = device_view.for_port(page["port_roles"], p["name"])
         eps = page["endpoints_by_port"].get(p["name"], [])
         cap = page["caps"].get(p["name"])
+        stale = p["name"] in page["stale_ports"]
         built.append(Port(
             name=p["name"],
             kind="vnic" if device_view.is_vnic(p["name"]) else port_kind(p["name"]),
@@ -803,8 +813,8 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
             last_speed_bps=_col(p, "last_speed_bps") or None,
             rated_speed_bps=_col(p, "rated_speed_bps") or None,
             capacity_bps=cap or None,
-            in_bps=_col(p, "in_bps") if live else None,
-            out_bps=_col(p, "out_bps") if live else None,
+            in_bps=_col(p, "in_bps") if live and not stale else None,
+            out_bps=_col(p, "out_bps") if live and not stale else None,
             mac=p["mac"], ip=_col(p, "ip"), ip6=_col(p, "ip6"),
             description=p["description"],
             vlans=_port_vlans(vp),
@@ -816,7 +826,7 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
             endpoints=[PortEndpoint(**_endpoint(e)) for e in _cap(eps, ep_limit, out)],
             last_change=iso_utc(_col(p, "last_change")),
             counters=counters,
-            last_seen=iso_utc(p["last_seen"])))
+            last_seen=iso_utc(p["last_seen"]), stale=stale))
     out["ports"] = built
     out["links"] = [_cable(link, dev_name)
                     for link in _cap(page["links"], find_mod.FIND_LIMIT, out)]

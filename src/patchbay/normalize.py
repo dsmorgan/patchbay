@@ -17,12 +17,15 @@ from __future__ import annotations
 import functools
 import ipaddress
 import json
+import logging
 import re
 import sqlite3
 from collections import Counter
 from collections.abc import Callable
 
 from . import alerting, db, known_cables
+
+log = logging.getLogger(__name__)
 
 
 def _is_raw_model_code(value: str | None) -> bool:
@@ -274,6 +277,57 @@ def _retire_merge_survivors(conn: sqlite3.Connection) -> None:
         conn.execute("DELETE FROM interfaces WHERE device_id = ?", (c["id"],))
 
 
+# How long a port LibreNMS stops reporting stays before it is dropped
+# (#485). The clock runs on LibreNMS's own successful collections of the
+# device, not on time alone: an outage of LibreNMS counts for nothing. But
+# a switch's SNMP agent can answer with another naming scheme for a while
+# (GigabitEthernet1/1/3 for ethernet1/1/3), and its real ports go
+# unreported for as long; a grace that outlasts such a spell, a night
+# included, keeps what only their rows hold (the speed a down port last
+# ran at, #298). A day, as SOURCE_TTL gives intermittent evidence;
+# meanwhile the device page and MCP mark the row as not seen recently
+# (device_view.port_stale), so the wait costs a muted row, not a wrong one.
+UNREPORTED_PORT_GRACE = 24 * 3600
+
+
+def _drop_unreported_librenms_ports(conn: sqlite3.Connection) -> int:
+    """Drop the ports LibreNMS no longer reports (#485): a row only
+    LibreNMS has ever reported (others_seen null), on a device that
+    LibreNMS has since collected ports from without it for
+    UNREPORTED_PORT_GRACE, and that no source has refreshed for as long.
+    The device's newest librenms_seen is its last collection with ports:
+    a failed collection writes none, and so does one that lists no port.
+    A device whose ports the latest collection didn't list keeps all of
+    its rows either way. Everything else about a port is keyed by its
+    (device, name), not by this row, and stays (see the PR for #485).
+    Returns the number of rows dropped."""
+    from .collectors.librenms import UNPOLLED_STATE_KEY
+    try:
+        held = json.loads(db.get_state(conn, UNPOLLED_STATE_KEY) or "[]")
+    except ValueError:
+        held = None
+    if not isinstance(held, list):  # unreadable: drop nothing
+        return 0
+    unpolled = {n for n in held if isinstance(n, str)}
+    now = db.now()
+    gone = [(r["id"], r["dev"], r["name"]) for r in conn.execute(
+        "SELECT i.id, d.name AS dev, i.name FROM interfaces i "
+        "JOIN devices d ON d.id = i.device_id "
+        "JOIN (SELECT device_id, MAX(librenms_seen) AS polled FROM interfaces "
+        "      WHERE librenms_seen IS NOT NULL GROUP BY device_id) p "
+        "  ON p.device_id = i.device_id "
+        "WHERE i.others_seen IS NULL AND i.librenms_seen IS NOT NULL "
+        "AND i.librenms_seen < p.polled - ? AND COALESCE(i.last_seen, 0) < ?",
+        (UNREPORTED_PORT_GRACE, now - UNREPORTED_PORT_GRACE))
+        if r["dev"] not in unpolled and canonical_name(r["dev"]) not in unpolled]
+    if gone:
+        conn.executemany("DELETE FROM interfaces WHERE id = ?",
+                         [(i,) for i, _, _ in gone])
+        log.info("dropped %d port(s) LibreNMS no longer reports: %s", len(gone),
+                 ", ".join(f"{d}:{n}" for _, d, n in gone[:20]))
+    return len(gone)
+
+
 def _last_speed_key(r) -> tuple[bool, float]:
     """How much a port row's last speed (#298) counts: patchbay's own
     sighting over a seeded one, then the later sighting."""
@@ -366,6 +420,12 @@ def _merge_group(conn: sqlite3.Connection, rows: list[sqlite3.Row],
             fields = {f: dup[f] for f in ("ifindex", "mac", "description", "ip", "ip6",
                                           "rated_speed_bps")
                       if dup[f] is not None and (fresher or cur[f] is None)}
+            # who reported the port (#485) is a fact about it, like
+            # identity: each row's latest word, whatever its age. A row any
+            # other source reported stays another source's.
+            for f in ("librenms_seen", "others_seen"):
+                if dup[f] is not None and (cur[f] is None or dup[f] > cur[f]):
+                    fields[f] = dup[f]
             # its last speed too, but patchbay's own sighting (last_speed_at
             # set) beats a source's word (ifSpeed_prev, which only seeds a
             # gap), whichever row is fresher; of two sightings, the later
@@ -2012,6 +2072,9 @@ def normalize(conn: sqlite3.Connection, seed_aliases: dict[str, str] | None = No
     for key, rows in groups.items():
         _merge_group(conn, rows, key)
     _rename_refs(conn)
+    # after the merges, which bring a device's LibreNMS ports together
+    # under the one row its other names folded into
+    dropped = _drop_unreported_librenms_ports(conn)
     _demote_kernel_link_ends(conn)
     _fuse_links(conn)
     _fill_single_port_links(conn)
@@ -2073,4 +2136,5 @@ def normalize(conn: sqlite3.Connection, seed_aliases: dict[str, str] | None = No
     return (f"{before} -> {after} devices, {n_links} links, "
             f"{inferred} unmanaged inferred"
             + (f", {tagged} vnics tagged from port groups" if tagged else "")
-            + (f", {expired} stale evidence expired" if expired else ""))
+            + (f", {expired} stale evidence expired" if expired else "")
+            + (f", {dropped} unreported ports dropped" if dropped else ""))

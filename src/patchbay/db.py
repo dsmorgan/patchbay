@@ -81,6 +81,12 @@ CREATE TABLE IF NOT EXISTS interfaces (
     -- epoch seconds of the link's last state change (#468) or NULL when
     -- the source does not say: LibreNMS ifLastChange and the boot time
     last_change REAL,
+    -- who reports the port (#485): when the LibreNMS collector last did,
+    -- and when any other source did. A row no other source has reported
+    -- is LibreNMS's alone, the only kind its unreported-port drop removes
+    -- (normalize._drop_unreported_librenms_ports)
+    librenms_seen REAL,
+    others_seen REAL,
     last_seen REAL,
     UNIQUE (device_id, name)
 );
@@ -959,6 +965,20 @@ def init(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE interfaces ADD COLUMN last_speed_at REAL")
     if "last_change" not in icols:  # #468: when the link last changed state
         conn.execute("ALTER TABLE interfaces ADD COLUMN last_change REAL")
+    if "librenms_seen" not in icols:  # #485: who reports the port
+        conn.execute("ALTER TABLE interfaces ADD COLUMN librenms_seen REAL")
+        conn.execute("ALTER TABLE interfaces ADD COLUMN others_seen REAL")
+        # Nothing recorded who wrote a row before. Only LibreNMS writes
+        # ifindex, and only the firewall and vSphere collectors write an
+        # address: a row with an ifindex was LibreNMS's, as of its
+        # last_seen, and one without, or with an address, another
+        # source's too. A row both report gets others_seen from the other
+        # source's next poll, long before the drop's grace runs out, and
+        # the drop keeps a row any source reported within the grace.
+        conn.execute("UPDATE interfaces SET librenms_seen = last_seen "
+                     "WHERE ifindex IS NOT NULL")
+        conn.execute("UPDATE interfaces SET others_seen = COALESCE(last_seen, 0) "
+                     "WHERE ifindex IS NULL OR ip IS NOT NULL OR ip6 IS NOT NULL")
     hcols = {r[1] for r in conn.execute("PRAGMA table_info(rate_history)")}
     for col in RATE_COUNTERS:  # #64: port-counter canaries
         if col not in hcols:
@@ -1641,8 +1661,18 @@ def upsert_device(conn: sqlite3.Connection, *, name: str, source: str, **fields:
     return conn.execute("SELECT id FROM devices WHERE name = ?", (name,)).fetchone()[0]
 
 
-def upsert_interface(conn: sqlite3.Connection, *, device_id: int, name: str, **fields: Any) -> None:
+# the collector whose ports upsert_interface tracks apart (#485)
+LIBRENMS = "librenms"
+
+
+def upsert_interface(conn: sqlite3.Connection, *, device_id: int, name: str,
+                     source: str | None = None, **fields: Any) -> None:
+    """Insert or refresh a port by (device, name). `source` is the reporting
+    collector: LibreNMS's report stamps librenms_seen, any other source's
+    (or one that doesn't say) others_seen, which keeps the row from
+    LibreNMS's unreported-port drop for good (#485)."""
     fields = {k: v for k, v in fields.items() if v is not None}
+    fields["librenms_seen" if source == LIBRENMS else "others_seen"] = now()
     # the speed a port last ran at (#298): what patchbay saw it run at, from
     # whichever collector reported it up. A down port's own speed is 0 or
     # unknown, so a last_speed_bps passed for one (LibreNMS's ifSpeed_prev)
