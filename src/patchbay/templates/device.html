@@ -7,8 +7,8 @@
 {% block controls %}
 <a href="/topology?focus={{ d.name | urlencode }}">show on map</a>
 {% if shortcuts and shortcuts.own %}<a href="{{ shortcuts.own.href }}" class="muted">{{ shortcuts.own.text[0] | lower }}{{ shortcuts.own.text[1:] }}</a>{% endif %}
-{% if hidden %}<a href="?all=1">show all</a>
-{% elif show_all %}<a href="?">hide idle logical ports</a>{% endif %}
+{% if hidden %}<a href="{{ idle_href }}">show all</a>
+{% elif show_all %}<a href="{{ idle_off_href }}">hide idle logical ports</a>{% endif %}
 {% endblock %}
 {% block main %}
 
@@ -80,8 +80,14 @@
 })();
 </script>
 
-{% if ports or hidden %}
-<h2>Ports — {{ ports | length }}{% if hidden %} shown{% endif %}
+{% if ports or hidden or vnic_ports or kernel_ports or port_filtered %}
+<div class="filters">
+  {% for c in filter_chips %}<a class="fchip {{ 'on' if c.on }}" href="{{ c.href }}">{{ c.label }}</a>
+  {% endfor %}
+</div>
+{% endif %}
+{% if ports or hidden or (port_filtered and port_totals.ports) %}
+<h2>Ports — {% if port_filtered %}{{ ports | length }} of {{ port_totals.ports }}{% else %}{{ ports | length }}{% if hidden %} shown{% endif %}{% endif %}
   <span style="text-transform: none; letter-spacing: 0; font-weight: 400">; click one for its traffic graph{{ ' and settings' if shortcuts and shortcuts.ports }}</span></h2>
 {% if hidden %}
 <p class="muted" style="font-size: 0.8rem; margin: 0 0 0.5rem">
@@ -112,8 +118,8 @@
 {% endif %}
 {# outside the Ports condition: a VM's only interface is a vNIC,
    so `ports` and `hidden` are both empty there #}
-{% if vnic_ports %}
-<h2>Virtual NICs — {{ vnic_ports | length }}
+{% if vnic_ports or (port_filtered and port_totals.vnic_ports) %}
+<h2>Virtual NICs — {{ vnic_ports | length }}{% if port_filtered %} of {{ port_totals.vnic_ports }}{% endif %}
   <span style="text-transform: none; letter-spacing: 0; font-weight: 400">; each attaches to a port group on its hypervisor — no cable ends here</span></h2>
 <div class="scroll ports">
 <table>
@@ -131,8 +137,8 @@
 </table>
 </div>
 {% endif %}
-{% if kernel_ports %}
-<h2>Kernel interfaces — {{ kernel_ports | length }}
+{% if kernel_ports or (port_filtered and port_totals.kernel_ports) %}
+<h2>Kernel interfaces — {{ kernel_ports | length }}{% if port_filtered %} of {{ port_totals.kernel_ports }}{% endif %}
   <span style="text-transform: none; letter-spacing: 0; font-weight: 400">; vSwitch-side (vmk), carry addresses — no cable ends here</span></h2>
 <div class="scroll ports">
 <table>
