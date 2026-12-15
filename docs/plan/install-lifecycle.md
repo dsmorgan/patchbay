@@ -19,8 +19,9 @@ architecture today, at the target, and at the north star.
   [1.0 milestone](https://github.com/dsmorgan/patchbay/milestone/1).
 - Built so far: the stack file, the engine images, the first-password setup,
   the `patchbay stack` (`init` and `check`), `patchbay access`, and
-  `patchbay restore` commands, and the
-  [guide to move an existing install](../migration.md). Not built yet: the
+  `patchbay restore` commands, and the guide to move an existing install.
+  `patchbay stack check` and the guide were removed in 0.42.0, after the one
+  known install from before the stack file had moved (#441). Not built yet: the
   unit bundle, and the setup screens that add devices and set up the engines
   (phases 3 and 4).
 
@@ -248,6 +249,11 @@ Each level needs less of patchbay to work than the one before it:
 
 ### Move an existing install
 
+**Status:** done and removed. The one known install from before the stack
+file moved by hand, so 0.42.0 removed `patchbay stack check`, the migration
+guide, the earlier compose files, and the CI job that rehearsed the move
+(#441). What follows is the plan as written.
+
 `patchbay.db` and `patchbay.key` stay where they are, and the first start on
 the new image takes its backup before it changes anything.
 
@@ -272,7 +278,7 @@ docker compose -f docker-compose.stack.yml down    # removes containers, keeps v
 docker compose up -d
 ```
 
-The [migration guide](../migration.md) adds the checks that make this safe for
+The migration guide added the checks that make this safe for
 data: the volume names, the database password, and the LibreNMS version, plus
 copies of the volumes and the way back.
 
@@ -524,7 +530,7 @@ Phase 2 freezes the layout that 1.0 commits to.
 - Scheduled backups with retention, and a download (M, [#341])
 - Deliver snapshots to the share without an env variable (S, [#342])
 - Migration guide and `patchbay stack check` for the three existing layouts
-  (M, [#343])
+  (M, [#343]; removed in 0.42.0, #441)
 
 ### Phase 2b: Podman with Quadlet (M)
 

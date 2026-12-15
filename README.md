@@ -50,29 +50,6 @@ patchbay keeps `patchbay.db` and `patchbay.key`, the key to the credentials in
 it, in the `data` volume.
 [Back up both](docs/deployment.md#back-up-and-restore), in different places.
 
-### Run patchbay alone with the earlier compose file
-
-Installs from releases before 0.36.0 use `docker-compose.example.yml`. To move
-one to the stack file and keep its data, see
-[Move an existing install](docs/migration.md). For reference, it was set up
-this way:
-
-```sh
-curl -O https://raw.githubusercontent.com/dsmorgan/patchbay/main/docker-compose.example.yml
-curl -O https://raw.githubusercontent.com/dsmorgan/patchbay/main/.env.example
-mkdir -p data && cp .env.example data/.env    # fill in the tools you already run
-sudo chown -R 10001:10001 data && sudo chmod 700 data && sudo chmod 600 data/.env   # container runs as uid 10001; keep data private
-docker compose -f docker-compose.example.yml up -d
-```
-
-The file is private to the container's user, so edit it with
-`sudoedit data/.env`. If you turn on
-[sign-in](docs/configuration.md#authentication), you can add the tools on the
-**Settings** page instead. The UI is on http://localhost:8113, and
-patchbay keeps its files in `./data`. To build from source instead, comment
-the `image:` lines in the compose file and uncomment the `build:` blocks,
-then run with a checkout present.
-
 ### Run from a checkout
 
 A checkout gives you the CLI and an editable install:
@@ -204,7 +181,7 @@ and renders one navigable picture:
   a reason, and let a critical alert take a snapshot of the network as it
   was. You edit rules, transports, and silences on the Alerts page, and turn
   on snapshots for critical alerts on the Settings page; see
-  [Notifications](docs/deployment.md#8-notifications).
+  [Notifications](docs/deployment.md#notifications).
 - **Config history** — one timeline of config diffs across every device, so you
   can answer "what changed since it last worked". Rendered from Oxidized's git
   repository and from the firewall's stored config revisions.

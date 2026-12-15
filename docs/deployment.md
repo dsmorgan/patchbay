@@ -70,12 +70,6 @@ docker compose up -d
 docker compose logs patchbay
 ```
 
-An install from an earlier release keeps its compose file, and the
-[legacy steps](#the-earlier-compose-files) below still describe it. To move
-it to the stack file without losing data, follow
-[Move an existing install to the stack file](migration.md). It has a check,
-`patchbay stack check`, and a guide for each layout.
-
 On a host with sign-in off, **Ops** can't switch a LibreNMS source that
 reaches the built-in engine by its older name to managed: the offer stays open
 without a **Switch to managed** button, because editing a source takes sign-in.
@@ -225,7 +219,8 @@ doesn't show the wizard.
    polls: it fills once the engine has read the new switch and patchbay has
    polled it, usually within 15 minutes. Add the ones that you want, with the
    same SNMP credential or another, or dismiss them. Enable LLDP or CDP on
-   your switches, as in [step 4](#4-set-up-librenms-and-onboard-devices).
+   your switches: neighbor discovery is where the topology map's strongest
+   evidence comes from.
 3. **Platforms, key file, and backups.** Add the platform APIs that you run
    (OPNsense or pfSense, UniFi, vSphere, phpIPAM) as data sources, and use
    **Test connection**. Then copy the key file off the host. In the folder of
@@ -247,8 +242,16 @@ doesn't show the wizard.
 
 With engines that you run yourself (`compose.app.yaml`), patchbay adds no
 devices, so the wizard skips the first two screens: add your devices in your
-own LibreNMS. The same goes for an Oxidized that you run yourself: write its
-`config` and `router.db` as in [step 2](#2-configure-oxidized).
+own LibreNMS. On the last screen, or under **Data sources** on **Settings**,
+add your LibreNMS, with an API token that you generate at `/api-access` in
+LibreNMS (see [Least privilege per
+source](configuration.md#least-privilege-per-source)), and your Oxidized, and
+use **Test connection**. Give each one an address that the container can
+reach: `localhost` is the container itself, and a port published on the
+host's own address is often unreachable from a container, which fails as
+`Connection refused`. For an Oxidized that you run yourself, write its
+`config` and `router.db` as in [Write Oxidized's files by
+hand](#write-oxidizeds-files-by-hand).
 
 To add devices to the stack's monitoring engine without patchbay, or to use
 the LibreNMS UI anyway, run `lnms` in its container:
@@ -280,7 +283,8 @@ docker compose rm -sf debug-proxy
 ```
 
 To configure the stack's Oxidized by hand instead of with logins, write the
-`config` and `router.db` of [step 2](#2-configure-oxidized) on the host, then
+`config` and `router.db` of [Write Oxidized's files by
+hand](#write-oxidizeds-files-by-hand) on the host, then
 copy them into the `configs` volume. patchbay never writes over files that you
 wrote. The engine waits until the device list has a device, and then starts by
 itself:
@@ -294,8 +298,115 @@ To move to logins later, add the devices and their logins on **Settings**,
 then [switch to patchbay's files](configuration.md#switch-from-your-own-files).
 patchbay doesn't read your files to do that.
 
-Then check the poller's log with `docker compose logs -f poller`: every
-source should report `[ok]`, as [step 6](#6-verify) describes.
+### Set the first password
+
+A new install from the stack file starts in setup mode and needs no env file:
+patchbay serves only `/setup` until you set a password. The log shows the
+address and a setup code:
+
+```sh
+docker compose logs patchbay
+```
+
+```text
+patchbay 1.0.0, stack revision 2
+This install has no password yet.
+Open http://<this host>:8080/setup and enter the setup code 4F7K-92QM
+```
+
+Open the address on the port that the stack file publishes (8113 unless
+`PATCHBAY_PORT` in `.env` says otherwise), enter the code
+and a password of at least 8 characters, and sign-in is on from then: the
+browser that set it is signed in, and goes on to the
+[setup wizard](#finish-the-setup). The log
+shows a new code at every start until someone uses one. To set the password
+from the command line instead, or to reset a forgotten one, run
+`docker compose exec patchbay patchbay access set-password`. See
+[First-run setup and the stored password](configuration.md#first-run-setup-and-the-stored-password).
+This applies only to a database that the stack file creates: an install that
+already has a database, or a compose file of your own that doesn't set
+`PATCHBAY_STACK`, keeps the sign-in mode it has.
+
+If you turn sign-in off with `PATCHBAY_AUTH=none` in the env file
+(`/data/.env` in the container), also set `PATCHBAY_ALLOWED_HOSTS` there to
+the names you open patchbay by,
+for example `PATCHBAY_ALLOWED_HOSTS=patchbay.example.net`, and restart the
+`patchbay` service. Otherwise a malicious web page can reach the UI through
+your browser, and `/ops` shows a warning saying so.
+[configuration.md](configuration.md#allowed-hosts) covers reverse proxies.
+
+### Write Oxidized's files by hand
+
+Oxidized needs two files before it can back up configs: a `config` naming
+your credentials and device models, and a `router.db` listing devices. A
+minimal `config`, with the paths of the stack's config backup engine:
+
+```yaml
+username: backup-user
+password: backup-pass
+model: junos                # default; router.db overrides per device
+interval: 3600
+rest: 0.0.0.0:8888          # patchbay reads config history over this API
+input:
+  default: ssh
+output:
+  default: git
+  git:
+    user: oxidized
+    email: oxidized@example.net
+    repo: "/home/oxidized/.config/oxidized/repo/configs.git"
+source:
+  default: csv
+  csv:
+    file: "/home/oxidized/.config/oxidized/router.db"
+    delimiter: !!str ":"
+    map:
+      name: 0
+      ip: 1
+      model: 2
+```
+
+And a `router.db` of `name:ip:model` lines listing your real devices:
+
+```
+core-switch:192.0.2.2:powerconnect
+edge-switch:192.0.2.3:ios
+```
+
+Two behaviors to know about:
+
+- **Oxidized exits if no line yields a usable device** (`source returns no
+  usable nodes`), and a name that doesn't resolve is skipped, so
+  placeholder entries copied verbatim crash-loop the container. List real
+  devices; the `ip` column means the name doesn't need DNS. The stack's
+  engine waits for a usable device instead of exiting.
+- It logs that `rest:` is deprecated in favor of `extensions.oxidized-web`.
+  That's harmless: the API that patchbay reads serves the same either way.
+
+Use read-only device accounts. The git repository (`repo/` in the `configs`
+volume) is your config history and the one thing in this stack that can't be
+regenerated, so back it up.
+
+### Verify
+
+```sh
+docker compose logs -f poller
+```
+
+Every configured source should report `[ok]`. For a source that you added
+yourself, `401` from LibreNMS means the token is wrong, and
+`Connection refused` means an address points at the host instead of a name
+that the container reaches. **Test connection** on **Settings** checks one
+source at a time.
+
+Open `http://<this host>:8113`: the dashboard lists every device, and the
+topology map draws what the first poll saw. Give LibreNMS two poll cycles
+(about 10 minutes) before you judge the results: port graphs and LLDP links
+fill in on its schedule, not patchbay's. Declare what no protocol can
+discover (cables to dumb devices, patch panels, internet connections) on the
+**Settings** page as you go; the [README](../README.md#operator-declarations)
+lists what you can add. To load them all from a file instead, see
+[The settings file](configuration.md#the-settings-file).
 
 ## Troubleshoot
 
@@ -439,239 +550,7 @@ this way: its API has no authentication, and while patchbay writes the
 engine's config, nothing listens there. Or use your own LibreNMS and Oxidized, which you
 reach as you reach any other service, with `compose.app.yaml`.
 
-## The earlier compose files
-
-Releases before 0.36.0 shipped two compose files that you copied and
-edited. Both stay in the repository, unchanged, for the installs that use
-them. [Move an existing install to the stack file](migration.md) moves those
-installs:
-
-- [docker-compose.stack.yml](../docker-compose.stack.yml) runs the whole
-  stack. Steps 1 to 6 below set it up.
-- [docker-compose.example.yml](../docker-compose.example.yml) runs
-  patchbay alone, as the [README](../README.md#run-patchbay-alone-with-the-earlier-compose-file) describes.
-
-Their services have the earlier names. The rest of this guide gives
-commands for the stack file; with an earlier file, add its `-f` flag and use
-its names:
-
-| Stack file | `docker-compose.stack.yml` |
-|---|---|
-| `patchbay` | `patchbay` |
-| `poller` | `patchbay-poller` |
-| `monitor` | `librenms` |
-| `monitor-poller` | `dispatcher` |
-| `monitor-db` | `db` |
-| `monitor-cache` | `redis` |
-| `config-backup` | `oxidized` |
-
-The stack is seven services: MariaDB and Redis (LibreNMS's storage), LibreNMS
-and its dispatcher (SNMP polling, LLDP discovery, graphs), Oxidized (config
-backup to git), and the patchbay web UI and poller. These steps cover wiring
-them together; for operating LibreNMS and Oxidized themselves, see the
-[LibreNMS docs](https://docs.librenms.org/) and
-[Oxidized docs](https://github.com/ytti/oxidized).
-
-## 1. Prepare the directory
-
-```sh
-curl -O https://raw.githubusercontent.com/dsmorgan/patchbay/main/docker-compose.stack.yml
-curl -O https://raw.githubusercontent.com/dsmorgan/patchbay/main/.env.example
-mkdir -p data oxidized
-cp .env.example data/.env
-sudo chown -R 10001:10001 data && sudo chmod 700 data && sudo chmod 600 data/.env   # patchbay runs as uid 10001, not root
-printf 'TZ=UTC\nMYSQL_PASSWORD=%s\n' "$(openssl rand -hex 16)" > .env
-```
-
-Set `TZ` to your zone — it's not cosmetic. The daily snapshot and
-LibreNMS's graphs both use the container's local time.
-
-Two files are named `.env` and they never share keys: `./.env` configures
-docker compose itself (`TZ`, `MYSQL_PASSWORD`); `./data/.env` holds patchbay's
-startup configuration, read inside the container, and its data sources while
-sign-in is off.
-
-## 2. Configure Oxidized
-
-Oxidized needs two files in `./oxidized/` before it can back up configs: a
-`config` naming your credentials and device models, and a `router.db` listing
-devices. A minimal `config` that works with this stack:
-
-```yaml
-username: backup-user
-password: backup-pass
-model: junos                # default; router.db overrides per device
-interval: 3600
-rest: 0.0.0.0:8888          # patchbay reads config history over this API
-input:
-  default: ssh
-output:
-  default: git
-  git:
-    user: oxidized
-    email: oxidized@example.net
-    repo: "/home/oxidized/.config/oxidized/repo/configs.git"
-source:
-  default: csv
-  csv:
-    file: "/home/oxidized/.config/oxidized/router.db"
-    delimiter: !!str ":"
-    map:
-      name: 0
-      ip: 1
-      model: 2
-```
-
-And a `router.db` of `name:ip:model` lines listing your real devices:
-
-```
-core-switch:192.168.1.2:powerconnect
-edge-switch:192.168.1.3:ios
-```
-
-Two behaviors to know about, both verified against the current image:
-
-- **Oxidized exits if no line yields a usable device** (`source returns no
-  usable nodes`), and a name that doesn't resolve is skipped — so
-  placeholder entries copied verbatim crash-loop the container. List real
-  devices, and the `ip` column means the name doesn't need DNS.
-- It logs that `rest:` is deprecated in favor of `extensions.oxidized-web`.
-  Harmless — the API patchbay reads serves the same either way.
-
-Use read-only device accounts — the git repo in `oxidized/repo/` is your
-config history and the one thing in this stack that cannot be regenerated,
-so back it up.
-
-## 3. Start the stack
-
-```sh
-docker compose -f docker-compose.stack.yml up -d
-```
-
-First boot takes a few minutes while LibreNMS initializes its database. The
-patchbay poller waits for it (up to five minutes, then polls without it), so
-early `[fail]` lines for sources you haven't configured yet are expected, not
-broken.
-
-## 4. Set up LibreNMS and onboard devices
-
-1. Open http://localhost:8000 and create the admin account.
-2. Add your switches, firewall, and other SNMP-speaking devices (**Devices →
-   Add Device**, or `lnms device:add` in the container). SNMPv3 where the
-   gear supports it.
-3. Enable LLDP (or CDP) on your switches — neighbor discovery is where the
-   topology map's strongest evidence comes from.
-4. Signed in as the admin account, generate an API token at
-   http://localhost:8000/api-access. patchbay uses this one token for
-   everything it does in LibreNMS: it reads devices, ports, and links, and
-   it sets each device's IP override so monitoring survives a DNS outage
-   (see [Keep monitoring through a DNS outage](#keep-monitoring-through-a-dns-outage)).
-   patchbay never changes your network devices; its only writes go to
-   LibreNMS.
-
-Give LibreNMS two poll cycles (about 10 minutes) before judging the results;
-port graphs and LLDP links populate on its schedule, not patchbay's.
-
-## 5. Point patchbay at the containers
-
-patchbay needs an address for each source, and a credential for most. Where you enter
-them depends on whether people sign in to patchbay:
-
-- **With sign-in on,** add LibreNMS and Oxidized under **Data sources** on **Settings**,
-  with the addresses below, and use **Test connection**. To turn sign-in on first, see
-  [Authentication](configuration.md#authentication).
-- **With sign-in off,** which is the default, set them in `data/.env`.
-
-In `data/.env` (`sudoedit data/.env`; the file is private to uid 10001), find the three lines (they ship commented out), uncomment
-them, and set — edit in place rather than adding new lines, because on a
-duplicate key the *last* occurrence silently wins:
-
-```
-LIBRENMS_URL=http://librenms:8000
-LIBRENMS_TOKEN=<the token from step 4>
-OXIDIZED_URL=http://oxidized:8888
-```
-
-Use the **service names**, not `localhost` or the host's LAN name. patchbay
-runs on the same compose network, where `librenms` and `oxidized` resolve
-directly — while a port published on the host's own address is typically
-unreachable from inside a container, and fails as `Connection refused` one
-poll later.
-
-Add whichever platform APIs you run — UniFi, OPNsense, vSphere, phpIPAM — the
-same way; those are real hosts on your LAN, so they keep their real names.
-[configuration.md](configuration.md#data-sources) has every source's variables, and
-nothing is required: patchbay polls only the sources you set up. It uses the new
-values from the next poll.
-
-If you turn on sign-in later, patchbay moves these sources to its database, and you
-edit them on **Settings** from then on.
-
-## 6. Verify
-
-```sh
-docker compose -f docker-compose.stack.yml logs -f patchbay-poller
-```
-
-Every configured source should report `[ok]`. If LibreNMS reports `401`, the
-token is wrong; `Connection refused` means a URL still points at the host
-instead of the service name. If sign-in is on, **Test connection** on **Settings**
-checks one source at a time. Or run the same check from inside the container:
-
-```sh
-docker compose -f docker-compose.stack.yml exec patchbay-poller python -c "
-from patchbay.config import load_settings
-import httpx
-s = load_settings()
-r = httpx.get(f'{s.librenms_url}/api/v0/devices',
-              headers={'X-Auth-Token': s.librenms_token or ''}, timeout=5)
-print(s.librenms_url, '->', r.status_code)"
-```
-
-Open http://localhost:8113 — the dashboard lists every device, and the
-topology map draws what the first poll saw. Declare what no protocol can
-discover (cables to dumb devices, patch panels, internet connections) on the
-**Settings** page as you go; the [README](../README.md#operator-declarations)
-lists what you can add. To load them all from a file instead, see
-[The settings file](configuration.md#the-settings-file).
-
-### Set the first password
-
-A new install from the stack file starts in setup mode and needs no env file:
-patchbay serves only `/setup` until you set a password. The log shows the
-address and a setup code:
-
-```sh
-docker compose logs patchbay
-```
-
-```text
-patchbay 1.0.0, stack revision 2
-This install has no password yet.
-Open http://<this host>:8080/setup and enter the setup code 4F7K-92QM
-```
-
-Open the address on the port that your compose file publishes (8113 unless
-`PATCHBAY_PORT` in `.env` says otherwise), enter the code
-and a password of at least 8 characters, and sign-in is on from then: the
-browser that set it is signed in, and goes on to the
-[setup wizard](#finish-the-setup). The log
-shows a new code at every start until someone uses one. To set the password
-from the command line instead, or to reset a forgotten one, run
-`docker compose exec patchbay patchbay access set-password`. See
-[First-run setup and the stored password](configuration.md#first-run-setup-and-the-stored-password).
-This applies only to a database that the stack file creates: a compose install
-that already has `data/.env` or a database keeps the sign-in mode it has.
-
-If you turn sign-in off with `PATCHBAY_AUTH=none` in the env file
-(`/data/.env` in the container), also set `PATCHBAY_ALLOWED_HOSTS` there to
-the names you open patchbay by,
-for example `PATCHBAY_ALLOWED_HOSTS=patchbay.example.net`, and restart the
-`patchbay` service. Otherwise a malicious web page can reach the UI through
-your browser, and `/ops` shows a warning saying so.
-[configuration.md](configuration.md#allowed-hosts) covers reverse proxies.
-
-## 7. Verify snapshot delivery
+## Verify snapshot delivery
 
 A snapshot earns its keep only when it sits somewhere the tool host's
 failure can't reach. Delivering copies to a share is half of that.
@@ -679,7 +558,7 @@ The other half is proving that the copy arrives and that you can open it with
 the stack down. Do this once at install and again after any change to the
 share or the sync.
 
-1. **With the stack file**, both patchbay services mount the share at
+1. Both patchbay services mount the share at
    `/share`. In the `.env` beside `compose.yaml`, set `PATCHBAY_SHARE` to a
    folder that your sync client reads, then run `docker compose up -d`:
 
@@ -719,7 +598,7 @@ share or the sync.
 
 2. Trigger a snapshot now instead of waiting for the nightly run: click
    **snapshot now** on `/snapshots`, or run
-   `docker compose -f docker-compose.stack.yml exec patchbay patchbay snapshot`.
+   `docker compose exec patchbay patchbay snapshot`.
    Success ends with `delivered to <dir>` (the CLI prints `-> <dir>`). A
    `written locally, delivery failed` line names the cause, usually a mount
    that isn't there or a directory the container can't write. The local
@@ -737,7 +616,7 @@ share or the sync.
    site.
 
 5. Prove the done-when. Stop the stack with
-   `docker compose -f docker-compose.stack.yml down`, open the off-host
+   `docker compose down`, open the off-host
    `patchbay-latest.html` in a browser, and check that the map, a device
    page, and a port's detail all render. Then `up -d`.
 
@@ -801,7 +680,7 @@ Check the tiers on `/snapshots`: each file shows the tier that keeps it, and
 the page says how many it keeps. To change that, use **Snapshots to keep** on
 **Settings**; see [Snapshot retention](configuration.md#snapshot-retention).
 
-## 8. Notifications
+## Notifications
 
 patchbay tells you when something goes wrong through *transports*: webhooks
 that you configure on **Alerts → Transports**. No environment variable is
@@ -975,9 +854,9 @@ effect with the next poll.
 | `follow` | Also, each pin that patchbay set follows its DNS address when that changes. For management addresses that DHCP assigns. |
 | `off` | patchbay never writes to LibreNMS, from a poll, **Ops**, or `pin-ips`. |
 
-patchbay writes with the LibreNMS API token it already polls with. The
-admin account's token, from [step 4](#4-set-up-librenms-and-onboard-devices),
-can edit devices, and so can the token of the stack file's service account,
+patchbay writes with the LibreNMS API token it already polls with. An
+admin account's token can edit devices, and so can the token of the stack
+file's service account,
 `patchbay`. If you gave patchbay a token from a user that may only
 read, such as one with the **Global Read** role, LibreNMS refuses the first
 write. **Drift** then
@@ -1158,27 +1037,13 @@ follow IPAM.
 ## Container user and upgrading
 
 The image runs as an unprivileged user, uid/gid `10001`, and never changes
-file ownership. A fresh named volume works as is. A bind-mounted `./data`
-must be writable by the container's uid: the quickstart's
-`sudo chown -R 10001:10001 data && sudo chmod 700 data && sudo chmod 600 data/.env` does that
-for a new install, and a `./data`
-from an earlier release (which ran as root, so `patchbay.db` and
-`snapshots/` are root-owned) needs the same treatment. Without it the
-container refuses to start and prints the fix.
+file ownership. A fresh named volume works as is. A folder on the host
+(`PATCHBAY_DATA=./data`) must be writable by the container's uid:
+`sudo chown -R 10001:10001 data && sudo chmod 700 data` does that. Without
+it the container refuses to start and prints the fix.
 
-**One-time step when upgrading** from a release that ran as root:
-
-```sh
-docker compose down
-sudo chown -R 10001:10001 data
-sudo chmod 700 data
-sudo chmod 600 data/.env
-docker compose pull && docker compose up -d
-```
-
-Use your compose file's `-f` flag where you need it. `data/.env` can hold
-credentials, so it stays mode 600 and owned by 10001; edit it
-with `sudoedit data/.env`. patchbay only reads that file: the settings
+An env file, `data/.env`, can hold credentials, so keep it mode 600 and owned
+by 10001 (`sudo chmod 600 data/.env`), and edit it with `sudoedit data/.env`. patchbay only reads that file: the settings
 you save on **Settings** go to the database, so the file never needs to be writable
 by the container.
 
@@ -1199,7 +1064,7 @@ owner, never the delivery folder, and in a snapshot folder only its own `patchba
 line and starts anyway.
 
 Keep the delivery directory outside `data`, on its own mount as in
-[step 7](#7-verify-snapshot-delivery): with `data` at 700, a sync
+[Verify snapshot delivery](#verify-snapshot-delivery): with `data` at 700, a sync
 client that runs as another user can't reach a directory inside it.
 
 **Alternative: run as your own user.** To keep `./data` owned by you, set
@@ -1253,21 +1118,13 @@ uid 10001.
 
 **Other mounts.** Anything else you mount into the patchbay services must be
 writable by the same uid: a custom `PATCHBAY_SNAPSHOT_DIR`, and the off-host
-snapshot share of [step 7](#7-verify-snapshot-delivery). If delivery fails
+snapshot share of [Verify snapshot delivery](#verify-snapshot-delivery). If delivery fails
 with `Permission denied` after an upgrade, `chown` the share to that uid or
 loosen its mode. The startup check covers `/data` and the snapshot
 directory only. It finds a custom `PATCHBAY_SNAPSHOT_DIR` only when the
 container's environment sets it, such as through `environment:` in compose.
 A value set only in `data/.env` isn't checked at startup, so make sure the
 container's uid can write that directory.
-
-The stack publishes Oxidized's REST port on `127.0.0.1:8888` only, for
-debugging from the host. patchbay never needs it (it uses
-`http://oxidized:8888` on the compose network), and oxidized-web has no
-authentication, so keep it off other interfaces. An upgrade that changes
-this recreates the `oxidized` container; if you reached its API from another
-machine, put an authenticating reverse proxy in front or use an SSH tunnel
-to the host.
 
 ## Back up and restore
 
@@ -1306,8 +1163,7 @@ copy keeps mode 600 and belongs to you, so you need no `sudo`:
 docker compose cp patchbay:/data/backups/patchbay-2026-01-01.db /safe/place/
 ```
 
-With a folder on the host (`PATCHBAY_DATA=./data`, or an earlier compose
-file), the file appears at `data/backups/` owned by 10001 with mode 600,
+With a folder on the host (`PATCHBAY_DATA=./data`), the file appears at `data/backups/` owned by 10001 with mode 600,
 so copy it with `sudo`. The `cp` keeps mode 600, which keeps the copy private,
 and the `chown` makes it yours to read:
 
@@ -1321,12 +1177,10 @@ To keep a readable copy of the settings alone, use
 
 A backup of `patchbay.db` doesn't cover everything. Also back up
 [the key file](#back-up-the-key-file), `data/.env` (sign-in, and your data sources while
-sign-in is off), and `oxidized/repo/` (device config
-history), per [Where the state lives](#where-the-state-lives).
-
-With an [earlier compose file](#the-earlier-compose-files), add its `-f` flag to
-the commands in this section; run them from the directory that holds the
-compose file.
+sign-in is off), and the config backup engine's repository (`repo/` in the
+`configs` volume: device config history), per [Where the state
+lives](#where-the-state-lives). Run the commands in this section from the
+directory that holds `compose.yaml`.
 
 ### Scheduled backups
 
@@ -1377,8 +1231,7 @@ plain text. Delete them when you no longer need them, or replace the URLs.
 
 `patchbay restore` replaces the database with a backup. To go back after an
 upgrade, pin the earlier image tag (`PATCHBAY_VERSION` in `.env`), then run
-these three commands. With an [earlier compose file](#the-earlier-compose-files),
-the poller is `patchbay-poller`. To go back to 0.35.0 or earlier, run the
+these three commands. To go back to 0.35.0 or earlier, run the
 restore with the newer image instead, so that it keeps the live sign-in state,
 as shown below.
 
@@ -1526,8 +1379,8 @@ that you run yourself is left as it is.
 
 A backup doesn't hold the engines' own history: the monitoring engine's
 graphs, port history, event log, and alert history, and the config history in
-the config backup engine's repository (`oxidized/repo/` with the earlier
-compose files). Restore those from backups of the engines' volumes, if you
+the config backup engine's repository (`repo/` in the `configs` volume).
+Restore those from backups of the engines' volumes, if you
 kept them.
 
 When patchbay serves plain HTTP (TLS off, and no proxy in front that serves
@@ -1550,9 +1403,7 @@ Do the same for a backup larger than 4 GiB.
    that adds them, **Ops** also lists the notes of each release an upgrade
    crossed, in a **To review** panel, until you dismiss them. A database
    from before the release record counts as coming from 0.34.0.
-1. Pull the new images and recreate the containers, where `compose.yaml` is
-   (with an [earlier compose file](#the-earlier-compose-files), add its `-f`
-   flag to both):
+1. Pull the new images and recreate the containers, where `compose.yaml` is:
 
    ```sh
    docker compose pull && docker compose up -d
@@ -1690,10 +1541,9 @@ major tag, such as `1`. A prerelease publishes only `X.Y.Z`.
 
 The tag `latest` is the most recent non-prerelease build, and it can cross a
 major: pulling it can take you from 1.x to 2.0, which supports upgrades from
-the last 1.x minor only. Before 1.0.0, the stack file and the earlier compose
-files use `latest`, and the 1.0.0 release switches them to `1`, so a pull
-stays within the major. If you
-run `latest` or copied an older compose file, change the tag to `1` when
+the last 1.x minor only. Before 1.0.0, the stack files use `latest`, and
+the 1.0.0 release switches them to `1`, so a pull stays within the major. If
+you run `latest` in a compose file of your own, change the tag to `1` when
 1.0.0 is out.
 
 ### Engine images
@@ -1720,7 +1570,8 @@ container stays up, checks every 10 seconds, and about every minute logs one
 line that names the file and what is wrong with it, instead of exiting and
 restarting. The wait applies when Oxidized reads its devices from that file:
 the `config` beside it is missing (a new install), or has a `default: csv`
-line under `source:`, as in step 2 of the setup. If your `config` selects
+line under `source:`, as in [Write Oxidized's files by
+hand](#write-oxidizeds-files-by-hand). If your `config` selects
 another source, such as `http` or `sql`, the image starts Oxidized at once.
 
 At each start, before it waits, the image makes the folder Oxidized's own,
@@ -1744,8 +1595,7 @@ Oxidized as Oxidized's own user.
 
 The stack file runs both: `monitor` and `monitor-poller` from
 `patchbay-monitor`, and `config-backup` from `patchbay-config-backup`.
-`PATCHBAY_ENGINES` in `.env` sets their tag. The earlier
-`docker-compose.stack.yml` still names the upstream images.
+`PATCHBAY_ENGINES` in `.env` sets their tag.
 
 ### What the engines share with patchbay
 
@@ -2001,17 +1851,17 @@ and for an SNMP change, `patchbay-setup rotate-snmp`.
 
 ## Where the state lives
 
-With the stack file, every row below is a named volume unless `.env` names a
-folder: `data` for `./data/`, `configs` for `./oxidized/`. The table gives the
-earlier stack's paths.
+Every row below is a named volume unless `.env` names a folder:
+`PATCHBAY_DATA` for `data`, `PATCHBAY_CONFIGS` for `configs`. `down -v`
+removes the named volumes, never a folder.
 
 | Data | Where | Survives `compose down`? |
 |---|---|---|
-| LibreNMS database + RRD graphs | named volumes `dbdata`, `lnms_data` | yes — destroyed only by `down -v` |
-| Device config history (git) | `./oxidized/repo/` | yes — and nothing can regenerate it; back it up |
-| patchbay data sources, settings, model, silences, rules, webhooks + snapshots | `./data/` | yes — `patchbay.db` can't be regenerated; [back it up](#back-up-and-restore) |
-| The key to patchbay's saved credentials | `./data/patchbay.key` | yes — [back it up](#back-up-the-key-file), apart from the database |
-| LibreNMS API token | inside `dbdata`, and with the stack file also in the `link` volume | destroyed by `down -v`. The stack file's engine makes a new one at its next start; with the earlier files, regenerate it, and save the new one on **Settings** or in `data/.env` |
+| LibreNMS database + RRD graphs | volumes `dbdata`, `lnms_data` | yes — destroyed only by `down -v` |
+| Device config history (git) | `repo/` in the `configs` volume | yes — destroyed only by `down -v`, and nothing can regenerate it; back it up |
+| patchbay data sources, settings, model, silences, rules, webhooks + snapshots | the `data` volume (`/data`) | yes — `patchbay.db` can't be regenerated; [back it up](#back-up-and-restore) |
+| The key to patchbay's saved credentials | `patchbay.key` in the `data` volume | yes — [back it up](#back-up-the-key-file), apart from the database |
+| LibreNMS API token | inside `dbdata`, and in the `link` volume | destroyed by `down -v`. The stack's engine makes a new one at its next start |
 
 ## Tearing down
 
@@ -2028,12 +1878,6 @@ resumes with history intact. With the stack file, `docker compose down -v`
 removes every named volume too, and leaves only the directory: patchbay's
 database and key file, the config history, and the LibreNMS database. Back
 them up first. A folder that `.env` names stays.
-
-With the earlier `docker-compose.stack.yml`, adding `-v` destroys the
-LibreNMS database and graph history, **including the API token** (regenerate
-it on the next install, and give patchbay the new one). `./data/` and `./oxidized/`
-are plain directories that no compose command touches; delete them yourself,
-remembering what the table above says about `oxidized/repo/`.
 
 One deployment principle worth stealing: run this stack on a host *outside*
 the failure domain it monitors. A map of the network matters most while the

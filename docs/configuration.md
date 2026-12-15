@@ -400,8 +400,7 @@ you to try again in a minute.
 #### First-run setup and the stored password
 
 A new install from the stack file starts in *setup mode*: the stack file sets
-`PATCHBAY_STACK` to its revision (the earlier `docker-compose.stack.yml`
-doesn't set it, so it keeps its behavior), and a start that finds no database and that
+`PATCHBAY_STACK` to its revision, and a start that finds no database and that
 variable has no password yet. Until someone sets one, patchbay serves the
 setup page (`/setup`) and `/healthz`, and nothing else: every other page
 redirects to `/setup`, and `/mcp` answers `404`. `/healthz` answers `200`
@@ -1283,7 +1282,7 @@ documentation says. They aren't on **Settings**.
 ### The key file
 
 patchbay encrypts saved credentials and [webhook
-URLs](deployment.md#8-notifications) in the database with a key in its own file:
+URLs](deployment.md#notifications) in the database with a key in its own file:
 `patchbay.key` beside the database, or the path in `PATCHBAY_KEY_FILE`. The first start
 creates it, readable only by the user patchbay runs as. If you already have another file
 with that name, such as the private key for HTTPS, patchbay leaves it alone and asks you to
