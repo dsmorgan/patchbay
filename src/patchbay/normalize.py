@@ -447,15 +447,16 @@ def lost_ports(conn: sqlite3.Connection, settings=None, *,
     unpolled. What the hold list of #485 holds is never lost:
 
     - a port only LibreNMS has reported counts once its unlisted run
-      (_drop_unreported_librenms_ports) spans the window and the hold, and
+      (_drop_unreported_librenms_ports), which begins a poll after the
+      port's last listing, spans the window and the hold from there, and
       the latest collection, within the gap bound of now, is in that run.
       A failed or empty poll of the device, a device LibreNMS reports down
       or disabled or isn't polling, a gap, or a clock jump stops or
       restarts the run, so none of them makes a port lost;
     - a port another source has reported counts once its last_seen is
       that old, while another port of its device is not stale (the
-      device's list is current, not held as a whole) and no other source
-      is stale (source_freshness: one whose collection fails can't say
+      device's list is current, not held as a whole), LibreNMS's hold list
+      doesn't name the device, and no other source is stale (source_freshness: one whose collection fails can't say
       what is gone). If LibreNMS has reported it too, the latest
       collection must be current and have listed the device without it,
       as above, with the device not held.
@@ -472,14 +473,19 @@ def lost_ports(conn: sqlite3.Connection, settings=None, *,
     interval = (getattr(settings, "poll_interval", None) or lnms_interval
                 or POLL_INTERVAL_DEFAULT)
     window = DEVICE_STALE_S + LOST_HOLD_POLLS * interval
+    # LibreNMS's run, in the interval of the collections it counts: it
+    # starts at the first collection that left the port out, one poll
+    # after the port was last listed, so it spans one poll less
+    lnms_step = lnms_interval or interval
+    run_window = DEVICE_STALE_S + (LOST_HOLD_POLLS - 1) * lnms_step
     # the latest collection speaks for now only within the gap bound, the
     # same one that restarts an unlisted run
-    current = at is not None and now - at <= unlisted_gap_max(lnms_interval or interval)
+    current = at is not None and now - at <= unlisted_gap_max(lnms_step)
     rows = conn.execute(
         "SELECT d.id AS dev_id, d.name AS dev, i.name AS iface, i.last_seen, "
         "i.librenms_seen, i.others_seen, i.unlisted_since, i.unlisted_at "
         "FROM interfaces i JOIN devices d ON d.id = i.device_id "
-        "WHERE COALESCE(i.last_seen, 0) < ?", (now - window,)).fetchall()
+        "WHERE COALESCE(i.last_seen, 0) < ?", (now - DEVICE_STALE_S,)).fetchall()
     if not rows:
         return set()
     listed = dict(conn.execute(
@@ -499,11 +505,15 @@ def lost_ports(conn: sqlite3.Connection, settings=None, *,
         if r["others_seen"] is None and r["librenms_seen"] is not None:
             since = r["unlisted_since"]
             if (librenms_says_gone(r) and r["unlisted_at"] == at and since is not None
-                    and at - since >= window):
+                    and at - since >= run_window):
                 out.add((r["dev"], r["iface"]))
             continue
+        if (r["last_seen"] or 0) >= now - window:
+            continue   # stale, but inside the hold
         if r["dev_id"] not in fresh_ports:
             continue   # nothing of the device is current: held, not lost
+        if r["dev"] in held or canonical_name(r["dev"]) in held:
+            continue   # LibreNMS holds the device (down, not polled, failed)
         if r["librenms_seen"] is not None and not librenms_says_gone(r):
             continue
         if others_fresh is None:
