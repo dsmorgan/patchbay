@@ -39,6 +39,7 @@ Like `attention.py`, this imports no web framework: the poller calls it.
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Iterable
 
 from .attention import (CABLE_RETAIN_DAYS, DEVICE_STALE_S, PORT_DOWN_STATES,
                         STATED_LINK_SOURCES, rule_params)
@@ -81,13 +82,17 @@ def down_ports(conn: sqlite3.Connection) -> set[tuple[str, str]]:
         if (r["oper_status"] or "").lower() in PORT_DOWN_STATES}
 
 
-def unseen_ports(conn: sqlite3.Connection, now: float) -> set[tuple[str, str]]:
-    """Ports no source has reported for DEVICE_STALE_S at `now`
-    (device_view.port_stale, #491): their status is their last."""
-    return {(r["dev"], r["iface"]) for r in conn.execute(
-        "SELECT d.name AS dev, i.name AS iface FROM interfaces i "
-        "JOIN devices d ON d.id = i.device_id WHERE COALESCE(i.last_seen, 0) < ?",
-        (now - DEVICE_STALE_S,))}
+def unseen_ports(conn: sqlite3.Connection, now: float,
+                 ends: Iterable[tuple[str, str]]) -> set[tuple[str, str]]:
+    """Those of `ends` (device, interface) that no source has reported for
+    DEVICE_STALE_S at `now` (device_view.port_stale, #491): their status is
+    their last. Only cable ends are looked up, by the unique (device, name)
+    key, so a normalize doesn't scan every port."""
+    cutoff = now - DEVICE_STALE_S
+    return {e for e in ends if conn.execute(
+        "SELECT 1 FROM interfaces i JOIN devices d ON d.id = i.device_id "
+        "WHERE d.name = ? AND i.name = ? AND COALESCE(i.last_seen, 0) < ?",
+        (*e, cutoff)).fetchone()}
 
 
 def record(conn: sqlite3.Connection, now: float) -> None:
@@ -96,7 +101,8 @@ def record(conn: sqlite3.Connection, now: float) -> None:
     stale end (unseen_ports) keeps last_up, and a retirement, where they
     were: nobody saw the cable up (#491)."""
     current = stated(conn)
-    down = down_ports(conn) | unseen_ports(conn, now)
+    down = down_ports(conn) | unseen_ports(
+        conn, now, {e for ends in current for e in ends})
     for (a, b) in current:
         up = None if a in down or b in down else now
         # a cable reported with no end down is live: last_up refreshes and

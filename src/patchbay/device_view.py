@@ -86,15 +86,20 @@ def port_filtered(port, hide_down: bool, hide_unseen: bool) -> bool:
 
 
 def port_filter_chips(base: str, params: dict[str, str],
-                      hide_down: bool, hide_unseen: bool) -> list[dict]:
+                      hide_down: bool, hide_unseen: bool,
+                      offer: set[str] | None = None) -> list[dict]:
     """The two toggles as links (`label`, `on`, `href`): each flips its own
     query parameter (`hide_down`, `hide_unseen`) and keeps every other in
-    `params` (`state`, `all`), so a link lands on the page it describes."""
+    `params` (`state`, `all`), so a link lands on the page it describes. With
+    `offer`, a toggle is listed only if its key is in it or it is on, so a
+    chip that can't change the list isn't there."""
     from urllib.parse import urlencode
 
     chips = []
     for key, label, on in (("hide_down", "Hide down", hide_down),
                            ("hide_unseen", "Hide not seen", hide_unseen)):
+        if offer is not None and key not in offer and not on:
+            continue
         q = dict(params)
         flags = {"hide_down": hide_down, "hide_unseen": hide_unseen}
         flags[key] = not on
@@ -437,8 +442,11 @@ def vnic_vlan_views(conn: sqlite3.Connection, vnics: list,
                 port_vlans[p["name"]].update(
                     untagged=[vid], tagged=[], mode="access")
             continue
+        # a port no source reports lately has only a last status, which
+        # says nothing about the adapter now (#491)
         if (old or not mac or off
-                or (p["oper_status"] or "").lower() == "down"):
+                or ((p["oper_status"] or "").lower() == "down"
+                    and not port_stale(p))):
             continue
         if learned is None:
             learned = _learned_vlans(conn)

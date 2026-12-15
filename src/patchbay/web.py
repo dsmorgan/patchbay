@@ -1768,14 +1768,18 @@ def patchpanel(request: Request, panel: str | None = None):
         rows = []
         for r in conn.execute(
                 "SELECT d.name AS dev, i.name AS iface, i.description AS descr, "
-                "i.oper_status, i.speed_bps FROM interfaces i "
+                "i.oper_status, i.speed_bps, i.last_seen FROM interfaces i "
                 "JOIN devices d ON d.id = i.device_id WHERE i.description IS NOT NULL"):
             m = rx.search(r["descr"] or "")
             # a pattern without a numeric capture group matches nothing useful
             if m and m.groups() and (m.group(1) or "").isdigit():
                 rows.append({"port": int(m.group(1)), "dev": r["dev"],
                              "iface": r["iface"], "descr": r["descr"],
-                             "oper": r["oper_status"], "speed": r["speed_bps"]})
+                             "oper": r["oper_status"], "speed": r["speed_bps"],
+                             # no source reports it lately (#491): its status
+                             # and speed are its last
+                             "stale": device_view.seen_stale(r["last_seen"]),
+                             "seen": r["last_seen"]})
         # surface gaps: a panel position no switch port claims is a fact worth
         # seeing (unpatched jack, dead slot, or a run whose description lost
         # its tag). A declared size also surfaces trailing empty positions.
@@ -1785,7 +1789,7 @@ def patchpanel(request: Request, panel: str | None = None):
         have = {r["port"] for r in rows}
         top = min(max([size, *have]) if (have or size) else 0, PANEL_FILL_MAX)
         rows += [{"port": n, "dev": None, "iface": None, "descr": None,
-                  "oper": None, "speed": None}
+                  "oper": None, "speed": None, "stale": False, "seen": None}
                  for n in range(1, top + 1) if n not in have]
         rows.sort(key=lambda r: (r["port"], r["dev"] or ""))
         return templates.TemplateResponse(request, "patchpanel.html",
@@ -4722,7 +4726,8 @@ def all_ports(request: Request, state: str | None = None,
     try:
         db.init(conn)
         settings = load_settings()
-        groups, n_total, n_up, n_listed = [], 0, 0, 0
+        groups, n_total, n_up, n_listed, n_view = [], 0, 0, 0, 0
+        can_down = can_unseen = False
         for d in conn.execute(
                 "SELECT * FROM devices WHERE role IN ('switch','router','firewall') "
                 "ORDER BY name"):
@@ -4736,6 +4741,10 @@ def all_ports(request: Request, state: str | None = None,
             up = [p for p in ports if p["oper_status"] == "up" and p["name"] not in stale]
             n_up += len(up)
             shown = ports if show_all else up
+            n_view += len(shown)
+            # a filter is worth offering only if it takes a port out of this view
+            can_down = can_down or any(device_view.port_filtered(p, True, False) for p in shown)
+            can_unseen = can_unseen or any(device_view.port_filtered(p, False, True) for p in shown)
             shown = [p for p in shown if not device_view.port_filtered(
                 p, hide_down, hide_unseen)]
             n_listed += len(shown)
@@ -4753,8 +4762,9 @@ def all_ports(request: Request, state: str | None = None,
             })
         return templates.TemplateResponse(request, "allports.html", {
             "groups": groups, "show_all": show_all,
-            "n_total": n_total, "n_up": n_up, "n_listed": n_listed,
-            "port_filtered": hide_down or hide_unseen,
+            "n_total": n_total, "n_up": n_up, "n_listed": n_listed, "n_view": n_view,
+            # the heading's count against the ports that the view lists
+            "port_filtered": n_listed != n_view,
             "state_chips": [
                 {"label": f"up ({n_up})", "on": not show_all,
                  "href": "/ports" + _qs(hide_down, hide_unseen)},
@@ -4762,7 +4772,9 @@ def all_ports(request: Request, state: str | None = None,
                  "href": "/ports" + _qs(hide_down, hide_unseen, state="all")}],
             "filter_chips": device_view.port_filter_chips(
                 "/ports", {"state": "all"} if show_all else {},
-                hide_down, hide_unseen),
+                hide_down, hide_unseen,
+                offer={k for k, can in (("hide_down", can_down),
+                                        ("hide_unseen", can_unseen)) if can}),
         })
     finally:
         conn.close()
@@ -4853,8 +4865,9 @@ def device(request: Request, name: str):
             "spares": spares,
             "filter_chips": device_view.port_filter_chips(
                 here, {"all": "1"} if show_all else {}, hide_down, hide_unseen),
-            "idle_href": here + _qs(hide_down, hide_unseen, all="1"),
-            "idle_off_href": here + _qs(hide_down, hide_unseen),
+            # relative: the query string alone, on whichever path got here
+            "idle_href": _qs(hide_down, hide_unseen, all="1"),
+            "idle_off_href": _qs(hide_down, hide_unseen) or "?",
         })
     finally:
         conn.close()

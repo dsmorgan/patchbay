@@ -93,6 +93,8 @@ def test_configs_page_degrades_without_oxidized(client):
     # OXIDIZED_URL unset: the page must render a "not configured" state
     r = client.get("/configs")
     assert r.status_code == 200
+    # names the stack file, not a compose file this install doesn't have
+    assert "compose.override.yaml" in r.text and "docker-compose" not in r.text
 
 
 def test_graph_validates_gtype(client):
@@ -3588,3 +3590,16 @@ def test_ops_rediscover_queues_every_device(clean_env, monkeypatch):
     assert r.status_code == 200
     assert r.json()["lines"][0] == "[ok] sw1.example.net: rediscovery queued"
     assert r.json()["lines"][1] == "[fail] sw2.example.net: ReadTimeout"
+
+
+def test_patchpanel_marks_a_port_no_source_reports(clean_env, tmp_path, client):
+    """A port nobody has reported for 2 hours keeps its last status (#491),
+    which the panel doesn't present as current."""
+    seed(str(tmp_path / "test.db"))
+    assert 'class="dot stale"' not in client.get("/patchpanel").text
+    c = sqlite3.connect(str(tmp_path / "test.db"))
+    c.execute("UPDATE interfaces SET last_seen = 0 WHERE description LIKE '%[3]%'")
+    c.commit(); c.close()
+    body = client.get("/patchpanel").text
+    row = body.split('id="p3"')[1].split("</tr>")[0]
+    assert "not seen" in row and "dot stale" in row

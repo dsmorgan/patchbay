@@ -23,6 +23,18 @@ def port_kind(name: str) -> str:
     return "physical"
 
 
+# an out-of-band management port by its name: Arista's Management1, Nexus's
+# mgmt0, a plain OOB, with an optional number or slot like 0/0
+_MGMT = re.compile(r"^(?:management|mgmt|oob|out-of-band)[ _-]?\d*(?:[/.]\d+)*$", re.I)
+
+
+def is_management(name: str) -> bool:
+    """Whether a port is a device's out-of-band management port, by its name.
+    Such a port isn't a data port: a cable moved to it carries no VLANs. A
+    description says nothing here: it often names what a data port cables to."""
+    return bool(_MGMT.match((name or "").strip()))
+
+
 def natural(text: str) -> list:
     """A sort key that puts 1/0/9 before 1/0/10."""
     # a number by its length and digits: int() refuses a very long one

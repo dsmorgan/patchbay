@@ -58,7 +58,7 @@ import sqlite3
 
 from . import db, device_view
 from .attention import DEVICE_STALE_S, PORT_DOWN_STATES, human_age, human_speed
-from .ports import best_speed, natural, port_kind
+from .ports import best_speed, is_management, natural, port_kind
 
 # the roles whose ports a cable moves to, whose VLANs say what a port
 # carries, and whose cables to each other carry VLANs: a router or a
@@ -377,6 +377,8 @@ class Spares:
                         # an admin-down port needs a config change first
                         or (p["admin_status"] or "").lower() != "up"
                         or device_view.in_use(busy, p["name"])
+                        # an out-of-band management port isn't a data port
+                        or is_management(p["name"])
                         or set(self.port_roles(dev, p["name"])) & set(NOT_SPARE)):
                     continue
                 vp = self.view(dev, p["name"])

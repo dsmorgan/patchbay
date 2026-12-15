@@ -89,6 +89,15 @@ def test_device_show_all_link_keeps_filters(client):
     html = client.get("/device/sw1?hide_down=1").text
     link = re.search(r'<a href="([^"]*)">show all</a>', html).group(1).replace("&amp;", "&")
     assert parse_qs(urlparse(link).query) == {"all": ["1"], "hide_down": ["1"]}
+    # relative: no scheme, host, or path of its own
+    assert link.startswith("?")
+
+
+def test_device_hide_idle_link_is_relative(client):
+    html = client.get("/device/sw1?all=1&hide_down=1").text
+    assert re.search(r'<a href="\?hide_down=1">hide idle logical ports</a>', html)
+    html = client.get("/device/sw1?all=1").text
+    assert re.search(r'<a href="\?">hide idle logical ports</a>', html)
 
 
 def test_device_no_params_shows_no_filter_state(client):
@@ -120,10 +129,22 @@ def test_all_ports_combinations(client, q, state, keep):
     url = "/ports?" + "&".join(x for x in (q, f"state={state}" if state else "") if x)
     html = client.get(url).text
     assert _all_ports_rows(html) == {SW[k] for k in keep}
-    if q:
+    # the count is against the ports the view lists: the up view lists one
+    if state == "all" and q:
         assert f"Ports — {len(keep)} of 4" in html
     else:
-        assert " of 4" not in html
+        assert "Ports —" not in html
+
+
+def test_all_ports_up_view_offers_no_chip_that_changes_nothing(client):
+    # every port in the up view is up and seen: neither filter can take one out
+    html = client.get("/ports").text
+    assert _chips(html) == {} and "Ports —" not in html
+    # an active toggle stays, so it can be turned off
+    chips = _chips(client.get("/ports?hide_down=1").text)
+    assert list(chips) == ["Hide down"] and chips["Hide down"][0]
+    # the all view offers both
+    assert set(_chips(client.get("/ports?state=all").text)) == {"Hide down", "Hide not seen"}
 
 
 def test_all_ports_chips_carry_state_and_filters(client):
@@ -143,3 +164,13 @@ def test_all_ports_empty_after_filter_says_so(client):
     c.commit(); c.close()
     html = client.get("/ports?state=all&hide_down=1").text
     assert "No ports match these filters" in html and "Ports — 0 of 4" in html
+
+
+def test_a_device_with_only_idle_logical_ports_has_no_zero_of_zero(client):
+    c = sqlite3.connect(os.environ["PATCHBAY_DB"])
+    c.execute("DELETE FROM interfaces WHERE name != 'Vlan10'")
+    c.commit(); c.close()
+    html = client.get("/device/sw1?hide_down=1").text
+    assert "0 of 0" not in html and "<h2>Ports" in html
+    assert "click one for its traffic graph" not in html
+    assert "hidden (idle logical)" in html

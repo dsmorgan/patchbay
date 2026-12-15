@@ -249,7 +249,8 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
     vm_nics: dict[str, dict[str, sqlite3.Row]] = {}    # VM -> {MAC: adapter}
     for r in conn.execute(
             "SELECT d.name AS dev, i.name AS iface, i.mac, "
-            "LOWER(COALESCE(i.oper_status, '')) = 'down' AS off "
+            "LOWER(COALESCE(i.oper_status, '')) = 'down' AS off, "
+            "i.last_seen AS seen "
             "FROM interfaces i JOIN devices d ON d.id = i.device_id "
             "WHERE d.role = 'vm' AND i.name LIKE 'Network adapter %' "
             "AND i.mac IS NOT NULL"):
@@ -268,7 +269,9 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
         holders = [m for m in nics if m not in addressed
                    or port_group.get(m) == 4095] if dev in by_mgmt else []
         for mac, nic in nics.items():
-            if (nic["off"] or mac in addressed or holders == [mac]
+            # an adapter no source reports lately has only a last status,
+            # which says nothing about now (#491)
+            if ((nic["off"] and not seen_stale(nic["seen"])) or mac in addressed or holders == [mac]
                     or port_group.get(mac, 4095) != 4095):    # tagged
                 continue
             vids = learned.get(mac, set())
