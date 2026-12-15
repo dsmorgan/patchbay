@@ -63,10 +63,16 @@ def port_stale(port) -> bool:
     reporting, such as one LibreNMS listed under another name for a while,
     which stays until normalize drops it. Its status, speed, and rates are
     the last it had, not current."""
+    return seen_stale(port["last_seen"])
+
+
+def seen_stale(last_seen: float | None) -> bool:
+    """port_stale for a port's last_seen alone, for a query that names the
+    port's column apart from its device's."""
     from . import db
     from .attention import DEVICE_STALE_S
 
-    return (port["last_seen"] or 0) < db.now() - DEVICE_STALE_S
+    return (last_seen or 0) < db.now() - DEVICE_STALE_S
 
 
 def port_filtered(port, hide_down: bool, hide_unseen: bool) -> bool:
@@ -121,24 +127,36 @@ def device_gone(dev) -> bool:
     return device_liveness(dev)["stale"] or (dev["status"] or "").lower() in DOWN_STATES
 
 
-def port_vouches(device_live: bool, oper_status: str | None) -> bool:
+def port_vouches(device_live: bool, oper_status: str | None, *, stale: bool) -> bool:
     """Whether a switch port can vouch now for what hangs off it: its
     switch is live, and the port reports up or nothing. A down switch's MAC
-    table rows can keep arriving, and its ports keep their last status."""
-    return device_live and (oper_status or "up").lower() == "up"
+    table rows can keep arriving, and its ports keep their last status.
+
+    A stale port (`port_stale`, #491) vouches for nothing: no source has
+    reported it for 2 hours, so its status is its last, whether that was
+    up or down. What hangs off it then reads as unknown, never as down:
+    the caller can't tell a lost port from one its device renamed."""
+    return device_live and not stale and (oper_status or "up").lower() == "up"
 
 
 def fed_switches(conn: sqlite3.Connection) -> dict[str, bool]:
     """Each unmanaged switch with a known feeding port, and whether one of
-    its feeding ports vouches for it now."""
+    its feeding ports vouches for it now. A stale feeding port doesn't
+    (port_vouches): with no other feed that does, `as_shown` shows the
+    switch as unknown, not as up on the last word of a port nobody
+    reports."""
     from .normalize import feeding_ports
 
     def vouches(dev: str, iface: str) -> bool:
         r = conn.execute(
-            "SELECT d.status, d.last_seen, i.oper_status FROM devices d "
+            "SELECT d.status, d.last_seen, i.oper_status, i.id AS port_id, "
+            "i.last_seen AS port_seen FROM devices d "
             "LEFT JOIN interfaces i ON i.device_id = d.id AND i.name = ? "
             "WHERE d.name = ?", (iface, dev)).fetchone()
-        return r is not None and port_vouches(device_liveness(r)["live"], r["oper_status"])
+        # no row is a port nobody listed, which says nothing either way
+        return r is not None and port_vouches(
+            device_liveness(r)["live"], r["oper_status"],
+            stale=r["port_id"] is not None and seen_stale(r["port_seen"]))
 
     return {switch: any(vouches(*p) for p in ports)
             for switch, ports in feeding_ports(conn).items()}

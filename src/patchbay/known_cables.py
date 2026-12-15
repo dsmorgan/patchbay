@@ -9,7 +9,9 @@ alerting half of the memory, so the map's lifecycle stays as it is.
 Lifecycle, maintained by `record()` on every normalize:
 
     record    a stated link row (lldp, unifi, declared) upserts its cable;
-              `last_up` refreshes while no end reports oper down
+              `last_up` refreshes while no end reports oper down and no
+              end is stale (#491): a port no source has reported for the
+              stale window isn't seen up, whatever its last status
     hold      the row outlives its link row; link-down keeps evaluating it
               while both ends are infrastructure (attention.INFRA_ROLES).
               Every stated cable is recorded, so a role learned later
@@ -38,8 +40,8 @@ from __future__ import annotations
 
 import sqlite3
 
-from .attention import (CABLE_RETAIN_DAYS, PORT_DOWN_STATES, STATED_LINK_SOURCES,
-                        rule_params)
+from .attention import (CABLE_RETAIN_DAYS, DEVICE_STALE_S, PORT_DOWN_STATES,
+                        STATED_LINK_SOURCES, rule_params)
 
 Ends = tuple[tuple[str, str], tuple[str, str]]
 
@@ -79,11 +81,22 @@ def down_ports(conn: sqlite3.Connection) -> set[tuple[str, str]]:
         if (r["oper_status"] or "").lower() in PORT_DOWN_STATES}
 
 
+def unseen_ports(conn: sqlite3.Connection, now: float) -> set[tuple[str, str]]:
+    """Ports no source has reported for DEVICE_STALE_S at `now`
+    (device_view.port_stale, #491): their status is their last."""
+    return {(r["dev"], r["iface"]) for r in conn.execute(
+        "SELECT d.name AS dev, i.name AS iface FROM interfaces i "
+        "JOIN devices d ON d.id = i.device_id WHERE COALESCE(i.last_seen, 0) < ?",
+        (now - DEVICE_STALE_S,))}
+
+
 def record(conn: sqlite3.Connection, now: float) -> None:
     """The normalize pass: record what is stated now, retire what another
-    cable superseded, and age out what has been gone for retain_days."""
+    cable superseded, and age out what has been gone for retain_days. A
+    stale end (unseen_ports) keeps last_up, and a retirement, where they
+    were: nobody saw the cable up (#491)."""
     current = stated(conn)
-    down = down_ports(conn)
+    down = down_ports(conn) | unseen_ports(conn, now)
     for (a, b) in current:
         up = None if a in down or b in down else now
         # a cable reported with no end down is live: last_up refreshes and

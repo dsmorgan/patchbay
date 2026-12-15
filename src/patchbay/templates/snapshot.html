@@ -62,11 +62,11 @@ network.{% endif %}</p>
   {{ ui.vlan_backup_note(d.vlan_backup, snapshot=true) }}
   <table>
     <tr><th>Port</th><th>Oper</th><th>Admin</th><th>Speed</th><th>802.1Q</th><th>MAC</th><th>Description</th></tr>
-    {# the device page's cells (#294); a run of identical idle ports is one row (#296) #}
+    {# the device page's cells (#294), a stale port's as not seen (#491); a run of identical idle ports is one row (#296) #}
     {% for r in d.port_rows %}
     <tr>
       <td class="mono"{% if r.run %} title="{{ r.run }} ports alike but for name and MAC"{% endif %}>{{ r.label }}</td>
-      {{ ui.port_cells(r.p, r.vp, r.pr, r.cap) }}
+      {{ ui.port_cells(r.p, r.vp, r.pr, r.cap, r.stale) }}
     </tr>
     {% endfor %}
   </table>

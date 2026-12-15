@@ -132,3 +132,15 @@ switch's ports under other names, which earlier releases kept with their last st
 port that another source reports stays, and so does a port at either end of a declared or \
 known cable. Settings, cables, VLANs, roles, and traffic history for a port are kept by \
 its name, so a port that comes back has them again (#485)."""
+
+[[note]]
+id = "lost-port-link-down"
+release = "0.42.0"
+kind = "confirm"
+title = "link-down now raises for a cable whose port its device stopped reporting"
+body = """link-down now raises for a declared, LLDP, or UniFi cable, or a known one, whose \
+port its device stopped reporting while the port's last status was up, such as a port of a \
+dead stack member or a port that the device renamed. Before, such a cable stayed quiet for \
+as long as it was declared or known. After the upgrade, a cable whose port is already gone \
+can raise link-down at the first poll. Retire the cable from its alert if it is gone for \
+good, or change the declaration to the port's new name (#491)."""

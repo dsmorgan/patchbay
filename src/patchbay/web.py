@@ -1079,18 +1079,20 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
         return settings.capacities.get(key) or spd
 
     # a down or stale device's stored rates are its last good readings:
-    # its ports give no current utilization (device_view.device_liveness)
+    # its ports give no current utilization (device_view.device_liveness),
+    # and nor does a stale port of a live one (#491), as on the device page
     speed_of: dict[tuple[str, str], int] = {}
     util_of: dict[tuple[str, str], float] = {}
     for r in conn.execute(
             "SELECT d.name AS dev, d.status, d.last_seen, i.name AS iface, "
-            "i.speed_bps, i.in_bps, i.out_bps "
+            "i.speed_bps, i.in_bps, i.out_bps, i.last_seen AS port_seen "
             "FROM interfaces i JOIN devices d ON d.id = i.device_id "
             "WHERE i.speed_bps > 0"):
         key = (r["dev"], r["iface"])
         speed_of[key] = r["speed_bps"]
         rates = [v for v in (r["in_bps"], r["out_bps"]) if v is not None]
-        if rates and device_view.device_liveness(r)["live"]:
+        if rates and device_view.device_liveness(r)["live"] \
+                and not device_view.seen_stale(r["port_seen"]):
             util_of[key] = min(100.0, round(
                 max(rates) / cap_of(key, r["speed_bps"]) * 100, 1))
     # peak over the last 24h of poll samples (only as good as poll cadence)
@@ -1360,9 +1362,17 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
     live_devs = {d["name"] for d in conn.execute(
         "SELECT name, status, last_seen FROM devices")
         if device_view.device_liveness(d)["live"]}
-    port_oper = {(r["dev"], r["iface"]): r["oper_status"] for r in conn.execute(
-        "SELECT d.name AS dev, i.name AS iface, i.oper_status "
-        "FROM interfaces i JOIN devices d ON d.id = i.device_id")}
+    port_oper: dict[tuple[str, str], str | None] = {}
+    # ports no source has reported for 2 hours (device_view.port_stale,
+    # #491): their status is their last, so it neither lights a host nor
+    # marks a cable down
+    stale_ports: set[tuple[str, str]] = set()
+    for r in conn.execute(
+            "SELECT d.name AS dev, i.name AS iface, i.oper_status, i.last_seen "
+            "FROM interfaces i JOIN devices d ON d.id = i.device_id"):
+        port_oper[(r["dev"], r["iface"])] = r["oper_status"]
+        if device_view.port_stale(r):
+            stale_ports.add((r["dev"], r["iface"]))
 
     unmanaged_names = {d["name"] for d in devs if d["role"] == "unmanaged-switch"}
     fed = device_view.fed_switches(conn)
@@ -1370,10 +1380,12 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
     def host_port_live(dev: str, iface: str | None) -> bool:
         """Whether the port a host sits on can vouch for it now. Behind an
         unmanaged switch, a managed port that feeds the switch stands in;
-        with no known feed, the unmanaged switch's own row."""
+        with no known feed, the unmanaged switch's own row. A host on a
+        stale port isn't lit: its LED reads unknown, not down."""
         if iface is None:
             return fed.get(dev, dev in live_devs)
-        return device_view.port_vouches(dev in live_devs, port_oper.get((dev, iface)))
+        return device_view.port_vouches(dev in live_devs, port_oper.get((dev, iface)),
+                                        stale=(dev, iface) in stale_ports)
 
     for r in conn.execute(
             "SELECT hostname, ip, device, interface, source, last_seen FROM endpoints "
@@ -1414,7 +1426,9 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
                 port["source"] = "declared"
                 if hi and hi != "?":
                     port["blab"] = hi
-                if dv in live_devs and port_oper.get((dv, di)) == "up":
+                # a stale port's last "up" isn't a report (#491)
+                if dv in live_devs and port_oper.get((dv, di)) == "up" \
+                        and (dv, di) not in stale_ports:
                     hosts[short]["live"] = True
     for short, h in sorted(hosts.items()):
         # per-port VLAN reach: a declared filter is the answer; otherwise
@@ -1464,9 +1478,9 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
         """The port's last reported status, current only while its device
         is live, which the device's node shows. A wired host's node goes by
         its MAC instead, so its own port counts only while its device is
-        live."""
+        live. A stale port has none: its last is not current (#491)."""
         on = key[0] in on_map or key[0] in live_devs
-        return (port_oper.get(key) or None) if on else None
+        return (port_oper.get(key) or None) if on and key not in stale_ports else None
 
     node_vlanset = {n["name"]: set(n.get("vlans", [])) for n in nodes}
     edges = []
@@ -1511,8 +1525,9 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
                    + (" monitor" if mon else "") + (" host" if e.get("host") else ""),
             "sw": sw, "speed": slabel, "util": util, "putil": putil,
             # a live device says its end is down, in the link-down rule's
-            # states; that rule skips a port shut on purpose, the map doesn't
-            "down": any(k[0] in live_devs
+            # states; that rule skips a port shut on purpose, the map doesn't.
+            # A stale end's last word isn't a report (#491)
+            "down": any(k[0] in live_devs and k not in stale_ports
                         and (port_oper.get(k) or "").lower() in PORT_DOWN_STATES
                         for k in (a_key, b_key)),
             "vlans": evlans,

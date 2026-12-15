@@ -1037,8 +1037,9 @@ class TopologyLink(BaseModel):
                     "before it went down, which can be longer ago than "
                     "a_seen_minutes: its source still reports the device. "
                     "Null when the end has no known "
-                    "port, the port has no reported status, or a wired "
-                    "host's own device record is down or stale")
+                    "port, the port has no reported status, no source has "
+                    "reported the port for 2 hours (stale, as in device), "
+                    "or a wired host's own device record is down or stale")
     a_seen_minutes: int | None = Field(
         description="Minutes since a source last reported the end; null for "
                     "an internet provider, a tunnel, an unmanaged switch "
