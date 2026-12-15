@@ -4,7 +4,7 @@
 {% block main %}
 
 <p style="display: flex; gap: 0.6rem; flex-wrap: wrap; align-items: center">
-  <button class="act" data-url="/ops/snapshot">snapshot now</button>
+  <button class="go act" data-url="/ops/snapshot">snapshot now</button>
   {# data-live regions render unconditionally, empty included, so the swap in
      _actions.html always has an element to replace — the very first snapshot
      is exactly the case where "nothing here" becomes "something" #}
@@ -36,7 +36,7 @@ these snapshots are safe to share.</p>
     <td><a href="{{ s.href }}">download</a></td>
     <td><form method="post" action="/snapshots/{{ s.name }}/delete"
           data-confirm="Delete {{ s.name }} (and its delivered copy)?"
-          style="display: inline"><button class="linkbtn">delete</button></form></td>
+          style="display: inline"><button class="lk del">delete</button></form></td>
   </tr>
   {% endfor %}
 </table></div>
@@ -64,7 +64,7 @@ daily one on <a href="{{ settings_url('snapshots') }}">Settings</a>.</p>
     <td><a href="{{ s.href }}">download</a></td>
     <td><form method="post" action="/snapshots/{{ s.name }}/delete"
           data-confirm="Delete {{ s.name }} (and its delivered copy)?"
-          style="display: inline"><button class="linkbtn">delete</button></form></td>
+          style="display: inline"><button class="lk del">delete</button></form></td>
   </tr>
   {% endfor %}
 </table></div>

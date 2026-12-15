@@ -90,7 +90,7 @@ clears; history is kept for 90 days.</p>
         {% for d, i in [it.ports[0], it.ports[1]] %}{% set side = 'ab'[loop.index0] %}
         <input type="hidden" name="{{ side }}_device" value="{{ d }}">
         <input type="hidden" name="{{ side }}_interface" value="{{ i }}">{% endfor %}
-        <button class="retire-go">retire cable</button>
+        <button class="lk">retire cable</button>
       </form>{% elif it.key in shortcuts %}{# your own cable goes by deleting its entry #}
       <div class="retire-form"><a style="font-size: 0.82rem" href="{{ shortcuts[it.key].href }}"
         title="you added this cable: if it was removed on purpose, delete its entry">cable on Settings</a></div>{% endif %}</td>
@@ -127,8 +127,6 @@ their sources report data. <a href="{{ settings_url('sources') }}">Settings</a> 
   .ev-rebooted { color: var(--accent); }
   .ev-delivery_failed { color: var(--crit); }
   .retire-form { margin: 0.3rem 0 0; }
-  button.retire-go { background: none; border: 0; padding: 0; cursor: pointer;
-                     color: var(--accent); font-size: 0.82rem; }
   .attn-clear { margin: 0; font-size: 0.85rem; color: var(--muted); }
   .attn-clear::before { content: "●  "; color: var(--ok); font-size: 0.7rem; }
 </style>

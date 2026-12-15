@@ -183,7 +183,7 @@ def test_actions_refresh_their_live_regions(clean_env, client):
     for rid in ("snaplatest", "snapkept"):
         assert f'id="{rid}" data-live' in snaps, rid
     # act buttons stay outside every region — a swap would drop listeners
-    assert 'data-live' not in snaps.split('<button class="act"')[1].split(">")[0]
+    assert 'data-live' not in snaps.split('<button class="go act"')[1].split(">")[0]
 
 
 def test_ops_holds_no_settings_to_edit(client):

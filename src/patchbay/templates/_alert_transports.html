@@ -20,22 +20,22 @@
         <span class="muted">· {{ t.failures }} failed poll{{ '' if t.failures == 1 else 's' }}</span>{% endif %}
         {% else %}<span class="muted">{{ t.last_result or '—' }}</span>{% endif %}</td>
     <td class="tp-acts">
-      <form method="post" action="/alerts/transports/{{ t.id }}/test"><button class="tp-link">test</button></form>
+      <form method="post" action="/alerts/transports/{{ t.id }}/test"><button class="lk">test</button></form>
       <form method="post" action="/alerts/transports/{{ t.id }}/enabled">
         <input type="hidden" name="enabled" value="{{ 0 if t.enabled else 1 }}">
-        <button class="tp-link">{{ 'disable' if t.enabled else 'enable' }}</button></form>
+        <button class="lk">{{ 'disable' if t.enabled else 'enable' }}</button></form>
       <details><summary>edit</summary>
-        <form method="post" action="/alerts/transports/{{ t.id }}" class="tp-form">
-          <label>name <input name="name" value="{{ t.name }}" required maxlength="64"></label>
-          <label>kind <select name="kind">{% for k, label in presets.items() %}
+        <form method="post" action="/alerts/transports/{{ t.id }}" class="devform tp-form">
+          <label class="in">name <input name="name" value="{{ t.name }}" required maxlength="64"></label>
+          <label class="in">kind <select name="kind">{% for k, label in presets.items() %}
             <option value="{{ k }}"{{ ' selected' if k == t.kind }}>{{ label }}</option>{% endfor %}
           </select></label>
-          <label>URL <input name="url" type="url" autocomplete="off"
+          <label class="in">URL <input name="url" type="url" autocomplete="off"
                  placeholder="unchanged; paste a new URL to replace it"></label>
-          <button class="tp-go">save</button>
+          <button class="go">save</button>
         </form>
         <form method="post" action="/alerts/transports/{{ t.id }}/delete">
-          <button class="linkbtn tp-err">delete {{ t.name }}</button></form>
+          <button class="lk del">delete {{ t.name }}</button></form>
       </details>
     </td>
   </tr>
@@ -49,14 +49,14 @@ route for warnings and above.</p>
 {% endif %}
 
 <details{{ ' open' if not transports }}><summary>add a transport</summary>
-<form method="post" action="/alerts/transports" class="tp-form">
-  <label>name <input name="name" required maxlength="64" placeholder="kuma"></label>
-  <label>kind <select name="kind">{% for k, label in presets.items() %}
+<form method="post" action="/alerts/transports" class="devform tp-form">
+  <label class="in">name <input name="name" required maxlength="64" placeholder="kuma"></label>
+  <label class="in">kind <select name="kind">{% for k, label in presets.items() %}
     <option value="{{ k }}">{{ label }}</option>{% endfor %}
   </select></label>
-  <label>URL <input name="url" type="url" required autocomplete="off"
+  <label class="in">URL <input name="url" type="url" required autocomplete="off"
          placeholder="https://kuma.example.com/api/push/…"></label>
-  <button class="tp-go">add</button>
+  <button class="go">add</button>
 </form>
 <p class="muted tp-note">The URL is a credential. patchbay encrypts it in
 its database, shows only the scheme and host after you save it, and never logs
@@ -70,8 +70,8 @@ it or writes it to a snapshot.</p>
 <p class="muted tp-note">A route is a transport plus a minimum severity. A
 Kuma transport is one push monitor: it reads down while any active alert
 routed to it meets that severity.</p>
-<form method="post" action="/alerts/routes" class="tp-form tp-routes">
-  <label>default route <select name="default">
+<form method="post" action="/alerts/routes" class="devform tp-form tp-routes">
+  <label class="in">default route <select name="default">
     <option value="">first transport, warn+</option>
     {% for v, label in route_choices %}
     <option value="{{ v }}"{{ ' selected' if v == default_route_raw }}>{{ label }}</option>{% endfor %}
@@ -87,12 +87,12 @@ routed to it meets that severity.</p>
       </select></td></tr>
     {% endfor %}
   </table>
-  <label>link base <input name="link_base" type="url" value="{{ link_base }}"
+  <label class="in">link base <input name="link_base" type="url" value="{{ link_base }}"
          placeholder="{{ request.base_url }}" autocomplete="off"></label>
   <p class="muted tp-note">Messages link back to the page that owns each
   alert; the link base is the address a reader's browser reaches patchbay
   on. Empty sends paths only.</p>
-  <button class="tp-go">save routes</button>
+  <button class="go">save routes</button>
 </form>
 </section>
 {% endif %}
@@ -107,21 +107,11 @@ routed to it meets that severity.</p>
   .tp-acts details[open] { display: block; }
   .tp-form { display: flex; flex-wrap: wrap; gap: 0.6rem 1rem; align-items: end;
              margin: 0.6rem 0; }
-  .tp-form label { display: flex; flex-direction: column; font-size: 0.8rem;
-                   color: var(--muted); gap: 0.2rem; }
-  .tp-form input, .tp-form select { background: var(--card); color: var(--ink);
-             border: 1px solid var(--line); border-radius: 4px; padding: 0.3rem 0.4rem;
-             font-size: 0.85rem; min-width: 14rem; max-width: 100%; }
+  .tp-form input, .tp-form select { min-width: 14rem; max-width: 100%; }
   .tp-routes table { width: 100%; }
+  .tp-routes .in { flex: 0 1 20rem; }
   .tp-note { font-size: 0.82rem; max-width: 60ch; }
   .tp-form .tp-note { flex-basis: 100%; margin: 0; }
-  /* linkbtn is the destructive style; test and enable are not */
-  button.tp-link { background: none; border: 0; padding: 0; font: inherit;
-                   color: var(--accent); cursor: pointer; }
-  button.tp-link:hover { text-decoration: underline; }
-  button.tp-go { background: var(--card); color: var(--ink); border: 1px solid var(--accent);
-                 border-radius: 999px; padding: 0.3rem 0.9rem; font-size: 0.85rem;
-                 cursor: pointer; }
-  button.tp-go:hover { background: var(--line); }
+  /* buttons are the shared style's (#492): .lk del is the destructive one, test and enable are .lk */
   details > summary { cursor: pointer; color: var(--accent); }
 </style>

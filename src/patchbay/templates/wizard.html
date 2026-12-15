@@ -45,10 +45,10 @@ here, and everything on these screens is on Settings too.</p>
   {% endcall %}
   {% endif %}
   {% if dv.devices %}
-  <table class="rows" aria-label="Devices">
+  <table class="rows fit" aria-label="Devices">
     <thead><tr><th scope="col">Name</th><th scope="col">Address</th><th scope="col">In the engine</th></tr></thead>
     <tbody>{% for d in dv.devices %}
-    <tr><td class="mono">{{ d.name }}</td><td class="mono">{{ d.address }}</td>
+    <tr class="row"><td class="mono">{{ d.name }}</td><td class="mono">{{ d.address }}</td>
       <td>{% if d.missing %}<span class="tag warn">{{ d.engine }}</span>{% else %}{{ d.engine }}{% endif %}</td></tr>
     {% endfor %}</tbody>
   </table>
@@ -167,7 +167,6 @@ here, and everything on these screens is on Settings too.</p>
 </div>
 {% include "_settings_style.html" %}
 <style>
-  .wizard h4 { margin: 0.9rem 0 0.3rem; font-size: 0.88rem; color: var(--ink2); }
   .wsteps { display: flex; flex-wrap: wrap; gap: 0.3rem 1.2rem; padding: 0; margin: 0 0 0.6rem;
             list-style: none; font-size: 0.85rem; counter-reset: wstep; }
   .wsteps li { counter-increment: wstep; color: var(--ink2); }
@@ -177,7 +176,6 @@ here, and everything on these screens is on Settings too.</p>
   .wnav { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; margin: 1rem 0 2rem; }
   .wpoll { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; margin: 0.6rem 0; }
   .wnav p { flex-basis: 100%; margin: 0; font-size: 0.85rem; }
-  .wizard a.go { text-decoration: none; display: inline-block; }
 </style>
 {% if readable %}{% include "_settings_script.html" %}{% endif %}
 {% endblock %}

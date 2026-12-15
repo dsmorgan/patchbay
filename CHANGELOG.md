@@ -8,6 +8,9 @@ put.
 
 ## [Unreleased]
 
+### Fixed
+- Buttons and fields look the same on every page. The form that adds or edits a config backup login (**Settings > Config backup logins**, and the setup wizard) and the password form on **Settings > Sign-in and MCP token** use the Settings inputs, and their buttons are the Settings buttons, not grey browser buttons. So do **Rotate** on **Ops**, the MCP token's buttons, the token page, and the file buttons on the setup page. The buttons on **Ops**, **Snapshots**, **Alerts**, and the sign-in and setup pages are now one shared button instead of copies of it, and the forms on **Alerts** use the Settings labels and fields, so a few change size or color slightly. On a narrow screen, the tables of SNMP credentials, config backup logins and their devices, SSH host keys, managed engines, neighbors, the wizard's devices, and the settings file's differences and recent changes keep their columns apart, and the filter chips on **Alerts** wrap instead of running off the page. A long command on **Ops** scrolls in its box instead of running out of it. (#492)
+
 ## [0.41.0] — 2026-12-15
 
 ### Upgrade notes

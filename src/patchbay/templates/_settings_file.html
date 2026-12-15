@@ -15,18 +15,20 @@
   <p class="help"><span class="mono">{{ file.path }}</span> differs from these settings. Editing
     the file changes nothing by itself: select what to import. Removals start unselected, because
     removing a cable's entry removes the cable from the maps.</p>
-  <div class="scroll"><table>
-    <tr><th></th><th>setting</th><th>now</th><th>in the file</th></tr>
+  <table class="rows fit" aria-label="Differences from the settings file">
+    <thead><tr><th scope="col"><span class="sr">Import</span></th><th scope="col">Setting</th><th scope="col">Now</th><th scope="col">In the file</th></tr></thead>
+    <tbody>
     {% for c in file.changes %}
     {% set new, old = value_text(c.setting, c.new), value_text(c.setting, c.old) %}
-    <tr><td><input type="checkbox" class="import" value="{{ c.id }}"
+    <tr class="row"><td><input type="checkbox" class="import" value="{{ c.id }}"
                    aria-label="{{ 'Remove' if c.kind == 'remove' else 'Import' }} {{ title_of(c.setting) }}: {{ old if c.kind == 'remove' else new }}"
                    {% if c.kind != "remove" %}checked{% endif %}></td>
       <td>{{ title_of(c.setting) }}{% if c.kind == "order" %} (order){% endif %}</td>
       <td class="any">{{ old or "—" }}</td>
       <td class="any">{% if c.kind == "remove" %}<span class="warn">not in the file: importing {{ "goes back to the default" if c.setting in singles else "removes it" }}</span>{% else %}{{ new }}{% endif %}</td></tr>
     {% endfor %}
-  </table></div>
+    </tbody>
+  </table>
   <p class="foot"><button type="button" class="go" data-do="import">Import selected</button>
     <span class="msg" role="alert"></span></p>
   {% endif %}
@@ -58,15 +60,17 @@
   <h3>Recent changes</h3>
   <div id="live-changes" data-live>
   {% if changes %}
-  <div class="scroll"><table>
-    <tr><th>when</th><th>who</th><th>setting</th><th>before</th><th>after</th></tr>
+  <table class="rows fit" aria-label="Recent changes">
+    <thead><tr><th scope="col">When</th><th scope="col">Who</th><th scope="col">Setting</th><th scope="col">Before</th><th scope="col">After</th></tr></thead>
+    <tbody>
     {% for c in changes %}
-    <tr><td class="mono nowrap">{{ c.when }}</td><td>{{ c.who }}</td>
+    <tr class="row"><td class="mono nowrap">{{ c.when }}</td><td>{{ c.who }}</td>
       <td>{{ title_of(c.setting) }}</td>
       <td class="any">{{ c.old or "—" }}</td>
       <td class="any">{{ c.new or "removed" }}</td></tr>
     {% endfor %}
-  </table></div>
+    </tbody>
+  </table>
   {% else %}<p class="none">None yet.</p>{% endif %}
   </div>
 </section>
