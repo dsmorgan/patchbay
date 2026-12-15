@@ -185,10 +185,11 @@ and setup continues in the browser. A rootful install uses
 
 | Docker path | Podman path |
 |---|---|
-| `compose.yaml`, which you never edit | A release-asset bundle of unit files, which you never edit |
+| `compose.yaml`, which you never edit | A release-asset bundle of unit files, which you never edit, except the `Image=` line that going back sets (see Go back) |
 | `compose.override.yaml` | On Podman 5.0 and later, drop-ins such as `patchbay.container.d/local.conf`, which survive an upgrade. On 4.9, which has no drop-ins, a full copy of the unit in a directory that Quadlet reads before the install's (see below) |
 | `.env` | The same `.env`, read through `EnvironmentFile=` |
-| `PATCHBAY_VERSION`, `PATCHBAY_PORT`, and `PATCHBAY_DATA` | A drop-in (5.0 and later) or a full copy of the unit (4.9) that overrides `Image=`, `PublishPort=`, or `Volume=`, because Quadlet doesn't substitute variables |
+| `PATCHBAY_VERSION` to go back | An edit of the `Image=` line of patchbay's three units, which the next upgrade replaces (see Go back) |
+| `PATCHBAY_PORT` and `PATCHBAY_DATA` | A drop-in (5.0 and later) or a full copy of the unit (4.9) that overrides `PublishPort=` or `Volume=`, because Quadlet doesn't substitute variables |
 
 The stated minimum is Podman 4.9, which has no drop-ins: they arrive in
 Podman 5.0. On 4.9 an override is a full copy of the unit, and the first file
@@ -255,14 +256,24 @@ docker compose run --rm patchbay patchbay restore --pre-upgrade
 docker compose up -d
 ```
 
-On Podman, a drop-in (5.0 and later) or a copy of the unit (4.9) that sets `Image=` to the earlier release takes the
-place of `PATCHBAY_VERSION`. Before 1.0, restore the backup first:
+On Podman, the `Image=` line of the `patchbay`, `patchbay-poller`, and
+`patchbay-init` units takes the place of `PATCHBAY_VERSION`, and the engines'
+units keep the newer release, as on Docker. Before 1.0, restore the backup
+with the newer image first, then set the earlier image and start:
 
 ```sh
 systemctl --user stop patchbay
-podman run --rm -v patchbay-data:/data ghcr.io/dsmorgan/patchbay:<release> patchbay restore --pre-upgrade
+podman run --rm -v patchbay-data:/data ghcr.io/dsmorgan/patchbay:<newer release> patchbay restore --pre-upgrade
+for unit in patchbay patchbay-poller patchbay-init; do
+  sed -i "s#^Image=ghcr.io/dsmorgan/patchbay:.*#Image=ghcr.io/dsmorgan/patchbay:<earlier release>#" ~/.config/containers/systemd/$unit.container
+done
+systemctl --user daemon-reload
 systemctl --user start patchbay
 ```
+
+The next upgrade replaces the units, which ends the go back. CI runs these
+commands after an upgrade from the previous release's bundle, and checks the
+engines and a poll afterward (#504).
 
 ### Back up, restore, and remove
 

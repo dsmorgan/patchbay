@@ -23,6 +23,11 @@ put.
 - **Ops > Version** shows the upgrade that fits how patchbay runs. Under Podman it shows the bundle steps of the [Podman guide](docs/podman.md#upgrade), with `VERSION` set to the new release, in place of `docker compose pull`, which the units' pinned `Image=` lines ignore. When the newest release starts a later major version, such as 2.0 for a 1.x install, **Ops** no longer shows an upgrade line: it names the last release of your major to install first (ADR-0006 allows the move from the last minor only). The release lookup and its handling of pre-releases don't change. (#510)
 - **Settings > Backups**: under Podman, the help for **Deliver snapshot copies to the share** names the unit's drop-in and `systemctl --user restart patchbay`, not the Compose `.env` and `docker compose up -d`. (#513)
 
+### Fixed
+- Going back on Podman no longer takes the engines back. The guide put the earlier release's whole bundle back, so an earlier monitoring engine started on a database that the newer engine had migrated, which patchbay's backup doesn't hold. Now, as on Docker, only patchbay changes: after the restore of the pre-upgrade backup with the newer image, a `sed` sets the `Image=` line of the `patchbay`, `patchbay-poller`, and `patchbay-init` units to the earlier release, and the engines stay on the newer one, which the earlier release supports (ADR-0006, stack rule 5). The same commands work on Podman 4.9 and later, and the next upgrade replaces the units, which ends the go back. See [Go back](docs/podman.md#go-back). (#504)
+- The Podman upgrade test now checks what the Compose upgrade test checks, before and after the upgrade and after going back: the engines' health, that their link files and token didn't change and the engine takes the token, and a poll that reads both engines and a simulated device. Both tests share the checks in `scripts/upgrade_checks.sh`. After going back, it also checks that patchbay runs the earlier release and the engines the newer one. (#507)
+- The upgrade tests (`stack-upgrade`, and the upgrade in `podman-boot`) fail when they find no previous release with the asset that they upgrade from, instead of passing with a notice: every release from 0.36.0 has `compose.yaml` and `patchbay-quadlet.tar.gz`, so a lookup that finds none is broken. (#508)
+
 ## [0.42.0] — 2026-12-15
 
 ### Upgrade notes
