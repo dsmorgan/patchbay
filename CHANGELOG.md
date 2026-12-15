@@ -16,6 +16,7 @@ put.
 ### Fixed
 - With sign-in off and `PATCHBAY_OPEN_SOURCE_EDITING` off, **Ops** no longer shows a **Switch to managed** button that fails with "Data sources are read-only while sign-in is off." The item stays open, says to turn on sign-in or to set `PATCHBAY_OPEN_SOURCE_EDITING=on` for the change and turn it off afterward, and keeps **Keep the source**, which closes the item for good. The route refuses as before. The guide to the stack file says the same, and that adopting the engine's devices needs sign-in. (#479)
 - **Ops > Stack health** reads the `last_polled` that LibreNMS 26.11 gives (ISO 8601 in UTC), so it no longer says that no device has been polled and that the last work isn't known while the engine polls. It still reads the older `YYYY-MM-DD HH:MM:SS` form. (#478)
+- A hand-written `config` or `router.db` in the config backup engine's folder that the engine's group can't read, such as one of mode 0700, no longer makes the poll say to download the stack file again. The config backup engine gives its group read on both files at each start, as their owner: only a regular file that the engine's user owns in the engine's group, never through a link, adding group read and nothing else, with one log line for each file that it changes or can't. Until then, the warning names the file and its mode, and says to restart the engine or run `chmod g+r` on the file; for a file of another owner, it names the `chown` too. The stack file's advice stays for a missing folder and for patchbay outside the engine's group. (#480)
 
 ## [0.40.0] — 2026-12-14
 

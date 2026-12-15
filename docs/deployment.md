@@ -1726,7 +1726,13 @@ another source, such as `http` or `sql`, the image starts Oxidized at once.
 At each start, before it waits, the image makes the folder Oxidized's own,
 writable by Oxidized's group (mode 2770), so that patchbay, which is in that
 group, can write the device list there, whichever container made the volume
-first.
+first. It also gives Oxidized's group read on `config` and `router.db` when
+they lack it, as a hand-written file of mode 0700 does, so that patchbay can
+tell whether they are its own. It changes only a regular file that
+Oxidized's user owns in Oxidized's group, never through a link, adds group
+read and nothing else, and logs one line for each file that it changes or
+can't. Until then, patchbay's poll names the file and the fix: restart the
+engine, or run `chmod g+r` on the file.
 
 After the start, a watcher in the image (one more runit service) checks both
 files every 5 seconds, while Oxidized reads that list: it has Oxidized reload

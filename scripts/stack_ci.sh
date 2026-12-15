@@ -702,6 +702,30 @@ device = "sim3"
 login = "ci"
 model = "iso"
 EOF_TOML
+
+step "a hand-written config that the engine's group can't read: patchbay names it, and the engine's start gives the group read (#480)"
+dc exec -T config-backup sh -c "chmod 0700 $cbdir/config && chmod 0600 $cbdir/router.db" \
+    || fail "couldn't take the group's read away from the hand-written files"
+poll=$(dc exec -T poller patchbay poll 2>&1) || { echo "$poll"; fail "the poll with an unreadable config failed"; }
+grep -q "^\[warn\] config backup engine: patchbay can't read the config backup engine's config at /run/patchbay/configs/config: .*(mode 700).*\`chmod g+r config\`" <<< "$poll" \
+    || { echo "$poll"; fail "patchbay didn't name the unreadable config and its fix"; }
+! grep -q '^\[warn\] config backup engine: .*Download the stack file' <<< "$poll" \
+    || { echo "$poll"; fail "patchbay gave the stack file's advice for an unreadable config"; }
+[ "$(sums)" = "$hand" ] || fail "patchbay changed a hand-written config or device list"
+dc restart config-backup > /dev/null
+gave() { dc logs --no-color config-backup 2>&1 | grep -q "gave the engine's group read on $cbdir/router.db (mode 0600, now 0640)"; }
+until_ok 60 "the engine's start to give its group read on the device list" gave
+grep -q "gave the engine's group read on $cbdir/config (mode 0700, now 0740)" <<< "$(dc logs --no-color config-backup 2>&1)" \
+    || fail "the engine's start didn't give its group read on the config"
+for f in config:740 router.db:640; do
+    modes=$(dc exec -T config-backup stat -c '%a %U %G' "$cbdir/${f%%:*}" | tr -d '\r')
+    [ "$modes" = "${f#*:} oxidized oxidized" ] || fail "the engine's ${f%%:*} has mode and owner: $modes"
+done
+! grep -qF "$login_pw" <<< "$(dc logs --no-color config-backup 2>&1)" || fail "the engine's log has the login's password"
+until_ok 120 "Oxidized to serve its API after the restart" \
+    dc exec -T poller python -c "import urllib.request as u; u.urlopen('http://oxidized:8888/nodes.json', timeout=5)"
+[ "$(sums)" = "$hand" ] || fail "the engine's start changed a hand-written config or device list"
+
 poll=$(dc exec -T poller patchbay poll 2>&1) || { echo "$poll"; fail "the poll with a login failed"; }
 grep -q "^\[warn\] config backup engine: The config backup engine's config and router.db are not patchbay's" <<< "$poll" \
     || { echo "$poll"; fail "patchbay didn't say that it leaves the hand-written files alone"; }

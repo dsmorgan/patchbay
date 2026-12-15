@@ -8,6 +8,7 @@ engine's files are written whole, mode 0440 in the engine's group, only for
 an engine that the stack runs, and never over a file that isn't patchbay's.
 """
 
+import errno
 import json
 import os
 import shutil
@@ -271,6 +272,108 @@ def test_a_link_in_the_folder_is_not_followed(conn, env, engine, tmp_path):
     _two(conn, env)
     assert cb.write(conn, env, load_settings()).state in ("unreachable", "hand-written")
     assert outside.read_text() == cb.MARK + "\n"
+
+
+HAND_CONFIG = "username: admin\npassword: hand-written-s3cret\n"
+
+
+def _denied(monkeypatch, name):
+    """patchbay isn't the file's owner: the test is, and reads its own 0700
+    file, so the read is refused as the engine's file refuses patchbay's."""
+    real = cb._read
+
+    def read(folder, n):
+        if n == name:
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+        return real(folder, n)
+    monkeypatch.setattr(cb, "_read", read)
+
+
+@pytest.mark.parametrize("name", ["config", "router.db"])
+def test_a_hand_written_file_its_group_cant_read_names_the_file_and_the_fix(
+        conn, env, engine, name, monkeypatch):
+    """#480: a hand-written file of mode 0700 isn't a stack file problem:
+    patchbay is in the group, and the folder is mounted. The warning names the
+    file and the fix, never what the file holds."""
+    hand = engine.configs / name
+    hand.write_text(HAND_CONFIG)
+    hand.chmod(0o700)
+    _two(conn, env)
+    read = cb._read
+    _denied(monkeypatch, name)
+    done = cb.write(conn, env, load_settings())
+    assert done.state == "unreachable"
+    assert f"can't read the config backup engine's {name} at {engine.configs}/{name}" in done.why
+    assert "(mode 700)" in done.why and f"`chmod g+r {name}`" in done.why
+    assert "restart the config backup engine" in done.why
+    assert "Download the stack file" not in done.why
+    assert "hand-written-s3cret" not in done.why and SECRET not in done.why
+    assert hand.read_text() == HAND_CONFIG and stat.S_IMODE(hand.stat().st_mode) == 0o700
+    assert sorted(p.name for p in engine.configs.iterdir()) == [name]
+    # the poll says the same
+    report = poll.Report()
+    poll._config_backup(conn, load_settings(), report)
+    said = "\n".join(report.lines)
+    assert f"`chmod g+r {name}`" in said and "Download the stack file" not in said
+    assert "hand-written-s3cret" not in said
+    # once the engine gave its group read, it is a hand-written file, as before
+    monkeypatch.setattr(cb, "_read", read)
+    hand.chmod(0o740)
+    assert cb.write(conn, env, load_settings()).state == "hand-written"
+
+
+def test_an_unreadable_file_outside_the_folders_group_still_says_the_stack_file(
+        conn, env, engine, monkeypatch):
+    """patchbay outside the engine's group: the stack file adds it."""
+    hand = engine.configs / "config"
+    hand.write_text(HAND_CONFIG)
+    hand.chmod(0o700)
+    _two(conn, env)
+    _denied(monkeypatch, "config")
+    monkeypatch.setattr(cb.os, "getgroups", lambda: [])
+    monkeypatch.setattr(cb.os, "getegid", lambda: -1)
+    done = cb.write(conn, env, load_settings())
+    assert done.state == "unreachable"
+    assert "isn't in the group that owns it" in done.why and "Download the stack file" in done.why
+    assert "hand-written-s3cret" not in done.why
+
+
+def test_an_unreadable_file_that_isnt_the_engines_says_whose_it_is(conn, env, engine,
+                                                                   monkeypatch):
+    """A file of another owner: the engine can't change its mode, so the fix
+    is chown and chmod on the host."""
+    hand = engine.configs / "config"
+    hand.write_text(HAND_CONFIG)
+    hand.chmod(0o700)
+    _two(conn, env)
+    _denied(monkeypatch, "config")
+    real = os.fstat
+
+    def fstat(fd):      # the folder is the engine's: uid 4242, group 4343
+        got = real(fd)
+        if not stat.S_ISDIR(got.st_mode):
+            return got
+        return types.SimpleNamespace(st_uid=4242, st_gid=4343, st_mode=got.st_mode)
+    monkeypatch.setattr(cb.os, "fstat", fstat)
+    monkeypatch.setattr(cb.os, "getgroups", lambda: [4343])
+    done = cb.write(conn, env, load_settings())
+    assert done.state == "unreachable"
+    assert f"it belongs to {os.geteuid()}:{hand.stat().st_gid}, not to the engine's user and " \
+           "group (4242:4343)" in done.why
+    assert "`chown 4242:4343 config` and `chmod g+r config`" in done.why
+    assert "Download the stack file" not in done.why and "hand-written-s3cret" not in done.why
+
+
+def test_a_link_in_place_of_a_file_says_so_without_the_stack_file(conn, env, engine, tmp_path):
+    outside = tmp_path / "outside"
+    outside.write_text(HAND_CONFIG)
+    (engine.configs / "config").symlink_to(outside)
+    _two(conn, env)
+    done = cb.write(conn, env, load_settings())
+    assert done.state == "unreachable"
+    assert "config at" in done.why and "it is a link, which patchbay never reads through" in done.why
+    assert "Download the stack file" not in done.why and "hand-written-s3cret" not in done.why
+    assert outside.read_text() == HAND_CONFIG
 
 
 def test_nothing_is_written_for_an_engine_the_stack_doesnt_run(conn, env, engine):

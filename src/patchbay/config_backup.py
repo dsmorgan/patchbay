@@ -325,10 +325,60 @@ UNREACHABLE = ("patchbay can't reach the config backup engine's folder at {path}
                "`docker compose up -d`.")
 
 
+NOT_READABLE = ("patchbay can't read the config backup engine's {name} at {where}: the "
+                "engine's group, which patchbay is in, can't read it (mode {mode}), so patchbay "
+                "can't tell whether it is its own. The config backup engine gives its group read "
+                "on {name} each time it starts: restart the config backup engine, or run "
+                "`chmod g+r {name}` in the engine's folder on the host.")
+
+
+NOT_ENGINES = ("patchbay can't read the config backup engine's {name} at {where}: it belongs "
+               "to {owner}, not to the engine's user and group ({engine}), so patchbay can't "
+               "tell whether it is its own. In the engine's folder on the host, run "
+               "`chown {engine} {name}` and `chmod g+r {name}`, then restart the config "
+               "backup engine.")
+
+
+CANT_READ = ("patchbay can't read the config backup engine's {name} at {where}: {what}, so "
+             "it can't tell whether the file is its own, and leaves both files as they are.")
+
+
 NOT_WRITABLE = ("patchbay can't write in the config backup engine's folder at {path}: its "
                 "group, which patchbay is in, can't write there (mode {mode}). The config "
                 "backup engine of this release makes the folder writable by its group "
                 "each time it starts: pull its image again, and restart it.")
+
+
+def _unreadable(folder: int, configs_dir: str, name: str, e: OSError) -> str:
+    """Why patchbay can't read one of the engine's files, and what fixes it
+    (#480), from the file's owner and mode, never from what it holds. The
+    stack file is the fix only when patchbay isn't in the folder's group."""
+    where = os.path.join(configs_dir, name)
+    at = os.fstat(folder)
+    st: os.stat_result | None
+    try:
+        st = os.stat(name, dir_fd=folder, follow_symlinks=False)
+    except OSError:
+        st = None
+    if isinstance(e, PermissionError):
+        if at.st_gid not in (os.getegid(), *os.getgroups()):
+            return UNREACHABLE.format(path=configs_dir,
+                                      what="patchbay isn't in the group that owns it")
+        if st is None:      # the folder's group can't open the names in it
+            return NOT_WRITABLE.format(path=configs_dir, mode=f"{stat.S_IMODE(at.st_mode):o}")
+        if stat.S_ISREG(st.st_mode) and (st.st_uid, st.st_gid) != (at.st_uid, at.st_gid):
+            return NOT_ENGINES.format(name=name, where=where,
+                                      owner=f"{st.st_uid}:{st.st_gid}",
+                                      engine=f"{at.st_uid}:{at.st_gid}")
+        if stat.S_ISREG(st.st_mode) and not st.st_mode & stat.S_IRGRP:
+            return NOT_READABLE.format(name=name, where=where,
+                                       mode=f"{stat.S_IMODE(st.st_mode):o}")
+    if st is not None and not stat.S_ISREG(st.st_mode):
+        what = ("it is a link, which patchbay never reads through" if stat.S_ISLNK(st.st_mode)
+                else "it isn't a regular file")
+    else:
+        what = e.strerror or str(e) or type(e).__name__
+    return CANT_READ.format(name=name, where=where, what=what)
 
 
 KEPT = ".hand-written-"                  # what a kept hand-written file's name has after its own
@@ -422,13 +472,13 @@ def _sync(conn: sqlite3.Connection, env: Mapping[str, str], settings: Any,
         stored = store.read(conn)       # under the lock: the newest settings win
         found, left = nodes(stored.doc, stored.login_secrets, Vault(env))
         text = render_list(found)
-        try:
-            have = {n: _read(folder, n) for n in (CONFIG, LIST)}
-        except OSError as e:
-            return Status("unreachable", UNREACHABLE.format(
-                path=configs_dir, what=f"it can't read the files there "
-                                       f"({e.strerror or type(e).__name__})"),
-                len(found), left)
+        have: dict[str, bytes | None] = {}
+        for n in (CONFIG, LIST):
+            try:
+                have[n] = _read(folder, n)
+            except OSError as e:
+                return Status("unreachable", _unreadable(folder, configs_dir, n, e),
+                              len(found), left)
         foreign = [n for n in (CONFIG, LIST) if not _ours(have[n])]
         # the switch, once confirmed: patchbay's files take the place of the
         # hand-written ones, which stay beside them. Only with a device to
