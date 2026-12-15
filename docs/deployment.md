@@ -155,6 +155,25 @@ existing install uses these keys to keep its data where it is.
 back one minor sets `PATCHBAY_VERSION` alone, and the engines stay on the
 newer release, which the earlier one supports.
 
+### patchbay's env file: data/.env
+
+This `.env` configures Compose. patchbay's own env file is another file,
+`/data/.env` in the container, and the stack needs none: sign-in, data
+sources, and settings live in the database. To set a variable that only the
+env file takes, such as `PATCHBAY_AUTH` or an OIDC setting
+([configuration.md](configuration.md)), keep `/data` in a folder
+(`PATCHBAY_DATA=./data`) and write the file there, private to uid 10001. The
+two files never share keys.
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/dsmorgan/patchbay/main/.env.example
+sudo install -o 10001 -g 10001 -m 600 .env.example data/.env
+sudoedit data/.env             # uncomment only what you need
+docker compose restart patchbay poller
+```
+
+After a later edit, restart both services the same way.
+
 ### Local changes: compose.override.yaml
 
 Compose merges `compose.override.yaml` into `compose.yaml` when both are in
@@ -184,6 +203,43 @@ For `compose.app.yaml`, the first command downloads that file as
 `compose.yaml`. Ops names the running release's file, not the latest
 release's, because the latest one can belong to the next major, and a move to
 a major is supported only from the last minor before it.
+
+## Set the first password
+
+A new install from the stack file starts in setup mode and needs no env file:
+patchbay serves only `/setup` until you set a password. The log shows the
+address and a setup code:
+
+```sh
+docker compose logs patchbay
+```
+
+```text
+patchbay 1.0.0, stack revision 2
+This install has no password yet.
+Open http://<this host>:8080/setup and enter the setup code 4F7K-92QM
+```
+
+Open the address on the port that the stack file publishes (8113 unless
+`PATCHBAY_PORT` in `.env` says otherwise), enter the code
+and a password of at least 8 characters, and sign-in is on from then: the
+browser that set it is signed in, and goes on to the
+[setup wizard](#finish-the-setup). The log
+shows a new code at every start until someone uses one. To set the password
+from the command line instead, or to reset a forgotten one, run
+`docker compose exec patchbay patchbay access set-password`. See
+[First-run setup and the stored password](configuration.md#first-run-setup-and-the-stored-password).
+This applies only to a database that the stack file creates: an install that
+already has a database, or a compose file of your own that doesn't set
+`PATCHBAY_STACK`, keeps the sign-in mode it has.
+
+If you turn sign-in off with `PATCHBAY_AUTH=none` in the env file
+(`/data/.env` in the container), also set `PATCHBAY_ALLOWED_HOSTS` there to
+the names you open patchbay by,
+for example `PATCHBAY_ALLOWED_HOSTS=patchbay.example.net`, and restart the
+`patchbay` service. Otherwise a malicious web page can reach the UI through
+your browser, and `/ops` shows a warning saying so.
+[configuration.md](configuration.md#allowed-hosts) covers reverse proxies.
 
 ## Finish the setup
 
@@ -297,43 +353,6 @@ docker compose cp router.db config-backup:/home/oxidized/.config/oxidized/router
 To move to logins later, add the devices and their logins on **Settings**,
 then [switch to patchbay's files](configuration.md#switch-from-your-own-files).
 patchbay doesn't read your files to do that.
-
-### Set the first password
-
-A new install from the stack file starts in setup mode and needs no env file:
-patchbay serves only `/setup` until you set a password. The log shows the
-address and a setup code:
-
-```sh
-docker compose logs patchbay
-```
-
-```text
-patchbay 1.0.0, stack revision 2
-This install has no password yet.
-Open http://<this host>:8080/setup and enter the setup code 4F7K-92QM
-```
-
-Open the address on the port that the stack file publishes (8113 unless
-`PATCHBAY_PORT` in `.env` says otherwise), enter the code
-and a password of at least 8 characters, and sign-in is on from then: the
-browser that set it is signed in, and goes on to the
-[setup wizard](#finish-the-setup). The log
-shows a new code at every start until someone uses one. To set the password
-from the command line instead, or to reset a forgotten one, run
-`docker compose exec patchbay patchbay access set-password`. See
-[First-run setup and the stored password](configuration.md#first-run-setup-and-the-stored-password).
-This applies only to a database that the stack file creates: an install that
-already has a database, or a compose file of your own that doesn't set
-`PATCHBAY_STACK`, keeps the sign-in mode it has.
-
-If you turn sign-in off with `PATCHBAY_AUTH=none` in the env file
-(`/data/.env` in the container), also set `PATCHBAY_ALLOWED_HOSTS` there to
-the names you open patchbay by,
-for example `PATCHBAY_ALLOWED_HOSTS=patchbay.example.net`, and restart the
-`patchbay` service. Otherwise a malicious web page can reach the UI through
-your browser, and `/ops` shows a warning saying so.
-[configuration.md](configuration.md#allowed-hosts) covers reverse proxies.
 
 ### Write Oxidized's files by hand
 

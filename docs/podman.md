@@ -136,11 +136,13 @@ restarts a container.
 
 ## Give init the monitoring database's password
 
-Skip this section on a new install. When the `patchbay-engine-secrets`
-volume is made again while the monitoring database keeps its data, the first
-start writes a new password that the database doesn't take. If you know the
-database's password, put it in `init.env`, which only the `patchbay-init`
-unit reads, **before that start**, and the start adopts it:
+Skip this section on a new install. `patchbay-init` writes the monitoring
+database's password only while the `patchbay-engine-secrets` volume has none.
+When that volume is made again (`podman volume rm patchbay-engine-secrets`)
+while the monitoring database keeps its data, the next start writes a new
+password that the database doesn't take. If you know the database's
+password, put it in `init.env`, which only the `patchbay-init` unit reads,
+**before that start**, and the start adopts it:
 
 ```sh
 mkdir -p ~/.config/patchbay
@@ -149,7 +151,8 @@ mkdir -p ~/.config/patchbay
 
 Don't put `MYSQL_PASSWORD` in `.env`: every other unit reads the whole
 `.env`, so a value there reaches every container. Once the engine is back,
-remove the line from `init.env` and rotate the password on **Ops**. If nobody
+remove the line from `init.env`, and rotate the password on **Ops**, so that
+the password you typed stops being the one the database takes. If nobody
 knows the password, use the reset that **Ops** shows instead; see [Rotate the
 engine's credentials](deployment.md#rotate-the-engines-credentials).
 
