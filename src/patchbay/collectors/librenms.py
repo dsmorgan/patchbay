@@ -221,11 +221,29 @@ POLL_TIMES_STATE_KEY = "librenms_port_poll_times"
 # whose ports it didn't list, because the request failed or the answer
 # named none, or whose listing LibreNMS doesn't refresh, because it
 # reports the device down or disabled or last polled it longer ago than
-# the drop's gap bound; and `interval`, the poll interval then.
+# the drop's gap bound; `interval`, the poll interval then; and
+# `polled`, each LibreNMS device id's `last_polled` as LibreNMS gave it,
+# with the first collection that saw that value.
 # normalize._drop_unreported_librenms_ports counts a port's unlisted run,
 # and drops a port, only on a device that collection listed, and stops
 # the runs of an unpolled one.
 UNPOLLED_STATE_KEY = "librenms_ports_unpolled"
+
+
+def _prev_polled(conn: sqlite3.Connection) -> dict[str, tuple[str, float]]:
+    """The `polled` map of the last collection (UNPOLLED_STATE_KEY): device
+    id -> (last_polled as given, first seen). Empty when unreadable."""
+    try:
+        state = json.loads(db.get_state(conn, UNPOLLED_STATE_KEY) or "null")
+    except ValueError:
+        return {}
+    polled = state.get("polled") if isinstance(state, dict) else None
+    if not isinstance(polled, dict):
+        return {}
+    return {k: (v[0], float(v[1])) for k, v in polled.items()
+            if isinstance(v, list) and len(v) == 2 and isinstance(v[0], str)
+            and isinstance(v[1], (int, float)) and not isinstance(v[1], bool)}
+
 
 # A switch can answer one poll with only part of its interface data (#302):
 # its fast ports' ifSpeed reads the 32-bit gauge's ceiling, and the counters
@@ -641,9 +659,13 @@ class LibreNmsCollector:
         # left out is exactly one with an older librenms_seen (#485)
         listed_at = db.now()
         # ...and a device that LibreNMS last polled longer ago than the
-        # drop's gap bound is held: what it lists is old news
+        # drop's gap bound is held: what it lists is old news. Its
+        # last_polled says so when it has a zone; one without (older
+        # LibreNMS) does by staying the same for as long
         from ..normalize import unlisted_gap_max
         stalled = unlisted_gap_max(settings.poll_interval)
+        prev_polled = _prev_polled(conn)
+        polled_seen: dict[str, tuple[str, float]] = {}
         discards = fetched["discards"]
         n_devices = n_ports = n_links = 0
         # the write phase: no network I/O from here on
@@ -671,7 +693,15 @@ class LibreNmsCollector:
             id_to_name[d["device_id"]] = name
             n_devices += 1
             polled = _last_polled(d.get("last_polled"))
-            if status != "up" or (polled is not None and polled < listed_at - stalled):
+            raw = d.get("last_polled")
+            same_since = None
+            if isinstance(raw, str) and raw:
+                key = str(d["device_id"])
+                was = prev_polled.get(key)
+                same_since = was[1] if was is not None and was[0] == raw else listed_at
+                polled_seen[key] = (raw, same_since)
+            if status != "up" or (polled is not None and polled < listed_at - stalled) \
+                    or (same_since is not None and same_since < listed_at - stalled):
                 # LibreNMS doesn't poll it (down, disabled, or its poller
                 # stopped), so its ports are the last it read: a port they
                 # leave out isn't seen missing again
@@ -777,7 +807,8 @@ class LibreNmsCollector:
         from ..normalize import canonical_name
         db.set_state(conn, UNPOLLED_STATE_KEY, json.dumps({
             "at": listed_at, "interval": settings.poll_interval,
-            "unpolled": sorted({m for n in unpolled for m in (n, canonical_name(n))})}))
+            "unpolled": sorted({m for n in unpolled for m in (n, canonical_name(n))}),
+            "polled": {k: list(v) for k, v in sorted(polled_seen.items())}}))
         db.set_state(conn, SUSPECT_STATE_KEY, json.dumps(
             {"suspect": sorted(suspect), "real": sorted(real)}))
         db.set_state(conn, STATISTICS_STATE_KEY, json.dumps({
