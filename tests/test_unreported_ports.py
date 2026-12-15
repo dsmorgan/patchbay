@@ -271,3 +271,29 @@ def test_upgrade_drops_the_ports_already_doubled(tmp_path, clean_env, monkeypatc
     _poll(c, clean_env, monkeypatch, after + GRACE + 300, SHORT)
     assert _ports(c) == set(SHORT)
     c.close()
+
+
+def test_only_a_collection_starts_the_clock_after_an_upgrade(
+        tmp_path, clean_env, monkeypatch):
+    """The backfill dates each row by its own last_seen, a little apart
+    within one poll: a normalize before the first LibreNMS collection
+    after the upgrade must not read that as ports left out. Three days
+    later, a first collection that lists one port drops none."""
+    path = tmp_path / "old.db"
+    c = sqlite3.connect(path)
+    c.row_factory = sqlite3.Row
+    pdb.init(c)
+    for col in ("librenms_seen", "others_seen", "unlisted_since"):
+        c.execute(f"ALTER TABLE interfaces DROP COLUMN {col}")
+    dev = pdb.upsert_device(c, name="sw1", source="librenms")
+    names = ["ethernet1/1/1", "ethernet1/1/2", "ethernet1/1/3"]
+    for k, name in enumerate(names):
+        c.execute("INSERT INTO interfaces (device_id, name, ifindex, last_seen) "
+                  "VALUES (?, ?, ?, ?)", (dev, name, k + 1, T0 + k))
+    c.commit()
+    pdb.init(c)
+    monkeypatch.setattr(pdb, "now", lambda: T0 + 600)
+    normalize.normalize(c)   # another source's poll
+    _poll(c, clean_env, monkeypatch, T0 + 3 * GRACE, names[2:])
+    assert _ports(c) == set(names)
+    c.close()

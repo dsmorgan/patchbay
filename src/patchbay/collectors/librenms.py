@@ -216,9 +216,12 @@ LAST_CHANGE_COLUMN = "ifLastChange"
 
 
 POLL_TIMES_STATE_KEY = "librenms_port_poll_times"
-# the device names (as reported, and canonical) whose ports the last
-# collection didn't list, because the request failed or the answer named
-# none: normalize._drop_unreported_librenms_ports drops nothing of theirs
+# the latest collection (#485): `at`, the librenms_seen it gave every port
+# it listed, and `unpolled`, the device names (as reported, and canonical)
+# whose ports it didn't list, because the request failed or the answer
+# named none. normalize._drop_unreported_librenms_ports starts a port's
+# unlisted clock, and drops a port, only on a device that collection
+# listed, and drops nothing of an unpolled one.
 UNPOLLED_STATE_KEY = "librenms_ports_unpolled"
 
 # A switch can answer one poll with only part of its interface data (#302):
@@ -758,8 +761,9 @@ class LibreNmsCollector:
 
         db.set_state(conn, POLL_TIMES_STATE_KEY, json.dumps(seen_times))
         from ..normalize import canonical_name
-        db.set_state(conn, UNPOLLED_STATE_KEY, json.dumps(
-            sorted({m for n in unpolled for m in (n, canonical_name(n))})))
+        db.set_state(conn, UNPOLLED_STATE_KEY, json.dumps({
+            "at": listed_at,
+            "unpolled": sorted({m for n in unpolled for m in (n, canonical_name(n))})}))
         db.set_state(conn, SUSPECT_STATE_KEY, json.dumps(
             {"suspect": sorted(suspect), "real": sorted(real)}))
         db.set_state(conn, STATISTICS_STATE_KEY, json.dumps({
