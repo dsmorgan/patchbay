@@ -1110,7 +1110,8 @@ def _hold_for_stale_sources(conn, items: list[dict]) -> None:
 
 
 def _link_down(conn, settings, checked: list[str]) -> list[dict]:
-    """link-down: a stated cable with a port reporting oper down. One item
+    """link-down: a stated cable with a port reporting oper down, or one
+    its device lost (#491). One item
     per cable, naming both ends in `ports`, so the alert engine's fixed
     inhibition holds it while either end's device is down: an unplugged
     switch is one device-down alert, not one per cable. The rule itself
@@ -1127,7 +1128,24 @@ def _link_down(conn, settings, checked: list[str]) -> list[dict]:
     normalize.moved_cables) is skipped too: it moved, it didn't fail.
     Normalize has already dropped its rows and record; reading its result
     covers a row a collector wrote again since, and keeps the alert in step
-    with the map."""
+    with the map.
+
+    A stale end (no source has reported the port for 2 hours,
+    device_view.port_stale) doesn't speak by its last status alone (#491):
+    - its last report was down: it stays down, as it was when it raised,
+      until a report says otherwise. A poll that stopped reporting the
+      port doesn't clear the alert;
+    - its last report was up: it counts as down once normalize.lost_ports
+      says its device lost it, LOST_HOLD_POLLS polls past the stale
+      window, while a current source shows the rest of the device. Before
+      then, and for good while its device's whole port list is held (a
+      failed or empty poll, a device that is down or not polled, a stale
+      source), it says nothing. Before #491 it read as up for as long as
+      the cable was stated or known.
+    An end that its last report shut on purpose (admin down) stays quiet
+    either way. The item names both ends whichever spoke, so the engine
+    still holds it while either end's device is down, and a silence on
+    either port or device covers it."""
     from . import known_cables, normalize
 
     cables = known_cables.stated(conn)
@@ -1154,25 +1172,32 @@ def _link_down(conn, settings, checked: list[str]) -> list[dict]:
     port = {(r["dev"], r["iface"]): r for r in conn.execute(
         "SELECT d.name AS dev, i.name AS iface, i.oper_status, i.admin_status "
         "FROM interfaces i JOIN devices d ON d.id = i.device_id")}
+    lost = normalize.lost_ports(conn, settings)
     out = []
     for ends in sorted(cables):
         declared = "declared" in cables[ends]
         if (ends in retired and not declared) or ends in moved:
             continue
         # an admin-down port was shut on purpose; that is a change, not a fault
-        down = [e for e in ends if e in port
-                and (port[e]["oper_status"] or "").lower() in PORT_DOWN_STATES
+        live = [e for e in ends if e in port
                 and (port[e]["admin_status"] or "").lower() != "down"]
-        if not down:
+        down = [e for e in live
+                if (port[e]["oper_status"] or "").lower() in PORT_DOWN_STATES]
+        gone = [e for e in live if e in lost and e not in down]
+        if not down and not gone:
             continue
         (ad, ai), (bd, bi) = ends
+        why = []
+        if down:
+            why.append(", ".join(f"{d} {i}" for d, i in down) + " reports down")
+        if gone:
+            why.append(", ".join(f"{d} {i}" for d, i in gone) + " not seen")
         out.append({
             # sorted ends: lldp and declared rows for one cable share one key
             "rule": "link-down", "key": known_cables.link_down_key(ends),
             "category": "link", "severity": "warn",
-            "text": f"{ad} {ai} ↔ {bd} {bi} is down ("
-                    + ", ".join(f"{d} {i}" for d, i in down) + " reports down)",
-            "href": f"/topology?focus={quote(down[0][0], safe='')}",
+            "text": f"{ad} {ai} ↔ {bd} {bi} is down (" + "; ".join(why) + ")",
+            "href": f"/topology?focus={quote((down or gone)[0][0], safe='')}",
             "ports": list(ends),
             # a declared cable is retired by deleting it on /settings
             "retirable": not declared,

@@ -270,25 +270,28 @@ _NUMBERED = re.compile(r"(.*?)(\d{1,9})")
 def port_rows(ports: list[dict], views: dict, roles: dict, caps: dict,
               busy: set[str]) -> list[dict]:
     """One device's port table in the snapshot, in natural port order:
-    rows of {label, p, vp, pr, cap} for `_ui.port_cells`. A run of
+    rows of {label, p, vp, pr, cap, stale} for `_ui.port_cells`. `stale`
+    is `device_view.port_stale`: no source has reported the port for 2
+    hours, so it reads **not seen**, as on the device page (#491). A run of
     COLLAPSE_RUN or more consecutive idle ports (not up; same name stem,
     numbers one apart) that agree on status, speed, and VLANs, with no
-    description or role, and not in `busy` (a cable, a remembered cable,
-    an endpoint, or an open alert is on it), becomes one row labeled
-    `first–last (n)`. Each port has its own MAC, so a run shows one only
-    when they share it. The live pages keep a row per port."""
+    description or role, not stale, and not in `busy` (a cable, a
+    remembered cable, an endpoint, or an open alert is on it), becomes one
+    row labeled `first–last (n)`. Each port has its own MAC, so a run shows
+    one only when they share it. The live pages keep a row per port."""
     def row(p: dict) -> dict:
         return {"label": p["name"], "p": p,
                 "vp": device_view.for_port(views, p["name"]),
                 "pr": device_view.for_port(roles, p["name"]),
-                "cap": caps.get(p["name"])}
+                "cap": caps.get(p["name"]),
+                "stale": device_view.port_stale(p)}
 
     def key(r: dict):
         """What a run must share, or None for a port that can't join one."""
         p, vp = r["p"], r["vp"]
         m = _NUMBERED.fullmatch(p["name"])
         if (not m or p["oper_status"] == "up" or p["description"] or r["pr"]
-                or device_view.in_use(busy, p["name"])):
+                or r["stale"] or device_view.in_use(busy, p["name"])):
             return None
         # a down port's last and rated speeds (#298) are in its Speed cell
         return (m.group(1), p["oper_status"], p["admin_status"], p["speed_bps"],

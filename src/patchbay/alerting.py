@@ -93,7 +93,10 @@ RULES: dict[str, Rule] = {
     "link-down": Rule(
         category="link", params={"for": 1, "remind": 0, "retain_days": CABLE_RETAIN_DAYS},
         summary="A port on a stated cable (LLDP, UniFi, or declared) is down "
-                "while its device is up. A cable between two infrastructure "
+                "while its device is up, or its device stopped reporting it: "
+                "a port that last read up counts once no source has reported "
+                "it for two hours and two polls, while the rest of the device "
+                "is reported. A cable between two infrastructure "
                 "devices (switch, ap, firewall, router, hypervisor) still counts "
                 "after nobody reports it, until its port is up again, it is "
                 "retired from its alert, or retain_days pass without it being "

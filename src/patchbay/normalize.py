@@ -426,6 +426,95 @@ def _drop_unreported_librenms_ports(conn: sqlite3.Connection) -> int:
     return len(gone)
 
 
+# A port at an end of a cable that link-down watches keeps its row (#485),
+# so a port its device lost while its last status was up kept refreshing
+# its cable's last_up and never raised link-down. lost_ports names such a
+# port, and link-down counts it as down, once no source has reported it
+# for the stale window (DEVICE_STALE_S, when the pages call it not seen)
+# and LOST_HOLD_POLLS poll intervals more (#491). The hold is in polls, not
+# time: two collections past the window must both have left the port out,
+# so neither a naming spell that ends at the first poll past it, nor one
+# collection that answered with part of a switch's ports (#302), raises
+# the alert.
+LOST_HOLD_POLLS = 2
+
+
+def lost_ports(conn: sqlite3.Connection, settings=None, *,
+               now: float | None = None) -> set[tuple[str, str]]:
+    """The (device, port) rows whose port the device lost (#491): no
+    source has reported it for DEVICE_STALE_S and LOST_HOLD_POLLS poll
+    intervals, and a source that is current says it is gone, not merely
+    unpolled. What the hold list of #485 holds is never lost:
+
+    - a port only LibreNMS has reported counts once its unlisted run
+      (_drop_unreported_librenms_ports) spans the window and the hold, and
+      the latest collection, within the gap bound of now, is in that run.
+      A failed or empty poll of the device, a device LibreNMS reports down
+      or disabled or isn't polling, a gap, or a clock jump stops or
+      restarts the run, so none of them makes a port lost;
+    - a port another source has reported counts once its last_seen is
+      that old, while another port of its device is not stale (the
+      device's list is current, not held as a whole) and no other source
+      is stale (source_freshness: one whose collection fails can't say
+      what is gone). If LibreNMS has reported it too, the latest
+      collection must be current and have listed the device without it,
+      as above, with the device not held.
+
+    `settings` gives the poll interval and the configured sources; None
+    reads the latest LibreNMS collection's interval, else the default."""
+    from .attention import DEVICE_STALE_S, source_freshness
+    from .collectors.librenms import NAME as LIBRENMS
+    from .config import POLL_INTERVAL_DEFAULT
+
+    now = db.now() if now is None else now
+    latest = _latest_listing(conn)
+    at, held, lnms_interval = latest if latest is not None else (None, set(), None)
+    interval = (getattr(settings, "poll_interval", None) or lnms_interval
+                or POLL_INTERVAL_DEFAULT)
+    window = DEVICE_STALE_S + LOST_HOLD_POLLS * interval
+    # the latest collection speaks for now only within the gap bound, the
+    # same one that restarts an unlisted run
+    current = at is not None and now - at <= unlisted_gap_max(lnms_interval or interval)
+    rows = conn.execute(
+        "SELECT d.id AS dev_id, d.name AS dev, i.name AS iface, i.last_seen, "
+        "i.librenms_seen, i.others_seen, i.unlisted_since, i.unlisted_at "
+        "FROM interfaces i JOIN devices d ON d.id = i.device_id "
+        "WHERE COALESCE(i.last_seen, 0) < ?", (now - window,)).fetchall()
+    if not rows:
+        return set()
+    listed = dict(conn.execute(
+        "SELECT device_id, MAX(librenms_seen) FROM interfaces GROUP BY device_id"
+    ).fetchall())
+    fresh_ports = {r[0] for r in conn.execute(
+        "SELECT DISTINCT device_id FROM interfaces WHERE COALESCE(last_seen, 0) >= ?",
+        (now - DEVICE_STALE_S,))}
+    others_fresh: bool | None = None   # read once, only when needed
+
+    def librenms_says_gone(r) -> bool:
+        return (current and r["dev"] not in held and canonical_name(r["dev"]) not in held
+                and listed.get(r["dev_id"]) == at and (r["librenms_seen"] or 0) < at)
+
+    out: set[tuple[str, str]] = set()
+    for r in rows:
+        if r["others_seen"] is None and r["librenms_seen"] is not None:
+            since = r["unlisted_since"]
+            if (librenms_says_gone(r) and r["unlisted_at"] == at and since is not None
+                    and at - since >= window):
+                out.add((r["dev"], r["iface"]))
+            continue
+        if r["dev_id"] not in fresh_ports:
+            continue   # nothing of the device is current: held, not lost
+        if r["librenms_seen"] is not None and not librenms_says_gone(r):
+            continue
+        if others_fresh is None:
+            others_fresh = not any(f.stale for name, f in
+                                   source_freshness(conn, settings, now=now).items()
+                                   if name != LIBRENMS)
+        if others_fresh:
+            out.add((r["dev"], r["iface"]))
+    return out
+
+
 def _last_speed_key(r) -> tuple[bool, float]:
     """How much a port row's last speed (#298) counts: patchbay's own
     sighting over a seeded one, then the later sighting."""

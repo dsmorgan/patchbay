@@ -16,7 +16,7 @@ from typing import Any
 
 from . import db
 from .attention import DEVICE_STALE_S, default_routes, wan_networks
-from .device_view import device_gone, device_liveness
+from .device_view import device_gone, device_liveness, seen_stale
 from .normalize import Aliases, residue_ports
 
 # rails are keyed by VLAN id where one is known ("v20"), else by the subnet
@@ -378,16 +378,17 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
     caps = getattr(settings, "capacities", None) or {}
     cap_of: dict[tuple[str, str], int] = {}
     util_of: dict[tuple[str, str], float] = {}
-    # a down or stale router's stored rates are history, not load now
+    # a down or stale router's stored rates are history, not load now, and
+    # so are a stale port's (#491)
     for r in conn.execute(
             "SELECT d.name AS dev, d.status, d.last_seen, i.name AS iface, "
-            "i.speed_bps, i.in_bps, i.out_bps "
+            "i.speed_bps, i.in_bps, i.out_bps, i.last_seen AS port_seen "
             "FROM interfaces i JOIN devices d ON d.id = i.device_id "
             "WHERE i.speed_bps > 0"):
         key = (r["dev"], r["iface"])
         cap_of[key] = caps.get(key) or r["speed_bps"]
         vals = [v for v in (r["in_bps"], r["out_bps"]) if v is not None]
-        if vals and device_liveness(r)["live"]:
+        if vals and device_liveness(r)["live"] and not seen_stale(r["port_seen"]):
             util_of[key] = min(100.0, round(max(vals) / cap_of[key] * 100, 1))
     peak_of: dict[tuple[str, str], float] = {}
     for key, pk in (db.port_peaks(conn, db.now() - 86400) if peaks else {}).items():

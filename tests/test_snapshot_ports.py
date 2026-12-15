@@ -16,7 +16,8 @@ from tests.test_web import client  # noqa: F401
 
 def _port(name, oper="down", speed=None, description=None, mac=None):
     return {"name": name, "oper_status": oper, "admin_status": "up",
-            "speed_bps": speed, "description": description, "mac": mac}
+            "speed_bps": speed, "description": description, "mac": mac,
+            "last_seen": pdb.now()}
 
 
 def _access(vid):
