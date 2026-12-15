@@ -9,7 +9,7 @@ import sqlite3
 
 import pytest
 
-from patchbay import db, spare_ports
+from patchbay import db, device_view, spare_ports
 from patchbay.collectors.oxidized import parse_ironware, parse_netgear
 from patchbay.spare_ports import Spares, covers
 
@@ -1110,3 +1110,46 @@ def test_mcp_spare_ports_caps_its_list(clean_env, demo_db, monkeypatch):
     monkeypatch.setattr(mcp_server, "SPARE_LIMIT", 1)
     out = mcp_server.spare_ports("core1", "1/0/1")
     assert out.candidate_count == 2 and len(out.candidates) == 1 and out.truncated
+
+
+@pytest.mark.parametrize("name", ["management", "Management1", "mgmt0", "OOB", "Mgmt 0/0"])
+def test_a_management_port_is_no_spare(net, name):
+    net.port("sw-b", name)
+    net.vlans("sw-b", name, 1, ALL)
+    net.port("sw-b", "1/0/7")
+    net.vlans("sw-b", "1/0/7", 1, ALL)
+    assert _found(net.conn)[1] == [("sw-b", "1/0/7")]
+
+
+@pytest.mark.parametrize("descr", ["esx1-mgmt", "ilo-oob", "mgmt", "Management 1"])
+def test_a_data_port_described_as_management_is_still_a_spare(net, descr):
+    # a description names what the port cables to, not what the port is
+    net.port("sw-b", "1/0/7", description=descr)
+    net.vlans("sw-b", "1/0/7", 1, ALL)
+    assert _found(net.conn)[1] == [("sw-b", "1/0/7")]
+    from patchbay.ports import is_management
+    assert not is_management("1/0/7") and not is_management("Ethernet1")
+
+
+def test_device_page_drops_the_spares_column_when_no_listed_port_has_spares(clean_env, demo_db):
+    from fastapi.testclient import TestClient
+
+    from patchbay import web
+    with TestClient(web.app) as client:
+        full = client.get("/device/core1").text
+        listed = set(re.findall(r'class="sp" data-if="([^"]+)"', full))
+        assert listed
+        marks = ",".join("?" * len(listed))
+        conn = sqlite3.connect(demo_db)
+        conn.execute(f"UPDATE interfaces SET last_seen = 0 WHERE name IN ({marks})",
+                     tuple(listed))
+        conn.commit()
+        conn.close()
+        gone = client.get("/device/core1?hide_unseen=1").text
+        conn = sqlite3.connect(demo_db)
+        conn.row_factory = sqlite3.Row
+        page = device_view.device_page(conn, "core1", {})
+        # the device still has spares: the filter alone took them off the list
+        assert any(spare_ports.for_device(conn, page).values())
+        conn.close()
+    assert "Spares</th>" not in gone and 'class="sp"' not in gone

@@ -87,8 +87,8 @@
 </div>
 {% endif %}
 {% if ports or hidden or (port_filtered and port_totals.ports) %}
-<h2>Ports — {% if port_filtered %}{{ ports | length }} of {{ port_totals.ports }}{% else %}{{ ports | length }}{% if hidden %} shown{% endif %}{% endif %}
-  <span style="text-transform: none; letter-spacing: 0; font-weight: 400">; click one for its traffic graph{{ ' and settings' if shortcuts and shortcuts.ports }}</span></h2>
+<h2>Ports{% if port_filtered %}{% if port_totals.ports %} — {{ ports | length }} of {{ port_totals.ports }}{% endif %}{% else %} — {{ ports | length }}{% if hidden %} shown{% endif %}{% endif %}
+  {% if ports %}<span style="text-transform: none; letter-spacing: 0; font-weight: 400">; click one for its traffic graph{{ ' and settings' if shortcuts and shortcuts.ports }}</span>{% endif %}</h2>
 {% if hidden %}
 <p class="muted" style="font-size: 0.8rem; margin: 0 0 0.5rem">
   hidden (idle logical):
@@ -96,9 +96,11 @@
 </p>
 {% endif %}
 {{ ui.vlan_backup_note(vlan_backup) }}
+{# the Spares column only when a listed port has spares: a filter can leave none #}
+{% set sp_any = namespace(on=false) %}{% for p in ports %}{% if spares and spares.get(p.name) %}{% set sp_any.on = true %}{% endif %}{% endfor %}
 <div class="scroll ports">
 <table>
-  <tr><th>Port</th><th>Oper</th><th>Admin</th><th>Speed</th><th>802.1Q</th><th>MAC</th><th>Description</th><th>Endpoints</th>{% if spares %}<th title="free ports elsewhere that carry a cabled port's VLANs">Spares</th>{% endif %}</tr>
+  <tr><th>Port</th><th>Oper</th><th>Admin</th><th>Speed</th><th>802.1Q</th><th>MAC</th><th>Description</th><th>Endpoints</th>{% if sp_any.on %}<th title="free ports elsewhere that carry a cabled port's VLANs">Spares</th>{% endif %}</tr>
   {% for p in ports %}
   {% set vp = port_vlans.get(p.name.removeprefix("ethernet")) or port_vlans.get(p.name) %}
   {% set pr = port_roles.get(p.name.removeprefix("ethernet")) or port_roles.get(p.name) %}
@@ -108,7 +110,7 @@
       {%- if shortcuts and p.name in shortcuts.ports %} data-shortcuts='{{ shortcuts.ports[p.name] | tojson }}'{% endif %} title="toggle 24h traffic graph">{{ p.name }}</a></td>
     {{ ui.port_cells(p, vp, pr, caps.get(p.name), p.name in stale_ports) }}
     <td class="mono">{% if eps %}<a href="#" class="ep" data-if="{{ p.name }}" title="toggle endpoints seen on this port">{{ eps | length }}</a>{% else %}<span class="muted">·</span>{% endif %}</td>
-    {% if spares %}{% set sp = spares.get(p.name) %}
+    {% if sp_any.on %}{% set sp = spares.get(p.name) %}
     <td class="mono">{% if sp %}<a href="#" class="sp" data-if="{{ p.name }}" title="toggle the free ports that carry this cable's VLANs">{% if sp.reason %}?{% else %}{{ sp.candidates | length + sp.more }}{% endif %}</a>{% else %}<span class="muted">·</span>{% endif %}</td>
     {% endif %}
   </tr>

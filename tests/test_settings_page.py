@@ -549,3 +549,14 @@ def test_the_open_editor_is_outside_what_a_refresh_replaces(client):
     Page().feed(body)
     assert slots == [False] * len(view.TABLES) and not open_divs
     assert "window.patchbayHold = " in body
+
+
+def test_the_port_picker_marks_a_port_not_seen(path, client):
+    network(path)
+    with pdb.connect(path) as c:
+        c.execute("UPDATE interfaces SET last_seen = 0 WHERE name = '1/0/2'")
+        c.commit()
+    ports = {p["v"]: p["d"] for p in client.get(
+        "/settings/device", params={"name": "core1"}).json()["ports"]}
+    assert ports["1/0/2"].split(" · ")[0] == "not seen"
+    assert "not seen" not in ports["1/0/1"]

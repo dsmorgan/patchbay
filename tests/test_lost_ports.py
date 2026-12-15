@@ -522,3 +522,38 @@ def test_the_hold_list_state_is_what_lost_ports_reads(conn, clean_env, monkeypat
     from patchbay.collectors.librenms import UNPOLLED_STATE_KEY
     pdb.set_state(conn, UNPOLLED_STATE_KEY, json.dumps("garbage"))
     assert normalize.lost_ports(conn) == set()
+
+
+def test_unseen_ports_looks_up_only_the_ends_it_is_given(conn):
+    now = 1_800_000_000.0
+    for name, seen in (("old", now - DEVICE_STALE_S - 1), ("fresh", now)):
+        did = pdb.upsert_device(conn, name="sw1", source="t", role="switch",
+                                status="up")
+        pdb.upsert_interface(conn, device_id=did, name=name)
+        conn.execute("UPDATE interfaces SET last_seen = ? WHERE name = ?", (seen, name))
+    conn.commit()
+    ends = {("sw1", "old"), ("sw1", "fresh"), ("sw1", "none"), ("sw9", "old")}
+    assert known_cables.unseen_ports(conn, now, ends) == {("sw1", "old")}
+    # a stale port that is no cable end isn't scanned for
+    assert known_cables.unseen_ports(conn, now, {("sw1", "fresh")}) == set()
+
+
+def test_learned_vlan_of_a_vm_adapter_counts_when_its_down_status_is_stale(conn):
+    """A stale adapter's last 'down' is no reason to skip its learned VLAN (#491)."""
+    did = pdb.upsert_device(conn, name="vm1", source="t", role="vm", status="up")
+    pdb.upsert_interface(conn, device_id=did, name="Network adapter 1",
+                         mac="02:00:00:00:00:77", oper_status="down")
+    sw = pdb.upsert_device(conn, name="sw1", source="t", role="switch", status="up")
+    conn.execute("INSERT INTO fdb (device, interface, mac, source, vlan) "
+                 "VALUES ('sw1', '1/0/1', '02:00:00:00:00:77', 't', 20)")
+    conn.commit()
+
+    def view():
+        vnics = conn.execute("SELECT * FROM interfaces WHERE name LIKE 'Network adapter%'").fetchall()
+        pv: dict = {}
+        device_view.vnic_vlan_views(conn, vnics, pv)
+        return pv
+
+    assert view() == {}                       # reads down now: nothing learned
+    conn.execute("UPDATE interfaces SET last_seen = last_seen - ?", (DEVICE_STALE_S + 60,))
+    assert view()["Network adapter 1"]["untagged"] == [20]

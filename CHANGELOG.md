@@ -11,6 +11,13 @@ put.
 ### Changed
 - ADR-0006 now says which stack revision freezes (the one the 1.0.0 stack file ships, with `stack.REVISION` raised in the 1.0.0 commit), lists all ten volumes and the kept `MYSQL_PASSWORD` key, and keeps the name `lnms_data`. AGENTS.md adds the revision step to the 1.0.0 release and says that 0.9x releases aren't pre-releases. (#505, #506)
 
+### Fixed
+- Spare-port suggestions leave out a switch's out-of-band management port (named `management`, `Management1`, `mgmt0`, or `OOB`), as they already do mirror, LAG, and stack ports. (#503)
+- Port filters on the device page and **All ports**: the **Spares** column is hidden when no listed port has spares, the heading shows no "0 of 0" for a device that has only idle logical ports, and **show all** and **hide idle logical ports** are relative links again. In **All ports**' default up view, the count is against the ports that view lists and a chip shows only if it could take a port out: with no filter set, that view offers none, and **All** offers both. (#503)
+- Readers that took a not-seen port's last status as current now treat it as unknown (#491): the patch panel shows it as **not seen**, the cable port picker in **Settings** marks it **not seen** instead of its old status and speed, the routed view no longer drops a VM adapter as off because of a stale down status, and a VM adapter's learned VLAN on the device page no longer depends on one. (#503)
+- The **Configs** page's note on publishing Oxidized's REST port names `compose.override.yaml` instead of docker-compose. (#503)
+- Each normalize looks up only the ends of known cables when it checks them for unseen ports, not every port of every device. (#503)
+
 ## [0.42.0] — 2026-12-15
 
 ### Upgrade notes

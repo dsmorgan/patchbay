@@ -7,12 +7,12 @@
 
 <div class="filters">
   {% for c in state_chips %}<a class="fchip {{ 'on' if c.on }}" href="{{ c.href }}">{{ c.label }}</a>
-  {% endfor %}<span class="fgroup">
+  {% endfor %}{% if filter_chips %}<span class="fgroup">
   {% for c in filter_chips %}<a class="fchip {{ 'on' if c.on }}" href="{{ c.href }}">{{ c.label }}</a>
-  {% endfor %}</span>
+  {% endfor %}</span>{% endif %}
 </div>
 
-{% if port_filtered %}<h2>Ports — {{ n_listed }} of {{ n_total }}</h2>{% endif %}
+{% if port_filtered %}<h2>Ports — {{ n_listed }} of {{ n_view }}</h2>{% endif %}
 {% if groups %}
 <div class="scroll ports">
 <table>
@@ -33,7 +33,7 @@
   {% endfor %}
 </table>
 </div>
-{% elif port_filtered and n_total %}
+{% elif port_filtered %}
 <p class="muted">No ports match these filters — turn one off above.</p>
 {% elif n_total %}
 <p class="muted">All {{ n_total }} ports are down —

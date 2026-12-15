@@ -26,6 +26,7 @@ from typing import Any, Mapping
 
 from . import settings_store as store
 from .attention import human_speed
+from .device_view import seen_stale
 from .config import (ALERT_SNAPSHOT_COOLDOWN_DEFAULT, ALERT_SNAPSHOT_KEEP_DEFAULT,
                      CONFIG_KEEP_DEFAULT, POLL_INTERVAL_DEFAULT)
 from .normalize import canonical_name, declared_name_resolver
@@ -686,12 +687,19 @@ class Known:
     def port_choices(self, device: str) -> list[dict[str, str]]:
         """The ports a cable can end on, and trunk bundles."""
         rows = [r for r in self._conn.execute(
-            "SELECT name, oper_status, speed_bps, description FROM interfaces "
+            "SELECT name, oper_status, speed_bps, description, last_seen FROM interfaces "
             "WHERE device_id = ?", (self._ids.get(device),))
             if r[0] != "?" and port_kind(r[0]) in ("physical", "lag")]
-        return [{"v": name, "d": " · ".join(x for x in (
-            status, human_speed(speed) if speed and status == "up" else "", description) if x)}
-            for name, status, speed, description in sorted(rows, key=lambda r: natural(r[0]))]
+        out = []
+        for name, status, speed, description, seen in sorted(rows, key=lambda r: natural(r[0])):
+            if seen_stale(seen):
+                # no source reports it lately (#491): its last status is no
+                # word about now
+                status, speed = "not seen", None
+            out.append({"v": name, "d": " · ".join(x for x in (
+                status, human_speed(speed) if speed and status == "up" else "",
+                description) if x)})
+        return out
 
     def network_choices(self) -> list[dict[str, Any]]:
         vlans: dict[int, str] = {}

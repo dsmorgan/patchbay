@@ -6,6 +6,7 @@ import sqlite3
 import pytest
 
 from patchbay import db as pdb
+from patchbay.attention import DEVICE_STALE_S
 from patchbay.routed import assign_rows, build_routed_graph, drawn_names, order_rails
 
 
@@ -1659,3 +1660,27 @@ def test_link_local_gateways_are_told_apart_by_zone():
             (d,) = build_routed_graph(c, _S())["defaults"]
             assert (d["gw"] or {}).get("name") == want, (hop, order)
             c.close()
+
+
+@pytest.mark.parametrize("seen_ago, status, leg", [
+    (0, "down", False),                   # reported down now: the adapter is off
+    (DEVICE_STALE_S + 60, "down", True),  # not seen: its last status is no word
+    (DEVICE_STALE_S + 60, "up", True),
+    (0, "up", True),
+])
+def test_a_vm_adapter_is_off_only_on_a_current_report(conn, seen_ago, status, leg):
+    """An adapter no source has reported lately (#491) isn't read as off by
+    the status it last had."""
+    seed_site(conn)
+    hid = dev(conn, "hyp1", role="hypervisor")
+    iface(conn, hid, "vmk0", ip="192.0.2.9")
+    vm = dev(conn, "guest8", role="vm", parent="hyp1")
+    iface(conn, vm, "Network adapter 1", mac="00:00:5e:00:53:88", oper_status=status)
+    conn.execute("UPDATE interfaces SET last_seen = ? WHERE mac = '00:00:5e:00:53:88'",
+                 (pdb.now() - seen_ago,))
+    conn.execute("INSERT INTO fdb (device, interface, mac, source, vlan) "
+                 "VALUES ('sw9', '1/0/11', '00:00:5e:00:53:88', 'test', 20)")
+    g = build_routed_graph(conn, _S())
+    placed = [k for hy in g["hypervisors"] for k, names in hy["groups"].items()
+              if "guest8" in names]
+    assert (placed == ["v20"]) is leg
