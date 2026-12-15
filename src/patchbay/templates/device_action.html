@@ -1,6 +1,9 @@
 {% extends "base.html" %}
 {% block title %}{{ heading }} — patchbay{% endblock %}
+{# A device or SNMP credential change's answer, and a removal's review,
+   in the Settings page's styles (#486). #}
 {% block main %}
+<div class="settings">
 <h1>{{ heading }}</h1>
 {% if confirm %}
 <p>patchbay removes <b>{{ confirm.name }}</b> ({{ confirm.address }}) from its device list, and asks
@@ -9,8 +12,8 @@ even if you add the device again.</p>
 <form method="post" action="/settings/devices/remove">
   <input type="hidden" name="name" value="{{ confirm.name }}">
   <input type="hidden" name="confirmed" value="yes">
-  <button type="submit">Remove {{ confirm.name }} and its history</button>
-  <a href="{{ settings_url('devices') }}">Cancel</a>
+  <p class="foot"><button type="submit" class="go">Remove {{ confirm.name }} and its history</button>
+  <a href="{{ settings_url('devices') }}">Cancel</a></p>
 </form>
 {% else %}
 {% if error %}<p role="alert" class="warn">{{ error }}</p>{% endif %}
@@ -27,4 +30,10 @@ even if you add the device again.</p>
 {% if back %}<p><a class="go" href="{{ back }}">{{ "Continue setup" if found or said else "Back to setup" }}</a></p>
 {% else %}<p><a href="{{ settings_url('devices') }}">Back to Settings</a></p>{% endif %}
 {% endif %}
+</div>
+{% include "_settings_style.html" %}
+<style>
+  .settings a.go { display: inline-block; }
+  .settings a.go:hover { text-decoration: none; }
+</style>
 {% endblock %}

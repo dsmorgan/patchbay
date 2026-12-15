@@ -1,6 +1,9 @@
 {% extends "base.html" %}
 {% block title %}{{ heading }} — patchbay{% endblock %}
+{# The new secret for an SNMP credential (#415), in the Settings page's
+   styles (#486). #}
 {% block main %}
+<div class="settings">
 <h1>{{ heading }}</h1>
 {% if error %}<p role="alert" class="warn">{{ error }}</p>{% endif %}
 {% if said %}<p role="status">{{ said }}</p>{% endif %}
@@ -23,7 +26,7 @@
 <form method="post" action="/settings/devices/credential/rotate" class="devform" autocomplete="off">
   <input type="hidden" name="name" value="{{ form.name }}">
   <input type="hidden" name="step" value="save">
-  <fieldset class="f"><legend>New secret for {{ form.name }}</legend><div class="ins">
+  <div class="set"><fieldset class="f"><legend>New secret for {{ form.name }}</legend><div class="ins">
     {% for p in form.parts %}
     <label class="in">{{ form.labels[p] }} <input name="{{ p }}" type="password" required
       autocomplete="new-password" spellcheck="false"></label>
@@ -31,8 +34,10 @@
   </div>
   {% if users %}<p class="hint">The engine checks every device before it answers, which can take a minute or
     two.</p>{% endif %}
-  <p><button type="submit" class="go">Change the secret</button></p></fieldset>
+  <p><button type="submit" class="go">Change the secret</button></p></fieldset></div>
 </form>
 {% endif %}
 <p><a href="{{ settings_url('snmp_credentials') }}">Back to Settings</a></p>
+</div>
+{% include "_settings_style.html" %}
 {% endblock %}

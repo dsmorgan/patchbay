@@ -21,7 +21,7 @@
       <th scope="col">Operating system</th><th scope="col">SNMP</th></tr></thead>
     <tbody>
     {% for d in E.candidates %}
-    <tr><td><input type="checkbox" name="pick" value="{{ d.name }}" checked aria-label="Adopt {{ d.name }}"
+    <tr class="row"><td><input type="checkbox" name="pick" value="{{ d.name }}" checked aria-label="Adopt {{ d.name }}"
       {% if not A.signed_in %}disabled{% endif %}></td>
       <td class="mono">{{ d.name }}</td><td class="mono">{{ d.address }}</td>
       <td>{{ d.os }}</td><td>{{ d.snmp }}</td></tr>
