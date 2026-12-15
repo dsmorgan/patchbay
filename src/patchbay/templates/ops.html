@@ -88,9 +88,19 @@ document.getElementById("review").addEventListener("click", async e => {
   <div>patchbay <span class="mono">{{ update.running }}</span> is running.
   {% if update.newer %}
   <strong style="color: var(--warn)">Release <span class="mono">{{ update.latest }}</span> is available.</strong>
+  {% if update.guidance %}</div>
+  <div style="margin-top: 0.3rem">{{ update.guidance }}</div>
+  {% elif update.podman %}
+  Read its release notes, then run these on the host:</div>
+  <pre class="mono" style="background: var(--card); border: 1px solid var(--line);
+    border-radius: 8px; padding: 0.5rem 1rem; font-size: 0.8rem">{{ update.command }}</pre>
+  <div class="muted" style="font-size: 0.78rem">These are for a rootless install; the
+    <a href="{{ update.guide }}">Podman guide</a> has the rootful steps.</div>
+  {% else %}
   Read its release notes, then run this where patchbay's Compose file is:</div>
   <pre class="mono" style="background: var(--card); border: 1px solid var(--line);
     border-radius: 8px; padding: 0.5rem 1rem; font-size: 0.8rem">{{ update.command }}</pre>
+  {% endif %}
   {% else %}</div>{% endif %}
   {% if update.enabled %}
   <div class="muted" style="font-size: 0.78rem">

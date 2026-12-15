@@ -19,6 +19,10 @@ put.
 - The **Configs** page's note on publishing Oxidized's REST port names `compose.override.yaml` instead of docker-compose. (#503)
 - Each normalize looks up only the ends of known cables when it checks them for unseen ports, not every port of every device. (#503)
 
+### Fixed
+- **Ops > Version** shows the upgrade that fits how patchbay runs. Under Podman it shows the bundle steps of the [Podman guide](docs/podman.md#upgrade), with `VERSION` set to the new release, in place of `docker compose pull`, which the units' pinned `Image=` lines ignore. When the newest release starts a later major version, such as 2.0 for a 1.x install, **Ops** no longer shows an upgrade line: it names the last release of your major to install first (ADR-0006 allows the move from the last minor only). The release lookup and its handling of pre-releases don't change. (#510)
+- **Settings > Backups**: under Podman, the help for **Deliver snapshot copies to the share** names the unit's drop-in and `systemctl --user restart patchbay`, not the Compose `.env` and `docker compose up -d`. (#513)
+
 ## [0.42.0] — 2026-12-15
 
 ### Upgrade notes

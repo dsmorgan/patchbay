@@ -277,8 +277,8 @@ def _ops(settings, **state) -> str:
 
 
 def test_ops_names_a_newer_release_and_the_command(settings):
-    page = _ops(settings, checked=pdb.now() - 120, latest="99.0.0", error=None)
-    assert "99.0.0" in page and uc.UPGRADE_LINE in page.replace("&amp;", "&")
+    page = _ops(settings, checked=pdb.now() - 120, latest="0.99.0", error=None)
+    assert "0.99.0" in page and uc.UPGRADE_LINE in page.replace("&amp;", "&")
     assert __version__ in page and "Last check for a newer release: 2 min ago" in page
 
 
@@ -308,7 +308,7 @@ def test_ops_before_any_check(settings):
 
 def test_ops_with_the_check_off_shows_the_version_alone(settings):
     _turn_off(settings)
-    page = _ops(settings, checked=pdb.now(), latest="99.0.0", error=None)
+    page = _ops(settings, checked=pdb.now(), latest="0.99.0", error=None)
     assert "is available" not in page and "99.0.0" not in page
     assert "Last check" not in page and "hasn't checked" not in page
     assert __version__ in page
@@ -333,3 +333,62 @@ def test_a_slow_answer_is_cut_off(monkeypatch):
     monkeypatch.setattr(uc, "DEADLINE_S", -1.0)
     with pytest.raises(uc.BadAnswer, match="too slowly"):
         real_fetch()
+
+
+def _view(tmp_path, monkeypatch, running, latest, env):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(uc, "__version__", running)
+    with pdb.connect(str(tmp_path / "t.db")) as c:
+        pdb.init(c)
+        pdb.set_state(c, uc.STATE_KEY, json.dumps({"checked": pdb.now(), "latest": latest, "error": None}))
+        return uc.view(c, SimpleNamespace(update_check=True), env=env)
+
+
+def test_docker_view_keeps_the_compose_line(tmp_path, monkeypatch):
+    v = _view(tmp_path, monkeypatch, "0.40.0", "0.41.0", {})
+    assert v["newer"] and v["podman"] is False and v["guidance"] is None
+    assert v["command"] == uc.UPGRADE_LINE
+
+
+def test_podman_view_has_the_bundle_steps(tmp_path, monkeypatch):
+    v = _view(tmp_path, monkeypatch, "0.40.0", "0.41.0", {"container": "podman"})
+    assert v["podman"] and v["guidance"] is None and "docker compose" not in v["command"]
+    lines = v["command"].splitlines()
+    assert lines[0] == "VERSION=0.41.0" and "v$VERSION/patchbay-quadlet.tar.gz" in lines[1]
+    assert lines[-2:] == ["systemctl --user daemon-reload", "systemctl --user restart patchbay"]
+    assert "docs/podman.md#upgrade" in v["guide"]
+
+
+@pytest.mark.parametrize("running,latest,last,names", [
+    ("1.4.0", "2.0.0", None, "the last 1.x release"),
+    ("1.4.0", "2.0.0", 6, "1.6 first"),
+    ("1.4.0", "3.0.0", None, "last 1.x release, then to 2.x"),
+])
+def test_a_next_major_names_what_to_install_first(monkeypatch, running, latest, last, names):
+    from patchbay import release
+    monkeypatch.setattr(release, "LAST_MINOR", {} if last is None else {1: last})
+    assert names in uc.major_guidance(running, latest)
+
+
+def test_a_next_major_from_the_last_minor_or_from_0x_is_plain(monkeypatch):
+    from patchbay import release
+    monkeypatch.setattr(release, "LAST_MINOR", {1: 6})
+    assert uc.major_guidance("1.6.2", "2.0.0") is None
+    assert uc.major_guidance("0.42.0", "1.0.0") is None
+    assert uc.major_guidance("1.4.0", "1.5.0") is None
+
+
+def test_ops_shows_guidance_not_a_command_for_a_next_major(settings, monkeypatch):
+    monkeypatch.setattr(uc, "__version__", "1.4.0")
+    page = _ops(settings, checked=pdb.now(), latest="2.0.0", error=None)
+    block = page.split('id="version"')[1].split("</h2>")[1].split("Last check")[0]
+    assert "2.0.0" in block and "the last 1.x release" in block
+    assert "<pre" not in block and "docker compose" not in block
+
+
+def test_ops_shows_podman_steps_under_podman(settings, monkeypatch):
+    monkeypatch.setenv("container", "podman")
+    page = _ops(settings, checked=pdb.now(), latest="0.99.0", error=None)
+    assert "VERSION=0.99.0" in page and "patchbay-quadlet.tar.gz" in page
+    assert "docker compose pull" not in page and "docs/podman.md#upgrade" in page
