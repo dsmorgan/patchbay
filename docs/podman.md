@@ -229,6 +229,98 @@ Podman 4.9 and 5.0 and later take different routes:
 Whichever way you choose, a unit that you override stops following the
 release. Check it after each upgrade.
 
+### Keep data, share, or configs in a host folder
+
+The units keep `/data`, `/share`, and the config backup engine's files in the
+volumes `patchbay-data`, `patchbay-share`, and `patchbay-configs`, where a
+file manager or your own backup job can't reach them. To put one in a folder
+on the host, as `PATCHBAY_DATA=./data` does on Docker, override that volume's
+unit: it makes the volume a bind mount of your folder. Every container that
+mounts the volume follows. This route isn't tested in CI.
+
+The folder's owner is the container's user, as the host sees it. patchbay runs
+as uid 10001 and the config backup engine as uid and gid 30000. A rootless
+install maps those to subordinate ids, so `podman unshare` is the way to
+change or write as them. This example moves `patchbay-data` to `~/patchbay/data`
+(rootless, Podman 5.0 and later; on 4.9, put the same `[Volume]` keys in a full
+copy of `patchbay-data.volume`, as in [Override a unit](#override-a-unit)):
+
+1. Stop the stack, and copy the volume into the folder. The copy keeps
+   every owner and mode, so you change none:
+
+   ```sh
+   systemctl --user stop patchbay
+   mkdir -p ~/patchbay/data
+   podman volume export patchbay-data | podman unshare tar -x -C ~/patchbay/data
+   podman unshare chown 10001:10001 ~/patchbay/data
+   podman unshare chmod 700 ~/patchbay/data
+   ```
+
+1. Remove the old volume. Quadlet makes a volume only when none of that name
+   exists, so the old one would keep its old settings:
+
+   ```sh
+   podman volume rm patchbay-data
+   ```
+
+1. Make the volume a bind mount of the folder, and start:
+
+   ```sh
+   mkdir -p ~/.config/containers/systemd/patchbay-data.volume.d
+   cat > ~/.config/containers/systemd/patchbay-data.volume.d/local.conf <<EOF
+   [Volume]
+   Device=$HOME/patchbay/data
+   Type=none
+   Options=bind
+   EOF
+   systemctl --user daemon-reload
+   systemctl --user stop patchbay-data-volume.service
+   systemctl --user start patchbay
+   ```
+
+   The `stop` makes systemd run the volume's unit again at the start, which
+   creates the volume with your options. Without it, the unit that made the
+   old volume stays active, and Podman can make a plain empty volume instead.
+   A path with a space needs quotes in `Device=`. On a host with SELinux
+   enforcing (Fedora and RHEL), label the folder first, or the containers can't
+   open it: `chcon -R -t container_file_t ~/patchbay/data`.
+
+1. Open `/ops`. The install should be signed in and list your sources. If it
+   offers a setup code instead, the folder has no database: stop the stack,
+   delete the drop-in and the volume, and restore from a backup.
+
+For a new install, make an empty folder and give it to the container's user
+before the first start, instead of copying:
+
+```sh
+mkdir -p ~/patchbay/data
+podman unshare chown 10001:10001 ~/patchbay/data
+podman unshare chmod 700 ~/patchbay/data
+```
+
+The other two volumes work the same way, with their own unit, folder, and
+owner:
+
+| Volume unit | Example folder | Owner for an empty folder |
+| --- | --- | --- |
+| `patchbay-data.volume` | `~/patchbay/data` | `10001:10001` |
+| `patchbay-share.volume` | `~/patchbay/share` | `10001:10001` |
+| `patchbay-configs.volume` | `~/patchbay/configs` | `30000:30000` |
+
+The units are `patchbay-share.volume.d/local.conf` and
+`patchbay-configs.volume.d/local.conf`, and the services to stop are
+`patchbay-share-volume.service` and `patchbay-configs-volume.service`. On
+Podman 4.9, put `Device=`, `Type=`, and `Options=` under `[Volume]` in the full
+copy, beside `VolumeName=`. A share folder holds files
+that anyone can read (mode 644, in folders of mode 755), so a sync client
+that runs as you can read them.
+
+A rootful install has the same steps with `sudo`, with no `podman unshare`
+(`sudo chown 10001:10001`), and the drop-in under
+`/etc/containers/systemd/`. On the Docker side, the matching steps are in
+[Move a volume to a folder on the
+host](deployment.md#move-a-volume-to-a-folder-on-the-host).
+
 ## Upgrade
 
 1. Read the **Upgrade notes** in the [CHANGELOG](../CHANGELOG.md) for every
@@ -363,4 +455,40 @@ rm -r ~/.config/patchbay
 - **A network or alias error at the first start.** The backend isn't
   netavark. See [Requirements](#requirements).
 - **The setup code isn't in `podman logs patchbay`.** Read
-  `journalctl --user -u patchbay`, which keeps the log after a restart.
+  `journalctl --user -u patchbay`, which keeps the log after a restart, for
+  example when the container has restarted since.
+
+## What the bundle doesn't have
+
+- **patchbay alone.** The Compose path has `compose.app.yaml`, which runs the
+  two patchbay services and leaves the engines to you. The bundle has no form
+  of it: every start brings up the monitoring and config backup engines. To
+  point patchbay at a LibreNMS and an Oxidized that you run yourself on a
+  Podman host, use the Docker path, or write your own units, which the project
+  doesn't test.
+- **The debug proxy.** The stack file's `debug-proxy` service has no unit. To
+  look inside the monitoring engine, use its command line, which needs no
+  port:
+
+  ```sh
+  podman exec -u librenms patchbay-monitor lnms list
+  podman exec -it -u librenms patchbay-monitor lnms user:add --role=admin debug-admin
+  ```
+
+  To open its web UI, publish the port on the loopback address for as long as
+  you need it, and read the warning that follows. Put this in a drop-in
+  `~/.config/containers/systemd/patchbay-monitor.container.d/local.conf` (on
+  4.9, add the same line to a full copy of `patchbay-monitor.container`):
+
+  ```ini
+  [Container]
+  PublishPort=127.0.0.1:8000:8000
+  ```
+
+  Then run `systemctl --user daemon-reload && systemctl --user restart
+  patchbay-monitor`, open `http://127.0.0.1:8000` (from another machine, an SSH
+  tunnel to the host's port 8000), and sign in with the account that you made.
+  Delete the drop-in and restart the unit when you finish. Nothing stands in
+  front of this port, as the proxy's password does on Docker, so keep it on the
+  loopback address, and don't leave it open. The config backup engine has no
+  web listener while patchbay writes its config.

@@ -10,6 +10,7 @@ put.
 
 ### Changed
 - ADR-0006 now says which stack revision freezes (the one the 1.0.0 stack file ships, with `stack.REVISION` raised in the 1.0.0 commit), lists all ten volumes and the kept `MYSQL_PASSWORD` key, and keeps the name `lnms_data`. AGENTS.md adds the revision step to the 1.0.0 release and says that 0.9x releases aren't pre-releases. (#505, #506)
+- The guides cover the stack file's named volumes, which a new install uses: how to copy a file out, put one in with the right owner (the env file, the key file, a backup of your own), copy the config history out and back, and move `data`, `share`, or `configs` to a folder on the host without leaving the database behind, which starts patchbay in setup mode. docs/deployment.md has the Docker steps, and docs/podman.md has the Podman ones, plus the host-folder example, that patchbay alone has no Podman form, and what to use in place of the debug proxy. The setup wizard and the deployment guide said that the config backup engine doesn't check a device's SSH host key. It does: the first key is trusted, and a different one later is refused. The plan, its slide deck, and the README roadmap say what is built. (#509, #511, #512, #513)
 
 ## [0.42.0] — 2026-12-15
 

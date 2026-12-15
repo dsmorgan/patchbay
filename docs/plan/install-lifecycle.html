@@ -516,7 +516,7 @@ footer p { max-width: 86ch; }
 <!-- 01 Summary -->
 <section class="panel cover" id="summary">
   <div class="topbar">
-    <p class="doc">patchbay install and lifecycle plan <span>Issue #311, updated December 12, 2026</span></p>
+    <p class="doc">patchbay install and lifecycle plan <span>Issue #311, updated December 15, 2026, at release 0.42.0</span></p>
     <div class="theme" role="group" aria-label="Color theme">
       <button type="button" data-set-theme="auto">Auto</button><button type="button" data-set-theme="light">Light</button><button type="button" data-set-theme="dark">Dark</button>
     </div>
@@ -526,7 +526,7 @@ footer p { max-width: 86ch; }
 
   <div class="cover-body">
     <p class="lede">This plan makes patchbay one managed stack: a stack file that you never edit, engines that patchbay sets up, and upgrade checks that run inside the image. It adds no host script, and it gives no container the Docker socket.</p>
-    <p class="status"><a class="chip yes" href="#decisions"><svg aria-hidden="true"><use href="#i-yes"/></svg>Decisions 1 to 9: made</a><a class="chip part" href="#decisions"><svg aria-hidden="true"><use href="#i-part"/></svg>Questions 10 and 11: a check in phase 2, and a spike in phase 4</a></p>
+    <p class="status"><a class="chip yes" href="#decisions"><svg aria-hidden="true"><use href="#i-yes"/></svg>Decisions 1 to 9: made</a><a class="chip part" href="#decisions"><svg aria-hidden="true"><use href="#i-part"/></svg>Questions 10 and 11: answered</a><a class="chip yes" href="#roadmap"><svg aria-hidden="true"><use href="#i-yes"/></svg>Phases 1 to 4 and 2b: built and released</a></p>
 
 <pre class="term" aria-label="The target quick start and the log line that ends it"><span class="p">$ </span>mkdir patchbay &amp;&amp; cd patchbay
 <span class="p">$ </span>curl -fsSLO https://github.com/dsmorgan/patchbay/releases/latest/download/compose.yaml
@@ -975,15 +975,15 @@ patchbay  | Open http://&lt;this host&gt;:8113/setup and enter the setup code </
       </div>
     </div>
     <h3 class="gap" style="margin-bottom:8px">On a Linux host with Podman</h3>
-    <p>Phase 2b ships the same stack as a bundle of Quadlet unit files, so systemd starts it at boot and restarts it on failure. The install is two commands longer than on Docker. The log shows the same setup code, and setup continues in the browser.</p>
-<pre class="term" style="max-width:900px" aria-label="The target quick start on Podman"><span class="p">$ </span>mkdir -p ~/.config/containers/systemd ~/.config/patchbay &amp;&amp; touch ~/.config/patchbay/.env
-<span class="p">$ </span>curl -fsSL https://github.com/dsmorgan/patchbay/releases/latest/download/patchbay-quadlet.tar.gz \
-    | tar -xz -C ~/.config/containers/systemd
+    <p>Phase 2b ships the same stack as a bundle of Quadlet unit files, so systemd starts it at boot and restarts it on failure. The install is 7 commands, against 4 on Docker. The log shows the same setup code, and setup continues in the browser.</p>
+<pre class="term" style="max-width:900px" aria-label="The target quick start on Podman"><span class="p">$ </span>loginctl enable-linger "$USER"
+<span class="p">$ </span>mkdir -p ~/.config/containers/systemd
+<span class="p">$ </span>curl -fsSLO https://github.com/dsmorgan/patchbay/releases/latest/download/patchbay-quadlet.tar.gz
+<span class="p">$ </span>tar -xz -C ~/.config/containers/systemd -f patchbay-quadlet.tar.gz
 <span class="p">$ </span>systemctl --user daemon-reload
 <span class="p">$ </span>systemctl --user start patchbay
-<span class="p">$ </span>loginctl enable-linger "$USER"
-<span class="p">$ </span>journalctl --user -u patchbay</pre>
-    <p class="note">The <code>loginctl</code> command runs once, so that the stack keeps running after you log out. A rootful install uses <code>/etc/containers/systemd/</code>, drops <code>--user</code>, and skips <code>loginctl</code>. Drop-in files such as <code>patchbay.container.d/local.conf</code> hold your local changes and survive an upgrade. The stated minimum is Podman 4.9. A NAS without Podman stays on the Docker path. Nothing on the Podman path has run yet, and the CI boot test of phase 2b is the first check.</p>
+<span class="p">$ </span>podman logs patchbay</pre>
+    <p class="note">The <code>loginctl</code> command runs once, first, so that the stack keeps running after you log out. A rootful install uses <code>/etc/containers/systemd/</code>, drops <code>--user</code>, and skips <code>loginctl</code>. Drop-in files such as <code>patchbay.container.d/local.conf</code> hold your local changes and survive an upgrade. The stated minimum is Podman 4.9. A NAS without Podman stays on the Docker path. CI boots the bundle rootless on Podman 4.9 for every release. A rootful install and Podman 5 have no automatic test yet.</p>
   </div>
 </section>
 
@@ -1055,9 +1055,10 @@ patchbay  | Open http://&lt;this host&gt;:8113/setup and enter the setup code </
 <span class="p">$ </span>docker compose run --rm patchbay patchbay restore --pre-upgrade
 <span class="p">$ </span>docker compose up -d</pre>
     <h3 class="gap" style="margin-bottom:8px">Upgrade on Podman</h3>
-    <p>Extract the bundle of the new release over the old one, and then reload and restart. That is three commands. The checks run in the image, so they work the same way. To hold a version, keep the bundle that you have. To go back, a drop-in file sets <code>Image=</code> to the earlier release.</p>
-<pre class="term" style="max-width:900px"><span class="p">$ </span>curl -fsSL https://github.com/dsmorgan/patchbay/releases/latest/download/patchbay-quadlet.tar.gz \
-    | tar -xz -C ~/.config/containers/systemd
+    <p>Extract the bundle of the new release over the old one, and then reload and restart. That is five commands, which remove the old units first. The checks run in the image, so they work the same way. To hold a version, keep the bundle that you have. To go back, a drop-in file sets <code>Image=</code> to the earlier release.</p>
+<pre class="term" style="max-width:900px"><span class="p">$ </span>curl -fsSLO https://github.com/dsmorgan/patchbay/releases/latest/download/patchbay-quadlet.tar.gz
+<span class="p">$ </span>rm -f ~/.config/containers/systemd/patchbay*.container ~/.config/containers/systemd/patchbay*.volume ~/.config/containers/systemd/patchbay*.network
+<span class="p">$ </span>tar -xz -C ~/.config/containers/systemd -f patchbay-quadlet.tar.gz
 <span class="p">$ </span>systemctl --user daemon-reload
 <span class="p">$ </span>systemctl --user restart patchbay</pre>
   </div>
@@ -1216,7 +1217,7 @@ patchbay  | Open http://&lt;this host&gt;:8113/setup and enter the setup code </
     <figure class="plate wide archview" aria-labelledby="arch2-h">
       <figcaption>
         <h3 id="arch2-h">Target: one published port, and patchbay sets up its engines</h3>
-        <p>After phases 1 to 4. The header of each engine names the image that it runs from. Everything in aqua is planned, and none of it is built yet.</p>
+        <p>After phases 1 to 4. The header of each engine names the image that it runs from. Everything in aqua has shipped, as of release 0.42.0.</p>
         <ul class="legend">
           <li><i class="sw target line"></i>New or changed since today</li>
           <li><i class="sw target dotline"></i>Files in a volume or a folder, not a network connection</li>
@@ -1409,7 +1410,7 @@ patchbay  | Open http://&lt;this host&gt;:8113/setup and enter the setup code </
             <tr><th scope="row">Alert receivers</th><td>The poller sends webhooks after each poll.</td><td class="same">Same</td><td class="same">Same</td></tr>
             <tr><th scope="row">Off-host share, optional</th><td>You mount a folder into two services and name it in <code>data/.env</code>. patchbay copies each snapshot there.</td><td>The stack file has the mount. One line in <code>.env</code> names your folder, and a switch on <strong>Settings</strong> turns delivery on.</td><td class="same">Same as the target</td></tr>
             <tr><th scope="row">Sign-in provider, optional</th><td>The web UI exchanges a code for a token when OIDC is on.</td><td class="same">Same</td><td class="same">Same</td></tr>
-            <tr><th scope="row">Browser and host shell</th><td>Three UIs on three ports: 8113, 8000, and 8888 on the loopback address.</td><td>One UI on port 8113, with sign-in on. Engine UIs open on the loopback address while you troubleshoot.</td><td>One UI on port 8113.</td></tr>
+            <tr><th scope="row">Browser and host shell</th><td>Three UIs on three ports: 8113, 8000, and 8888 on the loopback address.</td><td>One UI on port 8113, with sign-in on. The monitoring engine's UI opens on the loopback address while you troubleshoot.</td><td>One UI on port 8113.</td></tr>
             <tr><th scope="row">MCP client</th><td><code>/mcp</code> on port 8113, with a token from the env file.</td><td>The same endpoint. You create the token on <strong>Settings</strong>.</td><td class="same">Same</td></tr>
             <tr><th scope="row">Uptime monitor</th><td>Reads <code>/healthz</code> on port 8113, with no sign-in in any mode.</td><td class="same">Same</td><td class="same">Same</td></tr>
             <tr><th scope="row">Image registries</th><td>Five images: one from ghcr.io and four from Docker Hub. Three use the <code>latest</code> tag.</td><td>Five images. Three come from ghcr.io: <code>patchbay</code>, <code>patchbay-monitor</code>, and <code>patchbay-config-backup</code>, with engine versions pinned to each release. Two come from Docker Hub.</td><td>One image from ghcr.io.</td></tr>
@@ -1438,7 +1439,7 @@ patchbay  | Open http://&lt;this host&gt;:8113/setup and enter the setup code </
   <header>
     <span class="num">09</span>
     <h2>Three published ports become one</h2>
-    <p class="lede">Only patchbay publishes a port. The database and cache sit on an internal network with no route in or out, and the engine UIs open on localhost only while you troubleshoot.</p>
+    <p class="lede">Only patchbay publishes a port. The database and cache sit on an internal network with no route in or out, and the monitoring engine's UI opens on localhost only while you troubleshoot.</p>
   </header>
   <div class="body">
     <figure class="plate wide" aria-labelledby="exp-t">
@@ -1604,7 +1605,7 @@ patchbay  | Open http://&lt;this host&gt;:8113/setup and enter the setup code </
         <ol>
           <li>In patchbay: a <strong>Stack health</strong> panel on <strong>Ops</strong> shows each engine by role, with its version, its last successful work, and its errors.</li>
           <li>Logs: <code>docker compose logs monitor</code>.</li>
-          <li>Engine UIs on localhost: <code>docker compose --profile debug up -d debug-proxy</code> publishes them on <code>127.0.0.1</code> of the Docker host, and <code>docker compose rm -sf debug-proxy</code> closes them.</li>
+          <li>The monitoring engine's UI on localhost: <code>docker compose --profile debug up -d debug-proxy</code> publishes it on <code>127.0.0.1</code> of the Docker host, behind a password that each start makes, and <code>docker compose rm -sf debug-proxy</code> closes it. The Podman bundle has no debug proxy.</li>
           <li>Engine shell: <code>docker compose exec monitor sh</code>.</li>
         </ol>
       </div>
@@ -1738,7 +1739,7 @@ patchbay  | Open http://&lt;this host&gt;:8113/setup and enter the setup code </
           <tr>
             <td><span class="ph">2b. Podman with Quadlet</span><span class="sz">Size M, an optional path</span></td>
             <td class="get">The same stack as systemd services on Podman, from a bundle of unit files. Docker installs don't change.</td>
-            <td class="side" colspan="4">On Podman, an install is two commands longer than on Docker, and an upgrade is three commands. The ports and containers are the same as in phase 2.</td>
+            <td class="side" colspan="4">On Podman, an install is 7 commands, against 4 on Docker, and an upgrade is 5 commands. The ports and containers are the same as in phase 2.</td>
             <td class="when">Before 1.0</td>
           </tr>
           <tr>
@@ -1865,8 +1866,8 @@ patchbay  | Open http://&lt;this host&gt;:8113/setup and enter the setup code </
 <section class="panel" id="decisions">
   <header>
     <span class="num">12</span>
-    <h2>Nine decisions are made, and two questions wait for evidence</h2>
-    <p class="lede">The maintainer made decisions 1 to 9 on December 12, 2026. Questions 10 and 11 need evidence, not a decision: an acceptance check in phase 2 answers the first, and a spike in phase 4 answers the second.</p>
+    <h2>Nine decisions are made, and both questions are answered</h2>
+    <p class="lede">The maintainer made decisions 1 to 9 on December 12, 2026. Questions 10 and 11 needed evidence, not a decision. The acceptance check in phase 2 answered the first, and the spike in phase 4 answered the second.</p>
   </header>
   <div class="body">
     <h3 class="dec-h wide">Decisions 1 to 9<span class="chip yes"><svg aria-hidden="true"><use href="#i-yes"/></svg>Decided December 12, 2026</span></h3>
@@ -1935,18 +1936,18 @@ patchbay  | Open http://&lt;this host&gt;:8113/setup and enter the setup code </
         </div>
       </li>
     </ol>
-    <h3 class="dec-h wide">Questions 10 and 11<span class="chip part"><svg aria-hidden="true"><use href="#i-part"/></svg>Open until the work answers them</span></h3>
+    <h3 class="dec-h wide">Questions 10 and 11<span class="chip part"><svg aria-hidden="true"><use href="#i-part"/></svg>Answered</span></h3>
     <ol class="dec pend wide" start="10">
       <li>
         <h4>Which Compose version does the container UI of a NAS bundle?</h4>
         <div class="ans">
-          <p><strong>The first acceptance check of phase 2 answers it.</strong> Run <code>docker compose version</code> on the NAS, and then run <code>docker compose config</code> on the stack file there. This plan's draft of the stack file passes on Compose 5.8, and no older version has run it.</p>
+          <p><strong>Docker Compose 2.20.1 and Docker Engine 24.0.</strong> The acceptance check ran the stack file on a Synology NAS. The stack file needs both, or later, and CI runs it on Compose 2.20.1 for every release.</p>
         </div>
       </li>
       <li>
         <h4>How do SNMP credentials rotate?</h4>
         <div class="ans">
-          <p><strong>A spike in phase 4 decides.</strong> The LibreNMS API can't change the SNMP credential of a device that exists. The options are to remove the device and add it again, or to put a helper in the engine image.</p>
+          <p><strong>A helper in the engine image.</strong> The LibreNMS API can't change the SNMP credential of a device that exists, and removing the device and adding it again would delete its history. patchbay writes a request with the new secret to a volume, and the helper updates each device that uses it. <strong>Settings</strong> changes the secret of a credential that devices use.</p>
         </div>
       </li>
     </ol>
@@ -1963,7 +1964,7 @@ patchbay  | Open http://&lt;this host&gt;:8113/setup and enter the setup code </
 
     <footer>
       <p>Evidence: the public deployment guide and stack file at release 0.34.0, and 14 upgrade guides from one real NAS install. The written plan, with the decisions, the phases, the follow-up issues, and the risks, is <a href="https://github.com/dsmorgan/patchbay/blob/main/docs/plan/install-lifecycle.md">docs/plan/install-lifecycle.md</a> in the patchbay repository. The plan answers issue <a href="https://github.com/dsmorgan/patchbay/issues/311">#311</a>, and links the tracking issue of each phase.</p>
-      <p>The stack file, the unit bundle, the engine images, the setup pages, and the <code>patchbay stack</code>, <code>patchbay access</code>, and <code>patchbay restore</code> commands in this deck are planned. None of them exists yet.</p>
+      <p>Status at release 0.42.0: phases 1 to 4 and 2b are built and released, and phases 5 and 6, and the north star, are planned. Before 1.0, the hand run of a Podman 5 install and a rootful install (#346), the upgrade baseline (#441), and the findings of the review in #499 are left. The written plan lists the choices made while building.</p>
     </footer>
   </div>
 </section>

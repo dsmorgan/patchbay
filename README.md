@@ -290,15 +290,20 @@ the map. Only a declaration can say where such a port leads.
 
 ## Roadmap
 
-The next goal is a one-step install with managed upgrades
-([#311](https://github.com/dsmorgan/patchbay/issues/311)): one stack file
-that you never edit, supporting tools that patchbay sets up for you, and
-upgrade checks inside the image. The
-[install and lifecycle plan](docs/plan/install-lifecycle.md) has the target
-experience, the decisions, and the phases. A
+The next goal is 1.0: a one-step install with managed upgrades
+([#311](https://github.com/dsmorgan/patchbay/issues/311)). The first four
+phases of the
+[install and lifecycle plan](docs/plan/install-lifecycle.md) are built and
+released: one stack file that you never edit, with engines that patchbay sets
+up, upgrade checks inside the image, devices and their credentials on
+**Settings** with a setup wizard, and a Podman path through Quadlet units. A
 [slide deck](https://dsmorgan.github.io/patchbay/plan/install-lifecycle.html)
-draws the architecture today, at the target, and at the north star. None of
-it is built yet.
+draws the architecture today, at the target, and at the north star. Before 1.0
+ships, a hand run of a new install on Podman 5 and a rootful install, the
+upgrade baseline ([#441](https://github.com/dsmorgan/patchbay/issues/441)),
+and the findings of the
+[plan review](https://github.com/dsmorgan/patchbay/issues/499) are left. After
+1.0, native config backup and native SNMP collection replace the engines.
 
 For the earlier phases and their status, see the
 [phased roadmap](docs/architecture.md#phased-roadmap).

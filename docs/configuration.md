@@ -226,12 +226,28 @@ does describe your network, and it has the addresses of your data sources if the
 database owns them. Comments in a file don't survive an
 import and export, but notes do.
 
-With docker compose, run the commands in the `patchbay` container, where your
-`./data` folder is `/data`. To start a settings file, edit it, and import it:
+With docker compose, run the commands in the `patchbay` container, where
+`/data` is the `data` volume or your `./data` folder. To start a settings
+file, edit it, and import it, with a folder on the host:
 
 ```sh
 docker compose exec patchbay patchbay settings export /data/settings.toml
 sudoedit data/settings.toml
+docker compose exec patchbay patchbay settings import --dry-run
+docker compose exec patchbay patchbay settings import
+```
+
+With the stack file's `data` volume, you can't edit the file in place. Copy it
+out, edit your copy, and put it back with the one-off container that
+[Move files into and out of a
+volume](deployment.md#move-files-into-and-out-of-a-volume) describes:
+
+```sh
+docker compose exec patchbay patchbay settings export /data/settings.toml
+docker compose cp patchbay:/data/settings.toml ./settings.toml
+nano settings.toml
+docker compose run --rm --no-deps -T --entrypoint sh patchbay \
+  -c 'umask 077; cat > /data/settings.toml' < settings.toml
 docker compose exec patchbay patchbay settings import --dry-run
 docker compose exec patchbay patchbay settings import
 ```
