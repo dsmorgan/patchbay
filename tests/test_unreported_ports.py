@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 import httpx
 import pytest
 
-from patchbay import attention
+from patchbay import attention, known_cables
 from patchbay import db as pdb
 from patchbay import normalize
 from patchbay.collectors.librenms import UNPOLLED_STATE_KEY
@@ -235,6 +235,7 @@ def _iso(t: float) -> str:
     {"status": 0},   # down
     {"disabled": 1},
     {"last_polled": _iso(T0)},   # LibreNMS's poller stopped
+    {"last_polled": "2027-01-01 00:00:00"},   # ...an older one's, with no zone
 ])
 def test_a_device_librenms_isnt_polling_restarts_the_run(conn, clean_env, monkeypatch,
                                                         listing):
@@ -257,6 +258,30 @@ def test_a_device_librenms_polled_within_the_bound_counts(conn, clean_env, monke
     _polls(conn, clean_env, monkeypatch, T0 + STEP, T0 + 3 * STEP, SHORT[:1],
            devices=((1, "sw1", {"last_polled": _iso(T0 - 2000)}),))
     assert _run(conn, SHORT[1]) == (T0 + STEP, T0 + 3 * STEP, 3)
+
+
+def test_a_last_polled_without_a_zone_holds_once_it_stays_put(conn, clean_env,
+                                                               monkeypatch):
+    """An older LibreNMS's last_polled has no zone, so its age can't be
+    read: one that changes from poll to poll counts, and one that stays
+    the same for over an hour holds the device."""
+    def polled(at):
+        return datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+    _poll(conn, clean_env, monkeypatch, T0, SHORT)
+    at = T0 + STEP
+    while at <= T0 + 3600:
+        _poll(conn, clean_env, monkeypatch, at, SHORT[:1],
+              devices=((1, "sw1", {"last_polled": polled(at - 60)}),))
+        at += STEP
+    assert _run(conn, SHORT[1]) == (T0 + STEP, T0 + 3600, 12)
+    frozen = {"last_polled": polled(T0 + 3600 - 60)}
+    _polls(conn, clean_env, monkeypatch, T0 + 3600 + STEP, T0 + 7200, SHORT[:1],
+           devices=((1, "sw1", frozen),))
+    assert _run(conn, SHORT[1])[2] == 24   # an hour of the same value counts
+    _poll(conn, clean_env, monkeypatch, T0 + 7200 + STEP, SHORT[:1],
+          devices=((1, "sw1", frozen),))
+    assert _run(conn, SHORT[1]) == (None, None, None)
 
 
 def test_a_failed_listing_holds_a_device_another_entry_refreshes(
@@ -402,6 +427,20 @@ def test_a_known_cable_keeps_its_end_and_its_alert(conn, clean_env, monkeypatch)
     assert [i["key"] for i in attention._link_down(conn, None, [])] == [
         f"link-down:sw1:{SHORT[1]}:sw2:1/0/1"]
     assert conn.execute("SELECT last_up FROM known_cables").fetchone()[0] is None
+
+
+def test_a_retired_known_cable_lets_its_end_go(conn, clean_env, monkeypatch):
+    """Once the operator retires the known cable, link-down no longer
+    watches it, and the lost port's row goes at the next collection."""
+    lldp = [{"local_device_id": 1, "local_port_id": 101, "remote_hostname": "sw2",
+             "remote_port": "1/0/1"}]
+    last = _down_cable(conn, clean_env, monkeypatch, links=lldp)
+    assert SHORT[1] in _ports(conn)
+    assert known_cables.retire(conn, known_cables.ends_of("sw1", SHORT[1], "sw2", "1/0/1"),
+                               last)
+    _poll(conn, clean_env, monkeypatch, last + STEP, {1: SHORT[:1], 2: ["1/0/1"]},
+          devices=((1, "sw1"), (2, "sw2")))
+    assert SHORT[1] not in _ports(conn)
 
 
 def test_per_port_data_survives_the_drop(conn, clean_env, monkeypatch):

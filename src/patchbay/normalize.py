@@ -343,15 +343,16 @@ def _latest_listing(conn: sqlite3.Connection) -> tuple[float, set[str], float] |
 
 def _cable_ends(conn: sqlite3.Connection) -> set[tuple[str, str]]:
     """The ports at either end of a cable that link-down watches: a stated
-    links row (attention.STATED_LINK_SOURCES) or a known cable (#79)."""
+    links row (attention.STATED_LINK_SOURCES) or a known cable (#79) that
+    the operator hasn't retired."""
     from .attention import STATED_LINK_SOURCES
     marks = ",".join("?" * len(STATED_LINK_SOURCES))
     ends: set[tuple[str, str]] = set()
     for r in conn.execute(
             "SELECT a_device, a_interface, b_device, b_interface FROM links "
             f"WHERE source IN ({marks}) UNION ALL "
-            "SELECT a_device, a_interface, b_device, b_interface FROM known_cables",
-            STATED_LINK_SOURCES):
+            "SELECT a_device, a_interface, b_device, b_interface FROM known_cables "
+            "WHERE retired_at IS NULL", STATED_LINK_SOURCES):
         ends.update(((r[0], r[1]), (r[2], r[3])))
     return ends
 
@@ -372,11 +373,11 @@ def _drop_unreported_librenms_ports(conn: sqlite3.Connection) -> int:
     UNREPORTED_PORT_POLLS, unless it is an end of a cable that link-down
     watches (_cable_ends): a cable to a port that the device lost, such as
     a dead stack member's, is still down, and its record keeps the row
-    until the operator retires the cable or it ages out. A database whose
-    last collection predates #485, or whose record of it is unreadable,
-    loses nothing. Everything else about a port is keyed by its (device,
-    name), not by this row, and stays. Returns the number of rows
-    dropped."""
+    until the operator retires or undeclares the cable, or it ages out. A
+    database whose last collection predates #485, or whose record of it
+    is unreadable, loses nothing. Everything else about a port is keyed by
+    its (device, name), not by this row, and stays. Returns the number of
+    rows dropped."""
     latest = _latest_listing(conn)
     if latest is None:
         return 0
@@ -419,8 +420,9 @@ def _drop_unreported_librenms_ports(conn: sqlite3.Connection) -> int:
     gone = [r for r in due if (r["dev"], r["name"]) not in cables]
     if gone:
         conn.executemany("DELETE FROM interfaces WHERE id = ?", [(r["id"],) for r in gone])
+        # names come from the network: repr keeps one from forging a line
         log.info("dropped %d port(s) LibreNMS no longer lists: %s", len(gone),
-                 ", ".join(f"{r['dev']}:{r['name']}" for r in gone[:20]))
+                 ", ".join(repr(f"{r['dev']}:{r['name']}") for r in gone[:20]))
     return len(gone)
 
 
