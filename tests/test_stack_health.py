@@ -23,7 +23,8 @@ NOW = 1_800_000_000.0
 
 
 def stamp(t):
-    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t))
+    """LibreNMS 26.11's format: ISO 8601 UTC."""
+    return time.strftime("%Y-%m-%dT%H:%M:%S.000000Z", time.gmtime(t))
 
 
 @pytest.fixture()
@@ -306,3 +307,16 @@ def test_a_note_in_a_setting_ships_as_the_export_shows_it(note_file, client, mon
     engines(monkeypatch, healthy)
     assert "typed-in-a-note-4711" in c.get("/settings/cables").text
     assert "typed-in-a-note-4711" in c.get("/ops/support-bundle").json()["settings"]
+
+
+def test_last_polled_forms():
+    """#478: the ISO UTC form of LibreNMS 26.11, the older local form, garbage."""
+    t = 1_797_285_432.0           # 2026-12-14 21:57:12 UTC
+    assert stack_health._local_time("2026-12-14T21:57:12.000000Z") == t
+    assert stack_health._local_time("2026-12-14T21:57:12Z") == t
+    assert stack_health._local_time("2026-12-14T21:57:12+00:00") == t
+    assert stack_health._local_time(stamp(NOW)) == NOW
+    legacy = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(NOW))
+    assert stack_health._local_time(legacy) == time.mktime(time.localtime(NOW))
+    for bad in (None, "", "never", 12, "2026-12-14", "2026-13-45 99:00:00", "0001-01-01 00:00:00"):
+        assert stack_health._local_time(bad) is None

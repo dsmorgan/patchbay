@@ -709,6 +709,25 @@ DEVICE_BOOT_COLUMNS = frozenset(
     {"device", "source", "ref", "uptime_s", "as_of", "booted_at", "seen_at"})
 
 
+def polled_time(raw: Any, local: bool = False) -> float | None:
+    """When LibreNMS last polled a device, epoch seconds, from its
+    `last_polled`: ISO 8601 such as 2026-12-14T21:57:12.000000Z (UTC, with or
+    without fractional seconds, Z, or an offset), or the older
+    'YYYY-MM-DD HH:MM:SS'. A time with no zone is read as this host's local
+    time when `local` is true, and is None otherwise. None for anything else."""
+    from datetime import datetime
+    raw = raw.strip() if isinstance(raw, str) else ""
+    if len(raw) < 19:                  # a date and a time to the second
+        return None
+    try:
+        at = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if at.tzinfo is None and not local:
+            return None
+        return at.timestamp()
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
 def positive_seconds(raw: Any) -> int | None:
     """A reported uptime as whole seconds; None when it is missing, not a
     number, or not above zero (a down device reports 0)."""
