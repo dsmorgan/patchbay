@@ -27,7 +27,7 @@
       <th scope="col"><span class="sr">Actions</span></th></tr></thead>
     <tbody>
     {% for d in dv.devices %}
-    <tr id="device-{{ d.name }}">
+    <tr class="row" id="device-{{ d.name }}">
       <td class="mono">{{ d.name }}</td><td class="mono">{{ d.address }}</td>
       <td>{{ d.snmp or "none" }}</td>
       <td>{% if d.missing %}<span class="tag warn">{{ d.engine }}</span>{% else %}{{ d.engine }}{% endif %}</td>
