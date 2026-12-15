@@ -11,12 +11,16 @@
    views render the same facts through the same macros, so the two cannot
    drift. Each macro emits <td>s only — the caller owns the row and any
    page-specific columns around them. #}
-{% macro port_cells(p, vp, pr, cap) -%}
-<td><span class="dot {{ 'up' if p.oper_status == 'up' else 'down' }}"></span>{{ p.oper_status or '?' }}{%
-      if p.last_change %} <span class="muted" style="font-size: 0.75rem" title="the link last changed state {{ p.last_change | stamp }}">· {{ p.last_change | ago }} ago</span>{% endif %}</td>
+{# `stale`: no source has reported the port recently (#485,
+   device_view.port_stale), so its status and speed are its last, shown muted #}
+{% macro port_cells(p, vp, pr, cap, stale=false) -%}
+<td>{% if stale %}<span class="dot stale"></span><span title="no source has reported this port {{ 'since ' ~ (p.last_seen | stamp) if p.last_seen else 'recently' }}: it last read {{ p.oper_status or 'no status' }}">not seen</span>{%
+      if p.last_seen %} <span class="muted" style="font-size: 0.75rem">· {{ p.last_seen | ago }} ago</span>{% endif %}{%
+    else %}<span class="dot {{ 'up' if p.oper_status == 'up' else 'down' }}"></span>{{ p.oper_status or '?' }}{%
+      if p.last_change %} <span class="muted" style="font-size: 0.75rem" title="the link last changed state {{ p.last_change | stamp }}">· {{ p.last_change | ago }} ago</span>{% endif %}{% endif %}</td>
     <td class="muted">{{ p.admin_status or '-' }}</td>
-    <td class="mono">{{ p.speed_bps | speed }}{% if cap %} <span class="muted">({{ cap | speed }})</span>{% endif %}{%
-      if p.oper_status != 'up' %}{# a down port reports no speed (#298) #}{%
+    <td class="mono{{ ' muted' if stale }}">{{ p.speed_bps | speed }}{% if cap %} <span class="muted">({{ cap | speed }})</span>{% endif %}{%
+      if p.oper_status != 'up' and not stale %}{# a down port reports no speed (#298) #}{%
         set last, rated = p.last_speed_bps, p.rated_speed_bps %}{%
         if last and last != p.speed_bps %} <span class="muted" title="the speed this port last ran at">(was {{ last | speed }})</span>{% endif %}{%
         if rated and rated not in (last, p.speed_bps) %} <span class="muted" title="rated speed, read from the interface name: it says nothing of the module or cable in the port">{{ rated | speed }} port</span>{% endif %}{%

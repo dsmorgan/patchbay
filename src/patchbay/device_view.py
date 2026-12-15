@@ -57,6 +57,18 @@ def device_liveness(dev) -> dict:
     return {"stale": stale, "live": dev["status"] == "up" and not stale}
 
 
+def port_stale(port) -> bool:
+    """Whether no source has reported an interfaces row for DEVICE_STALE_S,
+    the window a device goes stale in (#485): a port its device stopped
+    reporting, such as one LibreNMS listed under another name for a while,
+    which stays until normalize drops it. Its status, speed, and rates are
+    the last it had, not current."""
+    from . import db
+    from .attention import DEVICE_STALE_S
+
+    return (port["last_seen"] or 0) < db.now() - DEVICE_STALE_S
+
+
 def device_gone(dev) -> bool:
     """Whether a devices row is down or stale, as the rail counts it, so that
     its address or MAC table can be left over. A state between up and down (a
@@ -399,7 +411,8 @@ def device_page(conn: sqlite3.Connection, name: str, capacities: dict,
     behind a listed port's VLANs (`oldest_backup`). `d` is the row
     `as_shown`. `stale` and `live` are `device_liveness`, but an unmanaged
     switch that is unknown isn't stale: its feeding port may have gone down
-    a minute ago.
+    a minute ago. `stale_ports` names the listed ports no source has
+    reported recently (`port_stale`).
     `capacities` is `settings.capacities`."""
     dev = conn.execute("SELECT * FROM devices WHERE name = ?", (name,)).fetchone()
     if dev is None:
@@ -492,4 +505,6 @@ def device_page(conn: sqlite3.Connection, name: str, capacities: dict,
         "endpoints_by_port": endpoints_by_port, "endpoints_other": endpoints_other,
         "links": links, "links_by_port": links_by_port, "children": children,
         "tunnels": tunnels, **liveness,
+        "stale_ports": {p["name"] for p in ports + vnic_ports + kernel_ports
+                        if port_stale(p)},
     }

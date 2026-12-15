@@ -773,6 +773,30 @@ def test_device_gives_no_current_rate_for_a_down_or_stale_device(
     assert "41 °C" not in mcp_client.get("/device/core1").text
 
 
+def test_device_marks_a_port_nobody_reports_as_stale(mcp_client, demo_db):
+    """#485: a port its live device stopped reporting (renamed, say) keeps
+    its last status until it is dropped; the answer and the page say it
+    wasn't seen, and give no current rate."""
+    live = {p["name"]: p for p in _call(mcp_client, "device", {"name": "core1"})["ports"]}
+    assert live["1/0/1"]["in_bps"] and not live["1/0/1"]["stale"]
+    _seed(demo_db, ("UPDATE interfaces SET last_seen = ? WHERE name = '1/0/1' AND "
+                    "device_id = (SELECT id FROM devices WHERE name = 'core1')",
+                    (db.now() - 3 * 3600,)))
+    out = _call(mcp_client, "device", {"name": "core1"})
+    assert not out["device"]["stale"]
+    ports = {p["name"]: p for p in out["ports"]}
+    assert ports["1/0/1"]["stale"]
+    assert (ports["1/0/1"]["in_bps"], ports["1/0/1"]["out_bps"]) == (None, None)
+    assert ports["1/0/1"]["oper_status"] == live["1/0/1"]["oper_status"]
+    # the other ports are as live as before
+    assert not ports["1/0/2"]["stale"] and ports["1/0/2"]["in_bps"] == live["1/0/2"]["in_bps"]
+    page = mcp_client.get("/device/core1").text
+    row = page[page.index('<tr id="port-1/0/1">'):]
+    row = row[:row.index("</tr>")]
+    assert '<span class="dot stale"></span>' in row and "not seen" in row
+    assert page.count('<span class="dot stale"></span>') == 1
+
+
 def test_device_folds_case_only_onto_one_device(clean_env, demo_db):
     from patchbay import device_view
     _seed(demo_db, ("INSERT INTO devices (name, role, source) VALUES (?, ?, ?)",
