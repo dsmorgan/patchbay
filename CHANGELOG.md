@@ -8,6 +8,9 @@ put.
 
 ## [Unreleased]
 
+### Changed
+- ADR-0006 now says which stack revision freezes (the one the 1.0.0 stack file ships, with `stack.REVISION` raised in the 1.0.0 commit), lists all ten volumes and the kept `MYSQL_PASSWORD` key, and keeps the name `lnms_data`. AGENTS.md adds the revision step to the 1.0.0 release and says that 0.9x releases aren't pre-releases. (#505, #506)
+
 ## [0.42.0] — 2026-12-15
 
 ### Upgrade notes

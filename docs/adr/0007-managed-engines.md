@@ -96,7 +96,7 @@ checks, in the change that adds it. An API request not on the list fails
 the test. For a file write, the issue that adds it names the module allowed
 to write there, and the test checks it. The file formats follow
 [ADR-0006](0006-upgrades.md): a minor only adds, and the request volume
-is part of stack revision 1. A write that you start in the UI needs a signed-in session and the
+is part of the stack layout that 1.0.0 freezes. A write that you start in the UI needs a signed-in session and the
 existing cross-origin check.
 
 ## Why

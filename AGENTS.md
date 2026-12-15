@@ -541,6 +541,12 @@ with the tag. The image
 runs as uid 10001; docs/deployment.md covers the compose services,
 permissions, upgrades, and backups.
 
+0.9x releases are normal GitHub releases, not pre-releases: the release
+lookups (CI and the update check) ignore pre-releases.
+
 For the 1.0.0 release, the stack files switch to the major tag in the
-release commit itself (step 5): users get them as release assets, which
-`release.yml` attaches only when you publish the release, after the build.
+release commit itself (step 5). The same commit raises `stack.REVISION`, so
+that Ops reports a kept file as behind and shows the refresh command, and
+you regenerate the stack files and `quadlet/`. Users get the files as
+release assets, which `release.yml` attaches only when you publish the
+release, after the build.
