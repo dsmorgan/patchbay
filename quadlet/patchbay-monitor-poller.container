@@ -39,6 +39,7 @@ Volume=patchbay-engine-secrets.volume:/run/patchbay/engine:ro
 Volume=patchbay-link.volume:/run/patchbay/link:ro
 Network=patchbay-engines.network:alias=monitor-poller
 Network=patchbay-default.network:alias=monitor-poller
+AddCapability=NET_RAW
 
 [Service]
 Restart=always

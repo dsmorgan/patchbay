@@ -174,6 +174,10 @@ services:
       - engine-secrets:/run/patchbay/engine
       - link:/run/patchbay/link
       - requests:/run/patchbay/requests                  # removes an SNMP request once read (#415)
+    # fping needs it to ping a device, and LibreNMS pings before it adds one.
+    # Docker's default set has it and Podman's doesn't, so the units get it
+    # here (#520)
+    cap_add: [NET_RAW]
     networks:
       engines:
       default:
@@ -196,6 +200,7 @@ services:
       - lnms_data:/data
       - engine-secrets:/run/patchbay/engine:ro
       - link:/run/patchbay/link:ro                       # its dispatcher only reads: the folder, a rotation's state
+    cap_add: [NET_RAW]                                   # its pollers ping each device, as the engine does (#520)
     networks: [engines, default]
     depends_on:
       monitor:
