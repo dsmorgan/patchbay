@@ -315,7 +315,14 @@ if [ -n "$old_bundle" ]; then
         --entrypoint snmpd "ghcr.io/dsmorgan/patchbay-monitor:$old_version" -f -Lo -C -c /etc/snmp/snmpd.conf > /dev/null
     until_ok 120 "the simulated device to answer" \
         px patchbay-monitor snmpget -v2c -c cipublic -t 2 -r 0 snmp-sim 1.3.6.1.2.1.1.5.0
-    add_sim snmp-sim
+    # LibreNMS pings a device before it adds it, which needs NET_RAW (#520):
+    # a previous bundle without it gets the device after the upgrade instead
+    if grep -qx 'AddCapability=NET_RAW' "$units/patchbay-monitor.container"; then
+        add_sim snmp-sim
+    else
+        echo "the previous bundle's monitoring engine can't ping (#520): the device is added after the upgrade"
+        sim_devices=0
+    fi
     hand_written_oxidized
     engines_before
 
@@ -341,6 +348,13 @@ print(release.recorded_release(c))" | tr -d '\r')
     signed_in || fail "the password from before the upgrade doesn't sign in"
     [ "$(code "$base/setup")" != 200 ] || fail "the upgrade put patchbay back in setup mode"
     engines_kept "after the upgrade"
+    if [ "$sim_devices" = 0 ]; then
+        step "upgrade: the new monitoring engine pings, so it takes the simulated device (#520)"
+        grep -qx 'AddCapability=NET_RAW' "$units/patchbay-monitor.container" || fail "the new bundle's monitoring engine has no NET_RAW"
+        add_sim snmp-sim
+        sim_devices=1
+        engines_before "after the upgrade, with the device"
+    fi
     echo "upgraded from $old_version to $now"
 
     step "go back, as the guide does: stop, restore the pre-upgrade backup with the newer image, set the earlier image on patchbay's three units"
