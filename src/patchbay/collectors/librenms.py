@@ -629,6 +629,9 @@ class LibreNmsCollector:
         # devices whose ports this poll didn't list, failed or empty: the
         # unreported-port drop leaves theirs alone (#485)
         unpolled: set[str] = set()
+        # one time for every port this collection lists, so that a port it
+        # left out is exactly one with an older librenms_seen (#485)
+        listed_at = db.now()
         discards = fetched["discards"]
         n_devices = n_ports = n_links = 0
         # the write phase: no network I/O from here on
@@ -682,6 +685,7 @@ class LibreNmsCollector:
                     port_map[p["port_id"]] = (name, p["ifName"])
                 db.upsert_interface(
                     conn, device_id=dev_id, name=p["ifName"], source=NAME,
+                    librenms_seen=listed_at,
                     ifindex=p.get("ifIndex"),
                     admin_status=p.get("ifAdminStatus"),
                     oper_status=p.get("ifOperStatus"),

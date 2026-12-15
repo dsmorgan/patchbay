@@ -125,9 +125,9 @@ applies = "managed_config_backup"
 id = "unreported-ports"
 release = "0.41.0"
 kind = "confirm"
-title = "The first LibreNMS poll removes the ports LibreNMS no longer lists"
-body = """The first LibreNMS poll after the upgrade removes the ports that LibreNMS \
-stopped listing more than a day earlier, such as a second set of a switch's ports under \
-other names, which earlier releases kept with their last status. A port that another \
-source reports stays. Settings, cables, VLANs, roles, and traffic history for a port are \
-kept by its name, so a port that comes back has them again (#485)."""
+title = "patchbay removes the ports LibreNMS no longer lists"
+body = """A day after the upgrade, patchbay removes the ports that LibreNMS no longer \
+lists, such as a second set of a switch's ports under other names, which earlier releases \
+kept with their last status. A port that another source reports stays. Settings, cables, \
+VLANs, roles, and traffic history for a port are kept by its name, so a port that comes \
+back has them again (#485)."""

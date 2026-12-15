@@ -4717,6 +4717,8 @@ def all_ports(request: Request, state: str | None = None):
             groups.append({
                 "dev": d["name"], "ports": shown, "pv": pv, "pr": pr,
                 "eps": eps,
+                # ports no source has reported lately (#485)
+                "stale": {p["name"] for p in shown if device_view.port_stale(p)},
                 "caps": {i: c for (dv, i), c in settings.capacities.items()
                          if dv == d["name"]},
             })
