@@ -101,8 +101,8 @@ From phase 2, an install also keeps a stack file (`compose.yaml`, or
 project publishes: `ghcr.io/dsmorgan/patchbay-monitor` and
 `ghcr.io/dsmorgan/patchbay-config-backup`. 1.0 promises to keep that layout,
 so the rules above cover it, as the closing paragraph of "Rules from 1.0"
-says. This amendment states what that means. Revision 1 freezes with 1.0.0,
-and the rules bind from there (see the
+says. This amendment states what that means. The revision that 1.0.0 ships freezes
+(see the amendment of 2026-12-15 below), and the rules bind from there (see the
 [plan](../plan/install-lifecycle.md#phase-2-one-stack-file-l)).
 
 ### The layout
@@ -172,7 +172,7 @@ revision changes only when the layout changes.
 
 ### Consequences
 
-- **Phase 2 freezes revision 1** before 1.0.0, so it must hold what phases 3
+- **Phase 2 settles the revision that 1.0.0 ships**, so it must hold what phases 3
   and 4 need.
 - **The CI job for rule 5 is new work.** It runs the previous minor's image
   against the current minor's engines, as part of the stack test of #338.
@@ -193,7 +193,7 @@ override file depends on service names, so the bundle is part of the layout.
   `-config-backup`, each `.container`, with the container names and the
   `Wants=` and `PartOf=` links that make `patchbay.service` start, stop, and
   restart the stack
-- the volume unit names `patchbay-data` and the other seven, the network
+- the ten volume unit names (listed in the amendment of 2026-12-15), the network
   unit names `patchbay-default` and `patchbay-engines`, and the `VolumeName=`
   and `NetworkName=` they set. The bundle names its volumes
   `patchbay-<name>`, a set separate from Compose's, so an install uses one
@@ -243,3 +243,21 @@ override file depends on service names, so the bundle is part of the layout.
   (#345) that the formats agree.
 - Raising the minimum on a minor would leave a host that can't upgrade
   without replacing Podman.
+
+## Amendment (2026-12-15): what freezes, issues #505 and #506
+
+The revision that the 1.0.0 stack file ships freezes, not revision 1 or 2.
+The 1.0.0 commit raises `stack.REVISION` (to 3 if nothing else raises it
+first), so **Ops** reports an older kept file as behind and shows the refresh
+command.
+
+The layout also includes:
+
+- the ten volumes: `data`, `share`, `requests`, `requests-config-backup`,
+  `link`, `link-config-backup`, `configs`, `engine-secrets`, `dbdata`, and
+  `lnms_data` (each also a `patchbay-<name>` unit on Podman)
+- one more `.env` key, beyond the list above: `MYSQL_PASSWORD` (`init.env` on
+  Podman), which `init` adopts into `engine-secrets` (#441)
+
+`lnms_data` keeps its underscore. A rename would move every install's
+LibreNMS data to a new volume.
