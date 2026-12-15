@@ -4705,7 +4705,10 @@ def all_ports(request: Request, state: str | None = None):
                 "SELECT * FROM interfaces WHERE device_id = ? ORDER BY ifindex, name",
                 (d["id"],)) if port_kind(p["name"]) == "physical"]
             n_total += len(ports)
-            up = [p for p in ports if p["oper_status"] == "up"]
+            # ports no source has reported lately (#485): their status is
+            # their last, so none counts as up
+            stale = {p["name"] for p in ports if device_view.port_stale(p)}
+            up = [p for p in ports if p["oper_status"] == "up" and p["name"] not in stale]
             n_up += len(up)
             shown = ports if show_all else up
             if not shown:
@@ -4716,9 +4719,7 @@ def all_ports(request: Request, state: str | None = None):
                 "WHERE device = ? GROUP BY interface", (d["name"],))}
             groups.append({
                 "dev": d["name"], "ports": shown, "pv": pv, "pr": pr,
-                "eps": eps,
-                # ports no source has reported lately (#485)
-                "stale": {p["name"] for p in shown if device_view.port_stale(p)},
+                "eps": eps, "stale": stale,
                 "caps": {i: c for (dv, i), c in settings.capacities.items()
                          if dv == d["name"]},
             })

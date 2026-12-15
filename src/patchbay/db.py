@@ -84,12 +84,15 @@ CREATE TABLE IF NOT EXISTS interfaces (
     -- who reports the port (#485): when the LibreNMS collector last did,
     -- and when any other source did. A row no other source has reported
     -- is LibreNMS's alone, the only kind its unreported-port drop removes
-    -- (normalize._drop_unreported_librenms_ports). unlisted_since: the
-    -- first LibreNMS collection of the device that left it out, NULL
-    -- while the latest one lists it
+    -- (normalize._drop_unreported_librenms_ports). The unlisted run, NULL
+    -- while the latest collection lists the port: unlisted_since and
+    -- unlisted_at, the first and the latest LibreNMS collection of the
+    -- device in a row that left it out, and unlisted_polls, how many
     librenms_seen REAL,
     others_seen REAL,
     unlisted_since REAL,
+    unlisted_at REAL,
+    unlisted_polls INTEGER,
     last_seen REAL,
     UNIQUE (device_id, name)
 );
@@ -968,25 +971,7 @@ def init(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE interfaces ADD COLUMN last_speed_at REAL")
     if "last_change" not in icols:  # #468: when the link last changed state
         conn.execute("ALTER TABLE interfaces ADD COLUMN last_change REAL")
-    # #485: who reports the port. Nothing recorded who wrote a row before.
-    # Only LibreNMS writes ifindex, and only the firewall and vSphere
-    # collectors write an address: a row with an ifindex was LibreNMS's, as
-    # of its last_seen, and one without, or with an address, another
-    # source's too. A row both report gets others_seen from the other
-    # source's next poll, long before the drop's grace runs out, and the
-    # drop keeps a row any source reported within the grace. Each column
-    # on its own, so that a start that stopped halfway finishes the rest;
-    # a backfill that a stop skipped leaves rows the drop never removes.
-    if "others_seen" not in icols:
-        conn.execute("ALTER TABLE interfaces ADD COLUMN others_seen REAL")
-        conn.execute("UPDATE interfaces SET others_seen = COALESCE(last_seen, 0) "
-                     "WHERE ifindex IS NULL OR ip IS NOT NULL OR ip6 IS NOT NULL")
-    if "unlisted_since" not in icols:
-        conn.execute("ALTER TABLE interfaces ADD COLUMN unlisted_since REAL")
-    if "librenms_seen" not in icols:
-        conn.execute("ALTER TABLE interfaces ADD COLUMN librenms_seen REAL")
-        conn.execute("UPDATE interfaces SET librenms_seen = last_seen "
-                     "WHERE ifindex IS NOT NULL")
+    _mark_port_reporters(conn)
     hcols = {r[1] for r in conn.execute("PRAGMA table_info(rate_history)")}
     for col in RATE_COUNTERS:  # #64: port-counter canaries
         if col not in hcols:
@@ -1054,6 +1039,64 @@ def init(conn: sqlite3.Connection) -> None:
     _reredact_config_revisions(conn)
     upgrade_notes.on_migrated(conn, existed, came_from)
     release.record(conn)   # last: only a database that migrated has a record (#324)
+
+
+# the interfaces columns of #485, with their types, and the app_state key
+# that says the backfill of who reported each row is done
+REPORTER_COLUMNS = {"librenms_seen": "REAL", "others_seen": "REAL",
+                    "unlisted_since": "REAL", "unlisted_at": "REAL",
+                    "unlisted_polls": "INTEGER"}
+REPORTERS_BACKFILLED = "interfaces_reporters_backfilled"
+
+
+def _mark_port_reporters(conn: sqlite3.Connection) -> None:
+    """Add who reports each port (#485) to a database from before it, in
+    one transaction: every column of REPORTER_COLUMNS, the backfill, and
+    its mark in app_state. A start that stops before the commit leaves
+    none of them, and the next one does it all. A database that has the
+    columns without the mark (one an earlier build of #485 migrated)
+    gets the backfill alone: it marks only the rows that neither column
+    marks, so it can run again, and runs whenever a column was missing.
+
+    Nothing recorded who wrote a row before. Only LibreNMS writes ifindex,
+    and only the firewall and vSphere collectors write an address: a row
+    with an ifindex was LibreNMS's, as of its last_seen, and one without,
+    or with an address, another source's too. A row both report and the
+    backfill marks as LibreNMS's alone gets others_seen at the other
+    source's next poll, long before the drop's day of polls is over."""
+    def missing() -> list[str]:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(interfaces)")}
+        return [c for c in REPORTER_COLUMNS if c not in cols]
+
+    def marked() -> bool:
+        return conn.execute("SELECT 1 FROM app_state WHERE key = ?",
+                            (REPORTERS_BACKFILLED,)).fetchone() is not None
+
+    if not missing() and marked():
+        return
+    if conn.in_transaction:   # as executescript would: never nest
+        conn.commit()
+    # as _mark_lent_hostnames: code writes the columns, so a lock timeout
+    # fails init as an ALTER would
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        added = missing()   # another process may have added them
+        for col in added:
+            conn.execute(f"ALTER TABLE interfaces ADD COLUMN {col} "
+                         f"{REPORTER_COLUMNS[col]}")
+        if added or not marked():
+            conn.execute(
+                "UPDATE interfaces SET "
+                "librenms_seen = CASE WHEN ifindex IS NOT NULL "
+                "  THEN COALESCE(last_seen, 0) END, "
+                "others_seen = CASE WHEN ifindex IS NULL OR ip IS NOT NULL "
+                "  OR ip6 IS NOT NULL THEN COALESCE(last_seen, 0) END "
+                "WHERE librenms_seen IS NULL AND others_seen IS NULL")
+            set_state(conn, REPORTERS_BACKFILLED, "1")
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
 
 
 def endpoints_have_lent_mark(conn: sqlite3.Connection) -> bool:
@@ -1678,7 +1721,7 @@ def upsert_interface(conn: sqlite3.Connection, *, device_id: int, name: str,
     """Insert or refresh a port by (device, name). `source` is the reporting
     collector: LibreNMS's report stamps librenms_seen (with the collection's
     one time, when it passes `librenms_seen`) and ends the port's unlisted
-    spell; any other source's (or one that doesn't say) stamps others_seen,
+    run; any other source's (or one that doesn't say) stamps others_seen,
     which keeps the row from LibreNMS's unreported-port drop for good
     (#485)."""
     fields = {k: v for k, v in fields.items() if v is not None}
@@ -1703,7 +1746,7 @@ def upsert_interface(conn: sqlite3.Connection, *, device_id: int, name: str,
         if c == "last_speed_bps" and not seen else f"{c}=excluded.{c}"
         for c in cols if c not in ("device_id", "name"))
     if source == LIBRENMS:
-        updates += ", unlisted_since=NULL"
+        updates += ", unlisted_since=NULL, unlisted_at=NULL, unlisted_polls=NULL"
     conn.execute(
         f"INSERT INTO interfaces ({', '.join(cols)}) VALUES ({', '.join('?' * len(vals))}) "
         f"ON CONFLICT(device_id, name) DO UPDATE SET {updates}",

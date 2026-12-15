@@ -578,7 +578,9 @@ class Port(BaseModel):
                     "window a device goes stale in: its oper_status and "
                     "speed are its last. A port only LibreNMS reported, "
                     "which LibreNMS stopped listing (renamed, or removed), "
-                    "is stale until patchbay drops it a day later")
+                    "is stale until patchbay drops it after a day of "
+                    "LibreNMS polls that leave it out; one at either end of "
+                    "a declared or known cable stays")
 
 
 class Guest(BaseModel):

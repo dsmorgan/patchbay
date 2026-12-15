@@ -277,27 +277,53 @@ def _retire_merge_survivors(conn: sqlite3.Connection) -> None:
         conn.execute("DELETE FROM interfaces WHERE device_id = ?", (c["id"],))
 
 
-# How long a port LibreNMS stops listing stays before it is dropped (#485),
-# counted from the first LibreNMS collection of its device that left it
-# out (unlisted_since) to the device's latest one: a stretch of time with
-# no collection can't start the clock, so the first poll after an outage
-# drops nothing, whatever it lists. A switch's SNMP agent can answer with
-# another naming scheme for a while (GigabitEthernet1/1/3 for
-# ethernet1/1/3), and its real ports go unlisted for as long; a grace that
-# outlasts such a spell, a night included, keeps what only their rows hold
-# (the speed a down port last ran at, #298). A day, as SOURCE_TTL gives
-# intermittent evidence; meanwhile the device page and MCP mark the row as
-# not seen recently (device_view.port_stale), so the wait costs a muted
-# row, not a wrong one.
+# A port that LibreNMS stops listing is dropped (#485) once one unlisted
+# run, the collections of its device in a row that left it out, lasted
+# both of these. A switch's SNMP agent can answer with another naming
+# scheme for a while (GigabitEthernet1/1/3 for ethernet1/1/3), and its real
+# ports go unlisted for as long: a run that outlasts such a spell, a night
+# included, keeps what only their rows hold (the speed a down port last
+# ran at, #298, its last change, #468). Meanwhile the device page and MCP
+# mark the row as not seen recently (device_view.port_stale), so the wait
+# costs a muted row, not a wrong one.
+#
+# A day, from the run's first collection to its latest, as SOURCE_TTL
+# gives intermittent evidence. Only time that collections saw counts: a gap
+# between two of them longer than UNLISTED_GAP_MAX or two poll intervals
+# (patchbay stopped, LibreNMS failing, a clock that jumped forward), a
+# clock that ran back, and a collection that didn't list the device or
+# held it (collectors.librenms.UNPOLLED_STATE_KEY: its ports request
+# failed or named none, or LibreNMS isn't polling it) each restart the run.
+# The first poll after an outage, or after a held spell, drops nothing.
 UNREPORTED_PORT_GRACE = 24 * 3600
+# ...and 288 collections, a day at the default 5-minute interval. The clock
+# can lie within the gap bound: each step forward under an hour adds
+# itself to the run. With both, neither the clock nor a burst of polls
+# drops a port before a day of polls at the default interval. At a faster
+# interval the day binds, and at a slower one the count, which only keeps
+# a muted row longer.
+UNREPORTED_PORT_POLLS = 288
+# the longest gap between two collections that a run counts, unless two
+# poll intervals are longer
+UNLISTED_GAP_MAX = 3600
+# the interfaces columns that hold a port's unlisted run
+UNLISTED_RUN = ("unlisted_since", "unlisted_at", "unlisted_polls")
 
 
-def _latest_listing(conn: sqlite3.Connection) -> tuple[float, set[str]] | None:
+def unlisted_gap_max(interval: float) -> float:
+    """The longest gap between two collections that an unlisted run
+    counts, at poll interval `interval` (seconds)."""
+    return max(UNLISTED_GAP_MAX, 2 * interval)
+
+
+def _latest_listing(conn: sqlite3.Connection) -> tuple[float, set[str], float] | None:
     """The latest LibreNMS collection (collectors.librenms.UNPOLLED_STATE_KEY):
-    the librenms_seen it stamped, and the device names whose ports it
-    didn't list, as reported and canonical (the name a device row merges
-    under, _identity_key). None before the first one, or when unreadable."""
+    the librenms_seen it stamped, the device names whose ports it didn't
+    list or LibreNMS didn't refresh, as reported and canonical (the name a
+    device row merges under, _identity_key), and the poll interval then.
+    None before the first one, or when unreadable."""
     from .collectors.librenms import UNPOLLED_STATE_KEY
+    from .config import POLL_INTERVAL_DEFAULT
     try:
         state = json.loads(db.get_state(conn, UNPOLLED_STATE_KEY) or "null")
     except ValueError:
@@ -305,41 +331,92 @@ def _latest_listing(conn: sqlite3.Connection) -> tuple[float, set[str]] | None:
     if not isinstance(state, dict) or not isinstance(state.get("at"), (int, float)) \
             or not isinstance(state.get("unpolled"), list):
         return None
-    return float(state["at"]), {m for n in state["unpolled"] if isinstance(n, str)
-                                for m in (n, canonical_name(n))}
+    interval = state.get("interval")
+    if isinstance(interval, bool) or not isinstance(interval, (int, float)) \
+            or not interval > 0:
+        interval = POLL_INTERVAL_DEFAULT
+    return (float(state["at"]),
+            {m for n in state["unpolled"] if isinstance(n, str)
+             for m in (n, canonical_name(n))},
+            float(interval))
+
+
+def _cable_ends(conn: sqlite3.Connection) -> set[tuple[str, str]]:
+    """The ports at either end of a cable that link-down watches: a stated
+    links row (attention.STATED_LINK_SOURCES) or a known cable (#79)."""
+    from .attention import STATED_LINK_SOURCES
+    marks = ",".join("?" * len(STATED_LINK_SOURCES))
+    ends: set[tuple[str, str]] = set()
+    for r in conn.execute(
+            "SELECT a_device, a_interface, b_device, b_interface FROM links "
+            f"WHERE source IN ({marks}) UNION ALL "
+            "SELECT a_device, a_interface, b_device, b_interface FROM known_cables",
+            STATED_LINK_SOURCES):
+        ends.update(((r[0], r[1]), (r[2], r[3])))
+    return ends
 
 
 def _drop_unreported_librenms_ports(conn: sqlite3.Connection) -> int:
     """Drop the ports LibreNMS no longer lists (#485). The collector stamps
     every port one collection lists with the same librenms_seen, so a
     device whose newest librenms_seen is the latest collection's was
-    listed by it, and a row of it with an older one was left out. For a
-    row only LibreNMS has ever reported (others_seen null), the first such
-    collection starts unlisted_since, and one that lists it again clears
-    it. The row goes once it was left out of every collection for
-    UNREPORTED_PORT_GRACE and no source refreshed it for as long. Only the
-    latest collection counts: a device it didn't list, a failed or empty
-    one, or a database whose last collection predates #485 starts no clock
-    and loses nothing. Everything else about a port is keyed by its
-    (device, name), not by this row, and stays. Returns the number of rows
+    listed by it, and a row of it with an older one was left out. Only a
+    row that only LibreNMS has reported (others_seen null) has a run:
+    each collection that lists its device without it adds one poll, and
+    the time since the one before, to its run (unlisted_since,
+    unlisted_at, unlisted_polls), or restarts it (see
+    UNREPORTED_PORT_GRACE). A collection that lists it ends the run
+    (db.upsert_interface), and one that holds its device, or doesn't list
+    it, stops it. Each normalize reads the latest collection, and counts it
+    once. The row goes once its run lasted UNREPORTED_PORT_GRACE and
+    UNREPORTED_PORT_POLLS, unless it is an end of a cable that link-down
+    watches (_cable_ends): a cable to a port that the device lost, such as
+    a dead stack member's, is still down, and its record keeps the row
+    until the operator retires the cable or it ages out. A database whose
+    last collection predates #485, or whose record of it is unreadable,
+    loses nothing. Everything else about a port is keyed by its (device,
+    name), not by this row, and stays. Returns the number of rows
     dropped."""
     latest = _latest_listing(conn)
     if latest is None:
         return 0
-    at, held = latest
-    now = db.now()
-    rows = [r for r in conn.execute(
-        "SELECT i.id, d.name AS dev, i.name, i.unlisted_since, i.last_seen "
-        "FROM interfaces i JOIN devices d ON d.id = i.device_id "
-        "WHERE i.others_seen IS NULL AND i.librenms_seen < ? "
-        "AND (SELECT MAX(librenms_seen) FROM interfaces m "
-        "     WHERE m.device_id = i.device_id) = ?", (at, at))
-        if r["dev"] not in held and canonical_name(r["dev"]) not in held]
-    conn.executemany("UPDATE interfaces SET unlisted_since = ? WHERE id = ?",
-                     [(at, r["id"]) for r in rows if r["unlisted_since"] is None])
-    gone = [r for r in rows if r["unlisted_since"] is not None
-            and r["unlisted_since"] < at - UNREPORTED_PORT_GRACE
-            and (r["last_seen"] or 0) < now - UNREPORTED_PORT_GRACE]
+    at, held, interval = latest
+    gap_max = unlisted_gap_max(interval)
+    listed = dict(conn.execute(
+        "SELECT device_id, MAX(librenms_seen) FROM interfaces GROUP BY device_id"
+    ).fetchall())
+    stopped: list[int] = []
+    runs: list[tuple[float, float, int, int]] = []
+    due = []
+    for r in conn.execute(
+            "SELECT i.id, i.device_id, d.name AS dev, i.name, i.librenms_seen, "
+            "i.unlisted_since, i.unlisted_at, i.unlisted_polls "
+            "FROM interfaces i JOIN devices d ON d.id = i.device_id "
+            "WHERE i.others_seen IS NULL AND i.librenms_seen IS NOT NULL").fetchall():
+        since, last, polls = r["unlisted_since"], r["unlisted_at"], r["unlisted_polls"]
+        if (listed.get(r["device_id"]) != at or r["dev"] in held
+                or canonical_name(r["dev"]) in held):
+            # what the latest collection left out of this device says
+            # nothing: it didn't list it, or held it
+            if since is not None or last is not None or polls is not None:
+                stopped.append(r["id"])
+            continue
+        if r["librenms_seen"] >= at:
+            continue   # listed: its run ended
+        if last != at or since is None:   # a collection the run hasn't counted
+            if since is None or last is None or not 0 < at - last <= gap_max:
+                since, polls = at, 1
+            else:
+                polls = (polls or 0) + 1
+            runs.append((since, at, polls, r["id"]))
+        if (polls or 0) >= UNREPORTED_PORT_POLLS and at - since >= UNREPORTED_PORT_GRACE:
+            due.append(r)
+    conn.executemany("UPDATE interfaces SET unlisted_since = NULL, unlisted_at = NULL, "
+                     "unlisted_polls = NULL WHERE id = ?", [(i,) for i in stopped])
+    conn.executemany("UPDATE interfaces SET unlisted_since = ?, unlisted_at = ?, "
+                     "unlisted_polls = ? WHERE id = ?", runs)
+    cables = _cable_ends(conn) if due else set()
+    gone = [r for r in due if (r["dev"], r["name"]) not in cables]
     if gone:
         conn.executemany("DELETE FROM interfaces WHERE id = ?", [(r["id"],) for r in gone])
         log.info("dropped %d port(s) LibreNMS no longer lists: %s", len(gone),
@@ -445,14 +522,14 @@ def _merge_group(conn: sqlite3.Connection, rows: list[sqlite3.Row],
             for f in ("librenms_seen", "others_seen"):
                 if dup[f] is not None and (cur[f] is None or dup[f] > cur[f]):
                     fields[f] = dup[f]
-            # ...and whether LibreNMS's latest collection left it out
-            # follows the row that collection wrote: one that listed it
-            # clears the other's spell
+            # ...and its unlisted run follows the row that LibreNMS's
+            # latest word wrote: one that listed it ends the other's run,
+            # and of two that the same collection wrote, the shorter run
+            # stands
             dl, cl = dup["librenms_seen"], cur["librenms_seen"]
-            if dl is not None and (cl is None or dl > cl):
-                fields["unlisted_since"] = dup["unlisted_since"]
-            elif dl is not None and dl == cl and dup["unlisted_since"] is None:
-                fields["unlisted_since"] = None
+            if dl is not None and (cl is None or dl > cl or (
+                    dl == cl and (dup["unlisted_polls"] or 0) < (cur["unlisted_polls"] or 0))):
+                fields.update({f: dup[f] for f in UNLISTED_RUN})
             # its last speed too, but patchbay's own sighting (last_speed_at
             # set) beats a source's word (ifSpeed_prev, which only seeds a
             # gap), whichever row is fresher; of two sightings, the later
@@ -2099,9 +2176,6 @@ def normalize(conn: sqlite3.Connection, seed_aliases: dict[str, str] | None = No
     for key, rows in groups.items():
         _merge_group(conn, rows, key)
     _rename_refs(conn)
-    # after the merges, which bring a device's LibreNMS ports together
-    # under the one row its other names folded into
-    dropped = _drop_unreported_librenms_ports(conn)
     _demote_kernel_link_ends(conn)
     _fuse_links(conn)
     _fill_single_port_links(conn)
@@ -2118,6 +2192,10 @@ def normalize(conn: sqlite3.Connection, seed_aliases: dict[str, str] | None = No
     # declarations already on disk and looked correct — so only a clean
     # install ever showed them.
     _apply_declared_links(conn, declared_links or [], prune=prune_declared)
+    # after the merges, which bring a device's LibreNMS ports together
+    # under the one row its other names folded into, and after the
+    # declarations, whose cables keep their ends
+    dropped = _drop_unreported_librenms_ports(conn)
     inferred = _place_endpoints_and_infer(conn, declared_unmanaged,
                                           prune_declared=prune_declared)
     _drop_flooded_neighbors(conn)

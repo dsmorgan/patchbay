@@ -779,6 +779,8 @@ def test_device_marks_a_port_nobody_reports_as_stale(mcp_client, demo_db):
     wasn't seen, and give no current rate."""
     live = {p["name"]: p for p in _call(mcp_client, "device", {"name": "core1"})["ports"]}
     assert live["1/0/1"]["in_bps"] and not live["1/0/1"]["stale"]
+    assert live["1/0/1"]["oper_status"] == "up"
+    n_up = int(re.search(r"up \((\d+)\)", mcp_client.get("/ports").text).group(1))
     _seed(demo_db, ("UPDATE interfaces SET last_seen = ? WHERE name = '1/0/1' AND "
                     "device_id = (SELECT id FROM devices WHERE name = 'core1')",
                     (db.now() - 3 * 3600,)))
@@ -795,7 +797,12 @@ def test_device_marks_a_port_nobody_reports_as_stale(mcp_client, demo_db):
     row = row[:row.index("</tr>")]
     assert '<span class="dot stale"></span>' in row and "not seen" in row
     assert page.count('<span class="dot stale"></span>') == 1
-    assert mcp_client.get("/ports").text.count('<span class="dot stale"></span>') == 1
+    # All ports: its last status was up, but it no longer counts as up
+    up_list = mcp_client.get("/ports").text
+    assert int(re.search(r"up \((\d+)\)", up_list).group(1)) == n_up - 1
+    assert '<span class="dot stale"></span>' not in up_list
+    assert mcp_client.get("/ports?state=all").text.count(
+        '<span class="dot stale"></span>') == 1
 
 
 def test_device_folds_case_only_onto_one_device(clean_env, demo_db):
