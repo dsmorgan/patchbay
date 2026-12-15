@@ -292,48 +292,53 @@ def _retire_merge_survivors(conn: sqlite3.Connection) -> None:
 UNREPORTED_PORT_GRACE = 24 * 3600
 
 
-def _held_devices(conn: sqlite3.Connection) -> set[str] | None:
-    """The device names whose ports the latest LibreNMS collection didn't
-    list (collectors.librenms.UNPOLLED_STATE_KEY), as reported and
-    canonical: the name a device row merges under (_identity_key). None
-    when unreadable."""
+def _latest_listing(conn: sqlite3.Connection) -> tuple[float, set[str]] | None:
+    """The latest LibreNMS collection (collectors.librenms.UNPOLLED_STATE_KEY):
+    the librenms_seen it stamped, and the device names whose ports it
+    didn't list, as reported and canonical (the name a device row merges
+    under, _identity_key). None before the first one, or when unreadable."""
     from .collectors.librenms import UNPOLLED_STATE_KEY
     try:
-        held = json.loads(db.get_state(conn, UNPOLLED_STATE_KEY) or "[]")
+        state = json.loads(db.get_state(conn, UNPOLLED_STATE_KEY) or "null")
     except ValueError:
         return None
-    if not isinstance(held, list):
+    if not isinstance(state, dict) or not isinstance(state.get("at"), (int, float)) \
+            or not isinstance(state.get("unpolled"), list):
         return None
-    return {m for n in held if isinstance(n, str) for m in (n, canonical_name(n))}
+    return float(state["at"]), {m for n in state["unpolled"] if isinstance(n, str)
+                                for m in (n, canonical_name(n))}
 
 
 def _drop_unreported_librenms_ports(conn: sqlite3.Connection) -> int:
-    """Drop the ports LibreNMS no longer lists (#485). A device's newest
-    librenms_seen is its latest LibreNMS collection that listed ports (the
-    collector stamps every port of one collection with one time; a failed
-    collection writes none, and so does one that lists no port). A row
-    only LibreNMS has ever reported (others_seen null) with an older
-    librenms_seen was left out of it: its unlisted_since starts there, and
-    a collection that lists it again clears it. The row goes once it was
-    left out of every collection for UNREPORTED_PORT_GRACE and no source
-    refreshed it for as long. A device whose ports the latest collection
-    didn't list is left alone, clock and rows. Everything else about a
-    port is keyed by its (device, name), not by this row, and stays.
-    Returns the number of rows dropped."""
-    held = _held_devices(conn)
-    if held is None:  # unreadable: start no clock and drop nothing
+    """Drop the ports LibreNMS no longer lists (#485). The collector stamps
+    every port one collection lists with the same librenms_seen, so a
+    device whose newest librenms_seen is the latest collection's was
+    listed by it, and a row of it with an older one was left out. For a
+    row only LibreNMS has ever reported (others_seen null), the first such
+    collection starts unlisted_since, and one that lists it again clears
+    it. The row goes once it was left out of every collection for
+    UNREPORTED_PORT_GRACE and no source refreshed it for as long. Only the
+    latest collection counts: a device it didn't list, a failed or empty
+    one, or a database whose last collection predates #485 starts no clock
+    and loses nothing. Everything else about a port is keyed by its
+    (device, name), not by this row, and stays. Returns the number of rows
+    dropped."""
+    latest = _latest_listing(conn)
+    if latest is None:
         return 0
+    at, held = latest
     now = db.now()
-    polled = "(SELECT MAX(librenms_seen) FROM interfaces m WHERE m.device_id = i.device_id)"
-    rows = conn.execute(
-        f"SELECT i.id, d.name AS dev, i.name, i.unlisted_since, i.last_seen, "
-        f"{polled} AS polled FROM interfaces i JOIN devices d ON d.id = i.device_id "
-        f"WHERE i.others_seen IS NULL AND i.librenms_seen < {polled}").fetchall()
-    rows = [r for r in rows if r["dev"] not in held and canonical_name(r["dev"]) not in held]
+    rows = [r for r in conn.execute(
+        "SELECT i.id, d.name AS dev, i.name, i.unlisted_since, i.last_seen "
+        "FROM interfaces i JOIN devices d ON d.id = i.device_id "
+        "WHERE i.others_seen IS NULL AND i.librenms_seen < ? "
+        "AND (SELECT MAX(librenms_seen) FROM interfaces m "
+        "     WHERE m.device_id = i.device_id) = ?", (at, at))
+        if r["dev"] not in held and canonical_name(r["dev"]) not in held]
     conn.executemany("UPDATE interfaces SET unlisted_since = ? WHERE id = ?",
-                     [(r["polled"], r["id"]) for r in rows if r["unlisted_since"] is None])
+                     [(at, r["id"]) for r in rows if r["unlisted_since"] is None])
     gone = [r for r in rows if r["unlisted_since"] is not None
-            and r["unlisted_since"] < r["polled"] - UNREPORTED_PORT_GRACE
+            and r["unlisted_since"] < at - UNREPORTED_PORT_GRACE
             and (r["last_seen"] or 0) < now - UNREPORTED_PORT_GRACE]
     if gone:
         conn.executemany("DELETE FROM interfaces WHERE id = ?", [(r["id"],) for r in gone])
