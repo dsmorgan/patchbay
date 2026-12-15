@@ -19,12 +19,11 @@ import json
 import re
 import sqlite3
 import time
-from datetime import datetime
 from typing import Any
 
 import httpx
 
-from . import (__version__, config_backup, config_repo, config_view, limits, managed, redact,
+from . import (__version__, config_backup, config_repo, config_view, db, limits, managed, redact,
                rotation, sources, stack)
 from .attention import human_age
 
@@ -69,12 +68,10 @@ def _part(name: str, state: str, text: str) -> dict:
 
 
 def _local_time(raw: Any) -> float | None:
-    """LibreNMS writes `last_polled` as 'YYYY-MM-DD HH:MM:SS' in the engine's
-    time zone, which the stack file sets to patchbay's (TZ)."""
-    try:
-        return datetime.strptime(str(raw), "%Y-%m-%d %H:%M:%S").timestamp()
-    except ValueError:
-        return None
+    """LibreNMS 26.x writes `last_polled` as ISO 8601 UTC; older ones as
+    'YYYY-MM-DD HH:MM:SS' in the engine's time zone, which the stack file sets
+    to patchbay's (TZ)."""
+    return db.polled_time(raw, local=True)
 
 
 def _problem(e: Exception, settings: Any, source: str) -> str:

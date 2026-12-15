@@ -259,16 +259,9 @@ def _poll_time(raw: Any) -> float | None:
 def _last_polled(raw: Any) -> float | None:
     """When LibreNMS last polled a device, epoch seconds, from the listing's
     `last_polled` (ISO 8601 in UTC, such as 2026-12-14T21:57:12.000000Z); the
-    uptime it reports is as of then. None when absent or not that form."""
-    if not isinstance(raw, str) or not raw:
-        return None
-    try:
-        at = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if at.tzinfo is None:
-        return None     # a time with no zone could be any; poll time stands
-    return at.timestamp()
+    uptime it reports is as of then. None when absent or not that form, and
+    when it has no zone (it could be any, so poll time stands)."""
+    return db.polled_time(raw)
 
 
 def _last_change(raw: Any, boot: float | None, uptime: Any) -> float | None:
