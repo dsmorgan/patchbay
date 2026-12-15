@@ -8,6 +8,8 @@ put.
 
 ## [Unreleased]
 
+## [0.42.0] — 2026-12-15
+
 ### Upgrade notes
 - link-down now raises for a declared, LLDP, or UniFi cable, or a known one, whose port its device stopped reporting while the port's last status was up, such as a port of a dead stack member or a port that the device renamed. Before, such a cable stayed quiet for as long as it was declared or known. After the upgrade, a cable whose port is already gone can raise link-down at the first poll. If the port is gone for good, retire an LLDP, UniFi, or known cable from its alert, and for a declared cable, delete the declaration or change it to the port's new name. (#491)
 
