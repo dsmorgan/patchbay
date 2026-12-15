@@ -69,6 +69,49 @@ def port_stale(port) -> bool:
     return (port["last_seen"] or 0) < db.now() - DEVICE_STALE_S
 
 
+def port_filtered(port, hide_down: bool, hide_unseen: bool) -> bool:
+    """Whether the port list's filters (#500) leave `port` out: **Hide down**
+    drops a port whose stored status isn't up, **Hide not seen** one no source
+    has reported lately (`port_stale`). A port can match both; each toggle
+    works alone."""
+    if hide_down and port["oper_status"] != "up":
+        return True
+    return hide_unseen and port_stale(port)
+
+
+def port_filter_chips(base: str, params: dict[str, str],
+                      hide_down: bool, hide_unseen: bool) -> list[dict]:
+    """The two toggles as links (`label`, `on`, `href`): each flips its own
+    query parameter (`hide_down`, `hide_unseen`) and keeps every other in
+    `params` (`state`, `all`), so a link lands on the page it describes."""
+    from urllib.parse import urlencode
+
+    chips = []
+    for key, label, on in (("hide_down", "Hide down", hide_down),
+                           ("hide_unseen", "Hide not seen", hide_unseen)):
+        q = dict(params)
+        flags = {"hide_down": hide_down, "hide_unseen": hide_unseen}
+        flags[key] = not on
+        q.update({k: "1" for k, v in flags.items() if v})
+        chips.append({"label": label, "on": on,
+                      "href": base + ("?" + urlencode(q) if q else "")})
+    return chips
+
+
+def filter_page_ports(page: dict, hide_down: bool, hide_unseen: bool) -> dict:
+    """`page` (from `device_page`) with the port filters applied to its
+    three tables. `port_totals` keeps the unfiltered counts for the headings'
+    "N of M"; everything else, endpoints and links included, stays whole, and
+    `ports` as `spare_ports` reads it should be taken before this."""
+    if not (hide_down or hide_unseen):
+        return {**page, "port_filtered": False}
+    out = {**page, "port_filtered": True,
+           "port_totals": {k: len(page[k]) for k in ("ports", "vnic_ports", "kernel_ports")}}
+    for k in ("ports", "vnic_ports", "kernel_ports"):
+        out[k] = [p for p in page[k] if not port_filtered(p, hide_down, hide_unseen)]
+    return out
+
+
 def device_gone(dev) -> bool:
     """Whether a devices row is down or stale, as the rail counts it, so that
     its address or MAC table can be left over. A state between up and down (a

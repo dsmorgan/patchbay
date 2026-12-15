@@ -4690,14 +4690,24 @@ def config_node(request: Request, node: str):
 # (?state=all), consistent with the map. Row cells come from the same
 # _ui.html macros the per-device tables use, so the two cannot drift.
 
+def _qs(hide_down: bool, hide_unseen: bool, **extra: str) -> str:
+    """The query string that carries the port filters (#500) along a link."""
+    from urllib.parse import urlencode
+    q = {**extra, **{k: "1" for k, v in (("hide_down", hide_down),
+                                         ("hide_unseen", hide_unseen)) if v}}
+    return "?" + urlencode(q) if q else ""
+
+
 @app.get("/ports", response_class=HTMLResponse)
-def all_ports(request: Request, state: str | None = None):
+def all_ports(request: Request, state: str | None = None,
+              hide_down: str | None = None, hide_unseen: str | None = None):
     show_all = state == "all"
+    hide_down, hide_unseen = hide_down == "1", hide_unseen == "1"
     conn = _conn()
     try:
         db.init(conn)
         settings = load_settings()
-        groups, n_total, n_up = [], 0, 0
+        groups, n_total, n_up, n_listed = [], 0, 0, 0
         for d in conn.execute(
                 "SELECT * FROM devices WHERE role IN ('switch','router','firewall') "
                 "ORDER BY name"):
@@ -4711,6 +4721,9 @@ def all_ports(request: Request, state: str | None = None):
             up = [p for p in ports if p["oper_status"] == "up" and p["name"] not in stale]
             n_up += len(up)
             shown = ports if show_all else up
+            shown = [p for p in shown if not device_view.port_filtered(
+                p, hide_down, hide_unseen)]
+            n_listed += len(shown)
             if not shown:
                 continue
             pv, pr = device_view.port_vlan_views(conn, d["name"], shown)
@@ -4725,7 +4738,16 @@ def all_ports(request: Request, state: str | None = None):
             })
         return templates.TemplateResponse(request, "allports.html", {
             "groups": groups, "show_all": show_all,
-            "n_total": n_total, "n_up": n_up,
+            "n_total": n_total, "n_up": n_up, "n_listed": n_listed,
+            "port_filtered": hide_down or hide_unseen,
+            "state_chips": [
+                {"label": f"up ({n_up})", "on": not show_all,
+                 "href": "/ports" + _qs(hide_down, hide_unseen)},
+                {"label": f"all ({n_total})", "on": show_all,
+                 "href": "/ports" + _qs(hide_down, hide_unseen, state="all")}],
+            "filter_chips": device_view.port_filter_chips(
+                "/ports", {"state": "all"} if show_all else {},
+                hide_down, hide_unseen),
         })
     finally:
         conn.close()
@@ -4793,8 +4815,11 @@ def device(request: Request, name: str):
     try:
         db.init(conn)  # a fresh DB must 404 cleanly, not "no such table"
         settings = load_settings()
+        qp = request.query_params
+        hide_down, hide_unseen = qp.get("hide_down") == "1", qp.get("hide_unseen") == "1"
+        show_all = qp.get("all") == "1"
         page = device_view.device_page(conn, name, settings.capacities,
-                                       show_all=request.query_params.get("all") == "1")
+                                       show_all=show_all)
         if page is None:
             canonical = device_view.alias_target(conn, name)
             if canonical:
@@ -4805,9 +4830,16 @@ def device(request: Request, name: str):
                                         + (f"?{query}" if query else ""))
             raise HTTPException(404, f"unknown device: {name}")
         links = shortcuts.for_page(conn, environment())
+        spares = spare_ports.for_device(conn, page, settings)
+        page = device_view.filter_page_ports(page, hide_down, hide_unseen)
+        here = "/device/" + quote(page["d"]["name"], safe="")
         return templates.TemplateResponse(request, "device.html", {
             **page, "shortcuts": links and links.device(page), "tunnel_labels": TUNNEL_TYPE_LABEL, "now": db.now(),
-            "spares": spare_ports.for_device(conn, page, settings),
+            "spares": spares,
+            "filter_chips": device_view.port_filter_chips(
+                here, {"all": "1"} if show_all else {}, hide_down, hide_unseen),
+            "idle_href": here + _qs(hide_down, hide_unseen, all="1"),
+            "idle_off_href": here + _qs(hide_down, hide_unseen),
         })
     finally:
         conn.close()

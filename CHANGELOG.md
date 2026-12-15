@@ -8,6 +8,9 @@ put.
 
 ## [Unreleased]
 
+### Added
+- **Hide down** and **Hide not seen** toggles above the port tables on a device page and on **All ports**, so the ports in use stand out on a switch with many idle ones. Each is a link that sets a query parameter (`hide_down=1`, `hide_unseen=1`), so the filtered view works without JavaScript and its URL can be shared or bookmarked. They combine with each other and with the device page's **show all** and **All ports**' up and all. A filtered table's heading says how many ports it lists, for example "Ports — 12 of 48". With no parameter, both pages list what they did before; port counts elsewhere, alerts, and MCP don't change. (#500)
+
 ### Removed
 - The tooling that moved an install from the earlier compose files to the stack file: `patchbay stack check`, the guide [Move an existing install](https://github.com/dsmorgan/patchbay/blob/v0.41.0/docs/migration.md), `scripts/rehearse_migration.sh` and the `stack-migration` CI job, and `docker-compose.stack.yml` and `docker-compose.example.yml` with the deployment guide's steps for them. The one known install from before the stack file has moved. The deployment guide keeps what the stack file still needs from those steps: a hand-written Oxidized `config` and `router.db` ([Write Oxidized's files by hand](docs/deployment.md#write-oxidizeds-files-by-hand)), [Verify](docs/deployment.md#verify), and the sections on snapshot delivery and notifications, which lose their step numbers (`#verify-snapshot-delivery`, `#notifications`). An install that still runs an earlier compose file keeps working, and v0.41.0's guide still describes the move. The stack's `init` still adopts `MYSQL_PASSWORD` from `.env` when the `engine-secrets` volume has no password, because that's how a monitoring database keeps its password after the volume is made again; the stack files don't change. (#441)
 
