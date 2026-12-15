@@ -50,6 +50,7 @@ log_every=6   # one "waiting" line per this many checks
 # dir, list, config, gated, owned, usable, why
 . /usr/local/lib/patchbay/devices.sh
 hostkeys=/etc/service/patchbay-hostkeys/run
+groupread=/usr/local/lib/patchbay/groupread.rb
 
 # record_keys: one pass of hostkeys.rb, for a list that patchbay wrote. In
 # the background, and waited for, so that a stop signal ends the wait at once
@@ -190,6 +191,16 @@ for sub in "$dir/repo" "$dir/status"; do
     chpst -u oxidized:oxidized chmod -R g+rX "$sub" 2>/dev/null \
         || echo "patchbay-config-backup: couldn't make $sub readable by the engine's group: patchbay can't read the config history there"
 done
+
+# patchbay reads the config and the device list, as group 30000, to tell
+# whether they are its own (#480). A file written by hand with no group read,
+# mode 0700 say, gets group read here, as its owner, and nothing else changes:
+# groupread.rb takes only a regular file, never through a link, that the
+# engine's user owns in the engine's group, and says what it changed.
+if [ -d "$dir" ]; then
+    chpst -u oxidized:oxidized timeout -k 2 "$limit" ruby "$groupread" "$dir" config router.db \
+        || echo "patchbay-config-backup: couldn't check that the engine's group reads $config and $list: patchbay may not tell whether they are its own"
+fi
 
 [ ! -d "$dir" ] || keys_back
 

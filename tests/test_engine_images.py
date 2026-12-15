@@ -6,6 +6,7 @@ entrypoint with the original command. The monitor script starts the setup of
 import os
 import re
 import signal
+import stat
 import subprocess
 import time
 from pathlib import Path
@@ -15,6 +16,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 BACKUP = ROOT / "images" / "config-backup" / "entrypoint.sh"
 MONITOR = ROOT / "images" / "monitor" / "entrypoint.sh"
+GROUPREAD = ROOT / "images" / "config-backup" / "groupread.rb"
 
 
 @pytest.fixture
@@ -35,7 +37,10 @@ def engine(tmp_path):
     assert "dir=/home/oxidized/.config/oxidized\n" in shared and "wait_s=10\n" in text
     assert ". /usr/local/lib/patchbay/devices.sh\n" in text
     lib.write_text(shared.replace("dir=/home/oxidized/.config/oxidized\n", f"dir={conf}\n"))
+    assert "groupread=/usr/local/lib/patchbay/groupread.rb\n" in text
     script.write_text(text.replace(". /usr/local/lib/patchbay/devices.sh\n", f". {lib}\n")
+                      .replace("groupread=/usr/local/lib/patchbay/groupread.rb\n",
+                               f"groupread={GROUPREAD}\n")
                       .replace("wait_s=10\n", "wait_s=1\n"))
     env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}",
            "ENGINE_ARGS": str(tmp_path / "args")}
@@ -75,7 +80,9 @@ def test_makes_the_folder_writable_by_the_engines_group_at_each_start(engine, tm
     assert calls.read_text().splitlines() == [
         f"chown oxidized:oxidized {conf}", f"chpst -u oxidized:oxidized chmod 2770 {conf}",
         # the hook's folder, readable by the group, which patchbay is in (#357)
-        f"chpst -u oxidized:oxidized mkdir -m 2750 {conf}/status"]
+        f"chpst -u oxidized:oxidized mkdir -m 2750 {conf}/status",
+        # group read on the config and the list, as their owner (#480)
+        f"chpst -u oxidized:oxidized timeout -k 2 10 ruby {GROUPREAD} {conf} config router.db"]
     assert "writable by the engine's group" in out and "starting Oxidized" in out
 
 
@@ -325,6 +332,128 @@ def test_hostkeys_names_read_as_files_a_dash_too_and_no_more_than_a_cap(engine, 
     assert changed() == [] and "starting Oxidized" in out and len(read()) == cap
 
 
+def _ruby_ok() -> bool:
+    import shutil
+    return bool(shutil.which("ruby")) and subprocess.run(
+        ["ruby", "-e", "exit(RUBY_VERSION >= '2.6' ? 0 : 1)"]).returncode == 0
+
+
+needs_ruby = pytest.mark.skipif(not _ruby_ok(), reason="needs ruby, as the image has")
+HAND = "username: admin\npassword: hand-written-s3cret\n"   # what a hand-written config holds
+
+
+def groupread(conf, *names):
+    """groupread.rb as the engine's user, who is the test's own here."""
+    return subprocess.run(["ruby", str(GROUPREAD), str(conf), *names], capture_output=True,
+                          text=True, timeout=30).stdout
+
+
+def _hand(path, mode, text=HAND):
+    path.write_text(text)
+    os.chown(path, -1, os.getegid())    # the engine's group: the test's own
+    path.chmod(mode)
+    return path
+
+
+def _mode(path):
+    return stat.S_IMODE(os.lstat(path).st_mode)
+
+
+@needs_ruby
+@pytest.mark.parametrize("before,after", [(0o700, 0o740), (0o600, 0o640), (0o701, 0o741),
+                                          (0o4700, 0o4740)])
+def test_groupread_gives_the_engines_group_read_and_changes_nothing_else(tmp_path, before, after):
+    """#480: patchbay, in the engine's group, can tell whether a hand-written
+    config is its own. Only group read is added; owner and others keep theirs."""
+    config, routers = _hand(tmp_path / "config", before), _hand(tmp_path / "router.db", 0o600)
+    out = groupread(tmp_path, "config", "router.db")
+    assert _mode(config) == after and _mode(routers) == 0o640
+    assert f"gave the engine's group read on {config} (mode {before:04o}, now {after:04o})" in out
+    assert f"gave the engine's group read on {routers} (mode 0600, now 0640)" in out
+    assert "hand-written-s3cret" not in out
+    # at the next start, nothing to do and nothing to say
+    assert groupread(tmp_path, "config", "router.db") == ""
+    assert _mode(config) == after
+
+
+@needs_ruby
+def test_groupread_leaves_a_missing_file_and_a_readable_one_alone(tmp_path):
+    config = _hand(tmp_path / "config", 0o440)
+    assert groupread(tmp_path, "config", "router.db") == ""
+    assert _mode(config) == 0o440 and not (tmp_path / "router.db").exists()
+
+
+@needs_ruby
+def test_groupread_never_follows_a_link_or_touches_what_isnt_a_file(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    secret = _hand(outside / "secret", 0o600)
+    conf = tmp_path / "conf"
+    conf.mkdir()
+    (conf / "config").symlink_to(secret)
+    os.mkfifo(conf / "router.db", 0o600)
+    out = groupread(conf, "config", "router.db")
+    assert _mode(secret) == 0o600 and _mode(conf / "router.db") == 0o600
+    assert f"left {conf}/config as it is: it isn't a regular file (link)" in out
+    assert f"left {conf}/router.db as it is: it isn't a regular file (fifo)" in out
+    (conf / "router.db").unlink()
+    (conf / "router.db").mkdir(mode=0o700)
+    out = groupread(conf, "router.db")
+    assert "isn't a regular file (directory)" in out and _mode(conf / "router.db") == 0o700
+
+
+@needs_ruby
+def test_groupread_leaves_a_file_with_another_name_alone(tmp_path):
+    """A hard link to another of the engine's files, say its copy of the
+    device list, keeps its mode."""
+    other = _hand(tmp_path / "other", 0o400)
+    os.link(other, tmp_path / "config")
+    out = groupread(tmp_path, "config")
+    assert _mode(other) == 0o400
+    assert f"left {tmp_path}/config as it is: it has 2 names (hard links)" in out
+
+
+@needs_ruby
+def test_groupread_never_gives_read_to_another_group(tmp_path):
+    others = [g for g in os.getgroups() if g != os.getegid()]
+    if not others:
+        pytest.skip("the test's user is in one group only")
+    config = _hand(tmp_path / "config", 0o700)
+    os.chown(config, -1, others[0])
+    config.chmod(0o700)
+    out = groupread(tmp_path, "config")
+    assert _mode(config) == 0o700
+    assert (f"couldn't give the engine's group read on {config}: it belongs to "
+            f"{os.geteuid()}:{others[0]}, not to the engine's user and group") in out
+
+
+@needs_ruby
+def test_groupread_takes_names_never_paths(tmp_path):
+    for name in ("../config", "", ".", ".."):
+        done = subprocess.run(["ruby", str(GROUPREAD), str(tmp_path), name],
+                              capture_output=True, text=True, timeout=30)
+        assert done.returncode != 0 and "not a file's name" in done.stderr
+
+
+@needs_ruby
+def test_a_start_makes_a_hand_written_config_readable_by_the_engines_group(engine, tmp_path):
+    """#480, the entrypoint end to end: a 0700 config becomes 0740 at a start,
+    and the start goes on. chpst stands in for the engine's user (the test's
+    own), so the change is the one that the image makes as the file's owner."""
+    env, args, script, conf = engine
+    bin_dir = tmp_path / "bin"
+    (bin_dir / "chpst").write_text('#!/bin/sh\nshift 2\nexec "$@"\n')
+    (bin_dir / "chown").write_text("#!/bin/sh\nexit 0\n")
+    for tool in ("chpst", "chown"):
+        (bin_dir / tool).chmod(0o755)
+    config = _hand(conf / "config", 0o700, CSV)
+    routers = _hand(conf / "router.db", 0o600, "sw1.example.net:192.0.2.1:ios\n")
+    out, _ = start(env, script).communicate(timeout=30)
+    assert _mode(config) == 0o740 and _mode(routers) == 0o640
+    assert f"gave the engine's group read on {config} (mode 0700, now 0740)" in out
+    assert "starting Oxidized" in out and "couldn't check" not in out
+
+
 def test_the_monitor_script_ends_by_handing_over_to_upstream_init(tmp_path):
     body = [ln for ln in MONITOR.read_text().splitlines()
             if ln.strip() and not ln.lstrip().startswith("#")]
@@ -350,6 +479,8 @@ def test_each_image_is_one_pinned_upstream_plus_its_scripts(name, upstream):
                                  ["models.rb", "/usr/local/lib/patchbay/models.rb"],
                                  # its run hook, which records each run (#357)
                                  ["status.sh", "/usr/local/lib/patchbay/status.sh"],
+                                 # group read on a hand-written config (#480)
+                                 ["groupread.rb", "/usr/local/lib/patchbay/groupread.rb"],
                                  # its watcher, one more runit service (#356)
                                  ["watch.sh", "/etc/service/patchbay-watch/run"],
                                  # the host keys, one more runit service (#425)

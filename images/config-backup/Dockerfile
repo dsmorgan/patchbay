@@ -38,6 +38,9 @@ RUN ruby /usr/local/lib/patchbay/models.rb > /usr/local/lib/patchbay/models \
 # Oxidized's hook for each device's run (#357): the config that patchbay
 # writes names it, and patchbay reads what it records
 COPY status.sh /usr/local/lib/patchbay/status.sh
+# group read on a hand-written config or device list, at each start (#480),
+# so that patchbay can tell whether they are its own
+COPY groupread.rb /usr/local/lib/patchbay/groupread.rb
 # one more runit service beside upstream's (#356): picks up patchbay's changes
 # to the device list and the config, and stops Oxidized while the list is
 # empty instead of letting runit restart it in a loop
