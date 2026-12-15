@@ -27,7 +27,7 @@
       <th scope="col">Note</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
     <tbody>
     {% for c in dv.credentials %}
-    <tr id="snmp-{{ c.name }}">
+    <tr class="row" id="snmp-{{ c.name }}">
       <td>{{ c.text }}</td>
       <td>{% if c.saved %}saved{% elif c.needs %}<span class="tag warn">none: change the secret</span>{% else %}<span class="muted">none needed</span>{% endif %}</td>
       <td>{{ c.used or "none" }}</td>

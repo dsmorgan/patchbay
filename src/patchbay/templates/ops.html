@@ -41,21 +41,15 @@
     <div style="font-size: 0.85rem; margin: 0.3rem 0; white-space: pre-wrap">{{ it.body }}</div>
     {% if it.choice and it.options %}
     <div style="display: flex; gap: 0.5rem; flex-wrap: wrap">
-      {% for o in it.options %}<button class="reviewact" data-url="/ops/review/choose"
+      {% for o in it.options %}<button class="go reviewact" data-url="/ops/review/choose"
         data-id="{{ it.id }}" data-option="{{ o.id }}">{{ o.label }}</button>{% endfor %}
     </div>
     {% else %}
-    <button class="reviewact" data-url="/ops/review/dismiss" data-id="{{ it.id }}">Dismiss</button>
+    <button class="go reviewact" data-url="/ops/review/dismiss" data-id="{{ it.id }}">Dismiss</button>
     {% endif %}
   </div>
   {% endfor %}
 </section>
-<style>
-  button.reviewact { background: var(--card); color: var(--ink); border: 1px solid var(--accent);
-                     border-radius: 999px; padding: 0.2rem 0.8rem; font-size: 0.8rem; cursor: pointer; }
-  button.reviewact:hover { background: var(--line); }
-  button.reviewact:disabled { opacity: 0.5; cursor: default; }
-</style>
 <script>
 document.getElementById("review").addEventListener("click", async e => {
   const b = e.target.closest("button.reviewact");
@@ -225,7 +219,7 @@ shares, and the history records only that it happened.</p>
   <form method="post" action="/ops/rotate" style="display:inline"
         onsubmit="return confirm('Rotate the monitoring engine\'s API token? The old one works until patchbay has polled with the new one.')">
     <input type="hidden" name="kind" value="monitor-token">
-    <button type="submit">Rotate the API token</button></form>
+    <button type="submit" class="go">Rotate the API token</button></form>
   {% endif %}
   <p><strong>Database password</strong><br>
   {{ rotation_state(rotation.db, "db") }}</p>
@@ -233,7 +227,7 @@ shares, and the history records only that it happened.</p>
   <form method="post" action="/ops/rotate" style="display:inline"
         onsubmit="return confirm('Rotate the monitoring engine\'s database password? It applies when you restart the engine.')">
     <input type="hidden" name="kind" value="monitor-db-password">
-    <button type="submit">Rotate the database password</button></form>
+    <button type="submit" class="go">Rotate the database password</button></form>
   <div class="muted" style="font-size: 0.78rem; margin-top: 0.4rem">The engine reads its
     database password only when it starts. After you ask, run this where the stack file is:</div>
   <pre class="mono" style="background: var(--card); border: 1px solid var(--line);
@@ -262,11 +256,11 @@ own discovery cycle, so that button queues one and the results arrive with a lat
 poll.</p>
 
 <p style="display: flex; gap: 0.6rem; flex-wrap: wrap">
-  <button class="act" data-url="/ops/poll">poll all sources</button>
+  <button class="go act" data-url="/ops/poll">poll all sources</button>
   {% for s in sources %}
-  <button class="act" data-url="/ops/poll?source={{ s }}">{{ s }}</button>
+  <button class="go act" data-url="/ops/poll?source={{ s }}">{{ s }}</button>
   {% endfor %}
-  <button class="act" data-url="/ops/rediscover">rediscover (LibreNMS)</button>
+  <button class="go act" data-url="/ops/rediscover">rediscover (LibreNMS)</button>
 </p>
 
 {% include "_actions.html" %}
@@ -356,7 +350,7 @@ device marked Don't pin.</p>
 </div>
 {% endif %}
 {% if pins.can_sync and pins.devices %}
-<p style="margin: 0.5rem 0"><button class="pinact" data-pin-sync
+<p style="margin: 0.5rem 0"><button class="go pinact" data-pin-sync
   {{ "disabled" if not pins.pending }}>Sync all ({{ pins.pending }})</button>
   <span class="muted" style="font-size: 0.78rem">Pins each unpinned device, and each pin
   patchbay set that differs from DNS. Leaves overrides that patchbay didn't set.</span></p>
@@ -373,7 +367,7 @@ device marked Don't pin.</p>
     <td class="mono">{{ d.override or "" }}</td>
     <td class="muted">{{ d.owner or "" }}</td>
     <td{% if d.status_fix %} style="color: var(--warn)"{% endif %}>{{ d.status }}{% if d.note %}<div class="muted">{{ d.note }}</div>{% endif %}</td>
-    <td>{% if pins.can_sync and d.sync %}<button class="pinact" data-pin-sync="{{ d.device_id }}">Sync</button>{% endif %}</td>
+    <td>{% if pins.can_sync and d.sync %}<button class="go pinact" data-pin-sync="{{ d.device_id }}">Sync</button>{% endif %}</td>
     <td>{% if d.device_id is not none %}<input type="checkbox" data-dont-pin="{{ d.device_id }}"
       data-host="{{ d.hostname }}" aria-label="Don't pin {{ d.hostname }}" {{ "checked" if d.dont_pin }}>{% endif %}</td>
   </tr>
@@ -383,13 +377,6 @@ device marked Don't pin.</p>
 {% endif %}
 </div>
 </section>
-<style>
-  button.pinact { background: var(--card); color: var(--ink); border: 1px solid var(--accent);
-                  border-radius: 999px; padding: 0.2rem 0.8rem; font-size: 0.8rem; cursor: pointer; }
-  button.pinact:hover { background: var(--line); }
-  button.pinact:disabled { opacity: 0.5; cursor: default; }
-  #pinpanel input[type=checkbox] { accent-color: var(--accent); }
-</style>
 <script>
 (() => {
   const panel = document.getElementById("pinpanel");

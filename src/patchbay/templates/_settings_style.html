@@ -6,6 +6,7 @@
   .settings .hint { max-width: 70ch; margin: 0.3rem 0 0; font-size: 0.78rem; }
   .settings .none { color: var(--muted); margin: 0.3rem 0; font-size: 0.85rem; }
   .settings h3 { margin: 0; font-size: 0.98rem; font-weight: 600; color: var(--ink); }
+  .settings h4 { margin: 0.9rem 0 0.3rem; font-size: 0.88rem; color: var(--ink2); }
   .settings .warn { color: var(--warn); }
   .settings .any { overflow-wrap: anywhere; min-width: 8rem; white-space: pre-line; }
   .settings .nowrap { white-space: nowrap; }
@@ -29,6 +30,7 @@
     .rows.managed td, .rows.srcs td, .rows.fit td { overflow-wrap: break-word; }
     .rows.managed td:nth-child(2), .rows.srcs td:nth-child(1),
     .rows.fit td.mono { white-space: nowrap; }
+    .rows.fit td.any { overflow-wrap: anywhere; }   /* a long value wraps rather than widening the card */
   }
   .rows .port { color: var(--ink2); }
   .rows .note { font-size: 0.8rem; white-space: pre-line; }
@@ -42,29 +44,17 @@
   .row.fresh td { background: var(--selected); }
   .find { display: flex; flex-wrap: wrap; gap: 0.4rem 0.9rem; align-items: center; margin: 0 0 0.4rem;
           font-size: 0.82rem; }
-  /* buttons */
-  .settings .go { background: var(--bg); color: var(--ink); border: 1px solid var(--accent);
-                  border-radius: 999px; padding: 0.3rem 0.9rem; font-size: 0.83rem; cursor: pointer; }
-  .settings .go:hover { background: var(--hover); }
-  .settings .go:disabled { opacity: 0.5; cursor: wait; }
-  .settings .lk { background: none; border: 0; padding: 0.15rem 0.3rem; font: inherit; font-size: 0.82rem;
-                  color: var(--accent); cursor: pointer; }
-  .settings .lk:hover { text-decoration: underline; }
-  .settings .lk.del { color: var(--crit); }
+  /* buttons: .go and .lk are the shared style's (#492) */
   .settings .mv { background: none; border: 1px solid var(--line); border-radius: 5px; color: var(--ink2);
                   min-width: 1.6rem; padding: 0.05rem 0.3rem; cursor: pointer; }
   .settings .mv:disabled { opacity: 0.3; cursor: default; }
-  .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.8rem; margin: 0.6rem 0 0; }
   .said { color: var(--ok); font-size: 0.82rem; }
   .said.no { color: var(--warn); }
   .back { font-size: 0.82rem; }
   .set:has(form.ed) .back { display: none; }
-  /* inputs */
-  .settings input:not([type=checkbox]), .settings select, .settings textarea {
-    background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 6px;
-    padding: 0.35rem 0.5rem; font-size: 0.85rem; color-scheme: dark; }
+  /* inputs: a field's look, .ins, .in, and .devform are the shared style's (#492) */
   .settings [aria-invalid="true"] { border-color: var(--crit) !important; }
-  .settings input[type=checkbox] { accent-color: var(--accent); margin: 0 0.3rem 0 0; }
+  .settings input[type=checkbox] { margin: 0 0.3rem 0 0; }
   .settings fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
   .solo label { opacity: 0; }   /* the legend says it; the line keeps inputs level */
   .set details { margin-top: 0.7rem; }
@@ -74,11 +64,6 @@
         padding: 0.8rem 1rem; margin: 0.3rem 0; }
   .ed input:not([type=checkbox]), .ed select, .ed textarea { width: 100%; background: var(--card); }
   .ed .wide, .ed > .msg, .ed > .foot { grid-column: 1 / -1; margin-top: 0; margin-bottom: 0; }
-  .ins { display: flex; flex-wrap: wrap; gap: 0.5rem 0.6rem; margin-top: 0.2rem; }
-  .in { flex: 1 1 8rem; min-width: 0; font-size: 0.75rem; color: var(--muted); }
-  .devform .in { display: flex; flex-direction: column; gap: 0.2rem; }
-  .devform .in input, .devform .in select { width: 100%; box-sizing: border-box; }
-  .in.short { flex: 0 1 7rem; }
   .pick { position: relative; display: block; }
   .pick:has([data-list])::after { content: ""; position: absolute; right: 0.6rem; top: calc(50% - 4px);
     width: 5px; height: 5px; border: solid var(--muted); border-width: 0 1.5px 1.5px 0;
@@ -90,7 +75,9 @@
   .ed.source .hint { margin: 0.3rem 0 0; }
   .ed.source:not([data-saved]) .only-saved { display: none; }
   .ed.source:not(:has([data-f=verify] option[value=file]:checked)) .ca { display: none; }
-  .ed.source .check { display: block; font-size: 0.82rem; margin-top: 0.4rem; }
+  .ed.source .check, .devform .check { display: block; font-size: 0.82rem; margin-top: 0.4rem; }
+  .devform td .check { margin-top: 0; }
+  .loginform .ins, .loginform fieldset.f { margin-top: 0.7rem; }
   .tested { font-size: 0.82rem; color: var(--ok); }
   .tested.no { color: var(--warn); }
   .err, .seen { display: block; font-size: 0.78rem; overflow-wrap: anywhere; }

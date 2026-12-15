@@ -56,7 +56,7 @@
         <th scope="col">Credential</th><th scope="col">State</th></tr></thead>
       <tbody>
       {% for m in sources.managed %}
-      <tr id="managed-{{ m.role }}">
+      <tr class="row" id="managed-{{ m.role }}">
         <td>{{ m.title }}</td><td>{{ m.engine }}</td>
         <td>{% if m.address %}<span class="mono">{{ m.address }}</span>{% else %}<span class="muted">none</span>{% endif %}</td>
         <td class="muted">from the stack, nothing to enter</td>

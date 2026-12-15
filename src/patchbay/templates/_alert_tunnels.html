@@ -19,7 +19,7 @@ A tunnel not listed here never alerts. Enter names only: never keys. Names match
       <input type="hidden" name="device" value="{{ e.device }}">
       <input type="hidden" name="type" value="{{ e.type }}">
       <input type="hidden" name="name" value="{{ e.name }}">
-      <button class="linkbtn">remove</button></form></td>
+      <button class="lk del">remove</button></form></td>
   </tr>
   {% endfor %}
 </table>
@@ -27,21 +27,16 @@ A tunnel not listed here never alerts. Enter names only: never keys. Names match
 {% else %}
 <p class="muted">No tunnels declared yet.</p>
 {% endif %}
-<form method="post" action="/alerts/tunnels" class="et-form">
-  <label>device <input name="device" required maxlength="128" placeholder="fw1"></label>
-  <label>type <select name="type">{% for t in tunnel_types %}
+<form method="post" action="/alerts/tunnels" class="devform et-form">
+  <label class="in">device <input name="device" required maxlength="128" placeholder="fw1"></label>
+  <label class="in">type <select name="type">{% for t in tunnel_types %}
     <option value="{{ t }}">{{ t }}</option>{% endfor %}</select></label>
-  <label>name <input name="name" required maxlength="128" placeholder="site-b"></label>
-  <button class="et-go">add</button>
+  <label class="in">name <input name="name" required maxlength="128" placeholder="site-b"></label>
+  <button class="go">add</button>
 </form>
 </section>
 <style>
   .et h2 { font-size: 1rem; margin: 0 0 0.5rem; }
   .et-note { font-size: 0.85rem; max-width: 70ch; }
   .et-form { display: flex; flex-wrap: wrap; gap: 0.6rem 1rem; align-items: end; margin-top: 0.8rem; }
-  .et-form label { display: flex; flex-direction: column; font-size: 0.8rem; color: var(--muted); }
-  .et-form input, .et-form select { background: var(--card); color: var(--ink);
-    border: 1px solid var(--line); border-radius: 4px; padding: 0.25rem 0.4rem; }
-  button.et-go { background: var(--card); color: var(--ink); border: 1px solid var(--accent);
-    border-radius: 4px; padding: 0.3rem 0.8rem; cursor: pointer; }
 </style>

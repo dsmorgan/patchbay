@@ -1,31 +1,37 @@
 {# A config backup login's form (#356): Settings and the setup wizard (#358).
    The enable password's inputs are optional: a post without them keeps it (#426). #}
 {% macro login_form(r, L, next='') %}
-<form method="post" action="/settings/logins" autocomplete="off" class="plain">
+<form method="post" action="/settings/logins" autocomplete="off" class="devform loginform">
   {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
   <input type="hidden" name="old" value="{{ r.name if r else '' }}">
   <input type="hidden" name="rid" value="{{ r.id if r else '' }}">
-  <p><label>Name<br><input name="name" required maxlength="64" value="{{ r.name if r else '' }}"></label></p>
-  <p><label>User name<br><input name="user" required autocomplete="off" spellcheck="false" value="{{ r.user if r else '' }}"></label></p>
-  <p><label>Password<br><input type="password" name="password" autocomplete="new-password" spellcheck="false"></label>
-  {% if r and r.saved %}<br><span class="hint">A saved password is never shown. Leave this empty to keep it. Give the
-    login another device, or rename it, and you enter it again.</span>
-  <br><label class="check"><input type="checkbox" name="no_password"> Remove the saved password</label>{% endif %}</p>
-  <p><label>Variable for <span class="mono">patchbay settings import</span> (optional)<br>
-    <input name="password_env" spellcheck="false" placeholder="SWITCH_BACKUP_PASSWORD" value="{{ r.env if r else '' }}"></label>
-    <br><span class="hint">An import reads the password from this environment variable. The settings file never holds it.</span></p>
-  <p><label>Enable password (optional)<br><input type="password" name="enable" autocomplete="new-password" spellcheck="false"></label>
-    <br><span class="hint">For devices whose config takes privileged mode: the engine enters it with <span class="mono">enable</span>.
-    {% if r and r.enable %}A saved one is never shown. Leave this empty to keep it.{% endif %}</span>
-  {% if r and r.enable %}<br><label class="check"><input type="checkbox" name="no_enable"> Remove the saved enable password</label>{% endif %}</p>
-  <p><label>Variable for the enable password on import (optional)<br>
-    <input name="enable_env" spellcheck="false" placeholder="SWITCH_ENABLE_SECRET" value="{{ r.enable_env if r else '' }}"></label></p>
+  <div class="ins">
+    <label class="in">Name <input name="name" required maxlength="64" value="{{ r.name if r else '' }}"></label>
+    <label class="in">User name <input name="user" required autocomplete="off" spellcheck="false" value="{{ r.user if r else '' }}"></label>
+  </div>
+  <div class="ins">
+    <label class="in">Password <input type="password" name="password" autocomplete="new-password" spellcheck="false"></label>
+    <label class="in"><span>Variable for <span class="mono">patchbay settings import</span> (optional)</span>
+      <input name="password_env" spellcheck="false" placeholder="SWITCH_BACKUP_PASSWORD" value="{{ r.env if r else '' }}"></label>
+  </div>
+  <p class="hint">An import reads the password from this environment variable. The settings file never holds it.</p>
+  {% if r and r.saved %}<p class="hint">A saved password is never shown. Leave this empty to keep it. Give the
+    login another device, or rename it, and you enter it again.</p>
+  <label class="check"><input type="checkbox" name="no_password"> Remove the saved password</label>{% endif %}
+  <div class="ins">
+    <label class="in">Enable password (optional) <input type="password" name="enable" autocomplete="new-password" spellcheck="false"></label>
+    <label class="in">Variable for the enable password on import (optional)
+      <input name="enable_env" spellcheck="false" placeholder="SWITCH_ENABLE_SECRET" value="{{ r.enable_env if r else '' }}"></label>
+  </div>
+  <p class="hint">For devices whose config takes privileged mode: the engine enters it with <span class="mono">enable</span>.
+    {% if r and r.enable %}A saved one is never shown. Leave this empty to keep it.{% endif %}</p>
+  {% if r and r.enable %}<label class="check"><input type="checkbox" name="no_enable"> Remove the saved enable password</label>{% endif %}
   {% if L.devices %}
-  <fieldset><legend>Devices that use this login</legend>
-    <table class="rows"><thead><tr><th scope="col">Device</th><th scope="col">Address</th><th scope="col">Oxidized model</th></tr></thead><tbody>
+  <fieldset class="f"><legend>Devices that use this login</legend>
+    <table class="rows fit"><thead><tr><th scope="col">Device</th><th scope="col">Address</th><th scope="col">Oxidized model</th></tr></thead><tbody>
     {% for d in L.devices %}
     {% set mine = r and d.login == r.name %}
-    <tr><td><label class="check"><input type="checkbox" name="device" value="{{ d.name }}" {% if mine %}checked{% endif %}> {{ d.name }}</label>
+    <tr class="row"><td><label class="check"><input type="checkbox" name="device" value="{{ d.name }}" {% if mine %}checked{% endif %}> {{ d.name }}</label>
       {% if d.login and not mine %}<span class="muted">uses {{ d.login }} now</span>{% endif %}</td>
       <td class="mono">{{ d.address }}</td>
       <td><input name="model.{{ d.name }}" list="oxidized-models" value="{{ d.model if mine else '' }}" spellcheck="false" aria-label="Model of {{ d.name }}">
@@ -33,6 +39,6 @@
     {% endfor %}
     </tbody></table></fieldset>
   {% else %}<p class="hint">No devices yet. Add them under Devices, then give them this login.</p>{% endif %}
-  <button type="submit">Save</button>
+  <p class="foot"><button type="submit" class="go">Save</button></p>
 </form>
 {% endmacro %}

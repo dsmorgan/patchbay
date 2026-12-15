@@ -52,7 +52,7 @@
       <th scope="col">Enable password</th><th scope="col">Devices</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
     <tbody>
     {% for r in logins.rows %}
-    <tr id="login-{{ loop.index }}">
+    <tr class="row" id="login-{{ loop.index }}">
       <td>{{ r.name }}</td><td class="mono">{{ r.user }}</td>
       <td>{% if r.state == "saved" %}{{ r.state_text }}{% else %}<span class="tag warn">{{ r.state_text }}</span>{% endif %}</td>
       <td>{{ "saved" if r.enable else "none" }}</td>
@@ -64,7 +64,7 @@
           <button type="submit" class="lk del">Remove</button></form>{% endif %}</td>
     </tr>
     {% if logins.editable %}
-    <tr><td colspan="6"><details><summary>Edit {{ r.name }}</summary>{{ login_form(r, logins) }}</details></td></tr>
+    <tr class="edrow"><td colspan="6"><details><summary>Edit {{ r.name }}</summary>{{ login_form(r, logins) }}</details></td></tr>
     {% endif %}
     {% endfor %}
     </tbody>
@@ -94,7 +94,7 @@
       <th scope="col"><span class="sr">Actions</span></th></tr></thead>
     <tbody>
     {% for d in K.devices %}
-    <tr><td>{{ d.name }}</td><td class="mono">{{ d.address }}</td>
+    <tr class="row"><td>{{ d.name }}</td><td class="mono">{{ d.address }}</td>
       <td>{% for k in d.keys %}<span class="mono">{{ k.kind }} {{ k.fingerprint }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}
         {% if d.state != "recorded" %}{% if d.keys %}<br>{% endif %}<span class="tag warn">{{ d.why }}</span>{% endif %}</td>
       <td class="acts">{% if logins.editable and K.can_forget and (d.keys or d.state == "refused") and d.state != "forgetting" %}

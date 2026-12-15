@@ -6,8 +6,7 @@
 {% block controls %}
 {% if panels | length > 1 %}
   <select onchange="location = '?panel=' + encodeURIComponent(this.value)"
-          style="background: var(--card); color: var(--ink); border: 1px solid var(--line);
-                 border-radius: 4px; font-size: 0.8rem; padding: 0.1rem 0.3rem">
+          aria-label="Panel" style="font-size: 0.8rem; padding: 0.1rem 0.3rem">
     {% for p in panels %}
     <option value="{{ p }}" {{ 'selected' if p == sel }}>{{ p }}{% endfor %}
   </select>

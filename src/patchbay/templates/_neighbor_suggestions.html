@@ -26,7 +26,7 @@
       <th scope="col"><span class="sr">Actions</span></th></tr></thead>
     <tbody>
     {% for n in nb.shown %}
-    <tr id="neighbor-{{ loop.index }}">
+    <tr class="row" id="neighbor-{{ loop.index }}">
       <td class="mono">{{ n.name }}{% if n.kind != "name" %} <span class="tag">{{ n.kind }}</span>{% endif %}</td>
       <td>{% for s in n.seen[:nb.max_seen] %}{{ s.device }} <span class="mono">{{ s.port }}</span>{{ ", " if not loop.last }}{% endfor %}{% if n.seen | length > nb.max_seen %}, and {{ n.seen | length - nb.max_seen }} more{% endif %}</td>
       <td class="muted">{{ n.platform or "" }}{% if n.protocol %} <span class="tag">{{ n.protocol }}</span>{% endif %}</td>

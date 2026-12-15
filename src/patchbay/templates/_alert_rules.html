@@ -48,7 +48,7 @@ Kuma monitor already stays down, so it needs none).</p>
     <span class="rule-route muted" title="routes are edited on the Transports tab">route:
       {% if r.route == 'none' %}nowhere (attention list only){% else %}<a href="/alerts?tab=transports">{{ r.route_label }}</a>{% endif %}
     </span>
-    <button type="submit">save</button>
+    <button type="submit" class="go">save</button>
   </div>
 </form>
 {% endfor %}
@@ -66,11 +66,7 @@ Kuma monitor already stays down, so it needs none).</p>
                  font-size: 0.78rem; }
   .rule-fields label { display: inline-flex; gap: 0.4rem; align-items: center;
                        color: var(--muted); }
-  .rule-fields input, .rule-fields select {
-    padding: 0.25rem 0.5rem; border-radius: 6px; font-size: 0.78rem; max-width: 100%;
-    border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
+  /* the look is the shared style's (#492); a rule's fields are a size smaller */
+  .rule-fields input, .rule-fields select { padding: 0.25rem 0.5rem; font-size: 0.78rem; max-width: 100%; }
   .rule-route { margin-left: auto; }
-  .rule-fields button { background: var(--card); color: var(--accent);
-    border: 1px solid var(--accent); border-radius: 6px; padding: 0.25rem 0.7rem;
-    font-size: 0.75rem; cursor: pointer; }
 </style>

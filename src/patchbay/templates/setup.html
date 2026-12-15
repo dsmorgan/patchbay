@@ -2,8 +2,8 @@
 {% set bare = true %}{# no rail: nothing behind this page answers until a password is set #}
 {% block title %}set up — patchbay{% endblock %}
 {% block main %}
-{% set field = "width: 100%; padding: 0.5rem 0.7rem; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); font: inherit" %}
-{% set button = "margin-top: 1rem; width: 100%; padding: 0.5rem; border-radius: 6px; border: 1px solid var(--accent); background: transparent; color: var(--accent); font: inherit; cursor: pointer" %}
+{# fields and buttons wear the shared style (#492); the page only sizes them #}
+{% set field = "width: 100%; padding: 0.5rem 0.7rem" %}
 {% set docs = "https://github.com/dsmorgan/patchbay/blob/main/docs/deployment.md" %}
 {% if restored and not restored.setup_kept %}
 <div class="card" style="max-width: 460px; margin: 3rem auto; padding: 1.4rem" role="status">
@@ -11,7 +11,7 @@
   <p class="help" style="margin-top: 0">patchbay has the backup's data, settings, and password now
   {%- if restored.recorded %} (the backup is from release {{ restored.recorded }}){% endif %}.</p>
   {% include "_setup_restored.html" %}
-  <a href="/login" style="display: block; text-align: center; {{ button }}; text-decoration: none">sign in with the backup's password</a>
+  <a href="/login" class="go wide" style="margin-top: 1rem">sign in with the backup's password</a>
 </div>
 {% else %}
 <div class="card" style="max-width: 380px; margin: 3rem auto 1rem; padding: 1.4rem">
@@ -35,7 +35,7 @@
     <p class="hint" style="margin: 0.2rem 0 0">At least {{ min_length }} characters.</p>
     <p style="margin: 0.8rem 0 0.2rem"><label for="setup-again">Again</label></p>
     <input id="setup-again" type="password" name="again" required autocomplete="new-password" style="{{ field }}">
-    <button type="submit" style="{{ button }}">set the password</button>
+    <button type="submit" class="go wide" style="margin-top: 1rem">set the password</button>
   </form>
   <p class="hint" style="margin-bottom: 0">Forgot the code? Restart patchbay: the log shows a new one at every start.</p>
 </div>
@@ -57,14 +57,14 @@
     <input id="restore-code" class="mono" type="text" name="code" placeholder="4F7K-92QM" required
            autocapitalize="characters" spellcheck="false" style="{{ field }}">
     <p style="margin: 0.8rem 0 0.2rem"><label for="restore-backup">Backup</label></p>
-    <input id="restore-backup" type="file" name="backup" required style="{{ field }}">
+    <input id="restore-backup" type="file" name="backup" required style="width: 100%">
     <p class="hint" style="margin: 0.2rem 0 0">A file that <span class="mono">patchbay backup</span> or a scheduled
     backup wrote, up to {{ backup_max_gib }} GiB, from this release or an earlier one.</p>
     <p style="margin: 0.8rem 0 0.2rem"><label for="restore-key">Key file</label></p>
-    <input id="restore-key" type="file" name="key" style="{{ field }}">
+    <input id="restore-key" type="file" name="key" style="width: 100%">
     <p class="hint" style="margin: 0.2rem 0 0">It opens the credentials saved in the backup. patchbay keeps it only
     as this install's key file.</p>
-    <button type="submit" style="{{ button }}">restore</button>
+    <button type="submit" class="go wide" style="margin-top: 1rem">restore</button>
   </form>
   <p class="hint" style="margin-bottom: 0">A backup doesn't hold the engines' own history, such as graphs, port
   history, and event logs, or the config history in the config backup engine's repository. See
@@ -72,4 +72,9 @@
 </div>
 {% endif %}
 {% endif %}
+<style>
+  /* the hints that Settings shows muted (_settings_style.html) */
+  .card .help, .card .hint { color: var(--muted); }
+  .card .hint { font-size: 0.78rem; }
+</style>
 {% endblock %}

@@ -1,11 +1,18 @@
 {% extends "base.html" %}
 {% block title %}MCP token — patchbay{% endblock %}
+{# Settings opens this page, so it wears the Settings page's styles (#492). #}
 {% block main %}
+<div class="settings">
 <h1>MCP token created</h1>
-<p>Copy the token now. patchbay keeps only a hash, so it can't show it again.</p>
-<p><input class="mono" readonly size="50" value="{{ token }}" onfocus="this.select()"
+<p class="lead">Copy the token now. patchbay keeps only a hash, so it can't show it again.</p>
+<p><input class="mono token" readonly size="50" value="{{ token }}" onfocus="this.select()"
           aria-label="MCP token" autocomplete="off" spellcheck="false"></p>
 <p class="help">Send it as <span class="mono">Authorization: Bearer &lt;token&gt;</span> to
 <span class="mono">/mcp</span>. It works now, with no restart.</p>
 <p><a href="{{ settings_url('mcp') }}">Back to Settings</a></p>
+</div>
+{% include "_settings_style.html" %}
+<style>
+  .settings .token { width: 100%; max-width: 46rem; }
+</style>
 {% endblock %}

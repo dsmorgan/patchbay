@@ -123,11 +123,44 @@
   .autoref[aria-pressed="true"]::before { background: var(--ok);
                                           border-color: var(--ok); }
   .autoref:hover { background: var(--hover); color: var(--ink); }
-  /* a destructive action styled like a link, not a pill — table rows hold
-     these (delete a snapshot, delete a config revision) */
-  button.linkbtn { background: none; border: 0; padding: 0; font: inherit;
-                   color: var(--crit); cursor: pointer; }
-  button.linkbtn:hover { text-decoration: underline; }
+  /* ---- controls (#492): one look for a button or a field on every page,
+     so a page adds layout and never its own copy of a button. .go is the
+     primary action, a pill (.wide stretches it across a narrow card); .lk is
+     a secondary action that reads as a link, and .lk.del a destructive one,
+     which table rows hold (remove a device, delete a snapshot). A field
+     without a rule of its own takes the shared look; :where() gives that
+     rule no weight, so a page's own field rule (a map toolbar's select)
+     still wins. ---- */
+  .go { background: var(--bg); color: var(--ink); border: 1px solid var(--accent);
+        border-radius: 999px; padding: 0.3rem 0.9rem; font-size: 0.83rem; cursor: pointer; }
+  .go:hover { background: var(--hover); text-decoration: none; }
+  .go:disabled { opacity: 0.5; cursor: wait; }   /* a page disables it while it posts */
+  a.go { display: inline-block; }
+  .go.wide { display: block; width: 100%; text-align: center; padding: 0.45rem 0.9rem; }
+  .lk { background: none; border: 0; padding: 0.15rem 0.3rem; font: inherit; font-size: 0.82rem;
+        color: var(--accent); cursor: pointer; }
+  .lk:hover { text-decoration: underline; }
+  .lk.del { color: var(--crit); }
+  :where(input:not([type=checkbox], [type=radio], [type=file], [type=range], [type=color],
+                   [type=submit], [type=button], [type=reset], [type=image]),
+         select, textarea) {
+    background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 6px;
+    padding: 0.35rem 0.5rem; font-size: 0.85rem; color-scheme: dark; }
+  :where(input[type=checkbox], input[type=radio]) { accent-color: var(--accent); }
+  ::file-selector-button { background: var(--bg); color: var(--ink); border: 1px solid var(--accent);
+    border-radius: 999px; padding: 0.2rem 0.8rem; margin-right: 0.6rem; font: inherit;
+    font-size: 0.8rem; cursor: pointer; }
+  ::file-selector-button:hover { background: var(--hover); }
+  /* a form's fields: rows (.ins) of labels (.in), each over its field in a .devform */
+  .ins { display: flex; flex-wrap: wrap; gap: 0.5rem 0.6rem; margin-top: 0.2rem; }
+  .in { flex: 1 1 8rem; min-width: 0; font-size: 0.75rem; color: var(--muted); }
+  .in.short { flex: 0 1 7rem; }
+  .in .mono { font-size: inherit; }
+  .devform .in { display: flex; flex-direction: column; gap: 0.2rem; }
+  .devform .in input, .devform .in select { width: 100%; box-sizing: border-box; }
+  .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.8rem; margin: 0.6rem 0 0; }
+  /* a long command scrolls in its box instead of running out of it */
+  pre { max-width: 100%; overflow-x: auto; }
   /* ---- the rail: pages grouped by the question they answer (web.py NAV).
      Headings sit a level above their entries and look it — brighter, and set
      off by a rule rather than a gap. The selected marker is one edge, not an
@@ -222,7 +255,7 @@
      always lives in the URL, so a chip is a link, not a control. */
   .filters { display: flex; gap: 0.4rem; flex-wrap: wrap; align-items: center;
              margin: 0 0 1rem; }
-  .fgroup { display: inline-flex; gap: 0.4rem; margin-left: 0.6rem;
+  .fgroup { display: inline-flex; flex-wrap: wrap; gap: 0.4rem; margin-left: 0.6rem;
             padding-left: 1rem; border-left: 1px solid var(--grid); }
   /* ---- filter chips: THE boolean display toggle (#36). An <a class="fchip">
      where the state lives in the URL (alerts, aggregate pages); a
@@ -232,7 +265,7 @@
      filters, and keeps its status dot. Mutually exclusive modes stay a
      segmented control (.grp.modes radios), not chips. ---- */
   .fchip { font-size: 0.78rem; padding: 0.12rem 0.7rem; border-radius: 999px;
-           border: 1px solid var(--line); color: var(--muted); }
+           border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
   button.fchip { background: none; cursor: pointer;
                  font: inherit; font-size: 0.78rem; }
   .fchip:hover { text-decoration: none; background: var(--hover); }
