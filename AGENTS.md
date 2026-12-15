@@ -4,9 +4,11 @@ Working notes for AI-assisted development, in the cross-tool `AGENTS.md`
 convention. Read `docs/architecture.md` (spec + roadmap) and
 `docs/pluggability.md` (component model) first. The rest of `docs/`:
 `collectors.md` (the collector contract), `configuration.md` (every
-variable), `deployment.md` (compose stack, upgrades, backups), `podman.md` (the Podman units), and `adr/`
+variable), `deployment.md` (compose stack, upgrades, backups), `podman.md` (the Podman units),
+`migration.md` (moving an earlier compose install to the stack file),
+`plan/install-lifecycle.md` (the install and lifecycle plan, #311), and `adr/`
 (decisions: 0001 page shell, 0002 routed view, 0003 alerting, 0004 MCP,
-0005 settings).
+0005 settings, 0006 upgrades, 0007 managed engines).
 
 Personal notes belong in `CLAUDE.md` or `CLAUDE.local.md`, both gitignored,
 never here.
@@ -68,12 +70,17 @@ locally administered MACs (`02:...`), as `demo.py` does.
   Never add `-I`: isolated mode ignores `PYTHONPATH` and imports the main
   checkout again. Put worktrees
   beside the repo (`../patchbay-wt-<topic>`), never inside it.
-- Agent work lands on `main` by pull request, with CI passing: `test.yml`
-  runs `pytest` on Python 3.13 from `uv.lock`, and `container.yml` builds the
-  image. The owner also commits small changes and release commits directly
-  to `main`. Small, single-topic commits. A user-facing change adds a
+- Every change, the owner's and a release included, lands on `main` by pull
+  request: the `required checks` ruleset needs `pytest` and `upgrade`
+  (`test.yml`; `pytest` runs on Python 3.13 from `uv.lock`), `build`
+  (`container.yml`), and `stack-test` (`stack-test.yml`), and nobody
+  bypasses it. `test.yml`'s `stack` job (the stack files and the unit
+  bundle) runs too, unrequired. Small, single-topic commits. A user-facing change adds a
   `CHANGELOG.md` entry under `## [Unreleased]` ending in its issue number,
-  `(#N)`; contributor-only docs such as this file don't.
+  `(#N)`; contributor-only docs such as this file don't. A change that asks
+  the operator to do or decide something also adds a `[[note]]` to
+  `src/patchbay/upgrade_notes.toml` with the coming release and a matching
+  **Upgrade notes** bullet (release step 6).
 
 ## Code map
 
@@ -82,8 +89,9 @@ button call) runs each configured collector and then `normalize()`,
 committing each source on its own; a closing normalize pass, the alert
 engine, and the poll record follow. Notifications and snapshots go out
 after the commit (`poll.deliver`). Change the cycle there, never in a
-caller. Pages write only on a POST (/settings, /ops, /alerts,
-map positions); the MCP tools and `/healthz` open the database read-only.
+caller. Pages write only on a POST (/settings, /ops, /alerts, map
+positions, deleting a snapshot or stored config history, sign-in, and
+/setup); the MCP tools and `/healthz` open the database read-only.
 
 - `collectors/` — one module per source (librenms, opnsense, pfsense, unifi,
   vsphere, phpipam, oxidized), writing raw observations through `db.py`'s
@@ -91,8 +99,8 @@ map positions); the MCP tools and `/healthz` open the database read-only.
 - `normalize.py` — one real device = one record: merges duplicates, fuses
   half-links, applies declarations, places endpoints, infers unmanaged
   switches, and expires stale evidence.
-- `db.py` — schema and migrations (`db.init`), upserts, the poll lease,
-  `app_state`. `config.py` — `load_settings()`: the `Settings` that collectors
+- `db.py` — schema and migrations (`db.init`), upserts, boot times and
+  reboots (`record_boot`, #468), the poll lease, `app_state`. `config.py` — `load_settings()`: the `Settings` that collectors
   and the normalizer read, from env vars and the stored settings.
 - `settings_store.py` — the settings the database owns (ADR-0005): their
   table (`SETTINGS`), the first start's seeding, the TOML file, and history.
@@ -115,7 +123,8 @@ map positions); the MCP tools and `/healthz` open the database read-only.
   engine's files: the one writes its config and device list (#356), the other
   reads its history (#357). `host_keys.py` reads the SSH host keys that the
   engine records (images/config-backup/hostkeys.rb) and asks it to forget one
-  through the requests volume (#425); patchbay never contacts a device.
+  through the engine's own `requests-config-backup` volume (#425); patchbay
+  never contacts a device.
 - `devices.py` — the managed monitoring engine's device list (#354, ADR-0007):
   the add and the removal from **Settings**, which take a signed-in session,
   and the poll's restore step (`poll._restore`), which adds again each device
@@ -157,6 +166,12 @@ map positions); the MCP tools and `/healthz` open the database read-only.
   `spare_ports` tool share with the device page); the topology graph's `build_topology_graph` lives in `web.py`
   itself, and the snapshot and the MCP `links` tool import it from there.
 - `mcp_server.py` — the read-only MCP tools (ADR-0004), on those same builders.
+- The stack file's lifecycle: `managed.py` (which engines the stack runs, from
+  the `link` volumes), `stack.py` (the stack file and its `REVISION`),
+  `stack_health.py` (Ops' **Stack health** and the support bundle),
+  `premigrate.py` and `release.py` (the pre-upgrade backup and the recorded
+  release, ADR-0006), `access.py` (setup mode and the password in the
+  database), and `upgrade_notes.py` (the notes in `upgrade_notes.toml`).
 - `snapshot.py` (break-glass HTML, `scrub_config`), `retention.py` (tiered
   keep), `redact.py` (secret redaction for config history, snapshots, and
   the UI), `auth.py`, `demo.py`, `ports.py` (`port_kind`).
@@ -242,10 +257,14 @@ map positions); the MCP tools and `/healthz` open the database read-only.
   `app_state`. `auth.gate` checks in order: a host off `PATCHBAY_ALLOWED_HOSTS`
   gets 400 (the MCP SDK's DNS-rebinding check uses the same list); a
   cross-origin request with any method but GET, HEAD, or OPTIONS gets 403 in
-  every mode, `/mcp` included even with a valid token; then `/mcp` gets its
-  own gate, `PATCHBAY_MCP_TOKEN` as a bearer token: 404 while unset, 401 for
-  a missing or wrong token. The cookie never opens `/mcp` and the token opens
-  nothing else. `/healthz` needs no sign-in and says only ok or stale.
+  every mode, `/mcp` included even with a valid token; a new stack install
+  with no password yet is in setup mode (`access.py`), which serves only
+  `/setup`, its restore, `/healthz`, and static files; then `/mcp` gets its
+  own gate (`auth.mcp_gate`), a bearer token: `PATCHBAY_MCP_TOKEN`, or else
+  the one made on **Settings**, kept as a hash (`mcp_token.py`); 404 while
+  neither is set, 401 for a missing or wrong token. The cookie never opens
+  `/mcp` and the token opens nothing else. `/healthz` needs no sign-in and
+  says only ok or stale.
 - **The database owns the settings** (`settings_store.py`, ADR-0005): every
   variable in `settings_store.VARS` counts only on the first start, which
   `ensure` runs once under the write lock. Every later write goes through
@@ -255,7 +274,9 @@ map positions); the MCP tools and `/healthz` open the database read-only.
   that can't be read are never empty: no poll, seeding, or import runs on
   them. Read-only callers (`/healthz`, the MCP server) use `effective`, never
   `ensure`. patchbay never writes the env file, and sign-in, HTTPS, and paths
-  stay in it.
+  stay in it. **No new environment variables**: a new setting is an entry
+  in `settings_store.SETTINGS` with no variable (`Value.var` empty); the env
+  file keeps only what ADR-0005 lists.
 - **A source has one owner** (ADR-0005 rule 4): the env file, until the first
   start, poll, or settings change with sign-in or `PATCHBAY_OPEN_SOURCE_EDITING` on moves every
   built-in source into the database (`settings_store._take_over`), for good.
@@ -315,7 +336,9 @@ map positions); the MCP tools and `/healthz` open the database read-only.
   through `transports.py` (`kuma`, `generic`) only after the poll commits,
   so a dead receiver never holds the database. Rules, transports, and
   silences are database rows edited on /alerts, not env vars. Add a check
-  as an attention rule, never as a second rule set.
+  as an attention rule, never as a second rule set. `db.record_boot` (#468)
+  also writes a `rebooted` event to `alert_events`: history only, with no
+  alert, so it opens nothing and notifies no one.
 - **Each collector owns its rows** and must both prune what its source stops
   reporting (see vsphere VM retirement) *and* retract what a better source
   supersedes — a row that was right when written goes wrong the moment another
@@ -430,6 +453,10 @@ map positions); the MCP tools and `/healthz` open the database read-only.
   native 1.
 - LLDP port-ids that are MAC strings are normalized to `?` at ingestion, or they
   block link fusion.
+- LibreNMS's `last_polled` is ISO 8601 in UTC from 26.11
+  (`2026-12-14T21:57:12.000000Z`) and local `YYYY-MM-DD HH:MM:SS` before
+  it: read it with `db.polled_time` (`local=True` to accept the older form),
+  never a format of your own (#478).
 - ESXi standard vSwitches speak CDP only (LLDP needs a dvSwitch); CDP advertisements
   source from the vmnic's own MAC.
 - **Inline SVG needs `/>` intact.** The HTML parser only self-closes a tag in
@@ -499,11 +526,13 @@ engine versions in `images/*/Dockerfile` and merge or decline Dependabot's
 open engine updates: an engine's security update ships as a patch release,
 even when patchbay's own code didn't change. The `stack-test` workflow (`stack-test.yml`, #338) starts the whole stack file
 with the images that the commit builds, from the setup code to a good poll, and
-upgrades a running stack from the previous release's `compose.yaml` (`stack-upgrade`). It
+upgrades a running stack from the previous release's `compose.yaml` (`stack-upgrade`); its
+`podman-boot` and `stack-migration` jobs boot the unit bundle and move an
+install from the previous release's `docker-compose.stack.yml` or
+`docker-compose.example.yml` to the stack file. It
 runs on the release pull request, because the commit changes the version, and
-on the tag. Its `stack-test` check reports on every pull request and push to main (it passes without running the stack when no relevant path changed), so it can be a required check. Check that it passed on the pull request before you tag, and for a
-release that has no pull request, run it with `gh workflow run stack-test.yml
---ref <branch>`. A failure of the engines' latest MariaDB or Redis shows in
+on the tag. Its `stack-test` check reports on every pull request and push to main (it passes without running the stack when no relevant path changed), so it is a required check: the release pull request can't merge until it passes. To run it on
+another branch, use `gh workflow run stack-test.yml --ref <branch>`. A failure of the engines' latest MariaDB or Redis shows in
 its weekly run. Create the GitHub release `X.Y.Z` with the changelog section as its body. Publishing it runs
 `release.yml`, which checks the stack files and the unit bundle of the tag's
 commit and attaches `compose.yaml`, `compose.app.yaml`, and
