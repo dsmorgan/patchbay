@@ -176,6 +176,9 @@ class Spares:
                     if i in stated:
                         self.stated.setdefault(near, []).append(far)
         self.link_down = set(device_view.alert_ports(conn, "link-down"))
+        # ports their device lost (#491), which link-down counts as down
+        from .normalize import lost_ports
+        self.lost = lost_ports(conn, settings, now=self.now)
         self._views: dict[str, tuple[dict, dict]] = {}
         self._uplinks: dict[str, list[tuple[str, str, str, bool]]] | None = None
         self._walks: dict[tuple[str, int], set[str]] = {}
@@ -251,10 +254,11 @@ class Spares:
         return set(vp["untagged"]) | set(vp["tagged"])
 
     def _port_down(self, dev: str, name: str) -> bool:
-        """The port reports down, or its switch is down or stale. A port
-        with no row, or no status, isn't known to be down."""
+        """The port reports down, its device lost it (normalize.lost_ports,
+        as link-down counts it, #491), or its switch is down or stale. A
+        port with no row, or no status, isn't known to be down."""
         drow = self.devices.get(dev)
-        if drow is None or device_view.device_gone(drow):
+        if drow is None or device_view.device_gone(drow) or (dev, name) in self.lost:
             return True
         p = self.port(dev, name)
         return p is not None and (p["oper_status"] or "").lower() in PORT_DOWN_STATES

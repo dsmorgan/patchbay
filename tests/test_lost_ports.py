@@ -28,9 +28,9 @@ from tests.test_unreported_ports import LONG, SHORT, STEP, T0, _poll, _polls
 DEVICES = ((1, "sw1"), (2, "sw2"))
 CABLE = ("sw1", SHORT[1], "sw2", "1/0/1")
 KEY = f"link-down:sw1:{SHORT[1]}:sw2:1/0/1"
-# the first collection that leaves SHORT[1] out is at T0 + STEP: its run
-# spans the stale window and the hold at this poll, and not one before
-LOST_AT = T0 + STEP + DEVICE_STALE_S + LOST_HOLD_POLLS * STEP
+# SHORT[1] was last listed at T0: two polls past the stale window, at this
+# poll, it is lost, and not one poll before
+LOST_AT = T0 + DEVICE_STALE_S + LOST_HOLD_POLLS * STEP
 
 
 def _keys(conn) -> list[str]:
@@ -140,8 +140,10 @@ def test_a_held_port_list_raises_nothing(conn, clean_env, monkeypatch, answer):
     last = _lose(conn, clean_env, monkeypatch, T0 + 86400, sw1=answer)
     assert _keys(conn) == []
     assert _last_up(conn) == T0 + DEVICE_STALE_S
+    # the first good listing, at last + STEP, is the run's first poll: the
+    # port was last listed (as far as the run knows) a poll before it
     again = _polls(conn, clean_env, monkeypatch, last + STEP,
-                   last + DEVICE_STALE_S + LOST_HOLD_POLLS * STEP,
+                   last + DEVICE_STALE_S + (LOST_HOLD_POLLS - 1) * STEP,
                    {1: SHORT[:1], 2: ["1/0/1"]}, devices=DEVICES, declared=[CABLE])
     assert _keys(conn) == []
     _poll(conn, clean_env, monkeypatch, again + STEP, {1: SHORT[:1], 2: ["1/0/1"]},
@@ -182,7 +184,39 @@ def test_an_end_that_last_read_down_still_alerts(conn, clean_env, monkeypatch):
            {1: SHORT[:1], 2: ["1/0/1"]}, devices=DEVICES, declared=[CABLE])
     items = attention._link_down(conn, None, [])
     assert [i["key"] for i in items] == [KEY]
-    assert items[0]["text"].endswith(f"(sw1 {SHORT[1]} reports down)")
+    # ...and the text says the down is the port's last word
+    assert items[0]["text"].endswith(f"(sw1 {SHORT[1]} not seen, last down)")
+
+
+def test_the_text_names_each_ends_reason(conn, clean_env, monkeypatch):
+    """One end reports down now, the other is lost: the text gives both."""
+    _lose(conn, clean_env, monkeypatch, LOST_AT - STEP)
+    _poll(conn, clean_env, monkeypatch, LOST_AT, {1: SHORT[:1], 2: [("1/0/1", "down")]},
+          devices=DEVICES, declared=[CABLE])
+    [item] = attention._link_down(conn, None, [])
+    assert item["text"] == (f"sw1 {SHORT[1]} ↔ sw2 1/0/1 is down "
+                            f"(sw2 1/0/1 reports down; sw1 {SHORT[1]} not seen)")
+    assert item["href"] == "/topology?focus=sw2"
+
+
+def test_a_restart_after_downtime_raises_nothing(conn, clean_env, monkeypatch):
+    """patchbay was stopped for a day: every port is stale, and the latest
+    collection is a day old. Until a collection runs, nothing is lost."""
+    _lose(conn, clean_env, monkeypatch, T0 + 2 * STEP)
+    monkeypatch.setattr(pdb, "now", lambda: T0 + 86400)
+    assert normalize.lost_ports(conn) == set()
+    assert _keys(conn) == []
+
+
+def test_spare_ports_take_a_lost_uplink_as_down(conn, clean_env, monkeypatch):
+    """The spare-port walk agrees with link-down: a lost end's cable is
+    down, not up on the port's last word."""
+    from patchbay.spare_ports import Spares
+    _lose(conn, clean_env, monkeypatch, LOST_AT - STEP)
+    assert not Spares(conn)._port_down("sw1", SHORT[1])
+    _poll(conn, clean_env, monkeypatch, LOST_AT, {1: SHORT[:1], 2: ["1/0/1"]},
+          devices=DEVICES, declared=[CABLE])
+    assert Spares(conn)._port_down("sw1", SHORT[1])
 
 
 def test_an_end_shut_on_purpose_stays_quiet(conn, clean_env, monkeypatch):
@@ -265,6 +299,28 @@ def test_another_sources_port_waits_while_a_source_is_stale(conn, monkeypatch):
     assert _keys(conn) == [key]
     pdb.record_source_success(conn, "unifi", T0, T0)
     assert _keys(conn) == []
+
+
+def test_a_port_two_sources_report_waits_while_the_other_is_stale(
+        conn, clean_env, monkeypatch):
+    """A switch that LibreNMS and UniFi both report, under one name: a
+    port that UniFi alone reported goes stale when the controller stops
+    answering, though LibreNMS keeps the device current. A stale UniFi
+    can't say the port is gone."""
+    _lose(conn, clean_env, monkeypatch, T0 + 3 * STEP, sw1=SHORT)
+    sw = conn.execute("SELECT id FROM devices WHERE name = 'sw1'").fetchone()[0]
+    pdb.upsert_interface(conn, device_id=sw, name="Port 9", oper_status="up",
+                         admin_status="up")
+    conn.execute("UPDATE interfaces SET last_seen = ? WHERE name = 'Port 9'", (T0,))
+    conn.execute("INSERT INTO links (a_device, a_interface, b_device, b_interface, "
+                 "source, last_seen) VALUES ('sw1', 'Port 9', 'sw2', 'Port 2', "
+                 "'declared', ?)", (T0,))
+    last = _polls(conn, clean_env, monkeypatch, T0 + 4 * STEP, LOST_AT + STEP, SHORT,
+                  devices=DEVICES)
+    pdb.record_source_success(conn, "unifi", T0, T0)
+    assert normalize.lost_ports(conn) == set()
+    pdb.record_source_success(conn, "unifi", last - 10, last)
+    assert normalize.lost_ports(conn) == {("sw1", "Port 9")}
 
 
 # --- port_vouches and its readers ------------------------------------------

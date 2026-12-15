@@ -1133,8 +1133,9 @@ def _link_down(conn, settings, checked: list[str]) -> list[dict]:
     A stale end (no source has reported the port for 2 hours,
     device_view.port_stale) doesn't speak by its last status alone (#491):
     - its last report was down: it stays down, as it was when it raised,
-      until a report says otherwise. A poll that stopped reporting the
-      port doesn't clear the alert;
+      until a report says otherwise, and the text says "not seen, last
+      down". A poll that stopped reporting the port doesn't clear the
+      alert;
     - its last report was up: it counts as down once normalize.lost_ports
       says its device lost it, LOST_HOLD_POLLS polls past the stale
       window, while a current source shows the rest of the device. Before
@@ -1146,7 +1147,7 @@ def _link_down(conn, settings, checked: list[str]) -> list[dict]:
     either way. The item names both ends whichever spoke, so the engine
     still holds it while either end's device is down, and a silence on
     either port or device covers it."""
-    from . import known_cables, normalize
+    from . import device_view, known_cables, normalize
 
     cables = known_cables.stated(conn)
     retired = set()
@@ -1170,8 +1171,8 @@ def _link_down(conn, settings, checked: list[str]) -> list[dict]:
     checked.append("no stated link down")
     moved = normalize.moved_cables(conn)
     port = {(r["dev"], r["iface"]): r for r in conn.execute(
-        "SELECT d.name AS dev, i.name AS iface, i.oper_status, i.admin_status "
-        "FROM interfaces i JOIN devices d ON d.id = i.device_id")}
+        "SELECT d.name AS dev, i.name AS iface, i.oper_status, i.admin_status, "
+        "i.last_seen FROM interfaces i JOIN devices d ON d.id = i.device_id")}
     lost = normalize.lost_ports(conn, settings)
     out = []
     for ends in sorted(cables):
@@ -1187,9 +1188,14 @@ def _link_down(conn, settings, checked: list[str]) -> list[dict]:
         if not down and not gone:
             continue
         (ad, ai), (bd, bi) = ends
+        # the text says which ends speak now: a stale end's down is its
+        # last word, as the map, which marks it no more, says too
+        stale = [e for e in down if device_view.port_stale(port[e])]
         why = []
-        if down:
-            why.append(", ".join(f"{d} {i}" for d, i in down) + " reports down")
+        if reported := [e for e in down if e not in stale]:
+            why.append(", ".join(f"{d} {i}" for d, i in reported) + " reports down")
+        if stale:
+            why.append(", ".join(f"{d} {i}" for d, i in stale) + " not seen, last down")
         if gone:
             why.append(", ".join(f"{d} {i}" for d, i in gone) + " not seen")
         out.append({
