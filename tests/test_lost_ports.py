@@ -258,11 +258,13 @@ def _other_ports(conn, at, *, stale=("ge-0/0/2",), fresh=("ge-0/0/1",)):
         for name in names:
             pdb.upsert_interface(conn, device_id=fw, name=name, oper_status="up",
                                  admin_status="up", ip="192.0.2.1")
-            conn.execute("UPDATE interfaces SET last_seen = ? WHERE name = ?", (seen, name))
+            conn.execute("UPDATE interfaces SET last_seen = ?, others_seen = ? "
+                         "WHERE name = ?", (seen, seen, name))
     pdb.upsert_interface(conn, device_id=sw, name="Port 1", oper_status="up",
                          admin_status="up")
     conn.execute("UPDATE devices SET last_seen = ?", (at,))
-    conn.execute("UPDATE interfaces SET last_seen = ? WHERE name = 'Port 1'", (at,))
+    conn.execute("UPDATE interfaces SET last_seen = ?, others_seen = ? "
+                 "WHERE name = 'Port 1'", (at, at))
     conn.execute("INSERT INTO links (a_device, a_interface, b_device, b_interface, "
                  "source, last_seen) VALUES ('fw1', 'ge-0/0/2', 'sw9', 'Port 1', "
                  "'declared', ?)", (at,))
@@ -301,26 +303,67 @@ def test_another_sources_port_waits_while_a_source_is_stale(conn, monkeypatch):
     assert _keys(conn) == []
 
 
-def test_a_port_two_sources_report_waits_while_the_other_is_stale(
-        conn, clean_env, monkeypatch):
-    """A switch that LibreNMS and UniFi both report, under one name: a
-    port that UniFi alone reported goes stale when the controller stops
-    answering, though LibreNMS keeps the device current. A stale UniFi
-    can't say the port is gone."""
+def _unifi_too(conn, clean_env, monkeypatch, *, fresh):
+    """sw1, which LibreNMS lists every poll, is a UniFi switch too, under
+    UniFi's port names: Port 1 and Port 9, with a declared cable on Port
+    9. Both were last seen at T0, but those in `fresh` are seen by UniFi
+    at every poll. Returns the last poll's time."""
     _lose(conn, clean_env, monkeypatch, T0 + 3 * STEP, sw1=SHORT)
     sw = conn.execute("SELECT id FROM devices WHERE name = 'sw1'").fetchone()[0]
-    pdb.upsert_interface(conn, device_id=sw, name="Port 9", oper_status="up",
-                         admin_status="up")
-    conn.execute("UPDATE interfaces SET last_seen = ? WHERE name = 'Port 9'", (T0,))
+    for p in ("Port 1", "Port 9"):
+        pdb.upsert_interface(conn, device_id=sw, name=p, oper_status="up",
+                             admin_status="up")
+        conn.execute("UPDATE interfaces SET last_seen = ?, others_seen = ? "
+                     "WHERE name = ?", (T0, T0, p))
     conn.execute("INSERT INTO links (a_device, a_interface, b_device, b_interface, "
-                 "source, last_seen) VALUES ('sw1', 'Port 9', 'sw2', 'Port 2', "
+                 "source, last_seen) VALUES ('sw1', 'Port 9', 'sw2', '1/0/1', "
                  "'declared', ?)", (T0,))
-    last = _polls(conn, clean_env, monkeypatch, T0 + 4 * STEP, LOST_AT + STEP, SHORT,
-                  devices=DEVICES)
+    last = _polls(conn, clean_env, monkeypatch, T0 + 4 * STEP, LOST_AT + STEP,
+                  {1: SHORT, 2: ["1/0/1"]}, devices=DEVICES)
+    for p in fresh:
+        conn.execute("UPDATE interfaces SET last_seen = ?, others_seen = ? "
+                     "WHERE name = ?", (last, last, p))
+    pdb.record_source_success(conn, "unifi", last - 10, last)
+    return last
+
+
+def test_a_port_two_sources_report_waits_while_the_other_is_stale(
+        conn, clean_env, monkeypatch):
+    """UniFi still lists sw1's Port 1 but no longer Port 9: Port 9 is lost
+    while UniFi is current, and not while UniFi is stale, though LibreNMS
+    keeps the device current throughout."""
+    last = _unifi_too(conn, clean_env, monkeypatch, fresh=("Port 1",))
+    assert normalize.lost_ports(conn) == {("sw1", "Port 9")}
     pdb.record_source_success(conn, "unifi", T0, T0)
     assert normalize.lost_ports(conn) == set()
-    pdb.record_source_success(conn, "unifi", last - 10, last)
-    assert normalize.lost_ports(conn) == {("sw1", "Port 9")}
+    assert last
+
+
+def test_a_switch_the_other_source_stopped_listing_raises_nothing(
+        conn, clean_env, monkeypatch):
+    """The UniFi controller still answers, but no longer lists sw1 at all
+    (forgotten, moved to another site, or the source removed): every
+    UniFi-named port of it goes stale together. LibreNMS keeping the
+    device current says nothing of UniFi's names, so none is lost."""
+    _unifi_too(conn, clean_env, monkeypatch, fresh=())
+    assert normalize.lost_ports(conn) == set()
+    assert _keys(conn) == []
+
+
+def test_a_renamed_port_that_keeps_its_ifindex_is_not_lost(conn, clean_env, monkeypatch):
+    """A stale row whose interface index a current row of the device
+    carries was renamed: the device kept the interface, under another
+    name. Without the shared index it is lost."""
+    _lose(conn, clean_env, monkeypatch, LOST_AT)
+    assert normalize.lost_ports(conn) == {("sw1", SHORT[1])}
+    sw = conn.execute("SELECT id FROM devices WHERE name = 'sw1'").fetchone()[0]
+    conn.execute("UPDATE interfaces SET ifindex = 7 WHERE name = ?", (SHORT[1],))
+    pdb.upsert_interface(conn, device_id=sw, name=LONG[1], source="librenms",
+                         librenms_seen=LOST_AT, ifindex=8, oper_status="up")
+    assert normalize.lost_ports(conn) == {("sw1", SHORT[1])}
+    conn.execute("UPDATE interfaces SET ifindex = 7 WHERE name = ?", (LONG[1],))
+    assert normalize.lost_ports(conn) == set()
+    assert _keys(conn) == []
 
 
 # --- port_vouches and its readers ------------------------------------------
