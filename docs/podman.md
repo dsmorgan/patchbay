@@ -175,7 +175,8 @@ time they start.
 
 ### Override a unit
 
-A release replaces the units, so don't edit the files that you extracted.
+A release replaces the units, so don't edit the files that you extracted,
+except the `Image=` line that [Go back](#go-back) sets.
 Podman 4.9 and 5.0 and later take different routes:
 
 - **Podman 4.9: keep a full copy of the unit in a directory that Quadlet reads
@@ -365,10 +366,18 @@ the images together, and you read the notes first.
 
 ## Go back
 
-You can go back to a release that has a bundle, which is any release from
-0.36.0. patchbay never migrates a database backwards, so restore the backup
-that the upgrade took, with the newer image, before you start the earlier one.
-The restore needs the stack stopped.
+Going back runs the earlier release of patchbay on the newer release's
+engines, as on Docker: only the `patchbay`, `patchbay-poller`, and
+`patchbay-init` units change their image, and the engines stay on the newer
+release, which the release before it supports
+([ADR-0006](adr/0006-upgrades.md), stack rule 5). Don't put the earlier bundle
+back: its monitoring engine would start on a database that the newer engine
+has already migrated, and patchbay's backup doesn't hold that database.
+
+You can go back to the release that you upgraded from. patchbay never
+migrates its database backwards, so restore the backup that the upgrade took,
+with the newer image, before you start the earlier one. The restore needs the
+stack stopped.
 
 1. Stop the stack, and find the newer image, which is the one the units name
    now (the line shows, for example, `Image=ghcr.io/dsmorgan/patchbay:0.37.0`):
@@ -390,23 +399,43 @@ The restore needs the stack stopped.
    command keeps your current password. See [Restore](deployment.md#restore)
    for everything it checks and keeps.
 
-1. Put the earlier release's bundle in place, and start:
+1. Set the image of patchbay's three units to the earlier release, and
+   start. Set `VERSION` to the release that you go back to:
 
    ```sh
    VERSION=0.36.0
-   curl -fsSLO https://github.com/dsmorgan/patchbay/releases/download/v$VERSION/patchbay-quadlet.tar.gz
-   rm -f ~/.config/containers/systemd/patchbay*.container ~/.config/containers/systemd/patchbay*.volume ~/.config/containers/systemd/patchbay*.network
-   tar -xz -C ~/.config/containers/systemd -f patchbay-quadlet.tar.gz
+   for unit in patchbay patchbay-poller patchbay-init; do
+     sed -i "s#^Image=ghcr.io/dsmorgan/patchbay:.*#Image=ghcr.io/dsmorgan/patchbay:$VERSION#" ~/.config/containers/systemd/$unit.container
+   done
    systemctl --user daemon-reload
    systemctl --user start patchbay
    ```
 
-   Set `VERSION` to the release that you go back to.
+   This is the one edit of the extracted units that the guide asks for, and
+   an install from the steps above runs the same commands on every Podman
+   version. The pattern matches patchbay's own image only, so the engines'
+   units keep theirs. The next upgrade removes the units and extracts the new
+   ones, which ends the go back.
+
+   If you keep full copies of units for Podman 4.9
+   ([Override a unit](#override-a-unit)), the bundle is in the system's
+   directory for users: run the `sed` on the files there, with `sudo`
+   (`/etc/containers/systemd/users/$(id -u)/$unit.container`), and on each
+   copy of these three units that you keep in `~/.config/containers/systemd`,
+   because the copy wins. A drop-in that sets `Image=` wins over the edit too:
+   set the image there instead.
+
+1. Open `/ops`: the header shows the earlier release.
 
 The CI job takes a backup, restores it with the commands in step 2, restarts,
-and checks that the password still signs in. On a run with an earlier
-release's bundle, it also upgrades, goes back with `--pre-upgrade`, and checks
-the release and the data.
+and checks that the password still signs in. It also starts the previous
+release's bundle, adds a simulated device, upgrades to the new bundle, and
+goes back with the commands above. After the upgrade and after going back,
+it checks what the Compose upgrade test checks: the engines' health, that
+their link files and token didn't change and the engine takes the token, and
+a poll that reads both engines and the device. After going back, it also
+checks that patchbay runs the earlier release and the engines run the newer
+one.
 
 ## Rootful install
 
@@ -424,7 +453,8 @@ job doesn't test it, and the differences are the paths and the `sudo`:
 | a copy in `~/.config/containers/systemd` over `/etc/containers/systemd/users/UID` | a copy in `/etc/containers/systemd` over `/usr/share/containers/systemd` |
 
 Extract with `sudo tar -xz -C /etc/containers/systemd -f patchbay-quadlet.tar.gz`,
-and run the restore with `sudo podman run ...`. Rootful containers use root's
+and run the restore with `sudo podman run ...` and the go back's `sed` with
+`sudo sed`. Rootful containers use root's
 user namespace, so the volumes belong to real uid 10001 and the other users on
 the host.
 

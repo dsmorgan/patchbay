@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # Boot the Podman unit bundle rootless, as the guide's commands do, and check
-# it from the setup code to a good poll (#346). Then, when a previous
-# release's bundle is given, upgrade from it, and go back. The commands that
+# it from the setup code to a good poll (#346). First, when a previous
+# release's bundle is given, upgrade from it and go back, with the checks of
+# the Compose upgrade test (scripts/upgrade_checks.sh, #507): the engines'
+# health, their token and link files, and a poll that reads both engines and
+# a simulated device. Going back changes the image of patchbay's own three
+# units and leaves the engines on the newer release (#504). The commands that
 # docs/podman.md tells the reader to run are the ones this script runs (#348).
 #
 #   scripts/podman_ci.sh NEW_BUNDLE [PREVIOUS_BUNDLE [PREVIOUS_VERSION]]
@@ -26,7 +30,15 @@ set -euo pipefail
 new_bundle=$(readlink -f "${1:?usage: $0 NEW_BUNDLE [PREVIOUS_BUNDLE [PREVIOUS_VERSION]]}")
 old_bundle=${2:+$(readlink -f "$2")}
 old_version=${3:-}
+# in CI the upgrade and the go back always run: every release from 0.36.0 has
+# a bundle, so a missing one is a broken lookup, never a reason to skip (#508)
+if [ "${CI:-}" = true ] && { [ -z "$old_bundle" ] || [ -z "$old_version" ]; }; then
+    echo "::error::podman_ci: no previous release's bundle and version were given; every release from 0.36.0 has a bundle" >&2
+    exit 1
+fi
 here=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=scripts/upgrade_checks.sh
+. "$here/scripts/upgrade_checks.sh"
 
 port=8113
 base=http://127.0.0.1:$port
@@ -53,6 +65,11 @@ override_dir=/etc/containers/systemd/users/$uid
 step() { printf '\n== %s\n' "$*"; }
 fail() { echo "::error::$*"; exit 1; }
 sctl() { systemctl --user "$@"; }
+# what scripts/upgrade_checks.sh runs in the containers
+in_poller() { podman exec patchbay-poller "$@"; }
+in_config_backup() { podman exec patchbay-config-backup "$@"; }
+lnms() { podman exec -u librenms patchbay-monitor lnms "$@"; }
+sim=ci-snmp-sim
 
 # lingering starts the user's systemd manager and keeps it, with no login
 step "the user session"
@@ -207,11 +224,21 @@ stack_up() {
     done
 }
 
-# stop_stack: the guide's `systemctl --user stop patchbay`; every other unit is PartOf it
+# stop_stack: the guide's `systemctl --user stop patchbay`; every other unit is
+# PartOf it (the simulated device isn't the stack's, and keeps running)
 stop_stack() {
     sctl stop patchbay
-    until_ok 120 "every container to stop" sh -c '[ -z "$(podman ps -q)" ]'
+    until_ok 120 "every container of the stack to stop" sh -c '[ -z "$(podman ps -q --filter name=patchbay)" ]'
 }
+
+# the monitoring engine has no health check under Podman: its web service answers
+monitor_answers() {
+    until_ok 600 "the monitoring engine's web service" \
+        px patchbay-monitor curl -fsS -o /dev/null http://localhost:8000/login
+}
+
+# image_of <container>: the image that a running container was started from
+image_of() { podman inspect --format '{{.ImageName}}' "$1"; }
 
 # until patchbay answers, signed out: the unit start waits for the image's
 # own waits, not for health
@@ -273,20 +300,33 @@ if [ -n "$old_bundle" ]; then
     step "upgrade: the previous release's bundle ($old_version) starts, and sets a password"
     install_bundle "$old_bundle" 0
     sctl start patchbay
-    wait_for_patchbay
+    stack_up
     [ "$(px patchbay python -c "import patchbay; print(patchbay.__version__)" | tr -d '\r')" = "$old_version" ] \
         || fail "the previous bundle didn't start release $old_version"
     set_password
     px patchbay sh -c 'echo marker > /data/ci-upgrade-marker'
 
+    step "upgrade: the engines set themselves up; a simulated device; a good poll"
+    monitor_answers
+    engines_ready
+    snmpd_conf "$scratch/snmpd.conf"
+    podman run -d --name "$sim" --network patchbay-default --network-alias snmp-sim \
+        -v "$scratch/snmpd.conf:/etc/snmp/snmpd.conf:ro" \
+        --entrypoint snmpd "ghcr.io/dsmorgan/patchbay-monitor:$old_version" -f -Lo -C -c /etc/snmp/snmpd.conf > /dev/null
+    until_ok 120 "the simulated device to answer" \
+        px patchbay-monitor snmpget -v2c -c cipublic -t 2 -r 0 snmp-sim 1.3.6.1.2.1.1.5.0
+    add_sim snmp-sim
+    hand_written_oxidized
+    engines_before
+
     step "upgrade: the new bundle goes over it, and patchbay restarts"
     # a later release can drop a unit, so the old ones go first (#344)
     install_bundle "$new_bundle" 1
     sctl restart patchbay
-    wait_for_patchbay
-    until_ok 120 "the stack to settle" running patchbay-poller
+    stack_up
+    monitor_answers
 
-    step "upgrade: the image took its backup and migrated; the data and the password came through"
+    step "upgrade: the image took its backup and migrated; the data, the password, and the engines came through"
     now=$(px patchbay python -c "import patchbay; print(patchbay.__version__)" | tr -d '\r')
     backups=$(px patchbay sh -c 'ls /data/backups' | tr -d '\r')
     echo "$backups"
@@ -300,24 +340,51 @@ print(release.recorded_release(c))" | tr -d '\r')
     [ "$(px patchbay cat /data/ci-upgrade-marker | tr -d '\r')" = marker ] || fail "the data volume lost a file"
     signed_in || fail "the password from before the upgrade doesn't sign in"
     [ "$(code "$base/setup")" != 200 ] || fail "the upgrade put patchbay back in setup mode"
+    engines_kept "after the upgrade"
     echo "upgraded from $old_version to $now"
 
-    step "go back: stop, restore the pre-upgrade backup with the newer image, put the previous bundle back"
-    grep -q '^Image=ghcr.io/dsmorgan/patchbay:' "$units/patchbay.container" || fail "patchbay.container doesn't name the image that the guide's grep shows"
+    step "go back, as the guide does: stop, restore the pre-upgrade backup with the newer image, set the earlier image on patchbay's three units"
+    # the guide's grep shows the newer image, which runs the restore
+    newer=$(sed -n 's/^Image=//p' "$units/patchbay.container")
+    [ "$newer" = ghcr.io/dsmorgan/patchbay:ci ] || fail "patchbay.container names $newer, not the image that the guide's grep shows"
     stop_stack
-    restored=$(podman run --rm -v patchbay-data:/data ghcr.io/dsmorgan/patchbay:ci patchbay restore --pre-upgrade 2>&1) \
+    restored=$(podman run --rm -v patchbay-data:/data "$newer" patchbay restore --pre-upgrade 2>&1) \
         || { echo "$restored"; fail "patchbay restore --pre-upgrade failed"; }
     echo "$restored"
-    install_bundle "$old_bundle" 0
+    VERSION=$old_version
+    for unit in patchbay patchbay-poller patchbay-init; do
+        sed -i "s#^Image=ghcr.io/dsmorgan/patchbay:.*#Image=ghcr.io/dsmorgan/patchbay:$VERSION#" "$units/$unit.container"
+    done
+    sctl daemon-reload
     sctl start patchbay
-    wait_for_patchbay
+    stack_up
+    monitor_answers
+
+    step "go back: the earlier release runs on the newer engines, and keeps the data, the password, and the engines' token"
+    for unit in patchbay patchbay-poller patchbay-init; do
+        grep -qx "Image=ghcr.io/dsmorgan/patchbay:$old_version" "$units/$unit.container" || fail "$unit.container doesn't name release $old_version"
+    done
+    for c in patchbay patchbay-poller; do
+        [ "$(image_of "$c")" = "ghcr.io/dsmorgan/patchbay:$old_version" ] || fail "$c runs $(image_of "$c") after going back"
+    done
+    for c in patchbay-monitor patchbay-monitor-poller patchbay-config-backup; do
+        case "$(image_of "$c")" in
+            *:ci) ;;
+            *) fail "$c runs $(image_of "$c") after going back: the engines must stay on the newer release" ;;
+        esac
+    done
     [ "$(px patchbay python -c "import patchbay; print(patchbay.__version__)" | tr -d '\r')" = "$old_version" ] \
         || fail "going back didn't leave release $old_version running"
     [ "$(px patchbay cat /data/ci-upgrade-marker | tr -d '\r')" = marker ] || fail "going back lost a file of the data volume"
     signed_in || fail "the password doesn't sign in after going back"
-    echo "went back to $old_version"
+    is_healthy patchbay-monitor-db || fail "the monitoring database isn't healthy after going back"
+    engines_kept "after going back"
+    for c in patchbay patchbay-poller patchbay-monitor patchbay-monitor-poller patchbay-monitor-db patchbay-monitor-cache patchbay-config-backup; do
+        running "$c" || fail "$c isn't running after going back"
+    done
+    echo "went back to $old_version, with the engines of $now"
 
-    step "upgrade: down -v leaves nothing"
+    step "upgrade: removing the stack leaves nothing"
     remove
     left=$( { podman ps -aq; podman volume ls -q --filter name=patchbay; podman network ls -q --filter name=patchbay; } | grep -c . || true)
     [ "$left" = 0 ] || fail "the upgrade run left $left containers or volumes"
@@ -459,33 +526,7 @@ fi
 echo "::add-mask::$token"
 
 step "the config backup engine serves its API once it has a device list"
-px patchbay-config-backup sh -c 'd=/home/oxidized/.config/oxidized
-cat > $d/config <<EOF
-username: ci
-password: ci
-model: ios
-interval: 3600
-rest: 0.0.0.0:8888
-input:
-  default: ssh
-output:
-  default: git
-  git:
-    user: oxidized
-    email: oxidized@example.net
-    repo: "$d/repo/configs.git"
-source:
-  default: csv
-  csv:
-    file: "$d/router.db"
-    delimiter: !!str ":"
-    map:
-      name: 0
-      ip: 1
-      model: 2
-EOF
-echo "sim1:192.0.2.1:ios" > $d/router.db
-chown oxidized:oxidized $d/config $d/router.db'
+hand_written_oxidized
 until_ok 180 "Oxidized to serve its API through the alias" \
     px patchbay-poller python -c "import urllib.request as u; u.urlopen('http://oxidized:8888/nodes.json', timeout=5)"
 px -u oxidized patchbay-config-backup sh -c 'touch /home/oxidized/.config/oxidized/.ci && rm /home/oxidized/.config/oxidized/.ci' \

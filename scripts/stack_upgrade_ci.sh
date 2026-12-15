@@ -18,7 +18,8 @@
 # checkout's version, that has compose.yaml as an asset (the first is 0.36.0),
 # so the choice moves with each release. Set PREVIOUS_VERSION and
 # PREVIOUS_COMPOSE (a file) to test against a given release; `gh` isn't
-# needed then. With no such release the script says so and exits 0.
+# needed then. With no such release the script fails: every release from
+# 0.36.0 has the asset, so a lookup that finds none is broken (#508).
 #
 # A user's stack runs `latest`. Here both stacks run the tag `live`, which
 # starts as the previous release's images and then moves to this checkout's
@@ -31,6 +32,8 @@ set -euo pipefail
 
 here=$(cd "$(dirname "$0")/.." && pwd)
 registry=ghcr.io/dsmorgan
+# shellcheck source=scripts/upgrade_checks.sh
+. "$here/scripts/upgrade_checks.sh"
 
 step() { printf '\n== %s\n' "$*"; }
 fail() { echo "::error::stack_upgrade_ci: $*"; exit 1; }
@@ -73,10 +76,7 @@ else
             fi
         done
     done
-    if [ -z "$previous" ]; then
-        echo "::notice::No release up to $current has a compose.yaml yet, so the upgrade test is skipped."
-        exit 0
-    fi
+    [ -n "$previous" ] || fail "no release up to $current has a compose.yaml, and every release from 0.36.0 has one: the lookup is broken"
 fi
 [[ "$previous" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "the previous release's version is '$previous'"
 echo "Upgrading from $previous."
@@ -144,27 +144,10 @@ running() {
 }
 code() { curl -s --max-time 20 -o /dev/null -w '%{http_code}' "$@"; }
 post() { curl -s --max-time 20 -o /dev/null -w '%{http_code} %{redirect_url}' -H "Origin: $base" "$@"; }
+# what scripts/upgrade_checks.sh runs in the containers
 lnms() { dc exec -T -u librenms monitor lnms "$@"; }
-py() { dc exec -T poller python -c "$@" | tr -d '\r'; }
-# the link files, as patchbay reads them: a digest of each
-link_sum() { py "import hashlib,sys; print(hashlib.sha256(open(sys.argv[1], 'rb').read()).hexdigest())" "$1"; }
-# counts of devices and ports in the model
-model() {
-    py "
-import sqlite3
-c = sqlite3.connect('file:/data/patchbay.db?mode=ro', uri=True)
-print(c.execute('select count(*) from devices').fetchone()[0],
-      c.execute('select count(*) from interfaces').fetchone()[0])"
-}
-api() { # api <token> <path>: the HTTP status of one read from the engine
-    py "
-import sys, json, urllib.request as u, urllib.error as e
-address = json.load(open('/run/patchbay/link/monitor.json'))['address']
-r = u.Request(address + sys.argv[2], headers={'X-Auth-Token': sys.argv[1]})
-try: print(u.urlopen(r, timeout=10).status)
-except e.HTTPError as x: print(x.code)" "$1" "$2"
-}
-link() { py "import json,sys; print(json.load(open('/run/patchbay/link/monitor.json'))[sys.argv[1]])" "$1"; }
+in_poller() { dc exec -T poller "$@"; }
+in_config_backup() { dc exec -T config-backup "$@"; }
 
 # the previous release's images (published ones), under the moving tag
 for image in patchbay patchbay-monitor patchbay-config-backup; do
@@ -195,67 +178,17 @@ rm -f "$jar"
 [ "$(code -b "$jar" "$base/")" = 200 ] || fail "the sign-in cookie isn't accepted"
 
 step "the engines set themselves up; a simulated device; a good poll"
-until_ok 600 "the monitoring engine's link file" dc exec -T poller test -r /run/patchbay/link/monitor.json
-until_ok 120 "the config backup engine's link file" dc exec -T poller test -r /run/patchbay/link-config-backup/config-backup.json
-token=$(link token)
-echo "::add-mask::$token"
-[ "$(api "$token" /api/v0/system)" = 200 ] || fail "the engine refuses the token from the link file"
-cat > snmpd.conf <<'CONF'
-agentaddress udp:161
-rocommunity cipublic default
-sysName sim1.example.net
-CONF
+engines_ready
+snmpd_conf snmpd.conf
 docker run -d --name "$sim" --network "${COMPOSE_PROJECT_NAME}_default" \
     --network-alias snmp-sim -v "$scratch/snmpd.conf:/etc/snmp/snmpd.conf:ro" \
     --entrypoint snmpd "$registry/patchbay-monitor:live" -f -Lo -C -c /etc/snmp/snmpd.conf > /dev/null
 until_ok 60 "the simulated device to answer" \
     dc exec -T monitor snmpget -v2c -c cipublic -t 2 -r 0 snmp-sim 1.3.6.1.2.1.1.5.0
-lnms device:add --v2c -c cipublic snmp-sim
-lnms device:discover snmp-sim > /dev/null
-lnms device:poll snmp-sim > /dev/null
-# the config backup engine waits with no device list; give it one, the way
-# docs/deployment.md writes one, so that patchbay's poll reads Oxidized too
-dc exec -T config-backup sh -c 'd=/home/oxidized/.config/oxidized
-cat > $d/config <<EOF
-username: ci
-password: ci
-model: ios
-interval: 3600
-rest: 0.0.0.0:8888
-input:
-  default: ssh
-output:
-  default: git
-  git:
-    user: oxidized
-    email: oxidized@example.net
-    repo: "$d/repo/configs.git"
-source:
-  default: csv
-  csv:
-    file: "$d/router.db"
-    delimiter: !!str ":"
-    map:
-      name: 0
-      ip: 1
-      model: 2
-EOF
-echo "sim1:192.0.2.1:ios" > $d/router.db
-chown oxidized:oxidized $d/config $d/router.db'
-until_ok 120 "Oxidized to serve its API" \
-    dc exec -T poller python -c "import urllib.request as u; u.urlopen('http://oxidized:8888/nodes.json', timeout=5)"
-poll=$(dc exec -T poller patchbay poll) || { echo "$poll"; fail "the poll before the upgrade failed"; }
-echo "$poll"
-grep -q '^\[ok\]   oxidized: ' <<< "$poll" || fail "the poll before the upgrade didn't read Oxidized"
-grep -q '^\[ok\]   librenms: 1 devices, [1-9][0-9]* ports' <<< "$poll" \
-    || fail "the poll before the upgrade didn't read the device and its ports"
-! grep -q '^\[fail\]' <<< "$poll" || fail "the poll before the upgrade has a source error"
-read -r devices ports <<< "$(model)"
-[ "$devices" = 1 ] && [ "$ports" -gt 0 ] || fail "the model has $devices devices and $ports ports"
-monitor_sum=$(link_sum /run/patchbay/link/monitor.json)
-backup_sum=$(link_sum /run/patchbay/link-config-backup/config-backup.json)
+add_sim snmp-sim
+hand_written_oxidized
+engines_before
 running config-backup || fail "the config backup engine isn't running before the upgrade"
-echo "before the upgrade: $devices device, $ports ports"
 
 # --- this checkout's images, as `live` ------------------------------------------------------
 
@@ -298,20 +231,7 @@ rm -f "$jar"
     || fail "sign-in with the same password fails after the upgrade"
 [ "$(code -b "$jar" "$base/")" = 200 ] || fail "the sign-in cookie isn't accepted after the upgrade"
 [ "$(code "$base/setup")" != 200 ] || fail "the setup page is served after the upgrade"
-[ "$(link_sum /run/patchbay/link/monitor.json)" = "$monitor_sum" ] || fail "the monitoring engine's link file changed"
-[ "$(link_sum /run/patchbay/link-config-backup/config-backup.json)" = "$backup_sum" ] \
-    || fail "the config backup engine's link file changed"
-[ "$(link token)" = "$token" ] || fail "the token in the link file changed"
-[ "$(api "$token" /api/v0/system)" = 200 ] || fail "the engine refuses the token after the upgrade"
-poll=$(dc exec -T poller patchbay poll) || { echo "$poll"; fail "the poll after the upgrade failed"; }
-echo "$poll"
-grep -q '^\[ok\]   oxidized: ' <<< "$poll" || fail "the poll after the upgrade didn't read Oxidized"
-grep -q '^\[ok\]   librenms: 1 devices, [1-9][0-9]* ports' <<< "$poll" \
-    || fail "the poll after the upgrade didn't read the device and its ports"
-! grep -q '^\[fail\]' <<< "$poll" || fail "the poll after the upgrade has a source error"
-read -r devices_after ports_after <<< "$(model)"
-[ "$devices_after" = "$devices" ] && [ "$ports_after" -ge "$ports" ] \
-    || fail "the model had $devices devices and $ports ports, and has $devices_after and $ports_after"
+engines_kept "after the upgrade"
 # it stays up through the upgrade's restarts, not just at the first look
 sleep 10
 for service in monitor monitor-db monitor-cache config-backup patchbay poller; do
