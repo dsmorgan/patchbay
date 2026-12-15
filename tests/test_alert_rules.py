@@ -479,7 +479,7 @@ def test_event_items_show_their_own_age(conn, settings):
 
 def _active_row(page, text):
     """The Active-tab row that links `text`, or None when it is not shown."""
-    for row in page.split("<tr>")[1:]:
+    for row in page.split("<tr class=\"row\">")[1:]:
         if f">{text}</a>" in row:
             return row.split("</tr>")[0]
     return None

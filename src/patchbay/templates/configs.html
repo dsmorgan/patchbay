@@ -16,13 +16,13 @@ docker-compose.</p>
 {% endif %}
 <h2>What changed</h2>
 {% if entries %}
-<div class="scroll"><table>
-  <tr><th>when</th><th>device</th><th>message</th><th></th></tr>
+<div class="scroll"><table class="rows">
+  <thead><tr><th>when</th><th>device</th><th>message</th><th></th></tr></thead>
   {% for e in entries %}
-  <tr>
+  <tr class="row">
     <td class="muted">{{ e.date or "" }}</td>
     <td><a href="{{ e.page }}">{{ e.label or e.node }}</a></td>
-    <td class="muted">{{ e.message }}</td>
+    <td class="muted long">{{ e.message }}</td>
     <td><a href="{{ e.href }}">{{ "diff" if e.prev else "view" }}</a></td>
   </tr>
   {% endfor %}
@@ -50,17 +50,17 @@ The timeline starts no new Oxidized read after {{ "%g" | format(budget) }} secon
 {% endif %}
 
 <h2>Devices and their last backup</h2>
-<div class="scroll"><table>
+<div class="scroll"><table class="rows">
   {# "address" not "ip": API-sourced rows carry the configured management
      host, which may be a hostname #}
-  <tr><th></th><th>device</th><th>address</th><th>model</th><th>last backup</th></tr>
+  <thead><tr><th></th><th>device</th><th>address</th><th>model</th><th>last backup</th></tr></thead>
   {% for n in nodes %}
-  <tr>
+  <tr class="row">
     <td><span class="dot {{ 'up' if n.status == 'success' else 'down' if n.status in ('no_connection', 'fail') else 'unknown' }}"></span></td>
     <td><a href="{{ n.page }}">{{ n.label or n.name }}</a></td>
-    <td class="mono muted">{{ n.ip or "" }}</td>
-    <td class="muted">{{ n.model or "" }}</td>
-    <td class="muted">{{ n.time or "never" }} <span class="mono">({{ n.status }})</span></td>
+    <td class="mono muted" data-l="address">{{ n.ip or "" }}</td>
+    <td class="muted" data-l="model">{{ n.model or "" }}</td>
+    <td class="muted" data-l="last backup">{{ n.time or "never" }} <span class="mono">({{ n.status }})</span></td>
   </tr>
   {% endfor %}
 </table></div>

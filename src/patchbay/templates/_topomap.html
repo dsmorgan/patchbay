@@ -192,6 +192,10 @@
   .legend .mono { font-size: inherit; }
   .legend .item { display: inline-flex; align-items: center; gap: 0.4rem; white-space: nowrap; }
   .legend .item svg { flex: none; display: block; }
+  @media (max-width: 760px) {   /* a long entry wraps instead of widening the page (#495) */
+    .legend .item { display: block; white-space: normal; }
+    .legend .item svg { display: inline-block; vertical-align: middle; margin-right: 0.3rem; }
+  }
   .legend .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
   .legend .hint { flex-basis: 100%; font-size: 0.72rem; opacity: 0.75; }
   /* four labelled swimlanes drawn behind the graph, one per rank — alternating

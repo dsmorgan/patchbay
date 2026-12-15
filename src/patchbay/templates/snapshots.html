@@ -22,17 +22,17 @@ these snapshots are safe to share.</p>
 <div id="snapkept" data-live>
 <h2>Kept here</h2>
 {% if snapshots %}
-<div class="scroll"><table>
-  <tr><th>when</th><th>file</th><th>kept as</th><th>size</th><th></th><th></th></tr>
+<div class="scroll"><table class="rows">
+  <thead><tr><th>when</th><th>file</th><th>kept as</th><th>size</th><th></th><th></th></tr></thead>
   {% for s in snapshots %}
-  <tr>
+  <tr class="row">
     <td class="muted">{{ s.when }}</td>
     <td class="mono">{{ s.name }}</td>
     {# no tier: the spec changed since the last prune, so the next
        snapshot removes it (or the spec didn't parse and nothing is pruned) #}
-    <td class="muted">{{ s.tiers | join(", ") if s.tiers
+    <td class="muted" data-l="kept as">{{ s.tiers | join(", ") if s.tiers
         else ("—" if not settings_view.keep else "pruned next snapshot") }}</td>
-    <td class="muted">{{ s.size_mb }} MB</td>
+    <td class="muted" data-l="size">{{ s.size_mb }} MB</td>
     <td><a href="{{ s.href }}">download</a></td>
     <td><form method="post" action="/snapshots/{{ s.name }}/delete"
           data-confirm="Delete {{ s.name }} (and its delivered copy)?"
@@ -50,17 +50,17 @@ daily one on <a href="{{ settings_url('snapshots') }}">Settings</a>.</p>
 <div id="snapalert" data-live>
 <h2>Taken on alerts</h2>
 {% if alert_snapshots %}
-<div class="scroll"><table>
-  <tr><th>when</th><th>file</th><th>alert</th><th>size</th><th></th><th></th></tr>
+<div class="scroll"><table class="rows">
+  <thead><tr><th>when</th><th>file</th><th>alert</th><th>size</th><th></th><th></th></tr></thead>
   {% for s in alert_snapshots %}
-  <tr>
+  <tr class="row">
     <td class="muted">{{ s.when }}</td>
     <td class="mono">{{ s.name }}</td>
-    <td>{% for a in s.alerts %}{% if not loop.first %}<br>{% endif %}{{ a.text or a.key }}{%
+    <td class="long" data-l="alert">{% for a in s.alerts %}{% if not loop.first %}<br>{% endif %}{{ a.text or a.key }}{%
         if a.kind == 'escalate' %} <span class="muted">(escalated)</span>{% endif %}{% else
         %}<span class="muted">not recorded</span>{% endfor %}{% if s.more
         %}<br><span class="muted">and {{ s.more }} more</span>{% endif %}</td>
-    <td class="muted">{{ s.size_mb }} MB</td>
+    <td class="muted" data-l="size">{{ s.size_mb }} MB</td>
     <td><a href="{{ s.href }}">download</a></td>
     <td><form method="post" action="/snapshots/{{ s.name }}/delete"
           data-confirm="Delete {{ s.name }} (and its delivered copy)?"
@@ -80,8 +80,8 @@ change this on <a href="{{ settings_url('alert-snapshots') }}">Settings</a>.</p>
 <h2>Where they go</h2>
 <div style="max-width: 700px">
 <p class="muted" style="font-size: 0.85rem">
-Written to <span class="mono">{{ settings_view.dir }}</span>{% if settings_view.deliver_dir
-%}, delivered to <span class="mono">{{ settings_view.deliver_dir }}</span>{% endif %}
+Written to <span class="mono" style="overflow-wrap: anywhere">{{ settings_view.dir }}</span>{% if settings_view.deliver_dir
+%}, delivered to <span class="mono" style="overflow-wrap: anywhere">{{ settings_view.deliver_dir }}</span>{% endif %}
 · {% if settings_view.at %}one written automatically at {{ settings_view.at }} daily
 {% else %}on-demand only{% endif %} ·
 {% if settings_view.keep %}keeping {{ settings_view.keep.describe() }}.

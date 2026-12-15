@@ -111,12 +111,8 @@
     .settings .nowrap { white-space: normal; }
     .settings .any { min-width: 5rem; }
     .solo label { display: block; height: 0; overflow: hidden; }
-    .rows, .rows tbody { display: block; }
-    .rows thead { display: none; }
-    .rows .row { display: flex; flex-wrap: wrap; gap: 0 1rem; padding: 0.4rem 0;
-                 border-bottom: 1px solid var(--grid); }
+    /* the stacked row itself (.rows, .row) is the shared style's, in _style.html (#495) */
     .rows .edrow, .rows .edrow > td { display: block; }
-    .rows td { border: 0; padding: 0.1rem 0; }
     .rows .note { flex-basis: 100%; order: 2; }
     .rows .note:empty { display: none; }
     .rows .acts { margin-left: auto; width: auto; }

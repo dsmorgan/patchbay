@@ -304,15 +304,15 @@ poll.</p>
 <details id="pollcost" style="max-width: 900px; margin-top: 0.3rem">
   <summary class="muted" style="cursor: pointer; font-size: 0.8rem">
     Poll time per source</summary>
-  <table style="font-size: 0.78rem; margin-top: 0.4rem">
-    <tr><th>source</th><th>last poll</th><th>median of recent polls</th><th></th></tr>
+  <table class="rows" style="font-size: 0.78rem; margin-top: 0.4rem">
+    <thead><tr><th>source</th><th>last poll</th><th>median of recent polls</th><th></th></tr></thead>
     {% for c in poll_cost %}
-    <tr><td class="mono">{{ c.source }}</td>
-      <td class="mono">{{ c.last }}{% if c.failed %}
+    <tr class="row"><td class="mono">{{ c.source }}</td>
+      <td class="mono" data-l="last poll">{{ c.last }}{% if c.failed %}
         <span style="color: var(--crit)">· failed</span>{% endif %}</td>
-      <td class="mono">{{ c.median }}{% if c.n %}
+      <td class="mono" data-l="median">{{ c.median }}{% if c.n %}
         <span class="muted">({{ c.n }} {{ "poll" if c.n == 1 else "polls" }})</span>{% endif %}</td>
-      <td class="muted">{{ c.note }}{% if c.modes %}<div>{{ c.modes }}</div>{% endif %}</td></tr>
+      <td class="muted long">{{ c.note }}{% if c.modes %}<div>{{ c.modes }}</div>{% endif %}</td></tr>
     {% endfor %}
   </table>
 </details>
@@ -356,19 +356,19 @@ device marked Don't pin.</p>
   patchbay set that differs from DNS. Leaves overrides that patchbay didn't set.</span></p>
 {% endif %}
 {% if pins.devices %}
-<div class="scroll" style="max-width: 1100px"><table style="font-size: 0.8rem">
-  <tr><th>device</th><th>DNS</th>{% if pins.ipam %}<th>IPAM</th>{% endif %}<th>override</th>
-    <th>owner</th><th>status</th><th></th><th>don't pin</th></tr>
+<div class="scroll" style="max-width: 1100px"><table class="rows" style="font-size: 0.8rem">
+  <thead><tr><th>device</th><th>DNS</th>{% if pins.ipam %}<th>IPAM</th>{% endif %}<th>override</th>
+    <th>owner</th><th>status</th><th></th><th>don't pin</th></tr></thead>
   {% for d in pins.devices %}
-  <tr>
+  <tr class="row">
     <td>{{ d.hostname }}</td>
-    <td class="mono muted">{{ d.dns | join(", ") or "no answer" }}</td>
-    {% if pins.ipam %}<td class="mono{{ '' if d.ipam_differs else ' muted' }}"{% if d.ipam_differs %} style="color: var(--warn)" title="DNS and IPAM disagree"{% endif %}>{{ (d.ipam or []) | join(", ") }}</td>{% endif %}
-    <td class="mono">{{ d.override or "" }}</td>
-    <td class="muted">{{ d.owner or "" }}</td>
-    <td{% if d.status_fix %} style="color: var(--warn)"{% endif %}>{{ d.status }}{% if d.note %}<div class="muted">{{ d.note }}</div>{% endif %}</td>
+    <td class="mono muted" data-l="DNS">{{ d.dns | join(", ") or "no answer" }}</td>
+    {% if pins.ipam %}<td class="mono{{ '' if d.ipam_differs else ' muted' }}" data-l="IPAM"{% if d.ipam_differs %} style="color: var(--warn)" title="DNS and IPAM disagree"{% endif %}>{{ (d.ipam or []) | join(", ") }}</td>{% endif %}
+    <td class="mono" data-l="override">{{ d.override or "" }}</td>
+    <td class="muted" data-l="owner">{{ d.owner or "" }}</td>
+    <td class="long" data-l="status"{% if d.status_fix %} style="color: var(--warn)"{% endif %}>{{ d.status }}{% if d.note %}<div class="muted">{{ d.note }}</div>{% endif %}</td>
     <td>{% if pins.can_sync and d.sync %}<button class="go pinact" data-pin-sync="{{ d.device_id }}">Sync</button>{% endif %}</td>
-    <td>{% if d.device_id is not none %}<input type="checkbox" data-dont-pin="{{ d.device_id }}"
+    <td data-l="don't pin">{% if d.device_id is not none %}<input type="checkbox" data-dont-pin="{{ d.device_id }}"
       data-host="{{ d.hostname }}" aria-label="Don't pin {{ d.hostname }}" {{ "checked" if d.dont_pin }}>{% endif %}</td>
   </tr>
   {% endfor %}
