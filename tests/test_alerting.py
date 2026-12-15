@@ -277,7 +277,7 @@ def test_poll_raises_then_clears_into_history(clean_env, tmp_path):
 
     assert client.post("/ops/poll").status_code == 200
     page = client.get("/alerts?tab=history").text
-    assert 'class="ev-raised">raised' in page and "runs at 10M" in page
+    assert 'class="ev-raised" data-l="event">raised' in page and "runs at 10M" in page
     assert "runs at 10M" in client.get("/").text        # Overview as before
     assert "runs at 10M" in client.get("/alerts").text  # Active tab
 
@@ -286,7 +286,7 @@ def test_poll_raises_then_clears_into_history(clean_env, tmp_path):
     c.commit(); c.close()
     assert client.post("/ops/poll").status_code == 200
     page = client.get("/alerts?tab=history").text
-    assert page.index('class="ev-cleared">cleared') < page.index('class="ev-raised">raised')
+    assert page.index('class="ev-cleared" data-l="event">cleared') < page.index('class="ev-raised" data-l="event">raised')
     assert "runs at 10M" not in client.get("/alerts").text
 
     c = sqlite3.connect(dbp)

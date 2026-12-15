@@ -60,7 +60,7 @@ def _badge(html):
 
 def _active_rows(client):
     """The Active tab's rows, counted from its table."""
-    return client.get("/alerts").text.count('<td class="muted">')
+    return client.get("/alerts").text.count('<tr class="row">')
 
 
 def _slow_links(net):

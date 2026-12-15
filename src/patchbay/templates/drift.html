@@ -14,14 +14,14 @@
 
 {% if conflicts %}
 <h2>Conflicts — same IP, different story</h2>
-<div class="scroll"><table>
-  <tr><th>ip</th><th>field</th><th>IPAM says</th><th>network says</th></tr>
+<div class="scroll"><table class="rows">
+  <thead><tr><th>ip</th><th>field</th><th>IPAM says</th><th>network says</th></tr></thead>
   {% for c in conflicts %}
-  <tr>
+  <tr class="row">
     <td class="mono">{% if c.link %}<a href="{{ c.link }}" target="_blank" title="open in IPAM">{{ c.ip }}</a>{% else %}{{ c.ip }}{% endif %}</td>
-    <td>{{ c.kind }}</td>
-    <td class="mono">{{ c.ipam }}</td>
-    <td class="mono">{{ c.live }}</td>
+    <td data-l="field">{{ c.kind }}</td>
+    <td class="mono" data-l="IPAM says">{{ c.ipam }}</td>
+    <td class="mono" data-l="network says">{{ c.live }}</td>
   </tr>
   {% endfor %}
 </table></div>
@@ -39,15 +39,15 @@
     ports cabled to the host, by a cable you declared or one to a device a
     collector polls that lists both MACs as its own, and those ports carry no
     other host's MAC.</p>
-  <div class="scroll"><table>
-    <tr><th>ip</th><th>hostname</th><th>IPAM says</th><th>network says</th><th>seen at</th></tr>
+  <div class="scroll"><table class="rows">
+    <thead><tr><th>ip</th><th>hostname</th><th>IPAM says</th><th>network says</th><th>seen at</th></tr></thead>
     {% for s in same_host %}
-    <tr>
+    <tr class="row">
       <td class="mono">{% if s.link %}<a href="{{ s.link }}" target="_blank" title="open in IPAM">{{ s.ip }}</a>{% else %}{{ s.ip }}{% endif %}</td>
       <td>{{ s.hostname or "" }}</td>
-      <td class="mono muted">{{ s.ipam }}</td>
-      <td class="mono muted">{{ s.live }}</td>
-      <td class="muted">{{ s.seen_at }}</td>
+      <td class="mono muted" data-l="IPAM says">{{ s.ipam }}</td>
+      <td class="mono muted" data-l="network says">{{ s.live }}</td>
+      <td class="muted" data-l="seen at">{{ s.seen_at }}</td>
     </tr>
     {% endfor %}
   </table></div>
@@ -56,15 +56,15 @@
 
 <h2>Live on the network, missing from IPAM</h2>
 {% if undocumented %}
-<div class="scroll"><table>
-  <tr><th>ip</th><th>hostname</th><th>mac</th><th>seen at</th><th>subnet</th></tr>
+<div class="scroll"><table class="rows">
+  <thead><tr><th>ip</th><th>hostname</th><th>mac</th><th>seen at</th><th>subnet</th></tr></thead>
   {% for e in undocumented %}
-  <tr>
+  <tr class="row">
     <td class="mono">{{ e.ip }}</td>
     <td>{{ e.hostname or "" }}</td>
-    <td class="mono muted">{{ e.mac or "" }}</td>
-    <td class="muted">{{ e.seen_at or "" }}</td>
-    <td class="mono muted">{{ e.subnet }}</td>
+    <td class="mono muted" data-l="mac">{{ e.mac or "" }}</td>
+    <td class="muted" data-l="seen at">{{ e.seen_at or "" }}</td>
+    <td class="mono muted" data-l="subnet">{{ e.subnet }}</td>
   </tr>
   {% endfor %}
 </table></div>
@@ -77,14 +77,14 @@
   <summary class="muted" style="cursor: pointer">
     {{ external | length }} external addresses seen (outside every documented subnet,
     leaving out the WAN network and the firewall's own addresses; informational only)</summary>
-  <div class="scroll"><table>
-    <tr><th>ip</th><th>hostname</th><th>mac</th><th>seen at</th></tr>
+  <div class="scroll"><table class="rows">
+    <thead><tr><th>ip</th><th>hostname</th><th>mac</th><th>seen at</th></tr></thead>
     {% for e in external %}
-    <tr>
+    <tr class="row">
       <td class="mono">{{ e.ip }}</td>
       <td>{{ e.hostname or "" }}</td>
-      <td class="mono muted">{{ e.mac or "" }}</td>
-      <td class="muted">{{ e.seen_at or "" }}</td>
+      <td class="mono muted" data-l="mac">{{ e.mac or "" }}</td>
+      <td class="muted" data-l="seen at">{{ e.seen_at or "" }}</td>
     </tr>
     {% endfor %}
   </table></div>
@@ -99,16 +99,16 @@
     calls a fixed asset that never shows up on the network may be gear that's gone —
     or just powered off; absence alone isn't proof</p>
   {% if unseen %}
-  <div class="scroll"><table>
-    <tr><th>ip</th><th>hostname</th><th>state</th><th>mac</th><th>subnet</th><th>description</th></tr>
+  <div class="scroll"><table class="rows">
+    <thead><tr><th>ip</th><th>hostname</th><th>state</th><th>mac</th><th>subnet</th><th>description</th></tr></thead>
     {% for a in unseen %}
-    <tr>
+    <tr class="row">
       <td class="mono">{% if a.link %}<a href="{{ a.link }}" target="_blank" title="open in IPAM">{{ a.ip }}</a>{% else %}{{ a.ip }}{% endif %}</td>
       <td>{{ a.hostname or "" }}</td>
-      <td class="muted">{{ a.state or "" }}</td>
-      <td class="mono muted">{{ a.mac or "" }}</td>
-      <td class="mono muted">{{ a.subnet_cidr or "" }}</td>
-      <td class="muted">{{ a.description or "" }}</td>
+      <td class="muted" data-l="state">{{ a.state or "" }}</td>
+      <td class="mono muted" data-l="mac">{{ a.mac or "" }}</td>
+      <td class="mono muted" data-l="subnet">{{ a.subnet_cidr or "" }}</td>
+      <td class="muted long">{{ a.description or "" }}</td>
     </tr>
     {% endfor %}
   </table></div>
@@ -142,15 +142,15 @@ lists every device, with Sync and Don't pin.
 </div>
 {% endif %}
 {% if unpinned %}
-<div class="scroll"><table>
-  <tr><th>device</th><th>problem</th><th>DNS</th><th>IPAM</th><th>override</th></tr>
+<div class="scroll"><table class="rows">
+  <thead><tr><th>device</th><th>problem</th><th>DNS</th><th>IPAM</th><th>override</th></tr></thead>
   {% for u in unpinned %}
-  <tr>
+  <tr class="row">
     <td>{{ u.hostname }}</td>
-    <td>{{ u.problem }}{% if u.reason %}<div class="muted">{{ u.reason }}</div>{% endif %}</td>
-    <td class="mono muted">{{ u.dns | join(", ") }}</td>
-    <td class="mono muted">{{ (u.ipam or []) | join(", ") }}</td>
-    <td class="mono muted">{{ u.override or "" }}{% if u.owner %} <span class="muted">({{ u.owner }})</span>{% endif %}</td>
+    <td class="long">{{ u.problem }}{% if u.reason %}<div class="muted">{{ u.reason }}</div>{% endif %}</td>
+    <td class="mono muted" data-l="DNS">{{ u.dns | join(", ") }}</td>
+    <td class="mono muted" data-l="IPAM">{{ (u.ipam or []) | join(", ") }}</td>
+    <td class="mono muted" data-l="override">{{ u.override or "" }}{% if u.owner %} <span class="muted">({{ u.owner }})</span>{% endif %}</td>
   </tr>
   {% endfor %}
 </table></div>

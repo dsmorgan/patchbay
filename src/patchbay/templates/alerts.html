@@ -44,16 +44,16 @@
 {% if tab == 'history' %}
 {% if history %}
 <div class="scroll" style="max-width: 900px">
-<table>
-  <tr><th></th><th>when</th><th>event</th><th>category</th><th>what</th></tr>
+<table class="rows">
+  <thead><tr><th></th><th>when</th><th>event</th><th>category</th><th>what</th></tr></thead>
   {% for ev in history %}
-  <tr>
+  <tr class="row">
     <td><span class="dot {{ {'crit': 'down', 'info': 'info'}.get(ev.severity, 'unknown') }}"
              title="{{ {'crit': 'critical', 'info': 'information'}.get(ev.severity, 'warning') }}"></span></td>
-    <td class="muted mono">{{ ev.when }}</td>
-    <td class="ev-{{ ev.event }}"{% if ev.detail %} title="{{ ev.detail }}"{% endif %}>{{ ev.event }}</td>
-    <td class="muted">{{ categories.get(ev.category, ev.category) }}</td>
-    <td>{% if ev.href %}<a href="{{ ev.href }}">{{ ev.text }}</a>{% else %}{{ ev.text }}{% endif %}</td>
+    <td class="muted mono" data-l="when">{{ ev.when }}</td>
+    <td class="ev-{{ ev.event }}" data-l="event"{% if ev.detail %} title="{{ ev.detail }}"{% endif %}>{{ ev.event }}</td>
+    <td class="muted" data-l="category">{{ categories.get(ev.category, ev.category) }}</td>
+    <td class="long">{% if ev.href %}<a href="{{ ev.href }}">{{ ev.text }}</a>{% else %}{{ ev.text }}{% endif %}</td>
   </tr>
   {% endfor %}
 </table>
@@ -71,16 +71,16 @@ clears; history is kept for 90 days.</p>
 {% else %}
 {% if items %}
 <div class="scroll" style="max-width: 900px">
-<table>
-  <tr><th></th><th>category</th><th>what</th><th>for</th><th></th></tr>
+<table class="rows">
+  <thead><tr><th></th><th>category</th><th>what</th><th>for</th><th></th></tr></thead>
   {% for it in items %}
-  <tr>
+  <tr class="row">
     <td><span class="dot {{ {'crit': 'down', 'info': 'info'}.get(it.severity, 'unknown') }}"
              title="{{ {'crit': 'critical', 'info': 'information'}.get(it.severity, 'warning') }}"></span></td>
-    <td class="muted">{{ categories[it.category] }}</td>
-    <td><a href="{{ it.href }}">{{ it.text }}</a>
+    <td class="muted" data-l="category">{{ categories[it.category] }}</td>
+    <td class="long"><a href="{{ it.href }}">{{ it.text }}</a>
       {% if it.held %}<span class="muted" style="font-size: 0.78rem; font-style: italic; margin-left: 0.4rem" title="{{ HELD_WHY }}">{{ it.held }}</span>{% endif %}</td>
-    <td class="muted mono" title="how long this has been firing (recorded at poll time)">{{ it.since }}{% if it.alert_state == 'pending' %} · pending{% endif %}
+    <td class="muted mono" data-l="for" title="how long this has been firing (recorded at poll time)">{{ it.since }}{% if it.alert_state == 'pending' %} · pending{% endif %}
       {%- if it.leaves %}{#- a one-shot event has nothing to clear it (#154) -#}
       <span title="a one-shot event: it stays on this tab for {{ EVENT_WINDOW_H }} hours after it happens, then leaves on its own. Silence it for the rest of its window to remove it sooner."> · event · leaves in {{ it.leaves }}</span>{% endif %}</td>
     <td>{% include "_silence_button.html" %}
@@ -121,6 +121,10 @@ their sources report data. <a href="{{ settings_url('sources') }}">Settings</a> 
             border-bottom: 2px solid transparent; margin-bottom: -1px; }
   .tabs a:hover { color: var(--ink); text-decoration: none; }
   .tabs a.on { color: var(--ink); border-bottom-color: var(--accent); }
+  @media (max-width: 760px) {   /* the tabs scroll sideways instead of widening the page (#495) */
+    .tabs { overflow-x: auto; }
+    .tabs a { white-space: nowrap; }
+  }
   .dot.info { background: var(--muted); }
   .ev-raised { color: var(--warn); }
   .ev-cleared { color: var(--ok); }

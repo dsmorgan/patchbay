@@ -90,7 +90,7 @@
 </p>
 {% endif %}
 {{ ui.vlan_backup_note(vlan_backup) }}
-<div class="scroll">
+<div class="scroll ports">
 <table>
   <tr><th>Port</th><th>Oper</th><th>Admin</th><th>Speed</th><th>802.1Q</th><th>MAC</th><th>Description</th><th>Endpoints</th>{% if spares %}<th title="free ports elsewhere that carry a cabled port's VLANs">Spares</th>{% endif %}</tr>
   {% for p in ports %}
@@ -115,7 +115,7 @@
 {% if vnic_ports %}
 <h2>Virtual NICs — {{ vnic_ports | length }}
   <span style="text-transform: none; letter-spacing: 0; font-weight: 400">; each attaches to a port group on its hypervisor — no cable ends here</span></h2>
-<div class="scroll">
+<div class="scroll ports">
 <table>
   <tr><th>Adapter</th><th>Oper</th><th>Admin</th><th>Speed</th><th>802.1Q</th><th>MAC</th><th>Description</th><th>Endpoints</th></tr>
   {% for p in vnic_ports %}
@@ -134,7 +134,7 @@
 {% if kernel_ports %}
 <h2>Kernel interfaces — {{ kernel_ports | length }}
   <span style="text-transform: none; letter-spacing: 0; font-weight: 400">; vSwitch-side (vmk), carry addresses — no cable ends here</span></h2>
-<div class="scroll">
+<div class="scroll ports">
 <table>
   <tr><th>Interface</th><th>Oper</th><th>Admin</th><th>Speed</th><th>802.1Q</th><th>MAC</th><th>Description</th><th>Endpoints</th></tr>
   {% for p in kernel_ports %}
