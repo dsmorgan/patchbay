@@ -339,6 +339,18 @@ NOT_ENGINES = ("patchbay can't read the config backup engine's {name} at {where}
                "backup engine.")
 
 
+LINKED = ("patchbay can't read the config backup engine's {name} at {where}: the engine's "
+          "group, which patchbay is in, can't read it, and the engine leaves it as it is, since "
+          "it has {links} names (hard links). In the engine's folder on the host, replace "
+          "{name} with a copy of its own, then run `chmod g+r {name}`.")
+
+
+NOT_SEARCHABLE = ("patchbay can't open the files in the config backup engine's folder at "
+                  "{path}: its group, which patchbay is in, can't open the names in it (mode "
+                  "{mode}). The config backup engine of this release makes the folder its "
+                  "group's each time it starts: pull its image again, and restart it.")
+
+
 CANT_READ = ("patchbay can't read the config backup engine's {name} at {where}: {what}, so "
              "it can't tell whether the file is its own, and leaves both files as they are.")
 
@@ -365,11 +377,13 @@ def _unreadable(folder: int, configs_dir: str, name: str, e: OSError) -> str:
             return UNREACHABLE.format(path=configs_dir,
                                       what="patchbay isn't in the group that owns it")
         if st is None:      # the folder's group can't open the names in it
-            return NOT_WRITABLE.format(path=configs_dir, mode=f"{stat.S_IMODE(at.st_mode):o}")
+            return NOT_SEARCHABLE.format(path=configs_dir, mode=f"{stat.S_IMODE(at.st_mode):o}")
         if stat.S_ISREG(st.st_mode) and (st.st_uid, st.st_gid) != (at.st_uid, at.st_gid):
             return NOT_ENGINES.format(name=name, where=where,
                                       owner=f"{st.st_uid}:{st.st_gid}",
                                       engine=f"{at.st_uid}:{at.st_gid}")
+        if stat.S_ISREG(st.st_mode) and st.st_nlink != 1:   # the engine leaves it alone
+            return LINKED.format(name=name, where=where, links=st.st_nlink)
         if stat.S_ISREG(st.st_mode) and not st.st_mode & stat.S_IRGRP:
             return NOT_READABLE.format(name=name, where=where,
                                        mode=f"{stat.S_IMODE(st.st_mode):o}")

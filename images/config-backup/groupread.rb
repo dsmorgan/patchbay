@@ -20,6 +20,13 @@
 #   read goes to the engine's group, never to another
 # - group read alone: every other bit stays as it is
 #
+# What it can't tell apart: patchbay's group may rename one of the engine's
+# own files at the top of the folder onto either name, and that file then
+# gets group read too. The engine keeps nothing there that its group
+# shouldn't read but these two files (its logs and the host keys are in
+# folders of their own, which the group can't write in), so that gains
+# nothing.
+#
 # It prints one line for each file that it changes and each that it can't,
 # naming the file and its mode, never what the file holds.
 

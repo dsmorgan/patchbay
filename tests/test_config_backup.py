@@ -364,6 +364,53 @@ def test_an_unreadable_file_that_isnt_the_engines_says_whose_it_is(conn, env, en
     assert "Download the stack file" not in done.why and "hand-written-s3cret" not in done.why
 
 
+def test_an_unreadable_file_with_other_names_says_how_to_fix_it(conn, env, engine,
+                                                                 monkeypatch, tmp_path):
+    """The engine leaves a file with hard links alone, so a restart can't help."""
+    hand = engine.configs / "config"
+    hand.write_text(HAND_CONFIG)
+    hand.chmod(0o700)
+    os.link(hand, engine.configs / "other")
+    _two(conn, env)
+    _denied(monkeypatch, "config")
+    done = cb.write(conn, env, load_settings())
+    assert done.state == "unreachable" and "it has 2 names (hard links)" in done.why
+    assert "`chmod g+r config`" in done.why and "restart" not in done.why
+    assert "Download the stack file" not in done.why and "hand-written-s3cret" not in done.why
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root opens everything")
+def test_a_folder_its_group_cant_open_names_in_says_so(conn, env, engine):
+    """A folder that the group can list but not search: a real refusal."""
+    (engine.configs / "config").write_text(HAND_CONFIG)
+    _two(conn, env)
+    engine.configs.chmod(0o600)
+    try:
+        done = cb.write(conn, env, load_settings())
+    finally:
+        engine.configs.chmod(0o755)
+    assert done.state == "unreachable"
+    assert "can't open the names in it (mode 600)" in done.why and "restart it" in done.why
+    assert "Download the stack file" not in done.why and "hand-written-s3cret" not in done.why
+
+
+def test_any_other_read_error_names_the_file_without_the_stack_file(conn, env, engine,
+                                                                     monkeypatch):
+    (engine.configs / "router.db").write_text("sw1:192.0.2.10:ios\n")
+    _two(conn, env)
+    real = cb._read
+
+    def read(folder, n):
+        if n == "router.db":
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return real(folder, n)
+    monkeypatch.setattr(cb, "_read", read)
+    done = cb.write(conn, env, load_settings())
+    assert done.state == "unreachable"
+    assert f"router.db at {engine.configs}/router.db: {os.strerror(errno.EIO)}" in done.why
+    assert "Download the stack file" not in done.why
+
+
 def test_a_link_in_place_of_a_file_says_so_without_the_stack_file(conn, env, engine, tmp_path):
     outside = tmp_path / "outside"
     outside.write_text(HAND_CONFIG)
