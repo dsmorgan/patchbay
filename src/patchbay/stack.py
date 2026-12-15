@@ -10,8 +10,9 @@ refresh it.
 
 `patchbay stack init` is the stack's one-time `init` service: it writes the
 monitoring database's password into the volume that only the database and the
-monitoring engine mount, and adopts `MYSQL_PASSWORD` from the `.env` of an
-existing install (`docker-compose.stack.yml` kept it there).
+monitoring engine mount. When the volume has no password yet, it adopts
+`MYSQL_PASSWORD` from `.env`: that's how an existing monitoring database keeps
+its password after the volume is made again (#424).
 """
 
 from __future__ import annotations
@@ -87,7 +88,7 @@ def revision(env: Mapping[str, str]) -> int | str | None:
 
 def view(env: Mapping[str, str]) -> dict | None:
     """What Ops shows, or None for an install without the stack file (a
-    checkout, the demo, or `docker-compose.stack.yml`, which #343 moves).
+    checkout, the demo, or a compose file of the operator's own).
     `behind`: the file is an older revision than this release ships, so the
     `commands` refresh it. `newer`: the file is a later revision, as after
     PATCHBAY_VERSION goes back a minor; that is supported. `unknown`: the
@@ -110,7 +111,8 @@ def view(env: Mapping[str, str]) -> dict | None:
 
 def stop_command(env: Mapping[str, str]) -> str:
     """The command that stops both patchbay services: the stack file names the
-    poller `poller`, the earlier compose files `patchbay-poller`."""
+    poller `poller`; a compose file without PATCHBAY_STACK, such as one from
+    before 0.36.0, `patchbay-poller`."""
     if revision(env) is not None:
         return "docker compose stop patchbay poller"
     return "docker compose stop patchbay patchbay-poller"

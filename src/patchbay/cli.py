@@ -1011,24 +1011,6 @@ def cmd_stack_proxy(args: argparse.Namespace) -> int:
     return debug_proxy.run()
 
 
-def cmd_stack_check(args: argparse.Namespace) -> int:
-    """Read an earlier compose file's resolved configuration (`docker compose
-    config --format json`) and print what the move to the stack file needs
-    (#343). Reads one file or standard input; writes nothing, connects to
-    nothing. Exit 1 when something must stop the move, 2 for unreadable input."""
-    from . import stack_check
-    try:
-        text = sys.stdin.read() if args.file in (None, "-") else open(
-            args.file, encoding="utf-8").read()
-        report = stack_check.check(stack_check.load(text), args.dir)
-    except (OSError, UnicodeDecodeError, stack_check.NotCompose, KeyError, TypeError,
-            ValueError, AttributeError) as e:
-        print(f"patchbay stack check: {getattr(e, 'strerror', None) or e}", file=sys.stderr)
-        return 2
-    print(stack_check.render(report), end="")
-    return 0 if report.ok else 1
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="patchbay", description="homelab network console")
     parser.add_argument("--version", action="version", version=f"patchbay {__version__}")
@@ -1149,15 +1131,6 @@ def main(argv: list[str] | None = None) -> int:
         "proxy", help="the debug-proxy service: forward port 8000 to the "
                       "monitoring engine's own UI")
     p_stack_proxy.set_defaults(func=cmd_stack_proxy)
-    p_stack_check = which_stack.add_parser(
-        "check", help="read-only preflight for moving an earlier compose file to the stack "
-                      "file: reads `docker compose config --format json` and prints the .env "
-                      "lines, a compose.override.yaml, what changes, and what must stop you")
-    p_stack_check.add_argument("file", nargs="?", help="the JSON, or - (the default) for "
-                               "standard input")
-    p_stack_check.add_argument("--dir", help="the folder that holds the compose file, as the "
-                               "host sees it (\"$PWD\"): paths under it print as ./name")
-    p_stack_check.set_defaults(func=cmd_stack_check)
 
     args = parser.parse_args(argv)
     # The database holds the session secret, the redaction key, and alert

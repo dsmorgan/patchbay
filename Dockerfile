@@ -1,5 +1,5 @@
-# patchbay web UI + poller image (one image, two services — see
-# docker-compose.example.yml). Config via env file mounted at /data/.env,
+# patchbay web UI + poller image (one image, two services: `patchbay` and
+# `poller` in the stack file, compose.yaml). Optional env file at /data/.env,
 # SQLite model at /data/patchbay.db.
 #
 # Dependencies come from uv.lock, never resolved at build time: a commit

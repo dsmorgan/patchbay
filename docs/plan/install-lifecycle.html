@@ -1680,6 +1680,7 @@ patchbay  | Open http://&lt;this host&gt;:8113/setup and enter the setup code </
 <span class="p">$ </span>docker compose -f docker-compose.stack.yml down
 <span class="p">$ </span>docker compose up -d</pre>
     <p class="note">The <code>down</code> command removes containers and keeps volumes and files. A read-only preflight, <code>patchbay stack check</code>, reads the old compose file and prints the <code>.env</code> lines and the override file for it. Moving from a bind mount to a named volume is optional, and is a backup and a restore.</p>
+    <p class="note"><b>Status:</b> done and removed. The one known install from before the stack file moved by hand, so 0.42.0 removed <code>patchbay stack check</code>, the migration guide, the earlier compose files, and the CI job that rehearsed the move (<a href="https://github.com/dsmorgan/patchbay/issues/441">#441</a>).</p>
   </div>
 </section>
 
@@ -1805,7 +1806,7 @@ patchbay  | Open http://&lt;this host&gt;:8113/setup and enter the setup code </
         <li>Create and revoke the MCP token on Settings (S, <a href="https://github.com/dsmorgan/patchbay/issues/340">#340</a>)</li>
         <li>Scheduled backups with retention, and a download (M, <a href="https://github.com/dsmorgan/patchbay/issues/341">#341</a>)</li>
         <li>Deliver snapshots to the share without an env variable (S, <a href="https://github.com/dsmorgan/patchbay/issues/342">#342</a>)</li>
-        <li>Migration guide and <code>patchbay stack check</code> for the three existing layouts (M, <a href="https://github.com/dsmorgan/patchbay/issues/343">#343</a>)</li>
+        <li>Migration guide and <code>patchbay stack check</code> for the three existing layouts (M, <a href="https://github.com/dsmorgan/patchbay/issues/343">#343</a>; removed in 0.42.0, <a href="https://github.com/dsmorgan/patchbay/issues/441">#441</a>)</li>
       </ul></details>
       <details><summary>Phase 2b, Podman with Quadlet: 5 issues</summary><p class="trk">Tracking issue: <a href="https://github.com/dsmorgan/patchbay/issues/319">#319</a>.</p><ul>
         <li>Generate the unit bundle from the stack file template, and ship it as a release asset (M, <a href="https://github.com/dsmorgan/patchbay/issues/344">#344</a>)</li>

@@ -134,21 +134,24 @@ first timed check, `podman ps` also shows `healthy` for `patchbay`,
 `patchbay-poller`, and `patchbay-monitor-db`. A health check reports; it never
 restarts a container.
 
-## Adopt a Compose install's monitoring database
+## Give init the monitoring database's password
 
-Skip this section on a new install. If you move from
-`docker-compose.stack.yml`, whose `.env` holds `MYSQL_PASSWORD`, the first
-start adopts that password as the monitoring database's password. Put it in
-`init.env`, which only the `patchbay-init` unit reads, **before the first
-start**:
+Skip this section on a new install. When the `patchbay-engine-secrets`
+volume is made again while the monitoring database keeps its data, the first
+start writes a new password that the database doesn't take. If you know the
+database's password, put it in `init.env`, which only the `patchbay-init`
+unit reads, **before that start**, and the start adopts it:
 
 ```sh
 mkdir -p ~/.config/patchbay
 (umask 077; printf 'MYSQL_PASSWORD=%s\n' 'the-password' > ~/.config/patchbay/init.env)
 ```
 
-Remove `MYSQL_PASSWORD` from `.env`, or don't copy it there. Every other unit
-reads the whole `.env`, so a value left there reaches every container.
+Don't put `MYSQL_PASSWORD` in `.env`: every other unit reads the whole
+`.env`, so a value there reaches every container. Once the engine is back,
+remove the line from `init.env` and rotate the password on **Ops**. If nobody
+knows the password, use the reset that **Ops** shows instead; see [Rotate the
+engine's credentials](deployment.md#rotate-the-engines-credentials).
 
 ## Local changes
 

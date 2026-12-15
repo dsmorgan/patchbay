@@ -5,7 +5,6 @@ convention. Read `docs/architecture.md` (spec + roadmap) and
 `docs/pluggability.md` (component model) first. The rest of `docs/`:
 `collectors.md` (the collector contract), `configuration.md` (every
 variable), `deployment.md` (compose stack, upgrades, backups), `podman.md` (the Podman units),
-`migration.md` (moving an earlier compose install to the stack file),
 `plan/install-lifecycle.md` (the install and lifecycle plan, #311), and `adr/`
 (decisions: 0001 page shell, 0002 routed view, 0003 alerting, 0004 MCP,
 0005 settings, 0006 upgrades, 0007 managed engines).
@@ -35,8 +34,8 @@ locally administered MACs (`02:...`), as `demo.py` does.
 - Polling: `patchbay poll` runs one cycle (`--source NAME`, repeatable, limits
   it to those collectors);
   `patchbay poller` repeats it every poll interval (a setting, default 300 s)
-  and stops cleanly on SIGTERM. The stack file's `poller` service
-  (`patchbay-poller` in the earlier compose files) runs `patchbay poller`; nothing on a dev machine polls unless you run it.
+  and stops cleanly on SIGTERM. The stack file's `poller` service runs
+  `patchbay poller`; nothing on a dev machine polls unless you run it.
 - Demo data, no site needed: `patchbay demo` writes `./demo.db` (`--db PATH`
   for elsewhere). It ignores `PATCHBAY_DB`, so set that for the commands
   that read it: `PATCHBAY_DB=demo.db patchbay web` (likewise `snapshot` and
@@ -527,9 +526,7 @@ open engine updates: an engine's security update ships as a patch release,
 even when patchbay's own code didn't change. The `stack-test` workflow (`stack-test.yml`, #338) starts the whole stack file
 with the images that the commit builds, from the setup code to a good poll, and
 upgrades a running stack from the previous release's `compose.yaml` (`stack-upgrade`); its
-`podman-boot` and `stack-migration` jobs boot the unit bundle and move an
-install from the previous release's `docker-compose.stack.yml` or
-`docker-compose.example.yml` to the stack file. It
+`podman-boot` job boots the unit bundle. It
 runs on the release pull request, because the commit changes the version, and
 on the tag. Its `stack-test` check reports on every pull request and push to main (it passes without running the stack when no relevant path changed), so it is a required check: the release pull request can't merge until it passes. To run it on
 another branch, use `gh workflow run stack-test.yml --ref <branch>`. A failure of the engines' latest MariaDB or Redis shows in
@@ -544,13 +541,6 @@ with the tag. The image
 runs as uid 10001; docs/deployment.md covers the compose services,
 permissions, upgrades, and backups.
 
-For the 1.0.0 release only, switch the earlier compose files to the major
-tag in a follow-up commit, after the build: tag 1.0.0 with those files
-unchanged, verify `imagetools inspect ghcr.io/dsmorgan/patchbay:1`, then
-change `docker-compose.example.yml`, `docker-compose.stack.yml`, and every doc
-that names the image from `latest` (or a pinned tag) to `1`. A `1` that
-doesn't resolve yet would break anyone who copies the files from `main`.
-Check with `grep -rn 'patchbay:latest' docker-compose*.yml README.md docs`,
-which must find nothing. The stack files switch in the release commit itself
-(step 5): users get them as release assets, which `release.yml` attaches only
-when you publish the release, after the build.
+For the 1.0.0 release, the stack files switch to the major tag in the
+release commit itself (step 5): users get them as release assets, which
+`release.yml` attaches only when you publish the release, after the build.
