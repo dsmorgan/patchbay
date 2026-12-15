@@ -338,6 +338,7 @@ def test_a_saved_entry_for_the_alias_keeps_working_and_ops_offers_to_switch(link
     assert (s.librenms_url, s.librenms_token) == ("http://librenms:8000", "FAKE-saved-token")
     page = client.get("/ops").text
     assert "Switch LibreNMS to the managed monitoring engine" in page
+    assert 'data-option="switch"' in page and "for the change and turn it off afterward" not in page
     [item] = ops_items(path)
     assert item["key"] == "managed:librenms" and item["kind"] == "decide"
     assert {o["id"] for o in item["options"]} == {"switch", "keep"}
@@ -393,6 +394,11 @@ def test_switching_takes_sign_in_or_the_override(link, clean_env, path):
     c.get("/ops")
     [item] = ops_items(path)
     clean_env.delenv(sources.OVERRIDE)
+    page = c.get("/ops").text
+    assert "Switch LibreNMS to the managed monitoring engine" in page    # still open
+    assert "PATCHBAY_OPEN_SOURCE_EDITING=on in your env file for the change" in page
+    assert 'data-option="keep"' in page and 'data-option="switch"' not in page
+    assert "Switch to managed" not in page
     r = c.post("/ops/review/choose", json={"id": item["id"], "option": "switch"})
     assert r.status_code == 403
     assert load_settings().librenms_token == "FAKE-saved-token"
