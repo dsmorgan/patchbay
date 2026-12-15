@@ -8,6 +8,8 @@ put.
 
 ## [Unreleased]
 
+## [0.41.0] — 2026-12-15
+
 ### Upgrade notes
 - After a day of LibreNMS polls that leave them out, 288 polls at the least, patchbay removes the ports that LibreNMS no longer lists, such as a second set of a switch's ports under other names, which earlier releases kept with their last status. A port that another source reports stays, and so does a port at either end of a declared or known cable. Settings, cables, VLANs, roles, and traffic history for a port are kept by its name, so a port that comes back has them again. (#485)
 
