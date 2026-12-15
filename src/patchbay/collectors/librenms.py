@@ -217,11 +217,14 @@ LAST_CHANGE_COLUMN = "ifLastChange"
 
 POLL_TIMES_STATE_KEY = "librenms_port_poll_times"
 # the latest collection (#485): `at`, the librenms_seen it gave every port
-# it listed, and `unpolled`, the device names (as reported, and canonical)
+# it listed; `unpolled`, the device names (as reported, and canonical)
 # whose ports it didn't list, because the request failed or the answer
-# named none. normalize._drop_unreported_librenms_ports starts a port's
-# unlisted clock, and drops a port, only on a device that collection
-# listed, and drops nothing of an unpolled one.
+# named none, or whose listing LibreNMS doesn't refresh, because it
+# reports the device down or disabled or last polled it longer ago than
+# the drop's gap bound; and `interval`, the poll interval then.
+# normalize._drop_unreported_librenms_ports counts a port's unlisted run,
+# and drops a port, only on a device that collection listed, and stops
+# the runs of an unpolled one.
 UNPOLLED_STATE_KEY = "librenms_ports_unpolled"
 
 # A switch can answer one poll with only part of its interface data (#302):
@@ -629,12 +632,18 @@ class LibreNmsCollector:
         suspect = set(prev_suspect) if failed else set()
         real = set(prev_real) if failed else set()
         failed_names: dict[str, str] = {}  # device name -> its error
-        # devices whose ports this poll didn't list, failed or empty: the
-        # unreported-port drop leaves theirs alone (#485)
+        # devices whose ports this poll didn't list, failed or empty, or
+        # whose list LibreNMS keeps as it was (down, disabled, or not
+        # polled lately): the unreported-port drop stops their ports'
+        # runs (#485)
         unpolled: set[str] = set()
         # one time for every port this collection lists, so that a port it
         # left out is exactly one with an older librenms_seen (#485)
         listed_at = db.now()
+        # ...and a device that LibreNMS last polled longer ago than the
+        # drop's gap bound is held: what it lists is old news
+        from ..normalize import unlisted_gap_max
+        stalled = unlisted_gap_max(settings.poll_interval)
         discards = fetched["discards"]
         n_devices = n_ports = n_links = 0
         # the write phase: no network I/O from here on
@@ -661,11 +670,16 @@ class LibreNmsCollector:
             )
             id_to_name[d["device_id"]] = name
             n_devices += 1
+            polled = _last_polled(d.get("last_polled"))
+            if status != "up" or (polled is not None and polled < listed_at - stalled):
+                # LibreNMS doesn't poll it (down, disabled, or its poller
+                # stopped), so its ports are the last it read: a port they
+                # leave out isn't seen missing again
+                unpolled.add(name)
             # boot time and reboots (#468): the listing already carries
             # `uptime`. A down device's is its last, so it is not read.
             boot = (db.record_boot(conn, name, NAME, ref=d.get("device_id"),
-                                   uptime_s=d.get("uptime"),
-                                   as_of=_last_polled(d.get("last_polled")))
+                                   uptime_s=d.get("uptime"), as_of=polled)
                     if status == "up" else None)
             if d["device_id"] in failed:
                 # its interfaces, rates and FDB rows stay as the last good
@@ -762,7 +776,7 @@ class LibreNmsCollector:
         db.set_state(conn, POLL_TIMES_STATE_KEY, json.dumps(seen_times))
         from ..normalize import canonical_name
         db.set_state(conn, UNPOLLED_STATE_KEY, json.dumps({
-            "at": listed_at,
+            "at": listed_at, "interval": settings.poll_interval,
             "unpolled": sorted({m for n in unpolled for m in (n, canonical_name(n))})}))
         db.set_state(conn, SUSPECT_STATE_KEY, json.dumps(
             {"suspect": sorted(suspect), "real": sorted(real)}))
