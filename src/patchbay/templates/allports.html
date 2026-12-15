@@ -23,7 +23,7 @@
     <td><a href="/device/{{ g.dev | urlencode }}">{{ g.dev }}</a></td>
     {# graphs stay per-device: the port name walks you to the page that has them #}
     <td class="mono"><a href="/device/{{ g.dev | urlencode }}" title="ports and graphs on {{ g.dev }}">{{ p.name }}</a></td>
-    {{ ui.port_cells(p, vp, pr, g.caps.get(p.name)) }}
+    {{ ui.port_cells(p, vp, pr, g.caps.get(p.name), p.name in g.stale) }}
     <td class="mono">{% if n_eps %}{{ n_eps }}{% else %}<span class="muted">·</span>{% endif %}</td>
   </tr>
   {% endfor %}

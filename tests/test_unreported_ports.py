@@ -1,7 +1,8 @@
-"""Ports LibreNMS stops reporting (#485): a device whose port names changed,
+"""Ports LibreNMS stops listing (#485): a device whose port names changed,
 even for a few polls, kept both sets for good. The rows only LibreNMS has
-reported leave once LibreNMS has collected the device's ports without them
-for a day; until then the page and MCP mark them as not seen recently."""
+reported leave once every LibreNMS collection of the device's ports for a
+day has left them out; until then the page and MCP mark them as not seen
+recently."""
 
 import sqlite3
 
@@ -47,9 +48,13 @@ def _ports(conn, device="sw1") -> set[str]:
         "WHERE d.name = ?", (device,))}
 
 
+# the first collection that left the long names out (see _renamed)
+UNLISTED = T0 + 7200
+
+
 def _renamed(conn, clean_env, monkeypatch):
     """sw1 reports its short names, then the long ones for an hour, and the
-    short ones again from T0 + 2 h on."""
+    short ones again from T0 + 2 h (UNLISTED) on."""
     _poll(conn, clean_env, monkeypatch, T0, SHORT)
     _poll(conn, clean_env, monkeypatch, T0 + 3600, LONG)
     _poll(conn, clean_env, monkeypatch, T0 + 7200, SHORT)
@@ -58,21 +63,21 @@ def _renamed(conn, clean_env, monkeypatch):
 def test_a_renamed_port_set_leaves_after_the_grace(conn, clean_env, monkeypatch):
     _renamed(conn, clean_env, monkeypatch)
     assert _ports(conn) == {*SHORT, *LONG}
-    # a day after the long names were last listed, less a minute: they stay
-    _poll(conn, clean_env, monkeypatch, T0 + 3600 + GRACE - 60, SHORT)
+    # a day after the first collection without them, less a minute: they stay
+    _poll(conn, clean_env, monkeypatch, UNLISTED + GRACE - 60, SHORT)
     assert _ports(conn) == {*SHORT, *LONG}
     # the first collection past it drops them, and only them
-    _poll(conn, clean_env, monkeypatch, T0 + 3600 + GRACE + 60, SHORT)
+    _poll(conn, clean_env, monkeypatch, UNLISTED + GRACE + 60, SHORT)
     assert _ports(conn) == set(SHORT)
 
 
 def test_the_summary_counts_the_dropped_ports(conn, clean_env, monkeypatch):
     _renamed(conn, clean_env, monkeypatch)
-    monkeypatch.setattr(pdb, "now", lambda: T0 + 3600 + GRACE + 60)
+    monkeypatch.setattr(pdb, "now", lambda: UNLISTED + GRACE + 60)
     routes = _lnms_routes([(1, "sw1")], {1: [_lnms_port(100 + k, n)
                                              for k, n in enumerate(SHORT)]})
     _lnms_collect(conn, clean_env, monkeypatch, routes)
-    assert "2 unreported ports dropped" in normalize.normalize(conn)
+    assert "2 unlisted ports dropped" in normalize.normalize(conn)
 
 
 def test_time_alone_drops_nothing(conn, clean_env, monkeypatch):
@@ -117,7 +122,24 @@ def test_a_failed_listing_holds_a_device_another_entry_refreshes(
     # once it answers without the port, the port's day starts counting
     _poll(conn, clean_env, monkeypatch, T0 + 3 * GRACE, {1: ["1/0/1"], 2: ["1/0/3"]},
           devices)
+    assert _ports(conn) == {"1/0/1", "1/0/2", "1/0/3"}
+    _poll(conn, clean_env, monkeypatch, T0 + 4 * GRACE + 60,
+          {1: ["1/0/1"], 2: ["1/0/3"]}, devices)
     assert _ports(conn) == {"1/0/1", "1/0/3"}
+
+
+@pytest.mark.parametrize("first", [SHORT[:1], LONG])
+def test_the_first_poll_after_an_outage_drops_nothing(conn, clean_env, monkeypatch,
+                                                      first):
+    """Three days without a collection, then one that lists part of the
+    ports, or the switch's other names: the clock starts there, and the
+    next collection that lists them again stops it."""
+    _poll(conn, clean_env, monkeypatch, T0, SHORT)
+    _poll(conn, clean_env, monkeypatch, T0 + 3 * GRACE, first)
+    assert _ports(conn) == {*SHORT, *first}
+    _poll(conn, clean_env, monkeypatch, T0 + 3 * GRACE + 300, SHORT)
+    _poll(conn, clean_env, monkeypatch, T0 + 6 * GRACE, SHORT)
+    assert _ports(conn) >= set(SHORT)
 
 
 def test_a_device_that_renames_every_poll_still_drops_its_old_ports(
@@ -175,7 +197,7 @@ def test_per_port_data_survives_the_drop(conn, clean_env, monkeypatch):
                  (old, T0, T0))
     before = dict(conn.execute(
         "SELECT * FROM interfaces WHERE name = ?", (kept,)).fetchone())
-    _poll(conn, clean_env, monkeypatch, T0 + 3600 + GRACE + 60, SHORT)
+    _poll(conn, clean_env, monkeypatch, UNLISTED + GRACE + 60, SHORT)
     assert old not in _ports(conn)
     for table in ("port_vlans", "port_roles", "rate_history"):
         assert {r[0] for r in conn.execute(
@@ -210,8 +232,8 @@ def test_upgrade_marks_existing_rows_by_who_wrote_them(tmp_path):
     c = sqlite3.connect(path)
     c.row_factory = sqlite3.Row
     pdb.init(c)
-    c.execute("ALTER TABLE interfaces DROP COLUMN librenms_seen")
-    c.execute("ALTER TABLE interfaces DROP COLUMN others_seen")
+    for col in ("librenms_seen", "others_seen", "unlisted_since"):
+        c.execute(f"ALTER TABLE interfaces DROP COLUMN {col}")
     dev = pdb.upsert_device(c, name="sw1", source="librenms")
     for name, ifindex, ip in (("1/0/1", 1, None), ("vmnic0", None, None),
                               ("igc0", 3, "192.0.2.1")):
@@ -226,14 +248,14 @@ def test_upgrade_marks_existing_rows_by_who_wrote_them(tmp_path):
 
 
 def test_upgrade_drops_the_ports_already_doubled(tmp_path, clean_env, monkeypatch):
-    """The ports a device stopped reporting before the upgrade go with the
-    first LibreNMS collection after it."""
+    """The ports a device stopped reporting before the upgrade go a day
+    after the first LibreNMS collection after it, not with it."""
     path = tmp_path / "old.db"
     c = sqlite3.connect(path)
     c.row_factory = sqlite3.Row
     pdb.init(c)
-    c.execute("ALTER TABLE interfaces DROP COLUMN librenms_seen")
-    c.execute("ALTER TABLE interfaces DROP COLUMN others_seen")
+    for col in ("librenms_seen", "others_seen", "unlisted_since"):
+        c.execute(f"ALTER TABLE interfaces DROP COLUMN {col}")
     dev = pdb.upsert_device(c, name="sw1", source="librenms")
     for k, name in enumerate(LONG):
         c.execute("INSERT INTO interfaces (device_id, name, ifindex, last_seen) "
@@ -243,6 +265,9 @@ def test_upgrade_drops_the_ports_already_doubled(tmp_path, clean_env, monkeypatc
                   "VALUES (?, ?, ?, ?)", (dev, name, k + 1, T0 + 2 * GRACE))
     c.commit()
     pdb.init(c)
-    _poll(c, clean_env, monkeypatch, T0 + 2 * GRACE + 300, SHORT)
+    after = T0 + 2 * GRACE + 300
+    _poll(c, clean_env, monkeypatch, after, SHORT)
+    assert _ports(c) == {*SHORT, *LONG}
+    _poll(c, clean_env, monkeypatch, after + GRACE + 300, SHORT)
     assert _ports(c) == set(SHORT)
     c.close()

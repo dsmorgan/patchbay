@@ -795,6 +795,7 @@ def test_device_marks_a_port_nobody_reports_as_stale(mcp_client, demo_db):
     row = row[:row.index("</tr>")]
     assert '<span class="dot stale"></span>' in row and "not seen" in row
     assert page.count('<span class="dot stale"></span>') == 1
+    assert mcp_client.get("/ports").text.count('<span class="dot stale"></span>') == 1
 
 
 def test_device_folds_case_only_onto_one_device(clean_env, demo_db):
