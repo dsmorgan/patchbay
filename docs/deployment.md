@@ -76,6 +76,15 @@ it to the stack file without losing data, follow
 [Move an existing install to the stack file](migration.md). It has a check,
 `patchbay stack check`, and a guide for each layout.
 
+On a host with sign-in off, **Ops** can't switch a LibreNMS source that
+reaches the built-in engine by its older name to managed: the offer stays open
+without a **Switch to managed** button, because editing a source takes sign-in.
+Turn on sign-in, or set `PATCHBAY_OPEN_SOURCE_EDITING=on` in your env file for
+the change and turn it off afterward. Leave the item open until then:
+**Keep the source** closes it for good. Adopting the engine's devices also needs sign-in: the
+override doesn't cover devices. Managed mode only adds devices to the engine,
+so leaving them unadopted is safe until you sign in.
+
 ## The stack file
 
 `compose.yaml` runs eight services, and has a ninth that stays off until you troubleshoot. Each has a role name, so a later release

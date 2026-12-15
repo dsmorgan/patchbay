@@ -13,6 +13,9 @@ put.
 - Each port that LibreNMS reports a last change for has it, as **· 3 h ago** beside its oper status wherever ports are listed, with the time as its tooltip, and as `last_change` in MCP `device`. It converts LibreNMS's `ifLastChange` with the device's uptime, and a poll without an uptime leaves the stored time. (#468)
 - MCP `device` with `port` has `counters`: the port's error and discard rates now, and estimated totals over the last 24 hours and 7 days from the samples that patchbay keeps (each sample's rate times the time since the one before it, up to 30 minutes). A counter that the source doesn't report is null, not 0. (#468)
 
+### Fixed
+- With sign-in off and `PATCHBAY_OPEN_SOURCE_EDITING` off, **Ops** no longer shows a **Switch to managed** button that fails with "Data sources are read-only while sign-in is off." The item stays open, says to turn on sign-in or to set `PATCHBAY_OPEN_SOURCE_EDITING=on` for the change and turn it off afterward, and keeps **Keep the source**, which closes the item for good. The route refuses as before. The guide to the stack file says the same, and that adopting the engine's devices needs sign-in. (#479)
+
 ## [0.40.0] — 2026-12-14
 
 ### Added

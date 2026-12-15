@@ -2400,6 +2400,28 @@ def wizard_move(request: Request, step: str, _: None = Depends(_wizard_session),
     return _see(wizard.path(following) if following else "/")
 
 
+SOURCE_EDIT_LOCKED = (
+    "\n\nSwitching edits a data source, and patchbay doesn't allow that while sign-in "
+    "is off. To switch, turn on sign-in, or set PATCHBAY_OPEN_SOURCE_EDITING=on in your "
+    "env file for the change and turn it off afterward. Until then, leave this item open: Keep the source closes it for good.")
+
+
+def _review_editable(items: list) -> list:
+    """While sources can't be edited, a review item whose choice ends in a
+    source edit says what to do instead, and has no button for the edit. The
+    route still refuses (ADR-0005 rule 4): this only stops offering a button
+    that can't work."""
+    if sources.editable(environment()):
+        return items
+    out = []
+    for it in items:
+        if managed.choice_source(it.get("choice")):
+            it = {**it, "body": it["body"] + SOURCE_EDIT_LOCKED,
+                  "options": [o for o in it["options"] or () if o["id"] != managed.SWITCH]}
+        out.append(it)
+    return out
+
+
 @app.get("/ops", response_class=HTMLResponse)
 def ops(request: Request):
     from .collectors import available
@@ -2423,7 +2445,8 @@ def ops(request: Request):
         backup = _backup_ago(scheduled_backup.view(conn, settings))
         if managed.offer(conn, settings):
             conn.commit()
-        review_items = review.active(conn, settings, {**upgrade_notes.CHECKS, **managed.CHECKS})
+        review_items = _review_editable(
+            review.active(conn, settings, {**upgrade_notes.CHECKS, **managed.CHECKS}))
         last_poll = _json_state(conn, "last_poll")
         # the sources the last poll reached by a remembered address (#307)
         reached = [{**r, "ago": human_age(max(0, round((db.now() - r["at"]) / 60)))
