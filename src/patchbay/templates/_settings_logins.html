@@ -47,7 +47,7 @@
   {% endcall %}
   {% endif %}
   {% if logins.rows %}
-  <table class="rows">
+  <table class="rows fit">
     <thead><tr><th scope="col">Login</th><th scope="col">User name</th><th scope="col">Password</th>
       <th scope="col">Enable password</th><th scope="col">Devices</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
     <tbody>
@@ -89,7 +89,7 @@
   {% if not K.ready %}<p class="help">The engine hasn't said which keys it has recorded yet.</p>
   {% elif not K.can_forget %}<p class="help">To forget a key here, download the stack file of this release again, then run
     <span class="mono">docker compose up -d</span>: it lets the engine read patchbay's requests.</p>{% endif %}
-  <table class="rows" aria-label="SSH host keys">
+  <table class="rows fit" aria-label="SSH host keys">
     <thead><tr><th scope="col">Device</th><th scope="col">Address</th><th scope="col">Host key</th>
       <th scope="col"><span class="sr">Actions</span></th></tr></thead>
     <tbody>

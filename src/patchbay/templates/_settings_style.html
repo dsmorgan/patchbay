@@ -25,6 +25,11 @@
   .settings [inert] { opacity: 0.6; }
   /* entries */
   .rows td { vertical-align: top; overflow-wrap: anywhere; }
+  @media (min-width: 761px) {
+    .rows.managed td, .rows.srcs td, .rows.fit td { overflow-wrap: break-word; }
+    .rows.managed td:nth-child(2), .rows.srcs td:nth-child(1),
+    .rows.fit td.mono { white-space: nowrap; }
+  }
   .rows .port { color: var(--ink2); }
   .rows .note { font-size: 0.8rem; white-space: pre-line; }
   .rows .acts { white-space: nowrap; text-align: right; padding-right: 0; width: 1%; }
