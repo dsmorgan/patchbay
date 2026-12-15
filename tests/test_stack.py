@@ -707,6 +707,20 @@ def test_the_poller_gets_its_minute_to_finish_a_poll():
     assert u["Service"]["TimeoutStopSec"] == ["90"]
 
 
+def test_the_monitoring_engine_can_ping_under_both_runtimes():
+    # LibreNMS pings a device before it adds one, and its pollers ping each
+    # device; Docker's default capabilities have NET_RAW and Podman's don't (#520)
+    services = gen.load_yaml(FULL.read_text())["services"]
+    for service, unit in (("monitor", "patchbay-monitor.container"),
+                          ("monitor-poller", "patchbay-monitor-poller.container")):
+        assert "NET_RAW" in services[service]["cap_add"], service
+        assert "NET_RAW" in _unit(unit)["Container"]["AddCapability"], unit
+    for name, text in UNITS.items():
+        if name.endswith(".container") and name not in (
+                "patchbay-monitor.container", "patchbay-monitor-poller.container"):
+            assert "NET_RAW" not in _ini(text)["Container"].get("AddCapability", []), name
+
+
 def test_services_that_compose_restarts_restart_and_init_does_not():
     for name, text in UNITS.items():
         if name.endswith(".container") and name != "patchbay-init.container":
