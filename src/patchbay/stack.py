@@ -71,6 +71,18 @@ def refresh_podman() -> str:
         "systemctl --user restart patchbay"))
 
 
+def upgrade_podman(version: str) -> str:
+    """The upgrade steps of docs/podman.md for a rootless install, with
+    VERSION set to the release to install."""
+    return "\n".join((
+        f"VERSION={version}",
+        "curl -fsSLO https://github.com/dsmorgan/patchbay/releases/download/v$VERSION/patchbay-quadlet.tar.gz",
+        f"rm -f {UNITS_DIR}/patchbay*.container {UNITS_DIR}/patchbay*.volume {UNITS_DIR}/patchbay*.network",
+        f"tar -xz -C {UNITS_DIR} -f patchbay-quadlet.tar.gz",
+        "systemctl --user daemon-reload",
+        "systemctl --user restart patchbay"))
+
+
 # Where the init service mounts the engine-secrets volume, and the file in it.
 SECRETS_DIR = "/run/patchbay/engine"
 DB_PASSWORD = "db-password"

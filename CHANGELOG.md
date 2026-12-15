@@ -11,6 +11,10 @@ put.
 ### Changed
 - ADR-0006 now says which stack revision freezes (the one the 1.0.0 stack file ships, with `stack.REVISION` raised in the 1.0.0 commit), lists all ten volumes and the kept `MYSQL_PASSWORD` key, and keeps the name `lnms_data`. AGENTS.md adds the revision step to the 1.0.0 release and says that 0.9x releases aren't pre-releases. (#505, #506)
 
+### Fixed
+- **Ops > Version** shows the upgrade that fits how patchbay runs. Under Podman it shows the bundle steps of the [Podman guide](docs/podman.md#upgrade), with `VERSION` set to the new release, in place of `docker compose pull`, which the units' pinned `Image=` lines ignore. When the newest release starts a later major version, such as 2.0 for a 1.x install, **Ops** no longer shows an upgrade line: it names the last release of your major to install first (ADR-0006 allows the move from the last minor only). The release lookup and its handling of pre-releases don't change. (#510)
+- **Settings > Backups**: under Podman, the help for **Deliver snapshot copies to the share** names the unit's drop-in and `systemctl --user restart patchbay`, not the Compose `.env` and `docker compose up -d`. (#513)
+
 ## [0.42.0] — 2026-12-15
 
 ### Upgrade notes

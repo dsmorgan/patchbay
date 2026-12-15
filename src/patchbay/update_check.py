@@ -19,6 +19,7 @@ why it failed, and keeps the last release it found.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 import time
@@ -26,7 +27,7 @@ from typing import Any, Callable
 
 import httpx
 
-from . import __version__, db
+from . import __version__, db, release, stack
 
 URL = "https://api.github.com/repos/dsmorgan/patchbay/releases/latest"
 HEADERS = {"User-Agent": "patchbay", "Accept": "application/vnd.github+json"}
@@ -36,6 +37,7 @@ TIMEOUT_S = 10.0
 DEADLINE_S = 30.0           # for the whole answer: a slow drip can't hold the poller
 MAX_BYTES = 256 * 1024      # of the answer, after any decompression
 UPGRADE_LINE = "docker compose pull && docker compose up -d"
+PODMAN_GUIDE = "https://github.com/dsmorgan/patchbay/blob/main/docs/podman.md#upgrade"
 
 _VERSION = re.compile(r"v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})")
 
@@ -162,19 +164,49 @@ def _forget(settings: Any) -> None:
         return
 
 
-def view(conn: sqlite3.Connection, settings: Any, now: float | None = None) -> dict:
+def major_guidance(running: str, latest: str) -> str | None:
+    """What to do first when `latest` starts a later major than `running`, or
+    None when a plain upgrade is allowed. ADR-0006: a move to the next major
+    starts only from the last minor of the major you run; a major further out
+    goes one major at a time. From 0.x, 1.0 takes any release."""
+    a, b = parse_version(running), parse_version(latest)
+    if not (a and b) or b[0] <= a[0]:
+        return None
+    if b[0] > a[0] + 1:
+        return (f"Release {latest} is more than one major version ahead. Move up one major "
+                f"at a time: first move to the last {a[0]}.x release, then to {a[0] + 1}.x.")
+    if a[0] == 0:
+        return None
+    last = release.LAST_MINOR.get(a[0])
+    if last is not None and a[1] == last:
+        return None
+    first = f"{a[0]}.{last}" if last is not None else f"the last {a[0]}.x release"
+    return (f"Release {latest} starts a new major version, and patchbay moves to it only "
+            f"from the last {a[0]}.x release. Install {first} first, start it once, "
+            f"then upgrade to {latest}.")
+
+
+def view(conn: sqlite3.Connection, settings: Any, now: float | None = None,
+         env: Any = None) -> dict:
     """What Ops shows: `running`, whether the check is `enabled`, and, from the
-    stored check, `latest`, `newer` (a release above the running version,
-    with the `command` that upgrades), `checked_ago` (minutes), and `error`."""
+    stored check, `latest`, `newer` (a release above the running version),
+    what to do about it (`guidance` when a newer major needs a step first,
+    else the `command` that upgrades, which is the bundle's steps when `podman`
+    is true), `checked_ago` (minutes), and `error`. ENV is the process's
+    environment (default: this process's)."""
+    env = os.environ if env is None else env
     stored = state(conn) if settings.update_check else {}   # off: the version alone
     ran, latest = parse_version(__version__), parse_version(stored.get("latest"))
     checked = stored.get("checked")
     now = db.now() if now is None else now
+    podman = stack.under_podman(env)
     return {
         "running": __version__, "enabled": settings.update_check,
         "latest": stored.get("latest"),
         "newer": bool(ran and latest and latest > ran),
-        "command": UPGRADE_LINE,
+        "guidance": major_guidance(__version__, stored.get("latest") or ""),
+        "podman": podman, "guide": PODMAN_GUIDE,
+        "command": stack.upgrade_podman(stored.get("latest") or "") if podman else UPGRADE_LINE,
         "checked_ago": None if checked is None else max(0, round((now - checked) / 60)),
         "error": stored.get("error"),
     }

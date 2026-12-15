@@ -156,3 +156,20 @@ def test_a_backup_never_goes_to_a_mounted_share_whatever_the_switch(share, clean
     os.makedirs(share / "backups", exist_ok=True)
     assert sb.take(inside, 1_800_000_000)["ok"] is False
     assert not list((share / "backups").iterdir())
+
+
+def test_share_help_follows_how_patchbay_runs(share, clean_env):
+    import patchbay.web as web
+
+    client = TestClient(web.app)
+    clean_env.delenv("container", raising=False)
+    def help_text():
+        page = client.get("/settings/backups").text
+        return page.split('id="l-snapshot_share"')[1].split("</fieldset>")[0]
+
+    page = help_text()
+    assert "PATCHBAY_SHARE in the .env file" in page and "drop-in" not in page
+    clean_env.setenv("container", "podman")
+    page = help_text()
+    assert "drop-in" in page and "systemctl --user restart patchbay" in page
+    assert "docker compose up" not in page and "PATCHBAY_SHARE in the .env" not in page

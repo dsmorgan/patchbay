@@ -18,10 +18,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import sqlite3
 from collections import Counter
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Any, Mapping
 
 from . import settings_store as store
@@ -29,6 +30,7 @@ from .attention import human_speed
 from .config import (ALERT_SNAPSHOT_COOLDOWN_DEFAULT, ALERT_SNAPSHOT_KEEP_DEFAULT,
                      CONFIG_KEEP_DEFAULT, POLL_INTERVAL_DEFAULT)
 from .normalize import canonical_name, declared_name_resolver
+from .stack import under_podman
 from .ports import natural, port_kind
 from .retention import DEFAULT_SPEC, parse_keep_spec
 
@@ -822,10 +824,26 @@ def asked(query: Mapping[str, str]) -> dict[str, Any] | None:
     return None
 
 
+SHARE_HELP_PODMAN = (
+    "Copies each snapshot to the share, with the same folders and names, so a sync client "
+    "on another host can read it. In the Podman units, the share is /share. To choose the "
+    "folder, override the share volume in a drop-in for the patchbay and patchbay-poller units (Local "
+    "changes in the Podman guide), then run systemctl --user restart patchbay. Backups never go there.")
+
+
+def single(name: str) -> Single:
+    """A setting with one value, with the help that fits how patchbay runs: the
+    share setting names the Compose .env, or the units' drop-in under Podman."""
+    s = SINGLES[name]
+    if name == "snapshot_share" and under_podman(os.environ):
+        return replace(s, help=SHARE_HELP_PODMAN)
+    return s
+
+
 def groups(doc: Mapping[str, Any]) -> list[dict[str, Any]]:
     """The settings with one value, ready to draw."""
     return [{"anchor": a, "title": heading, "items": [
-        {"name": n, "single": SINGLES[n], "kind": type(SINGLES[n].input).__name__.lower(),
+        {"name": n, "single": single(n), "kind": type(SINGLES[n].input).__name__.lower(),
          "id": value_id(n, doc), "set": n in doc, "default": default_text(n),
          "inputs": SINGLES[n].input.fill(doc.get(n))} for n in names]}
         for a, heading, names in GROUPS]
