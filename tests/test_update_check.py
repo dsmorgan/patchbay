@@ -392,3 +392,15 @@ def test_ops_shows_podman_steps_under_podman(settings, monkeypatch):
     page = _ops(settings, checked=pdb.now(), latest="0.99.0", error=None)
     assert "VERSION=0.99.0" in page and "patchbay-quadlet.tar.gz" in page
     assert "docker compose pull" not in page and "docs/podman.md#upgrade" in page
+
+
+def test_a_next_major_with_no_last_minor_in_the_table_names_the_last_release(monkeypatch):
+    """LAST_MINOR has no entry before 1.0 ships: the guidance says so in words
+    and never builds a version from None (#521)."""
+    from patchbay import release
+    monkeypatch.setattr(release, "LAST_MINOR", {})
+    text = uc.major_guidance("1.2.0", "2.0.0")
+    assert "the last 1.x release" in text and "None" not in text
+    monkeypatch.setattr(release, "LAST_MINOR", {1: 4})
+    assert "Install 1.4 first" in uc.major_guidance("1.2.0", "2.0.0")
+    assert uc.major_guidance("1.4.0", "2.0.0") is None

@@ -8,6 +8,9 @@ put.
 
 ## [Unreleased]
 
+### Fixed
+- **Settings** search shows the help for **Deliver snapshot copies to the share** that fits how patchbay runs: under Podman, the units' drop-in and `systemctl --user restart patchbay`, not the Compose `.env`. (#513)
+
 ## [0.43.0] — 2026-12-16
 
 ### Changed
