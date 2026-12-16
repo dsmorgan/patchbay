@@ -683,6 +683,11 @@ def prepare(path: str, what: str, *, create: bool = True,
                     try:
                         with db.connect(path) as conn:
                             conn.execute("PRAGMA busy_timeout = 30000")
+                            # One transaction, the table included: Python runs
+                            # a CREATE TABLE outside any transaction, so a
+                            # peer's read in between saw app_state with no
+                            # setup row, an install with sign-in off.
+                            conn.execute("BEGIN IMMEDIATE")
                             # the setup wizard (#358) is for this install
                             # alone: mark_setup commits the two together
                             wizard.mark_new(conn)
