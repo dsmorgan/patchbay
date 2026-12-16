@@ -400,7 +400,7 @@ the [data sources](#who-can-edit-data-sources) are read-only there.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `PATCHBAY_AUTH` | `none` | `none`, `password`, or `oidc`. Unset, a password in the env file or the database means `password` |
+| `PATCHBAY_AUTH` | `none` | `none`, `password`, or `oidc`. Unset, a password in the env file or the database, or a pending setup, means `password` |
 | `PATCHBAY_PASSWORD_HASH` | — | The password, as the output of `patchbay hash-password`. It turns sign-in on unless `PATCHBAY_AUTH` says otherwise |
 | `PATCHBAY_PASSWORD` | — | The password in plain text (works, but prefer the hash). It turns sign-in on unless `PATCHBAY_AUTH` says otherwise |
 | `PATCHBAY_SESSION_HOURS` | `12` | Session cookie lifetime |
