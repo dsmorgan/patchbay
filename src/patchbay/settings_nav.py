@@ -146,10 +146,14 @@ SECTIONS: tuple[Section, ...] = (
     Section(
         "access", "Access", "Sign-in and MCP token",
         "The password that signs you in, and the token that an AI assistant opens /mcp with.",
-        ("access", "mcp"),
+        ("access", "session", "mcp"),
         items=(("access", "Password",
                 "Change the sign-in password. Changing it signs out every other session. "
                 "patchbay access set-password."),
+               ("session", "Sign-in lifetime",
+                "How long a sign-in lasts: 12 hours to 1 year, 30 days by default."),
+               ("session", "Sign out everywhere",
+                "End every other sign-in, in every browser and on every device, at once."),
                ("mcp", "MCP token",
                 "The bearer token that an AI assistant opens /mcp with. Create, replace, or "
                 "revoke it."))),
@@ -225,7 +229,8 @@ def url(anchor: str) -> str:
 
 def setting_section(name: str) -> Section | None:
     """The section that shows a setting, by its name in settings_store."""
-    own = {"sources": "sources", "mcp_token": "access", "password": "access"}
+    own = {"sources": "sources", "mcp_token": "access", "password": "access",
+           "session_lifetime": "access", "sessions": "access"}
     return BY_SLUG[own[name]] if name in own else section_of(view.anchor(name))
 
 
@@ -472,7 +477,8 @@ def _backups(v: Mapping[str, Any]) -> dict[str, str]:
 def _access(v: Mapping[str, Any]) -> dict[str, str]:
     si, mcp = v["signin"], v["mcp"]
     on = si["mode"] not in ("none", "", None)
-    return _state(("sign-in on" if on else "sign-in off")
+    lasts = f", lasts {si['lifetime']}" if si.get("lifetime") else ""
+    return _state((f"sign-in on{lasts}" if on else "sign-in off")
                   + (", MCP token set" if mcp["exists"] or mcp["env"] else ""),
                   "on" if on else "off", "" if on else "warn")
 

@@ -6,7 +6,10 @@ patchbay is read-only, so this is a gate, not an identity system: no user
 table, no roles. Sessions are HMAC-signed cookies; the signing secret is
 auto-generated and persisted in the DB unless PATCHBAY_SESSION_SECRET is set.
 Each session carries a fingerprint of the auth settings it was issued under,
-so changing the mode, the password, or the OIDC provider ends it.
+so changing the mode, the password, or the OIDC provider ends it, and so
+does Sign out everywhere, which replaces the stored session generation. Each
+also carries its issue time, so a shorter lifetime ends the older ones at
+once (#531).
 """
 
 from __future__ import annotations
@@ -151,8 +154,9 @@ def make_token(secret: bytes, identity: str, hours: float,
     UNAUTHENTICATED visitors, so a state token must never verify as a session
     token (same secret, so the type has to live in the signed claims).
     fp, when given, is the auth-settings fingerprint the token is bound to."""
-    claims = {"sub": identity, "use": kind,
-              "exp": int(time.time() + hours * 3600)}
+    now = time.time()
+    claims = {"sub": identity, "use": kind, "iat": int(now),
+              "exp": int(now + hours * 3600)}
     if fp is not None:
         claims["fp"] = fp
     payload = _b64(json.dumps(claims).encode())
@@ -165,6 +169,14 @@ def read_token(secret: bytes, token: str | None,
     """Return the identity if the token is genuine, unexpired, of the
     expected kind, and (when fp is given) issued under that fingerprint,
     else None."""
+    claims = read_claims(secret, token, kind, fp)
+    return None if claims is None else claims["sub"]
+
+
+def read_claims(secret: bytes, token: str | None,
+                kind: str = "session", fp: str | None = None) -> dict | None:
+    """read_token's checks, returning all the claims; the identity in "sub"
+    is a str."""
     if not token or "." not in token:
         return None
     payload, _, sig = token.rpartition(".")
@@ -177,12 +189,36 @@ def read_token(secret: bytes, token: str | None,
         claims = json.loads(_unb64(payload))
     except (ValueError, json.JSONDecodeError):
         return None
-    if claims.get("exp", 0) < time.time() or claims.get("use") != kind:
+    if not isinstance(claims, dict):
+        return None
+    exp = claims.get("exp", 0)
+    if not _is_time(exp) or exp < time.time() or claims.get("use") != kind:
         return None
     if fp is not None and claims.get("fp") != fp:
         return None
-    sub = claims.get("sub")
-    return sub if isinstance(sub, str) else None
+    return claims if isinstance(claims.get("sub"), str) else None
+
+
+def _is_time(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+# How far ahead of this clock a session's issue time may be: a clock that
+# stepped back a little since must not sign everyone out, and one that ran
+# far ahead must not leave tokens that outlive the lifetime once it's fixed.
+CLOCK_SLACK_S = 300
+
+
+def session_current(claims: dict, hours: float, now: float | None = None) -> bool:
+    """Whether a session is within the sign-in lifetime in force now (#531),
+    not only its own expiry, so a shorter lifetime ends older sessions at
+    once. A session issued before 0.44.0 has no issue time: its own expiry,
+    which read_claims checked, is its limit."""
+    if "iat" not in claims:
+        return True
+    iat = claims["iat"]
+    now = time.time() if now is None else now
+    return _is_time(iat) and iat <= now + CLOCK_SLACK_S and now - iat < hours * 3600
 
 
 def auth_fingerprint(settings: Settings, secret: bytes) -> str:
@@ -193,7 +229,9 @@ def auth_fingerprint(settings: Settings, secret: bytes) -> str:
     readable by whoever holds the cookie, and a plain hash of a plain-text
     password would be a free offline guessing target. The OIDC allowlist is
     left out on purpose: authenticated_identity re-checks it per request,
-    so removing someone ends their session while adding someone ends none."""
+    so removing someone ends their session while adding someone ends none.
+    So is the lifetime: authenticated_identity checks each session's age
+    against it instead, so changing it signs out no one within it."""
     material = [settings.auth_mode]
     if settings.auth_mode == "password":
         material += [settings.password_hash or "", settings.password_plain or ""]
@@ -201,6 +239,10 @@ def auth_fingerprint(settings: Settings, secret: bytes) -> str:
         material += [settings.oidc_auth_url or "", settings.oidc_token_url or "",
                      settings.oidc_userinfo_url or "", settings.oidc_client_id or "",
                      settings.oidc_identity_path]
+    # Sign out everywhere (#531): only once it has run, so that sessions from
+    # before it existed keep their fingerprint
+    if settings.session_generation:
+        material.append({"generation": settings.session_generation})
     return hmac.new(secret, b"auth-fingerprint\0" + json.dumps(material).encode(),
                     hashlib.sha256).hexdigest()[:32]
 
@@ -214,6 +256,13 @@ def session_token(settings: Settings, identity: str) -> str:
 
 def _cookie_secure(request: Request) -> bool:
     return (request.headers.get("x-forwarded-proto", request.url.scheme)) == "https"
+
+
+def served_over_https(request: Request, settings: Settings) -> bool:
+    """Whether this request reached patchbay over HTTPS: its own TLS, or a
+    proxy that says so. For warnings only: a client can send the header."""
+    return (settings.tls_mode == "direct" or request.url.scheme == "https"
+            or request.headers.get("x-forwarded-proto", "").split(",")[0].strip() == "https")
 
 
 def set_session(response: Response, request: Request, settings: Settings,
@@ -248,9 +297,12 @@ def authenticated_identity(request: Request, settings: Settings) -> str | None:
     if settings.auth_mode == "none":
         return "-"
     secret = session_secret(settings)
-    identity = read_token(secret, request.cookies.get(SESSION_COOKIE),
-                          fp=auth_fingerprint(settings, secret))
-    if identity and settings.auth_mode == "oidc" and not oidc_allowed(settings, identity):
+    claims = read_claims(secret, request.cookies.get(SESSION_COOKIE),
+                         fp=auth_fingerprint(settings, secret))
+    if claims is None or not session_current(claims, settings.session_hours):
+        return None
+    identity = claims["sub"]
+    if settings.auth_mode == "oidc" and not oidc_allowed(settings, identity):
         return None  # removed from the allowlist since signing in
     return identity
 

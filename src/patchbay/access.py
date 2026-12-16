@@ -10,6 +10,9 @@ snapshot, or the history reads:
 
 * `password_hash`: the PBKDF2 hash of the password (the hash `auth` makes for
   `PATCHBAY_PASSWORD_HASH`), and `password_set`, when it was set.
+* `session_hours`: the sign-in lifetime chosen on Settings (#531), and
+  `session_generation`: a random value that **Sign out everywhere** replaces.
+  It is part of every session's fingerprint, so a new one ends every sign-in.
 * `setup_code_hash`: present while setup is pending. It holds the SHA-256 of
   the setup code, or an empty string between the creation of the database
   and the web service's first start, which makes a code and logs it. The
@@ -33,6 +36,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import math
 import os
 import secrets
 import sqlite3
@@ -54,6 +58,21 @@ LOCKING = ("PATCHBAY_AUTH", "PATCHBAY_PASSWORD_HASH", "PATCHBAY_PASSWORD")
 MIN_LENGTH = 8
 MAX_LENGTH = 256
 
+# How long a sign-in lasts (#531). PATCHBAY_SESSION_HOURS, when set, wins
+# over the stored value, and either is held to the bounds.
+LIFETIME_KEY = "session_hours"
+GENERATION_KEY = "session_generation"
+LIFETIME_VAR = "PATCHBAY_SESSION_HOURS"
+LIFETIME_HISTORY = "session_lifetime"   # history's names for a change of either
+SESSIONS_HISTORY = "sessions"
+SESSION_HOURS_DEFAULT = 30 * 24
+SESSION_HOURS_MIN = 1
+SESSION_HOURS_MAX = 365 * 24
+# the choices on Settings; the env variable may name any value in the bounds
+SESSION_PRESETS = (12, 24, 7 * 24, 30 * 24, 90 * 24, 365 * 24)
+# past this, Settings warns when the cookie travels without HTTPS
+SESSION_PLAIN_HTTP_MAX = 30 * 24
+
 # No 0, O, 1, I, or L: someone reads the code off a log and types it.
 ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
 CODE_CHARS = 8      # 8 of 31 symbols: 40 bits, behind the same brake as sign-in
@@ -64,6 +83,8 @@ class State:
     password_hash: str | None = None
     set_at: float | None = None
     setup: bool = False         # setup mode: no password yet, and a code is pending
+    session_hours: float | None = None      # the lifetime chosen on Settings, if any
+    session_generation: str = ""            # "" until the first Sign out everywhere
 
     @property
     def has_password(self) -> bool:
@@ -100,16 +121,58 @@ def password_problem(password: str) -> str | None:
     return None
 
 
+def lifetime_text(hours: float) -> str:
+    """`12 hours`, `1 day`, `30 days`, `1 year`."""
+    if hours == SESSION_HOURS_MAX:
+        return "1 year"
+    if hours >= 24 and hours % 24 == 0:
+        days = int(hours // 24)
+        return f"{days} day" + ("" if days == 1 else "s")
+    return f"{hours:g} hour" + ("" if hours == 1 else "s")
+
+
+def bounded_hours(raw: str) -> tuple[float, str | None]:
+    """PATCHBAY_SESSION_HOURS as patchbay uses it, held to the bounds, and a
+    warning when the value wasn't usable as it stands."""
+    var, low, high = LIFETIME_VAR, SESSION_HOURS_MIN, SESSION_HOURS_MAX
+    try:
+        hours = float(raw.strip())
+    except ValueError:
+        hours = math.nan
+    if math.isnan(hours):
+        return SESSION_HOURS_DEFAULT, (f"{var}: {raw.strip()!r} is not a number of hours — "
+                                       f"using {lifetime_text(SESSION_HOURS_DEFAULT)}")
+    if hours < low:
+        return low, (f"{var}: {raw.strip()} is less than {lifetime_text(low)} — "
+                     f"using {lifetime_text(low)}")
+    if hours > high:
+        return high, (f"{var}: {raw.strip()} is more than {lifetime_text(high)} — "
+                      f"using {lifetime_text(high)} ({high} hours)")
+    return hours, None
+
+
+def _stored_hours(text: str | None) -> float | None:
+    """The stored lifetime, or None when there is none or it isn't one that
+    Settings offers (nothing else writes it)."""
+    try:
+        hours = float(text or "")
+    except ValueError:
+        return None
+    return hours if hours in SESSION_PRESETS else None
+
+
 def read(conn: sqlite3.Connection) -> State:
-    rows = dict(conn.execute("SELECT key, value FROM app_state WHERE key IN (?, ?, ?)",
-                             (HASH_KEY, SET_KEY, CODE_KEY)))
+    rows = dict(conn.execute("SELECT key, value FROM app_state WHERE key IN (?, ?, ?, ?, ?)",
+                             (HASH_KEY, SET_KEY, CODE_KEY, LIFETIME_KEY, GENERATION_KEY)))
     try:
         set_at = float(rows.get(SET_KEY, ""))
     except ValueError:
         set_at = None
     have = bool(rows.get(HASH_KEY))
     return State(rows.get(HASH_KEY) or None, set_at if have else None,
-                 setup=CODE_KEY in rows and not have)
+                 setup=CODE_KEY in rows and not have,
+                 session_hours=_stored_hours(rows.get(LIFETIME_KEY)),
+                 session_generation=rows.get(GENERATION_KEY) or "")
 
 
 # What the last good read said, per database, and when (time.monotonic()).
@@ -297,3 +360,52 @@ def set_password(conn: sqlite3.Connection, who: str, hashed: str, *,
         raise
     forget()        # the next read in this process sees what was just written
     return True
+
+
+def lifetime_lock(env) -> bool:
+    """Whether PATCHBAY_SESSION_HOURS is set in the process environment or the
+    env file, which then owns the lifetime."""
+    return any((m.get(LIFETIME_VAR) or "").strip() for m in env.maps[:2])
+
+
+def set_session_hours(conn: sqlite3.Connection, who: str, hours: int) -> None:
+    """Store the sign-in lifetime that Settings chose, one of SESSION_PRESETS,
+    and record the change. Sessions keep their fingerprint: a shorter lifetime
+    ends the ones older than it on their next request (auth.session_current),
+    and a longer one doesn't lengthen a cookie already issued."""
+    if hours not in SESSION_PRESETS:
+        raise ValueError(f"{hours} hours is not one of the choices")
+    if conn.in_transaction:
+        conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        old = read(conn).session_hours
+        conn.execute("INSERT INTO app_state (key, value) VALUES (?, ?) "
+                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                     (LIFETIME_KEY, str(hours)))
+        if old != hours:
+            settings_store._record(conn, who, [(
+                LIFETIME_HISTORY, lifetime_text(old) if old else None, lifetime_text(hours))])
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    forget()
+
+
+def sign_out_everywhere(conn: sqlite3.Connection, who: str) -> None:
+    """Replace the session generation, which every session's fingerprint
+    includes, so that every sign-in issued before ends, and record it."""
+    if conn.in_transaction:
+        conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute("INSERT INTO app_state (key, value) VALUES (?, ?) "
+                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                     (GENERATION_KEY, secrets.token_hex(16)))
+        settings_store._record(conn, who, [(SESSIONS_HISTORY, None, "signed out everywhere")])
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    forget()

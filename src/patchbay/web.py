@@ -2056,7 +2056,10 @@ def _env_config(s) -> list[tuple[str, list[tuple[str, str]]]]:
             ("PATCHBAY_TLS", s.tls_mode +
              (f" · cert {s.tls_cert} · key {s.tls_key}" if s.tls_mode == "direct" else "")),
             ("PATCHBAY_AUTH", s.auth_mode +
-             (f" · session {s.session_hours:g}h" if s.auth_mode != "none" else "") +
+             (f" · a sign-in lasts {access.lifetime_text(s.session_hours)}"
+              + {"env": " (PATCHBAY_SESSION_HOURS)", "stored": " (Settings)",
+                 "default": ""}[s.session_hours_from]
+              if s.auth_mode != "none" else "") +
              (" · password kept in the database" if s.auth_mode == "password"
               and not access.env_lock(environment()) else "")),
             (sources.OVERRIDE, "on · anyone who can open patchbay can edit sources"
@@ -2138,11 +2141,19 @@ def _share_view(settings, env) -> dict:
             "env_file": env.get("PATCHBAY_ENV", ".env")}
 
 
-def _signin_view(settings, env) -> dict:
+def _signin_view(settings, env, https: bool = True) -> dict:
     """The password control (#335): who owns the password, and whether a
-    signed-in session may change it. Never the password or its hash."""
+    signed-in session may change it. Never the password or its hash. And
+    the sign-in lifetime (#531): its value, who sets it, and the choices."""
+    on = settings.auth_mode in ("password", "oidc")
+    hours = settings.session_hours
     return {"locked": access.env_lock(env), "mode": settings.auth_mode,
-            "changeable": access.env_lock(env) is None and settings.auth_mode == "password"}
+            "changeable": access.env_lock(env) is None and settings.auth_mode == "password",
+            "on": on, "hours": hours, "lifetime": access.lifetime_text(hours),
+            "lifetime_from": settings.session_hours_from,
+            "lifetime_var": access.LIFETIME_VAR,
+            "choices": [(h, access.lifetime_text(h)) for h in access.SESSION_PRESETS],
+            "plain_http": on and not https and hours > access.SESSION_PLAIN_HTTP_MAX}
 
 
 def _read_settings_page(view: dict) -> None:
@@ -2182,7 +2193,7 @@ def _read_settings_page(view: dict) -> None:
             mcp=_mcp_token_view(conn, settings, env),
             backups=_backups_view(conn, settings, env),
             share=_share_view(settings, env),
-            signin=_signin_view(settings, env),
+            signin=_signin_view(settings, env, view.get("https", True)),
             file=file, export=None if blocked else settings_store.to_toml(doc),
             changes=settings_store.history(conn, SETTINGS_HISTORY_SHOWN,
                                            settings_view.value_text),
@@ -2210,6 +2221,8 @@ def _settings_view(request: Request, page: str, section: settings_nav.Section | 
                   "nav_groups": settings_nav.nav(), "search_index": settings_nav.index_for_page(),
                   "settings_script": page != "search", "show_export_note": page == "overview"}
     view["password_note"] = PASSWORD_NOTES.get(request.query_params.get("password", ""))
+    view["session_note"] = SESSION_NOTES.get(request.query_params.get("session", ""))
+    view["https"] = auth.served_over_https(request, load_settings(read_db=False))
     # corrupt, or locked past the timeout: say so, and show no settings
     # rather than none
     with contextlib.suppress(sqlite3.Error, settings_store.DeclarationReadError):
@@ -2225,7 +2238,7 @@ def _section_for_query(request: Request) -> str | None:
     for key in ("add", "show"):
         if (s := settings_nav.setting_section(q.get(key, ""))) is not None:
             return s.slug
-    if "password" in q:
+    if "password" in q or "session" in q:
         return "access"
     if "logins" in q:
         return "logins"
@@ -2540,8 +2553,7 @@ def _backup_same_site(request: Request) -> None:
 def backups_page(request: Request, _: None = Depends(_backup_download_gate)):
     settings = load_settings(read_db=False)
     found = scheduled_backup.downloadable(premigrate.backup_dir(settings.db_path))
-    secure = (settings.tls_mode == "direct" or request.url.scheme == "https"
-              or request.headers.get("x-forwarded-proto", "").split(",")[0].strip() == "https")
+    secure = auth.served_over_https(request, settings)
     response = templates.TemplateResponse(request, "backups.html", {
         "backups": [{**b, "when": time.strftime("%Y-%m-%d %H:%M", time.localtime(b["mtime"])),
                      "kind_text": {"scheduled": "scheduled", "upgrade": "before an upgrade",
@@ -3916,6 +3928,89 @@ async def settings_password(request: Request):
     fresh = await run_in_threadpool(load_settings, read_db=False)
     response = back("changed")
     await run_in_threadpool(auth.set_session, response, request, fresh, "operator")
+    return response
+
+
+SESSION_NOTES = {
+    "saved": ("ok", "Saved. A sign-in older than the new lifetime ends at its next request."),
+    "unchanged": ("ok", "That is the lifetime already. Nothing changed."),
+    "everywhere": ("ok", "Every other sign-in has ended. This browser stays signed in."),
+}
+
+
+async def _session_editor(request: Request) -> tuple[Any, str]:
+    """The sign-in lifetime and Sign out everywhere take a signed-in session
+    (#531): with sign-in off there is none to change or end. Like the
+    password, a form post must say where it came from. Returns the settings
+    and who."""
+    from starlette.concurrency import run_in_threadpool
+
+    settings = await run_in_threadpool(load_settings, read_db=False)
+    who = getattr(request.state, "auth", None)
+    if settings.auth_mode not in ("password", "oidc") or not who or who == "-":
+        raise HTTPException(403, "Sign-in is off, so there is no sign-in to change here.")
+    if not auth.same_site(request):
+        raise HTTPException(403, "The request doesn't say where it came from.")
+    return settings, who
+
+
+def _session_back(code: str) -> Response:
+    return Response(status_code=303, headers={
+        "Location": f"/settings/access?session={code}#session", "Cache-Control": "no-store"})
+
+
+@app.post("/settings/session-lifetime")
+async def settings_session_lifetime(request: Request):
+    """Choose how long a sign-in lasts (#531), from the choices on the page.
+    PATCHBAY_SESSION_HOURS, when set, owns it. This browser gets a fresh
+    cookie for the new lifetime, so a shorter one doesn't sign it out."""
+    from urllib.parse import parse_qs
+
+    from starlette.concurrency import run_in_threadpool
+
+    settings, who = await _session_editor(request)
+    env = await run_in_threadpool(environment)
+    if access.lifetime_lock(env):
+        raise HTTPException(409, f"The env file sets {access.LIFETIME_VAR}, so Settings can't "
+                                 "change the sign-in lifetime.")
+    form = parse_qs((await request.body()).decode("utf-8", "replace"))
+    try:
+        hours = int((form.get("hours") or [""])[0])
+    except ValueError:
+        hours = 0
+    if hours not in access.SESSION_PRESETS:
+        raise HTTPException(400, "Choose one of the lifetimes on the page.")
+    if settings.session_hours_from == "stored" and hours == settings.session_hours:
+        return _session_back("unchanged")
+
+    def store() -> None:
+        with db.connect(settings.db_path) as conn:
+            conn.execute("PRAGMA busy_timeout = 30000")
+            access.set_session_hours(conn, _author(request, settings), hours)
+    await run_in_threadpool(store)
+    fresh = await run_in_threadpool(load_settings, read_db=False)
+    response = _session_back("saved")
+    await run_in_threadpool(auth.set_session, response, request, fresh, who)
+    return response
+
+
+@app.post("/settings/sign-out-everywhere")
+async def settings_sign_out_everywhere(request: Request):
+    """End every sign-in (#531): a new session generation changes every
+    session's fingerprint. This browser then gets a fresh cookie, as after a
+    password change; to end it too, sign out."""
+    from starlette.concurrency import run_in_threadpool
+
+    settings, who = await _session_editor(request)
+
+    def store() -> None:
+        with db.connect(settings.db_path) as conn:
+            conn.execute("PRAGMA busy_timeout = 30000")
+            access.sign_out_everywhere(conn, _author(request, settings))
+    await run_in_threadpool(store)
+    fresh = await run_in_threadpool(load_settings, read_db=False)
+    response = _session_back("everywhere")
+    await run_in_threadpool(auth.set_session, response, request, fresh, who)
     return response
 
 

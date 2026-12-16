@@ -69,6 +69,11 @@ def _adoptable(conn: sqlite3.Connection, settings: Any) -> bool:
     return adopt.offered(conn, settings)
 
 
+def _default_session_lifetime(conn: sqlite3.Connection, settings: Any) -> bool:
+    return getattr(settings, "auth_mode", "none") != "none" \
+        and getattr(settings, "session_hours_from", "") == "default"
+
+
 # Named checks that notes can use. A check answers: does this note apply here?
 CHECKS: dict[str, review.Check] = {
     "update_check_on": _update_check_on,
@@ -76,6 +81,7 @@ CHECKS: dict[str, review.Check] = {
     "managed_config_backup": _managed_config_backup,
     "oxidized_entry_managed": _oxidized_entry_managed,
     "adoptable": _adoptable,
+    "default_session_lifetime": _default_session_lifetime,
 }
 
 

@@ -159,3 +159,14 @@ the data sources that the env file sets become editable on Settings, and the dat
 over (ADR-0005 rule 4). \
 To keep the install open, set `PATCHBAY_AUTH=none` in the env file and restart patchbay. \
 Only `PATCHBAY_AUTH=none` turns sign-in off."""
+
+[[note]]
+id = "session-lifetime"
+release = "0.44.0"
+kind = "confirm"
+title = "A sign-in now lasts 30 days"
+body = """A sign-in now lasts 30 days, not 12 hours, on an install that doesn't set \
+`PATCHBAY_SESSION_HOURS`. To choose another lifetime, from 12 hours to 1 year, go to \
+Settings, under Sign-in and MCP token. A shorter one ends the older sign-ins at once. \
+Sign out everywhere, on the same page, ends every other sign-in (#531)."""
+applies = "default_session_lifetime"
