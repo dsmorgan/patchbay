@@ -64,17 +64,22 @@ api_status() {
 }
 
 # good_poll WHEN: a poll reads LibreNMS (the simulated device and its ports,
-# once sim_devices is 1) and Oxidized, and no source fails; it repeats for 90 s while a source fails.
-# Leaves the poll's output in $poll.
+# once sim_devices is 1) and Oxidized, it exits 0, and no source fails; it
+# repeats for 90 s while it exits otherwise or a source fails. Leaves the
+# poll's output in $poll.
 good_poll() {
-    local when=$1 end=$((SECONDS + 90))
+    local when=$1 end=$((SECONDS + 90)) rc
     while :; do
-        poll=$(in_poller patchbay poll 2>&1) && ! grep -q '^\[fail\]' <<< "$poll" && break
+        rc=0
+        poll=$(in_poller patchbay poll 2>&1) || rc=$?
+        [ "$rc" != 0 ] || ! grep -q '^\[fail\]' <<< "$poll" || rc=fail
+        [ "$rc" != 0 ] || break
         [ "$SECONDS" -lt "$end" ] || break
         echo "the poll $when had an error; trying again"
         sleep 5
     done
     echo "$poll"
+    [ "$rc" = 0 ] || [ "$rc" = fail ] || fail "the poll $when exited $rc"
     ! grep -q '^\[fail\]' <<< "$poll" || fail "the poll $when has a source error"
     grep -q '^\[ok\]   oxidized: ' <<< "$poll" || fail "the poll $when didn't read Oxidized"
     grep -q '^\[ok\]   librenms: ' <<< "$poll" || fail "the poll $when didn't read LibreNMS"
@@ -93,9 +98,9 @@ CONF
 
 # add_sim HOST: the monitoring engine monitors the simulated device
 add_sim() {
-    lnms device:add --v2c -c cipublic "$1"
-    lnms device:discover "$1" > /dev/null
-    lnms device:poll "$1" > /dev/null
+    lnms device:add --v2c -c cipublic "$1" || fail "the monitoring engine didn't add $1"
+    lnms device:discover "$1" > /dev/null || fail "the monitoring engine didn't discover $1"
+    lnms device:poll "$1" > /dev/null || fail "the monitoring engine didn't poll $1"
 }
 
 # hand_written_oxidized: the config backup engine waits with no device list;
@@ -128,7 +133,7 @@ source:
       model: 2
 EOF
 echo "sim1:192.0.2.1:ios" > $d/router.db
-chown oxidized:oxidized $d/config $d/router.db'
+chown oxidized:oxidized $d/config $d/router.db' || fail "the config backup engine's hand-written files weren't written"
 }
 
 # engines_ready: both engines have set themselves up and written their link
