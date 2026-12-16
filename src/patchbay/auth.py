@@ -323,6 +323,8 @@ def is_public(path: str) -> bool:
 def authenticated_identity(request: Request, settings: Settings) -> str | None:
     if settings.auth_mode == "none":
         return "-"
+    if settings.session_unknown:
+        return None     # the generation can't be read: no cookie can be judged
     secret = session_secret(settings)
     claims = read_claims(secret, request.cookies.get(SESSION_COOKIE),
                          fp=auth_fingerprint(settings, secret))
@@ -494,6 +496,10 @@ def gate(request: Request, settings: Settings) -> Response | None:
     if identity:
         request.state.auth = identity
         return None
+    if settings.session_unknown and request.cookies.get(SESSION_COOKIE):
+        # a sign-in that can't be judged yet: wait, rather than ask for
+        # another one, which would be judged by a guess
+        return Response(db.BUSY_TEXT, status_code=503, headers={"Retry-After": "5"})
     if request.method == "GET":
         nxt = quote(str(request.url.path) +
                     (f"?{request.url.query}" if request.url.query else ""))
