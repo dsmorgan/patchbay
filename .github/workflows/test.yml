@@ -37,9 +37,9 @@ jobs:
 
       - name: Test
         # -n auto: one worker per CPU (pytest-xdist). A hung test ends its
-        # worker (conftest.py); --maxworkerrestart=0 makes that stop the run.
+        # worker (conftest.py); --max-worker-restart=0 makes that stop the run.
         # --durations shows what slows the run next time
-        run: uv run --no-sync pytest -q -n auto --maxworkerrestart=0 --durations=15
+        run: uv run --no-sync pytest -q -n auto --max-worker-restart=0 --durations=15
 
   # Upgrade a database that the last 0.x release wrote (ADR-0006 rule 6, #324).
   # The previous release's own code builds the database; this checkout then
