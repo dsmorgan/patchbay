@@ -293,6 +293,10 @@ class Settings:
     # The earliest issue time a session may have (#531): moved forward when
     # Settings shortens the lifetime; 0 until then.
     session_not_before: float = 0
+    # Sign-in is on and this process has never read the database, so the
+    # session generation is unknown: no session cookie can be judged, and the
+    # gate answers 503 to a request that carries one rather than guess (#531).
+    session_unknown: bool = False
     # Each source's own certificate check, where it has one: vCenter often
     # serves a self-signed cert, so it can relax alone without weakening the
     # rest.
@@ -538,8 +542,9 @@ def load_settings(*, read_db: bool = True) -> Settings:
     auth_mode = (env("PATCHBAY_AUTH", "none") or "none").strip().lower()
     signin_unreadable = environ.maps[2].get(access.UNREADABLE_FLAG) == "1"
     session = _session(environ, env("PATCHBAY_DB", "patchbay.db"), auth_mode)
-    if session is None:     # the database holds the generation, and can't be read yet
-        signin_unreadable, session = True, (access.SESSION_HOURS_DEFAULT, "default", "", 0)
+    session_unknown = session is None   # the database holds the generation, and can't be read yet
+    if session is None:
+        session = (access.SESSION_HOURS_DEFAULT, "default", "", 0)
     session_hours, session_from, generation, not_before = session
     if session_from == "env":
         raw = env(access.LIFETIME_VAR) or ""
@@ -567,6 +572,7 @@ def load_settings(*, read_db: bool = True) -> Settings:
         session_hours_from=session_from,
         session_generation=generation,
         session_not_before=not_before,
+        session_unknown=session_unknown,
         oidc_client_id=env("PATCHBAY_OIDC_CLIENT_ID"),
         oidc_client_secret=env("PATCHBAY_OIDC_CLIENT_SECRET"),
         oidc_auth_url=env("PATCHBAY_OIDC_AUTH_URL"),
@@ -607,7 +613,8 @@ def _session(environ: ChainMap, db_path: str,
     sign-in off nothing reads the database. None while sign-in is on and the
     database has never been read: the generation decides which sessions
     count, and guessing it would bring back the ones that Sign out everywhere
-    ended."""
+    ended. That leaves the sign-in mode alone: an env file that sets it still
+    needs no read of the database to decide it (#530)."""
     raw = next((m[access.LIFETIME_VAR] for m in environ.maps[:2]
                 if (m.get(access.LIFETIME_VAR) or "").strip()), None)
     state = access.stored(db_path) if auth_mode != "none" else None

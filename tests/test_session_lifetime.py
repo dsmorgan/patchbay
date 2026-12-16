@@ -388,13 +388,20 @@ def test_sessions_keep_their_fingerprint_until_sign_out_everywhere_runs(password
 
 def test_an_unread_generation_is_never_guessed(password_env, monkeypatch):
     """With sign-in on and a database this process has never read, the
-    generation is unknown: the gate answers 503 rather than bring back the
-    sessions that Sign out everywhere ended."""
+    generation is unknown: a request with a session cookie gets 503 rather
+    than a judgment that could bring back the sessions that Sign out
+    everywhere ended. The sign-in mode, which the env file sets, stands."""
     c = _client()
+    ended = _with(_token(age_h=1))
+    assert c.post("/settings/sign-out-everywhere", headers=SAME).status_code == 303
+    access.forget()
     monkeypatch.setattr(access, "stored", lambda *a, **k: access.UNKNOWN)
     s = load_settings(read_db=False)
-    assert s.signin_unreadable
-    assert c.get("/vlans").status_code == 503
+    assert s.session_unknown and not s.signin_unreadable and s.auth_mode == "password"
+    assert ended.get("/vlans").status_code == 503
+    assert ended.get("/login").status_code == 200           # not taken as signed in
+    anon = TestClient(_web().app, follow_redirects=False)
+    assert anon.get("/vlans").headers["location"].startswith("/login")
 
 
 # --- the HTTPS warning ----------------------------------------------------------------------
