@@ -163,7 +163,7 @@ guide_remove() {
     block=$(awk '/^## Remove$/ { in_remove = 1; next } in_remove && /^```sh$/ { grab = 1; next }
         grab && /^```$/ { exit } grab { print }' "$here/docs/podman.md")
     [ -n "$block" ] || fail "no sh block under Remove in docs/podman.md"
-    grep -q "stop 'patchbay-\*-network.service'" <<< "$block" || fail "the guide's Remove doesn't stop the network units"
+    grep -q "stop 'patchbay-\*-network.service' 'patchbay-\*-volume.service'" <<< "$block" || fail "the guide's Remove doesn't stop the network and volume units"
     podman rm -f "$sim" > /dev/null 2>&1 || true
     sudo rm -rf "$override_dir"
     bash -euo pipefail -c "$block" || fail "the guide's Remove commands failed"

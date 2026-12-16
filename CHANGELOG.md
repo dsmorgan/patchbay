@@ -13,6 +13,7 @@ put.
 
 ### Changed
 - Podman: the guide says that a crash of the `patchbay` container restarts the whole stack, unlike Compose, and that it recovers by itself. The Podman CI job kills `patchbay` and checks that every unit restarts and comes back healthy. (#514)
+- The Podman guide, [docs/podman.md](docs/podman.md), is about half as long: each section leads with its commands, and the sections that restated the Docker guide, described how Quadlet works, or listed what the bundle lacks are gone.
 
 ### Fixed
 - Security: a password in the env file (`PATCHBAY_PASSWORD_HASH` or `PATCHBAY_PASSWORD`) without `PATCHBAY_AUTH` now turns sign-in on with that password, on new and existing installs. Before, an install with no password in its database ran open in spite of it, and a new stack install with one started neither in setup mode nor with sign-in on. A new stack install with an env password skips setup mode, and its database still waits for a password of its own, so taking the variable out of the env file later leaves it in setup mode, not open. `PATCHBAY_AUTH=password` works as before, and `PATCHBAY_AUTH=none` still turns sign-in off. (#530)

@@ -25,7 +25,8 @@ patchbay  | (That is the stack file's port. If you changed it, with PATCHBAY_POR
 ```
 
 The browser takes it from there, on `http://<this host>:8113/setup`, the port
-that the stack file publishes. A new install takes 7 actions in all: the 4 commands above, and then 3 screens.
+that the stack file publishes. A new install takes 7 actions in all: the 4
+commands above, and then 3 screens.
 
 5. **A password.** Enter the setup code, and choose a password. Sign-in is on
    from then. See [Set the first password](#set-the-first-password).
