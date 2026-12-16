@@ -159,7 +159,9 @@ grep -q '^patchbay .*, stack revision 2$' <<< "$logs" || fail "the log doesn't n
 setup_code=$(sed -n 's/.*enter the setup code \([A-Z0-9-]*\).*/\1/p' <<< "$logs" | tail -1)
 [[ "$setup_code" =~ ^[A-Z0-9]{4}-[A-Z0-9]{4}$ ]] || fail "no setup code in the log"
 echo "::add-mask::$setup_code"
-[ "$(code "$base/")" = 303 ] || fail "setup mode doesn't send the home page to /setup"
+# a new install is never open: signed out, the home page goes to /setup (#528)
+got=$(curl -s --max-time 20 -o /dev/null -w '%{http_code} %{redirect_url}' "$base/")
+[ "$got" = "303 $base/setup" ] || fail "a signed-out GET / gave '$got', not 303 to /setup"
 [ "$(code "$base/setup")" = 200 ] || fail "the setup page isn't served"
 
 step "setup: a wrong code is refused, the right one sets the password"
