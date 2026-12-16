@@ -12,8 +12,9 @@ permissions:
 jobs:
   pytest:
     runs-on: ubuntu-latest
-    # the run takes about 3 minutes; this stops a hang long before GitHub's
-    # 6-hour cap. A test that hangs has already dumped its stack by then
+    # the run takes 10-11 minutes serially (3 with -n auto), and a slow runner
+    # took it past 15 (#536); this stops a hang long before GitHub's 6-hour
+    # cap. A test that hangs has already dumped its stack by then
     # (faulthandler_timeout in pyproject.toml)
     timeout-minutes: 15
     steps:
@@ -35,7 +36,9 @@ jobs:
         run: git fetch --depth 1 origin tag v0.29.0 || true
 
       - name: Test
-        run: uv run --no-sync pytest -q
+        # -n auto: one worker per CPU (pytest-xdist); --durations shows what
+        # slows the run next time
+        run: uv run --no-sync pytest -q -n auto --durations=15
 
   # Upgrade a database that the last 0.x release wrote (ADR-0006 rule 6, #324).
   # The previous release's own code builds the database; this checkout then
