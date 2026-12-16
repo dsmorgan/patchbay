@@ -72,7 +72,6 @@ lnms() { podman exec -u librenms patchbay-monitor lnms "$@"; }
 sim=ci-snmp-sim
 
 # lingering starts the user's systemd manager and keeps it, with no login
-systemctl --version | head -1
 step "the user session"
 sudo loginctl enable-linger "$USER"
 export XDG_RUNTIME_DIR=/run/user/$uid

@@ -123,8 +123,8 @@ CONTAINER_KEYS = frozenset({
     "Image", "Network", "NoNewPrivileges", "PodmanArgs", "PublishPort", "Tmpfs", "Volume",
 })
 UNIT_KEYS = frozenset({"After", "Description", "PartOf", "Requires", "Wants"})
-SERVICE_KEYS = frozenset({"ExecStartPre", "RemainAfterExit", "Restart", "RestartMode", "RestartSec",
-                          "TimeoutStartSec", "TimeoutStopSec", "Type"})
+SERVICE_KEYS = frozenset({"ExecStartPre", "RemainAfterExit", "Restart", "RestartSec", "TimeoutStartSec",
+                          "TimeoutStopSec", "Type"})
 INSTALL_KEYS = frozenset({"WantedBy"})
 VOLUME_KEYS = frozenset({"VolumeName"})
 NETWORK_KEYS = frozenset({"Internal", "NetworkName"})
@@ -484,10 +484,6 @@ def unit_for(name: str, svc: dict, desc: str, version: str, revision: int,
         serv += [("Type", "oneshot"), ("RemainAfterExit", "yes")]
     elif restart == "unless-stopped":
         serv += [("Restart", "always"), ("RestartSec", "5s")]
-        if name == ROOT_SERVICE:
-            # EXPERIMENT (#514): systemd 254 and later queue the automatic restart as
-            # a plain start, so the PartOf= units don't restart with patchbay
-            serv.append(("RestartMode", "direct"))
     elif restart != "no":
         raise ValueError(f"{name}: restart {restart!r}")
     # Podman stops with an error when --env-file names a missing file, and the

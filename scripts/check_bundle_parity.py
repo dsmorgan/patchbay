@@ -90,9 +90,6 @@ ALLOWED: list[tuple[str, str, str, str, str]] = (
         "EnvironmentFile= and has no line of its own, so with no .env the container's own "
         "default (UTC) applies")
        for svc in sorted(_TZ_SERVICES)]
-    + [("patchbay", "unhandled[Service RestartMode]", MISSING, "direct",
-        "systemd's automatic restart of patchbay must not pass through PartOf= to the other "
-        "units (#514); Compose restarts the container alone")]
     + [("init", "env[MYSQL_PASSWORD]", "", MISSING,
         "MYSQL_PASSWORD reaches init through init.env (EnvironmentFile=); the stack file's "
         "empty default has no unit line"),
