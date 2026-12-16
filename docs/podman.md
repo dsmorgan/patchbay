@@ -6,8 +6,8 @@ its poller, and the monitoring and config backup engines) as Podman
 units. One unit, `patchbay`, starts, stops, and restarts the stack. If you run
 Docker, use the [quick start](deployment.md#quick-start) instead.
 
-The `podman-boot` CI job runs these commands rootless on Podman 4.9
-(`scripts/podman_ci.sh`), except the drop-ins and the rootful install.
+CI (`podman-boot`) runs these commands rootless on Podman 4.9, except the
+drop-ins and the rootful install.
 
 ## Requirements
 
@@ -67,8 +67,7 @@ The `podman-boot` CI job runs these commands rootless on Podman 4.9
 
    `patchbay backup` leaves the key out, so without it a restore asks for
    every credential again. See
-   [Back up the key file](deployment.md#back-up-the-key-file) and
-   [Finish the setup](deployment.md#finish-the-setup).
+   [Back up the key file](deployment.md#back-up-the-key-file).
 
 1. If the page doesn't open from another machine, the host firewall blocks the
    port (firewalld is on by default on Fedora and RHEL):
@@ -80,12 +79,10 @@ The `podman-boot` CI job runs these commands rootless on Podman 4.9
 
    With `ufw`, run `sudo ufw allow 8113/tcp`.
 
-Only the `patchbay` unit publishes a port.
-
-Unlike Compose, a crash of the `patchbay` container restarts the whole stack,
-because every other unit is `PartOf=patchbay.service`. The stack comes back by
-itself in about half a minute. systemd stops each of the other units with a
-normal shutdown before it starts them again.
+Only the `patchbay` unit publishes a port. Unlike Compose, a crash of the
+`patchbay` container restarts the whole stack (every other unit is
+`PartOf=patchbay.service`). systemd stops each unit normally first, and the
+stack comes back by itself in about half a minute.
 
 ### Check health
 
@@ -108,9 +105,9 @@ A release replaces the units, so don't edit the extracted files, except the
   Environment=TZ=Europe/Berlin
   ```
 
-  An upgrade keeps the drop-in. A drop-in that sets `Image=` pins that unit
-  to a release: update or remove it at each upgrade. A list key such as `PublishPort=` adds to the
-  unit's list, so change the port with a full copy.
+  An upgrade keeps the drop-in, so a drop-in that sets `Image=` pins that unit
+  to a release: update or remove it at each upgrade. A list key such as
+  `PublishPort=` adds to the unit's list, so change the port with a full copy.
 
 - **Podman 4.9: a full copy.** Quadlet uses the first file of a name that it
   finds, and reads the user's directory before the system's directory for
@@ -303,11 +300,10 @@ podman network rm patchbay-default patchbay-engines
 rm -r ~/.config/patchbay
 ```
 
-With full copies for Podman 4.9, also run
-`sudo rm -f /etc/containers/systemd/users/$(id -u)/patchbay*`. Stop the
-network and volume units first: they stay active after the
+Stop the network and volume units first: they stay active after the
 containers stop, and a reinstall in the same session then fails because
-systemd doesn't remake a deleted network.
+systemd doesn't remake a deleted network. With full copies for Podman 4.9,
+also run `sudo rm -f /etc/containers/systemd/users/$(id -u)/patchbay*`.
 
 ## Troubleshoot
 
@@ -326,6 +322,3 @@ systemd doesn't remake a deleted network.
 - **The stack stops when you log out.** Run `loginctl enable-linger`.
 - **A network or alias error at the first start.** The backend isn't
   netavark. See [Requirements](#requirements).
-- **You need the monitoring engine's command line.** The stack file's
-  `debug-proxy` has no unit. Run, for example,
-  `podman exec -u librenms patchbay-monitor lnms list`.
