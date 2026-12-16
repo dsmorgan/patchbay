@@ -633,7 +633,7 @@ def _short_wait(real):
     return locked
 
 
-# --- a password in the env file turns sign-in on (#PR) ------------------------------------------
+# --- a password in the env file turns sign-in on (#530) ------------------------------------------
 
 ENV_PASSWORD = "an env password"
 
