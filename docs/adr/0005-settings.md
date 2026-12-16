@@ -174,11 +174,14 @@ implementation issues ([#335](https://github.com/dsmorgan/patchbay/issues/335),
 
 ## Amendment — 2026-12-16: the sign-in lifetime (#531)
 
+*Status: accepted (2026-12-16)*
+
 The sign-in lifetime moves into the database too. **Settings** offers a
 choice of six, from 12 hours to 1 year, and 30 days is the default.
 `PATCHBAY_SESSION_HOURS` still wins when the env file sets it, and either
 value is held to 1 hour through 365 days. **Sign out everywhere** stores a
-session generation that every session's fingerprint includes. The rest of
+session generation that every session's fingerprint includes, so it ends
+every sign-in, the one that pressed it included. The rest of
 this ADR and the first amendment stand.
 
 The two reasons to keep sign-in out of the UI don't apply here:

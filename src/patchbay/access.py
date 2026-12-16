@@ -414,8 +414,8 @@ def set_session_hours(conn: sqlite3.Connection, who: str, hours: int,
 
 def sign_out_everywhere(conn: sqlite3.Connection, who: str) -> str:
     """Replace the session generation, which every session's fingerprint
-    includes, so that every sign-in issued before ends, and record it.
-    Returns the new generation."""
+    includes, so that every sign-in issued before ends, the caller's too,
+    and record it. Returns the new generation."""
     generation = secrets.token_hex(16)
     if conn.in_transaction:
         conn.commit()

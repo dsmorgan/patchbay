@@ -57,11 +57,10 @@
   less.</p>
   {% endif %}
   <h4>Sign out everywhere</h4>
-  <p class="help">Ends every other sign-in, in every browser and on every device, at its next request. This
-  browser stays signed in; to end it too, sign out. Use it when a device that was signed in is lost or
-  shared.</p>
+  <p class="help">Ends every sign-in, in every browser and on every device, this one too: you sign in again
+  afterward. Use it when a device that was signed in is lost or shared.</p>
   <form method="post" action="/settings/sign-out-everywhere" class="foot"
-        onsubmit="return confirm('Sign out every other browser?')">
+        onsubmit="return confirm('Sign out every browser, this one too?')">
     <button type="submit" class="lk del">Sign out everywhere</button></form>
   {% endif %}
 </section>

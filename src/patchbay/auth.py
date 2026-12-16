@@ -60,6 +60,11 @@ LOGIN_ERRORS = {
     "denied": "this account is not on the allowed list",
 }
 
+# Notes, not errors, by code for the same reason: what just happened.
+LOGIN_NOTES = {
+    "everywhere": "Every sign-in has ended, this one too. Sign in again.",
+}
+
 # The setup page shows only these messages, by code, for the same reason.
 SETUP_ERRORS = {
     "code": "that setup code is wrong",
@@ -282,22 +287,6 @@ def set_session(response: Response, request: Request, settings: Settings,
         SESSION_COOKIE,
         session_token(settings, identity),
         max_age=int(settings.session_hours * 3600),
-        httponly=True, samesite="lax", secure=_cookie_secure(request))
-
-
-def keep_session(response: Response, request: Request, settings: Settings) -> None:
-    """Bind this browser's session to the current auth settings (after Sign
-    out everywhere changed the fingerprint) with the claims it came with:
-    the same identity, issue time, and expiry, so that no action renews a
-    sign-in, and a stolen cookie gains no time by it (#531)."""
-    secret = session_secret(settings)
-    claims = read_claims(secret, request.cookies.get(SESSION_COOKIE))
-    if claims is None:
-        return
-    claims = {**claims, "fp": auth_fingerprint(settings, secret)}
-    response.set_cookie(
-        SESSION_COOKIE, _sign(secret, claims),
-        max_age=max(0, int(claims["exp"] - time.time())),
         httponly=True, samesite="lax", secure=_cookie_secure(request))
 
 
@@ -796,7 +785,8 @@ def build_router(templates, get_settings) -> APIRouter:
         return resp
 
     @router.get("/login", response_class=HTMLResponse)
-    def login_page(request: Request, next: str | None = None, error: str | None = None):
+    def login_page(request: Request, next: str | None = None, error: str | None = None,
+                   note: str | None = None):
         settings = get_settings()
         if settings.auth_mode == "none":
             return RedirectResponse("/", status_code=303)
@@ -804,7 +794,7 @@ def build_router(templates, get_settings) -> APIRouter:
             return RedirectResponse(safe_next(next), status_code=303)
         return templates.TemplateResponse(request, "login.html", {
             "mode": settings.auth_mode, "next": safe_next(next),
-            "error": LOGIN_ERRORS.get(error or "")})
+            "error": LOGIN_ERRORS.get(error or ""), "note": LOGIN_NOTES.get(note or "")})
 
     @router.post("/login")
     async def login_submit(request: Request):
