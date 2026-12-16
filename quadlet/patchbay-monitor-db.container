@@ -1,4 +1,4 @@
-# patchbay stack revision 2, release 0.42.0, for Podman 4.9 or later.
+# patchbay stack revision 2, release 0.43.0, for Podman 4.9 or later.
 # Don't edit this file: a release replaces it. Podman 5.0 and later read a
 # drop-in, patchbay-monitor-db.container.d/local.conf, which an upgrade keeps. Podman 4.9 has
 # no drop-ins: keep a full copy of this file in a directory that Quadlet reads
