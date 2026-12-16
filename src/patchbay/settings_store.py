@@ -915,7 +915,8 @@ def describe(name: str, value: Any) -> str:
     if isinstance(spec, Value):
         return spec.show(value)
     # "created", "set", "changed", or a rotation's step (#353): never the secret
-    if name in ("mcp_token", "password", "engine_credential", HOST_KEY):
+    if name in ("mcp_token", "password", "engine_credential", HOST_KEY,
+                "session_lifetime", "sessions"):
         return str(value)
     if name == CREDENTIAL:
         return f"{SOURCES[value['source']].title}: credential {value['what']}"

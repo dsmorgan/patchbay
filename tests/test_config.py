@@ -54,7 +54,7 @@ def test_before_the_first_start_ops_values_fill_env_silence(clean_env, tmp_path)
 def test_auth_and_tls_defaults(clean_env):
     s = load_settings()
     assert s.auth_mode == "none" and s.tls_mode == "off"
-    assert s.session_hours == 12
+    assert s.session_hours == 30 * 24 and s.session_hours_from == "default"   # #531
 
 
 def test_an_unreadable_database_is_not_an_empty_one(clean_env, monkeypatch):

@@ -25,6 +25,46 @@
   {% endif %}
 </section>
 
+<section class="set" id="session" aria-labelledby="h-session">
+  <h3 id="h-session">Sign-in lifetime</h3>
+  {% if session_note %}<p role="status" style="color: var(--{{ 'ok' if session_note[0] == 'ok' else 'crit' }})">{{ session_note[1] }}</p>{% endif %}
+  {% if not signin.on %}
+  <p class="help">Sign-in is off, so there is no sign-in to last or to end.</p>
+  {% else %}
+  <p class="help">How long a sign-in lasts before patchbay asks for it again. A shorter lifetime ends the
+  sign-ins older than it at once; a longer one applies from the next sign-in.</p>
+  {% if signin.lifetime_from == "env" %}
+  <p>A sign-in lasts <strong>{{ signin.lifetime }}</strong>.</p>
+  <p class="help">The env file sets <span class="mono">{{ signin.lifetime_var }}</span> (in
+  <span class="mono">{{ env_file }}</span>), so it owns the lifetime and this control is off. Remove it and
+  restart to choose the lifetime here.</p>
+  {% else %}
+  <form method="post" action="/settings/session-lifetime" class="devform">
+    <div class="ins">
+      <label class="in">A sign-in lasts
+        <select name="hours">
+          {% for hours, text in signin.choices %}<option value="{{ hours }}"{% if hours == signin.hours %} selected{% endif %}>{{ text }}</option>{% endfor %}
+        </select></label>
+    </div>
+    <p class="foot"><button type="submit" class="go">Save</button></p>
+  </form>
+  {% endif %}
+  {% if signin.plain_http %}
+  <p role="status" style="color: var(--warn)">This page reached patchbay without HTTPS, so the sign-in cookie
+  travels in plain text, and anyone who copies it on the network is signed in for up to {{ signin.lifetime }}.
+  Serve patchbay over HTTPS, with its own certificate or behind a reverse proxy, or choose 30 days or
+  less.</p>
+  {% endif %}
+  <h4>Sign out everywhere</h4>
+  <p class="help">Ends every other sign-in, in every browser and on every device, at its next request. This
+  browser stays signed in; to end it too, sign out. Use it when a device that was signed in is lost or
+  shared.</p>
+  <form method="post" action="/settings/sign-out-everywhere" class="foot"
+        onsubmit="return confirm('Sign out every other browser?')">
+    <button type="submit" class="lk del">Sign out everywhere</button></form>
+  {% endif %}
+</section>
+
 <section class="set" id="mcp" aria-labelledby="h-mcp">
   <h3 id="h-mcp">MCP token</h3>
   <p class="help">An AI assistant opens <span class="mono">/mcp</span> with this token as a bearer token.

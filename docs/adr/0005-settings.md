@@ -1,6 +1,6 @@
 # ADR-0005 — Settings live in the database and change in the UI
 
-*Status: accepted (2026-12-06), amended (2026-12-12) · Issue: [#229](https://github.com/dsmorgan/patchbay/issues/229) · Amendment: [#333](https://github.com/dsmorgan/patchbay/issues/333)*
+*Status: accepted (2026-12-06), amended (2026-12-12, 2026-12-16) · Issue: [#229](https://github.com/dsmorgan/patchbay/issues/229) · Amendments: [#333](https://github.com/dsmorgan/patchbay/issues/333), [#531](https://github.com/dsmorgan/patchbay/issues/531)*
 
 ## Context
 
@@ -171,3 +171,25 @@ and everything else in the list above.
 The endpoints, the code's format and lifetime, and the screens belong to the
 implementation issues ([#335](https://github.com/dsmorgan/patchbay/issues/335),
 [#340](https://github.com/dsmorgan/patchbay/issues/340)).
+
+## Amendment — 2026-12-16: the sign-in lifetime (#531)
+
+The sign-in lifetime moves into the database too. **Settings** offers a
+choice of six, from 12 hours to 1 year, and 30 days is the default.
+`PATCHBAY_SESSION_HOURS` still wins when the env file sets it, and either
+value is held to 1 hour through 365 days. **Sign out everywhere** stores a
+session generation that every session's fingerprint includes. The rest of
+this ADR and the first amendment stand.
+
+The two reasons to keep sign-in out of the UI don't apply here:
+
+- **Lockout.** The shortest lifetime is 1 hour, and saving one gives the
+  browser that saved it a fresh sign-in, so no choice signs you out.
+- **An open UI rewriting its own gate.** Only a signed-in session can change
+  the lifetime or sign everyone out, and with sign-in off there is nothing to
+  change. A longer lifetime never lengthens a sign-in already issued, so a
+  stolen cookie can't extend itself; a shorter one ends the older sign-ins at
+  once.
+
+The mode, OIDC, the session secret, allowed hosts, and the rest of the list
+above stay in the env file.

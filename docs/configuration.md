@@ -403,7 +403,7 @@ the [data sources](#who-can-edit-data-sources) are read-only there.
 | `PATCHBAY_AUTH` | `none` | `none`, `password`, or `oidc`. Unset, a password in the env file or the database, or a pending setup, means `password` |
 | `PATCHBAY_PASSWORD_HASH` | — | The password, as the output of `patchbay hash-password`. It turns sign-in on unless `PATCHBAY_AUTH` says otherwise |
 | `PATCHBAY_PASSWORD` | — | The password in plain text (works, but prefer the hash). It turns sign-in on unless `PATCHBAY_AUTH` says otherwise |
-| `PATCHBAY_SESSION_HOURS` | `12` | Session cookie lifetime |
+| `PATCHBAY_SESSION_HOURS` | — | How long a sign-in lasts, in hours, from `1` to `8760` (365 days). When set, it wins over **Settings** and locks its control; unset, the lifetime is the one chosen on **Settings**, 30 days by default. See [Sign-in lifetime](#sign-in-lifetime) |
 | `PATCHBAY_SESSION_SECRET` | auto | Cookie-signing secret. Auto-generated once and persisted in the DB when unset; set explicitly only to share sessions across replicas |
 
 Each session is bound to the auth settings it was issued under. Changing
@@ -412,6 +412,40 @@ Each session is bound to the auth settings it was issued under. Changing
 everyone out. A failed password sign-in answers after a short delay, and
 attempts are paced across all clients; while the queue is long, sign-in asks
 you to try again in a minute.
+
+#### Sign-in lifetime
+
+A sign-in lasts 30 days unless you choose otherwise. Choose the lifetime on
+**Settings > Sign-in and MCP token**, under **Sign-in lifetime**: 12 hours,
+1 day, 7 days, 30 days, 90 days, or 1 year. `PATCHBAY_SESSION_HOURS` in the
+environment or the env file wins over the choice, and Settings then shows the
+value and turns its control off. A value below 1 hour or above 8760 hours
+(365 days) is held to that bound, with a warning in the log and on **Ops**; a
+value that isn't a number means 30 days, with the same warning.
+
+- **A shorter lifetime applies at once.** Each sign-in carries the time it
+  was issued, and patchbay checks it against the lifetime in force on every
+  request, so the sign-ins older than a new, shorter lifetime end at their
+  next request. A longer lifetime doesn't lengthen a sign-in already issued;
+  it applies from the next sign-in. Saving a lifetime on **Settings** gives
+  your own browser a fresh sign-in, so it stays signed in. The same holds
+  for OIDC sign-ins.
+- **Sign out everywhere**, on the same page, ends every other sign-in, in
+  every browser and on every device. Your own browser stays signed in; to end
+  it too, sign out. It works whether the env file or the database owns the
+  password, and in OIDC mode.
+- **HTTPS.** Without HTTPS, the sign-in cookie travels in plain text, and
+  anyone who copies it on the network is signed in until it expires. When the
+  lifetime is longer than 30 days and the Settings page reached patchbay
+  without HTTPS, Settings says so. Serve patchbay over HTTPS
+  (`PATCHBAY_TLS=direct` or a reverse proxy that sets `X-Forwarded-Proto`),
+  or choose 30 days or less.
+- Changing the lifetime or signing out everywhere needs a signed-in session,
+  and history records both.
+
+A sign-in issued before 0.44.0 lasts until its own expiry, 12 hours or the
+`PATCHBAY_SESSION_HOURS` of that time, whatever the lifetime is now. **Sign
+out everywhere** ends it at once.
 
 #### First-run setup and the stored password
 

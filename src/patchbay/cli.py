@@ -522,7 +522,7 @@ def cmd_web(args: argparse.Namespace) -> int:
     # a misread host allowlist turns visitors away; say so where the
     # operator starting the server will see it, as well as on /ops
     for w in settings.parse_warnings:
-        if w.startswith("PATCHBAY_ALLOWED_HOSTS:"):
+        if w.startswith(("PATCHBAY_ALLOWED_HOSTS:", "PATCHBAY_SESSION_HOURS:")):
             print(f"[warn] {w}", file=sys.stderr)
     from .auth import OIDC_TLS_WARNING, oidc_tls_unverified
     if oidc_tls_unverified(settings):

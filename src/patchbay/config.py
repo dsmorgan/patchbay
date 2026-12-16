@@ -10,6 +10,7 @@ the database takes them over, and from the database after that (sources.py).
 
 from __future__ import annotations
 
+import logging
 import os
 import sqlite3
 import ssl
@@ -20,6 +21,8 @@ from typing import Any, Mapping
 from dotenv.main import DotEnv
 
 from . import access, managed, settings_store, sources
+
+log = logging.getLogger(__name__)
 from .retention import DEFAULT_SPEC, KeepSpec, parse_keep_spec
 from .settings_store import DeclarationReadError
 from .vault import KeyProblem, Vault
@@ -185,6 +188,9 @@ class Settings:
     # Session cookie signing secret; auto-generated and persisted in the DB
     # when unset. Set it explicitly to share sessions across replicas.
     session_secret: str | None
+    # How long a sign-in lasts, in hours (#531): PATCHBAY_SESSION_HOURS when
+    # set, else the value chosen on Settings, else 30 days; always within
+    # access.SESSION_HOURS_MIN..MAX.
     session_hours: float
     # Generic OIDC provider description (the glidepath pattern: endpoints +
     # claim path, no vendor-specific code).
@@ -279,6 +285,11 @@ class Settings:
     # this process has never read it (#335): the web service answers 503
     # until it can, rather than guess the sign-in mode either way.
     signin_unreadable: bool = False
+    # Where session_hours came from: "env", "stored" (Settings), or "default".
+    session_hours_from: str = "default"
+    # The stored session generation (#531), part of every session's
+    # fingerprint; "" until Sign out everywhere first runs.
+    session_generation: str = ""
     # Each source's own certificate check, where it has one: vCenter often
     # serves a self-signed cert, so it can relax alone without weakening the
     # rest.
@@ -521,6 +532,20 @@ def load_settings(*, read_db: bool = True) -> Settings:
         warnings.append("PATCHBAY_ALLOWED_HOSTS: no usable entry — only "
                         "localhost and loopback addresses are allowed")
 
+    auth_mode = (env("PATCHBAY_AUTH", "none") or "none").strip().lower()
+    signin_unreadable = environ.maps[2].get(access.UNREADABLE_FLAG) == "1"
+    session = _session(environ, env("PATCHBAY_DB", "patchbay.db"), auth_mode)
+    if session is None:     # the database holds the generation, and can't be read yet
+        signin_unreadable, session = True, (access.SESSION_HOURS_DEFAULT, "default", "")
+    session_hours, session_from, generation = session
+    if session_from == "env":
+        raw = env(access.LIFETIME_VAR) or ""
+        if (problem := access.bounded_hours(raw)[1]) is not None:
+            warnings.append(problem)
+            if problem not in _warned:
+                _warned.add(problem)
+                log.warning("%s", problem)
+
     deliver_dir, deliver_from, share_on = delivery(env("PATCHBAY_SNAPSHOT_DELIVER_DIR"),
                                                    doc.get("snapshot_share", False))
     settings = Settings(
@@ -531,11 +556,13 @@ def load_settings(*, read_db: bool = True) -> Settings:
         tls_mode=(env("PATCHBAY_TLS", "off") or "off").strip().lower(),
         tls_cert=env("PATCHBAY_TLS_CERT"),
         tls_key=env("PATCHBAY_TLS_KEY"),
-        auth_mode=(env("PATCHBAY_AUTH", "none") or "none").strip().lower(),
+        auth_mode=auth_mode,
         password_hash=env("PATCHBAY_PASSWORD_HASH"),
         password_plain=env("PATCHBAY_PASSWORD"),
         session_secret=env("PATCHBAY_SESSION_SECRET"),
-        session_hours=float(env("PATCHBAY_SESSION_HOURS", "12") or 12),
+        session_hours=session_hours,
+        session_hours_from=session_from,
+        session_generation=generation,
         oidc_client_id=env("PATCHBAY_OIDC_CLIENT_ID"),
         oidc_client_secret=env("PATCHBAY_OIDC_CLIENT_SECRET"),
         oidc_auth_url=env("PATCHBAY_OIDC_AUTH_URL"),
@@ -560,6 +587,31 @@ def load_settings(*, read_db: bool = True) -> Settings:
         mcp_token=(env("PATCHBAY_MCP_TOKEN") or "").strip() or None,
         mcp_config_diffs=mcp_config_diffs,
         setup=environ.maps[2].get(access.SETUP_FLAG) == "1",
-        signin_unreadable=environ.maps[2].get(access.UNREADABLE_FLAG) == "1",
+        signin_unreadable=signin_unreadable,
     )
     return settings
+
+
+_warned: set[str] = set()   # each lifetime warning is logged once per process
+
+
+def _session(environ: ChainMap, db_path: str,
+             auth_mode: str) -> tuple[float, str, str] | None:
+    """The sign-in lifetime in hours, where it came from, and the session
+    generation (#531). PATCHBAY_SESSION_HOURS in the environment or the env
+    file wins; else the value chosen on Settings; else the default. With
+    sign-in off nothing reads the database. None while sign-in is on and the
+    database has never been read: the generation decides which sessions
+    count, and guessing it would bring back the ones that Sign out everywhere
+    ended."""
+    raw = next((m[access.LIFETIME_VAR] for m in environ.maps[:2]
+                if (m.get(access.LIFETIME_VAR) or "").strip()), None)
+    state = access.stored(db_path) if auth_mode != "none" else None
+    if state is access.UNKNOWN:
+        return None
+    stored = state if isinstance(state, access.State) else access.State()
+    if raw is not None:
+        return access.bounded_hours(raw)[0], "env", stored.session_generation
+    if stored.session_hours is not None:
+        return stored.session_hours, "stored", stored.session_generation
+    return access.SESSION_HOURS_DEFAULT, "default", stored.session_generation

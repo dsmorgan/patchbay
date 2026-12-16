@@ -263,7 +263,12 @@ positions, deleting a snapshot or stored config history, sign-in, and
   the one made on **Settings**, kept as a hash (`mcp_token.py`); 404 while
   neither is set, 401 for a missing or wrong token. The cookie never opens
   `/mcp` and the token opens nothing else. `/healthz` needs no sign-in and
-  says only ok or stale.
+  says only ok or stale. A session carries its issue time, and
+  `authenticated_identity` checks its age against the lifetime in force
+  (`PATCHBAY_SESSION_HOURS`, else the value chosen on **Settings** in
+  `app_state`, else 30 days; #531), never `exp` alone. **Sign out
+  everywhere** replaces `app_state`'s session generation, which the
+  fingerprint includes once it exists.
 - **The database owns the settings** (`settings_store.py`, ADR-0005): every
   variable in `settings_store.VARS` counts only on the first start, which
   `ensure` runs once under the write lock. Every later write goes through

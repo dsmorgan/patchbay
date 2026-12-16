@@ -460,6 +460,10 @@ def title(name: str) -> str:
         return "MCP token"
     if name == "password":
         return "Password"
+    if name == "session_lifetime":
+        return "Sign-in lifetime"
+    if name == "sessions":
+        return "Sign-ins"
     if name == "engine_credential":
         return "Engine credentials"
     if name in OWN_SECTIONS:
