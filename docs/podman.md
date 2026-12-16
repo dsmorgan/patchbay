@@ -105,10 +105,11 @@ A release replaces the units, so don't edit the extracted files, except the
 
   ```ini
   [Container]
-  Image=ghcr.io/dsmorgan/patchbay:0.43.0
+  Environment=TZ=Europe/Berlin
   ```
 
-  An upgrade keeps the drop-in. A list key such as `PublishPort=` adds to the
+  An upgrade keeps the drop-in. A drop-in that sets `Image=` pins that unit
+  to a release: update or remove it at each upgrade. A list key such as `PublishPort=` adds to the
   unit's list, so change the port with a full copy.
 
 - **Podman 4.9: a full copy.** Quadlet uses the first file of a name that it
@@ -131,33 +132,48 @@ A release replaces the units, so don't edit the extracted files, except the
   `diff` it against the new unit in the system's directory.
 
 A unit that you override stops following the release: check it after each
-upgrade. 
+upgrade.
+
 `~/.config/patchbay/.env` is optional, and every unit except `patchbay-init`
 reads all of it (for example, `TZ=Europe/Berlin`). Don't put a secret in it.
-The Compose file's other keys, such as `PATCHBAY_PORT`, do nothing here.
+The Compose file's other keys, such as `PATCHBAY_PORT`, do nothing here. The
+units create an empty `.env` and `init.env` on first start.
 
 ### Keep a volume in a host folder
 
-The steps are those of
-[Move a volume to a folder on the host](deployment.md#move-a-volume-to-a-folder-on-the-host),
-with two changes. Make the folder's owner the container's user through
-`podman unshare chown 10001:10001` (`30000:30000` for `patchbay-configs`), and
-bind the volume in a drop-in `patchbay-data.volume.d/local.conf` in place of
-the `.env` key:
+To put a volume in a host folder, make its unit a bind mount. This moves
+`patchbay-data` to `~/patchbay/data` (rootless, Podman 5.0 and later; on 4.9,
+put the `[Volume]` keys in a full copy of the unit). CI doesn't test it.
 
-```ini
-[Volume]
-Device=/home/you/patchbay/data
-Type=none
-Options=bind
+```sh
+systemctl --user stop patchbay
+mkdir -p ~/patchbay/data
+podman volume export patchbay-data | podman unshare tar -x -C ~/patchbay/data
+podman unshare chown 10001:10001 ~/patchbay/data
+podman unshare chmod 700 ~/patchbay/data
+podman volume rm patchbay-data
+mkdir -p ~/.config/containers/systemd/patchbay-data.volume.d
+printf '[Volume]\nDevice=%s\nType=none\nOptions=bind\n' "$HOME/patchbay/data" > ~/.config/containers/systemd/patchbay-data.volume.d/local.conf
+systemctl --user daemon-reload
+systemctl --user stop patchbay-data-volume.service
+systemctl --user start patchbay
 ```
 
-Remove the old volume (`podman volume rm patchbay-data`), then run
-`systemctl --user daemon-reload` and
-`systemctl --user stop patchbay-data-volume.service` before you start, so that
-systemd makes the volume again. On 4.9, put the keys in a full copy of the
-volume unit. With SELinux enforcing, run
-`chcon -R -t container_file_t` on the folder. CI doesn't test this.
+`Device=` takes an absolute path. The `stop` of the volume's service makes
+systemd create the volume again with your options. With SELinux enforcing,
+first run `chcon -R -t container_file_t ~/patchbay/data`. If `/ops` then
+offers a setup code, the folder has no database: undo the change and restore
+a backup. For a new install, skip the export and the `volume rm`.
+
+| Volume unit | Service to stop | Folder owner |
+| --- | --- | --- |
+| `patchbay-data.volume` | `patchbay-data-volume.service` | `10001:10001` |
+| `patchbay-share.volume` | `patchbay-share-volume.service` | `10001:10001` |
+| `patchbay-configs.volume` | `patchbay-configs-volume.service` | `30000:30000` |
+
+A rootful install uses `sudo chown`, no `podman unshare`, and
+`/etc/containers/systemd/`. The Docker steps are in
+[Move a volume to a folder on the host](deployment.md#move-a-volume-to-a-folder-on-the-host).
 
 ## Give init the monitoring database's password
 
@@ -230,8 +246,9 @@ migrates its database backwards, so restore the upgrade's backup first.
 
 1. Set the three units' image to the earlier release, and check it. A drop-in
    that sets `Image=` wins over this edit, so set the image there. With full
-   copies for Podman 4.9, edit the system's copies (with `sudo`) and your own.
-   The next upgrade ends the go back.
+   copies for Podman 4.9, run the `sed` with `sudo` on
+   `/etc/containers/systemd/users/$(id -u)/$unit.container` too, and on your
+   own copies. The next upgrade ends the go back.
 
    ```sh
    VERSION=0.43.0
@@ -256,9 +273,10 @@ migrates its database backwards, so restore the upgrade's backup first.
 
 ## Rootful install
 
-A rootful install runs the units as root. CI doesn't test it. Prefix the
-guide's `podman`, `sed`, `tar`, and `systemctl` commands with `sudo`, drop
-`--user`, and use these paths:
+A rootful install runs the units as root. CI doesn't test it. Prefix every
+command that runs `podman` or `systemctl` or writes under `/etc` with `sudo`
+(for a redirect, use `sudo sh -c` or `sudo tee`), drop `--user` and
+`loginctl enable-linger`, and use these paths:
 
 | Rootless | Rootful |
 | --- | --- |
@@ -278,14 +296,16 @@ paths in [Rootful install](#rootful-install).
 systemctl --user stop patchbay
 systemctl --user stop 'patchbay-*-network.service' 'patchbay-*-volume.service'
 rm -f ~/.config/containers/systemd/patchbay*.container ~/.config/containers/systemd/patchbay*.volume ~/.config/containers/systemd/patchbay*.network
-rm -rf ~/.config/containers/systemd/patchbay*.container.d
+rm -rf ~/.config/containers/systemd/patchbay*.d
 systemctl --user daemon-reload
 podman volume rm $(podman volume ls -q --filter name=patchbay)
 podman network rm patchbay-default patchbay-engines
 rm -r ~/.config/patchbay
 ```
 
-Stop the network and volume units first: they stay active after the
+With full copies for Podman 4.9, also run
+`sudo rm -f /etc/containers/systemd/users/$(id -u)/patchbay*`. Stop the
+network and volume units first: they stay active after the
 containers stop, and a reinstall in the same session then fails because
 systemd doesn't remake a deleted network.
 
