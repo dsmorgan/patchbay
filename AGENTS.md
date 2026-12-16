@@ -59,7 +59,7 @@ locally administered MACs (`02:...`), as `demo.py` does.
   (`faulthandler_timeout` in `pyproject.toml`); read the dump to find a hang.
   One still running after 240 s (`TEST_LIMIT_S` in `tests/conftest.py`) dumps
   the stacks again and stops the run (no junit or coverage file is written), so a hang ends the job in minutes.
-  CI runs `pytest -q -n auto --maxworkerrestart=0 --durations=15` (pytest-xdist, in the `dev` extra) and
+  CI runs `pytest -q -n auto --max-worker-restart=0 --durations=15` (pytest-xdist, in the `dev` extra) and
   stops the job at 15 minutes; add `-n auto` locally to cut a full run from about
   10 minutes to 3.
   New tests must be safe in parallel: no fixed ports, no shared paths outside `tmp_path`.
