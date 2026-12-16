@@ -323,9 +323,9 @@ def is_public(path: str) -> bool:
 def authenticated_identity(request: Request, settings: Settings) -> str | None:
     if settings.auth_mode == "none":
         return "-"
+    secret = session_secret(settings)
     if settings.session_unknown:
         return None     # the generation can't be read: no cookie can be judged
-    secret = session_secret(settings)
     claims = read_claims(secret, request.cookies.get(SESSION_COOKIE),
                          fp=auth_fingerprint(settings, secret))
     if claims is None or not session_current(claims, settings.session_hours,
