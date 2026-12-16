@@ -88,6 +88,63 @@ def test_an_install_that_has_a_database_keeps_its_mode(clean_env, tmp_path):
     assert not s.setup and s.auth_mode == "none"
 
 
+def test_a_peer_never_sees_a_new_stack_database_half_marked(clean_env, tmp_path, monkeypatch):
+    """The web service and the poller start together, and the one that waits
+    for the lock reads the sign-in state meanwhile. Python runs a CREATE TABLE
+    outside any transaction, so a read between the table and the setup row
+    saw an app_state with no setup row: an install with sign-in off."""
+    from patchbay import wizard
+    clean_env.setenv("PATCHBAY_STACK", "1")
+    path = str(tmp_path / "test.db")
+    seen = []
+    real = wizard.mark_new
+
+    def mark_new(conn):
+        real(conn)
+        access.forget()
+        seen.append(access.stored(path))    # a peer's read, on its own connection
+    monkeypatch.setattr(wizard, "mark_new", mark_new)
+    assert premigrate.prepare(path, "poller") is None
+    assert seen == [None]                   # no table yet: nothing to remember
+    assert access.derive({"PATCHBAY_DB": path}, {}) == {
+        "PATCHBAY_AUTH": "password", access.SETUP_FLAG: "1"}
+
+
+def test_the_web_start_shows_a_code_whatever_it_read_before_the_lock(clean_env, tmp_path,
+                                                                     monkeypatch, capsys):
+    """The poller made the database while the web service waited for the
+    lock; what the web service read before then must not decide its start."""
+    clean_env.setenv("PATCHBAY_STACK", "1")
+    clean_env.setenv("PATCHBAY_TLS", "proxy")       # refuses after the log lines, never serves
+    path = str(tmp_path / "test.db")
+    assert premigrate.prepare(path, "poller") is None
+    monkeypatch.setattr(access, "FRESH", 3600.0)
+    access._last[path] = (access.State(), time.monotonic())    # read mid-creation
+    assert cli.main(["web", "--host", "127.0.0.1", "--port", "8080"]) == 2
+    out = capsys.readouterr().out
+    m = re.search(r"enter the setup code (\S+)$", out, re.M)
+    assert m and access.code_matches(m[1], _state(path)[access.CODE_KEY])
+
+
+@pytest.mark.parametrize("argv", [["show", "devices"], ["snapshot"]])
+def test_a_command_run_before_the_first_start_leaves_setup_mode(clean_env, tmp_path,
+                                                                 monkeypatch, capsys, argv):
+    """A command that makes the database on a new stack install makes it in
+    setup mode: made unmarked, it started the web service with sign-in off."""
+    clean_env.setenv("PATCHBAY_STACK", "1")
+    if argv[0] == "snapshot":
+        from patchbay import snapshot
+        out = tmp_path / "snapshot.html"
+        out.write_text("")
+        monkeypatch.setattr(snapshot, "write_snapshot", lambda *a, **k: out)
+    assert cli.main(argv) == 0
+    path = str(tmp_path / "test.db")
+    assert access.CODE_KEY in set(_state(path))
+    assert premigrate.prepare(path, "web") is None
+    s = load_settings(read_db=False)
+    assert s.setup and s.auth_mode == "password"
+
+
 def test_an_env_file_that_sets_the_mode_keeps_its_say(clean_env, tmp_path):
     clean_env.setenv("PATCHBAY_STACK", "1")
     clean_env.setenv("PATCHBAY_AUTH", "none")

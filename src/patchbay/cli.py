@@ -246,9 +246,21 @@ def _prepare_database(what: str) -> int | None:
     """ADR-0006 rule 4 and #325: before anything writes to the database,
     refuse a move between releases it doesn't support, and before a release
     migrates it, back it up (restoring it if the migration fails). Returns
-    the exit status to stop with, or None to go on."""
-    return premigrate.prepare(environment().get("PATCHBAY_DB", "patchbay.db"), what,
-                              create=what in ("web", "poller", "poll"))
+    the exit status to stop with, or None to go on.
+
+    Every command that would make a missing database of its own makes it
+    here, under the lock and, on a stack's first run, in setup mode: a
+    database that `show` made would start the web service with sign-in off.
+    `access` and `settings import` refuse a missing database instead.
+
+    What this process read of the sign-in state before is forgotten: a peer
+    may have made or migrated the database meanwhile, and the web service's
+    start must judge setup mode from the database as it is now."""
+    try:
+        return premigrate.prepare(environment().get("PATCHBAY_DB", "patchbay.db"), what,
+                                  create=what not in ("access", "settings import"))
+    finally:
+        access.forget()
 
 
 def _hold_database(what: str) -> int | None:
