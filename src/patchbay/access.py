@@ -10,9 +10,12 @@ snapshot, or the history reads:
 
 * `password_hash`: the PBKDF2 hash of the password (the hash `auth` makes for
   `PATCHBAY_PASSWORD_HASH`), and `password_set`, when it was set.
-* `session_hours`: the sign-in lifetime chosen on Settings (#531), and
-  `session_generation`: a random value that **Sign out everywhere** replaces.
-  It is part of every session's fingerprint, so a new one ends every sign-in.
+* `session_hours`: the sign-in lifetime chosen on Settings (#531);
+  `session_not_before`: the earliest issue time a session may have, which
+  choosing a shorter lifetime moves forward, so raising it again later
+  revives none of the sign-ins it ended; and `session_generation`: a random
+  value that **Sign out everywhere** replaces. It is part of every session's
+  fingerprint, so a new one ends every sign-in.
 * `setup_code_hash`: present while setup is pending. It holds the SHA-256 of
   the setup code, or an empty string between the creation of the database
   and the web service's first start, which makes a code and logs it. The
@@ -62,6 +65,7 @@ MAX_LENGTH = 256
 # over the stored value, and either is held to the bounds.
 LIFETIME_KEY = "session_hours"
 GENERATION_KEY = "session_generation"
+NOT_BEFORE_KEY = "session_not_before"
 LIFETIME_VAR = "PATCHBAY_SESSION_HOURS"
 LIFETIME_HISTORY = "session_lifetime"   # history's names for a change of either
 SESSIONS_HISTORY = "sessions"
@@ -85,6 +89,7 @@ class State:
     setup: bool = False         # setup mode: no password yet, and a code is pending
     session_hours: float | None = None      # the lifetime chosen on Settings, if any
     session_generation: str = ""            # "" until the first Sign out everywhere
+    session_not_before: float = 0           # 0 until a lifetime is first shortened
 
     @property
     def has_password(self) -> bool:
@@ -162,17 +167,25 @@ def _stored_hours(text: str | None) -> float | None:
 
 
 def read(conn: sqlite3.Connection) -> State:
-    rows = dict(conn.execute("SELECT key, value FROM app_state WHERE key IN (?, ?, ?, ?, ?)",
-                             (HASH_KEY, SET_KEY, CODE_KEY, LIFETIME_KEY, GENERATION_KEY)))
+    rows = dict(conn.execute("SELECT key, value FROM app_state WHERE key IN (?, ?, ?, ?, ?, ?)",
+                             (HASH_KEY, SET_KEY, CODE_KEY, LIFETIME_KEY, GENERATION_KEY,
+                              NOT_BEFORE_KEY)))
     try:
         set_at = float(rows.get(SET_KEY, ""))
     except ValueError:
         set_at = None
+    try:
+        not_before = float(rows.get(NOT_BEFORE_KEY, "0"))
+    except ValueError:
+        not_before = math.inf      # unreadable: no session meets it, rather than all
+    if math.isnan(not_before):
+        not_before = math.inf
     have = bool(rows.get(HASH_KEY))
     return State(rows.get(HASH_KEY) or None, set_at if have else None,
                  setup=CODE_KEY in rows and not have,
                  session_hours=_stored_hours(rows.get(LIFETIME_KEY)),
-                 session_generation=rows.get(GENERATION_KEY) or "")
+                 session_generation=rows.get(GENERATION_KEY) or "",
+                 session_not_before=not_before)
 
 
 # What the last good read said, per database, and when (time.monotonic()).
@@ -368,24 +381,30 @@ def lifetime_lock(env) -> bool:
     return any((m.get(LIFETIME_VAR) or "").strip() for m in env.maps[:2])
 
 
-def set_session_hours(conn: sqlite3.Connection, who: str, hours: int) -> None:
+def set_session_hours(conn: sqlite3.Connection, who: str, hours: int,
+                      in_force: float = SESSION_HOURS_DEFAULT) -> None:
     """Store the sign-in lifetime that Settings chose, one of SESSION_PRESETS,
     and record the change. Sessions keep their fingerprint: a shorter lifetime
-    ends the ones older than it on their next request (auth.session_current),
-    and a longer one doesn't lengthen a cookie already issued."""
+    than `in_force` ends the ones older than it at their next request, for
+    good, through the stored cutoff (auth.session_current), and a longer one
+    lengthens no cookie already issued."""
     if hours not in SESSION_PRESETS:
         raise ValueError(f"{hours} hours is not one of the choices")
     if conn.in_transaction:
         conn.commit()
     conn.execute("BEGIN IMMEDIATE")
     try:
-        old = read(conn).session_hours
-        conn.execute("INSERT INTO app_state (key, value) VALUES (?, ?) "
-                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                     (LIFETIME_KEY, str(hours)))
-        if old != hours:
+        held = read(conn)
+        old = held.session_hours or in_force
+        upsert = ("INSERT INTO app_state (key, value) VALUES (?, ?) "
+                  "ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+        conn.execute(upsert, (LIFETIME_KEY, str(hours)))
+        if hours < old:
+            cutoff = max(held.session_not_before, time.time() - hours * 3600)
+            conn.execute(upsert, (NOT_BEFORE_KEY, repr(cutoff)))
+        if held.session_hours != hours:
             settings_store._record(conn, who, [(
-                LIFETIME_HISTORY, lifetime_text(old) if old else None, lifetime_text(hours))])
+                LIFETIME_HISTORY, lifetime_text(old), lifetime_text(hours))])
         conn.commit()
     except BaseException:
         conn.rollback()
@@ -393,19 +412,22 @@ def set_session_hours(conn: sqlite3.Connection, who: str, hours: int) -> None:
     forget()
 
 
-def sign_out_everywhere(conn: sqlite3.Connection, who: str) -> None:
+def sign_out_everywhere(conn: sqlite3.Connection, who: str) -> str:
     """Replace the session generation, which every session's fingerprint
-    includes, so that every sign-in issued before ends, and record it."""
+    includes, so that every sign-in issued before ends, and record it.
+    Returns the new generation."""
+    generation = secrets.token_hex(16)
     if conn.in_transaction:
         conn.commit()
     conn.execute("BEGIN IMMEDIATE")
     try:
         conn.execute("INSERT INTO app_state (key, value) VALUES (?, ?) "
                      "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                     (GENERATION_KEY, secrets.token_hex(16)))
+                     (GENERATION_KEY, generation))
         settings_store._record(conn, who, [(SESSIONS_HISTORY, None, "signed out everywhere")])
         conn.commit()
     except BaseException:
         conn.rollback()
         raise
     forget()
+    return generation

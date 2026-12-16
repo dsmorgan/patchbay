@@ -20,6 +20,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import secrets
 import sqlite3
 import time
@@ -159,6 +160,10 @@ def make_token(secret: bytes, identity: str, hours: float,
               "exp": int(now + hours * 3600)}
     if fp is not None:
         claims["fp"] = fp
+    return _sign(secret, claims)
+
+
+def _sign(secret: bytes, claims: dict) -> str:
     payload = _b64(json.dumps(claims).encode())
     sig = hmac.new(secret, payload.encode(), hashlib.sha256).hexdigest()
     return f"{payload}.{sig}"
@@ -200,7 +205,8 @@ def read_claims(secret: bytes, token: str | None,
 
 
 def _is_time(value) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return isinstance(value, (int, float)) and not isinstance(value, bool) \
+        and math.isfinite(value)
 
 
 # How far ahead of this clock a session's issue time may be: a clock that
@@ -209,16 +215,21 @@ def _is_time(value) -> bool:
 CLOCK_SLACK_S = 300
 
 
-def session_current(claims: dict, hours: float, now: float | None = None) -> bool:
+def session_current(claims: dict, hours: float, now: float | None = None,
+                    not_before: float = 0) -> bool:
     """Whether a session is within the sign-in lifetime in force now (#531),
     not only its own expiry, so a shorter lifetime ends older sessions at
-    once. A session issued before 0.44.0 has no issue time: its own expiry,
-    which read_claims checked, is its limit."""
+    once, and was issued after `not_before`, the cutoff that shortening the
+    lifetime on Settings stores, so raising it again revives none of them.
+    A session issued before 0.44.0 has no issue time: its own expiry, which
+    read_claims checked, is its limit, until a cutoff exists, which it can't
+    be shown to meet."""
     if "iat" not in claims:
-        return True
+        return not not_before
     iat = claims["iat"]
     now = time.time() if now is None else now
-    return _is_time(iat) and iat <= now + CLOCK_SLACK_S and now - iat < hours * 3600
+    return (_is_time(iat) and iat >= not_before and iat <= now + CLOCK_SLACK_S
+            and now - iat < hours * 3600)
 
 
 def auth_fingerprint(settings: Settings, secret: bytes) -> str:
@@ -274,6 +285,22 @@ def set_session(response: Response, request: Request, settings: Settings,
         httponly=True, samesite="lax", secure=_cookie_secure(request))
 
 
+def keep_session(response: Response, request: Request, settings: Settings) -> None:
+    """Bind this browser's session to the current auth settings (after Sign
+    out everywhere changed the fingerprint) with the claims it came with:
+    the same identity, issue time, and expiry, so that no action renews a
+    sign-in, and a stolen cookie gains no time by it (#531)."""
+    secret = session_secret(settings)
+    claims = read_claims(secret, request.cookies.get(SESSION_COOKIE))
+    if claims is None:
+        return
+    claims = {**claims, "fp": auth_fingerprint(settings, secret)}
+    response.set_cookie(
+        SESSION_COOKIE, _sign(secret, claims),
+        max_age=max(0, int(claims["exp"] - time.time())),
+        httponly=True, samesite="lax", secure=_cookie_secure(request))
+
+
 # --- request gate ------------------------------------------------------------
 
 def route_path(request: Request) -> str:
@@ -299,7 +326,8 @@ def authenticated_identity(request: Request, settings: Settings) -> str | None:
     secret = session_secret(settings)
     claims = read_claims(secret, request.cookies.get(SESSION_COOKIE),
                          fp=auth_fingerprint(settings, secret))
-    if claims is None or not session_current(claims, settings.session_hours):
+    if claims is None or not session_current(claims, settings.session_hours,
+                                             not_before=settings.session_not_before):
         return None
     identity = claims["sub"]
     if settings.auth_mode == "oidc" and not oidc_allowed(settings, identity):

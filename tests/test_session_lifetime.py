@@ -137,7 +137,7 @@ def test_web_startup_prints_the_lifetime_warning(clean_env, monkeypatch, capsys)
 
 # --- choosing it on Settings -------------------------------------------------------------
 
-def test_settings_chooses_the_lifetime_and_keeps_this_browser(password_env):
+def test_settings_chooses_the_lifetime(password_env):
     c = _client()
     page = c.get("/settings/access").text
     assert 'action="/settings/session-lifetime"' in page
@@ -146,11 +146,11 @@ def test_settings_chooses_the_lifetime_and_keeps_this_browser(password_env):
     assert '<option value="720" selected>' in page
     r = _choose(c, DAY)
     assert r.status_code == 303 and r.headers["location"] == "/settings/access?session=saved#session"
-    assert _max_age(r) == DAY * 3600                  # this browser, a fresh cookie
+    assert "set-cookie" not in r.headers              # nothing renews a sign-in
     s = load_settings()
     assert s.session_hours == DAY and s.session_hours_from == "stored"
-    assert _signed_in(c)
-    assert ("session_lifetime", None, json.dumps("1 day")) in _history(s.db_path)
+    assert _signed_in(c)                              # issued just now, within a day
+    assert ("session_lifetime", json.dumps("30 days"), json.dumps("1 day")) in _history(s.db_path)
     assert _choose(c, DAY).headers["location"].endswith("session=unchanged#session")
     assert "Saved. A sign-in older" in c.get("/settings/access?session=saved").text
 
@@ -217,6 +217,43 @@ def test_a_shorter_lifetime_ends_older_sessions_at_once(password_env):
     assert _signed_in(recent) and _signed_in(c)
 
 
+def test_a_shorter_lifetime_stays_in_force_when_raised_again(password_env):
+    c = _client()
+    older = _with(_token(age_h=3 * DAY))
+    legacy = _with(_token(age_h=1, ttl_h=12, iat=False))
+    assert _choose(c, DAY).status_code == 303
+    assert not _signed_in(older) and not _signed_in(legacy)
+    assert _choose(c, 365 * DAY).status_code == 303
+    assert not _signed_in(older)                       # ended for good
+    assert not _signed_in(legacy)                      # can't show when it was issued
+    assert _signed_in(c) and _signed_in(_client())
+    assert load_settings().session_not_before > 0
+
+
+def test_a_shorter_lifetime_ends_this_browser_too_when_it_is_older(password_env):
+    c = _with(_token(age_h=2 * DAY))
+    r = _choose(c, DAY)
+    assert r.status_code == 303 and "set-cookie" not in r.headers
+    assert not _signed_in(c)
+
+
+def test_a_stolen_cookie_gains_no_time(password_env):
+    """Neither action renews a sign-in: a copied cookie with an hour left
+    still has an hour left."""
+    stolen = _token(age_h=11, ttl_h=12)
+    c = _with(stolen)
+    before = json.loads(auth._unb64(stolen.rpartition(".")[0]))
+    r = _choose(c, 365 * DAY)
+    assert r.status_code == 303 and "set-cookie" not in r.headers
+    r = c.post("/settings/sign-out-everywhere", headers=SAME)
+    assert r.status_code == 303 and _max_age(r) <= 3600
+    kept = r.headers["set-cookie"].split(f"{auth.SESSION_COOKIE}=")[1].split(";")[0].strip('"')
+    after = json.loads(auth._unb64(kept.rpartition(".")[0]))
+    assert (after["iat"], after["exp"], after["sub"]) == (before["iat"], before["exp"], before["sub"])
+    assert after["fp"] != before["fp"]
+    assert _signed_in(_with(kept)) and not _signed_in(_with(stolen))
+
+
 def test_a_longer_lifetime_lengthens_no_cookie_already_issued(password_env):
     c = _client()
     assert _choose(c, 12).status_code == 303
@@ -266,13 +303,18 @@ def test_session_current_bounds():
     assert auth.session_current({"iat": now + auth.CLOCK_SLACK_S}, 1, now)
     assert not auth.session_current({"iat": now + auth.CLOCK_SLACK_S + 1}, 1, now)
     assert auth.session_current({}, 1, now)        # before #531: read_claims checked exp
+    assert not auth.session_current({}, 1, now, not_before=now - 10)
+    assert not auth.session_current({"iat": now - 20}, 1, now, not_before=now - 10)
+    assert auth.session_current({"iat": now - 5}, 1, now, not_before=now - 10)
+    assert not auth.session_current({"iat": float("nan")}, 1, now)
+    assert not auth.session_current({"iat": float("-inf")}, 1, now)
     assert not auth.session_current({"iat": True}, 1, now)
 
 
 def test_a_malformed_expiry_is_refused_not_an_error(password_env):
     settings = load_settings()
     secret = auth.session_secret(settings)
-    for exp in ("9999999999", None, True):
+    for exp in ("9999999999", None, True, float("inf"), float("nan")):
         claims = {"sub": "operator", "use": "session", "exp": exp, "iat": int(time.time()),
                   "fp": auth.auth_fingerprint(settings, secret)}
         payload = auth._b64(json.dumps(claims).encode())

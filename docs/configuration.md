@@ -426,14 +426,17 @@ value that isn't a number means 30 days, with the same warning.
 - **A shorter lifetime applies at once.** Each sign-in carries the time it
   was issued, and patchbay checks it against the lifetime in force on every
   request, so the sign-ins older than a new, shorter lifetime end at their
-  next request. A longer lifetime doesn't lengthen a sign-in already issued;
-  it applies from the next sign-in. Saving a lifetime on **Settings** gives
-  your own browser a fresh sign-in, so it stays signed in. The same holds
-  for OIDC sign-ins.
+  next request, your own too if it is older. A shorter lifetime chosen on
+  **Settings** also stores a cutoff, so those sign-ins stay ended if you
+  choose a longer lifetime later; a shorter `PATCHBAY_SESSION_HOURS` stores
+  none, so use **Sign out everywhere** when the point is to end sign-ins for
+  good. A longer lifetime doesn't lengthen a sign-in already issued; it
+  applies from the next sign-in. Nothing on **Settings** renews a sign-in,
+  so a copied cookie can't extend itself. The same holds for OIDC sign-ins.
 - **Sign out everywhere**, on the same page, ends every other sign-in, in
-  every browser and on every device. Your own browser stays signed in; to end
-  it too, sign out. It works whether the env file or the database owns the
-  password, and in OIDC mode.
+  every browser and on every device. Your own browser stays signed in until
+  its own sign-in ends, as before; to end it too, sign out. It works whether
+  the env file or the database owns the password, and in OIDC mode.
 - **HTTPS.** Without HTTPS, the sign-in cookie travels in plain text, and
   anyone who copies it on the network is signed in until it expires. When the
   lifetime is longer than 30 days and the Settings page reached patchbay
