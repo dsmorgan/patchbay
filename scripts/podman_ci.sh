@@ -271,6 +271,14 @@ setup_code() {
     echo "$code"
 }
 
+# in_setup_mode <when>: a new install is never open. Signed out, the home
+# page goes to /setup, not 200 with sign-in off (#528)
+in_setup_mode() {
+    local got
+    got=$(curl -s --max-time 20 -o /dev/null -w '%{http_code} %{redirect_url}' "$base/")
+    [ "$got" = "303 $base/setup" ] || fail "$1: a signed-out GET / gave '$got', not 303 to /setup"
+}
+
 # set_password: the setup page, with the code from the log; returns after
 # sign-in works
 set_password() {
@@ -463,6 +471,7 @@ esac
 step "the setup code, from the log; the password; sign-in; /healthz"
 logs=$(podman logs patchbay 2>&1)
 grep -q '^patchbay .*, stack revision 2$' <<< "$logs" || fail "the log doesn't name the stack revision"
+in_setup_mode "the first install"
 set_password
 [ "$(code "$base/healthz")" = 200 ] || fail "/healthz isn't 200 after setup"
 
@@ -809,7 +818,9 @@ sctl start patchbay
 stack_up
 until_ok 60 "the network to exist again" podman network exists patchbay-default
 [ "$(code "$base/healthz")" = 200 ] || fail "/healthz isn't 200 after the reinstall"
-echo "the reinstall started"
+setup_code > /dev/null || fail "the reinstall shows no setup code"
+in_setup_mode "the reinstall"
+echo "the reinstall started, in setup mode"
 
 step "stop, remove, and leave nothing"
 remove
