@@ -3932,7 +3932,8 @@ async def settings_password(request: Request):
 
 
 SESSION_NOTES = {
-    "saved": ("ok", "Saved. A sign-in older than the new lifetime ends at its next request."),
+    "saved": ("ok", "Saved. A sign-in older than the new lifetime ends at its next request, "
+                    "and stays ended if you choose a longer one later."),
     "unchanged": ("ok", "That is the lifetime already. Nothing changed."),
     "everywhere": ("ok", "Every other sign-in has ended. This browser stays signed in."),
 }
@@ -3962,13 +3963,14 @@ def _session_back(code: str) -> Response:
 @app.post("/settings/session-lifetime")
 async def settings_session_lifetime(request: Request):
     """Choose how long a sign-in lasts (#531), from the choices on the page.
-    PATCHBAY_SESSION_HOURS, when set, owns it. This browser gets a fresh
-    cookie for the new lifetime, so a shorter one doesn't sign it out."""
+    PATCHBAY_SESSION_HOURS, when set, owns it. Nothing renews a sign-in,
+    this browser's included: a lifetime shorter than this browser's sign-in
+    ends it too, and a stolen cookie can't extend itself by a choice."""
     from urllib.parse import parse_qs
 
     from starlette.concurrency import run_in_threadpool
 
-    settings, who = await _session_editor(request)
+    settings, _who = await _session_editor(request)
     env = await run_in_threadpool(environment)
     if access.lifetime_lock(env):
         raise HTTPException(409, f"The env file sets {access.LIFETIME_VAR}, so Settings can't "
@@ -3986,31 +3988,33 @@ async def settings_session_lifetime(request: Request):
     def store() -> None:
         with db.connect(settings.db_path) as conn:
             conn.execute("PRAGMA busy_timeout = 30000")
-            access.set_session_hours(conn, _author(request, settings), hours)
+            access.set_session_hours(conn, _author(request, settings), hours,
+                                     settings.session_hours)
     await run_in_threadpool(store)
-    fresh = await run_in_threadpool(load_settings, read_db=False)
-    response = _session_back("saved")
-    await run_in_threadpool(auth.set_session, response, request, fresh, who)
-    return response
+    return _session_back("saved")
 
 
 @app.post("/settings/sign-out-everywhere")
 async def settings_sign_out_everywhere(request: Request):
     """End every sign-in (#531): a new session generation changes every
-    session's fingerprint. This browser then gets a fresh cookie, as after a
-    password change; to end it too, sign out."""
+    session's fingerprint. This browser keeps its sign-in, rebound to the new
+    fingerprint with the issue time and expiry it had, so pressing it never
+    renews a sign-in; to end this one too, sign out."""
+    import dataclasses
+
     from starlette.concurrency import run_in_threadpool
 
-    settings, who = await _session_editor(request)
+    settings, _who = await _session_editor(request)
 
-    def store() -> None:
+    def store() -> str:
         with db.connect(settings.db_path) as conn:
             conn.execute("PRAGMA busy_timeout = 30000")
-            access.sign_out_everywhere(conn, _author(request, settings))
-    await run_in_threadpool(store)
-    fresh = await run_in_threadpool(load_settings, read_db=False)
+            return access.sign_out_everywhere(conn, _author(request, settings))
+    generation = await run_in_threadpool(store)
     response = _session_back("everywhere")
-    await run_in_threadpool(auth.set_session, response, request, fresh, who)
+    # the generation just written, not a read that a busy database could miss
+    await run_in_threadpool(auth.keep_session, response, request,
+                            dataclasses.replace(settings, session_generation=generation))
     return response
 
 

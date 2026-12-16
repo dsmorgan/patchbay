@@ -32,7 +32,8 @@
   <p class="help">Sign-in is off, so there is no sign-in to last or to end.</p>
   {% else %}
   <p class="help">How long a sign-in lasts before patchbay asks for it again. A shorter lifetime ends the
-  sign-ins older than it at once; a longer one applies from the next sign-in.</p>
+  sign-ins older than it at once, this one too if it is, and they stay ended if you choose a longer one
+  later. A longer lifetime applies from the next sign-in.</p>
   {% if signin.lifetime_from == "env" %}
   <p>A sign-in lasts <strong>{{ signin.lifetime }}</strong>.</p>
   <p class="help">The env file sets <span class="mono">{{ signin.lifetime_var }}</span> (in

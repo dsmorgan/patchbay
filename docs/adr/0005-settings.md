@@ -183,13 +183,13 @@ this ADR and the first amendment stand.
 
 The two reasons to keep sign-in out of the UI don't apply here:
 
-- **Lockout.** The shortest lifetime is 1 hour, and saving one gives the
-  browser that saved it a fresh sign-in, so no choice signs you out.
+- **Lockout.** The shortest lifetime is 1 hour. A shorter one can end your
+  own sign-in, and you sign in again.
 - **An open UI rewriting its own gate.** Only a signed-in session can change
   the lifetime or sign everyone out, and with sign-in off there is nothing to
-  change. A longer lifetime never lengthens a sign-in already issued, so a
-  stolen cookie can't extend itself; a shorter one ends the older sign-ins at
-  once.
+  change. Neither action renews a sign-in, and a longer lifetime never
+  lengthens one already issued, so a stolen cookie can't extend itself. A
+  shorter one ends the older sign-ins at once, for good.
 
 The mode, OIDC, the session secret, allowed hosts, and the rest of the list
 above stay in the env file.

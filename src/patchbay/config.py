@@ -290,6 +290,9 @@ class Settings:
     # The stored session generation (#531), part of every session's
     # fingerprint; "" until Sign out everywhere first runs.
     session_generation: str = ""
+    # The earliest issue time a session may have (#531): moved forward when
+    # Settings shortens the lifetime; 0 until then.
+    session_not_before: float = 0
     # Each source's own certificate check, where it has one: vCenter often
     # serves a self-signed cert, so it can relax alone without weakening the
     # rest.
@@ -536,8 +539,8 @@ def load_settings(*, read_db: bool = True) -> Settings:
     signin_unreadable = environ.maps[2].get(access.UNREADABLE_FLAG) == "1"
     session = _session(environ, env("PATCHBAY_DB", "patchbay.db"), auth_mode)
     if session is None:     # the database holds the generation, and can't be read yet
-        signin_unreadable, session = True, (access.SESSION_HOURS_DEFAULT, "default", "")
-    session_hours, session_from, generation = session
+        signin_unreadable, session = True, (access.SESSION_HOURS_DEFAULT, "default", "", 0)
+    session_hours, session_from, generation, not_before = session
     if session_from == "env":
         raw = env(access.LIFETIME_VAR) or ""
         if (problem := access.bounded_hours(raw)[1]) is not None:
@@ -563,6 +566,7 @@ def load_settings(*, read_db: bool = True) -> Settings:
         session_hours=session_hours,
         session_hours_from=session_from,
         session_generation=generation,
+        session_not_before=not_before,
         oidc_client_id=env("PATCHBAY_OIDC_CLIENT_ID"),
         oidc_client_secret=env("PATCHBAY_OIDC_CLIENT_SECRET"),
         oidc_auth_url=env("PATCHBAY_OIDC_AUTH_URL"),
@@ -596,9 +600,9 @@ _warned: set[str] = set()   # each lifetime warning is logged once per process
 
 
 def _session(environ: ChainMap, db_path: str,
-             auth_mode: str) -> tuple[float, str, str] | None:
-    """The sign-in lifetime in hours, where it came from, and the session
-    generation (#531). PATCHBAY_SESSION_HOURS in the environment or the env
+             auth_mode: str) -> tuple[float, str, str, float] | None:
+    """The sign-in lifetime in hours, where it came from, the session
+    generation, and the earliest issue time a session may have (#531). PATCHBAY_SESSION_HOURS in the environment or the env
     file wins; else the value chosen on Settings; else the default. With
     sign-in off nothing reads the database. None while sign-in is on and the
     database has never been read: the generation decides which sessions
@@ -610,8 +614,9 @@ def _session(environ: ChainMap, db_path: str,
     if state is access.UNKNOWN:
         return None
     stored = state if isinstance(state, access.State) else access.State()
+    gen, cutoff = stored.session_generation, stored.session_not_before
     if raw is not None:
-        return access.bounded_hours(raw)[0], "env", stored.session_generation
+        return access.bounded_hours(raw)[0], "env", gen, cutoff
     if stored.session_hours is not None:
-        return stored.session_hours, "stored", stored.session_generation
-    return access.SESSION_HOURS_DEFAULT, "default", stored.session_generation
+        return stored.session_hours, "stored", gen, cutoff
+    return access.SESSION_HOURS_DEFAULT, "default", gen, cutoff
