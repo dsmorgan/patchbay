@@ -269,7 +269,7 @@ def _index() -> tuple[Entry, ...]:
             if anchor not in s.groups:
                 continue
             for n in names:
-                v = view.SINGLES[n]
+                v = view.single(n)
                 out.append(Entry(s, f"live-{n}", v.title, v.help, heading))
         for anchor, title, words in s.items:
             out.append(Entry(s, anchor, title, words))

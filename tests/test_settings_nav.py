@@ -286,3 +286,15 @@ def test_the_section_link_keeps_its_query_safe(client):
     r = client.get("/settings?" + "add=cables&from.device=" + "%3Cimg%20src%3Dx%3E")
     assert urlsplit(str(r.url)).path == "/settings/cables"
     assert "<img src=x>" not in r.text
+
+
+def test_search_snippets_follow_how_patchbay_runs(monkeypatch):
+    """The share setting's help names Compose or the Podman units (#521); the
+    search index holds the text that fits the run, not the Compose one."""
+    def share_text():
+        return next(e.text for e in nav._index() if e.anchor == "live-snapshot_share")
+
+    monkeypatch.setenv("container", "oci")
+    assert "compose.yaml" in share_text() and "drop-in" not in share_text()
+    monkeypatch.setenv("container", "podman")
+    assert "drop-in" in share_text() and "compose.yaml" not in share_text()

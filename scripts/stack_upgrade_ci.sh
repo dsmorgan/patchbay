@@ -32,6 +32,7 @@ set -euo pipefail
 
 here=$(cd "$(dirname "$0")/.." && pwd)
 registry=ghcr.io/dsmorgan
+poll_retry_s=0    # Docker names resolve at once: a failing poll or add is a verdict
 # shellcheck source=scripts/upgrade_checks.sh
 . "$here/scripts/upgrade_checks.sh"
 

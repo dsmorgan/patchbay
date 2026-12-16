@@ -15,6 +15,11 @@
 # by name repeats within a bound, and the last answer is the verdict. An HTTP
 # status from the engine is a verdict at once.
 
+# poll_retry_s: how long good_poll repeats while a poll fails, and add_sim
+# repeats an add that fails. 90 under Podman, whose DNS can drop a lookup; a
+# Docker caller sets 0, because a failing poll there is a verdict (#418).
+poll_retry_s=${poll_retry_s:-90}
+
 # sim_devices: 1 once the monitoring engine monitors the simulated device, 0
 # before. A caller whose previous release can't add it (a Podman bundle from
 # before #520 has no NET_RAW, so LibreNMS can't ping) sets 0 and adds it after
@@ -65,10 +70,10 @@ api_status() {
 
 # good_poll WHEN: a poll reads LibreNMS (the simulated device and its ports,
 # once sim_devices is 1) and Oxidized, it exits 0, and no source fails; it
-# repeats for 90 s while it exits otherwise or a source fails. Leaves the
+# repeats for poll_retry_s while it exits otherwise or a source fails. Leaves the
 # poll's output in $poll.
 good_poll() {
-    local when=$1 end=$((SECONDS + 90)) rc
+    local when=$1 end=$((SECONDS + poll_retry_s)) rc
     while :; do
         rc=0
         poll=$(in_poller patchbay poll 2>&1) || rc=$?
@@ -98,7 +103,11 @@ CONF
 
 # add_sim HOST: the monitoring engine monitors the simulated device
 add_sim() {
-    lnms device:add --v2c -c cipublic "$1" || fail "the monitoring engine didn't add $1"
+    local end=$((SECONDS + poll_retry_s))
+    until lnms device:add --v2c -c cipublic "$1"; do    # a name can fail to resolve for a moment
+        [ "$SECONDS" -lt "$end" ] || fail "the monitoring engine didn't add $1"
+        sleep 3
+    done
     lnms device:discover "$1" > /dev/null || fail "the monitoring engine didn't discover $1"
     lnms device:poll "$1" > /dev/null || fail "the monitoring engine didn't poll $1"
 }
