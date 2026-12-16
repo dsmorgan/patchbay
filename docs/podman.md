@@ -374,21 +374,22 @@ release, which the release before it supports
 back: its monitoring engine would start on a database that the newer engine
 has already migrated, and patchbay's backup doesn't hold that database.
 
-You can go back to the release that you upgraded from. patchbay never
-migrates its database backwards, so restore the backup that the upgrade took,
-with the newer image, before you start the earlier one. The restore needs the
-stack stopped.
+You can go back one minor only, to the release that you upgraded from.
+patchbay never migrates its database backwards, so restore the backup that
+the upgrade took, with the newer image, before you start the earlier one. The
+restore needs the stack stopped.
 
-1. Stop the stack, and find the newer image, which is the one the units name
-   now (the line shows, for example, `Image=ghcr.io/dsmorgan/patchbay:0.37.0`):
+1. Stop the stack, and find the newer image, which is the one that the
+   `patchbay` unit runs now (the command prints, for example,
+   `ghcr.io/dsmorgan/patchbay:0.37.0`):
 
    ```sh
    systemctl --user stop patchbay
-   grep '^Image=' ~/.config/containers/systemd/patchbay.container
+   systemctl --user cat patchbay | grep -o 'ghcr.io/dsmorgan/patchbay:[^ ]*' | sort -u
    ```
 
 1. Restore the newest backup that an upgrade took, in a one-off container
-   with the same data volume. Use the image from the `Image=` line:
+   with the same data volume. Use the image that the last command printed:
 
    ```sh
    podman run --rm -v patchbay-data:/data ghcr.io/dsmorgan/patchbay:0.37.0 patchbay restore --pre-upgrade
@@ -399,8 +400,26 @@ stack stopped.
    command keeps your current password. See [Restore](deployment.md#restore)
    for everything it checks and keeps.
 
-1. Set the image of patchbay's three units to the earlier release, and
-   start. Set `VERSION` to the release that you go back to:
+1. Set the image of patchbay's three units to the earlier release, and check
+   it. This is the one edit of the extracted units that the guide asks for.
+   The pattern matches patchbay's own image only, so the engines' units keep
+   theirs. The next upgrade removes the units and extracts the new ones,
+   which ends the go back.
+
+   Two kinds of override win over this edit, so deal with them first:
+
+   - If you keep full copies of units for Podman 4.9
+     ([Override a unit](#override-a-unit)), the bundle is in the system's
+     directory for users. Run the `sed` below on the files there, with
+     `sudo` (`/etc/containers/systemd/users/$(id -u)/$unit.container`), and
+     also on each copy of these three units that you keep in
+     `~/.config/containers/systemd`, because the copy wins.
+   - A drop-in that sets `Image=`, such as the example in
+     [Override a unit](#override-a-unit), wins too: set the image there
+     instead.
+
+   Set `VERSION` to the release that you go back to, set the images, and
+   show the image that each unit now runs:
 
    ```sh
    VERSION=0.36.0
@@ -408,29 +427,31 @@ stack stopped.
      sed -i "s#^Image=ghcr.io/dsmorgan/patchbay:.*#Image=ghcr.io/dsmorgan/patchbay:$VERSION#" ~/.config/containers/systemd/$unit.container
    done
    systemctl --user daemon-reload
-   systemctl --user start patchbay
+   for unit in patchbay patchbay-poller patchbay-init; do
+     echo "$unit: $(systemctl --user cat $unit | grep -o 'ghcr.io/dsmorgan/patchbay:[^ ]*' | sort -u)"
+   done
    ```
 
-   This is the one edit of the extracted units that the guide asks for, and
-   an install from the steps above runs the same commands on every Podman
-   version. The pattern matches patchbay's own image only, so the engines'
-   units keep theirs. The next upgrade removes the units and extracts the new
-   ones, which ends the go back.
+   The last loop prints three lines, and each names the release that you
+   go back to, such as `patchbay-poller: ghcr.io/dsmorgan/patchbay:0.36.0`.
+   If a line names another release, or more than one image, a copy or a
+   drop-in still sets that unit's image. Fix it, run `daemon-reload`, and
+   check again before you start: a unit that runs the newer image would
+   migrate the restored database forward again.
 
-   If you keep full copies of units for Podman 4.9
-   ([Override a unit](#override-a-unit)), the bundle is in the system's
-   directory for users: run the `sed` on the files there, with `sudo`
-   (`/etc/containers/systemd/users/$(id -u)/$unit.container`), and on each
-   copy of these three units that you keep in `~/.config/containers/systemd`,
-   because the copy wins. A drop-in that sets `Image=` wins over the edit too:
-   set the image there instead.
+1. Start the stack:
+
+   ```sh
+   systemctl --user start patchbay
+   ```
 
 1. Open `/ops`: the header shows the earlier release.
 
 The CI job takes a backup, restores it with the commands in step 2, restarts,
 and checks that the password still signs in. It also starts the previous
 release's bundle, adds a simulated device, upgrades to the new bundle, and
-goes back with the commands above. After the upgrade and after going back,
+goes back with the commands above, including the check of each unit's
+image. After the upgrade and after going back,
 it checks what the Compose upgrade test checks: the engines' health, that
 their link files and token didn't change and the engine takes the token, and
 a poll that reads both engines and the device. After going back, it also

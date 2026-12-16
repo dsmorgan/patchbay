@@ -268,10 +268,15 @@ for unit in patchbay patchbay-poller patchbay-init; do
   sed -i "s#^Image=ghcr.io/dsmorgan/patchbay:.*#Image=ghcr.io/dsmorgan/patchbay:<earlier release>#" ~/.config/containers/systemd/$unit.container
 done
 systemctl --user daemon-reload
+for unit in patchbay patchbay-poller patchbay-init; do
+  echo "$unit: $(systemctl --user cat $unit | grep -o 'ghcr.io/dsmorgan/patchbay:[^ ]*' | sort -u)"
+done
 systemctl --user start patchbay
 ```
 
-The next upgrade replaces the units, which ends the go back. CI runs these
+The check before the start shows each unit's image, so a copy or a drop-in
+that still sets the newer one shows before it can migrate the restored
+database again. The next upgrade replaces the units, which ends the go back. CI runs these
 commands after an upgrade from the previous release's bundle, and checks the
 engines and a poll afterward (#504).
 

@@ -320,6 +320,10 @@ if [ -n "$old_bundle" ]; then
     if grep -qx 'AddCapability=NET_RAW' "$units/patchbay-monitor.container"; then
         add_sim snmp-sim
     else
+        case "$old_version" in
+            0.3[6-9].* | 0.4[0-2].*) ;;
+            *) fail "the previous bundle ($old_version) has no NET_RAW for the monitoring engine, and every release from 0.43.0 has it (#520)" ;;
+        esac
         echo "the previous bundle's monitoring engine can't ping (#520): the device is added after the upgrade"
         sim_devices=0
     fi
@@ -358,10 +362,10 @@ print(release.recorded_release(c))" | tr -d '\r')
     echo "upgraded from $old_version to $now"
 
     step "go back, as the guide does: stop, restore the pre-upgrade backup with the newer image, set the earlier image on patchbay's three units"
-    # the guide's grep shows the newer image, which runs the restore
-    newer=$(sed -n 's/^Image=//p' "$units/patchbay.container")
-    [ "$newer" = ghcr.io/dsmorgan/patchbay:ci ] || fail "patchbay.container names $newer, not the image that the guide's grep shows"
     stop_stack
+    # the guide's command shows the newer image, which runs the restore
+    newer=$(sctl cat patchbay | grep -o 'ghcr.io/dsmorgan/patchbay:[^ ]*' | sort -u)
+    [ "$newer" = ghcr.io/dsmorgan/patchbay:ci ] || fail "the patchbay unit runs '$newer', not this checkout's image"
     restored=$(podman run --rm -v patchbay-data:/data "$newer" patchbay restore --pre-upgrade 2>&1) \
         || { echo "$restored"; fail "patchbay restore --pre-upgrade failed"; }
     echo "$restored"
@@ -370,6 +374,14 @@ print(release.recorded_release(c))" | tr -d '\r')
         sed -i "s#^Image=ghcr.io/dsmorgan/patchbay:.*#Image=ghcr.io/dsmorgan/patchbay:$VERSION#" "$units/$unit.container"
     done
     sctl daemon-reload
+    # the guide's check: each unit prints one line, naming the earlier release
+    shown=$(for unit in patchbay patchbay-poller patchbay-init; do
+        echo "$unit: $(systemctl --user cat $unit | grep -o 'ghcr.io/dsmorgan/patchbay:[^ ]*' | sort -u)"
+    done)
+    echo "$shown"
+    [ "$shown" = "$(printf 'patchbay: %s\npatchbay-poller: %s\npatchbay-init: %s' "ghcr.io/dsmorgan/patchbay:$VERSION" \
+        "ghcr.io/dsmorgan/patchbay:$VERSION" "ghcr.io/dsmorgan/patchbay:$VERSION")" ] \
+        || fail "the guide's check doesn't show release $VERSION for each of patchbay's units"
     sctl start patchbay
     stack_up
     monitor_answers
