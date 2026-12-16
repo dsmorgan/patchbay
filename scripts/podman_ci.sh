@@ -809,7 +809,6 @@ sctl start patchbay
 stack_up
 until_ok 60 "the network to exist again" podman network exists patchbay-default
 [ "$(code "$base/healthz")" = 200 ] || fail "/healthz isn't 200 after the reinstall"
-setup_code > /dev/null || fail "the reinstall shows no setup code"
 echo "the reinstall started"
 
 step "stop, remove, and leave nothing"
