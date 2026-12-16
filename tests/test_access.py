@@ -652,8 +652,15 @@ def _signs_in_with_the_env_password():
     with TestClient(_web().app, follow_redirects=False) as c:
         r = c.get("/")
         assert r.status_code == 303 and r.headers["location"].startswith("/login")
-        assert c.get("/setup").status_code != 200
+        assert c.get("/setup").status_code == 303
+        # a database marked for setup takes no password from the setup page
+        for page in ("/setup", "/setup/restore"):
+            r = c.post(page, headers=SAME, data={"code": "", "password": "taken over",
+                                                 "again": "taken over"})
+            assert r.status_code in (303, 401, 403) and "/setup/wizard" not in r.headers.get(
+                "location", "")
         assert c.get("/healthz").status_code == 200
+    assert access.HASH_KEY not in set(_state(load_settings(read_db=False).db_path))
 
 
 @pytest.mark.parametrize("how", ["plain", "hash"])
@@ -726,4 +733,25 @@ def test_auth_password_with_an_env_password_is_unchanged(clean_env, tmp_path, ho
     path = str(tmp_path / "test.db")
     assert premigrate.prepare(path, "web") is None
     assert access.CODE_KEY not in set(_state(path))     # the env file owns the mode
+    _signs_in_with_the_env_password()
+
+
+@pytest.mark.parametrize("mode, open_", [("None", True), (" none ", True), ("PASSWORD", False)])
+def test_the_mode_in_any_case_or_spacing_decides(clean_env, tmp_path, mode, open_):
+    path = str(tmp_path / "test.db")
+    assert premigrate.prepare(path, "web") is None
+    clean_env.setenv("PATCHBAY_AUTH", mode)
+    _set_env_password(clean_env, "plain")
+    with TestClient(_web().app, follow_redirects=False) as c:
+        assert (c.get("/").status_code == 200) == open_
+
+
+def test_an_empty_mode_in_the_environment_hides_no_env_file_password(clean_env, tmp_path):
+    """Compose passes an unset variable as an empty one."""
+    path = str(tmp_path / "test.db")
+    assert premigrate.prepare(path, "web") is None
+    env_file = tmp_path / ".env"
+    env_file.write_text(f"PATCHBAY_PASSWORD={ENV_PASSWORD}\n")
+    clean_env.setenv("PATCHBAY_ENV", str(env_file))
+    clean_env.setenv("PATCHBAY_AUTH", "")
     _signs_in_with_the_env_password()

@@ -9,7 +9,7 @@ put.
 ## [Unreleased]
 
 ### Upgrade notes
-- A password in the env file now turns sign-in on. An install whose env file (or environment) sets `PATCHBAY_PASSWORD_HASH` or `PATCHBAY_PASSWORD` without `PATCHBAY_AUTH`, and that had no password of its own in the database, ran with sign-in off: the password did nothing. From this release, that password turns sign-in on, so after the upgrade patchbay asks for it. As whenever sign-in turns on, the data sources in the env file become editable on **Settings**, and the database takes them over (ADR-0005 rule 4). To keep the install open, set `PATCHBAY_AUTH=none` in the env file and restart patchbay. Only `PATCHBAY_AUTH=none` turns sign-in off. (#530)
+- A password in the env file now turns sign-in on. An install whose env file (or environment) sets `PATCHBAY_PASSWORD_HASH` or `PATCHBAY_PASSWORD` without `PATCHBAY_AUTH`, and that had no password of its own in the database, ran with sign-in off: the password did nothing. From this release, that password turns sign-in on, so after the upgrade patchbay asks for it. As whenever sign-in turns on, the data sources that the env file sets become editable on **Settings**, and the database takes them over (ADR-0005 rule 4). To keep the install open, set `PATCHBAY_AUTH=none` in the env file and restart patchbay. Only `PATCHBAY_AUTH=none` turns sign-in off. (#530)
 
 ### Changed
 - Podman: the guide says that a crash of the `patchbay` container restarts the whole stack, unlike Compose, and that it recovers by itself. The Podman CI job kills `patchbay` and checks that every unit restarts and comes back healthy. (#514)
