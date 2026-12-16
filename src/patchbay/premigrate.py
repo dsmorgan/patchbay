@@ -636,12 +636,15 @@ def refusal(path: str, what: str) -> int | None:
 
 def _first_run_of_a_stack() -> bool:
     """A new database that the stack file started (#335): the stack file passes
-    PATCHBAY_STACK, and an env file that sets the sign-in mode or a password
-    keeps its say. A checkout, the demo, and any compose install without the
-    variable never get setup mode."""
+    PATCHBAY_STACK, and an env file that sets the sign-in mode keeps its say.
+    A password there without the mode still marks the database: sign-in uses
+    that password, and if it goes from the env file, the install is in setup
+    mode, never open. A checkout, the demo, and any compose install without
+    the variable never get setup mode."""
     from .config import environment
     env = environment()
-    return bool((env.get("PATCHBAY_STACK") or "").strip()) and access.env_lock(env) is None
+    return (bool((env.get("PATCHBAY_STACK") or "").strip())
+            and not access.env_mode(env))
 
 
 def prepare(path: str, what: str, *, create: bool = True,

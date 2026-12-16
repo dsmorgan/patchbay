@@ -400,9 +400,9 @@ the [data sources](#who-can-edit-data-sources) are read-only there.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `PATCHBAY_AUTH` | `none` | `none`, `password`, or `oidc` |
-| `PATCHBAY_PASSWORD_HASH` | — | For `password` mode: output of `patchbay hash-password` |
-| `PATCHBAY_PASSWORD` | — | For `password` mode: the shared secret in plain text (works, but prefer the hash) |
+| `PATCHBAY_AUTH` | `none` | `none`, `password`, or `oidc`. Unset, a password in the env file or the database means `password` |
+| `PATCHBAY_PASSWORD_HASH` | — | The password, as the output of `patchbay hash-password`. It turns sign-in on unless `PATCHBAY_AUTH` says otherwise |
+| `PATCHBAY_PASSWORD` | — | The password in plain text (works, but prefer the hash). It turns sign-in on unless `PATCHBAY_AUTH` says otherwise |
 | `PATCHBAY_SESSION_HOURS` | `12` | Session cookie lifetime |
 | `PATCHBAY_SESSION_SECRET` | auto | Cookie-signing secret. Auto-generated once and persisted in the DB when unset; set explicitly only to share sessions across replicas |
 
@@ -423,7 +423,11 @@ redirects to `/setup`, and `/mcp` answers `404`. `/healthz` answers `200`
 while setup is pending, because a container that waits for its owner has
 nothing wrong with it. An install that already has a database, a checkout, the
 demo, and a compose install without `PATCHBAY_STACK` never start in setup
-mode, and keep the sign-in mode they have, including `none`.
+mode, and keep the sign-in mode they have, including `none`. Nor does a new
+install whose env file sets a password (`PATCHBAY_PASSWORD_HASH` or
+`PATCHBAY_PASSWORD`): sign-in is on with that password from the first start.
+Its database still waits for a password of its own, so if that variable
+later leaves the env file, the install starts in setup mode, not open.
 
 Each start in setup mode makes a setup code, such as `4F7K-92QM`, and prints
 it in the log with the address:
@@ -473,9 +477,11 @@ The env file wins. While the environment or the env file sets
 `PATCHBAY_AUTH`, `PATCHBAY_PASSWORD_HASH`, or `PATCHBAY_PASSWORD`, the
 database's password is unused, **Settings** says that the env file owns sign-in
 and has no controls, `patchbay access set-password` refuses, and
-`patchbay hash-password` and the variables work as before. A
-`PATCHBAY_PASSWORD_HASH` or `PATCHBAY_PASSWORD` without `PATCHBAY_AUTH`
-replaces the stored password and leaves sign-in on. OIDC stays in the
+`patchbay hash-password` and the variables work as before. A password in the
+environment or the env file turns sign-in on: a `PATCHBAY_PASSWORD_HASH` or
+`PATCHBAY_PASSWORD` without `PATCHBAY_AUTH` means `password` mode with that
+password, whether or not the database has one, and replaces a stored password.
+Only `PATCHBAY_AUTH=none` turns sign-in off, password or not. OIDC stays in the
 env file.
 
 Whether the database holds a password decides whether sign-in is on, so

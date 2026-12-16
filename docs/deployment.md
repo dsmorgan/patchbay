@@ -368,7 +368,9 @@ from the command line instead, or to reset a forgotten one, run
 [First-run setup and the stored password](configuration.md#first-run-setup-and-the-stored-password).
 This applies only to a database that the stack file creates: an install that
 already has a database, or a compose file of your own that doesn't set
-`PATCHBAY_STACK`, keeps the sign-in mode it has.
+`PATCHBAY_STACK`, keeps the sign-in mode it has. An env file that sets a
+password (`PATCHBAY_PASSWORD_HASH` or `PATCHBAY_PASSWORD`) skips setup: sign-in
+is on with that password.
 
 If you turn sign-in off with `PATCHBAY_AUTH=none` in the env file
 (`/data/.env` in the container), also set `PATCHBAY_ALLOWED_HOSTS` there to

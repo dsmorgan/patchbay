@@ -631,3 +631,99 @@ def _short_wait(real):
     def locked(directory, what, wait, ceiling=None):
         return real(directory, what, 0.5, ceiling=0.5)
     return locked
+
+
+# --- a password in the env file turns sign-in on (#PR) ------------------------------------------
+
+ENV_PASSWORD = "an env password"
+
+
+def _set_env_password(env, how):
+    if how == "hash":
+        env.setenv("PATCHBAY_PASSWORD_HASH", auth.hash_password(ENV_PASSWORD))
+    else:
+        env.setenv("PATCHBAY_PASSWORD", ENV_PASSWORD)
+
+
+def _signs_in_with_the_env_password():
+    s = load_settings(read_db=False)
+    assert s.auth_mode == "password" and not s.setup
+    assert auth.check_password(s, ENV_PASSWORD) and not auth.check_password(s, "a guess at it")
+    with TestClient(_web().app, follow_redirects=False) as c:
+        r = c.get("/")
+        assert r.status_code == 303 and r.headers["location"].startswith("/login")
+        assert c.get("/setup").status_code != 200
+        assert c.get("/healthz").status_code == 200
+
+
+@pytest.mark.parametrize("how", ["plain", "hash"])
+def test_a_new_stack_install_with_an_env_password_signs_in_with_it(clean_env, tmp_path,
+                                                                   capsys, how):
+    """No setup mode and no setup code: the env file has the password."""
+    clean_env.setenv("PATCHBAY_STACK", "1")
+    _set_env_password(clean_env, how)
+    path = str(tmp_path / "test.db")
+    assert premigrate.prepare(path, "web") is None
+    cli._announce_setup(load_settings(), 8080)
+    assert "setup code" not in capsys.readouterr().out
+    _signs_in_with_the_env_password()
+
+
+def test_a_new_stack_install_whose_env_password_goes_is_in_setup_mode(clean_env, tmp_path):
+    """Its database is marked for setup all the same, so taking the password
+    out of the env file leaves it waiting for one, never open."""
+    clean_env.setenv("PATCHBAY_STACK", "1")
+    _set_env_password(clean_env, "plain")
+    path = str(tmp_path / "test.db")
+    assert premigrate.prepare(path, "web") is None
+    clean_env.delenv("PATCHBAY_PASSWORD")
+    access.forget()
+    s = load_settings(read_db=False)
+    assert s.setup and s.auth_mode == "password"
+
+
+@pytest.mark.parametrize("how", ["plain", "hash"])
+def test_an_existing_install_with_an_env_password_signs_in_with_it(clean_env, tmp_path, how):
+    """An install with no stored password and no setup mode ran open with a
+    password in its env file; now that password turns sign-in on."""
+    path = str(tmp_path / "test.db")
+    assert premigrate.prepare(path, "web") is None      # no stack: sign-in off
+    assert load_settings(read_db=False).auth_mode == "none"
+    _set_env_password(clean_env, how)
+    _signs_in_with_the_env_password()
+
+
+def test_an_env_password_needs_no_read_of_the_database(clean_env, tmp_path, monkeypatch, held):
+    """The env file decides, so a busy database neither opens the install
+    nor answers 503."""
+    path = str(tmp_path / "test.db")
+    assert premigrate.prepare(path, "web") is None
+    _set_env_password(clean_env, "plain")
+    access.forget()
+    monkeypatch.setattr(access, "FIRST_TIMEOUT", 0.1)
+    held(path)
+    s = load_settings(read_db=False)
+    assert s.auth_mode == "password" and not s.signin_unreadable
+
+
+@pytest.mark.parametrize("how", ["plain", "hash"])
+def test_auth_none_with_an_env_password_stays_open(clean_env, tmp_path, how):
+    path = str(tmp_path / "test.db")
+    _with_password(path, "stored password")
+    clean_env.setenv("PATCHBAY_AUTH", "none")
+    _set_env_password(clean_env, how)
+    s = load_settings(read_db=False)
+    assert s.auth_mode == "none"
+    with TestClient(_web().app, follow_redirects=False) as c:
+        assert c.get("/").status_code == 200
+
+
+@pytest.mark.parametrize("how", ["plain", "hash"])
+def test_auth_password_with_an_env_password_is_unchanged(clean_env, tmp_path, how):
+    clean_env.setenv("PATCHBAY_STACK", "1")
+    clean_env.setenv("PATCHBAY_AUTH", "password")
+    _set_env_password(clean_env, how)
+    path = str(tmp_path / "test.db")
+    assert premigrate.prepare(path, "web") is None
+    assert access.CODE_KEY not in set(_state(path))     # the env file owns the mode
+    _signs_in_with_the_env_password()
