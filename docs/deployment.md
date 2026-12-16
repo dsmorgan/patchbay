@@ -20,12 +20,12 @@ release, the stack revision, and a setup code:
 ```text
 patchbay  | patchbay 0.36.0, stack revision 1
 patchbay  | This install has no password yet.
-patchbay  | Open http://<this host>:8080/setup and enter the setup code 4F7K-92QM
+patchbay  | Open http://<this host>:8113/setup and enter the setup code 4F7K-92QM
+patchbay  | (That is the stack file's port. If you changed it, with PATCHBAY_PORT in Compose or PublishPort= in the Podman unit, use yours.)
 ```
 
-The log names the container's port, 8080. The browser takes it from there, on
-`http://<this host>:8113/setup`, the port that the stack file publishes. A new
-install takes 7 actions in all: the 4 commands above, and then 3 screens.
+The browser takes it from there, on `http://<this host>:8113/setup`, the port
+that the stack file publishes. A new install takes 7 actions in all: the 4 commands above, and then 3 screens.
 
 5. **A password.** Enter the setup code, and choose a password. Sign-in is on
    from then. See [Set the first password](#set-the-first-password).
@@ -353,7 +353,8 @@ docker compose logs patchbay
 ```text
 patchbay 1.0.0, stack revision 2
 This install has no password yet.
-Open http://<this host>:8080/setup and enter the setup code 4F7K-92QM
+Open http://<this host>:8113/setup and enter the setup code 4F7K-92QM
+(That is the stack file's port. If you changed it, with PATCHBAY_PORT in Compose or PublishPort= in the Podman unit, use yours.)
 ```
 
 Open the address on the port that the stack file publishes (8113 unless
@@ -429,7 +430,17 @@ doesn't show the wizard.
    the copy apart from the database backups ([Back up the key
    file](#back-up-the-key-file)). patchbay offers no download of the key
    file, because a download would send it across the network, unencrypted on
-   an install without HTTPS. The screen asks you to confirm that you saved
+   an install without HTTPS.
+
+   The key decrypts the stored credentials and webhook URLs. `patchbay backup`
+   leaves it out on purpose, so it's the one file that a backup can't replace:
+   without it, a restore asks you to enter every credential again. Keep the copy
+   off the host and apart from your backups, in a password manager for example,
+   and then delete the local `./patchbay.key`. You need it only to restore onto a
+   new volume or host ([Restore](#restore)). See
+   [Back up the key file](#back-up-the-key-file).
+
+   The screen asks you to confirm that you saved
    it, and has the switch for [scheduled backups](#scheduled-backups), which
    is on: one backup a day into the `backups` folder of the `data` volume
    (`/data/backups` in the container). **Finish setup** takes you to the map.

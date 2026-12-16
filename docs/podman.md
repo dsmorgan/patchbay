@@ -81,11 +81,12 @@ drop-in override (Podman 5.0 and later) and a rootful install.
    ```text
    patchbay 0.36.0, stack revision 1
    This install has no password yet.
-   Open http://<this host>:8080/setup and enter the setup code 4F7K-92QM
+   Open http://<this host>:8113/setup and enter the setup code 4F7K-92QM
+   (That is the stack file's port. If you changed it, with PATCHBAY_PORT in Compose or PublishPort= in the Podman unit, use yours.)
    ```
 
 1. Open `http://<this host>:8113/setup`, which is the port that the unit
-   publishes (the log names the container's port, 8080), enter the code, and
+   publishes (the log names it too), enter the code, and
    choose a password. The browser goes on to the setup wizard: your first
    switch, its neighbors, and a last screen with the platform sources, the key
    file, and scheduled backups. See
@@ -97,6 +98,14 @@ drop-in override (Podman 5.0 and later) and a rootful install.
    podman cp patchbay:/data/patchbay.key ./patchbay.key
    chmod 600 patchbay.key
    ```
+
+   The key decrypts the stored credentials and webhook URLs. `patchbay backup`
+   leaves it out on purpose, so it's the one file that a backup can't replace:
+   without it, a restore asks you to enter every credential again. Keep the copy
+   off the host and apart from your backups, in a password manager for example,
+   and then delete the local `./patchbay.key`. You need it only to restore onto a
+   new volume or host ([Restore](deployment.md#restore)). See
+   [Back up the key file](deployment.md#back-up-the-key-file).
 
    If the page opens on the host (`curl -s http://127.0.0.1:8113/healthz`
    prints `ok`) but not from another machine, the host's firewall blocks the
@@ -487,6 +496,7 @@ the key file, and the config history), and the networks. Back up first
 
 ```sh
 systemctl --user stop patchbay
+systemctl --user stop 'patchbay-*-network.service' 'patchbay-*-volume.service'
 rm -f ~/.config/containers/systemd/patchbay*.container ~/.config/containers/systemd/patchbay*.volume ~/.config/containers/systemd/patchbay*.network
 rm -rf ~/.config/containers/systemd/patchbay*.container.d
 systemctl --user daemon-reload
@@ -495,6 +505,13 @@ podman network rm patchbay-default patchbay-engines
 rm -r ~/.config/patchbay
 ```
 
+Stop the network and volume units before you delete anything. They stay
+active after the containers stop, and while they are active, systemd treats
+their networks and volumes as made. After a reinstall in the same session, the
+new `patchbay.service` then fails because `podman network rm` deleted a network
+that systemd doesn't remake. For a rootful install, use `sudo systemctl`, the
+paths in [Rootful install](#rootful-install), and `sudo podman`.
+
 ## Troubleshoot
 
 - **`patchbay.service` doesn't exist after `daemon-reload`.** Quadlet
@@ -502,6 +519,18 @@ rm -r ~/.config/patchbay
   patchbay.service` shows it. If that fails, read the generator's errors in
   `journalctl --user`: a unit with a key that your Podman doesn't know fails
   there.
+- **`Error: unable to find network with name or ID patchbay-default` after
+  a remove and a reinstall.** The network unit from before the remove is still
+  active, so systemd doesn't make the network again. Restart the two network
+  units, and then start patchbay:
+
+  ```sh
+  systemctl --user restart patchbay-default-network.service patchbay-engines-network.service
+  systemctl --user start patchbay
+  ```
+
+  [Remove](#remove) stops those units first, so a remove that follows the guide
+  doesn't cause this. A reboot or a new login session also clears it.
 - **The stack stops when you log out.** Run `loginctl enable-linger`.
 - **A network or alias error at the first start.** The backend isn't
   netavark. See [Requirements](#requirements).

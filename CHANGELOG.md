@@ -10,6 +10,8 @@ put.
 
 ### Fixed
 - **Settings** search shows the help for **Deliver snapshot copies to the share** that fits how patchbay runs: under Podman, the units' drop-in and `systemctl --user restart patchbay`, not the Compose `.env`. (#513)
+- Podman: **Remove** in the guide stops the Quadlet network and volume units before it deletes anything. They stay active after the containers stop, so a reinstall in the same login session failed at every start with `unable to find network with name or ID patchbay-default`. The guide's **Troubleshoot** has the error and its workaround, and the Podman CI job now removes the stack with the guide's steps, installs it again without a reboot, and checks that it comes up. (#523)
+- In the stack, the first-start log names the port that the stack file publishes, 8113, in the setup line, and says to use your own port if you changed it, in place of the container's port 8080. Outside the stack, the line keeps the port that `patchbay web` listens on. (#524)
 
 ## [0.43.0] — 2026-12-16
 

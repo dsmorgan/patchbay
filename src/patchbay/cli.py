@@ -446,9 +446,9 @@ def _announce_setup(settings, port: int) -> None:
     and, until someone sets a password, where to go and the setup code. The
     code is made here, at each start, because the database keeps only its
     hash. It appears nowhere else."""
-    stack = (environment().get("PATCHBAY_STACK") or "").strip()
-    if stack:
-        print(f"patchbay {__version__}, stack revision {stack}", flush=True)
+    in_stack = (environment().get("PATCHBAY_STACK") or "").strip()
+    if in_stack:
+        print(f"patchbay {__version__}, stack revision {in_stack}", flush=True)
     if not settings.setup:
         return
     try:
@@ -461,8 +461,13 @@ def _announce_setup(settings, port: int) -> None:
     if code:
         scheme = "https" if settings.tls_mode == "direct" else "http"
         print("This install has no password yet.", flush=True)
-        print(f"Open {scheme}://<this host>:{port}/setup and enter the setup code {code}",
+        # in the stack the app listens on the container's port; a browser uses the published one
+        shown = stack.PUBLISHED_PORT if in_stack else port
+        print(f"Open {scheme}://<this host>:{shown}/setup and enter the setup code {code}",
               flush=True)
+        if in_stack:
+            print("(That is the stack file's port. If you changed it, with PATCHBAY_PORT "
+                  "in Compose or PublishPort= in the Podman unit, use yours.)", flush=True)
         print("Or set the password from the host: patchbay access set-password", flush=True)
 
 
