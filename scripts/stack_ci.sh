@@ -24,7 +24,7 @@
 # start runs it. PATCHBAY_PORT, if set, is the stack file's own published-port
 # key (default 8113). The script removes the stack and its volumes on exit,
 # passing or failing, and on a pass checks that nothing is left.
-set -euo pipefail
+set -Eeuo pipefail
 
 mode=${1:?usage: $0 full|app}
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -75,6 +75,9 @@ cleanup() {
     cd / && rm -rf "$scratch"
     exit "$rc"
 }
+# name any command that fails unchecked (no `|| fail`), before the failure dump (#534);
+# -E carries the trap into functions and subshells
+trap 'echo "::error::failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 trap cleanup EXIT
 
 # until_ok <seconds> <what> <command...>: run the command every 3 seconds

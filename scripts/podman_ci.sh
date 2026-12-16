@@ -25,7 +25,7 @@
 # The script must run as an unprivileged user with sudo. It turns on lingering
 # for that user (no login session exists on a CI runner), uses the default
 # user namespace, and removes everything it made, volumes included, on exit.
-set -euo pipefail
+set -Eeuo pipefail
 
 new_bundle=$(readlink -f "${1:?usage: $0 NEW_BUNDLE [PREVIOUS_BUNDLE [PREVIOUS_VERSION]]}")
 old_bundle=${2:+$(readlink -f "$2")}
@@ -176,6 +176,9 @@ cleanup() {
     rm -rf "$scratch"
     exit "$rc"
 }
+# name any command that fails unchecked (no `|| fail`), before the failure dump (#534);
+# -E carries the trap into functions and subshells
+trap 'echo "::error::failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 trap cleanup EXIT
 
 until_ok() { # until_ok <seconds> <what> <command...>
@@ -226,7 +229,7 @@ install_bundle() {
         ! grep -h '^Image=ghcr.io/dsmorgan/' "$units"/patchbay*.container | grep -qv ':ci$' \
             || fail "a unit still names a published patchbay image"
     fi
-    sctl daemon-reload
+    sctl daemon-reload || { sctl status patchbay --no-pager || true; fail "systemctl daemon-reload failed after extracting the bundle"; }
     sctl cat patchbay.service > /dev/null || fail "systemd didn't generate patchbay.service from the bundle"
 }
 
@@ -740,7 +743,7 @@ signed_in || fail "the password doesn't sign in after a restore"
 
 step "refresh the units, as the guide does: remove the old ones, extract, daemon-reload, restart"
 install_bundle "$new_bundle" 1
-sctl restart patchbay
+sctl restart patchbay || { sctl status patchbay --no-pager || true; fail "systemctl restart patchbay failed after the refresh"; }
 stack_up
 signed_in || fail "the password doesn't sign in after the refresh"
 [ "$(code "$base/healthz")" = 200 ] || fail "/healthz isn't 200 after the refresh"
