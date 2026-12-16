@@ -926,6 +926,9 @@ def test_an_export_holds_no_credential_or_other_env_value(path, client, clean_en
                 "PATCHBAY_SESSION_SECRET", "ACME_API_KEY"):
         clean_env.setenv(var, "canary-env")
     clean_env.setenv("PATCHBAY_LINKS", "sw1:1=x")
+    # sign-in off, so the sources stay in the env file: a password there
+    # without this turns sign-in on, and the database takes them over
+    clean_env.setenv("PATCHBAY_AUTH", "none")
     for seeded in (False, True):
         if seeded:
             start(path)

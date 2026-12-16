@@ -145,3 +145,17 @@ as long as it was declared or known. After the upgrade, a cable whose port is al
 can raise link-down at the first poll. If the port is gone for good, retire an LLDP, \
 UniFi, or known cable from its alert, and for a declared cable, delete the declaration or \
 change it to the port's new name (#491)."""
+
+[[note]]
+id = "env-password-signs-in"
+release = "0.44.0"
+kind = "outside"
+title = "A password in the env file now turns sign-in on"
+body = """An install whose env file (or environment) sets `PATCHBAY_PASSWORD_HASH` or \
+`PATCHBAY_PASSWORD` without `PATCHBAY_AUTH`, and that had no password of its own in the \
+database, ran with sign-in off: the password did nothing. From this release, that password \
+turns sign-in on, so after the upgrade patchbay asks for it. As whenever sign-in turns on, \
+the data sources in the env file become editable on Settings, and the database takes them \
+over (ADR-0005 rule 4). \
+To keep the install open, set `PATCHBAY_AUTH=none` in the env file and restart patchbay. \
+Only `PATCHBAY_AUTH=none` turns sign-in off."""
