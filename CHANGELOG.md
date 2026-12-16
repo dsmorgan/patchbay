@@ -8,6 +8,8 @@ put.
 
 ## [Unreleased]
 
+## [0.44.0] — 2026-12-16
+
 ### Upgrade notes
 - A password in the env file now turns sign-in on. An install whose env file (or environment) sets `PATCHBAY_PASSWORD_HASH` or `PATCHBAY_PASSWORD` without `PATCHBAY_AUTH`, and that had no password of its own in the database, ran with sign-in off: the password did nothing. From this release, that password turns sign-in on, so after the upgrade patchbay asks for it. As whenever sign-in turns on, the data sources that the env file sets become editable on **Settings**, and the database takes them over (ADR-0005 rule 4). To keep the install open, set `PATCHBAY_AUTH=none` in the env file and restart patchbay. Only `PATCHBAY_AUTH=none` turns sign-in off. (#530)
 - A sign-in now lasts 30 days, not 12 hours, on an install that doesn't set `PATCHBAY_SESSION_HOURS`. To choose another lifetime, from 12 hours to 1 year, go to **Settings**, under **Sign-in and MCP token**. A shorter one ends the older sign-ins at once. **Sign out everywhere**, on the same page, ends every sign-in, yours too. (#531)
