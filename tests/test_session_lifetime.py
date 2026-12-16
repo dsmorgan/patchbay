@@ -326,7 +326,7 @@ def _cleared(r) -> bool:
     """A response that clears the session cookie and sets no new one."""
     cookies = r.headers.get_list("set-cookie")
     return len(cookies) == 1 and cookies[0].startswith(f"{auth.SESSION_COOKIE}=") \
-        and _max_age(r) == 0
+        and _max_age(r) == 0 and "Path=/;" in cookies[0] + ";" and "Domain=" not in cookies[0]
 
 
 def test_sign_out_everywhere_ends_every_sign_in_this_one_too(password_env):
