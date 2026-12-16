@@ -129,6 +129,11 @@ To check the stack, run `systemctl --user list-units 'patchbay*'` and
 can restart a few times while the monitoring database starts. That is
 expected, and `Restart=always` covers it.
 
+Unlike Compose, a crash of the `patchbay` container restarts the whole stack,
+because every other unit is `PartOf=patchbay.service`. The stack comes back by
+itself in about half a minute. systemd stops each of the other units with a
+normal shutdown before it starts them again.
+
 ### Check health
 
 The image's own `HEALTHCHECK` doesn't apply under Podman, so the units carry
