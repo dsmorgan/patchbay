@@ -192,10 +192,31 @@ def test_the_start_logs_the_address_and_the_code_and_nothing_else_does(stack, ca
     lines = out.splitlines()
     assert lines[0].startswith("patchbay ") and lines[0].endswith("stack revision 1")
     assert lines[1] == "This install has no password yet."
-    m = re.search(r"Open http://<this host>:8080/setup and enter the setup code (\S+)$", lines[2])
+    # the stack publishes 8113, not the 8080 the app listens on (#524)
+    m = re.search(r"Open http://<this host>:8113/setup and enter the setup code (\S+)$", lines[2])
     assert m and CODE_RE.match(m[1])
+    assert "PATCHBAY_PORT" in lines[3] and "PublishPort=" in lines[3]
     assert access.code_matches(m[1], _state(stack)[access.CODE_KEY])
     assert m[1] not in caplog.text
+    assert "8080" not in out
+
+
+def test_outside_the_stack_the_address_names_the_port_web_listens_on(stack, capsys, monkeypatch):
+    monkeypatch.delenv("PATCHBAY_STACK")
+    cli._announce_setup(load_settings(), 9090)
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "This install has no password yet."
+    assert re.search(r":9090/setup and enter the setup code ", lines[1])
+    assert len(lines) == 3 and "PublishPort" not in "\n".join(lines)
+
+
+def test_the_published_port_is_the_stack_files_default():
+    from pathlib import Path
+    from patchbay import stack as stack_mod
+    template = (Path(__file__).parent.parent / "stack" / "compose.template.yaml").read_text()
+    assert f'${{PATCHBAY_PORT:-{stack_mod.PUBLISHED_PORT}}}' in template
+    quadlet = (Path(__file__).parent.parent / "quadlet" / "patchbay.container").read_text()
+    assert f":{stack_mod.PUBLISHED_PORT}:8080" in quadlet
 
 
 def test_a_finished_setup_logs_no_code(stack, capsys):

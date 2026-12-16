@@ -27,6 +27,11 @@ from . import __version__
 # compose.yaml and compose.app.yaml; raise it only with a layout change.
 REVISION = 2
 
+# The host port that the stack file publishes the web UI on: Compose's
+# PATCHBAY_PORT default and the Quadlet unit's PublishPort. The app listens on
+# 8080 inside its container, which is not where a browser goes (#524).
+PUBLISHED_PORT = 8113
+
 ASSETS = "https://github.com/dsmorgan/patchbay/releases/latest/download"
 # What installs the newest file, run where it is (the quick start). Ops shows
 # refresh() instead. compose.app.yaml is saved as compose.yaml, so every other

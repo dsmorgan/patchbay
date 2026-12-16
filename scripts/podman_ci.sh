@@ -154,6 +154,21 @@ remove() {
     rm -rf "$env_dir"
 }
 
+# guide_remove: the commands of the guide's **Remove** section, run as written,
+# not a copy of them, so the guide and this script can't drift (#523). The
+# simulated device and the test's own override copy aren't the bundle's, and go
+# first.
+guide_remove() {
+    local block
+    block=$(awk '/^## Remove$/ { in_remove = 1; next } in_remove && /^```sh$/ { grab = 1; next }
+        grab && /^```$/ { exit } grab { print }' "$here/docs/podman.md")
+    [ -n "$block" ] || fail "no sh block under Remove in docs/podman.md"
+    grep -q "stop 'patchbay-\*-network.service'" <<< "$block" || fail "the guide's Remove doesn't stop the network units"
+    podman rm -f "$sim" > /dev/null 2>&1 || true
+    sudo rm -rf "$override_dir"
+    bash -euo pipefail -c "$block" || fail "the guide's Remove commands failed"
+}
+
 cleanup() {
     rc=$?
     [ "$rc" -eq 0 ] || diagnose
@@ -776,6 +791,26 @@ px patchbay-poller printenv PATCHBAY_CI_OVERRIDE | grep -qx kept || fail "the ov
 ! diff "$override_dir/patchbay-poller.container" "$units/patchbay-poller.container" > "$scratch/override.diff" || fail "the copy doesn't differ from the new unit"
 grep -q PATCHBAY_CI_OVERRIDE "$scratch/override.diff" || fail "the diff doesn't show the override"
 [ "$(code "$base/healthz")" = 200 ] || fail "/healthz isn't 200 after the override test"
+
+step "Remove, as the guide says, and install again in the same session (#523)"
+# no reboot and no new login session: the network and volume units were
+# active before the Remove, which is what broke a reinstall
+sctl is-active --quiet patchbay-default-network.service || fail "the network unit isn't active before the Remove"
+guide_remove
+left=$( { podman ps -aq; podman volume ls -q --filter name=patchbay; podman network ls -q --filter name=patchbay; } | grep -c . || true)
+[ "$left" = 0 ] || fail "the guide's Remove left $left containers, volumes, or networks"
+[ -z "$(ls "$units" 2> /dev/null | grep '^patchbay' || true)" ] || fail "the guide's Remove left units in $units"
+[ ! -e "$env_dir" ] || fail "the guide's Remove left $env_dir"
+for unit in patchbay-default-network.service patchbay-engines-network.service; do
+    ! sctl is-active --quiet "$unit" || fail "$unit is still active after the guide's Remove"
+done
+install_bundle "$new_bundle" 1
+sctl start patchbay
+stack_up
+until_ok 60 "the network to exist again" podman network exists patchbay-default
+[ "$(code "$base/healthz")" = 200 ] || fail "/healthz isn't 200 after the reinstall"
+setup_code > /dev/null || fail "the reinstall shows no setup code"
+echo "the reinstall started"
 
 step "stop, remove, and leave nothing"
 remove

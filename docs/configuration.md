@@ -431,11 +431,13 @@ it in the log with the address:
 ```text
 patchbay 1.0.0, stack revision 2
 This install has no password yet.
-Open http://<this host>:8080/setup and enter the setup code 4F7K-92QM
+Open http://<this host>:8113/setup and enter the setup code 4F7K-92QM
+(That is the stack file's port. If you changed it, with PATCHBAY_PORT in Compose or PublishPort= in the Podman unit, use yours.)
 ```
 
-The address shows the port that patchbay listens on and the scheme it uses;
-use the port that your compose file publishes for it. The code uses letters and
+In the stack, the address shows the port that the stack file publishes, 8113.
+When you run `patchbay web` from a checkout, it shows the port that it listens
+on. The address uses the scheme that patchbay serves. The code uses letters and
 digits that don't look alike, appears nowhere else, and is stored only as a
 hash. It works once: a restart makes a new code and ends the old one. The
 setup page has the same brake as sign-in on wrong attempts, and the password
