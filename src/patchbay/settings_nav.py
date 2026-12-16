@@ -153,7 +153,7 @@ SECTIONS: tuple[Section, ...] = (
                ("session", "Sign-in lifetime",
                 "How long a sign-in lasts: 12 hours to 1 year, 30 days by default."),
                ("session", "Sign out everywhere",
-                "End every other sign-in, in every browser and on every device, at once."),
+                "End every sign-in, in every browser and on every device, this one too."),
                ("mcp", "MCP token",
                 "The bearer token that an AI assistant opens /mcp with. Create, replace, or "
                 "revoke it."))),

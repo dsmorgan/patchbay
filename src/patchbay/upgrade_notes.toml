@@ -168,5 +168,5 @@ title = "A sign-in now lasts 30 days"
 body = """A sign-in now lasts 30 days, not 12 hours, on an install that doesn't set \
 `PATCHBAY_SESSION_HOURS`. To choose another lifetime, from 12 hours to 1 year, go to \
 Settings, under Sign-in and MCP token. A shorter one ends the older sign-ins at once. \
-Sign out everywhere, on the same page, ends every other sign-in (#531)."""
+Sign out everywhere, on the same page, ends every sign-in, yours too (#531)."""
 applies = "default_session_lifetime"

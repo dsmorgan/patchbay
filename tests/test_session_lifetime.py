@@ -245,13 +245,10 @@ def test_a_stolen_cookie_gains_no_time(password_env):
     before = json.loads(auth._unb64(stolen.rpartition(".")[0]))
     r = _choose(c, 365 * DAY)
     assert r.status_code == 303 and "set-cookie" not in r.headers
+    assert before["exp"] - time.time() <= 3600
     r = c.post("/settings/sign-out-everywhere", headers=SAME)
-    assert r.status_code == 303 and _max_age(r) <= 3600
-    kept = r.headers["set-cookie"].split(f"{auth.SESSION_COOKIE}=")[1].split(";")[0].strip('"')
-    after = json.loads(auth._unb64(kept.rpartition(".")[0]))
-    assert (after["iat"], after["exp"], after["sub"]) == (before["iat"], before["exp"], before["sub"])
-    assert after["fp"] != before["fp"]
-    assert _signed_in(_with(kept)) and not _signed_in(_with(stolen))
+    assert r.status_code == 303 and _max_age(r) == 0         # cleared, never re-issued
+    assert not _signed_in(_with(stolen))
 
 
 def test_a_longer_lifetime_lengthens_no_cookie_already_issued(password_env):
@@ -325,24 +322,41 @@ def test_a_malformed_expiry_is_refused_not_an_error(password_env):
 
 # --- Sign out everywhere -------------------------------------------------------------------
 
-def test_sign_out_everywhere_ends_every_other_sign_in(password_env):
-    c = _client()
+def _cleared(r) -> bool:
+    """A response that clears the session cookie and sets no new one."""
+    cookies = r.headers.get_list("set-cookie")
+    return len(cookies) == 1 and cookies[0].startswith(f"{auth.SESSION_COOKIE}=") \
+        and _max_age(r) == 0
+
+
+def test_sign_out_everywhere_ends_every_sign_in_this_one_too(password_env):
+    mine = auth.session_token(load_settings(), "operator")
+    c = _with(mine)
     others = [_with(_token(age_h=1)), _with(_token(age_h=1, iat=False)), _client()]
     assert all(_signed_in(o) for o in others)
     page = c.get("/settings/access").text
-    assert 'action="/settings/sign-out-everywhere"' in page
+    assert 'action="/settings/sign-out-everywhere"' in page and "this one too" in page
     r = c.post("/settings/sign-out-everywhere", headers=SAME)
-    assert r.status_code == 303 and r.headers["location"].endswith("session=everywhere#session")
+    assert r.status_code == 303 and r.headers["location"] == "/login?note=everywhere"
+    assert _cleared(r)
     assert not any(_signed_in(o) for o in others)
-    assert _signed_in(c)                                     # this browser got a fresh cookie
+    assert not _signed_in(_with(mine))                    # even if the browser kept it
     s = load_settings()
     assert s.session_generation
     assert ("sessions", None, json.dumps("signed out everywhere")) in _history(s.db_path)
+    login = TestClient(_web().app, follow_redirects=False).get("/login?note=everywhere").text
+    assert "Every sign-in has ended, this one too. Sign in again." in login
     # a new sign-in works, and a second press ends it too
-    fresh = _client()
-    assert _signed_in(fresh)
-    assert c.post("/settings/sign-out-everywhere", headers=SAME).status_code == 303
-    assert not _signed_in(fresh) and _signed_in(c)
+    fresh = auth.session_token(load_settings(), "operator")
+    assert _signed_in(_with(fresh))
+    assert _with(fresh).post("/settings/sign-out-everywhere", headers=SAME).status_code == 303
+    assert not _signed_in(_with(fresh))
+
+
+def test_the_login_page_shows_only_known_notes(password_env):
+    anon = TestClient(_web().app, follow_redirects=False)
+    page = anon.get("/login?note=<script>alert(1)</script>").text
+    assert "alert(1)" not in page and 'role="status"' not in page
 
 
 def test_sign_out_everywhere_needs_a_same_site_session(password_env):
@@ -359,10 +373,12 @@ def test_sign_out_everywhere_needs_a_same_site_session(password_env):
 def test_sign_out_everywhere_in_oidc_mode(clean_env):
     for k, v in OIDC_ENV.items():
         clean_env.setenv(k, v)
-    c = _client("alice@example.net")
+    mine = auth.session_token(load_settings(), "alice@example.net")
+    c = _with(mine)
     other = _client("bob@example.net")
-    assert c.post("/settings/sign-out-everywhere", headers=SAME).status_code == 303
-    assert not _signed_in(other) and _signed_in(c)
+    r = c.post("/settings/sign-out-everywhere", headers=SAME)
+    assert r.status_code == 303 and _cleared(r)
+    assert not _signed_in(other) and not _signed_in(_with(mine))
     s = load_settings()
     assert ("sessions", None, json.dumps("signed out everywhere")) in [
         h for h in _history(s.db_path)]

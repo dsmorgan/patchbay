@@ -5,6 +5,7 @@
 <div class="card" style="max-width: 340px; margin: 3rem auto; padding: 1.4rem">
   <div class="name" style="margin-bottom: 0.8rem">Sign in</div>
   {% if error %}<p style="color: var(--crit); font-size: 0.85rem">{{ error }}</p>{% endif %}
+  {% if note %}<p role="status" style="font-size: 0.85rem">{{ note }}</p>{% endif %}
   {% if mode == "password" %}
   <form method="post" action="/login">
     <input type="hidden" name="next" value="{{ next }}">

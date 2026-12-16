@@ -3935,7 +3935,6 @@ SESSION_NOTES = {
     "saved": ("ok", "Saved. A sign-in older than the new lifetime ends at its next request, "
                     "and stays ended if you choose a longer one later."),
     "unchanged": ("ok", "That is the lifetime already. Nothing changed."),
-    "everywhere": ("ok", "Every other sign-in has ended. This browser stays signed in."),
 }
 
 
@@ -3996,25 +3995,21 @@ async def settings_session_lifetime(request: Request):
 
 @app.post("/settings/sign-out-everywhere")
 async def settings_sign_out_everywhere(request: Request):
-    """End every sign-in (#531): a new session generation changes every
-    session's fingerprint. This browser keeps its sign-in, rebound to the new
-    fingerprint with the issue time and expiry it had, so pressing it never
-    renews a sign-in; to end this one too, sign out."""
-    import dataclasses
-
+    """End every sign-in (#531), this browser's too: a new session generation
+    changes every session's fingerprint. The cookie is cleared and the
+    browser goes to the sign-in page; nothing renews a sign-in."""
     from starlette.concurrency import run_in_threadpool
 
     settings, _who = await _session_editor(request)
 
-    def store() -> str:
+    def store() -> None:
         with db.connect(settings.db_path) as conn:
             conn.execute("PRAGMA busy_timeout = 30000")
-            return access.sign_out_everywhere(conn, _author(request, settings))
-    generation = await run_in_threadpool(store)
-    response = _session_back("everywhere")
-    # the generation just written, not a read that a busy database could miss
-    await run_in_threadpool(auth.keep_session, response, request,
-                            dataclasses.replace(settings, session_generation=generation))
+            access.sign_out_everywhere(conn, _author(request, settings))
+    await run_in_threadpool(store)
+    response = Response(status_code=303, headers={
+        "Location": "/login?note=everywhere", "Cache-Control": "no-store"})
+    response.delete_cookie(auth.SESSION_COOKIE)
     return response
 
 
