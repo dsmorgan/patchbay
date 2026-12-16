@@ -8,6 +8,9 @@ put.
 
 ## [Unreleased]
 
+### Changed
+- Podman: the guide says that a crash of the `patchbay` container restarts the whole stack, unlike Compose, and that it recovers by itself. The Podman CI job kills `patchbay` and checks that every unit restarts and comes back healthy. (#514)
+
 ### Fixed
 - A new stack install, Compose or Podman, now always starts in setup mode. When the poller made the database while the web service waited for it, the web service could read the sign-in state between the creation of its table and the setup row: it then logged no setup code, so nobody could finish setup until a restart, and could briefly answer as if sign-in were off. And `patchbay show`, `snapshot`, or `pin-ips`, run before the first start, made a database with no setup mode, so the web service started with sign-in off. Now the setup rows go in with the table, in one transaction, every command that makes a missing database makes it in setup mode, and each service reads the sign-in state afresh once the database is ready. (#528)
 - **Settings** search shows the help for **Deliver snapshot copies to the share** that fits how patchbay runs: under Podman, the units' drop-in and `systemctl --user restart patchbay`, not the Compose `.env`. (#513)

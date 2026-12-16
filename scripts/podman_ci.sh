@@ -698,9 +698,11 @@ podman healthcheck run patchbay-poller || fail "podman healthcheck run patchbay-
 until_ok 300 "podman to report patchbay healthy" is_healthy patchbay
 until_ok 300 "podman to report the poller healthy" is_healthy patchbay-poller
 
-step "a crash of patchbay restarts patchbay alone, as Compose does (#514)"
-# Every other unit is PartOf=patchbay.service. A restart job that systemd
-# queues by itself (Restart=always after a crash) must not pass on to them.
+step "a crash of patchbay restarts the whole stack under Podman, and it comes back by itself (#514)"
+# Every other unit is PartOf=patchbay.service, and systemd passes the restart job
+# that Restart=always queues after a crash on to them. Compose restarts patchbay
+# alone; under Podman the decision (#514) is to document the difference. This
+# pins what happens today, so a systemd or Quadlet change shows up here.
 started() { podman inspect --format '{{.State.StartedAt}}' "$1"; }
 others="patchbay-monitor-db patchbay-poller patchbay-monitor patchbay-config-backup"
 declare -A before
@@ -711,20 +713,19 @@ mark=$(date '+%Y-%m-%d %H:%M:%S')
 podman kill patchbay > /dev/null
 until_ok 120 "systemd to restart patchbay after the crash" \
     sh -c "[ \"\$(systemctl --user show --property=NRestarts --value patchbay.service)\" -gt $n_before ]"
-wait_for_patchbay
+# no one restarts the stack by hand: every unit is up and healthy again within a bound
+stack_up
 until_ok 300 "patchbay to be healthy again" is_healthy patchbay
-sleep 20     # a propagated restart would stop the others within this time
-changed=""
+until_ok 300 "the poller to be healthy again" is_healthy patchbay-poller
 [ "$(started patchbay)" != "$pb_before" ] || fail "patchbay's StartedAt didn't change: the crash didn't restart it"
 for c in $others; do
-    [ "$(started "$c")" = "${before[$c]}" ] || changed="$changed $c"
+    [ "$(started "$c")" != "${before[$c]}" ] || {
+        journalctl --user --no-pager --since "$mark" -u 'patchbay*' 2>&1 | grep -E 'Stopp|Started|Scheduled restart|Main process exited|Failed' | head -60 || true
+        fail "$c wasn't restarted by patchbay's crash: systemd or Quadlet changed what PartOf= passes on, so update the note in docs/podman.md (#514)"
+    }
 done
-if [ -n "$changed" ]; then
-    journalctl --user --no-pager --since "$mark" -u 'patchbay*' 2>&1 | grep -E 'Stopp|Started|Scheduled restart|Main process exited|Failed|Deactivated' | head -60 || true
-    fail "a crash of patchbay restarted these units too, which Compose doesn't do:$changed"
-fi
-echo "patchbay restarted alone; unchanged:$others"
-for c in $others; do running "$c" || fail "$c isn't running after patchbay's crash"; done
+echo "a crash of patchbay restarted the whole stack; it is up again:$others"
+for c in patchbay $others; do running "$c" || fail "$c isn't running after patchbay's crash"; done
 
 step "go back to a backup: back up, stop, restore with a one-off container, start (the guide's restore)"
 grep -q '^Image=ghcr.io/dsmorgan/patchbay:' "$units/patchbay.container" || fail "patchbay.container doesn't name the image that the guide's grep shows"
