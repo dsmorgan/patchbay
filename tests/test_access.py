@@ -126,9 +126,10 @@ def test_the_web_start_shows_a_code_whatever_it_read_before_the_lock(clean_env, 
     assert m and access.code_matches(m[1], _state(path)[access.CODE_KEY])
 
 
-@pytest.mark.parametrize("argv", [["show", "devices"], ["snapshot"]])
+@pytest.mark.parametrize("argv, rc", [(["show", "devices"], 0), (["snapshot"], 0),
+                                      (["pin-ips"], 2)])     # no LibreNMS: after the database
 def test_a_command_run_before_the_first_start_leaves_setup_mode(clean_env, tmp_path,
-                                                                 monkeypatch, capsys, argv):
+                                                                 monkeypatch, capsys, argv, rc):
     """A command that makes the database on a new stack install makes it in
     setup mode: made unmarked, it started the web service with sign-in off."""
     clean_env.setenv("PATCHBAY_STACK", "1")
@@ -137,7 +138,7 @@ def test_a_command_run_before_the_first_start_leaves_setup_mode(clean_env, tmp_p
         out = tmp_path / "snapshot.html"
         out.write_text("")
         monkeypatch.setattr(snapshot, "write_snapshot", lambda *a, **k: out)
-    assert cli.main(argv) == 0
+    assert cli.main(argv) == rc
     path = str(tmp_path / "test.db")
     assert access.CODE_KEY in set(_state(path))
     assert premigrate.prepare(path, "web") is None
