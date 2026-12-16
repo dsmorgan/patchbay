@@ -1758,6 +1758,9 @@ def test_a_busy_declarations_read_says_retry(clean_env, demo_db, monkeypatch,
 def test_stage3_tools_return_no_secret(clean_env, demo_db):
     for k, v in SECRETS.items():
         clean_env.setenv(k, v)
+    # the pages below are read signed out: the password in SECRETS would turn
+    # sign-in on by itself (#530)
+    clean_env.setenv("PATCHBAY_AUTH", "none")
     clean_env.setenv("LIBRENMS_URL", "https://nms-user:nms-pass-3c9d@librenms.example.net")
     # an IPAM that gives deep links: /drift links each address into it, the
     # tool doesn't (IPAM_URL is a setting's value)
