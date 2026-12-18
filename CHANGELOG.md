@@ -10,6 +10,11 @@ put.
 
 ### Added
 - The topology and routed maps have a **lock** button beside **fit**, on the live pages and in snapshots. Locked, the mouse wheel and trackpad scroll the page instead of zooming the map, drag no longer pans or moves a node, and pinch and double-click no longer zoom; **fit** still works. Snapshot maps open locked. Live pages open unlocked and remember your last choice for each map. (#538)
+- **Settings > Settings file and history** has **Download settings.toml** and **Copy** for the export. The download is the same text as the preview, with the same redaction (no credential or webhook URL), served only to a signed-in session with `Content-Disposition: attachment` and `Cache-Control: no-store`. The preview shows about 20 lines and scrolls, so **Recent changes** no longer sits 1,500 px down the page. (#541)
+
+### Changed
+- The badges in the Settings column count only what needs attention, in amber: cables that disagree with the network, devices not in the engine, sources that are stale, failed, or unreadable, logins or SNMP credentials without a secret, internet lines not on the map, a failed or switched-off backup, and the problems of a settings file patchbay can't use. A section with nothing to fix has no badge; the overview's cards still say how every section stands. (#541)
+- Below 900 px, the Settings column is one **Sections** menu instead of 13 wrapping pills. It opens and closes without a script, and it is hidden on the overview, whose cards link to every section. (#541)
 
 ## [0.44.0] — 2026-12-16
 

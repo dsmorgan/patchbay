@@ -512,7 +512,7 @@ def test_every_route_keeps_the_gates(path, clean_env):
     clean_env.setenv("PATCHBAY_PASSWORD", "test-password")
     for url in POSTS + SOURCE_POSTS:
         assert at.post(url, json=cable).status_code == 401
-    for url in ("/settings", "/settings/device?name=a", "/settings/search?q=a",
+    for url in ("/settings", "/settings/device?name=a", "/settings/search?q=a", "/settings/export/settings.toml",
                 *(f"/settings/{s.slug}" for s in settings_nav.SECTIONS)):
         assert at.get(url).status_code in (302, 303, 307)
     assert len(stored(path).doc["cables"]) == 1

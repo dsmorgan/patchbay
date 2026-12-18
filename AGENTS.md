@@ -112,7 +112,9 @@ positions, deleting a snapshot or stored config history, sign-in, and
   partials: which anchors, tables, and value blocks each one shows, `url()`
   for a link to an anchor (templates: `settings_url`; never write
   `/settings#x`), the search index, and each section's state for the
-  overview's cards, from the page's own context. `shortcuts.py` —
+  overview's cards and the problem count in each section's link badge (#541),
+  from the page's own context. `/settings/export/settings.toml` downloads the file
+  that the Settings file page previews: same `to_toml`, same sign-in gate. `shortcuts.py` —
   the links to it from the device page, the maps, and /alerts: offer one only
   where the setting changes that page. Anyone can craft such a link, so it
   fills only the inputs in `settings_view.LINKED`, never a source's, and a

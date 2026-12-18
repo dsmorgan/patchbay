@@ -4092,6 +4092,32 @@ def settings_import(request: Request, body: dict = Depends(_settings_body)):
     return {"ok": True, "imported": len(changes)}
 
 
+@app.get("/settings/export/settings.toml")
+def settings_export():
+    """The settings file as a download (#541): the text that the Settings
+    file page previews, from the same function, so the same redaction. Behind
+    the sign-in gate like the page; GET only, and never cached."""
+    env = environment()
+    conn = None
+    try:
+        conn = _conn()
+        db.init(conn)
+        stored = settings_store.read(conn)
+        doc, _notes = settings_store.effective(stored, env)
+        if not stored.seeded and _settings_file_view(conn, doc, env)["errors"]:
+            raise HTTPException(409, "Export unavailable: fix the settings file first.")
+        text = settings_store.to_toml(doc)
+    except (sqlite3.Error, settings_store.DeclarationReadError):
+        raise HTTPException(503, "patchbay could not read the settings.",
+                            headers={"Retry-After": "5"})
+    finally:
+        if conn is not None:
+            conn.close()
+    return Response(text, media_type="application/toml; charset=utf-8", headers={
+        "Content-Disposition": 'attachment; filename="settings.toml"',
+        "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+
 @app.get("/settings/{slug}", response_class=HTMLResponse)
 def settings_section(request: Request, slug: str):
     """One section of Settings (#447). Registered after every other route

@@ -1,4 +1,10 @@
 {# Settings > Settings file and history (ADR-0005 rule 1). #}
+<style>
+  .exportbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; margin: 0.5rem 0; }
+  .exportbar [data-copy] { display: none; }
+  .js .exportbar [data-copy] { display: inline-block; }
+  .set pre.exporttext { max-height: 28.5em; overflow: auto; line-height: 1.4; margin: 0.3rem 0; }
+</style>
 <section class="set" id="file">
   <h3>Settings file</h3>
   <div id="live-file" data-live>
@@ -49,7 +55,11 @@
   {% if export is not none %}
   <details id="export"><summary>Export these settings as a settings file</summary>
     <p class="hint">Credentials and webhook URLs aren't in it.</p>
-    <pre class="mono">{{ export }}</pre></details>
+    <p class="exportbar"><a class="go" href="/settings/export/settings.toml" download="settings.toml">Download settings.toml</a>
+      <button type="button" class="go" data-copy="#export-text">Copy</button>
+      <span class="msg" role="status" aria-live="polite" data-copied></span></p>
+    <pre class="mono exporttext" id="export-text" tabindex="0" aria-label="Preview of settings.toml">{{ export }}</pre>
+    <p class="hint">{{ export.splitlines() | length }} lines. The preview scrolls; the download has all of it.</p></details>
   {% else %}
   <p class="muted" id="export">Export unavailable: fix the settings file first.</p>
   {% endif %}
