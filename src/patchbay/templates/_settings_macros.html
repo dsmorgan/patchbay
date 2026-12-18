@@ -7,6 +7,16 @@
 </div>
 {% endmacro %}
 
+{# A warning chip with a short name, and the rest of the words beside it, in the
+   muted color: a chip never wraps (#539). "not polled: why" splits at the colon. #}
+{% macro chipped(text) %}{% set parts = text.split(": ", 1) -%}
+{% if parts | length == 1 and text | length > 24 -%}
+<span class="tag warn">check</span> <span class="muted">{{ text }}</span>
+{%- else -%}
+<span class="tag warn">{{ parts[0] }}</span>{% if parts | length > 1 %} <span class="muted">{{ parts[1] }}</span>{% endif %}
+{%- endif %}
+{%- endmacro %}
+
 {# one text input. `list` names what it offers: the script opens it as a
    combobox, and a name that isn't on the list is as good as one that is. #}
 {% macro entry(scope, name, label, list="", cls="", mode="", own=false, quiet=false, placeholder="") %}

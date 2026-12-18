@@ -1,6 +1,6 @@
 {# The Data sources section (ADR-0005), shared by Settings and the last
    screen of the setup wizard (#358). Takes `sources` and `env_file`. #}
-{% from "_settings_macros.html" import box, entry %}
+{% from "_settings_macros.html" import box, entry, chipped %}
 <section class="set" id="sources" data-setting="sources" aria-labelledby="h-sources">
   <h3 id="h-sources">Data sources</h3>
   <p class="help">The tools patchbay reads from. It never changes anything in them. Collectors that
@@ -51,29 +51,29 @@
   {% endcall %}
   {% endif %}
   {% if sources.managed %}
-    <table class="rows managed" aria-label="Engines the stack manages">
+    <div class="tbl"><table class="rows managed" aria-label="Engines the stack manages">
       <thead><tr><th scope="col">Role</th><th scope="col">Engine</th><th scope="col">Address</th>
         <th scope="col">Credential</th><th scope="col">State</th></tr></thead>
       <tbody>
       {% for m in sources.managed %}
       <tr class="row" id="managed-{{ m.role }}">
-        <td>{{ m.title }}</td><td>{{ m.engine }}</td>
-        <td>{% if m.address %}<span class="mono">{{ m.address }}</span>{% else %}<span class="muted">none</span>{% endif %}</td>
-        <td class="muted">from the stack, nothing to enter</td>
-        <td>{% if m.state == "polled" %}managed by the stack file
+        <td data-l="Role">{{ m.title }}</td><td data-l="Engine">{{ m.engine }}</td>
+        <td class="wrap" data-l="Address">{% if m.address %}<span class="mono">{{ m.address }}</span>{% else %}<span class="muted">none</span>{% endif %}</td>
+        <td class="muted wrap" data-l="Credential">from the stack, nothing to enter</td>
+        <td class="wrap" data-l="State">{% if m.state == "polled" %}managed by the stack file
           {%- if m.typed %}<span class="muted">: the {{ m.engine }} source below points at this engine,
           and patchbay doesn't use it</span>{% endif %}
-          {%- elif m.state == "shadowed" %}<span class="tag warn">not used: a {{ m.engine }} source below takes its place</span>
-          {%- else %}<span class="tag warn">not polled: {{ m.why }}</span>{% endif %}</td>
+          {%- elif m.state == "shadowed" %}{{ chipped("not used: a " ~ m.engine ~ " source below takes its place") }}
+          {%- else %}{{ chipped("not polled: " ~ m.why) }}{% endif %}</td>
       </tr>
       {% endfor %}
       </tbody>
-    </table>
+    </table></div>
     <p class="help">The stack file runs these engines and tells patchbay where they are, so there is
       nothing to add, edit, or remove here.</p>
   {% endif %}
   {% if sources.rows %}
-    <table class="rows srcs">
+    <div class="tbl"><table class="rows srcs">
       <thead><tr><th scope="col">Source</th><th scope="col">Address</th><th scope="col">Credential</th>
         <th scope="col">Certificate check</th><th scope="col">Note</th>
         <th scope="col"><span class="sr">Actions</span></th></tr></thead>
@@ -82,13 +82,13 @@
       <tr class="row" id="row-{{ r.name }}" data-kind="{{ r.name }}" data-id="{{ r.id }}"
           data-text="{{ r.text }}" data-title="{{ r.title }}" {% if r.saved %}data-saved{% endif %}
           {% if sources.editable %}data-inputs='{{ r.inputs | tojson }}'{% endif %}>
-        <td>{{ r.title }}</td>
-        <td><span class="mono">{{ r.address }}</span>{% if r.app_id %} <span class="muted">app {{ r.app_id }}</span>{% endif %}</td>
-        <td>{% if r.state == "saved" %}{{ "saved" if sources.owned else "in your env file" }}{% elif r.state == "none" %}<span class="muted">none</span>
-          {%- elif r.state == "missing" %}<span class="tag warn">incomplete: patchbay doesn't poll it</span>
-          {%- else %}<span class="tag warn">can't be read: enter it again</span>{% endif %}</td>
-        <td>{% if r.unchecked %}<span class="warn">{{ r.check }}</span>{% else %}{{ r.check }}{% endif %}</td>
-        <td class="note muted">{{ r.note }}</td>
+        <td data-l="Source">{{ r.title }}</td>
+        <td class="wrap" data-l="Address"><span class="mono">{{ r.address }}</span>{% if r.app_id %} <span class="muted">app {{ r.app_id }}</span>{% endif %}</td>
+        <td class="wrap" data-l="Credential">{% if r.state == "saved" %}{{ "saved" if sources.owned else "in your env file" }}{% elif r.state == "none" %}<span class="muted">none</span>
+          {%- elif r.state == "missing" %}{{ chipped("incomplete: patchbay doesn't poll it") }}
+          {%- else %}{{ chipped("can't be read: enter it again") }}{% endif %}</td>
+        <td class="wrap" data-l="Certificate check">{% if r.unchecked %}<span class="warn">{{ r.check }}</span>{% else %}{{ r.check }}{% endif %}</td>
+        <td class="note muted" data-l="Note">{{ r.note }}</td>
         <td class="acts">{% if sources.editable %}
           <button type="button" class="lk" data-do="edit" aria-label="Edit {{ r.title }}">Edit</button>
           <button type="button" class="lk del" data-do="delete" aria-label="Remove {{ r.title }}">Remove</button>
@@ -96,9 +96,12 @@
       </tr>
       {% endfor %}
       </tbody>
-    </table>
+    </table></div>
   {% elif not sources.unlisted and not sources.managed %}
-    <p class="none">None yet.</p>
+    {% if sources.held or (not sources.owned and not sources.allowed) %}
+    <p class="none">None here yet. patchbay still reads its sources from your env file,
+      <span class="mono">{{ env_file }}</span>.</p>
+    {% else %}<p class="none">None yet.</p>{% endif %}
   {% endif %}
   </div>
   {% if sources.editable %}
@@ -114,7 +117,7 @@
   {% for k in sources.kinds %}
   {% set scope = "src-" ~ k.name %}
   <template data-kind="{{ k.name }}" data-blank='{{ {"verify": ""} | tojson }}'>
-    <form class="ed source" autocomplete="off" novalidate data-kind="{{ k.name }}">
+    <form class="ed source devform" autocomplete="off" novalidate data-kind="{{ k.name }}">
       <p class="wide hint"><b>{{ k.title }}.</b> {{ k.hint }}</p>
       <fieldset class="f"><legend>Connection</legend><div class="ins">
         {{ entry(scope, "address", "Address", placeholder=k.example) }}

@@ -21,8 +21,26 @@
     const has = (text, w) => text.toLowerCase().includes(w);
     const hits = index.filter(e => words.every(w => has(`${e.t} ${e.d}`, w)));
     hits.sort((a, b) => words.every(w => has(b.t, w)) - words.every(w => has(a.t, w)));
+    // the words that matched, marked; text goes in with textContent, never as HTML
+    const marked = text => {
+      const out = [];
+      let at = 0;
+      const low = text.toLowerCase();
+      const spans = [];
+      for (const w of words) for (let i = low.indexOf(w); i >= 0; i = low.indexOf(w, i + w.length)) spans.push([i, i + w.length]);
+      spans.sort((a, b) => a[0] - b[0]);
+      for (const [s, e] of spans) {
+        if (s < at) { if (e > at) { out[out.length - 1].textContent += text.slice(at, e); at = e; } continue; }
+        if (s > at) out.push(document.createTextNode(text.slice(at, s)));
+        out.push(el("mark", "", text.slice(s, e)));
+        at = e;
+      }
+      if (at < text.length) out.push(document.createTextNode(text.slice(at)));
+      return out;
+    };
     const items = hits.slice(0, SHOWN).map(e => {
-      const li = el("li"), a = el("a", "", e.t);
+      const li = el("li"), a = el("a");
+      a.append(...marked(e.t));
       a.href = e.h;
       a.append(el("span", "where", e.s));
       li.append(a);

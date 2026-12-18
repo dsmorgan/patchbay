@@ -545,7 +545,7 @@ def test_a_device_that_the_engine_refuses_waits_an_hour(engine, signed_in, clean
     assert any("couldn't add sw1.example.net" in ln and "•••" in ln for ln in lines), lines
     assert_no_secret("\n".join(lines))
     page = signed_in.get("/settings/devices").text
-    assert "not there: The monitoring engine refused it" in page
+    assert ">not there<" in page and "The monitoring engine refused it" in page
     assert_no_secret(page)
     sent = len(engine.seen)
     lines = run_poll()

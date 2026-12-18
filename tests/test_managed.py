@@ -422,7 +422,7 @@ def test_settings_shows_the_engines_by_role_with_nothing_to_edit(link, opened, c
 def test_settings_says_why_an_engine_isnt_polled(link, opened, client):
     link(raw="{ no")
     page = client.get("/settings/sources").text
-    assert "not polled: the link file isn&#39;t valid JSON" in page or "isn't valid JSON" in page
+    assert ">not polled<" in page and "isn&#39;t valid JSON" in page
 
 
 def test_a_managed_source_cant_be_added_by_hand(link, opened, client, path):

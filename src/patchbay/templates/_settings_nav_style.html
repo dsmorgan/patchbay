@@ -45,7 +45,9 @@
   .setcard .state.ok .tone { background: var(--ok); }
   .setcard .state.warn .tone { background: var(--warn); }
   .setcard .state.info .tone { background: var(--accent); }
-  .settings > h2:first-of-type { margin-top: 0.4rem; }
+  .settings > h2 { margin-top: 1.6rem; scroll-margin-top: 0.8rem; }
+  .settings > h2:first-child { margin-top: 0.4rem; }
+  .setquick mark { background: none; }
   /* the results */
   .setresults { list-style: none; padding: 0; margin: 0; }
   .setresults li { padding: 0.6rem 0; border-bottom: 1px solid var(--grid); }
@@ -64,6 +66,10 @@
                            100% { box-shadow: 0 0 0 1px var(--line); } }
   }
   .setmenu > summary { display: none; }
+  /* below about 700px, the page's purpose goes under its title, not beside it */
+  @media (max-width: 700px) {
+    main:has(.setframe) .page .purpose { flex-basis: 100%; }
+  }
   /* narrow: one Sections menu above the page (#541). The overview's cards
      already link to every section, so the menu is hidden there. */
   @media (max-width: 900px) {

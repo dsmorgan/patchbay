@@ -70,9 +70,8 @@ SECTIONS: tuple[Section, ...] = (
                         ("vsphere", "A vCenter or an ESXi host."))))),
     Section(
         "devices", "Data", "Devices",
-        "The devices that the monitoring engine checks over SNMP, the neighbors that your "
-        "switches hear, and the devices that the monitoring engine has and patchbay's list "
-        "doesn't.",
+        "The devices that the monitoring engine checks over SNMP, and the neighbors that "
+        "your switches hear.",
         ("devices", "deviceslocked", "devicessignin", "neighbors", "neighborslocked",
          "neighborssignin", "adopt"),
         items=(("devices", "Add a device",
@@ -176,6 +175,11 @@ BY_SLUG = {s.slug: s for s in SECTIONS}
 # ids that rows and boxes on a section get: device-core1, snmp-public, ...
 PREFIXES = {"device-": "devices", "neighbor-": "devices", "snmp-": "snmp", "login-": "logins",
             "managed-": "sources"}
+
+
+def group_url(group: str) -> str:
+    """Where a group's heading is on the overview (#539)."""
+    return "/settings" + "#group-" + group.lower().replace(" ", "-")
 
 
 def _anchors() -> dict[str, Section]:
@@ -430,9 +434,10 @@ def _logins(v: Mapping[str, Any]) -> dict[str, Any]:
 
 def _cables(v: Mapping[str, Any]) -> dict[str, Any]:
     conflicts = len(v.get("conflicts") or ())
+    verb = "disagrees" if conflicts == 1 else "disagree"
     n = _entries(v, BY_SLUG["cables"].tables)
     return _state(_n(n, "entry", "entries")
-                  + (f", {conflicts} disagree with the network" if conflicts else ""),
+                  + (f", {conflicts} {verb} with the network" if conflicts else ""),
                   conflicts, "warn" if conflicts else "")
 
 

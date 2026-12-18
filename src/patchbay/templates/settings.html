@@ -6,6 +6,9 @@
    Settings used to be: the script below sends a known one to its section. #}
 {% from "_settings_macros.html" import box %}
 
+{# the same line as a section's crumb, so the title doesn't move between them (#539) #}
+{% block breadcrumb %}<nav class="breadcrumb" aria-hidden="true">&nbsp;</nav>{% endblock %}
+
 {% block settings_body %}
 <script type="application/json" id="setmoved">{{ moved | tojson }}</script>
 <script>
@@ -56,7 +59,7 @@ Sign-in and HTTPS stay in your env file.</p>
 </div>
 
 {% for g in nav_groups %}
-<h2>{{ g.name }}</h2>
+<h2 id="{{ group_url(g.name)[10:] }}">{{ g.name }}</h2>
 <div class="setcards">
   {% for s in g.sections %}{% set st = section_states.get(s.slug) %}
   <a class="card setcard" href="/settings/{{ s.slug }}">

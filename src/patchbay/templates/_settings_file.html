@@ -70,17 +70,17 @@
   <h3>Recent changes</h3>
   <div id="live-changes" data-live>
   {% if changes %}
-  <table class="rows fit" aria-label="Recent changes">
+  <div class="tbl"><table class="rows fit" aria-label="Recent changes">
     <thead><tr><th scope="col">When</th><th scope="col">Who</th><th scope="col">Setting</th><th scope="col">Before</th><th scope="col">After</th></tr></thead>
     <tbody>
     {% for c in changes %}
-    <tr class="row"><td class="mono nowrap">{{ c.when }}</td><td>{{ c.who }}</td>
-      <td>{{ title_of(c.setting) }}</td>
-      <td class="any">{{ c.old or "—" }}</td>
-      <td class="any">{{ c.new or "removed" }}</td></tr>
+    <tr class="row"><td class="mono nowrap" data-l="When">{{ c.when }}</td><td class="nowrap" data-l="Who">{{ c.who }}</td>
+      <td class="wrap" data-l="Setting">{{ title_of(c.setting) }}</td>
+      <td class="any wrap" data-l="Before">{{ c.old or "—" }}</td>
+      <td class="any wrap" data-l="After">{{ c.new or "removed" }}</td></tr>
     {% endfor %}
     </tbody>
-  </table>
+  </table></div>
   {% else %}<p class="none">None yet.</p>{% endif %}
   </div>
 </section>

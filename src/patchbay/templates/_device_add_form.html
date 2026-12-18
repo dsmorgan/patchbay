@@ -3,8 +3,8 @@
   <form method="post" action="/settings/devices/add" class="devform" autocomplete="off">
   {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
     <fieldset class="f"><legend>Add a device</legend><div class="ins">
-      <label class="in">Name <input name="name" required spellcheck="false" placeholder="core1.example.net"></label>
-      <label class="in">Address <input name="address" required spellcheck="false" placeholder="192.0.2.10"></label>
+      <label class="in">Name <input name="name" required spellcheck="false" placeholder="e.g. new-switch.example.net"></label>
+      <label class="in">Address <input name="address" required spellcheck="false" placeholder="e.g. 192.0.2.10"></label>
       <label class="in">SNMP credential <select name="snmp">{% for n in dv.usable %}
         <option>{{ n }}</option>{% endfor %}</select></label>
       <label class="in">Note (optional) <input name="note"></label>

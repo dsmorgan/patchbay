@@ -16,18 +16,18 @@
     Nothing changes until you confirm on the next page.{% if E.matched %} {{ E.matched }} more
     {{ "is" if E.matched == 1 else "are" }} on patchbay's list already.{% endif %}</p>
   <form method="post" action="/settings/devices/adopt/engine" class="plain" autocomplete="off">
-  <table class="rows" aria-label="Devices to adopt from {{ origin_in }}">
+  <div class="tbl"><table class="rows" aria-label="Devices to adopt from {{ origin_in }}">
     <thead><tr><th scope="col">Adopt</th><th scope="col">Name</th><th scope="col">Address</th>
       <th scope="col">Operating system</th><th scope="col">SNMP</th></tr></thead>
     <tbody>
     {% for d in E.candidates %}
-    <tr class="row"><td><input type="checkbox" name="pick" value="{{ d.name }}" checked aria-label="Adopt {{ d.name }}"
+    <tr class="row"><td data-l="Adopt"><input type="checkbox" name="pick" value="{{ d.name }}" checked aria-label="Adopt {{ d.name }}"
       {% if not A.signed_in %}disabled{% endif %}></td>
-      <td class="mono">{{ d.name }}</td><td class="mono">{{ d.address }}</td>
-      <td>{{ d.os }}</td><td>{{ d.snmp }}</td></tr>
+      <td class="mono wrap" data-l="Name">{{ d.name }}</td><td class="mono wrap" data-l="Address">{{ d.address }}</td>
+      <td data-l="Operating system">{{ d.os }}</td><td data-l="SNMP">{{ d.snmp }}</td></tr>
     {% endfor %}
     </tbody>
-  </table>
+  </table></div>
   {% if A.signed_in %}<p><button type="submit" class="go">Review the adoption</button></p>{% endif %}
   </form>
   {% endif %}

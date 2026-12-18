@@ -431,7 +431,7 @@ def test_a_provider_that_isnt_on_the_map_says_so(path, client):
     put(path, {"internet": [{"provider": "A"}]})
     assert tags(client, "internet") == [[]]         # the map attaches it to the firewall
     put(path, {"internet": [{"provider": "A", "port": "x:1"}, {"provider": "B"}]})
-    assert tags(client, "internet")[1] == ["not on the map: add its port"]
+    assert tags(client, "internet")[1] == ["not on the map"]
 
 
 def test_the_pickers_offer_what_patchbay_knows(path, client):

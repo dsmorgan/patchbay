@@ -10,7 +10,12 @@
     knows, by name, by address, or by MAC. The list comes from what the polls already stored:
     patchbay doesn't scan, and sends nothing to a neighbor. Adding one asks the monitoring engine to
     check it over SNMP, as <a href="{{ devices_href | default('#devices') }}">Add a device</a> does.</p>
-  {% if not dv.managed %}
+  {% if dv.replaced %}
+  {% call box("Read-only: your LibreNMS source replaces the stack's monitoring engine", "neighborslocked", "--line") %}
+    <p>patchbay adds devices only to the engine that the stack file runs. Add these to your own
+    LibreNMS in its UI.</p>
+  {% endcall %}
+  {% elif not dv.managed %}
   {% call box("Read-only: the stack doesn't run your monitoring engine", "neighborslocked", "--line") %}
     <p>patchbay adds devices only to a monitoring engine that the stack file runs. Add these to your
     own LibreNMS in its UI.</p>
@@ -21,15 +26,15 @@
   {% endcall %}
   {% endif %}
   {% if nb.shown %}
-  <table class="rows" aria-label="Neighbors not monitored yet">
+  <div class="tbl"><table class="rows" aria-label="Neighbors not monitored yet">
     <thead><tr><th scope="col">Neighbor</th><th scope="col">Heard on</th><th scope="col">Platform</th>
       <th scope="col"><span class="sr">Actions</span></th></tr></thead>
     <tbody>
     {% for n in nb.shown %}
     <tr class="row" id="neighbor-{{ loop.index }}">
-      <td class="mono">{{ n.name }}{% if n.kind != "name" %} <span class="tag">{{ n.kind }}</span>{% endif %}</td>
-      <td>{% for s in n.seen[:nb.max_seen] %}{{ s.device }} <span class="mono">{{ s.port }}</span>{{ ", " if not loop.last }}{% endfor %}{% if n.seen | length > nb.max_seen %}, and {{ n.seen | length - nb.max_seen }} more{% endif %}</td>
-      <td class="muted">{{ n.platform or "" }}{% if n.protocol %} <span class="tag">{{ n.protocol }}</span>{% endif %}</td>
+      <td class="mono wrap" data-l="Neighbor">{{ n.name }}{% if n.kind != "name" %} <span class="tag">{{ n.kind }}</span>{% endif %}</td>
+      <td class="wrap" data-l="Heard on">{% for s in n.seen[:nb.max_seen] %}{{ s.device }} <span class="mono">{{ s.port }}</span>{{ ", " if not loop.last }}{% endfor %}{% if n.seen | length > nb.max_seen %}, and {{ n.seen | length - nb.max_seen }} more{% endif %}</td>
+      <td class="muted" data-l="Platform">{{ n.platform or "" }}{% if n.protocol %} <span class="tag">{{ n.protocol }}</span>{% endif %}</td>
       <td class="acts">{% if dv.editable %}
         {% if dv.usable %}
         <form method="post" action="/settings/devices/add" class="devform" autocomplete="off">
@@ -49,7 +54,7 @@
     </tr>
     {% endfor %}
     </tbody>
-  </table>
+  </table></div>
   {% if dv.editable and not dv.usable %}
   <p class="help">Add an SNMP credential first{{ " (below)" if not next }}, and then these devices.</p>
   {% endif %}

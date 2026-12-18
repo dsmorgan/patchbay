@@ -1,5 +1,5 @@
 {# One setting with entries (settings_view.TABLES), as `t`, with its editor. #}
-{% from "_settings_macros.html" import box, field %}
+{% from "_settings_macros.html" import box, field, chipped %}
 {% set T = t.table %}
 <section class="set" id="{{ t.name }}" data-setting="{{ t.name }}" aria-labelledby="h-{{ t.name }}">
   <h3 id="h-{{ t.name }}">{{ T.title }}</h3>
@@ -8,7 +8,7 @@
   <div id="live-conflicts" data-live>
   {% if conflicts %}
   {% call box("⚠ Cables that disagree with the network", "conflicts") %}
-    <ul>{% for c in conflicts %}<li>{{ c }}</li>{% endfor %}</ul>
+    <ul>{% for c in conflicts %}<li>{{ c | replace("on Settings", "below") }}</li>{% endfor %}</ul>
     <p>A port carries one cable. If a device reports a different cable on the port, patchbay
     shows that one instead of yours. If only a port description disagrees, patchbay keeps your
     cable, because a description goes out of date as easily as an entry here.</p>
@@ -24,24 +24,24 @@
       <button type="button" class="lk" data-do="all">Show all {{ t.rows | length }}</button>
       <span class="muted" data-found role="status"></span></p>
     {% endif %}
-    <table class="rows">
+    <div class="tbl"><table class="rows cols">
       <thead><tr>{% for f in T.fields.values() %}<th scope="col">{{ f.label | replace(" (optional)", "") }}</th>{% endfor %}
-        <th scope="col">Note</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
+        <th scope="col" class="c-note">Note</th><th scope="col" class="c-acts"><span class="sr">Actions</span></th></tr></thead>
       <tbody>
       {% for r in t.rows %}
       <tr class="row{{ ' over' if loop.index > 15 }}" id="row-{{ r.id }}" data-id="{{ r.id }}"
           data-text="{{ r.text }}" data-inputs='{{ r.inputs | tojson }}'>
         {% for c in r.cells %}
-        <td><span{% if c.mono %} class="mono"{% endif %}>{{ c.text }}</span>
+        <td class="wrap" data-l="{{ (T.fields.values() | list)[loop.index0].label | replace(" (optional)", "") }}"><span{% if c.mono %} class="mono"{% endif %}>{{ c.text }}</span>
           {%- if c.port %} <span class="port mono">{{ c.port }}</span>{% endif %}
           {%- if c.more %} <span class="muted">{{ c.more }}</span>{% endif %}
-          {%- if c.tag %} <span class="tag{{ ' warn' if c.warn }}" {% if not c.warn %}title="No source reports this. That's fine for something patchbay can't discover. Otherwise, check the spelling."{% endif %}>{{ c.tag }}</span>{% endif %}</td>
+          {%- if c.tag and c.warn %} {{ chipped(c.tag) }}{% elif c.tag %} <span class="tag" title="No source reports this. That's fine for something patchbay can't discover. Otherwise, check the spelling.">{{ c.tag }}</span>{% endif %}</td>
         {% endfor %}
-        <td class="note muted">{{ r.note }}</td>
+        <td class="note muted" data-l="Note">{{ r.note }}</td>
         <td class="acts">{% if editable %}
           {% if t.ordered and t.rows | length > 1 %}
-          <button type="button" class="mv" data-do="up" aria-label="Move {{ r.text }} up" title="Move up" {{ "disabled" if loop.first }}>↑</button>
-          <button type="button" class="mv" data-do="down" aria-label="Move {{ r.text }} down" title="Move down" {{ "disabled" if loop.last }}>↓</button>
+          {% if loop.first %}<span class="mv-gap" aria-hidden="true"></span>{% else %}<button type="button" class="mv" data-do="up" aria-label="Move {{ r.text }} up" title="Move up">↑</button>{% endif %}
+          {% if loop.last %}<span class="mv-gap" aria-hidden="true"></span>{% else %}<button type="button" class="mv" data-do="down" aria-label="Move {{ r.text }} down" title="Move down">↓</button>{% endif %}
           {% endif %}
           <button type="button" class="lk" data-do="edit" aria-label="Edit {{ r.text }}">Edit</button>
           <button type="button" class="lk del" data-do="delete" aria-label="Delete {{ r.text }}">Delete</button>
@@ -49,7 +49,7 @@
       </tr>
       {% endfor %}
       </tbody>
-    </table>
+    </table></div>
     {% if T.order and t.rows | length > 1 %}<p class="hint">{{ T.order }}</p>{% endif %}
   {% else %}
     <p class="none">None yet.</p>

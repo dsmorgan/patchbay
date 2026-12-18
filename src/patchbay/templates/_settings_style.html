@@ -11,7 +11,10 @@
   .settings .any { overflow-wrap: anywhere; min-width: 8rem; white-space: pre-line; }
   .settings .nowrap { white-space: nowrap; }
   .fchip b { color: var(--ink2); font-weight: 600; }
-  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  /* read aloud, never seen. Padding, border, and wrapping reset: a button with its
+     own padding scrolled the Settings column sideways when a link took focus (#539) */
+  .sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; border: 0;
+        overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .set { background: var(--card); border: 1px solid var(--line); border-radius: 8px;
          padding: 0.9rem 1.1rem; margin: 0 0 0.9rem; scroll-margin-top: 0.8rem; }
   .set pre { background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
@@ -25,22 +28,33 @@
   .note-box li { margin: 0.2rem 0; overflow-wrap: anywhere; }
   .settings [inert] { opacity: 0.6; }
   /* entries */
-  .rows td { vertical-align: top; overflow-wrap: anywhere; }
+  /* a long name, address, URL, or path wraps in its cell rather than widening the card; the
+     wrapper scrolls only as a last resort (#539) */
+  .tbl { overflow-x: auto; max-width: 100%; }
+  .rows td { vertical-align: top; overflow-wrap: break-word; }   /* a short word keeps its width */
+  .rows td.wrap, .rows td.mono, .rows td.any, .rows td.note { overflow-wrap: anywhere; }
+  .tbl + .devform { margin-top: 1rem; }
+  .rows td.any { max-width: 18rem; }          /* Before and After in Recent changes */
   @media (min-width: 761px) {
-    .rows.managed td, .rows.srcs td, .rows.fit td { overflow-wrap: break-word; }
-    .rows.managed td:nth-child(2), .rows.srcs td:nth-child(1),
-    .rows.fit td.mono { white-space: nowrap; }
-    .rows.fit td.any { overflow-wrap: anywhere; }   /* a long value wraps rather than widening the card */
+    .rows { width: 100%; }
+    /* the tables of entries share widths for the name, the note, and the actions, so the
+       columns of one page line up */
+    .rows.cols { table-layout: fixed; }
+    .rows.cols th:first-child { width: 26%; }
+    .rows.cols th.c-note { width: 22%; }
+    .rows.cols th.c-acts { width: 11.5rem; }
   }
   .rows .port { color: var(--ink2); }
   .rows .note { font-size: 0.8rem; white-space: pre-line; }
   .rows .acts { white-space: nowrap; text-align: right; padding-right: 0; width: 1%; }
+  .rows .acts form { display: inline; }
+  .mv-gap { display: inline-block; min-width: 1.6rem; }   /* where a first or last row has no arrow */
   .rows:not(.all) .over { display: none; }
   .rows tr.editing { display: none; }
   .rows .edrow > td { padding: 0.5rem 0; }
   .tag { font-size: 0.72rem; color: var(--muted); border: 1px solid var(--line);
-         border-radius: 999px; padding: 0 0.45rem; white-space: nowrap; }
-  .tag.warn { border-color: var(--warn); white-space: normal; }
+         border-radius: 999px; padding: 0 0.45rem; white-space: nowrap; }   /* a chip never wraps */
+  .tag.warn { border-color: var(--warn); }
   .row.fresh td { background: var(--selected); }
   .find { display: flex; flex-wrap: wrap; gap: 0.4rem 0.9rem; align-items: center; margin: 0 0 0.4rem;
           font-size: 0.82rem; }
@@ -73,11 +87,24 @@
   .foot:has(.allset) [data-do=add] { display: none; }
   /* data sources */
   .ed.source .hint { margin: 0.3rem 0 0; }
+  .ed.source .in .pick { display: block; }
   .ed.source:not([data-saved]) .only-saved { display: none; }
   .ed.source:not(:has([data-f=verify] option[value=file]:checked)) .ca { display: none; }
   .ed.source .check, .devform .check { display: block; font-size: 0.82rem; margin-top: 0.4rem; }
   .devform td .check { margin-top: 0; }
+  /* a login's form is a framed editor box, like the other add and edit forms (#539) */
+  .loginform { background: var(--bg); border: 1px solid var(--accent); border-radius: 8px;
+               padding: 0.8rem 1rem; margin: 0.5rem 0; }
+  .loginform input:not([type=checkbox]), .loginform select { background: var(--card); }
+  .loginform .ins:first-child { margin-top: 0; }
   .loginform .ins, .loginform fieldset.f { margin-top: 0.7rem; }
+  .in.fit { flex: 0 1 auto; }
+  .devform .in.fit select { width: auto; max-width: 100%; }
+  /* the SNMP form shows the fields of the chosen version and level (#539) */
+  .snmpform:has([name=version] option[value=v3]:checked) .only-v2,
+  .snmpform:not(:has([name=version] option[value=v3]:checked)) .only-v3,
+  .snmpform:not(:has([name=level] option[value=authNoPriv]:checked, [name=level] option[value=authPriv]:checked)) .need-auth,
+  .snmpform:not(:has([name=level] option[value=authPriv]:checked)) .need-priv { display: none; }
   .tested { font-size: 0.82rem; color: var(--ok); }
   .tested.no { color: var(--warn); }
   .err, .seen { display: block; font-size: 0.78rem; overflow-wrap: anywhere; }

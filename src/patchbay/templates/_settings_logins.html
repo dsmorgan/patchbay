@@ -1,5 +1,5 @@
 {# Settings > Config backup logins (#356). #}
-{% from "_settings_macros.html" import box %}
+{% from "_settings_macros.html" import box, chipped %}
 {% from "_login_form.html" import login_form %}
 <section class="set" id="logins" aria-labelledby="h-logins">
   <h3 id="h-logins">Config backup logins</h3>
@@ -47,16 +47,16 @@
   {% endcall %}
   {% endif %}
   {% if logins.rows %}
-  <table class="rows fit">
+  <div class="tbl"><table class="rows fit">
     <thead><tr><th scope="col">Login</th><th scope="col">User name</th><th scope="col">Password</th>
       <th scope="col">Enable password</th><th scope="col">Devices</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
     <tbody>
     {% for r in logins.rows %}
     <tr class="row" id="login-{{ loop.index }}">
-      <td>{{ r.name }}</td><td class="mono">{{ r.user }}</td>
-      <td>{% if r.state == "saved" %}{{ r.state_text }}{% else %}<span class="tag warn">{{ r.state_text }}</span>{% endif %}</td>
-      <td>{{ "saved" if r.enable else "none" }}</td>
-      <td>{% for d in r.devices %}{{ d.name }} <span class="muted">({{ d.model }})</span>{% if d.odd %} <span class="tag warn">the engine's Oxidized has no model {{ d.model }}</span>{% endif %}{{ ", " if not loop.last }}{% else %}<span class="muted">none</span>{% endfor %}</td>
+      <td class="wrap" data-l="Login">{{ r.name }}</td><td class="mono wrap" data-l="User name">{{ r.user }}</td>
+      <td data-l="Password">{% if r.state == "saved" %}{{ r.state_text }}{% else %}{{ chipped(r.state_text) }}{% endif %}</td>
+      <td data-l="Enable password">{{ "saved" if r.enable else "none" }}</td>
+      <td class="wrap" data-l="Devices">{% for d in r.devices %}{{ d.name }} <span class="muted">({{ d.model }})</span>{% if d.odd %} <span class="tag warn">unknown model</span> <span class="muted">the engine's Oxidized has no model {{ d.model }}</span>{% endif %}{{ ", " if not loop.last }}{% else %}<span class="muted">none</span>{% endfor %}</td>
       <td class="acts">{% if logins.editable %}
         <form method="post" action="/settings/logins/delete" style="display:inline"
               onsubmit="return confirm('Remove the login {{ r.name }}? Its password is deleted, and its devices leave the engine\'s device list. Their backups so far stay.')">
@@ -68,7 +68,7 @@
     {% endif %}
     {% endfor %}
     </tbody>
-  </table>
+  </table></div>
   {% else %}
   <p class="none">None yet.</p>
   {% endif %}
@@ -89,14 +89,14 @@
   {% if not K.ready %}<p class="help">The engine hasn't said which keys it has recorded yet.</p>
   {% elif not K.can_forget %}<p class="help">To forget a key here, download the stack file of this release again, then run
     <span class="mono">docker compose up -d</span>: it lets the engine read patchbay's requests.</p>{% endif %}
-  <table class="rows fit" aria-label="SSH host keys">
+  <div class="tbl"><table class="rows fit" aria-label="SSH host keys">
     <thead><tr><th scope="col">Device</th><th scope="col">Address</th><th scope="col">Host key</th>
       <th scope="col"><span class="sr">Actions</span></th></tr></thead>
     <tbody>
     {% for d in K.devices %}
-    <tr class="row"><td>{{ d.name }}</td><td class="mono">{{ d.address }}</td>
-      <td>{% for k in d.keys %}<span class="mono">{{ k.kind }} {{ k.fingerprint }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}
-        {% if d.state != "recorded" %}{% if d.keys %}<br>{% endif %}<span class="tag warn">{{ d.why }}</span>{% endif %}</td>
+    <tr class="row"><td class="wrap" data-l="Device">{{ d.name }}</td><td class="mono wrap" data-l="Address">{{ d.address }}</td>
+      <td class="wrap" data-l="Host key">{% for k in d.keys %}<span class="mono">{{ k.kind }} {{ k.fingerprint }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}
+        {% if d.state != "recorded" %}{% if d.keys %}<br>{% endif %}{{ chipped(d.why) }}{% endif %}</td>
       <td class="acts">{% if logins.editable and K.can_forget and (d.keys or d.state == "refused") and d.state != "forgetting" %}
         <form method="post" action="/settings/logins/host-key/forget" style="display:inline"
               {% if d.confirm %}data-confirm="Forget the SSH host key of {{ d.name }}? The engine then records the key that {{ d.address }} presents only if its fingerprint is {{ d.confirm }}. Check that this is the device's own fingerprint first."
@@ -106,6 +106,6 @@
           <button type="submit" class="lk del">Forget key</button></form>{% endif %}</td></tr>
     {% endfor %}
     </tbody>
-  </table>
+  </table></div>
   {% endif %}
 </section>

@@ -335,7 +335,11 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
             engine = "not there yet: patchbay adds it at the next poll"
         rows.append({**d, "engine": engine, "missing": there is None and "snmp" in d})
     editable = managed(settings) and signed_in
-    return {"managed": managed(settings), "signed_in": signed_in, "editable": editable,
+    # a LibreNMS source that you typed takes the stack's engine's place (#539)
+    replaced = any(m.role == "monitor" and m.state == "shadowed"
+                   for m in getattr(settings, "managed", ()))
+    return {"managed": managed(settings), "replaced": replaced, "signed_in": signed_in,
+            "editable": editable,
             "credentials": credentials, "devices": rows,
             "usable": [c["name"] for c in credentials if c["saved"] or not c["needs"]],
             "versions": store.SNMP_VERSIONS, "levels": store.SNMP_LEVELS,
