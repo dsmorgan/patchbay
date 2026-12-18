@@ -3,7 +3,7 @@
 {# One section of Settings (#447, settings_nav.SECTIONS), at /settings/<slug>.
    Every section draws from the same context and the same partials as the
    setup wizard, so there is one copy of each form. #}
-{% block breadcrumb %}<nav class="breadcrumb" aria-label="Breadcrumb"><a href="/settings">Settings</a> / {{ section.group }} / {{ section.title }}</nav>{% endblock %}
+{% block breadcrumb %}<nav class="breadcrumb" aria-label="Breadcrumb"><a href="/settings">Settings</a> / <a href="{{ group_url(section.group) }}">{{ section.group }}</a> / {{ section.title }}</nav>{% endblock %}
 {% block page_title %}{{ section.title }}{% endblock %}
 {% block purpose %}{{ section.description }}{% endblock %}
 

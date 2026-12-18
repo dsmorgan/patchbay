@@ -8,8 +8,10 @@
   and restart. A password created before that stays in the database, unused, while the variable is set.</p>
   {% elif signin.changeable %}
   <p class="help">Changing the password signs out every other session. Settings never turns sign-in off.
-  If you forget the password, run <span class="mono">patchbay access set-password</span> on the host,
-  for example with <span class="mono">docker compose exec patchbay patchbay access set-password</span>.</p>
+  If you forget the password, run this on the host:</p>
+  <pre>patchbay access set-password</pre>
+  <p class="help">With Docker Compose, run it in the container:</p>
+  <pre>docker compose exec patchbay patchbay access set-password</pre>
   <form method="post" action="/settings/password" autocomplete="off" class="devform">
     <div class="ins">
       <label class="in">Current password <input type="password" name="current" required autocomplete="current-password"></label>
@@ -19,9 +21,10 @@
     <p class="foot"><button type="submit" class="go">Change the password</button></p>
   </form>
   {% else %}
-  <p class="help">Sign-in is off. Run <span class="mono">patchbay access set-password</span> on the host to
-  set a password and turn it on, for example with
-  <span class="mono">docker compose exec patchbay patchbay access set-password</span>.</p>
+  <p class="help">Sign-in is off. To set a password and turn it on, run this on the host:</p>
+  <pre>patchbay access set-password</pre>
+  <p class="help">With Docker Compose, run it in the container:</p>
+  <pre>docker compose exec patchbay patchbay access set-password</pre>
   {% endif %}
 </section>
 
@@ -42,7 +45,7 @@
   {% else %}
   <form method="post" action="/settings/session-lifetime" class="devform">
     <div class="ins">
-      <label class="in">A sign-in lasts
+      <label class="in fit">A sign-in lasts
         <select name="hours">
           {% for hours, text in signin.choices %}<option value="{{ hours }}"{% if hours == signin.hours %} selected{% endif %}>{{ text }}</option>{% endfor %}
         </select></label>
@@ -84,7 +87,8 @@
   <form method="post" action="/settings/mcp-token?expect={{ mcp.version }}"
         onsubmit="return confirm('Replace the token? The current one stops working.')">
     <button type="submit" class="go">Create a new token</button></form>
-  <form method="post" action="/settings/mcp-token/revoke?expect={{ mcp.version }}">
+  <form method="post" action="/settings/mcp-token/revoke?expect={{ mcp.version }}"
+        onsubmit="return confirm('Revoke the token? Whatever uses it stops working, and /mcp answers 404 until you create a new one.')">
     <button type="submit" class="lk del">Revoke the token</button></form>
   </div>
   {% else %}

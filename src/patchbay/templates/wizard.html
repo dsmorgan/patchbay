@@ -4,7 +4,7 @@
    the same context and the same partials, and its forms post to the Settings
    routes with `next`, so they come back here. The buttons at the bottom only
    move through the screens. #}
-{% from "_settings_macros.html" import box, entry, value_form %}
+{% from "_settings_macros.html" import box, entry, value_form, chipped %}
 {% from "_login_form.html" import login_form %}
 {% block main %}
 <div class="settings wizard">
@@ -45,13 +45,13 @@ here, and everything on these screens is on Settings too.</p>
   {% endcall %}
   {% endif %}
   {% if dv.devices %}
-  <table class="rows fit" aria-label="Devices">
+  <div class="tbl"><table class="rows fit" aria-label="Devices">
     <thead><tr><th scope="col">Name</th><th scope="col">Address</th><th scope="col">In the engine</th></tr></thead>
     <tbody>{% for d in dv.devices %}
-    <tr class="row"><td class="mono">{{ d.name }}</td><td class="mono">{{ d.address }}</td>
-      <td>{% if d.missing %}<span class="tag warn">{{ d.engine }}</span>{% else %}{{ d.engine }}{% endif %}</td></tr>
+    <tr class="row"><td class="mono wrap" data-l="Name">{{ d.name }}</td><td class="mono wrap" data-l="Address">{{ d.address }}</td>
+      <td class="wrap" data-l="In the engine">{% if d.missing %}{{ chipped(d.engine) }}{% else %}{{ d.engine }}{% endif %}</td></tr>
     {% endfor %}</tbody>
-  </table>
+  </table></div>
   {% endif %}
   {% if dv.editable %}
   <h4>1. An SNMP credential</h4>

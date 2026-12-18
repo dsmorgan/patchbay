@@ -193,6 +193,7 @@ def settings_link(text: str, section: str) -> Markup:
 templates.env.filters["settings_link"] = settings_link
 # the address of a part of Settings, by the anchor that the single page had (#447)
 templates.env.globals["settings_url"] = settings_nav.url
+templates.env.globals["group_url"] = settings_nav.group_url
 templates.env.filters["speed"] = human_speed
 templates.env.filters["age"] = human_age
 
