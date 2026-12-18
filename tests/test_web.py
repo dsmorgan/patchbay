@@ -2503,6 +2503,20 @@ def test_routed_page_renders_graph(clean_env, tmp_path, client):
     assert '"peak_ready": false' in r4.text
 
 
+def test_maps_ship_a_lock_toggle_open_unlocked(clean_env, tmp_path, client):
+    # #538: a lock button beside fit on both live maps; live pages open
+    # unlocked (the choice is restored client-side from localStorage)
+    seed(str(tmp_path / "test.db"))
+    topo = client.get("/topology").text
+    routed = client.get("/routed").text
+    for body, lock_id, fit_id in ((topo, "lockbtn", "fitbtn"), (routed, "r-lock", "r-fit")):
+        assert f'id="{lock_id}"' in body and f'id="{fit_id}"' in body
+        assert body.index(f'id="{lock_id}"') < body.index(f'id="{fit_id}"')
+        assert "🔓 unlocked</button>" in body and "🔒 locked</button>" not in body
+        assert 'aria-pressed="false"' in body.split(f'id="{lock_id}"', 1)[1].split(">", 1)[0]
+    assert "let locked = SNAPSHOT;" in topo and "let locked = SNAPSHOT;" in routed
+
+
 def test_routed_remembers_view_options(clean_env, tmp_path, client):
     # the topology's #16 rule, applied to /routed: a bare visit restores the
     # remembered state by rewriting the URL before rstate reads it; explicit

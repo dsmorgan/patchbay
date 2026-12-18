@@ -157,7 +157,7 @@
      _style.html, whose 1rem bottom margin inflated this row's flex line and
      pushed every other control 8px off the shared baseline */
   .toolbar .grp.filters { border: none; background: none; padding: 0;
-                          gap: 0.3rem; margin: 0; }
+                          gap: 0.3rem; margin: 0; height: auto; min-height: 2.1rem; }  /* wraps at narrow widths: grow, or the next item lands on its second row */
   /* tight enough that a view's own select fits beside the chips in a 1280px
      window: a second row would come out of the map's height in every view */
   .toolbar .fchip { padding: 0.24rem 0.55rem; }
@@ -220,6 +220,11 @@
   .toolbar .fitbtn { background: none; border: 0; color: var(--ink); font: inherit;
                       cursor: pointer; padding: 0; }
   .toolbar .fitbtn:hover { color: var(--accent); }
+  .toolbar .fitbtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px;
+                                    border-radius: 4px; }
+  /* locked (#538): the map stops grabbing — the page scrolls over it */
+  #topo.locked { cursor: default; }
+  #topo.locked:active { cursor: default; }
 </style>
 
 <div class="toolbar" id="toolbar">
@@ -256,6 +261,8 @@
   </span>
   <span class="chips" id="chips"></span>
   <span class="grp">
+    <button type="button" id="lockbtn" class="fitbtn" aria-pressed="{{ 'true' if snapshot else 'false' }}"
+            title="lock the map: scrolling the page no longer zooms it, and dragging no longer pans it or moves a node. fit still works">{{ '🔒 locked' if snapshot else '🔓 unlocked' }}</button>
     <button type="button" id="fitbtn" class="fitbtn" title="fit the whole graph to the frame">fit ⤢</button>
   </span>
 </div>
@@ -304,7 +311,7 @@
     <span class="swatch" style="background: var(--crit)"></span>60%+
     <span id="leg-peak">· pk = 24h peak</span></span>
   <span class="item" id="leg-vlan" data-modes="wiring load vlan evidence" style="color: var(--ink)"></span>
-  <span class="hint">drag pins a node{% if not snapshot %} · shift-click unpins · reset layout clears all pins · shift+drag selects a group to move · ⌘/Ctrl+Z undoes a move (up to 10) · Esc clears the selection{% endif %} · scroll zooms · background pans · hover an edge for its ports, speed, load &amp; VLANs, a device for its port names · click a device for details, double-click for its page (⌘/Ctrl-click: new tab)</span>
+  <span class="hint">drag pins a node{% if not snapshot %} · shift-click unpins · reset layout clears all pins · shift+drag selects a group to move · ⌘/Ctrl+Z undoes a move (up to 10) · Esc clears the selection{% endif %} · scroll zooms · background pans · the lock button stops zoom, pan, node drag and lasso · hover an edge for its ports, speed, load &amp; VLANs, a device for its port names · click a device for details, double-click for its page (⌘/Ctrl-click: new tab)</span>
 </p>
 
 {% if snapshot %}<script>{{ d3_js | safe }}</script>
@@ -396,14 +403,39 @@ const gContent = g.append("g").attr("class", "content"); // links, labels, nodes
 // true once the user zooms or pans (only a gesture has a sourceEvent), until
 // the next fit: a resize re-fits a fitted map but keeps a view someone chose
 let ownView = false;
+// lock (#538): a snapshot opens locked, a live page restores the last choice.
+// Locked, the zoom filter rejects wheel (so the page scrolls), drag, pinch and
+// double-click; node drag and lasso are off too. fit() is programmatic and
+// still works.
+const LOCK_KEY = "patchbay.topo.lock";
+let locked = SNAPSHOT;
+if (!SNAPSHOT) {
+  try { locked = localStorage.getItem(LOCK_KEY) === "1"; } catch (_) {}
+}
 const zoom = d3.zoom().scaleExtent([0.2, 3]).on("zoom", e => {
   if (e.sourceEvent) ownView = true;
   g.attr("transform", e.transform);
 });
 svg.call(zoom);
 // Shift+drag on background is reserved for lasso — exclude it from zoom/pan
-zoom.filter(e => (!e.ctrlKey || e.type === "wheel") && !e.button
+zoom.filter(e => !locked && (!e.ctrlKey || e.type === "wheel") && !e.button
                  && !(e.type === "mousedown" && e.shiftKey));
+
+let onLock = () => {};   // set once the nodes exist: d3.drag gives each node touch-action none
+function applyLock() {
+  const b = document.getElementById("lockbtn");
+  b.setAttribute("aria-pressed", locked ? "true" : "false");
+  b.textContent = locked ? "🔒 locked" : "🔓 unlocked";
+  svg.classed("locked", locked)
+     .style("touch-action", locked ? "auto" : "none");   // d3 sets none: lets touch scroll the page
+  onLock();
+}
+applyLock();
+document.getElementById("lockbtn").addEventListener("click", () => {
+  locked = !locked;
+  applyLock();
+  if (!SNAPSHOT) { try { localStorage.setItem(LOCK_KEY, locked ? "1" : "0"); } catch (_) {} }
+});
 
 // even slot targets per rank keep unpinned nodes spread instead of
 // center-crowded; recomputed whenever toggles change what's visible
@@ -544,6 +576,7 @@ const pageUrl = d => SNAPSHOT ? "#dev-" + d.name : `/device/${encodeURIComponent
 node.on("click", (e, d) => {
   if (e.defaultPrevented) return;      // this was the tail of a drag
   if (e.shiftKey && !SNAPSHOT) {       // shift-click unpins
+    if (locked) return;                // locked: nothing moves or saves (#538)
     d.fx = null;                       // in tiers the band keeps owning Y
     if (!TIERS) d.fy = null;
     d.px = d.py = null;
@@ -1159,6 +1192,7 @@ document.addEventListener("keydown", e => {
     if (multiSel.size) { multiSel.clear(); node.classed("multi-pinned", false); }
   }
   if ((e.key === "z" || e.key === "Z") && (e.ctrlKey || e.metaKey) && !e.shiftKey) {
+    if (locked) return;                // locked: nothing moves or saves (#538)
     e.preventDefault();
     const entry = undoStack.pop();
     if (!entry) return;
@@ -1288,6 +1322,7 @@ let dragPrev = null;
 // clickDistance keeps the browser's click for the same slop
 const CLICK_SLOP = 3;
 node.call(d3.drag()
+    .filter(e => !locked && !e.ctrlKey && !e.button)
     .clickDistance(CLICK_SLOP)
     // Y is owned by the tier (d.fy is always its band centre and is never
     // touched here) — drag only ever sets d.fx, so a node slides along its lane
@@ -1357,13 +1392,16 @@ node.call(d3.drag()
       d3.select(node.nodes()[graph.nodes.indexOf(d)]).classed("pinned", true);
     }));
 
+onLock = () => node.style("touch-action", locked ? "auto" : "none");
+onLock();
+
 // Lasso selection: Shift+drag on SVG background selects a group of nodes.
 // Dragging any node in the group moves all of them together.
 // Shift+click on empty background clears the selection.
 const lassoRect = svg.append("rect").attr("id", "lasso-rect").attr("visibility", "hidden");
 let lassoStart = null;
 svg.on("mousedown.lasso", e => {
-  if (!e.shiftKey || e.button !== 0 || SNAPSHOT) return;
+  if (!e.shiftKey || e.button !== 0 || SNAPSHOT || locked) return;
   if (e.target.closest(".node")) return;  // let shift-click-on-node unpin it
   e.preventDefault();
   const [sx, sy] = d3.pointer(e, svg.node());
