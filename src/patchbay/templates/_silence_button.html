@@ -4,7 +4,7 @@
    wider silence starts from the row it is about. Included inside the row
    loop (an include does not see `loop`), so the style block rides on
    the first item only. #}
-<details class="sil-btn"><summary>silence</summary>
+<details class="sil-btn"><summary>Silence</summary>
 <form method="post" action="/alerts/silences" class="devform sil-form">
   <input type="hidden" name="back" value="active">
   <label class="in">scope <select name="target">{% for kind, scope in it.scopes %}
@@ -14,7 +14,7 @@
     <option value="{{ v }}"{{ ' selected' if v == default_hours }}>{{ label }}</option>{% endfor %}
   </select></label>
   <label class="in">reason <input name="reason" maxlength="500" placeholder="known; being replaced"></label>
-  <button class="go">silence</button>
+  <button class="go">Silence</button>
 </form>
 </details>
 {% if it is sameas items[0] %}

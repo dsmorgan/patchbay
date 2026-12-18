@@ -163,6 +163,23 @@ def test_a_move_needs_to_say_where_it_came_from(client, stack):
 
 # --- the screens ---------------------------------------------------------------------------
 
+def test_the_screens_leave_open_the_form_that_is_their_task(client, stack):
+    """#542: every add is a pill that opens a framed form. The wizard's first screen leaves the
+    first credential's open, the switch's once there is a credential and no switch, and the
+    login's while there is none; with them saved, each shuts again."""
+    page = " ".join(client.get(wizard.path("device")).text.split())
+    assert '<details class="adder" id="add-snmp" open> <summary class="go">Add an SNMP credential' in page
+    assert "Add the SNMP credential first" in page
+    client.post("/settings/devices/credential", headers=SAME,
+                data={**CREDENTIAL, "next": wizard.path("device")})
+    page = " ".join(client.get(wizard.path("device")).text.split())
+    assert '<details class="adder" id="add-snmp"> <summary' in page      # one is saved: shut
+    assert '<details class="adder" id="add-device" open> <summary class="go">Add a device' in page
+    client.post("/settings/devices/add", headers=SAME, data={**DEVICE, "next": wizard.path("device")})
+    page = " ".join(client.get(wizard.path("device")).text.split())
+    assert '<details class="adder" id="add-device"> <summary' in page    # a switch is saved: shut
+
+
 def test_the_whole_way_through(client, stack):
     # 1. the SNMP credential, with the Settings route, back to the screen
     r = client.post("/settings/devices/credential", headers=SAME,

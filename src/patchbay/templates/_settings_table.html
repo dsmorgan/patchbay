@@ -2,8 +2,8 @@
 {% from "_settings_macros.html" import box, field, chipped %}
 {% set T = t.table %}
 <section class="set" id="{{ t.name }}" data-setting="{{ t.name }}" aria-labelledby="h-{{ t.name }}">
-  <h3 id="h-{{ t.name }}">{{ T.title }}</h3>
-  <p class="help">{{ T.help }}</p>
+  <h3 id="h-{{ t.name }}"{% if solo %} class="sr"{% endif %}>{{ T.title }}</h3>
+  {% if not solo %}<p class="help">{{ T.help }}</p>{% endif %}
   {% if t.name == "cables" %}
   <div id="live-conflicts" data-live>
   {% if conflicts %}
@@ -51,6 +51,8 @@
       </tbody>
     </table></div>
     {% if T.order and t.rows | length > 1 %}<p class="hint">{{ T.order }}</p>{% endif %}
+    {% if solo and t.name == "patch_panels" %}<p class="hint">With no panel here, patchbay looks for a number in square
+      brackets, such as [12].</p>{% endif %}
   {% else %}
     <p class="none">None yet.</p>
   {% endif %}

@@ -57,7 +57,7 @@ Oxidized gave no answer.</p>
     {% if db_held %}<td><form method="post" action="/configs/{{ node | urlencode }}/delete"
       data-confirm="Delete revision {{ v.oid }}?" style="display: inline">
       <input type="hidden" name="v" value="{{ v.oid }}">
-      <button class="lk del">delete</button></form></td>{% endif %}
+      <button class="lk del">Delete</button></form></td>{% endif %}
   </tr>
   {% endfor %}
 </table></div>
@@ -66,7 +66,7 @@ Oxidized gave no answer.</p>
 <form method="post" action="/configs/{{ node | urlencode }}/delete"
   data-confirm="Delete ALL stored revisions for {{ label or node }}? The next poll starts history fresh.">
   <input type="hidden" name="v" value="all">
-  <button class="lk del" style="font-size: 0.8rem">delete all stored revisions</button>
+  <button class="lk del" style="font-size: 0.8rem">Delete all stored revisions</button>
 </form>
 {% endif %}
 {% elif not error %}

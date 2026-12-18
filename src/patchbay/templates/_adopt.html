@@ -1,14 +1,13 @@
 {# Adopt devices (#359): what the monitoring engine has that patchbay's list
-   doesn't. Included in Settings > Devices; adopt.page builds `adopt`, which
-   holds no secret. The form opens a review, which changes nothing. #}
+   doesn't. Its own card after Devices (#542), and only while there is something to adopt; adopt.page
+   builds `adopt`, which holds no secret. The form opens a review, which changes nothing. #}
 {% set A = adopt %}
-{% if A and A.engine %}
-<div class="adopt" id="adopt">
-  <h4>Adopt devices</h4>
+{% if A and A.engine and A.engine.candidates %}
+<section class="set adopt" id="adopt" aria-labelledby="h-adopt">
+  <h3 id="h-adopt">Adopt devices</h3>
   {% set E = A.engine %}
   {% set origin = "The monitoring engine" if E.managed else "Your LibreNMS" %}
   {% set origin_in = "the monitoring engine" if E.managed else "your LibreNMS" %}
-  {% if E.candidates %}
   <p class="help">{{ origin }} has {{ E.candidates | length }} device{{ "" if E.candidates | length == 1 else "s" }}
     that patchbay's list doesn't. Adopt them, and patchbay keeps them on its list, with their SNMP
     credentials{% if E.managed %}, and adds each one again where the engine lacks it, as after a
@@ -30,7 +29,6 @@
   </table></div>
   {% if A.signed_in %}<p><button type="submit" class="go">Review the adoption</button></p>{% endif %}
   </form>
-  {% endif %}
   {% if E.skipped %}
   <details><summary>{{ E.skipped | length }} device{{ "" if E.skipped | length == 1 else "s" }} in
     {{ origin_in }} that patchbay can't adopt</summary>
@@ -40,5 +38,5 @@
   {% if not A.signed_in %}
   <p class="help">Adoption saves device credentials, so it takes a signed-in session.</p>
   {% endif %}
-</div>
+</section>
 {% endif %}

@@ -32,7 +32,7 @@ and edits what covers these.</p>
 
 {% else %}
 <section class="sil">
-<details{{ ' open' if not silences }}><summary>add a silence</summary>
+<details{{ ' open' if not silences }}><summary>Add a silence</summary>
 <form method="post" action="/alerts/silences" class="devform sil-add">
   <input type="hidden" name="back" value="silences">
   <label class="in">kind <select name="kind">{% for k, label in silence_kinds.items() %}
@@ -44,7 +44,7 @@ and edits what covers these.</p>
     <option value="{{ v }}"{{ ' selected' if v == default_hours }}>{{ label }}</option>{% endfor %}
   </select></label>
   <label class="in">reason <input name="reason" maxlength="500"></label>
-  <button class="go">add</button>
+  <button class="go">Add</button>
 </form>
 <p class="muted sil-note">A device silence covers every alert about the
 device and its ports; a port is <span class="mono">device:interface</span>;
@@ -66,7 +66,7 @@ silence ends, an alert that still holds raises as new.</p>
         <span class="mono">· {{ s.created_text }}</span>{% endif %}</td>
     <td><form method="post" action="/alerts/silences/{{ s.id }}/delete">
         <input type="hidden" name="back" value="silences">
-        <button class="lk del">{{ 'end now' if s.live else 'remove' }}</button></form></td>
+        <button class="lk del">{{ "End now" if s.live else "Delete" }}</button></form></td>
   </tr>
   {% endfor %}
 </table>

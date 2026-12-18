@@ -4,10 +4,10 @@
 {% set dv = device_list %}
 <section class="set" id="devices" aria-labelledby="h-devices">
   <h3 id="h-devices">Devices</h3>
-  <p class="help">The switches, routers, and other devices that the monitoring engine checks over SNMP.
-    patchbay adds each one to the engine by its address, so the engine monitors it even when DNS is
-    down, and adds it again where the engine lacks it, as after a restore. Everything else about a
-    device stays in the engine. patchbay itself never connects to a device.</p>
+  <p class="help">The devices that the monitoring engine checks over SNMP. patchbay adds each one by its
+    address, and again where the engine lacks it, as after a restore. Everything else about a device
+    stays in the engine.
+    <a href="https://github.com/dsmorgan/patchbay/blob/main/docs/configuration.md#devices">More in the docs</a></p>
   {% if dv.replaced %}
   {% call box("Read-only: your LibreNMS source replaces the stack's monitoring engine", "deviceslocked", "--line") %}
     <p>A LibreNMS data source that you added takes the place of the engine that the stack runs, and
@@ -51,10 +51,12 @@
   {% if dv.usable %}
   {% include "_device_add_form.html" %}
   {% else %}
-  <p class="help">Add an SNMP credential below, and then the devices that use it.</p>
+  <p class="help">Add an SNMP credential under <a href="/settings/snmp">SNMP credentials</a>, and then the
+    devices that use it.</p>
   {% endif %}
   {% endif %}
-  {% include "_adopt.html" %}
 </section>
+
+{% include "_adopt.html" %}
 
 {% include "_neighbor_suggestions.html" %}

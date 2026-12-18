@@ -10,6 +10,7 @@ an engine that the stack runs, and never over a file that isn't patchbay's.
 
 import errno
 import json
+import re
 import os
 import shutil
 import sqlite3
@@ -948,3 +949,19 @@ def test_the_watcher_is_quiet_about_a_file_that_isnt_there(tmp_path):
 
 def test_patchbay_and_the_image_agree_on_the_mark():
     assert f"MARK='{cb.MARK}'" in (IMAGE / "devices.sh").read_text()
+
+
+def test_a_login_adds_from_a_pill_and_edits_from_its_row(client, conn, env, engine):
+    _set(conn, env, {"devices": DEVICES})
+    client.post("/settings/logins", data=_form(), headers=SAME)
+    page = client.get("/settings/logins").text
+    assert '<details class="adder" id="add-login"><summary class="go">Add a login</summary>' in " ".join(page.split())
+    row = re.search(r'<a class="lk" href="\?edit=([^"#]+)#login-1-edit" data-edit="login-1-edit"', page)
+    assert row
+    assert '<tr class="edrow" id="login-1-edit" hidden>' in page      # shut until Edit
+    shown = client.get(f"/settings/logins?edit={row.group(1)}").text
+    assert '<tr class="edrow" id="login-1-edit">' in shown           # open without a script
+    assert '<tr class="row editing" id="login-1">' in shown
+    assert 'data-cancel="login-1-edit"' in shown and "<summary>Edit" not in shown
+    # an id that names no login opens nothing
+    assert "hidden" in client.get("/settings/logins?edit=nope").text

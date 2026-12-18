@@ -32,7 +32,7 @@ const buttons = [...document.querySelectorAll("button.act")];
 buttons.forEach(b => b.addEventListener("click", async () => {
   buttons.forEach(x => x.disabled = true);
   out.style.display = "";
-  out.textContent = `running ${b.textContent}…`;
+  out.textContent = `running ${b.textContent.toLowerCase()}…`;
   try {
     const r = await fetch(b.dataset.url, {method: "POST"});
     const body = await r.json();

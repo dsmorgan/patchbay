@@ -277,6 +277,8 @@ class Single:
     input: Text
     default: str            # in words, for the button that goes back to it
     unit: str = ""
+    label: str = ""         # a flag's checkbox, in what it does (#542)
+    docs: str = ""          # where the rest is: a file of docs/ and its anchor (#542)
 
 
 TABLES: dict[str, Table] = {
@@ -351,81 +353,79 @@ TABLES: dict[str, Table] = {
 SINGLES: dict[str, Single] = {
     "poll_interval": Single(
         "Time between polls",
-        "How long the poller waits after a poll before the next one starts. From 1 second to a "
-        "day (86400). patchbay's health check reports a problem after three of these without a "
-        "poll.", Whole(), f"{POLL_INTERVAL_DEFAULT:g}", "seconds"),
+        "How long the poller waits after a poll before the next one starts, from 1 second to a "
+        "day (86400). The health check reports a problem after three of these without a poll.",
+        Whole(), f"{POLL_INTERVAL_DEFAULT:g}", "seconds", docs="configuration.md#poll-interval"),
     "librenms_discards": Single(
         "Collect discard rates from LibreNMS",
-        "Costs one more LibreNMS request in each poll for every port on a known cable to a "
-        "switch, access point, firewall, or hypervisor. Ops shows the cost under Poll time per "
-        "source. patchbay only stores the rates: no page or alert uses them yet.",
-        Flag(), "off"),
+        "Costs one more LibreNMS request in each poll for every port on a known cable. patchbay "
+        "stores the rates, and no page or alert uses them yet.",
+        Flag(), "off", label="Collect discard rates",
+        docs="configuration.md#librenms-discard-rates"),
     "librenms_pin_ips": Single(
         "Pin LibreNMS devices to their DNS addresses",
-        "So a DNS outage doesn't mark every device down. Each poll sets the IP override of each "
-        "LibreNMS device that has none to the address DNS gives for its name. Once: patchbay "
-        "never changes a pin by itself after that. Follow DNS: a pin that patchbay set follows "
-        "its DNS address when that changes, for management addresses that DHCP assigns. Off: "
-        "patchbay never writes to LibreNMS. patchbay never changes an override that it didn't "
-        "set, and never writes a device without a DNS answer. Ops lists each device, with "
-        "Sync and Don't pin. Uses the LibreNMS token on this page, which must be allowed to edit "
-        "devices, and changes no network device. Turning this off leaves the overrides in "
-        "place.", Choice((("once", "Once"), ("follow", "Follow DNS"), ("off", "Off")), "once"),
-        "once"),
+        "So a DNS outage doesn't mark every device down. Once sets each missing pin one time. "
+        "Follow DNS keeps a pin that patchbay set in step with DNS. Off writes nothing to "
+        "LibreNMS. The token on this page must be allowed to edit devices.",
+        Choice((("once", "Once"), ("follow", "Follow DNS"), ("off", "Off")), "once"),
+        "once", docs="deployment.md#keep-monitoring-through-a-dns-outage"),
     "update_check": Single(
         "Check for new releases",
-        "Once a day, the poller asks GitHub for the latest patchbay release, and Ops says when "
-        "it is newer than the one you run, with the command that upgrades. The request is one "
-        "GET of a public address, and sends nothing about your install: no identifier and no "
-        "version. When this is off, patchbay sends no request.", Flag(default=True), "on"),
+        "Once a day, the poller asks GitHub for the latest release, and Ops says when it is newer "
+        "than yours. The request sends nothing about your install. When this is off, patchbay "
+        "sends no request.", Flag(default=True), "on", label="Check for new releases",
+        docs="configuration.md#update-check"),
     "backup_schedule": Single(
         "Back up the database every day",
-        "The poller backs up the database once a day, with the method of patchbay backup, "
-        "into the backups folder in the data directory, and keeps the newest ones. The file "
-        "holds your settings, your credentials encrypted with the key file, and the config "
-        "history, so it never goes to the snapshot delivery directory.",
-        Flag(default=True), "on"),
+        "The poller backs up the database once a day into the backups folder in the data "
+        "directory. The file holds your settings and your credentials, encrypted with the key "
+        "file.", Flag(default=True), "on", label="Back up every day",
+        docs="configuration.md#scheduled-backups"),
     "backup_at": Single(
         "Daily backup at",
-        "Local time where patchbay runs, from its TZ. If you leave it empty, the backup runs "
-        "at 03:00. A backup that fails is tried again an hour later.", Clock(), "03:00"),
+        "Local time where patchbay runs, from its TZ. A backup that fails is tried again an "
+        "hour later.", Clock(), "03:00", docs="configuration.md#scheduled-backups"),
     "backup_keep": Single(
         "Scheduled backups to keep",
-        "patchbay removes the oldest scheduled backups past this number. It never removes a "
-        "backup that an upgrade took or one that you wrote with patchbay backup. 0 keeps all "
-        "of them.", Whole(), "7", "backups"),
+        "patchbay removes the oldest scheduled backups past this number, and never a backup "
+        "that an upgrade took or that you wrote. 0 keeps all of them.",
+        Whole(), "7", "backups", docs="configuration.md#scheduled-backups"),
     "snapshot_at": Single(
         "Daily snapshot at",
-        "Local time where patchbay runs. If you leave it empty, patchbay takes no daily "
-        "snapshot, and you can still take one on Snapshots.", Clock(), "no daily snapshot"),
+        "Local time where patchbay runs. With no time, patchbay takes no daily snapshot, and "
+        "you can still take one on Snapshots.", Clock(), "no daily snapshot",
+        docs="configuration.md#snapshots"),
     "snapshot_keep": Single(
         "Snapshots to keep",
         "patchbay keeps the first snapshot of each day, week, month, and year you count here, "
-        "and always the newest one. 0 keeps every day, week, month, or year. To skip one, leave "
-        "it empty.", Keep(), DEFAULT_SPEC),
+        "and always the newest one. 0 keeps every one. To skip a kind, leave it empty.",
+        Keep(), DEFAULT_SPEC, docs="configuration.md#snapshot-retention"),
     "snapshot_share": Single(
         "Deliver snapshot copies to the share",
         "Copies each snapshot to the share, with the same folders and names, so a sync client "
         "on another host can read it. In the stack file, the share is /share. To choose the "
         "folder, set PATCHBAY_SHARE in the .env file next to compose.yaml to a folder that your "
         "sync client reads, then run docker compose up -d. Backups never go there.",
-        Flag(), "off"),
+        Flag(), "off", label="Copy snapshots to the share",
+        docs="configuration.md#snapshots"),
     "alert_snapshot": Single(
         "Take a snapshot on a critical alert",
         "After the poll that raises a critical alert, or that makes an alert critical.",
-        Flag(), "off"),
+        Flag(), "off", label="Snapshot when an alert turns critical",
+        docs="configuration.md#snapshots"),
     "alert_snapshot_cooldown": Single(
         "Wait between alert snapshots",
         "At most one alert snapshot in this time, whatever raised it. 0 means no wait.",
-        Whole(), f"{ALERT_SNAPSHOT_COOLDOWN_DEFAULT}", "minutes"),
+        Whole(), f"{ALERT_SNAPSHOT_COOLDOWN_DEFAULT}", "minutes", docs="configuration.md#snapshots"),
     "alert_snapshot_keep": Single(
         "Alert snapshots to keep",
         "patchbay keeps the newest ones, apart from your other snapshots. 0 keeps all of them.",
-        Whole(), f"{ALERT_SNAPSHOT_KEEP_DEFAULT}", "snapshots"),
+        Whole(), f"{ALERT_SNAPSHOT_KEEP_DEFAULT}", "snapshots", docs="configuration.md#snapshots"),
     "config_keep": Single(
         "Firewall config versions to keep",
         "For each firewall. The poll that stores a new version removes the oldest ones past "
-        "this number. 0 keeps all of them.", Whole(), f"{CONFIG_KEEP_DEFAULT}", "versions"),
+        "this number. 0 keeps all of them.", Whole(), f"{CONFIG_KEEP_DEFAULT}", "versions",
+        docs="configuration.md#config-history"),
 }
 
 # the anchor and heading of each block of one-value settings

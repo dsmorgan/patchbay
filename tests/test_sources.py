@@ -139,7 +139,7 @@ def test_turning_the_gate_off_again_makes_the_sources_read_only(opened, client, 
     clean_env.delenv(sources.OVERRIDE)
     body = client.get("/settings/sources").text
     assert "still polls these sources from its database" in body
-    assert 'data-do="test"' not in body and "Add this source" not in body
+    assert 'data-do="test"' not in body and "Add a source" not in body
     for url in ("/settings/source", "/settings/source/delete", "/settings/source/test"):
         assert client.post(url, json={"source": "librenms", **row}).status_code == 403
     assert list(available(load_settings())) == ["librenms"]

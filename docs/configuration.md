@@ -834,9 +834,12 @@ goes with the next snapshot.
 
 ## Data sources
 
-Under **Data sources** on **Settings**, choose a source, select **Add this source**,
+Under **Data sources** on **Settings**, select **Add a source**, choose its kind,
 and enter its address and credential. patchbay polls the sources you add, starting
-with the next poll, and none is required.
+with the next poll, and none is required. **Last poll** says how each source's last
+poll ended: ok and how long ago, or the error, which has the source's own credential
+hidden, with a link to **Ops**. The overview counts the sources that poll well: fresh,
+and not failed in the last poll.
 
 **Test connection** tries what you typed without saving it. It signs in and makes one
 read, as a poll does, and says what went wrong within about 15 seconds.

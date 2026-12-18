@@ -1,7 +1,7 @@
 {# A config backup login's form (#356): Settings and the setup wizard (#358).
    The enable password's inputs are optional: a post without them keeps it (#426). #}
-{% macro login_form(r, L, next='') %}
-<form method="post" action="/settings/logins" autocomplete="off" class="devform loginform">
+{% macro login_form(r, L, next='', edit_row='') %}
+<form method="post" action="/settings/logins" autocomplete="off" class="devform loginform edbox">
   {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
   <input type="hidden" name="old" value="{{ r.name if r else '' }}">
   <input type="hidden" name="rid" value="{{ r.id if r else '' }}">
@@ -39,6 +39,7 @@
     {% endfor %}
     </tbody></table></div></fieldset>
   {% else %}<p class="hint">No devices yet. Add them under Devices, then give them this login.</p>{% endif %}
-  <p class="foot"><button type="submit" class="go">Save</button></p>
+  <p class="foot"><button type="submit" class="go">Save</button>
+    {% if edit_row %}<a class="lk" href="/settings/logins#{{ edit_row | replace('-edit', '') }}" data-cancel="{{ edit_row }}">Cancel</a>{% endif %}</p>
 </form>
 {% endmacro %}

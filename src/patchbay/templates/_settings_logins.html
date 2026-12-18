@@ -2,15 +2,10 @@
 {% from "_settings_macros.html" import box, chipped %}
 {% from "_login_form.html" import login_form %}
 <section class="set" id="logins" aria-labelledby="h-logins">
-  <h3 id="h-logins">Config backup logins</h3>
-  <p class="help">The login that the config backup engine signs in to a device with, to read its
+  <h3 id="h-logins"{% if solo %} class="sr"{% endif %}>Config backup logins</h3>
+  {% if not solo %}<p class="help">The login that the config backup engine signs in to a device with, to read its
     config. Use a read-only account. patchbay encrypts each password with the key file, never shows it
-    again, and leaves it out of exports. For the engine that the stack runs, patchbay writes the
-    device list, with each device's address, and the engine picks it up by itself.</p>
-  <p class="help">The engine records each device's SSH host key the first time the device answers, and
-    from then on refuses a device that presents another key, before it sends the login. A device
-    without a recorded key gets no login and no backup. The first key is trusted as it comes, so add
-    devices from a network that you trust.</p>
+    again, and leaves it out of exports.</p>{% endif %}
   {% set E = logins.engine %}
   {% if request.query_params.get("logins") == "saved" %}<p role="status" style="color: var(--ok)">Saved.</p>{% endif %}
   {% if E.state == "off" %}
@@ -52,19 +47,22 @@
       <th scope="col">Enable password</th><th scope="col">Devices</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
     <tbody>
     {% for r in logins.rows %}
-    <tr class="row" id="login-{{ loop.index }}">
+    {% set editing = logins.editable and request.query_params.get("edit") == r.id %}
+    <tr class="row{{ ' editing' if editing }}" id="login-{{ loop.index }}">
       <td class="wrap" data-l="Login">{{ r.name }}</td><td class="mono wrap" data-l="User name">{{ r.user }}</td>
       <td data-l="Password">{% if r.state == "saved" %}{{ r.state_text }}{% else %}{{ chipped(r.state_text) }}{% endif %}</td>
       <td data-l="Enable password">{{ "saved" if r.enable else "none" }}</td>
       <td class="wrap" data-l="Devices">{% for d in r.devices %}{{ d.name }} <span class="muted">({{ d.model }})</span>{% if d.odd %} <span class="tag warn">unknown model</span> <span class="muted">the engine's Oxidized has no model {{ d.model }}</span>{% endif %}{{ ", " if not loop.last }}{% else %}<span class="muted">none</span>{% endfor %}</td>
       <td class="acts">{% if logins.editable %}
+        <a class="lk" href="?edit={{ r.id }}#login-{{ loop.index }}-edit" data-edit="login-{{ loop.index }}-edit"
+           aria-label="Edit {{ r.name }}">Edit</a>
         <form method="post" action="/settings/logins/delete" style="display:inline"
               onsubmit="return confirm('Remove the login {{ r.name }}? Its password is deleted, and its devices leave the engine\'s device list. Their backups so far stay.')">
           <input type="hidden" name="name" value="{{ r.name }}"><input type="hidden" name="rid" value="{{ r.id }}">
           <button type="submit" class="lk del">Remove</button></form>{% endif %}</td>
     </tr>
     {% if logins.editable %}
-    <tr class="edrow"><td colspan="6"><details><summary>Edit {{ r.name }}</summary>{{ login_form(r, logins) }}</details></td></tr>
+    <tr class="edrow" id="login-{{ loop.index }}-edit"{{ "" if editing else " hidden" }}><td colspan="6">{{ login_form(r, logins, "", "login-" ~ loop.index ~ "-edit") }}</td></tr>
     {% endif %}
     {% endfor %}
     </tbody>
@@ -73,11 +71,15 @@
   <p class="none">None yet.</p>
   {% endif %}
   {% if logins.editable %}
-  <details><summary>Add a login</summary>{{ login_form(None, logins) }}</details>
+  <details class="adder" id="add-login"><summary class="go">Add a login</summary>{{ login_form(None, logins) }}</details>
   <datalist id="oxidized-models">{% for m in logins.models %}<option value="{{ m }}">{% endfor %}</datalist>
   {% endif %}
   {% set K = logins.host_keys %}
   <h4 id="hostkeys">SSH host keys</h4>
+  <p class="help">The engine records each device's SSH host key the first time the device answers, and from then
+    on refuses a device that presents another key, before it sends the login. The first key is trusted as it
+    comes, so add devices from a network that you trust. A device without a recorded key gets no login and no
+    backup. <a href="https://github.com/dsmorgan/patchbay/blob/main/docs/configuration.md#ssh-host-keys">More in the docs</a></p>
   {% if not K %}
   <p class="help">The config backup engine records each device's SSH host key once patchbay writes its config and device list.</p>
   {% elif not K.devices %}

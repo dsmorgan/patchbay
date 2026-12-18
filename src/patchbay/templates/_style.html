@@ -142,6 +142,8 @@
         color: var(--accent); cursor: pointer; }
   .lk:hover { text-decoration: underline; }
   .lk.del { color: var(--crit); }
+  .go.danger { border-color: var(--crit); color: var(--crit); }       /* outlined, not filled (#542) */
+  .go.danger:hover { background: var(--crit); color: var(--bg); }
   :where(input:not([type=checkbox], [type=radio], [type=file], [type=range], [type=color],
                    [type=submit], [type=button], [type=reset], [type=image]),
          select, textarea) {

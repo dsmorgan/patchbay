@@ -1,9 +1,10 @@
 {# The Settings page's styles, which the setup wizard (#358) shares. #}
 <style>
-  .settings { max-width: 940px; }
-  .settings .lead, .settings .help { max-width: 70ch; margin: 0.2rem 0 0.7rem; font-size: 0.85rem; }
+  /* one measure for the text and the controls: the column, not a width of its own for help (#542) */
+  .settings { max-width: 760px; }
+  .settings .lead, .settings .help { margin: 0.2rem 0 0.7rem; font-size: 0.85rem; }
   .settings .help, .settings .hint { color: var(--muted); }
-  .settings .hint { max-width: 70ch; margin: 0.3rem 0 0; font-size: 0.78rem; }
+  .settings .hint { margin: 0.3rem 0 0; font-size: 0.78rem; }
   .settings .none { color: var(--muted); margin: 0.3rem 0; font-size: 0.85rem; }
   .settings h3 { margin: 0; font-size: 0.98rem; font-weight: 600; color: var(--ink); }
   .settings h4 { margin: 0.9rem 0 0.3rem; font-size: 0.88rem; color: var(--ink2); }
@@ -23,7 +24,7 @@
   .note-box { border: 1px solid; border-radius: 8px; padding: 0.6rem 1rem; margin: 0 0 0.9rem;
               font-size: 0.82rem; }
   .note-box .head { font-weight: 600; font-size: 0.85rem; }
-  .note-box p { color: var(--muted); margin: 0.3rem 0; max-width: 74ch; }
+  .note-box p { color: var(--muted); margin: 0.3rem 0; }
   .note-box ul { margin: 0.3rem 0; padding-left: 1.1rem; }
   .note-box li { margin: 0.2rem 0; overflow-wrap: anywhere; }
   .settings [inert] { opacity: 0.6; }
@@ -45,16 +46,19 @@
     .rows.cols th.c-acts { width: 11.5rem; }
   }
   .rows .port { color: var(--ink2); }
+  .rows.srcs td:nth-child(2) { min-width: 11rem; }
   .rows .note { font-size: 0.8rem; white-space: pre-line; }
   .rows .acts { white-space: nowrap; text-align: right; padding-right: 0; width: 1%; }
   .rows .acts form { display: inline; }
   .mv-gap { display: inline-block; min-width: 1.6rem; }   /* where a first or last row has no arrow */
   .rows:not(.all) .over { display: none; }
   .rows tr.editing { display: none; }
+  .rows .edrow[hidden] { display: none; }
   .rows .edrow > td { padding: 0.5rem 0; }
   .tag { font-size: 0.72rem; color: var(--muted); border: 1px solid var(--line);
          border-radius: 999px; padding: 0 0.45rem; white-space: nowrap; }   /* a chip never wraps */
   .tag.warn { border-color: var(--warn); }
+  .tag.ok { border-color: var(--ok); }
   .row.fresh td { background: var(--selected); }
   .find { display: flex; flex-wrap: wrap; gap: 0.4rem 0.9rem; align-items: center; margin: 0 0 0.4rem;
           font-size: 0.82rem; }
@@ -92,10 +96,16 @@
   .ed.source:not(:has([data-f=verify] option[value=file]:checked)) .ca { display: none; }
   .ed.source .check, .devform .check { display: block; font-size: 0.82rem; margin-top: 0.4rem; }
   .devform td .check { margin-top: 0; }
-  /* a login's form is a framed editor box, like the other add and edit forms (#539) */
-  .loginform { background: var(--bg); border: 1px solid var(--accent); border-radius: 8px;
-               padding: 0.8rem 1rem; margin: 0.5rem 0; }
-  .loginform input:not([type=checkbox]), .loginform select { background: var(--card); }
+  /* An add or edit form that posts a page: the same frame as the editor that the script opens
+     (.ed), so every add reads one way (#542). A pill (.adder summary) opens it, and without a
+     script it still opens, because it is a details. */
+  .edbox { background: var(--bg); border: 1px solid var(--accent); border-radius: 8px;
+           padding: 0.8rem 1rem; margin: 0.5rem 0; }
+  .edbox input:not([type=checkbox]), .edbox select { background: var(--card); }
+  .set .adder { margin: 0.7rem 0 0; }
+  .set .adder > summary { display: inline-block; list-style: none; color: var(--ink); }
+  .set .adder > summary::-webkit-details-marker { display: none; }
+  .edbox .foot { margin-top: 0.7rem; }
   .loginform .ins:first-child { margin-top: 0; }
   .loginform .ins, .loginform fieldset.f { margin-top: 0.7rem; }
   .in.fit { flex: 0 1 auto; }
@@ -127,6 +137,8 @@
   .val .line { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.8rem; margin-top: 0.3rem;
                font-size: 0.85rem; }
   .val .num { width: 7rem; }
+  .val .tag { align-self: center; }
+  .val.dirty .tag { display: none; }
   .val .when-dirty { display: none; }
   .val.dirty .when-dirty { display: inline-flex; gap: 0.4rem; }
   .val.dirty .when-clean { display: none; }

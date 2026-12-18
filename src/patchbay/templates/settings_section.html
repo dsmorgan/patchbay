@@ -9,6 +9,8 @@
 
 {% block settings_body %}
 {% set slug = section.slug %}
+{# a section with one card says its title and first paragraph once, in the page header (#542) #}
+{% set solo = slug in ("sources", "snmp", "logins", "panels") %}
 {% if slug == "sources" %}
 {% include "_settings_sources.html" %}
 {% elif slug == "devices" %}

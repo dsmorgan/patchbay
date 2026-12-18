@@ -2,6 +2,9 @@
 {% from "_settings_macros.html" import value_form %}
 <section class="set" id="{{ g.anchor }}" aria-labelledby="h-{{ g.anchor }}">
   <h3 id="h-{{ g.anchor }}">{{ g.title }}</h3>
+  {% if g.anchor == "backups" %}
+  <div id="live-download" data-live class="help">{% include "_backups_download.html" %}</div>
+  {% endif %}
   {% for v in g["items"] %}
   {{ value_form(v, editable) }}
   {% endfor %}
@@ -23,6 +26,7 @@
   </div>
   {% endif %}
   {% if g.anchor == "backups" %}
+  {% set hide_download = true %}
   {% include "_backups_status.html" %}
   {% endif %}
 </section>

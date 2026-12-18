@@ -16,10 +16,5 @@
     {% elif backups.mode == "on" %}
     <p>No scheduled backup has run yet.</p>
     {% endif %}
-    {% if backups.signed_in %}
-    <p><a href="/backups">Download a backup</a>{% if backups.count %} ({{ backups.count }} in the folder){% endif %}</p>
-    {% else %}
-    <p>Sign-in is off, so patchbay offers no download. The backups are in the
-      <span class="mono">backups</span> folder of the data directory.</p>
-    {% endif %}
+    {% if not hide_download %}{% include "_backups_download.html" %}{% endif %}
   </div>

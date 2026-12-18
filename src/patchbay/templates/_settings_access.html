@@ -34,9 +34,9 @@
   {% if not signin.on %}
   <p class="help">Sign-in is off, so there is no sign-in to last or to end.</p>
   {% else %}
-  <p class="help">How long a sign-in lasts before patchbay asks for it again. A shorter lifetime ends the
-  sign-ins older than it at once, this one too if it is, and they stay ended if you choose a longer one
-  later. A longer lifetime applies from the next sign-in.</p>
+  <p class="help">How long a sign-in lasts before patchbay asks for it again. A shorter lifetime ends older
+  sign-ins at once. A longer one applies from the next sign-in.
+  <a href="https://github.com/dsmorgan/patchbay/blob/main/docs/configuration.md#sign-in-lifetime">More in the docs</a></p>
   {% if signin.lifetime_from == "env" %}
   <p>A sign-in lasts <strong>{{ signin.lifetime }}</strong>.</p>
   <p class="help">The env file sets <span class="mono">{{ signin.lifetime_var }}</span> (in
@@ -59,12 +59,19 @@
   Serve patchbay over HTTPS, with its own certificate or behind a reverse proxy, or choose 30 days or
   less.</p>
   {% endif %}
-  <h4>Sign out everywhere</h4>
+  {% endif %}
+</section>
+
+<section class="set" id="signout" aria-labelledby="h-signout">
+  <h3 id="h-signout">Sign out everywhere</h3>
+  {% if signin.on %}
   <p class="help">Ends every sign-in, in every browser and on every device, this one too: you sign in again
   afterward. Use it when a device that was signed in is lost or shared.</p>
   <form method="post" action="/settings/sign-out-everywhere" class="foot"
         onsubmit="return confirm('Sign out every browser, this one too?')">
-    <button type="submit" class="lk del">Sign out everywhere</button></form>
+    <button type="submit" class="go danger">Sign out everywhere</button></form>
+  {% else %}
+  <p class="help">Sign-in is off, so there is no sign-in to end.</p>
   {% endif %}
 </section>
 
