@@ -63,8 +63,8 @@ def test_snmp_without_a_stack_engine_says_why_it_has_no_actions(client):
 
 def test_the_snmp_form_marks_the_fields_for_each_version_and_level(signed_in, engine):
     html = signed_in.get("/settings/snmp").text
-    assert 'class="devform snmpform"' in html
-    form = html.split('class="devform snmpform"')[1].split("</form>")[0]
+    assert 'class="devform snmpform edbox"' in html
+    form = html.split('class="devform snmpform edbox"')[1].split("</form>")[0]
     assert re.search(r'class="in only-v2">Community', form)
     assert 'class="ins only-v3">' in form and "need-auth" in form and "need-priv" in form
     assert '<option value="v3">v3</option>' in form

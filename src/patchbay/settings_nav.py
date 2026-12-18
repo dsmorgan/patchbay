@@ -55,7 +55,8 @@ GROUPS = ("Data", "Your network", "Behavior", "Access")
 SECTIONS: tuple[Section, ...] = (
     Section(
         "sources", "Data", "Data sources",
-        "The tools patchbay reads from, and the engines that the stack file runs.",
+        "The tools patchbay reads from, and the engines that the stack file runs. Collectors that "
+        "you installed yourself aren't listed.",
         ("sources", "live-sources", "opensources", "locked", "sourceslocked", "sourcesheld",
          "sourcesunlisted"),
         items=tuple(("sources", f"{s.title} source", f"Data source. {hint} Address, credential, "
@@ -145,13 +146,13 @@ SECTIONS: tuple[Section, ...] = (
     Section(
         "access", "Access", "Sign-in and MCP token",
         "The password that signs you in, and the token that an AI assistant opens /mcp with.",
-        ("access", "session", "mcp"),
+        ("access", "session", "signout", "mcp"),
         items=(("access", "Password",
                 "Change the sign-in password. Changing it signs out every other session. "
                 "patchbay access set-password."),
                ("session", "Sign-in lifetime",
                 "How long a sign-in lasts: 12 hours to 1 year, 30 days by default."),
-               ("session", "Sign out everywhere",
+               ("signout", "Sign out everywhere",
                 "End every sign-in, in every browser and on every device, this one too."),
                ("mcp", "MCP token",
                 "The bearer token that an AI assistant opens /mcp with. Create, replace, or "
@@ -386,12 +387,14 @@ def states(v: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
 def _sources(v: Mapping[str, Any]) -> dict[str, Any]:
     src = v["sources"]
     ages = v.get("ages") or {}
-    fresh = sum(1 for a in ages.values() if a is not None and a <= STALE_MIN)
+    failed = set(src.get("failed") or ())
+    # polling well: the data is fresh, and the last poll didn't say the source failed (#542)
+    well = sum(1 for n, a in ages.items() if a is not None and a <= STALE_MIN and n not in failed)
     if src.get("locked") or src.get("locked_webhooks"):
         return _state("credentials unreadable", 1, "warn")
     if ages:
-        return _state(f"{fresh} of {len(ages)} fresh", len(ages) - fresh,
-                      "ok" if fresh == len(ages) else "warn")
+        return _state(f"{well} of {len(ages)} polling well", len(ages) - well,
+                      "ok" if well == len(ages) else "warn")
     n = len(src["rows"]) + len(src["managed"])
     return _state(_n(n, "source")) if n else _state("none yet", 0, "warn")
 

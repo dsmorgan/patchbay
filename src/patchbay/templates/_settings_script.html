@@ -179,6 +179,7 @@
     }
     fill(form, JSON.parse(row ? row.dataset.inputs : template.dataset.blank));
     form.dataset.id = row ? row.dataset.id : "";
+    if (source && !row) kindPicker(section, form);
     if (row) {
       const at = make("tr", "edrow"), cell = make("td", "");
       cell.colSpan = row.cells.length;
@@ -195,6 +196,26 @@
       (link && inputs(form).find(i => !i.value && i.dataset.f !== "note") || inputs(form)[0]).focus();
     }
     form.scrollIntoView({block: link ? "center" : "nearest"});
+  }
+  // A new source asks which kind it is inside its own editor, so adding one is one pill and
+  // one frame (#542). Another kind swaps the editor, and drops what was typed.
+  function kindPicker(section, form) {
+    const options = $$("[data-kinds] option", section);
+    if (options.length < 2) return;
+    const label = make("label", "in wide", "Kind of source"), pick = make("select", "");
+    for (const o of options) {
+      const option = make("option", "", o.textContent);
+      option.value = o.value;
+      option.selected = o.value === $("[data-kinds]", section).value;
+      pick.append(option);
+    }
+    pick.addEventListener("change", () => {
+      $("[data-kinds]", section).value = pick.value;
+      close(form);
+      edit(section, null);
+    });
+    label.append(pick);
+    form.prepend(label);
   }
   function point(row) {
     row.hidden = false;
@@ -446,6 +467,18 @@
     hide();
     if (e.target.matches("form.ed")) saveEntry(e.target);
     else saveValue(e.target, typed(e.target));
+  });
+  // A login's Edit and Cancel are links that work without a script (?edit=). With one, they open
+  // and close the editor in place (#542).
+  document.addEventListener("click", e => {
+    const a = e.target.closest("a[data-edit], a[data-cancel]");
+    if (!a || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey) return;
+    e.preventDefault();
+    const at = document.getElementById(a.dataset.edit || a.dataset.cancel), opening = !!a.dataset.edit;
+    at.hidden = !opening;
+    at.previousElementSibling.classList.toggle("editing", opening);
+    if (opening) { $("input", at)?.focus(); at.scrollIntoView({block: "nearest"}); }
+    else $("a[data-edit]", at.previousElementSibling)?.focus();
   });
   document.addEventListener("click", async e => {
     const t = e.target;

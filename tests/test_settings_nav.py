@@ -256,7 +256,7 @@ def test_the_state_from_freshness_and_backups():
             "file": {"found": True, "changes": [], "errors": []}}
     got = nav.states({**base, "ages": {"librenms": 3, "unifi": 90, "vsphere": None},
                       "backups": {"tried": True, "ok": False, "mode": "on"}})
-    assert got["sources"] == {"text": "1 of 3 fresh", "problems": 2, "tone": "warn"}
+    assert got["sources"] == {"text": "1 of 3 polling well", "problems": 2, "tone": "warn"}
     assert got["devices"]["text"] == "2 devices, 1 not in the engine, 3 suggested"
     assert got["snmp"]["tone"] == "warn"
     assert got["backups"]["text"] == "last backup failed"

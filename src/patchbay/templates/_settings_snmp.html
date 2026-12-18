@@ -2,12 +2,10 @@
 {% from "_settings_macros.html" import box, chipped %}
 {% set dv = device_list %}
 <section class="set" id="snmp_credentials" aria-labelledby="h-snmp">
-  <h3 id="h-snmp">SNMP credentials</h3>
-  <p class="help">Named, so that many devices can share one. A secret is encrypted with the key file,
-    never shown again, and left out of exports. The engine keeps a copy of it for each device. To give
-    a credential a new secret, use <b>Change secret</b>: for one that devices use, the engine checks each
-    device with the new secret and changes it there first, and the devices keep their history. To change
-    a credential's version, user, level, or protocols, add a new credential.</p>
+  <h3 id="h-snmp"{% if solo %} class="sr"{% endif %}>SNMP credentials</h3>
+  {% if not solo %}<p class="help">Named, so that many devices can share one. A secret is encrypted with the key file
+    and never shown again. <b>Change secret</b> gives a credential a new one. To change anything else,
+    add a new credential.</p>{% endif %}
   {% set sc = snmp_change %}
   {% if sc and sc.pending %}
   <p role="status" class="tag">The monitoring engine is {{ "checking the devices that use" if sc.pending.state == "in-progress" else "about to change the secret of" }}
@@ -57,7 +55,7 @@
         {% endif %}{% if dv.editable and not c.used %}
         <form method="post" action="/settings/devices/credential/remove" style="display:inline">
           <input type="hidden" name="name" value="{{ c.name }}">
-          <button type="submit" class="lk del" aria-label="Remove {{ c.name }}">Remove</button></form>
+          <button type="submit" class="lk del" aria-label="Delete {{ c.name }}">Delete</button></form>
         {% endif %}</td>
     </tr>
     {% endfor %}
@@ -65,6 +63,8 @@
   </table></div>
   {% else %}<p class="none">None yet.</p>{% endif %}
   {% if dv.editable %}
+  <p class="hint">Change secret gives a credential a new secret. To change its version, user, level, or protocols,
+    add a new credential.</p>
   {% include "_snmp_credential_form.html" %}
   {% endif %}
 </section>

@@ -63,13 +63,15 @@
 {% macro value_inputs(v) %}
 {% set label = v.single.title %}
 {% if v.kind == "flag" %}
-  <label class="check"><input type="checkbox" data-f="value" aria-describedby="e-{{ v.name }}-" {{ "checked" if v.inputs[""] }}> On</label>
+  <label class="check"><input type="checkbox" data-f="value" aria-describedby="e-{{ v.name }}-" {{ "checked" if v.inputs[""] }}> {{ v.single.label or v.single.title }}</label>
 {% elif v.kind == "choice" %}
   <select data-f="value" aria-labelledby="l-{{ v.name }}" aria-describedby="e-{{ v.name }}-">
   {% for value, words in v.single.input.options %}<option value="{{ value }}" {{ "selected" if v.inputs[""] == value }}>{{ words }}</option>{% endfor %}
   </select>
 {% elif v.kind == "clock" %}
-  <input type="time" data-f="value" value="{{ v.inputs[''] }}" aria-labelledby="l-{{ v.name }}" aria-describedby="e-{{ v.name }}-">
+  {# the time in use: the default's own time while nothing is set (#542) #}
+  {% set shown = v.inputs[""] or (v.single.default if not v.set and v.single.default[2:3] == ":" else "") %}
+  <input type="time" data-f="value" value="{{ shown }}" aria-labelledby="l-{{ v.name }}" aria-describedby="e-{{ v.name }}-">
 {% elif v.kind == "keep" %}
   <div class="keep">
     <div class="tiers">
@@ -81,8 +83,8 @@
     <label class="check"><input type="checkbox" data-f="value.all" {{ "checked" if v.inputs["all"] }}> Keep every snapshot instead</label>
   </div>
 {% else %}
-  <input class="num" data-f="value" inputmode="decimal" autocomplete="off" value="{{ v.inputs[''] }}"
-         placeholder="{{ v.single.default }}" aria-labelledby="l-{{ v.name }}" aria-describedby="e-{{ v.name }}-"> {{ v.single.unit }}
+  <input class="num" data-f="value" inputmode="decimal" autocomplete="off"
+         value="{{ v.inputs[''] or ('' if v.set else v.single.default) }}" aria-labelledby="l-{{ v.name }}" aria-describedby="e-{{ v.name }}-"> {{ v.single.unit }}
 {% endif %}
 {% endmacro %}
 
@@ -94,14 +96,26 @@
     <fieldset {{ "disabled" if not editable }}>
     <legend id="l-{{ v.name }}">{{ v.single.title }}</legend>
     <div class="line">{{ value_inputs(v) }}
+      {% if not v.set %}<span class="tag when-clean" title="Nothing is saved for this: patchbay uses its default{% if v.kind != 'keep' %}, {{ v.default }}{% endif %}">default{% if v.kind == "clock" and v.single.default[2:3] != ":" %}: {{ v.single.default }}{% endif %}</span>{% endif %}
       <span class="when-dirty"><button class="go">Save</button>
         <button type="button" class="lk" data-do="undo">Cancel</button></span>
       {% if v.set %}<button type="button" class="lk when-clean" data-do="default">Use the default{% if v.kind != "keep" %} ({{ v.default }}){% endif %}</button>{% endif %}
       <span class="said" role="status"></span></div>
     {% for part in v.single.input.parts %}<span class="err" id="e-{{ v.name }}-{{ part }}" data-err="{{ 'value.' ~ part if part else 'value' }}"></span>{% endfor %}
     <p class="msg" role="alert"></p>
-    <p class="hint">{{ v.single.help }}</p>
+    <p class="hint">{{ v.single.help }}{% if v.single.docs %}
+      <a href="https://github.com/dsmorgan/patchbay/blob/main/docs/{{ v.single.docs }}">More in the docs</a>{% endif %}</p>
     </fieldset>
   </form>
   </div>
+{% endmacro %}
+
+{# A source's last poll (#542): how it ended, from what the poll recorded. The error is the
+   one that Ops shows, with the source's own credential hidden; Ops has the whole line. #}
+{% macro last_poll(p) %}
+{% if p is none %}<span class="muted">not polled</span>
+{%- elif p.state == "failed" %}<span class="tag warn">failed</span> <span class="muted">{{ p.error }}</span>
+  <a href="/ops#lastpoll">Ops</a>{% if p.ago %} <span class="muted">(last ok {{ p.ago }} ago)</span>{% endif %}
+{%- elif p.state == "ok" %}<span class="tag ok">ok</span> <span class="muted">{{ p.ago }} ago</span>
+{%- else %}<span class="muted">never polled</span>{% endif %}
 {% endmacro %}

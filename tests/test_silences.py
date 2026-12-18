@@ -509,7 +509,7 @@ def test_silence_from_active_hides_it_everywhere_in_the_same_poll(clean_env, tmp
     dbp, client = _web(clean_env, tmp_path)
     assert client.post("/ops/poll").status_code == 200
     active = client.get("/alerts").text
-    assert "runs at 10M" in active and "<summary>silence</summary>" in active
+    assert "runs at 10M" in active and "<summary>Silence</summary>" in active
     assert 'value="key:link:hyp1:vmnic0:sw1:1/0/1"' in active
     assert 'value="port:sw1:1/0/1"' in active and 'value="category:link"' in active
     assert '<option value="24" selected>' in active

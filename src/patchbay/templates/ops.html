@@ -266,11 +266,11 @@ own discovery cycle, so that button queues one and the results arrive with a lat
 poll.</p>
 
 <p style="display: flex; gap: 0.6rem; flex-wrap: wrap">
-  <button class="go act" data-url="/ops/poll">poll all sources</button>
+  <button class="go act" data-url="/ops/poll">Poll all sources</button>
   {% for s in sources %}
   <button class="go act" data-url="/ops/poll?source={{ s }}">{{ s }}</button>
   {% endfor %}
-  <button class="go act" data-url="/ops/rediscover">rediscover (LibreNMS)</button>
+  <button class="go act" data-url="/ops/rediscover">Rediscover (LibreNMS)</button>
 </p>
 
 {% include "_actions.html" %}

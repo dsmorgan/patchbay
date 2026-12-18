@@ -19,7 +19,7 @@ A tunnel not listed here never alerts. Enter names only: never keys. Names match
       <input type="hidden" name="device" value="{{ e.device }}">
       <input type="hidden" name="type" value="{{ e.type }}">
       <input type="hidden" name="name" value="{{ e.name }}">
-      <button class="lk del">remove</button></form></td>
+      <button class="lk del">Delete</button></form></td>
   </tr>
   {% endfor %}
 </table>
@@ -32,7 +32,7 @@ A tunnel not listed here never alerts. Enter names only: never keys. Names match
   <label class="in">type <select name="type">{% for t in tunnel_types %}
     <option value="{{ t }}">{{ t }}</option>{% endfor %}</select></label>
   <label class="in">name <input name="name" required maxlength="128" placeholder="site-b"></label>
-  <button class="go">add</button>
+  <button class="go">Add</button>
 </form>
 </section>
 <style>

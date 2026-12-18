@@ -749,7 +749,7 @@ def test_snapshots_page_empty_state(client):
 
 def test_ops_no_longer_offers_snapshot_buttons(client):
     body = client.get("/ops").text
-    assert "snapshot now" not in body
+    assert "Snapshot now" not in body
     assert "download the latest snapshot" not in body
     assert 'data-url="/ops/snapshot"' not in body
 # --- map-url-modes ---

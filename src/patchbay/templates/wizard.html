@@ -57,16 +57,16 @@ here, and everything on these screens is on Settings too.</p>
   <h4>1. An SNMP credential</h4>
   {% if dv.credentials %}
   <p class="help">Saved: {% for c in dv.credentials %}{{ c.text }}{{ ", " if not loop.last }}{% endfor %}.</p>
-  <details><summary>Add another SNMP credential</summary>
-    {% include "_snmp_credential_form.html" %}
-  </details>
+  {% include "_snmp_credential_form.html" %}
   {% else %}
   <p class="help">patchbay encrypts the secret with the key file, never shows it again, and leaves it
     out of exports.</p>
+  {% set adder_open = true %}
   {% include "_snmp_credential_form.html" %}
   {% endif %}
   <h4>2. The switch</h4>
   {% if dv.usable %}
+  {% set adder_open = not dv.devices %}
   {% include "_device_add_form.html" %}
   {% else %}
   <p class="help">Add the SNMP credential first.</p>
@@ -88,7 +88,7 @@ here, and everything on these screens is on Settings too.</p>
   {% if not logins.editable %}
   <p class="help">Device credentials take sign-in.</p>
   {% elif dv.devices %}
-  <details {{ "open" if not logins.rows }}><summary>Add a login</summary>{{ login_form(None, logins, next) }}</details>
+  <details class="adder" id="add-login"{{ " open" if not logins.rows }}><summary class="go">Add a login</summary>{{ login_form(None, logins, next) }}</details>
   <datalist id="oxidized-models">{% for m in logins.models %}<option value="{{ m }}">{% endfor %}</datalist>
   {% else %}
   <p class="help">Add the switch first.</p>

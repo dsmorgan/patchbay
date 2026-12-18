@@ -20,11 +20,11 @@
         <span class="muted">· {{ t.failures }} failed poll{{ '' if t.failures == 1 else 's' }}</span>{% endif %}
         {% else %}<span class="muted">{{ t.last_result or '—' }}</span>{% endif %}</td>
     <td class="tp-acts">
-      <form method="post" action="/alerts/transports/{{ t.id }}/test"><button class="lk">test</button></form>
+      <form method="post" action="/alerts/transports/{{ t.id }}/test"><button class="lk">Test</button></form>
       <form method="post" action="/alerts/transports/{{ t.id }}/enabled">
         <input type="hidden" name="enabled" value="{{ 0 if t.enabled else 1 }}">
-        <button class="lk">{{ 'disable' if t.enabled else 'enable' }}</button></form>
-      <details><summary>edit</summary>
+        <button class="lk">{{ "Disable" if t.enabled else "Enable" }}</button></form>
+      <details><summary>Edit</summary>
         <form method="post" action="/alerts/transports/{{ t.id }}" class="devform tp-form">
           <label class="in">name <input name="name" value="{{ t.name }}" required maxlength="64"></label>
           <label class="in">kind <select name="kind">{% for k, label in presets.items() %}
@@ -32,10 +32,10 @@
           </select></label>
           <label class="in">URL <input name="url" type="url" autocomplete="off"
                  placeholder="unchanged; paste a new URL to replace it"></label>
-          <button class="go">save</button>
+          <button class="go">Save</button>
         </form>
         <form method="post" action="/alerts/transports/{{ t.id }}/delete">
-          <button class="lk del">delete {{ t.name }}</button></form>
+          <button class="lk del">Delete {{ t.name }}</button></form>
       </details>
     </td>
   </tr>
@@ -48,7 +48,7 @@ Overview only. Add one below; the first transport becomes the default
 route for warnings and above.</p>
 {% endif %}
 
-<details{{ ' open' if not transports }}><summary>add a transport</summary>
+<details{{ ' open' if not transports }}><summary>Add a transport</summary>
 <form method="post" action="/alerts/transports" class="devform tp-form">
   <label class="in">name <input name="name" required maxlength="64" placeholder="kuma"></label>
   <label class="in">kind <select name="kind">{% for k, label in presets.items() %}
@@ -56,7 +56,7 @@ route for warnings and above.</p>
   </select></label>
   <label class="in">URL <input name="url" type="url" required autocomplete="off"
          placeholder="https://kuma.example.com/api/push/…"></label>
-  <button class="go">add</button>
+  <button class="go">Add</button>
 </form>
 <p class="muted tp-note">The URL is a credential. patchbay encrypts it in
 its database, shows only the scheme and host after you save it, and never logs
@@ -92,7 +92,7 @@ routed to it meets that severity.</p>
   <p class="muted tp-note">Messages link back to the page that owns each
   alert; the link base is the address a reader's browser reaches patchbay
   on. Empty sends paths only.</p>
-  <button class="go">save routes</button>
+  <button class="go">Save routes</button>
 </form>
 </section>
 {% endif %}

@@ -157,7 +157,7 @@ def test_retire_clears_quietly_and_stops_alerting(clean_env, tmp_path, clock):
 
     client = TestClient(web.app, follow_redirects=False)
     page = client.get("/alerts").text
-    assert "retire cable" in page
+    assert "Retire cable" in page
     assert 'name="b_interface" value="0/1"' in page
     r = client.post("/alerts/cables/retire", data={
         "a_device": "sw2", "a_interface": "0/1",     # either orientation

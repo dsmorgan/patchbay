@@ -8,6 +8,7 @@ empty one keeps what is saved. settings_store decides when that isn't enough
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from typing import Any, Iterable, Mapping
@@ -15,7 +16,7 @@ from urllib.parse import quote
 
 import httpx
 
-from . import managed as eng, settings_store as store, sources as src
+from . import attention, db, managed as eng, settings_store as store, sources as src
 from .config import Settings
 from .settings_view import FIX, TEXT_MAX, Refused, _hash
 from .sources import LOGIN, SOURCES
@@ -251,6 +252,40 @@ def candidate(stored: store.Stored, env: Mapping[str, str], name: str, rid: str,
 
 # --- the page ---------------------------------------------------------------------------
 
+POLL_ERROR_MAX = 140        # characters of a failed poll's error on Settings
+
+
+def failed_polls(conn: sqlite3.Connection, settings: Settings) -> dict[str, str]:
+    """The sources that the last poll said failed, each with what it said, in
+    a few words and without a credential: the line is hidden when poll.py
+    writes it, and hidden again here for the source's own secrets. Empty for
+    a record that can't be read, or before the first poll."""
+    try:
+        lines = json.loads(db.get_state(conn, "last_poll") or "{}").get("lines") or []
+    except (ValueError, AttributeError, sqlite3.Error):
+        return {}
+    out: dict[str, str] = {}
+    for line in lines:
+        if not isinstance(line, str) or not line.startswith("[fail] "):
+            continue
+        name, _, why = line[len("[fail] "):].partition(": ")
+        if name in SOURCES:
+            text = " ".join(src.hide(why, settings, name).split())
+            out[name] = text if len(text) <= POLL_ERROR_MAX else text[:POLL_ERROR_MAX - 1] + "…"
+    return out
+
+
+def last_poll(name: str, fresh: Mapping[str, Any], failed: Mapping[str, str]) -> dict[str, Any]:
+    """What a source's last poll came to, for its row: `state` is "ok",
+    "failed", or "never". `ago` is how long since the last success, which a
+    failed poll keeps, so the row says how old the data is."""
+    f = fresh.get(name)
+    ago = None if f is None or f.age_minutes is None else attention.human_age(f.age_minutes)
+    if name in failed:
+        return {"state": "failed", "ago": ago, "error": failed[name]}
+    return {"state": "never" if ago is None else "ok", "ago": ago, "error": ""}
+
+
 def check_text(verify: bool | str | None, default: bool | str) -> str:
     what = default if verify is None else verify
     text = "on" if what is True else "off" if what is False else f"with {what}"
@@ -301,10 +336,16 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
     # a managed engine holds its source's place, so the page offers no second one
     here = {r["name"] for r in rows} | {m.source for m in settings.managed
                                            if m.state == "polled"}
+    fresh, failed = attention.source_freshness(conn, settings), failed_polls(conn, settings)
+    for r in rows:
+        r["poll"] = last_poll(r["name"], fresh, failed) if r["state"] in ("saved", "none") else None
     return {
         "managed": [{"role": m.role, "title": m.title, "engine": SOURCES[m.source].title,
                      "address": m.address, "state": m.state, "why": m.why,
-                     "typed": m.typed} for m in settings.managed],
+                     "typed": m.typed,
+                     "poll": last_poll(m.source, fresh, failed) if m.state == "polled" else None}
+                    for m in settings.managed],
+        "failed": sorted(failed),
         "rows": rows, "unlisted": unlisted, "owned": owned, "editable": editable, "open": src.open_to_all(env),
         "allowed": src.editable(env), "override": src.OVERRIDE,
         "held": held, "any_host": settings.allowed_hosts is None,
