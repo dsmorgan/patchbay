@@ -237,6 +237,7 @@ def test_each_section_says_how_it_stands(path, client, clean_env):
         assert words in body, words
     nav_part = client.get("/settings/cables").text.split('id="live-setnav"')[1].split("</nav>")[0]
     assert '<span class="st warn">' in nav_part           # the line that isn't on the map
+    assert '<span aria-hidden="true">1</span>' in nav_part  # badges are problem counts (#541)
 
 
 def test_a_page_that_cant_read_the_settings_has_no_state(client):
@@ -255,7 +256,7 @@ def test_the_state_from_freshness_and_backups():
             "file": {"found": True, "changes": [], "errors": []}}
     got = nav.states({**base, "ages": {"librenms": 3, "unifi": 90, "vsphere": None},
                       "backups": {"tried": True, "ok": False, "mode": "on"}})
-    assert got["sources"] == {"text": "1 of 3 fresh", "short": "1/3", "tone": "warn"}
+    assert got["sources"] == {"text": "1 of 3 fresh", "problems": 2, "tone": "warn"}
     assert got["devices"]["text"] == "2 devices, 1 not in the engine, 3 suggested"
     assert got["snmp"]["tone"] == "warn"
     assert got["backups"]["text"] == "last backup failed"
@@ -298,3 +299,92 @@ def test_search_snippets_follow_how_patchbay_runs(monkeypatch):
     assert "compose.yaml" in share_text() and "drop-in" not in share_text()
     monkeypatch.setenv("container", "podman")
     assert "drop-in" in share_text() and "compose.yaml" not in share_text()
+
+
+# --- badges count problems only (#541) -----------------------------------------
+
+def _ctx(**over):
+    base = {"readable": True,
+            "sources": {"rows": [], "managed": [], "locked": {}, "locked_webhooks": {}},
+            "device_list": {"devices": [{"missing": False}], "credentials": []},
+            "neighbor_list": {"shown": []},
+            "logins": {"rows": [], "engine": type("E", (), {"state": "off", "quiet": True})()},
+            "tables": [{"name": "internet", "rows": [{"cells": [{}]}]}], "groups": [],
+            "conflicts": [], "signin": {"mode": "password"}, "mcp": {"exists": False, "env": False},
+            "file": {"found": True, "changes": [], "errors": []},
+            "backups": {"mode": "on"}, "ages": {"librenms": 3}}
+    base.update(over)
+    return base
+
+
+def _problems(ctx):
+    return {slug: st["problems"] for slug, st in nav.states(ctx).items()}
+
+
+def test_no_section_badges_when_nothing_needs_attention():
+    assert set(_problems(_ctx()).values()) == {0}
+
+
+@pytest.mark.parametrize("slug, over, count", [
+    ("sources", {"ages": {"a": 3, "b": 999, "c": None}}, 2),
+    ("sources", {"sources": {"rows": [], "managed": [], "locked": {"x": 1}, "locked_webhooks": {}}}, 1),
+    ("devices", {"device_list": {"devices": [{"missing": True}, {"missing": True}, {"missing": False}],
+                                 "credentials": []}}, 2),
+    ("snmp", {"device_list": {"devices": [], "credentials": [
+        {"needs": True, "saved": False}, {"needs": True, "saved": True}]}}, 1),
+    ("logins", {"logins": {"rows": [{"state": "saved"}, {"state": "none"}],
+                           "engine": type("E", (), {"state": "off", "quiet": True})()}}, 1),
+    ("cables", {"conflicts": [1, 2, 3]}, 3),
+    ("internet", {"tables": [{"name": "internet", "rows": [
+        {"cells": [{"warn": True}]}, {"cells": [{}]}]}]}, 1),
+    ("backups", {"backups": {"tried": True, "ok": False, "mode": "on"}}, 1),
+    ("file", {"file": {"found": True, "changes": [], "errors": ["bad", "worse"]}}, 2),
+])
+def test_a_section_badges_its_problems(slug, over, count):
+    assert _problems(_ctx(**over))[slug] == count
+    assert _problems(_ctx())[slug] == 0
+
+
+def test_the_file_differing_is_not_a_problem():
+    got = _problems(_ctx(file={"found": True, "changes": [1, 2], "errors": []}))
+    assert got["file"] == 0
+
+
+def test_the_nav_shows_only_problem_counts(path, client):
+    put(path, {"cables": [{"from": "sw1:1", "to": "nas"}], "poll_interval": 120})
+    nav_part = client.get("/settings/cables").text.split('id="live-setnav"')[1].split("</nav>")[0]
+    assert 'class="st' not in nav_part and ">120 s<" not in nav_part
+    put(path, {"internet": [{"provider": "Fiber"}, {"provider": "Cable"}]})
+    nav_part = client.get("/settings/cables").text.split('id="live-setnav"')[1].split("</nav>")[0]
+    assert len(re.findall(r'class="st warn"', nav_part)) == 1
+
+
+def test_the_narrow_nav_is_a_sections_menu(client):
+    body = client.get("/settings/cables").text
+    assert re.search(r'<details class="setmenu" id="setmenu" open>\s*<summary>Sections: ', body)
+    assert 'class="setmenu onoverview"' in client.get("/settings").text
+    assert "border-radius: 999px" not in body.split('id="setmenu"')[1].split("</style>")[-2]
+
+
+# --- the export download (#541) -----------------------------------------------------
+
+def test_the_download_is_the_preview(path, client):
+    import html
+    put(path, {"cables": [{"from": "sw1:1", "to": "nas"}], "poll_interval": 120})
+    r = client.get("/settings/export/settings.toml")
+    assert r.status_code == 200
+    assert r.headers["content-disposition"] == 'attachment; filename="settings.toml"'
+    assert r.headers["cache-control"] == "no-store"
+    page = client.get("/settings/file").text
+    preview = page.split('id="export-text"')[1].split(">", 1)[1].split("</pre>")[0]
+    assert html.unescape(preview) == r.text and "poll_interval = 120" in r.text
+    assert 'href="/settings/export/settings.toml"' in page and "Download settings.toml" in page
+    assert client.post("/settings/export/settings.toml", headers=SAME).status_code == 405
+
+
+def test_the_download_needs_sign_in(path, client, clean_env):
+    put(path, {"poll_interval": 120})
+    clean_env.setenv("PATCHBAY_AUTH", "password")
+    clean_env.setenv("PATCHBAY_PASSWORD", "test-password")
+    r = TestClient(client.app, follow_redirects=False).get("/settings/export/settings.toml")
+    assert r.status_code == 303 and "poll_interval" not in r.text

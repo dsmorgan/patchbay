@@ -19,6 +19,10 @@
     <span id="setfind-count" class="sr" aria-live="polite"></span>
     <ul class="setquick" id="setquick" hidden aria-label="Matching settings"></ul>
   </form>
+  {# Below 900 px this is the Sections menu (#541); wider, the script keeps it open
+     and the summary is hidden. Without a script it stays open. #}
+  <details class="setmenu{{ ' onoverview' if settings_page == 'overview' }}" id="setmenu" open>
+  <summary>Sections{% if section %}: {{ section.title }}{% endif %}</summary>
   <div id="live-setnav" data-live>
   <a class="setlink{{ ' on' if settings_page == 'overview' }}" href="/settings"
      {%- if settings_page == 'overview' %} aria-current="page"{% endif %}><span>Overview</span>
@@ -31,11 +35,12 @@
        {%- if section and section.slug == s.slug %} aria-current="page"{% endif %}
        {%- if st %} title="{{ st.text }}"{% endif %}>
       <span>{{ s.title }}</span>
-      {%- if st and st.short %}<span class="st {{ st.tone }}"><span class="sr">: {{ st.text }}</span><span aria-hidden="true">{{ st.short }}</span></span>{% endif %}</a>
+      {%- if st and st.problems %}<span class="st warn"><span class="sr">: {{ st.text }}</span><span aria-hidden="true">{{ st.problems }}</span></span>{% endif %}</a>
     {% endfor %}
   </div>
   {% endfor %}
   </div>
+  </details>
 </nav>
 
 <div class="settings">

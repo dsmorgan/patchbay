@@ -61,6 +61,27 @@
   // a timed reload waits while the list is open
   const held = window.patchbayHold;
   window.patchbayHold = () => !list.hidden || document.activeElement === input || (held ? held() : false);
+  // Copy (#541): shown only when a script can do it
+  document.documentElement.classList.add("js");
+  document.addEventListener("click", async e => {
+    const b = e.target.closest("[data-copy]");
+    if (!b) return;
+    const src = document.querySelector(b.dataset.copy), note = b.parentElement.querySelector("[data-copied]");
+    const say = t => { if (note) { note.textContent = t; setTimeout(() => { note.textContent = ""; }, 2500); } };
+    try { await navigator.clipboard.writeText(src.textContent); say("Copied."); }
+    catch {
+      const r = document.createRange(); r.selectNodeContents(src);
+      const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
+      say("Selected: press Ctrl+C or Cmd+C to copy.");
+    }
+  });
+  // the Sections menu (#541): shut below 900 px, always open above it
+  const menu = document.getElementById("setmenu"), narrow = matchMedia("(max-width: 900px)");
+  if (menu) {
+    const fit = () => { menu.open = !narrow.matches; };
+    fit();
+    narrow.addEventListener("change", fit);
+  }
   // a link to a part of this same page: close the list and let the hash land
   list.addEventListener("click", e => {
     const a = e.target.closest("a");

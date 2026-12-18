@@ -63,17 +63,18 @@
     @keyframes setlanded { 0%, 60% { box-shadow: 0 0 0 2px var(--accent); }
                            100% { box-shadow: 0 0 0 1px var(--line); } }
   }
-  /* narrow: the column goes above the page, its links in rows */
+  .setmenu > summary { display: none; }
+  /* narrow: one Sections menu above the page (#541). The overview's cards
+     already link to every section, so the menu is hidden there. */
   @media (max-width: 900px) {
     .setframe { grid-template-columns: minmax(0, 1fr); }
-    .setnav { position: static; max-height: none; overflow: visible; margin-bottom: 1rem; padding-bottom: 0.8rem;
-              border-bottom: 1px solid var(--grid); }
-    #live-setnav { flex-direction: row; flex-wrap: wrap; gap: 0.35rem; align-items: center; }
-    .setgroup { display: contents; }
-    .setgroup-head { position: absolute; width: 1px; height: 1px; overflow: hidden;
-                     clip-path: inset(50%); padding: 0; }   /* still read aloud */
-    .setlink { border: 1px solid var(--line); border-radius: 999px; padding: 0.15rem 0.65rem;
-               font-size: 0.78rem; }
-    .setlink.on { border-color: var(--accent); }
+    .setnav { position: static; max-height: none; overflow: visible; margin-bottom: 1rem; }
+    .setmenu.onoverview { display: none; }
+    .setmenu { border: 1px solid var(--line); border-radius: 6px; background: var(--card); }
+    .setmenu > summary { display: list-item; cursor: pointer; padding: 0.45rem 0.7rem;
+                         font-size: 0.85rem; color: var(--ink); }
+    .setmenu > summary:hover { background: var(--hover); }
+    .setmenu[open] > summary { border-bottom: 1px solid var(--line); }
+    #live-setnav { padding: 0.2rem 0.3rem 0.5rem; max-height: 60vh; overflow-y: auto; }
   }
 </style>
