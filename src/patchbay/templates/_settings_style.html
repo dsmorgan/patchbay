@@ -1,7 +1,8 @@
 {# The Settings page's styles, which the setup wizard (#358) shares. #}
 <style>
-  /* one measure for the text and the controls: the column, not a width of its own for help (#542) */
-  .settings { max-width: 760px; }
+  /* prose and forms keep a reading measure; cards and their tables use the full column (#542) */
+  .settings { max-width: 940px; }
+  .settings :is(.lead, .help, .hint, .none, .msg, .ed, .edbox, .val, .note-box p, .keep) { max-width: 760px; }
   .settings .lead, .settings .help { margin: 0.2rem 0 0.7rem; font-size: 0.85rem; }
   .settings .help, .settings .hint { color: var(--muted); }
   .settings .hint { margin: 0.3rem 0 0; font-size: 0.78rem; }
@@ -137,7 +138,7 @@
   .val .line { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.8rem; margin-top: 0.3rem;
                font-size: 0.85rem; }
   .val .num { width: 7rem; }
-  .val .tag { align-self: center; }
+  .val legend .tag { margin-left: 0.5rem; font-weight: 400; }
   .val.dirty .tag { display: none; }
   .val .when-dirty { display: none; }
   .val.dirty .when-dirty { display: inline-flex; gap: 0.4rem; }
