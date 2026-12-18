@@ -153,6 +153,11 @@ undo restores the whole group. Undo restores the drawn position and the *saved* 
 was merely held goes back to held, its server row cleared, so undo never manufactures a pin. The
 selection is transient — not a state key, not remembered.
 
+**Lock** (#538). A button beside **fit** on both maps freezes them in place: locked, the wheel and
+trackpad scroll the page, drag doesn't pan or move a node, pinch and double-click don't zoom, and
+lasso is off; **fit** still works. Snapshot maps open locked. Live pages open unlocked and remember
+the last choice per map in `localStorage` — not a state key, not in the URL.
+
 ## Decision 3 (C) — Overview leads with exceptions
 
 `/` route context changes: **add** `exceptions`, `checked`, `vms_by_host`, `orphan_vms`;

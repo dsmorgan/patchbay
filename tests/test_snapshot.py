@@ -505,6 +505,10 @@ def test_snapshot_generates_offline(clean_env, tmp_path):
     assert '"key": "v24"' in t
     assert 'id="vlan-24"' in t
     assert t.count("const SNAPSHOT = true") == 2
+    # lock toggles (#538): both maps ship one beside fit, pressed (locked)
+    for lock_id in ("lockbtn", "r-lock"):
+        assert f'id="{lock_id}"' in t
+    assert t.count("🔒 locked</button>") == 2 and "🔓 unlocked</button>" not in t
     # no oxidized configured -> no configs SECTION (the intro prose mentions
     # the word, so match the heading, not the phrase)
     assert "<h2>Device configs (redacted)</h2>" not in t

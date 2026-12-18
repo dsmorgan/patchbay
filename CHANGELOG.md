@@ -8,6 +8,9 @@ put.
 
 ## [Unreleased]
 
+### Added
+- The topology and routed maps have a **lock** button beside **fit**, on the live pages and in snapshots. Locked, the mouse wheel and trackpad scroll the page instead of zooming the map, drag no longer pans or moves a node, and pinch and double-click no longer zoom; **fit** still works. Snapshot maps open locked. Live pages open unlocked and remember your last choice for each map. (#538)
+
 ## [0.44.0] — 2026-12-16
 
 ### Upgrade notes
