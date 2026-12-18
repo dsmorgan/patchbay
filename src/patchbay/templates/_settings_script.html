@@ -235,7 +235,7 @@
     await refresh();
     say(section, "Saved. It applies from the next poll.");
     const row = document.getElementById(`row-${kind ?? r.id}`), stay = !idle();
-    if (!row) { if (!stay) $("[data-do=add]", section).focus(); return; }
+    if (!row) { if (!stay) $("[data-do=add]", section)?.focus(); return; }
     point(row);
     if (stay) return;
     $("[data-do=edit]", row).focus({preventScroll: true});
@@ -272,7 +272,7 @@
     });
     say(section, r.ok ? "Deleted. It applies from the next poll."
       : r.stale ? `${r.message} Nothing was deleted, and the list is now up to date.` : r.message, !r.ok);
-    if (idle()) $("[data-do=add]", section).focus();
+    if (idle()) $("[data-do=add]", section)?.focus();
   }
   async function move(section, row, way) {
     if (!free(section)) return;

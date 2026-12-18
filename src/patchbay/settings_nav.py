@@ -141,7 +141,7 @@ SECTIONS: tuple[Section, ...] = (
         "backups", "Behavior", "Backups and snapshots",
         "Scheduled database backups, daily and alert snapshots, and how many firewall config "
         "versions to keep.",
-        ("backups", "live-backups", "live-share"),
+        ("backups", "live-backups", "live-share", "live-download"),
         groups=("backups", "snapshots", "alert-snapshots", "config-history")),
     Section(
         "access", "Access", "Sign-in and MCP token",
