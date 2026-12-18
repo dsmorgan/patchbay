@@ -108,9 +108,10 @@
   </div>
   {% if sources.editable %}
   <div class="slot"></div>
-  <div class="foot"><button type="button" class="go" data-do="add">Add a source</button>
+  <div class="foot">
     <span id="live-kinds" data-live>
     {% if sources.kinds | rejectattr("here") | list %}
+    <button type="button" class="go" data-do="add">Add a source</button>
     <select data-kinds hidden aria-label="Source to add">{% for k in sources.kinds if not k.here %}
       <option value="{{ k.name }}">{{ k.title }}</option>{% endfor %}</select>
     {% else %}<span class="muted allset">Every source that patchbay knows is set up.</span>{% endif %}
