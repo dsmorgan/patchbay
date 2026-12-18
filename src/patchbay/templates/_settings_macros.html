@@ -94,9 +94,8 @@
   <div id="live-{{ v.name }}" data-live>
   <form class="val" data-setting="{{ v.name }}" data-id="{{ v.id }}" autocomplete="off" novalidate>
     <fieldset {{ "disabled" if not editable }}>
-    <legend id="l-{{ v.name }}">{{ v.single.title }}</legend>
+    <legend id="l-{{ v.name }}">{{ v.single.title }}{% if not v.set %}<span class="tag " title="Nothing is saved for this: patchbay uses its default{% if v.kind != 'keep' %}, {{ v.default }}{% endif %}">default{% if v.kind == "clock" and v.single.default[2:3] != ":" %}: {{ v.single.default }}{% endif %}</span>{% endif %}</legend>
     <div class="line">{{ value_inputs(v) }}
-      {% if not v.set %}<span class="tag when-clean" title="Nothing is saved for this: patchbay uses its default{% if v.kind != 'keep' %}, {{ v.default }}{% endif %}">default{% if v.kind == "clock" and v.single.default[2:3] != ":" %}: {{ v.single.default }}{% endif %}</span>{% endif %}
       <span class="when-dirty"><button class="go">Save</button>
         <button type="button" class="lk" data-do="undo">Cancel</button></span>
       {% if v.set %}<button type="button" class="lk when-clean" data-do="default">Use the default{% if v.kind != "keep" %} ({{ v.default }}){% endif %}</button>{% endif %}
@@ -114,8 +113,8 @@
    one that Ops shows, with the source's own credential hidden; Ops has the whole line. #}
 {% macro last_poll(p) %}
 {% if p is none %}<span class="muted">not polled</span>
-{%- elif p.state == "failed" %}<span class="tag warn">failed</span> <span class="muted">{{ p.error }}</span>
-  <a href="/ops#lastpoll">Ops</a>{% if p.ago %} <span class="muted">(last ok {{ p.ago }} ago)</span>{% endif %}
+{%- elif p.state == "failed" %}<span class="tag warn">failed</span> <span class="muted" title="{{ p.error }}{% if p.ago %} (last ok {{ p.ago }} ago){% endif %}">{{ p.error[:60] }}{{ "…" if p.error | length > 60 }}</span>
+  <a href="/ops#lastpoll">Ops</a>
 {%- elif p.state == "ok" %}<span class="tag ok">ok</span> <span class="muted">{{ p.ago }} ago</span>
 {%- else %}<span class="muted">never polled</span>{% endif %}
 {% endmacro %}

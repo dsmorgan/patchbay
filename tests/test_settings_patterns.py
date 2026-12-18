@@ -50,7 +50,7 @@ def test_a_source_that_failed_says_what_and_links_to_ops(opened, client, clean_e
            ok=[("librenms", 60), ("unifi", 7200)])
     page = client.get("/settings/sources").text
     assert cells(page, "Last poll") == [
-        "ok 1 min ago", "failed 401 for ••• at the door Ops (last ok 2 h ago)"]
+        "ok 1 min ago", "failed 401 for ••• at the door Ops"]
     assert TOKEN not in page
     assert 'href="/ops#lastpoll"' in page
 
