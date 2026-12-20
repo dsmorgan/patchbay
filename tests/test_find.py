@@ -17,8 +17,8 @@ def model(clean_env, tmp_path):
     c.execute("PRAGMA foreign_keys = ON")
     demo.seed(c)
     # an alias the operator declared for the NAS (PATCHBAY_ALIASES)
-    c.execute("INSERT INTO aliases (alias, canonical, seeded) "
-              "VALUES ('storage-old', 'nas1', 1)")
+    c.execute("INSERT INTO aliases (alias, canonical, kind) "
+              "VALUES ('storage-old', 'nas1', 'seed')")
     c.commit()
     yield c, load_settings()
     c.close()
@@ -257,8 +257,8 @@ def test_an_alias_entered_with_its_domain_has_a_short_form(model, query, nas_is_
     conn, settings = model
     if not nas_is_a_device:
         conn.execute("DELETE FROM devices WHERE name = 'nas1'")
-    conn.execute("INSERT INTO aliases (alias, canonical, seeded) "
-                 "VALUES ('Nas1-st.example.net', 'nas1', 1)")
+    conn.execute("INSERT INTO aliases (alias, canonical, kind) "
+                 "VALUES ('Nas1-st.example.net', 'nas1', 'seed')")
     conn.execute("INSERT INTO ipam_addresses (ip, hostname, state) "
                  "VALUES ('203.0.113.21', 'nas1-st', 'used')")
     r = find.find(conn, settings, query)
@@ -271,8 +271,8 @@ def test_an_alias_entered_with_its_domain_has_a_short_form(model, query, nas_is_
 @pytest.mark.parametrize("name", ["nas1-st", "nas1-st.example.net"])
 def test_an_address_leads_to_its_host_through_an_alias_with_a_domain(model, name):
     conn, settings = model
-    conn.execute("INSERT INTO aliases (alias, canonical, seeded) "
-                 "VALUES ('nas1-st.example.net', 'nas1', 1)")
+    conn.execute("INSERT INTO aliases (alias, canonical, kind) "
+                 "VALUES ('nas1-st.example.net', 'nas1', 'seed')")
     conn.execute("INSERT INTO ipam_addresses (ip, hostname, state) "
                  "VALUES ('203.0.113.21', ?, 'used')", (name,))
     r = find.find(conn, settings, "203.0.113.21")
@@ -284,8 +284,8 @@ def test_an_alias_with_a_domain_takes_no_other_host(model):
     # "web" is a host in two domains, and only one of them is the NAS
     from patchbay import db
     conn, settings = model
-    conn.execute("INSERT INTO aliases (alias, canonical, seeded) "
-                 "VALUES ('web.a.example.net', 'nas1', 1)")
+    conn.execute("INSERT INTO aliases (alias, canonical, kind) "
+                 "VALUES ('web.a.example.net', 'nas1', 'seed')")
     other = "02:d3:00:00:0d:07"
     db.upsert_endpoint(conn, mac=other, source="opnsense", ip="192.0.2.170",
                        hostname="web.b.example.net")
@@ -308,8 +308,8 @@ def test_an_alias_with_a_domain_takes_no_other_host(model):
 
 def test_an_alias_of_a_host_no_source_observed_draws_nothing(model):
     conn, settings = model
-    conn.execute("INSERT INTO aliases (alias, canonical, seeded) "
-                 "VALUES ('paper-b', 'paper-only', 1)")
+    conn.execute("INSERT INTO aliases (alias, canonical, kind) "
+                 "VALUES ('paper-b', 'paper-only', 'seed')")
     conn.execute("INSERT INTO ipam_addresses (ip, hostname, state) "
                  "VALUES ('198.51.100.200', 'paper-b', 'used')")
     for q in ("paper-b", "paper-only", "198.51.100.200"):

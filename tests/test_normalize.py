@@ -1048,8 +1048,8 @@ def test_removed_seed_alias_is_retired(conn):
     lldp = dict(a_device="sw1", a_interface="7", b_device="nas1",
                 b_interface="eth0", source="lldp")
     normalize(conn, {"nas1": "nas2"})
-    assert dict(conn.execute("SELECT alias, seeded FROM aliases")) == \
-        {"nas1": 1, "sw1.lan": 0}
+    assert dict(conn.execute("SELECT alias, kind FROM aliases")) == \
+        {"nas1": "seed", "sw1.lan": "merge"}
     # an unreadable declaration set retires nothing
     normalize(conn, {}, prune_declared=False)
     assert conn.execute("SELECT 1 FROM aliases WHERE alias = 'nas1'").fetchone()
@@ -1061,28 +1061,90 @@ def test_removed_seed_alias_is_retired(conn):
     assert links(conn) == [("nas1", "eth0", "sw1", "7", "lldp")]
 
 
-def test_aliases_gain_the_seeded_marker_on_upgrade(tmp_path):
-    # a database from before #126 keeps its aliases, unmarked; the next
-    # normalize marks the entries still declared, so they retire normally
+def test_aliases_gain_their_kind_on_upgrade(tmp_path):
+    # #562: a database from before the kind column keeps every alias with
+    # its meaning: a seeded row is a seed, a row named for a serial a device
+    # reports is a serial, and the rest are merges
     import sqlite3
     c = sqlite3.connect(str(tmp_path / "old.db"))
     c.row_factory = sqlite3.Row
-    c.execute("CREATE TABLE aliases (alias TEXT PRIMARY KEY, canonical TEXT NOT NULL)")
-    c.executemany("INSERT INTO aliases VALUES (?, ?)",
-                  [("nas1", "nas2"), ("sw1.lan", "sw1")])
+    pdb.init(c)
+    c.executescript(
+        "DROP TABLE aliases;"
+        "CREATE TABLE aliases (alias TEXT PRIMARY KEY, canonical TEXT NOT NULL, "
+        "seeded INTEGER NOT NULL DEFAULT 0  -- 1 = from PATCHBAY_ALIASES (#126)\n);")
+    c.executemany("INSERT INTO aliases VALUES (?, ?, ?)",
+                  [("nas1", "nas2", 1), ("sw1.lan", "sw1", 0),
+                   ("SN-1", "sw1", 0), ("SN-GONE", "sw9", 0), ("SN-2", "nas2", 1)])
+    dev(c, "sw1", "librenms", last_seen=NOW, role="switch", serial="SN-1")
+    dev(c, "nas2", "vsphere", last_seen=NOW, role="hypervisor", serial="SN-2")
+    c.commit()
     pdb.init(c)
     pdb.init(c)  # idempotent
+    assert [r[1] for r in c.execute("PRAGMA table_info(aliases)")] == \
+        ["alias", "canonical", "kind"]
     assert [tuple(r) for r in c.execute(
-        "SELECT alias, canonical, seeded FROM aliases ORDER BY alias")] == \
-        [("nas1", "nas2", 0), ("sw1.lan", "sw1", 0)]
-    dev(c, "sw1", "librenms", last_seen=NOW, role="switch")
-    normalize(c, {"nas1": "nas2"})
-    assert dict(c.execute("SELECT alias, seeded FROM aliases")) == \
-        {"nas1": 1, "sw1.lan": 0}
+        "SELECT alias, canonical, kind FROM aliases ORDER BY alias")] == \
+        [("SN-1", "sw1", "serial"), ("SN-2", "nas2", "seed"),
+         ("SN-GONE", "sw9", "merge"), ("nas1", "nas2", "seed"),
+         ("sw1.lan", "sw1", "merge")]
+    normalize(c, {"nas1": "nas2", "SN-2": "nas2"})
     normalize(c, {})
-    assert dict(c.execute("SELECT alias, canonical FROM aliases")) == \
-        {"sw1.lan": "sw1"}
+    assert dict(c.execute("SELECT alias, kind FROM aliases")) == \
+        {"sw1.lan": "merge", "SN-1": "serial", "SN-2": "serial",
+         "SN-GONE": "merge"}
     c.close()
+
+
+def test_alias_kind_migration_yields_to_a_process_that_finished_it(monkeypatch):
+    # #562: a second process that rebuilt the table while this one waited
+    # for the lock leaves it as that process wrote it
+    import sqlite3
+    c = sqlite3.connect(":memory:")
+    pdb.init(c)
+    c.execute("INSERT INTO aliases (alias, canonical, kind) VALUES ('a', 'b', 'seed')")
+    c.commit()
+    real, calls = pdb._alias_columns, []
+
+    def stale_first(conn):
+        calls.append(1)
+        cols = real(conn)
+        return cols - {"kind"} if len(calls) == 1 else cols
+
+    monkeypatch.setattr(pdb, "_alias_columns", stale_first)
+    pdb._mark_alias_kinds(c)
+    assert len(calls) == 2 and not c.in_transaction
+    assert c.execute("SELECT alias, canonical, kind FROM aliases").fetchall() == \
+        [("a", "b", "seed")]
+
+
+def test_alias_kind_migration_rolls_back_whole(tmp_path, monkeypatch):
+    # #562: a start that fails partway leaves the old table as it was
+    import sqlite3
+    c = sqlite3.connect(str(tmp_path / "old.db"))
+    pdb.init(c)
+    c.executescript(
+        "DROP TABLE aliases;"
+        "CREATE TABLE aliases (alias TEXT PRIMARY KEY, canonical TEXT NOT NULL, "
+        "seeded INTEGER NOT NULL DEFAULT 0);"
+        "INSERT INTO aliases VALUES ('nas1', 'nas2', 1);")
+
+    class Boom(sqlite3.Connection):
+        def execute(self, sql, *a):
+            if sql.startswith("DROP TABLE aliases"):
+                raise sqlite3.OperationalError("boom")
+            return super().execute(sql, *a)
+
+    c.close()
+    b = sqlite3.connect(str(tmp_path / "old.db"), factory=Boom)
+    with pytest.raises(sqlite3.OperationalError):
+        pdb._mark_alias_kinds(b)
+    assert [r[1] for r in b.execute("PRAGMA table_info(aliases)")] == \
+        ["alias", "canonical", "seeded"]
+    assert b.execute("SELECT * FROM aliases").fetchall() == [("nas1", "nas2", 1)]
+    assert not b.execute("SELECT 1 FROM sqlite_master "
+                         "WHERE name = 'aliases_migrate'").fetchone()
+    b.close()
 
 
 def test_port_description_disagreement_is_reported_not_enforced(conn):
@@ -2768,3 +2830,61 @@ def test_serial_alias_from_an_earlier_poll_is_dropped_when_shared(conn):
     dev(conn, "sw-b", "unifi", serial="SN-LATE")
     normalize(conn)
     assert not conn.execute("SELECT 1 FROM aliases WHERE alias='SN-LATE'").fetchone()
+
+
+def _alias(conn, alias):
+    r = conn.execute("SELECT canonical, kind FROM aliases WHERE alias = ?",
+                     (alias,)).fetchone()
+    return r and tuple(r)
+
+
+def test_serial_alias_goes_when_its_device_does(conn):
+    # #562: a removed device's serial no longer names it
+    dev(conn, "sw-a", "snmp", serial="SN-GONE")
+    normalize(conn)
+    assert dict(conn.execute("SELECT alias, kind FROM aliases")) == {"SN-GONE": "serial"}
+    conn.execute("DELETE FROM devices WHERE name = 'sw-a'")
+    normalize(conn)
+    assert not conn.execute("SELECT 1 FROM aliases WHERE alias = 'SN-GONE'").fetchone()
+
+
+def test_serial_alias_follows_the_serial_to_a_new_device(conn):
+    dev(conn, "sw-a", "snmp", serial="SN-MOVE")
+    normalize(conn)
+    conn.execute("UPDATE devices SET serial = NULL WHERE name = 'sw-a'")
+    dev(conn, "sw-b", "snmp", serial="SN-MOVE")
+    normalize(conn)
+    assert _alias(conn, "SN-MOVE") == ("sw-b", "serial")
+
+
+def test_merge_alias_with_a_serials_text_is_kept(conn):
+    # #562: cleanup and serial writes touch serial rows only
+    dev(conn, "sw-a", "snmp")
+    conn.execute("INSERT INTO aliases (alias, canonical, kind) "
+                 "VALUES ('SN-NAME', 'sw-a', 'merge')")
+    normalize(conn)
+    assert _alias(conn, "SN-NAME") == ("sw-a", "merge")
+    dev(conn, "sw-b", "snmp", serial="SN-NAME")    # one device holds it
+    normalize(conn)
+    assert _alias(conn, "SN-NAME") == ("sw-a", "merge")
+    dev(conn, "sw-c", "unifi", serial="SN-NAME")   # now two do
+    normalize(conn)
+    assert _alias(conn, "SN-NAME") == ("sw-a", "merge")
+
+
+def test_merge_writes_a_merge_alias(conn):
+    dev(conn, "sw1", "librenms", last_seen=NOW, role="switch", status="up")
+    dev(conn, "sw1.lan", "unifi", last_seen=NOW, role="switch")
+    normalize(conn)
+    assert dict(conn.execute("SELECT alias, kind FROM aliases")) == {"sw1.lan": "merge"}
+
+
+def test_seed_alias_with_a_serials_text_is_kept(conn):
+    # #562: an aliases setting outranks a serial, held by one device or none
+    dev(conn, "sw-a", "snmp")
+    dev(conn, "sw-b", "snmp", serial="SN-SEED")
+    normalize(conn, {"SN-SEED": "sw-a"})
+    assert _alias(conn, "SN-SEED") == ("sw-a", "seed")
+    conn.execute("DELETE FROM devices WHERE name = 'sw-b'")
+    normalize(conn, {"SN-SEED": "sw-a"})
+    assert _alias(conn, "SN-SEED") == ("sw-a", "seed")

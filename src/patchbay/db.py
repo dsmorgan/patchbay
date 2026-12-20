@@ -66,7 +66,7 @@ CREATE TABLE IF NOT EXISTS aliases (
     alias TEXT PRIMARY KEY,    -- name some source used (fqdn, serial, ...)
     -- canonical: the devices.name it resolves to
     canonical TEXT NOT NULL,
-    seeded INTEGER NOT NULL DEFAULT 0  -- 1 = from PATCHBAY_ALIASES (#126)
+    kind TEXT NOT NULL DEFAULT 'merge'  -- who wrote it: ALIAS_KINDS (#562)
 );
 CREATE TABLE IF NOT EXISTS interfaces (
     id INTEGER PRIMARY KEY,
@@ -989,9 +989,7 @@ def init(conn: sqlite3.Connection) -> None:
     tcols = {r[1] for r in conn.execute("PRAGMA table_info(tunnels)")}
     if tcols and "allowed_ips" not in tcols:  # #98: route-to-peer matching
         conn.execute("ALTER TABLE tunnels ADD COLUMN allowed_ips TEXT")
-    aliascols = {r[1] for r in conn.execute("PRAGMA table_info(aliases)")}
-    if "seeded" not in aliascols:  # #126: a removed PATCHBAY_ALIASES entry retires
-        conn.execute("ALTER TABLE aliases ADD COLUMN seeded INTEGER NOT NULL DEFAULT 0")
+    _mark_alias_kinds(conn)
     rcols = {r[1] for r in conn.execute("PRAGMA table_info(routes)")}
     if rcols and "flags" not in rcols:  # discard routes must not read as reach
         conn.execute("ALTER TABLE routes ADD COLUMN flags TEXT")
@@ -1131,6 +1129,65 @@ def _mark_lent_hostnames(conn: sqlite3.Connection) -> None:
             "WHERE hostname IS NOT NULL AND EXISTS ("
             "  SELECT 1 FROM ipam_addresses a WHERE a.hostname IS NOT NULL "
             "  AND (a.ip = endpoints.ip OR a.mac = endpoints.mac))")
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+# aliases.kind: who wrote the row (#562). Each writer replaces only what
+# it owns: a merge (the identity rule's old name -> new name) or a seed (an
+# aliases setting) replaces any row, and a serial (a chassis serial exactly
+# one device reports) only a serial row. Normalize deletes a serial row
+# once no single device reports its serial, and never a merge or seed row
+# for that.
+ALIAS_MERGE, ALIAS_SEED, ALIAS_SERIAL = "merge", "seed", "serial"
+ALIAS_KINDS = (ALIAS_MERGE, ALIAS_SEED, ALIAS_SERIAL)
+
+
+def _alias_columns(conn: sqlite3.Connection) -> set[str]:
+    return {r[1] for r in conn.execute("PRAGMA table_info(aliases)")}
+
+
+def _mark_alias_kinds(conn: sqlite3.Connection) -> None:
+    """Replace aliases.seeded (#126) with aliases.kind (#562) in a database
+    from before it, in one transaction: a start that stops before the
+    commit leaves the table as it was, and the next one does it all.
+
+    A seeded row becomes a seed. Nothing marked a serial row, but until
+    #548 normalize wrote one for every serial any device reported and
+    rewrote it on every pass, over any other row with that text: a row
+    whose alias is a serial some device reports now is a serial. Every
+    other row is a merge, as it was. A serial row whose serial no device
+    reports any more can't be told from a merge, and stays one.
+
+    SQLite can't drop a column from a database whose schema text predates
+    #159 (see SCHEMA), so the table is rebuilt."""
+    if "kind" in _alias_columns(conn):
+        return
+    if conn.in_transaction:   # as executescript would: never nest
+        conn.commit()
+    # as _mark_lent_hostnames: code writes the column, so a lock timeout
+    # fails init as an ALTER would
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        cols = _alias_columns(conn)
+        if "kind" in cols:   # another process finished it first
+            conn.rollback()
+            return
+        seeded = "seeded = 1" if "seeded" in cols else "0"
+        conn.execute("CREATE TABLE aliases_migrate (alias TEXT PRIMARY KEY, "
+                     "canonical TEXT NOT NULL, "
+                     "kind TEXT NOT NULL DEFAULT 'merge')")
+        conn.execute(
+            "INSERT INTO aliases_migrate (alias, canonical, kind) "
+            f"SELECT alias, canonical, CASE WHEN {seeded} THEN ? "
+            "  WHEN alias IN (SELECT serial FROM devices "
+            "                 WHERE serial IS NOT NULL) THEN ? "
+            "  ELSE ? END FROM aliases",
+            (ALIAS_SEED, ALIAS_SERIAL, ALIAS_MERGE))
+        conn.execute("DROP TABLE aliases")
+        conn.execute("ALTER TABLE aliases_migrate RENAME TO aliases")
         conn.commit()
     except BaseException:
         conn.rollback()
