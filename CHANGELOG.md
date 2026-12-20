@@ -9,6 +9,7 @@ put.
 ## [Unreleased]
 
 ### Fixed
+- A port no longer keeps its last rate when a poll reports none. A LibreNMS port with no `ifInOctets_rate` or `ifOutOctets_rate`, and a port on a UniFi device the controller reports as not live, now shows no current rate on the map, the port view, and MCP, instead of the rate from an earlier poll. A port reported down shows no rate. A source that reports no rates (pfSense, OPNsense, vSphere) still leaves another source's rate alone. (#561)
 - A config backup login that patchbay refuses to save, such as a device checked with no model, no longer replaces the page with raw JSON. The page says why, with the focus on the message, and holds the form again as you typed it. It never puts a password back: enter it again. The same holds for a refused removal or a refused **Forget key**, and for any other refusal of a Settings form that the browser posts. The Settings page's own script still gets JSON. (#554)
 - A port's current bit rate above its speed (plus 10%) is stored as unknown, not as the impossible figure, for LibreNMS and UniFi. A counter jump, such as after a cable moves, no longer shows a rate like 46 Gbps on a 1G port or draws the link at 100%; the 24-hour peak already ignored such samples. A port with no known speed keeps its rate. (#547)
 - Two devices that report the same serial no longer share one serial alias that points at whichever came last. A serial is an alias of a device only while exactly one device holds it; an alias left from an earlier poll is dropped when a second device reports the same serial. (#548)

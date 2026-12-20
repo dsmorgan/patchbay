@@ -234,7 +234,7 @@ class UnifiCollector:
                     in_bps = _bps(port, "rx_bytes-r", live)
                     out_bps = _bps(port, "tx_bytes-r", live)
                     db.upsert_interface(
-                        conn, device_id=sw_id, name=port_name,
+                        conn, device_id=sw_id, name=port_name, reports_rates=True,
                         oper_status=("up" if port.get("up") else "down")
                                     if live else None,
                         admin_status=("up" if port.get("enable") else "down")
@@ -295,7 +295,7 @@ class UnifiCollector:
             ap_in = _bps(uplink, "rx_bytes-r", live)
             ap_out = _bps(uplink, "tx_bytes-r", live)
             db.upsert_interface(
-                conn, device_id=dev_id,
+                conn, device_id=dev_id, reports_rates=True,
                 name=iface_name,
                 # the MAC is identity (it's how switch FDB inference finds
                 # this AP); status and speed are liveness, gated like the

@@ -1717,14 +1717,28 @@ LIBRENMS = "librenms"
 
 
 def upsert_interface(conn: sqlite3.Connection, *, device_id: int, name: str,
-                     source: str | None = None, **fields: Any) -> None:
+                     source: str | None = None, reports_rates: bool = False,
+                     **fields: Any) -> None:
     """Insert or refresh a port by (device, name). `source` is the reporting
     collector: LibreNMS's report stamps librenms_seen (with the collection's
     one time, when it passes `librenms_seen`) and ends the port's unlisted
     run; any other source's (or one that doesn't say) stamps others_seen,
     which keeps the row from LibreNMS's unreported-port drop for good
-    (#485)."""
+    (#485).
+
+    `reports_rates` is for a collector that reports current rates (LibreNMS,
+    UniFi): an in_bps or out_bps it passes as None means "no rate this
+    poll" and is stored as NULL, so the last poll's rate isn't kept as
+    current (#561). Other sources leave rates they don't report alone, so
+    they never clear what another source wrote. A port reported down has
+    no current rate whichever source says so."""
+    unknown = ({k for k in ("in_bps", "out_bps") if fields.get(k) is None}
+               if reports_rates else set())
+    if fields.get("oper_status") == "down":
+        unknown |= {"in_bps", "out_bps"}
     fields = {k: v for k, v in fields.items() if v is not None}
+    for k in unknown:
+        fields[k] = None
     if source == LIBRENMS:
         fields.setdefault("librenms_seen", now())
     else:
