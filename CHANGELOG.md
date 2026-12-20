@@ -19,6 +19,11 @@ put.
   Podman bundle. It showed `docker compose pull && docker compose up -d` for
   every Compose install, which pulls the same version again when the tags are
   pinned. (#553)
+### Added
+- The Topology map draws each discovered neighbor, a device that a switch hears over LLDP or CDP and that nothing monitors, as a dotted "not monitored" node with the cable that the switch reports. Clicking it opens a panel that links to its row under **Settings > Devices > Discovered neighbors**, where you add it; once added, it is drawn as the device it is. A dismissed neighbor isn't drawn. Snapshots draw the same nodes, and the MCP `links` tool lists their cables with the status `unmonitored` and the note "discovered neighbor, not monitored", so an assistant never reads one as a monitored device. (#551)
+
+### Changed
+- **Neighbors not monitored yet** is now **Discovered neighbors** (in the Settings menu, its heading, and its search keywords), and it is the first card on **Settings > Devices**, above **Add a device**, because most devices start there. (#551)
 
 ## [0.45.0] — 2026-12-18
 

@@ -261,6 +261,19 @@ def test_settings_lists_a_neighbor_and_the_add_form_posts_to_the_devices_route(e
     assert engine.seen == []        # looking sends nothing to the engine
 
 
+def test_discovered_neighbors_come_before_add_a_device_and_the_old_name_is_gone(engine, signed_in):
+    form_credential(signed_in, V2C)
+    seed_neighbor()
+    page = signed_in.get("/settings/devices").text
+    assert page.index('id="h-neighbors"') < page.index('id="h-devices"')
+    assert "Discovered neighbors" in page and "Neighbors not monitored yet" not in page
+    assert 'id="neighbor-ap-lobby"' in page
+    # the settings search finds the section by its new name
+    from patchbay import settings_nav
+    assert any(i[1] == "Discovered neighbors"
+               for s in settings_nav.SECTIONS for i in s.items)
+
+
 def test_a_dismissal_from_settings_hides_the_neighbor_and_sends_nothing(engine, signed_in):
     form_credential(signed_in, V2C)
     seed_neighbor()
@@ -354,3 +367,100 @@ def test_an_ipam_tie_still_hides_the_neighbor(conn):
                  "VALUES ('192.0.2.61', 'sw1', '02:00:5e:10:00:0c')")
     k = known_of(conn)
     assert k.matches("192.0.2.61") and k.matches("02:00:5e:10:00:0c")
+
+
+# --- the map (#551) -----------------------------------------------------------------
+
+def _map(conn):
+    from patchbay import web
+    from patchbay.config import load_settings
+    return web.build_topology_graph(conn, load_settings())
+
+
+def _switch(conn, name="sw1"):
+    conn.execute("INSERT INTO devices (name, role, source, status) VALUES (?, 'switch', 'librenms', 'up')",
+                 (name,))
+
+
+def test_a_discovered_neighbor_is_drawn_not_monitored_with_the_cable(conn, clean_env):
+    _switch(conn)
+    heard(conn, "sw1", "Gi1/0/5", "cam1.example.net", "eth0")
+    g = _map(conn)
+    node = next(n for n in g["nodes"] if n["role"] == "neighbor")
+    assert node["name"] == "cam1.example.net" and node["status"] == "unmonitored" and node["key"] == "cam1"
+    edge = next(e for e in g["links"] if "neighbor" in e["cls"].split())
+    assert (edge["source"], edge["target"], edge["evidence"]) == ("sw1", "cam1.example.net", "lldp")
+    assert (edge["alab"], edge["blab"]) == ("Gi1/0/5", "eth0")
+    assert edge["cls"].split()[0] == "lldp"
+
+
+def test_a_dismissed_or_known_neighbor_is_not_drawn(conn, clean_env):
+    _switch(conn)
+    heard(conn, "sw1", "Gi1/0/5", "cam1")
+    heard(conn, "sw1", "Gi1/0/6", "sw2")
+    device(conn, "sw2")
+    assert [n["name"] for n in _map(conn)["nodes"] if n["role"] == "neighbor"] == ["cam1"]
+    neighbors.dismiss(conn, "cam1", "cam1", "me")
+    assert not [n for n in _map(conn)["nodes"] if n["role"] == "neighbor"]
+
+
+def test_a_neighbor_that_is_added_becomes_the_device_and_a_cable_to_it(conn, clean_env):
+    _switch(conn)
+    heard(conn, "sw1", "Gi1/0/5", "ap9")
+    assert [n["role"] for n in _map(conn)["nodes"] if n["name"] == "ap9"] == ["neighbor"]
+    conn.execute("INSERT INTO devices (name, role, source, status) VALUES ('ap9', 'ap', 'librenms', 'up')")
+    g = _map(conn)
+    assert [n["role"] for n in g["nodes"] if n["name"] == "ap9"] == ["ap"]
+    assert any("ap9" in (e["source"], e["target"]) and "neighbor" not in e["cls"].split() for e in g["links"])
+
+
+def test_a_neighbor_heard_only_by_a_device_off_the_map_is_not_drawn(conn, clean_env):
+    device(conn, "nas1")      # a device that isn't a topology role
+    conn.execute("UPDATE devices SET role = 'server' WHERE name = 'nas1'")
+    heard(conn, "nas1", "eth0", "cam1")
+    assert not [n for n in _map(conn)["nodes"] if n["role"] == "neighbor"]
+
+
+def test_mcp_links_report_the_neighbor_as_unmonitored(conn, clean_env, monkeypatch):
+    from patchbay import mcp_server
+    _switch(conn)
+    heard(conn, "sw1", "Gi1/0/5", "cam1")
+    conn.commit()
+    import contextlib
+    monkeypatch.setattr(mcp_server, "_read_only", lambda s: contextlib.nullcontext(conn))
+    out = mcp_server.links()
+    l = next(l for l in out.links if l.b_device == "cam1")
+    assert l.b_status == "unmonitored" and l.a_status == "up"
+    assert l.note == "discovered neighbor, not monitored" and l.evidence == "lldp"
+
+
+def test_the_maps_json_carries_the_neighbor_for_the_page_and_the_snapshot(conn, clean_env):
+    from patchbay import web
+    _switch(conn)
+    heard(conn, "sw1", "Gi1/0/5", "cam1")
+    out = json.loads(web.topology_json(_map(conn)))
+    assert [n["status"] for n in out["nodes"] if n["role"] == "neighbor"] == ["unmonitored"]
+    assert any("neighbor" in e["cls"].split() for e in out["links"])
+
+
+def test_one_cable_heard_twice_is_one_edge_and_its_vlans_are_unknown(conn, clean_env):
+    _switch(conn)
+    heard(conn, "sw1", "Gi1/0/5", "cam1", "?", source="lldp")
+    heard(conn, "sw1", "Gi1/0/5", "cam1", "?", source="unifi")
+    edges = [e for e in _map(conn)["links"] if "neighbor" in e["cls"].split()]
+    assert len(edges) == 1 and edges[0]["b_interface"] == "" and edges[0]["vlans"] is None
+
+
+def test_a_neighbor_named_like_a_node_in_another_case_is_not_drawn_twice(conn, clean_env):
+    _switch(conn, "Cam1")
+    heard(conn, "Cam1", "Gi1/0/5", "cam1.example.net")
+    assert [n["name"] for n in _map(conn)["nodes"] if n["role"] == "neighbor"] == []
+
+
+def test_find_does_not_count_a_neighbor_as_drawn(conn, clean_env):
+    from patchbay import web
+    from patchbay.config import load_settings
+    _switch(conn)
+    heard(conn, "sw1", "Gi1/0/5", "cam1")
+    g = web.build_topology_graph(conn, load_settings(), peaks=False, neighbors_too=False)
+    assert not [n for n in g["nodes"] if n["role"] == "neighbor"]

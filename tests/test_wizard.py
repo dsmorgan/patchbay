@@ -201,7 +201,7 @@ def test_the_whole_way_through(client, stack):
     r = client.post(wizard.path("device"), headers=SAME, data={"go": "next"})
     assert r.headers["location"] == wizard.path("neighbors")
     page = client.get(wizard.path("neighbors"))
-    assert page.status_code == 200 and "Neighbors not monitored yet" in page.text
+    assert page.status_code == 200 and "Discovered neighbors" in page.text
     r = client.post(wizard.path("neighbors"), headers=SAME, data={"go": "skip"})
     assert r.headers["location"] == wizard.path("finish")
     assert _wizard(stack.path)["steps"] == {"device": "done", "neighbors": "skipped"}

@@ -1,7 +1,8 @@
-{# Settings > Devices (#354, #355, #359): the device list, its add form, adoption, and
-   the neighbors that switches hear. #}
+{# Settings > Devices (#354, #355, #359): the neighbors that switches hear, the device list,
+   its add form, and adoption. #}
 {% from "_settings_macros.html" import box, chipped %}
 {% set dv = device_list %}
+{% include "_neighbor_suggestions.html" %}
 <section class="set" id="devices" aria-labelledby="h-devices">
   <h3 id="h-devices">Devices</h3>
   <p class="help">The devices that the monitoring engine checks over SNMP. patchbay adds each one by its
@@ -58,5 +59,3 @@
 </section>
 
 {% include "_adopt.html" %}
-
-{% include "_neighbor_suggestions.html" %}

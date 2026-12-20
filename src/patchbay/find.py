@@ -403,7 +403,8 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
     from .web import build_topology_graph
 
     # names only: neither map's 24 h peak changes what it draws (#208)
-    nodes = build_topology_graph(conn, settings, peaks=False)["nodes"]
+    nodes = build_topology_graph(
+        conn, settings, peaks=False, neighbors_too=False)["nodes"]
     outside = _outside(nodes, query)
     out["found"] = bool(outside) or any(
         out[k] for k in ("devices", "endpoints", "mac_table", "links", "ipam"))

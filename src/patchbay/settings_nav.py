@@ -75,12 +75,12 @@ SECTIONS: tuple[Section, ...] = (
         "your switches hear.",
         ("devices", "deviceslocked", "devicessignin", "neighbors", "neighborslocked",
          "neighborssignin", "adopt"),
-        items=(("devices", "Add a device",
+        items=(("neighbors", "Discovered neighbors",
+                "Devices that your switches hear over LLDP or CDP and that nothing monitors. "
+                "The Topology map draws them as not monitored. Add or dismiss each one."),
+               ("devices", "Add a device",
                 "A switch, router, or other device, its address, and its SNMP credential. "
                 "patchbay adds it to the monitoring engine with its address as the IP override."),
-               ("neighbors", "Neighbors not monitored yet",
-                "Devices that your switches hear over LLDP or CDP and that nothing monitors. "
-                "Add or dismiss each one."),
                ("devices", "Adopt devices",
                 "Devices that the monitoring engine has and patchbay's list doesn't."))),
     Section(

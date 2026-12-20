@@ -436,7 +436,7 @@ def test_adopt_is_its_own_card_only_while_there_is_something_to_adopt(engine, si
     page = signed_in.get("/settings/devices").text
     assert '<section class="set adopt" id="adopt"' in page and '<h3 id="h-adopt">Adopt devices</h3>' in page
     # after the Devices card, never inside it
-    assert page.index('id="devices"') < page.index('id="adopt"') < page.index('id="neighbors"')
+    assert page.index('id="neighbors"') < page.index('id="devices"') < page.index('id="adopt"')
     assert "</section>" in page.split('id="adopt"')[0].rsplit('id="devices"', 1)[1]
     change(lambda doc: {**doc, "snmp_credentials": [{"name": "s", "version": "v2c"}],
                         "devices": [{"name": "sw1.example.net", "address": "192.0.2.10", "snmp": "s"}]},

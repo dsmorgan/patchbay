@@ -36,6 +36,8 @@ from . import alert_view, alerting, db, expected_tunnels, known_cables, silences
 from . import access, config, mcp_token, rotation
 from . import devices as managed_devices
 from . import neighbors, snmp_rotation, wizard
+from .dns_fallback import name_key
+from .normalize import canonical_name
 from . import config_backup, config_view, device_view, dns_fallback, limits, routed, settings_nav, settings_store, settings_view, shortcuts
 from . import (managed, pins, premigrate, review, scheduled_backup, source_check, source_view, sources, spare_ports,
                stack, stack_health, update_check, upgrade_notes)
@@ -284,6 +286,8 @@ ICONS = {
           "M5.5 10a5 5 0 017 0 M3 7a8.5 8.5 0 0112 0",
     "host": "M3 3h12v8.5h-3v3H6v-3H3z",
     "tunnel": "M5 8V6a4 4 0 018 0v2 M3 8h12v7H3z M9 11v2",
+    # a discovered neighbor that nothing monitors yet (#551): a ring with a plus
+    "neighbor": "M2 9a7 7 0 0014 0A7 7 0 002 9z M9 5.8v6.4 M5.8 9h6.4",
 }
 templates.env.globals["ICONS"] = ICONS
 
@@ -986,7 +990,7 @@ def cable_retire(f: dict[str, str] = Depends(_form)):
 
 TOPO_ROLES = device_view.TOPO_ROLES
 RANK = {"cloud": -1, "tunnel": -1, "firewall": 0, "router": 0, "switch": 1,
-        "hypervisor": 2, "ap": 2, "unmanaged-switch": 2, "host": 2}
+        "hypervisor": 2, "ap": 2, "unmanaged-switch": 2, "host": 2, "neighbor": 2}
 
 
 # the implicit patch panel when PATCHBAY_PANELS is unset: [n] tags, sized by
@@ -1010,8 +1014,18 @@ EDGE_FACTS = ("evidence", "a_interface", "b_interface", "a_port_status",
               "b_port_status", "speed_bps")
 
 
+def _settings_devices(conn: sqlite3.Connection) -> list[dict]:
+    """The device list of Settings, for what the neighbor list counts as
+    known (neighbors.known); empty when the settings can't be read."""
+    try:
+        doc, _ = settings_store.effective(settings_store.read(conn), environment())
+    except Exception:       # a map must draw whatever the settings say
+        return []
+    return list(doc.get("devices", ()))
+
+
 def build_topology_graph(conn: sqlite3.Connection, settings, *,
-                         peaks: bool = True) -> dict:
+                         peaks: bool = True, neighbors_too: bool = True) -> dict:
     """Build the topology graph: `nodes`, `links` (edges), `vlans`,
     `zones`, and `peak_ready` (whether any 24h peak samples exist).
     Shared by /topology, the snapshot generator, and the MCP `links` and
@@ -1021,7 +1035,9 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
     and the port speed in bit/s.
     peaks=False skips the 24 h peak read, the costliest query here, for a
     caller that needs only what is drawn (`find`, #208): every edge's peak
-    is then None and `peak_ready` False."""
+    is then None and `peak_ready` False. neighbors_too=False leaves out the
+    discovered neighbors that nothing monitors (#551), for a caller that
+    needs only the devices and hosts."""
     # declared unmanaged and VLAN-filter ports, under the names normalize
     # resolved them to (an FQDN or alias reaches its device, #126)
     unmanaged, _, vlan_filters = resolve_declarations(
@@ -1482,6 +1498,36 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
                               "vlans": sorted(port_vlans[(hdev, hiface)])
                               or no_vlans((hdev, hiface))})
 
+    # neighbors that switches hear and nothing monitors (#551): one node each,
+    # with the cables the monitored switches report, so the map shows what is
+    # plugged in. The same list as Settings > Devices, so a dismissed one isn't
+    # drawn; one whose name is already a node (a wired host) keeps that node
+    taken = {canonical_name(name_key(n["name"])) for n in nodes}
+    for nb in (neighbors.drawn(conn, _settings_devices(conn)) if neighbors_too else ()):
+        cables = [c for c in nb["cables"] if c["device"] in on_map]
+        if not cables or canonical_name(name_key(nb["name"])) in taken:
+            continue
+        taken.add(canonical_name(name_key(nb["name"])))
+        sub = nb.get("platform") or nb["address"] or "not monitored"
+        nodes.append({
+            "name": nb["name"], "role": "neighbor", "rank": RANK["neighbor"],
+            "key": nb["slug"], "label": nb["name"][:40] + ("…" if len(nb["name"]) > 40 else ""),
+            "w": max(min(len(nb["name"]), 41) * 7.6 + 26, min(len(sub), 41) * 6.6) + 48,
+            "sub": sub, "status": "unmonitored",
+            "title": f"{nb['name']} · discovered neighbor, not monitored",
+            "seen": round((db.now() - nb["last_seen"]) / 60) if nb["last_seen"] else None,
+            "vlans": [],
+            "px": saved.get(nb["name"], (None, None))[0],
+            "py": saved.get(nb["name"], (None, None))[1],
+        })
+        for c in cables:
+            raw_edges.append({"a_device": c["device"], "a_interface": c["port"],
+                              "b_device": nb["name"],
+                              "b_interface": c["remote_port"] or "",
+                              "source": c["source"], "neighbor": True,
+                              # nothing says what VLANs the far end carries
+                              "vlans": None})
+
     # declared component pairs (BMC <-> server) become dotted oob edges;
     # both must be nodes on the map for the tie to render
     node_names_final = {n["name"] for n in nodes}
@@ -1541,7 +1587,8 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
             # the first class is the reporter (the legend's color); a
             # wired host's edge, by MAC table or declared, also reads host
             "cls": e["source"].replace("-", "") + (f" {slowtier}" if slowtier else "")
-                   + (" monitor" if mon else "") + (" host" if e.get("host") else ""),
+                   + (" monitor" if mon else "") + (" host" if e.get("host") else "")
+                   + (" neighbor" if e.get("neighbor") else ""),
             "sw": sw, "speed": slabel, "util": util, "putil": putil,
             # a live device says its end is down, in the link-down rule's
             # states; that rule skips a port shut on purpose, the map doesn't.

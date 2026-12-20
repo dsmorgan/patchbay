@@ -943,8 +943,8 @@ Changes need a signed-in session. `PATCHBAY_OPEN_SOURCE_EDITING` doesn't open th
 With a LibreNMS that you run yourself, the section is read-only, and patchbay writes
 nothing to it. patchbay itself never connects to a device: the engine does.
 
-**Neighbors not monitored yet** lists devices that your switches hear over LLDP or CDP
-(or that UniFi reports) and that match no device patchbay knows. It reads only what
+**Discovered neighbors** (the first part of the Devices section) lists devices that
+your switches hear over LLDP or CDP (or that UniFi reports) and that match no device patchbay knows. It reads only what
 earlier polls stored; patchbay scans nothing and sends nothing to a neighbor. A
 neighbor is known when it matches a device by name (case ignored, with or without its
 domain), by any address patchbay holds for the device (ports, the engine's list, the
@@ -954,6 +954,13 @@ adds the neighbor through the same add route as **Add a device**, or dismisses i
 dismissal lives in the database (the `neighbor_dismissals` table), so a restart and a
 backup keep it, and **Show again** undoes it. With a LibreNMS that you run yourself,
 the list is read-only.
+
+The Topology map draws each neighbor in the list as a dotted "not monitored" node,
+with the cable that the switch reports. Its status is `unmonitored`, never up or down,
+because nothing polls it. Click it for the panel, which links to its row here. A
+dismissed neighbor isn't drawn, and once you add the neighbor, the map draws it as the
+device it is. The snapshot export draws the same nodes, and the MCP `links` tool lists
+their cables with the status `unmonitored`.
 
 In [the settings file](#the-settings-file), a credential can name the environment
 variables that `patchbay settings import` reads its secret from. A name can't start
