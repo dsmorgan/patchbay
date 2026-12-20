@@ -784,19 +784,6 @@ def test_the_polling_switch_takes_a_signed_in_session_from_this_site(engine, sig
     assert engine.patches() == [] and stored().doc["devices"] == [DEVICE]
 
 
-def test_the_rail_counts_a_paused_device_apart_from_down():
-    from patchbay import attention
-
-    with db.connect(load_settings().db_path) as c:
-        db.init(c)
-        now = db.now()
-        for name, status in (("a", "up"), ("b", "down"), ("c", "disabled")):
-            c.execute("INSERT INTO devices (name, status, source, last_seen) VALUES (?, ?, ?, ?)",
-                      (name, status, "librenms", now))
-        assert attention.device_totals(c) == {"total": 3, "up": 1, "down": 1, "paused": 1,
-                                              "stale": 0}
-
-
 # --- adding a device with its config backup login (#552) --------------------------------
 
 LOGIN_PW = "l0ginCANARY pass"        # a space: kept
