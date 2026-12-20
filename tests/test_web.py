@@ -2674,13 +2674,15 @@ def test_device_totals_buckets(conn):
     for name, role, status, seen in (
             ("sw1", "switch", "up", now), ("fw1", "firewall", "up", now),
             ("ap9", "ap", "down", now), ("vm9", "vm", "poweredOff", now),
+            # its polling paused in the engine (#552): a decision, never "down"
+            ("sw8", "switch", "disabled", now),
             ("mystery", "switch", None, now),                # unknown: total only
             ("old1", "switch", "up", now - 3 * 3600),        # stale outranks "up"
             ("unmanaged@sw1:1/0/9", "unmanaged-switch", "up", now)):  # a guess, not a device
         conn.execute("INSERT INTO devices (name, source, role, status, last_seen) "
                      "VALUES (?, 'test', ?, ?, ?)", (name, role, status, seen))
     t = device_totals(conn)
-    assert t == {"total": 6, "up": 2, "down": 2, "stale": 1}
+    assert t == {"total": 7, "up": 2, "down": 2, "paused": 1, "stale": 1}
 
 
 def test_rail_carries_device_totals(clean_env, tmp_path, client):
@@ -2701,6 +2703,14 @@ def test_rail_carries_device_totals(clean_env, tmp_path, client):
         assert '</i>4<span class="rail-label">up<' in body, p
         assert '</i>1<span class="rail-label">down<' in body, p
         assert '</i>1<span class="rail-label">stale<' in body, p
+        assert 'rail-label">paused<' not in body, p      # only when there is one
+    c = sqlite3.connect(path)
+    c.execute("INSERT INTO devices (name, source, role, status, last_seen) VALUES "
+              "('sw8', 'librenms', 'switch', 'disabled', strftime('%s','now'))")
+    c.commit(); c.close()
+    body = client.get("/").text
+    assert '</i>1<span class="rail-label">paused<' in body       # #552: never "down"
+    assert '</i>1<span class="rail-label">down<' in body and "1 paused" in body
 
 
 # --- topology: port names on hover (#48) --------------------------------------
