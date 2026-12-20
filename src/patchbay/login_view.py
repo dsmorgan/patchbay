@@ -271,6 +271,7 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
                      "odd": odd(uses.get(d["name"], {}).get("model", ""))}
                     for d in doc.get("devices", ())],
         "engine": engine, "models": MODELS, "host_keys": keys,
+        "by_device": devices_column(conn, doc, engine, keys),
     }
 
 
@@ -326,12 +327,20 @@ def pause(doc: Mapping[str, Any], device: str, paused: bool) -> tuple[dict[str, 
         if e["device"] == device else e for e in doc["device_logins"]]}, {}
 
 
+# a device's SSH host key, in a word or two for its row on Devices (#552);
+# the row's title and Config backup logins say the rest
+KEY_SAYS = {"waiting": "waiting for its SSH host key", "changed": "its SSH host key changed",
+            "unexpected": "its SSH host key changed", "refused": "its SSH host key was refused",
+            "forgetting": "forgetting its SSH host key", "unknown_model": "unknown model"}
+
+
 def devices_column(conn: sqlite3.Connection, doc: Mapping[str, Any],
-                   engine: "config_backup.Status") -> dict[str, dict[str, Any]]:
+                   engine: "config_backup.Status", keys: Any = None) -> dict[str, dict[str, Any]]:
     """Each device's Config backup cell on Settings > Devices, by name: its
     login and model, whether its backups are paused and since when, its
-    last backup as the last poll stored it, and why the engine leaves it
-    out. Names no password."""
+    last backup as the last poll stored it, why the engine leaves it out,
+    and what its SSH host key waits for. Names no password."""
+    held = {d.name: d for d in getattr(keys, "devices", ()) if d.state in KEY_SAYS}
     since = store.paused_since(conn)
     last: dict[str, float] = {}
     for device, node, at in conn.execute(
@@ -343,7 +352,10 @@ def devices_column(conn: sqlite3.Connection, doc: Mapping[str, Any],
         name = e["device"]
         out[name] = {"login": e["login"], "model": e["model"], "paused": bool(e.get("paused")),
                      "since": since.get(("device_logins", name)) if e.get("paused") else None,
-                     "last": last.get(name.lower()), "why": engine.left_out.get(name)}
+                     "last": last.get(name.lower()), "why": engine.left_out.get(name),
+                     "key": None if e.get("paused") or name not in held
+                     else KEY_SAYS[held[name].state],
+                     "key_why": "" if name not in held else held[name].why}
     return out
 
 
