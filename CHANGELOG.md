@@ -10,6 +10,7 @@ put.
 
 ### Fixed
 - A config backup login that patchbay refuses to save, such as a device checked with no model, no longer replaces the page with raw JSON. The page says why, with the focus on the message, and holds the form again as you typed it. It never puts a password back: enter it again. The same holds for a refused removal or a refused **Forget key**, and for any other refusal of a Settings form that the browser posts. The Settings page's own script still gets JSON. (#554)
+- A port's current bit rate above its speed (plus 10%) is stored as unknown, not as the impossible figure, for LibreNMS and UniFi. A counter jump, such as after a cable moves, no longer shows a rate like 46 Gbps on a 1G port or draws the link at 100%; the 24-hour peak already ignored such samples. A port with no known speed keeps its rate. (#547)
 
 ## [0.45.0] — 2026-12-18
 

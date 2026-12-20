@@ -1730,6 +1730,15 @@ def upsert_interface(conn: sqlite3.Connection, *, device_id: int, name: str,
     else:
         fields.pop("librenms_seen", None)
         fields["others_seen"] = now()
+    # a current bit rate the port can't have carried at the speed this call
+    # reports is stored as NULL, not left as the last poll's (#547); no
+    # speed in the call, or one that is no link's rate, bounds nothing
+    if "speed_bps" in fields:
+        capped = plausible_rates(fields["speed_bps"], fields.get("in_bps"),
+                                 fields.get("out_bps"))
+        for key, val in zip(("in_bps", "out_bps"), capped):
+            if key in fields and val is None:
+                fields[key] = None
     # the speed a port last ran at (#298): what patchbay saw it run at, from
     # whichever collector reported it up. A down port's own speed is 0 or
     # unknown, so a last_speed_bps passed for one (LibreNMS's ifSpeed_prev)

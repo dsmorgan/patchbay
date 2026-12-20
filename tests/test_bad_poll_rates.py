@@ -342,3 +342,58 @@ def test_unifi_drops_a_rate_above_the_port_speed(conn, clean_env, monkeypatch):
     assert rows[("sw-access-01", "Port 1")] == (None, 62500 * 8)
     assert rows[("sw-access-01", "SFP")] == (250000 * 8, 250000 * 8)
     assert rows[("ap-floor1", "eth0")] == (50000 * 8, None)
+
+
+# --- the current rate (#547) ---------------------------------------------------
+
+def _current(conn, iface="1/0/1"):
+    r = conn.execute("SELECT in_bps, out_bps FROM interfaces WHERE name = ?",
+                     (iface,)).fetchone()
+    return tuple(r)
+
+
+def test_librenms_current_rate_above_the_speed_is_unknown(
+        conn, clean_env, monkeypatch):
+    """A 1G port reporting 46G (counters reset after a cable move): no
+    current in rate, no peak, and the last poll's rate doesn't linger."""
+    _poll(conn, clean_env, monkeypatch, 0, speed=G, rate_bps=400_000_000)
+    assert _current(conn)[0] == 400_000_000
+    _poll(conn, clean_env, monkeypatch, 1, speed=G, rate_bps=46 * G)
+    assert _current(conn) == (None, 8000)
+    assert pdb.port_peaks(conn, 0.0)[("sw1", "1/0/1")] == 400_000_000
+
+
+def test_librenms_current_rate_at_95_percent_is_kept(conn, clean_env, monkeypatch):
+    _poll(conn, clean_env, monkeypatch, 0, speed=G, rate_bps=950_000_000)
+    assert _current(conn)[0] == 950_000_000
+    assert pdb.port_peaks(conn, 0.0)[("sw1", "1/0/1")] == 950_000_000
+
+
+def test_current_rate_is_left_alone_when_the_speed_is_unknown(conn):
+    did = pdb.upsert_device(conn, name="sw1", source="test", role="switch",
+                            status="up")
+    pdb.upsert_interface(conn, device_id=did, name="p1", in_bps=46 * G, out_bps=5)
+    pdb.upsert_interface(conn, device_id=did, name="p2", speed_bps=CEILING,
+                         in_bps=46 * G)
+    assert _current(conn, "p1") == (46 * G, 5)
+    assert _current(conn, "p2")[0] == 46 * G
+
+
+def test_unifi_current_rate_above_the_speed_is_unknown(conn, clean_env, monkeypatch):
+    from patchbay.collectors.unifi import UnifiCollector
+    from tests.test_collectors import _USW, _UnifiClient, _unifi_settings
+    usw = {**_USW, "port_table": [{**_USW["port_table"][0],
+                                   "rx_bytes-r": 46 * G / 8},
+                                  *_USW["port_table"][1:]]}
+
+    class Client(_UnifiClient):
+        def get(self, url, **kw):
+            r = super().get(url, **kw)
+            if "stat/device" in url:
+                r.json = lambda: {"data": [usw]}
+            return r
+
+    monkeypatch.setattr(httpx, "Client", Client)
+    UnifiCollector().collect(_unifi_settings(clean_env), conn)
+    in_bps, out_bps = _current(conn, "Port 1")
+    assert in_bps is None and out_bps == 62500 * 8
