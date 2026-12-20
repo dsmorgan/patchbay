@@ -13,6 +13,13 @@ put.
 - A port's current bit rate above its speed (plus 10%) is stored as unknown, not as the impossible figure, for LibreNMS and UniFi. A counter jump, such as after a cable moves, no longer shows a rate like 46 Gbps on a 1G port or draws the link at 100%; the 24-hour peak already ignored such samples. A port with no known speed keeps its rate. (#547)
 - Two devices that report the same serial no longer share one serial alias that points at whichever came last. A serial is an alias of a device only while exactly one device holds it; an alias left from an earlier poll is dropped when a second device reports the same serial. (#548)
 
+- **Ops** shows upgrade steps for each way to install, collapsed, with the
+  Podman block open under Podman and the pinned one otherwise: Compose with pinned tags (sets `PATCHBAY_VERSION` and
+  `PATCHBAY_ENGINES` to the new version first), Compose with `latest`, and the
+  Podman bundle. It showed `docker compose pull && docker compose up -d` for
+  every Compose install, which pulls the same version again when the tags are
+  pinned. (#553)
+
 ## [0.45.0] — 2026-12-18
 
 ### Added

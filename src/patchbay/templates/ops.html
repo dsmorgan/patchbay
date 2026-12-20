@@ -90,16 +90,17 @@ document.getElementById("review").addEventListener("click", async e => {
   <strong style="color: var(--warn)">Release <span class="mono">{{ update.latest }}</span> is available.</strong>
   {% if update.guidance %}</div>
   <div style="margin-top: 0.3rem">{{ update.guidance }}</div>
-  {% elif update.podman %}
-  Read its release notes, then run these on the host:</div>
-  <pre class="mono" style="background: var(--card); border: 1px solid var(--line);
-    border-radius: 8px; padding: 0.5rem 1rem; font-size: 0.8rem">{{ update.command }}</pre>
-  <div class="muted" style="font-size: 0.78rem">These are for a rootless install; the
-    <a href="{{ update.guide }}">Podman guide</a> has the rootful steps.</div>
   {% else %}
-  Read its release notes, then run this where patchbay's Compose file is:</div>
-  <pre class="mono" style="background: var(--card); border: 1px solid var(--line);
-    border-radius: 8px; padding: 0.5rem 1rem; font-size: 0.8rem">{{ update.command }}</pre>
+  Read its release notes, then follow the steps for how you installed patchbay:</div>
+  {% for i in update.installs %}
+  <details class="install" data-install="{{ i.key }}"{% if i.open %} open{% endif %} style="margin-top: 0.3rem">
+    <summary>{{ i.title }}{% if i.tag %} <span class="muted">({{ i.tag }})</span>{% endif %}</summary>
+    <div class="muted" style="font-size: 0.78rem">{{ i.note }}{% if i.key == "podman" %} The <a href="{{ update.guide }}">Podman guide</a> has the rootful steps.{% endif %}</div>
+    <pre class="mono" style="background: var(--card); border: 1px solid var(--line);
+    border-radius: 8px; padding: 0.5rem 1rem; font-size: 0.8rem">{% if i.env %}{{ i.env }}
+{% endif %}{{ i.command }}</pre>
+  </details>
+  {% endfor %}
   {% endif %}
   {% else %}</div>{% endif %}
   {% if update.enabled %}

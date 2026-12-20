@@ -37,6 +37,7 @@ TIMEOUT_S = 10.0
 DEADLINE_S = 30.0           # for the whole answer: a slow drip can't hold the poller
 MAX_BYTES = 256 * 1024      # of the answer, after any decompression
 UPGRADE_LINE = "docker compose pull && docker compose up -d"
+PINNED_STEPS = ("PATCHBAY_VERSION={v}", "PATCHBAY_ENGINES={v}")   # lines of the .env beside the stack file
 PODMAN_GUIDE = "https://github.com/dsmorgan/patchbay/blob/main/docs/podman.md#upgrade"
 
 _VERSION = re.compile(r"v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})")
@@ -186,13 +187,34 @@ def major_guidance(running: str, latest: str) -> str | None:
             f"then upgrade to {latest}.")
 
 
+def installs(latest: str, podman: bool) -> list[dict]:
+    """The ways patchbay installs, each with the steps that upgrade it to
+    LATEST: `key`, `title`, `note` (what to do first, or ""), `command`, and
+    `open` and `tag` ("detected" for Podman, which the process can tell;
+    "default" for Compose with pinned tags, which the docs recommend and
+    nothing can tell from `latest`)."""
+    pinned = "\n".join(line.format(v=latest or "X.Y.Z") for line in PINNED_STEPS)
+    return [
+        {"key": "pinned", "title": "Compose, image tags pinned",
+         "note": "Set these two lines in the .env beside the stack file, then run:",
+         "env": pinned, "command": UPGRADE_LINE, "open": not podman,
+         "tag": "" if podman else "default"},
+        {"key": "latest", "title": "Compose, image tag latest",
+         "note": "Run this where patchbay's Compose file is:",
+         "env": "", "command": UPGRADE_LINE, "open": False, "tag": ""},
+        {"key": "podman", "title": "Podman, rootless bundle",
+         "note": "Run these on the host, for a rootless install:",
+         "env": "", "command": stack.upgrade_podman(latest), "open": podman, "tag": "detected" if podman else ""},
+    ]
+
+
 def view(conn: sqlite3.Connection, settings: Any, now: float | None = None,
          env: Any = None) -> dict:
     """What Ops shows: `running`, whether the check is `enabled`, and, from the
     stored check, `latest`, `newer` (a release above the running version),
     what to do about it (`guidance` when a newer major needs a step first,
-    else the `command` that upgrades, which is the bundle's steps when `podman`
-    is true), `checked_ago` (minutes), and `error`. ENV is the process's
+    else `installs`, the steps for each way to install, with the detected one
+    `open`; `podman` says which), `checked_ago` (minutes), and `error`. ENV is the process's
     environment (default: this process's)."""
     env = os.environ if env is None else env
     stored = state(conn) if settings.update_check else {}   # off: the version alone
@@ -206,7 +228,7 @@ def view(conn: sqlite3.Connection, settings: Any, now: float | None = None,
         "newer": bool(ran and latest and latest > ran),
         "guidance": major_guidance(__version__, stored.get("latest") or ""),
         "podman": podman, "guide": PODMAN_GUIDE,
-        "command": stack.upgrade_podman(stored.get("latest") or "") if podman else UPGRADE_LINE,
+        "installs": installs(stored.get("latest") or "", podman),
         "checked_ago": None if checked is None else max(0, round((now - checked) / 60)),
         "error": stored.get("error"),
     }
