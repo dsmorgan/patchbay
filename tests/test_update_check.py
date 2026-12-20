@@ -281,7 +281,7 @@ def test_ops_names_a_newer_release_and_the_command(settings):
     flat = page.replace("&amp;", "&")
     assert "0.99.0" in page and uc.UPGRADE_LINE in flat
     assert "PATCHBAY_VERSION=0.99.0" in page and "PATCHBAY_ENGINES=0.99.0" in page
-    assert flat.count("<details") == 3 and page.count("(default)") == 1 and "(detected)" not in page and 'data-install="pinned" open' in page
+    assert flat.count("<details") == 3 and page.count('<span class="muted">(default)</span>') == 1 and "(detected)" not in page and 'data-install="pinned" open' in page
     assert 'data-install="podman" open' not in page and 'data-install="latest" open' not in page
     assert "systemctl --user restart patchbay" in page   # collapsed, still there
     assert __version__ in page and "Last check for a newer release: 2 min ago" in page
