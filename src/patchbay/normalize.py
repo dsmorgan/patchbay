@@ -149,8 +149,7 @@ def retire_name(conn: sqlite3.Connection, old: str, heir: str | None) -> None:
     if heir == old:
         return
     if heir:
-        conn.execute("INSERT OR REPLACE INTO aliases (alias, canonical) VALUES (?, ?)",
-                     (old, heir))
+        _set_alias(conn, old, heir, db.ALIAS_MERGE)
         from . import expected_tunnels
         expected_tunnels.rename(conn, old, heir)
         return
@@ -703,29 +702,44 @@ def _merge_group(conn: sqlite3.Connection, rows: list[sqlite3.Row],
     )
     for r in [primary, *rest]:
         if r["name"] != canon:
-            conn.execute("INSERT OR REPLACE INTO aliases (alias, canonical) VALUES (?, ?)",
-                         (r["name"], canon))
+            _set_alias(conn, r["name"], canon, db.ALIAS_MERGE)
 
 
-def _rename_refs(conn: sqlite3.Connection) -> None:
-    """Point name-based references (links, endpoints, parents) at canonical names."""
-    alias_map = dict(conn.execute("SELECT alias, canonical FROM aliases").fetchall())
-    # serials are aliases too, but only when exactly one device holds one: two that share it would
-    # leave the alias on whichever row came last (#548)
+def _set_alias(conn: sqlite3.Connection, alias: str, canonical: str, kind: str) -> None:
+    """Store alias -> canonical as a merge or seed row, over any row for
+    that alias (db.ALIAS_KINDS)."""
+    conn.execute("INSERT OR REPLACE INTO aliases (alias, canonical, kind) "
+                 "VALUES (?, ?, ?)", (alias, canonical, kind))
+
+
+def _alias_serials(conn: sqlite3.Connection) -> None:
+    """Serials are aliases too, but only while exactly one device holds
+    one: two that share it would leave the alias on whichever row came
+    last (#548), and one no device reports any more would keep naming the
+    device it last did (#562). A serial row is written only where no merge
+    or seed row has the serial's text, and only serial rows are deleted."""
     holders: dict[str, list[str]] = {}
     for serial, name in conn.execute(
             "SELECT serial, name FROM devices WHERE serial IS NOT NULL").fetchall():
         holders.setdefault(serial, []).append(name)
+    for alias, in conn.execute("SELECT alias FROM aliases WHERE kind = ?",
+                               (db.ALIAS_SERIAL,)).fetchall():
+        if len(holders.get(alias, ())) != 1:
+            conn.execute("DELETE FROM aliases WHERE alias = ? AND kind = ?",
+                         (alias, db.ALIAS_SERIAL))
     for serial, names in holders.items():
         if len(names) == 1:
-            alias_map[serial] = names[0]
-            conn.execute("INSERT OR REPLACE INTO aliases (alias, canonical) VALUES (?, ?)",
-                         (serial, names[0]))
-        elif not conn.execute("SELECT 1 FROM aliases WHERE alias = ? AND seeded = 1",
-                              (serial,)).fetchone():
-            # a row left by an earlier poll, when one device held it
-            alias_map.pop(serial, None)
-            conn.execute("DELETE FROM aliases WHERE alias = ?", (serial,))
+            conn.execute(
+                "INSERT INTO aliases (alias, canonical, kind) VALUES (?, ?, ?) "
+                "ON CONFLICT (alias) DO UPDATE SET canonical = excluded.canonical "
+                "WHERE aliases.kind = excluded.kind",
+                (serial, names[0], db.ALIAS_SERIAL))
+
+
+def _rename_refs(conn: sqlite3.Connection) -> None:
+    """Point name-based references (links, endpoints, parents) at canonical names."""
+    _alias_serials(conn)
+    alias_map = dict(conn.execute("SELECT alias, canonical FROM aliases").fetchall())
     # collapse chains (old -> mid, mid -> new) so a rewrite can't depend on
     # dict iteration order and strand references at an intermediate name
     def resolve(name: str) -> str:
@@ -1975,20 +1989,17 @@ def _expire_stale_evidence(conn: sqlite3.Connection) -> int:
 
 def _retire_removed_seeds(conn: sqlite3.Connection, seeds: dict[str, str],
                           prune: bool = True) -> None:
-    """Mark the aliases PATCHBAY_ALIASES seeds, and drop the marked ones
-    whose entry is gone (#126). Nothing else deletes a seeded alias, so
-    removing an entry would otherwise keep rewriting whatever later turns
-    up under the old name onto the old target. A merge that rewrites the
-    alias clears the mark: the row is then the identity rule's, not the
-    operator's. Retiring waits for a readable declaration set (`prune`),
-    so a false empty can't drop every seed. An alias seeded before #126
-    carries no mark; re-adding the entry and removing it again retires it."""
-    if seeds:
-        conn.execute(f"UPDATE aliases SET seeded = 1 WHERE alias IN "
-                     f"({','.join('?' * len(seeds))})", list(seeds))
+    """Drop the seed aliases whose entry is gone (#126). Nothing else
+    deletes a seed alias, so removing an entry would otherwise keep
+    rewriting whatever later turns up under the old name onto the old
+    target. A merge that rewrites the alias makes it a merge row: the row
+    is then the identity rule's, not the operator's. Retiring waits for a
+    readable declaration set (`prune`), so a false empty can't drop every
+    seed."""
     if not prune:
         return
-    for r in conn.execute("SELECT alias FROM aliases WHERE seeded = 1").fetchall():
+    for r in conn.execute("SELECT alias FROM aliases WHERE kind = ?",
+                          (db.ALIAS_SEED,)).fetchall():
         if r[0] not in seeds:
             conn.execute("DELETE FROM aliases WHERE alias = ?", (r[0],))
 
@@ -2359,8 +2370,7 @@ def normalize(conn: sqlite3.Connection, seed_aliases: dict[str, str] | None = No
     # and drops these, this guards other callers
     seed_aliases = {a: c for a, c in (seed_aliases or {}).items() if a != c}
     for alias, canonical in seed_aliases.items():
-        conn.execute("INSERT OR REPLACE INTO aliases (alias, canonical) VALUES (?, ?)",
-                     (alias, canonical))
+        _set_alias(conn, alias, canonical, db.ALIAS_SEED)
     _retire_removed_seeds(conn, seed_aliases or {}, prune=prune_declared)
     before = conn.execute("SELECT COUNT(*) FROM devices").fetchone()[0]
     keys = {r["name"]: _identity_key(r)
