@@ -1028,7 +1028,8 @@ class TopologyLink(BaseModel):
         description="The end's status as the map draws it: up, down, "
                     "unknown, ...; for a wired host, up only while a source "
                     "still sees it on an up port of a live switch; "
-                    + UNMANAGED_STATUS)
+                    + UNMANAGED_STATUS + "; unmonitored for a discovered neighbor "
+                    "that nothing polls, so not up and not down")
     a_port_status: str | None = Field(
         description="The oper status of the end's port: up, down, "
                     "lowerLayerDown, ... as last reported: current only "
@@ -1094,7 +1095,9 @@ class Links(BaseModel):
 def links(slow_only: bool = False, hosts: bool = False) -> Links:
     """The topology map's edges: every cable between switches, the
     firewall, hypervisors, and APs, plus VMs on their hypervisor, the WAN,
-    and VPN tunnels. Each edge gives both ends with their status, their
+    and VPN tunnels. A device that a switch hears over LLDP or CDP and that
+    nothing monitors yet is an end too, with the status `unmonitored`: the
+    cable is real, but patchbay doesn't know whether the device is up. Each edge gives both ends with their status, their
     port's status, and how long ago they were seen, who reported it, its
     speed, current utilization, and 24-hour peak. A cable is down when
     either port is, even between two devices that are up. A down or stale
@@ -1155,7 +1158,9 @@ def links(slow_only: bool = False, hosts: bool = False) -> Links:
             b_seen_minutes=b["seen"],
             evidence=e["evidence"], speed=e["speed"], speed_bps=e["speed_bps"],
             slow=slow, utilization_percent=e["util"], peak_24h_percent=e["putil"],
-            vlans=e["vlans"], a_mode=e["amode"], b_mode=e["bmode"], note=e["note"]))
+            vlans=e["vlans"], a_mode=e["amode"], b_mode=e["bmode"],
+            note="discovered neighbor, not monitored" if "neighbor" in e["cls"].split()
+            else e["note"]))
     flags = {"truncated": False}
     return Links(peak_ready=graph["peak_ready"], total=len(edges),
                  links=_cap(edges, LINKS_LIMIT, flags), truncated=flags["truncated"])

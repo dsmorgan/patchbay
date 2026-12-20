@@ -120,6 +120,13 @@
   .node text.sub { font: 10.5px var(--font-ui); fill: var(--muted); }
   .node text.specs { font: 10px var(--font-mono); fill: var(--muted); }
   .node.unmanaged-switch rect.box { stroke-dasharray: 5 4; stroke: var(--muted); }
+  /* a discovered neighbor that nothing monitors (#551): a dotted, hollow card,
+     so it reads as "seen, not ours yet" beside the dashed unmanaged switch and
+     the solid monitored cards. Muted tokens only, so both themes work */
+  .node.neighbor rect.box { fill: transparent; stroke: var(--muted); stroke-dasharray: 1.5 3.5;
+                            stroke-linecap: round; stroke-width: 1.8; }
+  .node.neighbor rect.ichip { fill: transparent; stroke-dasharray: 2 2; }
+  .node.neighbor text.nm { fill: var(--muted); font-style: italic; }
   /* VPN tunnels: cloud-shaped but dashed and firewall-purple — an egress,
      never mistakable for the provider cloud */
   .node.tunnel ellipse { stroke-dasharray: 6 4; stroke: var(--r-firewall) !important; }
@@ -300,6 +307,7 @@
     <svg class="licon" data-role="ap" style="color: var(--r-ap)"></svg> AP
     <svg class="licon" data-role="unmanaged-switch" style="color: var(--muted)"></svg> unmanaged
     <svg class="licon" data-role="host" style="color: var(--muted)"></svg> wired host
+    <svg class="licon" data-role="neighbor" style="color: var(--muted)"></svg> discovered, not monitored
     <svg class="licon" data-role="tunnel" style="color: var(--r-firewall)"></svg> VPN tunnel</span>
   <span class="item" id="leg-heat" data-modes="load">load:
     <span class="swatch" style="background: var(--line)"></span>no data
@@ -568,8 +576,11 @@ hit.on("mouseenter", (e, d) => { hovLink = d; showPortNames(); })
 node.on("mouseenter", (e, d) => { hovNode = d; showPortNames(); })
     .on("mouseleave", () => { hovNode = null; showPortNames(); });
 // a node's page: the live device page, or its section in the snapshot;
-// clouds, tunnels, and wired hosts have no page of their own
-const hasPage = d => d.role !== "cloud" && d.role !== "host" && d.role !== "tunnel";
+// clouds, tunnels, wired hosts, and neighbors have no page of their own
+const hasPage = d => !["cloud", "host", "tunnel", "neighbor"].includes(d.role);
+// a discovered neighbor has no device page: its row under Settings > Devices
+// lets you add it (not in a snapshot, which has no Settings)
+const settingsUrl = d => {% if snapshot %}null{% else %}`/settings/devices#neighbor-${encodeURIComponent(d.key)}`{% endif %};
 const pageUrl = d => SNAPSHOT ? "#dev-" + d.name : `/device/${encodeURIComponent(d.name)}`;
 // click opens the detail panel (#45); the page is the secondary action —
 // double-click, or ⌘/Ctrl-click for a new tab — the routed view's contract
@@ -591,6 +602,7 @@ node.on("click", (e, d) => {
 node.on("dblclick", (e, d) => {
   e.preventDefault(); e.stopPropagation();
   if (hasPage(d)) window.location = pageUrl(d);
+  else if (d.role === "neighbor" && !SNAPSHOT) window.location = settingsUrl(d);
 });
 
 // offset endpoints for a link, shifted perpendicular for parallel runs
@@ -1149,6 +1161,7 @@ function applyPanel() {
   row("os", d.os);
   row("on", d.parent);
   if (d.role === "cloud" || d.role === "tunnel" || d.role === "host") row("detail", d.sub);
+  if (d.role === "neighbor") row("detail", "A switch reports it. Nothing monitors it yet.");
   if (d.vlans && d.vlans.length)
     row("vlans", h("span", { class: "mono" }, d.vlans.length > 12
       ? `${d.vlans.slice(0, 12).join(", ")} … (${d.vlans.length})` : d.vlans.join(", ")));
@@ -1182,6 +1195,9 @@ function applyPanel() {
   if (hasPage(d))
     panel.append(h("div", { class: "pfoot" },
       h("a", { href: pageUrl(d) }, SNAPSHOT ? "Jump to its section ↓" : "Open device page →")));
+  if (d.role === "neighbor" && !SNAPSHOT)
+    panel.append(h("div", { class: "pfoot" },
+      h("a", { href: settingsUrl(d) }, "Add it under Discovered neighbors →")));
   if (SHORTCUTS && Object.hasOwn(SHORTCUTS.nodes, d.name))
     panel.append(h("div", { class: "pfoot" }, shortcut(SHORTCUTS.nodes[d.name])));
   panel.hidden = false;

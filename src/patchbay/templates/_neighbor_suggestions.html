@@ -1,14 +1,15 @@
 {# Neighbors that switches hear and nothing monitors yet (#355, neighbors.py).
-   Included by settings.html after the Devices section; takes neighbor_list
+   Included by settings.html at the top of the Devices section; takes neighbor_list
    and device_list (dv). The add form posts to the Devices add route. The setup
    wizard (#358) includes it too, with `next` (its screen, where each form
    goes back to) and `devices_href`. #}
 {% set nb = neighbor_list %}
 <section class="set" id="neighbors" aria-labelledby="h-neighbors">
-  <h3 id="h-neighbors">Neighbors not monitored yet{% if nb.shown %} <b>{{ nb.shown | length }}</b>{% endif %}</h3>
+  <h3 id="h-neighbors">Discovered neighbors{% if nb.shown %} <b>{{ nb.shown | length }}</b>{% endif %}</h3>
   <p class="help">Devices that your switches hear over LLDP or CDP and that match no device patchbay
     knows, by name, by address, or by MAC. The list comes from what the polls already stored:
-    patchbay doesn't scan, and sends nothing to a neighbor. Adding one asks the monitoring engine to
+    patchbay doesn't scan, and sends nothing to a neighbor. The
+    <a href="/topology">Topology map</a> draws each one as not monitored. Adding one asks the monitoring engine to
     check it over SNMP, as <a href="{{ devices_href | default('#devices') }}">Add a device</a> does.</p>
   {% if dv.replaced %}
   {% call box("Read-only: your LibreNMS source replaces the stack's monitoring engine", "neighborslocked", "--line") %}
@@ -26,12 +27,12 @@
   {% endcall %}
   {% endif %}
   {% if nb.shown %}
-  <div class="tbl"><table class="rows" aria-label="Neighbors not monitored yet">
+  <div class="tbl"><table class="rows" aria-label="Discovered neighbors">
     <thead><tr><th scope="col">Neighbor</th><th scope="col">Heard on</th><th scope="col">Platform</th>
       <th scope="col"><span class="sr">Actions</span></th></tr></thead>
     <tbody>
     {% for n in nb.shown %}
-    <tr class="row" id="neighbor-{{ loop.index }}">
+    <tr class="row" id="neighbor-{{ n.slug }}">
       <td class="mono wrap" data-l="Neighbor">{{ n.name }}{% if n.kind != "name" %} <span class="tag">{{ n.kind }}</span>{% endif %}</td>
       <td class="wrap" data-l="Heard on">{% for s in n.seen[:nb.max_seen] %}{{ s.device }} <span class="mono">{{ s.port }}</span>{{ ", " if not loop.last }}{% endfor %}{% if n.seen | length > nb.max_seen %}, and {{ n.seen | length - nb.max_seen }} more{% endif %}</td>
       <td class="muted" data-l="Platform">{{ n.platform or "" }}{% if n.protocol %} <span class="tag">{{ n.protocol }}</span>{% endif %}</td>

@@ -29,6 +29,7 @@ them. Nothing here writes to the monitoring engine.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from dataclasses import dataclass, field
 from typing import Any, Iterable
@@ -220,6 +221,10 @@ def _heard(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
             "key": ident[1], "kind": ident[0], "name": name_key(remote), "seen": [],
             "last_seen": 0.0, "sources": set()})
         item["seen"].append({"device": local, "port": port})
+        # the cable as the map draws it: this end's name as the link stores it
+        item.setdefault("cables", []).append(
+            {"device": local, "port": port,
+             "remote_port": remote_port if remote_port != "?" else "", "source": r[4]})
         item["last_seen"] = max(item["last_seen"], r[5] or 0.0)
         item["sources"].add(r[4])
         item.setdefault("remote_port", remote_port if remote_port != "?" else "")
@@ -292,6 +297,9 @@ def suggestions(conn: sqlite3.Connection, settings_devices: Iterable[dict] = ())
         if have.matches(item["name"]):
             continue
         item["seen"] = _distinct(item["seen"])
+        # one cable heard by both LLDP and CDP is still one cable
+        item["cables"] = list({(c["device"], c["port"]): c for c in item["cables"]}.values())
+        item["slug"] = re.sub(r"[^a-z0-9._:-]", "-", key)
         item["address"] = _address(have, item)
         (hidden if key in gone else shown).append(item)
     order = lambda i: (i["kind"] != "name", i["name"])
@@ -316,6 +324,14 @@ def _address(have: Known, item: dict[str, Any]) -> str:
         return item["key"]
     ips = have.named_ips.get(item["key"], set())
     return str(next(iter(ips))) if len(ips) == 1 else ""
+
+
+def drawn(conn: sqlite3.Connection, settings_devices: Iterable[dict] = ()) -> list[dict[str, Any]]:
+    """The neighbors that the Topology map draws as "not monitored" nodes
+    (#551): the ones the list offers, with the `cables` that switches
+    report to each. A dismissed neighbor isn't drawn, and neither is one
+    that is a known device under another name. Read-only, like the list."""
+    return suggestions(conn, settings_devices)["shown"]
 
 
 def page(conn: sqlite3.Connection, doc: dict[str, Any]) -> dict[str, Any]:
