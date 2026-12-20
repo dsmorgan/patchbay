@@ -326,16 +326,6 @@ class UnifiCollector:
         db.set_state(conn, DROP_STATE_KEY, json.dumps(seen_drop))
         db.set_state(conn, SAMPLED_STATE_KEY, json.dumps(seen_sampled))
 
-        # uplink_remote_port is a port index; resolve it through the
-        # upstream switch's port_table so a renamed port still matches
-        # the stored interface. "Port N" is the unmodified-USW fallback.
-        for a_dev, a_if, upstream, remote_idx in pending_links:
-            remote_port = sw_port_names.get(upstream, {}).get(
-                remote_idx, f"Port {remote_idx}")
-            db.upsert_link(conn, a_device=a_dev, a_interface=a_if,
-                           b_device=upstream, b_interface=remote_port,
-                           source=NAME)
-
         # Retire APs/switches forgotten by the controller — a device
         # removed there stayed on every page with frozen status forever.
         # Scoped to rows this collector owns (a merged record whose
@@ -350,11 +340,26 @@ class UnifiCollector:
                 if n and d.get("type") in ("usw", "uap"):
                     seen |= {n, canonical_name(n)}
             if seen:
-                conn.execute(
-                    f"DELETE FROM devices WHERE source = ? "
-                    f"AND role IN ('ap', 'switch') "
-                    f"AND name NOT IN ({','.join('?' * len(seen))})",
-                    (NAME, *sorted(seen)))
+                where = (f"source = ? AND role IN ('ap', 'switch') "
+                         f"AND name NOT IN ({','.join('?' * len(seen))})")
+                args = (NAME, *sorted(seen))
+                gone = [r[0] for r in conn.execute(
+                    f"SELECT name FROM devices WHERE {where}", args)]
+                conn.execute(f"DELETE FROM devices WHERE {where}", args)
+                # ...and their link rows (#549), before the uplinks below
+                # bring back any that a device still reports
+                from ..normalize import forget_links
+                forget_links(conn, gone)
+
+        # uplink_remote_port is a port index; resolve it through the
+        # upstream switch's port_table so a renamed port still matches
+        # the stored interface. "Port N" is the unmodified-USW fallback.
+        for a_dev, a_if, upstream, remote_idx in pending_links:
+            remote_port = sw_port_names.get(upstream, {}).get(
+                remote_idx, f"Port {remote_idx}")
+            db.upsert_link(conn, a_device=a_dev, a_interface=a_if,
+                           b_device=upstream, b_interface=remote_port,
+                           source=NAME)
 
         db.save_raw(conn, source=NAME, endpoint="stat/sta", payload=clients)
         fdb_rows: list[tuple[str, str, str]] = []

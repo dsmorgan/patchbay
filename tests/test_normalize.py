@@ -678,6 +678,132 @@ def test_discovery_beats_a_stale_declaration_and_reports_it(conn):
     assert any("vmhost2" in n and "1/0/14" in n for n in notes), notes
 
 
+# --- #549: a stale row to a removed device vs a declared cable -------------
+
+MOVED = [("sw2", "p1", "host1", "nic0")]
+
+
+def _moved_cable(conn, *, host="down", age=3 * 86400, other="host1"):
+    """sw1 reported `other`:nic0 on p1, the row is `age` old, and the
+    operator declared host1:nic0 on sw2:p1 (#549)."""
+    for n in ("sw1", "sw2"):
+        dev(conn, n, "librenms", last_seen=NOW, role="switch", status="up")
+    dev(conn, "host1", "vsphere", last_seen=NOW, role="hypervisor", status=host)
+    if other != "host1":
+        dev(conn, other, "vsphere", last_seen=NOW, role="hypervisor", status="up")
+    pdb.upsert_link(conn, a_device="sw1", a_interface="p1",
+                    b_device=other, b_interface="nic0", source="lldp")
+    conn.execute("UPDATE links SET last_seen = ?", (pdb.now() - age,))
+
+
+def _conflicts(conn):
+    return json.loads(pdb.get_state(conn, "declaration_conflicts"))
+
+
+@pytest.mark.parametrize("removed", ["by-collector", "before-the-fix"])
+def test_a_stale_row_to_a_removed_switch_leaves_a_declared_cable(conn, clean_env, removed):
+    # host1 is off, so its old row from sw1 outlived the TTL. The operator
+    # moved the cable to sw2, declared it, and removed sw1: the row can't
+    # be drawn, and it must not drop the declaration
+    from patchbay.normalize import forget_links
+    _moved_cable(conn)
+    normalize(conn)
+    assert links(conn) == [("host1", "nic0", "sw1", "p1", "lldp")]   # quiet: kept
+    conn.execute("DELETE FROM devices WHERE name = 'sw1'")
+    if removed == "by-collector":
+        forget_links(conn, ["sw1"])
+    normalize(conn, declared_links=MOVED)
+    assert links(conn) == [("host1", "nic0", "sw2", "p1", "declared")]
+    assert _conflicts(conn) == []
+    # and the declaration keeps standing on later polls, on the map too
+    normalize(conn, declared_links=MOVED)
+    assert links(conn) == [("host1", "nic0", "sw2", "p1", "declared")]
+    assert _conflicts(conn) == []
+    from patchbay.config import load_settings
+    from patchbay.web import build_topology_graph
+    assert [(e["source"], e["target"], e["evidence"]) for e in
+            build_topology_graph(conn, load_settings(), peaks=False)["links"]] \
+        in ([("host1", "sw2", "declared")], [("sw2", "host1", "declared")])
+
+
+def test_a_current_row_to_a_removed_switch_decides_nothing(conn):
+    # a row within the TTL whose end is no device can't be drawn either
+    _moved_cable(conn, host="up", age=60)
+    conn.execute("DELETE FROM devices WHERE name = 'sw1'")
+    normalize(conn, declared_links=MOVED)
+    assert ("host1", "nic0", "sw2", "p1", "declared") in links(conn)
+    assert _conflicts(conn) == []
+
+
+def test_a_quiet_hosts_old_row_gives_way_to_a_declaration(conn):
+    # sw1 still exists. The row is memory from before host1 went off, and
+    # the declaration is newer: it stands, and the port draws one cable
+    _moved_cable(conn)
+    normalize(conn, declared_links=MOVED)
+    assert links(conn) == [("host1", "nic0", "sw2", "p1", "declared")]
+    assert _conflicts(conn) == []
+
+
+def test_a_quiet_hosts_old_row_stays_without_a_declaration_against_it(conn):
+    # the quiet-end exemption still keeps a row whose ends are both devices
+    _moved_cable(conn)
+    normalize(conn, declared_links=[("sw2", "p2", "host1", "nic1")])
+    assert ("host1", "nic0", "sw1", "p1", "lldp") in links(conn)
+    assert ("host1", "nic1", "sw2", "p2", "declared") in links(conn)
+    assert _conflicts(conn) == []
+
+
+def test_a_quiet_hosts_row_to_a_removed_switch_expires(conn):
+    # with no declaration at all, the row goes once sw1 does
+    _moved_cable(conn)
+    conn.execute("DELETE FROM devices WHERE name = 'sw1'")
+    normalize(conn)
+    assert links(conn) == []
+
+
+@pytest.mark.parametrize("host", ["up", "down"])
+def test_a_current_row_from_a_live_switch_still_beats_a_wrong_declaration(conn, host):
+    # the cable is still on sw1 and sw1 reports it now: the observation
+    # wins, whether or not host1 is up
+    _moved_cable(conn, host=host, age=60)
+    normalize(conn, declared_links=MOVED)
+    assert links(conn) == [("host1", "nic0", "sw1", "p1", "lldp")]
+    assert any("host1:nic0" in n and "sw1:p1" in n for n in _conflicts(conn))
+
+
+def test_a_current_row_to_another_device_on_the_declared_switch_port_wins(conn):
+    # sw2:p1 is reported going to host2, so the declaration that puts host1
+    # there is the stale half
+    _moved_cable(conn, host="up", age=60, other="host2")
+    conn.execute("DELETE FROM links")
+    pdb.upsert_link(conn, a_device="sw2", a_interface="p1",
+                    b_device="host2", b_interface="nic0", source="lldp")
+    normalize(conn, declared_links=MOVED)
+    assert links(conn) == [("host2", "nic0", "sw2", "p1", "lldp")]
+    assert any("sw2:p1" in n and "host2" in n for n in _conflicts(conn))
+
+
+def test_a_row_past_its_ttl_with_no_quiet_end_decides_nothing(conn):
+    # both ends up and the row unreported for longer than the TTL: it
+    # expires this pass, so it can't drop the declaration on its way out
+    _moved_cable(conn, host="up", age=EVIDENCE_TTL + 600)
+    normalize(conn, declared_links=MOVED)
+    assert links(conn) == [("host1", "nic0", "sw2", "p1", "declared")]
+    assert _conflicts(conn) == []
+
+
+def test_forget_links_keeps_declared_rows_and_devices_that_exist(conn):
+    from patchbay.normalize import forget_links
+    _moved_cable(conn, host="up", age=60)
+    pdb.upsert_link(conn, a_device="sw2", a_interface="p9",
+                    b_device="gone1", b_interface="eth0", source="lldp")
+    pdb.upsert_link(conn, a_device="sw2", a_interface="p8",
+                    b_device="gone1", b_interface="eth1", source="declared")
+    forget_links(conn, ["gone1", "sw1"])     # sw1 still exists
+    assert links(conn) == [("gone1", "eth1", "sw2", "p8", "declared"),
+                           ("host1", "nic0", "sw1", "p1", "lldp")]
+
+
 def _cables(conn):
     return [tuple(r) for r in conn.execute(
         "SELECT a_device, a_interface, b_device, b_interface FROM known_cables "
