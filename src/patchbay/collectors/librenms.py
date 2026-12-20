@@ -732,6 +732,7 @@ class LibreNmsCollector:
                     port_map[p["port_id"]] = (name, p["ifName"])
                 db.upsert_interface(
                     conn, device_id=dev_id, name=p["ifName"], source=NAME,
+                    reports_rates=True,
                     librenms_seen=listed_at,
                     ifindex=p.get("ifIndex"),
                     admin_status=p.get("ifAdminStatus"),

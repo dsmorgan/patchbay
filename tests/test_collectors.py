@@ -3273,13 +3273,13 @@ def test_unifi_down_device_port_liveness_omitted(conn, clean_env, monkeypatch):
         "WHERE d.name='sw-access-01' AND i.name='Port 1'").fetchone()
     assert port["oper_status"] == "up"      # last good value stands
     assert port["speed_bps"] == 1_000_000_000
-    assert port["in_bps"] == 125000 * 8     # rates are liveness too (#53)
+    assert port["in_bps"] is None         # rates are liveness too (#53): none now (#561)
     ap = conn.execute(
         "SELECT i.oper_status, i.mac, i.in_bps FROM interfaces i "
         "JOIN devices d ON d.id=i.device_id "
         "WHERE d.name='ap-floor1' AND i.name='eth0'").fetchone()
     assert ap["oper_status"] == "up"        # cached uplink state not written
-    assert ap["in_bps"] == 50000 * 8        # nor its cached rate
+    assert ap["in_bps"] is None           # nor its cached rate (#561)
     assert ap["mac"] == "02:00:00:00:03:01"  # identity still lands
 
 
