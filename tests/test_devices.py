@@ -642,6 +642,10 @@ def test_polling_is_a_setting_that_only_says_paused():
         store.check_entry("devices", {**DEVICE, "polling": "off"})
     text = store.to_toml({"devices": [{**DEVICE, "polling": "paused"}]})
     assert 'polling = "paused"' in text
+    assert store.from_toml(store.to_toml({"snmp_credentials": [V2C], "devices": [
+        {**DEVICE, "polling": "paused"}]}))["devices"] == [{**DEVICE, "polling": "paused"}]
+    # a settings file from before #552 has no polling key: its devices poll (ADR-0006)
+    assert "polling" not in store.check_entry("devices", dict(DEVICE))
 
 
 def test_polling_may_change_but_the_address_still_may_not(engine):
@@ -762,7 +766,10 @@ def test_a_device_the_engine_lacks_is_paused_on_the_list(engine, signed_in):
     r = signed_in.post("/settings/devices/polling", data={"name": DEVICE["name"], "to": "paused"},
                        headers=SAME)
     assert r.status_code == 303 and engine.patches() == []
+    assert r.headers["location"].startswith("/settings/devices?polling=paused-later#")
     assert stored().doc["devices"] == [{**DEVICE, "polling": "paused"}]
+    page = " ".join(signed_in.get(r.headers["location"]).text.split())
+    assert "doesn't have the device yet: patchbay adds it at the next poll, paused" in page
 
 
 @pytest.mark.parametrize("data", [{"name": DEVICE["name"], "to": "off"},
@@ -829,3 +836,34 @@ def test_a_device_with_a_model_that_isnt_one_never_reaches_the_engine(engine, si
                                                       "password": LOGIN_PW}, headers=SAME)
     assert r.status_code == 409 and "Oxidized model" in r.text and engine.seen == []
     assert LOGIN_PW not in r.text
+
+
+def test_a_signed_out_add_with_a_login_writes_nothing(engine, signed_in, caplog):
+    form_credential(signed_in, V2C)
+    _a_login(signed_in)
+    before = stored().doc
+    signed_in.cookies.clear()
+    r = signed_in.post("/settings/devices/add", data={**DEVICE, "login": "backup",
+                                                      "model": "ios", "password": LOGIN_PW},
+                       headers=SAME)
+    assert r.status_code in (303, 401, 403) and engine.seen == []
+    assert stored().doc == before
+    assert LOGIN_PW not in r.text and LOGIN_PW not in caplog.text
+
+
+def test_a_busy_database_after_the_engine_took_the_device_says_so(engine, signed_in, clean_env,
+                                                                  caplog):
+    form_credential(signed_in, V2C)
+    _a_login(signed_in)
+
+    def busy(*a, **k):
+        raise sqlite3.OperationalError("database is locked")
+    clean_env.setattr(store, "change_devices_logins", busy)
+    r = signed_in.post("/settings/devices/add", data={**DEVICE, "login": "backup",
+                                                      "model": "ios", "password": LOGIN_PW},
+                       headers=SAME)
+    assert r.status_code == 409 and DEVICE["name"] in engine.devices
+    page = " ".join(r.text.split())
+    assert "Device added to the engine only" in page and "Adopt it" in page
+    assert "devices" not in stored().doc
+    assert LOGIN_PW not in r.text and LOGIN_PW not in caplog.text

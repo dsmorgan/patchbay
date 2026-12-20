@@ -3808,21 +3808,30 @@ def devices_add(request: Request, _: None = Depends(_device_editor),
         except managed_devices.EngineError as e:
             return _device_page(request, 502, heading="Device not added", back=back,
                                 error=f"Nothing was saved. {e}")
-        if login:
-            try:
-                with _saving_settings() as (conn, env):
-                    settings_store.change_devices_logins(
-                        conn, env, _author(request, load_settings(read_db=False)),
-                        lambda doc, saved: with_login(edit(doc), saved))
-                why = None
-            except settings_store.DevicesRefused as e:
-                why = str(e)
-            except (settings_view.Refused, HTTPException) as e:
-                # the login changed since the check: the device goes on the list alone
-                unsaved = str(e.detail if isinstance(e, HTTPException) else e)
+        try:
+            if login:
+                try:
+                    with _saving_settings() as (conn, env):
+                        settings_store.change_devices_logins(
+                            conn, env, _author(request, load_settings(read_db=False)),
+                            lambda doc, saved: with_login(edit(doc), saved))
+                    why = None
+                except settings_store.DevicesRefused as e:
+                    why = str(e)
+                except (settings_view.Refused, HTTPException) as e:
+                    # the login changed since the check: the device goes on the list alone
+                    unsaved = str(e.detail if isinstance(e, HTTPException) else e)
+                    why = _device_change(request, edit)
+            else:
                 why = _device_change(request, edit)
-        else:
-            why = _device_change(request, edit)
+        except HTTPException as e:
+            why = str(e.detail)
+        except sqlite3.OperationalError as e:
+            if not _is_busy(e):
+                raise
+            # the engine has it now: say so, rather than a bare "try again"
+            why = ("patchbay's database was busy. Adopt it from the monitoring engine on "
+                   "Settings, under Devices.")
     if why:
         return _device_page(request, 409, heading="Device added to the engine only", back=back,
                             error=f"The monitoring engine added {entry['name']}, but patchbay "
@@ -3933,7 +3942,7 @@ def devices_polling(request: Request, _: None = Depends(_device_editor),
 
     with _device_busy(name):
         try:
-            managed_devices.set_polling(settings, name, paused)
+            there = managed_devices.set_polling(settings, name, paused)
         except managed_devices.EngineError as e:
             return _device_page(request, 502, heading=heading, error=f"Nothing changed. {e}")
         why = _device_change(request, edit)
@@ -3941,7 +3950,8 @@ def devices_polling(request: Request, _: None = Depends(_device_editor),
         return _device_page(request, 409, heading=heading, error=(
             f"The monitoring engine {'paused' if paused else 'resumed'} its polling of {name}, "
             f"but patchbay couldn't save that. {why} Try again."))
-    return _devices_back(name, f"polling={to}")
+    # the engine lacks it: the restore step adds it again, paused or not
+    return _devices_back(name, f"polling={to}" if there else f"polling={to}-later")
 
 
 def _device_login_change(request: Request, name: str, edit, heading: str,

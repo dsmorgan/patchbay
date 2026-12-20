@@ -35,6 +35,7 @@
   {% set said = request.query_params %}
   {% if said.get("polling") == "paused" %}<p role="status" style="color: var(--ok)">Paused its polling. The engine keeps the device, its graphs, and its history.</p>
   {% elif said.get("polling") == "on" %}<p role="status" style="color: var(--ok)">Resumed its polling.</p>
+  {% elif said.get("polling") in ("paused-later", "on-later") %}<p role="status" style="color: var(--ok)">Saved. The monitoring engine doesn't have the device yet: patchbay adds it at the next poll, {{ "paused" if said.get("polling") == "paused-later" else "polling" }}.</p>
   {% elif said.get("backup") == "paused" %}<p role="status" style="color: var(--ok)">Paused its config backups. It keeps its login.</p>
   {% elif said.get("backup") == "on" %}<p role="status" style="color: var(--ok)">Resumed its config backups.</p>
   {% elif said.get("login") == "saved" %}<p role="status" style="color: var(--ok)">Saved its config backup login.</p>{% endif %}
@@ -108,7 +109,8 @@
           <label class="in">Its enable password, if it has one <input type="password" name="enable" autocomplete="new-password" spellcheck="false"></label>
         </div>
         <p class="hint">patchbay sends a saved password only to the devices that it was saved for: a login
-          new to this device takes its password again, and its enable password too when it has one. A new
+          new to this device takes its password again, and its enable password too when it has one. A login
+          has one password for all its devices, so what you type here replaces it for each of them. A new
           model, or no login, takes none. Taking the login away leaves the history of its backups on Configs.</p>
         <p class="foot"><button type="submit" class="go">Save</button>
           <a class="lk" href="{{ settings_url('devices') }}#device-{{ d.name }}" data-cancel="device-{{ d.name }}-edit">Cancel</a></p>
