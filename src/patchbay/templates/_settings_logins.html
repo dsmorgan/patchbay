@@ -24,7 +24,7 @@
   {% else %}
   <p class="help">The engine's device list has {{ E.devices }} device{{ "" if E.devices == 1 else "s" }}.</p>
   {% endif %}
-  {% if E.paused %}
+  {% if E.paused and E.state != "hand-written" %}
   <p class="help">{{ E.paused | length }} more {{ "is" if E.paused | length == 1 else "are" }} paused: {{ E.paused | join(", ") }}.
     patchbay leaves {{ "it" if E.paused | length == 1 else "them" }} out of the list until you resume
     {{ "its" if E.paused | length == 1 else "their" }} backups on <a href="{{ settings_url('devices') }}">Devices</a>.</p>
