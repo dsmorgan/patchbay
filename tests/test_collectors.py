@@ -5024,6 +5024,21 @@ def test_vsphere_retires_hosts_vcenter_no_longer_reports(conn, clean_env, monkey
     assert "hyp1" in get_names(conn)
 
 
+def test_vsphere_retiring_a_vm_takes_its_link_rows(conn, clean_env, monkeypatch):
+    """#549: a guest vCenter deleted takes its discovered link rows along."""
+    from patchbay.collectors.vsphere import VsphereCollector
+    host = _vs_host("hyp1")
+    _vs_stub(monkeypatch, [host], [_vs_vm("vm-keep", host), _vs_vm("vm-gone", host)])
+    VsphereCollector().collect(_vs_settings(clean_env), conn)
+    for vm, port in (("vm-keep", "p1"), ("vm-gone", "p2")):
+        pdb.upsert_link(conn, a_device="sw1", a_interface=port, b_device=vm,
+                        b_interface="eth0", source="lldp")
+    _vs_stub(monkeypatch, [host], [_vs_vm("vm-keep", host)])
+    VsphereCollector().collect(_vs_settings(clean_env), conn)
+    assert "vm-gone" not in get_names(conn)
+    assert _link_rows(conn) == [("sw1", "p1", "vm-keep", "eth0", "lldp")]
+
+
 # --- vCenter names vs canonical names, pnics, vmks, hints (#181) -----------
 
 def _vs_poll(monkeypatch, clean_env, conn, hosts, vms, dvpgs=(), aliases=None):

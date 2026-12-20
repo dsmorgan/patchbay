@@ -726,13 +726,49 @@ def test_a_stale_row_to_a_removed_switch_leaves_a_declared_cable(conn, clean_env
         in ([("host1", "sw2", "declared")], [("sw2", "host1", "declared")])
 
 
-def test_a_current_row_to_a_removed_switch_decides_nothing(conn):
-    # a row within the TTL whose end is no device can't be drawn either
+def test_a_current_row_to_a_removed_switch_goes_with_it(conn):
+    # host1 is up and the row is minutes old, but sw1 is gone: its rows
+    # went with it, and the declaration stands
+    from patchbay.normalize import forget_links
     _moved_cable(conn, host="up", age=60)
     conn.execute("DELETE FROM devices WHERE name = 'sw1'")
+    forget_links(conn, ["sw1"])
     normalize(conn, declared_links=MOVED)
-    assert ("host1", "nic0", "sw2", "p1", "declared") in links(conn)
+    assert links(conn) == [("host1", "nic0", "sw2", "p1", "declared")]
     assert _conflicts(conn) == []
+
+
+def test_a_live_switchs_report_of_an_unmonitored_neighbor_still_wins(conn):
+    # sw2:p1 hears a neighbor that patchbay has no device for (a chassis
+    # MAC here). The report is current, so the declaration is the stale half
+    _moved_cable(conn, host="up", age=60)
+    pdb.upsert_link(conn, a_device="sw2", a_interface="p1",
+                    b_device="02:00:00:00:05:49", b_interface="?", source="lldp")
+    normalize(conn, declared_links=MOVED)
+    assert not any(s == "declared" for *_, s in links(conn))
+    assert any("sw2:p1" in n and "02:00:00:00:05:49" in n for n in _conflicts(conn))
+
+
+def test_a_dropped_declaration_supersedes_no_quiet_row(conn):
+    # sw2:p1 is reported going to host2 now, so the declaration is dropped,
+    # and host1's remembered row from sw1 stays: nothing replaced it
+    _moved_cable(conn)
+    dev(conn, "host2", "vsphere", last_seen=NOW, role="hypervisor", status="up")
+    pdb.upsert_link(conn, a_device="sw2", a_interface="p1",
+                    b_device="host2", b_interface="nic0", source="lldp")
+    # host1's end first, so the row is up for superseding before the
+    # observation on sw2:p1 drops the declaration
+    normalize(conn, declared_links=[("host1", "nic0", "sw2", "p1")])
+    assert links(conn) == [("host1", "nic0", "sw1", "p1", "lldp"),
+                           ("host2", "nic0", "sw2", "p1", "lldp")]
+    assert any("sw2:p1" in n and "host2" in n for n in _conflicts(conn))
+
+
+def test_a_declaration_to_no_device_supersedes_no_quiet_row(conn):
+    # a typo in the far end must not erase the only memory of the cable
+    _moved_cable(conn)
+    normalize(conn, declared_links=[("sw1", "p1", "hots1", "?")])
+    assert ("host1", "nic0", "sw1", "p1", "lldp") in links(conn)
 
 
 def test_a_quiet_hosts_old_row_gives_way_to_a_declaration(conn):

@@ -2279,8 +2279,11 @@ def _check_declarations(conn: sqlite3.Connection,
        somewhere else. A port has one cable, so the observation wins and the
        declaration is dropped — silently keeping both would draw two cables
        out of one port with no clue which is real. Only a current
-       observation decides (#549): both its ends are devices, and it is
-       within its source's TTL. A row past the TTL that a quiet end keeps
+       observation decides (#549): within its source's TTL, with a device at
+       one end at least. A row to a device that stopped existing went with
+       it (forget_links), so a name that is no device here is a neighbor
+       nothing monitors, which a live switch still reports. A row past
+       the TTL that a quiet end keeps
        says where the cable was when the host went quiet, not where it is
        now. Declarations don't record when they were saved, so such a row
        never overrides one, even if it was last seen after the save. The
@@ -2300,11 +2303,10 @@ def _check_declarations(conn: sqlite3.Connection,
     remembered: dict[tuple[str, str], list[tuple[int, str]]] = {}
     for r in conn.execute(
             "SELECT * FROM links WHERE source IN ('lldp', 'unifi', 'vsphere-hint')"):
-        if r["a_device"] not in known or r["b_device"] not in known:
-            continue
         a, b = (r["a_device"], r["a_interface"]), (r["b_device"], r["b_interface"])
         if not _past_ttl(r):
-            observed[a], observed[b] = b, a
+            if a[0] in known or b[0] in known:
+                observed[a], observed[b] = b, a
         elif quiet.keeps(r):
             remembered.setdefault(a, []).append((r["id"], b[0]))
             remembered.setdefault(b, []).append((r["id"], a[0]))
@@ -2329,7 +2331,10 @@ def _check_declarations(conn: sqlite3.Connection,
                     (*near, *near))
                 superseded.clear()
                 break
-            superseded.update(i for i, other in remembered.get(near, ()) if other != far[0])
+            # a declaration to no device (a typo) supersedes nothing
+            if far[0] in known:
+                superseded.update(i for i, other in remembered.get(near, ())
+                                  if other != far[0])
             text = descr.get(near)
             if text and far[0] not in known:
                 continue
