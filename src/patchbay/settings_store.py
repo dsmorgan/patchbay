@@ -219,6 +219,7 @@ def _flag(v: Any) -> bool:
 # --- devices and their SNMP credentials (#354, ADR-0007) --------------------------
 
 SNMP_VERSIONS = ("v2c", "v3")
+POLLING = ("paused",)       # a device's `polling` (#552); absent: the engine polls it
 SNMP_LEVELS = ("noAuthNoPriv", "authNoPriv", "authPriv")
 SNMP_AUTH = ("MD5", "SHA", "SHA-224", "SHA-256", "SHA-384", "SHA-512")
 SNMP_PRIVACY = ("DES", "AES", "AES-192", "AES-256", "AES-192-C", "AES-256-C")
@@ -568,13 +569,17 @@ SETTINGS: dict[str, Value | Rows] = {
     # the devices patchbay adds to the managed monitoring engine (#354), which
     # the config backup engine's logins name too (#356): `name` is what the
     # engine calls it, `address` its IP override, `snmp` the credential's
-    # name. Added and removed, never edited.
+    # name. Added and removed, never edited, but for its note and `polling`
+    # (#552): "paused" while the engine's own disable flag is set from
+    # Settings; absent while it polls.
     "devices": Rows(
-        (), {"name": _device_name, "address": _device_address, "snmp": _snmp_name},
+        (), {"name": _device_name, "address": _device_address, "snmp": _snmp_name,
+             "polling": _choice(POLLING)},
         _by("name"),
         lambda e: f"{e['name']} at {e['address']}"
-                  + (f", SNMP credential {e['snmp']}" if "snmp" in e else ""),
-        optional=("snmp",), unique=True),
+                  + (f", SNMP credential {e['snmp']}" if "snmp" in e else "")
+                  + (", polling paused" if e.get("polling") == "paused" else ""),
+        optional=("snmp", "polling"), unique=True),
     # config backup logins (#356), named and reusable. The password is in
     # login_secrets, encrypted, never in the entry, and so is its optional
     # enable password (#426)
@@ -583,10 +588,14 @@ SETTINGS: dict[str, Value | Rows] = {
              "enable_env": check_env_name},
         _by("name"), _show_login, optional=("password_env", "enable_env"), unique=True),
     # the login of each device that the config backup engine backs up, and
-    # the engine's model for it
+    # the engine's model for it. `paused` (#552): the device stays out of the
+    # engine's list, and keeps its login, so resuming needs no password
     "device_logins": Rows(
-        (), {"device": _device_name, "login": _login_name, "model": _model}, _by("device"),
-        lambda e: f"{e['device']} uses login {e['login']}, model {e['model']}", unique=True),
+        (), {"device": _device_name, "login": _login_name, "model": _model, "paused": _flag},
+        _by("device"),
+        lambda e: f"{e['device']} uses login {e['login']}, model {e['model']}"
+                  + (", backups paused" if e.get("paused") else ""),
+        optional=("paused",), unique=True),
     "aliases": Rows(
         ("PATCHBAY_ALIASES",), {"name": _text, "device": _text}, _by("name"),
         lambda e: f"{e['name']} is {e['device']}",
@@ -659,6 +668,8 @@ def _check_entry(spec: Rows, raw: Any) -> dict:
         raise ValueError("has an app_id, which only phpipam uses")
     if spec is SETTINGS["snmp_credentials"]:
         _check_snmp(out)
+    if out.get("paused") is False:      # the same as no flag: one way to say it
+        del out["paused"]
     if not out.get("note"):
         out.pop("note", None)
     return out
@@ -1373,10 +1384,11 @@ def _snmp_shape(e: Mapping[str, Any]) -> dict[str, Any]:
 def _device_edits(old: Mapping[str, Any], new: Mapping[str, Any]) -> None:
     """Refuse an edit of a device, and a new device with problems: a device is
     added and removed, never changed, because the engine would keep the old
-    address and credential."""
+    address and credential. Its note and its `polling` (#552) may change."""
     was = {d["name"]: d for d in old.get("devices", ())}
+    loose = {"note": None, "polling": None}
     for d in new.get("devices", ()):
-        if d["name"] in was and {**was[d["name"]], "note": None} != {**d, "note": None}:
+        if d["name"] in was and {**was[d["name"]], **loose} != {**d, **loose}:
             raise DevicesRefused(f"The device {d['name']} would change its address or its SNMP "
                                  "credential. Remove it, and add it again.")
     if problems := device_problems(new):
@@ -1534,6 +1546,23 @@ def change_devices(conn: sqlite3.Connection, env: Mapping[str, str], who: str,
                    devices=True, snmp=lambda old, new, stored: entered or {})
 
 
+def change_devices_logins(conn: sqlite3.Connection, env: Mapping[str, str], who: str,
+                          edit: Callable[[dict[str, Any], Mapping[str, tuple[str, str]]],
+                                         tuple[Mapping[str, Any],
+                                               Mapping[str, "str | Typed | None"]]],
+                          ) -> list[Change]:
+    """`change_devices` and `change_logins` in one change (#552): a device
+    added on Settings with its config backup login, or a device's switch.
+    `edit` gets what change_logins's does and returns the same."""
+    entered: dict[str, str | Typed | None] = {}
+
+    def wrapped(doc: dict[str, Any], _: Mapping) -> tuple[Mapping[str, Any], dict]:
+        new, typed = edit(doc, _login_secrets(conn))
+        entered.update(typed)
+        return new, {}
+    return _change(conn, env, who, wrapped, (), False, logins=entered, devices=True)
+
+
 def start_without(conn: sqlite3.Connection, env: Mapping[str, str], who: str,
                   names: Iterable[str]) -> None:
     """Take the sources over without `names`, because someone who may edit
@@ -1649,6 +1678,29 @@ def _change(conn, env, who, edit, settles, may_change_sources: bool,
     except BaseException:
         conn.rollback()
         raise
+
+
+def paused_since(conn: sqlite3.Connection) -> dict[tuple[str, str], float]:
+    """When each device's polling or backups were last paused, from the
+    settings history: by (setting, device). A pause older than the history
+    that Settings keeps has no time."""
+    out: dict[tuple[str, str], float] = {}
+    for ts, setting, old, new in conn.execute(
+            "SELECT ts, setting, old, new FROM settings_history "
+            "WHERE setting IN ('devices', 'device_logins') ORDER BY id"):
+        try:
+            a, b = (json.loads(v) if v else None for v in (old, new))
+        except ValueError:
+            continue
+        if not isinstance(b, dict):
+            continue
+        key = b.get("name") if setting == "devices" else b.get("device")
+        now = b.get("polling") == "paused" if setting == "devices" else bool(b.get("paused"))
+        before = isinstance(a, dict) and (a.get("polling") == "paused" if setting == "devices"
+                                          else bool(a.get("paused")))
+        if isinstance(key, str) and now and not before:
+            out[(setting, key)] = ts
+    return out
 
 
 # --- config backup logins (#356) -----------------------------------------------

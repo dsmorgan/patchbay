@@ -53,6 +53,7 @@ class Engine:
                                                  "message": "Already have device"})
             found = {"device_id": len(self.devices) + 1, "hostname": body["hostname"],
                      "sysName": "sw1", "os": "ios", "hardware": "WS-C2960", "status": 1,
+                     "disabled": 0,
                      # an admin token's answers carry the secrets (LibreNMS 26.x)
                      "community": body.get("community"), "authpass": body.get("authpass")}
             self.devices[body["hostname"]] = found
@@ -60,6 +61,17 @@ class Engine:
         if request.method == "GET" and request.url.path == "/api/v0/devices":
             return httpx.Response(200, json={"status": "ok",
                                              "devices": list(self.devices.values())})
+        if request.method == "PATCH":
+            wanted = request.url.path.rsplit("/", 1)[1]
+            found = next((d for d in self.devices.values() if str(d["device_id"]) == wanted),
+                         None)
+            if found is None:
+                return httpx.Response(404, json={"status": "error", "message": "not found"})
+            body = json.loads(request.content)
+            found[body["field"]] = body["data"]
+            return httpx.Response(200, json={"status": "ok",
+                                             "message": f"Device {body['field']} field has "
+                                                        "been updated"})
         if request.method == "DELETE":
             wanted = request.url.path.rsplit("/", 1)[1]
             name = next((n for n, d in self.devices.items() if str(d["device_id"]) == wanted),
@@ -72,6 +84,9 @@ class Engine:
 
     def posts(self):
         return [json.loads(r.content) for r in self.seen if r.method == "POST"]
+
+    def patches(self):
+        return [(r.url.path, json.loads(r.content)) for r in self.seen if r.method == "PATCH"]
 
 
 @pytest.fixture()
@@ -617,3 +632,213 @@ def test_the_poll_leaves_a_device_alone_that_settings_is_removing(engine, signed
         devices.mark(c, DEVICE["name"])
     lines = run_poll()
     assert len(engine.posts()) == 1 and not any("devices:" in ln for ln in lines), lines
+
+
+# --- pausing a device's polling (#552) -----------------------------------------------
+
+def test_polling_is_a_setting_that_only_says_paused():
+    assert store.check_entry("devices", {**DEVICE, "polling": "paused"})["polling"] == "paused"
+    with pytest.raises(ValueError):
+        store.check_entry("devices", {**DEVICE, "polling": "off"})
+    text = store.to_toml({"devices": [{**DEVICE, "polling": "paused"}]})
+    assert 'polling = "paused"' in text
+
+
+def test_polling_may_change_but_the_address_still_may_not(engine):
+    change(lambda d: add_credential(d, V2C), secret_of(V2C))
+    change(lambda d: {**d, "devices": [DEVICE]})
+    change(lambda d: {**d, "devices": [{**DEVICE, "polling": "paused"}]})
+    assert stored().doc["devices"] == [{**DEVICE, "polling": "paused"}]
+    with pytest.raises(store.DevicesRefused):
+        change(lambda d: {**d, "devices": [{**DEVICE, "address": "192.0.2.11",
+                                            "polling": "paused"}]})
+
+
+def _added(engine, signed_in):
+    form_credential(signed_in, V2C)
+    assert signed_in.post("/settings/devices/add", data=DEVICE, headers=SAME).status_code == 200
+
+
+def test_the_polling_switch_sets_the_engines_disable_flag(engine, signed_in, caplog):
+    _added(engine, signed_in)
+    r = signed_in.post("/settings/devices/polling", data={"name": DEVICE["name"], "to": "paused"},
+                       headers=SAME)
+    assert r.status_code == 303
+    assert r.headers["location"] == "/settings/devices?polling=paused#device-sw1.example.net"
+    assert engine.patches() == [("/api/v0/devices/1", {"field": "disabled", "data": 1})]
+    assert stored().doc["devices"] == [{**DEVICE, "polling": "paused"}]
+    with db.connect(load_settings().db_path) as c:
+        assert any((h["new"] or "").endswith("polling paused") for h in store.history(c, 10))
+    r = signed_in.post("/settings/devices/polling", data={"name": DEVICE["name"], "to": "on"},
+                       headers=SAME)
+    assert r.status_code == 303
+    assert engine.patches()[-1] == ("/api/v0/devices/1", {"field": "disabled", "data": 0})
+    assert stored().doc["devices"] == [DEVICE]
+    assert_no_secret(r.text, everything_written(), caplog.text)
+
+
+def test_the_page_says_paused_and_since_when(engine, signed_in):
+    _added(engine, signed_in)
+    signed_in.post("/settings/devices/polling", data={"name": DEVICE["name"], "to": "paused"},
+                   headers=SAME)
+    with db.connect(load_settings().db_path) as c:      # as the next poll stores it
+        db.save_raw(c, source="librenms", endpoint="devices",
+                    payload=list(engine.devices.values()))
+    page = " ".join(signed_in.get("/settings/devices").text.split())
+    assert 'aria-checked="false"' in page and "paused since" in page
+    assert "the engine keeps its graphs and history" in page
+
+
+def test_a_pause_undone_in_the_engine_is_shown_and_left_alone(engine, signed_in, clean_env):
+    ENGINE[:] = [engine]
+    clean_env.setattr(poll, "_pin", lambda *a, **k: None)
+    _added(engine, signed_in)
+    signed_in.post("/settings/devices/polling", data={"name": DEVICE["name"], "to": "paused"},
+                   headers=SAME)
+    engine.devices[DEVICE["name"]]["disabled"] = 0      # someone turned it back on there
+    sent = len(engine.patches())
+    run_poll()
+    run_poll()
+    assert len(engine.patches()) == sent
+    page = " ".join(signed_in.get("/settings/devices").text.split())
+    assert "someone turned its polling back on there" in page
+
+
+def test_a_restored_device_comes_back_paused(engine, signed_in, clean_env):
+    ENGINE[:] = [engine]
+    clean_env.setattr(poll, "_pin", lambda *a, **k: None)
+    _added(engine, signed_in)
+    signed_in.post("/settings/devices/polling", data={"name": DEVICE["name"], "to": "paused"},
+                   headers=SAME)
+    engine.devices.clear()          # a new host, after a restore
+    lines = run_poll()
+    assert any("devices: added 1" in ln for ln in lines), lines
+    assert engine.devices[DEVICE["name"]]["disabled"] == 1
+    assert engine.patches()[-1][1] == {"field": "disabled", "data": 1}
+
+
+def test_a_restored_device_that_couldnt_be_paused_is_paused_at_the_next_poll(
+        engine, signed_in, clean_env):
+    ENGINE[:] = [engine]
+    clean_env.setattr(poll, "_pin", lambda *a, **k: None)
+    _added(engine, signed_in)
+    signed_in.post("/settings/devices/polling", data={"name": DEVICE["name"], "to": "paused"},
+                   headers=SAME)
+    engine.devices.clear()
+    real = engine.__call__
+
+    def no_patch(request):
+        if request.method == "PATCH":
+            engine.seen.append(request)
+            return httpx.Response(500, json={"status": "error", "message": "busy"})
+        return real(request)
+    clean_env.setattr(devices, "_client", lambda settings, poll: httpx.Client(
+        transport=httpx.MockTransport(no_patch)))
+    lines = run_poll()
+    assert any("couldn't pause" in ln for ln in lines), lines
+    assert engine.devices[DEVICE["name"]]["disabled"] == 0
+    clean_env.setattr(devices, "_client", lambda settings, poll: httpx.Client(
+        transport=httpx.MockTransport(engine)))
+    lines = run_poll()
+    assert any("paused the monitoring engine's polling of" in ln for ln in lines), lines
+    assert engine.devices[DEVICE["name"]]["disabled"] == 1
+    sent = len(engine.patches())
+    run_poll()
+    assert len(engine.patches()) == sent
+
+
+def test_the_engines_refusal_of_a_pause_saves_nothing(engine, signed_in):
+    _added(engine, signed_in)
+    engine.refuse = (500, "Device disabled field failed to be updated")
+    r = signed_in.post("/settings/devices/polling", data={"name": DEVICE["name"], "to": "paused"},
+                       headers=SAME)
+    assert r.status_code == 502 and "Nothing changed" in r.text
+    assert stored().doc["devices"] == [DEVICE]
+
+
+def test_a_device_the_engine_lacks_is_paused_on_the_list(engine, signed_in):
+    _added(engine, signed_in)
+    engine.devices.clear()
+    r = signed_in.post("/settings/devices/polling", data={"name": DEVICE["name"], "to": "paused"},
+                       headers=SAME)
+    assert r.status_code == 303 and engine.patches() == []
+    assert stored().doc["devices"] == [{**DEVICE, "polling": "paused"}]
+
+
+@pytest.mark.parametrize("data", [{"name": DEVICE["name"], "to": "off"},
+                                  {"name": "nope.example.net", "to": "paused"}])
+def test_a_polling_request_this_page_doesnt_send_changes_nothing(engine, signed_in, data):
+    _added(engine, signed_in)
+    r = signed_in.post("/settings/devices/polling", data=data, headers=SAME)
+    assert r.status_code in (400, 409) and engine.patches() == []
+
+
+def test_the_polling_switch_takes_a_signed_in_session_from_this_site(engine, signed_in, clean_env):
+    _added(engine, signed_in)
+    data = {"name": DEVICE["name"], "to": "paused"}
+    assert signed_in.post("/settings/devices/polling", data=data).status_code == 403
+    signed_in.cookies.clear()
+    r = signed_in.post("/settings/devices/polling", data=data, headers=SAME)
+    assert r.status_code in (303, 401, 403) and "/settings/devices?" not in r.headers.get(
+        "location", "")
+    assert engine.patches() == [] and stored().doc["devices"] == [DEVICE]
+
+
+def test_the_rail_counts_a_paused_device_apart_from_down():
+    from patchbay import attention
+
+    with db.connect(load_settings().db_path) as c:
+        db.init(c)
+        now = db.now()
+        for name, status in (("a", "up"), ("b", "down"), ("c", "disabled")):
+            c.execute("INSERT INTO devices (name, status, source, last_seen) VALUES (?, ?, ?, ?)",
+                      (name, status, "librenms", now))
+        assert attention.device_totals(c) == {"total": 3, "up": 1, "down": 1, "paused": 1,
+                                              "stale": 0}
+
+
+# --- adding a device with its config backup login (#552) --------------------------------
+
+LOGIN_PW = "l0ginCANARY pass"        # a space: kept
+
+
+def _a_login(signed_in):
+    with db.connect(load_settings().db_path) as c:
+        store.change_logins(c, environment(), "test", lambda doc, saved: (
+            {**doc, "logins": [{"name": "backup", "user": "reader"}]}, {"backup": LOGIN_PW}))
+
+
+def test_a_device_is_added_with_its_login_in_one_change(engine, signed_in, caplog):
+    form_credential(signed_in, V2C)
+    _a_login(signed_in)
+    data = {**DEVICE, "login": "backup", "model": "ios"}
+    r = signed_in.post("/settings/devices/add", data=data, headers=SAME)
+    assert r.status_code == 409 and "enter it again" in r.text
+    assert engine.seen == [] and "devices" not in stored().doc
+    r = signed_in.post("/settings/devices/add", data={**data, "password": LOGIN_PW},
+                       headers=SAME)
+    assert r.status_code == 200 and "backs it up with the login backup" in r.text
+    doc = stored()
+    assert doc.doc["devices"] == [DEVICE]
+    assert doc.doc["device_logins"] == [{"device": DEVICE["name"], "login": "backup",
+                                         "model": "ios"}]
+    opened = store.open_login_all(store.Vault(environment()), "backup",
+                                  doc.login_secrets["backup"][0])
+    assert opened[0] == [[DEVICE["name"], DEVICE["address"]]] and opened[1] == LOGIN_PW
+    with db.connect(load_settings().db_path) as c:
+        lines = [h for h in store.history(c, 10) if h["who"] == "operator"]
+    assert any("sw1.example.net uses login backup" in (h["new"] or "") for h in lines)
+    for text in (r.text, everything_written(), caplog.text,
+                 signed_in.get("/settings/devices").text):
+        assert_no_secret(text)
+        assert LOGIN_PW not in text
+
+
+def test_a_device_with_a_model_that_isnt_one_never_reaches_the_engine(engine, signed_in):
+    form_credential(signed_in, V2C)
+    _a_login(signed_in)
+    r = signed_in.post("/settings/devices/add", data={**DEVICE, "login": "backup",
+                                                      "model": "not a model",
+                                                      "password": LOGIN_PW}, headers=SAME)
+    assert r.status_code == 409 and "Oxidized model" in r.text and engine.seen == []
+    assert LOGIN_PW not in r.text

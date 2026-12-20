@@ -1,11 +1,13 @@
-{# Settings > Config backup logins (#356). #}
+{# Settings > Config backup logins (#356): the shared logins. Devices get theirs, and pause their
+   backups, on Settings > Devices (#552); the checklist here gives many devices one login. #}
 {% from "_settings_macros.html" import box, chipped %}
 {% from "_login_form.html" import login_form %}
 <section class="set" id="logins" aria-labelledby="h-logins">
   <h3 id="h-logins"{% if solo %} class="sr"{% endif %}>Config backup logins</h3>
   {% if not solo %}<p class="help">The login that the config backup engine signs in to a device with, to read its
-    config. Use a read-only account. patchbay encrypts each password with the key file, never shows it
-    again, and leaves it out of exports.</p>{% endif %}
+    config. Use a read-only account. Give a device a login, or pause its backups, on
+    <a href="{{ settings_url('devices') }}">Devices</a>. patchbay encrypts each password with the key file,
+    never shows it again, and leaves it out of exports.</p>{% endif %}
   {% set E = logins.engine %}
   {% if request.query_params.get("logins") == "saved" %}<p role="status" style="color: var(--ok)">Saved.</p>{% endif %}
   {% if E.state == "off" %}
@@ -21,6 +23,19 @@
   <p class="help">patchbay writes the engine's device list ({{ E.devices }} device{{ "" if E.devices == 1 else "s" }}) at the next poll.</p>
   {% else %}
   <p class="help">The engine's device list has {{ E.devices }} device{{ "" if E.devices == 1 else "s" }}.</p>
+  {% endif %}
+  {% if E.paused %}
+  <p class="help">{{ E.paused | length }} more {{ "is" if E.paused | length == 1 else "are" }} paused: {{ E.paused | join(", ") }}.
+    patchbay leaves {{ "it" if E.paused | length == 1 else "them" }} out of the list until you resume
+    {{ "its" if E.paused | length == 1 else "their" }} backups on <a href="{{ settings_url('devices') }}">Devices</a>.</p>
+  {% endif %}
+  {% if E.state == "hand-written" %}
+  {% set N = logins.engine_nodes %}
+  <p class="help">{% if N %}It backs up {{ N | length }} device{{ "" if N | length == 1 else "s" }} from its own files:
+    {{ N | join(", ") }}.{% else %}patchbay hasn't read which devices it backs up yet: each poll reads them.{% endif %}
+    patchbay never reads those files, so it can't pause a device there or tell which login each one uses.
+    Pausing a device's backups on <a href="{{ settings_url('devices') }}">Devices</a> takes effect after the
+    switch to patchbay's files.</p>
   {% endif %}
   {% if E.state == "hand-written" and E.listed and logins.editable %}
   <form method="post" action="/settings/logins/switch" class="plain">
@@ -52,7 +67,7 @@
       <td class="wrap" data-l="Login">{{ r.name }}</td><td class="mono wrap" data-l="User name">{{ r.user }}</td>
       <td data-l="Password">{% if r.state == "saved" %}{{ r.state_text }}{% else %}{{ chipped(r.state_text) }}{% endif %}</td>
       <td data-l="Enable password">{{ "saved" if r.enable else "none" }}</td>
-      <td class="wrap" data-l="Devices">{% for d in r.devices %}{{ d.name }} <span class="muted">({{ d.model }})</span>{% if d.odd %} <span class="tag warn">unknown model</span> <span class="muted">the engine's Oxidized has no model {{ d.model }}</span>{% endif %}{{ ", " if not loop.last }}{% else %}<span class="muted">none</span>{% endfor %}</td>
+      <td class="wrap" data-l="Devices">{% for d in r.devices %}<a href="{{ settings_url('devices') }}#device-{{ d.name }}">{{ d.name }}</a> <span class="muted">({{ d.model }}{{ ", paused" if d.paused }})</span>{% if d.odd %} <span class="tag warn">unknown model</span> <span class="muted">the engine's Oxidized has no model {{ d.model }}</span>{% endif %}{{ ", " if not loop.last }}{% else %}<span class="muted">none</span>{% endfor %}</td>
       <td class="acts">{% if logins.editable %}
         <a class="lk" href="?edit={{ r.id }}#login-{{ loop.index }}-edit" data-edit="login-{{ loop.index }}-edit"
            aria-label="Edit {{ r.name }}">Edit</a>
@@ -67,6 +82,8 @@
     {% endfor %}
     </tbody>
   </table></div>
+  {% elif E.state == "hand-written" %}
+  <p class="none">No logins here yet. The engine's own files hold its logins today.</p>
   {% else %}
   <p class="none">None yet.</p>
   {% endif %}

@@ -59,10 +59,10 @@ variable. [Data sources](#data-sources) has the variables of each source:
 | On **Settings** | In the settings file | Fields of an entry | Variable before 0.30.0 |
 |---|---|---|---|
 | Data sources | `[[sources]]` | `source`, `address`, `app_id` (phpIPAM only), optional `verify_certificate` (`true`, `false`, or the path of a CA file) | See [Data sources](#data-sources) |
-| Devices | `[[devices]]` | `name`, `address` (an IP address), `snmp` (an SNMP credential's name) | None. See [Devices](#devices) |
+| Devices | `[[devices]]` | `name`, `address` (an IP address), `snmp` (an SNMP credential's name), optional `polling = "paused"` | None. See [Devices](#devices) |
 | SNMP credentials | `[[snmp_credentials]]` | `name`, `version` (`"v2c"` or `"v3"`), and for v3 `user`, `level`, `auth_protocol`, `privacy_protocol`; optional `community_env`, `auth_password_env`, `privacy_password_env` | None. See [Devices](#devices) |
 | Config backup logins | `[[logins]]` | `name`, `user`, optional `password_env` (the variable an import reads the password from, ending in `_PASSWORD`, `_SECRET`, or `_COMMUNITY`) and `enable_env` (the variable an import reads the enable password from, under the same rule) | None. See [Config backup logins](#config-backup-logins) |
-| The login of each device | `[[device_logins]]` | `device`, `login`, `model` (an Oxidized model, such as `ios`) | None. See [Config backup logins](#config-backup-logins) |
+| The login of each device | `[[device_logins]]` | `device`, `login`, `model` (an Oxidized model, such as `ios`), optional `paused = true` | None. See [Config backup logins](#config-backup-logins) |
 | Cables | `[[cables]]` | `from`, `to` | `PATCHBAY_LINKS` |
 | Same device, different name | `[[aliases]]` | `name`, `device` | `PATCHBAY_ALIASES` |
 | Unmanaged switches | `[[unmanaged_switches]]` | `port`, optional `name` | `PATCHBAY_UNMANAGED` |
@@ -918,6 +918,23 @@ then outlives the engine: a new host gets its devices back from a backup.
 - **Restore:** at each poll, patchbay adds again each device on its list that the
   engine lacks, as on a new host after a restore. A device that the engine refuses
   waits an hour before the next try, and **Settings** shows the engine's answer.
+  A device whose polling is paused comes back paused.
+- **Config backup:** the add form takes an optional config backup login, the
+  device's Oxidized model, and the login's password, and saves them with the
+  device. A device new to a login takes the login's password again, and its
+  enable password too when it has one: patchbay sends a saved password only to the
+  devices that it was saved for. **Edit** on a device's row gives it a login, or
+  another one, the same way, or takes its login away, which needs no password.
+  The logins themselves are on [Config backup logins](#config-backup-logins).
+- **Pause** (#552): each row has two switches. **Monitoring** pauses the engine's
+  polling of the device with the engine's own disable flag, so the engine keeps
+  the device, its graphs, and its history, and raises no alert for it. **Config
+  backup** leaves the device out of the config backup engine's device list and
+  keeps its login, so resuming needs no password. Each takes effect at once, and
+  the row says since when it is paused. If someone turns polling back on in the
+  engine itself, or pauses it there, the row says so, and patchbay doesn't change
+  it back. The rail counts a device whose polling is paused under **paused**, not
+  **down**, and the pages say "paused", not "disabled".
 
 - **Change secret** gives a credential a new secret (#415). For a credential that
   devices use, the engine checks each of those devices over SNMP with the new
@@ -931,8 +948,8 @@ then outlives the engine: a new host gets its devices back from a backup.
   credential that no device uses saves the new secret at once. The history records
   that a change was asked for and how it ended, never a value.
 
-The scope is add, remove, and credentials. Everything else about a device stays in
-the engine. A device is never edited: to change its address or its credential,
+The scope is add, remove, pause, and credentials. Everything else about a device
+stays in the engine. A device is never edited: to change its address or its credential,
 remove it and add it again. A credential's version, user, level, and protocols
 never change: to change those, add a new credential. One that devices use can't be
 removed. `patchbay settings import` doesn't change the secret of a credential that
@@ -986,6 +1003,7 @@ privacy_password_env = "CORE_SNMP_PRIVACY_PASSWORD"
 name = "sw1.example.net"
 address = "192.0.2.10"
 snmp = "switches"
+# polling = "paused"   # while its polling is paused on Settings
 ```
 
 Only `patchbay settings import` and the first start take devices and SNMP
@@ -1005,7 +1023,12 @@ The import reads each secret from the variable that `community_env`,
 engine signs in to a device with, to read its config. A login has a name, a
 user name, a password, and optionally an enable password, and any number of
 devices use it. Each device that uses a login also has its Oxidized model,
-such as `ios` or `procurve`. Use a read-only account.
+such as `ios` or `procurve`. Use a read-only account. You give a device its
+login on [Devices](#devices), when you add it or with **Edit**; the checklist
+in a login's own form gives many devices that login at once. The **Devices**
+column links each device to its row there, and says which ones are paused. A
+device whose backups are paused (`paused = true` in its `[[device_logins]]`
+entry) stays out of the engine's list and keeps its login.
 
 A login's password follows the rules of a source's credential: patchbay
 encrypts it with [the key file](#the-key-file), never shows it again, leaves it
@@ -1031,8 +1054,10 @@ engine stops Oxidized and waits, instead of restarting it in a loop.
 patchbay writes these files only for the engine that the stack runs, and only
 files that it wrote itself: each starts with the line
 `# patchbay: managed file, format 1`. A `config` or `router.db` that you wrote
-stays as it is, and keeps working: **Settings** says so. To have patchbay
-write them, [switch to patchbay's files](#switch-from-your-own-files), or move
+stays as it is, and keeps working: **Settings** says so, and lists the
+devices that the engine backs up, by the names that its web API gave the last
+poll. The backup switches on **Devices** take effect only after the switch to
+patchbay's files. To have patchbay write them, [switch to patchbay's files](#switch-from-your-own-files), or move
 both files out of the engine's folder. Toward an Oxidized of your own,
 patchbay writes nothing.
 
@@ -1041,15 +1066,15 @@ patchbay writes nothing.
 patchbay doesn't read a `config` or `router.db` that you wrote, so it can't
 take the devices from them: you add them on **Settings** yourself.
 
-1. Under **Devices**, add each device, or [adopt it](#adopt-devices) from the
-   monitoring engine. `patchbay settings import` can add them too.
-2. Under **Config backup logins**, add the logins, with each device and its
-   model.
-3. Under **Config backup logins**, select **Review the switch to patchbay's
+1. Under **Config backup logins**, add the logins. Then under **Devices**, add
+   each device with its login and model, or [adopt it](#adopt-devices) from the
+   monitoring engine and give it a login with **Edit**. `patchbay settings
+   import` can add them too.
+2. Under **Config backup logins**, select **Review the switch to patchbay's
    files**. The review lists the devices that patchbay's list would have, and
    changes nothing. A device of your `router.db` that isn't on it stops being
    backed up.
-4. Select **Switch**.
+3. Select **Switch**.
 
 patchbay then keeps a copy of each of your files beside it,
 `router.db.hand-written-<time>` and `config.hand-written-<time>`, mode 0440 in

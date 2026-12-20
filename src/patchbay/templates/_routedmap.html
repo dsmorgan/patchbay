@@ -463,6 +463,9 @@ function applyShortcuts() {
 {% else %}
 const applyShortcuts = () => {};
 {% endif %}
+// a device whose polling is paused (the engine's disable flag) reads
+// "paused" on every page, never "disabled" (#552)
+const statusWord = status => status === "disabled" ? "paused" : status;
 // a ×N group's tooltip names what it stands for, capped so a 50-client
 // wifi group doesn't become a screen-length tooltip
 function nameList(names) {
@@ -576,7 +579,7 @@ function draw() {
            + `${hyps.length} hypervisor${hyps.length > 1 ? "s" : ""}`,
       status: hyps.every(h => h.status && h.status !== "up") ? "down" : "up",
       members: [...hyps.map(h => h.name
-                  + (h.status && h.status !== "up" ? ` · ${h.status}` : "")),
+                  + (h.status && h.status !== "up" ? ` · ${statusWord(h.status)}` : "")),
                 ...(off.length
                   ? [`${off.length} VM${off.length > 1 ? "s" : ""} powered off, not counted: `
                      + nameList(off).replace(/\n/g, ", ")] : [])],
@@ -600,7 +603,7 @@ function draw() {
   // under the name row
   function slabW(b) {
     let w = Math.max(96, textNeed(b) + (b.status && b.status !== "up" && !b.sub
-                                        ? (b.status.length + 3) * 6 : 0));
+                                        ? (statusWord(b.status).length + 3) * 6 : 0));
     let gsum = 8;
     (b.guests || []).forEach(v => gsum += hostW(v) + 10);
     if (gsum > 20) w = Math.max(w, gsum + 8);
@@ -858,7 +861,7 @@ function draw() {
     const R = box(u0, v0, along, v1 - v0);
     rectEl(grp, R, { rx: 10 });
     const subText = b.sub || ((b.role === "ap" ? "" : b.role)
-                              + (down ? ` · ${b.status}` : ""));
+                              + (down ? ` · ${statusWord(b.status)}` : ""));
     // the name row sits on a card-colored pill: on vertical rails the
     // networks run straight through the box, and text over a rail is mud
     rectEl(grp, { x: R.x + 5, y: R.y + 5,

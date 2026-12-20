@@ -1017,3 +1017,160 @@ def test_a_login_adds_from_a_pill_and_edits_from_its_row(client, conn, env, engi
     assert 'data-cancel="login-1-edit"' in shown and "<summary>Edit" not in shown
     # an id that names no login opens nothing
     assert "hidden" in client.get("/settings/logins?edit=nope").text
+
+
+# --- a device's backups and login, from Settings > Devices (#552) --------------------
+
+def test_a_paused_device_leaves_the_list_and_keeps_its_login(conn, env, engine):
+    _two(conn, env)
+    st.change_logins(conn, env, "operator", lambda doc, saved: login_view.pause(doc, "sw2", True))
+    doc = st.read(conn)
+    assert doc.doc["device_logins"][1] == {"device": "sw2", "login": "switches",
+                                           "model": "procurve", "paused": True}
+    found, left = cb.nodes(doc.doc, doc.login_secrets, st.Vault(env))
+    assert [n.name for n in found] == ["sw1"] and left == {}
+    written = cb.write(conn, env, load_settings())
+    assert written.devices == 1 and written.paused == ("sw2",)
+    assert "sw2" not in (engine.configs / "router.db").read_text()
+    # resuming takes no password: the login was sealed for it all along
+    st.change_logins(conn, env, "operator", lambda doc, saved: login_view.pause(doc, "sw2", False))
+    assert "paused" not in st.read(conn).doc["device_logins"][1]
+    cb.write(conn, env, load_settings())
+    assert (engine.configs / "router.db").read_text().count(SECRET) == 2
+    assert SECRET not in _everywhere(conn, env)
+
+
+def test_paused_reads_and_writes_back_as_a_flag():
+    entry = st.check_entry("device_logins", {"device": "sw1", "login": "a", "model": "ios",
+                                             "paused": True})
+    assert entry["paused"] is True
+    assert "paused" not in st.check_entry("device_logins", {"device": "sw1", "login": "a",
+                                                            "model": "ios", "paused": False})
+    with pytest.raises(ValueError):
+        st.check_entry("device_logins", {"device": "sw1", "login": "a", "model": "ios",
+                                         "paused": "yes"})
+    text = st.to_toml({"device_logins": [entry]})
+    assert "paused = true" in text and st.from_toml(text)["device_logins"] == [entry]
+
+
+def test_editing_a_login_keeps_its_devices_paused(client, conn, env):
+    _two(conn, env)
+    st.change_logins(conn, env, "operator", lambda doc, saved: login_view.pause(doc, "sw2", True))
+    doc = st.read(conn)
+    rid = login_view.login_id(doc.doc, doc.login_secrets, "switches")
+    r = client.post("/settings/logins", data=_form(old="switches", rid=rid, password="",
+                                                   user="reader"), headers=SAME)
+    assert r.status_code == 303
+    assert st.read(conn).doc["device_logins"][1].get("paused") is True
+
+
+def test_the_backup_switch_pauses_and_resumes(client, conn, env, engine):
+    _two(conn, env)
+    r = client.post("/settings/devices/backup", data={"name": "sw2", "to": "paused"},
+                    headers=SAME)
+    assert r.status_code == 303
+    assert r.headers["location"] == "/settings/devices?backup=paused#device-sw2"
+    assert "sw2" not in (engine.configs / "router.db").read_text()
+    page = client.get("/settings/devices").text
+    assert SECRET not in page
+    r = client.post("/settings/devices/backup", data={"name": "sw2", "to": "on"}, headers=SAME)
+    assert r.status_code == 303 and "sw2\t" in (engine.configs / "router.db").read_text()
+    r = client.post("/settings/devices/backup", data={"name": "sw3", "to": "paused"},
+                    headers=SAME)
+    assert r.status_code == 409 and "has no config backup login" in r.text
+
+
+def test_the_backup_switch_takes_a_signed_in_session_from_this_site(client, conn, env, clean_env):
+    _two(conn, env)
+    assert client.post("/settings/devices/backup",
+                       data={"name": "sw2", "to": "paused"}).status_code == 403
+    from patchbay import web
+    with TestClient(web.app, follow_redirects=False) as anonymous:
+        for path, data in (("/settings/devices/backup", {"name": "sw2", "to": "paused"}),
+                           ("/settings/devices/login", {"device": "sw3", "login": ""})):
+            assert anonymous.post(path, data=data, headers=SAME).status_code in (303, 401, 403)
+    assert "paused" not in str(st.read(conn).doc["device_logins"])
+
+
+def test_a_device_new_to_a_login_takes_its_password_again(client, conn, env, engine):
+    _two(conn, env)
+    form = {"device": "sw3", "login": "switches", "model": "ios"}
+    r = client.post("/settings/devices/login", data=form, headers=SAME)
+    assert r.status_code == 400 and "enter it again" in r.text and SECRET not in r.text
+    assert len(st.read(conn).doc["device_logins"]) == 2
+    r = client.post("/settings/devices/login", data={**form, "password": SECRET}, headers=SAME)
+    assert r.status_code == 303 and r.headers["location"].endswith("#device-sw3")
+    assert (engine.configs / "router.db").read_text().count(SECRET) == 3
+    # a new model for a device the login has needs no password
+    r = client.post("/settings/devices/login",
+                    data={"device": "sw3", "login": "switches", "model": "nxos"}, headers=SAME)
+    assert r.status_code == 303
+    assert {e["device"]: e["model"] for e in st.read(conn).doc["device_logins"]}["sw3"] == "nxos"
+    # taking a login away narrows where the password goes: no password
+    r = client.post("/settings/devices/login", data={"device": "sw3", "login": ""},
+                    headers=SAME)
+    assert r.status_code == 303
+    assert [e["device"] for e in st.read(conn).doc["device_logins"]] == ["sw1", "sw2"]
+    assert SECRET not in _everywhere(conn, env)
+
+
+def test_a_paused_device_stays_paused_on_another_login(client, conn, env):
+    _two(conn, env)
+    _set(conn, env, {"logins": [{"name": "switches", "user": "backup"},
+                                {"name": "other", "user": "reader"}]}, {"other": SECRET2})
+    st.change_logins(conn, env, "operator", lambda doc, saved: login_view.pause(doc, "sw2", True))
+    r = client.post("/settings/devices/login", data={"device": "sw2", "login": "other",
+                                                     "model": "ios", "password": SECRET2},
+                    headers=SAME)
+    assert r.status_code == 303
+    assert {"device": "sw2", "login": "other", "model": "ios", "paused": True} in \
+        st.read(conn).doc["device_logins"]
+
+
+def test_the_logins_page_links_each_device_to_devices(client, conn, env):
+    _two(conn, env)
+    st.change_logins(conn, env, "operator", lambda doc, saved: login_view.pause(doc, "sw2", True))
+    page = client.get("/settings/logins").text
+    assert 'href="/settings/devices#device-sw1"' in page
+    assert "sw2</a> <span class=\"muted\">(procurve, paused)" in page
+    assert "1 more is paused: sw2" in " ".join(page.split())
+
+
+def test_a_hand_written_engine_lists_its_devices_instead_of_none(client, conn, env, hand):
+    page = client.get("/settings/logins").text
+    assert "None yet." not in page
+    db.save_raw(conn, source="oxidized", endpoint="node_names", payload=["core1", "fw1"])
+    conn.commit()
+    page = " ".join(client.get("/settings/logins").text.split())
+    assert "None yet." not in page
+    assert "It backs up 2 devices from its own files: core1, fw1." in page
+    assert FILE_PW not in page
+    # the Devices page says a backup switch counts after the switch
+    _two(conn, env)
+    page = " ".join(client.get("/settings/devices").text.split())
+    assert "after the switch to patchbay&#39;s files" in page or \
+        "after the switch to patchbay's files" in page
+
+
+def test_the_poll_stores_only_the_names_of_the_engines_nodes(conn, env, monkeypatch):
+    """Oxidized's nodes carry their variables, an enable password among them:
+    only the names are kept (#552)."""
+    from patchbay.collectors import oxidized
+
+    class Reader:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def nodes(self):
+            return [{"name": "sw1", "full_name": "sw1", "model": "unknownmodel",
+                     "vars": {"enable": SECRET}},
+                    {"name": "fw1", "model": "unknownmodel"}]
+
+    monkeypatch.setattr(oxidized, "poll_reader", lambda settings: Reader())
+    oxidized.OxidizedCollector().collect(load_settings(), conn)
+    assert login_view.engine_nodes(conn) == ["fw1", "sw1"]
+    assert SECRET not in json.dumps([tuple(r) for r in conn.execute(
+        "SELECT * FROM raw_payloads")])
