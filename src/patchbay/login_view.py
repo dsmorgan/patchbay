@@ -197,6 +197,24 @@ def remove(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
             "device_logins": [e for e in doc.get("device_logins", ()) if e["login"] != name]}, {}
 
 
+def retry(form: Mapping[str, list[str]], shown: Mapping[str, Any]) -> dict[str, Any]:
+    """The login form as a refused save left it, for the page that says why:
+    what was typed, except the passwords, which are never put back. `shown`
+    is page()'s context. A saved password stays saved, and the form says so
+    as it does when it opens."""
+    def one(key: str) -> str:
+        v = form.get(key, [""])
+        return v[0] if v else ""
+
+    old = one("old").strip()
+    was = next((r for r in shown["rows"] if r["name"] == old), None)
+    picked = list(dict.fromkeys(form.get("device", [])))
+    return {"name": one("name"), "user": one("user"), "env": one("password_env"),
+            "enable_env": one("enable_env"), "old": old, "id": one("rid"),
+            "saved": bool(was and was["saved"]), "enable": bool(was and was["enable"]),
+            "picked": picked, "models": {k[6:]: v[0] for k, v in form.items() if k.startswith("model.") and v}}
+
+
 def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
          env: Mapping[str, str], settings: Any, blocked: bool) -> dict[str, Any]:
     """The section's context. Holds no password, and no hash of one. Each

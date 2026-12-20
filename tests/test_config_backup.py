@@ -529,6 +529,58 @@ def test_a_stale_page_is_refused(client, conn, env):
     assert r.status_code == 409
 
 
+def test_a_refused_save_shows_the_form_as_typed_and_never_a_password(client, conn, env):
+    _set(conn, env, {"devices": DEVICES})
+    # a device is checked, and its model is empty
+    form = _form(password=SECRET, enable=SECRET2, password_env="SW_PASSWORD", **{"model.sw2": ""})
+    r = client.post("/settings/logins", data=form, headers=SAME)
+    assert r.status_code == 400 and r.headers["content-type"].startswith("text/html")
+    assert 'role="alert"' in r.text and "Nothing was saved" in r.text and "sw2" in r.text
+    assert not r.text.lstrip().startswith("{")
+    # what was typed comes back
+    assert 'value="switches"' in r.text and 'value="backup"' in r.text
+    assert 'value="SW_PASSWORD"' in r.text and 'value="ios"' in r.text
+    assert 'value="sw1" checked' in r.text and 'value="sw2" checked' in r.text
+    # the passwords do not
+    assert SECRET not in r.text and SECRET2 not in r.text
+    assert not st.read(conn).doc.get("logins")
+    # the page's own form saves it once the model is there
+    r = client.post("/settings/logins", data={**form, "model.sw2": "procurve"}, headers=SAME)
+    assert r.status_code == 303
+
+
+def test_a_refused_change_keeps_the_login_it_edits(client, conn, env):
+    _set(conn, env, {"devices": DEVICES})
+    client.post("/settings/logins", data=_form(), headers=SAME)
+    doc = st.read(conn)
+    rid = login_view.login_id(doc.doc, doc.login_secrets, "switches")
+    r = client.post("/settings/logins", data=_form(old="switches", rid=rid, password="",
+                                                   **{"model.sw2": ""}), headers=SAME)
+    assert r.status_code == 400 and 'name="old" value="switches"' in r.text
+    assert f'name="rid" value="{rid}"' in r.text and SECRET not in r.text
+    assert "A saved password is never shown" in r.text
+
+
+def test_a_stale_page_and_a_stale_removal_answer_with_a_page(client, conn, env):
+    _set(conn, env, {"devices": DEVICES})
+    client.post("/settings/logins", data=_form(), headers=SAME)
+    r = client.post("/settings/logins/delete", data={"name": "switches", "rid": "0" * 16},
+                    headers=SAME)
+    assert r.status_code == 409 and r.headers["content-type"].startswith("text/html")
+    assert "Reload it" in r.text and 'action="/settings/logins"' not in r.text
+    assert "Back to Settings" in r.text
+
+
+def test_any_refused_settings_form_is_a_page_but_a_script_still_gets_json(client):
+    # a form post from another site: the browser sees the message
+    r = client.post("/settings/logins/delete", data={"name": "x", "rid": "y"})
+    assert r.status_code == 403 and r.headers["content-type"].startswith("text/html")
+    assert 'role="alert"' in r.text and "say where it came from" in r.text
+    # the Settings page's script posts JSON, and reads JSON
+    r = client.post("/settings/value", json={"setting": "nope"}, headers=SAME)
+    assert r.status_code == 400 and r.json()["detail"]
+
+
 def test_another_site_cant_post(client, conn, env):
     _set(conn, env, {"devices": DEVICES})
     assert client.post("/settings/logins", data=_form()).status_code == 403

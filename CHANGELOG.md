@@ -8,6 +8,9 @@ put.
 
 ## [Unreleased]
 
+### Fixed
+- A config backup login that patchbay refuses to save, such as a device checked with no model, no longer replaces the page with raw JSON. The page says why, with the focus on the message, and holds the form again as you typed it. It never puts a password back: enter it again. The same holds for a refused removal or a refused **Forget key**, and for any other refusal of a Settings form that the browser posts. The Settings page's own script still gets JSON. (#554)
+
 ## [0.45.0] — 2026-12-18
 
 ### Added
