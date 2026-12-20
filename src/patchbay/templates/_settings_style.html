@@ -64,6 +64,7 @@
   /* Settings > Devices (#552): a device's polling and backup switches, one form each, and the
      state under each. A button that works without a script; role=switch says on or paused */
   .rows .swf { display: block; margin: 0; }
+  .devform fieldset.backup { margin-top: 0.8rem; }
   .sw { display: inline-flex; align-items: center; gap: 0.4rem; background: none; border: 0;
         padding: 0.1rem 0; font: inherit; font-size: 0.8rem; color: var(--ink); cursor: pointer; }
   .sw .knob { width: 26px; height: 14px; border-radius: 999px; background: var(--line); position: relative;
@@ -78,6 +79,9 @@
   .rows td .sub { display: block; color: var(--muted); font-size: 0.76rem; margin-top: 0.15rem; }
   .rows td .sub .mono { font-size: 0.74rem; }
   .rows tr.is-paused td:first-child { color: var(--ink2); }
+  @media (min-width: 900px) {    /* a device's name and address stay on one line beside the switches */
+    #devices .rows td.nm { white-space: nowrap; overflow-wrap: normal; }
+  }
   .find { display: flex; flex-wrap: wrap; gap: 0.4rem 0.9rem; align-items: center; margin: 0 0 0.4rem;
           font-size: 0.82rem; }
   /* buttons: .go and .lk are the shared style's (#492) */

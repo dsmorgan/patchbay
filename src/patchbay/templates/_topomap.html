@@ -1152,7 +1152,7 @@ function applyPanel() {
              : d.seen < 2880 ? ` · seen ${Math.round(d.seen / 60)} h ago`
              : ` · seen ${Math.round(d.seen / 1440)} d ago`;
   panel.append(h("div", { class: "pstate" }, dot,
-    `${d.role.replace("-", " ")} · ${d.status.replace("unmonitored", "not monitored")}${seen}`));
+    `${d.role.replace("-", " ")} · ${(d.status === "disabled" ? "polling paused" : d.status.replace("unmonitored", "not monitored"))}${seen}`));
   const dl = h("dl");
   const row = (k, v) => { if (v) { dl.append(h("dt", {}, k), h("dd", {}, v)); } };
   row("address", d.mgmt ? h("span", { class: "mono" }, d.mgmt) : null);
