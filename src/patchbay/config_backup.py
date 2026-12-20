@@ -61,7 +61,7 @@ import secrets
 import sqlite3
 import stat
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Mapping
 
 from . import settings_store as store
@@ -161,6 +161,7 @@ class Status:
     devices: int = 0
     left_out: dict[str, str] = field(default_factory=dict)
     quiet: bool = False
+    paused: tuple[str, ...] = ()    # the devices whose backups are paused on Settings (#552)
     kept: tuple[str, ...] = ()      # the switch: the hand-written files kept aside, by new name
     # hand-written only: the files that aren't patchbay's, and the devices
     # that patchbay's list would have, for the switch's review
@@ -180,13 +181,16 @@ def nodes(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
           vault: Vault) -> tuple[list[Node], dict[str, str]]:
     """The devices for the list, and why each other device with a login is
     left out. A login's password goes only to the devices, at the addresses,
-    it was saved for."""
+    it was saved for. A device whose backups are paused on Settings (#552)
+    is neither: it keeps its login, and `paused` names it."""
     devices = {d["name"]: d for d in doc.get("devices", ())}
     logins = {e["name"]: e for e in doc.get("logins", ())}
     opened: dict[str, tuple[list[list[str]], str, str | None] | str] = {}
     out, left = [], {}
     for e in doc.get("device_logins", ()):
         name, login = e["device"], e["login"]
+        if e.get("paused"):
+            continue
         if name not in devices:
             left[name] = "it isn't one of the devices on Settings"
             continue
@@ -553,7 +557,7 @@ def _sync(conn: sqlite3.Connection, env: Mapping[str, str], settings: Any,
 def status(conn: sqlite3.Connection, env: Mapping[str, str], settings: Any,
            configs_dir: str | None = None) -> Status:
     """What `write` would find, without writing: for the Settings page."""
-    return _sync(conn, env, settings, configs_dir or CONFIGS_DIR, False)
+    return _with_paused(conn, _sync(conn, env, settings, configs_dir or CONFIGS_DIR, False))
 
 
 def write(conn: sqlite3.Connection, env: Mapping[str, str], settings: Any,
@@ -564,4 +568,15 @@ def write(conn: sqlite3.Connection, env: Mapping[str, str], settings: Any,
     patchbay's and replaced, when there is a device to write: `Status.kept`
     names the copies. Raises sqlite3.Error and DeclarationReadError; any
     trouble with the folder is in the Status."""
-    return _sync(conn, env, settings, configs_dir or CONFIGS_DIR, True)
+    return _with_paused(conn, _sync(conn, env, settings, configs_dir or CONFIGS_DIR, True))
+
+
+def paused(doc: Mapping[str, Any]) -> tuple[str, ...]:
+    """The devices whose backups are paused on Settings (#552)."""
+    return tuple(sorted(e["device"] for e in doc.get("device_logins", ()) if e.get("paused")))
+
+
+def _with_paused(conn: sqlite3.Connection, st: Status) -> Status:
+    if st.state == "off":
+        return st
+    return replace(st, paused=paused(store.read(conn).doc))

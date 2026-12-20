@@ -257,6 +257,11 @@ ALLOWED_WRITE_CALLS = Counter({
     # Settings, and the poll's restore step's add (the tests at the end)
     ("devices.py", "client.post"): 1,
     ("devices.py", "client.delete"): 1,
+    # the engine's own disable flag of a device, which pauses its polling
+    # and keeps the device and its history (#552): the one field, from the
+    # signed-in Polling switch on Settings, and the restore step's pause of a
+    # device that it added again (the tests at the end)
+    ("devices.py", "client.patch"): 1,
     # reads the setup page's upload of a backup (#360): the request's own
     # body, which sends nothing
     ("auth.py", "request.stream"): 1,
@@ -870,7 +875,15 @@ def test_only_the_config_backup_module_writes_the_engines_folder():
                 callers.add((rel, fn.name))
     assert callers == {("poll.py", "_config_backup"), ("web.py", "_login_change"),
                        ("setup_restore.py", "_after"),
-                       ("web.py", "settings_logins_switch")}
+                       ("web.py", "settings_logins_switch"), ("web.py", "_write_backup_files")}
+    # ...the last for Settings > Devices (#552): its signed-in add with a
+    # login, and its login and backup switches
+    web = dict(_sources())["web.py"]
+    assert {fn.name for fn in _functions(web) if any(
+        isinstance(c, ast.Call) and ast.unparse(c.func) == "_write_backup_files"
+        for c in ast.walk(fn))} == {"devices_add", "_device_login_change"}
+    for route in ("devices_backup", "devices_login"):
+        assert "Depends(_login_editor)" in ast.unparse(_function(web, route))
     # and only a confirmed switch, from a signed-in session on this site,
     # asks it to keep copies of the hand-written files and replace them
     keeping = {(rel, fn.name) for rel, tree in _sources() for fn in _functions(tree)
@@ -888,13 +901,14 @@ def test_only_the_config_backup_module_writes_the_engines_folder():
 # where devices.py may be imported, and the functions that call its writes
 DEVICE_IMPORTERS = {"web.py": None, "poll.py": {"_restore"}}
 DEVICE_WRITERS = {("web.py", "devices_add", "add"), ("web.py", "devices_remove", "remove"),
-                  ("devices.py", "restore_step", "add")}
+                  ("web.py", "devices_polling", "set_polling"),
+                  ("devices.py", "restore_step", "add"), ("devices.py", "restore_step", "set_polling")}
 
 
 def test_only_settings_and_the_restore_step_write_devices():
-    """devices.py sends two writes to the managed monitoring engine. Only the
-    two Settings routes and the poll's restore step reach them: never a
-    collector, another page, the command line, or the MCP server."""
+    """devices.py sends three writes to the managed monitoring engine. Only
+    the three Settings routes and the poll's restore step reach them: never
+    a collector, another page, the command line, or the MCP server."""
     trees = dict(_sources())
     assert {rel for rel, tree in trees.items() if _imports_of(tree, "devices")} \
         == set(DEVICE_IMPORTERS)
@@ -907,8 +921,9 @@ def test_only_settings_and_the_restore_step_write_devices():
                 if not isinstance(n, ast.Call):
                     continue
                 name = ast.unparse(n.func)
-                if name in ("managed_devices.add", "managed_devices.remove") or (
-                        rel == "devices.py" and name in ("add", "remove")):
+                if name in ("managed_devices.add", "managed_devices.remove",
+                            "managed_devices.set_polling") or (
+                        rel == "devices.py" and name in ("add", "remove", "set_polling")):
                     calls.add((rel, f.name, name.rpartition(".")[2]))
     assert calls == DEVICE_WRITERS
 
@@ -918,9 +933,9 @@ def test_the_device_writes_go_only_to_the_managed_engine():
     doesn't run, and the routes check the same before they read the list."""
     from patchbay import devices
     trees = dict(_sources())
-    for name in ("add", "remove"):
+    for name in ("add", "remove", "set_polling"):
         assert "base = _base(settings)" in ast.unparse(_function(trees["devices.py"], name))
-    for route in ("devices_add", "devices_remove", "devices_credential_add",
+    for route in ("devices_add", "devices_remove", "devices_polling", "devices_credential_add",
                   "devices_credential_remove", "devices_credential_rotate"):
         assert "_device_settings()" in ast.unparse(_function(trees["web.py"], route))
         assert "Depends(_device_editor)" in ast.unparse(_function(trees["web.py"], route))
@@ -938,6 +953,25 @@ def test_the_device_writes_go_only_to_the_managed_engine():
                     {"name": "c", "version": "v2c"}, {"community": "x"})
     with pytest.raises(devices.Unavailable):
         devices.remove(Unmanaged(), "sw1")
+    with pytest.raises(devices.Unavailable):
+        devices.set_polling(Unmanaged(), "sw1", True)
+
+
+def test_the_pause_patches_only_the_disable_flag():
+    """The one PATCH that devices.py sends (#552) sets the engine's own
+    disable flag, by the device's id, with 1 or 0: no other field. That
+    field is LibreNMS's `disabled`, which its device model lets the API set
+    (`$fillable` in app/Models/Device.php of the release the engine image
+    pins), and which keeps the device and its history."""
+    from patchbay import devices
+
+    assert devices.PAUSE_FIELD == "disabled"
+    tree = ast.parse((SRC / "devices.py").read_text(encoding="utf-8"))
+    call = next(n for n in ast.walk(tree) if isinstance(n, ast.Call)
+                and ast.unparse(n.func) == "client.patch")
+    assert ast.unparse(call.args[0]) == "f'{base}{API}/{found}'"
+    body = next(k.value for k in call.keywords if k.arg == "json")
+    assert ast.unparse(body) == "{'field': PAUSE_FIELD, 'data': 1 if paused else 0}"
 
 
 # --- the managed config backup engine's repository (#357, ADR-0007) ----------

@@ -3676,6 +3676,31 @@ def devices_credential_rotate(request: Request, _: None = Depends(_device_editor
                             "patchbay.")
 
 
+async def _device_form(request: Request) -> dict[str, str]:
+    """The posted form, each field stripped but a login's passwords (#552): a
+    space can be part of one."""
+    from urllib.parse import parse_qs
+
+    body = (await _bounded_body(request)).decode("utf-8", "replace")
+    return {k: v[0] if k in ("password", "enable") else v[0].strip()
+            for k, v in parse_qs(body, keep_blank_values=True).items()}
+
+
+def _write_backup_files() -> None:
+    """Write the config backup engine's files now, after a change to its
+    devices, so the engine needn't wait for the next poll. The change is
+    saved by then: nothing here may turn the answer into an error, and the
+    poll writes them too, and says why it can't."""
+    try:
+        conn = _conn()
+        try:
+            config_backup.write(conn, environment(), load_settings())
+        finally:
+            conn.close()
+    except Exception as e:
+        logging.getLogger(__name__).warning("config backup engine: %s", type(e).__name__)
+
+
 @contextlib.contextmanager
 def _device_busy(name: str):
     """Keep the poll's restore step off the device while Settings changes it
@@ -3702,11 +3727,16 @@ def _device_busy(name: str):
 
 @app.post("/settings/devices/add")
 def devices_add(request: Request, _: None = Depends(_device_editor),
-                f: dict[str, str] = Depends(_form)):
+                f: dict[str, str] = Depends(_device_form)):
     """Add a device to the monitoring engine, with its address as the IP
     override and a saved SNMP credential, and then to patchbay's list. The
     page shows what the engine found, or its error. Nothing is saved unless
-    the engine took it."""
+    the engine took it. With a config backup login (#552), the login, its
+    model, and the login's password are saved in the same change: they are
+    checked before the engine is asked, and a device new to a login takes
+    its password again (ADR-0007)."""
+    from . import login_view
+
     settings = _device_settings()
     back = _back(f.get("next"))
     raw = {k: f[k] for k in ("name", "address", "snmp", "note") if f.get(k)}
@@ -3745,6 +3775,21 @@ def devices_add(request: Request, _: None = Depends(_device_editor),
             why = f"patchbay can't read the SNMP credential's secret. {e}"
         if secret is None and settings_store.snmp_parts(credential) and why is None:
             why = "That SNMP credential has no saved secret. Add a new one."
+    login, model = f.get("login", ""), f.get("model", "")
+    password, enable = f.get("password", ""), f.get("enable", "")
+    vault = Vault(env)
+
+    def with_login(doc: dict, saved) -> tuple[dict, dict]:
+        return login_view.assign(doc, saved, entry["name"], login, model, password, enable,
+                                 vault)
+    if why is None and login:
+        try:        # what the save checks again, before the engine is asked
+            with_login({**doc, "devices": [*doc.get("devices", ()), entry]},
+                       stored.login_secrets)
+        except settings_view.Refused as e:
+            why = f"Its config backup login: {str(e).removeprefix('Nothing was saved: ')}"
+        except KeyProblem as e:
+            why = f"patchbay can't read the login's saved password. {e}"
     if why:
         return _device_page(request, 409, heading="Device not added", back=back,
                             error=f"Nothing was saved. {why}")
@@ -3756,20 +3801,41 @@ def devices_add(request: Request, _: None = Depends(_device_editor),
             raise settings_store.DevicesRefused(SNMP_BUSY.format(name=entry["snmp"]))
         return {**doc, "devices": [*doc.get("devices", []), entry]}
 
+    unsaved = None      # why the login wasn't saved with the device
     with _device_busy(entry["name"]):
         try:
             found = managed_devices.add(settings, entry, credential, secret or {})
         except managed_devices.EngineError as e:
             return _device_page(request, 502, heading="Device not added", back=back,
                                 error=f"Nothing was saved. {e}")
-        why = _device_change(request, edit)
+        if login:
+            try:
+                with _saving_settings() as (conn, env):
+                    settings_store.change_devices_logins(
+                        conn, env, _author(request, load_settings(read_db=False)),
+                        lambda doc, saved: with_login(edit(doc), saved))
+                why = None
+            except settings_store.DevicesRefused as e:
+                why = str(e)
+            except (settings_view.Refused, HTTPException) as e:
+                # the login changed since the check: the device goes on the list alone
+                unsaved = str(e.detail if isinstance(e, HTTPException) else e)
+                why = _device_change(request, edit)
+        else:
+            why = _device_change(request, edit)
     if why:
         return _device_page(request, 409, heading="Device added to the engine only", back=back,
                             error=f"The monitoring engine added {entry['name']}, but patchbay "
                                   f"couldn't add it to its own list. {why}", found=found)
-    return _device_page(request, heading="Device added", found=found, back=back,
-                        said=f"Added {entry['name']} at {entry['address']} to the monitoring "
-                             "engine, which monitors it by that address.")
+    if login and not unsaved:
+        _write_backup_files()
+    said = (f"Added {entry['name']} at {entry['address']} to the monitoring engine, which "
+            "monitors it by that address.")
+    if login and not unsaved:
+        said += f" The config backup engine backs it up with the login {login}."
+    return _device_page(request, heading="Device added", found=found, back=back, said=said,
+                        error=f"Its config backup login wasn't saved: {unsaved} Give it one "
+                              "on Settings, under Devices." if unsaved else None)
 
 
 @app.post("/settings/devices/remove")
@@ -3818,6 +3884,116 @@ def devices_remove(request: Request, _: None = Depends(_device_editor),
                         said=f"Removed {name} from patchbay and from the monitoring engine."
                         if had else f"Removed {name} from patchbay. The monitoring engine "
                                     "didn't have it.")
+
+
+def _devices_back(name: str, said: str) -> Response:
+    """Back to the device's row on Settings > Devices, which says what changed."""
+    return Response(status_code=303, headers={
+        "Location": f"/settings/devices?{said}#device-{quote(name, safe='')}",
+        "Cache-Control": "no-store"})
+
+
+@app.post("/settings/devices/polling")
+def devices_polling(request: Request, _: None = Depends(_device_editor),
+                    f: dict[str, str] = Depends(_form)):
+    """Pause or resume the monitoring engine's polling of a device (#552),
+    with the engine's own disable flag, so the device, its graphs, and its
+    history stay. The engine first, then patchbay's list: a device that the
+    engine lacks is saved as it is, and the restore step adds it again
+    paused."""
+    settings = _device_settings()
+    name, to = f.get("name", ""), f.get("to", "")
+    paused = to == "paused"
+    heading = "Polling not paused" if paused else "Polling not resumed"
+    if to not in ("paused", "on"):
+        return _device_page(request, 400, heading=heading,
+                            error="Nothing changed: the request isn't one this page sends.")
+    conn = _conn()
+    try:
+        db.init(conn)
+        doc = settings_store.read(conn).doc
+    except (sqlite3.Error, settings_store.DeclarationReadError):
+        raise HTTPException(409, "patchbay can't read its settings. Try again.")
+    finally:
+        conn.close()
+    device = next((d for d in doc.get("devices", ()) if d["name"] == name), None)
+    if device is None or "snmp" not in device:
+        return _device_page(request, 409, heading=heading, error=(
+            "Nothing changed: that device isn't on the list anymore." if device is None else
+            "Nothing changed: the monitoring engine doesn't monitor that device, since it has "
+            "no SNMP credential."))
+
+    def edit(doc: dict) -> dict:
+        if not any(d["name"] == name for d in doc.get("devices", ())):
+            raise settings_store.DevicesRefused("That device isn't on the list anymore.")
+        return {**doc, "devices": [
+            ({k: v for k, v in d.items() if k != "polling"} | ({"polling": "paused"} if paused
+                                                              else {}))
+            if d["name"] == name else d for d in doc.get("devices", [])]}
+
+    with _device_busy(name):
+        try:
+            managed_devices.set_polling(settings, name, paused)
+        except managed_devices.EngineError as e:
+            return _device_page(request, 502, heading=heading, error=f"Nothing changed. {e}")
+        why = _device_change(request, edit)
+    if why:
+        return _device_page(request, 409, heading=heading, error=(
+            f"The monitoring engine {'paused' if paused else 'resumed'} its polling of {name}, "
+            f"but patchbay couldn't save that. {why} Try again."))
+    return _devices_back(name, f"polling={to}")
+
+
+def _device_login_change(request: Request, name: str, edit, heading: str,
+                         said: str) -> Response:
+    """Save a change to a device's config backup login on Settings >
+    Devices (#552), then write the engine's files at once. A refusal says
+    why, and never holds a password."""
+    try:
+        with _saving_settings() as (conn, env):
+            settings_store.change_logins(conn, env, _author(request, load_settings(read_db=False)),
+                                         edit)
+    except settings_view.Refused as e:
+        return _device_page(request, 409 if e.stale else 400, heading=heading, error=str(e))
+    except HTTPException as e:
+        if e.status_code == 503 or not isinstance(e.detail, str):
+            raise
+        return _device_page(request, e.status_code, heading=heading, error=e.detail)
+    _write_backup_files()
+    return _devices_back(name, said)
+
+
+@app.post("/settings/devices/backup")
+def devices_backup(request: Request, form: dict = Depends(_login_editor)):
+    """Pause or resume the config backups of a device (#552): patchbay leaves
+    it out of the engine's device list and keeps its login, so resuming
+    takes no password."""
+    from . import login_view
+
+    name, to = ((form.get(k) or [""])[0].strip() for k in ("name", "to"))
+    heading = "Backups not paused" if to == "paused" else "Backups not resumed"
+    if to not in ("paused", "on"):
+        return _device_page(request, 400, heading=heading,
+                            error="Nothing changed: the request isn't one this page sends.")
+    return _device_login_change(request, name, lambda doc, saved: login_view.pause(
+        doc, name, to == "paused"), heading, f"backup={to}")
+
+
+@app.post("/settings/devices/login")
+def devices_login(request: Request, form: dict = Depends(_login_editor)):
+    """Give a device a config backup login and its model, or take its login
+    away (#552). A device new to a login takes the login's password again
+    (ADR-0007)."""
+    from . import login_view
+
+    def one(key: str, strip: bool = True) -> str:
+        v = (form.get(key) or [""])[0]
+        return v.strip() if strip else v
+
+    name = one("device")
+    return _device_login_change(request, name, lambda doc, saved: login_view.assign(
+        doc, saved, name, one("login"), one("model"), one("password", False),
+        one("enable", False), Vault(environment())), "Login not saved", "login=saved")
 
 
 # Neighbors that switches hear and nothing monitors yet (#355). The add goes

@@ -8,6 +8,14 @@ put.
 
 ## [Unreleased]
 
+### Added
+- **Settings > Devices** has a **Monitoring** and a **Config backup** column, each with an on/paused switch and the state under it. **Monitoring** pauses the engine's polling of a device with the engine's own disable flag, so the engine keeps the device, its graphs, and its history; a restore adds a paused device again and pauses it. **Config backup** leaves the device out of the engine's device list and keeps its login, so resuming needs no password. If someone turns polling back on in the engine itself, the row says so, and patchbay doesn't pause it again. The settings file gains `polling = "paused"` on a `[[devices]]` entry and `paused = true` on a `[[device_logins]]` entry. (#552)
+- A device gets its config backup login where you add it: the add form takes an optional login, Oxidized model, and the login's password, and saves them with the device, so you no longer add a device twice. **Edit** on a device's row gives it a login or takes it away. A device new to a login still takes the login's password again. **Config backup logins** keeps its logins and its device checklist, and its **Devices** column links each device to its row. (#552)
+
+### Changed
+- The rail counts a device whose polling is paused under a third count, **paused**, not under **down**. The device page and the maps say "paused", not "disabled". (#552)
+- While the config backup engine runs on its own files, **Config backup logins** lists the devices that it backs up, from the last poll, instead of "None yet", and says that the backup switches take effect after the switch to patchbay's files. (#552)
+
 ### Fixed
 - A port no longer keeps its last rate when a poll reports none. A LibreNMS port with no `ifInOctets_rate` or `ifOutOctets_rate`, and a port on a UniFi device the controller reports as not live, now shows no current rate on the map, the port view, and MCP, instead of the rate from an earlier poll. A port LibreNMS or UniFi reports down shows no rate. A source that reports no rates (pfSense, OPNsense, vSphere) still leaves another source's rate alone. (#561)
 - A config backup login that patchbay refuses to save, such as a device checked with no model, no longer replaces the page with raw JSON. The page says why, with the focus on the message, and holds the form again as you typed it. It never puts a password back: enter it again. The same holds for a refused removal or a refused **Forget key**, and for any other refusal of a Settings form that the browser posts. The Settings page's own script still gets JSON. (#554)

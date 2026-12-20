@@ -44,6 +44,10 @@ RETRY_S = 3600
 # app_state: the restore step's last refusal of each device, by name
 STATE_KEY = "devices_restore"
 BUSY_KEY = "devices_busy"
+# app_state: the devices paused on Settings that the restore step added again
+# and couldn't pause yet (#552): it tries again at each poll. A device that
+# someone turned back on in the engine itself isn't among them, and stays on
+PAUSE_KEY = "devices_pause"
 # what the confirmation says the engine deletes with a device
 DELETES = ("its graphs, its ports and their history, its event log, and its alert history")
 
@@ -147,32 +151,41 @@ def add(settings: Any, device: Mapping[str, Any], credential: Mapping[str, Any],
                       f"{_said(r, settings, secret)}", r.status_code)
 
 
+def _engine_id(client: httpx.Client, base: str, headers: Mapping[str, str],
+               name: str) -> int | None:
+    """The engine's id of the one device whose hostname is `name`, from its
+    list. None when it has none. The engine's own lookup of a name also
+    matches an address or an id, so a write names the device by this id."""
+    r = client.get(f"{base}{API}", headers=headers)
+    try:
+        listed = r.json().get("devices") if r.status_code == 200 else None
+    except (ValueError, AttributeError):
+        listed = None
+    if not isinstance(listed, list):
+        raise EngineError(f"The monitoring engine didn't list its devices (HTTP "
+                          f"{r.status_code}).", r.status_code)
+    ids = [d.get("device_id") for d in listed if isinstance(d, dict)
+           and name_key(d.get("hostname")) == name_key(name)]
+    if not ids:
+        return None
+    if len(ids) > 1 or isinstance(ids[0], bool) or not isinstance(ids[0], int):
+        raise EngineError("The monitoring engine lists that name more than once, or "
+                          "without an id.")
+    return ids[0]
+
+
 def remove(settings: Any, name: str) -> bool:
     """Remove a device from the managed monitoring engine. Returns False
-    when the engine has no device by that name. Raises EngineError. The
-    engine's own lookup of a name also matches an address or an id, so this
-    reads the engine's list first and removes the one device whose hostname
-    is the name, by its id."""
+    when the engine has no device by that name. Raises EngineError. Removes
+    the one device whose hostname is the name, by its id (_engine_id)."""
     base = _base(settings)
     headers = {"X-Auth-Token": settings.librenms_token}
     try:
         with _client(settings, False) as client:
-            r = client.get(f"{base}{API}", headers=headers)
-            try:
-                listed = r.json().get("devices") if r.status_code == 200 else None
-            except (ValueError, AttributeError):
-                listed = None
-            if not isinstance(listed, list):
-                raise EngineError(f"The monitoring engine didn't list its devices (HTTP "
-                                  f"{r.status_code}).", r.status_code)
-            ids = [d.get("device_id") for d in listed if isinstance(d, dict)
-                   and name_key(d.get("hostname")) == name_key(name)]
-            if not ids:
+            found = _engine_id(client, base, headers, name)
+            if found is None:
                 return False
-            if len(ids) > 1 or isinstance(ids[0], bool) or not isinstance(ids[0], int):
-                raise EngineError("The monitoring engine lists that name more than once, or "
-                                  "without an id.")
-            r = client.delete(f"{base}{API}/{ids[0]}", headers=headers)
+            r = client.delete(f"{base}{API}/{found}", headers=headers)
     except httpx.HTTPError as e:
         raise EngineError(f"The monitoring engine didn't answer: {type(e).__name__}.") from None
     except sources.BadCA as e:
@@ -187,6 +200,48 @@ def remove(settings: Any, name: str) -> bool:
         raise EngineError(f"The monitoring engine refused it (HTTP {r.status_code}): "
                           f"{_said(r, settings, None)}", r.status_code)
     return True
+
+
+# the one device field that patchbay sets in the engine (#552): its own
+# disable flag, which stops polling and alerting and keeps the device, its
+# graphs, and its history
+PAUSE_FIELD = "disabled"
+
+
+def set_polling(settings: Any, name: str, paused: bool, *, poll: bool = False) -> bool:
+    """Pause or resume the engine's polling of a device, with the engine's
+    own disable flag (`PATCH /api/v0/devices/<id>`, PAUSE_FIELD only).
+    Returns False when the engine has no device by that name. Raises
+    EngineError."""
+    base = _base(settings)
+    headers = {"X-Auth-Token": settings.librenms_token}
+    try:
+        with _client(settings, poll) as client:
+            found = _engine_id(client, base, headers, name)
+            if found is None:
+                return False
+            r = client.patch(f"{base}{API}/{found}",
+                             json={"field": PAUSE_FIELD, "data": 1 if paused else 0},
+                             headers=headers)
+    except httpx.HTTPError as e:
+        raise EngineError(f"The monitoring engine didn't answer: {type(e).__name__}.") from None
+    except sources.BadCA as e:
+        raise EngineError(str(e)) from None
+    if r.status_code == 404:
+        return False
+    try:
+        ok = r.status_code == 200 and r.json().get("status") == "ok"
+    except (ValueError, AttributeError):
+        ok = False
+    if not ok:
+        raise EngineError(f"The monitoring engine refused it (HTTP {r.status_code}): "
+                          f"{_said(r, settings, None)}", r.status_code)
+    return True
+
+
+def paused_there(engine_row: Mapping[str, Any] | None) -> bool:
+    """Whether the engine's stored row says its polling is off."""
+    return engine_row is not None and str(engine_row.get("disabled")) in ("1", "True", "true")
 
 
 # --- what the engine has ----------------------------------------------------------
@@ -271,6 +326,31 @@ def restore_step(conn: sqlite3.Connection, settings: Any, env: Mapping[str, str]
     missing = [d for d in missing if not _busy(busy.get(d["name"]), since, now)
                and d["snmp"] != held]
     added, waiting, lines = [], 0, []
+    paused = {d["name"] for d in stored.doc.get("devices", ()) if d.get("polling") == "paused"}
+    unpaused = {k: v for k, v in _refusals(conn, PAUSE_KEY).items() if k in paused}
+
+    def pause(name: str) -> None:
+        try:
+            if set_polling(settings, name, True, poll=True):
+                unpaused.pop(name, None)
+                lines.append(f"[ok]   devices: paused the monitoring engine's polling of {name} "
+                             "again, as Settings has it")
+                return
+            why = "the monitoring engine doesn't have it"
+        except EngineError as e:
+            why = str(e)
+        unpaused[name] = {"at": now, "why": why}
+        lines.append(f"[warn] devices: couldn't pause the monitoring engine's polling of "
+                     f"{name}, which Settings has paused: {why}")
+
+    for name in sorted(unpaused):
+        there = have.get(name_key(name))
+        if there is None or _busy(busy.get(name), since, now):
+            continue        # missing: the add below pauses it
+        if paused_there(there):
+            unpaused.pop(name)
+        else:
+            pause(name)
     for d in missing:
         last = refused.get(d["name"])
         if last and isinstance(last.get("at"), (int, float)) and now - last["at"] < RETRY_S:
@@ -291,9 +371,12 @@ def restore_step(conn: sqlite3.Connection, settings: Any, env: Mapping[str, str]
             continue
         refused.pop(d["name"], None)
         added.append(d["name"])
+        if d["name"] in paused:     # a device paused on Settings comes back paused
+            pause(d["name"])
     left = {name_key(d["name"]) for d in missing}
     refused = {k: v for k, v in refused.items() if name_key(k) in left and k not in added}
     db.set_state(conn, STATE_KEY, json.dumps(refused))
+    db.set_state(conn, PAUSE_KEY, json.dumps(unpaused))
     conn.commit()
     if added:
         lines.insert(0, f"[ok]   devices: added {len(added)} that the monitoring engine "
@@ -320,9 +403,21 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
                     "needs": bool(store.snmp_parts(e)), "used": used.get(e["name"], 0)}
                    for e in doc.get("snmp_credentials", ())]
     rows = []
+    since = store.paused_since(conn)
     for d in doc.get("devices", ()):
         there = have.get(name_key(d["name"]))
-        if there is not None:
+        paused = d.get("polling") == "paused"
+        # a pause that someone undid in the engine itself, or one made there:
+        # shown, never put back (#552)
+        mismatch = None
+        if there is not None and paused != paused_there(there):
+            mismatch = ("Paused here, but the monitoring engine polls it: someone turned its "
+                        "polling back on there." if paused else
+                        "The monitoring engine's polling of it is off: someone paused it there.")
+        if there is not None and paused_there(there):
+            engine = "paused" + "".join(
+                f" · {there[k]}" for k in ("os", "hardware") if there.get(k))
+        elif there is not None:
             up = there.get("status") in (1, True, "1")
             engine = ("up" if up else "down") + "".join(
                 f" · {there[k]}" for k in ("os", "hardware") if there.get(k))
@@ -333,7 +428,9 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
             engine = f"not there: {refused[d['name']].get('why', '')}"
         else:
             engine = "not there yet: patchbay adds it at the next poll"
-        rows.append({**d, "engine": engine, "missing": there is None and "snmp" in d})
+        rows.append({**d, "engine": engine, "missing": there is None and "snmp" in d,
+                     "paused": paused, "mismatch": mismatch,
+                     "since": since.get(("devices", d["name"])) if paused else None})
     editable = managed(settings) and signed_in
     # a LibreNMS source that you typed takes the stack's engine's place (#539)
     replaced = any(m.role == "monitor" and m.state == "shadowed"
@@ -344,3 +441,4 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
             "usable": [c["name"] for c in credentials if c["saved"] or not c["needs"]],
             "versions": store.SNMP_VERSIONS, "levels": store.SNMP_LEVELS,
             "auth": store.SNMP_AUTH, "privacy": store.SNMP_PRIVACY, "deletes": DELETES}
+

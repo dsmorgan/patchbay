@@ -21,6 +21,8 @@ from ..normalize import canonical_name, retire_source_names, stored_name_resolve
 from ..ports import port_kind
 
 NAME = "oxidized"
+# raw_payloads' endpoint for the names of the engine's nodes (#552)
+NODE_NAMES = "node_names"
 # the roles that say what VLANs a port carries (none); the others (mirror,
 # LAG member, stacking, hidden VLANs) describe a port without saying it
 VLAN_ROLES = ("routed", "no-vlan")
@@ -461,6 +463,12 @@ class OxidizedCollector:
                     configs[full] = text
 
         # the write phase: no network I/O from here on
+        # the nodes' names alone, never a node's variables (an enable
+        # password can be one): Settings lists them while the engine runs on
+        # its own files (#552)
+        db.save_raw(conn, source=NAME, endpoint=NODE_NAMES, payload=sorted(
+            {str(n.get("full_name") or n.get("name")) for n in nodes
+             if isinstance(n, dict) and (n.get("full_name") or n.get("name"))}))
         # before #98 an IP-named node was cut to its first octet; hand
         # that name's rows to the node's full name (when only one node
         # cut to it)

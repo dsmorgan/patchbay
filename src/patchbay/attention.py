@@ -231,11 +231,13 @@ DOWN_STATES = {"down", "disabled", "off", "poweredoff", "notresponding"}
 def device_totals(conn: sqlite3.Connection) -> dict[str, int]:
     """The rail's device totals (#46): every device patchbay knows (inferred
     unmanaged switches excluded — they are a guess, not a device), split
-    into up / down / stale. Stale outranks status: a box whose collector
-    stopped reporting it two hours ago is not "up", whatever it said last.
+    into up / down / paused / stale. Stale outranks status: a box whose
+    collector stopped reporting it two hours ago is not "up", whatever it
+    said last. A device whose polling is paused (the engine's disable flag,
+    #552) is a decision, not a fault, so it counts as paused, never down.
     Unknown states count in the total only."""
     cutoff = db.now() - DEVICE_STALE_S
-    tot = {"total": 0, "up": 0, "down": 0, "stale": 0}
+    tot = {"total": 0, "up": 0, "down": 0, "paused": 0, "stale": 0}
     for r in conn.execute(
             "SELECT status, last_seen FROM devices "
             "WHERE role IS NULL OR role != 'unmanaged-switch'"):
@@ -244,6 +246,8 @@ def device_totals(conn: sqlite3.Connection) -> dict[str, int]:
             tot["stale"] += 1
         elif (r["status"] or "").lower() == "up":
             tot["up"] += 1
+        elif (r["status"] or "").lower() == "disabled":
+            tot["paused"] += 1
         elif (r["status"] or "").lower() in DOWN_STATES:
             tot["down"] += 1
     return tot

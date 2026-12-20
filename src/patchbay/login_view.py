@@ -157,9 +157,14 @@ def save(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
     logins = list(doc.get("logins", ()))
     at = next((i for i, e in enumerate(logins) if e["name"] == old), len(logins))
     logins[at:at + 1 if old else at] = [entry]
+    # a device that keeps this login keeps its paused backups (#552)
+    held = {e["device"] for e in doc.get("device_logins", ())
+            if old and e["login"] == old and e.get("paused")}
     device_logins = [e for e in doc.get("device_logins", ())
                      if e["login"] != old and e["device"] not in picked]
-    device_logins += [{"device": d, "login": name, "model": m} for d, m in sorted(picked.items())]
+    device_logins += [{"device": d, "login": name, "model": m, **({"paused": True} if d in held
+                                                                  else {})}
+                      for d, m in sorted(picked.items())]
     new = {**doc, "logins": logins, "device_logins": device_logins}
     if not password and not remove and old in saved:
         added = [t[0] for t in store.login_targets(new, name)
@@ -248,7 +253,8 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
                      "enable_env": e.get("enable_env", ""), "enable": enable,
                      "id": login_id(doc, saved, name), "state": state,
                      "state_text": STATES[state], "saved": name in saved,
-                     "devices": [{"name": d["device"], "model": d["model"], "odd": odd(d["model"])}
+                     "devices": [{"name": d["device"], "model": d["model"], "odd": odd(d["model"]),
+                                  "paused": bool(d.get("paused"))}
                                  for d in _mine(doc, name)]})
     uses = {e["device"]: e for e in doc.get("device_logins", ())}
     signed_in = settings.auth_mode in ("password", "oidc")
@@ -258,6 +264,7 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
         engine = config_backup.Status("unreachable", "patchbay can't read its settings.")
     return {
         "rows": rows, "editable": signed_in and not blocked, "signed_in": signed_in,
+        "engine_nodes": engine_nodes(conn) if engine.state == "hand-written" else [],
         "devices": [{"name": d["name"], "address": d["address"],
                      "login": uses.get(d["name"], {}).get("login"),
                      "model": uses.get(d["name"], {}).get("model", ""),
@@ -265,3 +272,92 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
                     for d in doc.get("devices", ())],
         "engine": engine, "models": MODELS, "host_keys": keys,
     }
+
+
+# --- a device's login, from Settings > Devices (#552) ---------------------------------
+
+def assign(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]], device: str,
+           login: str, model: str, password: str = "", enable: str = "",
+           vault: Vault | None = None,
+           ) -> tuple[dict[str, Any], dict[str, "str | store.Typed | None"]]:
+    """Give `device` the login `login` with the engine's model `model`, or no
+    login when `login` is empty. The same save as the login's own form, with
+    the device added to its devices, so the same rules hold (ADR-0007): a
+    saved password goes only to the devices it was saved for, so a device new
+    to the login takes the login's password again, and its enable password
+    too when it has one. Taking the login away needs nothing: it narrows
+    where the password goes. A device whose backups are paused stays paused."""
+    if device not in {d["name"] for d in doc.get("devices", ())}:
+        raise Refused(f"Nothing was saved: {device} isn't one of the devices on Settings "
+                      "anymore. Reload the page.", stale=True)
+    was = next((e for e in doc.get("device_logins", ()) if e["device"] == device), None)
+    if not login:
+        return {**doc, "device_logins": [e for e in doc.get("device_logins", ())
+                                         if e["device"] != device]}, {}
+    entry = next((e for e in doc.get("logins", ()) if e["name"] == login), None)
+    if entry is None:
+        raise Refused(f"Nothing was saved: there is no login called {login} anymore. "
+                      "Reload the page.", stale=True)
+    form: dict[str, list[str]] = {
+        "old": [login], "rid": [login_id(doc, saved, login)], "name": [login],
+        "user": [entry["user"]], "password_env": [entry.get("password_env", "")],
+        "enable_env": [entry.get("enable_env", "")], "password": [password],
+        "enable": [enable],
+        "device": [*(e["device"] for e in _mine(doc, login) if e["device"] != device), device]}
+    for e in _mine(doc, login):
+        form[f"model.{e['device']}"] = [e["model"]]
+    form[f"model.{device}"] = [model]
+    new, entered = save(doc, saved, form, vault)
+    if was is not None and was.get("paused"):
+        new["device_logins"] = [{**e, "paused": True} if e["device"] == device else e
+                                for e in new["device_logins"]]
+    return new, entered
+
+
+def pause(doc: Mapping[str, Any], device: str, paused: bool) -> tuple[dict[str, Any], dict]:
+    """Pause or resume the config backups of a device that has a login
+    (#552): the device leaves the engine's list, and keeps its login, so
+    resuming takes no password."""
+    if not any(e["device"] == device for e in doc.get("device_logins", ())):
+        raise Refused(f"Nothing was saved: {device} has no config backup login anymore. "
+                      "Reload the page.", stale=True)
+    return {**doc, "device_logins": [
+        ({**e, "paused": True} if paused else {k: v for k, v in e.items() if k != "paused"})
+        if e["device"] == device else e for e in doc["device_logins"]]}, {}
+
+
+def devices_column(conn: sqlite3.Connection, doc: Mapping[str, Any],
+                   engine: "config_backup.Status") -> dict[str, dict[str, Any]]:
+    """Each device's Config backup cell on Settings > Devices, by name: its
+    login and model, whether its backups are paused and since when, its
+    last backup as the last poll stored it, and why the engine leaves it
+    out. Names no password."""
+    since = store.paused_since(conn)
+    last: dict[str, float] = {}
+    for device, node, at in conn.execute(
+            "SELECT device, node, backed_up_at FROM config_backups WHERE backed_up_at IS NOT NULL"):
+        for key in {str(device).lower(), str(node).lower()}:
+            last[key] = max(at, last.get(key, at))
+    out = {}
+    for e in doc.get("device_logins", ()):
+        name = e["device"]
+        out[name] = {"login": e["login"], "model": e["model"], "paused": bool(e.get("paused")),
+                     "since": since.get(("device_logins", name)) if e.get("paused") else None,
+                     "last": last.get(name.lower()), "why": engine.left_out.get(name)}
+    return out
+
+
+def engine_nodes(conn: sqlite3.Connection) -> list[str]:
+    """The names of the devices that the config backup engine backs up, as
+    the last poll of its web API stored them (#552): only names, never a
+    node's variables. Empty before a poll has read them."""
+    from .collectors.oxidized import NAME, NODE_NAMES
+
+    row = conn.execute("SELECT payload FROM raw_payloads WHERE source = ? AND endpoint = ? "
+                       "ORDER BY fetched_at DESC, rowid DESC LIMIT 1",
+                       (NAME, NODE_NAMES)).fetchone()
+    try:
+        names = json.loads(row[0]) if row else []
+    except ValueError:
+        return []
+    return [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
