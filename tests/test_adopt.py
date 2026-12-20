@@ -456,3 +456,17 @@ def test_devices_and_credentials_add_from_a_pill(engine, signed_in):
     devices = signed_in.get("/settings/devices").text
     assert '<details class="adder" id="add-device"> <summary class="go">Add a device</summary>' in " ".join(devices.split())
     assert 'action="/settings/devices/add"' in devices
+
+
+def test_a_device_paused_in_the_engine_is_adopted_paused(engine, signed_in):
+    """#552: its polling stays off, and nothing is sent to the engine."""
+    engine.rows = [row("sw1", "192.0.2.10", disabled=1), row("sw2", "192.0.2.11", disabled=0)]
+    page = review_engine(signed_in, ["sw1", "sw2"]).text
+    r = post(signed_in, "/settings/devices/adopt/engine", {
+        "pick": ["sw1", "sw2"], "plan": plan_of(page), "confirmed": "yes",
+        "name.0": "switches"})
+    assert r.status_code == 200, r.text
+    assert stored().doc["devices"] == [
+        {"name": "sw1", "address": "192.0.2.10", "snmp": "switches", "polling": "paused"},
+        {"name": "sw2", "address": "192.0.2.11", "snmp": "switches"}]
+    assert {x.method for x in engine.seen} == {"GET"}

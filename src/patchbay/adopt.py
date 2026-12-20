@@ -289,7 +289,9 @@ def engine_plan(rows: Iterable[Mapping[str, Any]], doc: Mapping[str, Any],
         plan.groups[keys[key]].devices.append(name)
         os_ = row.get("os")
         plan.devices.append({"name": name, "address": address, "group": keys[key],
-                             "os": os_ if isinstance(os_, str) else ""})
+                             "os": os_ if isinstance(os_, str) else "",
+                             # its polling is off in the engine: it stays paused (#552)
+                             "paused": str(row.get("disabled")) in ("1", "True", "true")})
     return plan
 
 
@@ -393,8 +395,8 @@ def engine_apply(plan: EnginePlan, rows: list[dict], picked: list[str], stored: 
     if errors:
         raise Refused("Nothing was saved. " + " ".join(f"{k}: {v}" for k, v in errors.items()),
                       errors)
-    adding = [{"name": d["name"], "address": d["address"], "snmp": names[d["group"]]}
-              for d in plan.devices]
+    adding = [{"name": d["name"], "address": d["address"], "snmp": names[d["group"]],
+               **({"polling": "paused"} if d.get("paused") else {})} for d in plan.devices]
     reused = {n for i, n in names.items() if n in existing}
     want = plan.id()
 
