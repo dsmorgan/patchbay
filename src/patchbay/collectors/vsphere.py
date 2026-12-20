@@ -169,7 +169,7 @@ class VsphereCollector:
                 "ethernet_card": vim.vm.device.VirtualEthernetCard}
 
     def collect(self, settings: Settings, conn: sqlite3.Connection) -> str:
-        from ..normalize import canonical_name, stored_name_resolver
+        from ..normalize import canonical_name, forget_links, stored_name_resolver
 
         # the DNS fallback, for pyVmomi's connections to vCenter (#307)
         with dns_fallback.connecting(dns_fallback.scope_for(settings, NAME)):
@@ -490,11 +490,13 @@ class VsphereCollector:
         # spelling alone deleted an FQDN-named VM's canonical row each poll.
         seen = sorted(set().union(*(names_of(v["name"]) for v in vms)))
         if seen:
-            conn.execute(
-                f"DELETE FROM devices WHERE source = ? "
-                f"AND (parent IS NOT NULL OR role = 'vm') "
-                f"AND name NOT IN ({','.join('?' * len(seen))})",
-                (NAME, *seen))
+            where = (f"source = ? AND (parent IS NOT NULL OR role = 'vm') "
+                     f"AND name NOT IN ({','.join('?' * len(seen))})")
+            gone = [r[0] for r in conn.execute(
+                f"SELECT name FROM devices WHERE {where}", (NAME, *seen))]
+            conn.execute(f"DELETE FROM devices WHERE {where}", (NAME, *seen))
+            # ...with their link rows (#549)
+            forget_links(conn, gone)
         # retire hosts vCenter no longer reports, with their interfaces
         # (cascade) and uplink hints. Same empty-listing guard as the VMs.
         host_names = sorted(set().union(*(names_of(h["name"])
@@ -511,6 +513,7 @@ class VsphereCollector:
                     hint_devices(name) * 2)
                 conn.execute("DELETE FROM devices WHERE name = ? AND source = ?",
                              (name, NAME))
+                forget_links(conn, [name])
         return (f"{n_hosts} hosts, {n_vms} vms, {n_hints} uplink hints, "
                 f"{n_tags} vnic vlans")
 

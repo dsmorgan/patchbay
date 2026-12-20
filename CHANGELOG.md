@@ -24,6 +24,7 @@ put.
 
 ### Changed
 - **Neighbors not monitored yet** is now **Discovered neighbors** (in the Settings menu, its heading, and its search keywords), and it is the first card on **Settings > Devices**, above **Add a device**, because most devices start there. (#551)
+- A declared cable no longer "disagrees with the network" because of an old LLDP report from a device you removed. A device that leaves (removed from Settings > Devices, or no longer listed by LibreNMS, UniFi, or vCenter) takes its discovered link rows along. A powered-off host no longer keeps a row to a device that patchbay doesn't have, since the maps can't draw it. Only a current report with a known device at each end can override a declaration: an old report that a powered-off host keeps on the map gives way to the declaration instead, so the port shows one cable. A switch that still reports the cable on the old port wins over the declaration, as before. (#549)
 
 ## [0.45.0] — 2026-12-18
 

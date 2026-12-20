@@ -279,8 +279,10 @@ keep them in version control, use `patchbay settings import` and
 [The settings file](docs/configuration.md#the-settings-file).
 
 patchbay checks your declarations against the network on every poll. When
-discovery contradicts one, the observation wins and the Settings page reports the
-stale declaration. A port carries one cable, so patchbay never draws both.
+current discovery contradicts one, the observation wins and the Settings page
+reports the stale declaration. A port carries one cable, so patchbay never draws
+both. An old report that patchbay keeps only because the host is powered off
+gives way to the declaration instead.
 
 One port is an exception, because no protocol can describe it: a mirror or SPAN
 destination transmits copies of other ports' traffic, so its MAC table

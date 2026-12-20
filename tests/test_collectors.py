@@ -3351,6 +3351,67 @@ def test_librenms_retires_removed_devices(conn, clean_env, monkeypatch):
     assert {"core-sw1", "fw1", "ap1"} <= names
 
 
+class _LnmsHearsGoneClient(_LnmsFqdnClient):
+    """core-sw1 still hears gone-sw over LLDP on its port 1/0/9."""
+
+    def get(self, url, **kw):
+        r = super().get(url, **kw)
+        if url.endswith("resources/links"):
+            r.json = lambda: {"links": [{
+                "local_device_id": 2, "local_port_name": "1/0/9",
+                "remote_hostname": "gone-sw", "remote_port_name": "p9"}]}
+        return r
+
+
+def _link_rows(conn):
+    return sorted(tuple(r) for r in conn.execute(
+        "SELECT a_device, a_interface, b_device, b_interface, source FROM links"))
+
+
+@pytest.mark.parametrize("client, heard", [(_LnmsFqdnClient, False),
+                                           (_LnmsHearsGoneClient, True)])
+def test_librenms_retiring_a_device_takes_its_link_rows(
+        conn, clean_env, monkeypatch, client, heard):
+    """#549: a device removed from the engine (Settings > Devices remove)
+    takes its discovered link rows along, even one whose far end is a
+    powered-off host, so it can't claim the port against a declared cable.
+    A declared row stays, and so does a row that a live switch still
+    reports in the same poll."""
+    from patchbay.collectors.librenms import LibreNmsCollector
+    pdb.upsert_device(conn, name="gone-sw", source="librenms", role="switch")
+    pdb.upsert_device(conn, name="core-sw1", source="librenms", role="switch")
+    pdb.upsert_device(conn, name="host1", source="vsphere", role="hypervisor",
+                      status="notresponding")
+    for a, ai, b, bi, src in (("gone-sw", "p1", "host1", "nic0", "lldp"),
+                              ("gone-sw", "p2", "host1", "nic1", "declared"),
+                              ("core-sw1", "1/0/1", "host1", "nic2", "lldp")):
+        pdb.upsert_link(conn, a_device=a, a_interface=ai, b_device=b,
+                        b_interface=bi, source=src)
+    conn.execute("UPDATE links SET last_seen = last_seen - 86400")
+    monkeypatch.setattr(httpx, "Client", client)
+    LibreNmsCollector().collect(_lnms_settings(clean_env), conn)
+    assert "gone-sw" not in get_names(conn)
+    expected = [("core-sw1", "1/0/1", "host1", "nic2", "lldp"),
+                ("gone-sw", "p2", "host1", "nic1", "declared")]
+    if heard:
+        # under LibreNMS's spelling until normalize folds it
+        expected.append(("core-sw1.example.net", "1/0/9", "gone-sw", "p9", "lldp"))
+    assert _link_rows(conn) == sorted(expected)
+
+
+def test_unifi_retiring_a_device_takes_its_link_rows(conn, clean_env, monkeypatch):
+    """#549: an AP the controller forgot takes its uplink row along."""
+    from patchbay.collectors.unifi import UnifiCollector
+    pdb.upsert_device(conn, name="ap-old", source="unifi", role="ap")
+    pdb.upsert_link(conn, a_device="ap-old", a_interface="uplink",
+                    b_device="sw-access-01", b_interface="Port 7", source="unifi")
+    monkeypatch.setattr(httpx, "Client", _UnifiClient)
+    UnifiCollector().collect(_unifi_settings(clean_env), conn)
+    assert "ap-old" not in get_names(conn)
+    assert not any("ap-old" in (a, b) for a, _, b, _, _ in _link_rows(conn))
+    assert _link_rows(conn), "the controller's live uplinks are still written"
+
+
 class _LnmsVlanClient(_LnmsClient):
     vlans = [{"device_id": 1, "vlan_vlan": 22, "vlan_name": "lab"}]
 
@@ -4946,6 +5007,8 @@ def test_vsphere_retires_hosts_vcenter_no_longer_reports(conn, clean_env, monkey
     pdb.upsert_interface(conn, device_id=gid, name="vmnic0", mac="02:00:00:00:07:01")
     pdb.upsert_link(conn, a_device="hyp2", a_interface="vmnic0", b_device="sw1",
                     b_interface="1/0/1", source="vsphere-hint")
+    pdb.upsert_link(conn, a_device="hyp2", a_interface="vmnic0", b_device="sw1",
+                    b_interface="1/0/1", source="lldp")
     _vs_stub(monkeypatch, [keep], [])
     VsphereCollector().collect(_vs_settings(clean_env), conn)
     assert {r[0] for r in conn.execute(
@@ -4954,6 +5017,7 @@ def test_vsphere_retires_hosts_vcenter_no_longer_reports(conn, clean_env, monkey
                         (gid,)).fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM links WHERE source='vsphere-hint'"
                         ).fetchone()[0] == 0
+    assert _link_rows(conn) == []                   # the switch's row too (#549)
     assert "fw1" in get_names(conn)                 # other sources untouched
     _vs_stub(monkeypatch, [], [])                   # empty listing: no wipe
     VsphereCollector().collect(_vs_settings(clean_env), conn)

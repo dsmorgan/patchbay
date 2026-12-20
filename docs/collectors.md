@@ -62,7 +62,11 @@ class Collector(Protocol):
    shape, such as a 200 error envelope, must not prune.
    `patchbay.collectors.listing()` returns the list, or `[]` and a note for
    your summary. Link evidence also ages out on its own (a 2-hour TTL in the
-   normalizer), but same-poll pruning is more precise.
+   normalizer), but same-poll pruning is more precise. When you delete device
+   rows, pass their names to `patchbay.normalize.forget_links` before you
+   write this poll's links: a link row to a device that no longer exists
+   can't be drawn, and a powered-off host at its other end would otherwise
+   keep it (#549).
 3. **Retract what a better source supersedes.** Rule 2 covers your source
    changing its mind. This rule covers a row that was right when you wrote it
    and became wrong once another collector arrived — for example, generic

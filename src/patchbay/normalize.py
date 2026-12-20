@@ -21,7 +21,7 @@ import logging
 import re
 import sqlite3
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 
 from . import alerting, db, known_cables
 
@@ -158,6 +158,21 @@ def retire_name(conn: sqlite3.Connection, old: str, heir: str | None) -> None:
         conn.execute(f"DELETE FROM {table} WHERE {col} = ?", (old,))
     conn.execute("DELETE FROM links WHERE a_device = ? OR b_device = ?", (old, old))
     conn.execute("DELETE FROM known_cables WHERE a_device = ? OR b_device = ?", (old, old))
+
+
+def forget_links(conn: sqlite3.Connection, names: Iterable[str]) -> None:
+    """The discovered link rows of devices that stopped existing go with
+    them (#549): a collector calls this with the names whose rows it just
+    deleted. A row to a name that is no device can't be drawn, and kept, it
+    could still claim a port against a declared cable for as long as its
+    other end stayed quiet. A name that a device still holds keeps its rows,
+    and declared rows stay: a declaration's lifecycle is the operator's. A
+    live switch that still hears the device reports the row again."""
+    for name in set(names):
+        if conn.execute("SELECT 1 FROM devices WHERE name = ?", (name,)).fetchone():
+            continue
+        conn.execute("DELETE FROM links WHERE source != 'declared' "
+                     "AND (a_device = ? OR b_device = ?)", (name, name))
 
 
 def retire_source_names(conn: sqlite3.Connection, source: str,
@@ -1882,12 +1897,34 @@ def _quiet_devices(conn: sqlite3.Connection) -> set[str]:
         f"({','.join('?' * len(QUIET_STATUS))})", QUIET_STATUS)}
 
 
-def _outlived(row: sqlite3.Row, quiet: set[str]) -> bool:
+class Quiet:
+    """What the quiet-end exemption reads: the quiet devices, and every
+    device's name, since the exemption holds only for a row that the maps
+    can draw (#549)."""
+
+    def __init__(self, conn: sqlite3.Connection):
+        self.quiet = _quiet_devices(conn)
+        self.names = {r[0] for r in conn.execute("SELECT name FROM devices")}
+
+    def keeps(self, row: sqlite3.Row) -> bool:
+        """Whether a quiet end exempts the row: one end is a quiet device
+        and the other is a device too. A row to a name that is no device,
+        such as a switch removed from Settings, can't be drawn, so a quiet
+        end keeps nothing alive for it."""
+        ends = (row["a_device"], row["b_device"])
+        return bool(self.quiet.intersection(ends)) and self.names.issuperset(ends)
+
+
+def _past_ttl(row: sqlite3.Row) -> bool:
+    """Whether a discovered link row has gone unreported for longer than
+    its source's TTL."""
+    return (row["last_seen"] or 0) < db.now() - SOURCE_TTL.get(row["source"], EVIDENCE_TTL)
+
+
+def _outlived(row: sqlite3.Row, quiet: Quiet) -> bool:
     """Whether a discovered link row is past its source's TTL, and no end
     is a quiet device whose silence explains it: the row expires."""
-    if row["a_device"] in quiet or row["b_device"] in quiet:
-        return False
-    return (row["last_seen"] or 0) < db.now() - SOURCE_TTL.get(row["source"], EVIDENCE_TTL)
+    return _past_ttl(row) and not quiet.keeps(row)
 
 
 def _expire_stale_evidence(conn: sqlite3.Connection) -> int:
@@ -1902,9 +1939,12 @@ def _expire_stale_evidence(conn: sqlite3.Connection) -> int:
     remembered rather than forgotten. A homelab host that is normally off
     (a noisy backup server, say) must not lose its place on the map — and if
     a cable really did move meanwhile, the next poll after it powers on
-    replaces the evidence anyway."""
+    replaces the evidence anyway. The quiet exemption needs the row's other
+    end to be a device as well: a row to a switch removed from Settings
+    can't be drawn, and kept, it would outlive the switch for as long as the
+    host stays off (#549)."""
     cutoff = db.now() - EVIDENCE_TTL
-    quiet = _quiet_devices(conn)
+    quiet = Quiet(conn)
     feeds = unmanaged_feeds(conn)
     dropped = 0
     for r in conn.execute(
@@ -1921,7 +1961,7 @@ def _expire_stale_evidence(conn: sqlite3.Connection) -> int:
             "SELECT name FROM devices WHERE source = 'inference' "
             "AND COALESCE(last_seen, 0) < ?", (cutoff,)).fetchall():
         feeder = feeds.get(r["name"], (None, None))[0]
-        if feeder in quiet:
+        if feeder in quiet.quiet:
             continue
         conn.execute("DELETE FROM devices WHERE name = ?", (r["name"],))
         conn.execute("DELETE FROM links WHERE a_device = ? OR b_device = ?",
@@ -2116,7 +2156,7 @@ def _joins(row: sqlite3.Row, ad: str, ai: str, bd: str, bi: str,
 
 def _fill_unknown_port(conn: sqlite3.Connection,
                        decl: tuple[str, str, str, str],
-                       quiet: set[str]) -> tuple[str, str, str, str]:
+                       quiet: Quiet) -> tuple[str, str, str, str]:
     """A name-only declaration ("edge1:e1/1/24=tv") with its '?' end
     replaced by the port discovery reported for that cable: from a live
     LLDP, UniFi or hint row, else from the cable's known-cables record.
@@ -2168,7 +2208,7 @@ def _apply_declared_links(conn: sqlite3.Connection,
                           prune: bool = True) -> None:
     """Operator-stated cabling wins: insert it, and drop weaker evidence rows
     ('?' ends) for the same device pair that it supersedes."""
-    quiet = _quiet_devices(conn)
+    quiet = Quiet(conn)
     declared = [_fill_unknown_port(conn, d, quiet) for d in declared]
     # undeclaring must actually undeclare: retire rows whose declaration
     # has been removed from the settings — but only when we're sure we have
@@ -2238,26 +2278,44 @@ def _check_declarations(conn: sqlite3.Connection,
     1. A port a declaration claims is reported by live discovery as going
        somewhere else. A port has one cable, so the observation wins and the
        declaration is dropped — silently keeping both would draw two cables
-       out of one port with no clue which is real.
+       out of one port with no clue which is real. Only a current
+       observation decides (#549): both its ends are devices, and it is
+       within its source's TTL. A row past the TTL that a quiet end keeps
+       says where the cable was when the host went quiet, not where it is
+       now. Declarations don't record when they were saved, so such a row
+       never overrides one, even if it was last seen after the save. The
+       declaration supersedes it instead: the row goes, so the port draws
+       one cable. If the declaration is wrong, the old switch reports the
+       cable again once the host is back, and the observation wins then.
     2. The switch's own port description names a different device. Nothing is
        dropped for this one (a description can be the stale half), but the
        disagreement is worth an operator's attention."""
     import re
 
     notes: list[str] = []
+    quiet = Quiet(conn)
+    known = quiet.names
     observed: dict[tuple[str, str], tuple[str, str]] = {}
+    # rows that only the quiet-end exemption keeps: port -> (row id, far device)
+    remembered: dict[tuple[str, str], list[tuple[int, str]]] = {}
     for r in conn.execute(
             "SELECT * FROM links WHERE source IN ('lldp', 'unifi', 'vsphere-hint')"):
-        observed[(r["a_device"], r["a_interface"])] = (r["b_device"], r["b_interface"])
-        observed[(r["b_device"], r["b_interface"])] = (r["a_device"], r["a_interface"])
+        if r["a_device"] not in known or r["b_device"] not in known:
+            continue
+        a, b = (r["a_device"], r["a_interface"]), (r["b_device"], r["b_interface"])
+        if not _past_ttl(r):
+            observed[a], observed[b] = b, a
+        elif quiet.keeps(r):
+            remembered.setdefault(a, []).append((r["id"], b[0]))
+            remembered.setdefault(b, []).append((r["id"], a[0]))
     descr: dict[tuple[str, str], str] = {
         (r["dev"], r["iface"]): r["descr"] for r in conn.execute(
             "SELECT d.name AS dev, i.name AS iface, i.description AS descr "
             "FROM interfaces i JOIN devices d ON d.id = i.device_id "
             "WHERE i.description IS NOT NULL AND i.description != ''")}
-    known = {r["name"] for r in conn.execute("SELECT name FROM devices")}
 
     for ad, ai, bd, bi in declared:
+        superseded: set[int] = set()
         for near, far in (((ad, ai), (bd, bi)), ((bd, bi), (ad, ai))):
             seen = observed.get(near)
             if seen and seen[0] != far[0]:
@@ -2269,7 +2327,9 @@ def _check_declarations(conn: sqlite3.Connection,
                     "DELETE FROM links WHERE source = 'declared' AND "
                     "((a_device=? AND a_interface=?) OR (b_device=? AND b_interface=?))",
                     (*near, *near))
+                superseded.clear()
                 break
+            superseded.update(i for i, other in remembered.get(near, ()) if other != far[0])
             text = descr.get(near)
             if text and far[0] not in known:
                 continue
@@ -2281,6 +2341,7 @@ def _check_declarations(conn: sqlite3.Connection,
                         f"{near[0]}:{near[1]} is declared to {far[0]}, but its "
                         f"port description says {named[0]} ({text!r}) — one of "
                         f"the two is out of date")
+        conn.executemany("DELETE FROM links WHERE id = ?", [(i,) for i in superseded])
     return notes
 
 

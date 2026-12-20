@@ -829,10 +829,16 @@ class LibreNmsCollector:
                 if n:
                     seen_names |= {n, canonical_name(n)}
             if seen_names:
-                conn.execute(
-                    f"DELETE FROM devices WHERE source = ? "
-                    f"AND name NOT IN ({','.join('?' * len(seen_names))})",
-                    (NAME, *sorted(seen_names)))
+                where = (f"source = ? AND name NOT IN "
+                         f"({','.join('?' * len(seen_names))})")
+                args = (NAME, *sorted(seen_names))
+                gone = [r[0] for r in conn.execute(
+                    f"SELECT name FROM devices WHERE {where}", args)]
+                conn.execute(f"DELETE FROM devices WHERE {where}", args)
+                # ...and their link rows (#549); the links below bring back
+                # any that a switch still reports
+                from ..normalize import forget_links
+                forget_links(conn, gone)
 
         links = fetched["links"]
         db.save_raw(conn, source=NAME, endpoint="resources/links", payload=links)
