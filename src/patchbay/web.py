@@ -30,6 +30,7 @@ from markupsafe import Markup, escape
 from fastapi import Body, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Response
 from fastapi.templating import Jinja2Templates
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import alert_view, alerting, db, expected_tunnels, known_cables, silences, transports
 from . import access, config, mcp_token, rotation
@@ -90,6 +91,23 @@ async def _database_busy(request: Request, exc: sqlite3.OperationalError):
     if _is_busy(exc):
         return _busy_response(request)
     raise exc
+
+
+@app.exception_handler(StarletteHTTPException)
+async def _refused_form(request: Request, exc: StarletteHTTPException):
+    """A refusal of a Settings form that the browser posted is a page with
+    the message, not the JSON that a script reads (#554). The Settings
+    page's own script posts JSON and still gets JSON."""
+    from fastapi.exception_handlers import http_exception_handler
+
+    form = request.headers.get("content-type", "").startswith(
+        ("application/x-www-form-urlencoded", "multipart/form-data"))
+    if (request.method != "POST" or not form or not request.url.path.startswith("/settings/")
+            or not isinstance(exc.detail, str) or exc.status_code < 400):
+        return await http_exception_handler(request, exc)
+    response = _login_refused(request, exc.status_code, exc.detail, heading="Nothing changed")
+    response.headers.update(exc.headers or {})
+    return response
 
 
 def _alert_badge(conn) -> dict | None:
@@ -3120,10 +3138,42 @@ async def _login_editor(request: Request) -> dict[str, list[str]]:
     return parse_qs(body.decode("utf-8", "replace"), keep_blank_values=True)
 
 
-def _login_change(request: Request, edit, back: str | None = None) -> Response:
+def _login_refused(request: Request, status: int, message: str, form=None,
+                   back: str | None = None, heading: str = "Login not saved") -> Response:
+    """A refused change to the logins, answered as a page that says why.
+    With `form`, the page holds the login form again as it was typed, without
+    its passwords. The message is patchbay's own words, never a password: no
+    refusal quotes one."""
+    from . import login_view
+
+    shown = retry = None
+    if form is not None:
+        conn = _conn()
+        try:
+            db.init(conn)
+            stored = settings_store.read(conn)
+            doc, _ = settings_store.effective(stored, environment())
+            shown = login_view.page(conn, stored, doc, environment(), load_settings(), False)
+            retry = login_view.retry(form, shown)
+        except Exception:
+            shown = retry = None        # the message alone, with the way back
+        finally:
+            conn.close()
+    response = templates.TemplateResponse(
+        request, "login_refused.html",
+        {"heading": heading, "error": message, "back": back, "logins": shown, "retry": retry,
+         "form": form is not None},
+        status_code=status)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+def _login_change(request: Request, edit, back: str | None = None, form=None,
+                  heading: str = "Login not saved") -> Response:
     """Save a change to the logins, then write the engine's files at once,
     so the engine needn't wait for the next poll. `back`: the setup wizard's
-    screen that posted it (#358)."""
+    screen that posted it (#358). A refusal answers with the page again, and
+    with `form`, the form as typed (#554)."""
     from . import config_backup
 
     settings = load_settings(read_db=False)
@@ -3139,7 +3189,12 @@ def _login_change(request: Request, edit, back: str | None = None) -> Response:
                 logging.getLogger(__name__).warning("config backup engine: %s",
                                                     type(e).__name__)
     except settings_view.Refused as e:
-        raise HTTPException(409 if e.stale else 400, str(e))
+        return _login_refused(request, 409 if e.stale else 400, str(e),
+                              None if e.stale else form, back, heading)
+    except HTTPException as e:
+        if e.status_code == 503 or not isinstance(e.detail, str):
+            raise
+        return _login_refused(request, e.status_code, e.detail, form, back, heading)
     return Response(status_code=303, headers={"Location": back or "/settings/logins?logins=saved",
                                               "Cache-Control": "no-store"})
 
@@ -3150,7 +3205,7 @@ def settings_logins(request: Request, form: dict = Depends(_login_editor)):
     from . import login_view
 
     return _login_change(request, lambda doc, saved: login_view.save(
-        doc, saved, form, Vault(environment())), _back(form.get("next", [""])[0]))
+        doc, saved, form, Vault(environment())), _back(form.get("next", [""])[0]), form)
 
 
 @app.post("/settings/logins/delete")
@@ -3158,7 +3213,8 @@ def settings_logins_delete(request: Request, form: dict = Depends(_login_editor)
     from . import login_view
 
     name, rid = (form.get(k, [""])[0] for k in ("name", "rid"))
-    return _login_change(request, lambda doc, saved: login_view.remove(doc, saved, name, rid))
+    return _login_change(request, lambda doc, saved: login_view.remove(doc, saved, name, rid),
+                         heading="Login not removed")
 
 
 @app.post("/settings/logins/switch")
@@ -3235,10 +3291,16 @@ def settings_host_key_forget(request: Request, form: dict = Depends(_login_edito
             host_keys.forget(conn, load_settings(), name, _author(request, settings),
                              fingerprint)
     except host_keys.Unavailable as e:
-        raise HTTPException(409, f"The key wasn't forgotten: {e}")
+        return _login_refused(request, 409, f"The key wasn't forgotten: {e}",
+                              heading="Key not forgotten")
     except OSError as e:
-        raise HTTPException(503, "The key wasn't forgotten: patchbay couldn't write the request "
-                                 f"({e.strerror or type(e).__name__}).")
+        return _login_refused(request, 503, "The key wasn't forgotten: patchbay couldn't write "
+                                            f"the request ({e.strerror or type(e).__name__}).",
+                              heading="Key not forgotten")
+    except HTTPException as e:
+        if not isinstance(e.detail, str):
+            raise
+        return _login_refused(request, e.status_code, e.detail, heading="Key not forgotten")
     said = "expecting" if fingerprint else "forgotten"
     return Response(status_code=303, headers={"Location": f"/settings/logins?hostkey={said}#hostkeys",
                                               "Cache-Control": "no-store"})

@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% from "_login_form.html" import login_form %}
+{% block title %}{{ heading }} — patchbay{% endblock %}
+{# A refused change to a config backup login (#554): why, and with the form
+   again as it was typed. It never holds a password: those are not put back. #}
+{% block main %}
+<div class="settings">
+<h1>{{ heading }}</h1>
+<p role="alert" class="warn" id="refusal" tabindex="-1" autofocus>{{ error }}</p>
+{% if form and retry and logins %}
+<p class="help">Nothing was saved. Fix what the message says, and save again. Enter any password again: patchbay doesn't put one back in the form.</p>
+{{ login_form(retry, logins, back or '') }}
+<datalist id="oxidized-models">{% for m in logins.models %}<option value="{{ m }}">{% endfor %}</datalist>
+{% endif %}
+<p>{% if back %}<a href="{{ back }}">Back to setup</a>{% else %}<a href="{{ settings_url('logins') }}">Back to Settings</a>{% endif %}</p>
+</div>
+{% include "_settings_style.html" %}
+<script>document.getElementById("refusal").focus();</script>
+{% endblock %}
