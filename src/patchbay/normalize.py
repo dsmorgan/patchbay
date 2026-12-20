@@ -695,12 +695,22 @@ def _merge_group(conn: sqlite3.Connection, rows: list[sqlite3.Row],
 def _rename_refs(conn: sqlite3.Connection) -> None:
     """Point name-based references (links, endpoints, parents) at canonical names."""
     alias_map = dict(conn.execute("SELECT alias, canonical FROM aliases").fetchall())
-    # serials are aliases too
+    # serials are aliases too, but only when exactly one device holds one: two that share it would
+    # leave the alias on whichever row came last (#548)
+    holders: dict[str, list[str]] = {}
     for serial, name in conn.execute(
             "SELECT serial, name FROM devices WHERE serial IS NOT NULL").fetchall():
-        alias_map[serial] = name
-        conn.execute("INSERT OR REPLACE INTO aliases (alias, canonical) VALUES (?, ?)",
-                     (serial, name))
+        holders.setdefault(serial, []).append(name)
+    for serial, names in holders.items():
+        if len(names) == 1:
+            alias_map[serial] = names[0]
+            conn.execute("INSERT OR REPLACE INTO aliases (alias, canonical) VALUES (?, ?)",
+                         (serial, names[0]))
+        elif not conn.execute("SELECT 1 FROM aliases WHERE alias = ? AND seeded = 1",
+                              (serial,)).fetchone():
+            # a row left by an earlier poll, when one device held it
+            alias_map.pop(serial, None)
+            conn.execute("DELETE FROM aliases WHERE alias = ?", (serial,))
     # collapse chains (old -> mid, mid -> new) so a rewrite can't depend on
     # dict iteration order and strand references at an intermediate name
     def resolve(name: str) -> str:

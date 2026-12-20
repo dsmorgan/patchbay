@@ -2570,3 +2570,39 @@ def test_no_vlan_passes_a_port_that_carries_none(conn, role, end):
                  "VALUES (?, '1/0/1', 24, 0, 'test')", (end,))
     normalize(conn)
     assert vids() == [24]
+
+
+def _serial_link(conn, endpoint):
+    pdb.upsert_link(conn, a_device=endpoint, a_interface="p1",
+                    b_device="far1", b_interface="p2", source="lldp")
+
+
+def test_serial_held_by_two_devices_is_not_an_alias(conn):
+    # #548: the alias kept whichever row came last
+    dev(conn, "sw-a", "snmp", serial="SN-SHARED")
+    dev(conn, "sw-b", "unifi", serial="SN-SHARED")
+    dev(conn, "far1", "snmp")
+    _serial_link(conn, "SN-SHARED")
+    normalize(conn)
+    assert get_dev(conn, "sw-a") and get_dev(conn, "sw-b")
+    assert not conn.execute("SELECT 1 FROM aliases WHERE alias='SN-SHARED'").fetchone()
+    assert "SN-SHARED" in {x for r in links(conn) for x in (r[0], r[2])}
+
+
+def test_serial_held_by_one_device_still_aliases(conn):
+    dev(conn, "sw-a", "snmp", serial="SN-ONE")
+    dev(conn, "far1", "snmp")
+    _serial_link(conn, "SN-ONE")
+    normalize(conn)
+    assert conn.execute("SELECT canonical FROM aliases WHERE alias='SN-ONE'"
+                        ).fetchone()[0] == "sw-a"
+    assert {"sw-a", "far1"} == {x for r in links(conn) for x in (r[0], r[2])}
+
+
+def test_serial_alias_from_an_earlier_poll_is_dropped_when_shared(conn):
+    dev(conn, "sw-a", "snmp", serial="SN-LATE")
+    normalize(conn)
+    assert conn.execute("SELECT 1 FROM aliases WHERE alias='SN-LATE'").fetchone()
+    dev(conn, "sw-b", "unifi", serial="SN-LATE")
+    normalize(conn)
+    assert not conn.execute("SELECT 1 FROM aliases WHERE alias='SN-LATE'").fetchone()
