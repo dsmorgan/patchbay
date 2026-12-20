@@ -47,8 +47,19 @@ def test_a_source_that_reports_no_rates_leaves_them_alone(conn):
 
 def test_a_down_port_has_no_current_rate(conn):
     did = _seed(conn)
-    pdb.upsert_interface(conn, device_id=did, name="1/0/1", oper_status="down")
-    assert _rates(conn, "sw1", "1/0/1") == (None, None)
+    for state in ("down", "lowerLayerDown"):
+        pdb.upsert_interface(conn, device_id=did, name="1/0/1", in_bps=5,
+                             out_bps=6, reports_rates=True, oper_status=state)
+        assert _rates(conn, "sw1", "1/0/1") == (None, None)
+        pdb.upsert_interface(conn, device_id=did, name="1/0/1", in_bps=5,
+                             out_bps=6, reports_rates=True, oper_status="up")
+
+
+def test_a_down_report_from_a_source_without_rates_keeps_them(conn):
+    did = _seed(conn)
+    pdb.upsert_interface(conn, device_id=did, name="1/0/1", source="pfsense",
+                         oper_status="down")
+    assert _rates(conn, "sw1", "1/0/1") == (100, 200)
 
 
 def test_librenms_null_rate_clears_the_stored_one(conn, clean_env, monkeypatch):

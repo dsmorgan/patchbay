@@ -1730,11 +1730,12 @@ def upsert_interface(conn: sqlite3.Connection, *, device_id: int, name: str,
     UniFi): an in_bps or out_bps it passes as None means "no rate this
     poll" and is stored as NULL, so the last poll's rate isn't kept as
     current (#561). Other sources leave rates they don't report alone, so
-    they never clear what another source wrote. A port reported down has
-    no current rate whichever source says so."""
+    they never clear what another source wrote. A port such a source
+    reports down has no current rate."""
     unknown = ({k for k in ("in_bps", "out_bps") if fields.get(k) is None}
                if reports_rates else set())
-    if fields.get("oper_status") == "down":
+    if reports_rates and str(fields.get("oper_status") or "").lower() in (
+            "down", "lowerlayerdown"):
         unknown |= {"in_bps", "out_bps"}
     fields = {k: v for k, v in fields.items() if v is not None}
     for k in unknown:
