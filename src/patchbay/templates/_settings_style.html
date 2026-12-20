@@ -61,6 +61,23 @@
   .tag.warn { border-color: var(--warn); }
   .tag.ok { border-color: var(--ok); }
   .row.fresh td { background: var(--selected); }
+  /* Settings > Devices (#552): a device's polling and backup switches, one form each, and the
+     state under each. A button that works without a script; role=switch says on or paused */
+  .rows .swf { display: block; margin: 0; }
+  .sw { display: inline-flex; align-items: center; gap: 0.4rem; background: none; border: 0;
+        padding: 0.1rem 0; font: inherit; font-size: 0.8rem; color: var(--ink); cursor: pointer; }
+  .sw .knob { width: 26px; height: 14px; border-radius: 999px; background: var(--line); position: relative;
+              flex: none; border: 1px solid var(--line); }
+  .sw .knob::after { content: ""; position: absolute; top: 1px; left: 1px; width: 10px; height: 10px;
+                     border-radius: 50%; background: var(--muted); transition: left 0.12s; }
+  .sw[aria-checked="true"] .knob { border-color: var(--ok); }
+  .sw[aria-checked="true"] .knob::after { left: 13px; background: var(--ok); }
+  .sw[aria-checked="false"] .lbl, .rows td .warn { color: var(--warn); }
+  .sw:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+  .sw:disabled { cursor: wait; opacity: 0.55; }
+  .rows td .sub { display: block; color: var(--muted); font-size: 0.76rem; margin-top: 0.15rem; }
+  .rows td .sub .mono { font-size: 0.74rem; }
+  .rows tr.is-paused td:first-child { color: var(--ink2); }
   .find { display: flex; flex-wrap: wrap; gap: 0.4rem 0.9rem; align-items: center; margin: 0 0 0.4rem;
           font-size: 0.82rem; }
   /* buttons: .go and .lk are the shared style's (#492) */
