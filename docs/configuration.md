@@ -314,7 +314,10 @@ copy the files from `data/backups/`. See
 
 Once a day, the poller asks GitHub for the latest patchbay release. **Ops** then
 shows the version that runs, says when a newer release exists, and shows the
-line that upgrades: `docker compose pull && docker compose up -d`. It also says
+steps that upgrade it, one collapsed block for each way to install (Compose with
+pinned image tags, Compose with `latest`, and the Podman bundle), with the Podman
+block open when patchbay runs under Podman, else the Compose-pinned block. The Compose-pinned block names the new version for
+`PATCHBAY_VERSION` and `PATCHBAY_ENGINES`. It also says
 when the last check ran, and when that check failed. A failed check raises no
 alert and fails no poll.
 

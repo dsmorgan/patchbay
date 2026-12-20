@@ -1594,6 +1594,11 @@ Do the same for a backup larger than 4 GiB.
    docker compose pull && docker compose up -d
    ```
 
+   If you pin the image tags, set `PATCHBAY_VERSION` and `PATCHBAY_ENGINES`
+   in the `.env` beside `compose.yaml` to the new version first; without
+   that, the pull fetches the version you already run. **Ops** shows these
+   steps, and the Podman ones, in collapsed blocks, with your install's open.
+
    If **Ops** then says that the stack file is behind, refresh it as in
    [Refresh the stack file](#refresh-the-stack-file).
 

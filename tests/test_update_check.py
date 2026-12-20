@@ -278,7 +278,12 @@ def _ops(settings, **state) -> str:
 
 def test_ops_names_a_newer_release_and_the_command(settings):
     page = _ops(settings, checked=pdb.now() - 120, latest="0.99.0", error=None)
-    assert "0.99.0" in page and uc.UPGRADE_LINE in page.replace("&amp;", "&")
+    flat = page.replace("&amp;", "&")
+    assert "0.99.0" in page and uc.UPGRADE_LINE in flat
+    assert "PATCHBAY_VERSION=0.99.0" in page and "PATCHBAY_ENGINES=0.99.0" in page
+    assert flat.count("<details") == 3 and page.count("(default)") == 1 and "(detected)" not in page and 'data-install="pinned" open' in page
+    assert 'data-install="podman" open' not in page and 'data-install="latest" open' not in page
+    assert "systemctl --user restart patchbay" in page   # collapsed, still there
     assert __version__ in page and "Last check for a newer release: 2 min ago" in page
 
 
@@ -348,16 +353,30 @@ def _view(tmp_path, monkeypatch, running, latest, env):
 def test_docker_view_keeps_the_compose_line(tmp_path, monkeypatch):
     v = _view(tmp_path, monkeypatch, "0.40.0", "0.41.0", {})
     assert v["newer"] and v["podman"] is False and v["guidance"] is None
-    assert v["command"] == uc.UPGRADE_LINE
+    by = {i["key"]: i for i in v["installs"]}
+    assert [k for k, i in by.items() if i["open"]] == ["pinned"]
+    assert by["latest"]["command"] == by["pinned"]["command"] == uc.UPGRADE_LINE
+    assert by["pinned"]["env"].splitlines() == ["PATCHBAY_VERSION=0.41.0", "PATCHBAY_ENGINES=0.41.0"]
+    assert by["latest"]["env"] == ""
 
 
 def test_podman_view_has_the_bundle_steps(tmp_path, monkeypatch):
     v = _view(tmp_path, monkeypatch, "0.40.0", "0.41.0", {"container": "podman"})
-    assert v["podman"] and v["guidance"] is None and "docker compose" not in v["command"]
-    lines = v["command"].splitlines()
+    by = {i["key"]: i for i in v["installs"]}
+    assert v["podman"] and v["guidance"] is None and "docker compose" not in by["podman"]["command"]
+    assert [k for k, i in by.items() if i["open"]] == ["podman"]
+    lines = by["podman"]["command"].splitlines()
     assert lines[0] == "VERSION=0.41.0" and "v$VERSION/patchbay-quadlet.tar.gz" in lines[1]
     assert lines[-2:] == ["systemctl --user daemon-reload", "systemctl --user restart patchbay"]
     assert "docs/podman.md#upgrade" in v["guide"]
+
+
+def test_a_major_step_shows_guidance_and_no_install_steps(settings, monkeypatch):
+    monkeypatch.setattr(uc, "__version__", "1.4.0")
+    from patchbay import release
+    monkeypatch.setattr(release, "LAST_MINOR", {})
+    page = _ops(settings, checked=pdb.now(), latest="3.0.0", error=None)
+    assert "one major version ahead" in page and "<details class=\"install\"" not in page
 
 
 @pytest.mark.parametrize("running,latest,last,names", [
@@ -391,7 +410,8 @@ def test_ops_shows_podman_steps_under_podman(settings, monkeypatch):
     monkeypatch.setenv("container", "podman")
     page = _ops(settings, checked=pdb.now(), latest="0.99.0", error=None)
     assert "VERSION=0.99.0" in page and "patchbay-quadlet.tar.gz" in page
-    assert "docker compose pull" not in page and "docs/podman.md#upgrade" in page
+    assert 'data-install="podman" open' in page and 'data-install="pinned" open' not in page
+    assert "docs/podman.md#upgrade" in page
 
 
 def test_a_next_major_with_no_last_minor_in_the_table_names_the_last_release(monkeypatch):
