@@ -25,7 +25,8 @@
     </div>
     <datalist id="oxidized-models-add">{% for m in logins.models %}<option value="{{ m }}">{% endfor %}</datalist>
     <p class="hint">patchbay sends a saved login password only to the devices that it was saved for, so a
-      new device takes the login's password again, and its enable password too when it has one. You can
+      new device takes the login's password again, and its enable password too when it has one. A login
+      has one password for all its devices, so what you type here replaces it for each of them. You can
       give the device a login later.</p></fieldset>
     {% endif %}
     <p class="hint">The engine checks the device over SNMP before it takes it, which can take up to a

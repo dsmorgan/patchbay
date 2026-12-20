@@ -1082,6 +1082,7 @@ def test_the_backup_switch_pauses_and_resumes(client, conn, env, engine):
 
 def test_the_backup_switch_takes_a_signed_in_session_from_this_site(client, conn, env, clean_env):
     _two(conn, env)
+    before = st.read(conn).doc
     assert client.post("/settings/devices/backup",
                        data={"name": "sw2", "to": "paused"}).status_code == 403
     from patchbay import web
@@ -1089,7 +1090,7 @@ def test_the_backup_switch_takes_a_signed_in_session_from_this_site(client, conn
         for path, data in (("/settings/devices/backup", {"name": "sw2", "to": "paused"}),
                            ("/settings/devices/login", {"device": "sw3", "login": ""})):
             assert anonymous.post(path, data=data, headers=SAME).status_code in (303, 401, 403)
-    assert "paused" not in str(st.read(conn).doc["device_logins"])
+    assert st.read(conn).doc == before
 
 
 def test_a_device_new_to_a_login_takes_its_password_again(client, conn, env, engine):
