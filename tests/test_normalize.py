@@ -2752,6 +2752,215 @@ def test_a_mac_on_its_access_port_and_an_uplink_in_another_vlan_stays(conn):
     assert tuple(_moved_host(conn))[:2] == ("sw1", "p3")
 
 
+# --- a MAC-table entry has an age (#569) --------------------------------------
+# LibreNMS keeps an entry for days after the switch dropped it; `seen_at` says
+# when a read last found it. Each switch below also learns a MAC of its own in
+# the latest read, which is what makes the host's older entry old.
+
+HOUR = 3600
+
+
+def _read(conn, device, interface, hours_ago, mac=MOVER_MAC, vlan=1):
+    from datetime import datetime, timezone
+    at = datetime.fromtimestamp(pdb.now() - hours_ago * HOUR, timezone.utc).isoformat()
+    conn.execute("INSERT OR REPLACE INTO fdb (device, interface, mac, source, vlan, seen_at) "
+                 "VALUES (?, ?, ?, 'librenms', ?, ?)", (device, interface, mac, vlan, at))
+
+
+def _aging_switch(conn, name, n, *ports, read=0):
+    """A switch with `ports`, read `read` hours ago; p99 holds what it still sees."""
+    _mover_switch(conn, name, *ports, "p99")
+    _read(conn, name, "p99", read, mac=f"02:00:00:00:99:{n:02x}")
+
+
+def _spot(conn):
+    """(device, interface, hours since it was seen) of the moving host."""
+    r = conn.execute("SELECT device, interface, last_seen FROM endpoints WHERE mac = ?",
+                     (MOVER_MAC,)).fetchone()
+    return r and (r["device"], r["interface"], round((pdb.now() - r["last_seen"]) / HOUR, 1))
+
+
+def test_a_quiet_hosts_placement_is_dated_to_its_last_sighting(conn):
+    _aging_switch(conn, "sw1", 1, "p3")
+    _read(conn, "sw1", "p3", 0)
+    normalize(conn)
+    assert _spot(conn) == ("sw1", "p3", 0)
+    # one missed read an hour later says nothing yet
+    _read(conn, "sw1", "p3", 1)
+    normalize(conn)
+    assert _spot(conn) == ("sw1", "p3", 0)
+    # a day of them: it stays where it was, a day old, however often we poll
+    _read(conn, "sw1", "p3", 24)
+    normalize(conn)
+    normalize(conn)
+    assert _spot(conn) == ("sw1", "p3", 24)
+    # and it's back as soon as a read finds it
+    _read(conn, "sw1", "p3", 0)
+    normalize(conn)
+    assert _spot(conn) == ("sw1", "p3", 0)
+
+
+def test_a_dhcp_reservation_doesnt_make_a_quiet_host_current_but_arp_does(conn):
+    _aging_switch(conn, "sw1", 1, "p3")
+    _read(conn, "sw1", "p3", 24)
+    _arp(conn)                                # a reservation: refreshed every poll
+    normalize(conn)
+    assert _spot(conn) == ("sw1", "p3", 24)
+    pdb.save_sightings(conn, source="opnsense", kind="static",
+                       rows=[(MOVER_MAC, "192.0.2.40")])
+    normalize(conn)
+    assert _spot(conn) == ("sw1", "p3", 24)
+    # quiet to its switch at read time, but the firewall talks to it
+    pdb.save_sightings(conn, source="opnsense", kind="arp",
+                       rows=[(MOVER_MAC, "192.0.2.40")])
+    normalize(conn)
+    assert _spot(conn) == ("sw1", "p3", 0)
+
+
+@pytest.mark.parametrize("reserved", [True, False])
+@pytest.mark.parametrize("behind", [True, False])
+def test_a_host_gone_for_a_week_loses_its_place(conn, reserved, behind):
+    # LibreNMS keeps the entry for ten days; the week counts from the sighting
+    _aging_switch(conn, "sw1", 1, "p3")
+    decl = [("closet", "sw1", "p3")] if behind else []
+    place = ("closet", "?") if behind else ("sw1", "p3")
+    _read(conn, "sw1", "p3", 6.9 * 24)
+    normalize(conn, declared_unmanaged=decl)
+    assert _spot(conn)[:2] == place
+    _read(conn, "sw1", "p3", 7.1 * 24)
+    if reserved:                              # it keeps its address and name
+        _arp(conn)
+    normalize(conn, declared_unmanaged=decl)
+    assert _spot(conn) == ((None, None, 0) if reserved else None)
+
+
+def test_a_switch_nobody_reads_ages_nothing(conn):
+    # sw1's last read is two days old and had the host: no later read lacks it
+    _aging_switch(conn, "sw1", 1, "p3", read=48)
+    _read(conn, "sw1", "p3", 48)
+    normalize(conn)
+    assert _spot(conn) == ("sw1", "p3", 0)
+
+
+@pytest.mark.parametrize("cabled", [True, False])
+@pytest.mark.parametrize("behind", [True, False])
+def test_a_host_seen_on_another_port_of_its_switch_leaves_the_old_one(conn, behind, cabled):
+    # it moved to another VLAN too, so its old entry stays in the table
+    _aging_switch(conn, "sw1", 1, "p3", "p5")
+    decl = [("closet", "sw1", "p3")] if behind else []
+    _read(conn, "sw1", "p3", 0)
+    _arp(conn)
+    normalize(conn, declared_unmanaged=decl)
+    assert _spot(conn)[:2] == (("closet", "?") if behind else ("sw1", "p3"))
+    if cabled:
+        dev(conn, "hyp1", "vsphere", last_seen=NOW, role="hypervisor", status="up")
+    links = [("sw1", "p5", "hyp1", "vmnic0")] if cabled else []
+    _read(conn, "sw1", "p3", 1)
+    _read(conn, "sw1", "p5", 0, vlan=22)
+    normalize(conn, declared_unmanaged=decl, declared_links=links)
+    # a cabled port says which way it went, not where: no place, but no old one
+    assert _spot(conn)[:2] == ((None, None) if cabled else ("sw1", "p5"))
+
+
+def test_a_host_seen_on_another_switch_leaves_the_old_one(conn):
+    _aging_switch(conn, "sw1", 1, "p3")
+    _aging_switch(conn, "sw2", 2, "p7")
+    _read(conn, "sw1", "p3", 0)
+    normalize(conn)
+    assert _spot(conn)[:2] == ("sw1", "p3")
+    _read(conn, "sw1", "p3", 1)
+    _read(conn, "sw2", "p7", 0)
+    normalize(conn)
+    assert _spot(conn) == ("sw2", "p7", 0)
+
+
+def test_a_host_moved_off_a_switch_that_is_down_takes_its_new_place(conn):
+    # sw1 died with the host in its last read, so its entry never misses one
+    _aging_switch(conn, "sw1", 1, "p3", read=5)
+    _aging_switch(conn, "sw2", 2, "p7")
+    _read(conn, "sw1", "p3", 5)
+    conn.execute("UPDATE devices SET status = 'disabled' WHERE name = 'sw1'")
+    normalize(conn)
+    assert _spot(conn)[:2] == ("sw1", "p3")
+    _read(conn, "sw2", "p7", 0)
+    normalize(conn)
+    assert _spot(conn) == ("sw2", "p7", 0)
+
+
+@pytest.mark.parametrize("link", ["lldp", "learned"])
+def test_an_uplink_that_sees_a_quiet_host_doesnt_move_it(conn, link):
+    # sw2, read after the host woke, learns it on its port toward sw1: that
+    # confirms sw1's older entry. Without LLDP, sw1's own MAC there says so.
+    _aging_switch(conn, "sw1", 1, "p3", "p1")
+    _aging_switch(conn, "sw2", 2, "p2")
+    if link == "lldp":
+        pdb.upsert_link(conn, a_device="sw1", a_interface="p1",
+                        b_device="sw2", b_interface="p2", source="lldp")
+    else:
+        conn.execute("UPDATE interfaces SET mac = '02:00:00:00:51:01' WHERE name = 'p1'")
+        _read(conn, "sw2", "p2", 0, mac="02:00:00:00:51:01")
+    _read(conn, "sw1", "p3", 0)
+    normalize(conn)
+    assert _spot(conn) == ("sw1", "p3", 0)
+    _read(conn, "sw1", "p3", 5)
+    _read(conn, "sw2", "p2", 0)
+    normalize(conn)
+    assert _spot(conn)[:2] == ("sw1", "p3")
+
+
+@pytest.mark.parametrize("residue", ["down", "mirror"])
+def test_a_down_or_mirror_port_doesnt_move_a_quiet_host(conn, residue):
+    _aging_switch(conn, "sw1", 1, "p3", "p5")
+    _read(conn, "sw1", "p3", 5)
+    _read(conn, "sw1", "p5", 0, vlan=22)
+    if residue == "down":
+        conn.execute("UPDATE interfaces SET oper_status = 'down' WHERE name = 'p5'")
+    else:
+        conn.execute("INSERT INTO port_roles (device, interface, role, detail, source) "
+                     "VALUES ('sw1', 'p5', 'monitor-dst', 'session 1', 'oxidized')")
+    normalize(conn)
+    assert _spot(conn) == ("sw1", "p3", 5)
+
+
+def test_an_old_wired_entry_doesnt_take_a_client_off_its_access_point(conn):
+    dev(conn, "ap1", "unifi", last_seen=NOW, role="ap", status="up")
+    _aging_switch(conn, "sw1", 1, "p3")
+    _read(conn, "sw1", "p3", 5)
+    pdb.upsert_endpoint(conn, mac=MOVER_MAC, source="unifi", device="ap1",
+                        interface="HouseNet", ip="192.0.2.40")
+    normalize(conn)
+    assert _spot(conn) == ("ap1", "HouseNet", 0)
+    # back on the wire: the switch reports it now
+    _read(conn, "sw1", "p3", 0)
+    normalize(conn)
+    assert _spot(conn) == ("sw1", "p3", 0)
+
+
+@pytest.mark.parametrize("declared", [True, False])
+def test_an_unmanaged_switch_counts_only_the_macs_still_reported(conn, declared):
+    # the two hosts that went quiet still say something hangs off the port
+    _aging_switch(conn, "sw1", 1, "p3")
+    for i, hours in enumerate((0, 30, 30)):
+        _read(conn, "sw1", "p3", hours, mac=f"02:00:00:00:77:{i:02x}")
+    normalize(conn, declared_unmanaged=[("closet", "sw1", "p3")] if declared else [])
+    name = "closet" if declared else "unmanaged@sw1:p3"
+    model = conn.execute("SELECT model FROM devices WHERE name = ?", (name,)).fetchone()[0]
+    assert "1 MACs" in model
+    assert conn.execute("SELECT COUNT(*) FROM endpoints WHERE device = ?",
+                        (name,)).fetchone()[0] == 3
+
+
+def test_entries_without_a_time_are_current(conn):
+    # a controller lists only what it sees now, and gives no time
+    _aging_switch(conn, "sw1", 1, "p3")
+    _aging_switch(conn, "sw2", 2, "p7")
+    _read(conn, "sw1", "p3", 5)
+    conn.execute("INSERT INTO fdb (device, interface, mac, source) "
+                 "VALUES ('sw2', 'p7', ?, 'unifi')", (MOVER_MAC,))
+    normalize(conn)
+    assert _spot(conn) == ("sw2", "p7", 0)
+
+
 def test_inferred_switch_behind_a_quiet_mac_named_feeder_is_kept(conn):
     # an unnamed controller switch is stored under its MAC, so the inferred
     # switch's own name carries colons on both sides of the feeding port:

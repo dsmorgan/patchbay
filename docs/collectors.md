@@ -113,7 +113,9 @@ feeds them failed or came back empty. It also carries `vlan`, the VLAN the MAC
 was learned in, and that is part of the key: a MAC on a trunk is one row per
 VLAN it talks in. Write the VLAN number when your platform reports it (the
 routed view places trunked hosts by it) and leave the default `0` when it
-doesn't — the view then falls back to the port's access VLAN.
+doesn't — the view then falls back to the port's access VLAN. If your platform
+keeps entries after the switch drops them, write `seen_at`, the time it last saw
+each one (UTC, ISO 8601): without it, every row counts as seen now.
 
 ## Address sightings
 

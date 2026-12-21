@@ -22,6 +22,7 @@ import re
 import sqlite3
 from collections import Counter
 from collections.abc import Callable, Iterable
+from datetime import datetime
 
 from . import alerting, db, known_cables
 
@@ -983,6 +984,79 @@ def residue_ports(conn: sqlite3.Connection) -> dict[tuple[str, str], str]:
 _HEX_SQL = "replace(replace(replace(lower({}), ':', ''), '-', ''), '.', '')"
 
 
+# A source reads a switch's MAC table in one go: an entry last seen this much
+# before the latest one from the same switch wasn't in the latest read
+SAME_READ_S = 600
+
+
+class MacEntries:
+    """The `fdb` rows as evidence of where a MAC is now (#569). LibreNMS keeps
+    an entry for days after the switch dropped it and only `seen_at` tells,
+    so each (device, interface, MAC) has the time a read last found it.
+
+    `age` runs to the latest read of the same switch, never to now: a switch
+    that isn't read ages nothing, and a source whose times lack a zone can't
+    shift it. An entry without a time is its source's current list: age 0."""
+
+    def __init__(self, conn: sqlite3.Connection, macs: set[str] | None = None):
+        read: dict[str, float] = {}
+        for r in conn.execute("SELECT device, MAX(seen_at) AS at FROM fdb GROUP BY device"):
+            if (at := _epoch(r["at"])) is not None:
+                read[r["device"]] = at
+        where, args = "1", ()
+        if macs is not None:
+            where = f"{_HEX_SQL.format('mac')} IN ({','.join('?' * len(macs))})"
+            args = tuple(sorted(macs))
+        # canonical MAC -> {(device, interface): when it was last found}
+        self.at: dict[str, dict[tuple[str, str], float | None]] = {}
+        for r in conn.execute("SELECT device, interface, mac, seen_at FROM fdb "
+                              f"WHERE {where}", args):
+            ports = self.at.setdefault(canon_mac(r["mac"]), {})
+            port, at = (r["device"], r["interface"]), _epoch(r["seen_at"])
+            # one row per VLAN and source: the newest speaks for the port
+            old = ports.get(port, 0.0)
+            ports[port] = None if at is None or old is None else max(at, old)
+        self.read = read
+
+    def age(self, mac: str, port: tuple[str, str]) -> float:
+        at = self.at[canon_mac(mac)][port]
+        return 0.0 if at is None else max(0.0, self.read.get(port[0], at) - at)
+
+    def superseded(self, mac: str, port: tuple[str, str], *,
+                   residue: set[tuple[str, str]] | dict, gone: set[str],
+                   elsewhere: Callable[[tuple[str, str], str], bool]) -> bool:
+        """Whether a read has found the MAC on another port since it was last
+        found on this one: the switch's latest read lacks it here (or the
+        switch is gone, so nobody reads it), and another port's latest read,
+        a later one, has it. A port of the same switch always counts. One of
+        another switch may be the uplink toward this one, which confirms the
+        entry: `elsewhere(port, device)` says it isn't."""
+        ports = self.at[canon_mac(mac)]
+        at = ports[port]
+        if at is None or (port[0] not in gone and self.age(mac, port) <= SAME_READ_S):
+            return False
+        return any(
+            q != port and q not in residue and q[0] not in gone
+            and self.age(mac, q) <= SAME_READ_S
+            and (t is None or t > at + SAME_READ_S)
+            and (q[0] == port[0] or elsewhere(q, port[0]))
+            for q, t in ports.items())
+
+
+def _epoch(iso: str | None) -> float | None:
+    try:
+        return datetime.fromisoformat(iso).timestamp()
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _gone_devices(conn: sqlite3.Connection) -> set[str]:
+    from .device_view import device_gone    # deferred: it reads this module
+
+    return {r["name"] for r in conn.execute("SELECT name, status, last_seen FROM devices")
+            if device_gone(r)}
+
+
 def moved_placements(conn: sqlite3.Connection, *,
                      macs: set[str] | None = None,
                      residue: set[tuple[str, str]] | None = None,
@@ -1006,37 +1080,56 @@ def moved_placements(conn: sqlite3.Connection, *,
     be on the same one. A switch whose fdb rows come from more than one
     source contradicts nothing.
 
+    A host behind an unmanaged switch sits on that switch's feeding ports:
+    the feeding switch's table speaks for it.
+
     A switch that no longer lists the MAC at all contradicts nothing: an
     idle or powered-off host ages out of a switch table in minutes, and
-    ENDPOINT_TTL deliberately keeps it on the map for a week."""
+    ENDPOINT_TTL deliberately keeps it on the map for a week. An entry its
+    source still lists, but no read has found for that long, ends the
+    placement too, and one that a later read supersedes on another port of
+    the switch no longer holds it (#569)."""
     if residue is None:
         residue = set(residue_ports(conn))
     mac_in, args = "1", ()
     if macs is not None:
         if not macs:
             return set()
+        macs = {canon_mac(m) for m in macs}
         mac_in = f"{_HEX_SQL.format('mac')} IN ({','.join('?' * len(macs))})"
         args = tuple(sorted(macs))
     mixed = {r[0] for r in conn.execute(
         "SELECT device FROM fdb GROUP BY device HAVING COUNT(DISTINCT source) > 1")}
+    entries = MacEntries(conn, macs)
     learned: dict[tuple[str, str], set[str]] = {}   # (device, mac) -> ports
-    for r in conn.execute(
-            f"SELECT DISTINCT device, interface, mac FROM fdb WHERE {mac_in}", args):
-        if r["device"] not in mixed and (r["device"], r["interface"]) not in residue:
-            learned.setdefault((r["device"], canon_mac(r["mac"])),
-                               set()).add(r["interface"])
+    for mac, ports in entries.at.items():
+        for port in ports:
+            dev, iface = port
+            if dev in mixed or port in residue:
+                continue
+            on = learned.setdefault((dev, mac), set())
+            if entries.age(mac, port) <= ENDPOINT_TTL and not entries.superseded(
+                    mac, port, residue=residue, gone=set(),
+                    elsewhere=lambda q, device: False):
+                on.add(iface)
     if not learned:
         return set()
     own_ports = {(r["dev"], r["iface"]) for r in conn.execute(
         "SELECT d.name AS dev, i.name AS iface FROM interfaces i "
         "JOIN devices d ON d.id = i.device_id")}
+    feeds = feeding_ports(conn)
     moved = set()
     for r in conn.execute(
             "SELECT mac, device, interface FROM endpoints WHERE device IS NOT NULL "
             f"AND interface IS NOT NULL AND {mac_in}", args):
-        ports = learned.get((r["device"], canon_mac(r["mac"])))
-        if (ports and r["interface"] not in ports
-                and (r["device"], r["interface"]) in own_ports):
+        at = (r["device"], r["interface"])
+        placed = {at} if at in own_ports else \
+            set(feeds.get(r["device"], ())) if r["interface"] == "?" else set()
+        mac = canon_mac(r["mac"])
+        # the tables that speak for the placement: none, no opinion
+        tables = {dev for dev, _ in placed if (dev, mac) in learned}
+        if tables and not any(iface in learned.get((dev, mac), ())
+                              for dev, iface in placed):
             moved.add((r["mac"], r["device"], r["interface"]))
     return moved
 
@@ -1252,12 +1345,26 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
 
     edge: dict[str, list[tuple[str, str]]] = {}   # mac -> [(device, port)]
     per_port: dict[tuple[str, str], set[str]] = {}
+    entries = MacEntries(conn)
+    gone = _gone_devices(conn)
+
+    def elsewhere(port: tuple[str, str], dev: str) -> bool:
+        """Whether a MAC learned on the port isn't behind `dev`: the port has
+        no known cable, and doesn't learn `dev` itself."""
+        return port not in linked and not any(
+            port[1] in fdb_at.get((port[0], m), ()) for m in dev_macs.get(dev, ()))
+
     # DISTINCT: two sources can each own a row for the same triple, but one
     # observation must not count twice (a doubled edge[] entry would break
     # the uniquely-seen endpoint placement below)
     for r in conn.execute("SELECT DISTINCT device, interface, mac FROM fdb"):
-        if (r["device"], r["interface"]) in linked or \
-                (r["device"], r["interface"]) in down_ports:
+        port = (r["device"], r["interface"])
+        if port in linked or port in down_ports:
+            continue
+        # an entry that no read has found for a week, or that a later read
+        # contradicts, says nothing about where the MAC is (#569)
+        if entries.age(r["mac"], port) > ENDPOINT_TTL or entries.superseded(
+                r["mac"], port, residue=down_ports, gone=gone, elsewhere=elsewhere):
             continue
         edge.setdefault(r["mac"], []).append((r["device"], r["interface"]))
         per_port.setdefault((r["device"], r["interface"]), set()).add(r["mac"])
@@ -1271,6 +1378,38 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
         """The port where x's own MAC table learned `dev`, '?' if not one."""
         ports = {p for m in dev_macs.get(dev, ()) for p in fdb_at.get((x, m), ())}
         return ports.pop() if len(ports) == 1 else "?"
+
+    def live(macs: set[str], port: tuple[str, str]) -> int:
+        """How many of a port's MACs its switch still reports."""
+        return sum(entries.age(m, port) <= EVIDENCE_TTL for m in macs)
+
+    arp_seen: dict[str, float] = {}
+    for r in conn.execute("SELECT mac, MAX(last_seen) AS at FROM address_sightings "
+                          "WHERE kind = 'arp' GROUP BY mac"):
+        arp_seen[canon_mac(r["mac"])] = r["at"]
+    aps = {r[0] for r in conn.execute("SELECT name FROM devices WHERE role = 'ap'")}
+
+    def place(mac: str, port: tuple[str, str], device: str, interface: str) -> None:
+        """Place a MAC that `port` learned. While the switch still reports
+        it, that is a sighting now. An older entry keeps the host where it
+        was, with the time it was last seen: by the switch, or by ARP, which
+        names no port but says the host is up. It never takes a wireless
+        client off the access point its controller names."""
+        age = entries.age(mac, port)
+        if age <= EVIDENCE_TTL:
+            db.upsert_endpoint(conn, mac=mac, source="fdb", device=device,
+                               interface=interface)
+            return
+        row = conn.execute("SELECT device FROM endpoints WHERE mac = ?",
+                           (mac.lower(),)).fetchone()
+        if row is not None and row["device"] in aps:
+            return
+        db.upsert_endpoint(conn, mac=mac, source="fdb", device=device,
+                           interface=interface)
+        # set, not raised: a DHCP reservation refreshes the row whether or
+        # not anything holds it
+        conn.execute("UPDATE endpoints SET last_seen = ? WHERE mac = ?",
+                     (max(db.now() - age, arp_seen.get(canon_mac(mac), 0.0)), mac.lower()))
 
     started = db.now()
     inferred = 0
@@ -1312,14 +1451,14 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
         macs = per_port.get((dev, iface), set())
         db.upsert_device(conn, name=name, source="declared",
                          role="unmanaged-switch", status="up",
-                         model=f"declared · {len(macs)} MACs live @ {dev} {iface}")
+                         model=f"declared · {live(macs, (dev, iface))} MACs live @ {dev} {iface}")
         db.upsert_link(conn, a_device=dev, a_interface=iface,
                        b_device=name, b_interface="?", source="fdb-inference")
         # even where the port alone wouldn't place them (a known device beside
         # them, or too few); first, so that a port that does place one wins
         for mac in macs:
             if canon_mac(mac) not in self_macs:
-                db.upsert_endpoint(conn, mac=mac, source="fdb", device=name, interface="?")
+                place(mac, (dev, iface), name, "?")
         inferred += 1
     surplus: list[tuple[str, str, str]] = []   # (device, port, far device) uplinks
     # a managed switch's port to a declared one: what it learns there is on that
@@ -1417,7 +1556,8 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
                 if not named:
                     db.upsert_device(conn, name=ghost, source="inference",
                                      role="unmanaged-switch", status="up",
-                                     model=f"~{len(macs)} MACs behind {dev} {iface}")
+                                     model=f"~{live(macs, (dev, iface))} MACs behind "
+                                           f"{dev} {iface}")
                     db.upsert_link(conn, a_device=dev, a_interface=iface,
                                    b_device=ghost, b_interface="?", source="fdb-inference")
                     _retract_uplinks(conn, dev, iface, keep=None)
@@ -1433,8 +1573,7 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
                                    b_device=owner_dev, b_interface=owner_if,
                                    source="fdb-uplink")
                 for mac in plain if not named else ():   # placed above
-                    db.upsert_endpoint(conn, mac=mac, source="fdb", device=ghost,
-                                       interface="?")
+                    place(mac, (dev, iface), ghost, "?")
                 continue
             for owner_dev, owner_if in resolved:
                 db.upsert_link(conn, a_device=ghost if named else dev,
@@ -1448,17 +1587,16 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
         if len(plain) >= UNMANAGED_MAC_THRESHOLD:
             db.upsert_device(conn, name=ghost, source="inference",
                              role="unmanaged-switch", status="up",
-                             model=f"~{len(plain)} MACs behind {dev} {iface}")
+                             model=f"~{live(plain, (dev, iface))} MACs behind {dev} {iface}")
             db.upsert_link(conn, a_device=dev, a_interface=iface,
                            b_device=ghost, b_interface="?", source="fdb-inference")
             inferred += 1
             for mac in plain:
-                db.upsert_endpoint(conn, mac=mac, source="fdb", device=ghost, interface="?")
+                place(mac, (dev, iface), ghost, "?")
         else:
             for mac in plain:
                 if len(set(edge.get(mac, [])) - far_side) == 1:
-                    db.upsert_endpoint(conn, mac=mac, source="fdb",
-                                       device=dev, interface=iface)
+                    place(mac, (dev, iface), dev, iface)
     # last, because a switch behind a declared one may have linked its own
     # uplink to the declared port just now
     conn.executemany(

@@ -517,10 +517,12 @@ def dashboard(request: Request):
                 per_device[r["dev"]] = per_device.get(r["dev"], 0) + 1
         ep_by_source = {r["source"]: r["n"] for r in conn.execute(
             "SELECT source, COUNT(*) AS n FROM endpoints GROUP BY source")}
-        # a MAC-table row whose placement was withdrawn (#164) is on no port
+        # a MAC-table row whose placement was withdrawn (#164) is on no port,
+        # and one no switch has reported for a while isn't live (#569)
         ep_live = conn.execute(
             "SELECT COUNT(*) FROM endpoints WHERE source = 'fdb' "
-            "AND device IS NOT NULL").fetchone()[0]
+            "AND device IS NOT NULL AND last_seen >= ?",
+            (db.now() - DEVICE_STALE_S,)).fetchone()[0]
         counts = {
             "ports": sum(per_device.values()),
             "endpoints": conn.execute("SELECT COUNT(*) FROM endpoints").fetchone()[0],
