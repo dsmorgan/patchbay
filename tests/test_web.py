@@ -2752,7 +2752,28 @@ def test_rail_device_count_equals_the_overview_cards(clean_env, tmp_path, client
     assert _rail(body)["/guests?state=all"][0] == "2 VMs 1 up 1 off"
 
 
+def test_guests_page_accounts_for_the_rails_vm_count(clean_env, tmp_path, client):
+    path = str(tmp_path / "test.db")
+    seed(path)                                                # vm-a on hyp1
+    _add_devices(path, ("fw2", "firewall", "hyp1", "up", 0), ("vm-b", "vm", None, "down", 0))
+    body = client.get("/guests?state=all").text
+    assert _rail(body)["/guests?state=all"][0] == "2 VMs 1 up 1 off"
+    # the list holds both VMs, the one with no known host too, and says why
+    # it is one longer than the rail's count
+    assert "all (3)" in body
+    assert 'href="/device/vm-b"' in body and 'href="/device/None"' not in body
+    assert "The rail counts fw2 under devices, not VMs." in body
+    assert 'href="/device/vm-b"' in client.get("/").text      # hostless, not hidden
+    # nothing to explain without one
+    c = sqlite3.connect(path)
+    c.execute("DELETE FROM devices WHERE name = 'fw2'")
+    c.commit(); c.close()
+    assert "The rail counts" not in client.get("/guests?state=all").text
+
+
 def test_overview_roles_are_the_network_roles():
+    # normalize's list decides what is a device and not a VM; a role added
+    # there needs a card section on the Overview, or the rail skips it
     from patchbay.attention import DEVICE_ROLES
     from patchbay.normalize import NETWORK_ROLES
 

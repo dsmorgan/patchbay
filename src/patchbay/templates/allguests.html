@@ -16,12 +16,15 @@
   <tr><th>Host</th><th>VM</th><th>IP</th><th>Guest OS</th><th>State</th></tr>
   {% for v in guests %}
   <tr>
-    <td><a href="/device/{{ v.parent | urlencode }}">{{ v.parent }}</a></td>
+    <td>{% if v.parent %}<a href="/device/{{ v.parent | urlencode }}">{{ v.parent }}</a>{% else %}<span class="muted">-</span>{% endif %}</td>
     {{ ui.guest_cells(v) }}
   </tr>
   {% endfor %}
 </table>
 </div>
+{% if as_devices %}
+<p class="muted">The rail counts {{ as_devices | join(", ") }} under devices, not VMs.</p>
+{% endif %}
 {% elif n_total %}
 <p class="muted">Nothing is running —
 <a href="/guests?state=all">show all {{ n_total }}</a>.</p>

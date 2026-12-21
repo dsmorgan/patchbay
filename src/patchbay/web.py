@@ -41,7 +41,7 @@ from .normalize import canonical_name
 from . import config_backup, config_view, device_view, dns_fallback, limits, routed, settings_nav, settings_store, settings_view, shortcuts
 from . import (managed, pins, premigrate, review, scheduled_backup, source_check, source_view, sources, spare_ports,
                stack, stack_health, update_check, upgrade_notes)
-from .attention import (CATEGORIES, DEVICE_STALE_S, EVENT_WINDOW_S, OVERVIEW_ROLES,
+from .attention import (CATEGORIES, DEVICE_ROLES, DEVICE_STALE_S, EVENT_WINDOW_S, OVERVIEW_ROLES,
                         PORT_DOWN_STATES, STALE_MIN,
                         device_totals, drift_report,
                         gateway_state, human_age, human_speed, ip_sort_key, ipam_link,
@@ -502,8 +502,8 @@ def dashboard(request: Request):
         vms_by_host: dict[str, list] = {}
         orphan_vms: list = []
         for v in conn.execute(
-                "SELECT * FROM devices WHERE parent IS NOT NULL "
-                "ORDER BY status != 'up', name"):
+                "SELECT * FROM devices WHERE (parent IS NOT NULL OR role = 'vm') "
+                "AND role IS NOT 'unmanaged-switch' ORDER BY status != 'up', name"):
             target = (vms_by_host.setdefault(v["parent"], []) if v["parent"] in hyp_names
                       else orphan_vms)
             target.append(v)
@@ -5237,16 +5237,19 @@ def all_guests(request: Request, state: str | None = None):
         db.init(conn)
         # everything with a parent — including guests whose role got promoted
         # (a virtualized firewall is still a VM here), same rule the Overview
-        # fold-in applies
+        # fold-in applies — and a VM whose host nobody reported. The rail
+        # counts a promoted one as a device (#567), so the page names those.
         guests = conn.execute(
-            "SELECT * FROM devices WHERE parent IS NOT NULL "
-            "ORDER BY parent, status != 'up', name").fetchall()
+            "SELECT * FROM devices WHERE (parent IS NOT NULL OR role = 'vm') "
+            "AND role IS NOT 'unmanaged-switch' "
+            "ORDER BY parent IS NULL, parent, status != 'up', name").fetchall()
         n_total = len(guests)
         n_running = sum(1 for g in guests if g["status"] == "up")
         shown = guests if show_all else [g for g in guests if g["status"] == "up"]
         return templates.TemplateResponse(request, "allguests.html", {
             "guests": shown, "show_all": show_all,
             "n_total": n_total, "n_running": n_running,
+            "as_devices": [g["name"] for g in shown if g["role"] in DEVICE_ROLES],
         })
     finally:
         conn.close()
