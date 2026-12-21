@@ -8,6 +8,9 @@ put.
 
 ## [Unreleased]
 
+### Changed
+- The rail counts devices and VMs apart, directly below **Overview**. **Devices** counts what the Overview shows as cards: switches, routers, firewalls, access points, and hypervisors, with a virtualized firewall counted once, as a device. **VMs** has its own line that opens the list of all guests, and a powered-off VM counts as **off**, in gray, not as **down**. So the red number is devices that failed, not VMs you turned off. A monitored device with no role, such as a server that patchbay doesn't recognize, has no card on the Overview and is no longer in the total. The collapsed rail shows only the device count and, when it isn't zero, the down count. Snapshots carry the same counts. (#567)
+
 ## [0.46.0] — 2026-12-20
 
 ### Added

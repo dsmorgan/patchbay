@@ -41,7 +41,8 @@ from .normalize import canonical_name
 from . import config_backup, config_view, device_view, dns_fallback, limits, routed, settings_nav, settings_store, settings_view, shortcuts
 from . import (managed, pins, premigrate, review, scheduled_backup, source_check, source_view, sources, spare_ports,
                stack, stack_health, update_check, upgrade_notes)
-from .attention import (CATEGORIES, DEVICE_STALE_S, EVENT_WINDOW_S, PORT_DOWN_STATES, STALE_MIN,
+from .attention import (CATEGORIES, DEVICE_STALE_S, EVENT_WINDOW_S, OVERVIEW_ROLES,
+                        PORT_DOWN_STATES, STALE_MIN,
                         device_totals, drift_report,
                         gateway_state, human_age, human_speed, ip_sort_key, ipam_link,
                         poll_age, source_ages, speed_tier)
@@ -126,7 +127,7 @@ def _alert_badge(conn) -> dict | None:
 
 
 def _shell_context(request: Request) -> dict:
-    """Context every page gets: the rail's device totals (#46) and the
+    """Context every page gets: the rail's totals (#46, #567) and the
     Alerts count (#118). One aggregate read each per render — the rail is
     on every page, so neither can depend on which handler built the page,
     and neither may fail the page (a missing table reads as nothing)."""
@@ -482,16 +483,16 @@ def dashboard(request: Request):
         gateways = conn.execute(
             "SELECT * FROM gateways WHERE last_seen >= ? ORDER BY name",
             (db.now() - DEVICE_STALE_S,)).fetchall()
-        fabric = conn.execute(
-            "SELECT * FROM devices WHERE role IN ('switch','router','firewall') "
-            "ORDER BY role, name"
-        ).fetchall()
-        aps = conn.execute(
-            "SELECT * FROM devices WHERE role = 'ap' ORDER BY status != 'up', name"
-        ).fetchall()
-        hypervisors = conn.execute(
-            "SELECT * FROM devices WHERE role = 'hypervisor' ORDER BY name"
-        ).fetchall()
+
+        def cards(section: str, order: str) -> list:
+            roles = OVERVIEW_ROLES[section]      # what the rail counts too (#567)
+            return conn.execute(
+                f"SELECT * FROM devices WHERE role IN ({','.join('?' * len(roles))}) "
+                f"ORDER BY {order}", roles).fetchall()
+
+        fabric = cards("fabric", "role, name")
+        aps = cards("aps", "status != 'up', name")
+        hypervisors = cards("hypervisors", "name")
         # anything with a parent lives on a hypervisor — including guests
         # whose role got promoted (a virtualized firewall is still a VM here).
         # vms_by_host groups by devices.parent for the folded-in VM table;
