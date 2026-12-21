@@ -446,8 +446,9 @@ positions, deleting a snapshot or stored config history, sign-in, and
   answers (Network: what's out there and how it's wired; Records: what the
   documentation says and whether the network agrees), never for the mechanism
   — a page that fits neither is the case for a third heading, not a longer
-  list. Ops, Settings, and sign-out are utilities and live in the rail's foot, under
-  the device totals (`attention.device_totals`, delivered to every render
+  list. Ops, Settings, and sign-out are utilities and live in the rail's foot. The
+  totals sit under Overview: the devices it shows as cards (`attention.OVERVIEW_ROLES`,
+  one list for both), then the VMs apart (`attention.device_totals`, delivered to every render
   by the `_shell_context` context processor — never per handler; the Alerts
   entry's count comes the same way, from `alerting.open_count`, one read of
   the engine's `alerts` table, never an `attention_items` run). The lit

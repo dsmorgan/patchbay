@@ -228,29 +228,56 @@ DEVICE_STALE_S = 2 * 3600
 DOWN_STATES = {"down", "disabled", "off", "poweredoff", "notresponding"}
 
 
-def device_totals(conn: sqlite3.Connection) -> dict[str, int]:
-    """The rail's device totals (#46): every device patchbay knows (inferred
-    unmanaged switches excluded — they are a guess, not a device), split
-    into up / down / paused / stale. Stale outranks status: a box whose
-    collector stopped reporting it two hours ago is not "up", whatever it
-    said last. A device whose polling is paused (the engine's disable flag,
-    #552) is a decision, not a fault, so it counts as paused, never down.
-    Unknown states count in the total only."""
+# The roles the Overview draws as cards, by section. The rail's device count
+# reads the same table, so it always equals the cards on that page (#567).
+OVERVIEW_ROLES = {
+    "fabric": ("switch", "router", "firewall"),
+    "aps": ("ap",),
+    "hypervisors": ("hypervisor",),
+}
+DEVICE_ROLES = frozenset(r for roles in OVERVIEW_ROLES.values() for r in roles)
+
+
+def _state_bucket(status: str | None, last_seen: float | None, cutoff: float) -> str | None:
+    """up / down / paused / stale, or None for a state nobody knows. Stale
+    outranks status: a box whose collector stopped reporting it two hours ago
+    is not "up", whatever it said last. A device whose polling is paused (the
+    engine's disable flag, #552) is a decision, not a fault, so it is paused,
+    never down."""
+    state = (status or "").lower()
+    if (last_seen or 0) < cutoff:
+        return "stale"
+    if state == "up":
+        return "up"
+    if state == "disabled":
+        return "paused"
+    return "down" if state in DOWN_STATES else None
+
+
+def device_totals(conn: sqlite3.Connection) -> dict:
+    """The rail's totals (#46, #567). The top level counts the devices the
+    Overview shows as cards, split into up / down / paused / stale. `vms`
+    counts the guests apart, with `off` for `down`: a VM that is off is
+    usually off on purpose, and must not raise the number that says a device
+    failed. A virtualized firewall is a device, not a VM, so it counts once.
+    Unknown states count in the total only; a row that is neither (an inferred
+    unmanaged switch, a host with no role) is on no card and in no count."""
     cutoff = db.now() - DEVICE_STALE_S
-    tot = {"total": 0, "up": 0, "down": 0, "paused": 0, "stale": 0}
-    for r in conn.execute(
-            "SELECT status, last_seen FROM devices "
-            "WHERE role IS NULL OR role != 'unmanaged-switch'"):
-        tot["total"] += 1
-        if (r["last_seen"] or 0) < cutoff:
-            tot["stale"] += 1
-        elif (r["status"] or "").lower() == "up":
-            tot["up"] += 1
-        elif (r["status"] or "").lower() == "disabled":
-            tot["paused"] += 1
-        elif (r["status"] or "").lower() in DOWN_STATES:
-            tot["down"] += 1
-    return tot
+    tot: dict = {"total": 0, "up": 0, "down": 0, "paused": 0, "stale": 0}
+    vms = {"total": 0, "up": 0, "off": 0, "paused": 0, "stale": 0}
+    for r in conn.execute("SELECT role, parent, status, last_seen FROM devices"):
+        bucket = _state_bucket(r["status"], r["last_seen"], cutoff)
+        if r["role"] in DEVICE_ROLES:
+            counts = tot
+        elif r["role"] != "unmanaged-switch" and (r["role"] == "vm" or r["parent"]):
+            counts = vms
+            bucket = "off" if bucket == "down" else bucket
+        else:
+            continue
+        counts["total"] += 1
+        if bucket:
+            counts[bucket] += 1
+    return {**tot, "vms": vms}
 
 
 def speed_tier(bps: int | None) -> str:

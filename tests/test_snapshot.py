@@ -498,7 +498,7 @@ def test_snapshot_generates_offline(clean_env, tmp_path):
     t = path.read_text()
     assert "const SNAPSHOT = true" in t
     assert 'id="dev-sw1"' in t and 'id="dev-hyp1"' in t
-    assert "4 devices, 4 up, 0 down" in t     # rail totals, frozen (#46)
+    assert "3 devices, 3 up, 0 down · 1 VM, 1 up, 0 off" in t     # rail totals, frozen (#46, #567)
     # the routed view rides along (#50): its own svg, graph, and a VLAN row
     # anchor for its tags to jump to; the two map scripts share the page
     assert 'id="routed"' in t and "const rg = " in t

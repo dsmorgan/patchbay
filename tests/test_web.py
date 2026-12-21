@@ -2,6 +2,7 @@
 collector has ever run) and on a small synthetic model; missing integrations
 shrink features, never 500."""
 
+import re
 import sqlite3
 from contextlib import closing
 
@@ -2664,53 +2665,118 @@ def test_device_page_lists_vpn_tunnels(clean_env, tmp_path, client):
     assert "VPN tunnels" not in client.get("/device/core1").text
 
 
-# --- rail device totals (#46) ------------------------------------------------
+# --- rail totals (#46, #567) --------------------------------------------------
+
+def _add_devices(path_or_conn, *rows):
+    """rows: (name, role, parent, status, age in seconds)"""
+    own = isinstance(path_or_conn, str)
+    c = sqlite3.connect(path_or_conn) if own else path_or_conn
+    for name, role, parent, status, age in rows:
+        c.execute("INSERT INTO devices (name, source, role, parent, status, last_seen) "
+                  "VALUES (?, 'test', ?, ?, ?, ?)",
+                  (name, role, parent, status, pdb.now() - age))
+    if own:
+        c.commit()
+        c.close()
+
 
 def test_device_totals_buckets(conn):
     from patchbay.attention import device_totals
-    from patchbay import db as pdb
 
-    now = pdb.now()
-    for name, role, status, seen in (
-            ("sw1", "switch", "up", now), ("fw1", "firewall", "up", now),
-            ("ap9", "ap", "down", now), ("vm9", "vm", "poweredOff", now),
-            # its polling paused in the engine (#552): a decision, never "down"
-            ("sw8", "switch", "disabled", now),
-            ("mystery", "switch", None, now),                # unknown: total only
-            ("old1", "switch", "up", now - 3 * 3600),        # stale outranks "up"
-            ("unmanaged@sw1:1/0/9", "unmanaged-switch", "up", now)):  # a guess, not a device
-        conn.execute("INSERT INTO devices (name, source, role, status, last_seen) "
-                     "VALUES (?, 'test', ?, ?, ?)", (name, role, status, seen))
-    t = device_totals(conn)
-    assert t == {"total": 7, "up": 2, "down": 2, "paused": 1, "stale": 1}
+    _add_devices(
+        conn,
+        ("sw1", "switch", None, "up", 0), ("rt1", "router", None, "up", 0),
+        ("hyp1", "hypervisor", None, "notResponding", 0), ("ap9", "ap", None, "down", 0),
+        # its polling paused in the engine (#552): a decision, never "down"
+        ("sw8", "switch", None, "disabled", 0),
+        ("mystery", "switch", None, None, 0),                 # unknown: total only
+        ("old1", "switch", None, "up", 3 * 3600),             # stale outranks "up"
+        ("fw1", "firewall", "hyp1", "up", 0),                 # virtualized: a device, once
+        ("vm1", "vm", "hyp1", "up", 0), ("vm2", "vm", "hyp1", "poweredOff", 0),
+        ("vm3", "vm", None, "down", 0),                       # its host isn't known
+        ("vm4", None, "hyp1", "disabled", 0), ("vm5", "vm", "hyp1", "up", 3 * 3600),
+        ("vm6", "vm", "hyp1", None, 0),
+        # on no card, so in no count: a guess, and a host with no role
+        ("unmanaged@sw1:1/0/9", "unmanaged-switch", None, "up", 0),
+        ("box1", None, None, "up", 0))
+    assert device_totals(conn) == {
+        "total": 8, "up": 3, "down": 2, "paused": 1, "stale": 1,
+        "vms": {"total": 6, "up": 1, "off": 2, "paused": 1, "stale": 1}}
 
 
-def test_rail_carries_device_totals(clean_env, tmp_path, client):
-    # every shell page's rail shows how many devices patchbay knows and how
-    # they split; the numbers come from one shared query, not the handler
+def _rail(body):
+    """The rail's totals: {href: (its text, its markup)}, spaces collapsed."""
+    nav = body[body.index('<nav class="rail"'):body.index("</nav>", body.index('<nav class="rail"'))]
+    return {href: (" ".join(re.sub(r"<[^>]+>", " ", inner).split()), attrs + inner)
+            for attrs, href, inner in re.findall(
+                r'<a (class="rail-totals[^"]*" href="([^"]+)"[^>]*>)(.*?)</a>', nav, re.S)}
+
+
+def test_rail_counts_devices_and_vms_apart(clean_env, tmp_path, client):
+    # every shell page's rail carries both; the numbers come from one shared
+    # query, not the handler
+    path = str(tmp_path / "test.db")
+    seed(path)                                                # sw1 fw1 hyp1 + vm-a
+    _add_devices(path, ("ap9", "ap", None, "down", 0), ("old1", "switch", None, "up", 4 * 3600))
+    for p in ("/", "/vlans", "/device/sw1", "/routed"):
+        rail = _rail(client.get(p).text)
+        assert rail["/"][0] == "5 devices 3 up 1 down 1 stale", p
+        assert rail["/guests?state=all"][0] == "1 VM 1 up 0 off", p
+    # powering a VM off changes the VM line only, and is never "down"
+    c = sqlite3.connect(path)
+    c.execute("UPDATE devices SET status = 'poweredOff' WHERE name = 'vm-a'")
+    c.commit(); c.close()
+    rail = _rail(client.get("/").text)
+    assert rail["/"][0] == "5 devices 3 up 1 down 1 stale"
+    assert rail["/guests?state=all"][0] == "1 VM 0 up 1 off"
+    assert 'class="dot off"' in rail["/guests?state=all"][1]
+    assert "dot down" not in rail["/guests?state=all"][1]
+    # a paused device is its own count (#552)
+    _add_devices(path, ("sw8", "switch", None, "disabled", 0))
+    rail = _rail(client.get("/").text)
+    assert rail["/"][0] == "6 devices 3 up 1 down 1 paused 1 stale"
+    assert 'aria-label="6 devices · 3 up · 1 down · 1 paused (polling paused)' in rail["/"][1]
+
+
+def test_rail_device_count_equals_the_overview_cards(clean_env, tmp_path, client):
     path = str(tmp_path / "test.db")
     seed(path)
-    c = sqlite3.connect(path)
-    c.execute("INSERT INTO devices (name, source, role, status, last_seen) VALUES "
-              "('ap9', 'unifi', 'ap', 'down', strftime('%s','now'))")
-    c.execute("INSERT INTO devices (name, source, role, status, last_seen) VALUES "
-              "('old1', 'librenms', 'switch', 'up', strftime('%s','now') - 4 * 3600)")
-    c.commit(); c.close()
-    for p in ("/", "/vlans", "/device/sw1", "/routed"):
-        body = client.get(p).text
-        assert 'class="rail-totals"' in body, p
-        assert "6 devices" in body, p            # sw1 fw1 hyp1 vm-a ap9 old1
-        assert '</i>4<span class="rail-label">up<' in body, p
-        assert '</i>1<span class="rail-label">down<' in body, p
-        assert '</i>1<span class="rail-label">stale<' in body, p
-        assert 'rail-label">paused<' not in body, p      # only when there is one
-    c = sqlite3.connect(path)
-    c.execute("INSERT INTO devices (name, source, role, status, last_seen) VALUES "
-              "('sw8', 'librenms', 'switch', 'disabled', strftime('%s','now'))")
-    c.commit(); c.close()
+    _add_devices(path, ("rt1", "router", None, "up", 0), ("ap9", "ap", None, "down", 0),
+                 ("fw2", "firewall", "hyp1", "up", 0), ("vm-b", "vm", "hyp1", "down", 0),
+                 ("box1", None, None, "up", 0),
+                 ("unmanaged@sw1:1/0/9", "unmanaged-switch", None, "up", 0))
     body = client.get("/").text
-    assert '</i>1<span class="rail-label">paused<' in body       # #552: never "down"
-    assert '</i>1<span class="rail-label">down<' in body and "1 paused" in body
+    cards = re.findall(r'<div class="card (?:switch|router|firewall|ap|hypervisor)"', body)
+    assert len(cards) == 6
+    assert _rail(body)["/"][0].startswith("6 devices ")
+    assert _rail(body)["/guests?state=all"][0] == "2 VMs 1 up 1 off"
+
+
+def test_overview_roles_are_the_network_roles():
+    from patchbay.attention import DEVICE_ROLES
+    from patchbay.normalize import NETWORK_ROLES
+
+    assert DEVICE_ROLES == NETWORK_ROLES
+
+
+def test_rail_totals_sit_under_overview_and_shrink_when_collapsed(
+        clean_env, tmp_path, client):
+    path = str(tmp_path / "test.db")
+    seed(path)
+    body = client.get("/").text
+    at = [body.index(x) for x in ('data-name="Overview"', 'class="rail-totals"',
+                                  'class="rail-totals more"', 'data-name="Alerts"')]
+    assert at == sorted(at)
+    # .more is what the collapsed rail hides: all but the total and a nonzero down
+    assert _rail(body)["/"][1].count('class="tot more"') == 2       # up, and 0 down
+    assert body.count("--rail-tot-more: none") == 2                 # collapsed, and 640px
+    _add_devices(path, ("ap9", "ap", None, "down", 0))
+    assert '<span class="tot"><i class="dot down"></i>1' in _rail(client.get("/").text)["/"][1]
+    # no VMs, no VM line
+    c = sqlite3.connect(path)
+    c.execute("DELETE FROM devices WHERE role = 'vm'")
+    c.commit(); c.close()
+    assert set(_rail(client.get("/").text)) == {"/"}
 
 
 # --- topology: port names on hover (#48) --------------------------------------
