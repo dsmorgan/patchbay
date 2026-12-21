@@ -2813,8 +2813,18 @@ def test_a_dhcp_reservation_doesnt_make_a_quiet_host_current_but_arp_does(conn):
     # quiet to its switch at read time, but the firewall talks to it
     pdb.save_sightings(conn, source="opnsense", kind="arp",
                        rows=[(MOVER_MAC, "192.0.2.40")])
+    # normalize runs after each source: LibreNMS's comes before this poll's
+    # ARP, and the last poll's holds until then, or the host would flicker
+    for minutes in (0, 5):
+        conn.execute("UPDATE address_sightings SET last_seen = ? WHERE kind = 'arp'",
+                     (pdb.now() - minutes * 60,))
+        normalize(conn)
+        assert _spot(conn) == ("sw1", "p3", 0)
+    # ARP lost it too, three hours ago
+    conn.execute("UPDATE address_sightings SET last_seen = ? WHERE kind = 'arp'",
+                 (pdb.now() - 3 * HOUR,))
     normalize(conn)
-    assert _spot(conn) == ("sw1", "p3", 0)
+    assert _spot(conn) == ("sw1", "p3", 3)
 
 
 @pytest.mark.parametrize("reserved", [True, False])
@@ -2906,6 +2916,39 @@ def test_an_uplink_that_sees_a_quiet_host_doesnt_move_it(conn, link):
     _read(conn, "sw2", "p2", 0)
     normalize(conn)
     assert _spot(conn)[:2] == ("sw1", "p3")
+    if link == "lldp":                      # placed by the old entry, at its age
+        assert _spot(conn)[2] == 5
+
+
+def test_a_chain_without_lldp_doesnt_pull_a_quiet_host_off_its_port(conn):
+    # sw1 - sw2 - sw3, no LLDP and no switch MACs known; the host is on sw3
+    # p5 and wasn't in sw3's latest read, but was in sw2's and sw1's, on their
+    # ports toward sw3. Those ports also learn sw3's other host, on p6 there.
+    _aging_switch(conn, "sw1", 1, "p1")
+    _aging_switch(conn, "sw2", 2, "p1", "p2")
+    _aging_switch(conn, "sw3", 3, "p1", "p5", "p6")
+    h1, h2, other = (f"02:00:00:00:99:{n:02x}" for n in (1, 2, 0x66))
+    for port, macs in {("sw1", "p1"): (h2, other), ("sw2", "p1"): (h1,),
+                       ("sw2", "p2"): (other,), ("sw3", "p1"): (h1, h2),
+                       ("sw3", "p6"): (other,)}.items():
+        for mac in macs:
+            _read(conn, *port, 0, mac=mac)
+    _read(conn, "sw3", "p5", 0)
+    normalize(conn)
+    assert _spot(conn)[:2] == ("sw3", "p5")
+    _read(conn, "sw3", "p5", 1)
+    _read(conn, "sw2", "p2", 0)
+    _read(conn, "sw1", "p1", 0)
+    normalize(conn)
+    assert _spot(conn)[:2] == ("sw3", "p5")
+    # it really moves, to sw1 p7: the other switches learn it the other way
+    pdb.upsert_interface(conn, device_id=conn.execute(
+        "SELECT id FROM devices WHERE name = 'sw1'").fetchone()[0],
+        name="p7", oper_status="up")
+    conn.execute("DELETE FROM fdb WHERE mac = ? AND device != 'sw3'", (MOVER_MAC,))
+    _read(conn, "sw1", "p7", 0)
+    normalize(conn)
+    assert _spot(conn) == ("sw1", "p7", 0)
 
 
 @pytest.mark.parametrize("residue", ["down", "mirror"])
