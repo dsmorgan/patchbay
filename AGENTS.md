@@ -384,6 +384,9 @@ positions, deleting a snapshot or stored config history, sign-in, and
   LibreNMS keeps an entry for days after the switch dropped it: the collector
   skips those in a VLAN the MAC has left (`_current_fdb`). A newer entry on
   another switch in the same VLAN contradicts nothing: it can be the uplink.
+  So an entry is a sighting at its `seen_at`, never at the poll that read it:
+  `normalize.MacEntries` holds the ages (to the switch's latest read, not to
+  now) and the one rule for when an entry elsewhere supersedes it (#569).
 - **Some ports lie by design.** A mirror/SPAN destination (`port_roles.role =
   'monitor-dst'`, parsed from the running-config) transmits copies of other
   ports' traffic: its MAC table describes the rest of the fabric, so it's

@@ -809,6 +809,38 @@ def _graph_at(client, qs):
     m = re.search(r"const graph = (\{.*?\});", r.text, re.S)
     assert m
     return json.loads(m.group(1))
+
+
+def test_map_shows_a_host_that_left_as_unknown_since_it_was_seen(clean_env, tmp_path, client):
+    # #569: two hosts behind one unmanaged switch; sw1's latest read has one of
+    # them, and LibreNMS still lists the other, last seen 34 hours ago
+    from datetime import datetime, timedelta, timezone
+    from patchbay.normalize import normalize
+
+    clean_env.setenv("LIBRENMS_URL", "http://librenms.example.net")
+    clean_env.setenv("LIBRENMS_TOKEN", "t")
+    path = str(tmp_path / "test.db")
+    seed(path)
+    c = sqlite3.connect(path); c.row_factory = sqlite3.Row
+    sid = c.execute("SELECT id FROM devices WHERE name = 'sw1'").fetchone()[0]
+    pdb.upsert_interface(c, device_id=sid, name="1/0/8", oper_status="up")
+    now = datetime.now(timezone.utc)
+    for mac, name, ip, hours in (("02:00:00:00:08:01", "phone1", "192.0.2.61", 0),
+                                 ("02:00:00:00:08:02", "spare-sw", "192.0.2.62", 34)):
+        pdb.upsert_endpoint(c, mac=mac, source="opnsense", ip=ip, hostname=name)
+        c.execute("INSERT INTO fdb (device, interface, mac, vlan, seen_at) "
+                  "VALUES ('sw1', '1/0/8', ?, 1, ?)",
+                  (mac, (now - timedelta(hours=hours)).isoformat()))
+    pdb.record_source_success(c, "librenms", pdb.now() - 5)
+    normalize(c, declared_unmanaged=[("closet", "sw1", "1/0/8")])
+    c.commit(); c.close()
+    nodes = {n["name"]: n for n in _graph(client, tmp_path)["nodes"]}
+    assert (nodes["phone1"]["status"], nodes["phone1"]["seen"]) == ("up", 0)
+    assert nodes["spare-sw"]["status"] == "unknown"
+    assert abs(nodes["spare-sw"]["seen"] - 34 * 60) <= 1
+    assert "1 MACs" in nodes["closet"]["sub"]
+
+
 # --- overview-exceptions ---
 
 def test_overview_attention_list_is_flat_and_below_the_counts(clean_env, tmp_path, client):

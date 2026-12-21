@@ -60,7 +60,9 @@ No single source sees the whole network; correlation across four does:
 
 1. **LLDP** (via LibreNMS) — switch↔switch, switch↔AP, switch↔hypervisor links.
 2. **FDB/MAC tables** — places every endpoint MAC on a physical port. A port with many
-   learned MACs and no LLDP neighbor ⇒ an inferred unmanaged switch.
+   learned MACs and no LLDP neighbor ⇒ an inferred unmanaged switch. An entry counts from
+   when the switch last reported it: an old one keeps a quiet host in place, as unknown,
+   for 7 days, and gives way as soon as the MAC turns up on another port.
 3. **Hypervisor network hints** — ESXi's CDP/LLDP hints tie each physical NIC to a switch
    port, extending the map through vSwitches to VMs.
 4. **IPAM + DHCP leases** — turns MACs into names and subnets.

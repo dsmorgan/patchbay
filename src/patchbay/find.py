@@ -613,8 +613,9 @@ def stale_judge(conn: sqlite3.Connection, settings):
     source has finished a successful collection (#183) that began after
     `last_seen`, so it looked and did not see the MAC again; False when it
     has not. A placement the normalizer made from the MAC tables (source
-    `fdb`) is judged against every collector that feeds them, since the
-    normalizer stamps it whenever any of their rows still lists the MAC.
+    `fdb`) is judged against every collector that feeds them: the normalizer
+    stamps it while any switch still reports the MAC, and dates it to the
+    last sighting once none does (#569).
 
     None when that can't be judged: a source it rests on is itself stale
     (failing), so its silence, or its leftover MAC-table rows, say nothing.

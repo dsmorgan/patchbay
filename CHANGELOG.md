@@ -11,6 +11,9 @@ put.
 ### Changed
 - The rail counts devices and VMs apart, directly below **Overview**. **Devices** counts what the Overview shows as cards: switches, routers, firewalls, access points, and hypervisors, with a virtualized firewall counted once, as a device. **VMs** has its own line that opens the list of all guests (which names any guest the rail counts as a device, and now lists a VM whose host isn't known), and a powered-off VM counts as **off**, in gray, not as **down**. So the red number is devices that failed, not VMs you turned off. A monitored device with no role, such as a server that patchbay doesn't recognize, has no card on the Overview and is no longer in the total. The collapsed rail shows only the device count and, when it isn't zero, the down count. Snapshots carry the same counts. (#567)
 
+### Fixed
+- A wired host that left the network no longer stays up on the map for as long as LibreNMS keeps its old MAC-table entry, up to 10 days. A host's last-seen time is now when its switch last saw it. If the switch hasn't reported the host for 2 hours, up to its latest read, the host shows as unknown, unless the firewall's ARP table still lists it. It leaves the map 7 days after it was last seen, not 7 days after LibreNMS drops the entry. When a read finds the MAC on another port, the old entry gives way at once: on the same switch, on another switch, behind an unmanaged switch, or when the old switch is down. An unmanaged switch's MAC count and the Overview's "live on switch ports" leave out entries that the switch no longer reports. With LibreNMS's default schedule, which reads MAC tables every 6 hours, a host that is asleep during a read and isn't in the ARP table shows as unknown until the next read. (#569)
+
 ## [0.46.0] — 2026-12-20
 
 ### Added
