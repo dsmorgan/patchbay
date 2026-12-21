@@ -5,7 +5,7 @@
 #
 # The tag AND the digest pin the engine. Dependabot proposes both together
 # (.github/dependabot.yml); a merged bump ships in the next release.
-FROM oxidized/oxidized:0.38.1@sha256:bc73a214316c18ab50a3021a34ab99eb72eb9845e13f0e7513f459546d411fc6
+FROM oxidized/oxidized:1.0.0@sha256:ea9c44f0472707afdec8bb00ab8a7dafd7269604d5d77cd775c574f91690025c
 
 # the scripts keep their executable bits from git
 # The link volume's mount point, as the entrypoint leaves it (root, group
