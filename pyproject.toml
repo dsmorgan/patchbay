@@ -17,9 +17,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-web = ["fastapi>=0.167.0", "uvicorn>=0.56.0", "jinja2>=3.1", "mcp>=2.3,<3",
+web = ["fastapi>=0.168.3", "uvicorn>=0.58.0", "jinja2>=3.1", "mcp>=2.3,<3",
        # the setup page's restore streams its upload (#360)
-       "python-multipart>=0.0.34"]
+       "python-multipart>=0.0.37"]
 # pytest-xdist: CI runs the suite with -n auto (#536)
 dev = ["pytest>=9.2.0", "pytest-xdist>=3.8"]
 
