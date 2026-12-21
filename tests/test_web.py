@@ -839,6 +839,7 @@ def test_map_shows_a_host_that_left_as_unknown_since_it_was_seen(clean_env, tmp_
     assert nodes["spare-sw"]["status"] == "unknown"
     assert abs(nodes["spare-sw"]["seen"] - 34 * 60) <= 1
     assert "1 MACs" in nodes["closet"]["sub"]
+    assert "1 live on switch ports" in client.get("/").text
 
 
 # --- overview-exceptions ---

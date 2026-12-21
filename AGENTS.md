@@ -386,7 +386,8 @@ positions, deleting a snapshot or stored config history, sign-in, and
   another switch in the same VLAN contradicts nothing: it can be the uplink.
   So an entry is a sighting at its `seen_at`, never at the poll that read it:
   `normalize.MacEntries` holds the ages (to the switch's latest read, not to
-  now) and the one rule for when an entry elsewhere supersedes it (#569).
+  now) and says when an entry elsewhere supersedes it (#569); a port of another
+  switch that leads back to the entry's own never does.
 - **Some ports lie by design.** A mirror/SPAN destination (`port_roles.role =
   'monitor-dst'`, parsed from the running-config) transmits copies of other
   ports' traffic: its MAC table describes the rest of the fabric, so it's
