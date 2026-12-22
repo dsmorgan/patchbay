@@ -8,6 +8,35 @@ put.
 
 ## [Unreleased]
 
+## [0.49.0] — 2026-12-22
+
+### Upgrade notes
+- Release 0.90.0 will upgrade only a database that 0.49.0 or later has run on, because it removes the code that converts older ones. Before you upgrade to 0.90.0, run 0.49.x and let it poll once. If you upgrade to each release as it comes out, there is nothing more to do. (#441)
+- Clock times in the UI and in snapshots are in the server's time zone, which is UTC until you set `TZ`. To see your local time, set `TZ` for the containers, for example `TZ=Europe/Berlin` in the `.env` file next to `compose.yaml`, and recreate them. The daily snapshot and the scheduled backup follow the same zone. (#620)
+- The stack files and the Podman units now name exact MariaDB and Redis images. After you refresh those files, `docker compose pull` no longer updates MariaDB or Redis by itself: to get their updates, download `compose.yaml` (or the Podman unit bundle) again when you upgrade, even if **Ops** doesn't ask you to. (#515)
+
+### Changed
+- Clock times in the UI and the snapshot show the server's local time with its zone, such as `14:54 EST`. Set `TZ` to choose the zone. (#620)
+- Durations read the same everywhere (`5 min`, `2 h`, `3 d`), backup sizes read as `1.1 MB`, and the Settings overview says `every 5 minutes`. (#620)
+- The MCP `drift` tool gives the pin refusal times `since` and `next_try` in ISO 8601 UTC, not as Unix numbers. (#620)
+- **Settings > Devices** picks each device's config backup login, and asks for a password only when patchbay needs it for that device. **New login...** there makes a login and gives it to the device in one save. **Settings > Config backup logins** is the one place to change a saved password: a different password typed on a device's form is refused. A password typed on a device's form goes to that device and to those that already had it, not to others that wait for theirs. (#637)
+- **Settings > Devices** says whether a password and an enable password are saved for the login you pick, and whether the device can use them. Settings tables edit one row at a time: opening another drops what you typed. (#629)
+- Pages use plain names for link sources, alert rule settings, silences, device roles, and data sources, say "Delete" for every deletion and "version" for config history, and no longer write "1 ports". (#622)
+- The stack files and the Podman units pin MariaDB 10.11 and Redis 7 by digest. You get the pins when you next refresh those files. (#515)
+- The Backups page says that scheduled backups share the data volume with the database. (#515)
+- The MCP library is 2.4.0. Answers from the MCP tools are more compact, and an error message for bad input no longer repeats what was sent. An install from source needs `mcp` 2.4.0 or later. (#635)
+- The link source tiers are defined in one place, so a new collector that reports links changes one list. (#624)
+
+### Fixed
+- Saving only a new password for a login no longer deletes its enable password after a device's address changed. (#629)
+- Pages no longer show a few things that weren't true. Internet and VPN links show the WAN or tunnel port's own VLANs instead of the firewall's inside ones. On **Ops > Status**, an engine that patchbay doesn't check, and a part the engine doesn't report, are gray instead of green. A powered-off VM reads "off". The **Overview** port count matches the **Ports** page. The snapshot's device heading matches its header. A stale device's page says when it was last reported. The pin setting says where the LibreNMS token is. The link from a VM to its host names no port called "vm". (#618)
+- The maps match their legends, explain an empty map, keep labels and addresses readable, and use plain words in tooltips. The demo network now has VLAN members and real source names. (#621)
+- A page that can't be shown, such as an unknown device, says why in a normal patchbay page instead of raw text. (#619)
+- A device that fails to add keeps what you typed, except passwords, and gives a plain reason. (#619)
+- **Alerts** fits narrow screens, port speeds take less height, and **Ops** shows the whole stack file commands with a **Copy** button. (#619)
+- Page titles match on every page, and **Settings** explains patch panels and logins again. (#619)
+- Under Podman, **Ops** says "Podman unit bundle" instead of "stack file", and several out-of-date lines in the guides are corrected. (#515)
+
 ## [0.48.0] — 2026-12-22
 
 ### Upgrade notes

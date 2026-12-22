@@ -196,3 +196,34 @@ devices' backups fail. An IOS device with more than one `key` line in a `tacacs 
 or `radius server` block gets one stored change on its first backup, when the key it \
 used to show is hidden (#574)."""
 applies = "managed_config_backup"
+
+[[note]]
+id = "baseline-before-0-90"
+release = "0.49.0"
+kind = "confirm"
+title = "Run 0.49.x once before you upgrade to 0.90.0"
+body = """Release 0.90.0 will upgrade only a database that 0.49.0 or later has run on, \
+because it removes the code that converts older ones. Before you upgrade to 0.90.0, run \
+0.49.x and let it poll once. If you upgrade to each release as it comes out, there is \
+nothing more to do (#441)."""
+
+[[note]]
+id = "local-clock-times"
+release = "0.49.0"
+kind = "confirm"
+title = "Clock times are in the server's time zone"
+body = """Clock times in the UI and in snapshots are in the server's time zone, which is UTC \
+until you set `TZ`. To see your local time, set `TZ` for the containers, for example \
+`TZ=Europe/Berlin` in the `.env` file next to `compose.yaml`, and recreate them. The daily \
+snapshot and the scheduled backup follow the same zone (#620)."""
+
+[[note]]
+id = "mariadb-redis-pins"
+release = "0.49.0"
+kind = "confirm"
+title = "MariaDB and Redis updates come with the stack file"
+body = """The stack files and the Podman units now name exact MariaDB and Redis images. After \
+you refresh those files, `docker compose pull` no longer updates MariaDB or Redis by itself: \
+to get their updates, download `compose.yaml` (or the Podman unit bundle) again when you \
+upgrade, even if **Ops** doesn't ask you to (#515)."""
+applies = "managed_monitor"
