@@ -14,8 +14,6 @@ put.
 
 ### Fixed
 - The collapsed rail keeps the VM count. It shows under the device count, tagged "VM", and its tooltip still says how many VMs are up and off. (#596)
-
-### Fixed
 - The top bar's poll time, stale-source count, and **auto-refresh** toggle now show on every page, including Configs. The shell context supplies them, so a page can't leave them out. Pages with forms or open output still hold off a reload while you type or review. (#597)
 
 ## [0.47.0] — 2026-12-21

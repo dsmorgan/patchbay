@@ -458,11 +458,16 @@ def test_mcp_freshness_lists_a_failing_and_a_never_succeeded_source(
 def test_every_page_carries_the_poll_time_and_auto_refresh(clean_env, sources, tmp_path):
     """The top bar's poll time, stale count and auto-refresh toggle come from
     the shell context, so no page can leave them out. Walks every HTML page
-    route that takes no path parameter, plus one drill-down of each kind."""
+    route that takes no path parameter, plus one drill-down of each kind, as
+    a signed-in visitor over HTTPS (/backups takes both)."""
     import patchbay.web as web
     from fastapi.responses import HTMLResponse
     from fastapi.routing import APIRoute
+    from patchbay import auth
+    from patchbay.config import load_settings
 
+    clean_env.setenv("PATCHBAY_AUTH", "password")
+    clean_env.setenv("PATCHBAY_PASSWORD_HASH", auth.hash_password("pw"))
     sources(_Source("b-up"))
     c = sqlite3.connect(tmp_path / "test.db")
     c.row_factory = sqlite3.Row
@@ -476,14 +481,37 @@ def test_every_page_carries_the_poll_time_and_auto_refresh(clean_env, sources, t
                    if isinstance(r, APIRoute) and "GET" in r.methods
                    and r.response_class is HTMLResponse and "{" not in r.path
                    and r.path != web.wizard.BASE and not r.path.startswith("/ops/stack"))
-    assert {"/", "/configs", "/alerts", "/settings", "/backups"} <= set(paths)
-    client = TestClient(web.app)
+    must = {"/", "/alerts", "/ports", "/clients", "/guests", "/topology", "/routed",
+            "/vlans", "/drift", "/patchpanel", "/ops", "/backups", "/snapshots",
+            "/settings", "/configs"}
+    assert must <= set(paths), must - set(paths)
+    client = TestClient(web.app, base_url="https://testserver", follow_redirects=False)
+    client.cookies.set(auth.SESSION_COOKIE, auth.session_token(load_settings(), "operator"))
     seen = []
     for path in paths + ["/configs/sw1", "/device/sw1", "/settings/sources"]:
         r = client.get(path)
         if r.status_code != 200 or "<header>" not in r.text:
+            assert path not in must, (path, r.status_code)
             continue
         seen.append(path)
         assert 'id="autoref"' in r.text, path
         assert "polled" in _header(r.text), path
-    assert "/configs" in seen and len(seen) >= 12, seen
+    assert must <= set(seen), must - set(seen)
+
+
+def test_a_fragment_skips_the_header_queries(clean_env, monkeypatch):
+    import patchbay.web as web
+    calls = []
+    real = web._header
+    monkeypatch.setattr(web, "_header", lambda *a, **k: calls.append(1) or real(*a, **k))
+    client = TestClient(web.app)
+    assert client.get("/ops/stack-health").status_code == 200
+    assert calls == []
+    assert client.get("/alerts").status_code == 200 and calls
+
+
+def test_an_open_address_list_holds_the_reload(clean_env):
+    import patchbay.web as web
+    html = TestClient(web.app).get("/guests").text
+    held = html[html.index("const held = () =>"):]
+    assert 'document.querySelector(".addrs.open")' in held[:400]
