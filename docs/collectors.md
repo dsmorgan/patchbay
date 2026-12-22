@@ -130,8 +130,9 @@ guesses that patchbay draws from MAC tables. A collector uses neither.
 - **You add a controller:** write `source=<your name>` and add the name to
   `CONTROLLER`. That one line covers supersede rules, cable memory,
   declaration checks, discovered neighbors, spare ports, and the map's
-  "controller" label. To give its map edges their own color, also add a CSS
-  rule in `templates/_topomap.html`.
+  "controller" label. Also add `.edge.<your name>` next to `.edge.unifi` in
+  `templates/_topomap.html`, without any hyphens in the name. Without that CSS
+  rule, the map draws your edges grey and they don't match the legend.
 - **You add a hint source:** add its name to `HINT`. A hint expires after 2
   hours; if your source reports it less often, also give it a longer
   `SOURCE_TTL` in `normalize.py`.

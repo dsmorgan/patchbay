@@ -2038,8 +2038,8 @@ def _drop_superseded_inference(conn: sqlite3.Connection) -> None:
     # A controller stores the operator's port label ("SFP1 - core (uplink)")
     # where LibreNMS reads the SNMP ifName ("0/9"), so the port-set check
     # above can't tell that the two rows are one cable. When lldp reports at
-    # least as many links between a pair as unifi does, the unifi rows are
-    # that cable seen twice and go; two lldp plus two unifi is two real
+    # least as many links between a pair as a controller does, its rows are
+    # that cable seen twice and go (each controller counted on its own); two lldp plus two unifi is two real
     # cables seen by both, and stays two. This runs after the weaker-source
     # passes so the unifi row still claims its labeled port against
     # fdb-uplink inference and ghost switches before it is retired (#56).
@@ -2047,13 +2047,13 @@ def _drop_superseded_inference(conn: sqlite3.Connection) -> None:
         (r["a_device"], r["b_device"]) for r in conn.execute(
             f"SELECT a_device, b_device FROM links WHERE source IN ({marks(DEVICE)})",
             DEVICE))
-    relayed_by_pair: dict[tuple[str, str], list[int]] = {}
+    relayed: dict[tuple[str, str, str], list[int]] = {}
     for r in conn.execute(
-            f"SELECT id, a_device, b_device FROM links WHERE source IN ({marks(CONTROLLER)})",
+            f"SELECT id, source, a_device, b_device FROM links WHERE source IN ({marks(CONTROLLER)})",
             CONTROLLER):
-        relayed_by_pair.setdefault((r["a_device"], r["b_device"]), []).append(r["id"])
-    for pair, ids in relayed_by_pair.items():
-        if lldp_pairs[pair] >= len(ids):
+        relayed.setdefault((r["source"], r["a_device"], r["b_device"]), []).append(r["id"])
+    for (_, *pair), ids in relayed.items():
+        if lldp_pairs[tuple(pair)] >= len(ids):
             conn.executemany("DELETE FROM links WHERE id = ?", [(i,) for i in ids])
 
 
