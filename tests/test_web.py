@@ -2768,13 +2768,79 @@ def test_device_dots_use_the_state_the_rail_counts(clean_env, tmp_path, client):
     assert dot("vm-off") == "off" and dot("vm-down") == "off"    # a VM that is off: gray
     # the raw word stays as the tooltip
     assert 'title="notResponding"' in body and 'title="heartbeat_missed"' in body
-    # a disconnected host is in the rail's down count, with the one that isn't responding
-    assert _rail(body)["/"][0].split()[3:6] == ["down"] or " 2 down" in _rail(body)["/"][0]
+    # the rail's down count is exact: the not-responding and the disconnected
+    # host, plus the seeded ones that are down
+    from patchbay.attention import device_totals
+    c = sqlite3.connect(path)
+    c.row_factory = sqlite3.Row
+    down = device_totals(c)["down"]
+    c.execute("DELETE FROM devices WHERE name = 'hyp3'")
+    assert device_totals(c)["down"] == down - 1
+    c.close()
+    assert f"{down} down" in _rail(body)["/"][0]
     # the device page and the map data agree
     assert 'class="dot down" title="disconnected"' in client.get("/device/hyp3").text
     from patchbay.attention import device_dot
     assert device_dot({"status": "disconnected", "last_seen": pdb.now(), "role": "hypervisor",
                        "parent": None}) == "down"
+
+
+def test_map_nodes_carry_the_rails_dot(clean_env, tmp_path, client):
+    """#577: a device whose status says up but that nobody has reported for
+    hours is stale on the map, as in the rail; camelCase statuses are down."""
+    path = str(tmp_path / "test.db")
+    seed(path)
+    _add_devices(path, ("old1", "switch", None, "up", 3 * 3600),
+                 ("hyp2", "hypervisor", None, "NotResponding", 0),
+                 ("hyp3", "hypervisor", None, "notResponding", 0),
+                 ("ap1", "ap", None, "upgrading", 0))
+    nodes = {n["name"]: n for n in _graph(client, tmp_path)["nodes"]}
+    assert nodes["old1"]["status"] == "up" and nodes["old1"]["dot"] == "stale"
+    assert nodes["hyp2"]["dot"] == nodes["hyp3"]["dot"] == "down"
+    assert nodes["ap1"]["dot"] == "unknown"
+    assert nodes["sw1"]["dot"] == "up"
+
+
+def test_unmanaged_switch_dot_is_never_aged():
+    from patchbay.attention import device_dot
+    for seen in (None, pdb.now() - 30 * 86400):
+        assert device_dot({"status": "up", "last_seen": seen, "role": "unmanaged-switch",
+                           "parent": None}) == "up"
+    # a polled device with no last_seen is stale
+    assert device_dot({"status": "up", "last_seen": None, "role": "switch",
+                       "parent": None}) == "stale"
+
+
+def test_stale_dot_tooltip_names_both(clean_env, tmp_path, client):
+    path = str(tmp_path / "test.db")
+    seed(path)
+    _add_devices(path, ("old1", "switch", None, "up", 3 * 3600))
+    body = client.get("/").text
+    assert re.search(r'dot stale" title="up · not reported for 2 h"></span><a[^>]*>old1<', body)
+
+
+def test_guest_running_count_leaves_out_a_stale_vm(clean_env, tmp_path, client):
+    path = str(tmp_path / "test.db")
+    seed(path)                                                # vm-a (up) on hyp1
+    _add_devices(path, ("vm-old", "vm", "hyp1", "up", 3 * 3600),
+                 ("vm-off", "vm", "hyp1", "poweredOff", 0))
+    assert "1/3 VMs running" in client.get("/").text
+
+
+def test_snapshot_dots_match_the_live_page(clean_env, tmp_path, client):
+    from patchbay.config import load_settings
+    from patchbay.snapshot import generate
+    path = str(tmp_path / "test.db")
+    seed(path)
+    _add_devices(path, ("old1", "switch", None, "up", 3 * 3600),
+                 ("hyp2", "hypervisor", None, "notResponding", 0),
+                 ("ap1", "ap", None, "upgrading", 0))
+    snap = generate(load_settings())
+    live = client.get("/").text
+    for name in ("sw1", "old1", "hyp2", "ap1"):
+        rx = (r'<span class="dot ([\w ]+)" title="[^"]*"></span>(?:<a[^>]*>)?'
+              + re.escape(name) + r'<')
+        assert re.search(rx, snap).group(1) == re.search(rx, live).group(1), name
 
 
 def test_disconnected_host_is_down_for_the_alert_rule():

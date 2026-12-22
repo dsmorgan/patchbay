@@ -902,6 +902,27 @@ def test_powered_off_guests_and_down_devices_do_not_count(conn):
     assert "sw-off" not in by["v1"]["host_names"]
 
 
+@pytest.mark.parametrize("status", ["poweredOff", "NotResponding", "disconnected", "Down"])
+def test_inactive_statuses_match_the_rails_in_any_case(conn, status):
+    """#577: the routed view reads the rail's down states, in any case, so a
+    guest whose status is camelCase (vCenter's) is off here too."""
+    seed_site(conn)
+    hid = dev(conn, "hyp1", role="hypervisor")
+    iface(conn, hid, "vmk0", ip="192.0.2.9")
+    off = pdb.upsert_device(conn, name="sleeper9", source="test", role="vm",
+                            parent="hyp1", status=status)
+    iface(conn, off, "Network adapter 1", mac="00:00:5e:00:53:90")
+    conn.execute("INSERT INTO vnic_vlans (mac, vid, portgroup, source) "
+                 "VALUES ('00:00:5e:00:53:90', 20, 'servers', 'test')")
+    on = dev(conn, "app9", role="vm", parent="hyp1")
+    iface(conn, on, "Network adapter 1", mac="00:00:5e:00:53:91")
+    conn.execute("INSERT INTO vnic_vlans (mac, vid, portgroup, source) "
+                 "VALUES ('00:00:5e:00:53:91', 20, 'servers', 'test')")
+    hyp = build_routed_graph(conn, _S())["hypervisors"][0]
+    assert hyp["groups"] == {"v20": ["app9"]}
+    assert hyp["off"] == ["sleeper9"]
+
+
 # --- a VM adapter that only the switches can place (#265) --------------------
 
 NIC = "02:00:00:00:26:01"

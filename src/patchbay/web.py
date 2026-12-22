@@ -41,7 +41,7 @@ from .normalize import canonical_name
 from . import config_backup, config_view, device_view, dns_fallback, limits, routed, settings_nav, settings_store, settings_view, shortcuts
 from . import (managed, pins, premigrate, review, scheduled_backup, source_check, source_view, sources, spare_ports,
                stack, stack_health, update_check, upgrade_notes)
-from .attention import (CATEGORIES, DEVICE_ROLES, device_dot, DEVICE_STALE_S, EVENT_WINDOW_S, OVERVIEW_ROLES,
+from .attention import (CATEGORIES, DEVICE_ROLES, device_dot, device_dot_title, DEVICE_STALE_S, EVENT_WINDOW_S, OVERVIEW_ROLES,
                         PORT_DOWN_STATES, STALE_MIN,
                         device_totals, drift_report,
                         gateway_state, human_age, human_speed, ip_sort_key, ipam_link,
@@ -235,6 +235,7 @@ templates.env.filters["ago"] = ago
 templates.env.filters["gateway_state"] = gateway_state
 # a device's dot color, from the state the rail counts with (#577)
 templates.env.filters["dot"] = device_dot
+templates.env.filters["dot_title"] = device_dot_title
 
 
 def hardware(d) -> str:

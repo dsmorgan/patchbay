@@ -15,7 +15,7 @@ import sqlite3
 from typing import Any
 
 from . import db
-from .attention import DEVICE_STALE_S, default_routes, wan_networks
+from .attention import DEVICE_STALE_S, default_routes, is_down_status, wan_networks
 from .device_view import device_gone, device_liveness, seen_stale
 from .normalize import Aliases, residue_ports
 
@@ -52,7 +52,8 @@ _EVIDENCE_ORDER = ["firewall", "switch", "controller", "hypervisor", "ipam",
 # device states that mean "not on the network right now": a powered-off VM,
 # a disabled device. Hypervisors keep drawing in these states (their box
 # shows it); hosts and guests in them don't count anywhere.
-_INACTIVE = {"down", "disabled", "off", "poweredoff"}
+# (the rail's DOWN_STATES, matched in any case, so a vCenter host that is
+# notResponding or disconnected counts as off too, #577)
 
 
 def _local_admin(mac: str) -> bool:
@@ -261,7 +262,7 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
     for dev, nics in vm_nics.items():
         # a VM that is off sends nothing, so an entry for it is left over;
         # one that shares a MAC with a router is that router by another name
-        if ((devices[dev]["status"] or "") in _INACTIVE
+        if (is_down_status(devices[dev]["status"])
                 or not router_macs.isdisjoint(nics)):
             continue
         # mgmt_ip names no adapter: it places one only if no other can hold
@@ -551,7 +552,7 @@ def build_routed_graph(conn: sqlite3.Connection, settings, *,
         # groups, documented addresses, a cached guest IP) but isn't on the
         # network: it doesn't count. Its hypervisor remembers it for the
         # tooltip. Unknown status is no opinion and counts.
-        if (devices.get(dev, {}).get("status") or "") in _INACTIVE:
+        if is_down_status(devices.get(dev, {}).get("status")):
             if parent in hyp_names:
                 hyp_off[parent].append(dev)
             continue

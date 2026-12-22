@@ -514,9 +514,9 @@ def device_page(conn: sqlite3.Connection, name: str, capacities: dict,
         ports = [p for p in ports if port_kind(p["name"]) != "kernel"]
     port_vlans, port_roles = port_vlan_views(
         conn, dev["name"], ports + vnic_ports + kernel_ports)
-    from .routed import _INACTIVE
+    from .attention import is_down_status
     vnic_vlan_views(conn, vnic_ports, port_vlans,
-                    off=(dev["status"] or "") in _INACTIVE)
+                    off=is_down_status(dev["status"]))
     vlan_backup = oldest_backup(for_port(port_vlans, p["name"])
                                 for p in ports + vnic_ports + kernel_ports)
     endpoints = conn.execute(
