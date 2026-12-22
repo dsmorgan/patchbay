@@ -549,7 +549,7 @@ def test_silences_tab_add_list_expire_remove(clean_env, tmp_path):
     c.commit()
     page = client.get("/alerts?tab=silences").text
     assert "port sw1:1/0/1" in page and "permanent" in page
-    assert 'class="sil-old"' in page and "(expired)" in page
+    assert 'class="row sil-old"' in page and "(expired)" in page
     sid = c.execute("SELECT id FROM alert_silences WHERE kind = 'port'").fetchone()[0]
     assert client.post(f"/alerts/silences/{sid}/delete",
                        data={"back": "silences"}).status_code == 303

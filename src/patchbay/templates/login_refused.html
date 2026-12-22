@@ -3,9 +3,10 @@
 {% block title %}{{ heading }} — patchbay{% endblock %}
 {# A refused change to a config backup login (#554): why, and with the form
    again as it was typed. It never holds a password: those are not put back. #}
+{% block page_title %}{{ heading }}{% endblock %}
+{% block purpose %}{% endblock %}
 {% block main %}
 <div class="settings">
-<h1>{{ heading }}</h1>
 <p role="alert" class="warn" id="refusal" tabindex="-1" autofocus>{{ error }}</p>
 {% if form and retry and logins %}
 <p class="help">Nothing was saved. Fix what the message says, and save again. Enter any password again: patchbay doesn't put one back in the form.</p>

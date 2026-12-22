@@ -79,20 +79,8 @@
   // a timed reload waits while the list is open
   const held = window.patchbayHold;
   window.patchbayHold = () => !list.hidden || document.activeElement === input || (held ? held() : false);
-  // Copy (#541): shown only when a script can do it
+  // Copy (#541): shown only when a script can do it; base.html does the copying
   document.documentElement.classList.add("js");
-  document.addEventListener("click", async e => {
-    const b = e.target.closest("[data-copy]");
-    if (!b) return;
-    const src = document.querySelector(b.dataset.copy), note = b.parentElement.querySelector("[data-copied]");
-    const say = t => { if (note) { note.textContent = t; setTimeout(() => { note.textContent = ""; }, 2500); } };
-    try { await navigator.clipboard.writeText(src.textContent); say("Copied."); }
-    catch {
-      const r = document.createRange(); r.selectNodeContents(src);
-      const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
-      say("Selected: press Ctrl+C or Cmd+C to copy.");
-    }
-  });
   // the active tab stays in view when the row scrolls (#586), on load and after a live swap
   const bar = document.querySelector(".tabbar");
   const showActive = () => document.querySelector("#live-setnav a.on")

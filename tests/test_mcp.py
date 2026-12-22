@@ -909,7 +909,7 @@ def test_device_reports_vlans_and_mirror_ports(clean_env, mcp_client):
     clean_env.setenv("PATCHBAY_CAPACITY", "core1:1/0/1=10G")
     ports = {p["name"]: p for p in _call(mcp_client, "device", {"name": "core1"})["ports"]}
     assert ports["1/0/1"]["capacity_bps"] == ports["1/0/1"]["speed_bps"] == 10**10
-    assert '10G <span class="muted">(10G)</span>' in mcp_client.get("/device/core1").text
+    assert '10G <span class="muted" style="white-space: nowrap">(10G)</span>' in mcp_client.get("/device/core1").text
     assert ports["1/0/2"]["capacity_bps"] is None
     trunk = ports["1/0/1"]["vlans"]
     assert trunk["mode"] == "trunk" and trunk["untagged"] == [1]

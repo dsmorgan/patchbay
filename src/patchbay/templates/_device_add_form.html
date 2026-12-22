@@ -1,16 +1,18 @@
 {# Add a device (#354): Settings and the setup wizard (#358). Takes `dv`, and
    `next`, where to go back to after the add. A pill opens the framed editor, as everywhere on
-   Settings (#542); `adder_open` leaves it open, as the wizard does for the screen's own task. #}
+   Settings (#542); `adder_open` leaves it open, as the wizard does for the screen's own task.
+   `typed` fills it again after a refused add (#619): never a password. #}
+{% set t = typed or {} %}
 <details class="adder" id="add-device"{{ " open" if adder_open }}>
   <summary class="go">Add a device</summary>
   <form method="post" action="/settings/devices/add" class="devform edbox" autocomplete="off">
   {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
     <fieldset class="f"><legend class="sr">Add a device</legend><div class="ins">
-      <label class="in">Name <input name="name" required spellcheck="false" placeholder="e.g. new-switch.example.net"></label>
-      <label class="in">Address <input name="address" required spellcheck="false" placeholder="e.g. 192.0.2.10"></label>
+      <label class="in">Name <input name="name" required spellcheck="false" placeholder="e.g. new-switch.example.net" value="{{ t.name }}"></label>
+      <label class="in">Address <input name="address" required spellcheck="false" placeholder="e.g. 192.0.2.10" value="{{ t.address }}"></label>
       <label class="in">SNMP credential <select name="snmp">{% for n in dv.usable %}
-        <option>{{ n }}</option>{% endfor %}</select></label>
-      <label class="in">Note (optional) <input name="note"></label>
+        <option{{ " selected" if n == t.snmp }}>{{ n }}</option>{% endfor %}</select></label>
+      <label class="in">Note (optional) <input name="note" value="{{ t.note }}"></label>
     </div>
     </fieldset>
     {% if logins is defined and logins and logins.editable and logins.rows %}
@@ -18,8 +20,8 @@
     <fieldset class="f backup"><legend>Config backup (optional)</legend><div class="ins">
       <label class="in">Login <select name="login">
         <option value="">none: no config backup</option>{% for r in logins.rows %}
-        <option value="{{ r.name }}">{{ r.name }}</option>{% endfor %}</select></label>
-      <label class="in">Oxidized model <input name="model" list="oxidized-models-add" spellcheck="false" placeholder="e.g. ios"></label>
+        <option value="{{ r.name }}"{{ " selected" if r.name == t.login }}>{{ r.name }}</option>{% endfor %}</select></label>
+      <label class="in">Oxidized model <input name="model" list="oxidized-models-add" spellcheck="false" placeholder="e.g. ios" value="{{ t.model }}"></label>
       <label class="in">The login's password <input type="password" name="password" autocomplete="new-password" spellcheck="false"></label>
       <label class="in">Enable password (optional) <input type="password" name="enable" autocomplete="new-password" spellcheck="false"></label>
     </div>

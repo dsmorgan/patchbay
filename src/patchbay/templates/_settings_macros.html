@@ -50,7 +50,7 @@
       <option value="G">Gbit/s</option><option value="M">Mbit/s</option></select></label>
   {% elif kind == "Pattern" %}
     {{ entry(scope, name ~ ".text", "What to look for") }}
-    <label class="in">Written as <select data-f="{{ name }}.how">
+    <label class="in fit">Written as <select data-f="{{ name }}.how">
       <option value="text">text, with # for the number</option>
       <option value="regex">a regular expression</option></select></label>
   {% elif kind == "Size" %}{{ entry(scope, name, "Number", cls="short", mode="numeric", placeholder="automatic") }}

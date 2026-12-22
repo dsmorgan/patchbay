@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import html
 import json
+import logging
 import sqlite3
 from typing import Any, Mapping
 from urllib.parse import quote
@@ -124,6 +125,16 @@ def _base(settings: Any) -> str:
 FOUND = ("hostname", "sysName", "os", "hardware", "version", "device_id")
 
 
+def _no_answer(e: httpx.HTTPError) -> str:
+    """Why a request to the engine got no answer, in plain words. The
+    exception's name goes to the log."""
+    logging.getLogger(__name__).warning("monitoring engine: %s", type(e).__name__)
+    if isinstance(e, httpx.TimeoutException):
+        return ("The monitoring engine didn't answer in time. It may still have done this, so "
+                "check its device list before you try again.")
+    return "The monitoring engine didn't answer. Check on Ops that it is running, and try again."
+
+
 def add(settings: Any, device: Mapping[str, Any], credential: Mapping[str, Any],
         secret: Mapping[str, str], *, poll: bool = False) -> dict[str, Any]:
     """Add a device to the managed monitoring engine. Returns what the engine
@@ -134,7 +145,7 @@ def add(settings: Any, device: Mapping[str, Any], credential: Mapping[str, Any],
             r = client.post(f"{base}{API}", json=payload(device, credential, secret),
                             headers={"X-Auth-Token": settings.librenms_token})
     except httpx.HTTPError as e:
-        raise EngineError(f"The monitoring engine didn't answer: {type(e).__name__}.") from None
+        raise EngineError(_no_answer(e)) from None
     except sources.BadCA as e:
         raise EngineError(str(e)) from None
     try:
@@ -187,7 +198,7 @@ def remove(settings: Any, name: str) -> bool:
                 return False
             r = client.delete(f"{base}{API}/{found}", headers=headers)
     except httpx.HTTPError as e:
-        raise EngineError(f"The monitoring engine didn't answer: {type(e).__name__}.") from None
+        raise EngineError(_no_answer(e)) from None
     except sources.BadCA as e:
         raise EngineError(str(e)) from None
     if r.status_code == 404:
@@ -224,7 +235,7 @@ def set_polling(settings: Any, name: str, paused: bool, *, poll: bool = False) -
                              json={"field": PAUSE_FIELD, "data": 1 if paused else 0},
                              headers=headers)
     except httpx.HTTPError as e:
-        raise EngineError(f"The monitoring engine didn't answer: {type(e).__name__}.") from None
+        raise EngineError(_no_answer(e)) from None
     except sources.BadCA as e:
         raise EngineError(str(e)) from None
     if r.status_code == 404:
