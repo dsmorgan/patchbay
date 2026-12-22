@@ -1605,8 +1605,10 @@ Do the same for a backup larger than 4 GiB.
    that, the pull fetches the version you already run. **Ops** shows these
    steps, and the Podman ones, in collapsed blocks, with your install's open.
 
-   If **Ops** then says that the stack file is behind, refresh it as in
-   [Refresh the stack file](#refresh-the-stack-file).
+   The pull doesn't update MariaDB or Redis: `compose.yaml` pins them by
+   digest. To get their updates, download `compose.yaml` again after the
+   upgrade, as in [Refresh the stack file](#refresh-the-stack-file), even if
+   **Ops** doesn't ask. **Ops** asks only when the stack revision changes.
 
 1. Open `/ops`: the header shows the running version, and every source
    should report `[ok]` after the first poll. After the first full poll on

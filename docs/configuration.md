@@ -1338,8 +1338,8 @@ and snapshots wait at most 5 to 30 seconds for each answer, which can have up to
 
 | Sign-in | Data sources |
 |---|---|
-| On: a password is set, or `PATCHBAY_AUTH` is `password` or `oidc` | Anyone who signs in can edit them |
-| Off: `PATCHBAY_AUTH` is `none`, or nothing sets a password | Read-only on **Settings** |
+| On: `PATCHBAY_AUTH` is `password` or `oidc`, or it's unset and a password is set | Anyone who signs in can edit them |
+| Off: `PATCHBAY_AUTH` is `none`, or it's unset and no password is set | Read-only on **Settings** |
 | Off, and `PATCHBAY_OPEN_SOURCE_EDITING` is `on` in the env file | Anyone who can open patchbay can edit them, and **Settings** says so. Use this only if you trust everyone on the network, or if a proxy in front of patchbay handles sign-in |
 
 Restart both services after you change either variable. With the override, also set
