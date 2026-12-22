@@ -6,7 +6,7 @@
 #
 # The tag AND the digest pin the engine. Dependabot proposes both together
 # (.github/dependabot.yml); a merged bump ships in the next release.
-FROM librenms/librenms:26.11.0@sha256:5c630444fb305d3f45a7855d33c5eb73a61449aed4b6bc6c2dcd99651f727515
+FROM librenms/librenms:26.12.0@sha256:4f6dda4c4b31b0edd574ea3ca094000f663bb6e1009c618809cab9466d772946
 
 # The link volume's mount point, as the setup leaves it (root, group 10001,
 # mode 0750): a new named volume copies the owner and mode of the folder in

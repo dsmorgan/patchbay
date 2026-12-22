@@ -1746,7 +1746,7 @@ tags as patchbay (`X.Y.Z`, `X.Y`, `latest`, and from 1.0.0 the major tag):
 
 | Image | Engine today | Upstream image it adds its scripts to |
 |---|---|---|
-| `ghcr.io/dsmorgan/patchbay-monitor` | LibreNMS 26.11.0 | `librenms/librenms` |
+| `ghcr.io/dsmorgan/patchbay-monitor` | LibreNMS 26.12.0 | `librenms/librenms` |
 | `ghcr.io/dsmorgan/patchbay-config-backup` | Oxidized 0.38.1 | `oxidized/oxidized` |
 
 Each is the upstream image at a pinned version and digest, plus its startup
