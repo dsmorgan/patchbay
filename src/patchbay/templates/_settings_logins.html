@@ -16,9 +16,9 @@
   <p class="help">This install has no config backup engine that the stack file runs, so patchbay writes no
     device list. A login saved here waits for one.</p>
   {% elif E.state in ("unreachable", "hand-written") and E.quiet %}
-  <p class="help">{{ E.why }}</p>
+  <p class="help">{{ E.why | code }}</p>
   {% elif E.state in ("unreachable", "hand-written") %}
-  {% call box("⚠ patchbay doesn't write the config backup engine's files", "loginsengine") %}<p>{{ E.why }}</p>{% endcall %}
+  {% call box("⚠ patchbay doesn't write the config backup engine's files", "loginsengine") %}<p>{{ E.why | code }}</p>{% endcall %}
   {% elif E.state == "idle" %}
   <p class="help">patchbay writes the engine's device list once a device has a login with a password.</p>
   {% elif E.state == "pending" %}
@@ -74,9 +74,9 @@
         <a class="lk" href="?edit={{ r.id }}#login-{{ loop.index }}-edit" data-edit="login-{{ loop.index }}-edit"
            aria-label="Edit {{ r.name }}">Edit</a>
         <form method="post" action="/settings/logins/delete" style="display:inline"
-              onsubmit="return confirm('Remove the login {{ r.name }}? Its password is deleted, and its devices leave the engine\'s device list. Their backups so far stay.')">
+              onsubmit="return confirm('Delete the login {{ r.name }}? Its password is deleted, and its devices leave the engine\'s device list. Their backups so far stay.')">
           <input type="hidden" name="name" value="{{ r.name }}"><input type="hidden" name="rid" value="{{ r.id }}">
-          <button type="submit" class="lk del">Remove</button></form>{% endif %}</td>
+          <button type="submit" class="lk del">Delete</button></form>{% endif %}</td>
     </tr>
     {% if logins.editable %}
     <tr class="edrow" id="login-{{ loop.index }}-edit"{{ "" if editing else " hidden" }}><td colspan="6">{{ login_form(r, logins, "", "login-" ~ loop.index ~ "-edit") }}</td></tr>

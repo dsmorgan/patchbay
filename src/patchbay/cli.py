@@ -903,7 +903,7 @@ def cmd_settings_import(args: argparse.Namespace) -> int:
         print(c)
     gone = [c.old["name"] for c in changes if c.setting == "devices" and c.kind == "remove"]
     if gone:
-        print(f"removed from patchbay's list, but not from the monitoring engine: "
+        print(f"deleted from patchbay's list, but not from the monitoring engine: "
               f"{', '.join(gone)}. The engine keeps them, with their history.",
               file=sys.stderr)
     # a device without an SNMP credential is for the config backup engine alone

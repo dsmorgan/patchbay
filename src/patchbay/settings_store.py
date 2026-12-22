@@ -1221,7 +1221,8 @@ def why_not_moved(conn: sqlite3.Connection, env: Mapping[str, str]) -> Held | No
             why.append(f"{'. '.join(stuck.values())}. Fix that in your env file.")
         if gone:
             why.append(f"patchbay has polled {src.titles(gone)}, but this "
-                       "service has no address or credential for it. Give both services the same "
+                       "service has no address or credential for "
+                       f"{'it' if len(gone) == 1 else 'them'}. Give both services the same "
                        "environment.")
         without = tuple(sorted({*stuck, *gone}))
         return Held(f"{' '.join(why)} If you don't need "
@@ -1391,7 +1392,7 @@ def _device_edits(old: Mapping[str, Any], new: Mapping[str, Any]) -> None:
     for d in new.get("devices", ()):
         if d["name"] in was and {**was[d["name"]], **loose} != {**d, **loose}:
             raise DevicesRefused(f"The device {d['name']} would change its address or its SNMP "
-                                 "credential. Remove it, and add it again.")
+                                 "credential. Delete it, and add it again.")
     if problems := device_problems(new):
         raise DevicesRefused(problems[0].partition(": ")[2].capitalize() + ".")
 
@@ -1429,7 +1430,7 @@ def _sync_snmp(conn: sqlite3.Connection, vault: Vault, saved: Mapping[str, tuple
         elif reshaped and name in saved:
             drop.append(name)
             out.append(Change(SNMP_SECRET, "credential", (name,), None,
-                              {"name": name, "what": "removed"}))
+                              {"name": name, "what": "deleted"}))
     conn.executemany("DELETE FROM snmp_secrets WHERE name = ?", [(n,) for n in drop])
     return out
 
@@ -1476,7 +1477,7 @@ def credential_changes(merged: Mapping[str, dict | None],
     deleted with its source needs no line of its own."""
     still = {e["source"] for e in new}
     return [Change(CREDENTIAL, "credential", (name,), None,
-                   {"source": name, "what": "removed" if c is None else "saved"})
+                   {"source": name, "what": "deleted" if c is None else "saved"})
             for name, c in merged.items() if name in still]
 
 
@@ -1789,7 +1790,7 @@ def typed_lines(name: str, value: "str | Typed") -> list[Change]:
     t = _typed(value)
     return ([_secret_line(name, "saved")] if t.password is not None else []) + (
         [_secret_line(name, "saved", ENABLE)] if t.enable is not None else
-        [_secret_line(name, "removed", ENABLE)] if t.drop_enable else [])
+        [_secret_line(name, "deleted", ENABLE)] if t.drop_enable else [])
 
 
 def apply_logins(conn: sqlite3.Connection, vault: Vault, old: Mapping[str, Any],
@@ -1815,7 +1816,7 @@ def apply_logins(conn: sqlite3.Connection, vault: Vault, old: Mapping[str, Any],
             if entered[name] is None:
                 if name in saved:
                     conn.execute("DELETE FROM login_secrets WHERE name = ?", (name,))
-                    out.append(_secret_line(name, "removed"))
+                    out.append(_secret_line(name, "deleted"))
                 continue
             t = _typed(entered[name])
             was_for, old_password, old_enable = [], None, None
@@ -1834,7 +1835,7 @@ def apply_logins(conn: sqlite3.Connection, vault: Vault, old: Mapping[str, Any],
             if t.enable is None and enable is not None and not all(x in was_for for x in going):
                 enable = None
             if old_enable is not None and enable is None:
-                lines.append(_secret_line(name, "removed", ENABLE))
+                lines.append(_secret_line(name, "deleted", ENABLE))
             vault.create()      # someone is entering a password: they need one
             _seal_login(conn, vault, name, going, password, enable)
             out += lines

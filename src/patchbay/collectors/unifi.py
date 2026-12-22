@@ -15,6 +15,7 @@ import httpx
 
 from ..config import Settings
 from .. import db, limits
+from ..words import counted
 from . import register
 
 NAME = "unifi"
@@ -435,8 +436,8 @@ class UnifiCollector:
                         f"WHERE mac IN ({qm})", stale)
         parts = []
         if n_switches:
-            parts.append(f"{n_switches} switches")
-        parts.append(f"{n_aps} APs, {n_clients} clients, {len(fdb_rows)} fdb")
+            parts.append(counted(n_switches, "switch", "switches"))
+        parts.append(f"{counted(n_aps, 'AP')}, {counted(n_clients, 'client')}, {len(fdb_rows)} fdb")
         return ", ".join(parts)
 
 

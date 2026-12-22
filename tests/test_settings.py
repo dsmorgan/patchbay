@@ -817,9 +817,9 @@ capacity = "2G"
     offered = picks(settings_text(client))
     assert {k: on for k, (_, on) in offered.items()} == {
         "Import Cables: sw1:p3 to printer (note: from the file)": True,
-        "Remove Cables: sw1:p2 to tv": False,
+        "Delete Cables: sw1:p2 to tv": False,
         "Import Lines slower than their port: sw1:p1 carries 2G": True,
-        "Remove Firewall config versions to keep: 7 versions": False}
+        "Delete Firewall config versions to keep: 7 versions": False}
     printer = offered["Import Cables: sw1:p3 to printer (note: from the file)"][0]
     r = client.post("/settings/import", json={"picks": [printer]})
     assert r.json()["imported"] == 1

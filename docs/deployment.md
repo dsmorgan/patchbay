@@ -1868,7 +1868,7 @@ or changes its meaning takes a new `format` number, in a major release.
 patchbay reads the file for every poll and every page, so it needs no source
 entry and no restart when the token changes. **Settings**, under **Data
 sources**, lists the monitoring engine and the config backup engine as managed,
-by role, with no credential to enter, and offers no way to add, edit, or remove
+by role, with no credential to enter, and offers no way to add, edit, or delete
 them. The config backup engine writes its own file, `config-backup.json`,
 when it starts, into a volume of its own, `link-config-backup`, so that the
 engine that connects to your devices never mounts `link`, which holds the monitoring

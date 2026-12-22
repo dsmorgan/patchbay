@@ -85,7 +85,7 @@ new MutationObserver(() => {
 <p style="display: flex; gap: 0.6rem; flex-wrap: wrap">
   <button class="go act" data-url="/ops/poll">Poll all sources</button>
   {% for s in sources %}
-  <button class="go act" data-url="/ops/poll?source={{ s }}">{{ s }}</button>
+  <button class="go act" data-url="/ops/poll?source={{ s }}">{{ s | source_title }}</button>
   {% endfor %}
   <button class="go act" data-url="/ops/rediscover">Rediscover (LibreNMS)</button>
 </p>
@@ -131,7 +131,7 @@ new MutationObserver(() => {
   <table class="rows" style="font-size: 0.78rem; margin-top: 0.4rem">
     <thead><tr><th>source</th><th>last poll</th><th>median of recent polls</th><th></th></tr></thead>
     {% for c in poll_cost %}
-    <tr class="row"><td class="mono">{{ c.source }}</td>
+    <tr class="row"><td>{{ c.source | source_title }}</td>
       <td class="mono" data-l="last poll">{{ c.last }}{% if c.failed %}
         <span style="color: var(--crit)">· failed</span>{% endif %}</td>
       <td class="mono" data-l="median">{{ c.median }}{% if c.n %}

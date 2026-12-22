@@ -250,7 +250,7 @@ def test_a_credential_in_use_isnt_changed_and_a_device_isnt_edited(engine):
     change(lambda d: {**d, "devices": [DEVICE]})
     with pytest.raises(store.DevicesRefused, match="in use"):
         change(lambda d: d, {"switches": {"community": "another"}})
-    with pytest.raises(store.DevicesRefused, match="Remove it, and add it again"):
+    with pytest.raises(store.DevicesRefused, match="Delete it, and add it again"):
         change(lambda d: {**d, "devices": [{**DEVICE, "address": "192.0.2.11"}]})
     # a note isn't the engine's
     change(lambda d: {**d, "devices": [{**DEVICE, "note": "rack 2"}]})
@@ -453,12 +453,12 @@ def test_removal_asks_first_and_says_what_the_engine_deletes(engine, signed_in):
     form_credential(signed_in, V2C)
     signed_in.post("/settings/devices/add", data=DEVICE, headers=SAME)
     r = signed_in.post("/settings/devices/remove", data={"name": DEVICE["name"]}, headers=SAME)
-    assert r.status_code == 200 and "Remove sw1.example.net?" in r.text
+    assert r.status_code == 200 and "Delete sw1.example.net?" in r.text
     assert devices.DELETES in r.text and 'name="confirmed" value="yes"' in r.text
     assert not [q for q in engine.seen if q.method == "DELETE"]
     r = signed_in.post("/settings/devices/remove",
                        data={"name": DEVICE["name"], "confirmed": "yes"}, headers=SAME)
-    assert r.status_code == 200 and "Removed sw1.example.net from patchbay and from the" in r.text
+    assert r.status_code == 200 and "Deleted sw1.example.net from patchbay and from the" in r.text
     assert [q.url.path for q in engine.seen if q.method == "DELETE"] == ["/api/v0/devices/1"]
     assert stored().doc.get("devices", []) == []
 

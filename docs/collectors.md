@@ -344,6 +344,11 @@ tune against, only single-poll blips that `for` 2 filters at any floor
   announced before a silence, holds until the rate falls below `clear` times
   the effective baseline (default 10, so 5 per second on a quiet port). An
   alert that is still pending must meet the raise bar again on every poll.
+- **Names on the page:** the **Rules** tab words these parameters in plain
+  language: `for` is **polls in a row before alerting**, `floor` is **lowest
+  error rate that alerts**, `multiplier` and `clear` are **alert at** and
+  **clear below (times the usual rate)**, and `warmup_h` is **hours to learn
+  the usual rate**.
 - **Two looks:** the alert becomes active after `for` polls (default 2) that
   each judged a newer sample than the last one counted. The same sample read
   again is not a second look. If your source refreshes its figures less often

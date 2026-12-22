@@ -8,7 +8,7 @@
 <form method="post" action="/alerts/silences" class="devform sil-form">
   <input type="hidden" name="back" value="active">
   <label class="in">scope <select name="target">{% for kind, scope in it.scopes %}
-    <option value="{{ kind }}:{{ scope }}">{{ silence_kinds[kind] }}{% if kind != 'key' %} {{ scope }}{% endif %}</option>{% endfor %}
+    <option value="{{ kind }}:{{ scope }}">{{ silence_kinds[kind] }}{% if kind != 'key' %} {{ categories.get(scope, scope) if kind == 'category' else scope }}{% endif %}</option>{% endfor %}
   </select></label>
   <label class="in">for <select name="hours">{% for v, label in durations %}
     <option value="{{ v }}"{{ ' selected' if v == default_hours }}>{{ label }}</option>{% endfor %}

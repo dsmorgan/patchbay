@@ -19,6 +19,7 @@ import httpx
 from ..config import Settings
 from .. import db, limits
 from ..ports import link_rate, rated_speed
+from ..words import counted
 from . import register
 
 NAME = "librenms"
@@ -944,10 +945,11 @@ class LibreNmsCollector:
                 (*where, mac, vid, at and at.isoformat(), int(aged)),
             )
             n_fdb += 1
-        summary = (f"{n_devices} devices, {n_ports} ports, {n_links} lldp links, "
-                   f"{n_vlans} vlan memberships, {n_fdb} fdb")
+        summary = (f"{counted(n_devices, 'device')}, {counted(n_ports, 'port')}, "
+                   f"{counted(n_links, 'lldp link')}, "
+                   f"{counted(n_vlans, 'vlan membership')}, {n_fdb} fdb")
         if settings.librenms_discards:
-            summary += f", {fetched['statistics_calls']} statistics calls"
+            summary += f", {counted(fetched['statistics_calls'], 'statistics call')}"
             if fetched["statistics_error"]:
                 summary += (f" (stopped after {fetched['statistics_error']}; "
                             "discards skipped for the rest)")

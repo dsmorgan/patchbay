@@ -34,6 +34,7 @@ from .normalize import canonical_name, declared_name_resolver
 from .stack import under_podman
 from .ports import natural, port_kind
 from .retention import DEFAULT_SPEC, parse_keep_spec
+from .words import ROLE_NAME
 
 TEXT_MAX = 10_000       # characters in one input
 
@@ -390,7 +391,7 @@ SINGLES: dict[str, Single] = {
         "hour later.", Clock(), "03:00", docs="configuration.md#scheduled-backups"),
     "backup_keep": Single(
         "Scheduled backups to keep",
-        "patchbay removes the oldest scheduled backups past this number, and never a backup "
+        "patchbay deletes the oldest scheduled backups past this number, and never a backup "
         "that an upgrade took or that you wrote. 0 keeps all of them.",
         Whole(), "7", "backups", docs="configuration.md#scheduled-backups"),
     "snapshot_at": Single(
@@ -426,7 +427,7 @@ SINGLES: dict[str, Single] = {
         Whole(), f"{ALERT_SNAPSHOT_KEEP_DEFAULT}", "snapshots", docs="configuration.md#snapshots"),
     "config_keep": Single(
         "Firewall config versions to keep",
-        "For each firewall. The poll that stores a new version removes the oldest ones past "
+        "For each firewall. The poll that stores a new version deletes the oldest ones past "
         "this number. 0 keeps all of them.", Whole(), f"{CONFIG_KEEP_DEFAULT}", "versions",
         docs="configuration.md#config-history"),
 }
@@ -646,7 +647,6 @@ def save_value(doc: Mapping[str, Any], name: str, was: str,
 
 # which devices a picker offers first: those that have ports to name
 ROLE_ORDER = ("switch", "router", "firewall", "hypervisor", "ap", "host")
-ROLE_NAME = {"ap": "access point", "vm": "virtual machine"}
 
 
 class Known:

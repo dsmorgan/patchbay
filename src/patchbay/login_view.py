@@ -111,7 +111,7 @@ def save(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
     old, rid = one("old").strip(), one("rid")
     if old:
         if login_id(doc, saved, old) != rid:
-            raise Refused(f"The login {old} changed or was removed after you opened the page. "
+            raise Refused(f"The login {old} changed or was deleted after you opened the page. "
                           "Reload it.", stale=True)
     elif rid:
         raise Refused("Nothing was saved: the request isn't one this page sends.")
@@ -143,7 +143,7 @@ def save(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
         except ValueError as e:
             errors["Password"] = f"this {e}."
     if password and remove:
-        errors["Password"] = "either enter one, or select to remove the saved one."
+        errors["Password"] = "either enter one, or select to delete the saved one."
     enable, no_enable = one("enable"), one("no_enable") == "on"
     if enable:
         try:
@@ -155,7 +155,7 @@ def save(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
         elif not password and (old not in saved or _unreadable(vault, saved, old)):
             errors["Enable password"] = "enter the login's password too."
     if enable and no_enable:
-        errors["Enable password"] = "either enter one, or select to remove the saved one."
+        errors["Enable password"] = "either enter one, or select to delete the saved one."
     devices = {d["name"] for d in doc.get("devices", ())}
     picked: dict[str, str] = {}
     for device in dict.fromkeys(form.get("device", [])):
@@ -212,9 +212,9 @@ def save(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
 
 def remove(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
            name: str, rid: str) -> tuple[dict[str, Any], dict]:
-    """Remove a login, its password, and its devices' use of it."""
+    """Delete a login, its password, and its devices' use of it."""
     if not name or login_id(doc, saved, name) != rid:
-        raise Refused(f"The login {name} changed or was removed after you opened the page. "
+        raise Refused(f"The login {name} changed or was deleted after you opened the page. "
                       "Reload it.", stale=True)
     return {**doc, "logins": [e for e in doc["logins"] if e["name"] != name],
             "device_logins": [e for e in doc.get("device_logins", ()) if e["login"] != name]}, {}

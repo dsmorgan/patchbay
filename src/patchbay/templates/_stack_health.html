@@ -14,7 +14,7 @@
     <span class="name">{{ r.title }}</span>
     <span class="eng-ver mono">{% if r.version %}{{ r.version }}{% else %}version unknown{% endif %}</span>
   </div>
-  <div class="sub">{{ r.source }} · last work {{ r.last_work_ago ~ " ago" if r.last_work_ago else "not known" }}</div>
+  <div class="sub">{{ r.source | source_title }} · last work {{ r.last_work_ago ~ " ago" if r.last_work_ago else "not known" }}</div>
   <details class="eng-details"{% if state in ("warn", "fail") or (r.role == "monitor" and (rotated or (rotation and (rotation.db.state == "failed" or rotation.token.state == "failed")))) %} open{% endif %}>
     <summary>Details</summary>
     {% for p in r.parts if p.state in ("ok", "unknown") or not r.errors %}

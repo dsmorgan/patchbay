@@ -9,14 +9,14 @@
   <h3 id="h-devices">Devices</h3>
   <p class="help">The devices that the monitoring engine checks over SNMP and the config backup engine
     signs in to. patchbay adds each one by its address, and again where an engine lacks it, as after a
-    restore. Pause a device to stop polling it or backing it up without removing it: the engines keep
+    restore. Pause a device to stop polling it or backing it up without deleting it: the engines keep
     its history.
     <a href="https://github.com/dsmorgan/patchbay/blob/main/docs/configuration.md#devices">More in the docs</a></p>
   {% if dv.replaced %}
   {% call box("Read-only: your LibreNMS source replaces the stack's monitoring engine", "deviceslocked", "--line") %}
     <p>A LibreNMS data source that you added takes the place of the engine that the stack runs, and
     patchbay adds devices only to the stack's engine. Add devices to your own LibreNMS in its UI, or
-    remove that source under <a href="/settings/sources">Data sources</a> to use the stack's engine.</p>
+    delete that source under <a href="/settings/sources">Data sources</a> to use the stack's engine.</p>
   {% endcall %}
   {% elif not dv.managed %}
   {% call box("Read-only: the stack doesn't run your monitoring engine", "deviceslocked", "--line") %}
@@ -25,7 +25,7 @@
   {% endcall %}
   {% elif not dv.signed_in %}
   {% call box("Read-only while sign-in is off", "devicessignin", "--line") %}
-    <p>Adding or removing a device changes the monitoring engine, so it takes a signed-in session.
+    <p>Adding or deleting a device changes the monitoring engine, so it takes a signed-in session.
     <span class="mono">{{ sources.override }}</span> doesn't open it.</p>
   {% endcall %}
   {% endif %}
@@ -92,7 +92,7 @@
         {% if dv.editable %}
         <form method="post" action="/settings/devices/remove" style="display:inline">
           <input type="hidden" name="name" value="{{ d.name }}">
-          <button type="submit" class="lk del" aria-label="Remove {{ d.name }}">Remove</button></form>
+          <button type="submit" class="lk del" aria-label="Delete {{ d.name }}">Delete</button></form>
         {% endif %}</td>
     </tr>
     {% if backups_editable and logins.rows %}

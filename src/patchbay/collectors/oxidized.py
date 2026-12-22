@@ -20,6 +20,7 @@ from ..config_view import (UNREAD_FAILED, UNREAD_NO_VLANS, UNREAD_NODES, UNREAD_
                            UNREAD_SHORT, ox_current, ox_node_time, ox_ts, poll_reader)
 from ..normalize import canonical_name, retire_source_names, stored_name_resolver
 from ..ports import port_kind
+from ..words import counted
 
 NAME = "oxidized"
 # raw_payloads' endpoint for the names of the engine's nodes (#552)
@@ -609,8 +610,8 @@ class OxidizedCollector:
                     (vid, vname or None, NAME, db.now()))
             seen_vids |= set(names)
             monitors = sum(role.startswith("monitor-") for _, role, _ in roles)
-            parsed.append(f"{dev}: {len(rows)} port/vlan rows"
-                          + (f", {monitors} monitor ports" if monitors else ""))
+            parsed.append(f"{dev}: {counted(len(rows), 'port/vlan row')}"
+                          + (f", {counted(monitors, 'monitor port')}" if monitors else ""))
         if nodes:       # an empty list isn't news
             conn.executemany("DELETE FROM config_backups WHERE source = ? AND node = ?",
                              [(NAME, r[0]) for r in conn.execute(

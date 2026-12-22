@@ -51,6 +51,7 @@ from .config import (POLL_INTERVAL_DEFAULT, UNREADABLE, environment, load_settin
                      stored_settings)
 from .place import device_label, unmanaged_label
 from .timefmt import local_time, local_zone
+from .words import counted, role_label
 from .normalize import Aliases, no_vlan_ports, resolve_declarations, unmanaged_feeds
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
@@ -301,6 +302,19 @@ def settings_link(text: str, section: str) -> Markup:
 
 
 templates.env.filters["settings_link"] = settings_link
+
+
+def code(text: str) -> Markup:
+    """An engine message's `command` as code, the rest escaped."""
+    return Markup(re.sub(r"`([^`]+)`", r'<span class="mono">\1</span>', str(escape(text))))
+
+
+templates.env.filters["code"] = code
+templates.env.filters["role_label"] = role_label
+templates.env.filters["counted"] = counted
+templates.env.filters["link_label"] = link_sources.label
+templates.env.filters["source_title"] = lambda name: getattr(sources.SOURCES.get(name), "title", name)
+templates.env.filters["silence_detail"] = lambda detail, key: silences.shown_detail(detail, key, CATEGORIES)
 # the address of a part of Settings, by the anchor that the single page had (#447)
 templates.env.globals["settings_url"] = settings_nav.url
 templates.env.globals["group_url"] = settings_nav.group_url
@@ -628,7 +642,7 @@ def dashboard(request: Request):
             "vlans": conn.execute("SELECT COUNT(*) FROM vlans").fetchone()[0],
         }
         detail = {
-            "ports": (f"physical ports on {len(per_device)} devices, logical ones "
+            "ports": (f"physical ports on {counted(len(per_device), 'device')}, logical ones "
                       f"(VLAN, LAG, loopback, vmkernel) excluded — "
                       + ", ".join(f"{d} {n}" for d, n in
                                   sorted(per_device.items(), key=lambda x: -x[1]))),
@@ -639,7 +653,7 @@ def dashboard(request: Request):
             "vlans": "VLAN IDs seen in any switch config, VLAN database, or IPAM",
         }
         sub = {
-            "ports": f"on {len(per_device)} devices",
+            "ports": f"on {counted(len(per_device), 'device')}",
             "endpoints": f"{ep_live} live on switch ports",
         }
         # A first run has nothing to show. Say why, and what to do about it —
@@ -706,6 +720,7 @@ def alerts(request: Request, category: str | None = None,
             r["route_label"] = transports.route_label(conn, r["route"])
         return templates.TemplateResponse(request, "alerts.html", {
             "rules": rules, "severities": alerting.SEVERITIES,
+            "param_labels": alerting.PARAM_LABELS,
             "alert_snapshot": alert_snap,
             "items": shown, "total": len(items), "checked": checked,
             "shortcuts": links.alerts(shown) if links else {},
@@ -719,7 +734,8 @@ def alerts(request: Request, category: str | None = None,
             "silenced_items": silenced, "silence_kinds": silences.KINDS,
             "durations": silences.DURATIONS, "default_hours": silences.DEFAULT_HOURS,
             **(transports.page_context(conn) if tab == "transports" else {}),
-            **(silences.page_context(conn) if tab == "silences" else {}),
+            **(silences.page_context(conn, categories=CATEGORIES, items=items + silenced)
+               if tab == "silences" else {}),
         })
     finally:
         conn.close()
@@ -1015,7 +1031,7 @@ def silence_add(request: Request, f: dict[str, str] = Depends(_form)):
     settings = load_settings()
     try:
         row = silences.parse(f, now=db.now(), created_by=_author(request, settings),
-                             categories=_silence_categories())
+                             categories=_silence_categories(), labels=CATEGORIES)
     except ValueError as e:
         raise HTTPException(400, str(e))
     conn = _conn()
@@ -1030,7 +1046,7 @@ def silence_add(request: Request, f: dict[str, str] = Depends(_form)):
 
 @app.post("/alerts/silences/{sid}/delete")
 def silence_delete(sid: int, f: dict[str, str] = Depends(_form)):
-    """Remove a silence. What it covered returns to the Active tab and the
+    """Delete a silence. What it covered returns to the Active tab and the
     rail badge at once (#153); the next poll raises it as new if the
     condition still holds."""
     conn = _conn()
@@ -1177,11 +1193,11 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
     for d in devs:
         n = d["name"]
         if d["role"] == "ap":
-            subs[n] = f"{clients.get(n, 0)} clients"
+            subs[n] = counted(clients.get(n, 0), "client")
         elif d["role"] == "hypervisor":
             up, tot = conn.execute(
                 "SELECT SUM(status='up'), COUNT(*) FROM devices WHERE parent=?", (n,)).fetchone()
-            vm = f"{up or 0}/{tot or 0} VMs"
+            vm = f"{up or 0}/{counted(tot or 0, 'VM')}"
             subs[n] = f"{d['mgmt_ip']} · {vm}" if d["mgmt_ip"] else vm
         elif d["role"] == "unmanaged-switch":
             m = _re.search(r"(\d+) MACs", d["model"] or "")
@@ -2212,7 +2228,7 @@ def _poll_cost(conn, sources: list[str]) -> list[dict]:
                              f"({n} {'poll' if n == 1 else 'polls'})")
         note = ""
         if src == LIBRENMS and isinstance(stats, dict):
-            note = (f"discards on · {stats.get('calls', 0)} statistics calls"
+            note = (f"discards on · {counted(stats.get('calls', 0), 'statistics call')}"
                     if stats.get("on") else "discards off")
             if stats.get("on") and stats.get("error"):
                 note += f" · stopped after {stats['error']}"
@@ -2256,7 +2272,8 @@ def _env_config(s) -> list[tuple[str, list[tuple[str, str]]]]:
         ("serving", [
             ("PATCHBAY_DB", s.db_path),
             ("PATCHBAY_KEY_FILE", key_file(environment())),
-            ("PATCHBAY_TLS_VERIFY (outbound)", str(s.tls_verify)),
+            ("PATCHBAY_TLS_VERIFY (outbound)",
+             {True: "on", False: "off"}.get(s.tls_verify, str(s.tls_verify))),
             ("PATCHBAY_TLS", s.tls_mode +
              (f" · cert {s.tls_cert} · key {s.tls_key}" if s.tls_mode == "direct" else "")),
             ("PATCHBAY_AUTH", s.auth_mode +
@@ -3409,7 +3426,7 @@ def settings_logins_delete(request: Request, form: dict = Depends(_login_editor)
 
     name, rid = (form.get(k, [""])[0] for k in ("name", "rid"))
     return _login_change(request, lambda doc, saved: login_view.remove(doc, saved, name, rid),
-                         heading="Login not removed")
+                         heading="Login not deleted")
 
 
 @app.post("/settings/logins/switch")
@@ -3694,15 +3711,15 @@ def devices_credential_remove(request: Request, _: None = Depends(_device_editor
         users = [d["name"] for d in doc.get("devices", ()) if d.get("snmp") == name]
         if users:
             raise settings_store.DevicesRefused(
-                f"Devices use it: {', '.join(users)}. Remove them first.")
+                f"Devices use it: {', '.join(users)}. Delete them first.")
         # read again under the write lock: a change asked for since counts
         if _snmp_busy() == name:
             raise settings_store.DevicesRefused(SNMP_BUSY.format(name=name))
         return {**doc, "snmp_credentials": [e for e in have if e["name"] != name]}
 
     if why := _device_change(request, edit):
-        return _device_page(request, 409, heading="SNMP credential not removed",
-                            error=f"Nothing was removed. {why}")
+        return _device_page(request, 409, heading="SNMP credential not deleted",
+                            error=f"Nothing was deleted. {why}")
     return Response(status_code=303, headers={"Location": settings_nav.url("snmp_credentials")})
 
 
@@ -4038,10 +4055,10 @@ def devices_remove(request: Request, _: None = Depends(_device_editor),
         conn.close()
     device = next((d for d in doc.get("devices", ()) if d["name"] == name), None)
     if device is None:
-        return _device_page(request, 409, heading="Device not removed",
+        return _device_page(request, 409, heading="Device not deleted",
                             error="That device isn't on the list anymore.")
     if f.get("confirmed") != "yes":
-        return _device_page(request, heading=f"Remove {name}?", confirm=device,
+        return _device_page(request, heading=f"Delete {name}?", confirm=device,
                             deletes=managed_devices.DELETES)
 
     def edit(doc: dict) -> dict:
@@ -4054,17 +4071,17 @@ def devices_remove(request: Request, _: None = Depends(_device_editor),
         try:
             had = managed_devices.remove(settings, name)
         except managed_devices.EngineError as e:
-            return _device_page(request, 502, heading="Device not removed",
-                                error=f"Nothing was removed. {e}")
+            return _device_page(request, 502, heading="Device not deleted",
+                                error=f"Nothing was deleted. {e}")
         why = _device_change(request, edit)
     if why:
-        return _device_page(request, 409, heading="Device removed from the engine only",
+        return _device_page(request, 409, heading="Device deleted from the engine only",
                             error=f"The monitoring engine deleted {name}, but patchbay couldn't "
-                                  f"take it off its own list, so the next poll adds it again. "
+                                  f"delete it from its own list, so the next poll adds it again. "
                                   f"{why} Try again.")
-    return _device_page(request, heading="Device removed",
-                        said=f"Removed {name} from patchbay and from the monitoring engine."
-                        if had else f"Removed {name} from patchbay. The monitoring engine "
+    return _device_page(request, heading="Device deleted",
+                        said=f"Deleted {name} from patchbay and from the monitoring engine."
+                        if had else f"Deleted {name} from patchbay. The monitoring engine "
                                     "didn't have it.")
 
 

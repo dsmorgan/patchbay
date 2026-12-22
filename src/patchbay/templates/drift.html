@@ -3,7 +3,8 @@
 {% block main %}
 
 {% if not have_ipam %}
-<p class="muted">No IPAM address records collected yet — run <span class="mono">patchbay poll</span> first.</p>
+<p class="muted">No IPAM addresses yet. Add phpIPAM under
+<a href="{{ settings_url('sources') }}">Data sources</a>, and the next poll reads them.</p>
 {% else %}
 <div class="statgrid" style="margin-bottom: 1rem">
   <div class="stat"><div class="n">{{ in_sync }}</div><div class="l">in sync</div></div>
@@ -75,7 +76,7 @@
 {% if external %}
 <details style="margin-top: 1rem">
   <summary class="muted" style="cursor: pointer">
-    {{ external | length }} external addresses seen (outside every documented subnet,
+    {{ external | length | counted("external address", "external addresses") }} seen (outside every documented subnet,
     leaving out the WAN network and the firewall's own addresses; informational only)</summary>
   <div class="scroll"><table class="rows">
     <thead><tr><th>ip</th><th>hostname</th><th>mac</th><th>seen at</th></tr></thead>
@@ -93,11 +94,10 @@
 
 <details style="margin-top: 1rem" {% if unseen and unseen | length <= 30 %}open{% endif %}>
   <summary class="muted" style="cursor: pointer">
-    {{ unseen | length }} documented fixed addresses not currently observed
-    ({{ n_dhcp_quiet }} quiet DHCP-pool rows hidden — pool churn isn't drift)</summary>
-  <p class="muted" style="font-size: 0.8rem">the decommission check: an address IPAM
-    calls a fixed asset that never shows up on the network may be gear that's gone —
-    or just powered off; absence alone isn't proof</p>
+    {{ unseen | length | counted("fixed address", "fixed addresses") }} in IPAM but not seen on the network
+    ({{ n_dhcp_quiet | counted("quiet DHCP pool address", "quiet DHCP pool addresses") }} not listed)</summary>
+  <p class="muted" style="font-size: 0.8rem">Check these before you retire anything. An address that
+    never shows up may belong to a device that's gone, or one that's only powered off.</p>
   {% if unseen %}
   <div class="scroll"><table class="rows">
     <thead><tr><th>ip</th><th>hostname</th><th>state</th><th>mac</th><th>subnet</th><th>description</th></tr></thead>

@@ -290,7 +290,7 @@
   async function remove(section, row) {
     const kind = row.dataset.kind;
     if (!free(section) || !confirm(kind
-      ? `Remove ${row.dataset.title}?\n\npatchbay stops polling it and deletes its saved credential.`
+      ? `Delete ${row.dataset.title}?\n\npatchbay stops polling it and deletes its saved credential.`
       : `Delete this entry?\n\n${row.dataset.text}`)) return;
     const r = await hold(row.closest("[data-live]"), async () => {
       const answer = kind

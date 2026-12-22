@@ -19,7 +19,7 @@
   <div id="live-{{ t.name }}" data-live>
   {% if t.rows %}
     {% if t.rows | length > 15 %}
-    <p class="find"><input type="search" data-find placeholder="Filter {{ t.rows | length }} entries"
+    <p class="find"><input type="search" data-find placeholder="Filter {{ t.rows | length | counted('entry', 'entries') }}"
       aria-label="Filter {{ T.title }}" autocomplete="off">
       <button type="button" class="lk" data-do="all">Show all {{ t.rows | length }}</button>
       <span class="muted" data-found role="status"></span></p>

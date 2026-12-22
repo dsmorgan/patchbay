@@ -95,8 +95,8 @@ def test_configs_page_degrades_without_oxidized(client):
     # OXIDIZED_URL unset: the page must render a "not configured" state
     r = client.get("/configs")
     assert r.status_code == 200
-    # names the stack file, not a compose file this install doesn't have
-    assert "compose.override.yaml" in r.text and "docker-compose" not in r.text
+    # says where to add a source, with no container setup on the page
+    assert "No config history yet" in r.text and "compose" not in r.text
 
 
 def test_graph_validates_gtype(client):
@@ -488,7 +488,7 @@ def test_dashboard_says_what_it_counted(clean_env, tmp_path, client):
     seed(str(tmp_path / "test.db"))
     body = client.get("/").text
     # the headline numbers carry their own definition, so nobody has to guess
-    assert "physical ports on 1 devices" in body
+    assert "physical ports on 1 device" in body
     assert "distinct MAC addresses known to any source" in body
 
 
@@ -1352,7 +1352,7 @@ def test_overview_folds_vms_into_hypervisors(clean_env, tmp_path, client):
     seed(str(tmp_path / "test.db"))
     body = client.get("/").text
     assert "<details>" in body
-    assert '<summary class="sub">1/1 VMs running</summary>' in body
+    assert '<summary class="sub">1/1 VM running</summary>' in body
     assert "vm-a" in body
     assert "<th>Host</th>" not in body
 
@@ -2748,7 +2748,7 @@ def test_confignode_stored_page_asks_oxidized_only_for_an_oxidized_id(
     body = client.get("/configs/fw1?v=deadbeef0042").text
     assert seen == ["/nodes.json", "/node/version.json"]
     assert timeouts[-1] == {"connect": 3.0, "read": 5.0, "write": 5.0, "pool": 5.0}
-    assert ("Revision <span class=\"mono\">deadbeef00</span>: neither the stored "
+    assert ("Version <span class=\"mono\">deadbeef00</span>: neither the stored "
             "history nor Oxidized has it.") in body
     assert f'<td class="mono">{new_id}</td>' in body
     assert '<tr class="sel"' not in body
@@ -2767,7 +2767,7 @@ def test_confignode_says_when_oxidized_cant_read_a_revision(clean_env, tmp_path,
 
     _ox_mock(monkeypatch, down)
     body = client.get(f"/configs/fw1?v={OX_FW_NEW}&prev={OX_FW_FIRST}").text
-    assert ('Revision <span class="mono">c0ffee0000</span>: Oxidized gave no '
+    assert ('Version <span class="mono">c0ffee0000</span>: Oxidized gave no '
             'answer.') in body
     assert "Couldn't check whether Oxidized also backs up fw1" in body
     assert f'<td class="mono">{new_id}</td>' in body       # the stored history
@@ -4404,9 +4404,9 @@ def test_delete_confirms_keep_a_quoted_name_out_of_javascript(clean_env, tmp_pat
     c.commit(); c.close()
     from urllib.parse import quote
     body = client.get(f"/configs/{quote(name, safe='')}").text
-    assert ('data-confirm="Delete ALL stored revisions for fw&#39;); alert(1); '
+    assert ('data-confirm="Delete all stored versions for fw&#39;); alert(1); '
             '(&#34;x? The next poll starts history fresh."') in body
-    assert 'data-confirm="Delete revision ' in body
+    assert 'data-confirm="Delete version ' in body
     _seed_snapshots(clean_env, tmp_path, 1)
     snaps = client.get("/snapshots").text
     assert 'data-confirm="Delete patchbay-' in snaps

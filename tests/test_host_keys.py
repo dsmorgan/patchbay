@@ -1613,7 +1613,7 @@ def test_removing_the_enable_password_and_the_password(conn, env, engine):
     _with_enable(conn, env)
     changes = st.change_logins(conn, env, "operator", lambda doc, saved: (
         doc, {"switches": st.Typed(None, None, True)}))
-    assert [str(c) for c in changes] == ["~ logins: login switches: enable password removed"]
+    assert [str(c) for c in changes] == ["~ logins: login switches: enable password deleted"]
     cb.write(conn, env, load_settings())
     assert (engine.configs / "router.db").read_text().splitlines()[-1].endswith("\tnil")
     _with_enable(conn, env)
@@ -1631,7 +1631,7 @@ def test_the_page_takes_an_optional_enable_password(client, conn, env, engine):
     assert r.status_code == 303
     assert ENABLE in (engine.configs / "router.db").read_text()
     page = client.get("/settings/logins").text
-    assert ENABLE not in page and "Remove the saved enable password" in page
+    assert ENABLE not in page and "Delete the saved enable password" in page
     # a form without the enable inputs (as another form that reuses it) keeps it
     doc = st.read(conn)
     rid = login_view.login_id(doc.doc, doc.login_secrets, "switches")
@@ -1710,7 +1710,7 @@ def test_the_store_never_sends_a_kept_enable_password_further(conn, env, engine)
                 {"switches": SECRET})
     _set(conn, env, {"devices": devices})
     changes = st.change_logins(conn, env, "operator", edit)
-    assert "~ logins: login switches: enable password removed" in [str(c) for c in changes]
+    assert "~ logins: login switches: enable password deleted" in [str(c) for c in changes]
     stored = st.read(conn)
     assert st.open_login_all(st.Vault(env), "switches",
                              stored.login_secrets["switches"][0])[2] is None

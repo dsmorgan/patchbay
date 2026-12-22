@@ -12,7 +12,7 @@ import sqlite3
 from datetime import datetime, timezone
 
 from . import alerting, db, silences
-from .attention import EVENT_WINDOW_S, attention_items, human_age, stamp_first_seen
+from .attention import CATEGORIES, EVENT_WINDOW_S, attention_items, human_age, stamp_first_seen
 from .timefmt import local_time
 
 # History shows the newest events; the table holds up to
@@ -81,7 +81,9 @@ def alert_lists(conn: sqlite3.Connection, settings
     active = [it for it in every if not it["silenced"]]
     silenced = [it for it in every if it["silenced"]]
     for it in silenced:
-        it["silence_what"] = silences.describe(it["silenced"])
+        it["silence_what"] = silences.describe(it["silenced"])   # MCP
+        it["silence_label"] = ("this alert" if it["silenced"]["kind"] == "key"
+                               else silences.label(it["silenced"], {}, CATEGORIES))
         it["silence_until"] = silences.until_text(it["silenced"])
     return active, silenced, checked
 

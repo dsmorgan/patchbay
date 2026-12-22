@@ -20,18 +20,18 @@
   {% else %}
   <p class="help"><span class="mono">{{ file.path }}</span> differs from these settings. Editing
     the file changes nothing by itself: select what to import. Removals start unselected, because
-    removing a cable's entry removes the cable from the maps.</p>
+    deleting a cable's entry takes the cable off the maps.</p>
   <table class="rows fit" aria-label="Differences from the settings file">
     <thead><tr><th scope="col"><span class="sr">Import</span></th><th scope="col">Setting</th><th scope="col">Now</th><th scope="col">In the file</th></tr></thead>
     <tbody>
     {% for c in file.changes %}
     {% set new, old = value_text(c.setting, c.new), value_text(c.setting, c.old) %}
     <tr class="row"><td><input type="checkbox" class="import" value="{{ c.id }}"
-                   aria-label="{{ 'Remove' if c.kind == 'remove' else 'Import' }} {{ title_of(c.setting) }}: {{ old if c.kind == 'remove' else new }}"
+                   aria-label="{{ 'Delete' if c.kind == 'remove' else 'Import' }} {{ title_of(c.setting) }}: {{ old if c.kind == 'remove' else new }}"
                    {% if c.kind != "remove" %}checked{% endif %}></td>
       <td>{{ title_of(c.setting) }}{% if c.kind == "order" %} (order){% endif %}</td>
       <td class="any">{{ old or "—" }}</td>
-      <td class="any">{% if c.kind == "remove" %}<span class="warn">not in the file: importing {{ "goes back to the default" if c.setting in singles else "removes it" }}</span>{% else %}{{ new }}{% endif %}</td></tr>
+      <td class="any">{% if c.kind == "remove" %}<span class="warn">not in the file: importing {{ "goes back to the default" if c.setting in singles else "deletes it" }}</span>{% else %}{{ new }}{% endif %}</td></tr>
     {% endfor %}
     </tbody>
   </table>
@@ -77,7 +77,7 @@
     <tr class="row"><td class="mono nowrap" data-l="When">{{ c.when }}</td><td class="nowrap" data-l="Who">{{ c.who }}</td>
       <td class="wrap" data-l="Setting">{{ title_of(c.setting) }}</td>
       <td class="any wrap" data-l="Before">{{ c.old or "—" }}</td>
-      <td class="any wrap" data-l="After">{{ c.new or "removed" }}</td></tr>
+      <td class="any wrap" data-l="After">{{ c.new or "deleted" }}</td></tr>
     {% endfor %}
     </tbody>
   </table></div>

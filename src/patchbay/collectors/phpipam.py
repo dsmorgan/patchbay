@@ -15,6 +15,7 @@ import httpx
 
 from ..config import Settings
 from .. import db, limits
+from ..words import counted
 from . import register
 
 NAME = "phpipam"
@@ -181,7 +182,8 @@ class PhpIpamCollector:
             conn.execute(
                 f"DELETE FROM subnets WHERE source = ? AND cidr NOT IN ({q})",
                 (NAME, *seen_cidrs))
-        return f"{n_subnets} subnets, {n_vlans} vlans, {n_addrs} addresses"
+        return (f"{counted(n_subnets, 'subnet')}, {counted(n_vlans, 'vlan')}, "
+                f"{counted(n_addrs, 'address', 'addresses')}")
 
 
 register(PhpIpamCollector())

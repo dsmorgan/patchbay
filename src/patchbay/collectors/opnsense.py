@@ -15,6 +15,7 @@ from typing import Any, NamedTuple
 from ..config import CONFIG_KEEP_DEFAULT, Settings
 from .. import db, limits
 from ..redact import redact_xml
+from ..words import counted
 from . import listing, register, type_listing
 
 # --- firewall config history (#23) ------------------------------------------
