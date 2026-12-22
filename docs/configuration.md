@@ -1385,7 +1385,7 @@ If you don't need the sources that **Settings** names anymore, select the **Go o
 button there.
 
 Collectors that you installed yourself keep their own environment variables, as their
-documentation says. They aren't on **Settings**.
+documentation says. **Settings > Sources** lists them, but you can't edit them there.
 
 ### The key file
 

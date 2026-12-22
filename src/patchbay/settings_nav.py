@@ -58,7 +58,7 @@ SECTIONS: tuple[Section, ...] = (
     Section(
         "sources", "Data", "Data sources",
         "The tools patchbay reads from, and the engines that the stack file runs. Collectors that "
-        "you installed yourself aren't listed.",
+        "you installed yourself are listed, but you set them up outside Settings.",
         ("sources", "live-sources", "opensources", "locked", "sourceslocked", "sourcesheld",
          "sourcesunlisted"),
         items=tuple(("sources", f"{s.title} source", f"Data source. {hint} Address, credential, "

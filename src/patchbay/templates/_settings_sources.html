@@ -4,7 +4,7 @@
 <section class="set" id="sources" data-setting="sources" aria-labelledby="h-sources">
   <h3 id="h-sources"{% if solo %} class="sr"{% endif %}>Data sources</h3>
   {% if not solo %}<p class="help">The tools patchbay reads from. It never changes anything in them. Collectors that
-    you installed yourself keep their own environment variables and aren't listed here.</p>{% endif %}
+    you installed yourself keep their own environment variables, so you set them up outside Settings.</p>{% endif %}
   <div id="live-sources" data-live>
   {% if sources.open and (sources.owned or sources.editable) %}
   {% call box("⚠ Anyone who can open patchbay can change these", "opensources") %}
@@ -74,18 +74,23 @@
   {% endif %}
   {% if sources.plugins %}
   <div class="tbl"><table class="rows managed" aria-label="Collector plugins">
-    <thead><tr><th scope="col">Source</th><th scope="col">State</th><th scope="col">Last poll</th></tr></thead>
+    <thead><tr><th scope="col">Plugin</th><th scope="col">Entry point</th>
+      <th scope="col">State</th><th scope="col">Last poll</th></tr></thead>
     <tbody>
     {% for p in sources.plugins %}
     <tr class="row" id="plugin-{{ p.name }}">
-      <td data-l="Source">{{ p.title }}</td>
-      <td data-l="State"><span class="muted">collector plugin, configured outside Settings</span></td>
-      <td data-l="Last poll">{{ last_poll(p.poll) }}</td>
+      <td data-l="Plugin">{{ p.name }}</td>
+      <td class="wrap" data-l="Entry point"><span class="mono">{{ p.target }}</span></td>
+      <td class="wrap" data-l="State">{% if p.error %}{{ chipped("not loaded: " ~ p.error) }}
+        {%- elif p.configured %}loaded and polled
+        {%- else %}loaded <span class="muted">(not configured, so not polled)</span>{% endif %}</td>
+      <td class="wrap" data-l="Last poll">{% if p.configured %}{{ last_poll(p.poll) }}{% else %}<span class="muted">none</span>{% endif %}</td>
     </tr>
     {% endfor %}
     </tbody>
   </table></div>
-  <p class="help">Third-party collectors configure themselves; their settings are not edited from this page.</p>
+  <p class="help">You install these collectors as separate packages, and each reads its own settings, so
+    there is nothing to edit here.</p>
   {% endif %}
   {% if sources.rows %}
     {% set notes = sources.rows | selectattr("note") | list %}

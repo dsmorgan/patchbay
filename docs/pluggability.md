@@ -115,7 +115,8 @@ authoring guide):
 
 - **Out-of-tree** (no core changes): ship your own package exposing the
   collector through the `patchbay.collectors` entry-point group; it is
-  discovered at startup. Your env vars are your own, read via `os.environ`.
+  discovered at startup, and listed, with any load error, on Settings > Sources.
+  Your env vars are your own, read via `os.environ`.
 - **In-tree**: new module in `src/patchbay/collectors/` with `name`,
   `configured()`, `collect()`; add its address,
   credential, and env vars to `SOURCES` in `sources.py`, its inputs to `source_view.py`,

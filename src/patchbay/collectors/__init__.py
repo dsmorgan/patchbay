@@ -42,6 +42,24 @@ def register(collector: Collector) -> Collector:
 
 
 _discovered = False
+# One record per third-party entry point, for the Settings page: the entry
+# point's name, its "module:attr" target, and why it failed to load ("" when
+# it loaded).
+_PLUGINS: list[dict[str, str]] = []
+
+
+def _short_error(e: Exception) -> str:
+    """The class and first line of a load error, cut short: enough to see
+    what went wrong, never a traceback."""
+    lines = str(e).strip().splitlines()
+    first = lines[0][:120] if lines else ""
+    return f"{type(e).__name__}: {first}" if first else type(e).__name__
+
+
+def plugins() -> list[dict[str, str]]:
+    """The third-party collectors found at startup, loaded or not."""
+    all_collectors()
+    return [dict(p) for p in _PLUGINS]
 
 
 def _discover_entry_points() -> None:
@@ -56,7 +74,11 @@ def _discover_entry_points() -> None:
             obj = ep.load()
             collector = obj() if callable(obj) and not hasattr(obj, "collect") else obj
             register(collector)
+            _PLUGINS.append({"name": ep.name, "target": ep.value, "error": "",
+                             "collector": collector.name})
         except Exception as e:
+            _PLUGINS.append({"name": ep.name, "target": ep.value,
+                             "error": _short_error(e), "collector": ""})
             print(f"[warn] collector plugin {ep.name!r} failed to load: {e}",
                   file=sys.stderr)
 
