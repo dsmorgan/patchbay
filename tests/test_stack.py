@@ -437,7 +437,8 @@ def test_ops_shows_the_podman_steps_under_podman(settings, clean_env, monkeypatc
     clean_env.setenv("container", "podman")
     monkeypatch.setattr(stack, "REVISION", 2)
     page = _ops()
-    assert "Your stack file is behind." in page and "refresh the units" in page
+    assert "Your Podman unit bundle is behind." in page and "refresh the units" in page
+    assert "stack file" not in page.split('id="stack-file"')[1].split("</pre>")[0]
     assert (f"curl -fsSLO https://github.com/dsmorgan/patchbay/releases/download/v{__version__}"
             "/patchbay-quadlet.tar.gz") in page
     for step in ("rm -f ~/.config/containers/systemd/patchbay*.container ~/.config/containers/systemd/patchbay*.volume ~/.config/containers/systemd/patchbay*.network",
@@ -549,6 +550,15 @@ def test_the_command_explains_a_volume_it_cant_write(tmp_path, monkeypatch, caps
 
 QUADLET = ROOT / "quadlet"
 UNITS = gen.render_bundle(TEMPLATE.read_text())
+
+
+def _pinned(service: str) -> str:
+    """The database's or cache's image as the template pins it: tag and
+    digest (#515). Read here, so that a new digest needs no test change."""
+    found = re.search(rf"^  {service}:\n    image: (\S+:\S+@sha256:[0-9a-f]{{64}})$",
+                      TEMPLATE.read_text(), re.M)
+    assert found, f"{service} isn't pinned by tag and digest"
+    return found[1]
 TAG = __version__                       # the bundle names the release, never `latest`
 
 
@@ -646,8 +656,8 @@ def test_every_image_names_the_release_except_the_database_and_cache():
         assert _unit(f"{name}.container")["Container"]["Image"] == [f"{PATCHBAY_IMAGE}-monitor:{TAG}"]
     assert _unit("patchbay-config-backup.container")["Container"]["Image"] == \
         [f"{PATCHBAY_IMAGE}-config-backup:{TAG}"]
-    assert _unit("patchbay-monitor-db.container")["Container"]["Image"] == ["docker.io/library/mariadb:10.11"]
-    assert _unit("patchbay-monitor-cache.container")["Container"]["Image"] == ["docker.io/library/redis:7-alpine"]
+    assert _unit("patchbay-monitor-db.container")["Container"]["Image"] == [f"docker.io/library/{_pinned('monitor-db')}"]
+    assert _unit("patchbay-monitor-cache.container")["Container"]["Image"] == [f"docker.io/library/{_pinned('monitor-cache')}"]
 
 
 def test_one_unit_starts_stops_and_restarts_the_stack():
@@ -784,7 +794,7 @@ def _edit(name, old, new):
 
 @pytest.mark.parametrize("what, compose, unit, want", [
     ("an image", lambda c: c["services"]["monitor-cache"].update(image="redis:8-alpine"), None,
-     "monitor-cache: image: compose redis:8-alpine, unit redis:7-alpine"),
+     f"monitor-cache: image: compose redis:8-alpine, unit {_pinned('monitor-cache')}"),
     ("a read-only flag", lambda c: c["services"]["monitor-poller"]["volumes"][2].pop("read_only"), None,
      "monitor-poller: volume[/run/patchbay/link]: compose ('volume', 'link', False, ()), unit ('volume', 'link', True, ())"),
     ("a mount target", None, _edit("patchbay-monitor-db.container", ":/var/lib/mysql", ":/var/lib/mariadb"),
@@ -827,7 +837,7 @@ def _edit(name, old, new):
     ("an ordering", None, _edit("patchbay-monitor-poller.container", "After=patchbay-monitor.service\n", ""),
      "monitor-poller: waits_for[monitor]"),
     ("a short image name", None, _edit("patchbay-monitor-db.container", "docker.io/library/mariadb", "mariadb"),
-     "monitor-db: image: compose mariadb:10.11, unit (no registry) mariadb:10.11"),
+     f"monitor-db: image: compose {_pinned('monitor-db')}, unit (no registry) {_pinned('monitor-db')}"),
     ("a service key", None, _edit("patchbay-monitor-cache.container", "[Service]\n", "[Service]\nUser=root\n"),
      "monitor-cache: unhandled[Service User]"),
     ("a unit key", None, _edit("patchbay-monitor-cache.container", "[Unit]\n", "[Unit]\nConditionPathExists=/x\n"),
@@ -914,8 +924,9 @@ def test_mysql_password_reaches_init_alone(full, tmp_path):
     assert _unit("patchbay-init.container")["Container"]["EnvironmentFile"] == ["%E/patchbay/init.env"]
     # the generator refuses it for any other service
     bad = TEMPLATE.read_text().replace(
-        "  monitor-cache:\n    image: redis:7-alpine\n    environment:\n",
-        "  monitor-cache:\n    image: redis:7-alpine\n    environment:\n      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-}\n", 1)
+        f"  monitor-cache:\n    image: {_pinned('monitor-cache')}\n    environment:\n",
+        f"  monitor-cache:\n    image: {_pinned('monitor-cache')}\n    environment:\n      "
+        "MYSQL_PASSWORD: ${MYSQL_PASSWORD:-}\n", 1)
     assert bad != TEMPLATE.read_text()
     with pytest.raises(ValueError, match="MYSQL_PASSWORD is for init alone"):
         gen.render_bundle(bad)

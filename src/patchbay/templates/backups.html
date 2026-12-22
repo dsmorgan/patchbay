@@ -15,6 +15,9 @@ sessions, and the history of your configs. Treat it like a password.</p>
 restore brings back everything else, and you enter the credentials again. See
 <a href="https://github.com/dsmorgan/patchbay/blob/main/docs/deployment.md#back-up-and-restore">Back up
 and restore</a>.</p>
+<p style="max-width: 70ch">Scheduled backups are stored on the same data volume as the database. If
+you lose that volume, you lose both, so use <strong>Download</strong> now and then and keep the copy
+somewhere else.</p>
 {% if backups %}
 <div class="scroll"><table>
   <tr><th>file</th><th>kind</th><th>taken</th><th>size</th><th></th></tr>

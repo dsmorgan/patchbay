@@ -140,7 +140,8 @@ fi
 exit $rc"""
 # the database's image and volumes in the Podman unit bundle (quadlet/); a
 # drop-in that changes the unit's Image= needs its own image here
-UNITS_DB_IMAGE = "docker.io/library/mariadb:10.11"
+UNITS_DB_IMAGE = ("docker.io/library/mariadb:10.11@sha256:"
+                  "c337adf7a93246ddfda55015e45c8c7a0c7cb04674e4fcde7f8c471dd4f1cf71")
 # Each command runs only when the one before it worked, so a reset that fails
 # leaves the engine and its database stopped, and the whole command fails.
 RESET = "\n".join([

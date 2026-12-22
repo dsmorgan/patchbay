@@ -40,6 +40,24 @@ updates:
   # together. Dependabot compares versions, so the pinned tag must stay a
   # plain version number. A merged update ships in the next release, and a
   # security fix gets a patch release.
+  # MariaDB and Redis, pinned by tag and digest in the stack file's template
+  # (#515). Dependabot changes the template alone, so its pull request fails
+  # the checks: make the change on a branch of your own instead, copy the
+  # database's image to UNITS_DB_IMAGE in src/patchbay/rotation.py, and run
+  # scripts/stack_file.py. The lines stay MariaDB 10.11 and Redis 7.
+  - package-ecosystem: "docker-compose"
+    directory: "/stack"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    groups:
+      storage:
+        patterns: ["*"]
+    ignore:
+      - dependency-name: "mariadb"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "redis"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: "docker"
     directory: "/images/monitor"
     schedule:
