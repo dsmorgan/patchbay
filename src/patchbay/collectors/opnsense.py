@@ -145,7 +145,7 @@ class Privilege(NamedTuple):
 # the table in docs/configuration.md both come from it, and a test fails
 # when the docs table and this list disagree (render it with
 # privilege_table()). Names are copied exactly from the ACL.xml files of
-# OPNsense core 26.1 and 26.7 and of the os-isc-dhcp plugin; each prefix
+# OPNsense core 26.1 and 26.7 and of the ISC DHCP and Dnsmasq plugins; each prefix
 # sits under one of that privilege's URL patterns on those releases, except
 # getArp, which is the pattern on 25.1 and earlier. Re-check them against
 # upstream after a major OPNsense upgrade: ACL names have moved before.
@@ -171,6 +171,9 @@ PRIVILEGES: tuple[Privilege, ...] = (
     Privilege("Services: ISC DHCPv4: Leases", "Optional",
               ("dhcpv4/leases/",),
               "ISC DHCPv4 lease table → hostname/IP mapping"),
+    Privilege("Services: Dnsmasq DNS/DHCP: Settings", "Optional",
+              ("dnsmasq/leases/",),
+              "Dnsmasq lease table → hostname/IP mapping"),
     Privilege("VPN: WireGuard: Status", "Optional",
               ("wireguard/service/",),
               "WireGuard peers → tunnel objects with handshake-based health"),
@@ -210,25 +213,64 @@ def _forbidden_note(path: str) -> str:
     return f"{path}: 403 ({hint})"
 
 
-def _all_leases(get) -> list[dict]:
-    """Every DHCPv4 lease. searchLease paginates: walk every page rather
-    than trusting one oversized rowCount (leases beyond it would be
-    silently dropped)."""
+ISC_LEASE_ENDPOINT = "dhcpv4/leases/searchLease"   # ISC DHCPv4 plugin (preferred)
+DNSMASQ_LEASE_ENDPOINT = "dnsmasq/leases/search"  # Dnsmasq plugin
+LEASE_ENDPOINTS = (ISC_LEASE_ENDPOINT, DNSMASQ_LEASE_ENDPOINT)
+
+
+def _lease_pages(get, endpoint: str) -> list[dict] | None:
+    """Every row of one lease listing, or None when the endpoint is absent."""
     page, all_rows = 1, []
     while True:
-        # ISC-only: a site on Dnsmasq or Kea has no such endpoint, and
-        # a 404 is "no opinion", not a failed poll (endpoints are
-        # upsert-only here, so there is nothing to prune either way)
-        leases = get(f"dhcpv4/leases/searchLease?current={page}&rowCount=500",
-                     optional=True)
+        leases = get(f"{endpoint}?current={page}&rowCount=500", optional=True)
         if leases is None:
-            break
-        rows = leases.get("rows", [])
+            return None if page == 1 else all_rows
+        if not isinstance(leases, dict) or not isinstance(leases.get("rows"), list):
+            # an endpoint that doesn't have this shape is no opinion, same as a 404
+            return None if page == 1 else all_rows
+        rows = leases["rows"]
         all_rows += rows
-        if len(rows) < 500:
-            break
+        total = leases.get("total")
+        try:
+            total_n = int(total) if total is not None else None
+        except (TypeError, ValueError):
+            total_n = None
+        if (not rows or (total_n is not None and len(all_rows) >= total_n)
+                or (total_n is None and len(rows) < 500)):
+            return all_rows
         page += 1
-    return all_rows
+
+
+def _lease_row(row: dict, endpoint: str) -> dict:
+    """Map one backend's row to the ISC lease shape the write phase uses:
+    mac, address, hostname, type (static/dynamic), state (active). ISC rows
+    already have it. Dnsmasq uses hwaddr/address/lease_type/is_reserved."""
+    if endpoint.startswith("dhcpv4/"):
+        return row
+    mac = row.get("hwaddr") or row.get("mac") or ""
+    kind = str(row.get("lease_type") or row.get("type") or "").lower()
+    reserved = row.get("is_reserved")
+    static = (kind == "static"
+              or (reserved not in (None, False, [], "", 0)))
+    return {
+        "mac": str(mac).strip().lower() if mac else "",
+        "address": row.get("address"),
+        "hostname": row.get("hostname"),
+        "type": "static" if static else "dynamic",
+        "state": "active",
+    }
+
+
+def _all_leases(get, endpoints: tuple[str, ...] = LEASE_ENDPOINTS) -> list[dict]:
+    """Every DHCPv4 lease, from ISC DHCPv4 (preferred) or Dnsmasq when the
+    firewall runs it. An empty answer from one backend continues to the next;
+    a missing endpoint is "no opinion", not a failed poll (endpoints are
+    upsert-only here, so there is nothing to prune either way)."""
+    for endpoint in endpoints:
+        rows = _lease_pages(get, endpoint)
+        if rows:
+            return [_lease_row(row, endpoint) for row in rows if isinstance(row, dict)]
+    return []
 
 
 def _ndp(get, refused: dict[str, list[str]]) -> list | dict | None:
@@ -252,7 +294,8 @@ class OpnsenseCollector:
                     and settings.opnsense_api_secret)
 
     def collect(self, settings: Settings, conn: sqlite3.Connection) -> str:
-        base, short_name = base_and_name(settings.opnsense_host)
+        host = settings.opnsense_host or ""
+        base, short_name = base_and_name(host)
         auth = (settings.opnsense_api_key, settings.opnsense_api_secret)
         notes: list[str] = []
         # a refused endpoint's note, held until the write phase reaches that
@@ -287,6 +330,11 @@ class OpnsenseCollector:
         # holds SQLite's write lock from then until it commits, and a
         # dozen API round trips inside it locked the UI out (#109).
         got: dict[str, Any] = {}
+        lease_endpoints = tuple(
+            endpoint for endpoint, enabled in (
+                (ISC_LEASE_ENDPOINT, settings.opnsense_isc_leases),
+                (DNSMASQ_LEASE_ENDPOINT, settings.opnsense_dnsmasq_leases),
+            ) if enabled)
         with limits.poll_client(settings, NAME, timeout=20) as client:
             for key, fetch in (
                 ("fw", lambda: get(FIRMWARE_PATH, optional=True,
@@ -300,7 +348,7 @@ class OpnsenseCollector:
                  or get("diagnostics/interface/getArp")),
                 ("ndp", lambda: _ndp(get, refused)),
                 ("routes", lambda: get("diagnostics/interface/get_routes")),
-                ("leases", lambda: _all_leases(get)),
+                ("leases", lambda: _all_leases(get, lease_endpoints)),
                 ("cfg", lambda: get_text("core/backup/download/this")),
             ):
                 got[key] = fetch()
@@ -314,12 +362,12 @@ class OpnsenseCollector:
         # octet; hand that name's tunnels, routes and history to the new one
         from ..normalize import first_label_of_host, retire_source_names
         retire_source_names(conn, NAME, {
-            first_label_of_host(settings.opnsense_host): {short_name}})
+            first_label_of_host(host): {short_name}})
         # the firewall knows what it is — SNMP only sees "FreeBSD/amd64"
         fw = take("fw") or {}
         version = fw.get("product_version")
         from urllib.parse import urlsplit
-        mgmt_hostname = urlsplit(base).hostname or settings.opnsense_host
+        mgmt_hostname = urlsplit(base).hostname or host
         dev_id = db.upsert_device(conn, name=short_name,
                                   source=NAME, role="firewall", status="up",
                                   vendor="OPNsense",
@@ -521,6 +569,10 @@ class OpnsenseCollector:
             db.save_routes(conn, source=NAME, rows=found)
             notes.append(f"{len(found)} routes")
 
+        if got.get("leases"):
+            # a 403 from another lease backend is not worth a note when one
+            # supplied the leases
+            refused.pop("leases", None)
         all_rows = take("leases")
         if all_rows:
             db.save_raw(conn, source=NAME, endpoint="dhcpv4/leases",

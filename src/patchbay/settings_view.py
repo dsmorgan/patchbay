@@ -392,6 +392,20 @@ SINGLES: dict[str, Single] = {
         "than yours. The Check now button on Ops asks once more, on request. The request sends nothing about your install. When this is off, patchbay "
         "sends no request.", Flag(default=True), "on", label="Check for new releases",
         docs="configuration.md#update-check"),
+    "opnsense_isc_leases": Single(
+        "Query ISC DHCPv4 leases",
+        "Ask the OPNsense ISC DHCPv4 plugin for leases. Turn this off when the firewall "
+        "does not run ISC DHCPv4, so patchbay does not call its endpoint or note a "
+        "missing privilege for it.", Flag(default=True), "on",
+        label="Query ISC DHCPv4 leases",
+        docs="configuration.md#opnsense-api-user-privileges"),
+    "opnsense_dnsmasq_leases": Single(
+        "Query Dnsmasq leases",
+        "Ask the OPNsense Dnsmasq plugin for leases. Turn this off when the firewall "
+        "does not run Dnsmasq, so patchbay does not call its endpoint or note a "
+        "missing privilege for it.", Flag(default=True), "on",
+        label="Query Dnsmasq leases",
+        docs="configuration.md#opnsense-api-user-privileges"),
     "backup_schedule": Single(
         "Back up the database every day",
         "The poller backs up the database once a day into the backups folder in the data "
@@ -454,6 +468,8 @@ GROUPS = (
     ("alert-snapshots", "Alert snapshots",
      ("alert_snapshot", "alert_snapshot_cooldown", "alert_snapshot_keep")),
     ("config-history", "Config history", ("config_keep",)),
+    ("opnsense-leases", "OPNsense DHCP leases",
+     ("opnsense_isc_leases", "opnsense_dnsmasq_leases")),
 )
 
 

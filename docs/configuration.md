@@ -89,6 +89,8 @@ variables, once, at the first start: `PATCHBAY_LINKS`, `PATCHBAY_ALIASES`,
 | Collect discard rates from LibreNMS | `librenms_discards` | `true` or `false` | |
 | Pin LibreNMS devices to their DNS addresses | `librenms_pin_ips` | `"once"` (the default), `"follow"`, or `"off"` | See [Keep monitoring through a DNS outage](deployment.md#keep-monitoring-through-a-dns-outage) |
 | Check for new releases | `update_check` | `true` (the default) or `false` | See [Update check](#update-check) |
+| Query ISC DHCPv4 leases | `opnsense_isc_leases` | `true` (the default) or `false` | See [OPNsense API user privileges](#opnsense-api-user-privileges) |
+| Query Dnsmasq leases | `opnsense_dnsmasq_leases` | `true` (the default) or `false` | See [OPNsense API user privileges](#opnsense-api-user-privileges) |
 | Back up the database every day | `backup_schedule` | `true` (the default) or `false` | See [Scheduled backups](#scheduled-backups) |
 | Daily backup at | `backup_at` | `"03:00"` (the default) | |
 | Scheduled backups to keep | `backup_keep` | a whole number, 7 by default; 0 keeps all | |
@@ -2040,6 +2042,7 @@ names the privilege to grant:
 | Diagnostics: NDP Table | Optional | NDP table → each host's IPv6 addresses, listed on the pages |
 | Diagnostics: Routing tables | Required | Route table → subnet reachability |
 | Services: ISC DHCPv4: Leases | Optional | ISC DHCPv4 lease table → hostname/IP mapping |
+| Services: Dnsmasq DNS/DHCP: Settings | Optional | Dnsmasq lease table → hostname/IP mapping |
 | VPN: WireGuard: Status | Optional | WireGuard peers → tunnel objects with handshake-based health |
 | Status: OpenVPN | Optional | OpenVPN sessions → tunnel objects |
 | Status: IPsec | Optional | IPsec phase-1 SAs → tunnel objects |
@@ -2047,7 +2050,7 @@ names the privilege to grant:
 | System: Deny config write | Recommended | Nothing: refuses config changes made with this key |
 
 The names are copied exactly from OPNsense's own ACL definitions (core 26.1
-and 26.7, and the ISC DHCP plugin). Upstream has renamed ACL pages across
+and 26.7, and the ISC DHCP and Dnsmasq plugins). Upstream has renamed ACL pages across
 major releases, so if a 403 persists after a grant, search the privilege
 list for the page the logged endpoint path suggests.
 
@@ -2058,9 +2061,12 @@ list for the page the logged endpoint path suggests.
   that only the firewall sees; the poll notes the 403, and nothing else
   changes.
 - Without the VPN rows, tunnels stay off the maps and nothing else
-  degrades. The lease row applies only to ISC DHCP; a firewall on Dnsmasq
-  or Kea has no such endpoint. Without the config-history row, the firewall
-  stays off **/configs**.
+  degrades. For DHCP leases, patchbay asks the enabled backends in order:
+  ISC DHCPv4 first, then Dnsmasq. Both are on by default; turn off the one
+  the firewall does not run under **Data sources** (`opnsense_isc_leases`
+  and `opnsense_dnsmasq_leases` in `settings.toml`) so patchbay does not
+  call its endpoint or note its missing privilege. Without the
+  config-history row, the firewall stays off **/configs**.
 - **System: Deny config write** unlocks nothing. It makes OPNsense refuse
   config changes made with this user's key, such as saving gateway settings
   or reverting a config backup, while patchbay's reads keep working. Grant

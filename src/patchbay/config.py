@@ -296,6 +296,11 @@ class Settings:
     # public URL, which sends nothing about the install. On unless the
     # operator turns it off; unreadable settings leave it off for the cycle.
     update_check: bool = True
+    # Which OPNsense DHCPv4 lease backends patchbay asks (#609); both on by
+    # default so the Dnsmasq fallback works, and each can be turned off so an
+    # unused endpoint is never called.
+    opnsense_isc_leases: bool = True
+    opnsense_dnsmasq_leases: bool = True
     # Scheduled backups (#341): on unless turned off, at "HH:MM" local time
     # (None = 03:00), keeping this many (0 = all; None = the stored value
     # couldn't be read, so prune nothing).
@@ -433,6 +438,8 @@ def _declared(doc: dict[str, Any]) -> dict[str, Any]:
                                         ALERT_SNAPSHOT_COOLDOWN_DEFAULT),
         alert_snapshot_keep=doc.get("alert_snapshot_keep", ALERT_SNAPSHOT_KEEP_DEFAULT),
         librenms_discards=doc.get("librenms_discards", False),
+        opnsense_isc_leases=doc.get("opnsense_isc_leases", True),
+        opnsense_dnsmasq_leases=doc.get("opnsense_dnsmasq_leases", True),
         librenms_pin_ips=doc.get("librenms_pin_ips", "once"),
         update_check=doc.get("update_check", True),
         backup_schedule=doc.get("backup_schedule", True),

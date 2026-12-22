@@ -639,6 +639,9 @@ SETTINGS: dict[str, Value | Rows] = {
     "librenms_pin_ips": Value("", pins.mode_of),
     # the daily check for a newer release (#331); on unless turned off
     "update_check": Value("", _flag, show=lambda v: "on" if v else "off"),
+    # OPNsense DHCPv4 lease backends (#609); both on unless turned off
+    "opnsense_isc_leases": Value("", _flag, show=lambda v: "on" if v else "off"),
+    "opnsense_dnsmasq_leases": Value("", _flag, show=lambda v: "on" if v else "off"),
     # scheduled backups (#341): a daily time, and how many to keep
     # deliver snapshot copies to the stack file's /share (#342)
     "snapshot_share": Value("", _flag, show=lambda v: "on" if v else "off"),
