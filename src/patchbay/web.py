@@ -3890,9 +3890,9 @@ def _device_busy(name: str):
                 "devices: couldn't record that Settings changed %s", name)
 
 
-def _refill_device(f: dict[str, str], back: str | None) -> dict:
-    """What the add form needs to show again, with what was typed. Only these
-    fields go back to the browser: never a password."""
+def _refill(f: dict[str, str], fields: tuple[str, ...], **view) -> dict:
+    """What a device's form needs to show again, with what was typed. Only
+    `fields` go back to the browser: never a password."""
     from . import login_view
 
     try:
@@ -3907,11 +3907,17 @@ def _refill_device(f: dict[str, str], back: str | None) -> dict:
         finally:
             conn.close()
     except Exception as e:  # the message alone, with the way back
-        logging.getLogger(__name__).warning("add-device form not refilled: %s",
-                                            type(e).__name__)
+        logging.getLogger(__name__).warning("device form not refilled: %s", type(e).__name__)
         return {}
-    typed = {k: f.get(k, "") for k in ("name", "address", "snmp", "note", "login", "model")}
-    return {"typed": typed, "dv": dv, "logins": logins, "next": back}
+    return {"typed": {k: f.get(k, "") for k in fields}, "dv": dv, "logins": logins, **view}
+
+
+# a device's config backup login, on both of its forms: never a password
+LOGIN_FIELDS = ("login", "model", "login_name", "login_user")
+
+
+def _refill_device(f: dict[str, str], back: str | None) -> dict:
+    return _refill(f, ("name", "address", "snmp", "note", *LOGIN_FIELDS), next=back)
 
 
 @app.post("/settings/devices/add")
@@ -3967,14 +3973,12 @@ def devices_add(request: Request, _: None = Depends(_device_editor),
             why = f"patchbay can't read the SNMP credential's secret. {e}"
         if secret is None and settings_store.snmp_parts(credential) and why is None:
             why = "That SNMP credential has no saved secret. Add a new one."
-    login, model = f.get("login", ""), f.get("model", "")
-    password, enable = f.get("password", ""), f.get("enable", "")
-    vault = Vault(env)
+    login, vault = login_view.login_of(f), Vault(env)
+    wants = bool(f.get("login"))        # a new login without a name is refused, not skipped
 
     def with_login(doc: dict, saved) -> tuple[dict, dict]:
-        return login_view.assign(doc, saved, entry["name"], login, model, password, enable,
-                                 vault)
-    if why is None and login:
+        return login_view.give(doc, saved, entry["name"], f, vault)
+    if why is None and wants:
         try:        # what the save checks again, before the engine is asked
             with_login({**doc, "devices": [*doc.get("devices", ()), entry]},
                        stored.login_secrets)
@@ -3999,7 +4003,7 @@ def devices_add(request: Request, _: None = Depends(_device_editor),
         except managed_devices.EngineError as e:
             return refused(502, f"Nothing was saved. {e}")
         try:
-            if login:
+            if wants:
                 try:
                     with _saving_settings() as (conn, env):
                         settings_store.change_devices_logins(
@@ -4026,11 +4030,11 @@ def devices_add(request: Request, _: None = Depends(_device_editor),
         return _device_page(request, 409, heading="Device added to the engine only", back=back,
                             error=f"The monitoring engine added {entry['name']}, but patchbay "
                                   f"couldn't add it to its own list. {why}", found=found)
-    if login and not unsaved:
+    if wants and not unsaved:
         _write_backup_files()
     said = (f"Added {entry['name']} at {entry['address']} to the monitoring engine, which "
             "monitors it by that address.")
-    if login and not unsaved:
+    if wants and not unsaved:
         said += f" The config backup engine backs it up with the login {login}."
     return _device_page(request, heading="Device added", found=found, back=back, said=said,
                         error=f"Its config backup login wasn't saved: {unsaved} Give it one "
@@ -4145,20 +4149,26 @@ def devices_polling(request: Request, _: None = Depends(_device_editor),
 
 
 def _device_login_change(request: Request, name: str, edit, heading: str,
-                         said: str) -> Response:
+                         said: str, typed: dict[str, str] | None = None) -> Response:
     """Save a change to a device's config backup login on Settings >
     Devices (#552), then write the engine's files at once. A refusal says
-    why, and never holds a password."""
+    why, and with `typed`, shows the form again with the boxes that the
+    picked login needs (#637), so it works without a script too. It never
+    holds a password."""
+    def refused(status: int, error: str, again: bool = True) -> Response:
+        return _device_page(request, status, heading=heading, error=error, **(
+            _refill(typed, LOGIN_FIELDS, login_for=name) if again and typed else {}))
+
     try:
         with _saving_settings() as (conn, env):
             settings_store.change_logins(conn, env, _author(request, load_settings(read_db=False)),
                                          edit)
     except settings_view.Refused as e:
-        return _device_page(request, 409 if e.stale else 400, heading=heading, error=str(e))
+        return refused(409 if e.stale else 400, str(e), not e.stale)
     except HTTPException as e:
         if e.status_code == 503 or not isinstance(e.detail, str):
             raise
-        return _device_page(request, e.status_code, heading=heading, error=e.detail)
+        return refused(e.status_code, e.detail)
     _write_backup_files()
     return _devices_back(name, said)
 
@@ -4181,19 +4191,16 @@ def devices_backup(request: Request, form: dict = Depends(_login_editor)):
 
 @app.post("/settings/devices/login")
 def devices_login(request: Request, form: dict = Depends(_login_editor)):
-    """Give a device a config backup login and its model, or take its login
-    away (#552). A device new to a login takes the login's password again
-    (ADR-0007)."""
+    """Give a device a config backup login and its model, or a new login
+    (#637), or take its login away (#552). A device new to a login takes the
+    login's password again (ADR-0007)."""
     from . import login_view
 
-    def one(key: str, strip: bool = True) -> str:
-        v = (form.get(key) or [""])[0]
-        return v.strip() if strip else v
-
-    name = one("device")
-    return _device_login_change(request, name, lambda doc, saved: login_view.assign(
-        doc, saved, name, one("login"), one("model"), one("password", False),
-        one("enable", False), Vault(environment())), "Login not saved", "login=saved")
+    # a space can be part of a password
+    f = {k: v[0] if k in ("password", "enable") else v[0].strip() for k, v in form.items()}
+    name = f.get("device", "")
+    return _device_login_change(request, name, lambda doc, saved: login_view.give(
+        doc, saved, name, f, Vault(environment())), "Login not saved", "login=saved", f)
 
 
 # Neighbors that switches hear and nothing monitors yet (#355). The add goes

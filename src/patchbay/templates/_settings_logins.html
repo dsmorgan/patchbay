@@ -1,14 +1,14 @@
-{# Settings > Config backup logins (#356): the shared logins. Devices get theirs, and pause their
-   backups, on Settings > Devices (#552); the checklist here gives many devices one login. #}
+{# Settings > Config backup logins (#356): the shared logins, and the one place to change a saved
+   password (#637). Devices get theirs, and pause their backups, on Settings > Devices (#552). #}
 {% from "_settings_macros.html" import box, chipped %}
 {% from "_login_form.html" import login_form %}
 <section class="set" id="logins" aria-labelledby="h-logins">
   <h3 id="h-logins"{% if solo %} class="sr"{% endif %}>Config backup logins</h3>
   {% if not solo %}<p class="help">The login that the config backup engine signs in to a device with, to read its
-    config. Use a read-only account. Give a device a login, or pause its backups, on
-    <a href="{{ settings_url('devices') }}">Devices</a>. patchbay encrypts each password with the key file,
+    config. Use a read-only account. Change a login's password here. Pick each device's login, or pause
+    its backups, on <a href="{{ settings_url('devices') }}">Devices</a>. patchbay encrypts each password with the key file,
     never shows it again, and leaves it out of exports.</p>
-  {% else %}<p class="help">Give a device its login, or pause its backups, on
+  {% else %}<p class="help">Change a login's password here. Pick each device's login, or pause its backups, on
     <a href="{{ settings_url('devices') }}">Devices</a>.</p>{% endif %}
   {% set E = logins.engine %}
   {% if request.query_params.get("logins") == "saved" %}<p role="status" style="color: var(--ok)">Saved.</p>{% endif %}

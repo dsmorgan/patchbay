@@ -2,6 +2,7 @@
    `next`, where to go back to after the add. A pill opens the framed editor, as everywhere on
    Settings (#542); `adder_open` leaves it open, as the wizard does for the screen's own task.
    `typed` fills it again after a refused add (#619): never a password. #}
+{% from "_login_pick.html" import login_pick with context %}
 {% set t = typed or {} %}
 <details class="adder" id="add-device"{{ " open" if adder_open }}>
   <summary class="go">Add a device</summary>
@@ -15,21 +16,12 @@
       <label class="in">Note (optional) <input name="note" value="{{ t.note }}"></label>
     </div>
     </fieldset>
-    {% if logins is defined and logins and logins.editable and logins.rows %}
+    {% if logins is defined and logins and logins.editable %}
     {# its config backup login (#552): optional, saved with the device #}
-    <fieldset class="f backup"><legend>Config backup (optional)</legend><div class="ins">
-      <label class="in">Login <select name="login">
-        <option value="">none: no config backup</option>{% for r in logins.rows %}
-        <option value="{{ r.name }}"{{ " selected" if r.name == t.login }}>{{ r.name }}</option>{% endfor %}</select></label>
-      <label class="in">Oxidized model <input name="model" list="oxidized-models-add" spellcheck="false" placeholder="e.g. ios" value="{{ t.model }}"></label>
-      <label class="in">The login's password <input type="password" name="password" autocomplete="new-password" spellcheck="false"></label>
-      <label class="in">Enable password (optional) <input type="password" name="enable" autocomplete="new-password" spellcheck="false"></label>
-    </div>
+    <fieldset class="f backup"><legend>Config backup (optional)</legend>
+    {{ login_pick(logins, logins.boxes_new, t.login or "", t.model or "", "oxidized-models-add", t) }}
     <datalist id="oxidized-models-add">{% for m in logins.models %}<option value="{{ m }}">{% endfor %}</datalist>
-    <p class="hint">patchbay sends a saved login password only to the devices that it was saved for, so a
-      new device takes the login's password again, and its enable password too when it has one. A login
-      has one password for all its devices, so what you type here replaces it for each of them. You can
-      give the device a login later.</p></fieldset>
+    <p class="hint">You can give the device a login later.</p></fieldset>
     {% endif %}
     <p class="hint">The engine checks the device over SNMP before it takes it, which can take up to a
       minute. patchbay adds it by its address, so the engine keeps monitoring it when DNS is down.

@@ -1,0 +1,30 @@
+{# A device's config backup login (#637): the fields of the forms on Settings > Devices, to add a
+   device and to edit one. Only the boxes that the picked login needs are there: the others are
+   hidden and disabled, so nothing is posted from them. Without a script, they are right for the
+   login that the form first shows, and a refused save shows the form again with the picked one's.
+   L: login_view.page. boxes: what to say and ask for each login. picked: a login's name, L.new,
+   or "" for none. t: what was typed before a refused save. #}
+{% macro login_pick(L, boxes, picked, model, list, t={}) %}
+{% set now = boxes.get(picked, {}) %}
+{% set asks = ("name password optional" if picked == L.new else now.asks or "").split(" ") %}
+{% macro box(what) %}data-for="{{ what }}"{% if not (what.split(" ") | select("in", asks) | list) %} hidden{% endif %}{% endmacro %}
+{% macro off(what) %}{% if not (what.split(" ") | select("in", asks) | list) %} disabled{% endif %}{% endmacro %}
+<div class="ins">
+  <label class="in">Login <select name="login" data-pick>
+    {% for r in L.rows %}<option value="{{ r.name }}" data-says="{{ boxes.get(r.name, {}).says }}" data-asks="{{ boxes.get(r.name, {}).asks }}" data-href="{{ settings_url('logins') }}?edit={{ r.id }}#login-{{ loop.index }}-edit"{{ " selected" if r.name == picked }}>{{ r.name }}</option>
+    {% endfor %}<option value="{{ L.new }}" data-asks="name password optional"{{ " selected" if picked == L.new }}>New login...</option>
+    <option value=""{{ " selected" if not picked }}>none: no config backup</option></select></label>
+  <label class="in">Oxidized model <input name="model" list="{{ list }}" spellcheck="false" placeholder="e.g. ios" value="{{ model }}"></label>
+</div>
+<p class="hint" data-state{{ " hidden" if not now }}><span role="status" data-says>{{ now.says }}</span>
+  <a data-change{{ " hidden" if now.asks }} href="{% for r in L.rows if r.name == picked %}{{ settings_url('logins') }}?edit={{ r.id }}#login-{{ L.rows.index(r) + 1 }}-edit{% endfor %}">Change it on Logins</a></p>
+<div class="ins" {{ box("name") }}>
+  <label class="in">New login's name <input name="login_name" maxlength="64" autocomplete="off" placeholder="e.g. switches" value="{{ t.login_name }}"{{ off("name") }}></label>
+  <label class="in">User name <input name="login_user" autocomplete="off" spellcheck="false" value="{{ t.login_user }}"{{ off("name") }}></label>
+</div>
+<div class="ins" {{ box("password") }}>
+  <label class="in">Password <input type="password" name="password" autocomplete="new-password" spellcheck="false"{{ off("password") }}></label>
+  <label class="in" {{ box("enable optional") }}><span>Enable password<span {{ box("optional") }}> (optional)</span></span>
+    <input type="password" name="enable" autocomplete="new-password" spellcheck="false"{{ off("enable optional") }}></label>
+</div>
+{% endmacro %}

@@ -1,10 +1,14 @@
 {# A config backup login's form (#356): Settings and the setup wizard (#358).
-   The enable password's inputs are optional: a post without them keeps it (#426). #}
+   The enable password's inputs are optional: a post without them keeps it (#426).
+   A saved login's form keeps its devices (`devices=keep`), which are picked on Settings > Devices
+   (#637). A new one's can give several devices the login at once, so its password is typed once. #}
 {% macro login_form(r, L, next='', edit_row='') %}
+{% set keep = r and (r.keep | default(true)) %}
 <form method="post" action="/settings/logins" autocomplete="off" class="devform loginform edbox">
   {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
   <input type="hidden" name="old" value="{{ (r.old if r.old is defined else r.name) if r else '' }}">
   <input type="hidden" name="rid" value="{{ r.id if r else '' }}">
+  {% if keep %}<input type="hidden" name="devices" value="keep">{% endif %}
   <div class="ins">
     <label class="in">Name <input name="name" required maxlength="64" value="{{ r.name if r else '' }}"></label>
     <label class="in">User name <input name="user" required autocomplete="off" spellcheck="false" value="{{ r.user if r else '' }}"></label>
@@ -15,8 +19,8 @@
       <input name="password_env" spellcheck="false" placeholder="e.g. SWITCH_BACKUP_PASSWORD" value="{{ r.env if r else '' }}"></label>
   </div>
   <p class="hint">An import reads the password from this environment variable. The settings file never holds it.</p>
-  {% if r and r.saved %}<p class="hint">A saved password is never shown. Leave this empty to keep it. Give the
-    login another device, or rename it, and you enter it again.</p>
+  {% if r and r.saved %}<p class="hint">A saved password is never shown. Leave this empty to keep it. A new one
+    replaces it for every device that uses this login. If you rename the login, enter it again.</p>
   <label class="check"><input type="checkbox" name="no_password"> Delete the saved password</label>{% endif %}
   <div class="ins">
     <label class="in">Enable password (optional) <input type="password" name="enable" autocomplete="new-password" spellcheck="false"></label>
@@ -26,19 +30,22 @@
   <p class="hint">For devices whose config takes privileged mode: the engine enters it with <span class="mono">enable</span>.
     {% if r and r.enable %}A saved one is never shown. Leave this empty to keep it.{% if r.state == "partly" %} If you type a password, enter this too.{% endif %}{% endif %}</p>
   {% if r and r.enable %}<label class="check"><input type="checkbox" name="no_enable"> Delete the saved enable password</label>{% endif %}
-  {% if L.devices %}
-  <fieldset class="f"><legend>Devices that use this login</legend>
-    <div class="tbl"><table class="rows fit"><thead><tr><th scope="col">Device</th><th scope="col">Address</th><th scope="col">Oxidized model</th></tr></thead><tbody>
+  {% if keep %}
+  <p class="hint">Pick which devices use this login on <a href="{{ settings_url('devices') }}">Devices</a>.</p>
+  {% elif L.devices %}
+  <details class="give"{{ " open" if next or (r and r.picked) }}><summary>Give it to devices now (optional)</summary>
+    <p class="hint">Pick several, and you enter the password once for all of them. Later, change a device's login on
+      <a href="{{ settings_url('devices') }}">Devices</a>.</p>
+    <div class="tbl"><table class="rows fit" aria-label="Devices to give this login to"><thead><tr><th scope="col">Device</th><th scope="col">Address</th><th scope="col">Oxidized model</th></tr></thead><tbody>
     {% for d in L.devices %}
-    {% set mine = r and (d.name in r.picked if r.picked is defined else d.login == r.name) %}
+    {% set mine = r and d.name in r.picked %}
     <tr class="row"><td class="wrap" data-l="Device"><label class="check"><input type="checkbox" name="device" value="{{ d.name }}" {% if mine %}checked{% endif %}> {{ d.name }}</label>
-      {% if d.login and not mine %}<span class="muted">uses {{ d.login }} now</span>{% endif %}</td>
+      {% if d.login and (not r or d.login != r.old) %}<span class="muted">uses {{ d.login }} now</span>{% endif %}</td>
       <td class="mono wrap" data-l="Address">{{ d.address }}</td>
-      <td class="wrap" data-l="Oxidized model"><input name="model.{{ d.name }}" list="oxidized-models" placeholder="e.g. ios" value="{{ r.models.get(d.name, '') if r and r.models is defined else (d.model if mine else '') }}" spellcheck="false" aria-label="Model of {{ d.name }}">
-        {% if mine and d.odd %}<br><span class="tag warn">unknown model</span> <span class="muted">the engine's Oxidized has no model {{ d.model }}</span>{% endif %}</td></tr>
+      <td class="wrap" data-l="Oxidized model"><input name="model.{{ d.name }}" list="oxidized-models" placeholder="e.g. ios" value="{{ r.models.get(d.name, '') if r else '' }}" spellcheck="false" aria-label="Model of {{ d.name }}"></td></tr>
     {% endfor %}
-    </tbody></table></div></fieldset>
-  {% else %}<p class="hint">No devices yet. Add them under Devices, then give them this login.</p>{% endif %}
+    </tbody></table></div></details>
+  {% else %}<p class="hint">No devices yet. Add them on <a href="{{ settings_url('devices') }}">Devices</a>, then give them this login there.</p>{% endif %}
   <p class="foot"><button type="submit" class="go">Save</button>
     {% if edit_row %}<a class="lk" href="/settings/logins#{{ edit_row | replace('-edit', '') }}" data-cancel="{{ edit_row }}">Cancel</a>{% endif %}</p>
 </form>

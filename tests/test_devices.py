@@ -7,13 +7,14 @@ may hold them."""
 import json
 import logging
 import os
+import re
 import sqlite3
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from patchbay import auth, cli, db, devices, managed, poll, settings_store as store
+from patchbay import auth, cli, db, devices, login_view, managed, poll, settings_store as store
 from patchbay.config import environment, load_settings
 
 SAME = {"Origin": "http://testserver"}
@@ -854,6 +855,55 @@ def test_a_device_is_added_with_its_login_in_one_change(engine, signed_in, caplo
     for text in (r.text, everything_written(), caplog.text,
                  signed_in.get("/settings/devices").text):
         assert_no_secret(text)
+        assert LOGIN_PW not in text
+
+
+def test_the_add_form_asks_only_for_what_the_picked_login_needs(engine, signed_in):
+    form_credential(signed_in, V2C)
+    _a_login(signed_in)
+    form = signed_in.get("/settings/devices").text.split('id="add-device"')[1].split("</form>")[0]
+    # no login is picked at first, so no box is there to post
+    assert form.count("disabled></label>") == 4
+    assert 'data-asks="password"' in form
+    # refused without the password, and the box is there now, without a script too
+    r = signed_in.post("/settings/devices/add", headers=SAME,
+                       data={**DEVICE, "login": "backup", "model": "ios"})
+    assert r.status_code == 409 and engine.seen == []
+    assert re.search(r'name="password"[^>]*spellcheck="false"></label>', r.text)
+    assert "backup is new to this device. Enter its password." in r.text
+    # another password than the saved one is refused before the engine is asked
+    r = signed_in.post("/settings/devices/add", headers=SAME, data={
+        **DEVICE, "login": "backup", "model": "ios", "password": "wr0ngCANARY"})
+    assert r.status_code == 409 and "isn&#39;t the one saved for backup" in r.text
+    assert engine.seen == [] and "wr0ngCANARY" not in r.text and LOGIN_PW not in r.text
+
+
+def test_a_device_is_added_with_a_new_login_in_one_change(engine, signed_in, caplog):
+    form_credential(signed_in, V2C)
+    data = {**DEVICE, "login": login_view.NEW, "model": "ios", "login_name": "core",
+            "login_user": "reader"}
+    r = signed_in.post("/settings/devices/add", data=data, headers=SAME)
+    assert r.status_code == 409 and "enter the new login" in r.text and engine.seen == []
+    assert 'value="core"' in r.text and 'value="reader"' in r.text
+    assert "devices" not in stored().doc and not stored().doc.get("logins")
+    # a new login without a name is refused, never skipped
+    r = signed_in.post("/settings/devices/add", headers=SAME,
+                       data={**data, "login_name": "", "password": LOGIN_PW})
+    assert r.status_code == 409 and engine.seen == [] and LOGIN_PW not in r.text
+    # the engine refuses the device: no login either
+    engine.refuse = (400, "Could not connect")
+    r = signed_in.post("/settings/devices/add", data={**data, "password": LOGIN_PW}, headers=SAME)
+    assert r.status_code == 502 and not stored().doc.get("logins") and not stored().login_secrets
+    engine.refuse = None
+    r = signed_in.post("/settings/devices/add", data={**data, "password": LOGIN_PW}, headers=SAME)
+    assert r.status_code == 200 and "backs it up with the login core" in r.text
+    doc = stored()
+    assert doc.doc["logins"] == [{"name": "core", "user": "reader"}]
+    assert doc.doc["device_logins"] == [{"device": DEVICE["name"], "login": "core",
+                                         "model": "ios"}]
+    assert store.open_login_all(store.Vault(environment()), "core", doc.login_secrets["core"][0]
+                                )[:2] == ([[DEVICE["name"], DEVICE["address"]]], LOGIN_PW)
+    for text in (r.text, caplog.text, signed_in.get("/settings/devices").text):
         assert LOGIN_PW not in text
 
 

@@ -941,18 +941,20 @@ then outlives the engine: a new host gets its devices back from a backup.
   engine lacks, as on a new host after a restore. A device that the engine refuses
   waits an hour before the next try, and **Settings** shows the engine's answer.
   A device whose polling is paused comes back paused.
-- **Config backup:** the add form takes an optional config backup login, the
-  device's Oxidized model, and the login's password, and saves them with the
-  device. A device new to a login takes the login's password again, and its
-  enable password too when it has one: patchbay sends a saved password only to the
-  devices that it was saved for. **Edit** on a device's row gives it a login, or
-  another one, the same way, or takes its login away, which needs no password and
-  keeps the history of its backups on **Configs**. A new model needs no password
-  either. A login has one password for all its devices, so a password that you type
-  here replaces it for each of them. Over each password box, the row says whether a
-  password is saved for the login that you pick, and whether you must enter it again
-  for this device. One row is open at a time: opening another drops what you typed.
-  The logins themselves are on [Config backup logins](#config-backup-logins).
+- **Config backup:** the add form, and **Edit** on a device's row, pick the device's
+  config backup login and its Oxidized model. When patchbay has the login's password
+  for this device, the form says so and has no password box. It asks for the password,
+  and the enable password when the login has one, only when it needs them: the login is
+  new to this device, the device's address changed, or patchbay has none that it can
+  read. patchbay sends a saved password only to the devices that it was saved for, so
+  what you enter must be the login's saved password. To change that, go to
+  [Config backup logins](#config-backup-logins). When the login has no password that
+  patchbay can read, what you enter becomes the password for every device that uses it.
+  **New login...** makes a login, with its user name, password, and optional enable
+  password, and gives it to the device in the same save. A new model needs no
+  password, and neither does taking the login away, which keeps the history of the
+  device's backups on **Configs**. One row is open at a time: opening another drops
+  what you typed.
 - **Pause** (#552): each row has two switches. **Monitoring** pauses the engine's
   polling of the device with the engine's own disable flag, so the engine keeps
   the device, its graphs, and its history, and raises no alert for it. **Config
@@ -1050,9 +1052,12 @@ The import reads each secret from the variable that `community_env`,
 engine signs in to a device with, to read its config. A login has a name, a
 user name, a password, and optionally an enable password, and any number of
 devices use it. Each device that uses a login also has its Oxidized model,
-such as `ios` or `procurve`. Use a read-only account. You give a device its
-login on [Devices](#devices), when you add it or with **Edit**; the checklist
-in a login's own form gives many devices that login at once. The **Devices**
+such as `ios` or `procurve`. Use a read-only account. This page is where you
+change a login's name, user name, password, and enable password, or delete it. A
+new password replaces the old one for every device that uses the login. You pick
+a device's login on [Devices](#devices), when you add it or with **Edit**, and can
+make a new login there too. To give a new login to several devices and enter its
+password once, open **Give it to devices now** in **Add a login**. The **Devices**
 column links each device to its row there, and says which ones are paused. A
 device whose backups are paused (`paused = true` in its `[[device_logins]]`
 entry) stays out of the engine's list and keeps its login.
@@ -1093,10 +1098,11 @@ patchbay writes nothing.
 patchbay doesn't read a `config` or `router.db` that you wrote, so it can't
 take the devices from them: you add them on **Settings** yourself.
 
-1. Under **Config backup logins**, add the logins. Then under **Devices**, add
-   each device with its login and model, or [adopt it](#adopt-devices) from the
-   monitoring engine and give it a login with **Edit**. `patchbay settings
-   import` can add them too.
+1. Under **Devices**, add each device with its login and model, or
+   [adopt it](#adopt-devices) from the monitoring engine and then select **Give it
+   a login**. **New login...** makes the login there. For one login on many devices,
+   add the devices first, and then add the login under **Config backup logins** with
+   **Give it to devices now**. `patchbay settings import` can add them too.
 2. Under **Config backup logins**, select **Review the switch to patchbay's
    files**. The review lists the devices that patchbay's list would have, and
    changes nothing. A device of your `router.db` that isn't on it stops being
