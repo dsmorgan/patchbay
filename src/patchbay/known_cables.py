@@ -8,7 +8,7 @@ alerting half of the memory, so the map's lifecycle stays as it is.
 
 Lifecycle, maintained by `record()` on every normalize:
 
-    record    a stated link row (lldp, unifi, declared) upserts its cable;
+    record    a stated link row (link_sources.STATED) upserts its cable;
               `last_up` refreshes while no end reports oper down and no
               end is stale (#491): a port no source has reported for the
               stale window isn't seen up, whatever its last status
@@ -42,7 +42,8 @@ import sqlite3
 from collections.abc import Iterable
 
 from .attention import (CABLE_RETAIN_DAYS, DEVICE_STALE_S, PORT_DOWN_STATES,
-                        STATED_LINK_SOURCES, rule_params)
+                        rule_params)
+from .link_sources import STATED, marks
 
 Ends = tuple[tuple[str, str], tuple[str, str]]
 
@@ -67,8 +68,7 @@ def stated(conn: sqlite3.Connection) -> dict[Ends, set[str]]:
     """Every cable a current links row states, with the sources stating it."""
     out: dict[Ends, set[str]] = {}
     for r in conn.execute(
-            "SELECT * FROM links WHERE source IN (%s)"
-            % ",".join("?" * len(STATED_LINK_SOURCES)), STATED_LINK_SOURCES):
+            f"SELECT * FROM links WHERE source IN ({marks(STATED)})", STATED):
         ends = ends_of(r["a_device"], r["a_interface"], r["b_device"], r["b_interface"])
         out.setdefault(ends, set()).add(r["source"])
     return out

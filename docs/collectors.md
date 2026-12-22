@@ -96,16 +96,8 @@ Use the `db` helpers — they upsert by natural key so repeated polls converge:
 | `db.save_raw(conn, source=…, endpoint=…, payload=…)` | — | raw API payload for debugging; kept for an hour, and the newest of each `(source, endpoint)` for up to 7 days |
 | `db.record_rates(conn, device, iface, in_bps=…, out_bps=…, in_errors=…, …)` | appends one sample | a port's rates for the load view and the port canaries; see [Reporting port rates](#reporting-port-rates) |
 
-Link `source` values carry meaning in the UI (color = who reported, dash =
-stated vs inferred) and in supersede logic (`lldp` > `unifi` >
-`vsphere-hint` > `fdb-uplink`; `declared` is operator truth). Supersede
-matches on port; `unifi` rows are also matched to `lldp` rows by device
-pair, because a controller reports the operator's port label where SNMP
-reports the ifName. One exception: an `lldp` or `unifi` cable whose
-switch port is down yields to a fresher `vsphere-hint` that places its
-host NIC on another port, because the cable moved
-(`normalize._find_moves`, #291). A new discovery protocol should reuse
-an existing tier or discuss a new one.
+Link `source` values decide which row wins a port and how the map draws it.
+If your collector reports links, see [Link source tiers](#link-source-tiers).
 
 The `fdb` table carries a `source` column: each collector that writes MAC-table
 rows owns them and refreshes with `DELETE FROM fdb WHERE source = '<name>'`
@@ -117,6 +109,43 @@ routed view places trunked hosts by it) and leave the default `0` when it
 doesn't — the view then falls back to the port's access VLAN. If your platform
 keeps entries after the switch drops them, write `seen_at`, the time it last saw
 each one (UTC, ISO 8601): without it, every row counts as seen now.
+
+## Link source tiers
+
+Every link `source` belongs to a tier in `src/patchbay/link_sources.py`. The
+lists that filter by source are built from the tiers. Pick the tier by where
+your source learns of a cable:
+
+| Tier | Pick it when your source | Today |
+|---|---|---|
+| `DEVICE` | asks the device itself for its discovery-protocol neighbors | `lldp` |
+| `CONTROLLER` | is a controller that relays what its devices discovered | `unifi` |
+| `HINT` | passes on a neighbor advertisement that comes and goes, as a hypervisor does for its NICs | `vsphere-hint` |
+
+`DECLARED` is the operator's cable from Settings, and `INFERRED` holds the
+guesses that patchbay draws from MAC tables. A collector uses neither.
+
+- **You read LLDP or CDP from a device:** write `source="lldp"`. There is
+  nothing else to change.
+- **You add a controller:** write `source=<your name>` and add the name to
+  `CONTROLLER`. That one line covers supersede rules, cable memory,
+  declaration checks, discovered neighbors, spare ports, and the map's
+  "controller" label. To give its map edges their own color, also add a CSS
+  rule in `templates/_topomap.html`.
+- **You add a hint source:** add its name to `HINT`. A hint expires after 2
+  hours; if your source reports it less often, also give it a longer
+  `SOURCE_TTL` in `normalize.py`.
+
+When two rows claim one port, `lldp` beats a controller, a controller beats a
+hint, and a hint beats `fdb-uplink`. A declared cable is the operator's word.
+Supersede matches on port. A controller's rows are also matched to `lldp` rows
+by device pair, because a controller reports the operator's port label where
+SNMP reports the ifName. One exception to the order: a discovery-protocol
+cable whose switch port is down yields to a fresher hint that places its host
+NIC on another port, because the cable moved (`normalize._find_moves`, #291).
+
+If your source fits no tier, discuss a new one before you add it. Some text
+still names the sources by hand: the MCP tool descriptions in `mcp_server.py`.
 
 ## Address sightings
 

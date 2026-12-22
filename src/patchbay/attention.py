@@ -40,10 +40,6 @@ CATEGORIES = {"device": "devices", "link": "links", "gateway": "gateways",
 DEVICE_DOWN_ROLES = ["switch", "ap", "firewall", "router", "hypervisor"]
 GATEWAY_LOSS_PCT = 5.0
 
-# Link sources that state a cable rather than infer one. A port that an
-# inference put on the map going down says nothing reliable about a cable.
-STATED_LINK_SOURCES = ("lldp", "unifi", "declared")
-
 # Roles whose cables a known-cable record (#79) holds past the evidence
 # TTL: the device-down rule's default watch list, fixed here rather than
 # following a site's edits to that rule's `roles`, so tuning device-down

@@ -58,6 +58,7 @@ import sqlite3
 
 from . import db, device_view
 from .attention import DEVICE_STALE_S, PORT_DOWN_STATES, human_age, human_speed
+from .link_sources import BY_TRUST as _SOURCE_ORDER, KNOWN_CABLE, STATED_OR_REMEMBERED
 from .ports import best_speed, is_management, natural, port_kind
 
 # the roles whose ports a cable moves to, whose VLANs say what a port
@@ -72,14 +73,6 @@ RECENT_S = 7 * 86400
 # spares per port: a snapshot lists a few, the Device page more
 SNAPSHOT_LIMIT = 5
 PAGE_LIMIT = 20
-# link evidence by trust, for a NIC with more than one cable on record: a
-# stated link, then a stated cable the link-down rule remembers, then
-# what hints and MAC tables suggest
-KNOWN_CABLE = "known-cable"
-_SOURCE_ORDER = ("lldp", "unifi", "declared", KNOWN_CABLE, "vsphere-hint",
-                 "fdb-uplink", "fdb-inference", "fdb", "inference")
-# what says a cable is there, rather than suggests it
-STATED = frozenset({"lldp", "unifi", "declared", KNOWN_CABLE})
 MATCH_RANK = {"exact": 0, "superset": 1, "trunk": 2}
 SPEED_RANK = {"fast_enough": 0, "unknown": 1, "slower": 2}
 
@@ -167,7 +160,7 @@ class Spares:
             "WHERE retired_at IS NULL")]
         self.cables: dict[tuple[str, str], list[tuple[str, str]]] = {}
         self.stated: dict[tuple[str, str], list[tuple[str, str]]] = {}
-        stated = {rank[s] for s in STATED}
+        stated = {rank[s] for s in STATED_OR_REMEMBERED}
         for i, r in sorted(rows, key=lambda x: x[0]):
             a, b = (r["a_device"], r["a_interface"]), (r["b_device"], r["b_interface"])
             for near, far in ((a, b), (b, a)):

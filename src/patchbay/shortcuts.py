@@ -21,6 +21,7 @@ from urllib.parse import urlencode
 
 from . import settings_store as store
 from .device_view import TOPO_ROLES
+from .link_sources import NOT_CABLE, OBSERVED
 from .normalize import canonical_name, declared_name_resolver, unmanaged_feeds
 from .ports import port_kind
 from .routed import rail_names
@@ -30,9 +31,6 @@ from .settings_view import row_ids
 Port = tuple[str, str]
 Link = dict[str, str]
 
-# a cable that one of these reports wins over one from Settings
-REPORTED = ("lldp", "unifi", "vsphere-hint")
-NOT_CABLES = ("virtualized", "oob", "tunnel")
 SAME_DEVICE = "Same device as…"
 
 
@@ -147,7 +145,7 @@ class Shortcuts:
         cable = next((rid for rid, *ends in self._cables if port in ends), None)
         switch = self._unmanaged.get(port)
         free = (cabled and _has_entry_form(port) and not cable and not switch
-                and not found.intersection(REPORTED))
+                and not found.intersection(OBSERVED))
         at = {"port__device": port[0], "port__port": port[1]}
         return [link for link in (
             _entry("Change the cable", "cables", cable) if cable else
@@ -213,7 +211,7 @@ class Shortcuts:
                 _new("Add your provider", "internet") if n["role"] == "cloud" else None)
         for e in graph["links"]:
             a, b = (e["source"], e["a_interface"]), (e["target"], e["b_interface"])
-            if e["evidence"] in NOT_CABLES:
+            if e["evidence"] in NOT_CABLE:
                 rid = self._components.get((a[0], b[0])) if e["evidence"] == "oob" else None
                 links.append({"from": _entry("", "components", rid)} if rid else None)
                 continue

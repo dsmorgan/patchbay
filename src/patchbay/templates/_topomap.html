@@ -1020,11 +1020,11 @@ function heat(u) {
   if (u < 60) return "var(--warn)";      // amber
   return "var(--crit)";                  // red
 }
-// a "cable" is a physical link; virtualized/oob/wan aren't one. Of the
-// cables, fdb-derived ones are inferred (dashed in wiring/vlan), the rest
-// (lldp, declared, vsphere-hint, unifi) are confirmed (solid).
-const NON_CABLE = new Set(["virtualized", "oob", "wan", "tunnel"]);
-const INFERRED_CABLE = new Set(["fdbuplink", "fdbinference", "fdbhost"]);
+// a "cable" is a physical link; MAP_NOT_CABLE edges aren't one. Of the
+// cables, MAP_INFERRED ones are dashed in wiring/vlan and the rest are solid.
+// Both sets, and SOURCE_LABEL below, come from link_sources.py.
+const NON_CABLE = new Set({{ MAP_NOT_CABLE | tojson }});
+const INFERRED_CABLE = new Set({{ MAP_INFERRED | tojson }});
 const edgeSourceCls = d => d.cls.split(" ")[0];
 const isCable = d => !NON_CABLE.has(edgeSourceCls(d));
 function applyPaint() {
@@ -1144,10 +1144,7 @@ function applyControls() {
 }
 
 // --- the detail panel (#45): built from the node and its links ------------
-const SOURCE_LABEL = { lldp: "LLDP/CDP", declared: "declared", vspherehint: "hypervisor",
-  unifi: "controller", fdbuplink: "MAC table", fdbinference: "MAC table",
-  fdbhost: "MAC table", virtualized: "VM on host", wan: "WAN", tunnel: "tunnel",
-  oob: "out-of-band" };
+const SOURCE_LABEL = {{ MAP_LABELS | tojson }};
 function h(tag, attrs, ...kids) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {

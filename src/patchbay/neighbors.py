@@ -37,13 +37,13 @@ from typing import Any, Iterable
 from . import db
 from .dns_fallback import ip_text, name_key
 from .find import classify
+from .link_sources import DISCOVERY, marks
 from .normalize import canonical_name, real_mac
 
 # a neighbor that no switch has reported for this long isn't offered
 FRESH_S = 7 * 86400
 # the most places that a suggestion lists as where it was heard
 MAX_SEEN = 3
-SOURCES = ("lldp", "unifi")
 
 
 def identity(remote: Any) -> tuple[str, str] | None:
@@ -204,10 +204,9 @@ def _heard(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
     cutoff = db.now() - FRESH_S
     extra = _platforms(conn)
     heard: dict[str, dict[str, Any]] = {}
-    marks = ",".join("?" * len(SOURCES))
     for r in conn.execute(
             f"SELECT a_device, a_interface, b_device, b_interface, source, last_seen FROM links "
-            f"WHERE source IN ({marks}) AND last_seen >= ?", (*SOURCES, cutoff)):
+            f"WHERE source IN ({marks(DISCOVERY)}) AND last_seen >= ?", (*DISCOVERY, cutoff)):
         a_known = canonical_name(name_key(r[0])) in devices
         b_known = canonical_name(name_key(r[2])) in devices
         if a_known == b_known:
