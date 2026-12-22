@@ -444,3 +444,16 @@ def test_a_poller_problem_shows_once(client, monkeypatch):
     assert "polled a device in 3 h" in monitor
     assert "the newest device poll is 3 h old" not in monitor
     assert "answers (10.11.6-MariaDB)" in monitor        # parts that are fine still show
+
+
+def test_a_plain_fetch_of_ops_still_holds_the_credentials_and_reset(client, monkeypatch):
+    """scripts/stack_ci.sh and podman_ci.sh curl /ops, without running its script, for the
+    rotation state, the restart command, and the database reset (#587)."""
+    from patchbay import rotation
+    c, _ = client
+    monkeypatch.setattr(rotation, "available", lambda: True)
+    monkeypatch.setattr(rotation, "db_refused", lambda: {
+        "ago": 1, "reset": "docker compose run reset-cmd", "reset_units": "podman run reset-cmd"})
+    page = c.get("/ops").text                       # the page alone: no fragment
+    assert 'id="engine-db-refused"' in page and 'id="engine-db-reset"' in page
+    assert 'id="engine-db-reset-units"' in page and "docker compose restart monitor monitor-poller" in page
