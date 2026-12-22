@@ -36,6 +36,8 @@ PARTS: dict[str, dict[str, tuple[str, bool]]] = {
     "oxidized": {"user": ("User name (optional)", False), "password": ("Password (optional)", True)},
     "phpipam": {"token": ("API token, or app code", True)},
     "unifi": {"user": ("User name", False), "password": ("Password", True)},
+    "omada": {"client_id": ("Client ID", True),
+              "client_secret": ("Client secret", True)},
     "opnsense": {"key": ("API key", True), "secret": ("API secret", True)},
     "pfsense": {"key": ("API key", True)},
     "vsphere": {"user": ("User name", False), "password": ("Password", True)},
@@ -43,6 +45,7 @@ PARTS: dict[str, dict[str, tuple[str, bool]]] = {
 EXAMPLES = {
     "librenms": "https://librenms.example.net", "oxidized": "http://oxidized.example.net:8888",
     "phpipam": "https://ipam.example.net/api", "unifi": "https://unifi.example.net:8443",
+    "omada": "https://omada.example.net",
     "opnsense": "firewall.example.net", "pfsense": "firewall.example.net",
     "vsphere": "vcenter.example.net",
 }
@@ -55,6 +58,7 @@ HINTS = {
     "phpipam": "The address ends in /api. The app needs only read permission.",
     "unifi": "The Network application, on your own server or on a UniFi OS console or gateway. Use a "
              "local, view-only account without two-step sign-in.",
+    "omada": "An Open API application on the controller. Read permission is enough.",
     "opnsense": "Use the key of a user with only the privileges that patchbay reads with.",
     "pfsense": "Needs the pfSense REST API package.",
     "vsphere": "A vCenter or an ESXi host. A read-only account is enough.",
@@ -67,6 +71,7 @@ HINT_LINKS = {
     "pfsense": ("pfSense REST API package", f"{_DOCS}#pfsense-rest-api-package"),
 }
 URLS = ("librenms", "oxidized", "phpipam", "unifi")     # the rest take a bare name
+URLS = ("librenms", "oxidized", "phpipam", "unifi", "omada")  # the rest take a bare name
 SETUP_SOURCE = "unifi"     # the source that setup has a screen for (#687)
 OWN, DROP = "own.", "drop."      # a plugin's input, and the one that deletes a saved secret
 AGAIN = "Enter this again. patchbay doesn't send a saved one to a new address, or without " \

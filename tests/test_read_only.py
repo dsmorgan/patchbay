@@ -60,6 +60,20 @@ PATHS = {
     # the first three find out which kind of controller it is (#686)
     "unifi": r"/|/api/login|/api/auth/login"
              r"|(/proxy/network)?/api/(self/sites|s/default/stat/(device|sta))",
+    "omada": r"/api/info"
+             r"|/openapi/authorize/token"
+             r"|/openapi/v[123]/[^/]+/(?:system/setting/controller-status|sites)"
+             r"|/openapi/v1/[^/]+/sites/[^/]+/devices/all"
+             r"|/openapi/v1/[^/]+/sites/[^/]+/(?:switches/ports/overview|clients)"
+             r"|/openapi/v3/[^/]+/sites/[^/]+/lan-networks"
+             r"|/openapi/v1/[^/]+/sites/[^/]+/lan-networks/[^/]+"
+             r"|/openapi/v2/[^/]+/sites/[^/]+/lan-profiles"
+             r"|/openapi/v1/[^/]+/sites/[^/]+/wireless-network/(?:wlans|ssids(?:/[^/]+)?)"
+             r"|/openapi/v1/[^/]+/sites/[^/]+/switches/(?:es/)?[^/]+/"
+             r"(?:lldp-neighbors|network-overview|general-config)"
+             r"|/openapi/v2/[^/]+/sites/[^/]+/devices/[^/]+/device-link-topology"
+             r"|/openapi/v1/[^/]+/sites/[^/]+/aps/[^/]+/"
+             r"(?:wired-uplink|wired-downlink|general-config|radio-config|vlan|port-vlans)",
     "librenms": r"/api/v0/(devices|devices/\d+/ports|ports/\d+"
                 r"|resources/(links|vlans|fdb|ip/addresses))",
     "phpipam": r"/api/app/(vlan/|subnets/|subnets/\d+/addresses/)",
@@ -68,7 +82,8 @@ PATHS = {
 
 # the only request that isn't a GET: a session login changes nothing on
 # the controller, and the reads after it need its cookie
-NOT_GET = {("unifi", "POST", "/api/login"), ("unifi", "POST", "/api/auth/login")}
+NOT_GET = {("unifi", "POST", "/api/login"), ("unifi", "POST", "/api/auth/login"),
+           ("omada", "POST", "/openapi/authorize/token")}
 
 ENV = {
     "opnsense": {"OPNSENSE_HOST": "https://fw1.example.net",
@@ -76,6 +91,8 @@ ENV = {
     "pfsense": {"PFSENSE_HOST": "https://fw2.example.net", "PFSENSE_API_KEY": "k"},
     "unifi": {"UNIFI_URL": "https://unifi.example.net:8443",
               "UNIFI_USER": "u", "UNIFI_PASS": "p"},
+    "omada": {"OMADA_URL": "https://omada.example.net",
+              "OMADA_CLIENT_ID": "id", "OMADA_CLIENT_SECRET": "secret"},
     "librenms": {"LIBRENMS_URL": "http://librenms.example.net",
                  "LIBRENMS_TOKEN": "t", "PATCHBAY_LIBRENMS_DISCARDS": "1"},
     "phpipam": {"IPAM_URL": "https://ipam.example.net/api",
@@ -112,6 +129,85 @@ def _answer(name: str, request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"rows": [], "items": []})
     if name == "unifi":
         return httpx.Response(200, json={"meta": {"rc": "ok"}, "data": []})
+    if name == "omada":
+        def grid(rows):
+            return httpx.Response(200, json={"errorCode": 0, "result": {
+                "data": rows, "totalRows": len(rows)}})
+        if path.endswith("/api/info"):
+            return httpx.Response(200, json={"errorCode": 0, "result": {
+                "omadacId": "oma1", "controllerVer": "6.3.0"}})
+        if path.endswith("/openapi/authorize/token"):
+            return httpx.Response(200, json={"errorCode": 0, "result": {
+                "accessToken": "token"}})
+        if path.endswith("/sites"):
+            return grid([{"siteId": "Default", "name": "Default"}])
+        if path.endswith("/devices/all"):
+            return httpx.Response(200, json={"errorCode": 0, "result": [{
+                "mac": "02-00-00-00-00-01", "name": "ap1", "type": "ap",
+                "model": "EAP225", "firmwareVersion": "1", "ip": "192.0.2.10",
+                "status": 1, "uptime": "1day(s) 2h"}]})
+        if path.endswith("/switches/ports/overview"):
+            return grid([{"port": 1, "portName": "Port1",
+                          "switchMac": "02-00-00-00-00-02",
+                          "portStatus": {"linkStatus": 1, "linkSpeed": 3,
+                                         "tx": 100, "rx": 200},
+                          "disable": False}])
+        if path.endswith("/clients"):
+            return grid([{"mac": "02-00-00-00-00-03", "name": "client1",
+                          "hostName": "client1", "ip": "192.0.2.20",
+                          "wireless": True, "apName": "ap1",
+                          "apMac": "02-00-00-00-00-01", "ssid": "wifi",
+                          "vid": 10}])
+        if path.endswith("/lan-networks"):
+            return grid([{"id": "n1", "name": "Default", "vlan": 1}])
+        if "/lan-networks/" in path:
+            return httpx.Response(200, json={"errorCode": 0, "result": {
+                "id": "n1", "name": "Default", "vlan": 1}})
+        if path.endswith("/lan-profiles"):
+            return grid([{"id": "p1", "name": "All", "nativeNetworkId": "n1"}])
+        if path.endswith("/wireless-network/wlans"):
+            return httpx.Response(200, json={"errorCode": 0, "result": [
+                {"wlanId": "w1", "name": "Default"}]})
+        if path.endswith("/wireless-network/ssids"):
+            return httpx.Response(200, json={"errorCode": 0, "result": [
+                {"wlanId": "w1", "ssidList": [
+                    {"ssidId": "s1", "ssidName": "wifi"}]}]})
+        if "/wireless-network/ssids/" in path:
+            return httpx.Response(200, json={"errorCode": 0, "result": {
+                "ssidId": "s1", "name": "wifi", "vlanEnable": True,
+                "pskSetting": {"securityKey": "secret"}}})
+        if "/switches/es/" in path and path.endswith("/network-overview"):
+            return httpx.Response(200, json={"errorCode": 0, "result": [{
+                "vlan": 1, "name": "Default", "nativePorts": [1],
+                "untaggedPorts": [1], "taggedPorts": []}]})
+        if path.endswith("/general-config"):
+            return httpx.Response(200, json={"errorCode": 0, "result": {
+                "name": "cfg"}})
+        if path.endswith("/radio-config"):
+            return httpx.Response(200, json={"errorCode": 0, "result": {
+                "radioSetting2g": {"radioEnable": True}}})
+        if path.endswith("/vlan"):
+            return httpx.Response(200, json={"errorCode": 0, "result": {"mode": 0}})
+        if path.endswith("/port-vlans"):
+            return grid([{"localVlanId": 1, "nativePorts": ["ETH2"],
+                          "tagPorts": [], "untagPorts": []}])
+        if path.endswith("/wired-uplink"):
+            return httpx.Response(200, json={"errorCode": 0, "result": {
+                "wiredUplink": {"uplinkMac": "02-00-00-00-00-02",
+                                "name": "sw1", "port": "ETH2",
+                                "uplinkPort": "1", "linkStatus": 1,
+                                "linkSpeed": 3, "upBytes": 10,
+                                "downBytes": 20}}})
+        if path.endswith("/wired-downlink"):
+            return httpx.Response(200, json={"errorCode": 0, "result": {}})
+        if "/lldp-neighbors" in path:
+            return grid([{"portId": 1, "deviceId": "02-00-00-00-00-01",
+                          "systemName": "ap1",
+                          "neighborPortId": "02-00-00-00-00-01"}])
+        if "/device-link-topology" in path:
+            return httpx.Response(200, json={"errorCode": 0, "result": [{
+                "type": "switch", "successors": []}]})
+        return httpx.Response(200, json={"errorCode": 0, "result": {}})
     if name == "librenms":
         if path.endswith("/devices"):
             return httpx.Response(200, json={"devices": [
@@ -143,6 +239,7 @@ DEEPEST = {
     "opnsense": "GET /api/dhcpv4/leases/searchLease?current=2&rowCount=500",
     "pfsense": "GET /api/v2/diagnostics/arp_table?",
     "unifi": "GET /api/s/default/stat/sta?",
+    "omada": "GET /openapi/v3/oma1/sites/Default/lan-networks?page=1&pageSize=100",
     "librenms": "GET /api/v0/ports/7?with=statistics",
     "phpipam": "GET /api/app/subnets/3/addresses/?",
     "oxidized": "GET /node/fetch/sw1.example.net?",
@@ -263,6 +360,7 @@ WRITE_VERBS = {"post", "put", "patch", "delete", "request", "stream", "send"}
 # reaches a network device but UniFi's login, which changes nothing there.
 ALLOWED_WRITE_CALLS = Counter({
     ("collectors/unifi.py", "client.post"): 1,   # UniFi session login
+    ("collectors/omada.py", "client.post"): 1,   # Omada Open API token exchange (read-only grant)
     ("auth.py", "client.post"): 1,               # OIDC code exchange, at the identity provider
     ("transports.py", "client.send"): 1,         # alert webhooks, to the operator's endpoints
     ("alerting.py", "(dispatcher or NullDispatcher()).send"): 1,  # in-process

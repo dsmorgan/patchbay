@@ -197,7 +197,60 @@ def _config_lines(text: str) -> list[str]:
     return lines
 
 
-def scrub_config(text: str, keep_stamps: bool = False,
+_JSON_SECRET_KEY = re.compile(
+    r"pass(word|wd)?|secret|token|credential|private|psk|key|community|auth|"
+    r"cert|prv|seed|otp|wep|wpa|snmp|encrypted|hash", re.I)
+
+
+def _scrub_json_config(text: str, keep_stamps: bool) -> tuple[str, int] | None:
+    """A JSON config (the Omada collector's composed snapshot) is scrubbed
+    by key, then re-serialized as valid JSON: running the config-file line
+    rules over pretty-printed JSON would replace a line whose key merely
+    looks like a keyword (``rootProtect`` contains ``otp``) and leave
+    invalid JSON. Returns None when `text` isn't JSON."""
+    if not text.lstrip().startswith(("{", "[")):
+        return None
+    try:
+        obj = json.loads(text)
+    except ValueError:
+        return None
+    count = 0
+
+    def placeholder(value: object) -> object:
+        nonlocal count
+        if value in (None, ""):
+            return value
+        if (isinstance(value, str) and keep_stamps
+                and _PLACEHOLDER.fullmatch(value)):
+            return value
+        if isinstance(value, str) and _PLACEHOLDER.fullmatch(value):
+            return value
+        count += 1
+        return "redacted"
+
+    def walk(value: object, secret: bool) -> object:
+        nonlocal count
+        if isinstance(value, dict):
+            return {str(k): walk(v, secret or bool(_JSON_SECRET_KEY.search(str(k))))
+                    for k, v in value.items()}
+        if isinstance(value, list):
+            return [walk(v, secret) for v in value]
+        if secret:
+            return placeholder(value)
+        if isinstance(value, str):
+            cleaned, n = _scrub_plain(value)
+            count += n
+            return cleaned
+        return value
+
+    cleaned = walk(obj, False)
+    out = json.dumps(cleaned, indent=2, sort_keys=True, ensure_ascii=False)
+    if text.endswith("\n"):
+        out += "\n"
+    return out, count
+
+
+def _scrub_plain(text: str, keep_stamps: bool = False,
                  key: bytes | None = None) -> tuple[str, int]:
     """Redact secrets from a device config; returns (scrubbed text, count).
     Secret-bearing XML elements (a config.xml Oxidized backed up from a
@@ -277,6 +330,20 @@ def scrub_config(text: str, keep_stamps: bool = False,
     if key and in_key_block:    # a block that never closed
         out[-1] = _mark("\n".join(block), key)
     return "\n".join(out), redacted
+
+
+def scrub_config(text: str, keep_stamps: bool = False,
+                 key: bytes | None = None) -> tuple[str, int]:
+    """Redact secrets from a device config; returns (scrubbed text, count).
+    JSON is scrubbed key-aware before the line/XML rules; everything else goes
+    through `_scrub_plain`."""
+    if not keep_stamps:
+        text = strip_stamps(text)
+    if text.lstrip().startswith(("{", "[")):
+        done = _scrub_json_config(text, keep_stamps)
+        if done is not None:
+            return done
+    return _scrub_plain(text, keep_stamps, key)
 
 
 def _data_uri(body: bytes | str, ctype: str) -> str:

@@ -1,0 +1,15 @@
+{
+  "totalRows": 1,
+  "currentPage": 1,
+  "currentSize": 200,
+  "data": [
+    {
+      "portId": 1,
+      "deviceId": "02-00-00-00-00-01",
+      "systemName": "ap-office",
+      "neighborPortId": "02-00-00-00-00-01",
+      "ttl": 120,
+      "capabilities": "WLAN access point,Bridge"
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "name": "omada-ctrl",
+  "macAddress": "02-00-00-00-00-99",
+  "upTime": 1992690000,
+  "controllerVersion": "6.3.0",
+  "model": "OC200",
+  "category": "local",
+  "firmwareVersion": "1.42.30",
+  "sn": "CTRL1",
+  "controllerType": 10
+}

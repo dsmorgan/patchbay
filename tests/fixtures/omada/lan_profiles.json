@@ -1,0 +1,15 @@
+{
+  "totalRows": 1,
+  "currentPage": 1,
+  "currentSize": 100,
+  "data": [
+    {
+      "id": "p1",
+      "name": "All",
+      "nativeNetworkId": "n1",
+      "untagNetworkIds": ["n1"],
+      "tagNetworkIds": ["n2"],
+      "esEnableTaggedNetworkIds": ["n3"]
+    }
+  ]
+}

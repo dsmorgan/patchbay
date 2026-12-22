@@ -1,0 +1,80 @@
+{
+  "totalRows": 3,
+  "currentPage": 1,
+  "currentSize": 200,
+  "data": [
+    {
+      "port": 1,
+      "portName": "Port1",
+      "switchMac": "02-00-00-00-00-02",
+      "switchName": "sw-rack",
+      "connectedStatus": 1,
+      "disable": false,
+      "networkMode": 1,
+      "nativeNetworkId": "n1",
+      "profileId": "p1",
+      "profileName": "All",
+      "profileOverrideEnable": false,
+      "portStatus": {
+        "port": 1,
+        "linkStatus": 1,
+        "linkSpeed": 3,
+        "duplex": 2,
+        "poe": true,
+        "poePower": 4.2,
+        "tx": 1000,
+        "rx": 2000,
+        "txRate": 0,
+        "rxRate": 0
+      }
+    },
+    {
+      "port": 2,
+      "portName": "Port2",
+      "switchMac": "02-00-00-00-00-02",
+      "switchName": "sw-rack",
+      "connectedStatus": 1,
+      "disable": false,
+      "networkMode": 1,
+      "nativeNetworkId": "n1",
+      "profileId": "p1",
+      "profileName": "All",
+      "profileOverrideEnable": false,
+      "portStatus": {
+        "port": 2,
+        "linkStatus": 1,
+        "linkSpeed": 3,
+        "duplex": 2,
+        "poe": false,
+        "tx": 3000,
+        "rx": 4000,
+        "txRate": 0,
+        "rxRate": 0
+      }
+    },
+    {
+      "port": 3,
+      "portName": "Port3",
+      "switchMac": "02-00-00-00-00-02",
+      "switchName": "sw-rack",
+      "connectedStatus": 0,
+      "disable": false,
+      "networkMode": 1,
+      "nativeNetworkId": "n1",
+      "profileId": "p1",
+      "profileName": "All",
+      "profileOverrideEnable": false,
+      "portStatus": {
+        "port": 3,
+        "linkStatus": 0,
+        "linkSpeed": 1,
+        "duplex": 1,
+        "poe": false,
+        "tx": 0,
+        "rx": 0,
+        "txRate": 0,
+        "rxRate": 0
+      }
+    }
+  ]
+}

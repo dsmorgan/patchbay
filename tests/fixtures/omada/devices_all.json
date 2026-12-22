@@ -1,0 +1,31 @@
+[
+  {
+    "mac": "02-00-00-00-00-01",
+    "name": "ap-office",
+    "type": "ap",
+    "model": "EAP235-Wall(EU) v1.0",
+    "modelName": "EAP235-Wall",
+    "modelVersion": "1.0",
+    "ip": "192.0.2.11",
+    "uptime": "2day(s) 3h 4m 5s",
+    "status": 1,
+    "detailStatus": 14,
+    "sn": "AP0001",
+    "firmwareVersion": "1.2.3 Build 20260101 Rel. 1"
+  },
+  {
+    "mac": "02-00-00-00-00-02",
+    "name": "sw-rack",
+    "type": "switch",
+    "subtype": "es",
+    "model": "ES210GMP v1.0",
+    "modelName": "ES210GMP",
+    "modelVersion": "1.0",
+    "ip": "192.0.2.12",
+    "uptime": "5day(s) 1h 2m 3s",
+    "status": 1,
+    "detailStatus": 14,
+    "sn": "SW0001",
+    "firmwareVersion": "2.3.4 Build 20260101 Rel. 1"
+  }
+]
