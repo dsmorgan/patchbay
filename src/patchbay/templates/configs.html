@@ -63,7 +63,7 @@ The timeline starts no new Oxidized read after {{ "%g" | format(budget) }} secon
     <td class="muted" data-l="backups">
       {% for b in d.backups %}
       <div class="backup">{% if d.backups | length > 1 %}<span class="dot {{ b.dot }}"></span> {% endif %}
-        {{ b.method }} · {{ b.model or "unknown model" }} · {{ b.time or "never" }}
+        {{ b.method }}{% if b.node %} <span class="mono">{{ b.node }}</span>{% endif %} · {{ b.model or "unknown model" }} · {{ b.time or "never" }}
         <span class="mono">({{ b.status }})</span>
         · <a href="{{ b.page }}">history</a></div>
       {% endfor %}

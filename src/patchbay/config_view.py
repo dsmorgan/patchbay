@@ -414,7 +414,8 @@ def held_overview(conn: sqlite3.Connection) -> dict:
             (device,)).fetchone()
         nodes.append({"name": device, "label": device, "page": node_page(device),
                       "ip": mgmt_ips.get(device),
-                      "model": "config.xml", "group": "api", "status": "success",
+                      "model": "config.xml", "group": "api", "held": True,
+                      "status": "success",
                       "time": utc_str(latest["t"]) if latest and latest["t"] else None})
     return {"nodes": nodes, "entries": held_timeline(conn), "canon": canon_names(conn)}
 
@@ -502,8 +503,10 @@ def device_rows(nodes: list[dict], canon: set[str]) -> list[dict]:
                                               "backups": []})
         row["ip"] = row["ip"] or n.get("ip")
         row["backups"].append({
-            "method": "firewall API" if n.get("group") == "api" else "config backup engine",
-            "api": n.get("group") == "api",
+            "method": "firewall API" if n.get("held") else "config backup engine",
+            "api": bool(n.get("held")),
+            # two nodes can share a canonical name: say which this is
+            "node": n["name"] if n["name"] != label else None,
             "model": n.get("model"), "time": n.get("time"),
             "status": n.get("status"), "page": n["page"],
             "dot": backup_dot(n.get("status"))})
