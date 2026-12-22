@@ -16,8 +16,6 @@ put.
 ### Fixed
 - The collapsed rail keeps the VM count. It shows under the device count, tagged "VM", and its tooltip still says how many VMs are up and off. (#596)
 - The top bar's poll time, stale-source count, and **auto-refresh** toggle now show on every page, including Configs. The shell context supplies them, so a page can't leave them out. Pages with forms or open output still hold off a reload while you type or review. (#597)
-
-### Fixed
 - On the Routed map in the Evidence mode, the small squares on a network's tag show their source colors at any zoom. The tag's thick outline in the network's color used to cover them, so a zoomed-out map showed purple squares, and one could look solid. The squares now have a thin outline in the card color, as in the legend. (#598)
 
 ## [0.47.0] — 2026-12-21

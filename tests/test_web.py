@@ -2777,7 +2777,9 @@ def test_routed_defaults_and_legend_squares(clean_env, tmp_path, client):
     assert "tag badges" not in legend
     # #598: the lane-colored tag outline never reaches the squares, so the map
     # draws them with the same hairline as the legend
-    assert "#routed .evbadge { display: none; stroke: var(--card); stroke-width: 0.75;" in body
+    assert "#routed .vtag rect.evbadge { display: none; stroke: var(--card); stroke-width: 0.75;" in body
+    # the badge rule must outrank `#routed .vtag rect { stroke: var(--line) }`
+    assert "#routed .vtag rect { fill: var(--vbox, var(--hover)); stroke: var(--line); }" in body
     for src in ("firewall", "switch", "controller", "hypervisor", "ipam", "route"):
         assert f"#routed.evidence .vtag.ev-{src} rect:not(.evbadge) {{" in body
 
