@@ -370,6 +370,7 @@ cbmodes=$(dc exec -T config-backup stat -c '%u %g %a' $cbfile | tr -d '\r')
 cbdir_modes=$(dc exec -T config-backup stat -c '%u %g %a' /run/patchbay/link-config-backup | tr -d '\r')
 [ "$cbdir_modes" = "0 10001 750" ] || fail "the config backup link folder's owner and mode are: $cbdir_modes (#438)"
 cbdoc=$(dc exec -T poller python -c "import json; d = json.load(open('$cbfile')); print(d['format'], d['role'], d['engine'], d['address'], sorted(d))" | tr -d '\r')
+cbversion=$(dc exec -T poller python -c "import json; print(json.load(open('$cbfile')).get('version', ''))" | tr -d '\r')
 # the config backup engine never sees the monitoring token's volume
 if dc exec -T config-backup test -e /run/patchbay/link; then
     fail "the config backup engine mounts the link volume"
@@ -379,8 +380,10 @@ fi
 if dc exec -T poller sh -c ': > /run/patchbay/link-config-backup/x' 2> /dev/null; then
     fail "patchbay writes the config backup link volume"
 fi
-[ "$cbdoc" = "1 config-backup oxidized http://config-backup:8888 ['address', 'created', 'engine', 'format', 'role']" ] \
+[ "$cbdoc" = "1 config-backup oxidized http://config-backup:8888 ['address', 'created', 'engine', 'format', 'role', 'version']" ] \
     || fail "the config backup link file says: $cbdoc"
+# the image records the Oxidized version that it was built with (#595)
+[[ "$cbversion" =~ ^[0-9]+(\.[0-9]+)+$ ]] || fail "the config backup link file's version is: '$cbversion'"
 
 step "sources: no source entry; Settings lists both engines as managed (#351)"
 # patchbay reads the link file itself: nothing is typed, saved, or set

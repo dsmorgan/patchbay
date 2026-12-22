@@ -9,15 +9,13 @@ put.
 ## [Unreleased]
 
 ### Changed
+- The config backup engine's card on **Ops > Status** shows its version, as the monitoring engine's card does, instead of "version unknown". The engine's image reads the version from the installed Oxidized when it is built, so a Dependabot bump of the pinned Oxidized follows by itself, and records it in the engine's link file, `config-backup.json`, which patchbay reads. The card keeps "version unknown" for an engine from an older image, until you upgrade it. (#595)
 - The monitoring engine image is LibreNMS 26.12.0 (was 26.11.0). The stack test's legacy SSH device now reads `sshd -T` output in either letter case, because the OpenSSH in the newer Alpine prints option names as `KexAlgorithms`, not `kexalgorithms`. (#573)
 - The config backup engine runs Oxidized 1.0.0, up from 0.38.1. Upstream calls it a minor step, and you don't need to do anything: the config that patchbay writes, the device list, the recorded SSH host keys, and the config history in the engine's git repository carry over as they are, and the Configs pages read the old and new history as one. One stored diff can appear: Oxidized's `ios` model now hides every `key` line in a `tacacs server` or `radius server` block, where 0.38.1 hid only the last, so an IOS device with more than one `key` line in such a block gets one change on its first backup under 1.0.0, when the key that it used to show is hidden. Oxidized adds the models `srlinux` (Nokia SR Linux) and `sofinet`, and removes `supermicro`, which already failed to load, so the engine already left a device with that model out (use `edgecos`). Oxidized now handles device output as raw bytes: if you keep a model of your own in the engine's folder (`model/<name>.rb`) that uses non-ASCII characters in a regular expression or a string operation, make those literals binary, such as `"é".b`, or its devices' backups fail. A hand-written config that turns on Oxidized's web API now logs a deprecation warning at start, because the image still ships oxidized-web 0.19.0; the API answers as before. (#574)
 
 ### Fixed
 - The collapsed rail keeps the VM count. It shows under the device count, tagged "VM", and its tooltip still says how many VMs are up and off. (#596)
 - The top bar's poll time, stale-source count, and **auto-refresh** toggle now show on every page, including Configs. The shell context supplies them, so a page can't leave them out. Pages with forms or open output still hold off a reload while you type or review. (#597)
-
-### Fixed
-- The config backup engine's card on **Ops > Status** shows its version, as the monitoring engine's card does, instead of "version unknown". The engine's image reads the version from the installed Oxidized when it is built, so a Dependabot bump of the pinned Oxidized follows by itself, and records it in the engine's link file, `config-backup.json`, which patchbay reads. The card keeps "version unknown" for an engine from an older image, until you upgrade it. (#595)
 
 ## [0.47.0] — 2026-12-21
 
