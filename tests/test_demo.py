@@ -111,6 +111,26 @@ def test_demo_routed_view_finds_the_uplink(clean_env, tmp_path):
     c.close()
 
 
+def test_demo_vlans_have_carriers_and_real_reporters(clean_env, tmp_path):
+    """Picking a VLAN lights its cables, /vlans counts devices, and no
+    evidence square stands for a made-up "demo" source (#621)."""
+    from patchbay.config import load_settings
+    from patchbay.routed import build_routed_graph
+    from patchbay.web import build_topology_graph
+
+    c, _ = _seed(str(tmp_path / "demo.db"))
+    bare = [r[0] for r in c.execute(
+        "SELECT vid FROM vlans WHERE vid NOT IN (SELECT vid FROM device_vlans)")]
+    assert not bare, bare
+    topo = build_topology_graph(c, load_settings())
+    for v in topo["vlans"]:
+        assert any(v["vid"] in n["vlans"] for n in topo["nodes"]), v
+    for rail in build_routed_graph(c, load_settings())["rails"]:
+        assert "demo" not in rail["sources"], rail["key"]
+        assert "other" not in rail["evidence"], rail["key"]
+    c.close()
+
+
 # --- phase 6: the Alerts page has something on every tab (#119) --------------
 
 ALERT_TABS = {

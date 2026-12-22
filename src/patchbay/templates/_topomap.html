@@ -18,11 +18,11 @@
      ink operator · grey infra), dash = stated vs inferred — that's the
      evidence view; wiring/vlan repaint both to var(--muted) in JS */
   .edge { stroke: var(--muted); opacity: 0.7; fill: none; }
-  .edge.lldp, .edge.fdbuplink { stroke: var(--accent); }
+  .edge.lldp, .edge.fdbuplink, .edge.fdbhost { stroke: var(--accent); }
   .edge.declared { stroke: var(--ink); }
   .edge.vspherehint { stroke: var(--r-hyp); }
   .edge.unifi { stroke: var(--r-ap); }
-  .edge.fdbuplink { stroke-dasharray: 7 3; }
+  .edge.fdbuplink, .edge.fdbhost { stroke-dasharray: 7 3; }
   .edge.fdbinference { stroke-dasharray: 5 4; }
   .edge.virtualized { stroke-dasharray: 3 5; opacity: 0.65; stroke: var(--r-hyp); }
   .edge.wan { stroke-dasharray: 8 4; }
@@ -30,7 +30,6 @@
      tight dash, same non-cable standing as wan/virtualized */
   .edge.tunnel { stroke-dasharray: 4 3; stroke: var(--r-firewall); }
   .edge.oob { stroke-dasharray: 2 4; opacity: 0.6; }
-  .edge.host { opacity: 0.45; }
   .portlab { font: 10.5px var(--font-mono); fill: var(--muted);
              paint-order: stroke; stroke: var(--bg); stroke-width: 3.5px; }
   /* mid-edge chips (#43): the speed, and the VLAN when the link carries
@@ -276,6 +275,7 @@
 
 <div class="mapwrap">
 <svg id="topo"></svg>
+<p class="mapempty" id="topoempty" hidden>No devices yet. The map fills in after patchbay reads a data source.</p>
 {# node detail panel (#45): what the graph already knows about a node,
    without leaving the map — name, role, status and age, addresses, links
    with their ports. Read-only; the device page is one link away. Works
@@ -319,7 +319,7 @@
     <span class="swatch" style="background: var(--crit)"></span>60%+
     <span id="leg-peak">· pk = 24h peak</span></span>
   <span class="item" id="leg-vlan" data-modes="wiring load vlan evidence" style="color: var(--ink)"></span>
-  <span class="hint">the map opens locked: unlock to drag nodes and pan · drag pins a node{% if not snapshot %} · shift-click unpins · reset layout clears all pins · shift+drag selects a group to move · ⌘/Ctrl+Z undoes a move (up to 10) · Esc clears the selection{% endif %} · scroll zooms · background pans · hover an edge for its ports, speed, load &amp; VLANs, a device for its port names · click a device for details, double-click for its page (⌘/Ctrl-click: new tab)</span>
+  <span class="hint">the map opens locked: unlock to scroll-zoom, drag-pan, and move nodes · drag pins a node{% if not snapshot %} · shift-click unpins · reset layout clears all pins · shift+drag selects a group to move · ⌘/Ctrl+Z undoes a move (up to 10) · Esc clears the selection{% endif %} · hover an edge for its ports, speed, load &amp; VLANs, a device for its port names · click a device for details, double-click for its page (⌘/Ctrl-click: new tab)</span>
 </p>
 
 {% if snapshot %}<script>{{ d3_js | safe }}</script>
@@ -329,6 +329,7 @@
 const SNAPSHOT = {{ "true" if snapshot else "false" }};
 const graph = {{ graph_json | safe }};
 const svg = d3.select("#topo");
+document.getElementById("topoempty").hidden = graph.nodes.length > 0;
 let W, H;
 ({ width: W, height: H } = svg.node().getBoundingClientRect());
 // four labelled swimlanes, contiguous fractions of the layout height —
@@ -487,7 +488,7 @@ const speedText = d => [d.speed, d.down && "down"].filter(Boolean).join(" · ");
 hit.append("title").text(d =>
     `${nameOf(d.source)} ${d.alab || ""} ↔ ${nameOf(d.target)} ${d.blab || ""}` +
     `${speedText(d) ? ` · ${speedText(d)}` : ""}${d.util != null ? ` · ${d.util}% used` : ""}` +
-    `${!d.vlans ? "" : !d.vlans.length ? " · no VLANs" : ` · vlans ${d.vlans.length > 8 ? d.vlans.length + " (all)" : d.vlans.join(",")}`}` +
+    `${!d.vlans ? "" : !d.vlans.length ? " · no VLANs" : d.vlans.length > 8 ? ` · ${d.vlans.length} VLANs (all)` : ` · VLAN ${d.vlans.join(",")}`}` +
     `${d.note ? `\n${d.note}` : ""}`);
 // port-name layers are created here but raised above the nodes further
 // down, once the nodes exist (a revealed label must never sit under a box)
@@ -526,6 +527,10 @@ echip.each(function (d) {
 function setSpeedText(fn) {
   echip.select("text.spd").text(fn);
   echip.select("rect.spd").attr("width", d => chipW(fn(d))).attr("x", d => -chipW(fn(d)) / 2);
+  echip.each(d => {   // the size of the pair, for placeChips
+    d.cw = Math.max(speedText(d) ? chipW(fn(d)) : 0, vlanChip(d) ? chipW(vlanChip(d)) : 0);
+    d.ch = speedText(d) && vlanChip(d) ? 34 : 16;
+  });
 }
 setSpeedText(speedText);
 
@@ -773,14 +778,35 @@ function ticked() {
     placePortLabel(d3.select(this), d, { n: d.target, x: e.bx, y: e.by },
                    e.ax - e.bx, e.ay - e.by);
   });
-  echip.attr("transform", d => {
-    const e = ends(d), dx = e.bx - e.ax, dy = e.by - e.ay,
-          len = Math.hypot(dx, dy) || 1;
-    return `translate(${(e.ax + e.bx) / 2 + dx / len * d.sstag},`
-         + `${(e.ay + e.by) / 2 + dy / len * d.sstag})`;
-  });
+  placeChips();
   node.attr("transform", d => `translate(${d.x},${d.y})`);
   updateZones();
+}
+
+// a chip sits mid-edge, but a node card there would cover it (two close
+// nodes, or a third one on the way): then it moves to the nearest clear spot,
+// along its edge first, else off to the side
+function placeChips() {
+  const boxes = graph.nodes.filter(n => n._vis !== false)
+    .map(n => [n.x - n.w / 2, n.y - halfH(n), n.x + n.w / 2, n.y + halfH(n)]);
+  echip.attr("transform", d => {
+    const e = ends(d), dx = e.bx - e.ax, dy = e.by - e.ay,
+          len = Math.hypot(dx, dy) || 1, ux = dx / len, uy = dy / len;
+    const mx = (e.ax + e.bx) / 2 + ux * d.sstag, my = (e.ay + e.by) / 2 + uy * d.sstag;
+    const covered = (x, y) => boxes.some(([x0, y0, x1, y1]) =>
+      x + d.cw / 2 > x0 && x - d.cw / 2 < x1 && y + d.ch - 8 > y0 && y - 8 < y1);
+    let at = [mx, my];
+    if (covered(mx, my)) {
+      search: for (let r = 8; r <= 96; r += 8) {
+        for (const [ox, oy, along] of [[ux, uy, r], [-ux, -uy, -r], [-uy, ux], [uy, -ux]]) {
+          if (along && Math.abs(d.sstag + along) > len / 2) continue;   // past the end
+          const x = mx + ox * r, y = my + oy * r;
+          if (!covered(x, y)) { at = [x, y]; break search; }
+        }
+      }
+    }
+    return `translate(${at[0]},${at[1]})`;
+  });
 }
 
 let fitOnSettle = false;
@@ -1019,6 +1045,7 @@ function applyPaint() {
              return u != null ? `${speedText(d)} · ${u}%${state.load === "peak" ? " pk" : ""}`
                                : speedText(d); }
     : speedText);
+  placeChips();   // the load figure widens a chip
 }
 
 // --- VLAN overlay: dims everything that doesn't carry the chosen VLAN,
@@ -1062,7 +1089,7 @@ function applyLegend() {
   } else {
     const opt = Array.from(vlansel.options).find(o => o.value === String(state.vlan));
     const name = opt && opt.text.includes("·") ? " (" + opt.text.split("·")[1].trim() + ")" : "";
-    lv.textContent = `dimmed = not carrying vlan ${state.vlan}${name}`;
+    lv.textContent = `dimmed = not carrying VLAN ${state.vlan}${name}`;
   }
 }
 
@@ -1083,7 +1110,7 @@ function renderChips() {
   const chips = document.getElementById("chips");
   chips.innerHTML = "";
   if (state.vlan != null && state.view !== "vlan")
-    chips.append(chip(`vlan ${state.vlan}`, () => set({ vlan: null })));
+    chips.append(chip(`VLAN ${state.vlan}`, () => set({ vlan: null })));
   if (state.focus)
     chips.append(chip(`focus ${state.focus}`, () => { set({ focus: null }); fit(true); }));
   if (state.load === "peak" && state.view !== "load")
@@ -1168,7 +1195,7 @@ function applyPanel() {
   if (d.role === "cloud" || d.role === "tunnel" || d.role === "host") row("detail", d.sub);
   if (d.role === "neighbor") row("detail", "A switch reports it. Nothing monitors it yet.");
   if (d.vlans && d.vlans.length)
-    row("vlans", h("span", { class: "mono" }, d.vlans.length > 12
+    row("VLANs", h("span", { class: "mono" }, d.vlans.length > 12
       ? `${d.vlans.slice(0, 12).join(", ")} … (${d.vlans.length})` : d.vlans.join(", ")));
   if (dl.children.length) panel.append(dl);
   // links: every edge touching the node, this end's port first
