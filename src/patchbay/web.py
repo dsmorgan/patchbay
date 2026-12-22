@@ -128,8 +128,8 @@ def _alert_badge(conn) -> dict | None:
 
 
 def _shell_context(request: Request) -> dict:
-    """Context every page gets: the rail's totals (#46, #567) and the
-    Alerts count (#118). One aggregate read each per render — the rail is
+    """Context every page gets: the rail's totals (#46, #567), the
+    Alerts count (#118) and the top bar's ages (#597). One aggregate read each per render — the rail is
     on every page, so neither can depend on which handler built the page,
     and neither may fail the page (a missing table reads as nothing)."""
     ctx = {"totals": None, "alert_badge": None}
@@ -141,6 +141,14 @@ def _shell_context(request: Request) -> dict:
         for key, read in (("totals", device_totals), ("alert_badge", _alert_badge)):
             try:
                 ctx[key] = read(conn)
+            except sqlite3.Error:
+                pass
+        # The top bar's poll time, data age and auto-refresh toggle (#597).
+        # Here, not in each handler, so no page can forget them. A visitor
+        # who isn't signed in (the login page) gets no source detail.
+        if not auth.is_public(auth.route_path(request)):
+            try:
+                ctx.update(_header(conn, load_settings()))
             except sqlite3.Error:
                 pass
         return ctx
@@ -576,7 +584,7 @@ def dashboard(request: Request):
                 conn, [*orphan_vms, *(v for vs in vms_by_host.values() for v in vs)]),
             "exceptions": exceptions, "checked": checked,
             "attn_summary": attn_summary,
-            "counts": counts, "detail": detail, "sub": sub, **_header(conn, settings),
+            "counts": counts, "detail": detail, "sub": sub,
             "onboarding": onboarding,
         })
     finally:
@@ -620,7 +628,7 @@ def alerts(request: Request, category: str | None = None,
             "attn_summary": _attention_summary(items),
             "category": category, "severity": severity, "tab": tab,
             "history": history, "history_cap": alert_view.ALERT_HISTORY_ROWS,
-            "categories": CATEGORIES, **_header(conn, settings),
+            "categories": CATEGORIES,
             **({"expected": expected_tunnels.load(conn),
                 "tunnel_types": expected_tunnels.TYPES}
                if tab == "tunnels" else {}),
@@ -1681,7 +1689,6 @@ def routed_page(request: Request):
         return templates.TemplateResponse(request, "routed.html", {
             "graph_json": _script_safe_json(graph),
             "shortcuts_json": _script_safe_json(links and links.routed(graph)),
-            **_header(conn, settings),
         })
     finally:
         conn.close()
@@ -1699,7 +1706,6 @@ def topology(request: Request):
             "graph_json": topology_json(graph),
             "shortcuts_json": _script_safe_json(links and links.topology(graph)),
             "peak_ready": graph["peak_ready"],
-            **_header(conn, settings),
         })
     finally:
         conn.close()
@@ -1876,7 +1882,7 @@ def patchpanel(request: Request, panel: str | None = None):
                  for n in range(1, top + 1) if n not in have]
         rows.sort(key=lambda r: (r["port"], r["dev"] or ""))
         return templates.TemplateResponse(request, "patchpanel.html",
-                                          {"rows": rows, **_header(conn, load_settings()),
+                                          {"rows": rows,
                                            "panels": [p[0] for p in panels],
                                            "sel": sel, "size": size})
     finally:
@@ -2017,7 +2023,6 @@ def vlans(request: Request):
                                     "routed": routed_by(s["cidr"])})
         return templates.TemplateResponse(request, "vlans.html", {
             "vlans": rows, "orphans": orphans, "aggregates": aggregates,
-            **_header(conn, load_settings()),
         })
     finally:
         conn.close()
@@ -2039,7 +2044,7 @@ def drift(request: Request):
             refusal = {**refusal, "ago": human_age(max(0, (db.now() - refusal["at"]) / 60)),
                        "retry": human_age(left / 60) if left > 0 else None}
         return templates.TemplateResponse(request, "drift.html", {
-            **report, **_header(conn, settings), "pin_refusal": refusal,
+            **report, "pin_refusal": refusal,
             "pin_age": human_age(max(0, (db.now() - at) / 60)) if at is not None else None,
         })
     finally:
@@ -2281,8 +2286,7 @@ def _read_settings_page(view: dict) -> None:
             changes=settings_store.history(conn, SETTINGS_HISTORY_SHOWN,
                                            settings_view.value_text),
             wizard_open=wizard.pending(conn),
-            wizard_stopped=_wizard_stopped(conn),
-            **_header(conn, settings))
+            wizard_stopped=_wizard_stopped(conn))
     finally:
         conn.close()
 
