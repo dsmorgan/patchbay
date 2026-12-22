@@ -366,7 +366,7 @@ def _discard_targets(conn: sqlite3.Connection, devices: list, ports: dict,
     it runs in the fetch phase, before the first write. The stored links
     and devices carry the normalized name, so every name resolves through
     stored_name_resolver before it compares."""
-    from ..attention import STATED_LINK_SOURCES
+    from ..link_sources import STATED, marks
     from ..normalize import stored_name_resolver
 
     resolve = stored_name_resolver(conn)
@@ -375,8 +375,8 @@ def _discard_targets(conn: sqlite3.Connection, devices: list, ports: dict,
     ends: set[tuple[str, str]] = set()
     for r in conn.execute(
             "SELECT a_device, a_interface, b_device, b_interface FROM links "
-            f"WHERE source IN ({','.join('?' * len(STATED_LINK_SOURCES))})",
-            STATED_LINK_SOURCES):
+            f"WHERE source IN ({marks(STATED)})",
+            STATED):
         a, b = resolve(r["a_device"]), resolve(r["b_device"])
         if role.get(b) in DISCARD_PEER_ROLES:
             ends.add((a, r["a_interface"]))

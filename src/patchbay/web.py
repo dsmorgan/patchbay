@@ -32,7 +32,7 @@ from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Res
 from fastapi.templating import Jinja2Templates
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import addresses, alert_view, alerting, db, expected_tunnels, known_cables, silences, transports
+from . import addresses, alert_view, alerting, db, expected_tunnels, known_cables, link_sources, silences, transports
 from . import access, config, mcp_token, rotation
 from . import devices as managed_devices
 from . import neighbors, snmp_rotation, wizard
@@ -467,6 +467,11 @@ templates.env.globals["HELD_WHY"] = (
     "The alert engine holds this while a device at it is down or its polling "
     "is paused, or while its source is stale. The Alerts count on the rail "
     "doesn't include it.")
+# the map's source lists (_topomap.html, pages and snapshots), as edge classes
+templates.env.globals.update(
+    MAP_NOT_CABLE=[link_sources.map_class(s) for s in link_sources.MAP_NOT_CABLE],
+    MAP_INFERRED=[link_sources.map_class(s) for s in link_sources.MAP_INFERRED],
+    MAP_LABELS={link_sources.map_class(s): t for s, t in link_sources.MAP_LABELS.items()})
 templates.env.globals["STALE_MIN"] = STALE_MIN   # the top bar uses the same threshold
 templates.env.globals["EVENT_WINDOW_H"] = EVENT_WINDOW_S // 3600
 
@@ -1627,7 +1632,7 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
             "amode": port_mode(a_key), "bmode": port_mode(b_key),
             # the first class is the reporter (the legend's color); a
             # wired host's edge, by MAC table or declared, also reads host
-            "cls": e["source"].replace("-", "") + (f" {slowtier}" if slowtier else "")
+            "cls": link_sources.map_class(e["source"]) + (f" {slowtier}" if slowtier else "")
                    + (" monitor" if mon else "") + (" host" if e.get("host") else "")
                    + (" neighbor" if e.get("neighbor") else ""),
             "sw": sw, "speed": slabel, "util": util, "putil": putil,
