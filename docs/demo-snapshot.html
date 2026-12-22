@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>patchbay snapshot — 2026-12-20 14:40 EST</title>
+<title>patchbay snapshot — 2026-12-21 22:41 EST</title>
 <link rel="icon" href='data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -2 32 32"><g fill="%232b383c"><rect x="1" y="1" width="30" height="8" rx="2.2"/><rect x="1" y="19" width="30" height="8" rx="2.2"/></g><g fill="%2312191b"><rect x="3" y="2.5" width="4" height="5" rx="1.1"/><rect x="8.5" y="2.5" width="4" height="5" rx="1.1"/><rect x="14" y="2.5" width="4" height="5" rx="1.1"/><rect x="19.5" y="2.5" width="4" height="5" rx="1.1"/><rect x="25" y="2.5" width="4" height="5" rx="1.1"/><rect x="3" y="20.5" width="4" height="5" rx="1.1"/><rect x="8.5" y="20.5" width="4" height="5" rx="1.1"/><rect x="14" y="20.5" width="4" height="5" rx="1.1"/><rect x="19.5" y="20.5" width="4" height="5" rx="1.1"/><rect x="25" y="20.5" width="4" height="5" rx="1.1"/></g><g fill="none" stroke-width="2.1" stroke-linecap="round"><path stroke="%234db8c2" d="M5 7.5C5 14 27 14 27 20.5"/><path stroke="%2312191b" stroke-width="4.3" d="M21.5 7.5C21.5 14 10.5 14 10.5 20.5"/><path stroke="%23c792ea" d="M21.5 7.5C21.5 14 10.5 14 10.5 20.5"/></g><g fill="%234db8c2"><rect x="3" y="2.5" width="4" height="5" rx="1.1"/><rect x="25" y="20.5" width="4" height="5" rx="1.1"/></g><g fill="%23c792ea"><rect x="19.5" y="2.5" width="4" height="5" rx="1.1"/><rect x="8.5" y="20.5" width="4" height="5" rx="1.1"/></g></svg>'>
 
 <style>
@@ -44,7 +44,8 @@
     --rail-heading-pad: 0.3rem 0.5rem 0.25rem; --rail-heading-h: auto;
     --rail-tab-pad: 0.36rem 0.6rem 0.36rem 0.5rem; --rail-tab-justify: flex-start;
     --rail-indent: 6px; --rail-top-justify: flex-end;
-    --rail-tot-dir: row; --rail-tot-align: stretch;
+    --rail-tot-align: stretch; --rail-tot-more: flex;
+    --rail-tot-gap: 0.25rem; --rail-tot-pad: 0.1rem 0.4rem 0.15rem 0.6rem;
     --rail-badge-pos: static; --rail-badge-fs: 0.64rem; --rail-badge-min: 1.15rem;
   }
   html.rail-collapsed {
@@ -54,7 +55,8 @@
     --rail-heading-pad: 0; --rail-heading-h: 6px;
     --rail-tab-pad: 0.42rem 0; --rail-tab-justify: center;
     --rail-indent: 0; --rail-top-justify: center;
-    --rail-tot-dir: column; --rail-tot-align: center;
+    --rail-tot-align: center; --rail-tot-more: none;
+    --rail-tot-gap: 0; --rail-tot-pad: 0.1rem 0;
     --rail-badge-pos: absolute; --rail-badge-fs: 0.56rem; --rail-badge-min: 0.95rem;
   }
   @media (max-width: 640px) {
@@ -65,7 +67,8 @@
       --rail-heading-pad: 0; --rail-heading-h: 6px;
       --rail-tab-pad: 0.42rem 0; --rail-tab-justify: center;
       --rail-indent: 0; --rail-top-justify: center;
-      --rail-tot-dir: column; --rail-tot-align: center;
+      --rail-tot-align: center; --rail-tot-more: none;
+      --rail-tot-gap: 0; --rail-tot-pad: 0.1rem 0;
       --rail-badge-pos: absolute; --rail-badge-fs: 0.56rem; --rail-badge-min: 0.95rem;
     }
     .rail .rail-toggle { display: none; }  /* nothing to toggle: too narrow for labels */
@@ -132,6 +135,30 @@
   .autoref[aria-pressed="true"]::before { background: var(--ok);
                                           border-color: var(--ok); }
   .autoref:hover { background: var(--hover); color: var(--ink); }
+  /* tabs (#495, #586): one row of links for a page's sub-pages, shared by Alerts,
+     Settings, and Ops. A narrow screen scrolls the row sideways. .sep is a thin
+     divider between groups of tabs; .tabbar holds the row and, at its right
+     end, something that must not scroll with it (Settings' search, whose
+     matches drop below the row). A tab may carry a count in .tabn. */
+  .tabs { display: flex; gap: 1.2rem; margin: 0 0 0.8rem;
+          border-bottom: 1px solid var(--line); font-size: 0.9rem; }
+  .tabs a { padding: 0.3rem 0.1rem; color: var(--muted);
+            border-bottom: 2px solid transparent; margin-bottom: -1px; }
+  .tabs a:hover { color: var(--ink); text-decoration: none; }
+  .tabs a.on { color: var(--ink); border-bottom-color: var(--accent); }
+  .tabs a:focus-visible { outline-offset: -2px; border-radius: 3px; }
+  .tabs .sep { align-self: stretch; width: 1px; margin: 0.35rem -0.2rem; background: var(--line); flex: none; }
+  .tabs .tabn { margin-left: 0.3rem; color: var(--warn); font-size: 0.74rem;
+                font-variant-numeric: tabular-nums; }
+  .tabbar { display: flex; align-items: flex-end; gap: 1rem; flex-wrap: wrap; margin: 0 0 0.8rem;
+            box-shadow: inset 0 -1px 0 var(--line); }   /* under the tabs, so the active underline covers it, as on Alerts */
+  .tabbar > .tabs { flex: 1 1 24rem; min-width: 0; margin: 0; gap: 1rem; border-bottom: 0;
+                    overflow-x: auto; scrollbar-width: thin; }
+  .tabbar > .tabs a { white-space: nowrap; }
+  @media (max-width: 760px) {   /* the tabs scroll sideways instead of widening the page (#495) */
+    .tabs { overflow-x: auto; }
+    .tabs a { white-space: nowrap; }
+  }
   /* ---- controls (#492): one look for a button or a field on every page,
      so a page adds layout and never its own copy of a button. .go is the
      primary action, a pill (.wide stretches it across a narrow card); .lk is
@@ -223,22 +250,23 @@
   .rail-label { display: block; overflow: hidden; text-overflow: ellipsis;
                 white-space: nowrap; max-width: var(--rail-label-max);
                 opacity: var(--rail-label-o); visibility: var(--rail-label-vis); }
-  /* device totals (#46) at the top of the rail's foot: the count in
-     heading ink, the state buckets under it in the rail's own label size.
-     Collapsed, the buckets stack and center like the icon column. */
-  .rail-totals { display: flex; flex-direction: column; gap: 1px;
-                 align-items: var(--rail-tot-align); padding: var(--rail-tab-pad);
-                 margin-bottom: 3px; border-radius: 6px; color: var(--muted);
+  /* totals (#46, #567) under the Overview entry: a count in heading ink, its
+     states under it in the rail's own label size. Collapsed, what is marked .more goes, so the block adds two
+     short lines at most between the icons. */
+  .rail-totals { display: flex; flex-direction: column;
+                 align-items: var(--rail-tot-align); margin-left: var(--rail-indent);
+                 padding: var(--rail-tot-pad); border-radius: 6px; color: var(--muted);
                  font: 600 0.72rem/1.35 var(--font-ui); white-space: nowrap;
                  font-variant-numeric: tabular-nums; }
+  .rail-totals.more, .rail-totals .tot.more { display: var(--rail-tot-more); }
   .rail-totals:hover { background: var(--hover); color: var(--ink); text-decoration: none; }
-  .rail-tot-head { display: flex; align-items: baseline; gap: var(--rail-gap); }
+  .rail-tot-head { display: flex; align-items: baseline; gap: var(--rail-tot-gap); }
   .rail-tot-head .n { font-size: 0.95rem; color: var(--ink2); }
-  .rail-tot-row { display: flex; flex-direction: var(--rail-tot-dir);
-                  flex-wrap: wrap; gap: 0.05rem 0.55rem; }
-  .rail-totals .tot { display: inline-flex; align-items: center; gap: var(--rail-gap); }
+  .rail-tot-row { display: flex; flex-wrap: wrap; gap: 0 0.5rem; }
+  .rail-totals .tot { display: flex; align-items: center; gap: var(--rail-tot-gap); }
   .rail-totals .dot { width: 7px; height: 7px; margin-right: 0.28rem; }
   .dot.stale { background: var(--warn); }
+  .dot.off { background: var(--muted); }
   /* pin only exists while there are labels to keep; pinned = accent */
   html.rail-collapsed .rail-pin { display: none; }
   .rail-pin[aria-pressed="true"] { color: var(--accent); }
@@ -337,7 +365,7 @@
   .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%;
          margin-right: 0.45rem; vertical-align: baseline; }
   .up { background: var(--ok); } .down { background: var(--crit); }
-  .unknown, .disabled, .notResponding, .idle { background: var(--warn); }
+  .unknown, .disabled, .idle { background: var(--warn); }
   .unmonitored { background: var(--muted); }
   /* rule tiers: the header row keeps the panel-edge weight, cell rules drop
      to the faint one, so a table reads as one region with rows in it */
@@ -382,6 +410,110 @@
     .rows td.mono[data-l]::before { font-family: var(--font-ui); }
   }
 </style>
+
+<style>
+  .addrs { display: inline; white-space: nowrap; }
+  .addrs-n { font: inherit; font-family: var(--font-ui); font-size: 0.7rem; line-height: 1.35;
+             color: var(--accent); background: none; cursor: pointer;
+             border: 1px solid var(--line); border-radius: 999px;
+             padding: 0 0.4rem; margin-left: 0.4rem; vertical-align: 1px; }
+  .addrs-n:hover, .addrs.open .addrs-n { background: var(--hover); border-color: var(--accent); }
+  .addrs-n:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .addrs-pop { display: none; position: fixed; inset: auto; margin: 0; z-index: 60;
+               max-width: min(44rem, calc(100vw - 16px)); max-height: 60vh; overflow: auto;
+               background: var(--card); color: var(--ink); white-space: normal;
+               font-family: var(--font-ui); font-size: 0.85rem; font-weight: 400;
+               border: 1px solid var(--line); border-radius: 8px; padding: 0.45rem 0.75rem 0.5rem;
+               box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45); }
+  .addrs-pop.open { display: block; }
+  .addrs-pop table { width: auto; }
+  .addrs-pop td { white-space: nowrap; padding: 0.2rem 1rem 0.2rem 0; }
+  .addrs-pop th { padding-right: 1rem; }
+  .addrs-note { color: var(--muted); font-size: 0.72rem; margin: 0.35rem 0 0; }
+</style>
+<script>
+(() => {
+  let seq = 0;
+  const popOf = w => w.querySelector(".addrs-pop");
+  const btnOf = w => w.querySelector(".addrs-n");
+  const openOnes = () => document.querySelectorAll(".addrs.open");
+  // under the pill, or above it when the window has no room below
+  const place = w => {
+    const r = btnOf(w).getBoundingClientRect(), p = popOf(w);
+    let top = r.bottom + 4;
+    if (top + p.offsetHeight > innerHeight - 8) top = Math.max(8, r.top - p.offsetHeight - 4);
+    p.style.top = top + "px";
+    p.style.left = Math.max(8, Math.min(r.left, innerWidth - p.offsetWidth - 8)) + "px";
+  };
+  const close = w => {
+    const p = popOf(w);
+    clearTimeout(w._addrsTimer);
+    w.classList.remove("open");
+    p.classList.remove("open");
+    if (p.hidePopover && p.matches(":popover-open")) p.hidePopover();
+    w.dataset.pinned = "";
+    btnOf(w).setAttribute("aria-expanded", "false");
+  };
+  const open = (w, pinned) => {
+    openOnes().forEach(o => { if (o !== w) close(o); });
+    const p = popOf(w), b = btnOf(w);
+    clearTimeout(w._addrsTimer);
+    if (!p.id) p.id = "addrs-" + (++seq);
+    b.setAttribute("aria-controls", p.id);
+    w.classList.add("open");
+    p.classList.add("open");
+    if (p.showPopover && !p.matches(":popover-open")) p.showPopover();
+    w.dataset.pinned = pinned ? "1" : "";
+    b.setAttribute("aria-expanded", "true");
+    place(w);
+  };
+  document.addEventListener("click", e => {
+    const b = e.target.closest && e.target.closest(".addrs-n");
+    if (!b) return;
+    const w = b.closest(".addrs");
+    if (w.classList.contains("open") && w.dataset.pinned) close(w); else open(w, true);
+  });
+  document.addEventListener("pointerover", e => {
+    if (e.pointerType !== "mouse") return;
+    const w = e.target.closest && e.target.closest(".addrs");
+    if (!w) return;
+    clearTimeout(w._addrsTimer);
+    if (!w.classList.contains("open")) open(w, false);
+  });
+  document.addEventListener("pointerout", e => {
+    if (e.pointerType !== "mouse") return;
+    const w = e.target.closest && e.target.closest(".addrs");
+    if (!w || w.dataset.pinned || (e.relatedTarget && w.contains(e.relatedTarget))) return;
+    w._addrsTimer = setTimeout(() => close(w), 250);
+  });
+  // a press inside an open one (which takes focus off the pill) keeps it
+  let pressed = null;
+  document.addEventListener("pointerdown", e => {
+    pressed = (e.target.closest && e.target.closest(".addrs")) || null;
+    openOnes().forEach(w => { if (!w.contains(e.target)) close(w); });
+  });
+  document.addEventListener("pointerup", () => { setTimeout(() => { pressed = null; }); });
+  document.addEventListener("keydown", e => {
+    if (e.key !== "Escape") return;
+    openOnes().forEach(w => {
+      const inside = w.contains(document.activeElement);
+      close(w);
+      if (inside) btnOf(w).focus();
+    });
+  });
+  // a popup that keyboard focus leaves closes, so Tab never strands one
+  document.addEventListener("focusout", e => {
+    const w = e.target.closest && e.target.closest(".addrs");
+    if (!w || !w.classList.contains("open")) return;
+    if (e.relatedTarget && w.contains(e.relatedTarget)) return;
+    if (!e.relatedTarget && pressed === w) return;
+    close(w);
+  });
+  const follow = () => openOnes().forEach(place);
+  addEventListener("scroll", follow, true);
+  addEventListener("resize", follow);
+})();
+</script>
 <style>
   details { margin-bottom: 0.5rem; }
   details summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
@@ -430,7 +562,7 @@
     <rect x="8.5" y="20.5" width="4" height="5" rx="1.1"/>
   </g>
 </svg>patchbay snapshot</h1>
-  <nav class="muted">generated 2026-12-20 14:40 EST · build 0.46.0+933c2c28-dirty · 15 devices, 15 up, 0 down</nav>
+  <nav class="muted">generated 2026-12-21 22:41 EST · build 0.47.0+66098268-dirty · 8 devices, 8 up, 0 down · 6 VMs, 6 up, 0 off</nav>
   <span class="ages">data age at generation: librenms 0 min · opnsense 0 min · oxidized 0 min · phpipam 0 min · unifi 0 min · vsphere 0 min</span>
 </header>
 <main>
@@ -575,8 +707,8 @@ from your own network.</p>
   .node.tunnel .ricon { stroke: var(--r-firewall); }
   .legend svg.licon { width: 16px; height: 16px; vertical-align: -3px; }
   .sdot.up { fill: var(--ok); } .sdot.down { fill: var(--crit); }
-  .sdot.unknown, .sdot.notResponding, .sdot.disabled, .sdot.idle { fill: var(--warn); }
-  .sdot.unmonitored { fill: var(--muted); }
+  .sdot.stale, .sdot.unknown, .sdot.disabled, .sdot.idle { fill: var(--warn); }
+  .sdot.unmonitored, .sdot.off { fill: var(--muted); }
   /* align-content: holdHeights() can make the toolbar and the legend taller
      than what they show, and their rows stay at the top */
   .toolbar { display: flex; align-items: center; gap: 0.4rem 0.7rem; flex-wrap: wrap;
@@ -682,8 +814,8 @@ from your own network.</p>
   <span class="grp filters">
     <button type="button" class="fchip" id="hideoff" aria-pressed="false">hide offline &amp; unlinked</button>
     <button type="button" class="fchip" id="coreonly" aria-pressed="false">core only</button>
-    <button type="button" class="fchip" id="hosts" aria-pressed="false">wired hosts</button>
-    <button type="button" class="fchip" id="unmhosts" aria-pressed="false">behind unmanaged</button>
+    <button type="button" class="fchip" id="hosts" aria-pressed="true">wired hosts</button>
+    <button type="button" class="fchip" id="unmhosts" aria-pressed="true">behind unmanaged</button>
     <button type="button" class="fchip" id="tierbox" aria-pressed="false" title="lanes own each node's vertical position; off = arrange freely, pins keep both axes">tier lanes</button>
     <button type="button" class="fchip" id="portnames" aria-pressed="false" title="show every link's interface names; off = only while hovering an edge or a device">port names</button>
     <button type="button" class="fchip" id="edgechips" aria-pressed="true" title="speed and access-VLAN chips on the edges">edge chips</button>
@@ -702,7 +834,7 @@ from your own network.</p>
   <span class="chips" id="chips"></span>
   <span class="grp">
     <button type="button" id="lockbtn" class="fitbtn" aria-pressed="true"
-            title="lock the map: scrolling the page no longer zooms it, and dragging no longer pans it or moves a node. fit still works">🔒 locked</button>
+            title="click to unlock: drag nodes, pan, and zoom with scroll">🔒 locked</button>
     <button type="button" id="fitbtn" class="fitbtn" title="fit the whole graph to the frame">fit ⤢</button>
   </span>
 </div>
@@ -749,7 +881,7 @@ from your own network.</p>
     <span class="swatch" style="background: var(--crit)"></span>60%+
     <span id="leg-peak">· pk = 24h peak</span></span>
   <span class="item" id="leg-vlan" data-modes="wiring load vlan evidence" style="color: var(--ink)"></span>
-  <span class="hint">drag pins a node · scroll zooms · background pans · the lock button stops zoom, pan, node drag and lasso · hover an edge for its ports, speed, load &amp; VLANs, a device for its port names · click a device for details, double-click for its page (⌘/Ctrl-click: new tab)</span>
+  <span class="hint">the map opens locked: unlock to drag nodes and pan · drag pins a node · scroll zooms · background pans · hover an edge for its ports, speed, load &amp; VLANs, a device for its port names · click a device for details, double-click for its page (⌘/Ctrl-click: new tab)</span>
 </p>
 
 <script>// https://d3js.org v7.9.0 Copyright 2010-2023 Mike Bostock
@@ -758,7 +890,7 @@ from your own network.</p>
 
 <script>
 const SNAPSHOT = true;
-const graph = {"nodes": [{"name": "ap-attic", "label": "ap-attic", "mgmt": "192.0.2.31", "hw": "UbiFi AP-6-Pro", "os": "7.0.66", "parent": null, "seen": 0, "w": 118.8, "sub": "1 clients", "status": "up", "specs": "", "role": "ap", "rank": 2, "title": "ap-attic", "vlans": [1], "px": null, "py": null}, {"name": "ap-den", "label": "ap-den", "mgmt": "192.0.2.32", "hw": "UbiFi AP-6-Lite", "os": "7.0.66", "parent": null, "seen": 0, "w": 117.4, "sub": "2 clients", "status": "up", "specs": "", "role": "ap", "rank": 2, "title": "ap-den", "vlans": [1], "px": null, "py": null}, {"name": "ap-garage", "label": "ap-garage", "mgmt": "192.0.2.33", "hw": "UbiFi AP-6-Lite", "os": "7.0.66", "parent": null, "seen": 0, "w": 126.39999999999999, "sub": "2 clients", "status": "up", "specs": "", "role": "ap", "rank": 2, "title": "ap-garage", "vlans": [1], "px": null, "py": null}, {"name": "core1", "label": "core1", "mgmt": "192.0.2.2", "hw": "Exemplar ES-2400X", "os": "exos 9.2", "parent": null, "seen": 0, "w": 190.0, "sub": "192.0.2.2", "status": "up", "specs": "", "role": "switch", "rank": 1, "title": "core1", "vlans": [1], "px": null, "py": null}, {"name": "edge1", "label": "edge1", "mgmt": "192.0.2.3", "hw": "Exemplar ES-1200", "os": "exos 9.2", "parent": null, "seen": 0, "w": 190.0, "sub": "192.0.2.3", "status": "up", "specs": "", "role": "switch", "rank": 1, "title": "edge1", "vlans": [1], "px": null, "py": null}, {"name": "fw1", "label": "fw1", "mgmt": "192.0.2.1", "hw": "Deciso DEC750", "os": "opnsense 26.1", "parent": "hyp1", "seen": 0, "w": 117.4, "sub": "192.0.2.1", "status": "up", "specs": "", "role": "firewall", "rank": 0, "title": "fw1", "vlans": [1, 20, 30], "px": null, "py": null}, {"name": "hyp1", "label": "hyp1", "mgmt": "192.0.2.10", "hw": "Supermicro X12SPi-TF", "os": "esxi 8.0.3", "parent": null, "seen": 0, "w": 190.0, "sub": "192.0.2.10 \u00b7 4/4 VMs", "status": "up", "specs": "16c \u00b7 128 GB", "role": "hypervisor", "rank": 2, "title": "hyp1", "vlans": [1], "px": null, "py": null}, {"name": "hyp2", "label": "hyp2", "mgmt": "192.0.2.11", "hw": "Supermicro X12SPi-TF", "os": "esxi 8.0.3", "parent": null, "seen": 0, "w": 190.0, "sub": "192.0.2.11 \u00b7 3/3 VMs", "status": "up", "specs": "24c \u00b7 192 GB", "role": "hypervisor", "rank": 2, "title": "hyp2", "vlans": [1], "px": null, "py": null}, {"name": "unmanaged@edge1:e1/0/8", "label": "unmanaged", "mgmt": null, "hw": "~5 MACs behind edge1 e1/0/8", "os": null, "parent": null, "seen": 0, "w": 126.39999999999999, "sub": "5 MACs", "status": "up", "specs": "", "role": "unmanaged-switch", "rank": 2, "title": "unmanaged@edge1:e1/0/8 \u00b7 ~5 MACs behind edge1 e1/0/8", "vlans": [30], "px": null, "py": null}, {"name": "internet", "role": "cloud", "rank": -1, "w": 127.60000000000001, "sub": "WAN_GW Online", "status": "up", "vlans": [], "px": null, "py": null}, {"name": "vpn:wireguard:site-b \u00b7 wg-peer", "label": "site-b \u00b7 wg-peer", "role": "tunnel", "rank": -1, "w": 169.2, "sub": "WireGuard", "status": "up", "title": "WireGuard tunnel \u00b7 site-b \u00b7 wg-peer \u00b7 peer 192.0.2.200:51820 \u00b7 allowed 172.16.44.0/24", "vlans": [], "px": null, "py": null}, {"name": "console", "role": "host", "rank": 2, "viaUn": true, "w": 127.19999999999999, "sub": "203.0.113.61", "status": "up", "seen": 0, "vlans": [30], "px": null, "py": null}, {"name": "nas1", "role": "host", "rank": 2, "viaUn": false, "w": 114.0, "sub": "wired host", "status": "up", "seen": null, "vlans": [20], "px": null, "py": null}, {"name": "pi-hole", "role": "host", "rank": 2, "viaUn": true, "w": 127.19999999999999, "sub": "192.0.2.62", "status": "up", "seen": 0, "vlans": [1], "px": null, "py": null}, {"name": "printer", "role": "host", "rank": 2, "viaUn": true, "w": 127.19999999999999, "sub": "192.0.2.61", "status": "up", "seen": 0, "vlans": [1], "px": null, "py": null}, {"name": "shelly-plug", "role": "host", "rank": 2, "viaUn": true, "w": 157.6, "sub": "203.0.113.62", "status": "up", "seen": 0, "vlans": [30], "px": null, "py": null}, {"name": "tv-basement", "role": "host", "rank": 2, "viaUn": true, "w": 157.6, "sub": "203.0.113.60", "status": "up", "seen": 0, "vlans": [30], "px": null, "py": null}], "links": [{"source": "core1", "target": "hyp1", "alab": "1/0/1 [1]", "blab": "vmnic0", "amode": "trunk", "bmode": null, "cls": "lldp", "sw": 7.4, "speed": "10G", "util": 2.5, "putil": 33.9, "down": false, "vlans": [1], "note": null}, {"source": "core1", "target": "hyp2", "alab": "1/0/2 [2]", "blab": "vmnic0", "amode": "trunk", "bmode": null, "cls": "lldp", "sw": 7.4, "speed": "10G", "util": 1.5, "putil": 33.2, "down": false, "vlans": [1], "note": null}, {"source": "core1", "target": "edge1", "alab": "1/0/3 [3]", "blab": "e1/0/1", "amode": "trunk", "bmode": "trunk", "cls": "lldp", "sw": 7.4, "speed": "10G", "util": 4.6, "putil": 34.0, "down": false, "vlans": [1], "note": null}, {"source": "ap-attic", "target": "edge1", "alab": "eth0", "blab": "e1/0/2", "amode": null, "bmode": "access", "cls": "lldp", "sw": 5.5, "speed": "2.5G", "util": 7.4, "putil": 33.6, "down": false, "vlans": null, "note": null}, {"source": "ap-den", "target": "edge1", "alab": "eth0", "blab": "e1/0/3", "amode": null, "bmode": "access", "cls": "lldp", "sw": 5.5, "speed": "2.5G", "util": 8.7, "putil": 33.7, "down": false, "vlans": null, "note": null}, {"source": "ap-garage", "target": "edge1", "alab": "eth0", "blab": "e1/0/4", "amode": null, "bmode": "access", "cls": "lldp", "sw": 5.5, "speed": "2.5G", "util": 10.8, "putil": 34.0, "down": false, "vlans": null, "note": null}, {"source": "core1", "target": "hyp2", "alab": "1/0/4", "blab": "vmnic1", "amode": "trunk", "bmode": null, "cls": "vspherehint", "sw": 7.4, "speed": "10G", "util": null, "putil": null, "down": true, "vlans": [1], "note": null}, {"source": "edge1", "target": "unmanaged@edge1:e1/0/8", "alab": "e1/0/8", "blab": "", "amode": "access", "bmode": null, "cls": "fdbinference", "sw": 5.5, "speed": "2.5G", "util": null, "putil": null, "down": false, "vlans": [30], "note": null}, {"source": "fw1", "target": "hyp1", "alab": "vm", "blab": "", "amode": null, "bmode": null, "cls": "virtualized", "sw": 2.5, "speed": "", "util": null, "putil": null, "down": false, "vlans": [1, 20, 30], "note": null}, {"source": "fw1", "target": "internet", "alab": "WAN", "blab": "", "amode": null, "bmode": null, "cls": "wan", "sw": 4.2, "speed": "", "util": null, "putil": null, "down": false, "vlans": [1, 20, 30], "note": null}, {"source": "fw1", "target": "vpn:wireguard:site-b \u00b7 wg-peer", "alab": "wg1", "blab": "", "amode": null, "bmode": null, "cls": "tunnel", "sw": 4.2, "speed": "", "util": null, "putil": null, "down": false, "vlans": [1, 20, 30], "note": null}, {"source": "unmanaged@edge1:e1/0/8", "target": "console", "alab": "", "blab": "", "amode": null, "bmode": null, "cls": "fdbhost host", "sw": 4.2, "speed": "", "util": null, "putil": null, "down": false, "vlans": [30], "note": null}, {"source": "edge1", "target": "nas1", "alab": "e1/0/10", "blab": "lan1", "amode": "access", "bmode": null, "cls": "declared host", "sw": 5.5, "speed": "2.5G", "util": null, "putil": null, "down": false, "vlans": [20], "note": null}, {"source": "unmanaged@edge1:e1/0/8", "target": "pi-hole", "alab": "", "blab": "", "amode": null, "bmode": null, "cls": "fdbhost host", "sw": 4.2, "speed": "", "util": null, "putil": null, "down": false, "vlans": [1], "note": null}, {"source": "unmanaged@edge1:e1/0/8", "target": "printer", "alab": "", "blab": "", "amode": null, "bmode": null, "cls": "fdbhost host", "sw": 4.2, "speed": "", "util": null, "putil": null, "down": false, "vlans": [1], "note": null}, {"source": "unmanaged@edge1:e1/0/8", "target": "shelly-plug", "alab": "", "blab": "", "amode": null, "bmode": null, "cls": "fdbhost host", "sw": 4.2, "speed": "", "util": null, "putil": null, "down": false, "vlans": [30], "note": null}, {"source": "unmanaged@edge1:e1/0/8", "target": "tv-basement", "alab": "", "blab": "", "amode": null, "bmode": null, "cls": "fdbhost host", "sw": 4.2, "speed": "", "util": null, "putil": null, "down": false, "vlans": [30], "note": null}], "vlans": [{"vid": 1, "name": "mgmt"}, {"vid": 20, "name": "servers"}, {"vid": 30, "name": "iot"}], "zones": [{"id": "hyp:hyp1", "kind": "hyp", "label": "hyp1", "members": ["hyp1", "fw1"]}]};
+const graph = {"nodes": [{"name": "ap-attic", "label": "ap-attic", "mgmt": "192.0.2.31", "hw": "UbiFi AP-6-Pro", "os": "7.0.66", "parent": null, "seen": 0, "w": 118.8, "sub": "1 clients", "status": "up", "dot": "up", "specs": "", "role": "ap", "rank": 2, "title": "ap-attic", "where": null, "vlans": [1], "px": null, "py": null}, {"name": "ap-den", "label": "ap-den", "mgmt": "192.0.2.32", "hw": "UbiFi AP-6-Lite", "os": "7.0.66", "parent": null, "seen": 0, "w": 117.4, "sub": "2 clients", "status": "up", "dot": "up", "specs": "", "role": "ap", "rank": 2, "title": "ap-den", "where": null, "vlans": [1], "px": null, "py": null}, {"name": "ap-garage", "label": "ap-garage", "mgmt": "192.0.2.33", "hw": "UbiFi AP-6-Lite", "os": "7.0.66", "parent": null, "seen": 0, "w": 126.39999999999999, "sub": "2 clients", "status": "up", "dot": "up", "specs": "", "role": "ap", "rank": 2, "title": "ap-garage", "where": null, "vlans": [1], "px": null, "py": null}, {"name": "core1", "label": "core1", "mgmt": "192.0.2.2", "hw": "Exemplar ES-2400X", "os": "exos 9.2", "parent": null, "seen": 0, "w": 190.0, "sub": "192.0.2.2", "status": "up", "dot": "up", "specs": "", "role": "switch", "rank": 1, "title": "core1", "where": null, "vlans": [1], "px": null, "py": null}, {"name": "edge1", "label": "edge1", "mgmt": "192.0.2.3", "hw": "Exemplar ES-1200", "os": "exos 9.2", "parent": null, "seen": 0, "w": 190.0, "sub": "192.0.2.3", "status": "up", "dot": "up", "specs": "", "role": "switch", "rank": 1, "title": "edge1", "where": null, "vlans": [1], "px": null, "py": null}, {"name": "fw1", "label": "fw1", "mgmt": "192.0.2.1", "hw": "Deciso DEC750", "os": "opnsense 26.1", "parent": "hyp1", "seen": 0, "w": 117.4, "sub": "192.0.2.1", "status": "up", "dot": "up", "specs": "", "role": "firewall", "rank": 0, "title": "fw1", "where": null, "vlans": [1, 20, 30], "px": null, "py": null}, {"name": "hyp1", "label": "hyp1", "mgmt": "192.0.2.10", "hw": "Supermicro X12SPi-TF", "os": "esxi 8.0.3", "parent": null, "seen": 0, "w": 190.0, "sub": "192.0.2.10 \u00b7 4/4 VMs", "status": "up", "dot": "up", "specs": "16c \u00b7 128 GB", "role": "hypervisor", "rank": 2, "title": "hyp1", "where": null, "vlans": [1], "px": null, "py": null}, {"name": "hyp2", "label": "hyp2", "mgmt": "192.0.2.11", "hw": "Supermicro X12SPi-TF", "os": "esxi 8.0.3", "parent": null, "seen": 0, "w": 190.0, "sub": "192.0.2.11 \u00b7 3/3 VMs", "status": "up", "dot": "up", "specs": "24c \u00b7 192 GB", "role": "hypervisor", "rank": 2, "title": "hyp2", "where": null, "vlans": [1], "px": null, "py": null}, {"name": "unmanaged@edge1:e1/0/8", "label": "unmanaged", "mgmt": null, "hw": "~5 MACs behind edge1 e1/0/8", "os": null, "parent": null, "seen": 0, "w": 126.39999999999999, "sub": "5 MACs", "status": "up", "dot": "up", "specs": "", "role": "unmanaged-switch", "rank": 2, "title": "unmanaged switch on edge1 e1/0/8 \u00b7 ~5 MACs behind edge1 e1/0/8", "where": "unmanaged switch on edge1 e1/0/8", "vlans": [30], "px": null, "py": null}, {"name": "internet", "role": "cloud", "rank": -1, "w": 127.60000000000001, "sub": "WAN_GW Online", "status": "up", "vlans": [], "px": null, "py": null}, {"name": "vpn:wireguard:site-b \u00b7 wg-peer", "label": "site-b \u00b7 wg-peer", "role": "tunnel", "rank": -1, "w": 169.2, "sub": "WireGuard", "status": "up", "title": "WireGuard tunnel \u00b7 site-b \u00b7 wg-peer \u00b7 peer 192.0.2.200:51820 \u00b7 allowed 172.16.44.0/24", "vlans": [], "px": null, "py": null}, {"name": "console", "role": "host", "rank": 2, "viaUn": true, "w": 127.19999999999999, "sub": "203.0.113.61", "status": "up", "seen": 0, "vlans": [30], "px": null, "py": null}, {"name": "nas1", "role": "host", "rank": 2, "viaUn": false, "w": 114.0, "sub": "wired host", "status": "up", "seen": null, "vlans": [20], "px": null, "py": null}, {"name": "pi-hole", "role": "host", "rank": 2, "viaUn": true, "w": 127.19999999999999, "sub": "192.0.2.62", "status": "up", "seen": 0, "vlans": [1], "px": null, "py": null}, {"name": "printer", "role": "host", "rank": 2, "viaUn": true, "w": 127.19999999999999, "sub": "192.0.2.61", "status": "up", "seen": 0, "vlans": [1], "px": null, "py": null}, {"name": "shelly-plug", "role": "host", "rank": 2, "viaUn": true, "w": 157.6, "sub": "203.0.113.62", "status": "up", "seen": 0, "vlans": [30], "px": null, "py": null}, {"name": "tv-basement", "role": "host", "rank": 2, "viaUn": true, "w": 157.6, "sub": "203.0.113.60", "status": "up", "seen": 0, "vlans": [30], "px": null, "py": null}], "links": [{"source": "core1", "target": "hyp1", "alab": "1/0/1 [1]", "blab": "vmnic0", "amode": "trunk", "bmode": null, "cls": "lldp", "sw": 7.4, "speed": "10G", "util": 2.5, "putil": 33.4, "down": false, "vlans": [1], "note": null}, {"source": "core1", "target": "hyp2", "alab": "1/0/2 [2]", "blab": "vmnic0", "amode": "trunk", "bmode": null, "cls": "lldp", "sw": 7.4, "speed": "10G", "util": 1.5, "putil": 33.7, "down": false, "vlans": [1], "note": null}, {"source": "core1", "target": "edge1", "alab": "1/0/3 [3]", "blab": "e1/0/1", "amode": "trunk", "bmode": "trunk", "cls": "lldp", "sw": 7.4, "speed": "10G", "util": 4.6, "putil": 33.9, "down": false, "vlans": [1], "note": null}, {"source": "ap-attic", "target": "edge1", "alab": "eth0", "blab": "e1/0/2", "amode": null, "bmode": "access", "cls": "lldp", "sw": 5.5, "speed": "2.5G", "util": 7.4, "putil": 33.8, "down": false, "vlans": null, "note": null}, {"source": "ap-den", "target": "edge1", "alab": "eth0", "blab": "e1/0/3", "amode": null, "bmode": "access", "cls": "lldp", "sw": 5.5, "speed": "2.5G", "util": 8.7, "putil": 33.8, "down": false, "vlans": null, "note": null}, {"source": "ap-garage", "target": "edge1", "alab": "eth0", "blab": "e1/0/4", "amode": null, "bmode": "access", "cls": "lldp", "sw": 5.5, "speed": "2.5G", "util": 10.8, "putil": 33.7, "down": false, "vlans": null, "note": null}, {"source": "core1", "target": "hyp2", "alab": "1/0/4", "blab": "vmnic1", "amode": "trunk", "bmode": null, "cls": "vspherehint", "sw": 7.4, "speed": "10G", "util": null, "putil": null, "down": true, "vlans": [1], "note": null}, {"source": "edge1", "target": "unmanaged@edge1:e1/0/8", "alab": "e1/0/8", "blab": "", "amode": "access", "bmode": null, "cls": "fdbinference", "sw": 5.5, "speed": "2.5G", "util": null, "putil": null, "down": false, "vlans": [30], "note": null}, {"source": "fw1", "target": "hyp1", "alab": "vm", "blab": "", "amode": null, "bmode": null, "cls": "virtualized", "sw": 2.5, "speed": "", "util": null, "putil": null, "down": false, "vlans": [1, 20, 30], "note": null}, {"source": "fw1", "target": "internet", "alab": "WAN", "blab": "", "amode": null, "bmode": null, "cls": "wan", "sw": 4.2, "speed": "", "util": null, "putil": null, "down": false, "vlans": [1, 20, 30], "note": null}, {"source": "fw1", "target": "vpn:wireguard:site-b \u00b7 wg-peer", "alab": "wg1", "blab": "", "amode": null, "bmode": null, "cls": "tunnel", "sw": 4.2, "speed": "", "util": null, "putil": null, "down": false, "vlans": [1, 20, 30], "note": null}, {"source": "unmanaged@edge1:e1/0/8", "target": "console", "alab": "", "blab": "", "amode": null, "bmode": null, "cls": "fdbhost host", "sw": 4.2, "speed": "", "util": null, "putil": null, "down": false, "vlans": [30], "note": null}, {"source": "edge1", "target": "nas1", "alab": "e1/0/10", "blab": "lan1", "amode": "access", "bmode": null, "cls": "declared host", "sw": 5.5, "speed": "2.5G", "util": null, "putil": null, "down": false, "vlans": [20], "note": null}, {"source": "unmanaged@edge1:e1/0/8", "target": "pi-hole", "alab": "", "blab": "", "amode": null, "bmode": null, "cls": "fdbhost host", "sw": 4.2, "speed": "", "util": null, "putil": null, "down": false, "vlans": [1], "note": null}, {"source": "unmanaged@edge1:e1/0/8", "target": "printer", "alab": "", "blab": "", "amode": null, "bmode": null, "cls": "fdbhost host", "sw": 4.2, "speed": "", "util": null, "putil": null, "down": false, "vlans": [1], "note": null}, {"source": "unmanaged@edge1:e1/0/8", "target": "shelly-plug", "alab": "", "blab": "", "amode": null, "bmode": null, "cls": "fdbhost host", "sw": 4.2, "speed": "", "util": null, "putil": null, "down": false, "vlans": [30], "note": null}, {"source": "unmanaged@edge1:e1/0/8", "target": "tv-basement", "alab": "", "blab": "", "amode": null, "bmode": null, "cls": "fdbhost host", "sw": 4.2, "speed": "", "util": null, "putil": null, "down": false, "vlans": [30], "note": null}], "vlans": [{"vid": 1, "name": "mgmt"}, {"vid": 20, "name": "servers"}, {"vid": 30, "name": "iot"}], "zones": [{"id": "hyp:hyp1", "kind": "hyp", "label": "hyp1", "members": ["hyp1", "fw1"]}]};
 const svg = d3.select("#topo");
 let W, H;
 ({ width: W, height: H } = svg.node().getBoundingClientRect());
@@ -807,11 +939,14 @@ const TIERS = (() => {
   return p.get("layout") === "tiers";
 })();
 const CORE_ROLES = new Set(["cloud", "tunnel", "firewall", "router", "switch", "hypervisor"]);
-const OFF_STATUS = new Set(["down", "notresponding", "disabled"]);
+const OFF_STATUS = new Set(["down", "notresponding", "disconnected", "disabled"]);
 
 // degree from the raw data, before d3 rewrites link endpoints into objects
 const degree = {}, oobPartner = {}, byName = {};
 graph.nodes.forEach(n => byName[n.name] = n);
+// what a person reads for a node: "unmanaged switch on sw1 1/0/8" for an
+// inferred unmanaged switch, whose stored name stays the key (#584)
+const nameOf = n => { const k = n.name ?? n; return byName[k]?.where ?? k; };
 graph.links.forEach(l => { degree[l.source] = (degree[l.source] || 0) + 1;
                            degree[l.target] = (degree[l.target] || 0) + 1;
                            if (l.cls.startsWith("oob")) {
@@ -842,14 +977,15 @@ const gContent = g.append("g").attr("class", "content"); // links, labels, nodes
 // true once the user zooms or pans (only a gesture has a sourceEvent), until
 // the next fit: a resize re-fits a fitted map but keeps a view someone chose
 let ownView = false;
-// lock (#538): a snapshot opens locked, a live page restores the last choice.
+// lock (#538, #583): locked by default, in a snapshot and on a live page; a
+// live page's saved choice (unlocked) still wins.
 // Locked, the zoom filter rejects wheel (so the page scrolls), drag, pinch and
 // double-click; node drag and lasso are off too. fit() is programmatic and
 // still works.
 const LOCK_KEY = "patchbay.topo.lock";
-let locked = SNAPSHOT;
+let locked = true;
 if (!SNAPSHOT) {
-  try { locked = localStorage.getItem(LOCK_KEY) === "1"; } catch (_) {}
+  try { locked = localStorage.getItem(LOCK_KEY) !== "0"; } catch (_) {}
 }
 const zoom = d3.zoom().scaleExtent([0.2, 3]).on("zoom", e => {
   if (e.sourceEvent) ownView = true;
@@ -865,6 +1001,7 @@ function applyLock() {
   const b = document.getElementById("lockbtn");
   b.setAttribute("aria-pressed", locked ? "true" : "false");
   b.textContent = locked ? "🔒 locked" : "🔓 unlocked";
+  b.title = locked ? "click to unlock: drag nodes, pan, and zoom with scroll" : "click to lock";
   svg.classed("locked", locked)
      .style("touch-action", locked ? "auto" : "none");   // d3 sets none: lets touch scroll the page
   onLock();
@@ -911,7 +1048,7 @@ const hit = gContent.append("g").selectAll("line").data(graph.links).join("line"
 // the speed, and "down" while a live device reports its end of the cable down
 const speedText = d => [d.speed, d.down && "down"].filter(Boolean).join(" · ");
 hit.append("title").text(d =>
-    `${d.source} ${d.alab || ""} ↔ ${d.target} ${d.blab || ""}` +
+    `${nameOf(d.source)} ${d.alab || ""} ↔ ${nameOf(d.target)} ${d.blab || ""}` +
     `${speedText(d) ? ` · ${speedText(d)}` : ""}${d.util != null ? ` · ${d.util}% used` : ""}` +
     `${!d.vlans ? "" : !d.vlans.length ? " · no VLANs" : ` · vlans ${d.vlans.length > 8 ? d.vlans.length + " (all)" : d.vlans.join(",")}`}` +
     `${d.note ? `\n${d.note}` : ""}`);
@@ -979,9 +1116,9 @@ card.filter(d => ICONS[d.role]).append("path")
 oval.filter(d => ICONS[d.role]).append("path")
     .attr("class", "ricon").attr("d", d => ICONS[d.role])
     .attr("transform", d => `translate(${d.w / 2 - 26}, -9)`);
-card.append("circle").attr("class", d => `sdot ${d.status}`)
+card.append("circle").attr("class", d => `sdot ${d.dot || d.status}`)
     .attr("cx", d => d.w / 2 - 10).attr("cy", d => -nodeH(d) / 2 + 10).attr("r", 4);
-oval.append("circle").attr("class", d => `sdot ${d.status}`)
+oval.append("circle").attr("class", d => `sdot ${d.dot || d.status}`)
     .attr("cx", d => -d.w / 2 + 14).attr("cy", -6).attr("r", 4.5);
 const textX = d => isCard(d) ? -d.w / 2 + 40 : -d.w / 2 + 24;
 const nameY = d => -nodeH(d) / 2 + 22;
@@ -1240,8 +1377,8 @@ vlansel.append(new Option("all VLANs", ""));
 // --- state model -------------------------------------------------------
 // the map's whole state lives in the URL; `view` is a mode, not a checkbox.
 // See docs/adr/0001-page-shell-and-map-modes.md Decision 1 for the contract.
-const DEFAULTS = { view: "wiring", load: "now", vlan: null, focus: null, layout: "free",
-                    hideoff: true, coreonly: false, hosts: false, unmhosts: false,
+const DEFAULTS = { view: "evidence", load: "now", vlan: null, focus: null, layout: "free",
+                    hideoff: false, coreonly: false, hosts: true, unmhosts: true,
                     ports: false, chips: true, zones: true, sel: null };
 const VIEWS = ["wiring", "load", "vlan", "evidence"];
 const STATE_KEYS = Object.keys(DEFAULTS);
@@ -1575,10 +1712,10 @@ function applyPanel() {
     tunnel: "var(--r-firewall)" }[d.role] || "var(--muted)";
   icon.style.color = roleColor;
   panel.append(h("div", { class: "ph" }, icon,
-    h("span", { class: "nm", title: d.name }, d.label ?? d.name),
+    h("span", { class: "nm", title: d.name }, d.where ?? d.label ?? d.name),
     h("button", { type: "button", class: "pclose", "aria-label": "close",
                   onclick: () => set({ sel: null }) }, "×")));
-  const dot = h("span", { class: `dot ${d.status}` });
+  const dot = h("span", { class: `dot ${d.dot || d.status}` });
   const seen = d.seen == null ? "" : d.seen < 60 ? ` · seen ${d.seen} min ago`
              : d.seen < 2880 ? ` · seen ${Math.round(d.seen / 60)} h ago`
              : ` · seen ${Math.round(d.seen / 1440)} d ago`;
@@ -1616,7 +1753,7 @@ function applyPanel() {
         myPort ? h("span", { class: "mono" }, myPort + " ") : null,
         "→ ",
         h("span", { class: "peer", onclick: () => set({ sel: peer }) },
-          peerNode ? (peerNode.label ?? peer) : peer),
+          peerNode ? (peerNode.where ?? peerNode.label ?? peer) : peer),
         theirPort ? h("span", { class: "mono" }, " " + theirPort) : null,
         h("div", { class: "via" }, facts.map(f => `${f} · `).join(""), shortcut(short?.from, by) ?? by),
         shortcut(short?.[state.view])));
@@ -1952,7 +2089,10 @@ if (resetBtn) resetBtn.addEventListener("click", e => {
   .rtool { display: flex; align-items: center; gap: 0.4rem 1rem;
            align-content: flex-start;
            flex-wrap: wrap; margin-bottom: 0.55rem; font-size: 0.8rem; }
-  .rtool .lockbtn { margin-left: auto; }
+  /* lock and fit sit in one pill group, as on Topology (#578) */
+  .rtool .fitbtn { background: none; border: 0; color: var(--ink); font: inherit;
+                   cursor: pointer; padding: 0; }
+  .rtool .fitbtn:hover { color: var(--accent); }
   .rtool .fitbtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   /* locked (#538): the map stops grabbing — the page scrolls over it */
   #routedwrap.locked, #routedwrap.locked:active { cursor: default; }
@@ -1962,8 +2102,8 @@ if (resetBtn) resetBtn.addEventListener("click", e => {
      .filters rule in _style.html adds a 1rem bottom margin that inflates
      this flex line and floats the chips 8px above everything else. */
   .rtool .grp, .rtool .fchip, .rtool .fitbtn { box-sizing: border-box; height: 2.1rem; }
-  .rtool .fchip, .rtool .fitbtn { display: inline-flex; align-items: center;
-                                  padding: 0.24rem 0.7rem; }
+  .rtool .fchip, .rtool .fitbtn { display: inline-flex; align-items: center; }
+  .rtool .fchip { padding: 0.24rem 0.7rem; }
   .rtool .grp.filters { border: none; background: none; padding: 0;
                         gap: 0.4rem; margin: 0; height: auto; min-height: 2.1rem; }
   /* segmented view control, the topology's grammar: hidden radios, pill
@@ -2072,6 +2212,7 @@ if (resetBtn) resetBtn.addEventListener("click", e => {
   #routed.evidence .tap, #routed.evidence .defroute, #routed.evidence .tunpath,
   #routed.evidence .tundrop, #routed.evidence .rim { opacity: 0.28; }
   /* per-source badges on the lane tag, evidence view only */
+  .rlegend .evsq { flex: none; margin-left: 0.2rem; }
   #routed .evbadge { display: none; stroke: var(--card); stroke-width: 1; }
   #routed.evidence .evbadge { display: initial; }
   #routed .evbadge.ev-firewall { fill: var(--ev-firewall); }
@@ -2160,22 +2301,24 @@ if (resetBtn) resetBtn.addEventListener("click", e => {
     <button type="button" class="fchip" id="r-axis" aria-pressed="false"
             title="switch between horizontal network lanes and vertical rails">vertical rails</button>
   </span>
-  <button type="button" class="fchip fitbtn lockbtn" id="r-lock" aria-pressed="true"
-          title="lock the map: scrolling the page no longer zooms it, and dragging no longer pans it. fit still works">🔒 locked</button>
-  <button type="button" class="fchip fitbtn" id="r-fit" title="fit the whole map">fit ⤢</button>
+  <span class="grp">
+  <button type="button" class="fitbtn" id="r-lock" aria-pressed="true"
+          title="click to unlock: drag to pan, scroll to zoom">🔒 locked</button>
+  <button type="button" class="fitbtn" id="r-fit" title="fit the whole map">fit ⤢</button>
+  </span>
 </div>
 
 <div class="rlegend" id="rlegend">
   <span class="item" data-modes="routes"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--accent)" stroke-width="2"/></svg> routed network</span>
   <span class="item" data-modes="routes"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--muted)" stroke-width="2" opacity="0.75"/></svg> not routed</span>
   <span class="item" data-modes="routes"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ok)" stroke-width="2"/></svg> internet uplink</span>
-  <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-firewall)" stroke-width="2"/></svg> firewall interface (routes it)</span>
-  <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-switch)" stroke-width="2"/></svg> switch carries the VLAN</span>
-  <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-controller)" stroke-width="2"/></svg> controller network</span>
-  <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-hypervisor)" stroke-width="2"/></svg> hypervisor port group</span>
-  <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-ipam)" stroke-width="2" stroke-dasharray="4 3"/></svg> IPAM only (documented, nothing carries it)</span>
-  <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-route)" stroke-width="2" stroke-dasharray="4 3"/></svg> learned through a tunnel</span>
-  <span class="item note" data-modes="evidence">lane = strongest reporter · tag badges = every reporter, in that order</span>
+  <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-firewall)" stroke-width="2"/></svg><svg class="evsq" width="8" height="8"><rect width="8" height="8" rx="1.5" stroke="var(--card)" stroke-width="1" fill="var(--ev-firewall)"/></svg> firewall interface (routes it)</span>
+  <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-switch)" stroke-width="2"/></svg><svg class="evsq" width="8" height="8"><rect width="8" height="8" rx="1.5" stroke="var(--card)" stroke-width="1" fill="var(--ev-switch)"/></svg> switch carries the VLAN</span>
+  <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-controller)" stroke-width="2"/></svg><svg class="evsq" width="8" height="8"><rect width="8" height="8" rx="1.5" stroke="var(--card)" stroke-width="1" fill="var(--ev-controller)"/></svg> controller network</span>
+  <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-hypervisor)" stroke-width="2"/></svg><svg class="evsq" width="8" height="8"><rect width="8" height="8" rx="1.5" stroke="var(--card)" stroke-width="1" fill="var(--ev-hypervisor)"/></svg> hypervisor port group</span>
+  <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-ipam)" stroke-width="2" stroke-dasharray="4 3"/></svg><svg class="evsq" width="8" height="8"><rect width="8" height="8" rx="1.5" stroke="var(--card)" stroke-width="1" fill="var(--ev-ipam)"/></svg> IPAM only (documented, nothing carries it)</span>
+  <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-route)" stroke-width="2" stroke-dasharray="4 3"/></svg><svg class="evsq" width="8" height="8"><rect width="8" height="8" rx="1.5" stroke="var(--card)" stroke-width="1" fill="var(--ev-route)" opacity="0.6"/></svg> learned through a tunnel</span>
+  <span class="item note" data-modes="evidence">lane color: the strongest source · squares on a network's tag: every source that reports it, strongest first</span>
   <span class="item" data-modes="load">router legs:
     <span class="swatch" style="display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: var(--line)"></span>no data
     <span class="swatch" style="display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: #5b84a8"></span>idle
@@ -2199,7 +2342,7 @@ if (resetBtn) resetBtn.addEventListener("click", e => {
   <span class="item"><svg width="26" height="14"><rect x="1" y="1" width="24" height="12" fill="var(--card)" stroke="var(--ink)" stroke-width="1.2" rx="4"/></svg> multi-homed host</span>
   <span class="item"><svg width="26" height="14"><rect x="1" y="1" width="24" height="12" fill="none" stroke="var(--r-hyp)" stroke-width="1.3" rx="4"/></svg> virtualization (VMs inside)</span>
   <span class="item"><svg width="26" height="14"><rect x="1" y="1" width="24" height="12" fill="none" stroke="var(--r-ap)" stroke-width="1.3" rx="4"/></svg> AP (clients inside)</span>
-  <span class="item note">hover for subnets, gateway &amp; sources · click to focus, again or on the background to clear · double-click opens its page (⌘/Ctrl-click: new tab) · scroll zooms · drag pans (lock stops both)</span>
+  <span class="item note">hover for subnets, gateway &amp; sources · click to focus, again or on the background to clear · double-click opens its page (⌘/Ctrl-click: new tab) · the map opens locked: unlock to scroll-zoom and drag-pan</span>
 </div>
 
 <div id="routedwrap" class="mapwrap"><svg id="routed"></svg></div>
@@ -2209,7 +2352,7 @@ if (resetBtn) resetBtn.addEventListener("click", e => {
 // template on the same page as the topology's, and two scripts sharing
 // the global scope would fight over `svg`, `state`, and friends
 (() => {
-const rg = {"rails": [{"key": "v20", "vid": 20, "name": "servers", "subnets": ["198.51.100.0/24", "2001:db8:0:20::/64"], "routed": true, "gateway": "198.51.100.1", "gateway6": "2001:db8:0:20::1", "routers": ["fw1"], "gateways": [{"router": "fw1", "ip": "198.51.100.1"}], "sources": ["demo", "phpipam"], "families": [4, 6], "evidence": ["firewall", "switch", "hypervisor", "ipam", "other"], "hosts": 0, "host_names": [], "unnamed": 0, "wan": false, "via_tunnel": []}, {"key": "v1", "vid": 1, "name": "mgmt", "subnets": ["192.0.2.0/24"], "routed": true, "gateway": "192.0.2.1", "gateway6": null, "routers": ["fw1"], "gateways": [{"router": "fw1", "ip": "192.0.2.1"}], "sources": ["demo", "phpipam"], "families": [4], "evidence": ["firewall", "switch", "ipam", "other"], "hosts": 5, "host_names": ["core1", "edge1", "esp32-a1b2c3", "pi-hole", "printer"], "unnamed": 0, "wan": false, "via_tunnel": []}, {"key": "v30", "vid": 30, "name": "iot", "subnets": ["203.0.113.0/24"], "routed": true, "gateway": "203.0.113.1", "gateway6": null, "routers": ["fw1"], "gateways": [{"router": "fw1", "ip": "203.0.113.1"}], "sources": ["demo", "phpipam"], "families": [4], "evidence": ["firewall", "switch", "ipam", "other"], "hosts": 3, "host_names": ["console", "shelly-plug", "tv-basement"], "unnamed": 0, "wan": false, "via_tunnel": []}, {"key": "v103", "vid": 103, "name": "iscsi", "subnets": ["2001:db8:0:103::/64"], "routed": false, "gateway": null, "gateway6": null, "routers": [], "gateways": [], "sources": ["demo", "phpipam"], "families": [6], "evidence": ["switch", "ipam", "other"], "hosts": 0, "host_names": [], "unnamed": 0, "wan": false, "via_tunnel": []}, {"key": "v199", "vid": 199, "name": "uplink", "subnets": ["100.64.10.0/30"], "routed": false, "gateway": null, "gateway6": null, "routers": [], "gateways": [], "sources": ["demo", "wan-interface"], "families": [4], "evidence": ["firewall", "switch", "other"], "hosts": 0, "host_names": [], "unnamed": 0, "wan": true, "via_tunnel": []}, {"key": "net:172.16.44.0/24", "vid": null, "name": "172.16.44.0/24", "subnets": ["172.16.44.0/24"], "routed": false, "gateway": null, "gateway6": null, "routers": [], "gateways": [], "sources": ["route"], "families": [4], "evidence": ["route"], "hosts": 0, "host_names": [], "unnamed": 0, "wan": false, "via_tunnel": ["site-b \u00b7 wg-peer"]}], "routers": [{"name": "fw1", "rails": ["v1", "v20", "v30"], "gateways": {"v1": {"ip": "192.0.2.1", "ip6": null}, "v20": {"ip": "198.51.100.1", "ip6": "2001:db8:0:20::1"}, "v30": {"ip": "203.0.113.1", "ip6": null}}, "role": "firewall", "parent": "hyp1", "uplink": {"rail": "v199", "iface": "vmx0", "ips": ["100.64.10.2/30"]}, "load": {"v1": {"iface": "vmx1", "util": 1.9, "peak": 33.4}, "v20": {"iface": "vmx2", "util": 2.2, "peak": 33.4}, "v30": {"iface": "vmx3", "util": 2.1, "peak": 33.5}}, "default": true, "col": 0}], "default": {"device": "fw1", "gateway": "100.64.10.1", "interface": "vmx0", "rail": "v199", "gw": {"name": "WAN_GW", "address": "100.64.10.1", "status": "Online", "loss": "0.0 %", "delay": "8.1 ms"}, "util": 0.7, "peak": 33.9}, "defaults": [{"device": "fw1", "gateway": "100.64.10.1", "interface": "vmx0", "rail": "v199", "gw": {"name": "WAN_GW", "address": "100.64.10.1", "status": "Online", "loss": "0.0 %", "delay": "8.1 ms"}, "util": 0.7, "peak": 33.9}], "gateways": [{"name": "WAN_GW", "address": "100.64.10.1", "status": "Online", "loss": "0.0 %", "delay": "8.1 ms"}], "hosts": [{"name": "nas1", "role": "host", "legs": [{"rail": "v20", "iface": "lan2", "ip": "198.51.100.21", "speed": 10000000000}, {"rail": "v1", "iface": "lan1", "ip": "192.0.2.21", "speed": 1000000000}, {"rail": "v103", "iface": "lan3", "ip": "2001:db8:0:103::21", "speed": 10000000000}], "home": "v103", "row": 0}], "hypervisors": [{"name": "hyp1", "role": "hypervisor", "legs": [{"rail": "v1", "iface": "vmk0", "ip": "192.0.2.10", "speed": 0}, {"rail": "v103", "iface": "vmk1", "ip": "2001:db8:0:103::10", "speed": 0}], "rails": ["v20", "v1", "v103"], "groups": {"v20": ["vm-backup", "vm-git", "vm-web1"]}, "guests": [], "off": [], "status": "up", "row": 0}, {"name": "hyp2", "role": "hypervisor", "legs": [{"rail": "v1", "iface": "vmk0", "ip": "192.0.2.11", "speed": 0}, {"rail": "v103", "iface": "vmk1", "ip": "2001:db8:0:103::11", "speed": 0}], "rails": ["v20", "v1", "v103"], "groups": {"v20": ["vm-db1", "vm-media", "vm-monitor"]}, "guests": [], "off": [], "status": "up", "row": 1}], "virt_platform": null, "virt_name": null, "aps": [{"name": "ap-attic", "role": "ap", "legs": [{"rail": "v1", "iface": "mgmt", "ip": "192.0.2.31", "speed": 0}], "rails": ["v1", "v30"], "groups": {"v30": ["tablet-liv"]}, "status": "up", "guests": [], "row": 0}, {"name": "ap-den", "role": "ap", "legs": [{"rail": "v1", "iface": "mgmt", "ip": "192.0.2.32", "speed": 0}], "rails": ["v1", "v30"], "groups": {"v30": ["laptop-kay", "phone-sam"]}, "status": "up", "guests": [], "row": 1}, {"name": "ap-garage", "role": "ap", "legs": [{"rail": "v1", "iface": "mgmt", "ip": "192.0.2.33", "speed": 0}], "rails": ["v1", "v30"], "groups": {"v30": ["doorbell", "thermostat"]}, "status": "up", "guests": [], "row": 2}], "tunnels": [{"name": "site-b \u00b7 wg-peer", "type": "wireguard", "label": "WireGuard", "status": "up", "device": "fw1", "peer": "192.0.2.200:51820", "detail": "allowed 172.16.44.0/24", "rails": ["net:172.16.44.0/24"], "local_nets": []}], "peak_ready": true, "wan_names": ["internet"]};
+const rg = {"rails": [{"key": "v20", "vid": 20, "name": "servers", "subnets": ["198.51.100.0/24", "2001:db8:0:20::/64"], "routed": true, "gateway": "198.51.100.1", "gateway6": "2001:db8:0:20::1", "routers": ["fw1"], "gateways": [{"router": "fw1", "ip": "198.51.100.1"}], "sources": ["demo", "phpipam"], "families": [4, 6], "evidence": ["firewall", "switch", "hypervisor", "ipam", "other"], "hosts": 0, "host_names": [], "unnamed": 0, "wan": false, "via_tunnel": []}, {"key": "v1", "vid": 1, "name": "mgmt", "subnets": ["192.0.2.0/24"], "routed": true, "gateway": "192.0.2.1", "gateway6": null, "routers": ["fw1"], "gateways": [{"router": "fw1", "ip": "192.0.2.1"}], "sources": ["demo", "phpipam"], "families": [4], "evidence": ["firewall", "switch", "ipam", "other"], "hosts": 5, "host_names": ["core1", "edge1", "esp32-a1b2c3", "pi-hole", "printer"], "unnamed": 0, "wan": false, "via_tunnel": []}, {"key": "v30", "vid": 30, "name": "iot", "subnets": ["203.0.113.0/24"], "routed": true, "gateway": "203.0.113.1", "gateway6": null, "routers": ["fw1"], "gateways": [{"router": "fw1", "ip": "203.0.113.1"}], "sources": ["demo", "phpipam"], "families": [4], "evidence": ["firewall", "switch", "ipam", "other"], "hosts": 3, "host_names": ["console", "shelly-plug", "tv-basement"], "unnamed": 0, "wan": false, "via_tunnel": []}, {"key": "v103", "vid": 103, "name": "iscsi", "subnets": ["2001:db8:0:103::/64"], "routed": false, "gateway": null, "gateway6": null, "routers": [], "gateways": [], "sources": ["demo", "phpipam"], "families": [6], "evidence": ["switch", "ipam", "other"], "hosts": 0, "host_names": [], "unnamed": 0, "wan": false, "via_tunnel": []}, {"key": "v199", "vid": 199, "name": "uplink", "subnets": ["100.64.10.0/30"], "routed": false, "gateway": null, "gateway6": null, "routers": [], "gateways": [], "sources": ["demo", "wan-interface"], "families": [4], "evidence": ["firewall", "switch", "other"], "hosts": 0, "host_names": [], "unnamed": 0, "wan": true, "via_tunnel": []}, {"key": "net:172.16.44.0/24", "vid": null, "name": "172.16.44.0/24", "subnets": ["172.16.44.0/24"], "routed": false, "gateway": null, "gateway6": null, "routers": [], "gateways": [], "sources": ["route"], "families": [4], "evidence": ["route"], "hosts": 0, "host_names": [], "unnamed": 0, "wan": false, "via_tunnel": ["site-b \u00b7 wg-peer"]}], "routers": [{"name": "fw1", "rails": ["v1", "v20", "v30"], "gateways": {"v1": {"ip": "192.0.2.1", "ip6": null}, "v20": {"ip": "198.51.100.1", "ip6": "2001:db8:0:20::1"}, "v30": {"ip": "203.0.113.1", "ip6": null}}, "role": "firewall", "parent": "hyp1", "uplink": {"rail": "v199", "iface": "vmx0", "ips": ["100.64.10.2/30"]}, "load": {"v1": {"iface": "vmx1", "util": 1.9, "peak": 33.8}, "v20": {"iface": "vmx2", "util": 2.2, "peak": 33.9}, "v30": {"iface": "vmx3", "util": 2.1, "peak": 33.8}}, "default": true, "col": 0}], "default": {"device": "fw1", "gateway": "100.64.10.1", "interface": "vmx0", "rail": "v199", "gw": {"name": "WAN_GW", "address": "100.64.10.1", "status": "Online", "loss": "0.0 %", "delay": "8.1 ms"}, "util": 0.7, "peak": 33.9}, "defaults": [{"device": "fw1", "gateway": "100.64.10.1", "interface": "vmx0", "rail": "v199", "gw": {"name": "WAN_GW", "address": "100.64.10.1", "status": "Online", "loss": "0.0 %", "delay": "8.1 ms"}, "util": 0.7, "peak": 33.9}], "gateways": [{"name": "WAN_GW", "address": "100.64.10.1", "status": "Online", "loss": "0.0 %", "delay": "8.1 ms"}], "hosts": [{"name": "nas1", "role": "host", "legs": [{"rail": "v20", "iface": "lan2", "ip": "198.51.100.21", "speed": 10000000000}, {"rail": "v1", "iface": "lan1", "ip": "192.0.2.21", "speed": 1000000000}, {"rail": "v103", "iface": "lan3", "ip": "2001:db8:0:103::21", "speed": 10000000000}], "home": "v103", "row": 0}], "hypervisors": [{"name": "hyp1", "role": "hypervisor", "legs": [{"rail": "v1", "iface": "vmk0", "ip": "192.0.2.10", "speed": 0}, {"rail": "v103", "iface": "vmk1", "ip": "2001:db8:0:103::10", "speed": 0}], "rails": ["v20", "v1", "v103"], "groups": {"v20": ["vm-backup", "vm-git", "vm-web1"]}, "guests": [], "off": [], "status": "up", "row": 0}, {"name": "hyp2", "role": "hypervisor", "legs": [{"rail": "v1", "iface": "vmk0", "ip": "192.0.2.11", "speed": 0}, {"rail": "v103", "iface": "vmk1", "ip": "2001:db8:0:103::11", "speed": 0}], "rails": ["v20", "v1", "v103"], "groups": {"v20": ["vm-db1", "vm-media", "vm-monitor"]}, "guests": [], "off": [], "status": "up", "row": 1}], "virt_platform": null, "virt_name": null, "aps": [{"name": "ap-attic", "role": "ap", "legs": [{"rail": "v1", "iface": "mgmt", "ip": "192.0.2.31", "speed": 0}], "rails": ["v1", "v30"], "groups": {"v30": ["tablet-liv"]}, "status": "up", "guests": [], "row": 0}, {"name": "ap-den", "role": "ap", "legs": [{"rail": "v1", "iface": "mgmt", "ip": "192.0.2.32", "speed": 0}], "rails": ["v1", "v30"], "groups": {"v30": ["laptop-kay", "phone-sam"]}, "status": "up", "guests": [], "row": 1}, {"name": "ap-garage", "role": "ap", "legs": [{"rail": "v1", "iface": "mgmt", "ip": "192.0.2.33", "speed": 0}], "rails": ["v1", "v30"], "groups": {"v30": ["doorbell", "thermostat"]}, "status": "up", "guests": [], "row": 2}], "tunnels": [{"name": "site-b \u00b7 wg-peer", "type": "wireguard", "label": "WireGuard", "status": "up", "device": "fw1", "peer": "192.0.2.200:51820", "detail": "allowed 172.16.44.0/24", "rails": ["net:172.16.44.0/24"], "local_nets": []}], "peak_ready": true, "wan_names": ["internet"]};
 const SNAPSHOT = true;
 // where a node's page is: the live device page, or its section in the
 // snapshot; a VLAN's row on /vlans, or its row in the snapshot's table
@@ -3081,17 +3224,19 @@ new ResizeObserver(() => {
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(applyChrome, 150);
 }).observe(wrap);
-// lock (#538): a snapshot opens locked, a live page restores the last choice.
+// lock (#538, #583): locked by default, in a snapshot and on a live page; a
+// live page's saved choice (unlocked) still wins.
 // Locked, wheel and drag leave the map alone so the page scrolls; fit works.
 const LOCK_KEY = "patchbay.routed.lock";
-let locked = SNAPSHOT;
+let locked = true;
 if (!SNAPSHOT) {
-  try { locked = localStorage.getItem(LOCK_KEY) === "1"; } catch (_) {}
+  try { locked = localStorage.getItem(LOCK_KEY) !== "0"; } catch (_) {}
 }
 function applyLock() {
   const b = document.getElementById("r-lock");
   b.setAttribute("aria-pressed", locked ? "true" : "false");
   b.textContent = locked ? "🔒 locked" : "🔓 unlocked";
+  b.title = locked ? "click to unlock: drag to pan, scroll to zoom" : "click to lock";
   wrap.classList.toggle("locked", locked);
   svg.style.touchAction = locked ? "auto" : "";
   if (locked) drag = null;
@@ -3143,7 +3288,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
 
 <section class="dev" id="dev-fw1">
   <div class="card firewall" style="max-width: 560px">
-    <div class="name"><span class="dot up"></span>fw1</div>
+    <div class="name"><span class="dot up" title="up"></span>fw1</div>
     <div class="sub">firewall · Deciso DEC750</div>
     <div class="sub">opnsense 26.1</div>
     <div class="sub mono">192.0.2.1 · on hyp1</div>
@@ -3157,7 +3302,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
     
     <tr>
       <td class="mono">vmx0</td>
-      <td><span class="dot up"></span>up</td>
+      <td style="white-space: nowrap"><span class="dot up"></span>up</td>
     <td class="muted">-</td>
     <td class="mono">10G</td>
     <td class="mono"><span title="reported by config"><span class="muted">access</span> 199</span></td>
@@ -3167,7 +3312,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
     
     <tr>
       <td class="mono">vmx1</td>
-      <td><span class="dot up"></span>up</td>
+      <td style="white-space: nowrap"><span class="dot up"></span>up</td>
     <td class="muted">-</td>
     <td class="mono">10G</td>
     <td class="mono"><span title="inferred from the subnet this port&#39;s address sits in, not read from a device"><span class="muted">access</span> 1</span></td>
@@ -3177,7 +3322,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
     
     <tr>
       <td class="mono">vmx2</td>
-      <td><span class="dot up"></span>up</td>
+      <td style="white-space: nowrap"><span class="dot up"></span>up</td>
     <td class="muted">-</td>
     <td class="mono">10G</td>
     <td class="mono"><span title="from the hypervisor port group carrying this NIC — the vSwitch adds the tag, so the guest OS can&#39;t see it"><span class="muted">access</span> 20</span></td>
@@ -3187,7 +3332,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
     
     <tr>
       <td class="mono">vmx3</td>
-      <td><span class="dot up"></span>up</td>
+      <td style="white-space: nowrap"><span class="dot up"></span>up</td>
     <td class="muted">-</td>
     <td class="mono">10G</td>
     <td class="mono"><span title="inferred from the subnet this port&#39;s address sits in, not read from a device"><span class="muted">access</span> 30</span></td>
@@ -3222,14 +3367,14 @@ document.getElementById("r-fit").addEventListener("click", () => {
 
 <section class="dev" id="dev-core1">
   <div class="card switch" style="max-width: 560px">
-    <div class="name"><span class="dot up"></span>core1</div>
+    <div class="name"><span class="dot up" title="up"></span>core1</div>
     <div class="sub">switch · Exemplar ES-2400X</div>
     <div class="sub">exos 9.2</div>
     <div class="sub mono">192.0.2.2</div>
   </div>
   
   <div class="scroll" style="margin-top: 0.5rem">
-  <p class="muted" style="font-size: 0.8rem; margin: 0 0 0.5rem">802.1Q as of the config backed up 2026-12-20 17:40 UTC,
+  <p class="muted" style="font-size: 0.8rem; margin: 0 0 0.5rem">802.1Q as of the config backed up 2026-12-22 01:41 UTC,
   <span>2 h before generation</span></p>
   <table>
     <tr><th>Port</th><th>Oper</th><th>Admin</th><th>Speed</th><th>802.1Q</th><th>MAC</th><th>Description</th></tr>
@@ -3237,10 +3382,10 @@ document.getElementById("r-fit").addEventListener("click", () => {
     
     <tr>
       <td class="mono">1/0/1</td>
-      <td><span class="dot up"></span>up</td>
+      <td style="white-space: nowrap"><span class="dot up"></span>up</td>
     <td class="muted">up</td>
     <td class="mono">10G</td>
-    <td class="mono"><span title="from the device&#39;s backed-up running-config; backed up 2026-12-20 17:40 UTC"><span style="color: var(--accent)">trunk</span> 1u 20,30,40,103,199</span></td>
+    <td class="mono"><span title="from the device&#39;s backed-up running-config; backed up 2026-12-22 01:41 UTC"><span style="color: var(--accent)">trunk</span> 1u 20,30,40,103,199</span></td>
     <td class="mono muted">02:d3:00:00:01:46</td>
     <td class="muted">hyp1 vmnic0 [1]
       <span style="color: var(--r-firewall)" title="session 1 mirrored to 1/0/24">· mirrored</span></td>
@@ -3248,37 +3393,37 @@ document.getElementById("r-fit").addEventListener("click", () => {
     
     <tr>
       <td class="mono">1/0/2</td>
-      <td><span class="dot up"></span>up</td>
+      <td style="white-space: nowrap"><span class="dot up"></span>up</td>
     <td class="muted">up</td>
     <td class="mono">10G</td>
-    <td class="mono"><span title="from the device&#39;s backed-up running-config; backed up 2026-12-20 17:40 UTC"><span style="color: var(--accent)">trunk</span> 1u 20,30,40,103,199</span></td>
+    <td class="mono"><span title="from the device&#39;s backed-up running-config; backed up 2026-12-22 01:41 UTC"><span style="color: var(--accent)">trunk</span> 1u 20,30,40,103,199</span></td>
     <td class="mono muted">02:d3:00:00:01:4d</td>
     <td class="muted">hyp2 vmnic0 [2]</td>
     </tr>
     
     <tr>
       <td class="mono">1/0/3</td>
-      <td><span class="dot up"></span>up</td>
+      <td style="white-space: nowrap"><span class="dot up"></span>up</td>
     <td class="muted">up</td>
     <td class="mono">10G</td>
-    <td class="mono"><span title="from the device&#39;s backed-up running-config; backed up 2026-12-20 17:40 UTC"><span style="color: var(--accent)">trunk</span> 1u 20,30,40,103,199</span></td>
+    <td class="mono"><span title="from the device&#39;s backed-up running-config; backed up 2026-12-22 01:41 UTC"><span style="color: var(--accent)">trunk</span> 1u 20,30,40,103,199</span></td>
     <td class="mono muted">02:d3:00:00:01:54</td>
     <td class="muted">edge1 uplink [3]</td>
     </tr>
     
     <tr>
       <td class="mono">1/0/4</td>
-      <td><span class="dot down"></span>down</td>
+      <td style="white-space: nowrap"><span class="dot down"></span>down</td>
     <td class="muted">up</td>
     <td class="mono">- <span class="muted" title="rated speed, read from the interface name: it says nothing of the module or cable in the port">10G port</span></td>
-    <td class="mono"><span title="from the device&#39;s backed-up running-config; backed up 2026-12-20 17:40 UTC"><span style="color: var(--accent)">trunk</span> 1u 20,103</span></td>
+    <td class="mono"><span title="from the device&#39;s backed-up running-config; backed up 2026-12-22 01:41 UTC"><span style="color: var(--accent)">trunk</span> 1u 20,103</span></td>
     <td class="mono muted">02:d3:00:00:01:5b</td>
     <td class="muted"></td>
     </tr>
     
     <tr>
       <td class="mono">1/0/5</td>
-      <td><span class="dot down"></span>down</td>
+      <td style="white-space: nowrap"><span class="dot down"></span>down</td>
     <td class="muted">up</td>
     <td class="mono">- <span class="muted" title="rated speed, read from the interface name: it says nothing of the module or cable in the port">10G port</span></td>
     <td class="mono"><span class="muted" title="no VLAN configuration parsed for this port, and its address doesn't fall in a known subnet">-</span></td>
@@ -3288,7 +3433,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
     
     <tr>
       <td class="mono">1/0/6</td>
-      <td><span class="dot down"></span>down</td>
+      <td style="white-space: nowrap"><span class="dot down"></span>down</td>
     <td class="muted">up</td>
     <td class="mono">- <span class="muted" title="rated speed, read from the interface name: it says nothing of the module or cable in the port">10G port</span></td>
     <td class="mono"><span class="muted" title="no VLAN configuration parsed for this port, and its address doesn't fall in a known subnet">-</span></td>
@@ -3298,7 +3443,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
     
     <tr>
       <td class="mono">1/0/7</td>
-      <td><span class="dot down"></span>down</td>
+      <td style="white-space: nowrap"><span class="dot down"></span>down</td>
     <td class="muted">up</td>
     <td class="mono">- <span class="muted" title="rated speed, read from the interface name: it says nothing of the module or cable in the port">10G port</span></td>
     <td class="mono"><span class="muted" title="no VLAN configuration parsed for this port, and its address doesn't fall in a known subnet">-</span></td>
@@ -3308,7 +3453,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
     
     <tr>
       <td class="mono">1/0/8</td>
-      <td><span class="dot down"></span>down</td>
+      <td style="white-space: nowrap"><span class="dot down"></span>down</td>
     <td class="muted">up</td>
     <td class="mono">- <span class="muted" title="rated speed, read from the interface name: it says nothing of the module or cable in the port">10G port</span></td>
     <td class="mono"><span class="muted" title="no VLAN configuration parsed for this port, and its address doesn't fall in a known subnet">-</span></td>
@@ -3318,7 +3463,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
     
     <tr>
       <td class="mono">1/0/9</td>
-      <td><span class="dot down"></span>down</td>
+      <td style="white-space: nowrap"><span class="dot down"></span>down</td>
     <td class="muted">up</td>
     <td class="mono">- <span class="muted" title="rated speed, read from the interface name: it says nothing of the module or cable in the port">10G port</span></td>
     <td class="mono"><span class="muted" title="no VLAN configuration parsed for this port, and its address doesn't fall in a known subnet">-</span></td>
@@ -3328,7 +3473,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
     
     <tr>
       <td class="mono">1/0/10</td>
-      <td><span class="dot down"></span>down</td>
+      <td style="white-space: nowrap"><span class="dot down"></span>down</td>
     <td class="muted">up</td>
     <td class="mono">- <span class="muted" title="rated speed, read from the interface name: it says nothing of the module or cable in the port">10G port</span></td>
     <td class="mono"><span class="muted" title="no VLAN configuration parsed for this port, and its address doesn't fall in a known subnet">-</span></td>
@@ -3338,7 +3483,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
     
     <tr>
       <td class="mono">1/0/11</td>
-      <td><span class="dot down"></span>down</td>
+      <td style="white-space: nowrap"><span class="dot down"></span>down</td>
     <td class="muted">up</td>
     <td class="mono">- <span class="muted" title="rated speed, read from the interface name: it says nothing of the module or cable in the port">10G port</span></td>
     <td class="mono"><span class="muted" title="no VLAN configuration parsed for this port, and its address doesn't fall in a known subnet">-</span></td>
@@ -3348,17 +3493,17 @@ document.getElementById("r-fit").addEventListener("click", () => {
     
     <tr>
       <td class="mono">1/0/12</td>
-      <td><span class="dot down"></span>down</td>
+      <td style="white-space: nowrap"><span class="dot down"></span>down</td>
     <td class="muted">up</td>
     <td class="mono">- <span class="muted" title="rated speed, read from the interface name: it says nothing of the module or cable in the port">10G port</span></td>
-    <td class="mono"><span title="from the device&#39;s backed-up running-config; backed up 2026-12-20 17:40 UTC"><span class="muted">access</span> 1</span></td>
+    <td class="mono"><span title="from the device&#39;s backed-up running-config; backed up 2026-12-22 01:41 UTC"><span class="muted">access</span> 1</span></td>
     <td class="mono muted">02:d3:00:00:01:93</td>
     <td class="muted">office drop [12]</td>
     </tr>
     
     <tr>
       <td class="mono" title="7 ports alike but for name and MAC">1/0/13–1/0/19 (7)</td>
-      <td><span class="dot down"></span>down</td>
+      <td style="white-space: nowrap"><span class="dot down"></span>down</td>
     <td class="muted">up</td>
     <td class="mono">- <span class="muted" title="rated speed, read from the interface name: it says nothing of the module or cable in the port">10G port</span></td>
     <td class="mono"><span class="muted" title="no VLAN configuration parsed for this port, and its address doesn't fall in a known subnet">-</span></td>
@@ -3368,7 +3513,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
     
     <tr>
       <td class="mono">1/0/20</td>
-      <td><span class="dot down"></span>down</td>
+      <td style="white-space: nowrap"><span class="dot down"></span>down</td>
     <td class="muted">up</td>
     <td class="mono">- <span class="muted" title="the speed this port last ran at">(was 1G)</span> <span class="muted" title="rated speed, read from the interface name: it says nothing of the module or cable in the port">10G port</span></td>
     <td class="mono"><span class="muted" title="no VLAN configuration parsed for this port, and its address doesn't fall in a known subnet">-</span></td>
@@ -3378,27 +3523,27 @@ document.getElementById("r-fit").addEventListener("click", () => {
     
     <tr>
       <td class="mono">1/0/21</td>
-      <td><span class="dot down"></span>down</td>
+      <td style="white-space: nowrap"><span class="dot down"></span>down</td>
     <td class="muted">up</td>
     <td class="mono">- <span class="muted" title="rated speed, read from the interface name: it says nothing of the module or cable in the port">10G port</span></td>
-    <td class="mono"><span title="from the device&#39;s backed-up running-config; backed up 2026-12-20 17:40 UTC"><span style="color: var(--accent)">trunk</span> 1u 20,30,40,103,199</span></td>
+    <td class="mono"><span title="from the device&#39;s backed-up running-config; backed up 2026-12-22 01:41 UTC"><span style="color: var(--accent)">trunk</span> 1u 20,30,40,103,199</span></td>
     <td class="mono muted">02:d3:00:00:01:d2</td>
     <td class="muted"></td>
     </tr>
     
     <tr>
       <td class="mono">1/0/22</td>
-      <td><span class="dot down"></span>down</td>
+      <td style="white-space: nowrap"><span class="dot down"></span>down</td>
     <td class="muted">up</td>
     <td class="mono">- <span class="muted" title="rated speed, read from the interface name: it says nothing of the module or cable in the port">10G port</span></td>
-    <td class="mono"><span title="from the device&#39;s backed-up running-config; backed up 2026-12-20 17:40 UTC"><span style="color: var(--accent)">trunk</span> 1u 20,103</span></td>
+    <td class="mono"><span title="from the device&#39;s backed-up running-config; backed up 2026-12-22 01:41 UTC"><span style="color: var(--accent)">trunk</span> 1u 20,103</span></td>
     <td class="mono muted">02:d3:00:00:01:d9</td>
     <td class="muted"></td>
     </tr>
     
     <tr>
       <td class="mono">1/0/23</td>
-      <td><span class="dot down"></span>down</td>
+      <td style="white-space: nowrap"><span class="dot down"></span>down</td>
     <td class="muted">up</td>
     <td class="mono">- <span class="muted" title="rated speed, read from the interface name: it says nothing of the module or cable in the port">10G port</span></td>
     <td class="mono"><span class="muted" title="no VLAN configuration parsed for this port, and its address doesn't fall in a known subnet">-</span></td>
@@ -3408,7 +3553,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
     
     <tr>
       <td class="mono">1/0/24</td>
-      <td><span class="dot up"></span>up</td>
+      <td style="white-space: nowrap"><span class="dot up"></span>up</td>
     <td class="muted">up</td>
     <td class="mono">10G</td>
     <td class="mono"><span
@@ -3561,14 +3706,14 @@ document.getElementById("r-fit").addEventListener("click", () => {
 
 <section class="dev" id="dev-edge1">
   <div class="card switch" style="max-width: 560px">
-    <div class="name"><span class="dot up"></span>edge1</div>
+    <div class="name"><span class="dot up" title="up"></span>edge1</div>
     <div class="sub">switch · Exemplar ES-1200</div>
     <div class="sub">exos 9.2</div>
     <div class="sub mono">192.0.2.3</div>
   </div>
   
   <div class="scroll" style="margin-top: 0.5rem">
-  <p class="muted" style="font-size: 0.8rem; margin: 0 0 0.5rem">802.1Q as of the config backed up 2026-12-17 19:40 UTC,
+  <p class="muted" style="font-size: 0.8rem; margin: 0 0 0.5rem">802.1Q as of the config backed up 2026-12-19 03:41 UTC,
   <span style="color: var(--warn)">3 d before generation: over 36 hours old, so a port changed since shows its old VLANs</span></p>
   <table>
     <tr><th>Port</th><th>Oper</th><th>Admin</th><th>Speed</th><th>802.1Q</th><th>MAC</th><th>Description</th></tr>
@@ -3576,47 +3721,47 @@ document.getElementById("r-fit").addEventListener("click", () => {
     
     <tr>
       <td class="mono">e1/0/1</td>
-      <td><span class="dot up"></span>up</td>
+      <td style="white-space: nowrap"><span class="dot up"></span>up</td>
     <td class="muted">up</td>
     <td class="mono">2.5G</td>
-    <td class="mono"><span title="from the device&#39;s backed-up running-config; backed up 2026-12-17 19:40 UTC, over 36 hours old: a port changed since shows its old setting" style="color: var(--warn)"><span style="color: var(--accent)">trunk</span> 1u 20,30,40,103,199</span></td>
+    <td class="mono"><span title="from the device&#39;s backed-up running-config; backed up 2026-12-19 03:41 UTC, over 36 hours old: a port changed since shows its old setting" style="color: var(--warn)"><span style="color: var(--accent)">trunk</span> 1u 20,30,40,103,199</span></td>
     <td class="mono muted">02:d3:00:00:01:ee</td>
     <td class="muted"></td>
     </tr>
     
     <tr>
       <td class="mono">e1/0/2</td>
-      <td><span class="dot up"></span>up</td>
+      <td style="white-space: nowrap"><span class="dot up"></span>up</td>
     <td class="muted">up</td>
     <td class="mono">2.5G</td>
-    <td class="mono"><span title="from the device&#39;s backed-up running-config; backed up 2026-12-17 19:40 UTC, over 36 hours old: a port changed since shows its old setting" style="color: var(--warn)"><span class="muted">access</span> 40</span></td>
+    <td class="mono"><span title="from the device&#39;s backed-up running-config; backed up 2026-12-19 03:41 UTC, over 36 hours old: a port changed since shows its old setting" style="color: var(--warn)"><span class="muted">access</span> 40</span></td>
     <td class="mono muted">02:d3:00:00:01:f5</td>
     <td class="muted"></td>
     </tr>
     
     <tr>
       <td class="mono">e1/0/3</td>
-      <td><span class="dot up"></span>up</td>
+      <td style="white-space: nowrap"><span class="dot up"></span>up</td>
     <td class="muted">up</td>
     <td class="mono">2.5G</td>
-    <td class="mono"><span title="from the device&#39;s backed-up running-config; backed up 2026-12-17 19:40 UTC, over 36 hours old: a port changed since shows its old setting" style="color: var(--warn)"><span class="muted">access</span> 40</span></td>
+    <td class="mono"><span title="from the device&#39;s backed-up running-config; backed up 2026-12-19 03:41 UTC, over 36 hours old: a port changed since shows its old setting" style="color: var(--warn)"><span class="muted">access</span> 40</span></td>
     <td class="mono muted">02:d3:00:00:01:fc</td>
     <td class="muted"></td>
     </tr>
     
     <tr>
       <td class="mono">e1/0/4</td>
-      <td><span class="dot up"></span>up</td>
+      <td style="white-space: nowrap"><span class="dot up"></span>up</td>
     <td class="muted">up</td>
     <td class="mono">2.5G</td>
-    <td class="mono"><span title="from the device&#39;s backed-up running-config; backed up 2026-12-17 19:40 UTC, over 36 hours old: a port changed since shows its old setting" style="color: var(--warn)"><span class="muted">access</span> 40</span></td>
+    <td class="mono"><span title="from the device&#39;s backed-up running-config; backed up 2026-12-19 03:41 UTC, over 36 hours old: a port changed since shows its old setting" style="color: var(--warn)"><span class="muted">access</span> 40</span></td>
     <td class="mono muted">02:d3:00:00:02:03</td>
     <td class="muted"></td>
     </tr>
     
     <tr>
       <td class="mono">e1/0/5</td>
-      <td><span class="dot down"></span>down</td>
+      <td style="white-space: nowrap"><span class="dot down"></span>down</td>
     <td class="muted">up</td>
     <td class="mono">- <span class="muted" title="rated speed, read from the interface name: it says nothing of the module or cable in the port">2.5G port</span></td>
     <td class="mono"><span class="muted" title="no VLAN configuration parsed for this port, and its address doesn't fall in a known subnet">-</span></td>
@@ -3626,17 +3771,17 @@ document.getElementById("r-fit").addEventListener("click", () => {
     
     <tr>
       <td class="mono">e1/0/6</td>
-      <td><span class="dot down"></span>down</td>
+      <td style="white-space: nowrap"><span class="dot down"></span>down</td>
     <td class="muted">up</td>
     <td class="mono">- <span class="muted" title="rated speed, read from the interface name: it says nothing of the module or cable in the port">2.5G port</span></td>
-    <td class="mono"><span title="from the device&#39;s backed-up running-config; backed up 2026-12-17 19:40 UTC, over 36 hours old: a port changed since shows its old setting" style="color: var(--warn)"><span class="muted">access</span> 40</span></td>
+    <td class="mono"><span title="from the device&#39;s backed-up running-config; backed up 2026-12-19 03:41 UTC, over 36 hours old: a port changed since shows its old setting" style="color: var(--warn)"><span class="muted">access</span> 40</span></td>
     <td class="mono muted">02:d3:00:00:02:11</td>
     <td class="muted"></td>
     </tr>
     
     <tr>
       <td class="mono">e1/0/7</td>
-      <td><span class="dot down"></span>down</td>
+      <td style="white-space: nowrap"><span class="dot down"></span>down</td>
     <td class="muted">up</td>
     <td class="mono">- <span class="muted" title="rated speed, read from the interface name: it says nothing of the module or cable in the port">2.5G port</span></td>
     <td class="mono"><span class="muted" title="no VLAN configuration parsed for this port, and its address doesn't fall in a known subnet">-</span></td>
@@ -3646,17 +3791,17 @@ document.getElementById("r-fit").addEventListener("click", () => {
     
     <tr>
       <td class="mono">e1/0/8</td>
-      <td><span class="dot up"></span>up</td>
+      <td style="white-space: nowrap"><span class="dot up"></span>up</td>
     <td class="muted">up</td>
     <td class="mono">2.5G</td>
-    <td class="mono"><span title="from the device&#39;s backed-up running-config; backed up 2026-12-17 19:40 UTC, over 36 hours old: a port changed since shows its old setting" style="color: var(--warn)"><span class="muted">access</span> 30</span></td>
+    <td class="mono"><span title="from the device&#39;s backed-up running-config; backed up 2026-12-19 03:41 UTC, over 36 hours old: a port changed since shows its old setting" style="color: var(--warn)"><span class="muted">access</span> 30</span></td>
     <td class="mono muted">02:d3:00:00:02:1f</td>
     <td class="muted"></td>
     </tr>
     
     <tr>
       <td class="mono">e1/0/9</td>
-      <td><span class="dot down"></span>down</td>
+      <td style="white-space: nowrap"><span class="dot down"></span>down</td>
     <td class="muted">up</td>
     <td class="mono">- <span class="muted" title="rated speed, read from the interface name: it says nothing of the module or cable in the port">2.5G port</span></td>
     <td class="mono"><span class="muted" title="no VLAN configuration parsed for this port, and its address doesn't fall in a known subnet">-</span></td>
@@ -3666,27 +3811,27 @@ document.getElementById("r-fit").addEventListener("click", () => {
     
     <tr>
       <td class="mono">e1/0/10</td>
-      <td><span class="dot up"></span>up</td>
+      <td style="white-space: nowrap"><span class="dot up"></span>up</td>
     <td class="muted">up</td>
     <td class="mono">2.5G</td>
-    <td class="mono"><span title="from the device&#39;s backed-up running-config; backed up 2026-12-17 19:40 UTC, over 36 hours old: a port changed since shows its old setting" style="color: var(--warn)"><span class="muted">access</span> 20</span></td>
+    <td class="mono"><span title="from the device&#39;s backed-up running-config; backed up 2026-12-19 03:41 UTC, over 36 hours old: a port changed since shows its old setting" style="color: var(--warn)"><span class="muted">access</span> 20</span></td>
     <td class="mono muted">02:d3:00:00:02:2d</td>
     <td class="muted"></td>
     </tr>
     
     <tr>
       <td class="mono">e1/0/11</td>
-      <td><span class="dot down"></span>down</td>
+      <td style="white-space: nowrap"><span class="dot down"></span>down</td>
     <td class="muted">up</td>
     <td class="mono">- <span class="muted" title="rated speed, read from the interface name: it says nothing of the module or cable in the port">2.5G port</span></td>
-    <td class="mono"><span title="from the device&#39;s backed-up running-config; backed up 2026-12-17 19:40 UTC, over 36 hours old: a port changed since shows its old setting" style="color: var(--warn)"><span style="color: var(--accent)">trunk</span> 1u 20,30,40,103,199</span></td>
+    <td class="mono"><span title="from the device&#39;s backed-up running-config; backed up 2026-12-19 03:41 UTC, over 36 hours old: a port changed since shows its old setting" style="color: var(--warn)"><span style="color: var(--accent)">trunk</span> 1u 20,30,40,103,199</span></td>
     <td class="mono muted">02:d3:00:00:02:34</td>
     <td class="muted"></td>
     </tr>
     
     <tr>
       <td class="mono">e1/0/12</td>
-      <td><span class="dot down"></span>down</td>
+      <td style="white-space: nowrap"><span class="dot down"></span>down</td>
     <td class="muted">up</td>
     <td class="mono">- <span class="muted" title="rated speed, read from the interface name: it says nothing of the module or cable in the port">2.5G port</span></td>
     <td class="mono"><span class="muted" title="no VLAN configuration parsed for this port, and its address doesn't fall in a known subnet">-</span></td>
@@ -3826,7 +3971,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
 
 <section class="dev" id="dev-hyp1">
   <div class="card hypervisor" style="max-width: 560px">
-    <div class="name"><span class="dot up"></span>hyp1</div>
+    <div class="name"><span class="dot up" title="up"></span>hyp1</div>
     <div class="sub">hypervisor · Supermicro X12SPi-TF · 16c · 128 GB</div>
     <div class="sub">esxi 8.0.3</div>
     <div class="sub mono">192.0.2.10</div>
@@ -3840,7 +3985,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
     
     <tr>
       <td class="mono">vmk0</td>
-      <td><span class="dot up"></span>up</td>
+      <td style="white-space: nowrap"><span class="dot up"></span>up</td>
     <td class="muted">-</td>
     <td class="mono">-</td>
     <td class="mono"><span title="inferred from the subnet this port&#39;s address sits in, not read from a device"><span class="muted">access</span> 1</span></td>
@@ -3850,7 +3995,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
     
     <tr>
       <td class="mono">vmk1</td>
-      <td><span class="dot up"></span>up</td>
+      <td style="white-space: nowrap"><span class="dot up"></span>up</td>
     <td class="muted">-</td>
     <td class="mono">-</td>
     <td class="mono"><span class="muted" title="no VLAN configuration parsed for this port, and its address doesn't fall in a known subnet">-</span></td>
@@ -3860,7 +4005,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
     
     <tr>
       <td class="mono">vmnic0</td>
-      <td><span class="dot up"></span>up</td>
+      <td style="white-space: nowrap"><span class="dot up"></span>up</td>
     <td class="muted">-</td>
     <td class="mono">10G</td>
     <td class="mono"><span class="muted" title="no VLAN configuration parsed for this port, and its address doesn't fall in a known subnet">-</span></td>
@@ -3870,7 +4015,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
     
     <tr>
       <td class="mono">vmnic1</td>
-      <td><span class="dot down"></span>down</td>
+      <td style="white-space: nowrap"><span class="dot down"></span>down</td>
     <td class="muted">-</td>
     <td class="mono">10G</td>
     <td class="mono"><span class="muted" title="no VLAN configuration parsed for this port, and its address doesn't fall in a known subnet">-</span></td>
@@ -3888,7 +4033,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
 
 <section class="dev" id="dev-hyp2">
   <div class="card hypervisor" style="max-width: 560px">
-    <div class="name"><span class="dot up"></span>hyp2</div>
+    <div class="name"><span class="dot up" title="up"></span>hyp2</div>
     <div class="sub">hypervisor · Supermicro X12SPi-TF · 24c · 192 GB</div>
     <div class="sub">esxi 8.0.3</div>
     <div class="sub mono">192.0.2.11</div>
@@ -3902,7 +4047,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
     
     <tr>
       <td class="mono">vmk0</td>
-      <td><span class="dot up"></span>up</td>
+      <td style="white-space: nowrap"><span class="dot up"></span>up</td>
     <td class="muted">-</td>
     <td class="mono">-</td>
     <td class="mono"><span title="inferred from the subnet this port&#39;s address sits in, not read from a device"><span class="muted">access</span> 1</span></td>
@@ -3912,7 +4057,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
     
     <tr>
       <td class="mono">vmk1</td>
-      <td><span class="dot up"></span>up</td>
+      <td style="white-space: nowrap"><span class="dot up"></span>up</td>
     <td class="muted">-</td>
     <td class="mono">-</td>
     <td class="mono"><span class="muted" title="no VLAN configuration parsed for this port, and its address doesn't fall in a known subnet">-</span></td>
@@ -3922,7 +4067,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
     
     <tr>
       <td class="mono">vmnic0</td>
-      <td><span class="dot up"></span>up</td>
+      <td style="white-space: nowrap"><span class="dot up"></span>up</td>
     <td class="muted">-</td>
     <td class="mono">10G</td>
     <td class="mono"><span class="muted" title="no VLAN configuration parsed for this port, and its address doesn't fall in a known subnet">-</span></td>
@@ -3932,7 +4077,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
     
     <tr>
       <td class="mono">vmnic1</td>
-      <td><span class="dot down"></span>down</td>
+      <td style="white-space: nowrap"><span class="dot down"></span>down</td>
     <td class="muted">-</td>
     <td class="mono">10G</td>
     <td class="mono"><span class="muted" title="no VLAN configuration parsed for this port, and its address doesn't fall in a known subnet">-</span></td>
@@ -3950,7 +4095,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
 
 <section class="dev" id="dev-ap-attic">
   <div class="card ap" style="max-width: 560px">
-    <div class="name"><span class="dot up"></span>ap-attic</div>
+    <div class="name"><span class="dot up" title="up"></span>ap-attic</div>
     <div class="sub">ap · UbiFi AP-6-Pro</div>
     <div class="sub">7.0.66</div>
     <div class="sub mono">192.0.2.31</div>
@@ -3964,7 +4109,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
     
     <tr>
       <td class="mono">eth0</td>
-      <td><span class="dot up"></span>up</td>
+      <td style="white-space: nowrap"><span class="dot up"></span>up</td>
     <td class="muted">-</td>
     <td class="mono">2.5G</td>
     <td class="mono"><span class="muted" title="no VLAN configuration parsed for this port, and its address doesn't fall in a known subnet">-</span></td>
@@ -3982,7 +4127,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
 
 <section class="dev" id="dev-ap-den">
   <div class="card ap" style="max-width: 560px">
-    <div class="name"><span class="dot up"></span>ap-den</div>
+    <div class="name"><span class="dot up" title="up"></span>ap-den</div>
     <div class="sub">ap · UbiFi AP-6-Lite</div>
     <div class="sub">7.0.66</div>
     <div class="sub mono">192.0.2.32</div>
@@ -3996,7 +4141,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
     
     <tr>
       <td class="mono">eth0</td>
-      <td><span class="dot up"></span>up</td>
+      <td style="white-space: nowrap"><span class="dot up"></span>up</td>
     <td class="muted">-</td>
     <td class="mono">2.5G</td>
     <td class="mono"><span class="muted" title="no VLAN configuration parsed for this port, and its address doesn't fall in a known subnet">-</span></td>
@@ -4014,7 +4159,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
 
 <section class="dev" id="dev-ap-garage">
   <div class="card ap" style="max-width: 560px">
-    <div class="name"><span class="dot up"></span>ap-garage</div>
+    <div class="name"><span class="dot up" title="up"></span>ap-garage</div>
     <div class="sub">ap · UbiFi AP-6-Lite</div>
     <div class="sub">7.0.66</div>
     <div class="sub mono">192.0.2.33</div>
@@ -4028,7 +4173,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
     
     <tr>
       <td class="mono">eth0</td>
-      <td><span class="dot up"></span>up</td>
+      <td style="white-space: nowrap"><span class="dot up"></span>up</td>
     <td class="muted">-</td>
     <td class="mono">2.5G</td>
     <td class="mono"><span class="muted" title="no VLAN configuration parsed for this port, and its address doesn't fall in a known subnet">-</span></td>
@@ -4046,7 +4191,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
 
 <section class="dev" id="dev-unmanaged@edge1:e1/0/8">
   <div class="card unmanaged-switch" style="max-width: 560px">
-    <div class="name"><span class="dot up"></span>unmanaged@edge1:e1/0/8</div>
+    <div class="name"><span class="dot up" title="up"></span>unmanaged switch on edge1 e1/0/8</div>
     <div class="sub">unmanaged-switch · ~5 MACs behind edge1 e1/0/8</div>
     <div class="sub"></div>
     <div class="sub mono"></div>
@@ -4059,7 +4204,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
 
 <section class="dev" id="dev-nas1">
   <div class="card host" style="max-width: 560px">
-    <div class="name"><span class="dot up"></span>nas1</div>
+    <div class="name"><span class="dot up" title="up"></span>nas1</div>
     <div class="sub">host · BoxCo NS-424</div>
     <div class="sub">nasos 5.2</div>
     <div class="sub mono">192.0.2.21</div>
@@ -4073,7 +4218,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
     
     <tr>
       <td class="mono">lan1</td>
-      <td><span class="dot up"></span>up</td>
+      <td style="white-space: nowrap"><span class="dot up"></span>up</td>
     <td class="muted">-</td>
     <td class="mono">1G</td>
     <td class="mono"><span title="inferred from the subnet this port&#39;s address sits in, not read from a device"><span class="muted">access</span> 1</span></td>
@@ -4083,7 +4228,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
     
     <tr>
       <td class="mono">lan2</td>
-      <td><span class="dot up"></span>up</td>
+      <td style="white-space: nowrap"><span class="dot up"></span>up</td>
     <td class="muted">-</td>
     <td class="mono">10G</td>
     <td class="mono"><span title="inferred from the subnet this port&#39;s address sits in, not read from a device"><span class="muted">access</span> 20</span></td>
@@ -4093,7 +4238,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
     
     <tr>
       <td class="mono">lan3</td>
-      <td><span class="dot up"></span>up</td>
+      <td style="white-space: nowrap"><span class="dot up"></span>up</td>
     <td class="muted">-</td>
     <td class="mono">10G</td>
     <td class="mono"><span class="muted" title="no VLAN configuration parsed for this port, and its address doesn't fall in a known subnet">-</span></td>
@@ -4111,7 +4256,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
 
 <section class="dev" id="dev-vm-backup">
   <div class="card vm" style="max-width: 560px">
-    <div class="name"><span class="dot up"></span>vm-backup</div>
+    <div class="name"><span class="dot up" title="up"></span>vm-backup</div>
     <div class="sub">vm</div>
     <div class="sub">debian 13</div>
     <div class="sub mono">198.51.100.15 · on hyp1</div>
@@ -4125,7 +4270,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
     
     <tr>
       <td class="mono">Network adapter 1</td>
-      <td><span class="dot up"></span>up</td>
+      <td style="white-space: nowrap"><span class="dot up"></span>up</td>
     <td class="muted">-</td>
     <td class="mono">-</td>
     <td class="mono"><span title="from the hypervisor port group carrying this NIC — the vSwitch adds the tag, so the guest OS can&#39;t see it"><span class="muted">access</span> 20</span></td>
@@ -4143,7 +4288,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
 
 <section class="dev" id="dev-vm-db1">
   <div class="card vm" style="max-width: 560px">
-    <div class="name"><span class="dot up"></span>vm-db1</div>
+    <div class="name"><span class="dot up" title="up"></span>vm-db1</div>
     <div class="sub">vm</div>
     <div class="sub">debian 13</div>
     <div class="sub mono">198.51.100.12 · on hyp2</div>
@@ -4157,7 +4302,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
     
     <tr>
       <td class="mono">Network adapter 1</td>
-      <td><span class="dot up"></span>up</td>
+      <td style="white-space: nowrap"><span class="dot up"></span>up</td>
     <td class="muted">-</td>
     <td class="mono">-</td>
     <td class="mono"><span title="from the hypervisor port group carrying this NIC — the vSwitch adds the tag, so the guest OS can&#39;t see it"><span class="muted">access</span> 20</span></td>
@@ -4175,7 +4320,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
 
 <section class="dev" id="dev-vm-git">
   <div class="card vm" style="max-width: 560px">
-    <div class="name"><span class="dot up"></span>vm-git</div>
+    <div class="name"><span class="dot up" title="up"></span>vm-git</div>
     <div class="sub">vm</div>
     <div class="sub">debian 13</div>
     <div class="sub mono">198.51.100.13 · on hyp1</div>
@@ -4189,7 +4334,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
     
     <tr>
       <td class="mono">Network adapter 1</td>
-      <td><span class="dot up"></span>up</td>
+      <td style="white-space: nowrap"><span class="dot up"></span>up</td>
     <td class="muted">-</td>
     <td class="mono">-</td>
     <td class="mono"><span title="from the hypervisor port group carrying this NIC — the vSwitch adds the tag, so the guest OS can&#39;t see it"><span class="muted">access</span> 20</span></td>
@@ -4207,7 +4352,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
 
 <section class="dev" id="dev-vm-media">
   <div class="card vm" style="max-width: 560px">
-    <div class="name"><span class="dot up"></span>vm-media</div>
+    <div class="name"><span class="dot up" title="up"></span>vm-media</div>
     <div class="sub">vm</div>
     <div class="sub">debian 13</div>
     <div class="sub mono">198.51.100.14 · on hyp2</div>
@@ -4221,7 +4366,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
     
     <tr>
       <td class="mono">Network adapter 1</td>
-      <td><span class="dot up"></span>up</td>
+      <td style="white-space: nowrap"><span class="dot up"></span>up</td>
     <td class="muted">-</td>
     <td class="mono">-</td>
     <td class="mono"><span title="from the hypervisor port group carrying this NIC — the vSwitch adds the tag, so the guest OS can&#39;t see it"><span class="muted">access</span> 20</span></td>
@@ -4239,7 +4384,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
 
 <section class="dev" id="dev-vm-monitor">
   <div class="card vm" style="max-width: 560px">
-    <div class="name"><span class="dot up"></span>vm-monitor</div>
+    <div class="name"><span class="dot up" title="up"></span>vm-monitor</div>
     <div class="sub">vm</div>
     <div class="sub">debian 13</div>
     <div class="sub mono">198.51.100.16 · on hyp2</div>
@@ -4253,7 +4398,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
     
     <tr>
       <td class="mono">Network adapter 1</td>
-      <td><span class="dot up"></span>up</td>
+      <td style="white-space: nowrap"><span class="dot up"></span>up</td>
     <td class="muted">-</td>
     <td class="mono">-</td>
     <td class="mono"><span title="from the hypervisor port group carrying this NIC — the vSwitch adds the tag, so the guest OS can&#39;t see it"><span class="muted">access</span> 20</span></td>
@@ -4271,10 +4416,20 @@ document.getElementById("r-fit").addEventListener("click", () => {
 
 <section class="dev" id="dev-vm-web1">
   <div class="card vm" style="max-width: 560px">
-    <div class="name"><span class="dot up"></span>vm-web1</div>
+    <div class="name"><span class="dot up" title="up"></span>vm-web1</div>
     <div class="sub">vm</div>
     <div class="sub">debian 13</div>
-    <div class="sub mono">198.51.100.11 · on hyp1</div>
+    <div class="sub mono">198.51.100.11
+<div class="addrs"><button type="button" class="addrs-n" aria-expanded="false"
+  aria-label="+3, 3 more addresses">+3</button><div
+  class="addrs-pop" popover="manual" role="dialog" aria-label="Every address"><table>
+  <tr><th>Family</th><th>Address</th><th>Source</th><th>NIC</th><th>Seen</th></tr>
+  <tr class="addrs-shown"><td>IPv4</td><td class="mono">198.51.100.11</td><td>opnsense lease, vsphere guest</td><td>Network adapter 1</td><td>0 min ago</td></tr>
+  <tr><td>IPv4</td><td class="mono">198.51.100.40</td><td>vsphere guest</td><td>Network adapter 1</td><td>0 min ago</td></tr>
+  <tr><td>IPv6</td><td class="mono">2001:db8:0:20::11</td><td>opnsense ndp, vsphere guest</td><td>Network adapter 1</td><td>0 min ago</td></tr>
+  <tr><td>IPv6</td><td class="mono">2001:db8:0:20::4011</td><td>vsphere guest</td><td>Network adapter 1</td><td>0 min ago</td></tr>
+  </table>
+  <p class="addrs-note">Link-local addresses (fe80::/10, 169.254.0.0/16) aren't listed.</p></div></div> · on hyp1</div>
   </div>
   
   <div class="scroll" style="margin-top: 0.5rem">
@@ -4285,7 +4440,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
     
     <tr>
       <td class="mono">Network adapter 1</td>
-      <td><span class="dot up"></span>up</td>
+      <td style="white-space: nowrap"><span class="dot up"></span>up</td>
     <td class="muted">-</td>
     <td class="mono">-</td>
     <td class="mono"><span title="from the hypervisor port group carrying this NIC — the vSwitch adds the tag, so the guest OS can&#39;t see it"><span class="muted">access</span> 20</span></td>
@@ -4357,7 +4512,7 @@ document.getElementById("r-fit").addEventListener("click", () => {
   
   <tr>
     <td>edge1</td><td class="mono">e1/0/8</td>
-    <td>unmanaged@edge1:e1/0/8</td><td class="mono">?</td>
+    <td>unmanaged switch on edge1 e1/0/8</td><td class="mono"></td>
     <td class="muted">fdb-inference</td>
   </tr>
   
@@ -4425,8 +4580,8 @@ document.getElementById("r-fit").addEventListener("click", () => {
     <td>console</td>
     <td class="mono">203.0.113.61</td>
     <td class="mono muted">02:d3:00:00:02:ab</td>
-    <td>unmanaged@edge1:e1/0/8</td>
-    <td class="mono">?</td>
+    <td>unmanaged switch on edge1 e1/0/8</td>
+    <td class="mono">-</td>
     <td class="mono">-</td>
   </tr>
   
@@ -4459,7 +4614,15 @@ document.getElementById("r-fit").addEventListener("click", () => {
   
   <tr>
     <td>laptop-kay</td>
-    <td class="mono">203.0.113.40</td>
+    <td class="mono">203.0.113.40
+<div class="addrs"><button type="button" class="addrs-n" aria-expanded="false"
+  aria-label="+1, 1 more address">+1</button><div
+  class="addrs-pop" popover="manual" role="dialog" aria-label="Every address"><table>
+  <tr><th>Family</th><th>Address</th><th>Source</th><th>NIC</th><th>Seen</th></tr>
+  <tr class="addrs-shown"><td>IPv4</td><td class="mono">203.0.113.40</td><td>unifi client</td><td>-</td><td>0 min ago</td></tr>
+  <tr><td>IPv6</td><td class="mono">2001:db8:0:40::a40</td><td>unifi client</td><td>-</td><td>0 min ago</td></tr>
+  </table>
+  <p class="addrs-note">Link-local addresses (fe80::/10, 169.254.0.0/16) aren't listed.</p></div></div></td>
     <td class="mono muted">02:d3:00:00:02:f8</td>
     <td>ap-den</td>
     <td class="mono">HouseNet</td>
@@ -4468,7 +4631,15 @@ document.getElementById("r-fit").addEventListener("click", () => {
   
   <tr>
     <td>nas1</td>
-    <td class="mono">192.0.2.21</td>
+    <td class="mono">192.0.2.21
+<div class="addrs"><button type="button" class="addrs-n" aria-expanded="false"
+  aria-label="+1, 1 more address">+1</button><div
+  class="addrs-pop" popover="manual" role="dialog" aria-label="Every address"><table>
+  <tr><th>Family</th><th>Address</th><th>Source</th><th>NIC</th><th>Seen</th></tr>
+  <tr class="addrs-shown"><td>IPv4</td><td class="mono">192.0.2.21</td><td>opnsense lease</td><td>-</td><td>0 min ago</td></tr>
+  <tr><td>IPv6</td><td class="mono">2001:db8:0:103::21</td><td>opnsense ndp</td><td>-</td><td>0 min ago</td></tr>
+  </table>
+  <p class="addrs-note">Link-local addresses (fe80::/10, 169.254.0.0/16) aren't listed.</p></div></div></td>
     <td class="mono muted">02:d3:00:00:02:c7</td>
     <td>-</td>
     <td class="mono">-</td>
@@ -4488,8 +4659,8 @@ document.getElementById("r-fit").addEventListener("click", () => {
     <td>pi-hole</td>
     <td class="mono">192.0.2.62</td>
     <td class="mono muted">02:d3:00:00:02:b9</td>
-    <td>unmanaged@edge1:e1/0/8</td>
-    <td class="mono">?</td>
+    <td>unmanaged switch on edge1 e1/0/8</td>
+    <td class="mono">-</td>
     <td class="mono">-</td>
   </tr>
   
@@ -4497,8 +4668,8 @@ document.getElementById("r-fit").addEventListener("click", () => {
     <td>printer</td>
     <td class="mono">192.0.2.61</td>
     <td class="mono muted">02:d3:00:00:02:b2</td>
-    <td>unmanaged@edge1:e1/0/8</td>
-    <td class="mono">?</td>
+    <td>unmanaged switch on edge1 e1/0/8</td>
+    <td class="mono">-</td>
     <td class="mono">-</td>
   </tr>
   
@@ -4506,8 +4677,8 @@ document.getElementById("r-fit").addEventListener("click", () => {
     <td>shelly-plug</td>
     <td class="mono">203.0.113.62</td>
     <td class="mono muted">02:d3:00:00:02:c0</td>
-    <td>unmanaged@edge1:e1/0/8</td>
-    <td class="mono">?</td>
+    <td>unmanaged switch on edge1 e1/0/8</td>
+    <td class="mono">-</td>
     <td class="mono">-</td>
   </tr>
   
@@ -4533,8 +4704,8 @@ document.getElementById("r-fit").addEventListener("click", () => {
     <td>tv-basement</td>
     <td class="mono">203.0.113.60</td>
     <td class="mono muted">02:d3:00:00:02:a4</td>
-    <td>unmanaged@edge1:e1/0/8</td>
-    <td class="mono">?</td>
+    <td>unmanaged switch on edge1 e1/0/8</td>
+    <td class="mono">-</td>
     <td class="mono">-</td>
   </tr>
   
@@ -4585,7 +4756,17 @@ document.getElementById("r-fit").addEventListener("click", () => {
   
   <tr>
     <td>vm-web1</td>
-    <td class="mono">198.51.100.11</td>
+    <td class="mono">198.51.100.11
+<div class="addrs"><button type="button" class="addrs-n" aria-expanded="false"
+  aria-label="+3, 3 more addresses">+3</button><div
+  class="addrs-pop" popover="manual" role="dialog" aria-label="Every address"><table>
+  <tr><th>Family</th><th>Address</th><th>Source</th><th>NIC</th><th>Seen</th></tr>
+  <tr class="addrs-shown"><td>IPv4</td><td class="mono">198.51.100.11</td><td>opnsense lease, vsphere guest</td><td>Network adapter 1</td><td>0 min ago</td></tr>
+  <tr><td>IPv4</td><td class="mono">198.51.100.40</td><td>vsphere guest</td><td>Network adapter 1</td><td>0 min ago</td></tr>
+  <tr><td>IPv6</td><td class="mono">2001:db8:0:20::11</td><td>opnsense ndp, vsphere guest</td><td>Network adapter 1</td><td>0 min ago</td></tr>
+  <tr><td>IPv6</td><td class="mono">2001:db8:0:20::4011</td><td>vsphere guest</td><td>Network adapter 1</td><td>0 min ago</td></tr>
+  </table>
+  <p class="addrs-note">Link-local addresses (fe80::/10, 169.254.0.0/16) aren't listed.</p></div></div></td>
     <td class="mono muted">02:d3:00:00:01:00</td>
     <td>-</td>
     <td class="mono">-</td>
