@@ -531,6 +531,8 @@ def test_hiding_never_stops_a_poll(clean_env):
 
 def test_a_graph_cant_run_a_script_on_patchbays_origin(opened, client, stub):
     start(opened)
+    with pdb.connect(opened) as c:      # the graph proxy only asks for devices patchbay knows
+        pdb.upsert_device(c, name="x", source="librenms", status="up")
     post(client, "librenms", address=stub.url, token=TOKEN)
     stub.headers, stub.body = {"Content-Type": "image/svg+xml; x=1"}, "<svg><script>1</script></svg>"
     r = client.get("/graph?device=x&iface=y")
@@ -1502,6 +1504,8 @@ def test_a_server_that_isnt_there(opened, client, stub, name, address, says):
 
 def test_a_ca_file_that_cant_be_used_says_only_that(opened, client, tmp_path):
     start(opened)
+    with pdb.connect(opened) as c:      # the graph proxy only asks for devices patchbay knows
+        pdb.upsert_device(c, name="x", source="librenms", status="up")
     (tmp_path / "x").write_text("not a certificate")
     os.mkfifo(tmp_path / "fifo")            # opening it would wait for a writer
     with open(tmp_path / "big", "wb") as f:
@@ -1535,6 +1539,8 @@ def test_every_request_uses_the_sources_own_check(opened, client, clean_env, mon
         def __init__(self, *a, **k):
             seen.append(k.get("verify"))
             super().__init__(*a, **{**k, "verify": False})
+    with pdb.connect(opened) as c:
+        pdb.upsert_device(c, name="x", source="librenms", status="up")
     inputs = GOOD[name][0]
     post(client, name, address="https://127.0.0.1:9", verify="off", **inputs)
     monkeypatch.setattr(source_check, "run", source_check.check)    # in this process
