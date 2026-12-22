@@ -182,3 +182,17 @@ give patchbay's OPNsense API user the privilege **Diagnostics: NDP Table**, unde
 **System > Access > Users**. Until you do, each poll notes a 403 for \
 `diagnostics/interface/get_ndp`, and nothing else changes (#579)."""
 applies = "opnsense_source"
+
+[[note]]
+id = "oxidized-1-custom-models"
+release = "0.48.0"
+kind = "confirm"
+title = "The config backup engine runs Oxidized 1.0.0"
+body = """Nothing changes for the models that ship with Oxidized: the config, the device \
+list, the SSH host keys, and the config history carry over. If you keep a model of your \
+own in the engine's folder (`model/<name>.rb`) with non-ASCII characters in a regular \
+expression or a string operation, make those literals binary, such as `"é".b`, or its \
+devices' backups fail. An IOS device with more than one `key` line in a `tacacs server` \
+or `radius server` block gets one stored change on its first backup, when the key it \
+used to show is hidden (#574)."""
+applies = "managed_config_backup"
