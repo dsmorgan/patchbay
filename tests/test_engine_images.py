@@ -526,6 +526,9 @@ def test_each_image_is_one_pinned_upstream_plus_its_scripts(name, upstream):
     # Oxidized's own loader, which the build checks, and its version (#595)
     assert len(runs) == {"monitor": 1, "config-backup": 3}[name]
     if name == "config-backup":
+        # the version step (#595): from the installed gem, checked at build
+        assert any(r.startswith("RUN gem list --exact oxidized") and "> /usr/local/lib/patchbay/version" in r
+                   and "grep -qE" in r for r in runs)
         assert runs[1].startswith("RUN ruby /usr/local/lib/patchbay/models.rb > "
                                   "/usr/local/lib/patchbay/models ")
         assert "grep -qx ios" in runs[1] and "grep -qx cisco" in runs[1]

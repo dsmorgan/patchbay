@@ -32,8 +32,9 @@
 # The file is written whole to a temporary file, then renamed, owned by
 # patchbay's uid and gid 10001 with mode 0400, like the monitoring engine's
 # monitor.json. It also records the engine's version, read from the file
-# the build wrote (#595); an empty one means the build couldn't tell. The folder is a volume of its own, which only this container
-# writes and patchbay reads, so this container (the one that connects to
+# the build wrote (#595); an empty one means the build couldn't tell. The
+# folder is a volume of its own, which only this container writes and
+# patchbay reads, so this container (the one that connects to
 # devices) never sees the monitoring token in the `link` volume. The folder is
 # root's, group 10001, mode 0750, like the monitoring engine's: the image
 # makes it so, and the script sets it again at each start and each write, and

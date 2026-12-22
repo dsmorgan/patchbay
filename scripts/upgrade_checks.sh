@@ -29,8 +29,19 @@ sim_devices=1
 # py CODE [ARGS...]: Python in the poller
 py() { in_poller python -c "$@" | tr -d '\r'; }
 
-# link_sum FILE: a digest of a link file, as patchbay reads it
-link_sum() { py "import hashlib,sys; print(hashlib.sha256(open(sys.argv[1], 'rb').read()).hexdigest())" "$1"; }
+# link_sum FILE [skip]: a digest of a link file, as patchbay reads it. With
+# `skip`, the digest leaves out the file's `version` key: the config backup
+# engine rewrites that at each start with the version of its image, so it
+# changes with an upgrade or a rollback (#595); every other key must not.
+link_sum() {
+    py "import hashlib,json,sys
+raw = open(sys.argv[1], 'rb').read()
+if len(sys.argv) > 2:
+    d = json.loads(raw)
+    d.pop('version', None)
+    raw = json.dumps(d, sort_keys=True).encode()
+print(hashlib.sha256(raw).hexdigest())" "$1" ${2:+"$2"}
+}
 
 # link KEY: one key of the monitoring engine's link file
 link() { py "import json,sys; print(json.load(open('/run/patchbay/link/monitor.json'))[sys.argv[1]])" "$1"; }
@@ -170,7 +181,7 @@ engines_before() {
     [ "$sim_devices" = 0 ] || { [ "$devices" = 1 ] && [ "$ports" -gt 0 ]; } \
         || fail "the model has $devices devices and $ports ports $when"
     monitor_sum=$(link_sum /run/patchbay/link/monitor.json) || fail "can't read the monitoring engine's link file"
-    backup_sum=$(link_sum /run/patchbay/link-config-backup/config-backup.json) || fail "can't read the config backup engine's link file"
+    backup_sum=$(link_sum /run/patchbay/link-config-backup/config-backup.json skip) || fail "can't read the config backup engine's link file"
     echo "$when: $devices device, $ports ports"
 }
 
@@ -179,7 +190,7 @@ engines_before() {
 engines_kept() {
     local when=$1 devices_now ports_now
     [ "$(link_sum /run/patchbay/link/monitor.json)" = "$monitor_sum" ] || fail "the monitoring engine's link file changed $when"
-    [ "$(link_sum /run/patchbay/link-config-backup/config-backup.json)" = "$backup_sum" ] \
+    [ "$(link_sum /run/patchbay/link-config-backup/config-backup.json skip)" = "$backup_sum" ] \
         || fail "the config backup engine's link file changed $when"
     [ "$(link token)" = "$token" ] || fail "the token in the link file changed $when"
     [ "$(api_status "$token" /api/v0/system)" = 200 ] || fail "the engine refuses the token $when"
