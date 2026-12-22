@@ -155,7 +155,7 @@ def seed(conn: sqlite3.Connection, *, rnd: random.Random | None = None) -> str:
     ids: dict[str, int] = {}
     # who would report each role: a real source name, never "demo", so the
     # pages that say who reported something have a word for it
-    reporter = {"firewall": "opnsense", "hypervisor": "vsphere", "ap": "unifi"}
+    reporter = {"firewall": "opnsense", "ap": "unifi"}
     for name, role, vendor, model, os_, ip, parent in DEVICES:
         cpus, mem = hyp_specs.get(name, (None, None))
         ids[name] = db.upsert_device(

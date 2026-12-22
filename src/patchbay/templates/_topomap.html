@@ -784,12 +784,12 @@ function ticked() {
 }
 
 // a chip sits mid-edge, but a node card there would cover it (two close
-// nodes, or a third one on the way): then it moves to the nearest clear spot,
-// along its edge first, else off to the side
+// nodes, or a third one on the way), or a chip placed before it: then it moves
+// to the nearest clear spot, along its edge first, else off to the side
 function placeChips() {
   const boxes = graph.nodes.filter(n => n._vis !== false)
     .map(n => [n.x - n.w / 2, n.y - halfH(n), n.x + n.w / 2, n.y + halfH(n)]);
-  echip.attr("transform", d => {
+  echip.attr("transform", function (d) {
     const e = ends(d), dx = e.bx - e.ax, dy = e.by - e.ay,
           len = Math.hypot(dx, dy) || 1, ux = dx / len, uy = dy / len;
     const mx = (e.ax + e.bx) / 2 + ux * d.sstag, my = (e.ay + e.by) / 2 + uy * d.sstag;
@@ -805,6 +805,8 @@ function placeChips() {
         }
       }
     }
+    if (this.style.display !== "none")   // a hidden chip is in nobody's way
+      boxes.push([at[0] - d.cw / 2, at[1] - 8, at[0] + d.cw / 2, at[1] + d.ch - 8]);
     return `translate(${at[0]},${at[1]})`;
   });
 }
