@@ -521,3 +521,25 @@ def test_the_check_now_endpoint_needs_a_sign_in(clean_env, update_requests):
     clean_env.setenv("PATCHBAY_PASSWORD_HASH", auth.hash_password("pw"))
     assert TestClient(web.app).post("/ops/update-check").status_code == 401
     assert update_requests == []
+
+
+def test_a_failed_check_now_leaves_the_schedule_alone(settings):
+    uc.run(settings, lambda: {"tag_name": "v9.0.0"})
+    first = stored(settings)["checked"]
+    with pdb.connect(settings.db_path) as c:   # the day has passed: the poller is due
+        old = {**stored(settings), "checked": first - DAY - 5, "attempted": first - DAY - 5}
+        pdb.set_state(c, uc.STATE_KEY, json.dumps(old))
+
+    def down():
+        raise httpx.ConnectError("x")
+
+    uc.check_now(settings, down)
+    s = stored(settings)
+    assert s["checked"] == first - DAY - 5 and s["error"] and s["latest"] == "9.0.0"
+    assert s["attempted"] >= first
+    with pdb.connect(settings.db_path) as c:
+        assert uc.due(uc.state(c), pdb.now())       # the poller still checks next poll
+        assert uc.view(c, settings)["checked_ago"] == 0
+    asked = []
+    uc.check_now(settings, lambda: asked.append(1))   # within a minute of the attempt
+    assert asked == []

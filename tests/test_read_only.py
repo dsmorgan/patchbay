@@ -546,6 +546,14 @@ def test_the_update_check_is_one_get_and_only_the_poller_runs_it():
                 used.add((rel, "import"))
     assert used == {("cli.py", "run"), ("web.py", "view"), ("web.py", "check_now"),
                     ("web.py", "Refused"), ("demo.py", "STATE_KEY")}
+    # in web.py, one function calls check_now, and it is the POST handler of
+    # /ops/update-check: no GET or page render can trigger the request
+    web = ast.parse((SRC / "web.py").read_text(encoding="utf-8"))
+    asking = [f for f in _functions(web) if any(
+        isinstance(n, ast.Call) and ast.unparse(n.func) == "update_check.check_now"
+        for n in ast.walk(f))]
+    assert [f.name for f in asking] == ["ops_update_check"]
+    assert [ast.unparse(d) for d in asking[0].decorator_list] == ["app.post('/ops/update-check')"]
     callers = {(rel, f.name) for rel, t in _sources() if rel == "cli.py"
                for f in _functions(t)
                if any(isinstance(n, ast.Call) and ast.unparse(n.func) == "update_check.run"

@@ -372,7 +372,7 @@ SINGLES: dict[str, Single] = {
     "update_check": Single(
         "Check for new releases",
         "Once a day, the poller asks GitHub for the latest release, and Ops says when it is newer "
-        "than yours. The request sends nothing about your install. When this is off, patchbay "
+        "than yours. The Check now button on Ops asks once more, on request. The request sends nothing about your install. When this is off, patchbay "
         "sends no request.", Flag(default=True), "on", label="Check for new releases",
         docs="configuration.md#update-check"),
     "backup_schedule": Single(
