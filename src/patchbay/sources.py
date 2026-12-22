@@ -71,7 +71,7 @@ SOURCES: dict[str, Source] = {
                     {"client_id": "omada_client_id", "client_secret": "omada_client_secret"},
                     {"omada_url": ("OMADA_URL",),
                      "omada_client_id": ("OMADA_CLIENT_ID",),
-                     "omada_client_secret": ("OMADA_CLIENT_SECRET",)}),
+                     "omada_client_secret": ("OMADA_CLIENT_SECRET",)}, extra=("omada_site",)),
     "opnsense": Source("OPNsense", "opnsense_host",
                        {"key": "opnsense_api_key", "secret": "opnsense_api_secret"},
                        {"opnsense_host": ("OPNSENSE_HOST",),
@@ -205,6 +205,13 @@ def check_site(v: Any) -> str:
     if not isinstance(v, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", v):
         raise ValueError("must be a site's ID: letters, digits, - and _")
     return v
+
+
+def check_site_text(v: Any) -> str:
+    """An Omada site name or id, as entered on Settings."""
+    if not isinstance(v, str) or not v.strip() or not v.isprintable():
+        raise ValueError("must be text in quotes")
+    return v.strip()
 
 
 def check_verify(v: Any) -> bool | str:
@@ -402,8 +409,8 @@ def fields(entry: Mapping[str, Any], credential: Mapping[str, str]) -> dict[str,
     s = SOURCES[entry["source"]]
     out = {s.address: join_login(entry["address"], credential.get(LOGIN)),
            **{f: credential.get(part) for part, f in s.parts.items()}}
-    if "unifi_site" in s.extra:
-        out["unifi_site"] = entry.get("site")
+    for field in s.extra:
+        out[field] = entry.get("site")
     return {**out, "ipam_app_id": entry.get("app_id")} if "ipam_app_id" in s.vars else out
 
 

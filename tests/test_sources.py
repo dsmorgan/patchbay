@@ -649,6 +649,19 @@ def test_phpipams_app_id_is_part_of_its_address(opened, client):
     assert post(client, "phpipam", app_id="../../x", token=TOKEN).status_code == 400
 
 
+def test_omadas_site_lives_on_the_source_without_exposing_its_credential(opened, client):
+    start(opened)
+    r = post(client, "omada", address="https://omada.example.net",
+             client_id="cid", client_secret=TOKEN, site="Branch")
+    assert r.status_code == 200, r.text
+    assert load_settings().omada_site == "Branch"
+    assert shown(client)["omada"]["inputs"]["site"] == "Branch"
+    # a site is not where the credential goes: changing it keeps the saved secret
+    assert post(client, "omada", site="Default").status_code == 200
+    assert load_settings().omada_site == "Default"
+    assert load_settings().omada_client_secret == TOKEN
+
+
 def test_oxidized_keeps_its_login_out_of_the_address(opened, client):
     start(opened)
     r = post(client, "oxidized", address=f"http://ox:{TOKEN}@ox.example.net:8888")
@@ -1124,6 +1137,7 @@ def test_a_files_sources_wait_while_the_env_file_owns_them(path, client, clean_e
     (f'source = "librenms"\naddress = "https://h?t={TOKEN}"', "?"),
     (f'source = "librenms"\naddress = "https://h"\ntoken = "{TOKEN}"', "unknown field, 'token'"),
     ('source = "librenms"\naddress = "https://h"\napp_id = "x"', "only phpipam"),
+    ('source = "librenms"\naddress = "https://h"\nsite = "x"', "only unifi or omada"),
     ('source = "librenms"\naddress = "https://h"\nverify_certificate = 1', "true, false"),
 ])
 def test_a_file_cant_bring_in_a_credential(text, says):
@@ -1185,7 +1199,8 @@ def _omada_probe_body(path, method):
     if path.startswith("/openapi/authorize/token"):
         return {"errorCode": 0, "result": {"accessToken": "token"}}
     if path.startswith("/openapi/v1/oma1/sites"):
-        return {"errorCode": 0, "result": {"data": [], "totalRows": 0}}
+        return {"errorCode": 0, "result": {
+            "data": [{"siteId": "s1", "name": "Default"}], "totalRows": 1}}
     return {"errorCode": 0, "result": {}}
 
 
@@ -1197,7 +1212,7 @@ GOOD = {
               ["GET /api/login", "POST /api/login", "GET /api/s/default/stat/device"]),
     "omada": ({"client_id": "id", "client_secret": TOKEN}, _omada_probe_body,
               ["GET /api/info", "POST /openapi/authorize/token?grant_type=client_credentials",
-               "GET /openapi/v1/oma1/sites?page=1&pageSize=1"]),
+               "GET /openapi/v1/oma1/sites?page=1&pageSize=100"]),
     "opnsense": ({"key": "k", "secret": TOKEN}, [], ["GET /api/interfaces/overview/export"]),
     "pfsense": ({"key": TOKEN}, {"data": {}}, ["GET /api/v2/status/interfaces"]),
 }

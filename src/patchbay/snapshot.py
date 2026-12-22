@@ -198,8 +198,8 @@ def _config_lines(text: str) -> list[str]:
 
 
 _JSON_SECRET_KEY = re.compile(
-    r"pass(word|wd)?|secret|token|credential|private|psk|key|community|auth|"
-    r"cert|prv|seed|otp|wep|wpa|snmp|encrypted|hash", re.I)
+    r"pass(word|wd)?|pwd|secret|token|credential|private|psk|key|community|"
+    r"auth(?!or)|cert|prv|seed|otp|wep|wpa|snmp|encrypted|hash", re.I)
 
 
 def _scrub_json_config(text: str, keep_stamps: bool) -> tuple[str, int] | None:
@@ -213,6 +213,8 @@ def _scrub_json_config(text: str, keep_stamps: bool) -> tuple[str, int] | None:
     try:
         obj = json.loads(text)
     except ValueError:
+        return None
+    if not isinstance(obj, dict) or obj.get("source") != "omada":
         return None
     count = 0
 

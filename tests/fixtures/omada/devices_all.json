@@ -27,5 +27,16 @@
     "detailStatus": 14,
     "sn": "SW0001",
     "firmwareVersion": "2.3.4 Build 20260101 Rel. 1"
+  },
+  {
+    "mac": "02-00-00-00-00-03",
+    "name": "gw-main",
+    "type": "gateway",
+    "model": "ER605",
+    "ip": "192.0.2.13",
+    "uptime": "1day(s) 1h 1m 1s",
+    "status": 1,
+    "sn": "GW0001",
+    "firmwareVersion": "1.0.0"
   }
 ]
