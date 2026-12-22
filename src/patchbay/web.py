@@ -106,19 +106,42 @@ def _wants_page(request: Request) -> bool:
     """A person's browser asked for a page: it takes HTML and never asked for
     JSON. Scripts, the pages' own fetch() calls (`*/*`), and the addresses
     that answer to programs keep JSON."""
-    accept = request.headers.get("accept", "")
+    takes = set()       # the media types in Accept; q=0 refuses one
+    for part in request.headers.get("accept", "").lower().split(","):
+        name, *params = (p.strip() for p in part.split(";"))
+        q = next((p[2:] for p in params if p.startswith("q=")), "1")
+        if q.strip("0."):
+            takes.add(name)
     path = auth.route_path(request)
-    return ("text/html" in accept and "application/json" not in accept
+    return ("text/html" in takes and "application/json" not in takes
             and path.partition("/")[2].partition("/")[0] not in ("api", "healthz", "metrics")
             and not auth.is_mcp(path))
 
 
+def _database_locked(path: str) -> bool:
+    """Whether one short read finds the database locked."""
+    try:
+        conn = sqlite3.connect(path, timeout=1)
+        try:
+            conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error as e:
+        return _is_busy(e)
+    return False
+
+
 def _error_page(request: Request, status: int, detail: str) -> Response:
     """A refusal as a page in the shell (#619). Someone who isn't signed in
-    gets no rail and no message: the message can name a device."""
-    settings = load_settings()
-    bare = bool(settings.setup or (settings.auth_mode != "none"
-                                   and not getattr(request.state, "auth", None)))
+    gets no rail and no message: the message can name a device. So does
+    anyone while the database is busy, and then nothing more reads it: each
+    read would wait out its own timeout."""
+    settings = load_settings(read_db=False)
+    busy = _database_locked(settings.db_path)
+    if busy:
+        request.scope["patchbay.no_reads"] = True
+    bare = bool(busy or settings.setup or settings.signin_unreadable
+                or (settings.auth_mode != "none" and not getattr(request.state, "auth", None)))
     if detail in ("Not Found", "Method Not Allowed"):
         message = "There is no page at this address." if status == 404 else ""
     else:       # "patchbay" is never capitalized
@@ -172,6 +195,8 @@ def _shell_context(request: Request) -> dict:
     on every page, so neither can depend on which handler built the page,
     and neither may fail the page (a missing table reads as nothing)."""
     ctx = {"totals": None, "alert_badge": None}
+    if request.scope.get("patchbay.no_reads"):
+        return ctx
     try:
         conn = _conn()
     except Exception:
@@ -190,8 +215,9 @@ def _shell_context(request: Request) -> dict:
         settings = load_settings()
         # A fragment (a template named _*) never shows the top bar.
         page = not str(request.scope.get("patchbay.template", "")).startswith("_")
-        if page and not settings.setup and (settings.auth_mode == "none"
-                                   or getattr(request.state, "auth", None)):
+        # an unreadable sign-in mode reads "none": it says nothing about who asks
+        if page and not settings.setup and not settings.signin_unreadable and (
+                settings.auth_mode == "none" or getattr(request.state, "auth", None)):
             try:
                 ctx.update(_header(conn, settings))
             except sqlite3.Error:
@@ -3829,7 +3855,9 @@ def _refill_device(f: dict[str, str], back: str | None) -> dict:
             logins = login_view.page(conn, stored, doc, env, settings, False)
         finally:
             conn.close()
-    except Exception:       # the message alone, with the way back
+    except Exception as e:  # the message alone, with the way back
+        logging.getLogger(__name__).warning("add-device form not refilled: %s",
+                                            type(e).__name__)
         return {}
     typed = {k: f.get(k, "") for k in ("name", "address", "snmp", "note", "login", "model")}
     return {"typed": typed, "dv": dv, "logins": logins, "next": back}

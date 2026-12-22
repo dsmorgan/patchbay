@@ -258,6 +258,8 @@ document.addEventListener("click", async e => {
 <script>
 (() => {
   const STALE = {{ STALE_MIN }};
+  // a reload of a page that answers a POST posts the form again (#619)
+  const POSTED = {{ (request.method == "POST") | tojson }};
   const KEY = "patchbay.autorefresh";
   const auto = () => { try { return localStorage.getItem(KEY) !== "off"; } catch (e) { return true; } };
 
@@ -323,7 +325,7 @@ document.addEventListener("click", async e => {
   let last = span ? (isNaN(pollTs) ? null : pollTs) : undefined;
   async function check() {
     if (document.hidden) return;
-    if (pending && auto() && !held()) { location.reload(); return; }
+    if (pending && auto() && !POSTED && !held()) { location.reload(); return; }
     try {
       const r = await fetch("/api/freshness", {cache: "no-store"});
       if (!r.ok) return;
@@ -331,14 +333,17 @@ document.addEventListener("click", async e => {
       if (last === undefined) { last = ts; return; }   // baseline
       if (ts !== null && ts !== last) {
         last = pollTs = ts;
-        if (!auto() || held()) { pending = true; cue(); tick(); } else { location.reload(); }
+        if (POSTED || !auto() || held()) { pending = true; cue(); tick(); } else { location.reload(); }
       }
     } catch (e) {}   // transient network trouble — next tick tries again
   }
 
   // with auto-refresh off, the pill says a later poll is waiting to load
   const btn = document.getElementById("autoref");
-  const cue = () => { if (btn && !auto()) btn.title = "A new poll landed: turn auto-refresh on to load it"; };
+  const cue = () => {
+    if (btn && POSTED) btn.title = "A new poll landed. This page shows the answer to a form, so it stays as it is.";
+    else if (btn && !auto()) btn.title = "A new poll landed: turn auto-refresh on to load it";
+  };
   if (btn) {
     btn.setAttribute("aria-pressed", String(auto()));
     btn.addEventListener("click", () => {

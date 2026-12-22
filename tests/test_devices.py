@@ -411,6 +411,8 @@ def test_a_refused_add_keeps_what_was_typed_but_no_password(engine, signed_in):
                   'value="rack &#34;1&#34;"', f'<option selected>{DEVICE["snmp"]}</option>'):
         assert value in r.text, value
     assert "typed-secret" not in r.text
+    # device_action.html: a reload would post the add again
+    assert "const POSTED = true;" in r.text
     assert_no_secret(r.text)
 
 
