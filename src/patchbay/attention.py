@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from urllib.parse import quote
 
 from . import db, silences
+from .place import place
 from .sources import split_login
 
 STALE_MIN = 15  # same rule the top bar uses
@@ -801,7 +802,7 @@ def drift_report(conn: sqlite3.Connection, settings) -> dict:
         if doc is None:
             entry = {
                 "ip": ip, "hostname": e["hostname"], "mac": e["mac"],
-                "seen_at": (f"{e['device']} {e['interface'] or ''}".strip()
+                "seen_at": (place(e["device"], e["interface"])
                             if e["device"] else e["source"]),
                 "subnet": subnet_of(ip),
             }
@@ -834,7 +835,7 @@ def drift_report(conn: sqlite3.Connection, settings) -> dict:
                 same_host.append({"ip": ip, "link": ipam_link(settings, doc),
                                   "hostname": doc["hostname"], "ipam": doc["mac"],
                                   "live": e["mac"],
-                                  "seen_at": ", ".join(f"{d} {p}" for d, p in ports)})
+                                  "seen_at": ", ".join(place(d, p) for d, p in ports)})
             else:
                 conflicts.append({"ip": ip, "kind": "mac", "link": ipam_link(settings, doc),
                                   "ipam": doc["mac"], "live": e["mac"]})
@@ -964,8 +965,8 @@ def attention_items(conn: sqlite3.Connection, settings, *,
                        f"{l['b_device']}:{l['b_interface']}",
                 "category": "link",
                 "severity": "crit" if tier == "vslow" else "warn",
-                "text": f"{l['a_device']} {l['a_interface']} ↔ "
-                        f"{l['b_device']} {l['b_interface']} runs at {human_speed(bps)}",
+                "text": f"{place(l['a_device'], l['a_interface'])} ↔ "
+                        f"{place(l['b_device'], l['b_interface'])} runs at {human_speed(bps)}",
                 "href": f"/topology?focus={quote(l['a_device'], safe='')}",
                 "ports": [(l["a_device"], l["a_interface"]),
                           (l["b_device"], l["b_interface"])],
@@ -1280,16 +1281,16 @@ def _link_down(conn, settings, checked: list[str]) -> list[dict]:
         stale = [e for e in down if device_view.port_stale(port[e])]
         why = []
         if reported := [e for e in down if e not in stale]:
-            why.append(", ".join(f"{d} {i}" for d, i in reported) + " reports down")
+            why.append(", ".join(place(d, i) for d, i in reported) + " reports down")
         if stale:
-            why.append(", ".join(f"{d} {i}" for d, i in stale) + " not seen, last down")
+            why.append(", ".join(place(d, i) for d, i in stale) + " not seen, last down")
         if gone:
-            why.append(", ".join(f"{d} {i}" for d, i in gone) + " not seen")
+            why.append(", ".join(place(d, i) for d, i in gone) + " not seen")
         out.append({
             # sorted ends: lldp and declared rows for one cable share one key
             "rule": "link-down", "key": known_cables.link_down_key(ends),
             "category": "link", "severity": "warn",
-            "text": f"{ad} {ai} ↔ {bd} {bi} is down (" + "; ".join(why) + ")",
+            "text": f"{place(ad, ai)} ↔ {place(bd, bi)} is down (" + "; ".join(why) + ")",
             "href": f"/topology?focus={quote((down or gone)[0][0], safe='')}",
             "ports": list(ends),
             # a declared cable is retired by deleting it on /settings
@@ -1626,7 +1627,7 @@ def _port_canary(conn, settings, now: float, checked: list[str]) -> list[dict]:
             out.append({
                 "rule": "port-canary", "key": key, "category": "port",
                 "severity": "warn",
-                "text": f"{dev} {iface} {label} at {_rate(rate)}/s ({said})",
+                "text": f"{place(dev, iface)} {label} at {_rate(rate)}/s ({said})",
                 "href": f"/device/{quote(dev, safe='')}#port-{quote(iface, safe='/')}",
                 "ports": [(dev, iface)],
                 # `for` counts distinct samples: a poll that read no new

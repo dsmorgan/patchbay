@@ -53,7 +53,7 @@ network.{% endif %}</p>
 {% for d in devices %}
 <section class="dev" id="dev-{{ d.name }}">
   <div class="card {{ d.role }}" style="max-width: 560px">
-    <div class="name"><span class="dot {{ d | dot }}" title="{{ d | dot_title }}"></span>{{ d.name }}</div>
+    <div class="name"><span class="dot {{ d | dot }}" title="{{ d | dot_title }}"></span>{{ d.name | devlabel }}</div>
     <div class="sub">{{ d.role or '?' }}{% if d | hw %} · {{ d | hw }}{% endif %}{% if d | specs %} · {{ d | specs }}{% endif %}</div>
     <div class="sub">{{ d.os or '' }}{% if d.serial %} · s/n {{ d.serial }}{% endif %}</div>
     <div class="sub mono">{{ d.mgmt_ip or '' }}{{ ui.addr_more(d.addrs) }}{% if d.parent %} · on {{ d.parent }}{% endif %}</div>
@@ -122,8 +122,8 @@ network.{% endif %}</p>
   <tr><th>A</th><th>Port</th><th>B</th><th>Port</th><th>Evidence</th></tr>
   {% for l in links %}
   <tr>
-    <td>{{ l.a_device }}</td><td class="mono">{{ l.a_interface }}</td>
-    <td>{{ l.b_device }}</td><td class="mono">{{ l.b_interface }}</td>
+    <td>{{ l.a_device | devlabel }}</td><td class="mono">{{ "" if l.a_interface == "?" and l.a_device | devlabel != l.a_device else l.a_interface }}</td>
+    <td>{{ l.b_device | devlabel }}</td><td class="mono">{{ "" if l.b_interface == "?" and l.b_device | devlabel != l.b_device else l.b_interface }}</td>
     <td class="muted">{{ l.source }}</td>
   </tr>
   {% endfor %}
@@ -161,7 +161,7 @@ network.{% endif %}</p>
     <td>{{ e.hostname or '-' }}</td>
     <td class="mono">{{ e.ip or '-' }}{{ ui.addr_more(e.addrs) }}</td>
     <td class="mono muted">{{ e.mac }}</td>
-    <td>{{ e.device or '-' }}</td>
+    <td>{{ (e.device | devlabel) or '-' }}</td>
     <td class="mono">{{ e.interface or '-' }}</td>
     <td class="mono">{{ e.vlan or '-' }}</td>
   </tr>

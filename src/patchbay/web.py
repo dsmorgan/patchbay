@@ -48,6 +48,7 @@ from .attention import (CATEGORIES, DEVICE_ROLES, device_dot, device_dot_title, 
                         poll_age, source_ages, speed_tier)
 from .config import (POLL_INTERVAL_DEFAULT, UNREADABLE, environment, load_settings,
                      stored_settings)
+from .place import device_label, place, unmanaged_label
 from .normalize import Aliases, no_vlan_ports, resolve_declarations, unmanaged_feeds
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
@@ -216,6 +217,9 @@ templates.env.filters["settings_link"] = settings_link
 templates.env.globals["settings_url"] = settings_nav.url
 templates.env.globals["group_url"] = settings_nav.group_url
 templates.env.filters["speed"] = human_speed
+# where an inferred unmanaged switch hangs, not its stored name (#584)
+templates.env.filters["devlabel"] = device_label
+templates.env.globals["place"] = place
 templates.env.filters["age"] = human_age
 
 
@@ -1290,8 +1294,11 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
             "dot": device_dot(d),
             "specs": sp,
             "role": d["role"], "rank": RANK[d["role"]],
-            "title": (f"{d['name']} · {d['model']}" if d["role"] == "unmanaged-switch"
-                      else d["name"]),
+            "title": (f"{device_label(d['name'])} · {d['model']}"
+                      if d["role"] == "unmanaged-switch" else d["name"]),
+            # "unmanaged switch on sw1 1/0/8" for an inferred one (#584); the
+            # name stays the key everything matches on
+            "where": unmanaged_label(d["name"]),
             "vlans": sorted(vl),
             "px": saved.get(d["name"], (None, None))[0],
             "py": saved.get(d["name"], (None, None))[1],

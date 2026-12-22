@@ -56,6 +56,7 @@ from .attention import (CABLE_RETAIN_DAYS, CANARY_CLEAR, CANARY_FLOOR, CANARY_FO
                         CANARY_MULTIPLIER, CANARY_WARMUP_H, DEVICE_DOWN_ROLES,
                         DEVICE_STALE_S, DOWN_STATES, EVENT_WINDOW_S,
                         GATEWAY_LOSS_PCT, STALE_SOURCE_KEY, attention_items)
+from .place import device_label
 from .silences import describe
 
 # History retention: a quarter covers "has this happened before?", and the
@@ -461,7 +462,7 @@ def held_text(item: dict, down: set[str],
                          ("paused", [d for d in devs if d in paused])):
         if names:
             verb = "is" if len(names) == 1 else "are"
-            parts.append(f"{', '.join(names)} {verb} {state}")
+            parts.append(f"{', '.join(device_label(n) for n in names)} {verb} {state}")
     return "held: " + " and ".join(parts)
 
 
