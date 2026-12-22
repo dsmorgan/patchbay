@@ -1064,6 +1064,34 @@ def test_a_devices_form_says_a_moved_device_needs_the_password_again(client, con
     assert "sw1" in cb.nodes(got.doc, got.login_secrets, st.Vault(env))[1]     # left out, as said
 
 
+def test_a_password_alone_never_drops_a_moved_logins_enable_password(client, conn, env, engine):
+    _set(conn, env, {"devices": DEVICES, "logins": [{"name": "switches", "user": "backup"}],
+                     "device_logins": [{"device": n, "login": "switches", "model": "ios"}
+                                       for n in ("sw1", "sw2")]},
+         entered={"switches": st.Typed(SECRET, ENABLE_PW)})
+    _set(conn, env, {"devices": [{"name": "sw1", "address": "192.0.2.99"}, *DEVICES[1:]]})
+    page = _devices_page(client)
+    assert _says(page, "sw1")[1] == [AGAIN, AGAIN]
+    assert _says(page, "sw2")[1] == [KEPT, "Saved. If you type a password, enter this too."]
+    assert "If you type a password, enter this too." in client.get("/settings/logins").text
+    before = st.read(conn).login_secrets
+    rid = login_view.login_id(st.read(conn).doc, before, "switches")
+    posts = [("/settings/devices/login", {"device": d, "login": "switches", "model": "ios",
+                                          "password": SECRET2}) for d in ("sw1", "sw2")]
+    posts.append(("/settings/logins", _form(old="switches", rid=rid, password=SECRET2,
+                                            **{"model.sw2": "ios"})))
+    for url, form in posts:
+        r = client.post(url, data=form, headers=SAME)
+        assert r.status_code == 400 and "enter it again too" in r.text, url
+        assert ENABLE_PW not in r.text and SECRET2 not in r.text
+        assert st.read(conn).login_secrets == before
+    r = client.post(posts[1][0], data={**posts[1][1], "enable": ENABLE_PW}, headers=SAME)
+    assert r.status_code == 303
+    got = st.read(conn)
+    assert st.open_login_all(st.Vault(env), "switches",
+                             got.login_secrets["switches"][0])[2] == ENABLE_PW
+
+
 def test_a_devices_form_says_when_nothing_is_saved_or_it_cant_tell(client, conn, env, engine):
     _set(conn, env, {"devices": DEVICES, "logins": [{"name": "switches", "user": "backup"}]})
     assert _says(_devices_page(client), "sw1")[0] == ["None saved. Enter one.", "None saved."]

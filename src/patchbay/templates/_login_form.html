@@ -24,7 +24,7 @@
       <input name="enable_env" spellcheck="false" placeholder="e.g. SWITCH_ENABLE_SECRET" value="{{ r.enable_env if r else '' }}"></label>
   </div>
   <p class="hint">For devices whose config takes privileged mode: the engine enters it with <span class="mono">enable</span>.
-    {% if r and r.enable %}A saved one is never shown. Leave this empty to keep it.{% endif %}</p>
+    {% if r and r.enable %}A saved one is never shown. Leave this empty to keep it.{% if r.state == "partly" %} If you type a password, enter this too.{% endif %}{% endif %}</p>
   {% if r and r.enable %}<label class="check"><input type="checkbox" name="no_enable"> Remove the saved enable password</label>{% endif %}
   {% if L.devices %}
   <fieldset class="f"><legend>Devices that use this login</legend>
