@@ -248,7 +248,7 @@ document.addEventListener("submit", e => {
 
   // the same breakpoints as web.py's `age` filter, so the ticking value
   // reads like the server-rendered one it replaces
-  const fmt = m => m < 60 ? `${Math.round(m)} min`
+  const fmt = m => Math.round(m) < 60 ? `${Math.round(m)} min`
                 : m < 2880 ? `${Math.round(m / 60)} h`
                 : `${Math.round(m / 1440)} d`;
 

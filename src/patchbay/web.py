@@ -44,11 +44,12 @@ from . import (managed, pins, premigrate, review, scheduled_backup, source_check
 from .attention import (CATEGORIES, DEVICE_ROLES, device_dot, device_dot_title, DEVICE_STALE_S, EVENT_WINDOW_S, OVERVIEW_ROLES,
                         PORT_DOWN_STATES, STALE_MIN,
                         device_totals, drift_report,
-                        gateway_state, human_age, human_speed, ip_sort_key, ipam_link,
+                        gateway_state, human_age, human_size, human_speed, ip_sort_key, ipam_link,
                         link_speed_bps, poll_age, source_ages, speed_tier)
 from .config import (POLL_INTERVAL_DEFAULT, UNREADABLE, environment, load_settings,
                      stored_settings)
 from .place import device_label, unmanaged_label
+from .timefmt import local_time, local_zone
 from .normalize import Aliases, no_vlan_ports, resolve_declarations, unmanaged_feeds
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
@@ -243,18 +244,14 @@ templates.env.filters["devlabel"] = device_label
 templates.env.filters["age"] = human_age
 
 
-def stamp(ts) -> str:
-    """An epoch time as the local date and minute, for a tooltip or a line
-    of text (#468)."""
-    return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts else ""
-
-
 def ago(ts) -> str:
     """How long ago an epoch time was, as human_age words it (#468)."""
     return human_age(max(0, (db.now() - ts) / 60)) if ts else ""
 
 
-templates.env.filters["stamp"] = stamp
+templates.env.filters["stamp"] = local_time
+templates.env.filters["size"] = human_size
+templates.env.globals["local_zone"] = local_zone
 templates.env.filters["ago"] = ago
 templates.env.filters["gateway_state"] = gateway_state
 # a device's dot color, from the state the rail counts with (#577)
@@ -2220,8 +2217,7 @@ def _mcp_token_view(conn: sqlite3.Connection, settings, env) -> dict:
     held = mcp_token.read(conn)
     return {"env": bool(settings.mcp_token), "signed_in": sources.signed_in(env),
             "exists": held is not None, "version": mcp_token.version(held),
-            "created": time.strftime("%Y-%m-%d %H:%M", time.localtime(held[1]))
-            if held and held[1] else None}
+            "created": local_time(held[1]) if held and held[1] else None}
 
 
 def _backup_ago(view: dict) -> dict:
@@ -2666,7 +2662,7 @@ def backups_page(request: Request, _: None = Depends(_backup_download_gate)):
     found = scheduled_backup.downloadable(premigrate.backup_dir(settings.db_path))
     secure = auth.served_over_https(request, settings)
     response = templates.TemplateResponse(request, "backups.html", {
-        "backups": [{**b, "when": time.strftime("%Y-%m-%d %H:%M", time.localtime(b["mtime"])),
+        "backups": [{**b, "when": local_time(b["mtime"]),
                      "kind_text": {"scheduled": "scheduled", "upgrade": "before an upgrade",
                                    "manual": "patchbay backup"}[b["kind"]]} for b in found],
         "secure": secure, "key_file": key_file(environment())})
@@ -2945,7 +2941,7 @@ def snapshots(request: Request):
             continue
         found.append({
             "name": name,
-            "when": ts.strftime("%Y-%m-%d %H:%M:%S"),
+            "when": local_time(ts.timestamp()),
             "ts": ts,
             "tiers": kept.get(name, ()),
             "size_mb": round(size / 1e6, 1),
@@ -2972,7 +2968,7 @@ def snapshots(request: Request):
         # the sidecar is keyed by file name, which the year folder leaves alone
         entry = log.get(name) or {}
         alert_found.append({
-            "name": name, "when": ts.strftime("%Y-%m-%d %H:%M:%S"), "ts": ts,
+            "name": name, "when": local_time(ts.timestamp()), "ts": ts,
             "alerts": entry.get("alerts") or [], "more": entry.get("more") or 0,
             "size_mb": round(size / 1e6, 1),
             "href": f"/snapshots/{name}",

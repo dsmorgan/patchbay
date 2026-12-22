@@ -44,6 +44,7 @@ from typing import Any, Callable, Iterable, Mapping
 from . import db, pins, sources as src
 from .retention import parse_keep_spec
 from .sources import FALSE, SOURCES, TRUE
+from .timefmt import local_time
 from .vault import KeyProblem, Scratch, Vault, holds_sealed
 
 SEEDED = "settings_seeded"      # the app_state row that says seeding happened
@@ -1951,7 +1952,7 @@ def history(conn: sqlite3.Connection, limit: int,
             "ORDER BY id DESC LIMIT ?", (limit,)):
         when = ""
         try:
-            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
+            when = local_time(ts)
             old, new = (None if v is None else json.loads(v) for v in (old, new))
             if name == "*":
                 n = sum(len(v) if isinstance(v, list) else 1 for v in new.values())

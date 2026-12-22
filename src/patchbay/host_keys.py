@@ -98,6 +98,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import config_backup, config_repo, rotation, settings_store
+from .timefmt import local_time
 
 STATE_FILE, KNOWN_FILE = "state.json", "known_hosts"     # in hostkeys/
 STATE = f"{config_backup.HOSTKEYS}/{STATE_FILE}"
@@ -223,7 +224,7 @@ class View:
 
 
 def _when(epoch: int | None) -> str:
-    return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(epoch)) if epoch else ""
+    return local_time(epoch) if epoch else ""
 
 
 def _host(token: str) -> str:

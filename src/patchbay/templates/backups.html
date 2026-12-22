@@ -20,7 +20,7 @@ and restore</a>.</p>
   <tr><th>file</th><th>kind</th><th>taken</th><th>size</th><th></th></tr>
   {% for b in backups %}
   <tr><td class="mono">{{ b.name }}</td><td>{{ b.kind_text }}</td><td>{{ b.when }}</td>
-    <td>{{ "{:,}".format(b.size) }} bytes</td>
+    <td>{{ b.size | size }}</td>
     <td><a href="/backups/download?name={{ b.name | urlencode }}" download>Download</a></td></tr>
   {% endfor %}
 </table></div>

@@ -29,6 +29,7 @@ from .attention import DEVICE_STALE_S
 from .config import Settings
 from .redact import redact_xml, strip_stamps
 from .retention import alert_prunable, classify, year_of
+from .timefmt import local_time
 from .ports import natural, port_kind
 
 log = logging.getLogger(__name__)
@@ -495,7 +496,7 @@ def generate(settings: Settings) -> str:
     font_url = "data:font/woff2;base64," + base64.b64encode(font).decode()
     return web.templates.env.get_template("snapshot.html").render(
         graph_json=graph_json, routed_json=routed_json, peak_ready=peak_ready, d3_js=d3_js,
-        graphs_error=graphs_error, generated=time.strftime("%Y-%m-%d %H:%M %Z"), ages=ages,
+        graphs_error=graphs_error, generated=local_time(time.time()), ages=ages,
         devices=devices, links=links, vlans=vlans, subnets=subnets,
         endpoints=endpoints, gateways=gateways, configs=configs,
         configs_error=configs_error,
@@ -928,7 +929,7 @@ def take_alert_snapshot(settings: Settings, notes, *, now: float | None = None) 
         return [f"[warn] alert snapshot: {type(e).__name__}: {e}"]
     if until is not None:
         return ["[ok]   alert snapshot: in cooldown until "
-                + time.strftime("%H:%M", time.localtime(until))]
+                + local_time(until, "%H:%M")]
 
     lines: list[str] = []
     path: Path | None = None

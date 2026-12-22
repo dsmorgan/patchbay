@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 
 from patchbay import auth, cli, db as pdb, premigrate, review
 from patchbay import scheduled_backup as sb
+from patchbay.attention import human_size
 from patchbay import settings_store as store
 from patchbay.config import load_settings
 
@@ -275,7 +276,8 @@ def test_settings_says_when_the_last_backup_ran_and_how_big_it_was(settings):
 
     real_run(settings, at(4))
     page = TestClient(web.app).get("/settings/backups").text
-    assert "Last backup" in page and stored(settings)["name"] in page and "bytes" in page
+    assert "Last backup" in page and stored(settings)["name"] in page
+    assert human_size(stored(settings)["size"]) in page and "Backs up every day at" in page
     assert "every day at" in page and "03:00" in page
 
 

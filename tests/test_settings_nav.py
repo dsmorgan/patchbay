@@ -234,7 +234,7 @@ def test_each_section_says_how_it_stands(path, client, clean_env):
                "poll_interval": 120, "update_check": False})
     body = client.get("/settings").text
     for words in ("2 entries", "2 lines, 1 not on the map", "1 panel",
-                  "every 120 s, no update check", "sign-in off", "no settings file",
+                  "every 2 minutes, no update check", "sign-in off", "no settings file",
                   "0 devices", "0 credentials", "0 logins"):
         assert words in body, words
     nav_part = client.get("/settings/cables").text.split('id="live-setnav"')[1].split("</nav>")[0]

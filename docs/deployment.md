@@ -143,7 +143,7 @@ keys, and each has a default:
 | `PATCHBAY_DATA` | The volume `data` | Where `/data` lives |
 | `PATCHBAY_CONFIGS` | The volume `configs` | Where the config backup engine's files live |
 | `PATCHBAY_SHARE` | The volume `share` | Where `/share` lives |
-| `TZ` | `UTC` | The time zone of every container. The daily snapshot and the scheduled backup follow it |
+| `TZ` | `UTC` | The time zone of every container. The UI shows clock times in it, and the daily snapshot and the scheduled backup follow it. See [Time zone](configuration.md#time-zone) |
 
 A path in `PATCHBAY_DATA`, `PATCHBAY_CONFIGS`, or `PATCHBAY_SHARE` makes that
 volume a folder on the host. Start it with `./` or `/`, as in

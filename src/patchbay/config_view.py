@@ -42,6 +42,7 @@ import httpx
 from . import config_backup, config_repo, limits
 from .config_repo import NoConfig, RepoProblem
 from .snapshot import scrub_config
+from .timefmt import local_time
 
 # cross-device "what changed" timeline: entries across every node, per node,
 # and a wall-clock budget so one slow oxidized instance can't hang the page
@@ -285,7 +286,7 @@ def ox_history(client, nodes: list[dict],
             ts = ox_ts(date)
             entries.append({
                 "node": name, "oid": oid, "prev": prev,
-                "date": utc_str(ts) or date,
+                "date": local_time(ts) or date,
                 "ts": ts,
                 "message": (v.get("message") or v.get("subject") or "").strip(),
                 "author": _ox_author(v), "href": href,
@@ -386,7 +387,7 @@ def unread_reason(why: str | None, when: str | None = None) -> str | None:
 
 def unread_nodes(conn: sqlite3.Connection) -> list[dict]:
     """The nodes patchbay couldn't read at the last poll of the config backup
-    engine: {node, device, why, at (epoch or None), when (UTC text or None)}.
+    engine: {node, device, why, at (epoch or None), when (local time or None)}.
     Empty before a poll has stored them, or on a database from before #613."""
     row = conn.execute("SELECT payload FROM raw_payloads WHERE source = 'oxidized' "
                        "AND endpoint = ? ORDER BY fetched_at DESC, rowid DESC LIMIT 1",
@@ -402,18 +403,8 @@ def unread_nodes(conn: sqlite3.Connection) -> list[dict]:
             continue
         at = i.get("at") if isinstance(i.get("at"), (int, float)) else None
         out.append({"node": i["node"], "device": i["device"], "why": i["why"], "at": at,
-                    "when": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(at))
-                    if at is not None else None})
+                    "when": local_time(at) or None})
     return out
-
-
-def utc_str(ts: float | None) -> str | None:
-    """Config history renders every timestamp the same way: UTC, labeled.
-    Oxidized hands out git dates (UTC) while patchbay-held revisions store
-    epochs; formatting locally left the page half local, half UTC."""
-    if ts is None:
-        return None
-    return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
 def canon_names(conn: sqlite3.Connection) -> set[str]:
@@ -426,7 +417,7 @@ def held_versions(conn: sqlite3.Connection, device: str) -> list[dict]:
         "WHERE device = ? ORDER BY fetched_at DESC, id DESC", (device,)).fetchall()
     return [{
         "oid": str(r["id"]), "num": i + 1,
-        "date": utc_str(r["fetched_at"]),
+        "date": local_time(r["fetched_at"]),
         "ts": r["fetched_at"],
         "message": r["message"] or "", "author": r["author"],
         "prev": str(rows[i + 1]["id"]) if i + 1 < len(rows) else None,
@@ -475,7 +466,7 @@ def held_overview(conn: sqlite3.Connection) -> dict:
                       "ip": mgmt_ips.get(device),
                       "model": "config.xml", "group": "api", "held": True,
                       "status": "success",
-                      "time": utc_str(latest["t"]) if latest and latest["t"] else None})
+                      "time": local_time(latest["t"]) if latest and latest["t"] else None})
     return {"nodes": nodes, "entries": held_timeline(conn), "canon": canon_names(conn)}
 
 
@@ -496,7 +487,7 @@ def ox_node_row(n: dict, canon: set[str]) -> dict:
         "ip": n.get("ip"),
         "model": n.get("model"), "group": n.get("group"),
         "status": last.get("status") or n.get("status") or "never",
-        "time": (utc_str(ox_ts(str(raw_time))) or raw_time if raw_time else None),
+        "time": (local_time(ox_ts(str(raw_time))) or raw_time if raw_time else None),
     }
 
 
