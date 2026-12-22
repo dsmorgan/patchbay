@@ -63,6 +63,7 @@ import httpx
 from . import alerting, db
 from .attention import human_age, text_without_detail
 from .config import environment
+from .timefmt import local_time
 from .vault import KeyProblem, webhook_url
 
 PRESETS = {"kuma": "Uptime Kuma push monitor", "generic": "generic webhook (JSON POST)"}
@@ -1057,7 +1058,7 @@ def send_test(conn: sqlite3.Connection, tid: int, *,
 def page_context(conn: sqlite3.Connection) -> dict:
     """What the Transports tab renders. URLs leave here masked only."""
     def when(ts):
-        return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts else None
+        return local_time(ts) if ts else None
 
     transports = [{
         "id": r["id"], "name": r["name"], "kind": r["kind"], "enabled": bool(r["enabled"]),

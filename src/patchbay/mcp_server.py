@@ -1295,8 +1295,8 @@ class Unpinned(BaseModel):
 
 class PinRefusal(BaseModel):
     status: int | None = Field(description="LibreNMS's HTTP status: 401 or 403")
-    since: float = Field(description="When LibreNMS last refused a write (Unix time)")
-    next_try: float = Field(description="When a poll next tries a write (Unix time); "
+    since: str = Field(description="When LibreNMS last refused a write (UTC, ISO 8601)")
+    next_try: str = Field(description="When a poll next tries a write (UTC, ISO 8601); "
                             "a Sync on Ops or pin-ips --apply tries at once")
     waiting: list[str] = Field(description="The LibreNMS devices waiting for a pin")
     reason: str
@@ -1415,7 +1415,7 @@ def _text(value: Any) -> str | None:
 def _pin_refusal(r: dict | None) -> PinRefusal | None:
     if r is None:
         return None
-    return PinRefusal(status=r["status"], since=r["at"], next_try=r["retry_at"],
+    return PinRefusal(status=r["status"], since=iso_utc(r["at"]), next_try=iso_utc(r["retry_at"]),
                       waiting=r["waiting"][:find_mod.FIND_LIMIT], reason=r["reason"],
                       fix=r["fix"])
 

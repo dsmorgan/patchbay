@@ -277,6 +277,17 @@ poll before the next one starts: 300 seconds by default, and from 1 second to a
 day (86400). A sleeping poller notices a change within 15 seconds. `/healthz`
 reports the poller stale after three intervals.
 
+### Time zone
+
+The UI and the HTML snapshot show clock times in the server's local time, with the
+zone's abbreviation, such as `2026-12-22 14:54 EST`. The daily snapshot and the
+scheduled backup run by the same clock. To set the zone, put a time zone name in the
+`.env` beside the stack file, such as `TZ=America/New_York`, and run
+`docker compose up -d`. The default is `UTC`. With the Podman units, see
+[Podman](podman.md).
+
+Stored times, exports, backup file names, and MCP answers stay in UTC.
+
 ### Scheduled backups
 
 The poller backs up the database once a day, with the method of `patchbay backup`

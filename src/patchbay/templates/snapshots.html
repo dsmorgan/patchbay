@@ -82,7 +82,7 @@ change this on <a href="{{ settings_url('alert-snapshots') }}">Settings</a>.</p>
 <p class="muted" style="font-size: 0.85rem">
 Written to <span class="mono" style="overflow-wrap: anywhere">{{ settings_view.dir }}</span>{% if settings_view.deliver_dir
 %}, delivered to <span class="mono" style="overflow-wrap: anywhere">{{ settings_view.deliver_dir }}</span>{% endif %}
-· {% if settings_view.at %}one written automatically at {{ settings_view.at }} daily
+· {% if settings_view.at %}one written automatically at {{ settings_view.at }} {{ local_zone() }} daily
 {% else %}on-demand only{% endif %} ·
 {% if settings_view.keep %}keeping {{ settings_view.keep.describe() }}.
 {% else %}pruning nothing this run, because patchbay can't read how many to keep

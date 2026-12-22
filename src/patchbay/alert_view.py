@@ -9,27 +9,27 @@ that may migrate the database (`db.init`) do so before calling in.
 from __future__ import annotations
 
 import sqlite3
-import time
+from datetime import datetime, timezone
 
 from . import alerting, db, silences
-from .attention import EVENT_WINDOW_S, attention_items, stamp_first_seen
+from .attention import EVENT_WINDOW_S, attention_items, human_age, stamp_first_seen
+from .timefmt import local_time
 
 # History shows the newest events; the table holds up to
 # alerting.EVENT_KEEP_MAX, which is an archive, not a page
 ALERT_HISTORY_ROWS = 200
 
 
-def span(mins: float) -> str:
-    """A compact duration for the attention lists: minutes, then hours,
-    then days. Each unit rounds before its boundary check, so 59.6 minutes
-    reads as 1h, not 60m, and 47.9 hours as 2d, not 48h."""
-    m = round(mins)
-    if m < 60:
-        return f"{m}m"
-    h = round(mins / 60)
-    if h < 48:
-        return f"{h}h"
-    return f"{round(mins / 1440)}d"
+def _shown_detail(detail: str | None) -> str | None:
+    """A history detail as the page shows it: the boot time that
+    db.record_boot stores in UTC reads as local time (#620)."""
+    if not (detail and detail.startswith("booted at ")):
+        return detail
+    try:
+        at = datetime.strptime(detail, "booted at %Y-%m-%d %H:%M UTC")
+    except ValueError:
+        return detail
+    return "booted at " + local_time(at.replace(tzinfo=timezone.utc).timestamp())
 
 
 def since(ts: float | None) -> str:
@@ -37,18 +37,18 @@ def since(ts: float | None) -> str:
     first-seen. None means the poll hasn't recorded it yet — just noticed."""
     if ts is None:
         return "new"
-    return span(max(0, (db.now() - ts) / 60))
+    return human_age(max(0, (db.now() - ts) / 60))
 
 
 def event_leaves(it: dict) -> str | None:
     """How long until a one-shot event leaves the Active tab (#154), or
     None for an item that is not an event. An event has no condition to
     end, so it stays EVENT_WINDOW_S after it happened and then drops off.
-    The remaining time never reads as 0m while the row is still shown."""
+    The remaining time never reads as 0 min while the row is still shown."""
     rule = alerting.RULES.get(it.get("rule"))
     if rule is None or not rule.event or it.get("at") is None:
         return None
-    return span(max(1, (it["at"] + EVENT_WINDOW_S - db.now()) / 60))
+    return human_age(max(1, (it["at"] + EVENT_WINDOW_S - db.now()) / 60))
 
 
 def mark_held(conn: sqlite3.Connection, items: list[dict]) -> None:
@@ -100,8 +100,7 @@ def alert_history(conn: sqlite3.Connection, *, category: str | None = None,
     if since is not None:
         where.append("ts >= ?"); args.append(since)
     return [
-        {**dict(r), "when": time.strftime("%Y-%m-%d %H:%M",
-                                          time.localtime(r["ts"]))}
+        {**dict(r), "when": local_time(r["ts"]), "detail": _shown_detail(r["detail"])}
         for r in conn.execute(
             "SELECT * FROM alert_events"
             + (" WHERE " + " AND ".join(where) if where else "")

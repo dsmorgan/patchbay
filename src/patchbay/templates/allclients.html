@@ -20,7 +20,7 @@
     {{ ui.endpoint_cells(r.e, addrs.get(r.e.mac)) }}
     <td>{{ r.e.interface or '-' }}</td>
     <td class="mono">{{ r.e.vlan or '-' }}</td>
-    <td class="mono {{ 'muted' if not r.active }}">{% if r.mins is none %}-{% elif r.mins < 1 %}now{% else %}{{ r.mins | round | int }}m ago{% endif %}</td>
+    <td class="mono {{ 'muted' if not r.active }}">{% if r.mins is none %}-{% elif r.mins < 1 %}now{% else %}{{ r.mins | age }} ago{% endif %}</td>
   </tr>
   {% endfor %}
 </table>

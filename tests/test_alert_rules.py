@@ -506,8 +506,8 @@ def test_event_row_says_when_it_leaves_the_active_tab(clean_env, tmp_path, monke
 
     page = client.get("/alerts").text
     event = _active_row(page, "fw1 config changed: opened 443 — admin")
-    assert event is not None and "18h" in event
-    assert " · event · leaves in 6h</span>" in event
+    assert event is not None and "18 h" in event
+    assert " · event · leaves in 6 h</span>" in event
     assert "stays on this tab for 24 hours after it happens" in event
     condition = _active_row(page, "switch sw1 is down")
     assert condition is not None and "leaves in" not in condition
@@ -515,12 +515,12 @@ def test_event_row_says_when_it_leaves_the_active_tab(clean_env, tmp_path, monke
     t["now"] += 6 * 3600 - 30 * 60                       # 30 minutes left
     event = _active_row(client.get("/alerts").text,
                         "fw1 config changed: opened 443 — admin")
-    assert event is not None and "leaves in 30m" in event
+    assert event is not None and "leaves in 30 min" in event
 
     t["now"] += 30 * 60 - 20                             # 20 seconds left
     event = _active_row(client.get("/alerts").text,
                         "fw1 config changed: opened 443 — admin")
-    assert event is not None and "leaves in 1m" in event
+    assert event is not None and "leaves in 1 min" in event
 
     t["now"] += 21                                       # past 24 hours: gone
     page = client.get("/alerts").text
@@ -529,13 +529,12 @@ def test_event_row_says_when_it_leaves_the_active_tab(clean_env, tmp_path, monke
 
 
 @pytest.mark.parametrize("mins, text", [
-    (0, "0m"), (59.4, "59m"), (59.6, "1h"), (90, "2h"),
-    (47.4 * 60, "47h"), (47.6 * 60, "2d"), (3 * 1440, "3d")])
-def test_span_rounds_before_it_picks_the_unit(mins, text):
-    # #154 review: 59.6 minutes is 1h, not 60m; 47.6 hours is 2d, not 48h
-    from patchbay.alert_view import span
-
-    assert span(mins) == text
+    (0, "0 min"), (59.4, "59 min"), (59.6, "1 h"), (90, "2 h"),
+    (47.4 * 60, "47 h"), (47.6 * 60, "48 h"), (48 * 60, "2 d"), (3 * 1440, "3 d")])
+def test_durations_round_before_they_pick_the_unit(mins, text):
+    # #154 review: 59.6 minutes is 1 h, not 60 min. Attention lists use the
+    # same words as the rest of the UI (#620)
+    assert attention.human_age(mins) == text
 
 
 def test_event_rule_summaries_name_the_window(clean_env):

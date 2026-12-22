@@ -1009,6 +1009,7 @@ def test_aggregate_clients(clean_env, tmp_path, client):
     assert "tablet" not in body                       # stale client hidden
     every = client.get("/clients?state=all").text
     assert "tablet" in every
+    assert " ago</td>" in every and not _re.search(r"\d[mhd] ago", every)     # "3 h ago" (#620)
     assert 'href="/clients">all AP clients →</a>' in client.get("/").text
 
 

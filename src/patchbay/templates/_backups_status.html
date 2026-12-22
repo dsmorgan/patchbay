@@ -5,11 +5,11 @@
     {% elif backups.mode == "off" %}
     <p>Scheduled backups are off.</p>
     {% else %}
-    <p>Next backup: every day at <span class="mono">{{ backups.at }}</span>, keeping
+    <p>Backs up every day at <span class="mono">{{ backups.at }}</span> {{ local_zone() }}, keeping
       {% if backups.keep == 0 %}every one{% else %}the newest {{ backups.keep }}{% endif %}.</p>
     {% endif %}
     {% if backups.tried and backups.ok %}
-    <p>Last backup: <span class="mono">{{ backups.name }}</span>, {{ "{:,}".format(backups.size) }} bytes,
+    <p>Last backup: <span class="mono">{{ backups.name }}</span>, {{ backups.size | size }},
       {{ backups.ago_text }} ago.</p>
     {% elif backups.tried %}
     <p class="warn">⚠ The last backup failed {{ backups.ago_text }} ago: {{ backups.error }}</p>

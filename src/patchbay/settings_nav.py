@@ -476,11 +476,24 @@ def _panels(v: Mapping[str, Any]) -> dict[str, Any]:
     return _state(_n(n, "panel") if n else "looks for [12]")
 
 
+def _interval(seconds: Any) -> str:
+    """A poll interval in words: "5 minutes", "minute", "90 seconds"."""
+    try:
+        n = int(seconds)
+    except (TypeError, ValueError):
+        return f"{seconds} seconds"
+    for size, unit in ((3600, "hour"), (60, "minute"), (1, "second")):
+        if n and n % size == 0:
+            k = n // size
+            return unit if k == 1 else f"{k} {unit}s"
+    return f"{n} seconds"
+
+
 def _polling(v: Mapping[str, Any]) -> dict[str, Any]:
     poll = _value(v, "poll_interval")
     every = (poll["inputs"][""] or poll["single"].default) if poll else ""
     updates = _value(v, "update_check")
-    return _state(f"every {every} s"
+    return _state(f"every {_interval(every)}"
                   + ("" if not updates or updates["inputs"][""] else ", no update check"))
 
 

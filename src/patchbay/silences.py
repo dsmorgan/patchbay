@@ -31,6 +31,8 @@ import re
 import sqlite3
 import time
 
+from .timefmt import local_time
+
 KINDS = {"device": "device", "port": "port", "category": "category", "key": "this alert"}
 
 # The choices a silence form offers, in hours. 24 is the default: "I know"
@@ -124,7 +126,7 @@ def scopes_for(item: dict) -> list[tuple[str, str]]:
 def until_text(s: dict) -> str:
     if s["until"] is None:
         return "permanent"
-    return time.strftime("%Y-%m-%d %H:%M", time.localtime(s["until"]))
+    return local_time(s["until"])
 
 
 def describe(s: dict) -> str:
@@ -202,8 +204,7 @@ def page_context(conn: sqlite3.Connection, *, now: float | None = None) -> dict:
     for s in all_silences(conn):
         rows.append({**s, "live": is_live(s, now), "what": describe(s),
                      "until_text": until_text(s),
-                     "created_text": time.strftime("%Y-%m-%d %H:%M",
-                                                   time.localtime(s["created_at"]))
+                     "created_text": local_time(s["created_at"])
                                      if s["created_at"] else None})
     rows.sort(key=lambda s: not s["live"])     # stable: newest first within each
     return {"silences": rows, "silence_kinds": KINDS, "durations": DURATIONS,

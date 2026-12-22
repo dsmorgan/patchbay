@@ -100,6 +100,17 @@ def human_speed(bps) -> str:
     return f"{bps / 1e9:g}G" if bps >= 1_000_000_000 else f"{bps / 1e6:g}M"
 
 
+def human_size(size: int) -> str:
+    """A file size in words: "512 bytes", "1.1 MB" (decimal units)."""
+    if size < 1000:
+        return f"{size} bytes"
+    for unit in ("kB", "MB", "GB"):
+        size /= 1000
+        if round(size, 1) < 1000:
+            break
+    return f"{size:.1f} {unit}"
+
+
 def human_age(mins) -> str:
     """Data age: minutes while they're readable, then hours, then days —
     "967 min ago" is arithmetic homework, "16 h ago" is a fact. The header,

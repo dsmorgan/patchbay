@@ -16,6 +16,23 @@ import pytest
 
 from patchbay import db as pdb
 
+# pages write clock times in the server's zone (#620): pin it, so the suite
+# reads the same on every machine
+os.environ["TZ"] = "UTC"
+time.tzset()
+
+
+@pytest.fixture()
+def server_zone(monkeypatch):
+    """set(name) runs the rest of the test in that zone, then restores it."""
+    def set_zone(name: str) -> None:
+        monkeypatch.setenv("TZ", name)
+        time.tzset()
+
+    yield set_zone
+    monkeypatch.undo()
+    time.tzset()
+
 
 @pytest.fixture()
 def conn():

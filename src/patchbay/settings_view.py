@@ -386,7 +386,7 @@ SINGLES: dict[str, Single] = {
         docs="configuration.md#scheduled-backups"),
     "backup_at": Single(
         "Daily backup at",
-        "Local time where patchbay runs, from its TZ. A backup that fails is tried again an "
+        "Local time where patchbay runs, set by TZ (UTC if unset). A backup that fails is tried again an "
         "hour later.", Clock(), "03:00", docs="configuration.md#scheduled-backups"),
     "backup_keep": Single(
         "Scheduled backups to keep",
@@ -395,7 +395,7 @@ SINGLES: dict[str, Single] = {
         Whole(), "7", "backups", docs="configuration.md#scheduled-backups"),
     "snapshot_at": Single(
         "Daily snapshot at",
-        "Local time where patchbay runs. With no time, patchbay takes no daily snapshot, and "
+        "Local time where patchbay runs, set by TZ (UTC if unset). With no time, patchbay takes no daily snapshot, and "
         "you can still take one on Snapshots.", Clock(), "no daily snapshot",
         docs="configuration.md#snapshots"),
     "snapshot_keep": Single(

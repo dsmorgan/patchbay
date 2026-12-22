@@ -19,6 +19,7 @@ import sqlite3
 
 from .normalize import no_vlan_ports
 from .ports import port_kind
+from .timefmt import local_time
 
 # the roles the topology map draws as nodes
 TOPO_ROLES = ("firewall", "router", "switch", "hypervisor", "ap", "unmanaged-switch")
@@ -235,11 +236,9 @@ UNKNOWN_BACKUP = {"at": None, "when": None, "age_min": None, "old": True,
 
 def config_backups(conn: sqlite3.Connection, dev_name: str) -> dict[str, dict]:
     """When each source backed up the config that the device's VLAN rows
-    came from: source -> {"at" (epoch), "when" (UTC text), "age_min",
+    came from: source -> {"at" (epoch), "when" (local time), "age_min",
     "old", "unknown"}. A device is as old as its oldest node's backup, and
     a node without a time makes it unknown (`UNKNOWN_BACKUP`)."""
-    import time
-
     from . import db
 
     # the MCP server reads without migrating, maybe a file from before #297
@@ -256,7 +255,7 @@ def config_backups(conn: sqlite3.Connection, dev_name: str) -> dict[str, dict]:
             out[r["source"]] = UNKNOWN_BACKUP
             continue
         out[r["source"]] = {"at": r["at"],
-                            "when": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(r["at"])),
+                            "when": local_time(r["at"]),
                             "age_min": max(0.0, (now - r["at"]) / 60),
                             "old": now - r["at"] > BACKUP_OLD_S, "unknown": False}
     # a node whose latest backup patchbay couldn't read keeps its earlier
