@@ -325,8 +325,11 @@ TABLES: dict[str, Table] = {
         own_name=True),
     "vlan_filters": Table(
         "Trunks that carry only some VLANs", "Add a trunk",
-        "patchbay can't read which VLANs a trunk allows, so it assumes every one. If a trunk "
-        "carries fewer, list them here.",
+        "patchbay reads which VLANs a port allows from your switches' config backups. For a "
+        "trunk on a switch with no backup it can read (Config backup is off for it, or patchbay "
+        "can't read that model's VLANs), patchbay assumes the trunk carries every VLAN, so "
+        "list the ones it does carry here. You can also add a row to correct what patchbay "
+        "read: a row here wins over the config.",
         {"port": Field("Trunk port", Port()),
          "vlans": Field("VLANs", Vlans(), "Separate them with commas. A range works too: "
                                           "1, 24, 30-39.")}),
@@ -659,6 +662,18 @@ class Known:
                                      "WHERE hostname IS NOT NULL AND hostname != ''"):
             self._hosts.setdefault(canonical_name(name), ip or "")
         self._ports: dict[str, set[str]] = {}
+        self._config_vlans: dict[tuple[str, str], set[int]] | None = None
+
+    def config_vlans(self, device: str, port: str) -> set[int]:
+        """The VLANs a port's backed-up config (or the firewall) says it
+        carries, tagged or not, as the VLAN filter compares them. Empty:
+        nothing says."""
+        if self._config_vlans is None:
+            self._config_vlans = {}
+            for dev, iface, vid in self._conn.execute(
+                    "SELECT device, interface, vid FROM port_vlans WHERE source != 'vsphere'"):
+                self._config_vlans.setdefault((dev, iface), set()).add(vid)
+        return self._config_vlans.get((device, port), set())
 
     def own_name(self, name: str) -> str | None:
         """The name patchbay has for what someone calls `name`, or None."""
@@ -771,6 +786,40 @@ def _cell(kind: Text, value: Any, known: Known, networks: dict[str, str],
     return {"text": kind.fill(value)[""]}
 
 
+def vlan_text(ids) -> str:
+    """VLAN ids as the editor takes them: 1, 24, 30-39."""
+    out, run = [], []
+    for v in sorted(set(ids)) + [None]:
+        if run and v == run[-1] + 1:
+            run.append(v)
+            continue
+        if run:
+            out.append(str(run[0]) if len(run) == 1 else
+                       (f"{run[0]}, {run[1]}" if len(run) == 2 else f"{run[0]}-{run[-1]}"))
+        run = [v] if v is not None else []
+    return ", ".join(out)
+
+
+def _vlan_mark(e: Mapping[str, Any], known: Known) -> dict[str, str] | None:
+    """What a VLAN filter says about itself: whether the device and port are
+    known, and whether the row repeats the config's VLANs. Information only:
+    nothing here deletes a row."""
+    t = Port().fill(e.get("port"))
+    own = known.own_name(t["device"])
+    if own is None:
+        return {"kind": "gone", "text": "No such device"}
+    if known.ports(own) and t["port"] not in known.ports(own):
+        return {"kind": "gone", "text": "No such port"}
+    config = known.config_vlans(own, t["port"])
+    if not config:
+        return None
+    mine = {v for term in e.get("vlans") or () for v in store.vlan_range(term) or ()}
+    if mine == config:
+        return {"kind": "same", "text": "Same as the switch's config: you can delete this row"}
+    return {"kind": "differs",
+            "text": f"Differs from the switch's config (config: {vlan_text(config)})"}
+
+
 def default_text(name: str) -> str:
     s = SINGLES[name]
     if name == "snapshot_keep":
@@ -798,6 +847,7 @@ def tables(doc: Mapping[str, Any], known: Known) -> list[dict[str, Any]]:
             inputs = {input_name(k, p): text for k, f in t.fields.items()
                       for p, text in f.input.fill(e.get(k)).items()}
             rows.append({"id": rid, "cells": cells, "note": e.get("note", ""),
+                         "mark": _vlan_mark(e, known) if name == "vlan_filters" else None,
                          "text": value_text(name, {k: v for k, v in e.items() if k != "note"}),
                          "inputs": {**inputs, "note": e.get("note", "")}})
         if not ordered:
