@@ -632,9 +632,12 @@ def held_node(conn: sqlite3.Connection, node: str, want: str | None,
 def ox_version_row(raw: list[dict], i: int) -> dict:
     """Version `i` of a node's Oxidized list, as the node page lists it."""
     v = raw[i]
+    date = v.get("date") or v.get("time")
     return {
         "oid": v.get("oid", ""), "num": i + 1,
-        "date": v.get("date") or v.get("time"),
+        # `date` stays as Oxidized wrote it (it goes back to their API, and
+        # MCP parses it); `shown` is the page's
+        "date": date, "shown": local_time(ox_ts(str(date or ""))) or date,
         "message": (v.get("message") or v.get("subject") or "").strip(),
         "author": _ox_author(v),
         "prev": raw[i + 1].get("oid", "") if i + 1 < len(raw) else None,

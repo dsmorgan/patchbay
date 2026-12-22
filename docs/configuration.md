@@ -283,8 +283,9 @@ The UI and the HTML snapshot show clock times in the server's local time, with t
 zone's abbreviation, such as `2026-12-22 14:54 EST`. The daily snapshot and the
 scheduled backup run by the same clock. To set the zone, put a time zone name in the
 `.env` beside the stack file, such as `TZ=America/New_York`, and run
-`docker compose up -d`. The default is `UTC`. With the Podman units, see
-[Podman](podman.md).
+`docker compose up -d`. The default is `UTC`. Check the spelling: with a mistyped
+name, patchbay shows UTC time under a wrong label. With the Podman units, put `TZ`
+in `~/.config/patchbay/.env`; see [Podman](podman.md#local-changes).
 
 Stored times, exports, backup file names, and MCP answers stay in UTC.
 

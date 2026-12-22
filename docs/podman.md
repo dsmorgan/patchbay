@@ -101,8 +101,8 @@ A release replaces the units, so don't edit the extracted files, except the
   beside the unit, with only the keys you change:
 
   ```ini
-  [Container]
-  Environment=TZ=Europe/Berlin
+  [Service]
+  TimeoutStartSec=900
   ```
 
   An upgrade keeps the drop-in, so a drop-in that sets `Image=` pins that unit
@@ -132,7 +132,8 @@ A unit that you override stops following the release: check it after each
 upgrade.
 
 `~/.config/patchbay/.env` is optional, and every unit except `patchbay-init`
-reads all of it (for example, `TZ=Europe/Berlin`). Don't put a secret in it.
+reads all of it (for example, `TZ=Europe/Berlin`). Set `TZ` here, not in a
+drop-in, so that `patchbay` and the poller use the same zone. Don't put a secret in it.
 The Compose file's other keys, such as `PATCHBAY_PORT`, do nothing here. The
 units create an empty `.env` and `init.env` on first start.
 

@@ -52,3 +52,28 @@ def test_mcp_pin_refusal_times_are_iso_utc(server_zone):
                                    "waiting": ["sw1"], "reason": "r", "fix": "f"})
     assert out.since == "2026-12-22T19:54:00+00:00"
     assert out.next_try == "2026-12-22T19:55:00+00:00"
+
+
+@pytest.mark.parametrize("raw,shown", [
+    ("2026-12-22 19:54:00 +0000", "2026-12-22 14:54 EST"),
+    ("2026-12-22 19:54:00 UTC", "2026-12-22 14:54 EST"),
+    ("a while ago", "a while ago")])
+def test_config_node_page_shows_engine_times_in_local_time(
+        server_zone, clean_env, tmp_path, monkeypatch, raw, shown):
+    httpx = pytest.importorskip("httpx")
+    web = pytest.importorskip("patchbay.web")
+    from fastapi.testclient import TestClient
+
+    server_zone("America/New_York")
+    clean_env.setenv("PATCHBAY_DB", str(tmp_path / "test.db"))
+    clean_env.setenv("OXIDIZED_URL", "http://oxi.example.net")
+
+    def handler(request):
+        if request.url.path == "/nodes.json":
+            return httpx.Response(200, json=[{"name": "sw1", "full_name": "sw1"}])
+        return httpx.Response(200, json=[{"oid": "a" * 40, "date": raw}])
+
+    monkeypatch.setattr(web, "_ox_client", lambda settings: httpx.Client(
+        transport=httpx.MockTransport(handler), base_url="http://oxi.example.net"))
+    body = TestClient(web.app).get("/configs/sw1").text
+    assert f'<td class="muted">{shown}</td>' in body
