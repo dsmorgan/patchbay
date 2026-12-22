@@ -571,8 +571,9 @@ def _ruby_ok() -> bool:
 needs_ruby = pytest.mark.skipif(not _ruby_ok(), reason="needs ruby")
 
 
-# the part of Oxidized 0.38.1 that models.rb --local uses, its loader, as
-# lib/oxidized/manager.rb has it: the tests have no Oxidized of their own
+# the part of Oxidized that models.rb --local uses, its loader, as
+# lib/oxidized/manager.rb has it (the same in 0.38.1 and 1.0.0): the tests
+# have no Oxidized of their own
 OXIDIZED_LOADER = """module Oxidized
   class Model; end
   class Config

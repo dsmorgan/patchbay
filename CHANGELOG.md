@@ -10,6 +10,7 @@ put.
 
 ### Changed
 - The monitoring engine image is LibreNMS 26.12.0 (was 26.11.0). The stack test's legacy SSH device now reads `sshd -T` output in either letter case, because the OpenSSH in the newer Alpine prints option names as `KexAlgorithms`, not `kexalgorithms`. (#573)
+- The config backup engine runs Oxidized 1.0.0, up from 0.38.1. Upstream calls it a minor step, and nothing changes for you: the config that patchbay writes, the device list, the recorded SSH host keys, and the config history in the engine's git repository carry over as they are, and the Configs pages read the old and new history as one. Oxidized adds the models `srlinux` (Nokia SR Linux) and `sofinet`, and removes `supermicro`, which already failed to load, so the engine already left a device with that model out (use `edgecos`). Oxidized now handles device output as raw bytes: if you keep a model of your own in the engine's folder (`model/<name>.rb`) that uses non-ASCII characters in a regular expression or a string operation, make those literals binary, such as `"é".b`, or its devices' backups fail. A hand-written config that turns on Oxidized's web API now logs a deprecation warning at start, because the image still ships oxidized-web 0.19.0; the API answers as before. (#574)
 
 ## [0.47.0] — 2026-12-21
 

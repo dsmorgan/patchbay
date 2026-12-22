@@ -7,8 +7,9 @@
 # each pass works as the engine's user (see below); the entrypoint runs one
 # pass (`--once`) while it waits for a device.
 #
-# Oxidized 0.38.1 checks host keys or doesn't (`input: ssh: secure:`), with
-# nothing like trust on first use, so this fills known_hosts itself. It acts
+# Oxidized (0.38.1 and 1.0.0 alike) checks host keys or doesn't (`input:
+# ssh: secure:`), with nothing like trust on first use, so this fills
+# known_hosts itself. It acts
 # only on a device list that patchbay wrote (its first line is the mark):
 #
 # - It asks each device of router.db that has no recorded key for its host

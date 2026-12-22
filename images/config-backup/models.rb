@@ -9,11 +9,11 @@
 # - Each model in the gem's lib/oxidized/model that Oxidized's loader
 #   (Oxidized::Manager.load) loads. The files beside the models there
 #   (model.rb, outputs.rb, macros.rb, dslcommands.rb, dslsetup.rb) define no
-#   model, and one whose file fails to load (supermicro, in 0.38.1) is left
-#   out too: Oxidized would refuse it as well.
+#   model, and one whose file fails to load (supermicro, in 0.38.1; 1.0.0
+#   removed it) is left out too: Oxidized would refuse it as well.
 # - Each alias of Oxidized's own default model_map (cisco, juniper, and
-#   yunshan, in 0.38.1) whose model is on the list: the CSV source maps a
-#   line's model through it before it looks the model up. The config that
+#   yunshan, in 0.38.1 and 1.0.0) whose model is on the list: the CSV
+#   source maps a line's model through it before it looks the model up. The config that
 #   patchbay writes sets no model_map of its own.
 #
 # A model counts only as a class that is one of Oxidized's models
