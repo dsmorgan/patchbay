@@ -151,6 +151,7 @@
   #routed.evidence .tap, #routed.evidence .defroute, #routed.evidence .tunpath,
   #routed.evidence .tundrop, #routed.evidence .rim { opacity: 0.28; }
   /* per-source badges on the lane tag, evidence view only */
+  .rlegend .evsq { flex: none; margin-left: 0.2rem; }
   #routed .evbadge { display: none; stroke: var(--card); stroke-width: 1; }
   #routed.evidence .evbadge { display: initial; }
   #routed .evbadge.ev-firewall { fill: var(--ev-firewall); }
@@ -240,8 +241,8 @@
             title="switch between horizontal network lanes and vertical rails">vertical rails</button>
   </span>
   <span class="grp">
-  <button type="button" class="fitbtn" id="r-lock" aria-pressed="{{ 'true' if snapshot else 'false' }}"
-          title="lock the map: scrolling the page no longer zooms it, and dragging no longer pans it. fit still works">{{ '🔒 locked' if snapshot else '🔓 unlocked' }}</button>
+  <button type="button" class="fitbtn" id="r-lock" aria-pressed="true"
+          title="click to unlock: drag to pan, scroll to zoom">🔒 locked</button>
   <button type="button" class="fitbtn" id="r-fit" title="fit the whole map">fit ⤢</button>
   </span>
 </div>
@@ -250,13 +251,13 @@
   <span class="item" data-modes="routes"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--accent)" stroke-width="2"/></svg> routed network</span>
   <span class="item" data-modes="routes"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--muted)" stroke-width="2" opacity="0.75"/></svg> not routed</span>
   <span class="item" data-modes="routes"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ok)" stroke-width="2"/></svg> internet uplink</span>
-  <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-firewall)" stroke-width="2"/></svg> firewall interface (routes it)</span>
-  <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-switch)" stroke-width="2"/></svg> switch carries the VLAN</span>
-  <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-controller)" stroke-width="2"/></svg> controller network</span>
-  <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-hypervisor)" stroke-width="2"/></svg> hypervisor port group</span>
-  <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-ipam)" stroke-width="2" stroke-dasharray="4 3"/></svg> IPAM only (documented, nothing carries it)</span>
-  <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-route)" stroke-width="2" stroke-dasharray="4 3"/></svg> learned through a tunnel</span>
-  <span class="item note" data-modes="evidence">lane = strongest reporter · tag badges = every reporter, in that order</span>
+  <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-firewall)" stroke-width="2"/></svg><svg class="evsq" width="8" height="8"><rect width="8" height="8" rx="1.5" stroke="var(--card)" stroke-width="1" fill="var(--ev-firewall)"/></svg> firewall interface (routes it)</span>
+  <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-switch)" stroke-width="2"/></svg><svg class="evsq" width="8" height="8"><rect width="8" height="8" rx="1.5" stroke="var(--card)" stroke-width="1" fill="var(--ev-switch)"/></svg> switch carries the VLAN</span>
+  <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-controller)" stroke-width="2"/></svg><svg class="evsq" width="8" height="8"><rect width="8" height="8" rx="1.5" stroke="var(--card)" stroke-width="1" fill="var(--ev-controller)"/></svg> controller network</span>
+  <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-hypervisor)" stroke-width="2"/></svg><svg class="evsq" width="8" height="8"><rect width="8" height="8" rx="1.5" stroke="var(--card)" stroke-width="1" fill="var(--ev-hypervisor)"/></svg> hypervisor port group</span>
+  <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-ipam)" stroke-width="2" stroke-dasharray="4 3"/></svg><svg class="evsq" width="8" height="8"><rect width="8" height="8" rx="1.5" stroke="var(--card)" stroke-width="1" fill="var(--ev-ipam)"/></svg> IPAM only (documented, nothing carries it)</span>
+  <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-route)" stroke-width="2" stroke-dasharray="4 3"/></svg><svg class="evsq" width="8" height="8"><rect width="8" height="8" rx="1.5" stroke="var(--card)" stroke-width="1" fill="var(--ev-route)" opacity="0.6"/></svg> learned through a tunnel</span>
+  <span class="item note" data-modes="evidence">lane color: the strongest source · squares on a network's tag: every source that reports it, strongest first</span>
   <span class="item" data-modes="load">router legs:
     <span class="swatch" style="display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: var(--line)"></span>no data
     <span class="swatch" style="display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: #5b84a8"></span>idle
@@ -280,7 +281,7 @@
   <span class="item"><svg width="26" height="14"><rect x="1" y="1" width="24" height="12" fill="var(--card)" stroke="var(--ink)" stroke-width="1.2" rx="4"/></svg> multi-homed host</span>
   <span class="item"><svg width="26" height="14"><rect x="1" y="1" width="24" height="12" fill="none" stroke="var(--r-hyp)" stroke-width="1.3" rx="4"/></svg> virtualization (VMs inside)</span>
   <span class="item"><svg width="26" height="14"><rect x="1" y="1" width="24" height="12" fill="none" stroke="var(--r-ap)" stroke-width="1.3" rx="4"/></svg> AP (clients inside)</span>
-  <span class="item note">hover for subnets, gateway &amp; sources · click to focus, again or on the background to clear · double-click opens its page (⌘/Ctrl-click: new tab) · scroll zooms · drag pans (lock stops both)</span>
+  <span class="item note">hover for subnets, gateway &amp; sources · click to focus, again or on the background to clear · double-click opens its page (⌘/Ctrl-click: new tab) · the map opens locked: unlock to scroll-zoom and drag-pan</span>
 </div>
 
 <div id="routedwrap" class="mapwrap"><svg id="routed"></svg>
@@ -1176,17 +1177,19 @@ new ResizeObserver(() => {
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(applyChrome, 150);
 }).observe(wrap);
-// lock (#538): a snapshot opens locked, a live page restores the last choice.
+// lock (#538, #583): locked by default, in a snapshot and on a live page; a
+// live page's saved choice (unlocked) still wins.
 // Locked, wheel and drag leave the map alone so the page scrolls; fit works.
 const LOCK_KEY = "patchbay.routed.lock";
-let locked = SNAPSHOT;
+let locked = true;
 if (!SNAPSHOT) {
-  try { locked = localStorage.getItem(LOCK_KEY) === "1"; } catch (_) {}
+  try { locked = localStorage.getItem(LOCK_KEY) !== "0"; } catch (_) {}
 }
 function applyLock() {
   const b = document.getElementById("r-lock");
   b.setAttribute("aria-pressed", locked ? "true" : "false");
   b.textContent = locked ? "🔒 locked" : "🔓 unlocked";
+  b.title = locked ? "click to unlock: drag to pan, scroll to zoom" : "click to lock";
   wrap.classList.toggle("locked", locked);
   svg.style.touchAction = locked ? "auto" : "";
   if (locked) drag = null;
