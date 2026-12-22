@@ -334,6 +334,18 @@ def seed(conn: sqlite3.Connection, *, rnd: random.Random | None = None) -> str:
         (mk_mac("stray"), "198.18.0.9", "lab-bench")])
     db.save_sightings(conn, source="unifi", kind="client", rows=[
         (mk_mac(host), ip, host) for host, ip, *_ in WIFI_CLIENTS])
+    # every further address the sources report (#579), which the pages list
+    # behind a row's "+N": a VM's second address and its IPv6 ones from its
+    # guest tools, a laptop's IPv6 from the controller, and the NAS's and
+    # the VM's from the firewall's NDP table
+    web1 = mac_of[VMS[0]]
+    db.save_addresses(conn, source="vsphere", how="guest", rows=[
+        (web1, ip, "Network adapter 1") for ip in (
+            "198.51.100.11", "198.51.100.40", "2001:db8:0:20::11", "2001:db8:0:20::4011")])
+    db.save_addresses(conn, source="unifi", how="client", rows=[
+        (mk_mac("laptop-kay"), "2001:db8:0:40::a40")])
+    db.save_addresses(conn, source="opnsense", how="ndp", rows=[
+        (mk_mac("nas1"), "2001:db8:0:103::21"), (web1, "2001:db8:0:20::11")])
     for ip, host, state in IPAM:
         conn.execute(
             "INSERT OR REPLACE INTO ipam_addresses (ip, hostname, state, last_seen) "

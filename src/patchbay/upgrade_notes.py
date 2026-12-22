@@ -74,6 +74,10 @@ def _default_session_lifetime(conn: sqlite3.Connection, settings: Any) -> bool:
         and getattr(settings, "session_hours_from", "") == "default"
 
 
+def _opnsense_source(conn: sqlite3.Connection, settings: Any) -> bool:
+    return bool(getattr(settings, "opnsense_host", None))
+
+
 # Named checks that notes can use. A check answers: does this note apply here?
 CHECKS: dict[str, review.Check] = {
     "update_check_on": _update_check_on,
@@ -82,6 +86,7 @@ CHECKS: dict[str, review.Check] = {
     "oxidized_entry_managed": _oxidized_entry_managed,
     "adoptable": _adoptable,
     "default_session_lifetime": _default_session_lifetime,
+    "opnsense_source": _opnsense_source,
 }
 
 

@@ -17,7 +17,7 @@
   {% for r in rows %}
   <tr>
     <td><a href="/device/{{ r.e.device | urlencode }}">{{ r.e.device }}</a></td>
-    {{ ui.endpoint_cells(r.e) }}
+    {{ ui.endpoint_cells(r.e, addrs.get(r.e.mac)) }}
     <td>{{ r.e.interface or '-' }}</td>
     <td class="mono">{{ r.e.vlan or '-' }}</td>
     <td class="mono {{ 'muted' if not r.active }}">{% if r.mins is none %}-{% elif r.mins < 1 %}now{% else %}{{ r.mins | round | int }}m ago{% endif %}</td>

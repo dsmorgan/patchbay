@@ -1037,6 +1037,38 @@ def test_device_lists_tunnels_and_clients_off_any_port(mcp_client):
     assert {e["interface"] for e in ap["endpoints_other"]} == {"HouseNet"}
 
 
+def test_guests_and_endpoints_list_every_address(mcp_client, demo_db):
+    """#579: device's guests and endpoints, and find's devices and endpoints,
+    carry every address their sources report, as the pages list them; the
+    fields that were there don't change."""
+    web1 = ["198.51.100.11", "198.51.100.40", "2001:db8:0:20::11", "2001:db8:0:20::4011"]
+    hyp = _call(mcp_client, "device", {"name": "hyp1"})
+    guest = next(g for g in hyp["guests"] if g["name"] == "vm-web1")
+    assert guest["mgmt_ip"] == "198.51.100.11"
+    assert [a["ip"] for a in guest["addresses"]] == web1
+    assert guest["addresses"][2] == {"ip": "2001:db8:0:20::11", "family": "IPv6",
+                                     "sources": ["opnsense ndp", "vsphere guest"],
+                                     "nic": "Network adapter 1"}
+    ap = _call(mcp_client, "device", {"name": "ap-den"})
+    laptop = next(e for e in ap["endpoints_other"] if e["hostname"] == "laptop-kay")
+    assert laptop["ip"] == "203.0.113.40"
+    assert [(a["ip"], a["sources"]) for a in laptop["addresses"]] == [
+        ("203.0.113.40", ["unifi client"]), ("2001:db8:0:40::a40", ["unifi client"])]
+    found = _call(mcp_client, "find", {"query": "vm-web1"})
+    assert [a["ip"] for a in found["devices"][0]["addresses"]] == web1
+    assert all([a["ip"] for a in e["addresses"]] == web1 for e in found["endpoints"])
+    # a port's endpoints carry them too
+    core = _call(mcp_client, "device", {"name": "core1", "port": "1/0/1"})
+    eps = {e["mac"]: e for p in core["ports"] for e in p["endpoints"]}
+    assert all(e["addresses"] for e in eps.values())
+    # a database from before #579, which the MCP server never migrates,
+    # answers with the addresses it has
+    _seed(demo_db, ("DROP TABLE nic_addresses", ()))
+    guest = next(g for g in _call(mcp_client, "device", {"name": "hyp1"})["guests"]
+                 if g["name"] == "vm-web1")
+    assert [a["ip"] for a in guest["addresses"]] == ["198.51.100.11"]
+
+
 def test_links_match_the_topology_map(mcp_client, demo_db):
     from patchbay import web
     out = _call(mcp_client, "links")

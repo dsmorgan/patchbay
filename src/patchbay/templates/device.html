@@ -173,7 +173,7 @@
         {% for e in eps %}
         <tr>
           <td>{{ e.hostname or '-' }}</td>
-          <td class="mono">{{ e.ip or '-' }}</td>
+          <td class="mono">{{ e.ip or '-' }}{{ ui.addr_more(endpoint_addrs.get(e.mac)) }}</td>
           <td class="mono muted">{{ e.mac }}</td>
           <td class="mono">{{ e.vlan or '-' }}</td>
         </tr>
@@ -249,7 +249,7 @@
   <tr><th>VM</th><th>IP</th><th>Guest OS</th><th>State</th></tr>
   {% for v in children %}
   <tr>
-    {{ ui.guest_cells(v) }}
+    {{ ui.guest_cells(v, guest_addrs.get(v.name)) }}
   </tr>
   {% endfor %}
 </table>
@@ -263,7 +263,7 @@
   <tr><th>Hostname</th><th>IP</th><th>MAC</th><th>Port / SSID</th><th>VLAN</th></tr>
   {% for e in endpoints_other %}
   <tr>
-    {{ ui.endpoint_cells(e) }}
+    {{ ui.endpoint_cells(e, endpoint_addrs.get(e.mac)) }}
     <td class="mono">{{ e.interface or '-' }}</td>
     <td class="mono">{{ e.vlan or '-' }}</td>
   </tr>

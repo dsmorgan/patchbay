@@ -973,6 +973,80 @@ def test_every_guest_list_links_to_the_guests_page(clean_env, tmp_path, client):
     assert link in client.get("/").text.split("Guests without a host on this page")[1]
 
 
+def _addresses_db(tmp_path):
+    """_aggregate_db plus further addresses (#579): vm-a's guest tools report
+    a second IPv4 and an IPv6 address on its one NIC, and the phone has an
+    IPv6 address from the controller and the firewall's NDP table."""
+    dbp = _aggregate_db(tmp_path)
+    with closing(sqlite3.connect(dbp)) as c:
+        c.row_factory = sqlite3.Row
+        c.execute("UPDATE devices SET mgmt_ip = '198.51.100.10' WHERE name = 'vm-a'")
+        vid = c.execute("SELECT id FROM devices WHERE name = 'vm-a'").fetchone()[0]
+        pdb.upsert_interface(c, device_id=vid, name="Network adapter 1",
+                             mac="02:00:00:00:0f:0a")
+        pdb.save_addresses(c, source="vsphere", how="guest", rows=[
+            ("02:00:00:00:0f:0a", ip, "Network adapter 1")
+            for ip in ("198.51.100.10", "198.51.100.11", "2001:db8::a")])
+        pdb.save_addresses(c, source="unifi", how="client",
+                           rows=[("02:00:00:00:00:01", "2001:db8::50")])
+        pdb.save_addresses(c, source="opnsense", how="ndp",
+                           rows=[("02:00:00:00:00:01", "2001:db8::50")])
+        c.commit()
+    return dbp
+
+
+def _pills(body: str) -> list[str]:
+    return _re.findall(r'class="addrs-n"[^>]*>(\+\d+)</button>', body)
+
+
+def _popup(body: str) -> str:
+    return body.split('class="addrs-pop"', 1)[1].split("</table>", 1)[0]
+
+
+def test_clients_list_every_address_behind_a_pill(clean_env, tmp_path, client):
+    """#579: the column keeps the endpoint's address, and "+N" after it opens
+    every address with its family and sources."""
+    _addresses_db(tmp_path)
+    body = client.get("/clients").text
+    assert _pills(body) == ["+1"]
+    cell = body.split('<td class="mono">192.0.2.50', 1)[1].split("</td>\n", 1)[0]
+    assert 'aria-label="1 more address: list every address"' in cell
+    assert 'popover="manual"' in cell and 'aria-expanded="false"' in cell
+    rows = _re.findall(r"<tr[^>]*><td>(IPv[46])</td><td class=\"mono\">([^<]+)</td>"
+                       r"<td>([^<]+)</td><td>([^<]+)</td></tr>", _popup(body))
+    assert rows == [("IPv4", "192.0.2.50", "unifi", "-"),
+                    ("IPv6", "2001:db8::50", "opnsense ndp, unifi client", "-")]
+    assert "Link-local addresses (fe80::/10, 169.254.0.0/16) aren't listed." in body
+    # the script and its styles come with every page, once
+    assert body.count('class="addrs-pop"') == 1 and body.count(".addrs-pop {") == 1
+    # the AP's own page lists its clients the same way
+    assert _pills(client.get("/device/ap1").text) == ["+1"]
+
+
+def test_guest_lists_show_every_address_of_each_nic(clean_env, tmp_path, client):
+    """#579: /guests, the Overview's hypervisor card, the host's device page,
+    and the Overview's guests without a host all share the pill."""
+    _addresses_db(tmp_path)
+    for page in ("/guests", "/", "/device/hyp1"):
+        body = client.get(page).text
+        assert _pills(body) == ["+2"], page
+        popup = _popup(body)
+        assert '<tr class="addrs-shown"><td>IPv4</td><td class="mono">198.51.100.10</td>' in popup
+        assert ('<td>IPv6</td><td class="mono">2001:db8::a</td><td>vsphere guest</td>'
+                "<td>Network adapter 1</td>") in popup, page
+    with closing(sqlite3.connect(str(tmp_path / "test.db"))) as c:
+        c.execute("UPDATE devices SET parent = 'gone' WHERE name = 'vm-a'")
+        c.commit()
+    orphans = client.get("/").text.split("Guests without a host on this page")[1]
+    assert _pills(orphans) == ["+2"]
+
+
+def test_a_row_with_one_address_has_no_pill(clean_env, tmp_path, client):
+    _aggregate_db(tmp_path)
+    for page in ("/clients", "/guests", "/", "/device/hyp1", "/device/ap1"):
+        assert _pills(client.get(page).text) == [], page
+
+
 def test_the_rail_ends_with_settings_and_collapses_from_the_top(client):
     rail = client.get("/").text.split('<nav class="rail"')[1].split("</nav>")[0]
     top, foot = rail.split('class="rail-foot"')
