@@ -4933,16 +4933,18 @@ def _librenms_graph_candidates(conn, device: str) -> list[str] | None:
 
     The cached LibreNMS device list is matched in fixed tiers, and the first
     tier that matches anything decides: hostname equal to the name (ignoring
-    case), sysName equal, hostname equal once the DNS domain is dropped,
-    sysName equal once it is dropped. More than one device in the deciding tier
-    means the name is ambiguous, and no graph beats the wrong device's graph.
-    With no match in LibreNMS's list, only a device patchbay itself knows (its
-    name or an alias) is asked for by name."""
+    case), hostname equal once the DNS domain is dropped, then sysName equal
+    either way. More than one device in the deciding tier means the name is
+    ambiguous, and no graph beats the wrong device's graph. Disabled and
+    ignored LibreNMS devices don't take part. With no match in LibreNMS's list,
+    only a device patchbay itself knows (its name or an alias, in any letter
+    case) is asked for by name."""
     import json as _json
     from .normalize import canonical_name
     want = (device or "").strip().rstrip(".").lower()
     if not want:
         return None
+    want_c = canonical_name(want)
     raw = conn.execute(
         "SELECT payload FROM raw_payloads WHERE source='librenms' AND "
         "endpoint='devices' ORDER BY fetched_at DESC LIMIT 1").fetchone()
@@ -4953,14 +4955,21 @@ def _librenms_graph_candidates(conn, device: str) -> list[str] | None:
         except ValueError:
             entries = []
 
+    def flagged(v):
+        return str(v).strip().lower() not in ("", "0", "false", "none")
+
+    entries = [d for d in entries
+               if not (flagged(d.get("disabled", 0)) or flagged(d.get("ignore", 0)))]
+
     def lower(v):
         return str(v).strip().rstrip(".").lower() if v else ""
-    want_c = canonical_name(want)
+
+    def dropped(v):
+        return canonical_name(str(v)) if v else ""
     tiers = (
         lambda d: lower(d.get("hostname")) == want,
-        lambda d: lower(d.get("sysName")) == want,
-        lambda d: bool(d.get("hostname")) and canonical_name(str(d["hostname"])) == want_c,
-        lambda d: bool(d.get("sysName")) and canonical_name(str(d["sysName"])) == want_c,
+        lambda d: dropped(d.get("hostname")) == want_c,
+        lambda d: lower(d.get("sysName")) == want or dropped(d.get("sysName")) == want_c,
     )
     for test in tiers:
         hits = [d for d in entries if test(d)]
@@ -4971,16 +4980,22 @@ def _librenms_graph_candidates(conn, device: str) -> list[str] | None:
         d = hits[0]
         cands: list[str] = []
         for n in (d.get("hostname"), d.get("sysName"), d.get("device_id")):
-            if n is not None and str(n) and str(n) not in cands:
-                cands.append(str(n))
+            n = str(n).strip() if n is not None else ""
+            if n and n not in (".", "..") and n not in cands:
+                cands.append(n)
         return cands or None
-    known = conn.execute(
-        "SELECT 1 FROM devices WHERE name = ? UNION "
-        "SELECT 1 FROM aliases WHERE canonical = ?", (device, device)).fetchone()
-    if not known:
+    name = conn.execute(
+        "SELECT name FROM devices WHERE lower(name) = ? "
+        "UNION SELECT canonical FROM aliases WHERE lower(alias) = ? "
+        "UNION SELECT canonical FROM aliases WHERE lower(alias) = ? "
+        "UNION SELECT name FROM devices WHERE lower(name) = ?",
+        (want, want, want_c, want_c)).fetchone()
+    if not name:
         return None
-    return [device] + [r["alias"] for r in conn.execute(
-        "SELECT alias FROM aliases WHERE canonical = ?", (device,))]
+    name = name[0]
+    cands = [name] + [r["alias"] for r in conn.execute(
+        "SELECT alias FROM aliases WHERE canonical = ?", (name,))]
+    return [c for c in cands if c and c not in (".", "..")]
 
 
 def _fetch_graph_image(settings, device, iface, gtype, hours, w, timeout):

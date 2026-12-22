@@ -3574,9 +3574,17 @@ def _graph_proxy_probe(clean_env, monkeypatch, tmp_path, client, lnms_devices,
     ([{"device_id": 1, "hostname": "sw1", "sysName": "x"},
       {"device_id": 2, "hostname": "192.0.2.9", "sysName": "sw1"}],
      "sw1", "/sw1/"),
-    # exact sysName beats a domain-dropped hostname match on another device
+    # a domain-dropped hostname beats an exact sysName on another device
     ([{"device_id": 1, "hostname": "sw1.example.net", "sysName": "x"},
       {"device_id": 2, "hostname": "192.0.2.9", "sysName": "sw1"}],
+     "sw1", "/sw1.example.net/"),
+    # sysName only counts when no hostname matches
+    ([{"device_id": 2, "hostname": "192.0.2.9", "sysName": "SW1"}],
+     "sw1", "/192.0.2.9/"),
+    # a disabled or ignored duplicate doesn't make the real one ambiguous
+    ([{"device_id": 1, "hostname": "192.0.2.1", "sysName": "sw1", "disabled": 1},
+      {"device_id": 3, "hostname": "192.0.2.3", "sysName": "sw1", "ignore": 1},
+      {"device_id": 2, "hostname": "192.0.2.9", "sysName": "sw1", "disabled": 0}],
      "sw1", "/192.0.2.9/"),
 ])
 def test_graph_proxy_librenms_match_tiers(clean_env, monkeypatch, tmp_path, client,
@@ -3594,9 +3602,12 @@ def test_graph_proxy_librenms_match_tiers(clean_env, monkeypatch, tmp_path, clie
     # two exact sysNames
     [{"device_id": 1, "hostname": "192.0.2.1", "sysName": "sw1"},
      {"device_id": 2, "hostname": "192.0.2.2", "sysName": "SW1"}],
-    # hostname of one, sysName of another, both the same tier-3/4 level
+    # two hostnames that are the name once the domain is dropped
     [{"device_id": 1, "hostname": "sw1.example.net", "sysName": "x"},
      {"device_id": 2, "hostname": "sw1.example.org", "sysName": "y"}],
+    # exact and domain-dropped sysName clash in the same step
+    [{"device_id": 1, "hostname": "192.0.2.1", "sysName": "sw1"},
+     {"device_id": 2, "hostname": "192.0.2.2", "sysName": "sw1.example.net"}],
 ])
 def test_graph_proxy_ambiguous_librenms_match_gets_no_graph(
         clean_env, monkeypatch, tmp_path, client, devices):
@@ -3614,6 +3625,34 @@ def test_graph_proxy_unknown_device_is_not_passed_to_librenms(
         "../admin")
     assert status == 404
     assert seen == []
+
+
+@pytest.mark.parametrize("name", ["SW1", "sw1.example.net", "old-sw1", "OLD-SW1"])
+def test_graph_proxy_known_name_or_alias_works_with_an_empty_librenms_cache(
+        clean_env, monkeypatch, tmp_path, client, name):
+    db_path = str(tmp_path / "test.db")
+    import httpx
+    seed(db_path)
+    c = sqlite3.connect(db_path)
+    c.execute("INSERT OR IGNORE INTO aliases (alias, canonical) VALUES ('old-sw1', 'sw1')")
+    c.execute("DELETE FROM raw_payloads WHERE source = 'librenms' AND endpoint = 'devices'")
+    c.commit()
+    c.close()
+    clean_env.setenv("LIBRENMS_URL", "http://librenms.example.test")
+    clean_env.setenv("LIBRENMS_TOKEN", "t0ken")
+    seen = []
+
+    def handler(request):
+        seen.append(request.url.path)
+        return httpx.Response(200, content=b"<svg></svg>", request=request,
+                              headers={"Content-Type": "image/svg+xml"})
+
+    real = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda *a, **k: real(
+        *a, **{**k, "transport": httpx.MockTransport(handler)}))
+    r = client.get("/graph", params={"device": name, "iface": "1/0/1"})
+    assert r.status_code == 200
+    assert seen and "/devices/sw1/ports/1/0/1/" in seen[0]
 
 
 def test_graph_proxy_answers_502_when_librenms_is_down(clean_env, monkeypatch, tmp_path, client):
