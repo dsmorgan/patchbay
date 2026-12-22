@@ -26,6 +26,10 @@ suggest what patchbay has discovered, and they accept any other name too, becaus
 you often add what patchbay can't discover. The page marks such a name **not
 discovered**. Each entry can have a note.
 
+A row of tabs at the top of **Settings** opens each section: **Overview**, then **Sources**
+through **File**, with a divider between the four groups. **Find a setting**, at the right end
+of the row, searches every section.
+
 If something is missing or malformed, patchbay saves nothing and says what to fix
 beside the input. If someone else changed the entry after you opened the page,
 patchbay shows you their version, and you choose whether to replace it.

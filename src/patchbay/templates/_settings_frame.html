@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{# The frame of every Settings page (#447): the second column, with the search
+{# The frame of every Settings page (#447): the row of tabs, with the search
    and a link to each section, and the boxes that hold on every section. A
    page fills `settings_body`. The server draws everything that is stored; the
    script only opens an editor, posts it, and swaps the fresh [data-live]
@@ -8,7 +8,24 @@
 {% from "_settings_macros.html" import box %}
 {% block main %}
 <div class="setframe">
-<nav class="setnav" aria-label="Settings sections">
+<div class="tabbar">
+  {# One row of tabs (#586), in the Alerts style: Overview, then each section by its
+     short name, with a thin divider between the groups. A group's name is in each
+     tab's title. The row scrolls sideways when it is narrow; the search sits
+     outside it, so its matches aren't clipped. #}
+  <nav class="tabs" id="live-setnav" data-live aria-label="Settings sections">
+    <a class="{{ 'on' if settings_page == 'overview' }}" href="/settings"
+       {%- if settings_page == 'overview' %} aria-current="page"{% endif %}
+       title="All settings">Overview
+      {%- if left_out %}<span class="tabn"><span class="sr">: {{ left_out | length }} value{{ "" if left_out | length == 1 else "s" }} not imported</span><span aria-hidden="true">{{ left_out | length }}</span></span>{% endif %}</a>
+    {% for g in nav_groups %}<span class="sep" aria-hidden="true"></span>
+    {% for s in g.sections %}{% set st = section_states.get(s.slug) %}
+    <a class="{{ 'on' if section and section.slug == s.slug }}" href="/settings/{{ s.slug }}"
+       {%- if section and section.slug == s.slug %} aria-current="page"{% endif %}
+       title="{{ g.name }}: {{ s.title }}{% if st %} ({{ st.text }}){% endif %}">{{ s.short or s.title }}
+      {%- if st and st.problems %}<span class="tabn"><span class="sr">: {{ st.text }}</span><span aria-hidden="true">{{ st.problems }}</span></span>{% endif %}</a>
+    {% endfor %}{% endfor %}
+  </nav>
   <form class="setfind" method="get" action="/settings/search" role="search">
     <label for="setfind-q" class="sr">Find a setting</label>
     <input id="setfind-q" type="search" name="q" value="{{ query or '' }}" placeholder="Find a setting"
@@ -19,29 +36,7 @@
     <span id="setfind-count" class="sr" aria-live="polite"></span>
     <ul class="setquick" id="setquick" hidden aria-label="Matching settings"></ul>
   </form>
-  {# Below 900 px this is the Sections menu (#541); wider, the script keeps it open
-     and the summary is hidden. Without a script it stays open. #}
-  <details class="setmenu{{ ' onoverview' if settings_page == 'overview' }}" id="setmenu" open>
-  <summary>Sections{% if section %}: {{ section.title }}{% endif %}</summary>
-  <div id="live-setnav" data-live>
-  <a class="setlink{{ ' on' if settings_page == 'overview' }}" href="/settings"
-     {%- if settings_page == 'overview' %} aria-current="page"{% endif %}><span>Overview</span>
-    {%- if left_out %}<span class="st warn"><span class="sr">: {{ left_out | length }} value{{ "" if left_out | length == 1 else "s" }} not imported</span><span aria-hidden="true">{{ left_out | length }}</span></span>{% endif %}</a>
-  {% for g in nav_groups %}
-  <div class="setgroup">
-    <div class="setgroup-head">{{ g.name }}</div>
-    {% for s in g.sections %}{% set st = section_states.get(s.slug) %}
-    <a class="setlink{{ ' on' if section and section.slug == s.slug }}" href="/settings/{{ s.slug }}"
-       {%- if section and section.slug == s.slug %} aria-current="page"{% endif %}
-       {%- if st %} title="{{ st.text }}"{% endif %}>
-      <span>{{ s.title }}</span>
-      {%- if st and st.problems %}<span class="st warn"><span class="sr">: {{ st.text }}</span><span aria-hidden="true">{{ st.problems }}</span></span>{% endif %}</a>
-    {% endfor %}
-  </div>
-  {% endfor %}
-  </div>
-  </details>
-</nav>
+</div>
 
 <div class="settings">
 {% if not readable %}

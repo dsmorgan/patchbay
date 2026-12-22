@@ -93,13 +93,6 @@
       say("Selected: press Ctrl+C or Cmd+C to copy.");
     }
   });
-  // the Sections menu (#541): shut below 900 px, always open above it
-  const menu = document.getElementById("setmenu"), narrow = matchMedia("(max-width: 900px)");
-  if (menu) {
-    const fit = () => { menu.open = !narrow.matches; };
-    fit();
-    narrow.addEventListener("change", fit);
-  }
   // a link to a part of this same page: close the list and let the hash land
   list.addEventListener("click", e => {
     const a = e.target.closest("a");

@@ -115,16 +115,6 @@ their sources report data. <a href="{{ settings_url('sources') }}">Settings</a> 
 {% endif %}
 
 <style>
-  .tabs { display: flex; gap: 1.2rem; margin: 0 0 0.8rem;
-          border-bottom: 1px solid var(--line); font-size: 0.9rem; }
-  .tabs a { padding: 0.3rem 0.1rem; color: var(--muted);
-            border-bottom: 2px solid transparent; margin-bottom: -1px; }
-  .tabs a:hover { color: var(--ink); text-decoration: none; }
-  .tabs a.on { color: var(--ink); border-bottom-color: var(--accent); }
-  @media (max-width: 760px) {   /* the tabs scroll sideways instead of widening the page (#495) */
-    .tabs { overflow-x: auto; }
-    .tabs a { white-space: nowrap; }
-  }
   .dot.info { background: var(--muted); }
   .ev-raised { color: var(--warn); }
   .ev-cleared { color: var(--ok); }
