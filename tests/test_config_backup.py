@@ -9,6 +9,7 @@ an engine that the stack runs, and never over a file that isn't patchbay's.
 """
 
 import errno
+import html
 import json
 import re
 import os
@@ -1017,6 +1018,78 @@ def test_a_login_adds_from_a_pill_and_edits_from_its_row(client, conn, env, engi
     assert 'data-cancel="login-1-edit"' in shown and "<summary>Edit" not in shown
     # an id that names no login opens nothing
     assert "hidden" in client.get("/settings/logins?edit=nope").text
+
+
+# --- what a device's form says is saved, and one row at a time (#629) ----------------
+
+ENABLE_PW = "en4ble-CANARY-secret"
+KEPT, AGAIN = "Saved. Leave blank to keep it.", "Saved, but not for this device. Enter it again."
+
+
+def _says(page, device, login="switches"):
+    """The form of `device`: what it says for `login`, and what it shows first."""
+    form = page.split(f'id="device-{device}-edit"')[1].split("</form>")[0]
+    option = re.search(rf'<option value="{login}" data-password="([^"]*)" data-enable="([^"]*)"', form)
+    shown = re.findall(r'<span data-says="(?:password|enable)">([^<]*)</span>', form)
+    return [html.unescape(v) for v in option.groups()], [html.unescape(v) for v in shown]
+
+
+def _devices_page(client, query=""):
+    page = client.get(f"/settings/devices{query}").text
+    assert SECRET not in html.unescape(page) and ENABLE_PW not in page
+    return page
+
+
+def test_a_devices_form_says_what_is_saved_for_it(client, conn, env, engine):
+    _set(conn, env, {"devices": DEVICES, "logins": [{"name": "switches", "user": "backup"}],
+                     "device_logins": [{"device": "sw1", "login": "switches", "model": "ios"}]},
+         entered={"switches": st.Typed(SECRET, ENABLE_PW)})
+    page = _devices_page(client)
+    assert _says(page, "sw1") == ([KEPT, KEPT], [KEPT, KEPT])
+    # a device that the login is new to takes both again, as the save does
+    assert _says(page, "sw3") == ([AGAIN, AGAIN], [AGAIN, AGAIN])
+    got = st.read(conn)
+    with pytest.raises(Refused):
+        login_view.assign(got.doc, got.login_secrets, "sw3", "switches", "ios", vault=st.Vault(env))
+    login_view.assign(got.doc, got.login_secrets, "sw1", "switches", "ios", vault=st.Vault(env))
+
+
+def test_a_devices_form_says_a_moved_device_needs_the_password_again(client, conn, env, engine):
+    _two(conn, env)
+    _set(conn, env, {"devices": [{"name": "sw1", "address": "192.0.2.99"}, *DEVICES[1:]]})
+    page = _devices_page(client)
+    assert _says(page, "sw1") == ([AGAIN, "None saved."], [AGAIN, "None saved."])
+    assert _says(page, "sw2")[0] == [KEPT, "None saved."]
+    got = st.read(conn)
+    assert "sw1" in cb.nodes(got.doc, got.login_secrets, st.Vault(env))[1]     # left out, as said
+
+
+def test_a_devices_form_says_when_nothing_is_saved_or_it_cant_tell(client, conn, env, engine):
+    _set(conn, env, {"devices": DEVICES, "logins": [{"name": "switches", "user": "backup"}]})
+    assert _says(_devices_page(client), "sw1")[0] == ["None saved. Enter one.", "None saved."]
+    _two(conn, env)
+    os.unlink(st.Vault(env).path)
+    unsure = ["patchbay can't read the saved one. Enter it again.",
+              "patchbay can't tell whether one is saved."]
+    assert _says(_devices_page(client), "sw1") == (unsure, unsure)
+    logins = client.get("/settings/logins").text
+    assert re.search(r'data-l="Enable password">can(&#39;|\')t tell<', logins)
+
+
+def test_what_is_saved_shows_only_where_it_can_be_edited(client, conn, env, engine):
+    _two(conn, env)
+    client.cookies.clear()
+    page = client.get("/settings/devices", follow_redirects=True).text
+    assert "data-password" not in page and KEPT not in page
+    got = st.read(conn)
+    assert login_view.page(conn, got, got.doc, env, load_settings(), True)["boxes"] == {}
+
+
+def test_only_the_asked_for_device_row_is_open(client, conn, env, engine):
+    _two(conn, env)
+    rows = re.findall(r'<tr class="edrow" id="device-(\w+)-edit"( hidden)?>',
+                      _devices_page(client, "?edit=sw2"))
+    assert [name for name, hidden in rows if not hidden] == ["sw2"] and len(rows) == 3
 
 
 # --- a device's backups and login, from Settings > Devices (#552) --------------------

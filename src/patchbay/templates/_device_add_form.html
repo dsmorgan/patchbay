@@ -21,7 +21,7 @@
         <option value="{{ r.name }}">{{ r.name }}</option>{% endfor %}</select></label>
       <label class="in">Oxidized model <input name="model" list="oxidized-models-add" spellcheck="false" placeholder="e.g. ios"></label>
       <label class="in">The login's password <input type="password" name="password" autocomplete="new-password" spellcheck="false"></label>
-      <label class="in">Its enable password, if it has one <input type="password" name="enable" autocomplete="new-password" spellcheck="false"></label>
+      <label class="in">Enable password (optional) <input type="password" name="enable" autocomplete="new-password" spellcheck="false"></label>
     </div>
     <datalist id="oxidized-models-add">{% for m in logins.models %}<option value="{{ m }}">{% endfor %}</datalist>
     <p class="hint">patchbay sends a saved login password only to the devices that it was saved for, so a

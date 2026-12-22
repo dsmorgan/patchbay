@@ -38,6 +38,16 @@ STATES = {
     "unreadable": "can't be read: enter it again",
 }
 
+# what a device's form says over each password box, for the login picked there (#629)
+PASSWORD_SAYS = {
+    "kept": "Saved. Leave blank to keep it.",
+    "again": "Saved, but not for this device. Enter it again.",
+    "none": "None saved. Enter one.",
+    "unreadable": "patchbay can't read the saved one. Enter it again.",
+}
+ENABLE_SAYS = {**PASSWORD_SAYS, "none": "None saved.",
+               "unreadable": "patchbay can't tell whether one is saved."}
+
 
 def _mine(doc: Mapping[str, Any], name: str) -> list[dict]:
     return [e for e in doc.get("device_logins", ()) if e["login"] == name]
@@ -236,6 +246,7 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
         return keys is not None and bool(model) and keys.lacks(model)
 
     rows = []
+    opened: dict[str, tuple[list[list[str]], bool] | None] = {}    # None: can't be read
     for e in doc.get("logins", ()):
         name = e["name"]
         targets = store.login_targets(doc, name)
@@ -247,8 +258,10 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
                 was_for, _, has = store.open_login_all(vault, name, saved[name][0])
                 state = "saved" if all(t in was_for for t in targets) else "partly"
                 enable = has is not None
+                opened[name] = was_for, enable
             except KeyProblem:
                 state = "unreadable"
+                opened[name] = None
         rows.append({"name": name, "user": e["user"], "env": e.get("password_env", ""),
                      "enable_env": e.get("enable_env", ""), "enable": enable,
                      "id": login_id(doc, saved, name), "state": state,
@@ -262,8 +275,10 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
         engine = config_backup.status(conn, env, settings)
     except (sqlite3.Error, store.DeclarationReadError):
         engine = config_backup.Status("unreachable", "patchbay can't read its settings.")
+    editable = signed_in and not blocked
     return {
-        "rows": rows, "editable": signed_in and not blocked, "signed_in": signed_in,
+        "boxes": _boxes(doc, opened) if editable else {},
+        "rows": rows, "editable": editable, "signed_in": signed_in,
         "engine_nodes": engine_nodes(conn) if engine.state == "hand-written" else [],
         "devices": [{"name": d["name"], "address": d["address"],
                      "login": uses.get(d["name"], {}).get("login"),
@@ -273,6 +288,30 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
         "engine": engine, "models": MODELS, "host_keys": keys,
         "by_device": devices_column(conn, doc, engine, keys),
     }
+
+
+def _boxes(doc: Mapping[str, Any], opened: Mapping[str, tuple[list[list[str]], bool] | None],
+           ) -> dict[str, dict[str, tuple[str, str]]]:
+    """For each device and login, what the device's form says of the password
+    and the enable password: whether a save that leaves the box empty keeps
+    one that goes to this device. That takes a device that has the login now
+    (`save` asks again for a new one), at the address it was saved for
+    (config_backup.nodes). Words only: nothing of a password, not its length."""
+    targets = {e["name"]: store.login_targets(doc, e["name"]) for e in doc.get("logins", ())}
+
+    def says(device: list[str], name: str) -> tuple[str, str]:
+        if name not in opened:
+            password = enable = "none"
+        elif (got := opened[name]) is None:
+            password = enable = "unreadable"
+        else:
+            was_for, with_enable = got
+            password = "kept" if device in targets[name] and device in was_for else "again"
+            enable = password if with_enable else "none"
+        return PASSWORD_SAYS[password], ENABLE_SAYS[enable]
+
+    return {d["name"]: {name: says([d["name"], d["address"]], name) for name in targets}
+            for d in doc.get("devices", ())}
 
 
 # --- a device's login, from Settings > Devices (#552) ---------------------------------

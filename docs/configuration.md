@@ -933,7 +933,12 @@ then outlives the engine: a new host gets its devices back from a backup.
   device. A device new to a login takes the login's password again, and its
   enable password too when it has one: patchbay sends a saved password only to the
   devices that it was saved for. **Edit** on a device's row gives it a login, or
-  another one, the same way, or takes its login away, which needs no password.
+  another one, the same way, or takes its login away, which needs no password and
+  keeps the history of its backups on **Configs**. A new model needs no password
+  either. A login has one password for all its devices, so a password that you type
+  here replaces it for each of them. Over each password box, the row says whether a
+  password is saved for the login that you pick, and whether you must enter it again
+  for this device. One row is open at a time: opening another drops what you typed.
   The logins themselves are on [Config backup logins](#config-backup-logins).
 - **Pause** (#552): each row has two switches. **Monitoring** pauses the engine's
   polling of the device with the engine's own disable flag, so the engine keeps

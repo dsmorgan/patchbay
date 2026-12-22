@@ -188,6 +188,8 @@
   .in .mono { font-size: inherit; }
   .devform .in { display: flex; flex-direction: column; gap: 0.2rem; }
   .devform .in input, .devform .in select { width: 100%; box-sizing: border-box; }
+  /* fields side by side line up, however many lines their labels take (#629) */
+  .devform .in > :is(input, select) { margin-top: auto; }
   .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.8rem; margin: 0.6rem 0 0; }
   /* a long command scrolls in its box instead of running out of it */
   pre { max-width: 100%; overflow-x: auto; }
