@@ -3,6 +3,7 @@
    login from Edit (#552): the polling switch takes the monitoring engine's rules (signed in,
    a managed engine), the backup switch and the login those of Config backup logins. #}
 {% from "_settings_macros.html" import box, chipped %}
+{% from "_login_pick.html" import login_pick with context %}
 {% set dv = device_list %}
 {% include "_neighbor_suggestions.html" %}
 <section class="set" id="devices" aria-labelledby="h-devices">
@@ -10,7 +11,8 @@
   <p class="help">The devices that the monitoring engine checks over SNMP and the config backup engine
     signs in to. patchbay adds each one by its address, and again where an engine lacks it, as after a
     restore. Pause a device to stop polling it or backing it up without deleting it: the engines keep
-    its history.
+    its history. Pick each device's config backup login here, and change a login's password on
+    <a href="{{ settings_url('logins') }}">Config backup logins</a>.
     <a href="https://github.com/dsmorgan/patchbay/blob/main/docs/configuration.md#devices">More in the docs</a></p>
   {% if dv.replaced %}
   {% call box("Read-only: your LibreNMS source replaces the stack's monitoring engine", "deviceslocked", "--line") %}
@@ -82,11 +84,11 @@
         {% if b.why %}<span class="sub">{{ chipped(b.why) }}</span>
         {% elif b.key %}<span class="sub" title="{{ b.key_why }}"><a href="{{ settings_url('logins') }}#hostkeys">{{ chipped(b.key) }}</a></span>{% endif %}
         {% else %}
-        <span class="muted">none</span>{% if backups_editable and logins.rows %}
+        <span class="muted">none</span>{% if backups_editable %}
         <a class="lk" href="?edit={{ d.name | urlencode }}#device-{{ d.name }}-edit" data-edit="device-{{ d.name }}-edit">Give it a login</a>{% endif %}
         {% endif %}</td>
       <td class="note muted" data-l="Note">{{ d.note }}</td>
-      <td class="acts">{% if backups_editable and logins.rows and b %}
+      <td class="acts">{% if backups_editable and b %}
         <a class="lk" href="?edit={{ d.name | urlencode }}#device-{{ d.name }}-edit" data-edit="device-{{ d.name }}-edit"
            aria-label="Edit the config backup of {{ d.name }}">Edit</a>{% endif %}
         {% if dv.editable %}
@@ -95,25 +97,14 @@
           <button type="submit" class="lk del" aria-label="Delete {{ d.name }}">Delete</button></form>
         {% endif %}</td>
     </tr>
-    {% if backups_editable and logins.rows %}
+    {% if backups_editable %}
     <tr class="edrow" id="device-{{ d.name }}-edit"{{ "" if editing else " hidden" }}><td colspan="6">
       <form method="post" action="/settings/devices/login" class="devform edbox" autocomplete="off">
         <fieldset class="f"><legend>Config backup for {{ d.name }}</legend>
         <input type="hidden" name="device" value="{{ d.name }}">
-        {% set says = logins.boxes[d.name] %}
-        {% set shown = says[b.login] if b and b.login in says else says[logins.rows[0].name] %}
-        <div class="ins">
-          <label class="in">Login <select name="login">{% for r in logins.rows %}
-            <option value="{{ r.name }}" data-password="{{ says[r.name][0] }}" data-enable="{{ says[r.name][1] }}"{{ " selected" if b and b.login == r.name }}>{{ r.name }}</option>{% endfor %}
-            <option value="">none: no config backup</option></select></label>
-          <label class="in">Oxidized model <input name="model" list="oxidized-models-dev" spellcheck="false" placeholder="e.g. ios" value="{{ b.model if b else '' }}"></label>
-          <label class="in">The login's password <span data-says="password">{{ shown[0] }}</span>
-            <input type="password" name="password" autocomplete="new-password" spellcheck="false"></label>
-          <label class="in">Enable password (optional) <span data-says="enable">{{ shown[1] }}</span>
-            <input type="password" name="enable" autocomplete="new-password" spellcheck="false"></label>
-        </div>
-        <p class="hint">A password you type here replaces it for every device that uses this login.
-          Taking the login away keeps its backup history on Configs.</p>
+        {{ login_pick(logins, logins.boxes[d.name], b.login if b else logins.rows[0].name if logins.rows else logins.new,
+                      b.model if b else "", "oxidized-models-dev") }}
+        {% if b %}<p class="hint">Taking the login away keeps the device's backup history on Configs.</p>{% endif %}
         <p class="foot"><button type="submit" class="go">Save</button>
           <a class="lk" href="{{ settings_url('devices') }}#device-{{ d.name }}" data-cancel="device-{{ d.name }}-edit">Cancel</a></p>
         </fieldset>
@@ -122,7 +113,7 @@
     {% endfor %}
     </tbody>
   </table></div>
-  {% if backups_editable and logins.rows %}<datalist id="oxidized-models-dev">{% for m in logins.models %}<option value="{{ m }}">{% endfor %}</datalist>{% endif %}
+  {% if backups_editable %}<datalist id="oxidized-models-dev">{% for m in logins.models %}<option value="{{ m }}">{% endfor %}</datalist>{% endif %}
   {% else %}<p class="none">None yet.</p>{% endif %}
   {% if dv.editable %}
   {% if dv.usable %}

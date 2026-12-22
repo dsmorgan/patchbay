@@ -403,7 +403,8 @@ doesn't show the wizard.
    engine to add it, monitored by that address, and shows what the engine
    found: its name, operating system, and hardware. The engine checks the
    switch over SNMP first, which can take up to a minute. For config backup,
-   add a read-only login for the switch too: patchbay writes the config backup
+   add a read-only login for the switch too, in the form that adds the switch
+   (**New login...**) or in the step after it: patchbay writes the config backup
    engine's device list, and the engine starts by itself
    ([Config backup logins](configuration.md#config-backup-logins)). The
    engine checks each device's SSH host key against the one it recorded, and

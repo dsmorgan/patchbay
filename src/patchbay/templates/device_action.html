@@ -28,7 +28,19 @@ even if you add the device again.</p>
   {% endfor %}
 </table>
 {% endif %}
-{% if typed %}
+{% if typed and login_for %}
+{% from "_login_pick.html" import login_pick with context %}
+<section class="set">
+  <p class="help">What you typed is still here, except passwords.</p>
+  <form method="post" action="/settings/devices/login" class="devform edbox" autocomplete="off">
+    <fieldset class="f"><legend>Config backup for {{ login_for }}</legend>
+    <input type="hidden" name="device" value="{{ login_for }}">
+    {{ login_pick(logins, logins.boxes.get(login_for, {}), typed.login, typed.model, "oxidized-models-dev", typed) }}
+    <datalist id="oxidized-models-dev">{% for m in logins.models %}<option value="{{ m }}">{% endfor %}</datalist>
+    <p class="foot"><button type="submit" class="go">Save</button></p></fieldset>
+  </form>
+</section>
+{% elif typed %}
 <section class="set">
   <p class="help">What you typed is still here, except passwords.</p>
   {% set adder_open = true %}
@@ -40,4 +52,5 @@ even if you add the device again.</p>
 {% endif %}
 </div>
 {% include "_settings_style.html" %}
+{% if typed %}{% include "_login_pick_script.html" %}{% endif %}
 {% endblock %}

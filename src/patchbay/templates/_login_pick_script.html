@@ -1,0 +1,28 @@
+{# A device's login form shows only the boxes that the picked login needs (#637, _login_pick.html). #}
+<script>
+(() => {
+  function fit(pick) {
+    const o = pick.selectedOptions[0], form = pick.form;
+    const asks = (o?.dataset.asks ?? "").split(" ");
+    for (const at of form.querySelectorAll("[data-for]"))
+      at.hidden = !at.dataset.for.split(" ").some(x => asks.includes(x));
+    for (const i of form.querySelectorAll("[data-for] input")) i.disabled = !!i.closest("[data-for][hidden]");
+    form.querySelector("[data-state]").hidden = !o?.dataset.says;
+    form.querySelector("[data-says]:not(option)").textContent = o?.dataset.says ?? "";
+    const change = form.querySelector("[data-change]");
+    change.href = o?.dataset.href ?? "";
+    change.hidden = !!o?.dataset.asks;
+  }
+  document.addEventListener("change", e => {
+    if (!e.target.matches("select[data-pick]")) return;
+    // a password typed for one login never goes to another
+    for (const i of e.target.form.querySelectorAll("[data-for] input[type=password]")) i.value = "";
+    fit(e.target);
+  });
+  // the event comes before the form is reset
+  document.addEventListener("reset", e => {
+    const pick = e.target.querySelector("select[data-pick]");
+    if (pick) setTimeout(() => fit(pick));
+  });
+})();
+</script>

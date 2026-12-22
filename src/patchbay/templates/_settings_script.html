@@ -164,20 +164,11 @@
       } else {
         const row = form.closest(".edrow");
         form.reset();
-        says(form);
         row.hidden = true;
         row.previousElementSibling.classList.remove("editing");
       }
     }
   }
-  // A device's login form says what is saved for the login that's picked (#629).
-  function says(form) {
-    const picked = $("select[name=login]", form)?.selectedOptions[0];
-    for (const at of $$("[data-says]", form)) at.textContent = picked.dataset[at.dataset.says] ?? "";
-  }
-  document.addEventListener("change", e => {
-    if (e.target.matches("select[name=login]")) says(e.target.form);
-  });
   // A delete or a move closes an untouched editor, and waits for one with typed text.
   function free(section) {
     const form = $("form.ed", section);
@@ -615,3 +606,4 @@
   opened();
 })();
 </script>
+{% include "_login_pick_script.html" %}

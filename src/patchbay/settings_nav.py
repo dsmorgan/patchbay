@@ -74,8 +74,8 @@ SECTIONS: tuple[Section, ...] = (
         short="Sources"),
     Section(
         "devices", "Data", "Devices",
-        "The devices that the monitoring engine checks over SNMP, and the neighbors that "
-        "your switches hear.",
+        "The devices that the engines poll and back up, each one's config backup login, and the "
+        "neighbors that your switches hear.",
         ("devices", "deviceslocked", "devicessignin", "neighbors", "neighborslocked",
          "neighborssignin", "adopt"),
         items=(("neighbors", "Discovered neighbors",
@@ -84,6 +84,9 @@ SECTIONS: tuple[Section, ...] = (
                ("devices", "Add a device",
                 "A switch, router, or other device, its address, and its SNMP credential. "
                 "patchbay adds it to the monitoring engine with its address as the IP override."),
+               ("devices", "Give a device a config backup login",
+                "Pick a device's login and Oxidized model, or make a new login with its user "
+                "name and password. Pause its backups."),
                ("devices", "Adopt devices",
                 "Devices that the monitoring engine has and patchbay's list doesn't.")),
         short="Devices"),
@@ -103,13 +106,14 @@ SECTIONS: tuple[Section, ...] = (
         short="SNMP"),
     Section(
         "logins", "Data", "Config backup logins",
-        "The read-only logins that the config backup engine signs in to devices with, to read "
-        "their configs.",
+        "The read-only logins that the config backup engine signs in to devices with, and the one "
+        "place to change their passwords.",
         ("logins", "loginsengine", "loginsleft", "loginslocked", "hostkeys"),
         items=(("logins", "Add a config backup login",
                 "The login, user name, and password that Oxidized uses to read a device's "
-                "config over SSH, and the devices and models that use it. The engine's "
-                "device list, router.db."),
+                "config over SSH. The engine's device list, router.db."),
+               ("logins", "Change a login's password",
+                "A new password or enable password for every device that uses the login."),
                ("logins", "Enable password",
                 "A login's optional enable password, for privileged mode: the node's enable "
                 "variable. enable_env for patchbay settings import."),
