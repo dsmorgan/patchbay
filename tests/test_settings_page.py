@@ -564,35 +564,51 @@ def test_the_port_picker_marks_a_port_not_seen(path, client):
 
 # --- VLAN filters against the config (#614) ----------------------------------------
 
+def vlan_marks(client):
+    return {(r["inputs"]["port.device"], r["inputs"]["port.port"]): (
+        (m[1], html.unescape(m[2])) if (m := re.search(
+            r'<span class="mark (\w+)">([^<]*)<', r["row"])) else None)
+        for r in shown(client, "vlan_filters")}
+
+
 def test_vlan_filter_rows_say_how_they_compare_to_the_config(path, client):
     network(path)
     with pdb.connect(path) as c:
-        for port, vid, tagged in (("1/0/1", 1, 0), ("1/0/1", 24, 1), ("1/0/1", 30, 1),
-                                  ("1/0/1", 31, 1), ("1/0/1", 32, 1), ("1/0/1", 73, 1),
-                                  ("1/0/2", 1, 0), ("1/0/2", 24, 1)):
-            c.execute("INSERT INTO port_vlans VALUES ('core1', ?, ?, ?, 'oxidized')",
-                      (port, vid, tagged))
+        for dev, port, vid, tagged, src in (
+                ("core1", "1/0/1", 1, 0, "oxidized"), ("core1", "1/0/1", 24, 1, "oxidized"),
+                ("core1", "1/0/1", 30, 1, "oxidized"), ("core1", "1/0/1", 31, 1, "oxidized"),
+                ("core1", "1/0/1", 32, 1, "oxidized"), ("core1", "1/0/1", 73, 1, "oxidized"),
+                ("core1", "1/0/2", 1, 0, "oxidized"), ("core1", "1/0/2", 24, 1, "oxidized"),
+                ("core1", "1/0/10", 9, 0, "vsphere"),
+                ("fw1", "igb1", 20, 0, "opnsense"),
+                # in the config, but not among the device's interfaces
+                ("core1", "ethernet1/1/1", 5, 1, "oxidized"),
+                ("core1", "ethernet1/1/2", 5, 1, "oxidized")):
+            c.execute("INSERT INTO port_vlans VALUES (?, ?, ?, ?, ?)",
+                      (dev, port, vid, tagged, src))
         c.commit()
-    for at, vlans in (("core1:1/0/1", "1, 24, 30-32, 73"),    # as in the config
+    for at, vlans in (("core1:1/0/1", "1, 24, 30-32, 73"),    # same, tagged or not
                       ("core1:1/0/2", "1, 25"),               # differs
-                      ("ABC123:1/0/1", "1, 24, 30, 31, 32, 73"),  # alias, same
-                      ("core1:1/0/10", "5"),                  # no config: no mark
-                      ("core1:99", "5"),                      # no such port
-                      ("ghost:1", "5")):                      # no such device
-        device, port = at.split(":")
+                      ("ABC123:1/0/1", "1, 24, 30, 31, 32, 73"),  # alias
+                      ("CORE1:1/0/2", "1, 24"),               # other case, same
+                      ("core1:1/0/10", "5"),                  # vsphere only
+                      ("fw1:igb1", "20"),                     # firewall
+                      ("core1:ethernet1/1/1", "5"),           # not in interfaces
+                      ("core1:ethernet1/1/2", "6"),
+                      ("core1:99", "5"),                      # unknown port: tag only
+                      ("ghost:1", "5")):                      # unknown device
+        device, port = at.split(":", 1)
         assert add(client, "vlan_filters", port__device=device, port__port=port,
                    vlans=vlans).status_code == 200
-    got = {(r["inputs"]["port.device"], r["inputs"]["port.port"]):
-           re.search(r'<span class="mark (\w+)">([^<]*)<', r["row"]) for r in shown(
-               client, "vlan_filters")}
-    text = {k: (m[1], html.unescape(m[2])) if m else None for k, m in got.items()}
     same = ("same", "Same as the switch's config: you can delete this row")
-    assert text == {
-        ("core1", "1/0/1"): same, ("ABC123", "1/0/1"): same,
+    assert vlan_marks(client) == {
+        ("core1", "1/0/1"): same, ("ABC123", "1/0/1"): same, ("CORE1", "1/0/2"): same,
         ("core1", "1/0/2"): ("differs", "Differs from the switch's config (config: 1, 24)"),
-        ("core1", "1/0/10"): None,
-        ("core1", "99"): ("gone", "No such port"),
-        ("ghost", "1"): ("gone", "No such device")}
+        ("core1", "1/0/10"): None, ("fw1", "igb1"): same,
+        ("core1", "ethernet1/1/1"): same,
+        ("core1", "ethernet1/1/2"): ("differs", "Differs from the switch's config (config: 5)"),
+        ("core1", "99"): None, ("ghost", "1"): None}
+    assert tags(client, "vlan_filters").count(["not discovered"]) == 1
 
 
 def test_vlan_text_joins_runs():
