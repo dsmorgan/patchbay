@@ -457,3 +457,63 @@ def test_a_plain_fetch_of_ops_still_holds_the_credentials_and_reset(client, monk
     page = c.get("/ops").text                       # the page alone: no fragment
     assert 'id="engine-db-refused"' in page and 'id="engine-db-reset"' in page
     assert 'id="engine-db-reset-units"' in page and "docker compose restart monitor monitor-poller" in page
+
+
+# --- the config backup engine's version, from its link file (#595) ------------------
+
+def _link_version(stack_dirs, version):
+    _, cb = stack_dirs
+    doc = json.loads((cb / "config-backup.json").read_text())
+    doc["version"] = version
+    (cb / "config-backup.json").write_text(json.dumps(doc))
+
+
+class _Repo:
+    """A stand-in for the engine's files: one backed-up node."""
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def nodes(self):
+        return [{"name": "sw1.example.net",
+                 "last": {"status": "success", "end": "2026-12-13 04:00:00 UTC"}}]
+
+
+def test_version_from_the_link_file_when_patchbay_reads_the_files(stack_dirs, monkeypatch):
+    _link_version(stack_dirs, "0.38.1")
+    monkeypatch.setattr(stack_health.config_backup, "reads_repo", lambda s: True)
+    monkeypatch.setattr(stack_health.config_repo, "RepoReader", _Repo)
+    _, backup = stack_health.rows(settings_now(), now=NOW)
+    assert backup["version"] == "0.38.1" and backup["state"] == "ok"
+
+
+def test_version_from_the_link_file_when_the_api_has_no_version(stack_dirs, monkeypatch):
+    _link_version(stack_dirs, "1.0.0")
+
+    def no_version(request):
+        return httpx.Response(404) if request.url.path == "/version" else healthy(request)
+    engines(monkeypatch, no_version)
+    _, backup = stack_health.rows(settings_now(), now=NOW)
+    assert backup["version"] == "1.0.0"
+
+
+@pytest.mark.parametrize("value", [None, "", "unknown", "0.38.1; rm -rf /", "<b>1.0</b>", 38, ["1.0.0"]])
+def test_a_link_file_without_a_plain_version_shows_unknown(stack_dirs, monkeypatch, value):
+    _link_version(stack_dirs, value)
+    monkeypatch.setattr(stack_health.config_backup, "reads_repo", lambda s: True)
+    monkeypatch.setattr(stack_health.config_repo, "RepoReader", _Repo)
+    _, backup = stack_health.rows(settings_now(), now=NOW)
+    assert backup["version"] is None
+
+
+def test_the_card_shows_the_link_file_version(client, stack_dirs, monkeypatch):
+    c, _ = client
+    _link_version(stack_dirs, "0.38.1")
+
+    def no_version(request):
+        return httpx.Response(404) if request.url.path == "/version" else healthy(request)
+    engines(monkeypatch, no_version)
+    cards = _cards(c.get("/ops/stack-health").text)
+    assert "0.38.1" in cards[1] and "version unknown" not in cards[1]

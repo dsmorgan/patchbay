@@ -31,7 +31,8 @@
 # device list. It holds no token, because Oxidized has no authentication.
 # The file is written whole to a temporary file, then renamed, owned by
 # patchbay's uid and gid 10001 with mode 0400, like the monitoring engine's
-# monitor.json. The folder is a volume of its own, which only this container
+# monitor.json. It also records the engine's version, read from the file
+# the build wrote (#595); an empty one means the build couldn't tell. The folder is a volume of its own, which only this container
 # writes and patchbay reads, so this container (the one that connects to
 # devices) never sees the monitoring token in the `link` volume. The folder is
 # root's, group 10001, mode 0750, like the monitoring engine's: the image
@@ -43,6 +44,7 @@ set -eu
 link_dir=/run/patchbay/link-config-backup
 link=$link_dir/config-backup.json
 address=http://config-backup:8888
+version_file=/usr/local/lib/patchbay/version   # written at build, from the installed gem (#595)
 reader=10001                           # patchbay's uid and gid
 wait_s=10
 log_every=6   # one "waiting" line per this many checks
@@ -139,11 +141,12 @@ write_link() {
     set_dir || return 1
     created=$(sed -n 's/^  "created": "\([^"]*\)",\{0,1\}$/\1/p' "$link" 2>/dev/null | head -n 1)
     [ -n "$created" ] || created=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    version=$(head -n 1 "$version_file" 2>/dev/null | tr -cd '0-9A-Za-z.-' | cut -c1-32) || version=
     tmp=$link_dir/.config-backup.json.$$
     (
         umask 077
-        printf '{\n  "format": 1,\n  "role": "config-backup",\n  "engine": "oxidized",\n  "address": "%s",\n  "created": "%s"\n}\n' \
-            "$address" "$created" > "$tmp"
+        printf '{\n  "format": 1,\n  "role": "config-backup",\n  "engine": "oxidized",\n  "address": "%s",\n  "version": "%s",\n  "created": "%s"\n}\n' \
+            "$address" "$version" "$created" > "$tmp"
     ) &&
     chmod 0400 "$tmp" && chown "$reader:$reader" "$tmp" && mv -f "$tmp" "$link" || {
         rm -f "$tmp"

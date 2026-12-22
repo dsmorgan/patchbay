@@ -35,6 +35,12 @@ RUN ruby /usr/local/lib/patchbay/models.rb > /usr/local/lib/patchbay/models \
  && grep -qx cisco /usr/local/lib/patchbay/models \
  && ! grep -qxE 'model|outputs|macros' /usr/local/lib/patchbay/models \
  && grep -qx 'cisco ios' /usr/local/lib/patchbay/model_aliases
+# the version of the Oxidized that this image has, read from the installed
+# gem, so a bump of the pinned tag follows by itself (#595): the entrypoint
+# records it in the link file, and patchbay shows it on the engine's card
+RUN gem list --exact oxidized | sed -n 's/^oxidized (\([0-9][0-9.]*\).*/\1/p' | head -n 1 \
+      > /usr/local/lib/patchbay/version \
+ && grep -qE '^[0-9]+(\.[0-9]+)+$' /usr/local/lib/patchbay/version
 # Oxidized's hook for each device's run (#357): the config that patchbay
 # writes names it, and patchbay reads what it records
 COPY status.sh /usr/local/lib/patchbay/status.sh

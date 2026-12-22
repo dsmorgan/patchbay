@@ -16,6 +16,9 @@ put.
 - The collapsed rail keeps the VM count. It shows under the device count, tagged "VM", and its tooltip still says how many VMs are up and off. (#596)
 - The top bar's poll time, stale-source count, and **auto-refresh** toggle now show on every page, including Configs. The shell context supplies them, so a page can't leave them out. Pages with forms or open output still hold off a reload while you type or review. (#597)
 
+### Fixed
+- The config backup engine's card on **Ops > Status** shows its version, as the monitoring engine's card does, instead of "version unknown". The engine's image reads the version from the installed Oxidized when it is built, so a Dependabot bump of the pinned Oxidized follows by itself, and records it in the engine's link file, `config-backup.json`, which patchbay reads. The card keeps "version unknown" for an engine from an older image, until you upgrade it. (#595)
+
 ## [0.47.0] — 2026-12-21
 
 ### Upgrade notes

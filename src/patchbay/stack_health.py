@@ -159,7 +159,9 @@ def _config_backup(settings: Any, now: float) -> dict:
     """The config backup engine, through Oxidized's REST API: its version and
     its nodes, whose newest successful run is its last work. When patchbay
     writes the engine's config, its web listener is off, and the nodes come
-    from the engine's files (#357), which don't say its version."""
+    from the engine's files (#357), which don't say its version: the image
+    records that in its link file (#595), which also fills in a build whose
+    API has no /version."""
     out: dict = {"version": None, "parts": [], "last_work": None, "problems": []}
     if config_backup.reads_repo(settings):
         try:
@@ -170,6 +172,7 @@ def _config_backup(settings: Any, now: float) -> dict:
             out["parts"].append(_part("Nodes", "fail", "not known: patchbay can't read the "
                                                        "engine's files"))
             return out
+        out["version"] = managed.read_config_backup_version()
         return _config_backup_nodes(out, nodes)
     try:
         with _client(settings, "oxidized", settings.oxidized_url) as client:
@@ -185,6 +188,7 @@ def _config_backup(settings: Any, now: float) -> dict:
         out["problems"].append(_problem(e, settings, "oxidized"))
         out["parts"].append(_part("Nodes", "fail", "not known: the API didn't answer"))
         return out
+    out["version"] = out["version"] or managed.read_config_backup_version()
     return _config_backup_nodes(out, nodes)
 
 
