@@ -3526,6 +3526,96 @@ def test_graph_proxy_resolves_librenms_device_by_sysname_or_hostname(
     assert any("/192.0.2.50/ports/eth0/port_bits" in p for p in seen)
 
 
+def _graph_proxy_probe(clean_env, monkeypatch, tmp_path, client, lnms_devices,
+                       device, known=("sw1",)):
+    """Ask /graph for `device` with a cached LibreNMS device list; returns
+    (status, the LibreNMS paths the proxy fetched)."""
+    import json
+
+    import httpx
+
+    db_path = str(tmp_path / "test.db")
+    seed(db_path)
+    c = sqlite3.connect(db_path)
+    for n in known:
+        if not c.execute("SELECT 1 FROM devices WHERE name = ?", (n,)).fetchone():
+            c.execute("INSERT INTO devices (name, source, role, status, last_seen) "
+                      "VALUES (?, 'librenms', 'switch', 'up', ?)", (n, pdb.now()))
+    c.execute("INSERT INTO raw_payloads (source, endpoint, fetched_at, payload) "
+              "VALUES ('librenms', 'devices', ?, ?)",
+              (pdb.now(), json.dumps(lnms_devices)))
+    c.commit()
+    c.close()
+    clean_env.setenv("LIBRENMS_URL", "http://librenms.example.test")
+    clean_env.setenv("LIBRENMS_TOKEN", "t0ken")
+    seen = []
+
+    def handler(request):
+        seen.append(request.url.path)
+        return httpx.Response(200, content=b"<svg></svg>", request=request,
+                              headers={"Content-Type": "image/svg+xml"})
+
+    real = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda *a, **k: real(
+        *a, **{**k, "transport": httpx.MockTransport(handler)}))
+    r = client.get("/graph", params={"device": device, "iface": "1/0/1"})
+    return r.status_code, seen
+
+
+@pytest.mark.parametrize("devices,device,expect", [
+    # hostname match (case-insensitive, with or without the DNS domain)
+    ([{"device_id": 1, "hostname": "SW1.Example.Net", "sysName": "other"}],
+     "sw1", "/SW1.Example.Net/"),
+    ([{"device_id": 1, "hostname": "sw1", "sysName": "other"}], "SW1", "/sw1/"),
+    # sysName match, with a different hostname
+    ([{"device_id": 2, "hostname": "192.0.2.9", "sysName": "SW1.example.net"}],
+     "sw1", "/192.0.2.9/"),
+    # exact hostname beats a sysName match on another device
+    ([{"device_id": 1, "hostname": "sw1", "sysName": "x"},
+      {"device_id": 2, "hostname": "192.0.2.9", "sysName": "sw1"}],
+     "sw1", "/sw1/"),
+    # exact sysName beats a domain-dropped hostname match on another device
+    ([{"device_id": 1, "hostname": "sw1.example.net", "sysName": "x"},
+      {"device_id": 2, "hostname": "192.0.2.9", "sysName": "sw1"}],
+     "sw1", "/192.0.2.9/"),
+])
+def test_graph_proxy_librenms_match_tiers(clean_env, monkeypatch, tmp_path, client,
+                                          devices, device, expect):
+    status, seen = _graph_proxy_probe(clean_env, monkeypatch, tmp_path, client,
+                                      devices, device)
+    assert status == 200
+    assert seen and all(expect in p for p in seen)
+
+
+@pytest.mark.parametrize("devices", [
+    # two hostnames that are the same name without the domain
+    [{"device_id": 1, "hostname": "sw1.a.example.net", "sysName": "x"},
+     {"device_id": 2, "hostname": "sw1.b.example.net", "sysName": "y"}],
+    # two exact sysNames
+    [{"device_id": 1, "hostname": "192.0.2.1", "sysName": "sw1"},
+     {"device_id": 2, "hostname": "192.0.2.2", "sysName": "SW1"}],
+    # hostname of one, sysName of another, both the same tier-3/4 level
+    [{"device_id": 1, "hostname": "sw1.example.net", "sysName": "x"},
+     {"device_id": 2, "hostname": "sw1.example.org", "sysName": "y"}],
+])
+def test_graph_proxy_ambiguous_librenms_match_gets_no_graph(
+        clean_env, monkeypatch, tmp_path, client, devices):
+    status, seen = _graph_proxy_probe(clean_env, monkeypatch, tmp_path, client,
+                                      devices, "sw1")
+    assert status == 404
+    assert seen == []
+
+
+def test_graph_proxy_unknown_device_is_not_passed_to_librenms(
+        clean_env, monkeypatch, tmp_path, client):
+    status, seen = _graph_proxy_probe(
+        clean_env, monkeypatch, tmp_path, client,
+        [{"device_id": 1, "hostname": "sw1.example.net", "sysName": "sw1"}],
+        "../admin")
+    assert status == 404
+    assert seen == []
+
+
 def test_graph_proxy_answers_502_when_librenms_is_down(clean_env, monkeypatch, tmp_path, client):
     import httpx
     seed(str(tmp_path / "test.db"))

@@ -4927,34 +4927,75 @@ def fetch_graph_image(settings, device: str, iface: str | None, gtype: str,
         raise GraphSourceError(type(e).__name__) from e
 
 
+def _librenms_graph_candidates(conn, device: str) -> list[str] | None:
+    """Names to ask LibreNMS for a patchbay device's graphs, best first; None
+    when the device can't be resolved to exactly one known device.
+
+    The cached LibreNMS device list is matched in fixed tiers, and the first
+    tier that matches anything decides: hostname equal to the name (ignoring
+    case), sysName equal, hostname equal once the DNS domain is dropped,
+    sysName equal once it is dropped. More than one device in the deciding tier
+    means the name is ambiguous, and no graph beats the wrong device's graph.
+    With no match in LibreNMS's list, only a device patchbay itself knows (its
+    name or an alias) is asked for by name."""
+    import json as _json
+    from .normalize import canonical_name
+    want = (device or "").strip().rstrip(".").lower()
+    if not want:
+        return None
+    raw = conn.execute(
+        "SELECT payload FROM raw_payloads WHERE source='librenms' AND "
+        "endpoint='devices' ORDER BY fetched_at DESC LIMIT 1").fetchone()
+    entries = []
+    if raw:
+        try:
+            entries = [d for d in _json.loads(raw["payload"]) if isinstance(d, dict)]
+        except ValueError:
+            entries = []
+
+    def lower(v):
+        return str(v).strip().rstrip(".").lower() if v else ""
+    want_c = canonical_name(want)
+    tiers = (
+        lambda d: lower(d.get("hostname")) == want,
+        lambda d: lower(d.get("sysName")) == want,
+        lambda d: bool(d.get("hostname")) and canonical_name(str(d["hostname"])) == want_c,
+        lambda d: bool(d.get("sysName")) and canonical_name(str(d["sysName"])) == want_c,
+    )
+    for test in tiers:
+        hits = [d for d in entries if test(d)]
+        if not hits:
+            continue
+        if len({str(d.get("device_id", id(d))) for d in hits}) > 1:
+            return None
+        d = hits[0]
+        cands: list[str] = []
+        for n in (d.get("hostname"), d.get("sysName"), d.get("device_id")):
+            if n is not None and str(n) and str(n) not in cands:
+                cands.append(str(n))
+        return cands or None
+    known = conn.execute(
+        "SELECT 1 FROM devices WHERE name = ? UNION "
+        "SELECT 1 FROM aliases WHERE canonical = ?", (device, device)).fetchone()
+    if not known:
+        return None
+    return [device] + [r["alias"] for r in conn.execute(
+        "SELECT alias FROM aliases WHERE canonical = ?", (device,))]
+
+
 def _fetch_graph_image(settings, device, iface, gtype, hours, w, timeout):
     if not (settings.librenms_url and settings.librenms_token):
         return None
     conn = _conn()
     try:
         db.init(conn)
-        # patchbay names are canonical; LibreNMS knows devices by their own
-        # hostname (usually the FQDN). The collector caches the device list —
-        # match on the name it normalizes to.
-        cands = [device] + [r["alias"] for r in conn.execute(
-            "SELECT alias FROM aliases WHERE canonical = ?", (device,))]
-        raw = conn.execute(
-            "SELECT payload FROM raw_payloads WHERE source='librenms' AND "
-            "endpoint='devices' ORDER BY fetched_at DESC LIMIT 1").fetchone()
-        if raw:
-            import json as _json
-            from .normalize import canonical_name
-            for d in _json.loads(raw["payload"]):
-                # patchbay names come from sysName ("switch-a"); LibreNMS
-                # names devices by hostname (FQDN/IP) and sometimes sysName.
-                # Match either, then try LibreNMS's own hostname first, plus
-                # its numeric device_id as the final fallback.
-                names = [d.get(k) for k in ("hostname", "sysName")]
-                if not any(n and canonical_name(str(n)) == device for n in names):
-                    continue
-                for n in (*names, d.get("device_id")):
-                    if n is not None and str(n) not in cands:
-                        cands.append(str(n))
+        # patchbay names are canonical (sysName, no DNS domain); LibreNMS knows
+        # devices by hostname (FQDN or IP) and sometimes sysName. Only ids that
+        # LibreNMS itself reported are sent on, never the requested name, so
+        # the proxy can't be pointed at an arbitrary LibreNMS device.
+        cands = _librenms_graph_candidates(conn, device)
+        if cands is None:
+            return None
     finally:
         conn.close()
     from urllib.parse import quote
