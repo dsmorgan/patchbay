@@ -43,7 +43,7 @@ if [ -n "$bad" ]; then
 patchbay: running as uid $(id -u), which cannot use:$bad
 $acl
 The image runs as uid 10001, not root, so the host folder mounted at /data
-(DATA below: ./data in the quickstart) must be writable by the uid it runs
+(DATA below, such as ./data) must be writable by the uid it runs
 as. Fix it with the stack stopped, either by giving the data to the image's
 user:
 

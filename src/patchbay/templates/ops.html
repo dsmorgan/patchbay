@@ -364,8 +364,9 @@ document.getElementById("review").addEventListener("click", async e => {
 {% endif %}
 {% if stack %}
 <div id="stack-file" style="margin: 0.8rem 0; max-width: 62ch">
+  {% set bundle = "Podman unit bundle" if stack.podman else "stack file" %}
   {% if stack.behind %}
-  <div><strong style="color: var(--warn)">Your stack file is behind.</strong>
+  <div><strong style="color: var(--warn)">Your {{ bundle }} is behind.</strong>
   It is revision <span class="mono">{{ stack.revision }}</span>, and this release ships
   revision <span class="mono">{{ stack.ships }}</span>. It keeps working, but it lacks what
   the later revisions add. {% if stack.podman %}To refresh the units, run these on the host:{% else %}To refresh it, run these where the file is:{% endif %}</div>
@@ -385,23 +386,23 @@ document.getElementById("review").addEventListener("click", async e => {
     border-radius: 8px; padding: 0.5rem 1rem; font-size: 0.8rem">{{ stack.commands_app }}</pre>
   {% endif %}
   {% elif stack.newer %}
-  <div class="muted" style="font-size: 0.78rem">Stack file revision
+  <div class="muted" style="font-size: 0.78rem">{{ "Podman unit bundle" if stack.podman else "Stack file" }} revision
     <span class="mono">{{ stack.revision }}</span>, which is later than revision
     <span class="mono">{{ stack.ships }}</span> that this release ships. That works: this
     release ignores what the later revision adds.</div>
   {% elif stack.unknown %}
   <div class="muted" style="font-size: 0.78rem"><span class="mono">PATCHBAY_STACK</span> is
-    <span class="mono">{{ stack.revision }}</span>, which isn't a stack revision. The stack
-    file sets it: download the file again, and remove any value that you set yourself.</div>
+    <span class="mono">{{ stack.revision }}</span>, which isn't a stack revision. The
+    {{ bundle }} sets it: download it again, and remove any value that you set yourself.</div>
   {% else %}
-  <div class="muted" style="font-size: 0.78rem">Stack file revision
+  <div class="muted" style="font-size: 0.78rem">{{ "Podman unit bundle" if stack.podman else "Stack file" }} revision
     <span class="mono">{{ stack.revision }}</span>, the one this release ships.</div>
   {% endif %}
   {% if stack.no_backup_link %}
-  <div style="margin-top: 0.4rem"><strong style="color: var(--warn)">Your stack file lacks the
+  <div style="margin-top: 0.4rem"><strong style="color: var(--warn)">Your {{ bundle }} lacks the
   <span class="mono">link-config-backup</span> volume.</strong> Without it, patchbay doesn't
-  poll the stack's config backup engine (Oxidized), if you run it. Download the stack file (or the
-  Podman units) of this release again, as the deployment guide says.</div>
+  poll the stack's config backup engine (Oxidized), if you run it. Download the {{ bundle }}
+  of this release again, as the deployment guide says.</div>
   {% endif %}
 </div>
 {% endif %}

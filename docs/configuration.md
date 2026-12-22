@@ -405,7 +405,8 @@ This setting lives in the env file only; `/ops` shows its value under
 
 ### Authentication
 
-patchbay is read-only, so authentication is a gate, not an identity system:
+patchbay never changes a network device, and authentication is a gate, not an
+identity system:
 no user accounts, no roles. What it protects is visibility — configs, drift,
 and topology describe your real network — plus the `/ops` action triggers and the **Settings** page. While sign-in is off,
 the [data sources](#who-can-edit-data-sources) are read-only there.
@@ -1335,11 +1336,11 @@ and snapshots wait at most 5 to 30 seconds for each answer, which can have up to
 
 ### Who can edit data sources
 
-| In the env file | Data sources |
+| Sign-in | Data sources |
 |---|---|
-| `PATCHBAY_AUTH` is `password` or `oidc` | Anyone who signs in can edit them |
-| `PATCHBAY_AUTH` is `none` (the default) | Read-only on **Settings** |
-| `PATCHBAY_AUTH` is `none`, and `PATCHBAY_OPEN_SOURCE_EDITING` is `on` | Anyone who can open patchbay can edit them, and **Settings** says so. Use this only if you trust everyone on the network, or if a proxy in front of patchbay handles sign-in |
+| On: a password is set, or `PATCHBAY_AUTH` is `password` or `oidc` | Anyone who signs in can edit them |
+| Off: `PATCHBAY_AUTH` is `none`, or nothing sets a password | Read-only on **Settings** |
+| Off, and `PATCHBAY_OPEN_SOURCE_EDITING` is `on` in the env file | Anyone who can open patchbay can edit them, and **Settings** says so. Use this only if you trust everyone on the network, or if a proxy in front of patchbay handles sign-in |
 
 Restart both services after you change either variable. With the override, also set
 [`PATCHBAY_ALLOWED_HOSTS`](#allowed-hosts). Without it, a web page you visit can edit the
@@ -1414,8 +1415,8 @@ these:
 
 ### Least privilege per source
 
-patchbay only reads, so give each source the narrowest account that can
-read what it needs. Never reuse an admin account or token.
+patchbay never changes a network device. Give each source the narrowest
+account that can do what the table says. Never reuse an admin account or token.
 
 | Source | Least-privilege account |
 |---|---|

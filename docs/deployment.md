@@ -18,7 +18,7 @@ You need no env file, no `chown`, and no `sudo`. The log ends with the
 release, the stack revision, and a setup code:
 
 ```text
-patchbay  | patchbay 0.36.0, stack revision 1
+patchbay  | patchbay 0.48.0, stack revision 2
 patchbay  | This install has no password yet.
 patchbay  | Open http://<this host>:8113/setup and enter the setup code 4F7K-92QM
 patchbay  | (That is the stack file's port. If you changed it, with PATCHBAY_PORT in Compose or PublishPort= in the Podman unit, use yours.)
@@ -99,7 +99,7 @@ can put other software behind the same name:
 
 `monitor-db` and `monitor-cache` sit on an internal network, with no route
 in or out. The monitoring engine's web UI isn't published (unless you start `debug-proxy`): patchbay reaches it at
-`http://librenms:8000` on the Compose network. The config backup engine has
+`http://monitor:8000` on the Compose network. The config backup engine has
 no web listener while patchbay writes its config: patchbay reads its git
 repository, its device list, and the record of each device's last run from
 the `configs` volume, which the two share. See [Config history from the
@@ -329,10 +329,10 @@ The file carries a stack revision, which changes only when its layout
 changes. A release supports every revision of its major, so an older file
 keeps working after an upgrade. **Ops** shows the revision, and when the file
 is older than the one that the running release ships, it shows two commands
-that download the running release's file and apply it. For release 0.36.0:
+that download the running release's file and apply it. For release 0.48.0:
 
 ```sh
-curl -fsSLO https://github.com/dsmorgan/patchbay/releases/download/v0.36.0/compose.yaml
+curl -fsSLO https://github.com/dsmorgan/patchbay/releases/download/v0.48.0/compose.yaml
 docker compose up -d
 ```
 
@@ -994,14 +994,15 @@ To monitor it from Uptime Kuma:
    providers, and save. Kuma treats a `503` as down.
 
 The image carries a health check that runs `patchbay healthcheck` every 60
-seconds, so the compose files need no `healthcheck:` block. In the web
+seconds. The stack files name it again, because Podman ignores the image's
+check, so you need no `healthcheck:` block of your own. In the web
 container, it requests `/healthz` on the port and with the scheme the web
 service uses: plain HTTP, or HTTPS without certificate verification when
 `PATCHBAY_TLS=direct`. `docker ps` then shows `(unhealthy)` when polling
 stops. The poller container has no listener, so its check passes without a
 request. Compose only reports this and never restarts the container for it,
 so a stale poller can't cause a restart loop. A `healthcheck:` block of your
-own in compose replaces the image's.
+own in `compose.override.yaml` replaces it.
 
 To change how often patchbay polls, set **Time between polls** on
 **Settings**. Both services use it without a restart.
@@ -1372,8 +1373,10 @@ backup**. A failed backup shows on **Settings** and **Ops**, and the next try
 comes an hour later. [Scheduled backups](configuration.md#scheduled-backups) has
 the details.
 
-A scheduled backup is a file on the same disk as the database. Copy
-`data/backups/` to another machine, and the key file separately, as above. If
+A scheduled backup is a file in the `data` volume, beside the database, so
+losing that volume loses both. Keep a copy on another machine: use **Download a
+backup** on **Settings**, or copy the file out as above (from `data/backups/`
+with a folder on the host, `PATCHBAY_DATA`). Copy the key file separately. If
 you used a cron line that ran `patchbay backup /data/backups/`, remove it: its
 files stay, and patchbay never prunes them.
 
@@ -1755,6 +1758,10 @@ changes, and the upstream license files stay in it. Both are published for
 `linux/amd64` and `linux/arm64`: both upstream images list both platforms (checked
 2026-12-12), so there is no gap. The names and tags are stable from 1.0.
 
+The stack file also pins the engines' storage, MariaDB 10.11 and Redis 7, by
+digest. A later release moves the pins, and you get them when you refresh the
+stack file or the Podman units.
+
 The config backup image waits for a usable device list before it starts
 Oxidized: `router.db` in Oxidized's config directory must exist, be readable,
 and have at least one line that isn't blank or a comment. In a list that
@@ -2056,6 +2063,7 @@ removes the named volumes, never a folder.
 | Device config history (git) | `repo/` in the `configs` volume | yes — destroyed only by `down -v`, and nothing can regenerate it; [back it up](#move-files-into-and-out-of-a-volume) |
 | patchbay data sources, settings, model, silences, rules, webhooks + snapshots | the `data` volume (`/data`) | yes — `patchbay.db` can't be regenerated; [back it up](#back-up-and-restore) |
 | The key to patchbay's saved credentials | `patchbay.key` in the `data` volume | yes — [back it up](#back-up-the-key-file), apart from the database |
+| The monitoring database's password | the `engine-secrets` volume | yes — destroyed only by `down -v`. Back it up with `dbdata`, and restore them together |
 | LibreNMS API token | inside `dbdata`, and in the `link` volume | destroyed by `down -v`. The stack's engine makes a new one at its next start |
 
 ## Tearing down

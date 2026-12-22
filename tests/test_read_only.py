@@ -696,7 +696,9 @@ def test_the_reset_on_ops_sets_only_the_engines_own_password():
     assert "MARIADB_USER: librenms\n" in template and "DB_USER: librenms\n" in template
     assert " -p" not in script and "--password" not in script and "MYSQL_PWD=$(cat \"$file\")" in script
     assert "--skip-networking" in script and "file=/run/patchbay/engine/db-password\n" in script
-    assert not re.search(r"[0-9A-Fa-f]{32}", rotation.RESET + rotation.RESET_UNITS)
+    # the database image's digest (#515) is the one long hex in them
+    commands = (rotation.RESET + rotation.RESET_UNITS).replace(rotation.UNITS_DB_IMAGE, "")
+    assert not re.search(r"[0-9A-Fa-f]{32}", commands)
     # the Podman variant names the bundle's image and volumes
     unit = (root / "quadlet" / "patchbay-monitor-db.container").read_text(encoding="utf-8")
     assert f"Image={rotation.UNITS_DB_IMAGE}\n" in unit

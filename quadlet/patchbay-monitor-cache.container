@@ -14,7 +14,7 @@ PartOf=patchbay.service
 
 [Container]
 ContainerName=patchbay-monitor-cache
-Image=docker.io/library/redis:7-alpine
+Image=docker.io/library/redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
 EnvironmentFile=%E/patchbay/.env
 Network=patchbay-engines.network:alias=monitor-cache
 

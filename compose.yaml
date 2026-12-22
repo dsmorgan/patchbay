@@ -111,7 +111,7 @@ services:
 
   # The monitoring engine's database, on the internal network only
   monitor-db:
-    image: mariadb:10.11
+    image: mariadb:10.11@sha256:c337adf7a93246ddfda55015e45c8c7a0c7cb04674e4fcde7f8c471dd4f1cf71
     command: ["--innodb-file-per-table=1", "--lower-case-table-names=0",
               "--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
     environment:
@@ -137,7 +137,7 @@ services:
 
   # The monitoring engine's cache, on the internal network only
   monitor-cache:
-    image: redis:7-alpine
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     environment:
       TZ: ${TZ:-UTC}
     networks: [engines]

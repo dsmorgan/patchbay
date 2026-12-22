@@ -547,8 +547,9 @@ upgrades a running stack from the previous release's `compose.yaml` (`stack-upgr
 `podman-boot` job boots the unit bundle. It
 runs on the release pull request, because the commit changes the version, and
 on the tag. Its `stack-test` check reports on every pull request and push to main (it passes without running the stack when no relevant path changed), so it is a required check: the release pull request can't merge until it passes. To run it on
-another branch, use `gh workflow run stack-test.yml --ref <branch>`. A failure of the engines' latest MariaDB or Redis shows in
-its weekly run. Create the GitHub release `X.Y.Z` with the changelog section as its body. Publishing it runs
+another branch, use `gh workflow run stack-test.yml --ref <branch>`. MariaDB and Redis are pinned by digest in the stack file's
+template: Dependabot proposes each update, and `.github/dependabot.yml` says
+how to take one. Create the GitHub release `X.Y.Z` with the changelog section as its body. Publishing it runs
 `release.yml`, which checks the stack files and the unit bundle of the tag's
 commit and attaches `compose.yaml`, `compose.app.yaml`, and
 `patchbay-quadlet.tar.gz` to the release; check that all three assets are
