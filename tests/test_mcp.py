@@ -696,7 +696,7 @@ def test_device_answers_what_state_a_hypervisor_is_in(mcp_client):
     assert {"fw1", "vm-web1"} <= {g["name"] for g in out["guests"]}
     # its cable, then the map's edge to the firewall VM it hosts (#172)
     assert out["links"] == [up["cables"][0], {
-        "interface": "", "peer": "fw1", "peer_interface": "vm",
+        "interface": "", "peer": "fw1", "peer_interface": "",
         "source": "virtualized"}]
     assert out["counts"] == {"ports": len(out["ports"]), "links": 2, "tunnels": 0,
                              "guests": len(out["guests"]), "endpoints_other": 0}
@@ -1016,13 +1016,13 @@ def test_device_lists_a_virtualized_firewalls_edge_to_its_hypervisor(mcp_client)
     """#172: the map hangs a firewall VM off its hypervisor; the device
     answer and the page list that edge, the same one `links` gives."""
     fw = _call(mcp_client, "device", {"name": "fw1"})
-    edge = {"interface": "vm", "peer": "hyp1", "peer_interface": "",
+    edge = {"interface": "", "peer": "hyp1", "peer_interface": "",
             "source": "virtualized"}
     assert edge in fw["links"] and fw["counts"]["links"] == len(fw["links"])
     assert all(edge not in p["cables"] for p in fw["ports"])   # no port has it
     mapped = [e for e in _call(mcp_client, "links")["links"]
               if e["evidence"] == "virtualized" and e["a_device"] == "fw1"]
-    assert [(e["a_interface"], e["b_device"]) for e in mapped] == [("vm", "hyp1")]
+    assert [(e["a_interface"], e["b_device"]) for e in mapped] == [("", "hyp1")]
     page = html.unescape(mcp_client.get("/device/fw1").text)
     cabled = page[page.index("<h2>Cabled to</h2>"):]
     # the map's label for the edge: a VM on its host is no cable

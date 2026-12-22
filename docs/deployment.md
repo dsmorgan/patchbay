@@ -592,7 +592,10 @@ the first and go down only as far as you need.
    engine's parts and its last error. For the monitoring engine it covers
    the database and the poller, as far as the engine's API reports them (the
    API says nothing of the cache). When an engine isn't healthy, the card
-   shows the next level's command. It needs no Docker socket: patchbay asks
+   shows the next level's command. A gray light, or gray text in **Details**,
+   means that patchbay doesn't check it (you typed a source entry that replaces
+   the engine) or that the engine's API doesn't report it: it is neither
+   healthy nor a problem. It needs no Docker socket: patchbay asks
    each engine's API, and reads the files they share. A signed-in session
    can download a **support bundle** from the **Status** tab: versions, the stack revision, the
    health rows, recent poll errors, and your settings as the export on

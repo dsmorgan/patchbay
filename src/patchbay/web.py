@@ -41,7 +41,8 @@ from .normalize import canonical_name
 from . import config_backup, config_view, device_view, dns_fallback, limits, routed, settings_nav, settings_store, settings_view, shortcuts
 from . import (managed, pins, premigrate, review, scheduled_backup, source_check, source_view, sources, spare_ports,
                stack, stack_health, update_check, upgrade_notes)
-from .attention import (CATEGORIES, DEVICE_ROLES, device_dot, device_dot_title, DEVICE_STALE_S, EVENT_WINDOW_S, OVERVIEW_ROLES,
+from .attention import (CATEGORIES, DEVICE_ROLES, default_routes, device_dot, device_dot_title, DEVICE_STALE_S, EVENT_WINDOW_S, OVERVIEW_ROLES,
+                        device_status_word,
                         PORT_DOWN_STATES, STALE_MIN,
                         device_totals, drift_report,
                         gateway_state, human_age, human_size, human_speed, ip_sort_key, ipam_link,
@@ -257,6 +258,7 @@ templates.env.filters["gateway_state"] = gateway_state
 # a device's dot color, from the state the rail counts with (#577)
 templates.env.filters["dot"] = device_dot
 templates.env.filters["dot_title"] = device_dot_title
+templates.env.filters["status_word"] = device_status_word
 
 
 def hardware(d) -> str:
@@ -534,10 +536,12 @@ def dashboard(request: Request):
         # every headline number says what it counted, so nobody has to guess
         # what "93 ports" is a count of
         per_device: dict[str, int] = {}
+        # the devices that "all ports" lists, so the two counts agree (#618)
+        fabric_names = {d["name"] for d in fabric}
         for r in conn.execute(
                 "SELECT d.name AS dev, i.name AS iface FROM interfaces i "
                 "JOIN devices d ON d.id = i.device_id"):
-            if port_kind(r["iface"]) == "physical":
+            if r["dev"] in fabric_names and port_kind(r["iface"]) == "physical":
                 per_device[r["dev"]] = per_device.get(r["dev"], 0) + 1
         ep_by_source = {r["source"]: r["n"] for r in conn.execute(
             "SELECT source, COUNT(*) AS n FROM endpoints GROUP BY source")}
@@ -1351,7 +1355,19 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
         # straight into the WAN NIC" case. With neither, patchbay has no
         # evidence the internet exists and draws no cloud.
         landings = {0: [(fw["name"], "WAN")]}
+    # the "WAN" above names no real port: its VLAN is that of the port the
+    # firewall's default route leaves on
+    wan_exit = {(d["device"], "WAN"): (d["device"], d["interface"] or "")
+                for d in default_routes(conn)}
     for name_i, ports in sorted(landings.items()):
+        keys = [wan_exit.get(p, p) for p in ports]
+        wan_vids = [sorted(port_vids(k) or ()) for k in keys]
+        # the landing device is in its WAN port's VLAN, so the VLAN view
+        # reaches the cloud through it
+        for (dev_name, _), vids in zip(ports, wan_vids):
+            for n in nodes:
+                if n["name"] == dev_name:
+                    n["vlans"] = sorted({*n["vlans"], *vids})
         wan_name = settings.wan_names[name_i]
         # gateways pair with circuits in order, and a provider shows its first
         # circuit's; a single-gateway firewall lends its status to the first
@@ -1366,15 +1382,16 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
             "sub": sub,
             "status": gateway_state(gw["status"]) if gw else "unknown",
             # the internet lives on whatever VLAN its landing ports carry
-            "vlans": sorted(set().union(set(), *(
-                port_vids(k) or set() for k in ports))),
+            "vlans": sorted(set().union(*wan_vids)),
             "px": saved.get(wan_name, (None, None))[0],
             "py": saved.get(wan_name, (None, None))[1],
         })
-        for dev_name, iface in ports:
+        # the link's VLANs are the WAN port's own (#618): the cloud end has
+        # none, so a trunk's union would show the firewall's inside VLANs
+        for (dev_name, iface), key, vids in zip(ports, keys, wan_vids):
             raw_edges.append({"a_device": dev_name, "a_interface": iface,
                               "b_device": wan_name, "b_interface": "",
-                              "source": "wan"})
+                              "source": "wan", "vlans": vids or no_vlans(key)})
 
     # VPN tunnels (#42): first-class egress nodes, dashed and type-labeled,
     # distinct from the provider cloud even though the encrypted transport
@@ -1400,10 +1417,11 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
             "px": saved.get(node_id, (None, None))[0],
             "py": saved.get(node_id, (None, None))[1],
         })
-        raw_edges.append({"a_device": tun["device"],
-                          "a_interface": tun["interface"] or "",
+        tkey = (tun["device"], tun["interface"] or "")
+        raw_edges.append({"a_device": tkey[0], "a_interface": tkey[1],
                           "b_device": node_id, "b_interface": "",
-                          "source": "tunnel"})
+                          "source": "tunnel",   # its own port's VLANs, as "wan"
+                          "vlans": sorted(port_vids(tkey) or ()) or no_vlans(tkey)})
 
     # named wired hosts on switch ports (behind the 'wired hosts' toggle).
     # A host is keyed by canonical short hostname — aliases fold interface
@@ -1600,7 +1618,7 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
         # caught must not hide behind the other's average (#53)
         util = _busier(util_of.get(a_key), util_of.get(b_key))
         putil = _busier(peak_of.get(a_key), peak_of.get(b_key))
-        if "vlans" in e:  # host edges carry their own per-port answer
+        if "vlans" in e:  # host, internet, and tunnel edges answer per port
             evlans = e["vlans"]
         else:
             # a trunk passes whatever either side carries, minus any
@@ -5265,9 +5283,10 @@ def all_ports(request: Request, state: str | None = None,
         settings = load_settings()
         groups, n_total, n_up, n_listed, n_view = [], 0, 0, 0, 0
         can_down = can_unseen = False
+        roles = OVERVIEW_ROLES["fabric"]      # what the Overview counts too (#618)
         for d in conn.execute(
-                "SELECT * FROM devices WHERE role IN ('switch','router','firewall') "
-                "ORDER BY name"):
+                f"SELECT * FROM devices WHERE role IN ({','.join('?' * len(roles))}) "
+                "ORDER BY name", roles):
             ports = [p for p in conn.execute(
                 "SELECT * FROM interfaces WHERE device_id = ? ORDER BY ifindex, name",
                 (d["id"],)) if port_kind(p["name"]) == "physical"]
