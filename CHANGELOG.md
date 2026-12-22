@@ -8,6 +8,8 @@ put.
 
 ## [Unreleased]
 
+## [0.47.0] — 2026-12-21
+
 ### Upgrade notes
 - The address lists on **All AP clients**, **All guests**, the Overview, and the device pages now take the firewall's IPv6 neighbor (NDP) table. To list those addresses, give patchbay's OPNsense API user the privilege **Diagnostics: NDP Table**, under **System > Access > Users**. Until you do, each poll notes a 403 for `diagnostics/interface/get_ndp`, and nothing else changes. (#579)
 
