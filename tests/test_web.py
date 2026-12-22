@@ -2771,10 +2771,15 @@ def test_routed_defaults_and_legend_squares(clean_env, tmp_path, client):
     assert 'aria-pressed="false"' in body.split('id="r-axis"', 1)[1].split(">", 1)[0]
     legend = body.split('id="rlegend"', 1)[1].split("</div>", 1)[0]
     for src in ("firewall", "switch", "controller", "hypervisor", "ipam", "route"):
-        assert f'<rect width="8" height="8" rx="1.5" stroke="var(--card)" stroke-width="1" fill="var(--ev-{src})"' in legend
+        assert f'<rect width="8" height="8" rx="1.5" stroke="var(--card)" stroke-width="0.75" fill="var(--ev-{src})"' in legend
     assert legend.count('class="evsq"') == 6
     assert "squares on a network's tag: every source that reports it, strongest first" in legend
     assert "tag badges" not in legend
+    # #598: the lane-colored tag outline never reaches the squares, so the map
+    # draws them with the same hairline as the legend
+    assert "#routed .evbadge { display: none; stroke: var(--card); stroke-width: 0.75;" in body
+    for src in ("firewall", "switch", "controller", "hypervisor", "ipam", "route"):
+        assert f"#routed.evidence .vtag.ev-{src} rect:not(.evbadge) {{" in body
 
 
 def test_routed_remembers_view_options(clean_env, tmp_path, client):
