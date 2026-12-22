@@ -229,7 +229,8 @@ document.addEventListener("submit", e => {
    again, and defers while the page says it's busy — a page opts out of a
    moment by defining window.patchbayHold() returning true (device: an open
    graph; ops/snapshots: action output on screen; confignode: always). A
-   focused form control always holds, so typing is never reloaded away.
+   focused form control always holds, so typing is never reloaded away,
+   and so does an open "+N" address list.
 
    The header's auto-refresh toggle is the operator's own hold: off means
    "I'm studying this page — don't move it," stored per browser and honored
@@ -294,6 +295,8 @@ document.addEventListener("submit", e => {
   const held = () => {
     const a = document.activeElement;
     if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return true;
+    // a "+N" address list opened by a click stays until it's closed (#579)
+    if (document.querySelector(".addrs.open")) return true;
     return !!(window.patchbayHold && window.patchbayHold());
   };
 

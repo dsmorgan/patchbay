@@ -149,7 +149,9 @@ def _shell_context(request: Request) -> dict:
         # visitor is signed in (or sign-in is off). Anyone else gets no
         # source detail.
         settings = load_settings()
-        if not settings.setup and (settings.auth_mode == "none"
+        # A fragment (a template named _*) never shows the top bar.
+        page = not str(request.scope.get("patchbay.template", "")).startswith("_")
+        if page and not settings.setup and (settings.auth_mode == "none"
                                    or getattr(request.state, "auth", None)):
             try:
                 ctx.update(_header(conn, settings))
@@ -160,8 +162,15 @@ def _shell_context(request: Request) -> dict:
         conn.close()
 
 
-templates = Jinja2Templates(directory=str(TEMPLATES_DIR),
-                            context_processors=[_shell_context])
+class _Templates(Jinja2Templates):
+    def TemplateResponse(self, request, name, *args, **kwargs):
+        # the context processor reads which template is rendering (#597)
+        request.scope["patchbay.template"] = name
+        return super().TemplateResponse(request, name, *args, **kwargs)
+
+
+templates = _Templates(directory=str(TEMPLATES_DIR),
+                       context_processors=[_shell_context])
 
 
 def _build_version() -> str:
