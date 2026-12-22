@@ -5108,6 +5108,7 @@ def configs(request: Request):
     try:
         db.init(conn)
         held = config_view.held_overview(conn)
+        unread = {u["node"]: u for u in config_view.unread_nodes(conn)}
     finally:
         conn.close()
     nodes, entries = held["nodes"], held["entries"]
@@ -5120,7 +5121,7 @@ def configs(request: Request):
     elif settings.oxidized_url:
         ox = config_view.oxidized_overview(
             settings, held["canon"], connect=_ox_client,
-            held={n["name"] for n in nodes})
+            held={n["name"] for n in nodes}, unread=unread)
         nodes += ox["nodes"]
         entries += ox["entries"]
         problems, skipped = ox["problems"], ox["skipped"]

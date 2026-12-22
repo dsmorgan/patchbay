@@ -946,6 +946,29 @@ def test_device_says_when_the_vlans_were_backed_up(mcp_client, demo_db):
     assert not vlans("fw1")["vmx2"]["config_backup_old"]
 
 
+def test_device_says_why_the_latest_backup_wasnt_read(mcp_client, demo_db):
+    """#613: the reason sits next to config_backup_old."""
+    import json
+
+    def reason(dev):
+        ports = {p["name"]: p["vlans"] for p in _call(
+            mcp_client, "device", {"name": dev})["ports"]}
+        return ports["1/0/1" if dev == "core1" else "e1/0/2"]
+
+    before = reason("core1")
+    assert before["config_backup_unread_reason"] is None
+    assert before["config_backup_unread_at"] is None
+    _seed(demo_db, ("INSERT INTO raw_payloads (source, endpoint, fetched_at, payload) "
+                    "VALUES ('oxidized', 'unread_nodes', ?, ?)", (db.now(), json.dumps(
+                        [{"node": "core1", "device": "core1", "why": "no_vlans",
+                          "at": 1767340800.0}]))))
+    after = reason("core1")
+    assert after["config_backup_unread_reason"] == "no_vlans"
+    assert after["config_backup_unread_at"].startswith("2026-01-02T08:00:00")
+    assert after["config_backed_up_at"] == before["config_backed_up_at"]
+    assert reason("edge1")["config_backup_unread_reason"] is None
+
+
 @pytest.mark.parametrize("role, mode", [("routed", "routed"), ("no-vlan", "trunk")])
 def test_device_and_links_tell_no_vlan_from_unknown(mcp_client, demo_db, role, mode):
     """#285"""
@@ -959,7 +982,8 @@ def test_device_and_links_tell_no_vlan_from_unknown(mcp_client, demo_db, role, m
         "mode": mode, "untagged": [], "tagged": [],
         "known_from": "from the device's backed-up running-config: the reason",
         "config_backed_up_at": ports["1/0/1"]["vlans"]["config_backed_up_at"],
-        "config_backup_old": False}
+        "config_backup_old": False, "config_backup_unread_reason": None,
+        "config_backup_unread_at": None}
     assert ports["1/0/1"]["vlans"]["config_backed_up_at"]
     assert ports["1/0/1"]["mirror"] is ports["1/0/1"]["mirror_detail"] is None
     assert ports["1/0/2"]["vlans"] is None

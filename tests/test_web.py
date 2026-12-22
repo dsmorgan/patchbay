@@ -418,6 +418,68 @@ def test_port_tables_say_when_the_vlans_were_backed_up(clean_env, tmp_path, clie
     assert "backed up" not in hyp1 and "802.1Q as of" not in hyp1
 
 
+def _unread_seed(db_path, why, backed_up="2026-01-02 08:00:00 UTC"):
+    """sw1 has VLANs read from a backup 5 days old; its latest backup couldn't be read."""
+    import json
+    seed(str(db_path))
+    c = sqlite3.connect(db_path)
+    c.execute("INSERT INTO port_vlans (device, interface, vid, tagged, source) "
+              "VALUES ('sw1', '1/0/1', 24, 0, 'oxidized')")
+    c.execute("INSERT INTO config_backups (device, source, node, backed_up_at) "
+              "VALUES ('sw1', 'oxidized', 'sw1', ?)", (pdb.now() - 5 * 86400,))
+    c.execute("INSERT INTO raw_payloads (source, endpoint, fetched_at, payload) "
+              "VALUES ('oxidized', 'unread_nodes', ?, ?)", (pdb.now(), json.dumps(
+                  [{"node": "sw1", "device": "sw1", "why": why, "at": 1767340800.0}])))
+    c.commit(); c.close()
+
+
+@pytest.mark.parametrize("why, text", [
+    ("no_vlans", "patchbay couldn't read VLANs from the latest backup (2026-01-02 08:00 UTC), "
+                 "so these VLANs are from an earlier backup."),
+    ("not_fetched", "patchbay couldn't fetch the latest backup (2026-01-02 08:00 UTC), "
+                    "so these VLANs are from an earlier backup."),
+    ("failed", "The last backup failed (2026-01-02 08:00 UTC), "
+               "so these VLANs are from an earlier backup.")])
+def test_port_tables_say_why_the_latest_backup_wasnt_read(clean_env, tmp_path, client, why, text):
+    """#613"""
+    _unread_seed(tmp_path / "test.db", why)
+    import html
+    page = html.unescape(client.get("/device/sw1").text)
+    assert page.count(text) >= 2          # the note above the ports and the cell's tooltip
+    assert text in html.unescape(client.get("/ports").text)
+    # another device's page says nothing of it
+    assert "earlier backup" not in client.get("/device/hyp1").text
+
+
+def test_port_tables_say_nothing_once_the_backup_reads_again(clean_env, tmp_path, client):
+    """#613: no unread node, no note."""
+    _unread_seed(tmp_path / "test.db", "failed")
+    c = sqlite3.connect(tmp_path / "test.db")
+    c.execute("DELETE FROM raw_payloads WHERE endpoint = 'unread_nodes'")
+    c.commit(); c.close()
+    assert "earlier backup" not in client.get("/device/sw1").text
+
+
+def test_configs_marks_a_node_whose_latest_backup_wasnt_read(clean_env, tmp_path, monkeypatch,
+                                                             client):
+    """#613"""
+    import httpx
+
+    _unread_seed(tmp_path / "test.db", "no_vlans")
+    clean_env.setenv("OXIDIZED_URL", "http://ox.invalid")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/nodes.json":
+            return httpx.Response(200, json=[{"name": "sw1", "full_name": "sw1",
+                                              "model": "netgear", "last": {"status": "success"}}])
+        return httpx.Response(200, json=[])
+
+    _ox_mock(monkeypatch, handler)
+    body = client.get("/configs").text
+    assert "latest backup has no VLANs patchbay can read" in body
+    assert "patchbay shows VLANs from an earlier backup" in body
+
+
 def test_dashboard_says_what_it_counted(clean_env, tmp_path, client):
     seed(str(tmp_path / "test.db"))
     body = client.get("/").text

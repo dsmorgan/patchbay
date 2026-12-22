@@ -380,6 +380,10 @@ In-tree collectors live in `src/patchbay/collectors/` and self-register with
   config text and returns `(vlan_names, port_vlan_rows, port_roles)`. Parse
   defensively: a parser that returns nothing keeps the last good data instead
   of wiping it, and the time of the backup it came from in `config_backups`.
+  The collector also stores why it couldn't read each such node (the last
+  backup failed, the config wasn't fetched, or it parsed to nothing) as the
+  `unread_nodes` raw payload, and the pages and the MCP `device` tool say so
+  next to the old VLANs.
 
 ## Testing
 

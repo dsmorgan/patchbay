@@ -259,14 +259,31 @@ def config_backups(conn: sqlite3.Connection, dev_name: str) -> dict[str, dict]:
                             "when": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(r["at"])),
                             "age_min": max(0.0, (now - r["at"]) / 60),
                             "old": now - r["at"] > BACKUP_OLD_S, "unknown": False}
+    # a node whose latest backup patchbay couldn't read keeps its earlier
+    # VLANs; say why they aren't newer (#613)
+    if "oxidized" in out:
+        from . import config_view
+
+        for u in config_view.unread_nodes(conn):
+            if u["device"] == dev_name:
+                out["oxidized"] = {**out["oxidized"], "unread": {
+                    "why": u["why"], "at": u["at"], "when": u["when"],
+                    "note": config_view.unread_note(u["why"], u["when"])}}
+                break
     return out
 
 
 def oldest_backup(views) -> dict | None:
     """The oldest config backup behind any of these VLAN views, an unknown
     one first, or None."""
-    return min((v["backup"] for v in views if v and v.get("backup")),
-               key=lambda b: float("-inf") if b["unknown"] else b["at"], default=None)
+    backups = [v["backup"] for v in views if v and v.get("backup")]
+    oldest = min(backups, key=lambda b: float("-inf") if b["unknown"] else b["at"],
+                 default=None)
+    # the reason a backup couldn't be read shows even when another is older (#613)
+    unread = next((b["unread"] for b in backups if b.get("unread")), None)
+    if oldest is not None and unread and not oldest.get("unread"):
+        oldest = {**oldest, "unread": unread}
+    return oldest
 
 
 def _backup(backups: dict, source: str) -> dict | None:

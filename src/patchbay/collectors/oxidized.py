@@ -16,7 +16,8 @@ import sqlite3
 from ..config import Settings
 from .. import db
 from . import register
-from ..config_view import ox_current, ox_node_time, ox_ts, poll_reader
+from ..config_view import (UNREAD_FAILED, UNREAD_NO_VLANS, UNREAD_NODES, UNREAD_NOT_FETCHED,
+                           UNREAD_SHORT, ox_current, ox_node_time, ox_ts, poll_reader)
 from ..normalize import canonical_name, retire_source_names, stored_name_resolver
 from ..ports import port_kind
 
@@ -485,6 +486,8 @@ class OxidizedCollector:
         # oldest of its nodes' configs.
         backed_up: dict[str, tuple[str, float | None]] = {}   # node -> (dev, time)
         unread_nodes: dict[str, str] = {}                     # node -> dev
+        # why each could not be read, and when that backup ran (#613)
+        unread_why: dict[str, tuple[str, float | None]] = {}
         listed_nodes: set[str] = set()
         listed: set[str] = set()    # every node's name, and its device's
         unread: set[str] = set()    # the same, of the nodes without news
@@ -503,6 +506,10 @@ class OxidizedCollector:
             if status != "success" or full not in configs:
                 unread |= {dev, resolve(dev)}
                 unread_nodes[full] = dev
+                raw = ox_node_time(node)
+                unread_why[full] = (UNREAD_FAILED if status != "success"
+                                    else UNREAD_NOT_FETCHED,
+                                    ox_ts(str(raw)) if raw else None)
                 continue
             # config text parsed, then dropped
             names, rows, roles = parser(configs[full])
@@ -513,6 +520,8 @@ class OxidizedCollector:
                 # A switch whose ports are all routed can have no VLAN.
                 unread |= {dev, resolve(dev)}
                 unread_nodes[full] = dev
+                raw = ox_node_time(node)
+                unread_why[full] = (UNREAD_NO_VLANS, ox_ts(str(raw)) if raw else None)
                 continue
             if model == "ironware" and 1 in names:
                 # FastIron: ports untagged in no VLAN sit in the default VLAN
@@ -527,6 +536,11 @@ class OxidizedCollector:
             found.append((dev, names, rows, roles))
             raw = ox_node_time(node)
             backed_up[full] = (dev, ox_ts(str(raw)) if raw else None)
+        # names, reasons and times only, never a config (#613): the pages
+        # say why a device's VLANs are old
+        db.save_raw(conn, source=NAME, endpoint=UNREAD_NODES, payload=[
+            {"node": n, "device": unread_nodes[n], "why": w, "at": at}
+            for n, (w, at) in sorted(unread_why.items())])
         # what the last poll left is under the name that normalize moved it
         # to, if `dev` is an alias (#284). Every delete comes before the first
         # write: two nodes can be one device. If one of them has no news, its
@@ -630,7 +644,11 @@ class OxidizedCollector:
                 "AND vid NOT IN (SELECT vid FROM port_vlans) "
                 "AND vid NOT IN (SELECT vid FROM vnic_vlans)",
                 (NAME, *vids))
-        return "; ".join(parsed) if parsed else "no parseable configs"
+        said = "; ".join(parsed) if parsed else "no parseable configs"
+        if unread_why:
+            said += "; unreadable: " + ", ".join(
+                f"{n} ({UNREAD_SHORT[w]})" for n, (w, _) in sorted(unread_why.items()))
+        return said
 
 
 register(OxidizedCollector())
