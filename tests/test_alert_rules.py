@@ -890,11 +890,13 @@ def test_slow_link_uses_the_slowest_known_end_regardless_of_order(conn, settings
 
 def test_link_speed_bps_is_symmetric():
     for a, b in ((100_000_000, 1_000_000_000), (None, 1_000_000_000),
-                 (0, 1_000_000_000), (None, None), (0, None)):
+                 (0, 1_000_000_000), (None, None), (0, None), (0, 0), (None, 0)):
         assert attention.link_speed_bps(a, b) == attention.link_speed_bps(b, a)
     assert attention.link_speed_bps(100_000_000, 1_000_000_000) == 100_000_000
     assert attention.link_speed_bps(None, 1_000_000_000) == 1_000_000_000
     assert attention.link_speed_bps(0, None) is None
+    assert attention.link_speed_bps(0, 0) is None
+    assert attention.link_speed_bps(None, 0) is None
 
 
 def test_slow_link_href_encodes_device_name(conn, settings):
