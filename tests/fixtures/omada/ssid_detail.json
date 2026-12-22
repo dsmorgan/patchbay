@@ -1,0 +1,13 @@
+{
+  "ssidId": "s1",
+  "id": "s1",
+  "name": "wifi",
+  "band": 3,
+  "vlanEnable": true,
+  "vlanId": 100,
+  "pskSetting": {
+    "securityKey": "wi-fi-passphrase-secret",
+    "versionPsk": 2,
+    "encryptionPsk": 3
+  }
+}

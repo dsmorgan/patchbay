@@ -68,6 +68,7 @@ SECTIONS: tuple[Section, ...] = (
                         ("oxidized", "The config backup engine."),
                         ("phpipam", "IPAM: addresses and names."),
                         ("unifi", "The wireless controller."),
+                        ("omada", "The TP-Link Omada SDN controller."),
                         ("opnsense", "The firewall's API key and secret."),
                         ("pfsense", "The firewall's REST API key."),
                         ("vsphere", "A vCenter or an ESXi host.")))),

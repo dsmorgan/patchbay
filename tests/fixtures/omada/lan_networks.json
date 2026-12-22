@@ -1,0 +1,10 @@
+{
+  "totalRows": 3,
+  "currentPage": 1,
+  "currentSize": 100,
+  "data": [
+    {"id": "n1", "name": "Default", "vlan": 1, "purpose": 1},
+    {"id": "n2", "name": "dsl", "vlan": 7, "purpose": 1},
+    {"id": "n3", "name": "guest", "vlan": 100, "purpose": 1}
+  ]
+}

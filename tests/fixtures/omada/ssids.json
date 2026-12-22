@@ -1,0 +1,9 @@
+[
+  {
+    "wlanId": "w1",
+    "wlanName": "Default",
+    "ssidList": [
+      {"id": "s1", "ssidId": "s1", "ssidName": "wifi"}
+    ]
+  }
+]

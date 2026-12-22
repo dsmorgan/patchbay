@@ -37,7 +37,8 @@ from typing import Any, Callable, Iterator
 import httpx
 
 from . import limits, sources
-from .collectors import PLUGIN_ERRORS, entry_point_of, load_one, opnsense, unifi, vsphere
+from .collectors import (PLUGIN_ERRORS, entry_point_of, load_one, omada, opnsense,
+                         unifi, vsphere)
 from .config import Settings
 from .plugin_settings import Values
 from .sources import SOURCES, BadCA
@@ -125,6 +126,10 @@ def _unifi(client: httpx.Client, s: Settings) -> str:
     return f" for the site {site}" if site != "default" else ""
 
 
+def _omada(client: httpx.Client, s: Settings) -> None:
+    omada.probe(client, s)
+
+
 def _opnsense(client: httpx.Client, s: Settings) -> None:
     base, _ = opnsense.base_and_name(s.opnsense_host)
     _need(isinstance(_json(client.get(f"{base}/interfaces/overview/export",
@@ -141,7 +146,8 @@ def _pfsense(client: httpx.Client, s: Settings) -> None:
 
 PROBES: dict[str, Callable[[httpx.Client, Settings], None]] = {
     "librenms": _librenms, "oxidized": _oxidized, "phpipam": _phpipam,
-    "unifi": _unifi, "opnsense": _opnsense, "pfsense": _pfsense,
+    "unifi": _unifi, "omada": _omada, "opnsense": _opnsense,
+    "pfsense": _pfsense,
 }
 
 
@@ -248,6 +254,11 @@ def explain(name: str, e: BaseException, title: str) -> str:
         return f"The server answered with an error (HTTP {code})."
     if "InvalidLogin" in kinds:
         return "The server answered, and refused the credential."
+    if isinstance(e, omada.OmadaError):
+        if e.code is not None:
+            return ("The server answered, and refused the credential. Check it, "
+                    "and what it has permission to read.")
+        return f"A server answered, but not the way {title} does. Check the address."
     if "SSLCertVerificationError" in kinds or any(
             "CERTIFICATE_VERIFY_FAILED" in str(c) for c in chain):
         if name == "unifi":     # it signs its own unless someone changed that (#687)
