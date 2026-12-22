@@ -220,6 +220,25 @@ def test_a_port_name_with_a_huge_number_doesnt_cost_the_snapshot():
     assert _labels(ports) == [f"{huge}1–{huge}3 (3)"]
 
 
+def test_snapshot_says_why_the_latest_backup_wasnt_read(clean_env, tmp_path):
+    """#613: one line, the reason in place of the generic old clause."""
+    import json
+    now = pdb.now()
+    t = _snapshot(clean_env, tmp_path,
+                  ("INSERT INTO port_vlans (device, interface, vid, tagged, source) "
+                   "VALUES ('sw1', '1/0/1', 24, 0, 'oxidized')", ()),
+                  _backup("sw1", now - 3 * 86400),
+                  ("INSERT INTO raw_payloads (source, endpoint, fetched_at, payload) "
+                   "VALUES ('oxidized', 'unread_nodes', ?, ?)", (now, json.dumps(
+                       [{"node": "sw1", "device": "sw1", "why": "no_vlans",
+                         "at": 1767340800.0}]))))
+    sw1 = _section(t, "sw1").replace("&#39;", "'")
+    assert ("3 d before generation. patchbay couldn't read VLANs from the latest backup "
+            "(2026-01-02 08:00 UTC).") in sw1
+    assert "over 36 hours old, so a port" not in sw1
+    assert sw1.count("802.1Q as of the config backed up") == 1
+
+
 def test_snapshot_says_when_the_vlans_were_backed_up(clean_env, tmp_path):
     now = pdb.now()
     vlan = ("INSERT INTO port_vlans (device, interface, vid, tagged, source) "

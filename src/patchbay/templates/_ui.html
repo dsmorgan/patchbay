@@ -38,12 +38,13 @@
 {# when the config behind a port table's 802.1Q column was backed up
    (#297): the oldest backup, when a device's VLANs come from more than one #}
 {% macro vlan_backup_note(b, snapshot=false) -%}
-{% if b and b.unread and b.unread.note %}<p style="font-size: 0.8rem; margin: 0 0 0.5rem; color: var(--warn)">{{ b.unread.note }}</p>{% endif %}
+{# one line: when the backup unreadable now (#613) is why the VLANs are old, its reason replaces the generic clause #}
 {% if b and b.unknown %}<p class="muted" style="font-size: 0.8rem; margin: 0 0 0.5rem">802.1Q as of a config backup,
-  <span style="color: var(--warn)">backup time unknown: a port changed since may show its old VLANs</span></p>{%
+  <span style="color: var(--warn)">backup time unknown: a port changed since may show its old VLANs{% if b.unread %}. {{ b.unread.reason }}{% endif %}</span></p>{%
 elif b %}<p class="muted" style="font-size: 0.8rem; margin: 0 0 0.5rem">802.1Q as of the config backed up {{ b.when }},
-  <span{% if b.old %} style="color: var(--warn)"{% endif %}>{{ b.age_min | age }} {{ 'before generation' if snapshot else 'ago' }}{%
-  if b.old %}: over 36 hours old, so a port changed since shows its old VLANs{% endif %}</span></p>{% endif %}
+  <span{% if b.old or b.unread %} style="color: var(--warn)"{% endif %}>{{ b.age_min | age }} {{ 'before generation' if snapshot else 'ago' }}{%
+  if b.unread %}. {{ b.unread.reason }}{%
+  elif b.old %}: over 36 hours old, so a port changed since shows its old VLANs{% endif %}</span></p>{% endif %}
 {%- endmacro %}
 {# every address of a row (#579), from addresses.listed: the column keeps
    the one it shows, and "+N" lists them all, on hover, click, or tap, in a

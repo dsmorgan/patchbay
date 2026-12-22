@@ -445,7 +445,10 @@ def test_port_tables_say_why_the_latest_backup_wasnt_read(clean_env, tmp_path, c
     _unread_seed(tmp_path / "test.db", why)
     import html
     page = html.unescape(client.get("/device/sw1").text)
-    assert page.count(text) >= 2          # the note above the ports and the cell's tooltip
+    assert page.count(text) == 1          # the cell's tooltip
+    reason = text.split(", so these")[0] + "."
+    assert f"ago. {reason}" in page       # one line above the ports, not two
+    assert "over 36 hours old, so a port changed since shows its old VLANs" not in page
     assert text in html.unescape(client.get("/ports").text)
     # another device's page says nothing of it
     assert "earlier backup" not in client.get("/device/hyp1").text

@@ -3925,6 +3925,47 @@ def test_oxidized_says_why_it_couldnt_read_a_node(conn, clean_env, monkeypatch):
     assert _ox_unread(conn) == []
 
 
+def test_oxidized_unread_reason_follows_an_alias_and_the_oldest_node(
+        conn, clean_env, monkeypatch):
+    """#613: the reason is found by node, as the backup rows are, after
+    normalize moves them to the canonical device; of two nodes, the one whose
+    kept backup is older."""
+    from patchbay.config_view import unread_nodes
+    from patchbay.device_view import config_backups
+
+    pdb.upsert_device(conn, name="sw1", source="librenms", role="switch", status="up")
+    poll = lambda *nodes: _ox_timed_poll(conn, clean_env, monkeypatch, *nodes,
+                                         aliases={"switch-b": "sw1"})
+    good = lambda n: _ox_netgear((f"{n}/0/5", 13))
+    for _ in range(2):      # the first poll writes the alias
+        poll(("sw1", good(1), _ox_ok(_OX_D1)), ("switch-b", good(2), _ox_ok(_OX_D1)))
+    assert "unread" not in config_backups(conn, "sw1")["oxidized"]
+    # only the alias node goes unreadable
+    poll(("sw1", good(1), _ox_ok(_OX_D2)), ("switch-b", "nothing\n", _ox_ok(_OX_D2)))
+    assert [(u["node"], u["device"]) for u in unread_nodes(conn)] == [("switch-b", "sw1")]
+    assert config_backups(conn, "sw1")["oxidized"]["unread"]["why"] == "no_vlans"
+    # both unreadable: switch-b's kept backup (D1) is older than sw1's (D2)
+    poll(("sw1", good(1), _ox_ok(_OX_D2)), ("switch-b", None, _OX_FAILED))
+    poll(("sw1", None, _ox_ok(_OX_D3)), ("switch-b", "nothing\n", _ox_ok(_OX_D3)))
+    conn.execute("UPDATE config_backups SET backed_up_at = ? WHERE node = 'sw1'", (_OX_T2,))
+    unread = config_backups(conn, "sw1")["oxidized"]["unread"]
+    assert unread["why"] == "no_vlans"          # switch-b's, not sw1's not_fetched
+    conn.execute("UPDATE config_backups SET backed_up_at = ? WHERE node = 'sw1'", (_OX_T1 - 1,))
+    assert config_backups(conn, "sw1")["oxidized"]["unread"]["why"] == "not_fetched"
+
+
+def test_oxidized_status_caps_the_unreadable_names_and_clears_on_no_nodes(
+        conn, clean_env, monkeypatch):
+    """#613"""
+    nodes = [(f"sw{n}", None, _OX_FAILED) for n in range(1, 8)]
+    said = _ox_timed_poll(conn, clean_env, monkeypatch, *nodes)
+    assert said.count("(last backup failed)") == 5 and said.endswith(" and 2 more")
+    assert len(_ox_unread(conn)) == 7
+    # an empty node list is news too: nothing is unread
+    _ox_timed_poll(conn, clean_env, monkeypatch)
+    assert _ox_unread(conn) == []
+
+
 def test_oxidized_a_failing_node_without_rows_doesnt_freeze_the_time(
         conn, clean_env, monkeypatch):
     """One switch in Oxidized twice, by short name and FQDN; the second
