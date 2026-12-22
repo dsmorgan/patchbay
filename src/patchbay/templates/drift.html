@@ -120,12 +120,8 @@
 
 {% if pinning %}
 <h2 id="unpinned">LibreNMS pins to fix</h2>
-<p class="muted" style="max-width: 70ch; margin-top: 0.2rem">patchbay pins each
-LibreNMS device to the address DNS gives for its name (<a href="{{ settings_url('polling') }}">Pin
-LibreNMS devices to their DNS addresses</a>). These need a look: a pin that differs from
-DNS and that nothing changes by itself, a name DNS doesn't answer for, a write that
-failed, DNS and IPAM giving different addresses, or LibreNMS refusing patchbay's writes. <a href="/ops#pins">Ops</a>
-lists every device, with Sync and Don't pin.
+<p class="muted" style="max-width: 70ch; margin-top: 0.2rem">LibreNMS devices whose pinned address
+needs a fix. Fix them on <a href="/ops#pins">Ops</a> with Sync or Don't pin.
 {% if pin_checked_at is none %}The next poll checks them.{% else %}Checked
 {{ pin_age }} ago.{% endif %}</p>
 {% if pin_refusal %}

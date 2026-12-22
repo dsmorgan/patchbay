@@ -677,6 +677,12 @@ def test_rules_tab_lists_and_saves(clean_env, tmp_path):
         assert f'action="/alerts/rules/{name}"' in page
     assert 'value="switch, ap, firewall, router, hypervisor"' in page
     assert "nowhere (attention list only)" in page    # read-only route
+    # #578: Save is in the footer row of every rule card, after the route
+    for card in page.split('<form class="rule"')[1:]:
+        card = card.split("</form>")[0]
+        assert card.count('type="submit"') == 1
+        foot = card.split('<div class="rule-foot">', 1)[1]
+        assert "rule-route" in foot and 'type="submit"' in foot
 
     _seed(tmp_path)          # as a poll does; the GET above never writes
     with pdb.connect(str(tmp_path / "test.db")) as c:

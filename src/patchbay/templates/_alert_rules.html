@@ -45,6 +45,8 @@ Kuma monitor already stays down, so it needs none).</p>
       {% endif %}
     </label>
     {% endfor %}
+  </div>
+  <div class="rule-foot">
     <span class="rule-route muted" title="routes are edited on the Transports tab">route:
       {% if r.route == 'none' %}nowhere (attention list only){% else %}<a href="/alerts?tab=transports">{{ r.route_label }}</a>{% endif %}
     </span>
@@ -68,5 +70,7 @@ Kuma monitor already stays down, so it needs none).</p>
                        color: var(--muted); }
   /* the look is the shared style's (#492); a rule's fields are a size smaller */
   .rule-fields input, .rule-fields select { padding: 0.25rem 0.5rem; font-size: 0.78rem; max-width: 100%; }
-  .rule-route { margin-left: auto; }
+  /* Save sits in the same place on every rule: a footer row, right-aligned (#578) */
+  .rule-foot { display: flex; flex-wrap: wrap; gap: 0.4rem 1rem; align-items: center;
+               justify-content: flex-end; margin-top: 0.5rem; font-size: 0.78rem; }
 </style>

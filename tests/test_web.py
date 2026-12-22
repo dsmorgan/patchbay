@@ -945,7 +945,7 @@ def test_aggregate_clients(clean_env, tmp_path, client):
     assert "tablet" not in body                       # stale client hidden
     every = client.get("/clients?state=all").text
     assert "tablet" in every
-    assert 'href="/clients">all clients →</a>' in client.get("/").text
+    assert 'href="/clients">all AP clients →</a>' in client.get("/").text
 
 
 def test_aggregate_guests(clean_env, tmp_path, client):
@@ -2548,6 +2548,10 @@ def test_maps_ship_a_lock_toggle_open_unlocked(clean_env, tmp_path, client):
         assert body.index(f'id="{lock_id}"') < body.index(f'id="{fit_id}"')
         assert "🔓 unlocked</button>" in body and "🔒 locked</button>" not in body
         assert 'aria-pressed="false"' in body.split(f'id="{lock_id}"', 1)[1].split(">", 1)[0]
+        # #578: lock and fit share one pill group on both pages
+        between = body[body.index(f'id="{lock_id}"'):body.index(f'id="{fit_id}"')]
+        assert "</span>" not in between and "<span" not in between
+        assert body[:body.index(f'id="{lock_id}"')].rsplit("<span", 1)[1].startswith(' class="grp"')
     assert "let locked = SNAPSHOT;" in topo and "let locked = SNAPSHOT;" in routed
 
 

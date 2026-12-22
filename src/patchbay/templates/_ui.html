@@ -14,7 +14,7 @@
 {# `stale`: no source has reported the port recently (#485,
    device_view.port_stale), so its status and speed are its last, shown muted #}
 {% macro port_cells(p, vp, pr, cap, stale=false) -%}
-<td>{% if stale %}<span class="dot stale"></span><span title="no source has reported this port {{ 'since ' ~ (p.last_seen | stamp) if p.last_seen else 'recently' }}: it last read {{ p.oper_status or 'no status' }}">not seen</span>{%
+<td style="white-space: nowrap">{% if stale %}<span class="dot stale"></span><span title="no source has reported this port {{ 'since ' ~ (p.last_seen | stamp) if p.last_seen else 'recently' }}: it last read {{ p.oper_status or 'no status' }}">not seen</span>{%
       if p.last_seen %} <span class="muted" style="font-size: 0.75rem">· {{ p.last_seen | ago }} ago</span>{% endif %}{%
     else %}<span class="dot {{ 'up' if p.oper_status == 'up' else 'down' }}"></span>{{ p.oper_status or '?' }}{%
       if p.last_change %} <span class="muted" style="font-size: 0.75rem" title="the link last changed state {{ p.last_change | stamp }}">· {{ p.last_change | ago }} ago</span>{% endif %}{% endif %}</td>

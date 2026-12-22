@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import copy
 import html
+import re
 import json
 import threading
 import time
@@ -609,6 +610,12 @@ def test_the_drift_page_and_the_mcp_tool_list_them(fake, monkeypatch):
     _poll(monkeypatch, fake)
     page = html.unescape(TestClient(web.app).get("/drift").text)
     assert "LibreNMS pins to fix" in page
+    # the intro is one or two short sentences that point at Ops (#578)
+    intro = re.search(r'<h2 id="unpinned">.*?</h2>\s*<p class="muted"[^>]*>(.*?)</p>',
+                      page, re.S).group(1)
+    intro = re.sub(r"<[^>]+>", "", re.sub(r"\s+", " ", intro)).strip()
+    assert "Sync" in intro and "Don't pin" in intro and "/ops#pins" in page
+    assert len(intro) < 200, intro
     assert "an override patchbay didn't set" in page and "ap1.example.net" in page
     out = mcp_server.drift()
     assert out.pinning and out.pin_mode == "once" and out.counts.unpinned == 4

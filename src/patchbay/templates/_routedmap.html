@@ -28,7 +28,10 @@
   .rtool { display: flex; align-items: center; gap: 0.4rem 1rem;
            align-content: flex-start;
            flex-wrap: wrap; margin-bottom: 0.55rem; font-size: 0.8rem; }
-  .rtool .lockbtn { margin-left: auto; }
+  /* lock and fit sit in one pill group, as on Topology (#578) */
+  .rtool .fitbtn { background: none; border: 0; color: var(--ink); font: inherit;
+                   cursor: pointer; padding: 0; }
+  .rtool .fitbtn:hover { color: var(--accent); }
   .rtool .fitbtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   /* locked (#538): the map stops grabbing — the page scrolls over it */
   #routedwrap.locked, #routedwrap.locked:active { cursor: default; }
@@ -38,8 +41,8 @@
      .filters rule in _style.html adds a 1rem bottom margin that inflates
      this flex line and floats the chips 8px above everything else. */
   .rtool .grp, .rtool .fchip, .rtool .fitbtn { box-sizing: border-box; height: 2.1rem; }
-  .rtool .fchip, .rtool .fitbtn { display: inline-flex; align-items: center;
-                                  padding: 0.24rem 0.7rem; }
+  .rtool .fchip, .rtool .fitbtn { display: inline-flex; align-items: center; }
+  .rtool .fchip { padding: 0.24rem 0.7rem; }
   .rtool .grp.filters { border: none; background: none; padding: 0;
                         gap: 0.4rem; margin: 0; height: auto; min-height: 2.1rem; }
   /* segmented view control, the topology's grammar: hidden radios, pill
@@ -236,9 +239,11 @@
     <button type="button" class="fchip" id="r-axis" aria-pressed="false"
             title="switch between horizontal network lanes and vertical rails">vertical rails</button>
   </span>
-  <button type="button" class="fchip fitbtn lockbtn" id="r-lock" aria-pressed="{{ 'true' if snapshot else 'false' }}"
+  <span class="grp">
+  <button type="button" class="fitbtn" id="r-lock" aria-pressed="{{ 'true' if snapshot else 'false' }}"
           title="lock the map: scrolling the page no longer zooms it, and dragging no longer pans it. fit still works">{{ '🔒 locked' if snapshot else '🔓 unlocked' }}</button>
-  <button type="button" class="fchip fitbtn" id="r-fit" title="fit the whole map">fit ⤢</button>
+  <button type="button" class="fitbtn" id="r-fit" title="fit the whole map">fit ⤢</button>
+  </span>
 </div>
 
 <div class="rlegend" id="rlegend">
