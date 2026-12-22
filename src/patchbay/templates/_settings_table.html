@@ -51,11 +51,11 @@
       </tbody>
     </table></div>
     {% if T.order and t.rows | length > 1 %}<p class="hint">{{ T.order }}</p>{% endif %}
-    {% if solo and t.name == "patch_panels" %}<p class="hint">With no panel here, patchbay looks for a number in square
-      brackets, such as [12].</p>{% endif %}
   {% else %}
     <p class="none">None yet.</p>
   {% endif %}
+    {% if solo and t.name == "patch_panels" %}<p class="hint">With no panel here, patchbay looks for a number in square
+      brackets, such as [12].</p>{% endif %}
   </div>
   {% if editable %}
   <div class="slot"></div>

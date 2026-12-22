@@ -134,7 +134,7 @@
   .loginform .ins:first-child { margin-top: 0; }
   .loginform .ins, .loginform fieldset.f { margin-top: 0.7rem; }
   .in.fit { flex: 0 1 auto; }
-  .devform .in.fit select { width: auto; max-width: 100%; }
+  :is(.devform, .ed) .in.fit select { display: block; width: auto; max-width: 100%; }
   /* the SNMP form shows the fields of the chosen version and level (#539) */
   .snmpform:has([name=version] option[value=v3]:checked) .only-v2,
   .snmpform:not(:has([name=version] option[value=v3]:checked)) .only-v3,

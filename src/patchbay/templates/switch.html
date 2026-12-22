@@ -6,9 +6,10 @@
    files and replace them. Nothing here reads what those files say, and no
    secret is on this page. It wears the Settings page's styles (#486). #}
 {% from "_settings_macros.html" import box %}
+{% block page_title %}Switch the config backup engine to patchbay's files{% endblock %}
+{% block purpose %}{% endblock %}
 {% block main %}
 <div class="settings">
-<h1>Switch the config backup engine to patchbay's files</h1>
 {% if error %}<p role="alert" class="warn">{{ error }}</p>{% endif %}
 
 {% if done %}

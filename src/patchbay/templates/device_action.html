@@ -2,9 +2,10 @@
 {% block title %}{{ heading }} — patchbay{% endblock %}
 {# A device or SNMP credential change's answer, and a removal's review,
    in the Settings page's styles (#486). #}
+{% block page_title %}{{ heading }}{% endblock %}
+{% block purpose %}{% endblock %}
 {% block main %}
 <div class="settings">
-<h1>{{ heading }}</h1>
 {% if confirm %}
 <p>patchbay removes <b>{{ confirm.name }}</b> ({{ confirm.address }}) from its device list, and asks
 the monitoring engine to delete it. The engine deletes {{ deletes }}. That history can't come back,
@@ -26,6 +27,13 @@ even if you add the device again.</p>
   <tr><th scope="row">{{ label }}</th><td class="mono">{{ found[k] }}</td></tr>
   {% endfor %}
 </table>
+{% endif %}
+{% if typed %}
+<section class="set">
+  <p class="help">What you typed is still here, except passwords.</p>
+  {% set adder_open = true %}
+  {% include "_device_add_form.html" %}
+</section>
 {% endif %}
 {% if back %}<p><a class="go" href="{{ back }}">{{ "Continue setup" if found or said else "Back to setup" }}</a></p>
 {% else %}<p><a href="{{ settings_url('devices') }}">Back to Settings</a></p>{% endif %}

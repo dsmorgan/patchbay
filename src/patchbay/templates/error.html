@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}{{ heading }} — patchbay{% endblock %}
+{# A refused page in the shell (#619), instead of the JSON that scripts get.
+   `bare` (not signed in) has no rail, no page header, and no message. #}
+{% block page_title %}{{ heading }}{% endblock %}
+{% block purpose %}{% endblock %}
+{% block main %}
+{% if bare %}<h2>{{ heading }}</h2>
+<p><a href="/">Go to patchbay</a></p>
+{% else %}
+{% if message %}<p role="alert">{{ message }}</p>{% endif %}
+<p><a href="/">Go to Overview</a></p>
+{% endif %}
+{% endblock %}

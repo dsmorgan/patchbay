@@ -97,19 +97,58 @@ async def _database_busy(request: Request, exc: sqlite3.OperationalError):
     raise exc
 
 
+# the headings of the error page (#619), by status
+_ERROR_HEADINGS = {403: "You can't open this page", 404: "Page not found",
+                   409: "That can't be done right now", 503: "Not available right now"}
+
+
+def _wants_page(request: Request) -> bool:
+    """A person's browser asked for a page: it takes HTML and never asked for
+    JSON. Scripts, the pages' own fetch() calls (`*/*`), and the addresses
+    that answer to programs keep JSON."""
+    accept = request.headers.get("accept", "")
+    path = auth.route_path(request)
+    return ("text/html" in accept and "application/json" not in accept
+            and path.partition("/")[2].partition("/")[0] not in ("api", "healthz", "metrics")
+            and not auth.is_mcp(path))
+
+
+def _error_page(request: Request, status: int, detail: str) -> Response:
+    """A refusal as a page in the shell (#619). Someone who isn't signed in
+    gets no rail and no message: the message can name a device."""
+    settings = load_settings()
+    bare = bool(settings.setup or (settings.auth_mode != "none"
+                                   and not getattr(request.state, "auth", None)))
+    if detail in ("Not Found", "Method Not Allowed"):
+        message = "There is no page at this address." if status == 404 else ""
+    else:       # "patchbay" is never capitalized
+        message = detail if detail.startswith("patchbay") else detail[:1].upper() + detail[1:]
+    response = templates.TemplateResponse(request, "error.html", {
+        "heading": _ERROR_HEADINGS.get(status, "Something went wrong"),
+        "message": "" if bare else message, "bare": bare}, status_code=status)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @app.exception_handler(StarletteHTTPException)
 async def _refused_form(request: Request, exc: StarletteHTTPException):
     """A refusal of a Settings form that the browser posted is a page with
-    the message, not the JSON that a script reads (#554). The Settings
-    page's own script posts JSON and still gets JSON."""
+    the message, not the JSON that a script reads (#554), and so is any
+    refusal of a page that a browser asked for (#619). The Settings page's
+    own script posts JSON and still gets JSON."""
     from fastapi.exception_handlers import http_exception_handler
+    from starlette.concurrency import run_in_threadpool
 
     form = request.headers.get("content-type", "").startswith(
         ("application/x-www-form-urlencoded", "multipart/form-data"))
-    if (request.method != "POST" or not form or not request.url.path.startswith("/settings/")
-            or not isinstance(exc.detail, str) or exc.status_code < 400):
+    if not isinstance(exc.detail, str) or exc.status_code < 400:
         return await http_exception_handler(request, exc)
-    response = _login_refused(request, exc.status_code, exc.detail, heading="Nothing changed")
+    if request.method == "POST" and form and request.url.path.startswith("/settings/"):
+        response = _login_refused(request, exc.status_code, exc.detail, heading="Nothing changed")
+    elif _wants_page(request):
+        response = await run_in_threadpool(_error_page, request, exc.status_code, exc.detail)
+    else:
+        return await http_exception_handler(request, exc)
     response.headers.update(exc.headers or {})
     return response
 
@@ -3774,6 +3813,28 @@ def _device_busy(name: str):
                 "devices: couldn't record that Settings changed %s", name)
 
 
+def _refill_device(f: dict[str, str], back: str | None) -> dict:
+    """What the add form needs to show again, with what was typed. Only these
+    fields go back to the browser: never a password."""
+    from . import login_view
+
+    try:
+        conn = _conn()
+        try:
+            db.init(conn)
+            stored = settings_store.read(conn)
+            settings, env = load_settings(), environment()
+            doc, _ = settings_store.effective(stored, env)
+            dv = managed_devices.page(conn, stored, doc, settings, True)
+            logins = login_view.page(conn, stored, doc, env, settings, False)
+        finally:
+            conn.close()
+    except Exception:       # the message alone, with the way back
+        return {}
+    typed = {k: f.get(k, "") for k in ("name", "address", "snmp", "note", "login", "model")}
+    return {"typed": typed, "dv": dv, "logins": logins, "next": back}
+
+
 @app.post("/settings/devices/add")
 def devices_add(request: Request, _: None = Depends(_device_editor),
                 f: dict[str, str] = Depends(_device_form)):
@@ -3788,15 +3849,18 @@ def devices_add(request: Request, _: None = Depends(_device_editor),
 
     settings = _device_settings()
     back = _back(f.get("next"))
+
+    def refused(status: int, error: str) -> Response:
+        return _device_page(request, status, heading="Device not added", back=back,
+                            error=error, **_refill_device(f, back))
+
     raw = {k: f[k] for k in ("name", "address", "snmp", "note") if f.get(k)}
     if not raw.get("snmp"):
-        return _device_page(request, 400, heading="Device not added", back=back,
-                            error="Nothing was saved. Pick an SNMP credential.")
+        return refused(400, "Nothing was saved. Pick an SNMP credential.")
     try:
         entry = settings_store.check_entry("devices", raw)
     except ValueError as e:
-        return _device_page(request, 400, heading="Device not added", back=back,
-                            error=f"Nothing was saved. The device's {e}.")
+        return refused(400, f"Nothing was saved. The device's {e}.")
     env = environment()
     conn = _conn()
     try:
@@ -3840,8 +3904,7 @@ def devices_add(request: Request, _: None = Depends(_device_editor),
         except KeyProblem as e:
             why = f"patchbay can't read the login's saved password. {e}"
     if why:
-        return _device_page(request, 409, heading="Device not added", back=back,
-                            error=f"Nothing was saved. {why}")
+        return refused(409, f"Nothing was saved. {why}")
 
     def edit(doc: dict) -> dict:
         # read again under the write lock: a change asked for since the check
@@ -3855,8 +3918,7 @@ def devices_add(request: Request, _: None = Depends(_device_editor),
         try:
             found = managed_devices.add(settings, entry, credential, secret or {})
         except managed_devices.EngineError as e:
-            return _device_page(request, 502, heading="Device not added", back=back,
-                                error=f"Nothing was saved. {e}")
+            return refused(502, f"Nothing was saved. {e}")
         try:
             if login:
                 try:

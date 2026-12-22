@@ -400,6 +400,33 @@ def test_the_engines_refusal_is_shown_without_the_secret_and_nothing_is_saved(en
     assert "devices" not in stored().doc
 
 
+def test_a_refused_add_keeps_what_was_typed_but_no_password(engine, signed_in):
+    form_credential(signed_in, V2C)
+    engine.refuse = (400, "Could not connect")
+    typed = {**DEVICE, "note": 'rack "1"', "password": "pw-typed-secret",
+             "enable": "enable-typed-secret", "community": "community-typed-secret"}
+    r = signed_in.post("/settings/devices/add", data=typed, headers=SAME)
+    assert r.status_code == 502 and "Device not added" in r.text
+    for value in (f'value="{DEVICE["name"]}"', f'value="{DEVICE["address"]}"',
+                  'value="rack &#34;1&#34;"', f'<option selected>{DEVICE["snmp"]}</option>'):
+        assert value in r.text, value
+    assert "typed-secret" not in r.text
+    assert_no_secret(r.text)
+
+
+def test_an_engine_that_doesnt_answer_is_said_in_plain_words(engine, signed_in, clean_env):
+    form_credential(signed_in, V2C)
+
+    def down(request):
+        raise httpx.ConnectError("refused", request=request)
+
+    clean_env.setattr(devices, "_client", lambda settings, poll: httpx.Client(
+        transport=httpx.MockTransport(down)))
+    r = signed_in.post("/settings/devices/add", data=DEVICE, headers=SAME)
+    assert r.status_code == 502 and "didn&#39;t answer. Check on Ops" in r.text
+    assert "ConnectError" not in r.text
+
+
 @pytest.mark.parametrize("data,why", [
     ({**DEVICE, "snmp": "nope"}, "That SNMP credential is gone."),
     ({**DEVICE, "address": "nope"}, "IPv4 or IPv6"),

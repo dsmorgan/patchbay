@@ -6,9 +6,10 @@
    move through the screens. #}
 {% from "_settings_macros.html" import box, entry, value_form, chipped %}
 {% from "_login_form.html" import login_form %}
+{% block page_title %}Set up patchbay{% endblock %}
+{% block purpose %}{% endblock %}
 {% block main %}
 <div class="settings wizard">
-<h1>Set up patchbay</h1>
 <ol class="wsteps" aria-label="Setup screens">
   <li class="seen">Password <span class="muted">done</span></li>
   {% for s in order %}

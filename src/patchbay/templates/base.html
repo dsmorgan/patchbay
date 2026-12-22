@@ -177,6 +177,21 @@ document.addEventListener("submit", e => {
   const q = e.target.dataset && e.target.dataset.confirm;
   if (q && !confirm(q)) e.preventDefault();
 });
+// A button with data-copy copies the text of the element that it names, and
+// says so in its [data-copied] neighbor. Without the clipboard (plain HTTP),
+// it selects the text instead.
+document.addEventListener("click", async e => {
+  const b = e.target.closest("[data-copy]");
+  if (!b) return;
+  const src = document.querySelector(b.dataset.copy), note = b.parentElement.querySelector("[data-copied]");
+  const say = t => { if (note) { note.textContent = t; setTimeout(() => { note.textContent = ""; }, 2500); } };
+  try { await navigator.clipboard.writeText(src.textContent); say("Copied."); }
+  catch {
+    const r = document.createRange(); r.selectNodeContents(src);
+    const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
+    say("Selected: press Ctrl+C or Cmd+C to copy.");
+  }
+});
 </script>
 {% if not bare %}
 <script>

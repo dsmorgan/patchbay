@@ -5,9 +5,10 @@
    secret is ever on this page: a secret input starts empty, and the plan's
    id names none. It wears the Settings page's styles (#486). #}
 {% from "_settings_macros.html" import box %}
+{% block page_title %}{{ heading }}{% endblock %}
+{% block purpose %}{% endblock %}
 {% block main %}
 <div class="settings">
-<h1>{{ heading }}</h1>
 {% if error %}<p role="alert" class="warn">{{ error }}</p>{% endif %}
 {% if said %}<p role="status">{{ said }}</p>{% endif %}
 {% set errs = errors or {} %}

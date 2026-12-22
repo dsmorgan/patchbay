@@ -2,9 +2,10 @@
 {% block title %}{{ heading }} — patchbay{% endblock %}
 {# The new secret for an SNMP credential (#415), in the Settings page's
    styles (#486). #}
+{% block page_title %}{{ heading }}{% endblock %}
+{% block purpose %}{% endblock %}
 {% block main %}
 <div class="settings">
-<h1>{{ heading }}</h1>
 {% if error %}<p role="alert" class="warn">{{ error }}</p>{% endif %}
 {% if said %}<p role="status">{{ said }}</p>{% endif %}
 {% if reason %}<p>The monitoring engine said: {{ reason }}</p>{% endif %}
