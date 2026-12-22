@@ -3479,6 +3479,53 @@ def test_ops_survives_really_corrupt_db(clean_env, client):
     assert r.status_code == 409 and "could not read" in r.json()["detail"]
 
 
+def test_graph_proxy_resolves_librenms_device_by_sysname_or_hostname(
+        clean_env, monkeypatch, tmp_path, client):
+    """patchbay names devices from sysName (switch-a), while LibreNMS
+    identifies them by hostname (FQDN/IP). The graph proxy must send
+    LibreNMS's own hostname, not the patchbay name, for switch and AP ports."""
+    import json
+
+    import httpx
+
+    db_path = str(tmp_path / "test.db")
+    seed(db_path)
+    c = sqlite3.connect(db_path)
+    c.execute("INSERT INTO devices (name, source, role, status, last_seen) "
+              "VALUES ('ap-x', 'librenms', 'ap', 'up', ?)", (pdb.now(),))
+    ap_id = c.execute("SELECT id FROM devices WHERE name = 'ap-x'").fetchone()[0]
+    pdb.upsert_interface(c, device_id=ap_id, name="eth0", oper_status="up")
+    c.execute(
+        "INSERT INTO raw_payloads (source, endpoint, fetched_at, payload) "
+        "VALUES ('librenms', 'devices', ?, ?)",
+        (pdb.now(), json.dumps([
+            {"device_id": 12, "hostname": "switch-a.example.test", "sysName": "sw1"},
+            {"device_id": 6, "hostname": "192.0.2.50", "sysName": "ap-x"},
+        ])))
+    c.commit()
+    c.close()
+    clean_env.setenv("LIBRENMS_URL", "http://librenms.example.test")
+    clean_env.setenv("LIBRENMS_TOKEN", "t0ken")
+    seen = []
+
+    def handler(request):
+        seen.append(request.url.path)
+        if "switch-a.example.test" in request.url.path or "/192.0.2.50/" in request.url.path:
+            return httpx.Response(200, content=b"<svg></svg>", request=request,
+                                  headers={"Content-Type": "image/svg+xml"})
+        return httpx.Response(404, json={}, request=request)
+
+    real = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda *a, **k: real(
+        *a, **{**k, "transport": httpx.MockTransport(handler)}))
+    r = client.get("/graph", params={"device": "sw1", "iface": "1/0/1"})
+    assert r.status_code == 200
+    r = client.get("/graph", params={"device": "ap-x", "iface": "eth0"})
+    assert r.status_code == 200
+    assert any("/switch-a.example.test/ports/1/0/1/port_bits" in p for p in seen)
+    assert any("/192.0.2.50/ports/eth0/port_bits" in p for p in seen)
+
+
 def test_graph_proxy_answers_502_when_librenms_is_down(clean_env, monkeypatch, tmp_path, client):
     import httpx
     seed(str(tmp_path / "test.db"))

@@ -4945,9 +4945,16 @@ def _fetch_graph_image(settings, device, iface, gtype, hours, w, timeout):
             import json as _json
             from .normalize import canonical_name
             for d in _json.loads(raw["payload"]):
-                h = d.get("hostname") or ""
-                if h and canonical_name(h) == device and h not in cands:
-                    cands.append(h)
+                # patchbay names come from sysName ("switch-a"); LibreNMS
+                # names devices by hostname (FQDN/IP) and sometimes sysName.
+                # Match either, then try LibreNMS's own hostname first, plus
+                # its numeric device_id as the final fallback.
+                names = [d.get(k) for k in ("hostname", "sysName")]
+                if not any(n and canonical_name(str(n)) == device for n in names):
+                    continue
+                for n in (*names, d.get("device_id")):
+                    if n is not None and str(n) not in cands:
+                        cands.append(str(n))
     finally:
         conn.close()
     from urllib.parse import quote
