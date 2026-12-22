@@ -52,6 +52,32 @@ def _epoch(when: Any) -> float | None:
     return when.timestamp()
 
 
+def _guest_nics(guest: Any) -> list[tuple[str, int | None, list[str]]]:
+    """Each NIC that a VM's guest tools report (`guest.net`), as (MAC, the
+    virtual device's key, every address), for the address lists (#579).
+    `ipConfig.ipAddress` carries each address with its prefix and state;
+    `ipAddress` is the flat list that older tools fill alone. An address
+    that the guest calls invalid or a duplicate is left out. Empty when
+    the tools don't run or report no NIC."""
+    out = []
+    for nic in (getattr(guest, "net", None) or []) if guest else []:
+        mac = getattr(nic, "macAddress", None)
+        if not mac:
+            continue
+        ips = [str(a) for a in (getattr(nic, "ipAddress", None) or [])]
+        cfg = getattr(getattr(nic, "ipConfig", None), "ipAddress", None) or []
+        for a in cfg:
+            if str(getattr(a, "state", "") or "").lower() in ("invalid", "duplicate"):
+                ips = [i for i in ips if i != getattr(a, "ipAddress", None)]
+                continue
+            if getattr(a, "ipAddress", None):
+                ips.append(str(a.ipAddress))
+        key = getattr(nic, "deviceConfigId", None)
+        out.append((str(mac), key if isinstance(key, int) else None,
+                    list(dict.fromkeys(ips))))
+    return out
+
+
 def _stored_row(conn: sqlite3.Connection, name: str) -> sqlite3.Row | None:
     """The device row a vCenter name already has, whoever owns it.
     normalize stores each device under its canonical name ("esx1" for
@@ -159,6 +185,8 @@ class VsphereCollector:
                     "host": runtime.host.name if runtime.host else None,
                     "power": runtime.powerState,
                     "ip": guest.ipAddress if guest else None,
+                    # part of the guest object read above: no further call
+                    "net": _guest_nics(guest),
                 })
         finally:
             with contextlib.suppress(Exception):    # vCenter ends an idle session itself
@@ -183,6 +211,9 @@ class VsphereCollector:
         dvpg_vlan: dict[str, int] = inv["dvpg_vlan"]
 
         tag_rows: list[tuple[str, int, str | None, str]] = []
+        # every address of each VM NIC, with its adapter's label (#579)
+        addr_rows: list[tuple[str, str, str | None]] = []
+        addr_macs: list[str] = []
 
         def tag(mac: str | None, vid: int | None, pgname: str | None) -> None:
             """Record a NIC's port group VLAN. VLAN 0 means the vSwitch
@@ -454,6 +485,13 @@ class VsphereCollector:
                         "DELETE FROM interfaces WHERE name = ? AND device_id = "
                         "(SELECT id FROM devices WHERE name = ?)",
                         (label, vm_name))
+            # every address the guest tools report, on each NIC, for the
+            # address lists (#579): shown, never judged. A NIC the guest
+            # reports with no address has none now
+            labels = {getattr(d, "key", None): label for d, label in nics}
+            for mac, key, ips in vm.get("net") or []:
+                addr_macs.append(mac)
+                addr_rows += [(mac, ip, labels.get(key)) for ip in ips]
             vms.append({"name": vc_vm, "host": vc_host,
                         "power": str(vm["power"])})
             n_vms += 1
@@ -468,6 +506,8 @@ class VsphereCollector:
                     if i["name"] not in labels]
                 conn.executemany("DELETE FROM interfaces WHERE id = ?", gone)
         db.save_raw(conn, source=NAME, endpoint="vms", payload=vms)
+        n_addrs = db.save_addresses(conn, source=NAME, how="guest",
+                                    rows=addr_rows, macs=addr_macs)
         # vnic_vlans was upsert-only: a port group moved to untagged left
         # its old vid row forever (tag() skips NO_VLAN, so nothing
         # overwrote it), and deleted VMs' MACs kept re-emitting phantom
@@ -515,7 +555,8 @@ class VsphereCollector:
                              (name, NAME))
                 forget_links(conn, [name])
         return (f"{n_hosts} hosts, {n_vms} vms, {n_hints} uplink hints, "
-                f"{n_tags} vnic vlans")
+                f"{n_tags} vnic vlans"
+                + (f", {n_addrs} guest addresses" if n_addrs else ""))
 
 
 register(VsphereCollector())

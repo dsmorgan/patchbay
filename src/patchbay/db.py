@@ -8,6 +8,7 @@ in raw_payloads for debugging, for an hour (prune_raw_payloads).
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import logging
 import math
@@ -150,6 +151,25 @@ CREATE TABLE IF NOT EXISTS address_sightings (
     last_seen REAL NOT NULL,
     hostname TEXT,
     PRIMARY KEY (mac, ip, kind, source)
+);
+-- every further address a source reports for a MAC (#579): each address of
+-- a VM's NIC that its guest tools report to vCenter (`guest`, with the NIC's
+-- label), a wireless client's IPv6 addresses from the controller (`client`),
+-- and the firewall's IPv6 neighbor table (`ndp`). Shown on the pages and in
+-- MCP beside the sightings, never judged: drift, the endpoint's address, the
+-- maps, and every count read endpoints and address_sightings, never this
+-- table. Each writer keeps its own rows (save_addresses); normalize ages
+-- them out with the sightings. Link-local addresses are never stored.
+-- ip is compressed, with no prefix or zone; how is guest, client, or ndp;
+-- nic is the VM's adapter label, from vCenter only.
+CREATE TABLE IF NOT EXISTS nic_addresses (
+    mac TEXT NOT NULL,
+    ip TEXT NOT NULL,
+    how TEXT NOT NULL,
+    source TEXT NOT NULL,
+    nic TEXT,
+    last_seen REAL NOT NULL,
+    PRIMARY KEY (mac, ip, how, source)
 );
 CREATE TABLE IF NOT EXISTS subnets (
     id INTEGER PRIMARY KEY,
@@ -1922,6 +1942,74 @@ def save_sightings(conn: sqlite3.Connection, *, source: str, kind: str,
             "DELETE FROM address_sightings WHERE source = ? AND kind = ? "
             f"AND mac = ? AND ip NOT IN ({','.join('?' * len(ips))})",
             (source, kind, mac, *sorted(ips)))
+    return sum(len(ips) for ips in by_mac.values())
+
+
+# nic_addresses kinds (#579): how the source knows the address
+ADDRESS_KINDS = ("guest", "client", "ndp")
+
+
+def shown_address(raw: Any) -> str | None:
+    """An address worth listing, in its compressed form without a prefix
+    or an IPv6 zone; None for one that doesn't parse, or that names no
+    host: link-local (fe80::/10, 169.254.0.0/16), loopback, unspecified,
+    or multicast. A link-local address is on every IPv6 interface and
+    reaches nothing beyond its link, so the lists leave them out."""
+    text = str(raw or "").strip().split("/", 1)[0].split("%", 1)[0]
+    try:
+        a = ipaddress.ip_address(text)
+    except ValueError:
+        return None
+    if a.is_link_local or a.is_loopback or a.is_unspecified or a.is_multicast:
+        return None
+    return str(a)
+
+
+def _padded_mac(raw: Any) -> str:
+    """A MAC in lowercase colon form, each octet two digits: FreeBSD's
+    `ndp -an`, behind OPNsense's NDP table, can drop an octet's leading
+    zero (2:0:5e:10:0:1). Anything else comes back lowercased as given."""
+    mac = str(raw or "").strip().lower()
+    parts = re.split(r"[:-]", mac)
+    if len(parts) == 6 and all(re.fullmatch(r"[0-9a-f]{1,2}", p) for p in parts):
+        return ":".join(p.zfill(2) for p in parts)
+    return mac
+
+
+def save_addresses(conn: sqlite3.Connection, *, source: str, how: str,
+                   rows: Iterable[tuple], macs: Iterable[str] = ()) -> int:
+    """Record this poll's (mac, ip) or (mac, ip, nic) addresses of one kind
+    from one source into nic_addresses (#579), the table that the pages
+    and MCP list and nothing judges. For each MAC listed, and each MAC in
+    `macs` (one the source answered for with no address), the source's
+    earlier addresses of that kind that aren't listed now are deleted; a
+    MAC not listed keeps its rows until normalize ages them out with the
+    endpoints. Addresses that `shown_address` refuses are skipped, and so
+    are rows without a MAC. A MAC is stored as `_padded_mac` writes it. Returns the number recorded. Never commits."""
+    if how not in ADDRESS_KINDS:
+        raise ValueError(f"unknown address kind {how!r}")
+    by_mac: dict[str, dict[str, str | None]] = {
+        m: {} for m in map(_padded_mac, macs) if m}
+    for mac, ip, *rest in rows:
+        mac, ip = _padded_mac(mac), shown_address(ip)
+        nic = (str(rest[0]).strip() or None) if rest and rest[0] else None
+        if not mac:
+            continue
+        ips = by_mac.setdefault(mac, {})
+        if ip:
+            ips[ip] = ips.get(ip) or nic
+    t = now()
+    conn.executemany(
+        "INSERT INTO nic_addresses (mac, ip, how, source, nic, last_seen) "
+        "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(mac, ip, how, source) "
+        "DO UPDATE SET last_seen = excluded.last_seen, nic = excluded.nic",
+        [(mac, ip, how, source, nic, t)
+         for mac, ips in by_mac.items() for ip, nic in ips.items()])
+    for mac, ips in by_mac.items():
+        conn.execute(
+            "DELETE FROM nic_addresses WHERE source = ? AND how = ? AND mac = ? "
+            f"AND ip NOT IN ({','.join('?' * len(ips))})",
+            (source, how, mac, *sorted(ips)))
     return sum(len(ips) for ips in by_mac.values())
 
 

@@ -6465,3 +6465,167 @@ def test_librenms_no_last_change_past_the_uptime_wrap(conn, clean_env, monkeypat
     _lnms_uptime(conn, clean_env, monkeypatch, 1_000_300.0, pdb.UPTIME_WRAP_S + 5,
                  4_000_000)
     assert conn.execute("SELECT last_change FROM interfaces").fetchone()[0] == before
+
+
+# --- every address of a host (#579) -----------------------------------------
+
+def _addrs(conn, source=None):
+    rows = conn.execute("SELECT mac, ip, how, source, nic FROM nic_addresses "
+                        + ("WHERE source = ? " if source else "")
+                        + "ORDER BY mac, ip", (source,) if source else ()).fetchall()
+    return [tuple(r) for r in rows]
+
+
+def _guest_nic(mac, key, ips=(), cfg=()):
+    """A `guest.net` entry: the flat `ipAddress` list, and `ipConfig`'s
+    addresses with their state."""
+    return _ns(macAddress=mac, deviceConfigId=key, ipAddress=list(ips),
+               ipConfig=_ns(ipAddress=[_ns(ipAddress=a, prefixLength=64, state=s)
+                                       for a, s in cfg]))
+
+
+def test_vsphere_records_every_guest_address_on_each_nic(conn, clean_env, monkeypatch):
+    """#579: each VM NIC's guest addresses, IPv4 and IPv6, with the adapter's
+    label; link-local and invalid ones are left out, and the VM's management
+    address stays the guest's primary one."""
+    from patchbay.collectors.vsphere import VsphereCollector
+    hyp = _vs_host("hyp1", portgroups=[("PG13", 13)])
+    card = _VEthCard("02:00:00:00:0f:21", "PG13")
+    card.key = 4000
+    vm = _vs_vm("vm1", hyp, nics=[card])
+    vm.guest = _ns(ipAddress="192.0.2.21", net=[
+        _guest_nic("02:00:00:00:0F:21", 4000,
+                   ips=["192.0.2.21", "192.0.2.22", "fe80::21%eth0"],
+                   cfg=[("2001:db8::21", "preferred"), ("2001:db8::bad", "invalid"),
+                        ("192.0.2.21", "preferred")])])
+    _vs_stub(monkeypatch, [hyp], [vm])
+    summary = VsphereCollector().collect(_vs_settings(clean_env), conn)
+    assert "3 guest addresses" in summary
+    assert _addrs(conn) == [
+        ("02:00:00:00:0f:21", "192.0.2.21", "guest", "vsphere", "Network adapter 1"),
+        ("02:00:00:00:0f:21", "192.0.2.22", "guest", "vsphere", "Network adapter 1"),
+        ("02:00:00:00:0f:21", "2001:db8::21", "guest", "vsphere", "Network adapter 1")]
+    assert conn.execute("SELECT mgmt_ip FROM devices WHERE name = 'vm1'"
+                        ).fetchone()[0] == "192.0.2.21"
+    # the next poll's guest reports one address on the NIC: the rest go
+    vm.guest = _ns(ipAddress="192.0.2.21", net=[
+        _guest_nic("02:00:00:00:0f:21", 4000, ips=["192.0.2.21"])])
+    VsphereCollector().collect(_vs_settings(clean_env), conn)
+    assert [r[1] for r in _addrs(conn)] == ["192.0.2.21"]
+
+
+def test_vsphere_without_guest_tools_records_no_address(conn, clean_env, monkeypatch):
+    """A guest without tools reports no `net`: nothing is written, and the
+    summary doesn't change."""
+    from patchbay.collectors.vsphere import VsphereCollector
+    hyp = _vs_host("hyp1")
+    _vs_stub(monkeypatch, [hyp], [_vs_vm("vm1", hyp)])
+    summary = VsphereCollector().collect(_vs_settings(clean_env), conn)
+    assert "guest addresses" not in summary
+    assert _addrs(conn) == []
+
+
+def _unifi_v6(clients):
+    class C(_UnifiClient):
+        def get(self, url, **kw):
+            r = super().get(url, **kw)
+            if "stat/sta" in url:
+                r.json = lambda: {"data": clients}
+            return r
+    return C
+
+
+def test_unifi_records_a_clients_ipv6_addresses(conn, clean_env, monkeypatch):
+    """#579: `ipv6_addresses`, where the controller reports them, as `client`
+    rows; the endpoint keeps its IPv4 address and its sighting."""
+    from patchbay.collectors.unifi import UnifiCollector
+    client = {**_WIRELESS_CLIENT, "ip": "192.0.2.52",
+              "ipv6_addresses": ["2001:db8::52", "fe80::52", "2001:DB8:0::5200"]}
+    monkeypatch.setattr(httpx, "Client", _unifi_v6([_WIRED_CLIENT, client]))
+    UnifiCollector().collect(_unifi_settings(clean_env), conn)
+    assert _addrs(conn) == [
+        ("02:00:00:00:04:02", "2001:db8::52", "client", "unifi", None),
+        ("02:00:00:00:04:02", "2001:db8::5200", "client", "unifi", None)]
+    assert conn.execute("SELECT ip FROM endpoints WHERE mac = '02:00:00:00:04:02'"
+                        ).fetchone()[0] == "192.0.2.52"
+    # an empty list is the controller's answer: the client has none now
+    monkeypatch.setattr(httpx, "Client", _unifi_v6(
+        [_WIRED_CLIENT, {**client, "ipv6_addresses": []}]))
+    UnifiCollector().collect(_unifi_settings(clean_env), conn)
+    assert _addrs(conn) == []
+
+
+def test_unifi_without_ipv6_addresses_keeps_what_it_had(conn, clean_env, monkeypatch):
+    """An older controller leaves the field out: that says nothing, so the
+    rows stay until they age out."""
+    from patchbay.collectors.unifi import UnifiCollector
+    client = {**_WIRELESS_CLIENT, "ipv6_addresses": ["2001:db8::52"]}
+    monkeypatch.setattr(httpx, "Client", _unifi_v6([client]))
+    UnifiCollector().collect(_unifi_settings(clean_env), conn)
+    monkeypatch.setattr(httpx, "Client", _UnifiClient)
+    UnifiCollector().collect(_unifi_settings(clean_env), conn)
+    assert [r[1] for r in _addrs(conn)] == ["2001:db8::52"]
+
+
+class _OnsClientNdp(_OnsClient):
+    """Base stub, plus an NDP table as `ndp -an` gives it: a global address,
+    a link-local one with its zone, an octet without its leading zero, and
+    an unresolved row. `status` answers get_ndp instead, when set."""
+    status = 200
+    urls: list = []
+
+    def get(self, url, **kw):
+        _OnsClientNdp.urls.append(url)
+        r = super().get(url, **kw)
+        if "get_ndp" in url or "getNdp" in url:
+            r.status_code = _OnsClientNdp.status
+            rows = [{"mac": "02:00:00:00:0a:01", "ip": "2001:db8::61", "intf": "igc0"},
+                    {"mac": "02:00:00:00:0a:01", "ip": "fe80::61%igc0", "intf": "igc0"},
+                    {"mac": "2:0:0:0:a:2", "ip": "2001:db8::62", "intf": "igc0"},
+                    {"mac": "(incomplete)", "ip": "2001:db8::63", "intf": "igc0"}]
+            r.json = lambda: rows
+        return r
+
+
+def test_opnsense_ndp_rows_become_listed_addresses_only(conn, clean_env, monkeypatch):
+    """#579: the NDP table writes `ndp` rows, never an endpoint or a
+    sighting, so drift, placement, and every count stay as before."""
+    from patchbay.collectors.opnsense import OpnsenseCollector
+    _OnsClientNdp.status, _OnsClientNdp.urls = 200, []
+    monkeypatch.setattr(httpx, "Client", _OnsClientNdp)
+    summary = OpnsenseCollector().collect(_ons_settings(clean_env), conn)
+    assert "403" not in summary
+    assert _addrs(conn) == [("02:00:00:00:0a:01", "2001:db8::61", "ndp", "opnsense", None),
+                            ("02:00:00:00:0a:02", "2001:db8::62", "ndp", "opnsense", None)]
+    assert conn.execute("SELECT COUNT(*) FROM endpoints").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM address_sightings").fetchone()[0] == 0
+    assert [u for u in _OnsClientNdp.urls if "Ndp" in u or "ndp" in u] == [
+        "https://fw1.example.net/api/diagnostics/interface/get_ndp"]
+
+
+def test_opnsense_ndp_refused_notes_the_privilege(conn, clean_env, monkeypatch):
+    """A key without "Diagnostics: NDP Table" gets a 403: the poll notes the
+    privilege, keeps the rows it had, and doesn't fail."""
+    from patchbay.collectors.opnsense import OpnsenseCollector
+    pdb.save_addresses(conn, source="opnsense", how="ndp",
+                       rows=[("02:00:00:00:0a:01", "2001:db8::61")])
+    _OnsClientNdp.status, _OnsClientNdp.urls = 403, []
+    monkeypatch.setattr(httpx, "Client", _OnsClientNdp)
+    summary = OpnsenseCollector().collect(_ons_settings(clean_env), conn)
+    assert ("diagnostics/interface/get_ndp: 403 (grant 'Diagnostics: NDP Table')"
+            in summary)
+    assert summary.count("get_ndp") == 1 and "getNdp" not in summary
+    assert [r[1] for r in _addrs(conn)] == ["2001:db8::61"]
+
+
+def test_opnsense_without_an_ndp_endpoint_has_no_opinion(conn, clean_env, monkeypatch):
+    """A firewall without get_ndp answers 404: the camel-case name of 25.1
+    is tried, then nothing is noted or written."""
+    from patchbay.collectors.opnsense import OpnsenseCollector
+    _OnsClientNdp.status, _OnsClientNdp.urls = 404, []
+    monkeypatch.setattr(httpx, "Client", _OnsClientNdp)
+    summary = OpnsenseCollector().collect(_ons_settings(clean_env), conn)
+    assert "ndp" not in summary.lower()
+    assert [u.rsplit("/", 1)[1] for u in _OnsClientNdp.urls
+            if "dp" in u.rsplit("/", 1)[1].lower()] == ["get_ndp", "getNdp"]
+    assert _addrs(conn) == []

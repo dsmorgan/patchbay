@@ -364,6 +364,10 @@ class UnifiCollector:
         db.save_raw(conn, source=NAME, endpoint="stat/sta", payload=clients)
         fdb_rows: list[tuple[str, str, str]] = []
         sightings: list[tuple[str, str | None, str | None]] = []
+        # a client's IPv6 addresses, from a controller that reports them
+        # (#579): shown on the pages, never judged
+        v6_rows: list[tuple[str, str]] = []
+        v6_macs: list[str] = []
         for c in clients:
             mac = (c.get("mac") or "").lower()
             if not mac:
@@ -382,6 +386,12 @@ class UnifiCollector:
             # display name but not what the device calls itself; drift
             # compares the DHCP `hostname` the controller snooped (#205)
             sightings.append((mac, c.get("ip"), c.get("hostname")))
+            # a list, where the controller reports one; an older controller
+            # leaves the key out, which says nothing
+            v6 = c.get("ipv6_addresses")
+            if isinstance(v6, list):
+                v6_macs.append(mac)
+                v6_rows += [(mac, a) for a in v6 if isinstance(a, str)]
             # wired clients carry sw_mac + sw_port — write into fdb so
             # normalize's fdb-uplink inference can place them on switch ports
             if c.get("is_wired"):
@@ -395,6 +405,8 @@ class UnifiCollector:
         # the controller's address for a client is snooped: drift ranks it
         # below the firewall's lease and ARP rows for the address (#198)
         db.save_sightings(conn, source=NAME, kind="client", rows=sightings)
+        db.save_addresses(conn, source=NAME, how="client", rows=v6_rows,
+                          macs=v6_macs)
         if clients:  # same empty-response guard as librenms fdb
             conn.execute("DELETE FROM fdb WHERE source = 'unifi'")
             conn.executemany(

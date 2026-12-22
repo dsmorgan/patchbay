@@ -2605,6 +2605,9 @@ def normalize(conn: sqlite3.Connection, seed_aliases: dict[str, str] | None = No
     # refreshes the ones it still sees and drops a MAC's old addresses
     conn.execute("DELETE FROM address_sightings WHERE last_seen < ?",
                  (db.now() - ENDPOINT_TTL,))
+    # ...and the further addresses that the pages list (#579)
+    conn.execute("DELETE FROM nic_addresses WHERE last_seen < ?",
+                 (db.now() - ENDPOINT_TTL,))
     # Interfaces are keyed by device *id*, so retiring a device (a deleted VM,
     # a merged duplicate) leaves its ports behind with nothing to join to.
     # They are invisible on every page and harmless until something counts

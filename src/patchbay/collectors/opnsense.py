@@ -1,4 +1,4 @@
-"""OPNsense collector: interfaces, gateway health, ARP, and DHCP leases.
+"""OPNsense collector: interfaces, gateway health, ARP, NDP, and DHCP leases.
 
 Auth: API key/secret (HTTP basic). ACLs are the GUI page privileges of the
 API user; a 403 here names the missing privilege rather than failing the
@@ -174,6 +174,9 @@ PRIVILEGES: tuple[Privilege, ...] = (
     Privilege("Diagnostics: ARP Table", "Required",
               ("diagnostics/interface/get_arp", "diagnostics/interface/getArp"),
               "ARP table → endpoint MAC/IP mapping"),
+    Privilege("Diagnostics: NDP Table", "Optional",
+              ("diagnostics/interface/get_ndp", "diagnostics/interface/getNdp"),
+              "NDP table → each host's IPv6 addresses, listed on the pages"),
     Privilege("Diagnostics: Routing tables", "Required",
               ("diagnostics/interface/get_routes",),
               "Route table → subnet reachability"),
@@ -240,6 +243,17 @@ def _all_leases(get) -> list[dict]:
     return all_rows
 
 
+def _ndp(get, refused: dict[str, list[str]]) -> list | dict | None:
+    """The IPv6 neighbor (NDP) table, the IPv6 side of the ARP table (#579).
+    Optional: a key without "Diagnostics: NDP Table" gets a 403, which
+    leaves a note and no opinion; a firewall without the endpoint, no
+    opinion. 25.1 and earlier name it in camel case."""
+    rows = get("diagnostics/interface/get_ndp", optional=True)
+    if rows is None and not refused.get("ndp"):
+        rows = get("diagnostics/interface/getNdp", optional=True)
+    return rows
+
+
 class OpnsenseCollector:
     name = NAME
 
@@ -294,6 +308,7 @@ class OpnsenseCollector:
                 ("ipsec", lambda: get("ipsec/sessions/searchPhase1", optional=True)),
                 ("arp", lambda: get("diagnostics/interface/get_arp")
                  or get("diagnostics/interface/getArp")),
+                ("ndp", lambda: _ndp(get, refused)),
                 ("routes", lambda: get("diagnostics/interface/get_routes")),
                 ("leases", lambda: _all_leases(get)),
                 ("cfg", lambda: get_text("core/backup/download/this")),
@@ -503,6 +518,20 @@ class OpnsenseCollector:
                     seen.append((mac, e.get("ip")))
             # every address per MAC, not only the endpoint row's one (#198)
             db.save_sightings(conn, source=NAME, kind="arp", rows=seen)
+
+        # the IPv6 neighbors (#579): listed beside each host's addresses,
+        # never an endpoint or a sighting, so drift, placement, and every
+        # count stay as the ARP table and the leases make them
+        ndp = take("ndp")
+        if ndp is not None:
+            db.save_raw(conn, source=NAME, endpoint="get_ndp", payload=ndp)
+            rows = ndp if isinstance(ndp, list) else (
+                ndp.get("rows") if isinstance(ndp, dict) else None)
+            if isinstance(rows, list):
+                db.save_addresses(conn, source=NAME, how="ndp", rows=[
+                    (str(e.get("mac") or ""), e.get("ip")) for e in rows
+                    if isinstance(e, dict)
+                    and str(e.get("mac") or "").lower() != "(incomplete)"])
 
         # the routing table proves reachability that addresses can't: a
         # delegated IPv6 prefix (or any downstream network) is routed via
