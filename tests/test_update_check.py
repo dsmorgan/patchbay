@@ -302,7 +302,7 @@ def test_ops_compares_numbers_not_text(settings, monkeypatch):
 def test_ops_says_when_the_last_check_failed(settings):
     page = _ops(settings, checked=pdb.now() - 3600, latest=None,
                 error="patchbay couldn't reach GitHub")
-    assert "60 min ago" in page and "it failed: patchbay couldn" in page
+    assert "1 h ago" in page and "it failed: patchbay couldn" in page
     assert "is available" not in page
 
 
@@ -424,3 +424,100 @@ def test_a_next_major_with_no_last_minor_in_the_table_names_the_last_release(mon
     monkeypatch.setattr(release, "LAST_MINOR", {1: 4})
     assert "Install 1.4 first" in uc.major_guidance("1.2.0", "2.0.0")
     assert uc.major_guidance("1.4.0", "2.0.0") is None
+
+
+# --- #611: ages in human units, and Check now ---------------------------------
+
+def test_ops_shows_a_long_age_in_hours_and_days(settings):
+    page = _ops(settings, checked=pdb.now() - 833 * 60, latest=__version__, error=None)
+    assert "Last check for a newer release: 14 h ago" in page and "833" not in page
+    page = _ops(settings, checked=pdb.now() - 3 * 86400, latest=__version__, error=None)
+    assert "Last check for a newer release: 3 d ago" in page
+
+
+def test_the_age_filter_reads_minutes_in_hours(clean_env):
+    import patchbay.web as web
+
+    assert web.templates.env.from_string("{{ m | age }} ago").render(m=600) == "10 h ago"
+
+
+def test_ops_has_a_check_now_button_only_while_checking_is_on(settings):
+    page = _ops(settings, checked=pdb.now(), latest=__version__, error=None)
+    assert 'id="check-now"' in page and 'data-url="/ops/update-check"' in page
+    _turn_off(settings)
+    page = _ops(settings)
+    assert 'id="check-now"' not in page and "check for new releases is off" in page
+
+
+def test_check_now_asks_stores_and_answers(settings):
+    asked = []
+    lines = uc.check_now(settings, lambda: asked.append(1) or {"tag_name": "v9.0.0"})
+    assert len(asked) == 1 and lines == ["[ok]   the latest release is 9.0.0"]
+    assert stored(settings)["latest"] == "9.0.0"
+
+
+def test_check_now_stores_a_failure_and_says_so(settings):
+    def down():
+        raise httpx.ConnectError("x")
+
+    lines = uc.check_now(settings, down)
+    assert lines == ["[warn] the check failed: patchbay couldn't reach GitHub"]
+    assert stored(settings)["error"] == "patchbay couldn't reach GitHub"
+
+
+def test_check_now_does_not_ask_again_within_a_minute(settings, monkeypatch):
+    asked = []
+    get = lambda: asked.append(1) or {"tag_name": "v9.0.0"}
+    uc.check_now(settings, get)
+    lines = uc.check_now(settings, get)
+    assert len(asked) == 1 and "doesn't ask again within a minute" in lines[0]
+    assert lines[-1] == "[ok]   the latest release is 9.0.0"
+    monkeypatch.setattr(pdb, "now", lambda: pdb.time.time() + uc.MIN_NOW_S + 1)
+    uc.check_now(settings, get)
+    assert len(asked) == 2
+
+
+def test_check_now_runs_one_at_a_time(settings):
+    assert uc._now_lock.acquire(blocking=False)
+    try:
+        with pytest.raises(uc.Refused, match="already running"):
+            uc.check_now(settings, lambda: {"tag_name": "v9.0.0"})
+    finally:
+        uc._now_lock.release()
+
+
+def test_check_now_refuses_when_checking_is_off(settings, update_requests):
+    _turn_off(settings)
+    with pytest.raises(uc.Refused, match="turned off"):
+        uc.check_now(load_settings(), lambda: {"tag_name": "v9.0.0"})
+    assert update_requests == []
+
+
+def test_the_check_now_endpoint(settings, monkeypatch):
+    import patchbay.web as web
+
+    monkeypatch.setattr(uc, "fetch", lambda: {"tag_name": "v9.0.0"})
+    client = TestClient(web.app)
+    r = client.post("/ops/update-check")
+    assert r.status_code == 200 and r.json()["lines"] == ["[ok]   the latest release is 9.0.0"]
+    assert "9.0.0" in client.get("/ops").text
+    _turn_off(settings)
+    r = client.post("/ops/update-check")
+    assert r.status_code == 409 and "turned off" in r.json()["detail"]
+
+
+def test_the_check_now_endpoint_rejects_a_cross_origin_post(settings, update_requests):
+    import patchbay.web as web
+
+    r = TestClient(web.app).post("/ops/update-check", headers={"Origin": "https://evil.example"})
+    assert r.status_code == 403 and update_requests == []
+
+
+def test_the_check_now_endpoint_needs_a_sign_in(clean_env, update_requests):
+    from patchbay import auth
+    import patchbay.web as web
+
+    clean_env.setenv("PATCHBAY_AUTH", "password")
+    clean_env.setenv("PATCHBAY_PASSWORD_HASH", auth.hash_password("pw"))
+    assert TestClient(web.app).post("/ops/update-check").status_code == 401
+    assert update_requests == []

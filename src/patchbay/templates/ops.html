@@ -99,7 +99,7 @@ new MutationObserver(() => {
 {% if last_poll %}
 <details style="max-width: 900px">
   <summary class="muted" style="cursor: pointer; font-size: 0.8rem">
-    Last poll: {{ last_poll.ago }} min ago{% if last_poll.failed %}
+    Last poll: {{ last_poll.ago | age }} ago{% if last_poll.failed %}
     · <span style="color: var(--crit)">some sources failed</span>{% endif %}</summary>
   <pre class="mono muted" style="background: var(--card); border: 1px solid var(--line);
     border-radius: 8px; padding: 0.8rem 1rem; white-space: pre-wrap; font-size: 0.78rem"
@@ -325,7 +325,7 @@ document.getElementById("review").addEventListener("click", async e => {
 </div>
 {% endif %}
 {% if update %}
-<div id="version" style="margin: 0.8rem 0; max-width: 62ch">
+<div id="version" data-live style="margin: 0.8rem 0; max-width: 62ch">
   <h2 style="margin-bottom: 0.2rem">Version</h2>
   <div>patchbay <span class="mono">{{ update.running }}</span> is running.
   {% if update.newer %}
@@ -348,11 +348,17 @@ document.getElementById("review").addEventListener("click", async e => {
   {% if update.enabled %}
   <div class="muted" style="font-size: 0.78rem">
     {% if update.checked_ago is none %}patchbay hasn't checked for a newer release yet.
-    {% else %}Last check for a newer release: {{ update.checked_ago }} min ago{% if update.error %},
+    {% else %}Last check for a newer release: {{ update.checked_ago | age }} ago{% if update.error %},
     <span style="color: var(--warn)">and it failed: {{ update.error }}</span>{% elif not update.newer %}: you run the latest release{% endif %}.
     {% endif %}
     {% if update.error and update.newer %}That check failed; the release above is from an earlier one.{% endif %}
+    <button type="button" class="go" id="check-now" data-url="/ops/update-check"
+      title="Ask GitHub for the latest release now. patchbay asks at most once a minute.">Check now</button>
+    <span id="check-now-out" role="status"></span>
   </div>
+  {% else %}
+  <div class="muted" style="font-size: 0.78rem">The check for new releases is off.
+    <a href="{{ settings_url('updates') }}">Turn it on in Settings</a> to see when a newer one is out.</div>
   {% endif %}
 </div>
 {% endif %}
@@ -429,6 +435,35 @@ fetch("/ops/stack-health" + location.search, {headers: {"Accept": "text/html"}})
 
 {% endif %}
 
+{% if tab == 'status' and update and update.enabled %}
+<script>
+// Check now (#611): post, then swap in the fresh Version block. The block is
+// replaced, so the listener sits on the document.
+document.addEventListener("click", async e => {
+  const b = e.target.closest("#check-now");
+  if (!b) return;
+  const say = text => { const o = document.getElementById("check-now-out"); if (o) o.textContent = text; };
+  b.disabled = true;
+  say("checking…");
+  let note = "";
+  try {
+    const r = await fetch(b.dataset.url, {method: "POST"});
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(body.detail || r.statusText);
+    note = body.lines.join(" ");
+    const page = await fetch(location.pathname + location.search, {cache: "no-store"});
+    if (page.ok) {
+      const fresh = new DOMParser().parseFromString(await page.text(), "text/html").getElementById("version");
+      if (fresh) document.getElementById("version").replaceWith(fresh);
+    }
+  } catch (err) {
+    note = `failed: ${err.message}`;
+  }
+  b.disabled = false;
+  say(note);   // the button may have been swapped: look it up again
+});
+</script>
+{% endif %}
 <script>
 // action output on screen must not vanish mid-read — hold the poll-driven
 // refresh while the #out pane (from _actions.html) is visible

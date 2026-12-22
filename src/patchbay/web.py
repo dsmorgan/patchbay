@@ -4544,6 +4544,18 @@ def ops_poll(source: str | None = None):
     return {"lines": _run_poll(source)}
 
 
+@app.post("/ops/update-check")
+def ops_update_check():
+    """**Check now** on Ops: ask GitHub for the latest release, at most once a
+    minute (a repeat answers from the stored check). 409 when the check is off."""
+    try:
+        return {"lines": update_check.check_now(load_settings())}
+    except update_check.Refused as e:
+        raise HTTPException(409, str(e))
+    except sqlite3.Error:
+        raise HTTPException(503, BUSY_TEXT, headers={"Retry-After": "5"})
+
+
 def _save_last_poll(lines: list[str], started: float | None = None) -> None:
     conn = _conn()
     try:

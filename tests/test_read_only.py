@@ -517,7 +517,8 @@ def test_pin_ips_patches_one_field():
 def test_the_update_check_is_one_get_and_only_the_poller_runs_it():
     """It reads GitHub's latest-release address, so it is no write to a network
     device. Only `patchbay poll` (the poller's cycle, never the web app) calls
-    it, and `fetch` makes the one request, with a GET."""
+    it on a schedule, `fetch` makes the one request, with a GET, and the web
+    app asks only when the Ops **Check now** button posts (`check_now`, #611)."""
     from patchbay import update_check
 
     assert update_check.URL == ("https://api.github.com/repos/dsmorgan/patchbay"
@@ -543,16 +544,21 @@ def test_the_update_check_is_one_get_and_only_the_poller_runs_it():
             elif isinstance(n, ast.Import) and any(
                     a.name.endswith("update_check") for a in n.names):
                 used.add((rel, "import"))
-    assert used == {("cli.py", "run"), ("web.py", "view"), ("demo.py", "STATE_KEY")}
+    assert used == {("cli.py", "run"), ("web.py", "view"), ("web.py", "check_now"),
+                    ("web.py", "Refused"), ("demo.py", "STATE_KEY")}
     callers = {(rel, f.name) for rel, t in _sources() if rel == "cli.py"
                for f in _functions(t)
                if any(isinstance(n, ast.Call) and ast.unparse(n.func) == "update_check.run"
                       for n in ast.walk(f))}
     assert callers == {("cli.py", "cmd_poll")}
-    # inside the module, only `run` reaches `fetch`
-    assert {f.name for f in _functions(tree) if any(
-        isinstance(n, ast.Name) and n.id == "fetch" and isinstance(n.ctx, ast.Load)
-        for n in ast.walk(f))} == {"run"}
+    # inside the module, only `_ask_and_store` reaches `fetch`, and only `run`
+    # and `check_now` call it
+    def reaching(name):
+        return {f.name for f in _functions(tree) if any(
+            isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Load)
+            for n in ast.walk(f))}
+    assert reaching("fetch") == {"_ask_and_store"}
+    assert reaching("_ask_and_store") == {"run", "check_now"}
 
 
 # --- what the monitoring engine's setup writes (#350, ADR-0007) --------------

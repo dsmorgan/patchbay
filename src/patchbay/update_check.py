@@ -8,9 +8,11 @@ version), `Accept`, and httpx's transport defaults (`Accept-Encoding`,
 `Connection`). Nothing names the install. What comes back is one small JSON
 document, of which patchbay keeps the tag.
 
-Only the poller's own process asks (`patchbay poll`, which the poller runs
-for each cycle). The web process, including its Poll button, only reads what
-was stored, and a setting turns the check off: then no request leaves.
+Only the poller's own process asks on its own (`patchbay poll`, which the
+poller runs for each cycle). The web process, including its Poll button, only
+reads what was stored, with one exception: the **Check now** button on Ops asks
+once, at most once a minute (`check_now`). A setting turns the check off: then
+no request leaves, whoever asks.
 
 A failed check raises no alert and fails no poll. It stores when it ran and
 why it failed, and keeps the last release it found.
@@ -22,6 +24,7 @@ import json
 import os
 import re
 import sqlite3
+import threading
 import time
 from typing import Any, Callable
 
@@ -33,6 +36,7 @@ URL = "https://api.github.com/repos/dsmorgan/patchbay/releases/latest"
 HEADERS = {"User-Agent": "patchbay", "Accept": "application/vnd.github+json"}
 STATE_KEY = "update_check"
 EVERY_S = 86400.0           # a check, failed or not, waits this long for the next
+MIN_NOW_S = 60.0            # **Check now** asks GitHub at most this often
 TIMEOUT_S = 10.0
 DEADLINE_S = 30.0           # for the whole answer: a slow drip can't hold the poller
 MAX_BYTES = 256 * 1024      # of the answer, after any decompression
@@ -119,28 +123,76 @@ def run(settings: Any, get: Callable[[], Any] | None = None) -> None:
         now = db.now()
         if not due(stored, now):
             return
-        latest, error = stored.get("latest"), None
         if not _on_now(settings):       # turned off since this poll began
             return
-        try:        # no connection is open while the request is
-            latest = release_tag((get or fetch)())
-        except BadAnswer as e:
-            error = str(e)
-        except httpx.TimeoutException:
-            error = "GitHub didn't answer in time"
-        except httpx.HTTPError:
-            error = "patchbay couldn't reach GitHub"
-        except ValueError:
-            error = "the answer wasn't JSON"
-        except Exception as e:      # whatever it is, it never fails the poll
-            error = f"the check failed ({type(e).__name__})"
-        if not _on_now(settings):       # ...or while the request was out
-            return
-        with db.connect(settings.db_path) as conn:
-            db.set_state(conn, STATE_KEY, json.dumps(
-                {"checked": now, "latest": latest, "error": error}))
+        _ask_and_store(settings, stored, now, get)
     except Exception:       # a database that is busy or unreadable: try next poll
         return
+
+
+def _ask_and_store(settings: Any, stored: dict, now: float,
+                   get: Callable[[], Any] | None) -> dict | None:
+    """Ask once, store what came back (a failure too), and return it. None
+    when the setting was turned off while the request was out: then nothing
+    is stored. Raises only for an unusable database."""
+    latest, error = stored.get("latest"), None
+    try:        # no connection is open while the request is
+        latest = release_tag((get or fetch)())
+    except BadAnswer as e:
+        error = str(e)
+    except httpx.TimeoutException:
+        error = "GitHub didn't answer in time"
+    except httpx.HTTPError:
+        error = "patchbay couldn't reach GitHub"
+    except ValueError:
+        error = "the answer wasn't JSON"
+    except Exception as e:      # whatever it is, it never fails the poll
+        error = f"the check failed ({type(e).__name__})"
+    if not _on_now(settings):       # ...or while the request was out
+        return None
+    result = {"checked": now, "latest": latest, "error": error}
+    with db.connect(settings.db_path) as conn:
+        db.set_state(conn, STATE_KEY, json.dumps(result))
+    return result
+
+
+class Refused(Exception):
+    """**Check now** can't run. The text is safe to show."""
+
+
+_now_lock = threading.Lock()
+
+
+def check_now(settings: Any, get: Callable[[], Any] | None = None) -> list[str]:
+    """The Ops button: ask now, whatever the day's schedule says, and answer
+    in report lines. One request at a time, and none within MIN_NOW_S of the
+    last check (the stored one, the poller's too): a repeated click answers
+    from what is stored. Raises Refused when the setting is off or unreadable,
+    or another check is running."""
+    if not settings.declarations_readable or not settings.update_check:
+        raise Refused("the check for new releases is turned off on Settings")
+    if not _now_lock.acquire(blocking=False):
+        raise Refused("a check is already running")
+    try:
+        with db.connect(settings.db_path) as conn:
+            stored = state(conn)
+        now = db.now()
+        checked = stored.get("checked")
+        if checked is not None and 0 <= now - checked < MIN_NOW_S:
+            result, asked = stored, False
+        else:
+            result, asked = _ask_and_store(settings, stored, now, get), True
+            if result is None:
+                raise Refused("the check was turned off while it ran")
+    finally:
+        _now_lock.release()
+    lines = [] if asked else [f"[ok]   checked {max(0, round(now - checked))} s ago; "
+                              "patchbay doesn't ask again within a minute"]
+    if result.get("error"):
+        lines.append(f"[warn] the check failed: {result['error']}")
+    elif result.get("latest"):
+        lines.append(f"[ok]   the latest release is {result['latest']}")
+    return lines
 
 
 def _on_now(settings: Any) -> bool:

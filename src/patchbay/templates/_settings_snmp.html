@@ -10,14 +10,14 @@
   {% if sc and sc.pending %}
   <p role="status" class="tag">The monitoring engine is {{ "checking the devices that use" if sc.pending.state == "in-progress" else "about to change the secret of" }}
     {{ sc.pending.credential }} ({{ sc.pending.devices }} device{{ "" if sc.pending.devices == 1 else "s" }}), asked
-    {{ sc.pending.ago }} minute{{ "" if sc.pending.ago == 1 else "s" }} ago. patchbay saves the new secret once the engine
+    {{ sc.pending.ago | age }} ago. patchbay saves the new secret once the engine
     says it's done.</p>
   {% endif %}
   {% if sc and sc.last %}
   <p role="status">{% if sc.last.state == "done" %}The monitoring engine changed the secret of {{ sc.last.credential }},
     and patchbay saved it{% elif sc.last.state == "unsaved" %}<span class="tag warn">not saved</span> The monitoring engine changed the secret of
     {{ sc.last.credential }}, and patchbay didn't save it{% else %}<span class="tag warn">unchanged</span> The monitoring engine kept the old secret of
-    {{ sc.last.credential }}, and so did patchbay{% endif %}, {{ sc.last.ago }} minute{{ "" if sc.last.ago == 1 else "s" }} ago.
+    {{ sc.last.credential }}, and so did patchbay{% endif %}, {{ sc.last.ago | age }} ago.
     {% if sc.last.reason %}The engine said: {{ sc.last.reason }}{% endif %}</p>
   {% endif %}
   {% if dv.replaced %}
