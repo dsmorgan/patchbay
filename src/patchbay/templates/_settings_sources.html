@@ -72,6 +72,21 @@
     <p class="help">The stack file runs these engines, and tells patchbay where they are and what to sign in
       with, so there is nothing to add, edit, or remove here.</p>
   {% endif %}
+  {% if sources.plugins %}
+  <div class="tbl"><table class="rows managed" aria-label="Collector plugins">
+    <thead><tr><th scope="col">Source</th><th scope="col">State</th><th scope="col">Last poll</th></tr></thead>
+    <tbody>
+    {% for p in sources.plugins %}
+    <tr class="row" id="plugin-{{ p.name }}">
+      <td data-l="Source">{{ p.title }}</td>
+      <td data-l="State"><span class="muted">collector plugin, configured outside Settings</span></td>
+      <td data-l="Last poll">{{ last_poll(p.poll) }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  <p class="help">Third-party collectors configure themselves; their settings are not edited from this page.</p>
+  {% endif %}
   {% if sources.rows %}
     {% set notes = sources.rows | selectattr("note") | list %}
     <div class="tbl"><table class="rows srcs">
@@ -99,7 +114,7 @@
       {% endfor %}
       </tbody>
     </table></div>
-  {% elif not sources.unlisted and not sources.managed %}
+  {% elif not sources.unlisted and not sources.managed and not sources.plugins %}
     {% if sources.held or (not sources.owned and not sources.allowed) %}
     <p class="none">None here yet. patchbay still reads its sources from your env file,
       <span class="mono">{{ env_file }}</span>.</p>
