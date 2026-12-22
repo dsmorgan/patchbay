@@ -49,11 +49,13 @@ _PLUGINS: list[dict[str, str]] = []
 
 
 def _short_error(e: Exception) -> str:
-    """The class and first line of a load error, cut short: enough to see
-    what went wrong, never a traceback."""
-    lines = str(e).strip().splitlines()
-    first = lines[0][:120] if lines else ""
-    return f"{type(e).__name__}: {first}" if first else type(e).__name__
+    """What the page may say about a load error: the class, and for a missing
+    module its name. The message can carry a credential, so it stays in the
+    server log."""
+    name = getattr(e, "name", None) if isinstance(e, ImportError) else None
+    if isinstance(name, str) and name.replace(".", "").replace("_", "").isalnum():
+        return f"{type(e).__name__}, module {name} (the server log has the full error)"
+    return f"{type(e).__name__} (the server log has the full error)"
 
 
 def plugins() -> list[dict[str, str]]:
@@ -66,7 +68,7 @@ def _discover_entry_points() -> None:
     """Load third-party collectors from the 'patchbay.collectors' entry-point
     group. A broken plugin is reported and skipped — it must not take the
     poll (or the built-in collectors) down with it."""
-    import sys
+    import logging
     from importlib.metadata import entry_points
 
     for ep in entry_points(group="patchbay.collectors"):
@@ -79,8 +81,8 @@ def _discover_entry_points() -> None:
         except Exception as e:
             _PLUGINS.append({"name": ep.name, "target": ep.value,
                              "error": _short_error(e), "collector": ""})
-            print(f"[warn] collector plugin {ep.name!r} failed to load: {e}",
-                  file=sys.stderr)
+            logging.getLogger(__name__).warning(
+                "collector plugin %r failed to load", ep.name, exc_info=True)
 
 
 def all_collectors() -> dict[str, Collector]:
