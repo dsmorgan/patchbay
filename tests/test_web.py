@@ -2537,15 +2537,16 @@ def test_routed_page_renders_graph(clean_env, tmp_path, client):
     assert '"peak_ready": false' in r4.text
 
 
-def test_maps_ship_a_lock_toggle_open_unlocked(clean_env, tmp_path, client):
-    # #538: a lock button beside fit on both live maps; live pages open
-    # unlocked (the choice is restored client-side from localStorage)
+def test_maps_ship_a_lock_toggle_open_locked(clean_env, tmp_path, client):
+    # #538, #583: a lock button beside fit on both live maps; live pages open
+    # locked (a saved "0" in localStorage, set by unlocking, still wins)
     seed(str(tmp_path / "test.db"))
     topo = client.get("/topology").text
     routed = client.get("/routed").text
     for body, lock_id, fit_id in ((topo, "lockbtn", "fitbtn"), (routed, "r-lock", "r-fit")):
         assert f'id="{lock_id}"' in body and f'id="{fit_id}"' in body
         assert body.index(f'id="{lock_id}"') < body.index(f'id="{fit_id}"')
+<<<<<<< HEAD
         assert "🔓 unlocked</button>" in body and "🔒 locked</button>" not in body
         assert 'aria-pressed="false"' in body.split(f'id="{lock_id}"', 1)[1].split(">", 1)[0]
         # #578: lock and fit share one pill group on both pages
@@ -2553,6 +2554,40 @@ def test_maps_ship_a_lock_toggle_open_unlocked(clean_env, tmp_path, client):
         assert "</span>" not in between and "<span" not in between
         assert body[:body.index(f'id="{lock_id}"')].rsplit("<span", 1)[1].startswith(' class="grp"')
     assert "let locked = SNAPSHOT;" in topo and "let locked = SNAPSHOT;" in routed
+=======
+        assert "🔒 locked</button>" in body and "🔓 unlocked</button>" not in body
+        assert 'aria-pressed="true"' in body.split(f'id="{lock_id}"', 1)[1].split(">", 1)[0]
+        assert 'let locked = true;' in body
+        assert 'localStorage.getItem(LOCK_KEY) !== "0"' in body
+
+
+def test_topology_first_paint_matches_the_defaults(clean_env, tmp_path, client):
+    # #583: richest view by default; the markup agrees with DEFAULTS in the JS
+    seed(str(tmp_path / "test.db"))
+    body = client.get("/topology").text
+    assert 'view: "evidence"' in body and 'hideoff: false, coreonly: false, hosts: true, unmhosts: true' in body
+    on = {"hosts", "unmhosts", "edgechips", "zonesbox"}
+    off = {"hideoff", "coreonly", "tierbox", "portnames"}
+    for i in on | off:
+        tag = body.split(f'id="{i}"', 1)[1].split(">", 1)[0]
+        assert f'aria-pressed="{"true" if i in on else "false"}"' in tag, i
+
+
+def test_routed_defaults_and_legend_squares(clean_env, tmp_path, client):
+    # #583: Routes by default; the Evidence legend draws each source's square
+    seed(str(tmp_path / "test.db"))
+    body = client.get("/routed").text
+    assert 'view: "routes", load: "now", proto: "all", hosts: true, groups: true' in body
+    assert 'axis: "lanes"' in body
+    assert 'id="rview-routes" value="routes" checked' in body
+    assert 'aria-pressed="false"' in body.split('id="r-axis"', 1)[1].split(">", 1)[0]
+    legend = body.split('id="rlegend"', 1)[1].split("</div>", 1)[0]
+    for src in ("firewall", "switch", "controller", "hypervisor", "ipam", "route"):
+        assert f'<rect width="8" height="8" rx="1.5" fill="var(--ev-{src})"' in legend
+    assert legend.count('class="evsq"') == 6
+    assert "squares on a network's tag: every source that reports it, strongest first" in legend
+    assert "tag badges" not in legend
+>>>>>>> 296b33ba (Map defaults: richest Topology, Routes on Routed, both locked; name the Evidence squares in the legend (#583))
 
 
 def test_routed_remembers_view_options(clean_env, tmp_path, client):

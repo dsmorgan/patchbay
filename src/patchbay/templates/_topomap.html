@@ -248,8 +248,8 @@
   <span class="grp filters">
     <button type="button" class="fchip" id="hideoff" aria-pressed="false">hide offline &amp; unlinked</button>
     <button type="button" class="fchip" id="coreonly" aria-pressed="false">core only</button>
-    <button type="button" class="fchip" id="hosts" aria-pressed="false">wired hosts</button>
-    <button type="button" class="fchip" id="unmhosts" aria-pressed="false">behind unmanaged</button>
+    <button type="button" class="fchip" id="hosts" aria-pressed="true">wired hosts</button>
+    <button type="button" class="fchip" id="unmhosts" aria-pressed="true">behind unmanaged</button>
     <button type="button" class="fchip" id="tierbox" aria-pressed="false" title="lanes own each node's vertical position; off = arrange freely, pins keep both axes">tier lanes</button>
     <button type="button" class="fchip" id="portnames" aria-pressed="false" title="show every link's interface names; off = only while hovering an edge or a device">port names</button>
     <button type="button" class="fchip" id="edgechips" aria-pressed="true" title="speed and access-VLAN chips on the edges">edge chips</button>
@@ -268,8 +268,8 @@
   </span>
   <span class="chips" id="chips"></span>
   <span class="grp">
-    <button type="button" id="lockbtn" class="fitbtn" aria-pressed="{{ 'true' if snapshot else 'false' }}"
-            title="lock the map: scrolling the page no longer zooms it, and dragging no longer pans it or moves a node. fit still works">{{ '🔒 locked' if snapshot else '🔓 unlocked' }}</button>
+    <button type="button" id="lockbtn" class="fitbtn" aria-pressed="true"
+            title="click to unlock: drag nodes, pan, and zoom with scroll">🔒 locked</button>
     <button type="button" id="fitbtn" class="fitbtn" title="fit the whole graph to the frame">fit ⤢</button>
   </span>
 </div>
@@ -319,7 +319,7 @@
     <span class="swatch" style="background: var(--crit)"></span>60%+
     <span id="leg-peak">· pk = 24h peak</span></span>
   <span class="item" id="leg-vlan" data-modes="wiring load vlan evidence" style="color: var(--ink)"></span>
-  <span class="hint">drag pins a node{% if not snapshot %} · shift-click unpins · reset layout clears all pins · shift+drag selects a group to move · ⌘/Ctrl+Z undoes a move (up to 10) · Esc clears the selection{% endif %} · scroll zooms · background pans · the lock button stops zoom, pan, node drag and lasso · hover an edge for its ports, speed, load &amp; VLANs, a device for its port names · click a device for details, double-click for its page (⌘/Ctrl-click: new tab)</span>
+  <span class="hint">the map opens locked: unlock to drag nodes and pan · drag pins a node{% if not snapshot %} · shift-click unpins · reset layout clears all pins · shift+drag selects a group to move · ⌘/Ctrl+Z undoes a move (up to 10) · Esc clears the selection{% endif %} · scroll zooms · background pans · hover an edge for its ports, speed, load &amp; VLANs, a device for its port names · click a device for details, double-click for its page (⌘/Ctrl-click: new tab)</span>
 </p>
 
 {% if snapshot %}<script>{{ d3_js | safe }}</script>
@@ -411,14 +411,15 @@ const gContent = g.append("g").attr("class", "content"); // links, labels, nodes
 // true once the user zooms or pans (only a gesture has a sourceEvent), until
 // the next fit: a resize re-fits a fitted map but keeps a view someone chose
 let ownView = false;
-// lock (#538): a snapshot opens locked, a live page restores the last choice.
+// lock (#538, #583): locked by default, in a snapshot and on a live page; a
+// live page's saved choice (unlocked) still wins.
 // Locked, the zoom filter rejects wheel (so the page scrolls), drag, pinch and
 // double-click; node drag and lasso are off too. fit() is programmatic and
 // still works.
 const LOCK_KEY = "patchbay.topo.lock";
-let locked = SNAPSHOT;
+let locked = true;
 if (!SNAPSHOT) {
-  try { locked = localStorage.getItem(LOCK_KEY) === "1"; } catch (_) {}
+  try { locked = localStorage.getItem(LOCK_KEY) !== "0"; } catch (_) {}
 }
 const zoom = d3.zoom().scaleExtent([0.2, 3]).on("zoom", e => {
   if (e.sourceEvent) ownView = true;
@@ -434,6 +435,7 @@ function applyLock() {
   const b = document.getElementById("lockbtn");
   b.setAttribute("aria-pressed", locked ? "true" : "false");
   b.textContent = locked ? "🔒 locked" : "🔓 unlocked";
+  b.title = locked ? "click to unlock: drag nodes, pan, and zoom with scroll" : "click to lock";
   svg.classed("locked", locked)
      .style("touch-action", locked ? "auto" : "none");   // d3 sets none: lets touch scroll the page
   onLock();
@@ -809,8 +811,8 @@ vlansel.append(new Option("all VLANs", ""));
 // --- state model -------------------------------------------------------
 // the map's whole state lives in the URL; `view` is a mode, not a checkbox.
 // See docs/adr/0001-page-shell-and-map-modes.md Decision 1 for the contract.
-const DEFAULTS = { view: "wiring", load: "now", vlan: null, focus: null, layout: "free",
-                    hideoff: true, coreonly: false, hosts: false, unmhosts: false,
+const DEFAULTS = { view: "evidence", load: "now", vlan: null, focus: null, layout: "free",
+                    hideoff: false, coreonly: false, hosts: true, unmhosts: true,
                     ports: false, chips: true, zones: true, sel: null };
 const VIEWS = ["wiring", "load", "vlan", "evidence"];
 const STATE_KEYS = Object.keys(DEFAULTS);

@@ -509,6 +509,10 @@ def test_snapshot_generates_offline(clean_env, tmp_path):
     for lock_id in ("lockbtn", "r-lock"):
         assert f'id="{lock_id}"' in t
     assert t.count("🔒 locked</button>") == 2 and "🔓 unlocked</button>" not in t
+    # defaults (#583): Evidence topology with hosts and zones on, Routes routed
+    assert 'view: "evidence"' in t and 'hideoff: false, coreonly: false, hosts: true, unmhosts: true' in t
+    assert 'view: "routes", load: "now"' in t and 'id="rview-routes" value="routes" checked' in t
+    assert t.count("squares on a network's tag") == 1
     # no oxidized configured -> no configs SECTION (the intro prose mentions
     # the word, so match the heading, not the phrase)
     assert "<h2>Device configs (redacted)</h2>" not in t
