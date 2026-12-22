@@ -1,8 +1,8 @@
 {% extends "base.html" %}
 {% import "_ui.html" as ui %}
-{% block title %}{{ d.name }} — patchbay{% endblock %}
-{% block page_title %}{{ d.name }}{% endblock %}
-{% block breadcrumb %}<nav class="breadcrumb"><a href="/">Overview</a> / {{ d.name }}</nav>{% endblock %}
+{% block title %}{{ d.name | devlabel }} — patchbay{% endblock %}
+{% block page_title %}{{ d.name | devlabel }}{% endblock %}
+{% block breadcrumb %}<nav class="breadcrumb"><a href="/">Overview</a> / {{ d.name | devlabel }}</nav>{% endblock %}
 {% block purpose %}{{ d.role or '?' }} · {{ d | hw or '?' }}{% endblock %}
 {% block controls %}
 <a href="/topology?focus={{ d.name | urlencode }}">show on map</a>
@@ -14,7 +14,7 @@
 
 <div class="card {{ d.role }}" style="max-width: 560px">
   {{ ui.ricon(d.role) }}
-  <div class="name"><span class="dot {{ d | dot }}" title="{{ d | dot_title }}"></span>{{ d.name }}</div>
+  <div class="name"><span class="dot {{ d | dot }}" title="{{ d | dot_title }}"></span>{{ d.name | devlabel }}</div>
   {# the engine's disable flag: a decision, not a fault (#552) #}
   {% if d.status == 'disabled' %}<div class="sub">polling paused: the monitoring engine keeps its graphs and history, and the ports show what it read last</div>{% endif %}
   <div class="sub">{{ d.role or '?' }} · {{ d | hw or '?' }}{% if d | specs %} · {{ d | specs }}{% endif %}</div>
@@ -223,16 +223,16 @@
 <table>
   <tr><th>A</th><th>Port</th><th>B</th><th>Port</th><th>Source</th></tr>
   {# a far end that is no device has no page: it may be another name for one #}
-  {% macro end(name) %}{% set own = shortcuts.unknown.get(name) if shortcuts else none %}{% if own %}{{ name }}
+  {% macro end(name) %}{% set own = shortcuts.unknown.get(name) if shortcuts else none %}{% if own %}{{ name | devlabel }}
     <a class="short" href="{{ own.href }}">{{ own.text }}</a>
-    {%- else %}<a href="/device/{{ name | urlencode }}">{{ name }}</a>{% endif %}{% endmacro %}
+    {%- else %}<a href="/device/{{ name | urlencode }}">{{ name | devlabel }}</a>{% endif %}{% endmacro %}
   {% for l in links %}
   {% set entry = shortcuts.links[loop.index0] if shortcuts else none %}
   <tr>
     <td>{{ end(l.a_device) }}</td>
-    <td class="mono">{{ l.a_interface }}</td>
+    <td class="mono">{{ "" if l.a_interface == "?" and l.a_device | devlabel != l.a_device else l.a_interface }}</td>
     <td>{{ end(l.b_device) }}</td>
-    <td class="mono">{{ l.b_interface }}</td>
+    <td class="mono">{{ "" if l.b_interface == "?" and l.b_device | devlabel != l.b_device else l.b_interface }}</td>
     {# the map's label: a VM on its host is no cable #}
     <td class="muted">{% if entry %}<a href="{{ entry.href }}" title="{{ entry.text }}">{{ l.source }}</a>
       {%- else %}{{ "VM on host" if l.source == "virtualized" else l.source }}{% endif %}</td>
