@@ -49,7 +49,7 @@ Oxidized gave no answer.</p>
   {% set pg = "&page=" ~ pager.page if pager.page > 1 else "" %}
   {% for v in versions %}
   <tr{% if v.oid == want %} class="sel" aria-current="true"{% endif %}>
-    <td class="muted">{{ v.date or "" }}</td>
+    <td class="muted">{{ v.shown or v.date or "" }}</td>
     <td class="mono">{{ v.oid[:10] }}</td>
     <td class="muted">{{ v.message }}</td>
     <td><a href="/configs/{{ node | urlencode }}?{% if ox_links %}src=oxidized&{% endif %}v={{ v.oid }}{{ pg }}#cfg">view</a></td>
