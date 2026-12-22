@@ -23,7 +23,7 @@
         <td class="mono">{% if s.routed %}{{ s.routed }}{% else %}<span class="muted">isolated</span>{% endif %}</td>
         <td class="mono">{{ s.live }}</td>
         <td class="mono">{{ s.ipam }}</td>
-        <td class="muted">{% if loop.first %}{% for d in v.devices %}<a href="/device/{{ d.name | urlencode }}">{{ d.name }}</a>{% if d.assumed %}*{% endif %}{{ ", " if not loop.last }}{% endfor %}{% endif %}</td>
+        <td class="muted">{% if loop.first %}{% for d in v.devices %}<a href="/device/{{ d.name | urlencode }}">{{ d.name | devlabel }}</a>{% if d.assumed %}*{% endif %}{{ ", " if not loop.last }}{% endfor %}{% endif %}</td>
       </tr>
       {% endfor %}
     {% else %}
@@ -31,7 +31,7 @@
         <td class="mono"><a href="/topology?view=vlan&vlan={{ v.vid }}" title="show on the map">{{ v.vid }}</a> <a href="/routed?focus=v{{ v.vid }}" title="show on the routed map">⇉</a></td>
         <td>{{ v.name or "" }}</td>
         <td class="muted" colspan="5">no subnet documented in IPAM</td>
-        <td class="muted">{% for d in v.devices %}<a href="/device/{{ d.name | urlencode }}">{{ d.name }}</a>{% if d.assumed %}*{% endif %}{{ ", " if not loop.last }}{% endfor %}</td>
+        <td class="muted">{% for d in v.devices %}<a href="/device/{{ d.name | urlencode }}">{{ d.name | devlabel }}</a>{% if d.assumed %}*{% endif %}{{ ", " if not loop.last }}{% endfor %}</td>
       </tr>
     {% endif %}
   {% endfor %}

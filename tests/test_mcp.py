@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 
 from patchbay import access, auth, db, demo, mcp_server
 from patchbay.config import load_settings
+from patchbay.place import device_label
 
 TOKEN = "mcp-test-token-4f9c2a"
 PROTO = "2025-11-25"
@@ -1374,7 +1375,8 @@ def test_an_unmanaged_switch_has_one_status_everywhere(
         edge = next(e for e in _call(mcp_client, "links")["links"]
                     if name in (e["a_device"], e["b_device"]))
         side = "a" if edge["a_device"] == name else "b"
-        dot = re.compile(r'<span class="dot (\w+)" title="[^"]*"></span>' + re.escape(name))
+        dot = re.compile(r'<span class="dot (\w+)" title="[^"]*"></span>'
+                         + re.escape(html.escape(device_label(name))))
         capsys.readouterr()
         assert cli.main(["show", "devices"]) == 0
         row = next(x for x in capsys.readouterr().out.splitlines()
