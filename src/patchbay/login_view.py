@@ -56,6 +56,18 @@ def login_id(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]], name:
          saved.get(name, ("", ""))[1]]).encode()).hexdigest()[:16]
 
 
+class Mismatch(Refused):
+    """A password typed on a device's form that isn't the login's saved one."""
+
+
+def _keeps(form: Mapping[str, list[str]]) -> bool:
+    """Whether a saved login's post leaves its devices as they are (#637): it
+    says so, or has no device field at all. The form with a checklist posts
+    each device's model, also when no device is selected."""
+    return form.get("devices", [""])[:1] == ["keep"] or not any(
+        k == "device" or k.startswith("model.") for k in form)
+
+
 def _fix(errors: Mapping[str, str]) -> Refused:
     return Refused("Nothing was saved: " + " ".join(f"{part}: {why}" for part, why in
                                                     errors.items()), errors)
@@ -91,8 +103,8 @@ def save(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
     """Add or change a login, and the devices that use it. `form` has each
     field's values as the page posts them, unstripped: a space can be part of
     a password. The enable password's inputs (`enable`, `no_enable`,
-    `enable_env`) are optional (#426). `devices=keep` leaves the login's
-    devices as they are; without it, `device` names each one. With `vault`, a password entered for
+    `enable_env`) are optional (#426). `device` names each device
+    of the login, unless the post keeps the ones it has (`_keeps`). With `vault`, a password entered for
     new devices also asks for the saved enable password again."""
     def one(key: str) -> str:
         v = form.get(key, [""])
@@ -151,7 +163,7 @@ def save(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
     devices = {d["name"] for d in doc.get("devices", ())}
     # the login's own form names no devices, and keeps the ones it has (#637)
     picked = ({e["device"]: e["model"] for e in _mine(doc, old)}
-              if old and one("devices") == "keep" else {})
+              if old and _keeps(form) else {})
     for device in dict.fromkeys(form.get("device", [])):
         if device not in devices:
             errors[device] = "isn't one of the devices on Settings anymore. Reload the page."
@@ -161,7 +173,9 @@ def save(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
         except ValueError:
             errors[device] = "enter its Oxidized model, such as ios or procurve."
     name = entry.get("name")
-    if name and name != old and any(e["name"] == name for e in doc.get("logins", ())):
+    # a new name also differs from the others in more than case (#637)
+    if name and name != old and any(e["name"] != old and e["name"].casefold() == name.casefold()
+                                    for e in doc.get("logins", ())):
         errors["Name"] = "another login has this name."
     if errors:
         raise _fix(errors)
@@ -226,11 +240,12 @@ def retry(form: Mapping[str, list[str]], shown: Mapping[str, Any]) -> dict[str, 
     old = one("old").strip()
     was = next((r for r in shown["rows"] if r["name"] == old), None)
     picked = list(dict.fromkeys(form.get("device", [])))
-    return {"keep": one("devices") == "keep",
+    return {"keep": _keeps(form),
             "name": one("name"), "user": one("user"), "env": one("password_env"),
             "enable_env": one("enable_env"), "old": old, "id": one("rid"),
             "saved": bool(was and was["saved"]), "enable": bool(was and was["enable"]),
             "state": was["state"] if was else "none",
+            "devices": was["devices"] if was else [],
             "picked": picked, "models": {k[6:]: v[0] for k, v in form.items() if k.startswith("model.") and v}}
 
 
@@ -251,6 +266,7 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
 
     rows = []
     opened: dict[str, tuple[list[list[str]], bool] | None] = {}    # None: can't be read
+    addresses = {d["name"]: d["address"] for d in doc.get("devices", ())}
     for e in doc.get("logins", ()):
         name = e["name"]
         targets = store.login_targets(doc, name)
@@ -271,7 +287,11 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
                      "id": login_id(doc, saved, name), "state": state,
                      "state_text": STATES[state], "saved": name in saved,
                      "devices": [{"name": d["device"], "model": d["model"], "odd": odd(d["model"]),
-                                  "paused": bool(d.get("paused"))}
+                                  "paused": bool(d.get("paused")),
+                                  # its address, while it waits for the password (#637)
+                                  "waits": addresses.get(d["device"]) if name in saved and
+                                  [d["device"], addresses.get(d["device"])] not in
+                                  (opened[name] or [[]])[0] else None}
                                  for d in _mine(doc, name)]})
     uses = {e["device"]: e for e in doc.get("device_logins", ())}
     signed_in = settings.auth_mode in ("password", "oidc")
@@ -308,14 +328,16 @@ def _asks(doc: Mapping[str, Any], opened: Mapping[str, tuple[list[list[str]], bo
     out = {}
     for e in doc.get("logins", ()):
         name = e["name"]
+        others = [f"{n} ({address})" for n, address in store.login_targets(doc, name)
+                  if device is None or n != device[0]]
+        also = f" They are also for {', '.join(others)}." if others else ""
         mine = device is not None and any(d["device"] == device[0] for d in _mine(doc, name))
         if name not in opened:
-            says, asks = (f"{name} has no saved password. Enter one: it's for every device that "
-                          "uses this login."), "password optional"
+            says, asks = (f"{name} has no saved password. Enter one, and its enable password if it "
+                          f"has one.{also}"), "password optional"
         elif (got := opened[name]) is None:
             says, asks = (f"patchbay can't read the saved password of {name}. Enter it again, and "
-                          "its enable password if it has one: they replace the saved ones for "
-                          "every device that uses this login."), "password optional"
+                          f"its enable password if it has one.{also}"), "password optional"
         else:
             was_for, enable = got
             both = "password and enable password" if enable else "password"
@@ -352,7 +374,9 @@ def assign(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]], device:
     to the login takes the login's password again, and its enable password
     too when it has one. They must be the saved ones (#637): a device's form
     never changes the password of a login, which other devices may use. Only
-    a login with no password that patchbay can read takes what is typed.
+    a login with no password that patchbay can read takes what is typed, for
+    all its devices. Otherwise it is for `device` alone: another device of the
+    login that waits for the password still does.
     Taking the login away needs nothing: it narrows where the password goes. A device whose backups are paused stays paused."""
     if device not in {d["name"] for d in doc.get("devices", ())}:
         raise Refused(f"Nothing was saved: {device} isn't one of the devices on Settings "
@@ -365,7 +389,6 @@ def assign(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]], device:
     if entry is None:
         raise Refused(f"Nothing was saved: there is no login called {login} anymore. "
                       "Reload the page.", stale=True)
-    _same(vault, saved, login, password, enable)
     form: dict[str, list[str]] = {
         "old": [login], "rid": [login_id(doc, saved, login)], "name": [login],
         "user": [entry["user"]], "password_env": [entry.get("password_env", "")],
@@ -376,6 +399,9 @@ def assign(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]], device:
         form[f"model.{e['device']}"] = [e["model"]]
     form[f"model.{device}"] = [model]
     new, entered = save(doc, saved, form, vault)
+    _same(vault, saved, login, password, enable)
+    if password:        # for this device alone: another that waits for it still waits
+        entered[login] = store.Typed(password, enable or None, only=device)
     if was is not None and was.get("paused"):
         new["device_logins"] = [{**e, "paused": True} if e["device"] == device else e
                                 for e in new["device_logins"]]
@@ -406,7 +432,7 @@ def _same(vault: Vault | None, saved: Mapping[str, tuple[str, str]], name: str,
             "backup logins first." if was_enable else
             f"{name} has none. Leave this blank, or add one on Config backup logins first.")
     if errors:
-        raise _fix(errors)
+        raise Mismatch(str(_fix(errors)), errors)
 
 
 def give(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]], device: str,

@@ -3890,6 +3890,16 @@ def _device_busy(name: str):
                 "devices: couldn't record that Settings changed %s", name)
 
 
+def _log_mismatch(request: Request, e: Exception, login: str, device: str) -> None:
+    """Record a refused guess at a login's saved password (#637): never the value."""
+    from . import login_view
+
+    if isinstance(e, login_view.Mismatch):
+        logging.getLogger(__name__).warning(
+            "login %r: a password entered for device %r by %r isn't the saved one: refused",
+            login, device, _author(request, load_settings(read_db=False)))
+
+
 def _refill(f: dict[str, str], fields: tuple[str, ...], **view) -> dict:
     """What a device's form needs to show again, with what was typed. Only
     `fields` go back to the browser: never a password."""
@@ -3983,6 +3993,7 @@ def devices_add(request: Request, _: None = Depends(_device_editor),
             with_login({**doc, "devices": [*doc.get("devices", ()), entry]},
                        stored.login_secrets)
         except settings_view.Refused as e:
+            _log_mismatch(request, e, login, entry["name"])
             why = f"Its config backup login: {str(e).removeprefix('Nothing was saved: ')}"
         except KeyProblem as e:
             why = f"patchbay can't read the login's saved password. {e}"
@@ -4014,6 +4025,7 @@ def devices_add(request: Request, _: None = Depends(_device_editor),
                     why = str(e)
                 except (settings_view.Refused, HTTPException) as e:
                     # the login changed since the check: the device goes on the list alone
+                    _log_mismatch(request, e, login, entry["name"])
                     unsaved = str(e.detail if isinstance(e, HTTPException) else e)
                     why = _device_change(request, edit)
             else:
@@ -4164,6 +4176,7 @@ def _device_login_change(request: Request, name: str, edit, heading: str,
             settings_store.change_logins(conn, env, _author(request, load_settings(read_db=False)),
                                          edit)
     except settings_view.Refused as e:
+        _log_mismatch(request, e, (typed or {}).get("login", ""), name)
         return refused(409 if e.stale else 400, str(e), not e.stale)
     except HTTPException as e:
         if e.status_code == 503 or not isinstance(e.detail, str):

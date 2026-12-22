@@ -948,8 +948,12 @@ then outlives the engine: a new host gets its devices back from a backup.
   new to this device, the device's address changed, or patchbay has none that it can
   read. patchbay sends a saved password only to the devices that it was saved for, so
   what you enter must be the login's saved password. To change that, go to
-  [Config backup logins](#config-backup-logins). When the login has no password that
-  patchbay can read, what you enter becomes the password for every device that uses it.
+  [Config backup logins](#config-backup-logins). It's for this device alone: another
+  device that waits for the password, because its address changed, still waits until
+  you enter it on that device's form or on **Config backup logins**. patchbay logs
+  the login, the device, and who entered it when a password isn't the saved one, never
+  the password. When the login has no password that patchbay can read, what you enter
+  becomes the password for every device that uses it, and the form names them.
   **New login...** makes a login, with its user name, password, and optional enable
   password, and gives it to the device in the same save. A new model needs no
   password, and neither does taking the login away, which keeps the history of the
@@ -1054,7 +1058,9 @@ user name, a password, and optionally an enable password, and any number of
 devices use it. Each device that uses a login also has its Oxidized model,
 such as `ios` or `procurve`. Use a read-only account. This page is where you
 change a login's name, user name, password, and enable password, or delete it. A
-new password replaces the old one for every device that uses the login. You pick
+new password replaces the old one for every device that uses the login, also one
+that waits for it at a new address: the form lists them. A new name must differ
+from the other logins' names in more than case. You pick
 a device's login on [Devices](#devices), when you add it or with **Edit**, and can
 make a new login there too. To give a new login to several devices and enter its
 password once, open **Give it to devices now** in **Add a login**. The **Devices**
