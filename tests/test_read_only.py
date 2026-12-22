@@ -52,7 +52,8 @@ PATHS = {
                 r"|routes/gateway/status|wireguard/service/show"
                 r"|openvpn/service/searchSessions|ipsec/sessions/searchPhase1"
                 r"|diagnostics/interface/(get_arp|getArp|get_ndp|getNdp|get_routes)"
-                r"|dhcpv4/leases/searchLease|core/backup/download/this)",
+                r"|dhcpv4/leases/searchLease|dnsmasq/leases/search"
+                r"|core/backup/download/this)",
     "pfsense": r"/api/v2/(status/(interfaces|gateways|openvpn/(servers|clients)|ipsec/sas"
                r"|dhcp_server/leases)|interfaces|services/dhcp_servers"
                r"|system/(version|hostname)|routing/gateway/default|diagnostics/arp_table)",

@@ -71,6 +71,7 @@ SECTIONS: tuple[Section, ...] = (
                         ("opnsense", "The firewall's API key and secret."),
                         ("pfsense", "The firewall's REST API key."),
                         ("vsphere", "A vCenter or an ESXi host.")))),
+        groups=("opnsense-leases",),
         short="Sources"),
     Section(
         "devices", "Data", "Devices",
