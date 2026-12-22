@@ -1178,8 +1178,10 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
 
     def edge_speed(e: dict) -> tuple[float, str, str]:
         """(stroke width, human label, slow-tier class) from the slowest
-        known end's port speed. Sub-1G links get 1G's width — the *label color* tells
-        the story (amber ≤100M, red ≤10M), not a hairline stroke."""
+        known end's port speed. Sub-1G links get 1G's width — the *label
+        color* tells the story (amber ≤100M, red ≤10M), not a hairline
+        stroke. The lowest declared capacity shows in the label only when
+        it is below that speed."""
         a = (e["a_device"], e["a_interface"])
         b = (e["b_device"], e["b_interface"])
         bps = link_speed_bps(speed_of.get(a), speed_of.get(b))
@@ -1192,7 +1194,7 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
         label = human_speed(bps)
         cap = link_speed_bps(settings.capacities.get(a),
                              settings.capacities.get(b))
-        if cap and cap != bps:
+        if cap and cap < bps:
             label = f"{label} ({human_speed(cap)})"
         width = max(4.2, min(1.0 + math.log10(bps / 1e8) * 3.2, 9.0))
         tier = speed_tier(bps)

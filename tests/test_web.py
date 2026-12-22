@@ -3309,6 +3309,43 @@ def test_edge_speed_is_the_slowest_end_whichever_end_reports_it(conn, clean_env,
     assert edge["speed_bps"] == 100_000_000
 
 
+@pytest.mark.parametrize("swap", [False, True])
+@pytest.mark.parametrize("a_speed, b_speed, caps, label, cls", [
+    # both ends declare a capacity: the lower wins, below the 10G port
+    (10, 10, (3, 5), "10G (3G)", "ap"),
+    # one end's capacity is below the slower port: shown
+    (10, 1, (None, 0.5), "1G (500M)", "ap"),
+    # a capacity above the slower port is not shown, even on the faster end
+    (10, 1, (3, None), "1G", "ap"),
+    (1, 1, (3, 5), "1G", "ap"),
+    # a slow port keeps its slow tier in the edge class
+    (0.1, 1, (None, None), "100M", "ap slow"),
+])
+def test_edge_capacity_label_needs_a_capacity_below_the_speed(
+        conn, clean_env, swap, a_speed, b_speed, caps, label, cls):
+    """The label shows a declared capacity only when it is below the edge's
+    (slowest-end) speed, and the answer is the same with the ends swapped."""
+    import dataclasses
+    from patchbay.config import load_settings
+    from patchbay.web import build_topology_graph
+    G = 1_000_000_000
+    ends = [("ap1", "eth0", a_speed, caps[0]), ("sw1", "Port 1", b_speed, caps[1])]
+    for name, iface, spd, _ in ends:
+        did = pdb.upsert_device(conn, name=name, source="test",
+                                role="ap" if name == "ap1" else "switch", status="up")
+        pdb.upsert_interface(conn, device_id=did, name=iface, oper_status="up",
+                             speed_bps=int(spd * G))
+    (a, b) = reversed(ends) if swap else ends
+    pdb.upsert_link(conn, a_device=a[0], a_interface=a[1],
+                    b_device=b[0], b_interface=b[1], source="unifi")
+    settings = dataclasses.replace(load_settings(), capacities={
+        (n, i): int(c * G) for n, i, _, c in ends if c})
+    edge = next(e for e in build_topology_graph(conn, settings)["links"]
+                if {e["source"], e["target"]} == {"ap1", "sw1"})
+    assert edge["speed"] == label
+    assert edge["cls"].endswith("slow") == cls.endswith("slow")
+
+
 def test_load_peak_ignores_counter_only_samples(conn, clean_env):
     """#83: a sample carrying only error or discard rates says nothing about
     traffic, so a port whose history holds nothing else has no 24-hour peak
