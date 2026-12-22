@@ -41,7 +41,7 @@ from .normalize import canonical_name
 from . import config_backup, config_view, device_view, dns_fallback, limits, routed, settings_nav, settings_store, settings_view, shortcuts
 from . import (managed, pins, premigrate, review, scheduled_backup, source_check, source_view, sources, spare_ports,
                stack, stack_health, update_check, upgrade_notes)
-from .attention import (CATEGORIES, DEVICE_ROLES, DEVICE_STALE_S, EVENT_WINDOW_S, OVERVIEW_ROLES,
+from .attention import (CATEGORIES, DEVICE_ROLES, device_dot, DEVICE_STALE_S, EVENT_WINDOW_S, OVERVIEW_ROLES,
                         PORT_DOWN_STATES, STALE_MIN,
                         device_totals, drift_report,
                         gateway_state, human_age, human_speed, ip_sort_key, ipam_link,
@@ -233,6 +233,8 @@ def ago(ts) -> str:
 templates.env.filters["stamp"] = stamp
 templates.env.filters["ago"] = ago
 templates.env.filters["gateway_state"] = gateway_state
+# a device's dot color, from the state the rail counts with (#577)
+templates.env.filters["dot"] = device_dot
 
 
 def hardware(d) -> str:
@@ -1280,6 +1282,7 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
             # text from x=40, and 18px on the right for the corner LED
             "w": max(len(label) * 7.6, len(subs[d["name"]]) * 6.6, len(sp) * 6.2) + 58,
             "sub": subs[d["name"]], "status": d["status"] or "unknown",
+            "dot": device_dot(d),
             "specs": sp,
             "role": d["role"], "rank": RANK[d["role"]],
             "title": (f"{d['name']} · {d['model']}" if d["role"] == "unmanaged-switch"

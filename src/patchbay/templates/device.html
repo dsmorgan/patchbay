@@ -14,7 +14,7 @@
 
 <div class="card {{ d.role }}" style="max-width: 560px">
   {{ ui.ricon(d.role) }}
-  <div class="name"><span class="dot {{ d.status }}"{% if d.status == 'disabled' %} title="polling paused"{% endif %}></span>{{ d.name }}</div>
+  <div class="name"><span class="dot {{ d | dot }}" title="{{ 'polling paused' if d.status == 'disabled' else d.status or 'unknown' }}"></span>{{ d.name }}</div>
   {# the engine's disable flag: a decision, not a fault (#552) #}
   {% if d.status == 'disabled' %}<div class="sub">polling paused: the monitoring engine keeps its graphs and history, and the ports show what it read last</div>{% endif %}
   <div class="sub">{{ d.role or '?' }} · {{ d | hw or '?' }}{% if d | specs %} · {{ d | specs }}{% endif %}</div>

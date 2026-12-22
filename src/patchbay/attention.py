@@ -225,7 +225,8 @@ DEVICE_STALE_S = 2 * 3600
 
 # states that mean "not on the network right now" — the routed view's
 # _INACTIVE set, spelled out here so the rail and the map count alike
-DOWN_STATES = {"down", "disabled", "off", "poweredoff", "notresponding"}
+# "disconnected" is a vCenter host that vCenter cannot reach (#577)
+DOWN_STATES = {"down", "disabled", "off", "poweredoff", "notresponding", "disconnected"}
 
 
 # The roles the Overview draws as cards, by section. The rail's device count
@@ -238,12 +239,22 @@ OVERVIEW_ROLES = {
 DEVICE_ROLES = frozenset(r for roles in OVERVIEW_ROLES.values() for r in roles)
 
 
-def _state_bucket(status: str | None, last_seen: float | None, cutoff: float) -> str | None:
-    """up / down / paused / stale, or None for a state nobody knows. Stale
-    outranks status: a box whose collector stopped reporting it two hours ago
-    is not "up", whatever it said last. A device whose polling is paused (the
-    engine's disable flag, #552) is a decision, not a fault, so it is paused,
-    never down."""
+def is_guest(role: str | None, parent: str | None) -> bool:
+    """A VM or other guest: counted apart from the devices (#567)."""
+    return role != "unmanaged-switch" and (role == "vm" or bool(parent))
+
+
+def device_state(status: str | None, last_seen: float | None, cutoff: float,
+                 guest: bool = False) -> str:
+    """The one state a device is in: up / down / paused / stale / changing,
+    with `off` in place of `down` for a guest. The rail's counts, the Overview
+    cards, and every status dot read this, so they cannot disagree (#577).
+    Stale outranks status: a box whose collector stopped reporting it two hours
+    ago is not "up", whatever it said last. A device whose polling is paused
+    (the engine's disable flag, #552) is a decision, not a fault, so it is
+    paused, never down. Any word that is not up, down, or paused (upgrading,
+    provisioning, a missed heartbeat, unknown, or one nobody has seen before)
+    is changing: neither healthy nor failed."""
     state = (status or "").lower()
     if (last_seen or 0) < cutoff:
         return "stale"
@@ -251,7 +262,30 @@ def _state_bucket(status: str | None, last_seen: float | None, cutoff: float) ->
         return "up"
     if state == "disabled":
         return "paused"
-    return "down" if state in DOWN_STATES else None
+    if state in DOWN_STATES:
+        return "off" if guest else "down"
+    return "changing"
+
+
+# the dot's CSS class for each device state
+DOT_CLASS = {"up": "up", "down": "down", "paused": "disabled", "stale": "stale",
+             "changing": "unknown", "off": "off"}
+
+
+def device_dot(d) -> str:
+    """The CSS class for a device's status dot, from the same state the rail
+    counts with. `d` is a devices row (or a dict with status, last_seen, role,
+    parent)."""
+    keys = d.keys() if hasattr(d, "keys") else ()
+    role = d["role"] if "role" in keys else None
+    parent = d["parent"] if "parent" in keys else None
+    seen = d["last_seen"] if "last_seen" in keys else None
+    if seen is None and "seen" in keys and d["seen"] is not None:
+        seen = db.now() - d["seen"] * 60   # a map node carries minutes, not a time
+    if role == "unmanaged-switch":
+        seen = db.now()    # a guess, not polled: its status is derived, never aged
+    return DOT_CLASS[device_state(d["status"], seen, db.now() - DEVICE_STALE_S,
+                                  role not in DEVICE_ROLES and is_guest(role, parent))]
 
 
 def device_totals(conn: sqlite3.Connection) -> dict:
@@ -260,23 +294,22 @@ def device_totals(conn: sqlite3.Connection) -> dict:
     counts the guests apart, with `off` for `down`: a VM that is off is
     usually off on purpose, and must not raise the number that says a device
     failed. A virtualized firewall is a device, not a VM, so it counts once.
-    Unknown states count in the total only; a row that is neither (an inferred
+    A state that is none of those (upgrading, provisioning, unknown) counts as
+    changing, so the buckets add up to the total. A row that is neither (an inferred
     unmanaged switch, a host with no role) is on no card and in no count."""
     cutoff = db.now() - DEVICE_STALE_S
-    tot: dict = {"total": 0, "up": 0, "down": 0, "paused": 0, "stale": 0}
-    vms = {"total": 0, "up": 0, "off": 0, "paused": 0, "stale": 0}
+    tot: dict = {"total": 0, "up": 0, "down": 0, "paused": 0, "stale": 0,
+                 "changing": 0}
+    vms = {"total": 0, "up": 0, "off": 0, "paused": 0, "stale": 0, "changing": 0}
     for r in conn.execute("SELECT role, parent, status, last_seen FROM devices"):
-        bucket = _state_bucket(r["status"], r["last_seen"], cutoff)
         if r["role"] in DEVICE_ROLES:
-            counts = tot
-        elif r["role"] != "unmanaged-switch" and (r["role"] == "vm" or r["parent"]):
-            counts = vms
-            bucket = "off" if bucket == "down" else bucket
+            counts, guest = tot, False
+        elif is_guest(r["role"], r["parent"]):
+            counts, guest = vms, True
         else:
             continue
         counts["total"] += 1
-        if bucket:
-            counts[bucket] += 1
+        counts[device_state(r["status"], r["last_seen"], cutoff, guest)] += 1
     return {**tot, "vms": vms}
 
 
