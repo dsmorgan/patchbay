@@ -322,8 +322,12 @@ steps that upgrade it, one collapsed block for each way to install (Compose with
 pinned image tags, Compose with `latest`, and the Podman bundle), with the Podman
 block open when patchbay runs under Podman, else the Compose-pinned block. The Compose-pinned block names the new version for
 `PATCHBAY_VERSION` and `PATCHBAY_ENGINES`. It also says
-when the last check ran, and when that check failed. A failed check raises no
-alert and fails no poll.
+when the last check ran, in minutes, hours, or days like the rest of the UI, and
+when that check failed. A failed check raises no alert and fails no poll. The
+**Check now** button beside that line asks right away and updates the line. It
+sends the same request, at most once a minute: a second click within the minute
+shows the stored answer. While the check is off, the button is gone, and the
+line says so.
 
 The check is on by default. **Check for new releases** on **Settings**, under
 **Updates** (`update_check` in `settings.toml`), turns it off. When it is off,
@@ -346,10 +350,11 @@ The check sends one request, and nothing else:
 patchbay reads the release's tag from the answer, ignores a draft or a
 pre-release, and compares the tag with the running version as numbers, so 0.40.0
 is newer than 0.4.0. It keeps the tag, when the check ran, and the reason a
-check failed, in its database. Only the poller makes the request: the web
-service and its **Poll** button never do, and `patchbay demo` and the test suite
-never do either. patchbay asks at most once a day, whether the last check
-succeeded or not.
+check failed, in its database. Only the poller makes the request on its own:
+the web service and its **Poll** button never do, and `patchbay demo` and the
+test suite never do either. The web service asks only when you click **Check
+now**. The poller asks at most once a day, whether the last check succeeded or
+not.
 
 ## Serving the UI
 
