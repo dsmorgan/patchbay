@@ -781,9 +781,11 @@ function draw() {
                    class: "evbadge ev-" + c }, tag));
     if (HZ) {
       el("rect", { x: 10, y: v - 14, width: labelW - 16, height: 28, rx: 4 }, tag);
-      el("text", { x: 20, y: v - 1 }, tag, text);
+      // an address alone can fill its row (IPv6), so the badges take the
+      // second one, which it leaves all but empty
+      el("text", { x: 20, y: v - 1 }, tag, byAddress ? clip(text, 24) : text);
       el("text", { x: 20, y: v + 11, class: "gwlabel" }, tag, sub);
-      badges(labelW - 6, v - 11);
+      badges(labelW - 6, byAddress ? v + 3 : v - 11);
     } else {
       // a tag as wide as the rail pitch allows, text clipped to fit
       const tw = Math.min(pitch - 6, 164), maxCh = Math.floor((tw - 9) / 6.02);
