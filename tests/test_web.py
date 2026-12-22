@@ -163,7 +163,7 @@ def test_ops_renders_last_poll(clean_env, tmp_path, client):
     pdb.init(c)
     pdb.save_last_poll(c, ["[ok]   librenms: 5 devices", "[fail] unifi: timeout"])
     c.commit(); c.close()
-    t = client.get("/ops").text
+    t = client.get("/ops?tab=collect").text
     assert "Last poll:" in t
     assert "some sources failed" in t
     assert "[fail] unifi: timeout" in t
@@ -177,10 +177,11 @@ def test_actions_refresh_their_live_regions(clean_env, client):
     # issue #19: after an action completes, _actions.html re-fetches the page
     # and swaps every [data-live] region by id. The regions render even when
     # empty, so the first snapshot / first poll has an element to land in.
-    ops = client.get("/ops").text
-    assert "patchbayRefreshLive" in ops
-    for rid in ("lastpoll", "effconfig"):
+    for rid, tab in (("lastpoll", "collect"), ("effconfig", "env")):
+        ops = client.get(f"/ops?tab={tab}").text
+        assert "patchbayRefreshLive" in ops or tab == "env"
         assert f'id="{rid}" data-live' in ops, rid
+    assert "patchbayRefreshLive" in client.get("/ops?tab=collect").text
     snaps = client.get("/snapshots").text
     assert "patchbayRefreshLive" in snaps
     for rid in ("snaplatest", "snapkept"):
@@ -3325,8 +3326,8 @@ def test_ops_lists_only_what_the_env_file_sets(clean_env, client):
     clean_env.setenv("LIBRENMS_URL", "https://librenms.example.net")
     clean_env.setenv("LIBRENMS_TOKEN", "t")
     clean_env.setenv("PATCHBAY_CONFIG_KEEP", "200")
-    body = client.get("/ops").text
-    assert "/ops/poll?source=librenms" in body
+    assert "/ops/poll?source=librenms" in client.get("/ops?tab=collect").text
+    body = client.get("/ops?tab=env").text
     listed = body.split('id="effconfig"')[1].split("</div>")[0]
     names = _re.findall(r'<td class="mono muted"[^>]*>([^<]*)</td>', listed)
     assert len(names) == 11 and all(n.startswith("PATCHBAY_") for n in names)
@@ -3631,7 +3632,7 @@ def test_ops_poll_masks_userinfo_in_failure_lines(clean_env, monkeypatch, client
     lines = client.post("/ops/poll").json()["lines"]
     fail = [l for l in lines if l.startswith("[fail] oxidized")]
     assert fail and "401" in fail[0] and "***@ox.invalid" in fail[0]
-    assert "FAKEoxpw" not in client.get("/ops").text
+    assert "FAKEoxpw" not in client.get("/ops?tab=collect").text
 
 
 def test_cli_poll_masks_userinfo_in_failure_lines(clean_env, monkeypatch, capsys):
@@ -3716,7 +3717,7 @@ def test_ops_poll_records_times_and_ops_shows_them(clean_env, monkeypatch, clien
     monkeypatch.setattr(collectors, "available", lambda s: _timed_sources(seen))
     client.post("/ops/poll")
     assert seen == [False]
-    body = client.get("/ops").text
+    body = client.get("/ops?tab=collect").text
     assert "Poll time per source" in body
     assert "a-down" in body and "· failed</span>" in body and "b-up" in body
     # LibreNMS's row says what its statistics calls cost
@@ -3727,13 +3728,13 @@ def test_ops_poll_records_times_and_ops_shows_them(clean_env, monkeypatch, clien
             {"ts": 1.0, "on": True, "calls": 38, "error": None}))
     monkeypatch.setattr(collectors, "available",
                         lambda s: {"librenms": _TimedSource("librenms")})
-    body = client.get("/ops").text
+    body = client.get("/ops?tab=collect").text
     assert "9.0 s" in body and "4.0 s" in body and "(3 polls)" in body
     assert "discards on · 38 statistics calls" in body
     with pdb.connect(str(tmp_path / "test.db")) as c:
         pdb.set_state(c, STATISTICS_STATE_KEY, json.dumps(
             {"ts": 1.0, "on": False, "calls": 0, "error": None}))
-    assert "discards off" in client.get("/ops").text
+    assert "discards off" in client.get("/ops?tab=collect").text
 
 
 def test_record_poll_time_keeps_recent_times_per_mode(conn):
@@ -3801,13 +3802,13 @@ def test_ops_shows_the_median_with_and_without_discards(clean_env, monkeypatch,
             pdb.record_poll_time(c, "librenms", secs, mode="discards on")
     monkeypatch.setattr(collectors, "available",
                         lambda s: {"librenms": _TimedSource("librenms")})
-    body = client.get("/ops").text
+    body = client.get("/ops?tab=collect").text
     assert ("median by mode · discards off: 3.4 s (3 polls), "
             "discards on: 9.4 s (2 polls)") in body
 
 
 def test_ops_hides_poll_time_until_a_source_has_polled(clean_env, client):
-    assert "Poll time per source" not in client.get("/ops").text
+    assert "Poll time per source" not in client.get("/ops?tab=collect").text
 
 
 # --- /healthz (#111) -----------------------------------------------------------
@@ -4020,7 +4021,7 @@ def test_ops_renders_every_source_after_one_with_per_mode_times(
         pdb.record_poll_time(c, "unifi", 1.5)
     monkeypatch.setattr(collectors, "available", lambda s: {
         "librenms": _TimedSource("librenms"), "unifi": _TimedSource("unifi")})
-    r = client.get("/ops")
+    r = client.get("/ops?tab=collect")
     assert r.status_code == 200
     assert "discards off: 3.0 s (2 polls)" in r.text
     assert "unifi" in r.text and "1.5 s" in r.text

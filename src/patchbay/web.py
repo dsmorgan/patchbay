@@ -2531,6 +2531,10 @@ def _review_editable(items: list) -> list:
     return out
 
 
+# the tabs of Ops, as `/ops?tab=...` (#587); Status is the page without a tab
+OPS_TABS = ("status", "collect", "pins", "env")
+
+
 @app.get("/ops", response_class=HTMLResponse)
 def ops(request: Request):
     from .collectors import available
@@ -2580,7 +2584,11 @@ def ops(request: Request):
     finally:
         if conn is not None:
             conn.close()
+    tab = request.query_params.get("tab", "status")
+    if tab not in OPS_TABS or (tab == "pins" and not pin_panel):
+        tab = "status"
     return templates.TemplateResponse(request, "ops.html", {
+        "tab": tab,
         "sources": sorted(available(settings)), **header,
         "config": _env_config(settings),
         # Settings lists the values that the first start couldn't import
@@ -2680,7 +2688,11 @@ def ops_stack_health(request: Request):
         pass
     found = stack_health.rows(settings, lines)
     response = templates.TemplateResponse(request, "_stack_health.html", {
-        "rows": found, "bundle_allowed": sources.signed_in(environment())})
+        "rows": found, "bundle_allowed": sources.signed_in(environment()),
+        # the monitoring engine's card holds its credentials (#587)
+        "rotation": rotation.view(settings.auth_mode in ("password", "oidc")),
+        "engine_db": rotation.db_refused(),
+        "rotated": request.query_params.get("rotated", "") in ROTATION_NOTES})
     response.headers["Cache-Control"] = "no-store"
     return response
 

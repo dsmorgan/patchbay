@@ -114,7 +114,7 @@
 {% macro last_poll(p) %}
 {% if p is none %}<span class="muted">not polled</span>
 {%- elif p.state == "failed" %}<span class="tag warn">failed</span> <span class="muted" title="{{ p.error }}{% if p.ago %} (last ok {{ p.ago }} ago){% endif %}">{{ p.error[:60] }}{{ "…" if p.error | length > 60 }}</span>
-  <a href="/ops#lastpoll">Ops</a>
+  <a href="/ops?tab=collect#lastpoll">Ops</a>
 {%- elif p.state == "ok" %}<span class="tag ok">ok</span> <span class="muted">{{ p.ago }} ago</span>
 {%- else %}<span class="muted">never polled</span>{% endif %}
 {% endmacro %}

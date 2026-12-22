@@ -614,7 +614,7 @@ def test_the_drift_page_and_the_mcp_tool_list_them(fake, monkeypatch):
     intro = re.search(r'<h2 id="unpinned">.*?</h2>\s*<p class="muted"[^>]*>(.*?)</p>',
                       page, re.S).group(1)
     intro = re.sub(r"<[^>]+>", "", re.sub(r"\s+", " ", intro)).strip()
-    assert "Sync" in intro and "Don't pin" in intro and "/ops#pins" in page
+    assert "Sync" in intro and "Don't pin" in intro and "/ops?tab=pins" in page
     assert len(intro) < 200, intro
     assert "an override patchbay didn't set" in page and "ap1.example.net" in page
     out = mcp_server.drift()
@@ -729,7 +729,7 @@ def _sync(web, changes, device_id=None):
 
 def test_ops_lists_every_device_with_its_status(fake, monkeypatch, web):
     _poll(monkeypatch, fake)
-    page = html.unescape(web.get("/ops").text)
+    page = html.unescape(web.get("/ops?tab=pins").text)
     assert "LibreNMS pins" in page and "Mode:" in page and ">once<" in page
     for host in ("sw1.example.net", "192.0.2.50", "printer.example.net", "ap1.example.net"):
         assert host in page
@@ -749,7 +749,7 @@ def test_ops_shows_one_line_for_a_refusal(fake, monkeypatch, web):
     fake.patch_status = 403
     _poll(monkeypatch, fake)
     _poll(monkeypatch, fake)
-    page = html.unescape(web.get("/ops").text)
+    page = html.unescape(web.get("/ops?tab=pins").text)
     assert page.count("LibreNMS refused patchbay's writes") == 1
     assert "(HTTP 403)" in page and "tries once a day" in page
 
@@ -757,6 +757,9 @@ def test_ops_shows_one_line_for_a_refusal(fake, monkeypatch, web):
 def test_ops_without_librenms_shows_no_panel(clean_env):
     import patchbay.web as web
     assert "LibreNMS pins" not in TestClient(web.app).get("/ops").text
+    # no pins tab, and its address falls back to Status (#587)
+    page = TestClient(web.app).get("/ops?tab=pins").text
+    assert "LibreNMS pins" not in page and 'class="on" href="/ops">Status' in page
 
 
 def test_sync_all_shows_the_changes_then_writes_them(fake, monkeypatch, web):
@@ -834,7 +837,7 @@ def test_sync_tries_at_once_while_a_refusal_waits(fake, monkeypatch, web):
     assert r.status_code == 200 and len(fake.writes()) == 5
     with _db() as c:
         assert pins.refusal(c) is None
-    assert "LibreNMS refused patchbay's writes" not in web.get("/ops").text
+    assert "LibreNMS refused patchbay's writes" not in web.get("/ops?tab=pins").text
 
 
 @pytest.mark.parametrize("url", ["/ops/pins/plan", "/ops/pins/sync"])
@@ -847,7 +850,7 @@ def test_off_refuses_every_sync(fake, monkeypatch, web, url):
                                          "to": "192.0.2.23"}]})
     assert r.status_code == 409 and "off" in r.json()["detail"]
     assert len(fake.seen) == sent
-    assert "Sync all" not in web.get("/ops").text
+    assert "Sync all" not in web.get("/ops?tab=pins").text
 
 
 def test_sync_waits_for_a_running_poll(fake, monkeypatch, web):
@@ -1008,7 +1011,7 @@ def test_ops_shows_dont_pin_as_the_database_has_it(fake, monkeypatch, web):
             if d["device_id"] == 2:
                 d["dont_pin"], d["status"] = False, PINNED      # the poll's older list
         pdb.set_state(c, pdb.PIN_STATE_KEY, json.dumps(state))
-    page = html.unescape(web.get("/ops").text)
+    page = html.unescape(web.get("/ops?tab=pins").text)
     import re
     assert re.search(r'data-dont-pin="2"[^>]*checked>', page)
 
@@ -1019,3 +1022,16 @@ def test_apply_waits_for_a_running_poll(fake, capsys):
     code, _, err = _run(capsys, "--apply")
     assert code == 2 and "A poll is running" in err
     assert fake.writes() == []
+
+
+def test_the_pins_tab_shows_how_many_pins_need_a_fix(fake, monkeypatch, web):
+    """The tab's badge counts the pins to fix (#587), and the other tabs carry it too."""
+    import re
+    _poll(monkeypatch, fake)
+    for path in ("/ops", "/ops?tab=pins", "/ops?tab=env"):
+        tabs = web.get(path).text.split('id="opstabs"')[1].split("</nav>")[0]
+        assert 'href="/ops?tab=pins"' in tabs
+        m = re.search(r'class="tabn" title="(\d+) to fix">(\d+)<', tabs)
+        assert m and m.group(1) == m.group(2) and int(m.group(1)) >= 1, path
+    # the other tabs hold none of the pins table
+    assert "data-dont-pin" not in web.get("/ops").text

@@ -584,15 +584,17 @@ lists what you can add. To load them all from a file instead, see
 Each level needs less of patchbay to work than the one before it. Start at
 the first and go down only as far as you need.
 
-1. **In patchbay.** **Ops** shows each source, its last poll, and its
-   errors. On an install from the stack file, its **Stack health** panel
-   also shows each engine by role: its version, when it last did its work,
-   and its last error. For the monitoring engine it covers the database and
-   the poller, as far as the engine's API reports them (the API says nothing
-   of the cache). When an engine isn't healthy, the panel shows the next
-   level's command. It needs no Docker socket: patchbay asks each engine's
-   API, and reads the files they share. A signed-in session can download a
-   **support bundle** from the panel: versions, the stack revision, the
+1. **In patchbay.** **Ops** shows each source, its last poll (on its
+   **Collect** tab), and its errors. On an install from the stack file, the
+   **Engines** cards on its **Status** tab show each engine by role: a status
+   light, its version (or "version unknown"), and when it last did its work.
+   **Details** on a card, open when the engine needs a look, lists the
+   engine's parts and its last error. For the monitoring engine it covers
+   the database and the poller, as far as the engine's API reports them (the
+   API says nothing of the cache). When an engine isn't healthy, the card
+   shows the next level's command. It needs no Docker socket: patchbay asks
+   each engine's API, and reads the files they share. A signed-in session
+   can download a **support bundle** from the **Status** tab: versions, the stack revision, the
    health rows, recent poll errors, and your settings as the export on
    **Settings** shows them, as one JSON file. It holds no credential, token,
    or config text, so you can attach it to an issue after you read it.
@@ -1077,7 +1079,8 @@ sync.
 
 ### The LibreNMS pins panel on Ops
 
-**Ops** lists each LibreNMS device that the last poll saw, with its DNS
+The **LibreNMS pins** tab on **Ops** (`/ops?tab=pins`), with a badge that
+counts the pins to fix, lists each LibreNMS device that the last poll saw, with its DNS
 address, its IPAM address (with phpIPAM set up), its current override, who
 set the override (patchbay or operator), and its status:
 
@@ -1926,7 +1929,7 @@ the engine keeps every key that it recorded.
 
 ### Rotate the engine's credentials
 
-**Ops**, under **Engine credentials**, rotates the monitoring engine's API
+**Ops**, on the monitoring engine's card under **Details** on the **Status** tab, rotates the monitoring engine's API
 token and its database password. It shows where each rotation stands
 (requested, in progress, waiting, done, or failed with the engine's reason),
 never a token or a password, and only a signed-in session can start one; with
@@ -1986,8 +1989,8 @@ takes.
 
 If it happens anyway, `monitor` finds at its next start that the database
 refuses the password in `engine-secrets`. It logs that, skips its setup, and
-writes `monitor-db-state.json` in the `link` volume, and **Ops**, under
-**Engine credentials**, shows the commands that set the database's password
+writes `monitor-db-state.json` in the `link` volume, and **Ops**, in the
+monitoring engine's card on the **Status** tab, shows the commands that set the database's password
 to the one in `engine-secrets` (#404). They stop `monitor`, `monitor-poller`,
 and `monitor-db`, start a private copy of the database server on `dbdata` in
 a one-off container of `monitor-db`'s image, with no network and no grant

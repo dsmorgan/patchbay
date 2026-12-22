@@ -287,7 +287,7 @@ def test_overlapping_lifespans_on_one_loop_both_serve():
 
 
 def test_ops_says_whether_mcp_is_on_never_the_token(mcp_client):
-    body = mcp_client.get("/ops").text
+    body = mcp_client.get("/ops?tab=env").text
     assert "PATCHBAY_MCP_TOKEN" in body and "/mcp answers" in body
     assert TOKEN not in body
 
@@ -2010,8 +2010,8 @@ def test_config_diff_is_registered_when_on(diffs_client):
 
 
 def test_ops_says_whether_config_diffs_are_on(diffs_client, clean_env):
-    assert "PATCHBAY_MCP_CONFIG_DIFFS" in diffs_client.get("/ops").text
-    assert "config_diff returns scrubbed diffs" in diffs_client.get("/ops").text
+    assert "PATCHBAY_MCP_CONFIG_DIFFS" in diffs_client.get("/ops?tab=env").text
+    assert "config_diff returns scrubbed diffs" in diffs_client.get("/ops?tab=env").text
 
 
 def test_stdio_registers_config_diff_only_when_on(clean_env, demo_db):

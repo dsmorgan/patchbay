@@ -52,7 +52,7 @@ def test_a_source_that_failed_says_what_and_links_to_ops(opened, client, clean_e
     assert cells(page, "Last poll") == [
         "ok 1 min ago", "failed 401 for ••• at the door Ops"]
     assert TOKEN not in page
-    assert 'href="/ops#lastpoll"' in page
+    assert 'href="/ops?tab=collect#lastpoll"' in page
 
 
 def test_a_failed_poll_is_not_polling_well_whatever_the_age():
@@ -183,7 +183,7 @@ def test_download_a_backup_is_at_the_top_of_the_card(clean_env, path):
 
 def test_buttons_on_ops_and_alerts_are_sentence_case(client, path):
     start(path)
-    ops = client.get("/ops").text
+    ops = client.get("/ops?tab=collect").text
     assert ">Poll all sources<" in ops and ">Rediscover (LibreNMS)<" in ops
     alerts = client.get("/alerts?tab=silences").text + client.get("/alerts?tab=transports").text
     for old in (">add<", ">save<", ">delete<", ">remove<", ">end now<", "<summary>add a"):

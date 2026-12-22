@@ -121,7 +121,7 @@
 {% if pinning %}
 <h2 id="unpinned">LibreNMS pins to fix</h2>
 <p class="muted" style="max-width: 70ch; margin-top: 0.2rem">LibreNMS devices whose pinned address
-needs a fix. Fix them on <a href="/ops#pins">Ops</a> with Sync or Don't pin.
+needs a fix. Fix them on <a href="/ops?tab=pins">Ops</a> with Sync or Don't pin.
 {% if pin_checked_at is none %}The next poll checks them.{% else %}Checked
 {{ pin_age }} ago.{% endif %}</p>
 {% if pin_refusal %}

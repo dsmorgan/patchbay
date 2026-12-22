@@ -161,8 +161,8 @@ def test_ops_loads_the_panel_and_offers_the_bundle(client, monkeypatch):
     engines(monkeypatch, healthy)
     assert 'id="stack-health-panel"' in c.get("/ops").text
     r = c.get("/ops/stack-health")
-    assert r.status_code == 200 and "Stack health" in r.text and "26.1.0" in r.text
-    assert "/ops/support-bundle" in r.text
+    assert r.status_code == 200 and 'class="card stack-engine"' in r.text and "26.1.0" in r.text
+    assert "/ops/support-bundle" in c.get("/ops").text
 
 
 def test_ops_without_managed_engines_has_no_panel(clean_env, monkeypatch):
@@ -171,7 +171,7 @@ def test_ops_without_managed_engines_has_no_panel(clean_env, monkeypatch):
     from patchbay import web
     with TestClient(web.app) as c:
         assert "stack-health" not in c.get("/ops").text
-        assert "Stack health" not in c.get("/ops/stack-health").text
+        assert "stack-engine" not in c.get("/ops/stack-health").text
 
 
 def test_the_bundle_takes_a_signed_in_session(stack_dirs, clean_env):
@@ -320,3 +320,91 @@ def test_last_polled_forms():
     assert stack_health._local_time(legacy) == time.mktime(time.localtime(NOW))
     for bad in (None, "", "never", 12, "2026-12-14", "2026-13-45 99:00:00", "0001-01-01 00:00:00"):
         assert stack_health._local_time(bad) is None
+
+
+# --- Ops cards and tabs (#587) ------------------------------------------------------
+
+def _cards(html):
+    import re
+    return re.findall(r'<div class="card stack-engine".*?(?=<div class="card stack-engine"|</div>\s*\Z)',
+                      html, re.S)
+
+
+def test_both_engines_show_the_same_card_layout(client, monkeypatch):
+    c, _ = client
+
+    def no_oxidized_version(request):
+        return httpx.Response(404) if request.url.path == "/version" else healthy(request)
+    engines(monkeypatch, no_oxidized_version)
+    page = c.get("/ops/stack-health").text
+    cards = _cards(page)
+    assert len(cards) == 2
+    import re
+    for card in cards:
+        # one light, the title, a right-aligned version, and one muted line
+        assert card.count('class="dot ') == 1
+        assert card.count('class="eng-ver mono"') == 1
+        assert card.count('class="sub"') == 1 and "last work" in card
+        assert card.count("<details") == 1 and "<summary>Details</summary>" in card
+    assert "26.1.0" in cards[0] and "version unknown" not in cards[0]
+    assert "version unknown" in cards[1]
+
+
+def test_details_open_only_when_the_engine_needs_a_look(client, monkeypatch):
+    c, _ = client
+    engines(monkeypatch, healthy)
+    ok = _cards(c.get("/ops/stack-health").text)
+    assert len(ok) == 2 and all('<details class="eng-details">' in card for card in ok)
+    assert all('data-state="ok"' in card and 'class="dot up"' in card for card in ok)
+
+    def stale(request):
+        if request.url.path == "/api/v0/devices":
+            return httpx.Response(200, json={"devices": [{"last_polled": stamp(time.time() - 3 * 3600)}]})
+        return healthy(request)
+    engines(monkeypatch, stale)
+    monitor, backup = _cards(c.get("/ops/stack-health").text)
+    assert 'data-state="warn"' in monitor and '<details class="eng-details" open>' in monitor
+    assert 'class="dot unknown"' in monitor
+    assert '<details class="eng-details">' in backup
+
+    engines(monkeypatch, lambda r: httpx.Response(401, json={"message": "no"}))
+    monitor, _ = _cards(c.get("/ops/stack-health").text)
+    assert 'data-state="fail"' in monitor and 'class="dot down"' in monitor and " open>" in monitor
+
+
+def test_ops_has_four_tabs_with_their_own_addresses(client):
+    c, _ = client
+    import re
+    page = c.get("/ops").text
+    assert re.findall(r'<a class="[^"]*" href="(/ops[^"]*)">', page.split('id="opstabs"')[1].split("</nav>")[0]) == [
+        "/ops", "/ops?tab=collect", "/ops?tab=pins", "/ops?tab=env"]     # the stack's monitoring engine is LibreNMS
+    assert 'class="on" href="/ops">Status' in page and "Poll all sources" not in page
+    collect = c.get("/ops?tab=collect").text
+    assert 'class="on" href="/ops?tab=collect"' in collect and "Poll all sources" in collect
+    assert "Set in your env file" not in collect and 'id="review"' not in collect
+    env = c.get("/ops?tab=env").text
+    assert 'id="effconfig"' in env and "Poll all sources" not in env
+    assert 'class="on" href="/ops?tab=pins"' in c.get("/ops?tab=pins").text
+    # an unknown tab falls back to Status
+    assert 'class="on" href="/ops">Status' in c.get("/ops?tab=nope").text
+
+
+def test_old_ops_anchors_land_on_their_tab(client):
+    c, _ = client
+    page = c.get("/ops").text
+    # the page sends an old #anchor to its tab (the server never sees a fragment)
+    assert "/^pin/.test(h)" in page and "effconfig" in page and "lastpoll" in page
+    assert '?tab=" + tab' in page
+
+
+def test_a_credentials_section_shows_inside_the_monitoring_card(client, monkeypatch, tmp_path):
+    """The monitoring engine's credentials live in its card, not in a section of their own (#587)."""
+    from patchbay import rotation
+    c, _ = client
+    engines(monkeypatch, healthy)
+    monkeypatch.setattr(rotation, "available", lambda: True)
+    page = c.get("/ops/stack-health").text
+    monitor, backup = _cards(page)
+    assert 'id="engine-credentials"' in monitor and "Rotate the API token" in monitor
+    assert "engine-credentials" not in backup
+    assert '<details class="eng-details">' in monitor           # healthy: folded

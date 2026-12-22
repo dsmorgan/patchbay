@@ -440,7 +440,7 @@ def test_allowlist_with_no_usable_entry_is_loopback_only(clean_env, value):
     other = TestClient(web.app, base_url="http://patchbay.example.net")
     assert other.get("/").status_code == 400
     local = TestClient(web.app, base_url="http://localhost:8080")
-    page = local.get("/ops").text
+    page = local.get("/ops?tab=env").text
     assert "loopback only" in page and 'id="hostwarn"' not in page
 
 
@@ -494,9 +494,9 @@ def test_allowlist_refuses_other_hosts(clean_env):
 def test_ops_warns_when_open_to_any_host(clean_env):
     c = _client(clean_env)
     assert 'id="hostwarn"' in c.get("/ops").text
-    assert "any host" in c.get("/ops").text   # the serving row
+    assert "any host" in c.get("/ops?tab=env").text   # the serving row
     clean_env.setenv("PATCHBAY_ALLOWED_HOSTS", "testserver")
-    page = c.get("/ops").text
+    page = c.get("/ops?tab=env").text
     assert 'id="hostwarn"' not in page and "PATCHBAY_ALLOWED_HOSTS" in page
     clean_env.delenv("PATCHBAY_ALLOWED_HOSTS")
     clean_env.setenv("PATCHBAY_AUTH", "password")

@@ -158,7 +158,7 @@ def test_turning_the_gate_off_again_makes_the_sources_read_only(opened, client, 
 def test_the_page_says_when_everyone_may_edit(opened, client, clean_env):
     start(opened)
     assert "Anyone who can open patchbay can change these" in client.get("/settings/sources").text
-    assert "anyone who can open patchbay" in client.get("/ops").text
+    assert "anyone who can open patchbay" in client.get("/ops?tab=env").text
     clean_env.setenv("PATCHBAY_AUTH", "password")
     assert sources.editable(environment()) and not sources.open_to_all(environment())
     for value in ("", "off", "0", "maybe"):
@@ -496,7 +496,7 @@ def test_a_failed_poll_doesnt_quote_the_credential(opened, client, clean_env, mo
         raise RuntimeError(f"Illegal header value {settings.librenms_token.encode()!r} "
                            f"{settings.librenms_url} {TOKEN}")
     monkeypatch.setattr(librenms.LibreNmsCollector, "collect", collect)
-    text = client.post("/ops/poll").text + client.get("/ops").text
+    text = client.post("/ops/poll").text + client.get("/ops?tab=collect").text
     assert "Illegal header value" in text and "canary" not in text
 
 
@@ -520,7 +520,7 @@ def test_configs_never_shows_oxidizeds_login(path, client, clean_env, login, own
         clean_env.setenv(sources.OVERRIDE, "on")
     start(path)
     for text in (client.get("/configs").text, client.get("/configs/x").text,
-                 client.post("/ops/poll").text, client.get("/ops").text, client.get("/settings/sources").text):
+                 client.post("/ops/poll").text, client.get("/ops?tab=collect").text, client.get("/settings/sources").text):
         assert "canary" not in text
 
 
@@ -846,7 +846,7 @@ def test_without_its_key_a_source_fails_and_nothing_is_lost(librenms, client, ca
     assert rows(librenms, "SELECT name, status FROM devices") == [("sw1", "up")]
     with pdb.connect(librenms) as c:
         assert pdb.saved_configured_sources(c) == ["librenms"]
-    for url, says in (("/settings/sources", "enter it again"), ("/ops", "read its saved credential"),
+    for url, says in (("/settings/sources", "enter it again"), ("/ops?tab=collect", "read its saved credential"),
                       ("/alerts?tab=transports", "enter the URL again"), ("/", "sw1")):
         r = client.get(url)
         assert r.status_code == 200 and says in r.text or url == "/", url
