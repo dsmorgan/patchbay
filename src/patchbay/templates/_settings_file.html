@@ -19,7 +19,7 @@
   <p class="help"><span class="mono">{{ file.path }}</span> matches these settings{% set apart = (["its data sources"] if file.sources_ignored or file.sources_locked else []) + (["its devices"] if file.devices_ignored else []) %}{{ ", apart from " ~ apart | join(" and ") if apart }}.</p>
   {% else %}
   <p class="help"><span class="mono">{{ file.path }}</span> differs from these settings. Editing
-    the file changes nothing by itself: select what to import. Removals start unselected, because
+    the file changes nothing by itself: select what to import. Deletions start unselected, because
     deleting a cable's entry takes the cable off the maps.</p>
   <table class="rows fit" aria-label="Differences from the settings file">
     <thead><tr><th scope="col"><span class="sr">Import</span></th><th scope="col">Setting</th><th scope="col">Now</th><th scope="col">In the file</th></tr></thead>

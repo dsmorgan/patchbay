@@ -59,7 +59,7 @@ silence ends, an alert that still holds raises as new.</p>
   <thead><tr><th>silences</th><th>until</th><th>reason</th><th>by</th><th></th></tr></thead>
   {% for s in silences %}
   <tr class="row{{ '' if s.live else ' sil-old' }}">
-    <td data-l="silences">{{ s.what }}</td>
+    <td data-l="silences"{% if s.kind == 'key' %} title="{{ s.scope }}"{% endif %}>{{ s.what }}</td>
     <td class="mono nw" data-l="until">{{ s.until_text }}{% if not s.live %} <span class="muted">(expired)</span>{% endif %}</td>
     <td class="sil-reason" data-l="reason">{{ s.reason or '' }}</td>
     <td class="muted nw" data-l="by">{{ s.created_by or '' }}{% if s.created_text %}

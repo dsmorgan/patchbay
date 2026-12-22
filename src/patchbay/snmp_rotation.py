@@ -32,6 +32,7 @@ from typing import Any, Mapping
 
 from . import db, rotation, settings_store as store
 from .vault import KeyProblem, Vault
+from .words import counted
 
 PENDING_KEY = "snmp_rotation"           # app_state: the change that patchbay waits for
 LAST_KEY = "snmp_rotation_last"         # app_state: how the last one ended, for Settings
@@ -124,7 +125,8 @@ def ask(conn: sqlite3.Connection, env: Mapping[str, str], who: str, name: str,
         if not names:
             raise Refused(f"No device uses the SNMP credential {name}.")
         if len(names) > MOST_DEVICES:
-            raise Refused(f"{len(names)} devices use the SNMP credential {name}; the engine "
+            raise Refused(f"{counted(len(names), 'device')} {'uses' if len(names) == 1 else 'use'} "
+                          f"the SNMP credential {name}; the engine "
                           f"changes it for at most {MOST_DEVICES} at once.")
         if (waiting := pending(conn)) is not None:
             raise Refused(f"The monitoring engine is still changing the secret of the SNMP "

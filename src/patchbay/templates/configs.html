@@ -3,9 +3,9 @@
 {% block main %}
 
 {% if error == "unconfigured" %}
-<p class="muted">No config history yet. patchbay keeps a firewall's config when it polls
-OPNsense or pfSense, and shows switch backups from Oxidized. Add them under
-<a href="{{ settings_url('sources') }}">Data sources</a>.</p>
+<p class="muted">No config history yet. A firewall's history shows after a poll stores its
+config from OPNsense or pfSense, and switch backups come from Oxidized. If you haven't added
+your source, add it under <a href="{{ settings_url('sources') }}">Data sources</a>.</p>
 {% else %}
 {# an Oxidized outage must not hide the firewall history patchbay stores itself #}
 {% if error %}
