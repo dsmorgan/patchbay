@@ -13,8 +13,8 @@
 #   removed it) is left out too: Oxidized would refuse it as well.
 # - Each alias of Oxidized's own default model_map (cisco, juniper, and
 #   yunshan, in 0.38.1 and 1.0.0) whose model is on the list: the CSV
-#   source maps a line's model through it before it looks the model up. The config that
-#   patchbay writes sets no model_map of its own.
+#   source maps a line's model through it before it looks the model up.
+#   The config that patchbay writes sets no model_map of its own.
 #
 # A model counts only as a class that is one of Oxidized's models
 # (`model?`): the loader itself takes any top-level constant with the
