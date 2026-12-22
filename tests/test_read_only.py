@@ -51,7 +51,7 @@ PATHS = {
     "opnsense": r"/api/(core/firmware/info|interfaces/overview/export"
                 r"|routes/gateway/status|wireguard/service/show"
                 r"|openvpn/service/searchSessions|ipsec/sessions/searchPhase1"
-                r"|diagnostics/interface/(get_arp|getArp|get_routes)"
+                r"|diagnostics/interface/(get_arp|getArp|get_ndp|getNdp|get_routes)"
                 r"|dhcpv4/leases/searchLease|core/backup/download/this)",
     "pfsense": r"/api/v2/(status/(system|interfaces|gateways|openvpn|ipsec)"
                r"|interfaces|services/dhcp_servers)",
@@ -102,6 +102,9 @@ def _answer(name: str, request: httpx.Request) -> httpx.Response:
         if path.endswith("get_arp"):
             return httpx.Response(200, json=[
                 {"mac": "02:00:00:00:06:01", "ip": "192.0.2.60"}])
+        if path.endswith("get_ndp"):
+            return httpx.Response(200, json=[
+                {"mac": "02:00:00:00:06:01", "ip": "2001:db8::60", "intf": "igc0"}])
         return httpx.Response(200, json={"rows": [], "items": []})
     if name == "unifi":
         return httpx.Response(200, json={"meta": {"rc": "ok"}, "data": []})
