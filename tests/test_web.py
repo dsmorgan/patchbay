@@ -2546,18 +2546,14 @@ def test_maps_ship_a_lock_toggle_open_locked(clean_env, tmp_path, client):
     for body, lock_id, fit_id in ((topo, "lockbtn", "fitbtn"), (routed, "r-lock", "r-fit")):
         assert f'id="{lock_id}"' in body and f'id="{fit_id}"' in body
         assert body.index(f'id="{lock_id}"') < body.index(f'id="{fit_id}"')
-<<<<<<< HEAD
-        assert "🔓 unlocked</button>" in body and "🔒 locked</button>" not in body
-        assert 'aria-pressed="false"' in body.split(f'id="{lock_id}"', 1)[1].split(">", 1)[0]
+        assert "🔒 locked</button>" in body and "🔓 unlocked</button>" not in body
+        assert 'aria-pressed="true"' in body.split(f'id="{lock_id}"', 1)[1].split(">", 1)[0]
         # #578: lock and fit share one pill group on both pages
         between = body[body.index(f'id="{lock_id}"'):body.index(f'id="{fit_id}"')]
         assert "</span>" not in between and "<span" not in between
         assert body[:body.index(f'id="{lock_id}"')].rsplit("<span", 1)[1].startswith(' class="grp"')
-    assert "let locked = SNAPSHOT;" in topo and "let locked = SNAPSHOT;" in routed
-=======
-        assert "🔒 locked</button>" in body and "🔓 unlocked</button>" not in body
-        assert 'aria-pressed="true"' in body.split(f'id="{lock_id}"', 1)[1].split(">", 1)[0]
-        assert 'let locked = true;' in body
+        assert 'let locked = true;' in body and 'title="click to unlock' in body
+        assert 'the map opens locked' in body
         assert 'localStorage.getItem(LOCK_KEY) !== "0"' in body
 
 
@@ -2583,11 +2579,10 @@ def test_routed_defaults_and_legend_squares(clean_env, tmp_path, client):
     assert 'aria-pressed="false"' in body.split('id="r-axis"', 1)[1].split(">", 1)[0]
     legend = body.split('id="rlegend"', 1)[1].split("</div>", 1)[0]
     for src in ("firewall", "switch", "controller", "hypervisor", "ipam", "route"):
-        assert f'<rect width="8" height="8" rx="1.5" fill="var(--ev-{src})"' in legend
+        assert f'<rect width="8" height="8" rx="1.5" stroke="var(--card)" stroke-width="1" fill="var(--ev-{src})"' in legend
     assert legend.count('class="evsq"') == 6
     assert "squares on a network's tag: every source that reports it, strongest first" in legend
     assert "tag badges" not in legend
->>>>>>> 296b33ba (Map defaults: richest Topology, Routes on Routed, both locked; name the Evidence squares in the legend (#583))
 
 
 def test_routed_remembers_view_options(clean_env, tmp_path, client):
