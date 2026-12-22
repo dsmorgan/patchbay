@@ -161,7 +161,11 @@ and renders one navigable picture:
 - **Health dashboard** — device up/down state, hardware, management IPs, and VM
   placement on cards styled to match the topology nodes, plus an alerts page
   listing everything the checks flag and since when. The nav rail carries
-  device and VM totals (up, down, off, stale) onto every page. Device pages embed
+  device and VM totals (up, down, off, stale) onto every page. The lists of
+  all AP clients and all guests show one address per row, and a **+N** after
+  it lists every IPv4 and IPv6 address that the sources report: a VM's guest
+  tools, the wireless controller, and the firewall's ARP, NDP, and DHCP
+  tables. Device pages embed
   LibreNMS graphs (traffic and errors per port; CPU, memory, storage, and
   temperature per device; 24-hour to 1-year windows) through a server-side
   proxy, so the API token never reaches the browser. The graphs are recolored
