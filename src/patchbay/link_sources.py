@@ -23,6 +23,8 @@ CONTROLLER = ("unifi",)
 HINT = ("vsphere-hint",)
 # the operator's cable from Settings
 DECLARED = ("declared",)
+# a powerline adapter's PLC link, from an out-of-tree collector
+POWERLINE = ("powerline",)
 # patchbay's own guesses from MAC tables. normalize rebuilds them from the
 # same MACs, so they never count as a port already taken
 INFERRED = ("fdb-uplink", "fdb-inference")
@@ -46,7 +48,7 @@ STATED_OR_REMEMBERED = STATED + (KNOWN_CABLE,)
 # a port one of these claims gets no "fdb-uplink" row
 OVER_UPLINK = OBSERVED + DECLARED
 # a port one of these claims has no inferred unmanaged switch on it
-OVER_INFERRED_SWITCH = OVER_UPLINK + ("fdb-uplink",)
+OVER_INFERRED_SWITCH = OVER_UPLINK + ("fdb-uplink",) + POWERLINE
 # most trusted first, for a port with more than one cable on record
 # (spare_ports). DECLARED ranks above HINT here: this picks what to show,
 # and drops nothing
@@ -66,6 +68,7 @@ MAP_LABELS = {
     **dict.fromkeys(DEVICE, "LLDP/CDP"), **dict.fromkeys(CONTROLLER, "controller"),
     **dict.fromkeys(HINT, "hypervisor"), **dict.fromkeys(DECLARED, "declared"),
     **dict.fromkeys(MAP_INFERRED, "MAC table"), "virtualized": "VM on host",
+    **dict.fromkeys(POWERLINE, "powerline"),
     "wan": "WAN", "tunnel": "tunnel", "oob": "out-of-band"}
 
 

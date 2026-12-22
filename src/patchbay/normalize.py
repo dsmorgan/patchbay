@@ -1261,6 +1261,61 @@ def _rename_unmanaged(conn: sqlite3.Connection, node: str, new: str | None) -> N
     conn.execute("DELETE FROM devices WHERE name = ?", (node,))
 
 
+def _powerline_placements(conn: sqlite3.Connection) -> dict[tuple[str, str], tuple[str, str]]:
+    """Ports where a powerline adapter's Ethernet side sits, mapped to the
+    far-side adapter and its Ethernet interface.
+
+    A placement link (operator `declared` or collector `powerline`) joins an
+    adapter's non-PLC interface to the port it is plugged into. The adapter on
+    the other end of the PLC pair owns the Ethernet entities learned on that
+    port. If the PLC link is ambiguous (mesh) the port is left alone."""
+    plc_devices = {r["name"] for r in conn.execute(
+        "SELECT name FROM devices WHERE source = 'powerline'")}
+    if not plc_devices:
+        return {}
+    peers: dict[str, set[str]] = {}
+    for r in conn.execute(
+            "SELECT a_device, a_interface, b_device, b_interface FROM links "
+            "WHERE source = 'powerline'"):
+        if (r["a_device"] in plc_devices and r["b_device"] in plc_devices
+                and r["a_interface"] == "plc" and r["b_interface"] == "plc"):
+            peers.setdefault(r["a_device"], set()).add(r["b_device"])
+            peers.setdefault(r["b_device"], set()).add(r["a_device"])
+    eth_ifaces: dict[str, str] = {}
+    for r in conn.execute(
+            "SELECT d.name AS dev, i.name AS iface FROM interfaces i "
+            "JOIN devices d ON d.id = i.device_id "
+            "WHERE d.source = 'powerline' ORDER BY i.name"):
+        if str(r["iface"]).lower() != "plc":
+            eth_ifaces.setdefault(r["dev"], r["iface"])
+    placements: dict[tuple[str, str], tuple[str, str]] = {}
+    placed_by_declared: set[str] = set()
+    # a declared placement overrides the collector's automatic one
+    for source in ("declared", "powerline"):
+        for r in conn.execute(
+                "SELECT a_device, a_interface, b_device, b_interface FROM links "
+                "WHERE source = ?", (source,)):
+            for near_dev, near_if, far_dev, far_if in (
+                    (r["a_device"], r["a_interface"], r["b_device"], r["b_interface"]),
+                    (r["b_device"], r["b_interface"], r["a_device"], r["a_interface"])):
+                if (near_dev in plc_devices
+                        and str(near_if).lower() == "eth"
+                        and far_dev not in plc_devices
+                        and str(far_if).lower() != "plc"):
+                    if source == "powerline" and (
+                            near_dev in placed_by_declared
+                            or (far_dev, far_if) in placements):
+                        continue
+                    far_peers = peers.get(near_dev) or set()
+                    if len(far_peers) == 1:
+                        peer = next(iter(far_peers))
+                        placements[(far_dev, far_if)] = (
+                            peer, eth_ifaces.get(peer, "?"))
+                        if source == "declared":
+                            placed_by_declared.add(near_dev)
+    return placements
+
+
 def _place_endpoints_and_infer(conn: sqlite3.Connection,
                                declared: list[tuple[str | None, str, str]] | None = None,
                                prune_declared: bool = True) -> int:
@@ -1317,14 +1372,29 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
             if_by_mac[m] = (r["dev"], r["iface"])
         self_macs.add(m)
 
+    # powerline adapter placed at a port: entities learned on that port are
+    # behind the adapter's PLC peer, not behind an inferred switch
+    placements = _powerline_placements(conn)
+    plc_devices = {r["name"] for r in conn.execute(
+        "SELECT name FROM devices WHERE source = 'powerline'")}
+    plc_ports = {(r["dev"], r["iface"]) for r in conn.execute(
+        "SELECT d.name AS dev, i.name AS iface FROM interfaces i "
+        "JOIN devices d ON d.id = i.device_id "
+        "WHERE d.source = 'powerline'")}
+
     # An endpoint on a port that a real link claims is superseded too: the
     # port leads to a known device, so the MAC belongs to it rather than
     # floating free behind the port. Skipping linked ports below stops new
     # ones; this retracts any written before the link was known.
     if linked:
-        conn.executemany(
-            "DELETE FROM endpoints WHERE source = 'fdb' AND device = ? "
-            "AND interface = ?", sorted(linked))
+        # powerline adapters' own ports carry the entities placed behind
+        # the PLC link; a placement link on their eth port must not delete
+        # those endpoint rows (and their names/addresses)
+        doomed = sorted(linked - plc_ports)
+        if doomed:
+            conn.executemany(
+                "DELETE FROM endpoints WHERE source = 'fdb' AND device = ? "
+                "AND interface = ?", doomed)
 
     # A MAC belonging to a known device's interface IS that device, not an
     # anonymous endpoint sitting behind a port. New endpoints already respect
@@ -1381,7 +1451,7 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
     # the uniquely-seen endpoint placement below)
     for r in conn.execute("SELECT DISTINCT device, interface, mac FROM fdb"):
         port = (r["device"], r["interface"])
-        if port in linked or port in down_ports:
+        if (port in linked and port not in placements) or port in down_ports:
             continue
         # an entry that no read has found for a week, or that a later read
         # contradicts, says nothing about where the MAC is (#569)
@@ -1445,6 +1515,7 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
 
     started = db.now()
     inferred = 0
+    placed_ok: set[str] = set()
     declared_names: dict[tuple[str, str], str] = {}
     for label, ddev, diface in (declared or []):
         if label:
@@ -1499,6 +1570,24 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
                 for m in per_port.get((dev, iface), ())
                 for x in [if_by_mac.get(canon_mac(m), (dev,))[0]] if x != dev and x in tables}
     for (dev, iface), macs in per_port.items():
+        if (dev, iface) in placements:
+            far_dev, far_iface = placements[(dev, iface)]
+            ghost = f"unmanaged@{dev}:{iface}"
+            moving = set(macs)
+            # include entities that were previously placed directly on this
+            # port or behind its inferred ghost switch
+            moving.update(r[0] for r in conn.execute(
+                "SELECT mac FROM endpoints WHERE source = 'fdb' AND "
+                "((device = ? AND interface = ?) "
+                " OR (device = ? AND interface = '?'))",
+                (dev, iface, ghost)))
+            for mac in moving:
+                if canon_mac(mac) in self_macs:
+                    continue
+                db.upsert_endpoint(conn, mac=mac, source="fdb",
+                                   device=far_dev, interface=far_iface)
+                placed_ok.add(canon_mac(mac))
+            continue
         named = (dev, iface) in declared_names
         if (dev, iface) in far_side and not named:
             continue
@@ -1635,6 +1724,22 @@ def _place_endpoints_and_infer(conn: sqlite3.Connection,
         "DELETE FROM links WHERE source = 'fdb-uplink' AND "
         "((a_device = ?1 AND a_interface = ?2 AND b_device = ?3) OR "
         " (b_device = ?1 AND b_interface = ?2 AND a_device = ?3))", surplus)
+    # a placed adapter's old entities do not stay when the placement moved:
+    # fdb placements on a powerline adapter's Ethernet side are kept only
+    # while the current placements support them
+    if placements and plc_devices:
+        dropped = [(r["mac"], r["device"], r["interface"]) for r in conn.execute(
+            "SELECT mac, device, interface FROM endpoints WHERE source = 'fdb' "
+            "AND device IS NOT NULL AND interface IS NOT NULL")
+            if r["device"] in plc_devices and r["interface"] != "plc"
+            and canon_mac(r["mac"]) not in placed_ok]
+        if dropped:
+            conn.executemany(
+                "DELETE FROM endpoints WHERE mac = ? AND device = ? AND interface = ? "
+                "AND source = 'fdb' AND ip IS NULL AND hostname IS NULL", dropped)
+            conn.executemany(
+                "UPDATE endpoints SET device = NULL, interface = NULL "
+                "WHERE mac = ? AND device = ? AND interface = ? AND source = 'fdb'", dropped)
     return inferred
 
 
