@@ -407,6 +407,16 @@ def down_devices(conn: sqlite3.Connection, now: float) -> set[str]:
             or (r["status"] or "").lower() in DOWN_STATES}
 
 
+def paused_devices(conn: sqlite3.Connection, now: float) -> set[str]:
+    """The down devices whose polling is paused (the engine's disable flag,
+    #552) and that are not stale: the ones the rail counts as paused, not
+    down. The engine holds alerts at them as at any down device (#575)."""
+    cutoff = now - DEVICE_STALE_S
+    return {r["name"] for r in conn.execute("SELECT name, status, last_seen FROM devices")
+            if (r["last_seen"] or 0) >= cutoff
+            and (r["status"] or "").lower() == "disabled"}
+
+
 def held_by(item: dict, down: set[str]) -> list[str]:
     """The down devices that hold `item` back, sorted: empty unless the
     rule is one an unreachable device would multiply. Items name their
@@ -433,18 +443,26 @@ def inhibited(item: dict, down: set[str]) -> bool:
     return bool(held_by(item, down)) or held_by_source(item) is not None
 
 
-def held_text(item: dict, down: set[str]) -> str:
-    """"held: sw1 is down" or "held: librenms is stale" for an item the
-    engine holds, else "": the tag the Active tab and Overview show, so the
-    gap between their count and the rail badge (the engine's count) reads
-    as a rule, not a mismatch."""
+def held_text(item: dict, down: set[str],
+              paused: set[str] | frozenset[str] = frozenset()) -> str:
+    """"held: sw1 is down", "held: sw1 is paused", or "held: librenms is
+    stale" for an item the engine holds, else "": the tag the Active tab and
+    Overview show, so the gap between their count and the rail badge (the
+    engine's count) reads as a rule, not a mismatch. A device in `paused`
+    reads as paused, as the rail and the device page show it (#575)."""
     source = held_by_source(item)
     if source is not None:
         return f"held: {source} is stale"
     devs = held_by(item, down)
     if not devs:
         return ""
-    return f"held: {devs[0]} is down" if len(devs) == 1 else f"held: {', '.join(devs)} are down"
+    parts = []
+    for state, names in (("down", [d for d in devs if d not in paused]),
+                         ("paused", [d for d in devs if d in paused])):
+        if names:
+            verb = "is" if len(names) == 1 else "are"
+            parts.append(f"{', '.join(names)} {verb} {state}")
+    return "held: " + " and ".join(parts)
 
 
 def _about(item: dict) -> str:

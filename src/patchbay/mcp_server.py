@@ -326,7 +326,7 @@ class AlertItem(BaseModel):
     state: str | None = Field(description="pending or active in the alert engine")
     held: str | None = Field(
         description="Why the engine holds it back: a device it depends on is "
-                    "down, or its source is stale")
+                    "down or its polling is paused, or its source is stale")
     leaves_in: str | None = Field(
         description="For a one-shot event, how long until it leaves the active list")
 
