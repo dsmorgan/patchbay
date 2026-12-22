@@ -151,7 +151,34 @@
     if (row) { row.previousElementSibling.classList.remove("editing"); row.remove(); }
     else form.remove();
   }
-  // One editor at a time in a list. An untouched one gives way.
+  // One row is edited at a time (#629): opening an editor closes each other one
+  // on the page and drops what was typed there. One that is saving stays.
+  function shut() {
+    for (const form of $$("form.ed, .edrow:not([hidden]) > td > form:not(.ed)")) {
+      if (form.inert) continue;
+      if (form.matches(".ed")) {
+        const stale = form.dataset.stale;
+        say(form.closest(".set"), "");
+        close(form);
+        if (stale) refresh();
+      } else {
+        const row = form.closest(".edrow");
+        form.reset();
+        says(form);
+        row.hidden = true;
+        row.previousElementSibling.classList.remove("editing");
+      }
+    }
+  }
+  // A device's login form says what is saved for the login that's picked (#629).
+  function says(form) {
+    const picked = $("select[name=login]", form)?.selectedOptions[0];
+    for (const at of $$("[data-says]", form)) at.textContent = picked.dataset[at.dataset.says] ?? "";
+  }
+  document.addEventListener("change", e => {
+    if (e.target.matches("select[name=login]")) says(e.target.form);
+  });
+  // A delete or a move closes an untouched editor, and waits for one with typed text.
   function free(section) {
     const form = $("form.ed", section);
     if (form?.inert) return false;
@@ -167,11 +194,13 @@
   // `link` is what a link from another page fills in. Those inputs count as
   // typed, so nothing replaces them without asking.
   function edit(section, row, link = null) {
-    if (!free(section)) return;
+    if ($("form.ed", section)?.inert) return;
     const source = section.id === "sources";
     const kind = source && (row ? row.dataset.kind : $("[data-kinds]", section)?.value);
     const template = $(source ? `template[data-kind="${kind}"]` : "template", section);
     if (!template) return;
+    shut();
+    say(section, "");
     const form = document.importNode(template.content, true).firstElementChild;
     if (row && "saved" in row.dataset) {
       form.dataset.saved = "";
@@ -475,9 +504,13 @@
     if (!a || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey) return;
     e.preventDefault();
     const at = document.getElementById(a.dataset.edit || a.dataset.cancel), opening = !!a.dataset.edit;
+    shut();       // Cancel drops what was typed too
     at.hidden = !opening;
     at.previousElementSibling.classList.toggle("editing", opening);
-    if (opening) { $("input", at)?.focus(); at.scrollIntoView({block: "nearest"}); }
+    if (opening) {      // the first field that shows, not a hidden input
+      $("select, input:not([type=hidden])", at)?.focus();
+      at.scrollIntoView({block: "nearest"});
+    }
     else $("a[data-edit]", at.previousElementSibling)?.focus();
   });
   document.addEventListener("click", async e => {

@@ -100,18 +100,20 @@
       <form method="post" action="/settings/devices/login" class="devform edbox" autocomplete="off">
         <fieldset class="f"><legend>Config backup for {{ d.name }}</legend>
         <input type="hidden" name="device" value="{{ d.name }}">
+        {% set says = logins.boxes[d.name] %}
+        {% set shown = says[b.login] if b and b.login in says else says[logins.rows[0].name] %}
         <div class="ins">
           <label class="in">Login <select name="login">{% for r in logins.rows %}
-            <option value="{{ r.name }}"{{ " selected" if b and b.login == r.name }}>{{ r.name }}</option>{% endfor %}
+            <option value="{{ r.name }}" data-password="{{ says[r.name][0] }}" data-enable="{{ says[r.name][1] }}"{{ " selected" if b and b.login == r.name }}>{{ r.name }}</option>{% endfor %}
             <option value="">none: no config backup</option></select></label>
           <label class="in">Oxidized model <input name="model" list="oxidized-models-dev" spellcheck="false" placeholder="e.g. ios" value="{{ b.model if b else '' }}"></label>
-          <label class="in">The login's password <input type="password" name="password" autocomplete="new-password" spellcheck="false"></label>
-          <label class="in">Its enable password, if it has one <input type="password" name="enable" autocomplete="new-password" spellcheck="false"></label>
+          <label class="in">The login's password <span data-says="password">{{ shown[0] }}</span>
+            <input type="password" name="password" autocomplete="new-password" spellcheck="false"></label>
+          <label class="in">Enable password (optional) <span data-says="enable">{{ shown[1] }}</span>
+            <input type="password" name="enable" autocomplete="new-password" spellcheck="false"></label>
         </div>
-        <p class="hint">patchbay sends a saved password only to the devices that it was saved for: a login
-          new to this device takes its password again, and its enable password too when it has one. A login
-          has one password for all its devices, so what you type here replaces it for each of them. A new
-          model, or no login, takes none. Taking the login away leaves the history of its backups on Configs.</p>
+        <p class="hint">A password you type here replaces it for every device that uses this login.
+          Taking the login away keeps its backup history on Configs.</p>
         <p class="foot"><button type="submit" class="go">Save</button>
           <a class="lk" href="{{ settings_url('devices') }}#device-{{ d.name }}" data-cancel="device-{{ d.name }}-edit">Cancel</a></p>
         </fieldset>

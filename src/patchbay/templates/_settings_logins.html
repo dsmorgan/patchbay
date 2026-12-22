@@ -66,7 +66,7 @@
     <tr class="row{{ ' editing' if editing }}" id="login-{{ loop.index }}">
       <td class="wrap" data-l="Login">{{ r.name }}</td><td class="mono wrap" data-l="User name">{{ r.user }}</td>
       <td data-l="Password">{% if r.state == "saved" %}{{ r.state_text }}{% else %}{{ chipped(r.state_text) }}{% endif %}</td>
-      <td data-l="Enable password">{{ "saved" if r.enable else "none" }}</td>
+      <td data-l="Enable password">{{ "can't tell" if r.state == "unreadable" else "saved" if r.enable else "none" }}</td>
       <td class="wrap" data-l="Devices">{% for d in r.devices %}<a href="{{ settings_url('devices') }}#device-{{ d.name }}">{{ d.name }}</a> <span class="muted">({{ d.model }}{{ ", paused" if d.paused }})</span>{% if d.odd %} <span class="tag warn">unknown model</span> <span class="muted">the engine's Oxidized has no model {{ d.model }}</span>{% endif %}{{ ", " if not loop.last }}{% else %}<span class="muted">none</span>{% endfor %}</td>
       <td class="acts">{% if logins.editable %}
         <a class="lk" href="?edit={{ r.id }}#login-{{ loop.index }}-edit" data-edit="login-{{ loop.index }}-edit"
