@@ -23,7 +23,7 @@ from pathlib import Path
 
 import httpx
 
-from . import db, device_view, spare_ports
+from . import addresses, db, device_view, spare_ports
 from . import routed
 from .attention import DEVICE_STALE_S
 from .config import Settings
@@ -386,6 +386,14 @@ def generate(settings: Settings) -> str:
         subnets = [dict(r) for r in conn.execute("SELECT * FROM subnets ORDER BY cidr")]
         endpoints = [dict(r) for r in conn.execute(
             "SELECT * FROM endpoints ORDER BY hostname IS NULL, hostname, mac")]
+        # every address of each endpoint and guest, as /clients and /guests
+        # list them (#579)
+        book = addresses.Book(conn)
+        for e in endpoints:
+            e["addrs"] = book.for_mac(e["mac"], e["ip"], e["source"])
+        guest_addrs = {d["name"]: book.for_device(d["name"], d["mgmt_ip"], d["source"])
+                       for d in devices if (d["parent"] or d["role"] == "vm")
+                       and d["role"] != "unmanaged-switch"}
         gateways = [dict(r) for r in conn.execute(
             "SELECT * FROM gateways WHERE last_seen >= ? ORDER BY name",
             (db.now() - DEVICE_STALE_S,))]
@@ -474,6 +482,7 @@ def generate(settings: Settings) -> str:
             busy.get(d["name"], set()))
         d["vlan_backup"] = device_view.oldest_backup(r["vp"] for r in d["port_rows"])
         d["spares"] = spares.get(d["name"], [])
+        d["addrs"] = guest_addrs.get(d["name"])
         d["tunnels"] = tunnels_by_dev.get(d["name"], [])
         d["graphs"] = graphs_by_dev.get(d["name"], [])
         d["graphs_missing"] = bool(graphs_error) and not d["graphs"] and any(

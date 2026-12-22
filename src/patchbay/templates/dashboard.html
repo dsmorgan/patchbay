@@ -133,7 +133,7 @@
         <tr><th>VM</th><th>IP</th><th>Guest OS</th><th>State</th></tr>
         {% for v in guests %}
         <tr>
-          {{ ui.guest_cells(v) }}
+          {{ ui.guest_cells(v, guest_addrs.get(v.name)) }}
         </tr>
         {% endfor %}
       </table>
@@ -155,7 +155,7 @@
   <tr>
     <td><span class="dot {{ v | dot }}" title="{{ v | dot_title }}"></span><a href="/device/{{ v.name | urlencode }}">{{ v.name }}</a></td>
     <td class="muted">{{ v.parent or '-' }}</td>
-    <td class="mono">{{ v.mgmt_ip or '-' }}</td>
+    <td class="mono">{{ v.mgmt_ip or '-' }}{{ ui.addr_more(guest_addrs.get(v.name)) }}</td>
     <td class="muted">{{ v.os or '-' }}</td>
     <td>{{ v.status }}</td>
   </tr>

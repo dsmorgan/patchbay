@@ -44,15 +44,29 @@ elif b %}<p class="muted" style="font-size: 0.8rem; margin: 0 0 0.5rem">802.1Q a
   <span{% if b.old %} style="color: var(--warn)"{% endif %}>{{ b.age_min | age }} {{ 'before generation' if snapshot else 'ago' }}{%
   if b.old %}: over 36 hours old, so a port changed since shows its old VLANs{% endif %}</span></p>{% endif %}
 {%- endmacro %}
-{% macro guest_cells(v) -%}
+{# every address of a row (#579), from addresses.listed: the column keeps
+   the one it shows, and "+N" lists them all, on hover, click, or tap, in a
+   popup above the page (_addrs.html), so the table never widens #}
+{% macro addr_more(addrs) -%}
+{% set more = (addrs or []) | rejectattr('shown') | list %}{% if more -%}
+<div class="addrs"><button type="button" class="addrs-n" aria-expanded="false"
+  aria-label="{{ more | length }} more address{{ 'es' if more | length != 1 }}: list every address">+{{ more | length }}</button><div
+  class="addrs-pop" popover="manual"><table>
+  <tr><th>Family</th><th>Address</th><th>Source</th><th>NIC</th></tr>
+  {% for a in addrs %}<tr{% if a.shown %} class="addrs-shown"{% endif %}><td>{{ a.family }}</td><td class="mono">{{ a.ip }}</td><td>{{ a.sources | join(', ') or '-' }}</td><td>{{ a.nic or '-' }}</td></tr>
+  {% endfor %}</table>
+  <p class="addrs-note">Link-local addresses (fe80::/10, 169.254.0.0/16) aren't listed.</p></div></div>
+{%- endif %}
+{%- endmacro %}
+{% macro guest_cells(v, addrs=none) -%}
 <td><span class="dot {{ v | dot }}" title="{{ v | dot_title }}"></span><a href="/device/{{ v.name | urlencode }}">{{ v.name }}</a></td>
-    <td class="mono">{{ v.mgmt_ip or '-' }}</td>
+    <td class="mono">{{ v.mgmt_ip or '-' }}{{ addr_more(addrs) }}</td>
     <td class="muted">{{ v.os or '-' }}</td>
     <td>{{ v.status }}</td>
 {%- endmacro %}
-{% macro endpoint_cells(e) -%}
+{% macro endpoint_cells(e, addrs=none) -%}
 <td>{{ e.hostname or '-' }}</td>
-    <td class="mono">{{ e.ip or '-' }}</td>
+    <td class="mono">{{ e.ip or '-' }}{{ addr_more(addrs) }}</td>
     <td class="mono muted">{{ e.mac }}</td>
 {%- endmacro %}
 {# the spare ports for one cabled port (#295), from spare_ports.find: the

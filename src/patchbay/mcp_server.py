@@ -164,6 +164,27 @@ UNMANAGED_STATUS = ("for an unmanaged switch, unknown while the port that feeds 
 UNMANAGED_LAST_SEEN = "Null for an unmanaged switch whose status is unknown"
 
 
+class Address(BaseModel):
+    ip: str
+    family: Literal["IPv4", "IPv6"]
+    sources: list[str] = Field(
+        description="Who reports it, each as source and kind: vsphere guest "
+                    "(the VM's guest tools), unifi client, opnsense ndp, "
+                    "opnsense arp, opnsense lease, and so on; a bare source "
+                    "name for an address only the endpoint row holds")
+    nic: str | None = Field(description="The NIC that has it: the VM adapter "
+                            "the guest tools name, else the device's interface "
+                            "with that MAC; null when unknown")
+
+
+ADDRESSES = ("Every IPv4 and IPv6 address that a source reports for its MACs, "
+             "IPv4 first: the one shown and any others, such as a VM's other "
+             "addresses from its guest tools, a wireless client's IPv6 "
+             "addresses from the controller, and the firewall's ARP, NDP, and "
+             "DHCP rows. Listed, never judged: drift and placement don't read "
+             "the others. Link-local addresses are left out")
+
+
 class DeviceHit(BaseModel):
     name: str
     role: str | None
@@ -185,6 +206,7 @@ class DeviceHit(BaseModel):
                          "'interface MAC, from IPAM' (only IPAM links the query "
                          "to that MAC; see notes)")
     interface: str | None = Field(description="The interface that matched, if one did")
+    addresses: list[Address] = Field(default_factory=list, description=ADDRESSES)
 
 
 class EndpointHit(BaseModel):
@@ -206,6 +228,7 @@ class EndpointHit(BaseModel):
                     "poll has recorded when it began, or no complete poll "
                     "has looked since it was last seen; or it has no "
                     "placement (device is null)")
+    addresses: list[Address] = Field(default_factory=list, description=ADDRESSES)
 
 
 class MacTableHit(BaseModel):
@@ -289,7 +312,8 @@ def find(query: str) -> FindResult:
     query to a MAC, or a MAC to a name that another host has too, a note
     says so: IPAM can be outdated, so don't report the link as observed.
     A note also says when only its hostname links a MAC to a device: it can
-    be a clone. A MAC that holds several addresses has one endpoints entry
+    be a clone. Each device and endpoint lists every IPv4 and IPv6 address
+    its sources report for its MACs. A MAC that holds several addresses has one endpoints entry
     per address, each placed where the MAC is; on an entry for an address
     other than the MAC's first, stale also says whether its source still
     sees the MAC at that address. An endpoint with stale set may be placed
@@ -470,6 +494,7 @@ class PortEndpoint(BaseModel):
     vlan: int | None
     source: str = Field(description="The collector that reported it")
     last_seen: str | None
+    addresses: list[Address] = Field(default_factory=list, description=ADDRESSES)
 
 
 class OtherEndpoint(PortEndpoint):
@@ -595,6 +620,7 @@ class Guest(BaseModel):
                                   "rather than an address")
     os: str | None
     last_seen: str | None
+    addresses: list[Address] = Field(default_factory=list, description=ADDRESSES)
 
 
 class Tunnel(BaseModel):
@@ -693,10 +719,11 @@ def _port_vlans(vp: dict | None) -> PortVlans | None:
         config_backup_old=bool(vp["backup"] and vp["backup"]["old"]))
 
 
-def _endpoint(e) -> dict:
+def _endpoint(e, page: dict) -> dict:
     return {"mac": e["mac"], "ip": e["ip"], "hostname": e["hostname"],
             "vlan": e["vlan"], "source": e["source"],
-            "last_seen": iso_utc(e["last_seen"])}
+            "last_seen": iso_utc(e["last_seen"]),
+            "addresses": page.get("endpoint_addrs", {}).get(e["mac"], [])}
 
 
 def _mgmt(stored: str | None) -> dict:
@@ -718,7 +745,8 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
     time, and each port's oper and admin status, speed, current rates,
     description, VLANs, the cables at it, and the endpoints on it. Also
     the device's links, VPN tunnels, guest VMs (for a hypervisor), and
-    endpoints tied to no port (wireless clients by SSID).
+    endpoints tied to no port (wireless clients by SSID). Each guest and
+    endpoint lists every IPv4 and IPv6 address its sources report.
 
     `name` is a device name or an alias, resolved as the page resolves
     it: case, surrounding spaces, and a DNS domain don't matter. An
@@ -825,7 +853,7 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
             cables=[_cable(link, dev_name)
                     for link in page["links_by_port"].get(p["name"], [])],
             endpoint_count=len(eps),
-            endpoints=[PortEndpoint(**_endpoint(e)) for e in _cap(eps, ep_limit, out)],
+            endpoints=[PortEndpoint(**_endpoint(e, page)) for e in _cap(eps, ep_limit, out)],
             last_change=iso_utc(_col(p, "last_change")),
             counters=counters,
             last_seen=iso_utc(p["last_seen"]), stale=stale))
@@ -838,10 +866,11 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
         detail=t["detail"]) for t in _cap(page["tunnels"], find_mod.FIND_LIMIT, out)]
     out["guests"] = [Guest(
         name=g["name"], status=g["status"], **_mgmt(g["mgmt_ip"]), os=g["os"],
-        last_seen=iso_utc(g["last_seen"]))
+        last_seen=iso_utc(g["last_seen"]),
+        addresses=page.get("guest_addrs", {}).get(g["name"], []))
         for g in _cap(page["children"], find_mod.FIND_LIMIT, out)]
     out["endpoints_other"] = [
-        OtherEndpoint(**_endpoint(e), interface=e["interface"])
+        OtherEndpoint(**_endpoint(e, page), interface=e["interface"])
         for e in _cap(page["endpoints_other"], find_mod.FIND_LIMIT, out)]
     out["counts"] = DeviceCounts(
         ports=len(ports), links=len(page["links"]), tunnels=len(page["tunnels"]),

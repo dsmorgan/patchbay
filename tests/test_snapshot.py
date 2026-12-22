@@ -545,6 +545,27 @@ def test_snapshot_carries_vpn_tunnels(clean_env, tmp_path):
     assert "before generation" in t          # handshake age is humanized
 
 
+def test_snapshot_lists_every_address_of_guests_and_endpoints(clean_env, tmp_path):
+    """#579: a VM's device card and the endpoint table carry the same "+N"
+    pill and list as the live pages, with the script that opens them."""
+    import re
+
+    from tests.test_web import _addresses_db
+
+    _addresses_db(tmp_path)
+    from patchbay.config import load_settings
+    from patchbay.snapshot import write_snapshot
+
+    clean_env.setenv("PATCHBAY_SNAPSHOT_DIR", str(tmp_path / "snaps"))
+    t = write_snapshot(load_settings()).read_text()
+    card = t.split('id="dev-vm-a"', 1)[1].split("</section>", 1)[0]
+    assert re.findall(r'class="addrs-n"[^>]*>(\+\d+)</button>', card) == ["+2"]
+    assert '<td class="mono">2001:db8::a</td><td>vsphere guest</td>' in card
+    endpoints = t.split("<h2>Endpoints (", 1)[1].split("</table>\n</div>", 1)[0]
+    assert '<td class="mono">2001:db8::50</td><td>opnsense ndp, unifi client</td>' in endpoints
+    assert t.count("document.addEventListener(\"pointerover\"") == 1
+
+
 def test_snapshot_retention(clean_env, tmp_path):
     from tests.test_web import seed
 

@@ -32,7 +32,7 @@ from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Res
 from fastapi.templating import Jinja2Templates
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import alert_view, alerting, db, expected_tunnels, known_cables, silences, transports
+from . import addresses, alert_view, alerting, db, expected_tunnels, known_cables, silences, transports
 from . import access, config, mcp_token, rotation
 from . import devices as managed_devices
 from . import neighbors, snmp_rotation, wizard
@@ -567,7 +567,11 @@ def dashboard(request: Request):
         return templates.TemplateResponse(request, "dashboard.html", {
             "gateways": gateways, "fabric": fabric, "aps": aps,
             "hypervisors": hypervisors, "vms_by_host": vms_by_host,
-            "orphan_vms": orphan_vms, "exceptions": exceptions, "checked": checked,
+            "orphan_vms": orphan_vms,
+            # every address of each guest, behind its "+N" (#579)
+            "guest_addrs": addresses.for_guests(
+                conn, [*orphan_vms, *(v for vs in vms_by_host.values() for v in vs)]),
+            "exceptions": exceptions, "checked": checked,
             "attn_summary": attn_summary,
             "counts": counts, "detail": detail, "sub": sub, **_header(conn, settings),
             "onboarding": onboarding,
@@ -5230,6 +5234,8 @@ def all_clients(request: Request, state: str | None = None):
         return templates.TemplateResponse(request, "allclients.html", {
             "rows": rows, "show_all": show_all,
             "n_total": n_total, "n_active": n_active,
+            # every address of each client, behind its "+N" (#579)
+            "addrs": addresses.for_endpoints(conn, [r["e"] for r in rows]),
         })
     finally:
         conn.close()
@@ -5254,6 +5260,8 @@ def all_guests(request: Request, state: str | None = None):
         shown = guests if show_all else [g for g in guests if g["status"] == "up"]
         return templates.TemplateResponse(request, "allguests.html", {
             "guests": shown, "show_all": show_all,
+            # every address of each guest, behind its "+N" (#579)
+            "addrs": addresses.for_guests(conn, shown),
             "n_total": n_total, "n_running": n_running,
             "as_devices": [g["name"] for g in shown if g["role"] in DEVICE_ROLES],
         })

@@ -1,0 +1,99 @@
+{# The "+N" address lists (#579, _ui.html addr_more): a pill after a row's
+   address that opens every address the sources report. The list is a
+   popover in the top layer, placed under the pill, so neither a table nor
+   its scroll box widens or clips it. A mouse opens it on hover, and it
+   closes when the pointer leaves; a click, a tap, Enter, or Space opens it
+   until a second press, Escape, or a press elsewhere. Delegated, so rows
+   that a live refresh swaps in work too. Included once, in the head, by
+   base.html and by the snapshot. #}
+<style>
+  .addrs { display: inline; white-space: nowrap; }
+  .addrs-n { font: inherit; font-family: var(--font-ui); font-size: 0.7rem; line-height: 1.35;
+             color: var(--accent); background: none; cursor: pointer;
+             border: 1px solid var(--line); border-radius: 999px;
+             padding: 0 0.4rem; margin-left: 0.4rem; vertical-align: 1px; }
+  .addrs-n:hover, .addrs.open .addrs-n { background: var(--hover); border-color: var(--accent); }
+  .addrs-n:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .addrs-pop { display: none; position: fixed; inset: auto; margin: 0; z-index: 60;
+               max-width: min(44rem, calc(100vw - 16px)); max-height: 60vh; overflow: auto;
+               background: var(--card); color: var(--ink); white-space: normal;
+               font-family: var(--font-ui); font-size: 0.85rem; font-weight: 400;
+               border: 1px solid var(--line); border-radius: 8px; padding: 0.45rem 0.75rem 0.5rem;
+               box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45); }
+  .addrs-pop.open { display: block; }
+  .addrs-pop table { width: auto; }
+  .addrs-pop td { white-space: nowrap; padding: 0.2rem 1rem 0.2rem 0; }
+  .addrs-pop th { padding-right: 1rem; }
+  .addrs-note { color: var(--muted); font-size: 0.72rem; margin: 0.35rem 0 0; }
+</style>
+<script>
+(() => {
+  let seq = 0;
+  const popOf = w => w.querySelector(".addrs-pop");
+  const btnOf = w => w.querySelector(".addrs-n");
+  const openOnes = () => document.querySelectorAll(".addrs.open");
+  // under the pill, or above it when the window has no room below
+  const place = w => {
+    const r = btnOf(w).getBoundingClientRect(), p = popOf(w);
+    let top = r.bottom + 4;
+    if (top + p.offsetHeight > innerHeight - 8) top = Math.max(8, r.top - p.offsetHeight - 4);
+    p.style.top = top + "px";
+    p.style.left = Math.max(8, Math.min(r.left, innerWidth - p.offsetWidth - 8)) + "px";
+  };
+  const close = w => {
+    const p = popOf(w);
+    clearTimeout(w._addrsTimer);
+    w.classList.remove("open");
+    p.classList.remove("open");
+    if (p.hidePopover && p.matches(":popover-open")) p.hidePopover();
+    w.dataset.pinned = "";
+    btnOf(w).setAttribute("aria-expanded", "false");
+  };
+  const open = (w, pinned) => {
+    openOnes().forEach(o => { if (o !== w) close(o); });
+    const p = popOf(w), b = btnOf(w);
+    clearTimeout(w._addrsTimer);
+    if (!p.id) p.id = "addrs-" + (++seq);
+    b.setAttribute("aria-controls", p.id);
+    w.classList.add("open");
+    p.classList.add("open");
+    if (p.showPopover && !p.matches(":popover-open")) p.showPopover();
+    w.dataset.pinned = pinned ? "1" : "";
+    b.setAttribute("aria-expanded", "true");
+    place(w);
+  };
+  document.addEventListener("click", e => {
+    const b = e.target.closest && e.target.closest(".addrs-n");
+    if (!b) return;
+    const w = b.closest(".addrs");
+    if (w.classList.contains("open") && w.dataset.pinned) close(w); else open(w, true);
+  });
+  document.addEventListener("pointerover", e => {
+    if (e.pointerType !== "mouse") return;
+    const w = e.target.closest && e.target.closest(".addrs");
+    if (!w) return;
+    clearTimeout(w._addrsTimer);
+    if (!w.classList.contains("open")) open(w, false);
+  });
+  document.addEventListener("pointerout", e => {
+    if (e.pointerType !== "mouse") return;
+    const w = e.target.closest && e.target.closest(".addrs");
+    if (!w || w.dataset.pinned || (e.relatedTarget && w.contains(e.relatedTarget))) return;
+    w._addrsTimer = setTimeout(() => close(w), 250);
+  });
+  document.addEventListener("pointerdown", e => {
+    openOnes().forEach(w => { if (!w.contains(e.target)) close(w); });
+  });
+  document.addEventListener("keydown", e => {
+    if (e.key !== "Escape") return;
+    openOnes().forEach(w => {
+      const inside = w.contains(document.activeElement);
+      close(w);
+      if (inside) btnOf(w).focus();
+    });
+  });
+  const follow = () => openOnes().forEach(place);
+  addEventListener("scroll", follow, true);
+  addEventListener("resize", follow);
+})();
+</script>

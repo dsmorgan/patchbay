@@ -481,7 +481,9 @@ def device_page(conn: sqlite3.Connection, name: str, capacities: dict,
     `as_shown`. `stale` and `live` are `device_liveness`, but an unmanaged
     switch that is unknown isn't stale: its feeding port may have gone down
     a minute ago. `stale_ports` names the listed ports no source has
-    reported recently (`port_stale`).
+    reported recently (`port_stale`). `guest_addrs` (by name) and
+    `endpoint_addrs` (by MAC) list every address of each guest and endpoint
+    (`addresses.listed`, #579).
     `capacities` is `settings.capacities`."""
     dev = conn.execute("SELECT * FROM devices WHERE name = ?", (name,)).fetchone()
     if dev is None:
@@ -564,7 +566,12 @@ def device_page(conn: sqlite3.Connection, name: str, capacities: dict,
     # down device's stored figure is the last one, and "up since" would lie
     from . import db
     boot = db.boot_info(conn, name) if liveness["live"] else None
+    # every address of each guest and endpoint, behind its "+N" (#579)
+    from . import addresses
+    book = addresses.Book(conn) if children or endpoints else None
     return {
+        "guest_addrs": addresses.for_guests(conn, children, book) if book else {},
+        "endpoint_addrs": addresses.for_endpoints(conn, endpoints, book) if book else {},
         "booted_at": boot["booted_at"] if boot else None,
         "d": dev, "ports": ports, "kernel_ports": kernel_ports,
         "vnic_ports": vnic_ports,

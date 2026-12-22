@@ -17,7 +17,7 @@
   {% for v in guests %}
   <tr>
     <td>{% if v.parent %}<a href="/device/{{ v.parent | urlencode }}">{{ v.parent }}</a>{% else %}<span class="muted">-</span>{% endif %}</td>
-    {{ ui.guest_cells(v) }}
+    {{ ui.guest_cells(v, addrs.get(v.name)) }}
   </tr>
   {% endfor %}
 </table>

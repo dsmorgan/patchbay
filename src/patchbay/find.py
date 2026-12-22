@@ -128,7 +128,9 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
     sighting),
     `links` (cables at a matched device), `ipam` (IPAM records), `maps`
     (the labels each map draws for it), and `notes` (why something isn't
-    drawn, where the model says, and what rests on IPAM alone).
+    drawn, where the model says, and what rests on IPAM alone). Each device
+    and endpoint carries `addresses`: every address a source reports for
+    its MACs (`addresses.Book`, #579).
 
     A name finds each MAC that has it as its hostname or DHCP hostname, or
     whose address has it in IPAM. A device's name as DHCP hostname counts only
@@ -398,6 +400,15 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
             e["stale"] = None
     out["mac_table"] = _capped(fdb, out)
     out["devices"] = _capped(sorted(dev_hits.values(), key=lambda d: d["name"]), out)
+    # every address that a source reports for each MAC (#579): listed, never
+    # judged, so nothing above reads them
+    if out["devices"] or out["endpoints"]:
+        from .addresses import Book
+        book = Book(conn)
+        for e in out["endpoints"]:
+            e["addresses"] = book.for_mac(e["mac"], e["ip"], e["source"])
+        for d in out["devices"]:
+            d["addresses"] = book.for_device(d["name"], d["mgmt_ip"])
 
     from . import routed
     from .web import build_topology_graph
