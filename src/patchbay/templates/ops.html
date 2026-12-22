@@ -4,39 +4,28 @@
 
 {% if host_exposed %}
 <div id="hostwarn" style="border: 1px solid var(--warn); border-radius: 8px;
-            padding: 0.6rem 1rem; margin: 0.8rem 0; max-width: 700px">
-  <div style="color: var(--warn); font-weight: 600; font-size: 0.85rem">
-    ⚠ Open to any web page you visit</div>
-  <div class="muted" style="font-size: 0.78rem; margin-top: 0.3rem">
-    Sign-in is off (<span class="mono">PATCHBAY_AUTH=none</span>) and patchbay
-    answers to any hostname. A malicious site can point its own name at this
-    address and use the UI from your browser. Set
-    <span class="mono">PATCHBAY_ALLOWED_HOSTS</span> in your env file to the
-    names you reach patchbay by, or turn on sign-in.</div>
+            padding: 0.5rem 1rem; margin: 0.8rem 0; max-width: 700px; font-size: 0.82rem"
+     title="Sign-in is off (PATCHBAY_AUTH=none) and patchbay answers to any hostname, so a malicious site can point its own name at this address and use the UI from your browser. Set PATCHBAY_ALLOWED_HOSTS in your env file to the names you reach patchbay by, or turn on sign-in.">
+  <strong style="color: var(--warn)">⚠ Open to any web page you visit.</strong>
+  <span class="muted">Sign-in is off and patchbay answers to any hostname. Set
+  <span class="mono">PATCHBAY_ALLOWED_HOSTS</span> or turn on sign-in.</span>
 </div>
 {% endif %}
 {% if oidc_tls_unverified %}
 <div id="oidctlswarn" style="border: 1px solid var(--warn); border-radius: 8px;
-            padding: 0.6rem 1rem; margin: 0.8rem 0; max-width: 700px">
-  <div style="color: var(--warn); font-weight: 600; font-size: 0.85rem">
-    ⚠ Sign-in doesn't verify the identity provider</div>
-  <div class="muted" style="font-size: 0.78rem; margin-top: 0.3rem">
-    <span class="mono">PATCHBAY_AUTH=oidc</span> with
-    <span class="mono">PATCHBAY_TLS_VERIFY</span> off: patchbay trusts the
-    provider's token and userinfo answers without checking its certificate.
-    Set <span class="mono">PATCHBAY_TLS_VERIFY</span> in your env file to
-    <span class="mono">1</span> or to a CA bundle path.</div>
+            padding: 0.5rem 1rem; margin: 0.8rem 0; max-width: 700px; font-size: 0.82rem"
+     title="PATCHBAY_AUTH=oidc with PATCHBAY_TLS_VERIFY off: patchbay trusts the provider's token and userinfo answers without checking its certificate.">
+  <strong style="color: var(--warn)">⚠ Sign-in doesn't verify the identity provider.</strong>
+  <span class="muted">Set <span class="mono">PATCHBAY_TLS_VERIFY</span> to
+  <span class="mono">1</span> or a CA bundle path.</span>
 </div>
 {% endif %}
 {% if unreadable %}
-<div style="border: 1px solid var(--warn); border-radius: 8px; padding: 0.6rem 1rem;
-            margin-bottom: 0.8rem; max-width: 700px">
-  <div style="color: var(--warn); font-weight: 600; font-size: 0.85rem">
-    ⚠ Could not read the settings</div>
-  <div class="muted" style="font-size: 0.78rem; margin-top: 0.3rem">
-    The database is locked or damaged. Your settings aren't lost, but patchbay
-    doesn't poll until it can read them. If this lasts longer than a poll,
-    restore a backup.</div>
+<div style="border: 1px solid var(--warn); border-radius: 8px; padding: 0.5rem 1rem;
+            margin-bottom: 0.8rem; max-width: 700px; font-size: 0.82rem"
+     title="The database is locked or damaged. Your settings aren't lost, but patchbay doesn't poll until it can read them. If this lasts longer than a poll, restore a backup.">
+  <strong style="color: var(--warn)">⚠ Could not read the settings.</strong>
+  <span class="muted">patchbay doesn't poll until it can. Restore a backup if this lasts.</span>
 </div>
 {% endif %}
 {% if warnings %}
@@ -51,8 +40,7 @@
 <nav class="tabs" id="opstabs">
   <a class="{{ 'on' if tab == 'status' }}" href="/ops">Status</a>
   <a class="{{ 'on' if tab == 'collect' }}" href="/ops?tab=collect">Collect</a>
-  {% if pins %}<a class="{{ 'on' if tab == 'pins' }}" href="/ops?tab=pins">LibreNMS pins{% if pins.fix %}
-    <span class="tabn" title="{{ pins.fix }} to fix">{{ pins.fix }}</span>{% endif %}</a>{% endif %}
+  {% if pins %}<a class="{{ 'on' if tab == 'pins' }}" href="/ops?tab=pins">LibreNMS pins<span class="tabn" id="pintabn" title="{{ pins.fix or 0 }} to fix"{% if not pins.fix %} hidden{% endif %}>{{ pins.fix or 0 }}</span></a>{% endif %}
   <a class="{{ 'on' if tab == 'env' }}" href="/ops?tab=env">Env file</a>
 </nav>
 <script>
@@ -61,9 +49,17 @@
   const h = location.hash.slice(1);
   const tab = /^pin/.test(h) ? "pins" : /^(lastpoll|pollcost|remembered)$/.test(h) ? "collect"
     : h === "effconfig" ? "env" : /^(review|version|stack|engine|backup)/.test(h) ? "status" : null;
-  if (tab && tab !== {{ tab | tojson }})
+  // only to a tab that has a link above: no pins panel, no pins tab, no loop
+  const link = tab && document.querySelector(`#opstabs a[href="${tab === "status" ? "/ops" : "/ops?tab=" + tab}"]`);
+  if (link && tab !== {{ tab | tojson }})
     location.replace(`/ops${tab === "status" ? "" : "?tab=" + tab}${location.hash}`);
 })();
+// a Sync swaps the pins table in place: keep the tab's count in step
+new MutationObserver(() => {
+  const f = document.getElementById("pinfix"), n = document.getElementById("pintabn");
+  if (!f || !n || n.textContent === f.dataset.fix) return;
+  n.textContent = f.dataset.fix; n.title = `${f.dataset.fix} to fix`; n.hidden = f.dataset.fix === "0";
+}).observe(document.body, {childList: true, subtree: true});
 </script>
 
 <style>
@@ -123,10 +119,7 @@
     address for it{% else %}the address it last resolved to{% endif %}{% if r.ago %}
     ({{ r.ago }} ago){% endif %}.</div>
   {% endfor %}
-  <div class="muted" style="font-size: 0.72rem; margin-top: 0.4rem">Only a source's own
-    connections fall back: to the address patchbay last resolved for it, or, only over
-    HTTPS with its certificate checked, to the one address IPAM records under exactly
-    its name.</div>
+  <div class="muted" style="font-size: 0.72rem; margin-top: 0.4rem">Only a source's own connections fall back, to the address it last resolved or that IPAM records.</div>
 </div>
 {% endif %}
 {% if poll_cost %}
@@ -158,6 +151,7 @@
    title="patchbay sets each LibreNMS device's IP override to the address DNS gives for its name, so a DNS outage doesn't mark every device down. It never changes an override that it didn't set, and never writes a device marked Don't pin.">Pins each LibreNMS device's IP override to its DNS address.</p>
 {% include "_actions.html" %}
 <div id="pins" data-live>
+<span id="pinfix" data-fix="{{ pins.fix or 0 }}" hidden></span>
 <p style="font-size: 0.85rem; margin: 0.3rem 0">Mode:
   <a href="{{ settings_url('polling') }}" class="mono">{{ pins.mode }}</a>
   <span class="muted">· {{ pins.mode_text }}</span></p>
@@ -181,8 +175,8 @@
 {% if pins.can_sync and pins.devices %}
 <p style="margin: 0.5rem 0"><button class="go pinact" data-pin-sync
   {{ "disabled" if not pins.pending }}>Sync all ({{ pins.pending }})</button>
-  <span class="muted" style="font-size: 0.78rem">Pins each unpinned device, and each pin
-  patchbay set that differs from DNS. Leaves overrides that patchbay didn't set.</span></p>
+  <span class="muted" style="font-size: 0.78rem">Pins unpinned devices and fixes pins patchbay set;
+  leaves overrides it didn't set.</span></p>
 {% endif %}
 {% if pins.devices %}
 <div class="scroll" style="max-width: 1100px"><table class="rows" style="font-size: 0.8rem">
@@ -266,9 +260,6 @@
 {% elif tab == 'env' %}
 <p class="muted" style="margin: 0.2rem 0 0.4rem"
    title="patchbay never writes to your env file. The settings you can change in patchbay are on Settings.">Change these in your env file and restart patchbay. <a href="/settings">Settings</a> has the rest.</p>
-edit your env file and restart patchbay. It never writes to that file. Your data
-sources and the settings you can change in patchbay are on
-<a href="/settings">Settings</a>.</p>
 <div class="scroll" id="effconfig" data-live style="max-width: 900px">
 {% for section, rows in config %}
 <table style="margin-bottom: 1rem">
@@ -412,11 +403,17 @@ document.getElementById("review").addEventListener("click", async e => {
 {% if stack_health %}
 <div id="stack-health-panel" aria-live="polite"><p class="muted" style="font-size: 0.8rem">Asking the
 engines how they are...</p></div>
+{% if rotation or engine_db %}<div id="creds-fallback" hidden>
+<h2>Engine credentials</h2>
+{% include "_engine_credentials.html" %}
+</div>{% endif %}
 <script>
 fetch("/ops/stack-health" + location.search, {headers: {"Accept": "text/html"}}).then(r => r.ok ? r.text() : Promise.reject())
   .then(h => { document.getElementById("stack-health-panel").innerHTML = h;
+    document.getElementById("creds-fallback")?.remove();      // the card or the fragment has them
     if (location.hash) document.querySelector(location.hash)?.scrollIntoView(); })
-  .catch(() => { document.getElementById("stack-health-panel").innerHTML =
+  .catch(() => { document.getElementById("creds-fallback")?.removeAttribute("hidden");
+    document.getElementById("stack-health-panel").innerHTML =
     '<p class="muted" style="font-size: 0.8rem">patchbay couldn\'t load the engine health. Reload the page to try again.</p>'; });
 </script>
 {% elif rotation or engine_db %}

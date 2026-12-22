@@ -330,7 +330,7 @@ NAV = [
 ]
 NAV_FOOT = [
     ("/ops", "Ops", "ops",
-     "Collect now, see how the last poll went, and check what your env file sets"),
+     "Engines, polls, pins, and your env file"),
     ("/settings", "Settings", "settings",
      "What patchbay can't discover about your network, and how patchbay behaves"),
 ]

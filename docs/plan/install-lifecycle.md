@@ -293,7 +293,7 @@ engines and a poll afterward (#504).
 
 Each level needs less of patchbay to work than the one before it:
 
-1. **In patchbay:** a **Stack health** panel on **Ops** shows each engine by
+1. **In patchbay:** the engine cards on **Ops > Status** show each engine by
    role, with its version, its last successful work, and its errors.
 2. **Logs:** `docker compose logs monitor`.
 3. **The monitoring engine's UI on localhost:**

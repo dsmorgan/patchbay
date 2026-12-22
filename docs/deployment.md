@@ -586,7 +586,7 @@ the first and go down only as far as you need.
 
 1. **In patchbay.** **Ops** shows each source, its last poll (on its
    **Collect** tab), and its errors. On an install from the stack file, the
-   **Engines** cards on its **Status** tab show each engine by role: a status
+   engine cards on its **Status** tab show each engine by role: a status
    light, its version (or "version unknown"), and when it last did its work.
    **Details** on a card, open when the engine needs a look, lists the
    engine's parts and its last error. For the monitoring engine it covers
@@ -1929,13 +1929,13 @@ the engine keeps every key that it recorded.
 
 ### Rotate the engine's credentials
 
-**Ops**, on the monitoring engine's card under **Details** on the **Status** tab, rotates the monitoring engine's API
+On the **Status** tab, **Ops** rotates the monitoring engine's API
 token and its database password. It shows where each rotation stands
-(requested, in progress, waiting, done, or failed with the engine's reason),
+(in its card's **Details**: requested, in progress, waiting, done, or failed with the engine's reason),
 never a token or a password, and only a signed-in session can start one; with
 sign-in off, `PATCHBAY_OPEN_SOURCE_EDITING` doesn't open it. The history on
 **Settings** records that a rotation was requested, by whom, and how it
-ended, under **Engine credentials**. patchbay never holds the database
+ended. patchbay never holds the database
 password, joins the engines' network, or uses the Docker socket: it writes a
 request file, and the engine's script does the work
 ([ADR-0007](adr/0007-managed-engines.md)).

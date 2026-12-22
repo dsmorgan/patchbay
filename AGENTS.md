@@ -175,7 +175,7 @@ positions, deleting a snapshot or stored config history, sign-in, and
 - `mcp_server.py` — the read-only MCP tools (ADR-0004), on those same builders.
 - The stack file's lifecycle: `managed.py` (which engines the stack runs, from
   the `link` volumes), `stack.py` (the stack file and its `REVISION`),
-  `stack_health.py` (Ops' **Stack health** and the support bundle),
+  `stack_health.py` (Ops' engine cards and the support bundle),
   `premigrate.py` and `release.py` (the pre-upgrade backup and the recorded
   release, ADR-0006), `access.py` (setup mode and the password in the
   database), and `upgrade_notes.py` (the notes in `upgrade_notes.toml`).
