@@ -755,3 +755,15 @@ def test_an_empty_mode_in_the_environment_hides_no_env_file_password(clean_env, 
     clean_env.setenv("PATCHBAY_ENV", str(env_file))
     clean_env.setenv("PATCHBAY_AUTH", "")
     _signs_in_with_the_env_password()
+
+
+def test_setup_mode_pages_carry_no_source_detail(client, monkeypatch):
+    """The top bar's poll time and source ages (#597) are for signed-in
+    visitors: the setup page doesn't build them."""
+    import patchbay.web as web
+    calls = []
+    monkeypatch.setattr(web, "_header", lambda *a, **k: calls.append(1) or {})
+    page = client.get("/setup")
+    assert page.status_code == 200 and 'id="agespan"' not in page.text
+    assert client.get("/topology").status_code == 303
+    assert calls == []

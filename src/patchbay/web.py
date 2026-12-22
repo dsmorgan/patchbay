@@ -144,11 +144,15 @@ def _shell_context(request: Request) -> dict:
             except sqlite3.Error:
                 pass
         # The top bar's poll time, data age and auto-refresh toggle (#597).
-        # Here, not in each handler, so no page can forget them. A visitor
-        # who isn't signed in (the login page) gets no source detail.
-        if not auth.is_public(auth.route_path(request)):
+        # Here, not in each handler, so no page can forget them. Decided on
+        # the sign-in result, not the path: only when setup is done and the
+        # visitor is signed in (or sign-in is off). Anyone else gets no
+        # source detail.
+        settings = load_settings()
+        if not settings.setup and (settings.auth_mode == "none"
+                                   or getattr(request.state, "auth", None)):
             try:
-                ctx.update(_header(conn, load_settings()))
+                ctx.update(_header(conn, settings))
             except sqlite3.Error:
                 pass
         return ctx
