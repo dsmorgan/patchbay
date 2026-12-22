@@ -756,6 +756,16 @@ step "the reset that Ops shows for a database that refuses its password runs und
 # database already takes, which checks the Podman commands themselves: they
 # stop the units, reset through the database's image and volumes, and start
 # the units again, and the engine's next start removes the state file.
+# The engine's start also removes that file, once its database takes the
+# password, which after the restart above can be seconds after every unit
+# runs (#623). Write it only when that start is past the check: its setup,
+# which comes next, has said that the token works.
+engine_started() {
+    local logs
+    logs=$(podman logs patchbay-monitor 2>&1) || return 1
+    grep -q '^patchbay-setup: the API token works' <<< "$logs"
+}
+until_ok 600 "the monitoring engine's start to check its database" engine_started
 px patchbay-monitor sh -c 'd=/run/patchbay/link
 printf "{\"format\": 1, \"state\": \"refused\", \"at\": \"2026-01-01T00:00:00Z\"}\n" > $d/.monitor-db-state.json.ci
 chown 10001:10001 $d/.monitor-db-state.json.ci && chmod 0400 $d/.monitor-db-state.json.ci
