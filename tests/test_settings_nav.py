@@ -418,6 +418,10 @@ def test_the_download_needs_sign_in(path, client, clean_env):
 
 def test_only_the_settings_frame_has_the_full_width_content(client):
     """#586: the shared Settings styles keep the reading cap; the tab frame lifts it."""
-    assert ".settings { max-width: 940px; }" in client.get("/adopt").text
+    from pathlib import Path
+    tpl = Path(nav.__file__).parent / "templates"
+    # the pages that share the styles (wizard, adopt, switch, ...) keep the cap
+    assert ".settings { max-width: 940px; }" in (tpl / "_settings_style.html").read_text()
+    assert "max-width: none" not in (tpl / "_settings_style.html").read_text()
     frame = client.get("/settings/cables").text
     assert ".setframe .settings { max-width: none; }" in frame
