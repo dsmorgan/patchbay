@@ -339,14 +339,18 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
     fresh, failed = attention.source_freshness(conn, settings), failed_polls(conn, settings)
     for r in rows:
         r["poll"] = last_poll(r["name"], fresh, failed) if r["state"] in ("saved", "none") else None
-    # out-of-tree collectors configure themselves and have no SOURCES entry;
-    # list them read-only so this page agrees with the polling count on /settings
-    from .collectors import available
-    plugins = [{"name": n, "title": n.replace("_", " ").title(),
-                "poll": last_poll(n, fresh, failed)}
-               for n in sorted(available(settings)) if n not in SOURCES]
+    # third-party collectors configure themselves and have no SOURCES entry;
+    # list them read-only, with a load error where one failed to load
+    from .collectors import available, plugins as found_plugins
+    live = available(settings)
+    plugs = []
+    for p in sorted(found_plugins(), key=lambda p: p["name"]):
+        n = p["collector"]
+        plugs.append({"name": p["name"], "target": p["target"], "error": p["error"],
+                      "configured": n in live,
+                      "poll": last_poll(n, fresh, failed) if n in live else None})
     return {
-        "plugins": plugins,
+        "plugins": plugs,
         "managed": [{"role": m.role, "title": m.title, "engine": SOURCES[m.source].title,
                      "address": m.address, "state": m.state, "why": m.why,
                      "typed": m.typed,

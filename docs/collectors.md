@@ -365,7 +365,9 @@ proxmox = "patchbay_proxmox:collector"       # instance or zero-arg factory
 
 `pip install patchbay-proxmox` next to patchbay and it is discovered at
 startup. A plugin that fails to import is reported and skipped — it can't
-take the poll down.
+take the poll down. **Settings > Sources** lists each plugin with its entry
+point, whether it loaded and is polled, and, for one that failed to load, a
+short error. The page is read-only: a plugin reads its own settings.
 
 In-tree collectors live in `src/patchbay/collectors/` and self-register with
 `register()` at import.

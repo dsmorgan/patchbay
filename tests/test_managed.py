@@ -492,3 +492,74 @@ def test_switching_leaves_an_entry_that_was_changed_since(link, opened, client, 
 
 def test_a_trailing_dot_is_the_same_host():
     assert managed.points_at_built_in("librenms", "http://monitor.:8000")
+
+
+# --- third-party collector plugins (#610) ----------------------------------------------------
+
+class _Ep:
+    def __init__(self, name, value, obj=None, exc=None):
+        self.name, self.value, self._obj, self._exc = name, value, obj, exc
+
+    def load(self):
+        if self._exc:
+            raise self._exc
+        return self._obj
+
+
+class _Coll:
+    def __init__(self, name, on):
+        self.name, self._on = name, on
+
+    def configured(self, settings):
+        return self._on
+
+    def collect(self, settings, conn):
+        return "ok"
+
+
+@pytest.fixture()
+def plugins(monkeypatch):
+    from importlib import metadata
+
+    from patchbay import collectors
+
+    def install(*eps):
+        monkeypatch.setattr(collectors, "_REGISTRY", dict(collectors._REGISTRY))
+        monkeypatch.setattr(collectors, "_PLUGINS", [])
+        monkeypatch.setattr(collectors, "_discovered", False)
+        monkeypatch.setattr(metadata, "entry_points", lambda group: list(eps))
+    return install
+
+
+def _plugin_section(client):
+    page = client.get("/settings/sources").text
+    return page.split('<section class="set" id="sources"')[1].split("</section>")[0]
+
+
+def test_settings_lists_a_loaded_plugin_with_its_entry_point(plugins, opened, client):
+    plugins(_Ep("proxmox", "patchbay_proxmox:collector", _Coll("proxmox", True)))
+    section = _plugin_section(client)
+    assert 'id="plugin-proxmox"' in section and "patchbay_proxmox:collector" in section
+    assert "loaded and polled" in section and "never polled" in section
+
+
+def test_settings_says_a_plugin_that_isnt_configured_isnt_polled(plugins, opened, client):
+    plugins(_Ep("proxmox", "patchbay_proxmox:collector", _Coll("proxmox", False)))
+    section = _plugin_section(client)
+    assert 'id="plugin-proxmox"' in section and "not configured, so not polled" in section
+
+
+def test_settings_shows_a_short_error_for_a_plugin_that_wont_load(plugins, opened, client):
+    boom = ImportError("No module named 'patchbay_gone'\nTraceback: /home/x/secret.py line 3 " + "x" * 300)
+    plugins(_Ep("gone", "patchbay_gone:collector", exc=boom),
+            _Ep("ok", "patchbay_ok:collector", _Coll("ok", True)))
+    section = _plugin_section(client)
+    assert 'id="plugin-gone"' in section and 'id="plugin-ok"' in section
+    assert "not loaded" in section and "ImportError: No module named" in section
+    assert "Traceback" not in section and "secret.py" not in section
+
+
+def test_settings_shows_no_plugin_table_without_plugins(plugins, opened, client):
+    plugins()
+    section = _plugin_section(client)
+    assert "Collector plugins" not in section and 'id="plugin-' not in section
