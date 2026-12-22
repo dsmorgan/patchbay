@@ -970,7 +970,7 @@ docker run -d --name "$legacy_sim" --network "$legacy_net" --ip 192.0.2.20 --hos
      adduser -D -s /bin/bash backup && printf "backup:%s\n" "$CI_LOGIN" | chpasswd > /dev/null 2>&1 &&
      set -- -o HostKey=/etc/ssh/ssh_host_rsa_key -o KexAlgorithms=diffie-hellman-group1-sha1 \
             -o Ciphers=aes256-cbc -o HostKeyAlgorithms=ssh-rsa -o LogLevel=DEBUG1 &&
-     /usr/sbin/sshd -T "$@" | grep -E "^(kexalgorithms|ciphers|hostkeyalgorithms) " &&
+     /usr/sbin/sshd -T "$@" | tr A-Z a-z | grep -E "^(kexalgorithms|ciphers|hostkeyalgorithms) " &&
      exec /usr/sbin/sshd -D -e "$@"' > /dev/null
 legacy_ready() { grep -q 'Server listening' <<< "$(docker logs "$legacy_sim" 2>&1)"; }
 until_ok 120 "the legacy SSH device to listen" legacy_ready

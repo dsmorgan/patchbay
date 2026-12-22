@@ -8,6 +8,9 @@ put.
 
 ## [Unreleased]
 
+### Changed
+- The monitoring engine image is LibreNMS 26.12.0 (was 26.11.0). The stack test's legacy SSH device now reads `sshd -T` output in either letter case, because the OpenSSH in the newer Alpine prints option names as `KexAlgorithms`, not `kexalgorithms`. (#573)
+
 ## [0.47.0] — 2026-12-21
 
 ### Upgrade notes
