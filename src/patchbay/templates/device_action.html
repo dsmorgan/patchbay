@@ -1,19 +1,19 @@
 {% extends "base.html" %}
 {% block title %}{{ heading }} — patchbay{% endblock %}
-{# A device or SNMP credential change's answer, and a removal's review,
+{# A device or SNMP credential change's answer, and a deletion's review,
    in the Settings page's styles (#486). #}
 {% block page_title %}{{ heading }}{% endblock %}
 {% block purpose %}{% endblock %}
 {% block main %}
 <div class="settings">
 {% if confirm %}
-<p>patchbay removes <b>{{ confirm.name }}</b> ({{ confirm.address }}) from its device list, and asks
+<p>patchbay deletes <b>{{ confirm.name }}</b> ({{ confirm.address }}) from its device list, and asks
 the monitoring engine to delete it. The engine deletes {{ deletes }}. That history can't come back,
 even if you add the device again.</p>
 <form method="post" action="/settings/devices/remove">
   <input type="hidden" name="name" value="{{ confirm.name }}">
   <input type="hidden" name="confirmed" value="yes">
-  <p class="foot"><button type="submit" class="go">Remove {{ confirm.name }} and its history</button>
+  <p class="foot"><button type="submit" class="go">Delete {{ confirm.name }} and its history</button>
   <a href="{{ settings_url('devices') }}">Cancel</a></p>
 </form>
 {% else %}

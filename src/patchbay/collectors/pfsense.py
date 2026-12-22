@@ -12,6 +12,7 @@ from typing import Any
 
 from ..config import Settings
 from .. import db, limits
+from ..words import counted
 from . import listing, register, type_listing
 
 NAME = "pfsense"
@@ -332,7 +333,7 @@ class PfsenseCollector:
                     # running; clients carry an explicit one
                     "status": ("up" if raw in ("up", "connected", "ok", "")
                                else raw),
-                    "detail": (f"{len(conns)} clients" if conns else None),
+                    "detail": (counted(len(conns), "client") if conns else None),
                 })
             db.save_tunnels(conn, device=dev_name, source=NAME,
                             type_="openvpn", rows=rows)
@@ -371,9 +372,9 @@ class PfsenseCollector:
                     n_endpoints += 1
         db.save_sightings(conn, source=NAME, kind="static", rows=statics)
 
-        parts = [f"{n_ifaces} interfaces", "gateways"]
+        parts = [counted(n_ifaces, "interface"), "gateways"]
         if n_endpoints:
-            parts.append(f"{n_endpoints} DHCP static mappings")
+            parts.append(counted(n_endpoints, "DHCP static mapping"))
         summary = "/".join(parts) + " polled"
         if notes:
             summary += f" ({'; '.join(notes)})"

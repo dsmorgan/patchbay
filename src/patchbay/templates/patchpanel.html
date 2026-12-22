@@ -30,21 +30,21 @@
   <tr id="p{{ r.port }}">
     <td class="mono">{{ r.port }}</td>
     <td><a href="/device/{{ r.dev | urlencode }}">{{ r.dev | devlabel }}</a></td>
-    <td class="mono">{{ r.iface }}</td>
+    <td class="mono">{{ r.iface or '-' }}</td>
     {% if r.stale %}<td><span class="dot stale"></span><span title="no source has reported this port {{ 'since ' ~ (r.seen | stamp) if r.seen else 'recently' }}: it last read {{ r.oper or 'no status' }}">not seen</span></td>
     <td class="mono muted">{{ r.speed | speed }}</td>
     {% else %}<td><span class="dot {{ 'up' if r.oper == 'up' else 'down' }}"></span>{{ r.oper or '?' }}</td>
     <td class="mono">{{ r.speed | speed }}</td>{% endif %}
-    <td class="muted">{{ r.descr }}</td>
+    <td class="muted">{{ r.descr or '-' }}</td>
   </tr>
   {% else %}
   <tr>
     <td class="mono muted">{{ r.port }}</td>
-    <td class="muted">—</td>
-    <td class="muted">—</td>
-    <td class="muted">—</td>
-    <td class="muted">—</td>
-    <td class="muted">—</td>
+    <td class="muted">-</td>
+    <td class="muted">-</td>
+    <td class="muted">-</td>
+    <td class="muted">-</td>
+    <td class="muted">-</td>
   </tr>
   {% endif %}
   {% endfor %}

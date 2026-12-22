@@ -94,7 +94,7 @@ SECTIONS: tuple[Section, ...] = (
         ("snmp_credentials",),
         items=(("snmp_credentials", "Add an SNMP credential",
                 "Named, so that many devices can share one. SNMP v1, v2c community, or v3 user "
-                "with authentication and privacy. Add a credential, remove one that no device "
+                "with authentication and privacy. Add a credential, delete one that no device "
                 "uses."),
                ("snmp_credentials", "Change an SNMP credential's secret",
                 "Change secret gives a credential a new community or new passwords. For one "

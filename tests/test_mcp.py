@@ -1516,7 +1516,7 @@ def test_drift_matches_the_drift_page(mcp_client):
         assert f">{e['ip']}</td>" in page and e["seen_at"] in page
     for a in out["unseen"]:
         assert f">{a['ip']}</" in page
-    assert f"({out['dhcp_quiet']} quiet DHCP-pool rows hidden" in page
+    assert f"({out['dhcp_quiet']} quiet DHCP pool addresses not listed)" in page
 
 
 def test_drift_leaves_wan_side_addresses_off_the_external_list(mcp_client, demo_db):

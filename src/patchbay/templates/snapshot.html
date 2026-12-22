@@ -29,7 +29,7 @@
 <body>
 <header>
   <h1>{% include "_mark.html" %}patchbay snapshot</h1>
-  <nav class="muted">generated {{ generated }} · build {{ BUILD }} · {{ totals.total }} devices, {{ totals.up }} up, {{ totals.down }} down{% if totals.paused %}, {{ totals.paused }} paused{% endif %}{% if totals.stale %}, {{ totals.stale }} stale{% endif %}{% set vms = totals.vms %}{% if vms.total %} · {{ vms.total }} VM{{ "s" if vms.total != 1 }}, {{ vms.up }} up, {{ vms.off }} off{% if vms.paused %}, {{ vms.paused }} paused{% endif %}{% if vms.stale %}, {{ vms.stale }} stale{% endif %}{% endif %}</nav>
+  <nav class="muted">generated {{ generated }} · build {{ BUILD }} · {{ totals.total | counted("device") }}, {{ totals.up }} up, {{ totals.down }} down{% if totals.paused %}, {{ totals.paused }} paused{% endif %}{% if totals.stale %}, {{ totals.stale }} stale{% endif %}{% set vms = totals.vms %}{% if vms.total %} · {{ vms.total }} VM{{ "s" if vms.total != 1 }}, {{ vms.up }} up, {{ vms.off }} off{% if vms.paused %}, {{ vms.paused }} paused{% endif %}{% if vms.stale %}, {{ vms.stale }} stale{% endif %}{% endif %}</nav>
   <span class="ages">data age at generation: {% for s, m in ages.items() %}{{ s }} {{ m | age }}{{ " · " if not loop.last }}{% endfor %}</span>
 </header>
 <main>
@@ -56,7 +56,7 @@ network.{% endif %}</p>
 <section class="dev" id="dev-{{ d.name }}">
   <div class="card {{ d.role }}" style="max-width: 560px">
     <div class="name"><span class="dot {{ d | dot }}" title="{{ d | dot_title }}"></span>{{ d.name | devlabel }}</div>
-    <div class="sub">{{ d.role or '?' }}{% if d | hw %} · {{ d | hw }}{% endif %}{% if d | specs %} · {{ d | specs }}{% endif %}</div>
+    <div class="sub">{{ d.role | role_label }}{% if d | hw %} · {{ d | hw }}{% endif %}{% if d | specs %} · {{ d | specs }}{% endif %}</div>
     <div class="sub">{{ d.os or '' }}{% if d.serial %} · s/n {{ d.serial }}{% endif %}</div>
     <div class="sub mono">{{ d.mgmt_ip or '' }}{{ ui.addr_more(d.addrs) }}{% if d.parent %} · on {{ d.parent }}{% endif %}</div>
   </div>
@@ -124,9 +124,9 @@ network.{% endif %}</p>
   <tr><th>A</th><th>Port</th><th>B</th><th>Port</th><th>Evidence</th></tr>
   {% for l in links %}
   <tr>
-    <td>{{ l.a_device | devlabel }}</td><td class="mono">{{ "" if l.a_interface == "?" and l.a_device | devlabel != l.a_device else l.a_interface }}</td>
-    <td>{{ l.b_device | devlabel }}</td><td class="mono">{{ "" if l.b_interface == "?" and l.b_device | devlabel != l.b_device else l.b_interface }}</td>
-    <td class="muted">{{ l.source }}</td>
+    <td>{{ l.a_device | devlabel }}</td><td class="mono">{{ "-" if l.a_interface == "?" and l.a_device | devlabel != l.a_device else l.a_interface }}</td>
+    <td>{{ l.b_device | devlabel }}</td><td class="mono">{{ "-" if l.b_interface == "?" and l.b_device | devlabel != l.b_device else l.b_interface }}</td>
+    <td class="muted">{{ l.source | link_label }}</td>
   </tr>
   {% endfor %}
 </table>
@@ -192,7 +192,7 @@ network.{% endif %}</p>
 <h2>Device configs (redacted)</h2>
 {% for c in configs %}
 <details>
-  <summary>{{ c.name }} — {{ c.lines }} lines{% if c.redacted %}, {{ c.redacted }} redactions{% endif %}</summary>
+  <summary>{{ c.name }} — {{ c.lines | counted("line") }}{% if c.redacted %}, {{ c.redacted | counted("redaction") }}{% endif %}</summary>
   <pre>{{ c.text }}</pre>
 </details>
 {% endfor %}

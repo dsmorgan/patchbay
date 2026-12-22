@@ -947,7 +947,7 @@ function draw() {
     el("text", { x: cx, y: R.y + 18, "text-anchor": "middle",
                  class: "routerlabel" }, rgrp, rt.name);
     el("text", { x: cx, y: R.y + 33, "text-anchor": "middle", class: "gwlabel" },
-       rgrp, `${rt.rails.length} networks`);
+       rgrp, `${rt.rails.length} network${rt.rails.length === 1 ? "" : "s"}`);
     // a router that is itself a guest says so — common enough at home. When
     // the virtualization box already encloses it, the enclosure says it and
     // the physical host stays a tooltip detail (this view is logical).
@@ -955,7 +955,7 @@ function draw() {
       el("text", { x: cx, y: R.y + 46, "text-anchor": "middle", class: "gwlabel" },
          rgrp, `on ${rt.parent}`);
     roleIcon(rgrp, rt.role === "router" ? "router" : "firewall", R.x + R.w - 26, R.y + 6);
-    title(rgrp, `${rt.name} · routes ${rt.rails.length} networks`
+    title(rgrp, `${rt.name} · routes ${rt.rails.length} network${rt.rails.length === 1 ? "" : "s"}`
                 + (rt.default ? "\nholds the default route" : "")
                 + (rt.parent ? `\nruns as a VM on ${rt.parent}` : ""));
     const keys = meets(rt);

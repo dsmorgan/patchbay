@@ -26,6 +26,7 @@ import httpx
 from . import (__version__, config_backup, config_repo, config_view, db, limits, managed, redact,
                rotation, sources, stack)
 from .attention import human_age
+from .words import counted
 
 BUNDLE_FORMAT = 1
 PROBE_TIMEOUT_S = 4.0
@@ -212,7 +213,8 @@ def _config_backup_nodes(out: dict, nodes: Any) -> dict:
         "Nodes", state, f"{len(nodes) - len(failing)} of {len(nodes)} backed up"
         + (f", {len(failing)} without a good backup" if failing else "")))
     if failing:
-        out["problems"].append(f"{len(failing)} of {len(nodes)} devices have no good backup "
+        out["problems"].append(f"{len(failing)} of {counted(len(nodes), 'device')} "
+                               f"{'has' if len(failing) == 1 else 'have'} no good backup "
                                "(see Configs for which)")
     return out
 

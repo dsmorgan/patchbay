@@ -74,6 +74,21 @@ class Rule:
     summary: str = ""          # when it fires, for the Rules tab
 
 
+# What the Rules tab calls each parameter, with its unit. The keys are stored.
+PARAM_LABELS = {
+    "for": "polls in a row before alerting",
+    "remind": "remind every (minutes, 0 = never)",
+    "roles": "device roles to watch",
+    "retain_days": "keep watching a missing cable (days)",
+    "loss": "warn above this packet loss (%)",
+    "idle_is_down": "count an idle tunnel as down",
+    "floor": "lowest error rate that alerts (per second)",
+    "multiplier": "alert at (times the usual rate)",
+    "clear": "clear below (times the usual rate)",
+    "warmup_h": "hours to learn the usual rate",
+}
+
+
 # The catalog (ADR-0003 Decision 4): every rule attention_items() runs. A
 # new rule is one attention function and one row here, with tests. Severity
 # is the item's own (slow link is crit or warn by speed); alert_rules.severity
@@ -100,13 +115,13 @@ RULES: dict[str, Rule] = {
                 "is reported. A cable between two infrastructure "
                 "devices (switch, ap, firewall, router, hypervisor) still counts "
                 "after nobody reports it, until its port is up again, it is "
-                "retired from its alert, or retain_days pass without it being "
-                "seen up. A cable to any other device clears when its report "
+                "retired from its alert, or the days set below pass without it "
+                "being seen up. A cable to any other device clears when its report "
                 "expires."),
     "gateway-degraded": Rule(
         category="gateway", params={"for": 1, "remind": 0, "loss": GATEWAY_LOSS_PCT},
         summary="Critical when the firewall reports a gateway down; warning "
-                "when its packet loss exceeds the loss percentage. Covers only "
+                "when its packet loss is above the percentage below. Covers only "
                 "gateways that the firewall monitors, and not one that "
                 "someone marked as down there."),
     # informs on the attention list but routes nowhere (ADR-0003 Decision
@@ -134,7 +149,7 @@ RULES: dict[str, Rule] = {
         category="tunnel", params={"for": 1, "remind": 0, "idle_is_down": True},
         summary="A tunnel declared on the Tunnels tab is absent, not up, or "
                 "has not been reported for two hours. A WireGuard tunnel with a stale "
-                "handshake (idle) counts as down unless idle_is_down is false."),
+                "handshake (idle) counts as down, unless you set that to no below."),
     "stale-source": Rule(
         category="source",
         summary="A configured data source has had no successful collection "
@@ -152,12 +167,11 @@ RULES: dict[str, Rule] = {
         params={"for": CANARY_FOR, "remind": 0, "floor": CANARY_FLOOR,
                 "multiplier": CANARY_MULTIPLIER, "clear": CANARY_CLEAR,
                 "warmup_h": CANARY_WARMUP_H},
-        summary="A port's error rate is at least multiplier × its own "
-                "baseline (p95 of the past week, less the last hour) and "
-                "at least floor per second; it clears below clear × baseline. "
-                "A port with under warmup_h hours of samples is judged against "
-                "the floor alone. Discard rates are collected but not judged "
-                "(#86)."),
+        summary="A port's error rate is at least the set multiple of its usual "
+                "rate (95th percentile of the past week, less the last hour) "
+                "and at least the lowest rate set below. It clears below the clear "
+                "multiple. Until the port has enough hours of samples, only the "
+                "lowest rate counts. Discard rates are collected but not judged."),
     # an alert transport that failed three polls running (#61); routed by
     # default like any rule, which reaches the other transports when the
     # default is not the one that is failing
@@ -295,10 +309,11 @@ def _parse_param(key: str, default, raw: str):
     are the ones a rule needs to keep running: a role list that watches
     nothing is a disabled rule, which the enable box already says."""
     raw = raw.strip()
+    name = PARAM_LABELS.get(key, key)
     if isinstance(default, list):
         roles = [r.strip().lower() for r in raw.split(",") if r.strip()]
         if not roles:
-            raise ValueError(f"{key}: name at least one, or disable the rule")
+            raise ValueError(f"{name}: name at least one, or disable the rule")
         return roles
     if isinstance(default, bool):   # before int: bool subclasses int
         v = raw.lower()
@@ -306,30 +321,30 @@ def _parse_param(key: str, default, raw: str):
             return True
         if v in ("0", "false", "off", "no"):
             return False
-        raise ValueError(f"{key}: true or false")
+        raise ValueError(f"{name}: yes or no")
     if key == "remind":
         try:
             n = int(raw)
         except ValueError:
-            raise ValueError(f"{key}: whole minutes, 0 for never") from None
+            raise ValueError(f"{name}: whole minutes, 0 for never") from None
         if not 0 <= n <= REMIND_MAX_MIN:
-            raise ValueError(f"{key}: 0 (never) to {REMIND_MAX_MIN} minutes")
+            raise ValueError(f"{name}: 0 (never) to {REMIND_MAX_MIN} minutes")
         return n
     if isinstance(default, int):
         try:
             n = int(raw)
         except ValueError:
-            raise ValueError(f"{key}: a whole number") from None
+            raise ValueError(f"{name}: a whole number") from None
         if n < 1:
-            raise ValueError(f"{key}: at least 1")
+            raise ValueError(f"{name}: at least 1")
         return n
     if isinstance(default, float):
         try:
             x = float(raw.rstrip("% "))
         except ValueError:
-            raise ValueError(f"{key}: a number") from None
+            raise ValueError(f"{name}: a number") from None
         if not 0 <= x <= 100:
-            raise ValueError(f"{key}: a percentage from 0 to 100")
+            raise ValueError(f"{name}: a percentage from 0 to 100")
         return x
     return raw
 

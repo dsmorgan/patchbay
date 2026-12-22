@@ -25,6 +25,7 @@ from collections.abc import Callable, Iterable
 from datetime import datetime
 
 from . import alerting, db, known_cables
+from .words import counted
 from .link_sources import (CONTROLLER, DEVICE, DISCOVERY, HINT, INFERRED, OBSERVED,
                            OVER_INFERRED_SWITCH, OVER_UPLINK, STATED, marks)
 
@@ -2620,8 +2621,8 @@ def normalize(conn: sqlite3.Connection, seed_aliases: dict[str, str] | None = No
                  "WHERE device_id NOT IN (SELECT id FROM devices)")
     after = conn.execute("SELECT COUNT(*) FROM devices").fetchone()[0]
     n_links = conn.execute("SELECT COUNT(*) FROM links").fetchone()[0]
-    return (f"{before} -> {after} devices, {n_links} links, "
+    return (f"{before} -> {counted(after, 'device')}, {counted(n_links, 'link')}, "
             f"{inferred} unmanaged inferred"
-            + (f", {tagged} vnics tagged from port groups" if tagged else "")
+            + (f", {counted(tagged, 'vnic')} tagged from port groups" if tagged else "")
             + (f", {expired} stale evidence expired" if expired else "")
-            + (f", {dropped} unlisted ports dropped" if dropped else ""))
+            + (f", {counted(dropped, 'unlisted port')} dropped" if dropped else ""))

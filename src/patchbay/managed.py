@@ -310,7 +310,7 @@ def offer(conn: sqlite3.Connection, settings: Any) -> bool:
             f"Switch {title} to the managed {m.title.lower()}",
             f"Settings has a {title} source that points at the {m.title.lower()} of the "
             "stack file by its older name. It works, and patchbay polls the engine once. "
-            "Switching removes that source, with the credential saved for it, and "
+            "Switching deletes that source, with the credential saved for it, and "
             "patchbay reads the engine's address and token from the stack's link volume "
             "instead. Keep the source to leave things as they are. A source that your env file "
             "sets can't be switched here: remove its variables there.",

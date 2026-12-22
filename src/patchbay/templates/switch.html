@@ -10,18 +10,18 @@
 {% block purpose %}{% endblock %}
 {% block main %}
 <div class="settings">
-{% if error %}<p role="alert" class="warn">{{ error }}</p>{% endif %}
+{% if error %}<p role="alert" class="warn">{{ error | code }}</p>{% endif %}
 
 {% if done %}
 {% set status = written %}
 {% if status.kept %}
 <p>Copies of your hand-written files are beside the engine's: {% for n in status.kept %}<span class="mono">{{ n }}</span>{{ ", " if not loop.last }}{% endfor %}.
-  patchbay never deletes them. Remove them yourself once you no longer need them: they can hold passwords.</p>
+  patchbay never deletes them. Delete them yourself once you no longer need them: they can hold passwords.</p>
 {% endif %}
 {% if status.state in ("written", "current") %}
 <p role="status">The engine's device list has {{ status.devices }} device{{ "" if status.devices == 1 else "s" }}. The engine picks it up by itself.</p>
 {% else %}
-<p role="alert" class="warn">{{ status.why or "patchbay didn't write the engine's files." }}
+<p role="alert" class="warn">{{ (status.why or "patchbay didn't write the engine's files.") | code }}
   patchbay tries again at each poll for a week, and keeps copies of your files first when it does.</p>
 {% endif %}
 {% if status.left_out %}

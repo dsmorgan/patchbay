@@ -24,7 +24,7 @@
   {% call box("Read-only: your LibreNMS source replaces the stack's monitoring engine", "snmplocked", "--line") %}
     <p>A LibreNMS data source that you added takes the place of the engine that the stack runs, so
     patchbay adds no devices or secrets to it, and these credentials have no actions. Use the SNMP
-    settings of your own LibreNMS, or remove that source under
+    settings of your own LibreNMS, or delete that source under
     <a href="/settings/sources">Data sources</a> to use the stack's engine.</p>
   {% endcall %}
   {% elif not dv.managed %}

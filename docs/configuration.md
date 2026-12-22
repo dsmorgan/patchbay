@@ -149,7 +149,7 @@ unless you export to it.
 The names in `source` are `librenms`, `oxidized`, `phpipam`, `unifi`, `opnsense`,
 `pfsense`, and `vsphere`. The file can't hold a credential: patchbay refuses a user
 name or password in an address. A file that doesn't mention `sources` leaves your
-data sources alone; `sources = []` removes them all.
+data sources alone; `sources = []` deletes them all.
 
 **On the first start**, patchbay fills its database from this file. For a
 setting the file doesn't contain, it uses the matching variable, such as
@@ -164,8 +164,8 @@ cables from the maps. **Settings** and the log say what's wrong.
 by itself:
 
 - **Settings file**, near the end of **Settings**, shows how the file differs from the settings in use.
-  Select the entries to import. Removals start unselected, because removing a
-  cable's entry removes the cable from the maps. An import here never brings a
+  Select the entries to import. Deletions start unselected, because deleting a
+  cable's entry takes the cable off the maps. An import here never brings a
   credential, so it can't change the address of a source that has one: make that
   change under **Data sources**.
 - **Settings** and the startup log list the variables that no longer do anything.
@@ -308,7 +308,7 @@ Three settings, under **Backups** on **Settings**:
   setting of its own. The first poll at or after that time takes the backup. A
   backup that fails is tried again an hour later, until one works.
 - **Scheduled backups to keep** (`backup_keep`) is 7 by default. After a backup
-  succeeds, patchbay removes the oldest `scheduled-*` backups past this number. 0
+  succeeds, patchbay deletes the oldest `scheduled-*` backups past this number. 0
   keeps all of them. Each backup is as large as the database.
 
 The pruning removes only files with the `scheduled-<time>.db` name. It never removes
@@ -752,7 +752,7 @@ counts. `config_diff` answers that Oxidized was too slow.
 
 ### Config history
 
-patchbay keeps the newest 50 config revisions of each firewall, and removes older
+patchbay keeps the newest 50 config revisions of each firewall, and deletes older
 ones when a poll stores a new revision. To keep another number, change **Firewall
 config versions to keep** on **Settings**; `0` keeps everything.
 
@@ -894,7 +894,7 @@ variable, and a new token needs no restart
 ([ADR-0007](adr/0007-managed-engines.md)).
 
 **Settings**, under **Data sources**, lists a managed engine by its role, with
-its address and no credential to enter, and nothing to add, edit, or remove. The
+its address and no credential to enter, and nothing to add, edit, or delete. The
 token is not a setting: it appears in no page, export, snapshot, log, MCP answer,
 or support bundle. When the file is missing, can't be read, isn't valid, or has
 a format that this release doesn't read, patchbay doesn't poll that engine, and
@@ -906,13 +906,13 @@ engine twice. An install with its own LibreNMS or Oxidized keeps its entry, and
 without the stack file's `link` volume nothing is managed. If you moved from the
 public stack and your saved LibreNMS entry reaches the built-in engine by its
 older name (`http://librenms:8000`), the entry keeps working and **Ops** offers
-to switch it to managed. Switching removes the entry and its saved credential,
+to switch it to managed. Switching deletes the entry and its saved credential,
 and needs sign-in (or `PATCHBAY_OPEN_SOURCE_EDITING`) and sources in the
 database; **Keep the source** closes the item and changes nothing. An Oxidized
 entry that reaches the built-in engine (`http://oxidized:8888`) is the one
 exception to the rule above: the engine is managed all the same, and the entry
 stays unused (#357), because the config that patchbay writes for the engine
-turns its web listener off. **Ops** says so once, and you can remove the entry
+turns its web listener off. **Ops** says so once, and you can delete the entry
 on **Settings**. See [Config history from the engine's
 files](#config-history-from-the-engines-files).
 
@@ -934,8 +934,8 @@ then outlives the engine: a new host gets its devices back from a backup.
   with the address as its IP override, so the engine monitors it by address even
   when DNS is down. The page shows what the engine found, or its error, and saves
   nothing unless the engine took the device.
-- **Removing** a device asks first, because the engine deletes its graphs, ports,
-  event log, and alert history with it. patchbay then removes it from the engine and
+- **Deleting** a device asks first, because the engine deletes its graphs, ports,
+  event log, and alert history with it. patchbay then deletes it from the engine and
   from its list, with its config backup login, if it has one.
 - **Restore:** at each poll, patchbay adds again each device on its list that the
   engine lacks, as on a new host after a restore. A device that the engine refuses
@@ -975,11 +975,11 @@ then outlives the engine: a new host gets its devices back from a backup.
   credential that no device uses saves the new secret at once. The history records
   that a change was asked for and how it ended, never a value.
 
-The scope is add, remove, pause, and credentials. Everything else about a device
+The scope is add, delete, pause, and credentials. Everything else about a device
 stays in the engine. A device is never edited: to change its address or its credential,
-remove it and add it again. A credential's version, user, level, and protocols
+delete it and add it again. A credential's version, user, level, and protocols
 never change: to change those, add a new credential. One that devices use can't be
-removed. `patchbay settings import` doesn't change the secret of a credential that
+deleted. `patchbay settings import` doesn't change the secret of a credential that
 devices use: use **Change secret**. Devices that you added in the engine yourself
 stay there, and **Settings** offers to [adopt them](#adopt-devices).
 
@@ -1125,7 +1125,7 @@ the engine enters it with `enable` after it signs in. It's optional, and it
 follows the password's rules: encrypted with the key file, never shown again,
 left out of exports, recorded in the history without the secret, and sent
 only to the devices that it was saved for. Give the login another device and
-you enter both again. Removing the login's password removes it too. A form
+you enter both again. Deleting the login's password deletes it too. A form
 that doesn't post it, and an import that doesn't set its variable, keep the
 saved one.
 

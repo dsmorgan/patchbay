@@ -17,7 +17,7 @@
   <p class="hint">An import reads the password from this environment variable. The settings file never holds it.</p>
   {% if r and r.saved %}<p class="hint">A saved password is never shown. Leave this empty to keep it. Give the
     login another device, or rename it, and you enter it again.</p>
-  <label class="check"><input type="checkbox" name="no_password"> Remove the saved password</label>{% endif %}
+  <label class="check"><input type="checkbox" name="no_password"> Delete the saved password</label>{% endif %}
   <div class="ins">
     <label class="in">Enable password (optional) <input type="password" name="enable" autocomplete="new-password" spellcheck="false"></label>
     <label class="in">Variable for the enable password on import (optional)
@@ -25,7 +25,7 @@
   </div>
   <p class="hint">For devices whose config takes privileged mode: the engine enters it with <span class="mono">enable</span>.
     {% if r and r.enable %}A saved one is never shown. Leave this empty to keep it.{% if r.state == "partly" %} If you type a password, enter this too.{% endif %}{% endif %}</p>
-  {% if r and r.enable %}<label class="check"><input type="checkbox" name="no_enable"> Remove the saved enable password</label>{% endif %}
+  {% if r and r.enable %}<label class="check"><input type="checkbox" name="no_enable"> Delete the saved enable password</label>{% endif %}
   {% if L.devices %}
   <fieldset class="f"><legend>Devices that use this login</legend>
     <div class="tbl"><table class="rows fit"><thead><tr><th scope="col">Device</th><th scope="col">Address</th><th scope="col">Oxidized model</th></tr></thead><tbody>

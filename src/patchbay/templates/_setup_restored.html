@@ -21,7 +21,7 @@
   {% if restored.config.state == "written" %}
   <li>The config backup engine's device list is written ({{ restored.config.devices }} device{{ "" if restored.config.devices == 1 else "s" }}).</li>
   {% elif restored.config.why %}
-  <li>The config backup engine: {{ restored.config.why }}</li>
+  <li>The config backup engine: {{ restored.config.why | code }}</li>
   {% endif %}
   {% endif %}
   <li>Not in a backup: the engines' own history, such as graphs, port history, and event logs, and the config

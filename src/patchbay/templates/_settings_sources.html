@@ -70,7 +70,7 @@
       </tbody>
     </table></div>
     <p class="help">The stack file runs these engines, and tells patchbay where they are and what to sign in
-      with, so there is nothing to add, edit, or remove here.</p>
+      with, so there is nothing to add, edit, or delete here.</p>
   {% endif %}
   {% if sources.plugins %}
   <div class="tbl"><table class="rows managed" aria-label="Collector plugins">
@@ -114,7 +114,7 @@
         {% if notes %}<td class="note muted" data-l="Note">{{ r.note }}</td>{% endif %}
         <td class="acts">{% if sources.editable %}
           <button type="button" class="lk" data-do="edit" aria-label="Edit {{ r.title }}">Edit</button>
-          <button type="button" class="lk del" data-do="delete" aria-label="Remove {{ r.title }}">Remove</button>
+          <button type="button" class="lk del" data-do="delete" aria-label="Delete {{ r.title }}">Delete</button>
           {% endif %}</td>
       </tr>
       {% endfor %}
@@ -158,7 +158,7 @@
         {% endfor %}
       </div>
       {% if k.name == "oxidized" %}<label class="check only-saved"><input type="checkbox" data-f="no_login">
-        Remove the saved user name and password</label>{% endif %}
+        Delete the saved user name and password</label>{% endif %}
       <p class="hint only-saved">A saved credential is never shown. Leave this empty to keep it. If you
         change the address or the certificate check, enter it again.</p>
       </fieldset>

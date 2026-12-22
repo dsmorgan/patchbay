@@ -32,7 +32,7 @@
         if vp.backup and (vp.backup.old or vp.backup.unread) %} style="color: var(--warn)"{% endif %}>{% if vp.mode == 'trunk' %}<span style="color: var(--accent)">trunk</span>{% else %}<span class="muted">{{ vp.mode }}</span>{% endif %} {{ vp.text }}</span>{%
       else %}<span class="muted" title="no VLAN configuration parsed for this port, and its address doesn't fall in a known subnet">-</span>{% endif %}</td>
     <td class="mono muted">{{ p.mac or '-' }}</td>
-    <td class="muted">{{ p.description or '' }}{% if pr and pr[0] == 'monitor-src' %}
+    <td class="muted">{{ p.description or ('' if pr and pr[0] == 'monitor-src' else '-') }}{% if pr and pr[0] == 'monitor-src' %}
       <span style="color: var(--r-firewall)" title="{{ pr[1] }}">· mirrored</span>{% endif %}</td>
 {%- endmacro %}
 {# when the config behind a port table's 802.1Q column was backed up
@@ -92,7 +92,7 @@ else %}{% set spd = {"current": "runs at", "last": "last ran at", "reported": "r
     <td class="mono">{% if c.vp.mode == 'trunk' %}<span style="color: var(--accent)">trunk</span>{% else %}<span class="muted">access</span>{% endif %} {{ c.vp.text }}</td>
     <td class="mono"{% if c.speed_fit == 'slower' %} style="color: var(--warn)"{% endif %}>{{ c.speed_bps | speed }}</td>
     <td>{% for n in c.notes %}<span{% if n.warn %} style="color: var(--warn)"{% endif %}>{{ n.text }}</span>{{ " · " if not loop.last }}{% endfor %}</td>
-    <td class="muted">{{ c.p.description or '' }}</td>
+    <td class="muted">{{ c.p.description or '-' }}</td>
   </tr>
   {% endfor %}
 </table>

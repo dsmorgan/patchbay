@@ -61,12 +61,17 @@ NOT_CABLE = ("virtualized", "oob", "tunnel")
 MAP_NOT_CABLE = NOT_CABLE + ("wan",)
 # drawn dashed: the guesses, and a wired host found in a MAC table
 MAP_INFERRED = INFERRED + ("fdb-host",)
-# what the map's detail panel calls each reporter
+# what the map's detail panel, the device page, and the snapshot call each reporter
 MAP_LABELS = {
     **dict.fromkeys(DEVICE, "LLDP/CDP"), **dict.fromkeys(CONTROLLER, "controller"),
     **dict.fromkeys(HINT, "hypervisor"), **dict.fromkeys(DECLARED, "declared"),
     **dict.fromkeys(MAP_INFERRED, "MAC table"), "virtualized": "VM on host",
     "wan": "WAN", "tunnel": "tunnel", "oob": "out-of-band"}
+
+
+def label(source: str) -> str:
+    """A reporter as the map, the device page, and the snapshot name it."""
+    return MAP_LABELS.get(source, source)
 
 
 def map_class(source: str) -> str:

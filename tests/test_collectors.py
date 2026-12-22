@@ -2247,7 +2247,7 @@ def test_librenms_discards_on_reads_stated_infrastructure_ports(
     # errors from the listing, discards from the statistics, one sample
     assert tuple(_discard_row(conn)) == (0.0, 3.0, 11.0, 4200.0)
     assert conn.execute("SELECT COUNT(*) FROM rate_history").fetchone()[0] == 1
-    assert summary.endswith(", 1 statistics calls")
+    assert summary.endswith(", 1 statistics call")
     state = json.loads(pdb.get_state(conn, STATISTICS_STATE_KEY))
     assert (state["on"], state["calls"], state["error"]) == (True, 1, None)
 
@@ -2315,7 +2315,7 @@ def test_librenms_statistics_failure_keeps_the_collection(conn, clean_env, monke
     from patchbay.collectors.librenms import STATISTICS_STATE_KEY
     _stated_cable(conn)
     summary = _poll_stats(conn, _discards_on(clean_env), monkeypatch, fail=True)
-    assert "1 statistics calls (stopped after HTTPStatusError" in summary
+    assert "1 statistics call (stopped after HTTPStatusError" in summary
     assert tuple(_discard_row(conn)) == (0.0, 3.0, None, None)
     assert json.loads(pdb.get_state(conn, STATISTICS_STATE_KEY))["error"] == (
         "HTTPStatusError")
@@ -2354,7 +2354,7 @@ def test_librenms_statistics_bad_body_keeps_the_collection(
         assert "stopped after JSONDecodeError" in summary
         assert error == "JSONDecodeError"
     else:
-        assert summary.endswith(", 1 statistics calls") and error is None
+        assert summary.endswith(", 1 statistics call") and error is None
 
 
 def test_librenms_discards_resolve_a_merged_device_through_aliases(
@@ -5823,7 +5823,7 @@ def test_librenms_failing_device_summary_names_each_error(conn, clean_env,
     routes["devices/1/ports"] = (500, {"status": "error", "message": "boom"})
     routes["devices/3/ports"] = (200, {"status": "ok", "ports": "none"})
     summary = _lnms_collect(conn, clean_env, monkeypatch, routes)
-    assert summary.startswith("3 devices, 1 ports")
+    assert summary.startswith("3 devices, 1 port")
     assert "sw1 (HTTP 500), sw3 (malformed answer)" in summary
     assert "librenms.example.net" not in summary
 
@@ -5934,7 +5934,7 @@ def test_librenms_ping_only_device_has_no_ports(conn, clean_env, monkeypatch):
     routes = _lnms_routes([(1, "sw1"), (2, "printer1")],
                           {1: [_lnms_port(11, "1/0/1")], 2: []})
     summary = _lnms_collect(conn, clean_env, monkeypatch, routes)
-    assert summary.startswith("2 devices, 1 ports, 0 lldp links")
+    assert summary.startswith("2 devices, 1 port, 0 lldp links")
     assert "failed" not in summary
 
 

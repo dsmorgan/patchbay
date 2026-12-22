@@ -75,7 +75,7 @@ def _check_id(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
         return entry
     title = SOURCES[name].title
     if entry is None:
-        raise Refused(f"{title} was removed after you opened the page.", stale=True)
+        raise Refused(f"{title} was deleted after you opened the page.", stale=True)
     raise Refused(f"{title} was changed after you opened the page.", stale=True, now={
         "id": source_id(entry, saved), "text": store.describe("sources", entry)})
 
@@ -177,7 +177,7 @@ def read_source(name: str, typed: Any, old: Mapping[str, Any] | None,
         entered[LOGIN] = login
     if text.get("no_login") == "on" and name == "oxidized":
         if entered:
-            errors.setdefault("user", "Either enter these, or select to remove the saved ones.")
+            errors.setdefault("user", "Either enter these, or select to delete the saved ones.")
         entered = None
     elif not has_saved:
         errors |= {p: "Fill this in." for p in src.missing_parts(name, entered) if p not in errors}
@@ -220,7 +220,7 @@ def remove(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]], name: s
            rid: str) -> tuple[dict[str, Any], dict]:
     """For settings_store.change_sources: remove a source and its credential."""
     if _check_id(doc, saved, name, rid) is None:
-        raise Refused(f"{SOURCES[name].title} is already removed.", stale=True)
+        raise Refused(f"{SOURCES[name].title} is already deleted.", stale=True)
     return {**doc, "sources": [e for e in doc["sources"] if e["source"] != name]}, {}
 
 

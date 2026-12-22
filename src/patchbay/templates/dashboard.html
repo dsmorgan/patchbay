@@ -126,7 +126,7 @@
     <div class="name"><span class="dot {{ d | dot }}" title="{{ d | dot_title }}"></span><a href="/device/{{ d.name | urlencode }}">{{ d.name }}</a></div>
     <div class="sub">{{ d | hw or d.role }} · {{ d.mgmt_ip or '?' }}{% if d | specs %} · {{ d | specs }}{% endif %}</div>
     <details>
-      <summary class="sub">{{ up | length }}/{{ guests | length }} VMs running</summary>
+      <summary class="sub">{{ up | length }}/{{ guests | length | counted("VM") }} running</summary>
       {% if guests %}
       <div class="scroll">
       <table>

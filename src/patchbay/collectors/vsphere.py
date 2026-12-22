@@ -19,6 +19,7 @@ from typing import Any
 
 from ..config import Settings
 from .. import db, dns_fallback, limits
+from ..words import counted
 from . import register
 
 NAME = "vsphere"
@@ -554,9 +555,9 @@ class VsphereCollector:
                 conn.execute("DELETE FROM devices WHERE name = ? AND source = ?",
                              (name, NAME))
                 forget_links(conn, [name])
-        return (f"{n_hosts} hosts, {n_vms} vms, {n_hints} uplink hints, "
-                f"{n_tags} vnic vlans"
-                + (f", {n_addrs} guest addresses" if n_addrs else ""))
+        return (f"{counted(n_hosts, 'host')}, {counted(n_vms, 'vm')}, "
+                f"{counted(n_hints, 'uplink hint')}, {counted(n_tags, 'vnic vlan')}"
+                + (f", {counted(n_addrs, 'guest address', 'guest addresses')}" if n_addrs else ""))
 
 
 register(VsphereCollector())

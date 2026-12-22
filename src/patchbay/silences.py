@@ -136,8 +136,44 @@ def describe(s: dict) -> str:
     return f"{s['kind']} {s['scope']}"
 
 
+def label(s: dict, texts: dict[str, str], categories: dict[str, str]) -> str:
+    """`describe` as the pages word it: an alert by its text (`texts`, by
+    key) and a category as its filter button names it. `describe` itself
+    stays for the alert history and the MCP answer."""
+    if s["kind"] == "key":
+        text = texts.get(s["scope"])
+        return f"alert: {text}" if text else f"alert {s['scope']}"
+    if s["kind"] == "category":
+        return f"category {categories.get(s['scope'], s['scope'])}"
+    return describe(s)
+
+
+def key_texts(conn: sqlite3.Connection, keys: set[str]) -> dict[str, str]:
+    """The latest text of the stored alert behind each key."""
+    out = {}
+    for key in keys:
+        row = conn.execute("SELECT text FROM alerts WHERE key = ? AND text IS NOT NULL "
+                           "ORDER BY id DESC LIMIT 1", (key,)).fetchone()
+        if row:
+            out[key] = row[0]
+    return out
+
+
+def shown_detail(detail: str | None, key: str, categories: dict[str, str]) -> str | None:
+    """A history line's "silenced by" detail, stored as `describe` words it,
+    as the History tab shows it beside that alert."""
+    if not detail:
+        return detail
+    for stored, shown in ((f"alert {key}", "this alert"),
+                          *((f"category {c}", f"category {name}")
+                            for c, name in categories.items())):
+        if detail == stored or detail.startswith(stored + ": "):
+            return shown + detail[len(stored):]
+    return detail
+
+
 def parse(form: dict[str, str], *, now: float, created_by: str,
-          categories: set[str]) -> dict:
+          categories: set[str], labels: dict[str, str] | None = None) -> dict:
     """Validate one silence form into a row. Raises ValueError naming the
     field, before anything is written. An Active row's button posts one
     `target` of `kind:scope` (a select of the item's own scopes) in place
@@ -145,6 +181,7 @@ def parse(form: dict[str, str], *, now: float, created_by: str,
     if form.get("target"):
         kind, _, scope = form["target"].partition(":")
         form = {**form, "kind": kind, "scope": scope}
+    labels = labels or {}
     kind = (form.get("kind") or "").strip()
     if kind not in KINDS:
         raise ValueError(f"kind: one of {', '.join(KINDS)}")
@@ -163,7 +200,12 @@ def parse(form: dict[str, str], *, now: float, created_by: str,
         raise ValueError("scope: a device is a bare name; use the port kind "
                          "for device:interface")
     elif kind == "category" and scope not in categories:
-        raise ValueError(f"scope: a category, one of {', '.join(sorted(categories))}")
+        # the filter buttons' names count too; the key is what is stored
+        named = {name.lower(): c for c, name in labels.items()}
+        if scope.lower() not in named:
+            raise ValueError("scope: a category, one of "
+                             + ", ".join(sorted(labels.get(c, c) for c in categories)))
+        scope = named[scope.lower()]
 
     raw = (form.get("hours") or DEFAULT_HOURS).strip().lower()
     if raw == "permanent":
@@ -195,14 +237,19 @@ def delete(conn: sqlite3.Connection, sid: int) -> bool:
     return conn.execute("DELETE FROM alert_silences WHERE id = ?", (sid,)).rowcount > 0
 
 
-def page_context(conn: sqlite3.Connection, *, now: float | None = None) -> dict:
+def page_context(conn: sqlite3.Connection, *, now: float | None = None,
+                 categories: dict[str, str] | None = None,
+                 items: list[dict] = ()) -> dict:
     """What the Silences tab renders: every silence, live first, expired
     after and marked so the template can mute them."""
     now = time.time() if now is None else now
 
+    every = all_silences(conn)
+    texts = {**key_texts(conn, {s["scope"] for s in every if s["kind"] == "key"}),
+             **{i["key"]: i["text"] for i in items}}
     rows = []
-    for s in all_silences(conn):
-        rows.append({**s, "live": is_live(s, now), "what": describe(s),
+    for s in every:
+        rows.append({**s, "live": is_live(s, now), "what": label(s, texts, categories or {}),
                      "until_text": until_text(s),
                      "created_text": local_time(s["created_at"])
                                      if s["created_at"] else None})

@@ -15,7 +15,7 @@
              title="{{ {'crit': 'critical', 'info': 'information'}.get(it.severity, 'warning') }}"></span></td>
     <td class="muted" data-l="category">{{ categories.get(it.category, it.category) }}</td>
     <td data-l="what"><a href="{{ it.href }}">{{ it.text }}</a></td>
-    <td data-l="silenced by">{{ it.silence_what }}{% if it.silenced.reason %}
+    <td data-l="silenced by">{{ it.silence_label }}{% if it.silenced.reason %}
         <span class="muted">· {{ it.silenced.reason }}</span>{% endif %}</td>
     <td class="muted mono" data-l="until" style="white-space: nowrap">{{ it.silence_until }}</td>
   </tr>
@@ -39,7 +39,7 @@ and edits what covers these.</p>
     <option value="{{ k }}">{{ 'alert key' if k == 'key' else label }}</option>{% endfor %}
   </select></label>
   <label class="in">scope <input name="scope" required maxlength="300"
-         placeholder="sw1, sw1:1/0/2, link, or an alert key"></label>
+         placeholder="sw1, sw1:1/0/2, links, or an alert key"></label>
   <label class="in">for <select name="hours">{% for v, label in durations %}
     <option value="{{ v }}"{{ ' selected' if v == default_hours }}>{{ label }}</option>{% endfor %}
   </select></label>
@@ -48,7 +48,7 @@ and edits what covers these.</p>
 </form>
 <p class="muted sil-note">A device silence covers every alert about the
 device and its ports; a port is <span class="mono">device:interface</span>;
-a category is one of {{ categories | join(", ") }}. A silenced alert is
+a category is one of {{ categories.values() | join(", ") }}. A silenced alert is
 still recorded, but it leaves the Overview and is never sent. When the
 silence ends, an alert that still holds raises as new.</p>
 </details>
