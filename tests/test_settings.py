@@ -407,7 +407,10 @@ UPGRADE_OPS = {
 FIELDS = ("aliases unmanaged links routed_order wan_names wan_ports wan_pairing related "
           "vlan_filters capacities panels snapshot_keep snapshot_at config_keep alert_snapshot "
           "alert_snapshot_cooldown alert_snapshot_keep librenms_discards poll_interval "
-          "tls_verify").split() + list(sources.FIELDS)
+          "tls_verify").split()
+# the sources that v0.29.0 had. A source added later has no fields there
+FIELDS += [field for name in ("librenms", "oxidized", "phpipam", "unifi", "opnsense", "pfsense",
+                              "vsphere") for field in sources.SOURCES[name].vars]
 
 
 @pytest.fixture(scope="module")
