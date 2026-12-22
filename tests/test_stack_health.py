@@ -408,3 +408,39 @@ def test_a_credentials_section_shows_inside_the_monitoring_card(client, monkeypa
     assert 'id="engine-credentials"' in monitor and "Rotate the API token" in monitor
     assert "engine-credentials" not in backup
     assert '<details class="eng-details">' in monitor           # healthy: folded
+
+
+def test_a_failed_rotation_opens_the_monitoring_card(client, monkeypatch):
+    from patchbay import rotation
+    c, _ = client
+    engines(monkeypatch, healthy)
+    monkeypatch.setattr(rotation, "available", lambda: True)
+    monkeypatch.setattr(rotation, "status", lambda kind: {"state": "failed", "ago": 3, "reason": "no"})
+    monitor, backup = _cards(c.get("/ops/stack-health").text)
+    assert '<details class="eng-details" open>' in monitor and '<details class="eng-details">' in backup
+
+
+def test_credentials_stay_reachable_without_a_monitoring_card(client, monkeypatch):
+    from patchbay import rotation
+    c, _ = client
+    engines(monkeypatch, healthy)
+    monkeypatch.setattr(rotation, "available", lambda: True)
+    monkeypatch.setattr(managed, "LINK_DIR", "/nonexistent/link")
+    page = c.get("/ops/stack-health").text
+    assert "Engine credentials" in page or 'id="engine-credentials"' in page
+    # and the page holds a fallback block for a fetch that fails
+    assert 'id="creds-fallback"' in c.get("/ops").text
+
+
+def test_a_poller_problem_shows_once(client, monkeypatch):
+    c, _ = client
+
+    def stale(request):
+        if request.url.path == "/api/v0/devices":
+            return httpx.Response(200, json={"devices": [{"last_polled": stamp(time.time() - 3 * 3600)}]})
+        return healthy(request)
+    engines(monkeypatch, stale)
+    monitor, _ = _cards(c.get("/ops/stack-health").text)
+    assert "polled a device in 3 h" in monitor
+    assert "the newest device poll is 3 h old" not in monitor
+    assert "answers (10.11.6-MariaDB)" in monitor        # parts that are fine still show

@@ -760,6 +760,9 @@ def test_ops_without_librenms_shows_no_panel(clean_env):
     # no pins tab, and its address falls back to Status (#587)
     page = TestClient(web.app).get("/ops?tab=pins").text
     assert "LibreNMS pins" not in page and 'class="on" href="/ops">Status' in page
+    # a pins anchor can't loop: the script redirects only to a tab with a link
+    assert 'href="/ops?tab=pins"' not in page
+    assert "document.querySelector(`#opstabs a[href=" in page and "if (link && tab !==" in page
 
 
 def test_sync_all_shows_the_changes_then_writes_them(fake, monkeypatch, web):
@@ -1031,7 +1034,7 @@ def test_the_pins_tab_shows_how_many_pins_need_a_fix(fake, monkeypatch, web):
     for path in ("/ops", "/ops?tab=pins", "/ops?tab=env"):
         tabs = web.get(path).text.split('id="opstabs"')[1].split("</nav>")[0]
         assert 'href="/ops?tab=pins"' in tabs
-        m = re.search(r'class="tabn" title="(\d+) to fix">(\d+)<', tabs)
+        m = re.search(r'class="tabn" id="pintabn" title="(\d+) to fix">(\d+)<', tabs)
         assert m and m.group(1) == m.group(2) and int(m.group(1)) >= 1, path
     # the other tabs hold none of the pins table
     assert "data-dont-pin" not in web.get("/ops").text

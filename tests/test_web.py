@@ -178,9 +178,7 @@ def test_actions_refresh_their_live_regions(clean_env, client):
     # and swaps every [data-live] region by id. The regions render even when
     # empty, so the first snapshot / first poll has an element to land in.
     for rid, tab in (("lastpoll", "collect"), ("effconfig", "env")):
-        ops = client.get(f"/ops?tab={tab}").text
-        assert "patchbayRefreshLive" in ops or tab == "env"
-        assert f'id="{rid}" data-live' in ops, rid
+        assert f'id="{rid}" data-live' in client.get(f"/ops?tab={tab}").text, rid
     assert "patchbayRefreshLive" in client.get("/ops?tab=collect").text
     snaps = client.get("/snapshots").text
     assert "patchbayRefreshLive" in snaps
