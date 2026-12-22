@@ -9,7 +9,6 @@ empty one keeps what is saved. settings_store decides when that isn't enough
 from __future__ import annotations
 
 import json
-import logging
 import re
 import sqlite3
 from typing import Any, Iterable, Mapping
@@ -18,7 +17,7 @@ from urllib.parse import quote
 import httpx
 
 from . import attention, db, managed as eng, settings_store as store, sources as src
-from .collectors import all_collectors, plugins as found_plugins
+from .collectors import all_collectors, log_plugin_error, plugins as found_plugins
 from .config import Settings
 from .settings_view import FIX, TEXT_MAX, Refused, _hash
 from .sources import LOGIN, SOURCES
@@ -257,6 +256,11 @@ def candidate(stored: store.Stored, env: Mapping[str, str], name: str, rid: str,
 POLL_ERROR_MAX = 140        # characters of a failed poll's error on Settings
 
 
+# plugins whose configured() failure is already in the log, so a page render
+# doesn't log it again
+_CHECK_LOGGED: set[str] = set()
+
+
 def failed_polls(conn: sqlite3.Connection, settings: Settings,
                  plugins: Iterable[str] = ()) -> dict[str, str]:
     """The sources that the last poll said failed, each with what it said, in
@@ -359,9 +363,10 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
             try:
                 configured = bool(all_collectors()[n].configured(settings)) or n in unusable
             except Exception as e:
-                error = f"not configured: {type(e).__name__} (the server log has the full error)"
-                logging.getLogger(__name__).warning(
-                    "collector plugin %r: configured() failed", p["name"], exc_info=True)
+                error = f"not configured: {type(e).__name__} (the server log has more)"
+                if p["name"] not in _CHECK_LOGGED:
+                    _CHECK_LOGGED.add(p["name"])
+                    log_plugin_error("collector plugin %r: configured() failed", p["name"], e)
         plugs.append({"name": p["name"], "target": p["target"], "error": error,
                       "failed_check": bool(error) and bool(n),
                       "configured": configured,

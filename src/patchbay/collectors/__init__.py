@@ -54,8 +54,20 @@ def _short_error(e: Exception) -> str:
     server log."""
     name = getattr(e, "name", None) if isinstance(e, ImportError) else None
     if isinstance(name, str) and name.replace(".", "").replace("_", "").isalnum():
-        return f"{type(e).__name__}, module {name} (the server log has the full error)"
-    return f"{type(e).__name__} (the server log has the full error)"
+        return f"{type(e).__name__}, module {name} (the server log has more)"
+    return f"{type(e).__name__} (the server log has more)"
+
+
+def log_plugin_error(message: str, name: str, e: Exception) -> None:
+    """Log a plugin's exception with its traceback, after masking the
+    credentials of any URL in it: its message is not ours to trust."""
+    import logging
+    import traceback
+
+    from ..redact import hide_userinfo
+
+    logging.getLogger(__name__).warning(
+        message + "\n%s", name, hide_userinfo("".join(traceback.format_exception(e))))
 
 
 def plugins() -> list[dict[str, str]]:
@@ -68,7 +80,6 @@ def _discover_entry_points() -> None:
     """Load third-party collectors from the 'patchbay.collectors' entry-point
     group. A broken plugin is reported and skipped — it must not take the
     poll (or the built-in collectors) down with it."""
-    import logging
     from importlib.metadata import entry_points
 
     for ep in entry_points(group="patchbay.collectors"):
@@ -81,8 +92,7 @@ def _discover_entry_points() -> None:
         except Exception as e:
             _PLUGINS.append({"name": ep.name, "target": ep.value,
                              "error": _short_error(e), "collector": ""})
-            logging.getLogger(__name__).warning(
-                "collector plugin %r failed to load", ep.name, exc_info=True)
+            log_plugin_error("collector plugin %r failed to load", ep.name, e)
 
 
 def all_collectors() -> dict[str, Collector]:
