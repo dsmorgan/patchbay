@@ -54,8 +54,9 @@ def event_leaves(it: dict) -> str | None:
 def mark_held(conn: sqlite3.Connection, items: list[dict]) -> None:
     """Tag each item the alert engine holds while its device is down (#118)
     or paused (#575), or its source is stale (#202): "held: sw1 is down",
-    "held: sw1 is paused", or "held: librenms is stale": the rail badge counts what the engine pages about, so the
-    two numbers differ by exactly these, and the tag says why."""
+    "held: sw1 is paused", or "held: librenms is stale". The rail badge
+    counts what the engine pages about, so the two numbers differ by
+    exactly these, and the tag says why."""
     now = db.now()
     down = alerting.down_devices(conn, now)
     paused = alerting.paused_devices(conn, now)
