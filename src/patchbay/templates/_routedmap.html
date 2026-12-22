@@ -140,19 +140,20 @@
   #routed.evidence .rail.ev-ipam { stroke-dasharray: 7 5; }
   #routed.evidence .rail.ev-route { stroke: var(--ev-route); stroke-dasharray: 7 5; }
   /* the tag borrows its lane's color so the row reads as one thing */
-  #routed.evidence .vtag.ev-firewall rect { stroke: var(--ev-firewall); stroke-width: 1.6; }
-  #routed.evidence .vtag.ev-switch rect { stroke: var(--ev-switch); stroke-width: 1.6; }
-  #routed.evidence .vtag.ev-controller rect { stroke: var(--ev-controller); stroke-width: 1.6; }
-  #routed.evidence .vtag.ev-hypervisor rect { stroke: var(--ev-hypervisor); stroke-width: 1.6; }
-  #routed.evidence .vtag.ev-ipam rect { stroke: var(--ev-ipam); stroke-dasharray: 4 3; }
-  #routed.evidence .vtag.ev-route rect { stroke: var(--ev-route); stroke-dasharray: 4 3; }
+  #routed.evidence .vtag.ev-firewall rect:not(.evbadge) { stroke: var(--ev-firewall); stroke-width: 1.6; }
+  #routed.evidence .vtag.ev-switch rect:not(.evbadge) { stroke: var(--ev-switch); stroke-width: 1.6; }
+  #routed.evidence .vtag.ev-controller rect:not(.evbadge) { stroke: var(--ev-controller); stroke-width: 1.6; }
+  #routed.evidence .vtag.ev-hypervisor rect:not(.evbadge) { stroke: var(--ev-hypervisor); stroke-width: 1.6; }
+  #routed.evidence .vtag.ev-ipam rect:not(.evbadge) { stroke: var(--ev-ipam); stroke-dasharray: 4 3; }
+  #routed.evidence .vtag.ev-route rect:not(.evbadge) { stroke: var(--ev-route); stroke-dasharray: 4 3; }
   #routed.evidence .host, #routed.evidence .gbox, #routed.evidence .spanbox,
   #routed.evidence .router, #routed.evidence .tunnel, #routed.evidence .cloud,
   #routed.evidence .tap, #routed.evidence .defroute, #routed.evidence .tunpath,
   #routed.evidence .tundrop, #routed.evidence .rim { opacity: 0.28; }
   /* per-source badges on the lane tag, evidence view only */
   .rlegend .evsq { flex: none; margin-left: 0.2rem; }
-  #routed .evbadge { display: none; stroke: var(--card); stroke-width: 1; }
+  #routed .evbadge { display: none; stroke: var(--card); stroke-width: 0.75;
+                     stroke-dasharray: none; }
   #routed.evidence .evbadge { display: initial; }
   #routed .evbadge.ev-firewall { fill: var(--ev-firewall); }
   #routed .evbadge.ev-switch { fill: var(--ev-switch); }
@@ -251,12 +252,12 @@
   <span class="item" data-modes="routes"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--accent)" stroke-width="2"/></svg> routed network</span>
   <span class="item" data-modes="routes"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--muted)" stroke-width="2" opacity="0.75"/></svg> not routed</span>
   <span class="item" data-modes="routes"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ok)" stroke-width="2"/></svg> internet uplink</span>
-  <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-firewall)" stroke-width="2"/></svg><svg class="evsq" width="8" height="8"><rect width="8" height="8" rx="1.5" stroke="var(--card)" stroke-width="1" fill="var(--ev-firewall)"/></svg> firewall interface (routes it)</span>
-  <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-switch)" stroke-width="2"/></svg><svg class="evsq" width="8" height="8"><rect width="8" height="8" rx="1.5" stroke="var(--card)" stroke-width="1" fill="var(--ev-switch)"/></svg> switch carries the VLAN</span>
-  <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-controller)" stroke-width="2"/></svg><svg class="evsq" width="8" height="8"><rect width="8" height="8" rx="1.5" stroke="var(--card)" stroke-width="1" fill="var(--ev-controller)"/></svg> controller network</span>
-  <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-hypervisor)" stroke-width="2"/></svg><svg class="evsq" width="8" height="8"><rect width="8" height="8" rx="1.5" stroke="var(--card)" stroke-width="1" fill="var(--ev-hypervisor)"/></svg> hypervisor port group</span>
-  <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-ipam)" stroke-width="2" stroke-dasharray="4 3"/></svg><svg class="evsq" width="8" height="8"><rect width="8" height="8" rx="1.5" stroke="var(--card)" stroke-width="1" fill="var(--ev-ipam)"/></svg> IPAM only (documented, nothing carries it)</span>
-  <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-route)" stroke-width="2" stroke-dasharray="4 3"/></svg><svg class="evsq" width="8" height="8"><rect width="8" height="8" rx="1.5" stroke="var(--card)" stroke-width="1" fill="var(--ev-route)" opacity="0.6"/></svg> learned through a tunnel</span>
+  <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-firewall)" stroke-width="2"/></svg><svg class="evsq" width="8" height="8"><rect width="8" height="8" rx="1.5" stroke="var(--card)" stroke-width="0.75" fill="var(--ev-firewall)"/></svg> firewall interface (routes it)</span>
+  <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-switch)" stroke-width="2"/></svg><svg class="evsq" width="8" height="8"><rect width="8" height="8" rx="1.5" stroke="var(--card)" stroke-width="0.75" fill="var(--ev-switch)"/></svg> switch carries the VLAN</span>
+  <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-controller)" stroke-width="2"/></svg><svg class="evsq" width="8" height="8"><rect width="8" height="8" rx="1.5" stroke="var(--card)" stroke-width="0.75" fill="var(--ev-controller)"/></svg> controller network</span>
+  <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-hypervisor)" stroke-width="2"/></svg><svg class="evsq" width="8" height="8"><rect width="8" height="8" rx="1.5" stroke="var(--card)" stroke-width="0.75" fill="var(--ev-hypervisor)"/></svg> hypervisor port group</span>
+  <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-ipam)" stroke-width="2" stroke-dasharray="4 3"/></svg><svg class="evsq" width="8" height="8"><rect width="8" height="8" rx="1.5" stroke="var(--card)" stroke-width="0.75" fill="var(--ev-ipam)"/></svg> IPAM only (documented, nothing carries it)</span>
+  <span class="item" data-modes="evidence"><svg width="10" height="16"><line x1="5" y1="0" x2="5" y2="16" stroke="var(--ev-route)" stroke-width="2" stroke-dasharray="4 3"/></svg><svg class="evsq" width="8" height="8"><rect width="8" height="8" rx="1.5" stroke="var(--card)" stroke-width="0.75" fill="var(--ev-route)" opacity="0.6"/></svg> learned through a tunnel</span>
   <span class="item note" data-modes="evidence">lane color: the strongest source · squares on a network's tag: every source that reports it, strongest first</span>
   <span class="item" data-modes="load">router legs:
     <span class="swatch" style="display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: var(--line)"></span>no data
