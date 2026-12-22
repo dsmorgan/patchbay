@@ -17,7 +17,7 @@
   <label class="in">Oxidized model <input name="model" list="{{ list }}" spellcheck="false" placeholder="e.g. ios" value="{{ model }}"></label>
 </div>
 <p class="hint" data-state{{ " hidden" if not now }}><span role="status" data-says>{{ now.says }}</span>
-  <a data-change{{ " hidden" if now.asks }} href="{% for r in L.rows if r.name == picked %}{{ settings_url('logins') }}?edit={{ r.id }}#login-{{ L.rows.index(r) + 1 }}-edit{% endfor %}">Change it on Logins</a></p>
+  <a data-change href="{% for r in L.rows if r.name == picked %}{{ settings_url('logins') }}?edit={{ r.id }}#login-{{ L.rows.index(r) + 1 }}-edit{% endfor %}">Change it on Logins</a></p>
 <div class="ins" {{ box("name") }}>
   <label class="in">New login's name <input name="login_name" maxlength="64" autocomplete="off" placeholder="e.g. switches" value="{{ t.login_name }}"{{ off("name") }}></label>
   <label class="in">User name <input name="login_user" autocomplete="off" spellcheck="false" value="{{ t.login_user }}"{{ off("name") }}></label>

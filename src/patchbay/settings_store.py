@@ -1732,14 +1732,18 @@ class Typed:
     (#426): the password (None keeps the saved one), and the enable password:
     a new one, `drop_enable` to remove the saved one, or neither to keep it.
     An `entered` mapping may also hold a plain password, or None to remove
-    the login's secrets."""
+    the login's secrets. `only` names the one device that they were entered
+    for (#637): the login's other devices keep what goes to them, and one that
+    waits for the password still does."""
     password: str | None = None
     enable: str | None = None
     drop_enable: bool = False
+    only: str | None = None
 
     def __repr__(self) -> str:      # never a secret through a repr
         return (f"Typed(password={'...' if self.password else None}, "
-                f"enable={'...' if self.enable else None}, drop_enable={self.drop_enable})")
+                f"enable={'...' if self.enable else None}, drop_enable={self.drop_enable}, "
+                f"only={self.only})")
 
 
 def _typed(value: "str | Typed") -> Typed:
@@ -1825,6 +1829,8 @@ def apply_logins(conn: sqlite3.Connection, vault: Vault, old: Mapping[str, Any],
                     was_for, old_password, old_enable = open_login_all(vault, name, saved[name][0])
             if t.password is not None:
                 password, going = check_login_part(t.password), targets
+                if t.only is not None and old_password is not None:
+                    going = [x for x in targets if x in was_for or x[0] == t.only]
             elif old_password is not None:
                 password, going = old_password, [x for x in was_for if x in targets]
             else:

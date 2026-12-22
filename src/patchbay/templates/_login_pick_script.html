@@ -9,9 +9,7 @@
     for (const i of form.querySelectorAll("[data-for] input")) i.disabled = !!i.closest("[data-for][hidden]");
     form.querySelector("[data-state]").hidden = !o?.dataset.says;
     form.querySelector("[data-says]:not(option)").textContent = o?.dataset.says ?? "";
-    const change = form.querySelector("[data-change]");
-    change.href = o?.dataset.href ?? "";
-    change.hidden = !!o?.dataset.asks;
+    form.querySelector("[data-change]").href = o?.dataset.href ?? "";
   }
   document.addEventListener("change", e => {
     if (!e.target.matches("select[data-pick]")) return;
