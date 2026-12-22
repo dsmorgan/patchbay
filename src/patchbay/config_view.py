@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import difflib
 import hashlib
+import json
 import sqlite3
 import threading
 import time
@@ -348,6 +349,54 @@ def node_page(node: str, oxidized: bool = False) -> str:
     return f"/configs/{quote(node, safe='')}" + ("?src=oxidized" if oxidized else "")
 
 
+# the config backup engine's nodes that patchbay couldn't read VLANs from
+# at its last poll (#613): the collector stores each one's name, device,
+# reason and backup time as a raw payload, never a config's text
+UNREAD_NODES = "unread_nodes"
+# the reasons, as the collector stores them
+UNREAD_FAILED, UNREAD_NOT_FETCHED, UNREAD_NO_VLANS = "failed", "not_fetched", "no_vlans"
+UNREAD_SHORT = {UNREAD_FAILED: "last backup failed",
+                UNREAD_NOT_FETCHED: "latest backup not fetched",
+                UNREAD_NO_VLANS: "latest backup has no VLANs patchbay can read"}
+
+
+def unread_note(why: str | None, when: str | None = None) -> str | None:
+    """What an unread node means for the VLANs patchbay shows for its
+    device, as a sentence, or None for a reason it doesn't know (#613).
+    `when` is the time of the backup that couldn't be read."""
+    at = f" ({when})" if when else ""
+    return {
+        UNREAD_FAILED: f"The last backup failed{at}, so these VLANs are from an earlier backup.",
+        UNREAD_NOT_FETCHED: f"patchbay couldn't fetch the latest backup{at}, so these VLANs "
+                            "are from an earlier backup.",
+        UNREAD_NO_VLANS: f"patchbay couldn't read VLANs from the latest backup{at}, "
+                         "so these VLANs are from an earlier backup.",
+    }.get(why or "")
+
+
+def unread_nodes(conn: sqlite3.Connection) -> list[dict]:
+    """The nodes patchbay couldn't read at the last poll of the config backup
+    engine: {node, device, why, at (epoch or None), when (UTC text or None)}.
+    Empty before a poll has stored them, or on a database from before #613."""
+    row = conn.execute("SELECT payload FROM raw_payloads WHERE source = 'oxidized' "
+                       "AND endpoint = ? ORDER BY fetched_at DESC, rowid DESC LIMIT 1",
+                       (UNREAD_NODES,)).fetchone()
+    try:
+        items = json.loads(row[0]) if row else []
+    except ValueError:
+        return []
+    out = []
+    for i in items if isinstance(items, list) else []:
+        if not (isinstance(i, dict) and isinstance(i.get("node"), str)
+                and isinstance(i.get("device"), str) and i.get("why") in UNREAD_SHORT):
+            continue
+        at = i.get("at") if isinstance(i.get("at"), (int, float)) else None
+        out.append({"node": i["node"], "device": i["device"], "why": i["why"], "at": at,
+                    "when": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(at))
+                    if at is not None else None})
+    return out
+
+
 def utc_str(ts: float | None) -> str | None:
     """Config history renders every timestamp the same way: UTC, labeled.
     Oxidized hands out git dates (UTC) while patchbay-held revisions store
@@ -443,7 +492,8 @@ def ox_node_row(n: dict, canon: set[str]) -> dict:
 
 def oxidized_overview(settings, canon: set[str],
                       connect: Callable[..., Any] = ox_client,
-                      held: set[str] | frozenset[str] = frozenset()) -> dict:
+                      held: set[str] | frozenset[str] = frozenset(),
+                      unread: dict[str, dict] | None = None) -> dict:
     """/configs' Oxidized half: {nodes, entries, problems, skipped, error,
     cut}, where `cut` says why the engine's history, read from its files,
     stopped short (config_repo.CUT_CAP or CUT_MERGE), or is None.
@@ -453,7 +503,8 @@ def oxidized_overview(settings, canon: set[str],
     nodes config_changes counts as unread for time. An unreachable Oxidized is a
     state, not a crash: `error` holds the exception, and the nodes read
     before it stay. A node patchbay also holds history for (`held`) links
-    to its Oxidized history with ?src=oxidized."""
+    to its Oxidized history with ?src=oxidized. `unread` maps the nodes whose
+    latest backup patchbay couldn't read to `unread_nodes` entries (#613)."""
     out: dict = {"nodes": [], "entries": [], "problems": [], "skipped": [],
                  "error": None, "cut": None}
     try:
@@ -461,6 +512,9 @@ def oxidized_overview(settings, canon: set[str],
             raw_nodes = ox_nodes(client)
             for n in raw_nodes:
                 row = ox_node_row(n, canon)
+                u = (unread or {}).get(n.get("full_name") or n.get("name") or "")
+                row["unread"] = u and {"short": UNREAD_SHORT[u["why"]],
+                                       "note": unread_note(u["why"], u["when"])}
                 row["page"] = node_page(row["name"], row["name"] in held)
                 out["nodes"].append(row)
             entries, problems, skipped = ox_history(client, raw_nodes)
@@ -509,6 +563,7 @@ def device_rows(nodes: list[dict], canon: set[str]) -> list[dict]:
             "node": n["name"] if n["name"] != label else None,
             "model": n.get("model"), "time": n.get("time"),
             "status": n.get("status"), "page": n["page"],
+            "unread": n.get("unread"),
             "dot": backup_dot(n.get("status"))})
     out = list(rows.values())
     for row in out:

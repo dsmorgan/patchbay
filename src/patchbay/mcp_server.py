@@ -495,6 +495,16 @@ class PortVlans(BaseModel):
                     "over 36 hours old or of unknown time: treat it as "
                     "possibly out of date. False for a recent backup, and "
                     "for membership that comes from no backup")
+    config_backup_unread_reason: Literal["failed", "not_fetched", "no_vlans"] | None = Field(
+        description="Why the membership isn't from the latest backup, when "
+                    "patchbay couldn't read that one and kept the VLANs of an "
+                    "earlier one: failed (the last backup failed), "
+                    "not_fetched (patchbay couldn't fetch the latest backup), "
+                    "or no_vlans (the latest backup has no VLANs patchbay can "
+                    "read, as when it was cut short). Null otherwise")
+    config_backup_unread_at: str | None = Field(
+        description="When the backup that couldn't be read ran; null when "
+                    "config_backup_unread_reason is null or the time is unknown")
 
 
 class PortEndpoint(BaseModel):
@@ -722,6 +732,12 @@ class DeviceDetail(BaseModel):
     truncated: bool = Field(description="A list stopped at its limit")
 
 
+def _unread(vp: dict, key: str, fmt=lambda v: v):
+    """A field of the unread-backup note on a port's VLAN view, or None (#613)."""
+    u = (vp["backup"] or {}).get("unread")
+    return fmt(u[key]) if u and u.get(key) is not None else None
+
+
 def _port_vlans(vp: dict | None) -> PortVlans | None:
     """A `device_view.port_vlan_views` entry, by its named fields."""
     if vp is None:
@@ -730,7 +746,9 @@ def _port_vlans(vp: dict | None) -> PortVlans | None:
         mode=vp["mode"], untagged=vp["untagged"], tagged=vp["tagged"],
         known_from=vp["why"],
         config_backed_up_at=vp["backup"] and iso_utc(vp["backup"]["at"]),
-        config_backup_old=bool(vp["backup"] and vp["backup"]["old"]))
+        config_backup_old=bool(vp["backup"] and vp["backup"]["old"]),
+        config_backup_unread_reason=_unread(vp, "why"),
+        config_backup_unread_at=_unread(vp, "at", iso_utc))
 
 
 def _addresses(items: list[dict], flags: dict) -> list[dict]:

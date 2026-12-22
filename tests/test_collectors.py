@@ -3838,8 +3838,9 @@ def _ox_timed_poll(conn, clean_env, monkeypatch, *nodes, aliases=None):
             self.config = {n: text for n, text, _ in nodes}.get(url.rsplit("/", 1)[-1])
             return super().get(url, **kw)
     monkeypatch.setattr(httpx, "Client", Client)
-    OxidizedCollector().collect(_ox_settings(clean_env), conn)
+    said = OxidizedCollector().collect(_ox_settings(clean_env), conn)
     normalize(conn, aliases)
+    return said
 
 
 _OX_D1, _OX_D2, _OX_D3 = ("2026-01-01 08:00:00 UTC", "2026-01-02 08:00:00 UTC",
@@ -3888,6 +3889,40 @@ def test_oxidized_records_when_each_config_was_backed_up(conn, clean_env, monkey
     # the device left Oxidized: its time goes with its rows
     poll(("sw9", None, _OX_FAILED), aliases={"switch-b": "sw1"})
     assert _ox_backups(conn) == [] and _port_vlans(conn) == []
+
+
+def _ox_unread(conn):
+    from patchbay import config_view
+    return [(u["node"], u["device"], u["why"], u["at"])
+            for u in config_view.unread_nodes(conn)]
+
+
+def test_oxidized_says_why_it_couldnt_read_a_node(conn, clean_env, monkeypatch):
+    """#613: three reasons, each with the time of the backup that couldn't be
+    read; the last readable VLANs stay, and a good backup clears the reason."""
+    pdb.upsert_device(conn, name="sw1", source="librenms", role="switch", status="up")
+    text = _ox_netgear(("1/0/5", 13))
+    poll = lambda *nodes: _ox_timed_poll(conn, clean_env, monkeypatch, *nodes)
+    said = poll(("sw1", text, _ox_ok(_OX_D1)))
+    assert _ox_unread(conn) == [] and "unreadable" not in said
+    said = poll(("sw1", "nothing that parses\n", _ox_ok(_OX_D2)))
+    assert _ox_unread(conn) == [("sw1", "sw1", "no_vlans", _OX_T2)]
+    assert said.endswith("unreadable: sw1 (latest backup has no VLANs patchbay can read)")
+    said = poll(("sw1", None, _ox_ok(_OX_D2)))
+    assert _ox_unread(conn) == [("sw1", "sw1", "not_fetched", _OX_T2)]
+    assert said == "no parseable configs; unreadable: sw1 (latest backup not fetched)"
+    said = poll(("sw1", None, _OX_FAILED))
+    assert _ox_unread(conn) == [("sw1", "sw1", "failed", _OX_T3)]
+    assert "sw1 (last backup failed)" in said
+    # the earlier VLANs and their time are untouched
+    assert _port_vlans(conn) == [("sw1", "1/0/5", 13)]
+    assert _ox_backups(conn) == [("sw1", "oxidized", _OX_T1)]
+    # no config text or node variable reaches the stored reason
+    row = conn.execute("SELECT payload FROM raw_payloads WHERE endpoint = 'unread_nodes' "
+                       "ORDER BY id DESC LIMIT 1").fetchone()
+    assert "nothing that parses" not in row[0]
+    poll(("sw1", text, _ox_ok(_OX_D3)))
+    assert _ox_unread(conn) == []
 
 
 def test_oxidized_a_failing_node_without_rows_doesnt_freeze_the_time(
