@@ -593,3 +593,34 @@ def test_oidc_without_tls_verify_warns_at_web_startup(clean_env, monkeypatch, ca
     clean_env.setenv("PATCHBAY_AUTH", "none")
     assert cli.cmd_web(argparse.Namespace(host="127.0.0.1", port=8080)) == 0
     assert "PATCHBAY_TLS_VERIFY" not in capsys.readouterr().err
+
+
+# --- the top bar's source detail follows the sign-in result (#597) -----------
+
+def _spy_header(monkeypatch):
+    import patchbay.web as web
+    calls = []
+    real = web._header
+    monkeypatch.setattr(web, "_header", lambda *a, **k: calls.append(1) or real(*a, **k))
+    return calls
+
+
+def test_header_is_withheld_from_a_visitor_who_is_not_signed_in(clean_env, monkeypatch):
+    c = _client(clean_env, PATCHBAY_AUTH="password",
+                PATCHBAY_PASSWORD_HASH=auth.hash_password("pw"))
+    calls = _spy_header(monkeypatch)
+    page = c.get("/login")                    # a page rendered with nobody signed in
+    assert page.status_code == 200 and 'id="agespan"' not in page.text
+    assert c.get("/topology").status_code == 303     # sign-in required: no page at all
+    assert c.post("/ops/poll").status_code == 401
+    assert calls == []
+    c.post("/login", data={"password": "pw", "next": "/"})
+    r = c.get("/alerts")
+    assert r.status_code == 200 and calls          # signed in: the header is built
+    assert 'id="autoref"' not in page.text
+
+
+def test_header_is_built_when_sign_in_is_off(clean_env, monkeypatch):
+    c = _client(clean_env)
+    calls = _spy_header(monkeypatch)
+    assert c.get("/alerts").status_code == 200 and calls
