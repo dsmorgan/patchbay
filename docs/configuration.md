@@ -1469,6 +1469,7 @@ names the privilege to grant:
 | Status: Interfaces | Required | Interfaces and VLAN sub-interfaces |
 | System: Gateways | Required | Gateway health and status |
 | Diagnostics: ARP Table | Required | ARP table → endpoint MAC/IP mapping |
+| Diagnostics: NDP Table | Optional | NDP table → each host's IPv6 addresses, listed on the pages |
 | Diagnostics: Routing tables | Required | Route table → subnet reachability |
 | Services: ISC DHCPv4: Leases | Optional | ISC DHCPv4 lease table → hostname/IP mapping |
 | VPN: WireGuard: Status | Optional | WireGuard peers → tunnel objects with handshake-based health |
@@ -1484,6 +1485,10 @@ list for the page the logged endpoint path suggests.
 
 - The **Required** rows build the firewall's part of the model: its
   interfaces, gateways, routes, and the hosts it sees.
+- Without the NDP row, the address lists on **All AP clients**, **All
+  guests**, the Overview, and the device pages leave out the IPv6 addresses
+  that only the firewall sees; the poll notes the 403, and nothing else
+  changes.
 - Without the VPN rows, tunnels stay off the maps and nothing else
   degrades. The lease row applies only to ISC DHCP; a firewall on Dnsmasq
   or Kea has no such endpoint. Without the config-history row, the firewall
@@ -1548,6 +1553,10 @@ plus OpenVPN and IPsec status for VPN tunnel objects (WireGuard tunnel
 health comes from its VPN gateway, since pfrest has no WireGuard status
 endpoint). A 403 on any endpoint is logged and skipped rather than aborting
 the poll, so partial privilege grants degrade gracefully.
+
+The address lists on **All AP clients** and **All guests** get only IPv4
+addresses from pfSense, those of its DHCP static mappings: the pfSense REST
+API has no NDP (IPv6 neighbor) table to read.
 
 ## Operator declarations
 

@@ -91,6 +91,7 @@ Use the `db` helpers — they upsert by natural key so repeated polls converge:
 | `db.upsert_link(conn, a_device=…, a_interface=…, b_device=…, b_interface=…, source=…)` | whole row | stored direction-normalized; `"?"` = unknown port |
 | `db.upsert_endpoint(conn, mac=…, source=…, **fields)` | mac | MAC lowercased; `None` fields never overwrite; a `hostname` you pass replaces a name IPAM lent, and IPAM stops refreshing it |
 | `db.save_sightings(conn, source=…, kind=…, rows=[(mac, ip, hostname), …])` | (mac, ip, kind, source) | one call per listing; `hostname` is optional; see [Address sightings](#address-sightings) |
+| `db.save_addresses(conn, source=…, how=…, rows=[(mac, ip, nic), …], macs=[…])` | (mac, ip, how, source) | addresses that the pages list and nothing judges; see [Further addresses](#further-addresses) |
 | `db.upsert_subnet(conn, cidr=…, source=…, **fields)` | cidr | |
 | `db.save_raw(conn, source=…, endpoint=…, payload=…)` | — | raw API payload for debugging; kept for an hour, and the newest of each `(source, endpoint)` for up to 7 days |
 | `db.record_rates(conn, device, iface, in_bps=…, out_bps=…, in_errors=…, …)` | appends one sample | a port's rates for the load view and the port canaries; see [Reporting port rates](#reporting-port-rates) |
@@ -151,6 +152,49 @@ with the address holder's reported hostname, taken from its current
 sightings in the same kind order, and compares no hostname when the holder
 reported none. The endpoint row's `hostname` stays the display name, so a
 controller's alias can still name the device on pages and in `find`.
+
+## Further addresses
+
+A host can have more addresses than the ones drift judges: a VM's second
+IPv4 address, its IPv6 addresses, a phone's temporary IPv6 addresses. A
+collector that reads such addresses records them with `db.save_addresses`,
+once per listing per poll ([#579](https://github.com/dsmorgan/patchbay/issues/579)):
+
+```python
+db.save_addresses(conn, source=NAME, how="ndp",
+                  rows=[(mac, ip) for each neighbor])
+```
+
+`how` says how the source knows the address: `guest` (a VM's guest tools,
+through the hypervisor; pass the adapter's label as a third item, `nic`),
+`client` (a wireless controller's client list), or `ndp` (a firewall's IPv6
+neighbor table). The rows go to `nic_addresses`, which only the address lists
+read: the **+N** beside an address on **All AP clients**, **All guests**, the
+Overview's guest tables, the device page, and snapshots, and the `addresses`
+field of the MCP `find` and `device` tools. Drift, placement, the maps, and
+every count never read it, so an address there changes no finding. Write an
+address that drift should judge as a sighting instead.
+
+For each MAC in `rows`, and each MAC in `macs` (one your source answered for
+with no address, such as a client that now has none), the call deletes your
+earlier rows of that kind at addresses no longer listed; a MAC you don't
+list keeps its rows until they age out with the endpoints, after 7 days.
+Leave a MAC out when your source says nothing about it. The call skips
+link-local (`fe80::/10`, `169.254.0.0/16`), loopback, multicast, and
+unspecified addresses, strips a prefix or an IPv6 zone, and stores the
+compressed form.
+
+The lists also take every [sighting](#address-sightings) and each endpoint
+row's address, by MAC, and name each address's sources as `<source> <kind>`
+(`vsphere guest`, `opnsense ndp`, `opnsense lease`). The built-in collectors
+report:
+
+| Source | What it adds |
+|---|---|
+| vSphere | each VM NIC's addresses from `guest.net` (the guest tools), IPv4 and IPv6, with the adapter's label |
+| UniFi | a client's `ipv6_addresses`, where the controller reports them; an older controller that leaves the field out changes nothing |
+| OPNsense | the NDP table (`diagnostics/interface/get_ndp`), with the **Diagnostics: NDP Table** privilege, beside **Diagnostics: ARP Table** for the ARP table. Without it, the poll notes the 403 and the lists lack those IPv6 addresses; see [OPNsense API user privileges](configuration.md#opnsense-api-user-privileges) |
+| pfSense | nothing: the pfSense REST API has no NDP table, so pfSense gives only the IPv4 addresses of its DHCP static mappings, as sightings |
 
 ## Reporting port rates
 

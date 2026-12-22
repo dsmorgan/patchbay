@@ -169,6 +169,9 @@ positions, deleting a snapshot or stored config history, sign-in, and
   `routed.py`, `spare_ports.py`, which the snapshot and the MCP
   `spare_ports` tool share with the device page); the topology graph's `build_topology_graph` lives in `web.py`
   itself, and the snapshot and the MCP `links` tool import it from there.
+  `addresses.py` lists every address of a guest or endpoint (#579) for the
+  pages, the snapshot, and MCP, from `nic_addresses`, which only it reads
+  (`tests/test_addresses.py` checks), plus the sightings and endpoints.
 - `mcp_server.py` — the read-only MCP tools (ADR-0004), on those same builders.
 - The stack file's lifecycle: `managed.py` (which engines the stack runs, from
   the `link` volumes), `stack.py` (the stack file and its `REVISION`),

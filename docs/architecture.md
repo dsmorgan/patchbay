@@ -142,6 +142,12 @@ how much each source can actually know:
    controller's client address, and an older sighting is a previous holder.
    It compares IPAM's hostname with the holder's DHCP hostname,
    never a controller's alias, a reverse-DNS name, or a name IPAM lent.
+   Drift judges only those sightings. The further addresses a host has, such
+   as a VM's other IPv4 and IPv6 addresses from its guest tools, a wireless
+   client's IPv6 addresses from the controller, and the firewall's NDP
+   table, are kept apart (`nic_addresses`, #579): the address lists on **All
+   AP clients**, **All guests**, the Overview, the device pages, snapshots,
+   and MCP show them beside every sighting, and nothing else reads them.
 4. **Config & change history** — one cross-device timeline with in-app diffs, from two
    sources: the Oxidized git log for the devices Oxidized backs up, and patchbay's own
    revisions of an OPNsense firewall's `config.xml` (secret-bearing elements replaced by
@@ -153,7 +159,8 @@ how much each source can actually know:
 
 - One fully self-contained HTML file: inline CSS, JS, SVG, and typeface, zero external
   requests. It holds the topology map and the routed view, every device with its ports,
-  links, VLANs, subnets, endpoints (from ARP, leases, the MAC table, and IPAM), gateways,
+  links, VLANs, subnets, endpoints (from ARP, leases, the MAC table, and IPAM, each with
+  every address its sources report), gateways,
   tunnels, 24-hour traffic graphs for linked ports, and the latest stored config of each
   device, including an OPNsense firewall's.
 - A device's port table has the **Device** page's columns, 802.1Q included, and says
