@@ -2029,6 +2029,20 @@ a CA you trust, or use the VMCA root certificate (`https://<vcenter>/certs/downl
 the CA file. With the check off, anything on the path can impersonate the server and receive
 the credential.
 
+### TP-Link Omada
+
+Add an Open API application on the Omada controller with read permission, then enter its
+URL, client ID, and client secret on **Settings > Data sources**. The optional **Site**
+field takes a site name or site ID; leave it empty when the controller has only one site
+and patchbay picks it automatically, or when a site named `Default` exists. With several
+sites and no `Default`, enter the site you want. There is no environment variable for the
+site: it lives on the source entry (ADR-0005).
+
+The collector reads switches, access points, and gateways, their ports and clients, and
+stores each device's and the site's intent config. Access-point interfaces use the
+existing SNMP/LibreNMS interface names, so polling the same EAPs in LibreNMS does not
+duplicate ports or cables.
+
 ### OPNsense API user privileges
 
 Create a dedicated user for patchbay (System → Access → Users → +) with a

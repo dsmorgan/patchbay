@@ -23,6 +23,8 @@ class _FakeClient:
     """A minimal Omada controller answering with the fixtures."""
 
     calls: list[str] = []
+    rename: dict[str, str] = {}
+    fail_port_vlans = False
 
     def __init__(self, *args, **kwargs):
         pass
@@ -48,10 +50,17 @@ class _FakeClient:
                 json={"errorCode": 0, "msg": "Success.", "result": result})
         if path.endswith("/api/info"):
             return envelope({"omadacId": "oma1", "controllerVer": "6.3.0"})
+        if path.endswith("/sites"):
+            rows = _fixture("sites.json")
+            return envelope({"data": rows, "totalRows": len(rows)})
         if path.endswith("/system/setting/controller-status"):
             return envelope(_fixture("controller_status.json"))
         if path.endswith("/devices/all"):
-            return envelope(_fixture("devices_all.json"))
+            rows = _fixture("devices_all.json")
+            for row in rows:
+                if row.get("name") in type(self).rename:
+                    row["name"] = type(self).rename[row["name"]]
+            return envelope(rows)
         if path.endswith("/switches/ports/overview"):
             return envelope(_fixture("switch_ports.json"))
         if path.endswith("/clients"):
@@ -82,6 +91,10 @@ class _FakeClient:
         if path.endswith("/wired-downlink"):
             return envelope({})
         if path.endswith("/port-vlans"):
+            if type(self).fail_port_vlans:
+                return httpx.Response(
+                    404, request=httpx.Request("GET", url),
+                    json={"errorCode": -1, "msg": "not found"})
             return envelope(_fixture("ap_port_vlans.json"))
         if path.endswith("/general-config"):
             return envelope({"name": "device-general-config"})
@@ -113,7 +126,10 @@ def test_omada_devices_interfaces_links_and_clients(conn, clean_env, monkeypatch
     assert "config revision" in summary
 
     devices = {r["name"]: r for r in conn.execute("SELECT * FROM devices")}
-    assert set(devices) == {"omada-ctrl", "ap-office", "sw-rack"}
+    assert set(devices) == {"omada-ctrl", "ap-office", "sw-rack", "gw-main"}
+    assert devices["gw-main"]["role"] == "router"
+    assert any("/sites/site-1/devices/all" in c for c in _FakeClient.calls)
+    assert not any("/sites/Default/" in c for c in _FakeClient.calls)
     assert devices["omada-ctrl"]["role"] is None
     assert devices["omada-ctrl"]["model"] == "OC200 local"
     assert devices["omada-ctrl"]["mgmt_ip"] == "omada.example.net"
@@ -141,8 +157,10 @@ def test_omada_devices_interfaces_links_and_clients(conn, clean_env, monkeypatch
 
     links = {(r["a_device"], r["a_interface"], r["b_device"], r["b_interface"],
               r["source"]) for r in conn.execute("SELECT * FROM links")}
-    assert ("ap-office", "eth0.1", "sw-rack", "Port1", "lldp") in links
     assert ("ap-office", "eth0.1", "sw-rack", "Port1", "omada") in links
+    assert not any(r["source"] == "lldp" for r in conn.execute("SELECT * FROM links"))
+    assert not any(r["device"] == "gw-main" for r in conn.execute(
+        "SELECT d.name AS device FROM interfaces i JOIN devices d ON d.id = i.device_id"))
 
     endpoints = {r["mac"]: r for r in conn.execute("SELECT * FROM endpoints")}
     wireless = endpoints["02:00:00:00:00:10"]
@@ -189,6 +207,8 @@ def test_omada_config_revisions_redact_and_are_stable(conn, clean_env, monkeypat
     # the snapshot scrubber must not break the JSON document
     scrubbed, _ = snapshot.scrub_config(revs["omada-ctrl"]["text"], keep_stamps=True)
     assert json.loads(scrubbed)["kind"] == "site"
+    other = json.dumps({"author": "me", "kind": "site"}, indent=2)
+    assert snapshot.scrub_config(other) == (other, 0)
 
     count = conn.execute("SELECT COUNT(*) FROM config_revisions").fetchone()[0]
     _collect(conn, clean_env, monkeypatch)
@@ -207,6 +227,12 @@ def test_omada_redaction_is_idempotent_and_keyed():
     assert once["pskSetting"]["versionPsk"].startswith("redacted:")
     assert once["radio"]["band"] == 3
     assert once["radio"]["ssid"] == "wifi"
+    camel = {"authKey": "a", "privKey": "b", "wepKey": "c", "apiKey": "d",
+             "loginPwd": "e", "author": "keep-me"}
+    redacted = omada._redact_json(camel, key)
+    for name in ("authKey", "privKey", "wepKey", "apiKey", "loginPwd"):
+        assert redacted[name].startswith("redacted:"), name
+    assert redacted["author"] == "keep-me"
 
 
 def test_omada_deltas_guard_wrap_gap_and_missing():
@@ -301,6 +327,61 @@ def test_omada_switch_port_names_prefer_existing_snmp_spelling(
     links = {tuple(r) for r in conn.execute(
         "SELECT a_device,a_interface,b_device,b_interface,source FROM links")}
     assert ("ap-office", "eth0.1", "sw-rack", "port1", "omada") in links
+
+
+def test_omada_mixed_case_name_survives_pruning(conn, clean_env, monkeypatch):
+    from patchbay import normalize
+    monkeypatch.setattr(_FakeClient, "rename", {"ap-office": "EAP-Office"})
+    _collect(conn, clean_env, monkeypatch)
+    normalize.normalize(conn)
+    assert conn.execute(
+        "SELECT COUNT(*) FROM devices WHERE name = 'eap-office'").fetchone()[0] == 1
+    _collect(conn, clean_env, monkeypatch)
+    normalize.normalize(conn)
+    assert conn.execute(
+        "SELECT COUNT(*) FROM devices WHERE name = 'eap-office'").fetchone()[0] == 1
+    assert conn.execute(
+        "SELECT COUNT(*) FROM links WHERE a_device = 'eap-office' "
+        "OR b_device = 'eap-office'").fetchone()[0] > 0
+
+
+def test_omada_failed_port_vlans_keeps_last_good_rows(conn, clean_env, monkeypatch):
+    _collect(conn, clean_env, monkeypatch)
+    before = {(r["device"], r["interface"], r["vid"], r["tagged"])
+              for r in conn.execute(
+                  "SELECT * FROM port_vlans WHERE source = 'omada' AND device = 'ap-office'")}
+    assert before
+    monkeypatch.setattr(_FakeClient, "fail_port_vlans", True)
+    _collect(conn, clean_env, monkeypatch)
+    after = {(r["device"], r["interface"], r["vid"], r["tagged"])
+             for r in conn.execute(
+                 "SELECT * FROM port_vlans WHERE source = 'omada' AND device = 'ap-office'")}
+    assert after == before
+
+
+def test_omada_resolves_site_by_name_and_only_site():
+    calls: list[dict] = []
+
+    class FakeApi:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def grid(self, path, **kwargs):
+            calls.append({"path": path, "kwargs": kwargs})
+            return self.rows
+
+        def _root(self, version, suffix):
+            return f"v{version}/{suffix}"
+
+    rows = [{"siteId": "s1", "name": "Default"},
+            {"siteId": "s2", "name": "Branch"}]
+    assert omada.resolve_site(FakeApi(rows), "Branch") == ("s2", "Branch")
+    assert omada.resolve_site(FakeApi(rows), "s2") == ("s2", "Branch")
+    assert omada.resolve_site(FakeApi(rows), None) == ("s1", "Default")
+    assert omada.resolve_site(FakeApi(rows[:1]), None) == ("s1", "Default")
+    with pytest.raises(omada.OmadaError):
+        omada.resolve_site(FakeApi([{"siteId": "s1", "name": "A"},
+                                    {"siteId": "s2", "name": "B"}]), None)
 
 
 def test_omada_controller_role_only_for_embedded_router_hardware():

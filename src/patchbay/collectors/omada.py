@@ -16,16 +16,31 @@ the only POSTs are the token exchange and, when used, read-only query
 endpoints. Config history is composed from controller intent GETs into
 normalized, redacted JSON documents in ``config_revisions``.
 
-Link source tier: LLDP neighbor rows use the standard ``lldp`` tier; links
-relayed by the controller (AP wired-uplink and topology) use ``omada``, the
-same trust tier as UniFi's controller-relayed discovery.
+Link source tier: links relayed by the controller (LLDP neighbors, AP
+wired-uplink, and topology) all use ``omada``, the same trust tier as UniFi's
+controller-relayed discovery. A switch that LibreNMS also polls therefore
+shows one cable, matched to its device-level ``lldp`` row under the
+CONTROLLER tier instead of a second ``lldp`` row.
+
+AP interface naming: Omada hardware port labels (``ETH0``..``ETH3``) are
+metadata, not interface names; the SNMP/LibreNMS name is the identity. On
+the MediaTek MT7530 wall models (EAP235-Wall, EAP615-Wall) Omada's ``ETH0``
+uplink maps to ``eth0.1`` and ``ETH1``..``ETH3`` to ``eth0.2``..``eth0.4``;
+EAP615's unused ``eth1`` netdev is ignored. EAP225-Outdoor's single physical
+port is ``eth0``. Unknown models map ``ETHn`` to ``eth0.(n+1)`` when the AP
+already has ``eth0.x`` interfaces, else match the base MAC to an existing
+physical ``ethN`` (prefer ``eth0``, then ``br0``) and alias all labels there
+rather than invent ``ETHn`` rows. ``wired-uplink.port`` is unreliable and
+never names an interface; ``uplinkMac`` is the remote end. Switch ports
+whose SNMP name differs only by case (``port1`` vs ``Port1``) use the
+existing SNMP spelling. AP uplink speed takes the linked switch port's
+negotiated speed over the AP's cached ``wired-uplink.linkSpeed``.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 import sqlite3
 import time
@@ -59,15 +74,15 @@ SPEED_BPS = {
 DEVICE_STATUS = {0: "down", 1: "up"}
 DEVICE_ROLES = {"ap": "ap", "switch": "switch", "gateway": "router", "router": "router"}
 
+DEFAULT_SITE_NAME = "Default"
 COUNTER_STATE_KEY = "omada_port_counters"
 SAMPLED_STATE_KEY = "omada_rate_sampled"
 MIN_SAMPLE_GAP_S = 30
 
 _MACISH = re.compile(r"^[0-9a-f]{2}([ :.-][0-9a-f]{2}){5}$", re.I)
 _SECRET_JSON_KEY = re.compile(
-    r"pass(word|wd)?|secret|token|credential|private|securitykey|sharedkey|"
-    r"authinfo|community|psk|encrypted|cert|prv|"
-    r"(?:^|[-_])(?:key|wpa|wep|snmp|seed|otp)(?:$|[-_])",
+    r"pass(word|wd)?|pwd|secret|token|credential|private|psk|key|community|"
+    r"auth(?!or)|cert|prv|seed|otp|wep|wpa|snmp|encrypted|hash",
     re.I,
 )
 _STAMPED = re.compile(r"redacted(?::[0-9a-f]{8})?")
@@ -190,10 +205,10 @@ class _Api:
 
     def try_get(self, path: str, params: dict[str, Any] | None = None) -> Any:
         """An optional read: a refused/unsupported API path is None, while a
-        transport or HTTP failure still fails the poll."""
+        transport failure still fails the poll."""
         try:
             return self.get(path, params)
-        except OmadaError:
+        except (OmadaError, httpx.HTTPStatusError):
             return None
 
     def grid(self, path: str, *, page_size: int = PAGE_SIZE,
@@ -221,24 +236,51 @@ class _Api:
         return rows
 
     def try_grid(self, path: str, *, page_size: int = PAGE_SIZE,
-                 params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+                 params: dict[str, Any] | None = None) -> list[dict[str, Any]] | None:
         try:
             return self.grid(path, page_size=page_size, params=params)
-        except OmadaError:
-            return []
+        except (OmadaError, httpx.HTTPStatusError):
+            return None
 
     def try_list(self, path: str, params: dict[str, Any] | None = None) -> list:
         result = self.try_get(path, params=params)
         return result if isinstance(result, list) else []
 
 
+def resolve_site(api: _Api, wanted: str | None) -> tuple[str, str]:
+    """Resolve the configured site name (or id) to the controller's siteId.
+    With no site configured, a sole site is picked automatically, else one
+    named Default; several with no Default is an error asking for Settings."""
+    rows = api.grid(api._root(1, "sites"), page_size=PAGE_SIZE)
+    sites = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        sid = str(row.get("siteId") or row.get("id") or "")
+        name = str(row.get("name") or row.get("siteName") or "")
+        if sid:
+            sites.append((sid, name))
+    if not sites:
+        raise OmadaError("sites: the answer lists no site")
+    if wanted and wanted.strip():
+        key = wanted.strip().casefold()
+        for sid, name in sites:
+            if name.casefold() == key or sid.casefold() == key:
+                return sid, name or sid
+        raise OmadaError(f"sites: no site named {wanted.strip()!r}")
+    if len(sites) == 1:
+        return sites[0][0], sites[0][1] or sites[0][0]
+    for sid, name in sites:
+        if name.casefold() == DEFAULT_SITE_NAME.casefold():
+            return sid, name
+    raise OmadaError("sites: more than one site; set the site on the Omada source")
+
+
 def probe(client: httpx.Client, settings: Settings) -> None:
-    """Test connection: authenticate and read the site list."""
+    """Test connection: authenticate and resolve the site list."""
     base, omadac_id, _, token = authenticate(client, settings)
-    api = _Api(client, base, omadac_id, token, os.environ.get("OMADA_SITE") or DEFAULT_SITE)
-    result = api.get(api._root(1, "sites"), params={"page": 1, "pageSize": 1})
-    if not isinstance(result, dict) or not isinstance(result.get("data"), list):
-        raise ValueError
+    api = _Api(client, base, omadac_id, token, "")
+    resolve_site(api, settings.omada_site)
 
 
 def _load_state(conn: sqlite3.Connection, key: str) -> dict[str, Any]:
@@ -367,7 +409,7 @@ def _port_name(port: dict) -> str:
 # The AP models whose internal switch exposes each physical Ethernet port as a
 # VLAN subinterface on the CPU trunk (MT7530-style). Omada's hardware labels
 # ETH0..ETH3 (ETH0 = PoE-in/uplink) map to eth0.1..eth0.4; the SNMP names stay
-# authoritative (ADR-0008). EAP615's unused eth1 netdev is ignored.
+# authoritative (docs/collectors.md). EAP615's unused eth1 netdev is ignored.
 AP_PORT_MAPS: dict[str, dict[str, str]] = {
     "EAP235-Wall": {"ETH0": "eth0.1", "ETH1": "eth0.2",
                    "ETH2": "eth0.3", "ETH3": "eth0.4"},
@@ -457,19 +499,30 @@ def _ap_resolve_port(ctx: dict[str, Any], label: Any) -> str | None:
 
 def _set_vlan_rows(conn: sqlite3.Connection, seen_vids: set[int],
                    port_rows: list[tuple[str, str, int, int]],
-                   device_rows: list[tuple[str, int]]) -> None:
-    """Refresh this collector's port_vlans and device_vlans rows."""
+                   device_rows: list[tuple[str, int]],
+                   keep_devices: set[str] | frozenset[str] = frozenset()) -> None:
+    """Refresh this collector's port_vlans and device_vlans rows, keeping
+    the last good rows for devices whose optional read failed."""
+    kept_ports: list[tuple] = []
+    kept_devices: list[tuple] = []
+    for dev in sorted(set(keep_devices)):
+        kept_ports += [tuple(r) for r in conn.execute(
+            "SELECT device, interface, vid, tagged FROM port_vlans "
+            "WHERE source = ? AND device = ?", (NAME, dev))]
+        kept_devices += [tuple(r) for r in conn.execute(
+            "SELECT device, vid FROM device_vlans WHERE source = ? AND device = ?",
+            (NAME, dev))]
     conn.execute("DELETE FROM port_vlans WHERE source = ?", (NAME,))
     conn.executemany(
         "INSERT OR REPLACE INTO port_vlans (device, interface, vid, tagged, source) "
         "VALUES (?, ?, ?, ?, ?)",
         [(dev, iface, int(vid), int(tagged), NAME)
-         for dev, iface, vid, tagged in port_rows],
+         for dev, iface, vid, tagged in [*port_rows, *kept_ports]],
     )
     conn.execute("DELETE FROM device_vlans WHERE source = ?", (NAME,))
     conn.executemany(
         "INSERT OR IGNORE INTO device_vlans (device, vid, source) VALUES (?, ?, ?)",
-        [(dev, int(vid), NAME) for dev, vid in device_rows],
+        [(dev, int(vid), NAME) for dev, vid in [*device_rows, *kept_devices]],
     )
     if seen_vids:
         marks = ",".join("?" * len(seen_vids))
@@ -489,13 +542,14 @@ class OmadaCollector:
                     and settings.omada_client_secret)
 
     def collect(self, settings: Settings, conn: sqlite3.Connection) -> str:
-        site = (os.environ.get("OMADA_SITE") or DEFAULT_SITE).strip() or DEFAULT_SITE
         notes: list[str] = []
 
         # ---- fetch phase: every network call before the first write ----
         with limits.poll_client(settings, NAME, timeout=20) as client:
             base, omadac_id, info, token = authenticate(client, settings)
-            api = _Api(client, base, omadac_id, token, site)
+            root = _Api(client, base, omadac_id, token, "")
+            site_id, site_name = resolve_site(root, settings.omada_site)
+            api = _Api(client, base, omadac_id, token, site_id)
 
             controller = api.try_get(api._root(1, "system/setting/controller-status"))
             if not isinstance(controller, dict):
@@ -590,7 +644,7 @@ class OmadaCollector:
         now_ts = db.now()
 
         url_host = urlparse(settings.omada_url).hostname
-        controller_name = controller.get("name") or url_host or "omada controller"
+        controller_name = str(controller.get("name") or url_host or "omada controller")
         ctrl_model = " ".join(p for p in (controller.get("model"), controller.get("category"))
                               if p) or controller.get("model")
         ctrl_os = (f"omada {controller.get('controllerVersion')}"
@@ -618,7 +672,12 @@ class OmadaCollector:
                 row["iface"]] = row["mac"]
 
         mac_to_name: dict[str, str] = {}
-        names_seen: set[str] = {controller_name}
+        names_seen: set[str] = set()
+
+        def seen_name(name: str) -> None:
+            names_seen.update((name, canonical_name(name)))
+
+        seen_name(controller_name)
         ports_by_switch: dict[str, list[dict]] = {}
         for port in switch_ports:
             key = _mac(port.get("switchMac"))
@@ -695,6 +754,7 @@ class OmadaCollector:
 
         port_vlan_rows: list[tuple[str, str, int, int]] = []
         device_vlan_rows: list[tuple[str, int]] = []
+        failed_port_vlans: set[str] = set()
         topology_errors: dict[tuple[str, int], dict] = {}
         topology_links: list[tuple[str, str, str, str]] = []
         pending_links: list[tuple[str, str, str, str, str]] = []
@@ -707,7 +767,7 @@ class OmadaCollector:
                 continue
             dev_mac = _mac(device.get("mac"))
             dev_name = _client_name(device)
-            names_seen.add(dev_name)
+            seen_name(dev_name)
             role = DEVICE_ROLES.get(dtype)
             status = DEVICE_STATUS.get(device.get("status"), "unknown")
             live = status == "up"
@@ -725,6 +785,11 @@ class OmadaCollector:
                 db.record_boot(conn, dev_name, NAME, ref=_mac(device.get("mac")),
                                uptime_s=uptime)
             fetched = device_fetched.get(str(device.get("mac")), {})
+
+            if dtype in ("gateway", "router"):
+                # gateways are not APs: skip them until they have a model
+                # of their own, rather than inventing an eth0 uplink
+                continue
 
             if dtype == "switch":
                 n_switches += 1
@@ -895,7 +960,7 @@ class OmadaCollector:
                             or _MACISH.fullmatch(remote_port):
                         remote_port = "?"
                     pending_links.append((dev_name, local_port, str(remote_name),
-                                          remote_port, "lldp"))
+                                          remote_port, NAME))
 
                 canon = canonical_name(dev_name)
                 config_docs.append((canon, {
@@ -918,7 +983,7 @@ class OmadaCollector:
                 if isinstance(uplink_result, dict) else {}
             if not isinstance(uplink, dict):
                 uplink = {}
-            # the SNMP name for the physical uplink (ADR-0008); Omada's
+            # the SNMP name for the physical uplink (docs/collectors.md); Omada's
             # wired-uplink port label is unreliable and never names an interface
             up_iface = ap_ctx["uplink"]
             up_existing = up_iface in ap_existing
@@ -1025,7 +1090,10 @@ class OmadaCollector:
                                         source=NAME, description="wired downlink")
 
             # AP port_vlans rows (localVlanId -> native/untag/tag ports)
-            for row in fetched.get("port_vlans") or []:
+            port_vlans = fetched.get("port_vlans")
+            if port_vlans is None:
+                failed_port_vlans.update((dev_name, canonical_name(dev_name)))
+            for row in port_vlans or []:
                 if not isinstance(row, dict):
                     continue
                 try:
@@ -1086,7 +1154,7 @@ class OmadaCollector:
         if networks or port_vlan_rows or device_vlan_rows:
             # dedupe device rows; one row per (device, vid)
             _set_vlan_rows(conn, seen_vids, port_vlan_rows,
-                           sorted(set(device_vlan_rows)))
+                           sorted(set(device_vlan_rows)), failed_port_vlans)
 
         # clients -> endpoints, sightings, fdb
         fdb_rows: list[tuple[str, str, str, int]] = []
@@ -1170,7 +1238,7 @@ class OmadaCollector:
             "name", "macAddress", "timeZone", "controllerVersion", "category",
             "model", "firmwareVersion", "sn", "controllerType") if k in controller}
         site_doc = {
-            "source": NAME, "kind": "site", "site": site,
+            "source": NAME, "kind": "site", "site": site_name,
             "controller": controller_cfg or None,
             "lan_networks": sorted(networks, key=lambda n: str(n.get("id") or "")),
             "lan_network_details": [network_details[k] for k in sorted(network_details)],

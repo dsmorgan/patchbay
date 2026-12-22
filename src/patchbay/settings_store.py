@@ -650,7 +650,7 @@ SETTINGS: dict[str, Value | Rows] = {
     "backup_keep": Value("", _whole, _number),
     "sources": Rows(
         (), {"source": src.check_source, "address": src.check_address,
-             "app_id": src.check_app_id, "site": src.check_site,
+             "app_id": src.check_app_id, "site": src.check_site_text,
              "verify_certificate": src.check_verify},
         _by("source"), lambda e: _show_source(e),
         optional=("app_id", "site", "verify_certificate"), unique=True),
@@ -778,8 +778,11 @@ def _check_entry(spec: Rows, raw: Any) -> dict:
         raise ValueError("names the same device twice")
     if "app_id" in out and out.get("source") != "phpipam":
         raise ValueError("has an app_id, which only phpipam uses")
-    if spec is SETTINGS["sources"] and "site" in out and out["source"] != "unifi":
-        raise ValueError("has a site, which only unifi uses")
+    if spec is SETTINGS["sources"] and "site" in out:
+        if out["source"] == "unifi":
+            src.check_site(out["site"])
+        elif out["source"] != "omada":
+            raise ValueError("has a site, which only unifi or omada uses")
     if spec is SETTINGS["snmp_credentials"]:
         _check_snmp(out)
     if spec is SETTINGS["plugins"]:

@@ -272,6 +272,14 @@ def read_source(name: str, typed: Any, old: Mapping[str, Any] | None,
         except ValueError:
             errors.setdefault("site", "Enter the site's ID, such as default, not its name.")
     _shared(text, old, entry, errors)
+    if name == "omada":
+        site = text.get("site", "").strip()
+        if site:
+            entry["site"] = site
+            try:
+                src.check_site_text(site)
+            except ValueError as e:
+                errors.setdefault("site", str(e))
     for part in PARTS[name]:
         if text.get(part, ""):
             try:
