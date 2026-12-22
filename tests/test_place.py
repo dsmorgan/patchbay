@@ -25,6 +25,13 @@ def test_label_names_the_switch_and_port_it_hangs_from():
     assert unmanaged_label(None) is None
 
 
+def test_a_feeder_named_by_its_mac_and_a_port_with_a_colon():
+    mac = "02:00:00:00:00:a1"
+    assert unmanaged_label(f"unmanaged@{mac}:p9") == f"unmanaged switch on {mac} p9"
+    assert place(f"unmanaged@{mac}:p9", "?") == f"unmanaged switch on {mac} p9"
+    assert unmanaged_label("unmanaged@sw1:1:2") == "unmanaged switch on sw1 1:2"
+
+
 @pytest.mark.parametrize("port", ["", "?"])
 def test_place_drops_the_unknown_port(port):
     assert place(UNM, port) == READS
@@ -121,8 +128,34 @@ def test_pages_say_where_the_unmanaged_switch_hangs(clean_env, tmp_path):
     client = TestClient(app)
     page = client.get(f"/device/{quote(UNM, safe='')}")
     assert page.status_code == 200
-    assert f"<h1>{READS}" in page.text or READS in page.text
+    assert f"<title>{READS} " in page.text
+    assert f"/ {READS}</nav>" in page.text
+    assert f"{READS}</div>" in page.text
     cabled = page.text.split("<h2>Cabled to</h2>")[1].split("</table>")[0]
     assert READS in cabled and "?" not in cabled
     # the link to the device keeps the stored name
     assert f'href="/device/{quote(UNM, safe="/")}"' in client.get("/device/sw1").text
+    # a host behind it: the snapshot's Endpoints row says where, with no "?"
+    c = sqlite3.connect(db_path)
+    c.row_factory = sqlite3.Row
+    pdb.upsert_endpoint(c, mac="02:00:5e:98:00:60", source="opnsense",
+                        ip="192.0.2.51", device=UNM, interface="?")
+    c.commit()
+    c.close()
+    from patchbay import snapshot
+    from patchbay.config import load_settings as ls
+    snap = snapshot.generate(ls())
+    row = snap.split("192.0.2.51")[1].split("</tr>")[0]
+    assert READS in row and "?" not in row and '<td class="mono">-</td>' in row
+
+
+def test_held_text_and_mcp_labels(conn, settings):
+    from patchbay import alerting
+
+    item = {"rule": "link-down", "ports": [(UNM, "?")]}
+    assert alerting.held_text(item, {UNM}) == f"held: {READS} is down"
+    from patchbay import mcp_server as m
+    assert m.unmanaged_label(UNM) == READS
+    link = m.TopologyLink.model_fields
+    assert "a_label" in link and "b_label" in link
+    assert m.DeviceInfo.model_fields["label"].default is None

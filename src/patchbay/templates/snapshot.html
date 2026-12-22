@@ -162,7 +162,7 @@ network.{% endif %}</p>
     <td class="mono">{{ e.ip or '-' }}{{ ui.addr_more(e.addrs) }}</td>
     <td class="mono muted">{{ e.mac }}</td>
     <td>{{ (e.device | devlabel) or '-' }}</td>
-    <td class="mono">{{ e.interface or '-' }}</td>
+    <td class="mono">{{ '-' if e.interface == '?' and (e.device | devlabel) != e.device else (e.interface or '-') }}</td>
     <td class="mono">{{ e.vlan or '-' }}</td>
   </tr>
   {% endfor %}

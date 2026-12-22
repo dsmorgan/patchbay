@@ -34,6 +34,7 @@ from . import find as find_mod
 from . import routed as routed_mod
 from .config import load_settings
 from .find import iso_utc
+from .place import unmanaged_label
 
 log = logging.getLogger(__name__)
 
@@ -645,6 +646,10 @@ class Tunnel(BaseModel):
 
 class DeviceInfo(BaseModel):
     name: str
+    label: str | None = Field(
+        default=None, description="The name as a person reads it, set only "
+        "for an inferred unmanaged switch (\"unmanaged switch on sw1 "
+        "1/0/8\"); name stays the one to look up")
     role: str | None
     status: str | None = Field(description="up, down, disabled, or unknown, "
                                "from the freshest source; " + UNMANAGED_STATUS)
@@ -815,8 +820,8 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
     live = page["live"]
     out["found"] = True
     out["device"] = DeviceInfo(
-        name=dev_name, role=d["role"], status=d["status"],
-        last_seen=iso_utc(d["last_seen"]),
+        name=dev_name, label=unmanaged_label(dev_name), role=d["role"],
+        status=d["status"], last_seen=iso_utc(d["last_seen"]),
         last_seen_age_minutes=(None if d["last_seen"] is None
                                else round((db.now() - d["last_seen"]) / 60, 1)),
         stale=page["stale"],
@@ -1068,6 +1073,10 @@ class TopologyLink(BaseModel):
     a_device: str = Field(description="A device, a wired host, an internet "
                           "provider, or a VPN tunnel's name, followed by its "
                           "type in parentheses when two ends share the name")
+    a_label: str | None = Field(
+        default=None, description="a_device as a person reads it, set only for "
+        "an inferred unmanaged switch (\"unmanaged switch on sw1 1/0/8\"); "
+        "a_device stays the name to look up")
     a_interface: str = Field(description="Empty or ? when the end has no port")
     a_status: str = Field(
         description="The end's status as the map draws it: up, down, "
@@ -1095,6 +1104,7 @@ class TopologyLink(BaseModel):
                     f"for {attention.DEVICE_STALE_S // 60} minutes is stale "
                     "whatever its status")
     b_device: str
+    b_label: str | None = Field(default=None, description="As a_label, for b_device")
     b_interface: str
     b_status: str
     b_port_status: str | None
@@ -1195,10 +1205,12 @@ def links(slow_only: bool = False, hosts: bool = False) -> Links:
         if slow_only and not slow:
             continue
         edges.append(TopologyLink(
-            a_device=a["name"], a_interface=e["a_interface"],
+            a_device=a["name"], a_label=unmanaged_label(a["name"]),
+            a_interface=e["a_interface"],
             a_status=a["status"], a_port_status=e["a_port_status"],
             a_seen_minutes=a["seen"],
-            b_device=b["name"], b_interface=e["b_interface"],
+            b_device=b["name"], b_label=unmanaged_label(b["name"]),
+            b_interface=e["b_interface"],
             b_status=b["status"], b_port_status=e["b_port_status"],
             b_seen_minutes=b["seen"],
             evidence=e["evidence"], speed=e["speed"], speed_bps=e["speed_bps"],

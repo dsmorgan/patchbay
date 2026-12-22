@@ -48,7 +48,7 @@ from .attention import (CATEGORIES, DEVICE_ROLES, device_dot, device_dot_title, 
                         poll_age, source_ages, speed_tier)
 from .config import (POLL_INTERVAL_DEFAULT, UNREADABLE, environment, load_settings,
                      stored_settings)
-from .place import device_label, place, unmanaged_label
+from .place import device_label, unmanaged_label
 from .normalize import Aliases, no_vlan_ports, resolve_declarations, unmanaged_feeds
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
@@ -219,7 +219,6 @@ templates.env.globals["group_url"] = settings_nav.group_url
 templates.env.filters["speed"] = human_speed
 # where an inferred unmanaged switch hangs, not its stored name (#584)
 templates.env.filters["devlabel"] = device_label
-templates.env.globals["place"] = place
 templates.env.filters["age"] = human_age
 
 

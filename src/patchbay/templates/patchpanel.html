@@ -29,7 +29,7 @@
   {% if r.dev %}
   <tr id="p{{ r.port }}">
     <td class="mono">{{ r.port }}</td>
-    <td><a href="/device/{{ r.dev | urlencode }}">{{ r.dev }}</a></td>
+    <td><a href="/device/{{ r.dev | urlencode }}">{{ r.dev | devlabel }}</a></td>
     <td class="mono">{{ r.iface }}</td>
     {% if r.stale %}<td><span class="dot stale"></span><span title="no source has reported this port {{ 'since ' ~ (r.seen | stamp) if r.seen else 'recently' }}: it last read {{ r.oper or 'no status' }}">not seen</span></td>
     <td class="mono muted">{{ r.speed | speed }}</td>
