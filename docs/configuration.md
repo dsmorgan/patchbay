@@ -345,7 +345,7 @@ The check sends one request, and nothing else:
   (`Accept-Encoding`, `Connection`). Nothing in the request names your install,
   its version, its address, or its sources. GitHub still sees the address that
   the request comes from, as any web server does.
-- A proxy that the poller's environment names (`HTTPS_PROXY`) carries the request.
+- A proxy that the environment of the process that asks names (`HTTPS_PROXY`) carries the request: the poller's, daily, or the web service's, on **Check now**.
 
 patchbay reads the release's tag from the answer, ignores a draft or a
 pre-release, and compares the tag with the running version as numbers, so 0.40.0

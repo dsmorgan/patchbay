@@ -89,7 +89,9 @@ def fetch() -> Any:
 
 
 def state(conn: sqlite3.Connection) -> dict:
-    """What the last checks stored: `checked` (when the latest ran), `latest`
+    """What the last checks stored: `checked` (when the schedule last ran a
+    check, which `due` reads), `attempted` (when the latest request ran, a
+    **Check now** that failed included; `checked` when none is stored), `latest`
     (the newest release found, or None), `error` (why the last one failed, or
     None). Empty when none ran or the row is unreadable."""
     try:
@@ -99,7 +101,10 @@ def state(conn: sqlite3.Connection) -> dict:
     if not isinstance(raw, dict):
         return {}
     checked, latest, error = raw.get("checked"), raw.get("latest"), raw.get("error")
-    return {"checked": checked if isinstance(checked, (int, float)) else None,
+    checked = checked if isinstance(checked, (int, float)) else None
+    attempted = raw.get("attempted")
+    return {"checked": checked,
+            "attempted": attempted if isinstance(attempted, (int, float)) else checked,
             "latest": latest if isinstance(latest, str) and parse_version(latest) else None,
             "error": error if isinstance(error, str) else None}
 
@@ -131,10 +136,12 @@ def run(settings: Any, get: Callable[[], Any] | None = None) -> None:
 
 
 def _ask_and_store(settings: Any, stored: dict, now: float,
-                   get: Callable[[], Any] | None) -> dict | None:
+                   get: Callable[[], Any] | None, manual: bool = False) -> dict | None:
     """Ask once, store what came back (a failure too), and return it. None
     when the setting was turned off while the request was out: then nothing
-    is stored. Raises only for an unusable database."""
+    is stored. A failed MANUAL ask is stored for display but leaves `checked`
+    alone, so the poller's next check isn't pushed out by a day. Raises only
+    for an unusable database."""
     latest, error = stored.get("latest"), None
     try:        # no connection is open while the request is
         latest = release_tag((get or fetch)())
@@ -150,7 +157,9 @@ def _ask_and_store(settings: Any, stored: dict, now: float,
         error = f"the check failed ({type(e).__name__})"
     if not _on_now(settings):       # ...or while the request was out
         return None
-    result = {"checked": now, "latest": latest, "error": error}
+    keep = manual and error is not None
+    result = {"checked": stored.get("checked") if keep else now, "attempted": now,
+              "latest": latest, "error": error}
     with db.connect(settings.db_path) as conn:
         db.set_state(conn, STATE_KEY, json.dumps(result))
     return result
@@ -165,8 +174,8 @@ _now_lock = threading.Lock()
 
 def check_now(settings: Any, get: Callable[[], Any] | None = None) -> list[str]:
     """The Ops button: ask now, whatever the day's schedule says, and answer
-    in report lines. One request at a time, and none within MIN_NOW_S of the
-    last check (the stored one, the poller's too): a repeated click answers
+    in report lines. One request at a time per process, and none within MIN_NOW_S of the
+    last attempt (the stored one, the poller's too): a repeated click answers
     from what is stored. Raises Refused when the setting is off or unreadable,
     or another check is running."""
     if not settings.declarations_readable or not settings.update_check:
@@ -177,11 +186,11 @@ def check_now(settings: Any, get: Callable[[], Any] | None = None) -> list[str]:
         with db.connect(settings.db_path) as conn:
             stored = state(conn)
         now = db.now()
-        checked = stored.get("checked")
+        checked = stored.get("attempted")
         if checked is not None and 0 <= now - checked < MIN_NOW_S:
             result, asked = stored, False
         else:
-            result, asked = _ask_and_store(settings, stored, now, get), True
+            result, asked = _ask_and_store(settings, stored, now, get, manual=True), True
             if result is None:
                 raise Refused("the check was turned off while it ran")
     finally:
@@ -271,7 +280,7 @@ def view(conn: sqlite3.Connection, settings: Any, now: float | None = None,
     env = os.environ if env is None else env
     stored = state(conn) if settings.update_check else {}   # off: the version alone
     ran, latest = parse_version(__version__), parse_version(stored.get("latest"))
-    checked = stored.get("checked")
+    checked = stored.get("attempted")
     now = db.now() if now is None else now
     podman = stack.under_podman(env)
     return {
