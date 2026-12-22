@@ -190,7 +190,7 @@ Rules, so the strip never cries wolf:
 - **device-down**: `devices.role in TOPO_ROLES` and `status in ('down','notResponding')` → crit;
   `disabled` → info. `unknown`/NULL is *no opinion*, never an exception. Guests (`role='vm'`) are
   reported on their hypervisor's card, not here.
-- **slow-link**: for each row in `links`, the better-known end's `speed_bps` through `speed_tier()`;
+- **slow-link**: for each row in `links`, the slowest known end's `speed_bps` through `speed_tier()`;
   `vslow` → crit, `slow` → warn. A link with **no** known speed is not slow (same rule as the map).
   One small SELECT of its own — the map's `speed_of` pass is not refactored for this.
 - **drift**: `len(drift_report(...)["conflicts"])`, and only when `have_ipam`.

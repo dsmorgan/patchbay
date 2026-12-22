@@ -337,6 +337,15 @@ def device_totals(conn: sqlite3.Connection) -> dict:
     return {**tot, "vms": vms}
 
 
+def link_speed_bps(a: int | None, b: int | None) -> int | None:
+    """A link's effective speed from its two ends, order-independent. If
+    either end reports a speed, the slowest known one is the link's speed:
+    Ethernet negotiates the rate at both ends, so a slow reading is the
+    conservative one, and sorting link ends must not change the answer."""
+    known = [v for v in (a, b) if v and v > 0]
+    return min(known) if known else None
+
+
 def speed_tier(bps: int | None) -> str:
     """"" | "slow" (<=100M) | "vslow" (<=10M) — the one shared threshold the
     map's edge styling (`edge_speed`) and the slow-link check both apply, so
@@ -954,8 +963,9 @@ def attention_items(conn: sqlite3.Connection, settings, *,
                 "JOIN devices d ON d.id = i.device_id WHERE i.speed_bps > 0"):
             speed_of[(r["dev"], r["iface"])] = r["speed_bps"]
         for l in links:
-            bps = (speed_of.get((l["a_device"], l["a_interface"]))
-                   or speed_of.get((l["b_device"], l["b_interface"])))
+            bps = link_speed_bps(
+                speed_of.get((l["a_device"], l["a_interface"])),
+                speed_of.get((l["b_device"], l["b_interface"])))
             tier = speed_tier(bps)
             if not tier:
                 continue
