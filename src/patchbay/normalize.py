@@ -2063,7 +2063,7 @@ EVIDENCE_TTL = 2 * 3600  # ~24 missed 5-minute polls
 SOURCE_TTL = {"vsphere-hint": 24 * 3600}
 
 
-QUIET_STATUS = ("down", "notresponding", "disabled")
+QUIET_STATUS = ("down", "notresponding", "disconnected", "disabled")
 
 # Endpoints are observations (ARP, leases, controller clients, the IPAM
 # address book), and every writer refreshes its rows each poll — so a row

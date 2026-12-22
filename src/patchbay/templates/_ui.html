@@ -45,7 +45,7 @@ elif b %}<p class="muted" style="font-size: 0.8rem; margin: 0 0 0.5rem">802.1Q a
   if b.old %}: over 36 hours old, so a port changed since shows its old VLANs{% endif %}</span></p>{% endif %}
 {%- endmacro %}
 {% macro guest_cells(v) -%}
-<td><span class="dot {{ v.status }}"></span><a href="/device/{{ v.name | urlencode }}">{{ v.name }}</a></td>
+<td><span class="dot {{ v | dot }}" title="{{ v.status or 'unknown' }}"></span><a href="/device/{{ v.name | urlencode }}">{{ v.name }}</a></td>
     <td class="mono">{{ v.mgmt_ip or '-' }}</td>
     <td class="muted">{{ v.os or '-' }}</td>
     <td>{{ v.status }}</td>

@@ -1605,7 +1605,7 @@ def test_an_unmanaged_switch_is_up_while_any_port_that_feeds_it_is(
         drawn = {n["name"]: n["status"] for n in _graph(client, tmp_path)["nodes"]
                  if n["role"] == "unmanaged-switch"}
         for name, s in drawn.items():       # its own page agrees (#256)
-            assert f'<span class="dot {s}"></span>{name}' in client.get(f"/device/{name}").text
+            assert f'<span class="dot {s}" title="{s}"></span>{name}' in client.get(f"/device/{name}").text
         return drawn
 
     def down(port):
@@ -2722,7 +2722,8 @@ def test_device_totals_buckets(conn):
         ("hyp1", "hypervisor", None, "notResponding", 0), ("ap9", "ap", None, "down", 0),
         # its polling paused in the engine (#552): a decision, never "down"
         ("sw8", "switch", None, "disabled", 0),
-        ("mystery", "switch", None, None, 0),                 # unknown: total only
+        ("mystery", "switch", None, None, 0),                 # unknown: changing (#577)
+        ("hyp2", "hypervisor", None, "disconnected", 0),      # vCenter can't reach it: down
         ("old1", "switch", None, "up", 3 * 3600),             # stale outranks "up"
         ("fw1", "firewall", "hyp1", "up", 0),                 # virtualized: a device, once
         ("vm1", "vm", "hyp1", "up", 0), ("vm2", "vm", "hyp1", "poweredOff", 0),
@@ -2733,8 +2734,48 @@ def test_device_totals_buckets(conn):
         ("unmanaged@sw1:1/0/9", "unmanaged-switch", None, "up", 0),
         ("box1", None, None, "up", 0))
     assert device_totals(conn) == {
-        "total": 8, "up": 3, "down": 2, "paused": 1, "stale": 1,
-        "vms": {"total": 6, "up": 1, "off": 2, "paused": 1, "stale": 1}}
+        "total": 9, "up": 3, "down": 3, "paused": 1, "stale": 1, "changing": 1,
+        "vms": {"total": 6, "up": 1, "off": 2, "paused": 1, "stale": 1, "changing": 1}}
+
+
+def test_device_dots_use_the_state_the_rail_counts(clean_env, tmp_path, client):
+    """#577: a dot's color and the rail's count read one state function."""
+    path = str(tmp_path / "test.db")
+    seed(path)
+    _add_devices(
+        path,
+        ("sw2", "switch", None, "up", 0), ("sw3", "switch", None, "disabled", 0),
+        ("sw4", "switch", None, "up", 3 * 3600),
+        ("hyp2", "hypervisor", None, "notResponding", 0),
+        ("hyp3", "hypervisor", None, "disconnected", 0),
+        ("ap1", "ap", None, "upgrading", 0), ("ap2", "ap", None, "heartbeat_missed", 0),
+        ("vm-off", "vm", "hyp1", "poweredOff", 0), ("vm-down", "vm", "hyp1", "down", 0))
+    body = client.get("/").text
+
+    def dot(name):
+        return re.search(r'<span class="dot ([\w ]+)" title="[^"]*"></span>(?:<a[^>]*>)?'
+                         + re.escape(name) + r'<', body).group(1)
+
+    assert dot("sw2") == "up"
+    assert dot("sw3") == "disabled"             # paused: amber
+    assert dot("sw4") == "stale"                # unreported for hours, not green
+    assert dot("hyp2") == "down" and dot("hyp3") == "down"
+    assert dot("ap1") == "unknown" and dot("ap2") == "unknown"   # in transition: amber
+    assert dot("vm-off") == "off" and dot("vm-down") == "off"    # a VM that is off: gray
+    # the raw word stays as the tooltip
+    assert 'title="notResponding"' in body and 'title="heartbeat_missed"' in body
+    # a disconnected host is in the rail's down count, with the one that isn't responding
+    assert _rail(body)["/"][0].split()[3:6] == ["down"] or " 2 down" in _rail(body)["/"][0]
+    # the device page and the map data agree
+    assert 'class="dot down" title="disconnected"' in client.get("/device/hyp3").text
+    from patchbay.attention import device_dot
+    assert device_dot({"status": "disconnected", "last_seen": pdb.now(), "role": "hypervisor",
+                       "parent": None}) == "down"
+
+
+def test_disconnected_host_is_down_for_the_alert_rule():
+    from patchbay.attention import DOWN_STATES
+    assert "disconnected" in DOWN_STATES
 
 
 def _rail(body):

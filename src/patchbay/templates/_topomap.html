@@ -141,8 +141,8 @@
   .node.tunnel .ricon { stroke: var(--r-firewall); }
   .legend svg.licon { width: 16px; height: 16px; vertical-align: -3px; }
   .sdot.up { fill: var(--ok); } .sdot.down { fill: var(--crit); }
-  .sdot.unknown, .sdot.notResponding, .sdot.disabled, .sdot.idle { fill: var(--warn); }
-  .sdot.unmonitored { fill: var(--muted); }
+  .sdot.stale, .sdot.unknown, .sdot.notResponding, .sdot.disabled, .sdot.idle { fill: var(--warn); }
+  .sdot.unmonitored, .sdot.off { fill: var(--muted); }
   /* align-content: holdHeights() can make the toolbar and the legend taller
      than what they show, and their rows stay at the top */
   .toolbar { display: flex; align-items: center; gap: 0.4rem 0.7rem; flex-wrap: wrap;
@@ -376,7 +376,7 @@ const TIERS = (() => {
   return p.get("layout") === "tiers";
 })();
 const CORE_ROLES = new Set(["cloud", "tunnel", "firewall", "router", "switch", "hypervisor"]);
-const OFF_STATUS = new Set(["down", "notresponding", "disabled"]);
+const OFF_STATUS = new Set(["down", "notresponding", "disconnected", "disabled"]);
 
 // degree from the raw data, before d3 rewrites link endpoints into objects
 const degree = {}, oobPartner = {}, byName = {};
@@ -548,9 +548,9 @@ card.filter(d => ICONS[d.role]).append("path")
 oval.filter(d => ICONS[d.role]).append("path")
     .attr("class", "ricon").attr("d", d => ICONS[d.role])
     .attr("transform", d => `translate(${d.w / 2 - 26}, -9)`);
-card.append("circle").attr("class", d => `sdot ${d.status}`)
+card.append("circle").attr("class", d => `sdot ${d.dot || d.status}`)
     .attr("cx", d => d.w / 2 - 10).attr("cy", d => -nodeH(d) / 2 + 10).attr("r", 4);
-oval.append("circle").attr("class", d => `sdot ${d.status}`)
+oval.append("circle").attr("class", d => `sdot ${d.dot || d.status}`)
     .attr("cx", d => -d.w / 2 + 14).attr("cy", -6).attr("r", 4.5);
 const textX = d => isCard(d) ? -d.w / 2 + 40 : -d.w / 2 + 24;
 const nameY = d => -nodeH(d) / 2 + 22;
@@ -1147,7 +1147,7 @@ function applyPanel() {
     h("span", { class: "nm", title: d.name }, d.label ?? d.name),
     h("button", { type: "button", class: "pclose", "aria-label": "close",
                   onclick: () => set({ sel: null }) }, "×")));
-  const dot = h("span", { class: `dot ${d.status}` });
+  const dot = h("span", { class: `dot ${d.dot || d.status}` });
   const seen = d.seen == null ? "" : d.seen < 60 ? ` · seen ${d.seen} min ago`
              : d.seen < 2880 ? ` · seen ${Math.round(d.seen / 60)} h ago`
              : ` · seen ${Math.round(d.seen / 1440)} d ago`;
