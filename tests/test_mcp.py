@@ -1046,9 +1046,11 @@ def test_guests_and_endpoints_list_every_address(mcp_client, demo_db):
     guest = next(g for g in hyp["guests"] if g["name"] == "vm-web1")
     assert guest["mgmt_ip"] == "198.51.100.11"
     assert [a["ip"] for a in guest["addresses"]] == web1
-    assert guest["addresses"][2] == {"ip": "2001:db8:0:20::11", "family": "IPv6",
-                                     "sources": ["opnsense ndp", "vsphere guest"],
-                                     "nic": "Network adapter 1"}
+    six = dict(guest["addresses"][2])
+    # each says when a source last reported it, in the tools' time format
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00", six.pop("last_seen"))
+    assert six == {"ip": "2001:db8:0:20::11", "family": "IPv6",
+                   "sources": ["opnsense ndp", "vsphere guest"], "nic": "Network adapter 1"}
     ap = _call(mcp_client, "device", {"name": "ap-den"})
     laptop = next(e for e in ap["endpoints_other"] if e["hostname"] == "laptop-kay")
     assert laptop["ip"] == "203.0.113.40"
@@ -1056,7 +1058,15 @@ def test_guests_and_endpoints_list_every_address(mcp_client, demo_db):
         ("203.0.113.40", ["unifi client"]), ("2001:db8:0:40::a40", ["unifi client"])]
     found = _call(mcp_client, "find", {"query": "vm-web1"})
     assert [a["ip"] for a in found["devices"][0]["addresses"]] == web1
-    assert all([a["ip"] for a in e["addresses"]] == web1 for e in found["endpoints"])
+    # the MAC's list rides on its first endpoint entry only, so the
+    # answer stays bounded however many entries a MAC has
+    firsts: dict[str, list] = {}
+    for e in found["endpoints"]:
+        if e["mac"] in firsts:
+            assert e["addresses"] == []
+        else:
+            firsts[e["mac"]] = [a["ip"] for a in e["addresses"]]
+    assert firsts and all(ips == web1 for ips in firsts.values())
     # a port's endpoints carry them too
     core = _call(mcp_client, "device", {"name": "core1", "port": "1/0/1"})
     eps = {e["mac"]: e for p in core["ports"] for e in p["endpoints"]}
