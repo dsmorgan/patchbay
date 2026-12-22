@@ -1,17 +1,14 @@
-{# The Settings frame (#447): the second column, the overview's cards, and the
+{# The Settings frame (#447, #586): the search by the tabs, the overview's cards, and the
    search results. Colors are the theme's tokens (_style.html). #}
 <style>
-  .setframe { display: grid; grid-template-columns: 13.5rem minmax(0, 1fr); gap: 0 1.6rem;
-              align-items: start; }
-  .setnav { position: sticky; top: 0.8rem; display: flex; flex-direction: column; gap: 0.6rem;
-            font-size: 0.83rem; max-height: calc(100vh - 1.6rem); overflow-y: auto; }
-  #live-setnav { display: flex; flex-direction: column; gap: 0.15rem; }
-  .setfind { position: relative; margin: 0 0 0.2rem; }
+  .setframe { display: block; }
+  .setfind { position: relative; flex: 0 1 11rem; margin: 0 0 0.35rem; }
   .setfind input { box-sizing: border-box; width: 100%; background: var(--card); color: var(--ink);
-                   border: 1px solid var(--line); border-radius: 6px; padding: 0.38rem 0.55rem;
+                   border: 1px solid var(--line); border-radius: 6px; padding: 0.3rem 0.55rem;
                    font-size: 0.83rem; color-scheme: dark; }
   .setfind input:focus { border-color: var(--accent); outline: none; }
-  .setquick { position: absolute; z-index: 6; top: calc(100% + 3px); left: 0;
+  .setfind input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .setquick { position: absolute; z-index: 6; top: calc(100% + 3px); right: 0;
               width: max(100%, 20rem); max-width: 80vw; margin: 0; padding: 0.25rem;
               list-style: none; background: var(--card); border: 1px solid var(--accent);
               border-radius: 6px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5); }
@@ -20,15 +17,6 @@
   .setquick .where, .setresults .where { color: var(--muted); font-size: 0.74rem; }
   .setquick a .where { display: block; }
   .setquick .more { padding: 0.3rem 0.5rem; color: var(--muted); font-size: 0.78rem; }
-  .setgroup { display: flex; flex-direction: column; gap: 1px; margin-top: 0.55rem; }
-  .setgroup-head { padding: 0 0.55rem 0.2rem; color: var(--muted); font-size: 0.68rem;
-                   font-weight: 600; text-transform: uppercase; letter-spacing: 0.1em; }
-  .setlink { display: flex; align-items: baseline; gap: 0.5rem; padding: 0.3rem 0.55rem;
-             border-left: 2px solid transparent; border-radius: 0 6px 6px 0; color: var(--ink2); }
-  .setlink:hover { background: var(--hover); color: var(--ink); text-decoration: none; }
-  .setlink.on { background: var(--selected); color: var(--ink); border-left-color: var(--accent); }
-  .setlink .st { margin-left: auto; color: var(--muted); font-size: 0.72rem;
-                 font-variant-numeric: tabular-nums; white-space: nowrap; }
   .st.ok, .state.ok { color: var(--ok); }
   .st.warn, .state.warn { color: var(--warn); }
   .st.info, .state.info { color: var(--accent); }
@@ -65,22 +53,13 @@
     @keyframes setlanded { 0%, 60% { box-shadow: 0 0 0 2px var(--accent); }
                            100% { box-shadow: 0 0 0 1px var(--line); } }
   }
-  .setmenu > summary { display: none; }
   /* below about 700px, the page's purpose goes under its title, not beside it */
   @media (max-width: 700px) {
     main:has(.setframe) .page .purpose { flex-basis: 100%; }
   }
-  /* narrow: one Sections menu above the page (#541). The overview's cards
-     already link to every section, so the menu is hidden there. */
-  @media (max-width: 900px) {
-    .setframe { grid-template-columns: minmax(0, 1fr); }
-    .setnav { position: static; max-height: none; overflow: visible; margin-bottom: 1rem; }
-    .setmenu.onoverview { display: none; }
-    .setmenu { border: 1px solid var(--line); border-radius: 6px; background: var(--card); }
-    .setmenu > summary { display: list-item; cursor: pointer; padding: 0.45rem 0.7rem;
-                         font-size: 0.85rem; color: var(--ink); }
-    .setmenu > summary:hover { background: var(--hover); }
-    .setmenu[open] > summary { border-bottom: 1px solid var(--line); }
-    #live-setnav { padding: 0.2rem 0.3rem 0.5rem; max-height: 60vh; overflow-y: auto; }
+  /* narrow: the search drops under the tab row, full width */
+  @media (max-width: 760px) {
+    .setfind { flex-basis: 100%; }
+    .setquick { left: 0; right: auto; }
   }
 </style>

@@ -48,6 +48,8 @@ class Section:
     # what the search finds in a section that draws its own inputs:
     # (anchor, title, words)
     items: tuple[tuple[str, str, str], ...] = field(default=())
+    # the name on the section's tab (#586); `title` stays the page's heading
+    short: str = ""
 
 
 GROUPS = ("Data", "Your network", "Behavior", "Access")
@@ -68,7 +70,8 @@ SECTIONS: tuple[Section, ...] = (
                         ("unifi", "The wireless controller."),
                         ("opnsense", "The firewall's API key and secret."),
                         ("pfsense", "The firewall's REST API key."),
-                        ("vsphere", "A vCenter or an ESXi host."))))),
+                        ("vsphere", "A vCenter or an ESXi host.")))),
+        short="Sources"),
     Section(
         "devices", "Data", "Devices",
         "The devices that the monitoring engine checks over SNMP, and the neighbors that "
@@ -82,7 +85,8 @@ SECTIONS: tuple[Section, ...] = (
                 "A switch, router, or other device, its address, and its SNMP credential. "
                 "patchbay adds it to the monitoring engine with its address as the IP override."),
                ("devices", "Adopt devices",
-                "Devices that the monitoring engine has and patchbay's list doesn't."))),
+                "Devices that the monitoring engine has and patchbay's list doesn't.")),
+        short="Devices"),
     Section(
         "snmp", "Data", "SNMP credentials",
         "The communities and SNMPv3 users that devices share. A secret is encrypted with the "
@@ -95,7 +99,8 @@ SECTIONS: tuple[Section, ...] = (
                ("snmp_credentials", "Change an SNMP credential's secret",
                 "Change secret gives a credential a new community or new passwords. For one "
                 "that devices use, the monitoring engine checks each device with the new "
-                "secret and changes it there first, and the devices keep their history."))),
+                "secret and changes it there first, and the devices keep their history.")),
+        short="SNMP"),
     Section(
         "logins", "Data", "Config backup logins",
         "The read-only logins that the config backup engine signs in to devices with, to read "
@@ -113,36 +118,43 @@ SECTIONS: tuple[Section, ...] = (
                 "here, patchbay keeps a copy of each file beside it and writes its own."),
                ("hostkeys", "SSH host keys",
                 "Each device's recorded SSH host key fingerprint, known_hosts, a changed or "
-                "refused key, and Forget key after a device was replaced."))),
+                "refused key, and Forget key after a device was replaced.")),
+        short="Logins"),
     Section(
         "cables", "Your network", "Cables and names",
         "What nothing can discover: cables, other names for a device, switches that can't "
         "report themselves, and management controllers.",
         ("cables", "live-conflicts", "conflicts"),
-        tables=("cables", "aliases", "unmanaged_switches", "components")),
+        tables=("cables", "aliases", "unmanaged_switches", "components"),
+        short="Cables"),
     Section(
         "internet", "Your network", "Internet and capacity",
         "Your internet lines, where they arrive, and the lines that are slower than their port.",
-        ("internet",), tables=("internet", "capacities")),
+        ("internet",), tables=("internet", "capacities"),
+        short="Internet"),
     Section(
         "vlans", "Your network", "VLANs and the Routed map",
         "The VLANs that a trunk carries, and the order of networks on the Routed map.",
-        ("vlan_filters",), tables=("vlan_filters", "routed_order")),
+        ("vlan_filters",), tables=("vlan_filters", "routed_order"),
+        short="VLANs"),
     Section(
         "panels", "Your network", "Patch panels",
         "How patchbay finds panel positions in your switches' port descriptions.",
-        ("patch_panels",), tables=("patch_panels",)),
+        ("patch_panels",), tables=("patch_panels",),
+        short="Panels"),
     Section(
         "polling", "Behavior", "Polling and updates",
         "How often patchbay polls, what it asks LibreNMS for, and whether it checks for new "
         "releases.",
-        ("polling",), groups=("polling", "updates")),
+        ("polling",), groups=("polling", "updates"),
+        short="Polling"),
     Section(
         "backups", "Behavior", "Backups and snapshots",
         "Scheduled database backups, daily and alert snapshots, and how many firewall config "
         "versions to keep.",
         ("backups", "live-backups", "live-share", "live-download"),
-        groups=("backups", "snapshots", "alert-snapshots", "config-history")),
+        groups=("backups", "snapshots", "alert-snapshots", "config-history"),
+        short="Backups"),
     Section(
         "access", "Access", "Sign-in and MCP token",
         "The password that signs you in, and the token that an AI assistant opens /mcp with.",
@@ -156,7 +168,8 @@ SECTIONS: tuple[Section, ...] = (
                 "End every sign-in, in every browser and on every device, this one too."),
                ("mcp", "MCP token",
                 "The bearer token that an AI assistant opens /mcp with. Create, replace, or "
-                "revoke it."))),
+                "revoke it.")),
+        short="Sign-in"),
     Section(
         "file", "Access", "Settings file and history",
         "The settings file beside these settings, an export of them, and the recent changes.",
@@ -169,7 +182,8 @@ SECTIONS: tuple[Section, ...] = (
                ("changes", "Recent changes",
                 "History: who changed which setting, when, before and after."),
                ("file", "Lines that no longer do anything",
-                "Env file lines that patchbay read only on its first start."))),
+                "Env file lines that patchbay read only on its first start.")),
+        short="File"),
 )
 
 BY_SLUG = {s.slug: s for s in SECTIONS}
@@ -248,7 +262,7 @@ def redirects() -> dict[str, Any]:
 
 
 def nav() -> list[dict[str, Any]]:
-    """The sections, in their groups, for the second column."""
+    """The sections, in their groups, for the row of tabs."""
     return [{"name": g, "sections": [s for s in SECTIONS if s.group == g]} for g in GROUPS]
 
 

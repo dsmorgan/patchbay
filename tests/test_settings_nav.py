@@ -38,8 +38,10 @@ def test_each_section_has_its_page(path, client, section):
     assert r.status_code == 200
     body = r.text
     assert f"<h1>{section.title}</h1>" in body
-    assert 'aria-current="page"' in body.split('class="setnav"')[1].split("</nav>")[0]
-    assert f'<a class="setlink on" href="/settings/{section.slug}"' in body
+    row = body.split('id="live-setnav"')[1].split("</nav>")[0]
+    assert f'<a class="on" href="/settings/{section.slug}" aria-current="page"' in row
+    assert row.count('aria-current="page"') == 1
+    assert f">{section.short}" in row and f'title="{section.group}: {section.title}' in row
     for t in section.tables:
         assert f'<section class="set" id="{t}"' in body
     for g in section.groups:
@@ -236,7 +238,7 @@ def test_each_section_says_how_it_stands(path, client, clean_env):
                   "0 devices", "0 credentials", "0 logins"):
         assert words in body, words
     nav_part = client.get("/settings/cables").text.split('id="live-setnav"')[1].split("</nav>")[0]
-    assert '<span class="st warn">' in nav_part           # the line that isn't on the map
+    assert '<span class="tabn">' in nav_part              # the line that isn't on the map
     assert '<span aria-hidden="true">1</span>' in nav_part  # badges are problem counts (#541)
 
 
@@ -353,17 +355,41 @@ def test_the_file_differing_is_not_a_problem():
 def test_the_nav_shows_only_problem_counts(path, client):
     put(path, {"cables": [{"from": "sw1:1", "to": "nas"}], "poll_interval": 120})
     nav_part = client.get("/settings/cables").text.split('id="live-setnav"')[1].split("</nav>")[0]
-    assert 'class="st' not in nav_part and ">120 s<" not in nav_part
+    assert 'class="tabn' not in nav_part and ">120 s<" not in nav_part
     put(path, {"internet": [{"provider": "Fiber"}, {"provider": "Cable"}]})
     nav_part = client.get("/settings/cables").text.split('id="live-setnav"')[1].split("</nav>")[0]
-    assert len(re.findall(r'class="st warn"', nav_part)) == 1
+    assert len(re.findall(r'class="tabn"', nav_part)) == 1
 
 
-def test_the_narrow_nav_is_a_sections_menu(client):
+def test_settings_is_one_row_of_tabs(client):
+    """#586: no inner rail or Sections menu; Overview, the sections by short name, a divider
+    between the groups, and the search at the row's right end, outside the scrolling tabs."""
     body = client.get("/settings/cables").text
-    assert re.search(r'<details class="setmenu" id="setmenu" open>\s*<summary>Sections: ', body)
-    assert 'class="setmenu onoverview"' in client.get("/settings").text
-    assert "border-radius: 999px" not in body.split('id="setmenu"')[1].split("</style>")[-2]
+    assert 'class="setnav"' not in body and 'id="setmenu"' not in body
+    assert "setlink" not in body and "Sections menu" not in body
+    bar = body.split('<div class="tabbar">')[1].split('<div class="settings">')[0]
+    tabs = bar.split("</nav>")[0]
+    names = re.findall(r'<a class="[^"]*" href="(/settings[^"]*)"[^>]*>([A-Za-z-]+)', tabs)
+    assert names == [("/settings", "Overview"),
+                     *((f"/settings/{s.slug}", s.short) for s in nav.SECTIONS)]
+    assert tabs.count('class="sep"') == len(nav.GROUPS)
+    assert bar.index('class="tabs"') < bar.index('class="setfind"')
+    assert 'class="setfind"' not in tabs
+    assert 'id="setfind-q"' in bar.split("</nav>")[1]
+
+
+def test_the_short_names_are_short_and_distinct():
+    shorts = [s.short for s in nav.SECTIONS]
+    assert all(shorts) and len(set(shorts)) == len(shorts)
+    assert shorts == ["Sources", "Devices", "SNMP", "Logins", "Cables", "Internet", "VLANs",
+                      "Panels", "Polling", "Backups", "Sign-in", "File"]
+
+
+def test_overview_and_search_mark_their_tab(client):
+    row = client.get("/settings").text.split('id="live-setnav"')[1].split("</nav>")[0]
+    assert re.search(r'<a class="on" href="/settings"\s+aria-current="page"', row)
+    row = client.get("/settings/search", params={"q": "backup"}).text.split('id="live-setnav"')[1].split("</nav>")[0]
+    assert 'aria-current' not in row and 'class="on"' not in row
 
 
 # --- the export download (#541) -----------------------------------------------------

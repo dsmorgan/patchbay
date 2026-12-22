@@ -127,6 +127,30 @@
   .autoref[aria-pressed="true"]::before { background: var(--ok);
                                           border-color: var(--ok); }
   .autoref:hover { background: var(--hover); color: var(--ink); }
+  /* tabs (#495, #586): one row of links for a page's sub-pages, shared by Alerts,
+     Settings, and Ops. A narrow screen scrolls the row sideways. .sep is a thin
+     divider between groups of tabs; .tabbar holds the row and, at its right
+     end, something that must not scroll with it (Settings' search, whose
+     matches drop below the row). A tab may carry a count in .tabn. */
+  .tabs { display: flex; gap: 1.2rem; margin: 0 0 0.8rem;
+          border-bottom: 1px solid var(--line); font-size: 0.9rem; }
+  .tabs a { padding: 0.3rem 0.1rem; color: var(--muted);
+            border-bottom: 2px solid transparent; margin-bottom: -1px; }
+  .tabs a:hover { color: var(--ink); text-decoration: none; }
+  .tabs a.on { color: var(--ink); border-bottom-color: var(--accent); }
+  .tabs a:focus-visible { outline-offset: -2px; border-radius: 3px; }
+  .tabs .sep { align-self: stretch; width: 1px; margin: 0.35rem -0.2rem; background: var(--line); flex: none; }
+  .tabs .tabn { margin-left: 0.3rem; color: var(--warn); font-size: 0.74rem;
+                font-variant-numeric: tabular-nums; }
+  .tabbar { display: flex; align-items: flex-start; gap: 1rem; flex-wrap: wrap; margin: 0 0 0.8rem;
+            border-bottom: 1px solid var(--line); }
+  .tabbar > .tabs { flex: 1 1 24rem; min-width: 0; margin: 0; gap: 1rem; border-bottom: 0;
+                    overflow-x: auto; scrollbar-width: thin; }
+  .tabbar > .tabs a { white-space: nowrap; margin-bottom: 0; }
+  @media (max-width: 760px) {   /* the tabs scroll sideways instead of widening the page (#495) */
+    .tabs { overflow-x: auto; }
+    .tabs a { white-space: nowrap; }
+  }
   /* ---- controls (#492): one look for a button or a field on every page,
      so a page adds layout and never its own copy of a button. .go is the
      primary action, a pill (.wide stretches it across a narrow card); .lk is
