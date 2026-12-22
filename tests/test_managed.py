@@ -496,6 +496,10 @@ def test_a_trailing_dot_is_the_same_host():
 
 # --- third-party collector plugins (#610) ----------------------------------------------------
 
+# built at run time, so no stack frame's source line holds it
+_SECRET = "https://user:" + "hunter2" + "@example.net/api?token=" + "abc123"
+
+
 class _Ep:
     def __init__(self, name, value, obj=None, exc=None):
         self.name, self.value, self._obj, self._exc = name, value, obj, exc
@@ -562,13 +566,14 @@ def test_settings_shows_a_short_error_for_a_plugin_that_wont_load(plugins, opene
 
 def test_a_plugin_error_with_a_secret_shows_only_its_class(plugins, opened, client, caplog):
     plugins(_Ep("leaky", "patchbay_leaky:collector",
-                exc=RuntimeError("cannot reach https://user:hunter2@example.net/api?token=abc123")))
+                exc=RuntimeError("cannot reach " + _SECRET)))
     page = client.get("/settings/sources").text
     assert "RuntimeError (the server log has more)" in page
     assert "hunter2" not in page and "abc123" not in page
     logged = "\n".join(r.getMessage() for r in caplog.records)
     assert "leaky" in logged and "Traceback" in logged
-    assert "hunter2" not in logged and "***@example.net" in logged
+    assert "RuntimeError" in logged and "File " in logged
+    assert "hunter2" not in logged and "abc123" not in logged and "example.net" not in logged
 
 
 def test_settings_shows_no_plugin_table_without_plugins(plugins, opened, client):
@@ -583,7 +588,7 @@ def test_a_plugin_whose_check_raises_doesnt_break_settings(plugins, opened, clie
     monkeypatch.setattr(source_view, "_CHECK_LOGGED", set())
     class Bad(_Coll):
         def configured(self, settings):
-            raise RuntimeError("bad https://user:hunter2@example.net")
+            raise RuntimeError("bad " + _SECRET)
     plugins(_Ep("bad", "patchbay_bad:collector", Bad("bad", True)))
     r = client.get("/settings/sources")
     assert r.status_code == 200 and client.get("/settings").status_code == 200
@@ -591,8 +596,8 @@ def test_a_plugin_whose_check_raises_doesnt_break_settings(plugins, opened, clie
     assert "not configured" in section and "RuntimeError (the server log has more)" in section
     assert "hunter2" not in r.text
     logged = [r.getMessage() for r in caplog.records if "configured() failed" in r.getMessage()]
-    assert len(logged) == 1 and "Traceback" in logged[0]
-    assert "hunter2" not in logged[0] and "***@example.net" in logged[0]
+    assert len(logged) == 1 and "Traceback" in logged[0] and "RuntimeError" in logged[0]
+    assert "File " in logged[0] and "hunter2" not in logged[0] and "example.net" not in logged[0]
     client.get("/settings/sources")                      # a second render
     assert len([r for r in caplog.records if "configured() failed" in r.getMessage()]) == 1
 

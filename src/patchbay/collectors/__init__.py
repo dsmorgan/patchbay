@@ -58,16 +58,30 @@ def _short_error(e: Exception) -> str:
     return f"{type(e).__name__} (the server log has more)"
 
 
+def _safe_module(e: BaseException) -> str:
+    name = getattr(e, "name", None) if isinstance(e, ImportError) else None
+    ok = isinstance(name, str) and name.replace(".", "").replace("_", "").isalnum()
+    return name if ok else ""
+
+
 def log_plugin_error(message: str, name: str, e: Exception) -> None:
-    """Log a plugin's exception with its traceback, after masking the
-    credentials of any URL in it: its message is not ours to trust."""
+    """Log where a plugin's exception came from, never what it said: the
+    class name and stack frames of the exception and of each chained cause
+    or context, plus a missing module's name. Its message can hold a
+    credential in any form, so it is not logged."""
     import logging
     import traceback
 
-    from ..redact import hide_userinfo
-
+    parts, seen, x = [], set(), e
+    while x is not None and id(x) not in seen:
+        seen.add(id(x))
+        mod = _safe_module(x)
+        parts.append(f"{type(x).__name__}{f' (module {mod})' if mod else ''}\n"
+                     + "".join(traceback.format_tb(x.__traceback__)))
+        x = x.__cause__ or x.__context__
     logging.getLogger(__name__).warning(
-        message + "\n%s", name, hide_userinfo("".join(traceback.format_exception(e))))
+        message + " (the exception's message is not logged)\nTraceback (most recent call last):\n%s",
+        name, "\nduring or because of:\n".join(parts))
 
 
 def plugins() -> list[dict[str, str]]:
