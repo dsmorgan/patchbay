@@ -414,3 +414,10 @@ def test_the_download_needs_sign_in(path, client, clean_env):
     clean_env.setenv("PATCHBAY_PASSWORD", "test-password")
     r = TestClient(client.app, follow_redirects=False).get("/settings/export/settings.toml")
     assert r.status_code == 303 and "poll_interval" not in r.text
+
+
+def test_only_the_settings_frame_has_the_full_width_content(client):
+    """#586: the shared Settings styles keep the reading cap; the tab frame lifts it."""
+    assert ".settings { max-width: 940px; }" in client.get("/adopt").text
+    frame = client.get("/settings/cables").text
+    assert ".setframe .settings { max-width: none; }" in frame
