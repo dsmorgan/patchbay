@@ -550,13 +550,23 @@ def test_settings_says_a_plugin_that_isnt_configured_isnt_polled(plugins, opened
 
 
 def test_settings_shows_a_short_error_for_a_plugin_that_wont_load(plugins, opened, client):
-    boom = ImportError("No module named 'patchbay_gone'\nTraceback: /home/x/secret.py line 3 " + "x" * 300)
+    boom = ModuleNotFoundError("No module named 'patchbay_gone' at https://user:hunter2@example.net",
+                               name="patchbay_gone")
     plugins(_Ep("gone", "patchbay_gone:collector", exc=boom),
             _Ep("ok", "patchbay_ok:collector", _Coll("ok", True)))
     section = _plugin_section(client)
     assert 'id="plugin-gone"' in section and 'id="plugin-ok"' in section
-    assert "not loaded" in section and "ImportError: No module named" in section
-    assert "Traceback" not in section and "secret.py" not in section
+    assert "not loaded" in section and "ModuleNotFoundError, module patchbay_gone" in section
+    assert "hunter2" not in section
+
+
+def test_a_plugin_error_with_a_secret_shows_only_its_class(plugins, opened, client, caplog):
+    plugins(_Ep("leaky", "patchbay_leaky:collector",
+                exc=RuntimeError("cannot reach https://user:hunter2@example.net/api?token=abc123")))
+    page = client.get("/settings/sources").text
+    assert "RuntimeError (the server log has the full error)" in page
+    assert "hunter2" not in page and "abc123" not in page
+    assert any("leaky" in r.getMessage() and r.exc_info for r in caplog.records)
 
 
 def test_settings_shows_no_plugin_table_without_plugins(plugins, opened, client):
