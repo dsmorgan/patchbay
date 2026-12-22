@@ -38,7 +38,7 @@ def virtualized_links(conn: sqlite3.Connection,
     if name is not None:
         sql += " AND ? IN (c.name, c.parent)"
         args.append(name)
-    return [{"a_device": r["name"], "a_interface": "vm",
+    return [{"a_device": r["name"], "a_interface": "",
              "b_device": r["parent"], "b_interface": "",
              "source": "virtualized"}
             for r in conn.execute(sql + " ORDER BY c.name", args)]

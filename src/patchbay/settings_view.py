@@ -369,7 +369,7 @@ SINGLES: dict[str, Single] = {
         "Pin LibreNMS devices to their DNS addresses",
         "So a DNS outage doesn't mark every device down. Once sets each missing pin one time. "
         "Follow DNS keeps a pin that patchbay set in step with DNS. Off writes nothing to "
-        "LibreNMS. The token on this page must be allowed to edit devices.",
+        "LibreNMS. The LibreNMS token, under Data sources, must be allowed to edit devices.",
         Choice((("once", "Once"), ("follow", "Follow DNS"), ("off", "Off")), "once"),
         "once", docs="deployment.md#keep-monitoring-through-a-dns-outage"),
     "update_check": Single(

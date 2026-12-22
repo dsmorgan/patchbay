@@ -303,7 +303,13 @@ def device_dot_title(d) -> str:
         return f"{word} · not reported for {DEVICE_STALE_S // 3600} h"
     if state == "paused":
         return "polling paused"
-    return word
+    return device_status_word(d)
+
+
+def device_status_word(d) -> str:
+    """The status word to show: the source's own, except that a guest that
+    is off reads "off", as its gray dot and the rail's count say (#618)."""
+    return "off" if _dot_state(d) == "off" else d["status"] or "unknown"
 
 
 def is_down_status(status: str | None) -> bool:

@@ -43,6 +43,9 @@ NEXT = {
                       "journalctl --user -u patchbay-config-backup -e"),
 }
 WORST = {"ok": 0, "warn": 1, "fail": 2}
+# "unknown" is what patchbay doesn't check or the engine doesn't say: it is
+# neither healthy nor a problem, so it has no rank in WORST (#618)
+NO_CACHE = ("Cache", "unknown", "the engine's API doesn't report it")
 
 
 def _client(settings: Any, name: str, base: str) -> httpx.Client:
@@ -121,19 +124,19 @@ def _monitor(settings: Any, now: float) -> dict:
                 if e.response.status_code != 404:       # 404: no devices yet
                     out["problems"].append(_problem(e, settings, "librenms"))
                     out["parts"] += [_part("Poller", "fail", "not known: the device list failed"),
-                                     _part("Cache", "ok", "the engine's API doesn't report it")]
+                                     _part(*NO_CACHE)]
                     return out
                 body = {"devices": []}
             except Exception as e:
                 out["problems"].append(_problem(e, settings, "librenms"))
                 out["parts"] += [_part("Poller", "fail", "not known: the device list failed"),
-                                 _part("Cache", "ok", "the engine's API doesn't report it")]
+                                 _part(*NO_CACHE)]
                 return out
     except Exception as e:                        # the row says why, whatever it was
         out["problems"].append(_problem(e, settings, "librenms"))
         out["parts"].append(_part("Database", "fail", "not known: the API didn't answer"))
         out["parts"].append(_part("Poller", "fail", "not known: the API didn't answer"))
-        out["parts"].append(_part("Cache", "ok", "the engine's API doesn't report it"))
+        out["parts"].append(_part(*NO_CACHE))
         return out
     devices = body.get("devices") if isinstance(body, dict) else None
     times = [t for t in (_local_time(d.get("last_polled")) for d in devices or []
@@ -151,7 +154,7 @@ def _monitor(settings: Any, now: float) -> dict:
             out["problems"].append(f"the poller hasn't polled a device in {human_age(age)}")
         else:
             out["parts"].append(_part("Poller", "ok", f"polled a device {human_age(age)} ago"))
-    out["parts"].append(_part("Cache", "ok", "the engine's API doesn't report it"))
+    out["parts"].append(_part(*NO_CACHE))
     return out
 
 
@@ -244,8 +247,8 @@ def rows(settings: Any, lines: list[str] | None = None, now: float | None = None
         if m.state == "waiting":
             row.update(state="fail", errors=[m.why or "the engine hasn't told patchbay how to reach it"])
         elif m.state == "shadowed":
-            row.update(state="ok", parts=[_part(
-                "Connection", "ok", "patchbay polls the source entry that you typed, so it doesn't "
+            row.update(state="unknown", parts=[_part(
+                "Connection", "unknown", "patchbay polls the source entry that you typed, so it doesn't "
                 "check this engine")])
         elif probe:
             found = (_monitor if m.role == "monitor" else _config_backup)(settings, now)
@@ -253,11 +256,11 @@ def rows(settings: Any, lines: list[str] | None = None, now: float | None = None
             row.update(version=found["version"], parts=found["parts"], last_work=found["last_work"],
                        last_work_ago=_ago(found["last_work"], now),
                        errors=[*found["problems"], *polled])
-            worst = max([WORST[p["state"]] for p in found["parts"]] + [0])
+            worst = max([WORST.get(p["state"], 0) for p in found["parts"]] + [0])
             if polled:
                 worst = max(worst, 1)
             row["state"] = {0: "ok", 1: "warn", 2: "fail"}[worst]
-        if row["state"] != "ok":
+        if row["state"] in ("warn", "fail"):
             docker, podman = NEXT[m.role]
             row["next"] = {"docker": docker, "podman": podman}
         out.append(row)

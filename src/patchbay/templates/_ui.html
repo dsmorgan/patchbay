@@ -65,7 +65,7 @@ elif b %}<p class="muted" style="font-size: 0.8rem; margin: 0 0 0.5rem">802.1Q a
 <td><span class="dot {{ v | dot }}" title="{{ v | dot_title }}"></span><a href="/device/{{ v.name | urlencode }}">{{ v.name }}</a></td>
     <td class="mono">{{ v.mgmt_ip or '-' }}{{ addr_more(addrs) }}</td>
     <td class="muted">{{ v.os or '-' }}</td>
-    <td>{{ v.status }}</td>
+    <td>{{ v | status_word }}</td>
 {%- endmacro %}
 {% macro endpoint_cells(e, addrs=none) -%}
 <td>{{ e.hostname or '-' }}</td>

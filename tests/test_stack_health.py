@@ -71,6 +71,29 @@ def settings_now():
     return load_settings()
 
 
+def test_what_patchbay_doesnt_check_is_unknown(stack_dirs, monkeypatch, client):
+    """#618: gray, and neither healthy nor a problem."""
+    c, _ = client
+    engines(monkeypatch, healthy)
+    monitor, _ = stack_health.rows(settings_now(), now=NOW)
+    cache = {p["name"]: p["state"] for p in monitor["parts"]}["Cache"]
+    assert cache == "unknown" and monitor["state"] == "ok" and monitor["next"] is None
+
+    import dataclasses
+    settings = settings_now()
+    typed = dataclasses.replace(settings, managed=tuple(
+        dataclasses.replace(m, state="shadowed") for m in settings.managed))
+    rows = stack_health.rows(typed, now=NOW)
+    assert [r["state"] for r in rows] == ["unknown", "unknown"]
+    assert all(r["next"] is None and r["errors"] == [] for r in rows)
+    monkeypatch.setattr(stack_health, "rows", lambda *a, **k: rows)
+    cards = _cards(c.get("/ops/stack-health").text)
+    for card in cards:
+        assert 'data-state="unknown"' in card and 'class="dot off"' in card
+        assert "not checked" in card and '<details class="eng-details">' in card
+        assert "var(--muted)" in card and "var(--ok)" not in card
+
+
 def test_no_managed_engines_no_rows(clean_env, monkeypatch):
     monkeypatch.setattr(managed, "LINK_DIR", "/nonexistent/link")
     monkeypatch.setattr(managed, "CONFIG_BACKUP_DIR", "/nonexistent/link-cb")

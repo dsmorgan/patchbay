@@ -49,7 +49,9 @@ network.{% endif %}</p>
    takes the topology's variable name for the include's duration #}
 {% with graph_json = routed_json %}{% include "_routedmap.html" %}{% endwith %}
 
-<h2 id="devices">Devices ({{ devices | length }})</h2>
+{# the header's two counts, and the rest of the list (#618) #}
+{% set others = devices | length - totals.total - totals.vms.total %}
+<h2 id="devices">Devices ({{ totals.total }}){% if totals.vms.total %}, VMs ({{ totals.vms.total }}){% endif %}{% if others %}, others ({{ others }}){% endif %}</h2>
 {% for d in devices %}
 <section class="dev" id="dev-{{ d.name }}">
   <div class="card {{ d.role }}" style="max-width: 560px">

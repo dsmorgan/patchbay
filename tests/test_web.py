@@ -4,6 +4,7 @@ shrink features, never 500."""
 
 import re
 import sqlite3
+import time
 from contextlib import closing
 
 import httpx
@@ -487,8 +488,72 @@ def test_dashboard_says_what_it_counted(clean_env, tmp_path, client):
     seed(str(tmp_path / "test.db"))
     body = client.get("/").text
     # the headline numbers carry their own definition, so nobody has to guess
-    assert "physical ports on 2 devices" in body
+    assert "physical ports on 1 devices" in body
     assert "distinct MAC addresses known to any source" in body
+
+
+def test_overview_port_count_matches_the_ports_page(clean_env, tmp_path, client):
+    """#618: the hypervisor's port is on no /ports page, so it isn't counted."""
+    seed(str(tmp_path / "test.db"))
+    body = client.get("/").text
+    assert re.search(r'<div class="n">1</div>\s*<div class="l">ports</div>', body)
+    ports = client.get("/ports?state=all").text
+    assert "1/0/1" in ports and "vmnic0" not in ports
+
+
+def test_a_powered_off_vm_reads_off(clean_env, tmp_path, client):
+    """#618: the word agrees with the gray dot and the rail's count."""
+    path = str(tmp_path / "test.db")
+    seed(path)
+    _add_devices(path, ("vm-off", "vm", "hyp1", "poweredOff", 0),
+                 ("vm-lost", "vm", None, "down", 0))
+    for page in ("/", "/guests?state=all", "/device/hyp1"):
+        body = client.get(page).text
+        assert "<td>off</td>" in body, page
+        assert "<td>down</td>" not in body and "<td>poweredOff</td>" not in body, page
+    assert 'title="off"></span><a href="/device/vm-lost"' in client.get("/").text
+
+
+def test_a_stale_device_page_says_how_long_ago(clean_env, tmp_path, client):
+    path = str(tmp_path / "test.db")
+    seed(path)
+    _add_devices(path, ("sw-old", "switch", None, "up", 3 * 3600))
+    assert "last reported 3 h ago" in client.get("/device/sw-old").text
+    assert "last reported" not in client.get("/device/sw1").text
+
+
+def test_internet_and_tunnel_links_show_the_wan_ports_own_vlan(clean_env, tmp_path, client):
+    """#618: the far end has no VLANs, so a union showed the firewall's
+    inside ones."""
+    from patchbay.config import load_settings
+    from patchbay.web import build_topology_graph
+    path = str(tmp_path / "test.db")
+    seed(path)
+    c = sqlite3.connect(path)
+    c.row_factory = sqlite3.Row
+    for vid, iface in ((24, "lan0"), (199, "wan0")):
+        c.execute("INSERT INTO port_vlans VALUES ('fw1', ?, ?, 0, 'config')", (iface, vid))
+    c.execute("INSERT INTO device_vlans (device, vid, source) VALUES ('fw1', 24, 'x')")
+    c.execute("INSERT INTO gateways (name, status, source, last_seen) "
+              "VALUES ('WAN_GW', 'Online', 'opnsense', ?)", (time.time(),))
+    pdb.save_tunnels(c, device="fw1", source="opnsense", type_="wireguard",
+                     rows=[{"name": "wg-peer", "interface": "wg0", "status": "up"}])
+
+    def edges():
+        c.commit()
+        g = build_topology_graph(c, load_settings())
+        return ({e["cls"]: e["vlans"] for e in g["links"]},
+                {n["name"]: n["vlans"] for n in g["nodes"]})
+
+    links, nodes = edges()      # no default route: nothing names the WAN port
+    assert links["wan"] is None and links["tunnel"] is None
+    assert nodes["internet"] == []
+    c.execute("INSERT INTO routes (device, destination, interface, proto, source, last_seen) "
+              "VALUES ('fw1', '0.0.0.0/0', 'wan0', 'ipv4', 'opnsense', ?)", (time.time(),))
+    links, nodes = edges()
+    assert links["wan"] == [199] and nodes["internet"] == [199]
+    assert 199 in nodes["fw1"]   # the VLAN view reaches the cloud through it
+    c.close()
 
 
 def test_dashboard_counts_only_placed_mac_table_rows_as_live(clean_env, tmp_path, client):

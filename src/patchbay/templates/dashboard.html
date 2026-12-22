@@ -157,7 +157,7 @@
     <td class="muted">{{ v.parent or '-' }}</td>
     <td class="mono">{{ v.mgmt_ip or '-' }}{{ ui.addr_more(guest_addrs.get(v.name)) }}</td>
     <td class="muted">{{ v.os or '-' }}</td>
-    <td>{{ v.status }}</td>
+    <td>{{ v | status_word }}</td>
   </tr>
   {% endfor %}
 </table>
