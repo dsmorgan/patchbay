@@ -573,3 +573,45 @@ def test_settings_shows_no_plugin_table_without_plugins(plugins, opened, client)
     plugins()
     section = _plugin_section(client)
     assert "Collector plugins" not in section and 'id="plugin-' not in section
+
+
+def test_a_plugin_whose_check_raises_doesnt_break_settings(plugins, opened, client, caplog):
+    class Bad(_Coll):
+        def configured(self, settings):
+            raise RuntimeError("bad https://user:hunter2@example.net")
+    plugins(_Ep("bad", "patchbay_bad:collector", Bad("bad", True)))
+    r = client.get("/settings/sources")
+    assert r.status_code == 200 and client.get("/settings").status_code == 200
+    section = r.text.split('<section class="set" id="sources"')[1].split("</section>")[0]
+    assert "not configured" in section and "RuntimeError (the server log has the full error)" in section
+    assert "hunter2" not in r.text
+    assert any("bad" in r.getMessage() and r.exc_info for r in caplog.records)
+
+
+def _poll_record(opened, lines):
+    with pdb.connect(opened) as conn:
+        pdb.init(conn)
+        pdb.set_state(conn, "last_poll", json.dumps({"lines": lines}))
+
+
+def test_a_plugins_last_poll_shows_failed_without_its_message(plugins, opened, client):
+    plugins(_Ep("proxmox", "patchbay_proxmox:collector", _Coll("proxmox", True)))
+    _poll_record(opened, ["[fail] proxmox: boom https://user:hunter2@example.net"])
+    page = client.get("/settings/sources").text
+    row = page.split('id="plugin-proxmox"')[1].split("</tr>")[0]
+    assert 'tag warn">failed' in row and "hunter2" not in page and "boom" not in row
+
+
+def test_a_plugins_last_poll_shows_ok_after_a_success(plugins, opened, client):
+    plugins(_Ep("proxmox", "patchbay_proxmox:collector", _Coll("proxmox", True)))
+    with pdb.connect(opened) as conn:
+        pdb.init(conn)
+        pdb.record_source_success(conn, "proxmox", pdb.now() - 120, pdb.now() - 60)
+    row = client.get("/settings/sources").text.split('id="plugin-proxmox"')[1].split("</tr>")[0]
+    assert 'tag ok">ok' in row
+
+
+def test_a_plugins_entry_point_is_escaped(plugins, opened, client):
+    plugins(_Ep("x", "<script>alert(1)</script>:c", _Coll("x", True)))
+    page = client.get("/settings/sources").text
+    assert "<script>alert(1)</script>" not in page and "&lt;script&gt;alert(1)" in page

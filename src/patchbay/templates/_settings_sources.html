@@ -81,7 +81,8 @@
     <tr class="row" id="plugin-{{ p.name }}">
       <td data-l="Plugin">{{ p.name }}</td>
       <td class="wrap" data-l="Entry point"><span class="mono">{{ p.target }}</span></td>
-      <td class="wrap" data-l="State">{% if p.error %}{{ chipped("not loaded: " ~ p.error) }}
+      <td class="wrap" data-l="State">{% if p.failed_check %}{{ chipped(p.error) }}
+        {%- elif p.error %}{{ chipped("not loaded: " ~ p.error) }}
         {%- elif p.configured %}loaded and polled
         {%- else %}loaded <span class="muted">(not configured, so not polled)</span>{% endif %}</td>
       <td class="wrap" data-l="Last poll">{% if p.configured %}{{ last_poll(p.poll) }}{% else %}<span class="muted">none</span>{% endif %}</td>

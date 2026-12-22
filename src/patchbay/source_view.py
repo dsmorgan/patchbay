@@ -9,6 +9,7 @@ empty one keeps what is saved. settings_store decides when that isn't enough
 from __future__ import annotations
 
 import json
+import logging
 import re
 import sqlite3
 from typing import Any, Iterable, Mapping
@@ -17,6 +18,7 @@ from urllib.parse import quote
 import httpx
 
 from . import attention, db, managed as eng, settings_store as store, sources as src
+from .collectors import all_collectors, plugins as found_plugins
 from .config import Settings
 from .settings_view import FIX, TEXT_MAX, Refused, _hash
 from .sources import LOGIN, SOURCES
@@ -255,11 +257,14 @@ def candidate(stored: store.Stored, env: Mapping[str, str], name: str, rid: str,
 POLL_ERROR_MAX = 140        # characters of a failed poll's error on Settings
 
 
-def failed_polls(conn: sqlite3.Connection, settings: Settings) -> dict[str, str]:
+def failed_polls(conn: sqlite3.Connection, settings: Settings,
+                 plugins: Iterable[str] = ()) -> dict[str, str]:
     """The sources that the last poll said failed, each with what it said, in
     a few words and without a credential: the line is hidden when poll.py
     writes it, and hidden again here for the source's own secrets. Empty for
-    a record that can't be read, or before the first poll."""
+    a record that can't be read, or before the first poll. A plugin named in
+    `plugins` is listed with no text: its line can hold anything, and
+    only its failed state is shown."""
     try:
         lines = json.loads(db.get_state(conn, "last_poll") or "{}").get("lines") or []
     except (ValueError, AttributeError, sqlite3.Error):
@@ -269,7 +274,9 @@ def failed_polls(conn: sqlite3.Connection, settings: Settings) -> dict[str, str]
         if not isinstance(line, str) or not line.startswith("[fail] "):
             continue
         name, _, why = line[len("[fail] "):].partition(": ")
-        if name in SOURCES:
+        if name in plugins and name not in SOURCES:
+            out[name] = ""
+        elif name in SOURCES:
             text = " ".join(src.hide(why, settings, name).split())
             out[name] = text if len(text) <= POLL_ERROR_MAX else text[:POLL_ERROR_MAX - 1] + "…"
     return out
@@ -336,19 +343,29 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
     # a managed engine holds its source's place, so the page offers no second one
     here = {r["name"] for r in rows} | {m.source for m in settings.managed
                                            if m.state == "polled"}
-    fresh, failed = attention.source_freshness(conn, settings), failed_polls(conn, settings)
+    found = found_plugins()
+    fresh = attention.source_freshness(conn, settings)
+    failed = failed_polls(conn, settings, [p["collector"] for p in found if p["collector"]])
     for r in rows:
         r["poll"] = last_poll(r["name"], fresh, failed) if r["state"] in ("saved", "none") else None
     # third-party collectors configure themselves and have no SOURCES entry;
-    # list them read-only, with a load error where one failed to load
-    from .collectors import available, plugins as found_plugins
-    live = available(settings)
+    # list them read-only. Their own checks and messages are not trusted:
+    # a check that raises shows its class only, and a load error does too.
+    unusable = getattr(settings, "unusable", {})
     plugs = []
-    for p in sorted(found_plugins(), key=lambda p: p["name"]):
-        n = p["collector"]
-        plugs.append({"name": p["name"], "target": p["target"], "error": p["error"],
-                      "configured": n in live,
-                      "poll": last_poll(n, fresh, failed) if n in live else None})
+    for p in sorted(found, key=lambda p: p["name"]):
+        n, error, configured = p["collector"], p["error"], False
+        if n:
+            try:
+                configured = bool(all_collectors()[n].configured(settings)) or n in unusable
+            except Exception as e:
+                error = f"not configured: {type(e).__name__} (the server log has the full error)"
+                logging.getLogger(__name__).warning(
+                    "collector plugin %r: configured() failed", p["name"], exc_info=True)
+        plugs.append({"name": p["name"], "target": p["target"], "error": error,
+                      "failed_check": bool(error) and bool(n),
+                      "configured": configured,
+                      "poll": last_poll(n, fresh, failed) if configured else None})
     return {
         "plugins": plugs,
         "managed": [{"role": m.role, "title": m.title, "engine": SOURCES[m.source].title,
