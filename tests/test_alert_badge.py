@@ -272,6 +272,17 @@ def test_held_items_are_tagged_so_the_two_counts_differ_visibly(net):
     assert "held:" not in net.client.get("/").text.split("</section>")[0]
 
 
+def test_a_held_item_names_a_paused_device_as_paused(net):
+    # polling paused holds the cable as down does, and every view says
+    # paused, as the rail and the device page do (#575)
+    net.sql("UPDATE devices SET status = 'disabled' WHERE name = 'sw1'")
+    net.sql("UPDATE interfaces SET oper_status = 'down' WHERE name = 'vmnic0'")
+    net.poll()
+    for page in (net.client.get("/alerts").text, net.client.get("/").text):
+        assert page.count("held: sw1 is paused") == 1
+        assert "held: sw1 is down" not in page
+
+
 def test_badge_read_uses_the_indexes(net):
     c = sqlite3.connect(net.db)
     now = pdb.now()
