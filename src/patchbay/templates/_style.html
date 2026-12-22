@@ -142,11 +142,11 @@
   .tabs .sep { align-self: stretch; width: 1px; margin: 0.35rem -0.2rem; background: var(--line); flex: none; }
   .tabs .tabn { margin-left: 0.3rem; color: var(--warn); font-size: 0.74rem;
                 font-variant-numeric: tabular-nums; }
-  .tabbar { display: flex; align-items: flex-start; gap: 1rem; flex-wrap: wrap; margin: 0 0 0.8rem;
-            border-bottom: 1px solid var(--line); }
+  .tabbar { display: flex; align-items: flex-end; gap: 1rem; flex-wrap: wrap; margin: 0 0 0.8rem;
+            box-shadow: inset 0 -1px 0 var(--line); }   /* under the tabs, so the active underline covers it, as on Alerts */
   .tabbar > .tabs { flex: 1 1 24rem; min-width: 0; margin: 0; gap: 1rem; border-bottom: 0;
                     overflow-x: auto; scrollbar-width: thin; }
-  .tabbar > .tabs a { white-space: nowrap; margin-bottom: 0; }
+  .tabbar > .tabs a { white-space: nowrap; }
   @media (max-width: 760px) {   /* the tabs scroll sideways instead of widening the page (#495) */
     .tabs { overflow-x: auto; }
     .tabs a { white-space: nowrap; }

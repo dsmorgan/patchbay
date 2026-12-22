@@ -93,6 +93,12 @@
       say("Selected: press Ctrl+C or Cmd+C to copy.");
     }
   });
+  // the active tab stays in view when the row scrolls (#586), on load and after a live swap
+  const bar = document.querySelector(".tabbar");
+  const showActive = () => document.querySelector("#live-setnav a.on")
+    ?.scrollIntoView({inline: "center", block: "nearest", behavior: "auto"});
+  showActive();
+  if (bar) new MutationObserver(showActive).observe(bar, {childList: true});
   // a link to a part of this same page: close the list and let the hash land
   list.addEventListener("click", e => {
     const a = e.target.closest("a");
