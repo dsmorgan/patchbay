@@ -560,3 +560,47 @@ def test_the_port_picker_marks_a_port_not_seen(path, client):
         "/settings/device", params={"name": "core1"}).json()["ports"]}
     assert ports["1/0/2"].split(" · ")[0] == "not seen"
     assert "not seen" not in ports["1/0/1"]
+
+
+# --- VLAN filters against the config (#614) ----------------------------------------
+
+def test_vlan_filter_rows_say_how_they_compare_to_the_config(path, client):
+    network(path)
+    with pdb.connect(path) as c:
+        for port, vid, tagged in (("1/0/1", 1, 0), ("1/0/1", 24, 1), ("1/0/1", 30, 1),
+                                  ("1/0/1", 31, 1), ("1/0/1", 32, 1), ("1/0/1", 73, 1),
+                                  ("1/0/2", 1, 0), ("1/0/2", 24, 1)):
+            c.execute("INSERT INTO port_vlans VALUES ('core1', ?, ?, ?, 'oxidized')",
+                      (port, vid, tagged))
+        c.commit()
+    for at, vlans in (("core1:1/0/1", "1, 24, 30-32, 73"),    # as in the config
+                      ("core1:1/0/2", "1, 25"),               # differs
+                      ("ABC123:1/0/1", "1, 24, 30, 31, 32, 73"),  # alias, same
+                      ("core1:1/0/10", "5"),                  # no config: no mark
+                      ("core1:99", "5"),                      # no such port
+                      ("ghost:1", "5")):                      # no such device
+        device, port = at.split(":")
+        assert add(client, "vlan_filters", port__device=device, port__port=port,
+                   vlans=vlans).status_code == 200
+    got = {(r["inputs"]["port.device"], r["inputs"]["port.port"]):
+           re.search(r'<span class="mark (\w+)">([^<]*)<', r["row"]) for r in shown(
+               client, "vlan_filters")}
+    text = {k: (m[1], html.unescape(m[2])) if m else None for k, m in got.items()}
+    same = ("same", "Same as the switch's config: you can delete this row")
+    assert text == {
+        ("core1", "1/0/1"): same, ("ABC123", "1/0/1"): same,
+        ("core1", "1/0/2"): ("differs", "Differs from the switch's config (config: 1, 24)"),
+        ("core1", "1/0/10"): None,
+        ("core1", "99"): ("gone", "No such port"),
+        ("ghost", "1"): ("gone", "No such device")}
+
+
+def test_vlan_text_joins_runs():
+    assert view.vlan_text({73, 1, 24, 30, 31, 32, 40, 41}) == "1, 24, 30-32, 40, 41, 73"
+    assert view.vlan_text(set()) == ""
+
+
+def test_vlan_filter_help_says_when_to_add_a_row():
+    t = view.TABLES["vlan_filters"].help
+    assert "no backup" in t and "wins over the config" in t
+    assert "can't read which VLANs a trunk allows" not in t

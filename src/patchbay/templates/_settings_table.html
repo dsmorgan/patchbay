@@ -37,7 +37,7 @@
           {%- if c.more %} <span class="muted">{{ c.more }}</span>{% endif %}
           {%- if c.tag and c.warn %} {{ chipped(c.tag) }}{% elif c.tag %} <span class="tag" title="No source reports this. That's fine for something patchbay can't discover. Otherwise, check the spelling.">{{ c.tag }}</span>{% endif %}</td>
         {% endfor %}
-        <td class="note muted" data-l="Note">{{ r.note }}</td>
+        <td class="note muted" data-l="Note">{% if r.mark %}<span class="mark {{ r.mark.kind }}">{{ r.mark.text }}</span>{% if r.note %}<br>{% endif %}{% endif %}{{ r.note }}</td>
         <td class="acts">{% if editable %}
           {% if t.ordered and t.rows | length > 1 %}
           {% if loop.first %}<span class="mv-gap" aria-hidden="true"></span>{% else %}<button type="button" class="mv" data-do="up" aria-label="Move {{ r.text }} up" title="Move up">↑</button>{% endif %}
