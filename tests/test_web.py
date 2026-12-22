@@ -518,7 +518,15 @@ def test_a_stale_device_page_says_how_long_ago(clean_env, tmp_path, client):
     path = str(tmp_path / "test.db")
     seed(path)
     _add_devices(path, ("sw-old", "switch", None, "up", 3 * 3600))
-    assert "last reported 3 h ago" in client.get("/device/sw-old").text
+    page = client.get("/device/sw-old").text     # no ports, so none to speak of
+    assert "last reported 3 h ago" in page and "the ports show" not in page
+    c = sqlite3.connect(path)
+    c.execute("UPDATE devices SET last_seen = ? WHERE name = 'sw1'",
+              (time.time() - 3 * 3600,))
+    c.commit()
+    assert "ago: the ports show what it read then" in client.get("/device/sw1").text
+    c.execute("UPDATE devices SET last_seen = ? WHERE name = 'sw1'", (time.time(),))
+    c.commit(); c.close()
     assert "last reported" not in client.get("/device/sw1").text
 
 
@@ -553,6 +561,70 @@ def test_internet_and_tunnel_links_show_the_wan_ports_own_vlan(clean_env, tmp_pa
     links, nodes = edges()
     assert links["wan"] == [199] and nodes["internet"] == [199]
     assert 199 in nodes["fw1"]   # the VLAN view reaches the cloud through it
+    c.close()
+
+def test_the_wan_vlan_stays_off_the_lan_cables(clean_env, tmp_path):
+    """#618 review: a cable without port config unions its two nodes' VLANs,
+    so the WAN's VLAN must not be on the firewall's node by then."""
+    from patchbay.config import load_settings
+    from patchbay.web import build_topology_graph
+    path = str(tmp_path / "test.db")
+    seed(path)
+    c = sqlite3.connect(path)
+    c.row_factory = sqlite3.Row
+    c.execute("UPDATE devices SET parent = 'hyp1' WHERE name = 'fw1'")
+    pdb.upsert_link(c, a_device="fw1", a_interface="lan0", b_device="sw1",
+                    b_interface="1/0/2", source="lldp")
+    c.execute("INSERT INTO device_vlans (device, vid, source) VALUES ('fw1', 10, 'x')")
+    c.execute("INSERT INTO port_vlans VALUES ('fw1', 'vlan0.199', 199, 0, 'config')")
+    c.execute("INSERT INTO gateways (name, status, source, last_seen) "
+              "VALUES ('WAN_GW', 'Online', 'opnsense', ?)", (time.time(),))
+
+    def graph():
+        c.commit()
+        g = build_topology_graph(c, load_settings())
+        return ({(e["source"], e["target"]): e["vlans"] for e in g["links"]
+                 if e["evidence"] != "wan"},
+                {e["source"]: e["vlans"] for e in g["links"] if e["evidence"] == "wan"},
+                {n["name"]: n["vlans"] for n in g["nodes"]})
+
+    before, _, _ = graph()
+    c.execute("INSERT INTO routes (device, destination, interface, proto, source, last_seen) "
+              "VALUES ('fw1', '0.0.0.0/0', 'vlan0.199', 'ipv4', 'opnsense', ?)",
+              (time.time(),))
+    after, wan, nodes = graph()
+    assert after == before and before[("fw1", "sw1")] == [10, 24]
+    assert ("fw1", "hyp1") in before       # the VM-to-host edge too
+    assert wan == {"fw1": [199]}
+    assert 199 in nodes["fw1"] and nodes["internet"] == [199]
+    c.close()
+
+
+def test_a_trunk_wan_port_found_by_route_claims_no_lan_vlans(clean_env, tmp_path):
+    """#618 review: without a declared WAN port, only the exit port's one
+    untagged VLAN is the WAN's."""
+    from patchbay.config import load_settings
+    from patchbay.web import build_topology_graph
+    path = str(tmp_path / "test.db")
+    seed(path)
+    c = sqlite3.connect(path)
+    c.row_factory = sqlite3.Row
+    for vid in (10, 20, 30):
+        c.execute("INSERT INTO port_vlans VALUES ('fw1', 'igc0', ?, 1, 'config')", (vid,))
+    c.execute("INSERT INTO gateways (name, status, source, last_seen) "
+              "VALUES ('WAN_GW', 'Online', 'opnsense', ?)", (time.time(),))
+    c.execute("INSERT INTO routes (device, destination, interface, proto, source, last_seen) "
+              "VALUES ('fw1', '0.0.0.0/0', 'igc0', 'ipv4', 'opnsense', ?)", (time.time(),))
+
+    def cloud():
+        c.commit()
+        g = build_topology_graph(c, load_settings())
+        return (next(e["vlans"] for e in g["links"] if e["evidence"] == "wan"),
+                next(n["vlans"] for n in g["nodes"] if n["name"] == "internet"))
+
+    assert cloud() == (None, [])
+    c.execute("INSERT INTO port_vlans VALUES ('fw1', 'igc0', 199, 0, 'config')")
+    assert cloud() == ([199], [199])       # its own, not the tagged ones
     c.close()
 
 

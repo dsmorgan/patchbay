@@ -1352,7 +1352,8 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
         port = settings.wan_ports[port_i]
         if port[0] in on_map:
             landings.setdefault(name_i, []).append(port)
-    if not landings and fw and gws:
+    undeclared = not landings
+    if undeclared and fw and gws:
         # nothing declared, but the firewall reports a live WAN gateway: hang
         # the cloud off the firewall itself, right for the common "modem
         # straight into the WAN NIC" case. With neither, patchbay has no
@@ -1361,16 +1362,27 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
     # the "WAN" above names no real port: its VLAN is that of the port the
     # firewall's default route leaves on
     wan_exit = {(d["device"], "WAN"): (d["device"], d["interface"] or "")
-                for d in default_routes(conn)}
+                for d in default_routes(conn)} if undeclared else {}
+    # each landing device's WAN port VLANs, added to its node only once the
+    # cables are worked out: a cable without port config unions its two
+    # nodes' VLANs, and the WAN's must not spread onto the LAN
+    wan_node_vids: dict[str, set[int]] = {}
+
+    def wan_port_vids(k: tuple[str, str]) -> list[int]:
+        if not undeclared:
+            return sorted(port_vids(k) or ())
+        # found by the default route, not named by the operator: only the
+        # port's own untagged VLAN. A trunk's tagged ones are the LAN's
+        own = settings.vlan_filters.get(k) or pv_untagged.get(k, set())
+        return sorted(own) if len(own) == 1 else []
+
     for name_i, ports in sorted(landings.items()):
         keys = [wan_exit.get(p, p) for p in ports]
-        wan_vids = [sorted(port_vids(k) or ()) for k in keys]
+        wan_vids = [wan_port_vids(k) for k in keys]
         # the landing device is in its WAN port's VLAN, so the VLAN view
         # reaches the cloud through it
         for (dev_name, _), vids in zip(ports, wan_vids):
-            for n in nodes:
-                if n["name"] == dev_name:
-                    n["vlans"] = sorted({*n["vlans"], *vids})
+            wan_node_vids.setdefault(dev_name, set()).update(vids)
         wan_name = settings.wan_names[name_i]
         # gateways pair with circuits in order, and a provider shows its first
         # circuit's; a single-gateway firewall lends its status to the first
@@ -1661,6 +1673,9 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
             "b_interface": e["b_interface"], "a_port_status": port_status(a_key),
             "b_port_status": port_status(b_key), "speed_bps": bps,
         })
+    for n in nodes:
+        if n["name"] in wan_node_vids:
+            n["vlans"] = sorted({*n["vlans"], *wan_node_vids[n["name"]]})
     vlan_names = {r["vid"]: r["name"] for r in conn.execute("SELECT vid, name FROM vlans")}
     present_vlans = sorted({v for n in nodes for v in n.get("vlans", [])})
     vlan_opts = [{"vid": v, "name": vlan_names.get(v)} for v in present_vlans]

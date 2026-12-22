@@ -272,6 +272,7 @@ def test_the_pin_mode_is_a_choice_of_three(path, client):
     assert '<option value="once" selected>Once</option>' in page
     assert '<option value="follow" >Follow DNS</option>' in page
     assert '<option value="off" >Off</option>' in page
+    assert "The LibreNMS token, under Data sources," in page      # where it is (#618)
     r = set_value(client, "librenms_pin_ips", "on")
     assert r.status_code == 400 and "Pick one" in r.json()["detail"]["errors"]["value"]
     assert set_value(client, "librenms_pin_ips", "off").status_code == 200
