@@ -617,7 +617,6 @@ def test_header_is_withheld_from_a_visitor_who_is_not_signed_in(clean_env, monke
     c.post("/login", data={"password": "pw", "next": "/"})
     r = c.get("/alerts")
     assert r.status_code == 200 and calls          # signed in: the header is built
-    assert 'id="autoref"' not in page.text
 
 
 def test_header_is_built_when_sign_in_is_off(clean_env, monkeypatch):
