@@ -103,3 +103,57 @@ def test_signed_in_the_page_has_the_rail(locked_client):
     sign_in(locked_client)
     r = locked_client.get("/device/nope", headers=BROWSER)
     assert r.status_code == 404 and RAIL in r.text and "Unknown device: nope" in r.text
+
+
+def test_an_unreadable_sign_in_shows_no_rail_and_no_ages(locked_client, monkeypatch):
+    # the sign-in mode reads "none" then, which says nothing about the visitor
+    from patchbay import access
+    monkeypatch.setattr(access, "stored", lambda *a, **k: access.UNKNOWN)
+    monkeypatch.delenv("PATCHBAY_AUTH")
+    monkeypatch.delenv("PATCHBAY_PASSWORD_HASH")
+    assert load_settings().signin_unreadable
+    r = locked_client.get("/static/nope", headers=BROWSER)
+    assert r.status_code == 404
+    for hidden in (RAIL, 'class="rail-totals', 'id="agespan"', "Go to Overview"):
+        assert hidden not in r.text
+
+
+def test_a_locked_database_gives_the_bare_page_at_once(open_client, monkeypatch):
+    import sqlite3
+    import time
+
+    # sign-in said by the environment: otherwise the gate answers 503
+    monkeypatch.setenv("PATCHBAY_AUTH", "none")
+    assert RAIL in open_client.get("/nowhere", headers=BROWSER).text
+    lock = sqlite3.connect(load_settings().db_path)
+    try:
+        lock.execute("PRAGMA locking_mode = EXCLUSIVE")
+        lock.execute("BEGIN EXCLUSIVE")
+        lock.execute("CREATE TABLE IF NOT EXISTS held (x)")
+        start = time.monotonic()
+        r = open_client.get("/nowhere", headers=BROWSER)
+        assert time.monotonic() - start < 10
+    finally:
+        lock.close()
+    assert r.status_code == 404 and RAIL not in r.text and "Page not found" in r.text
+
+
+@pytest.mark.parametrize("accept,page", [
+    ("TEXT/HTML", True),
+    ("text/html;q=0", False),
+    ("text/html; q=0.0, */*", False),
+    ("Application/JSON, text/html", False),
+    ("text/html, application/json;q=0", True),
+])
+def test_accept_is_read_without_case_and_with_q(open_client, accept, page):
+    r = open_client.get("/nowhere", headers={"Accept": accept})
+    assert r.headers["content-type"].startswith("text/html") is page
+
+
+def test_a_page_that_answers_a_post_never_reloads_itself(open_client):
+    assert "const POSTED = false;" in open_client.get("/", headers=BROWSER).text
+    # error.html, and login_refused.html for a Settings form
+    for path, data in (("/alerts/silences", {"kind": "nope"}),
+                       ("/settings/devices/add", {"name": "x"})):
+        r = open_client.post(path, data=data, headers=BROWSER)
+        assert r.status_code >= 400 and "const POSTED = true;" in r.text, path
