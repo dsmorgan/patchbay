@@ -3291,6 +3291,24 @@ def test_load_view_shows_the_busier_end(conn, clean_env):
     assert edge["putil"] == 90.0        # the AP's peak, not the switch's
 
 
+@pytest.mark.parametrize("slow_end", ["eth0", "Port 1"])
+def test_edge_speed_is_the_slowest_end_whichever_end_reports_it(conn, clean_env, slow_end):
+    """The map's edge speed, label, and slow tier come from the slowest known
+    end, so the same readings drawn with the ends swapped give the same edge."""
+    from patchbay.config import load_settings
+    from patchbay.web import build_topology_graph
+    ap = pdb.upsert_device(conn, name="ap1", source="unifi", role="ap", status="up")
+    sw = pdb.upsert_device(conn, name="sw1", source="librenms", role="switch", status="up")
+    for dev, name in ((ap, "eth0"), (sw, "Port 1")):
+        pdb.upsert_interface(conn, device_id=dev, name=name, oper_status="up",
+                             speed_bps=100_000_000 if name == slow_end else 1_000_000_000)
+    pdb.upsert_link(conn, a_device="ap1", a_interface="eth0",
+                    b_device="sw1", b_interface="Port 1", source="unifi")
+    edge = next(e for e in build_topology_graph(conn, load_settings())["links"]
+                if {e["source"], e["target"]} == {"ap1", "sw1"})
+    assert edge["speed_bps"] == 100_000_000
+
+
 def test_load_peak_ignores_counter_only_samples(conn, clean_env):
     """#83: a sample carrying only error or discard rates says nothing about
     traffic, so a port whose history holds nothing else has no 24-hour peak

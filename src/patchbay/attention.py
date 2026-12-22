@@ -338,10 +338,11 @@ def device_totals(conn: sqlite3.Connection) -> dict:
 
 
 def link_speed_bps(a: int | None, b: int | None) -> int | None:
-    """A link's effective speed from its two ends, order-independent. If
-    either end reports a speed, the slowest known one is the link's speed:
-    Ethernet negotiates the rate at both ends, so a slow reading is the
-    conservative one, and sorting link ends must not change the answer."""
+    """A link's speed from its two ends, or None when neither reports one.
+    The slowest known end wins: Ethernet negotiates one rate for the cable,
+    so a slow reading is the conservative one, and which end sorts first
+    must not change the answer. The map's edge (`edge_speed`), its link
+    data, and the slow-link check all use this one rule."""
     known = [v for v in (a, b) if v and v > 0]
     return min(known) if known else None
 
@@ -951,7 +952,7 @@ def attention_items(conn: sqlite3.Connection, settings, *,
     items: list[dict] = []
     checked: list[str] = []
 
-    # slow-link: the better-known end's speed through speed_tier() — a link
+    # slow-link: the slowest known end's speed through speed_tier() — a link
     # with no known speed is not slow, same rule the map uses. A port (or a
     # whole device) silenced keeps its legitimately-slow link quiet.
     links = conn.execute("SELECT * FROM links ORDER BY a_device, a_interface").fetchall()
