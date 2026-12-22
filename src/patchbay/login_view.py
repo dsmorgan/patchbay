@@ -46,7 +46,10 @@ PASSWORD_SAYS = {
     "unreadable": "patchbay can't read the saved one. Enter it again.",
 }
 ENABLE_SAYS = {**PASSWORD_SAYS, "none": "None saved.",
-               "unreadable": "patchbay can't tell whether one is saved."}
+               "unreadable": "patchbay can't tell whether one is saved.",
+               # another device of the login needs both again, so a new password
+               # alone is refused
+               "with_password": "Saved. If you type a password, enter this too."}
 
 
 def _mine(doc: Mapping[str, Any], name: str) -> list[dict]:
@@ -67,13 +70,17 @@ def _fix(errors: Mapping[str, str]) -> Refused:
                                                     errors.items()), errors)
 
 
-def _saved_enable(vault: Vault | None, saved: Mapping[str, tuple[str, str]], name: str) -> bool:
+def _enable_for(vault: Vault | None, saved: Mapping[str, tuple[str, str]],
+                name: str) -> list[list[str]] | None:
+    """The devices that the login's saved enable password was sealed for, or
+    None when it has none, or patchbay can't read it."""
     if vault is None or name not in saved:
-        return False
+        return None
     try:
-        return store.open_login_all(vault, name, saved[name][0])[2] is not None
+        was_for, _, enable = store.open_login_all(vault, name, saved[name][0])
     except KeyProblem:
-        return False
+        return None
+    return None if enable is None else was_for
 
 
 def _unreadable(vault: Vault | None, saved: Mapping[str, tuple[str, str]], name: str) -> bool:
@@ -185,10 +192,11 @@ def save(doc: Mapping[str, Any], saved: Mapping[str, tuple[str, str]],
             raise _fix({"Password": "enter it again: patchbay sends a saved password only to "
                                     f"the devices it was saved for, and {', '.join(added)} "
                                     f"{'is' if len(added) == 1 else 'are'} new."})
-    if (password and not enable and not no_enable and old in saved
-            and _saved_enable(vault, saved, old)
-            and (name != old or any(t not in store.login_targets(doc, old)
-                                    for t in store.login_targets(new, name)))):
+    # against what it was sealed for, as apply_logins does, not the document's
+    # devices: those may hold an address that an import changed since (#629)
+    sealed = _enable_for(vault, saved, old)
+    if (password and not enable and not no_enable and sealed is not None
+            and (name != old or any(t not in sealed for t in store.login_targets(new, name)))):
         raise _fix({"Enable password": "enter it again too: a login with a new name needs it."
                     if name != old else "enter it again too: patchbay sends a saved enable "
                                         "password only to the devices it was saved for."})
@@ -227,6 +235,7 @@ def retry(form: Mapping[str, list[str]], shown: Mapping[str, Any]) -> dict[str, 
     return {"name": one("name"), "user": one("user"), "env": one("password_env"),
             "enable_env": one("enable_env"), "old": old, "id": one("rid"),
             "saved": bool(was and was["saved"]), "enable": bool(was and was["enable"]),
+            "state": was["state"] if was else "none",
             "picked": picked, "models": {k[6:]: v[0] for k, v in form.items() if k.startswith("model.") and v}}
 
 
@@ -308,6 +317,8 @@ def _boxes(doc: Mapping[str, Any], opened: Mapping[str, tuple[list[list[str]], b
             was_for, with_enable = got
             password = "kept" if device in targets[name] and device in was_for else "again"
             enable = password if with_enable else "none"
+            if enable == "kept" and any(t not in was_for for t in targets[name]):
+                enable = "with_password"
         return PASSWORD_SAYS[password], ENABLE_SAYS[enable]
 
     return {d["name"]: {name: says([d["name"], d["address"]], name) for name in targets}
