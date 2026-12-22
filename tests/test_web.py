@@ -2003,6 +2003,72 @@ def test_configs_lists_a_device_once_when_two_methods_back_it_up(
     assert core.count('class="backup"') == 1 and "config backup engine" in core
 
 
+def test_configs_row_tells_the_held_backup_by_a_key_not_an_oxidized_group(
+        clean_env, tmp_path, monkeypatch, client):
+    # an Oxidized group may be named "api"; only held history is the firewall API
+    import httpx
+
+    db_path = str(tmp_path / "test.db")
+    c = sqlite3.connect(db_path)
+    c.row_factory = sqlite3.Row
+    pdb.init(c)
+    pdb.upsert_device(c, name="fw1", source="opnsense", role="firewall")
+    c.commit(); c.close()
+    clean_env.setenv("OXIDIZED_URL", "http://ox.invalid")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/nodes.json":
+            return httpx.Response(200, json=[
+                {"name": "fw1.example.net", "model": "OpnSense", "group": "api",
+                 "last": {"status": "success"}}])
+        return httpx.Response(200, json=[])
+
+    _ox_mock(monkeypatch, handler)
+    rows = _device_rows(client.get("/configs").text)
+    assert len(rows) == 1
+    assert "firewall API" not in rows[0] and "config backup engine" in rows[0]
+
+
+def test_configs_row_names_each_node_that_shares_a_canonical_name(
+        clean_env, tmp_path, monkeypatch, client):
+    import httpx
+
+    db_path = str(tmp_path / "test.db")
+    c = sqlite3.connect(db_path)
+    c.row_factory = sqlite3.Row
+    pdb.init(c)
+    pdb.upsert_device(c, name="fw1", source="opnsense", role="firewall")
+    c.commit(); c.close()
+    clean_env.setenv("OXIDIZED_URL", "http://ox.invalid")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/nodes.json":
+            return httpx.Response(200, json=[
+                {"name": "fw1.a.example.net", "model": "OpnSense"},
+                {"name": "fw1.b.example.net", "model": "OpnSense"}])
+        return httpx.Response(200, json=[])
+
+    _ox_mock(monkeypatch, handler)
+    rows = _device_rows(client.get("/configs").text)
+    assert len(rows) == 1
+    assert "fw1.a.example.net" in rows[0] and "fw1.b.example.net" in rows[0]
+
+
+def test_device_rows_dot_is_the_worst_status():
+    from patchbay import config_view
+
+    def row(status):
+        return config_view.device_rows([
+            {"name": "fw1", "label": "fw1", "page": "/a", "held": True,
+             "status": "success"},
+            {"name": "fw1.example.net", "page": "/b", "status": status}],
+            {"fw1"})[0]["dot"]
+
+    assert [row(s) for s in ("fail", "never", "unknown", "success")] == [
+        "down", "unknown", "unknown", "up"]
+    assert row("no_connection") == "down"
+
+
 def test_confignode_stored_history_without_oxidized_twin(clean_env, tmp_path,
                                                          monkeypatch, client):
     import httpx
