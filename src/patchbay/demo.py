@@ -153,10 +153,13 @@ def seed(conn: sqlite3.Connection, *, rnd: random.Random | None = None) -> str:
     # hypervisor mini-specs (#44): cores and RAM, as vCenter reports them
     hyp_specs = {"hyp1": (16, 128 * 2 ** 30), "hyp2": (24, 192 * 2 ** 30)}
     ids: dict[str, int] = {}
+    # who would report each role: a real source name, never "demo", so the
+    # pages that say who reported something have a word for it
+    reporter = {"firewall": "opnsense", "hypervisor": "vsphere", "ap": "unifi"}
     for name, role, vendor, model, os_, ip, parent in DEVICES:
         cpus, mem = hyp_specs.get(name, (None, None))
         ids[name] = db.upsert_device(
-            conn, name=name, source="demo", role=role, vendor=vendor,
+            conn, name=name, source=reporter.get(role, "librenms"), role=role, vendor=vendor,
             model=model, os=os_, mgmt_ip=ip, parent=parent, status="up",
             cpus=cpus, mem_bytes=mem)
     for i, vm in enumerate(VMS):
@@ -169,7 +172,7 @@ def seed(conn: sqlite3.Connection, *, rnd: random.Random | None = None) -> str:
 
     for vid_, vname in VLANS:
         conn.execute("INSERT OR REPLACE INTO vlans (vid, name, source, last_seen) "
-                     "VALUES (?, ?, 'demo', ?)", (vid_, vname, now))
+                     "VALUES (?, ?, 'librenms', ?)", (vid_, vname, now))
     for cidr, vid_, descr in SUBNETS:
         db.upsert_subnet(conn, cidr=cidr, source="phpipam", vlan=vid_, description=descr)
 
@@ -272,6 +275,10 @@ def seed(conn: sqlite3.Connection, *, rnd: random.Random | None = None) -> str:
         for vid_ in (1, 20, 103):
             conn.execute("INSERT OR REPLACE INTO port_vlans VALUES "
                          "('core1', ?, ?, ?, 'oxidized')", (iface, vid_, int(vid_ != 1)))
+    # a device carries the VLANs on its ports, as the config collector records;
+    # normalize floods them on from there
+    conn.execute("INSERT OR IGNORE INTO device_vlans (device, vid, source) "
+                 "SELECT device, vid, 'config' FROM port_vlans")
     # the mirror port: configured as a SPAN destination, cabled to a probe
     conn.execute("INSERT OR REPLACE INTO port_roles VALUES "
                  "('core1', '1/0/24', 'monitor-dst', 'session 1 mirrors 1/0/1', 'oxidized')")
@@ -299,12 +306,12 @@ def seed(conn: sqlite3.Connection, *, rnd: random.Random | None = None) -> str:
     for i, vm in enumerate(VMS):
         port = "1/0/1" if i % 2 == 0 else "1/0/2"
         conn.execute("INSERT OR REPLACE INTO fdb (device, interface, mac, source) "
-                     "VALUES ('core1', ?, ?, 'demo')", (port, mac_of[vm]))
+                     "VALUES ('core1', ?, ?, 'librenms')", (port, mac_of[vm]))
     for host, _ip in BASEMENT:
         conn.execute("INSERT OR REPLACE INTO fdb (device, interface, mac, source) "
-                     "VALUES ('edge1', 'e1/0/8', ?, 'demo')", (mk_mac(host),))
+                     "VALUES ('edge1', 'e1/0/8', ?, 'librenms')", (mk_mac(host),))
     conn.execute("INSERT OR REPLACE INTO fdb (device, interface, mac, source) "
-                 "VALUES ('edge1', 'e1/0/10', ?, 'demo')", (mk_mac("nas1"),))
+                 "VALUES ('edge1', 'e1/0/10', ?, 'librenms')", (mk_mac("nas1"),))
 
     # address books: live endpoints (ARP/leases/wifi) + the documented IPAM side
     for host, ip in BASEMENT:

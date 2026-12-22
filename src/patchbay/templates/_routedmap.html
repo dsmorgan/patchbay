@@ -58,8 +58,6 @@
   .rtool .grp.modes input:focus-visible + label {
     outline: 2px solid var(--accent); outline-offset: 2px; }
 
-  #routed .band { fill: var(--muted); font: 600 10px var(--font-mono);
-                  letter-spacing: 0.14em; opacity: 0.55; }
   #routed .rail { stroke: var(--accent); stroke-width: 2; }
   #routed .rail.unrouted { stroke: var(--muted); opacity: 0.75; }
   #routed .rail.wan { stroke: var(--ok); opacity: 1; }
@@ -281,12 +279,14 @@
   <span class="item"><svg width="26" height="14"><rect x="1" y="1" width="24" height="12" fill="none" stroke="var(--accent)" stroke-width="1.1" stroke-dasharray="4 3" rx="4"/></svg> ×N single-homed hosts</span>
   <span class="item"><svg width="26" height="14"><rect x="1" y="1" width="24" height="12" fill="var(--card)" stroke="var(--ink)" stroke-width="1.2" rx="4"/></svg> multi-homed host</span>
   <span class="item"><svg width="26" height="14"><rect x="1" y="1" width="24" height="12" fill="none" stroke="var(--r-hyp)" stroke-width="1.3" rx="4"/></svg> virtualization (VMs inside)</span>
-  <span class="item"><svg width="26" height="14"><rect x="1" y="1" width="24" height="12" fill="none" stroke="var(--r-ap)" stroke-width="1.3" rx="4"/></svg> AP (clients inside)</span>
+  <span class="item"><svg width="26" height="14"><rect x="1" y="1" width="24" height="12" fill="none" stroke="var(--r-firewall)" stroke-width="1.4" rx="4"/></svg><svg width="26" height="14"><rect x="1" y="1" width="24" height="12" fill="none" stroke="var(--r-router)" stroke-width="1.4" rx="4"/></svg> firewall or router</span>
+  <span class="item"><svg width="26" height="14"><rect x="1" y="1" width="24" height="12" fill="none" stroke="var(--r-ap)" stroke-width="1.3" rx="4"/></svg> wireless (clients inside)</span>
   <span class="item note">hover for subnets, gateway &amp; sources · click to focus, again or on the background to clear · double-click opens its page (⌘/Ctrl-click: new tab) · the map opens locked: unlock to scroll-zoom and drag-pan</span>
 </div>
 
 <div id="routedwrap" class="mapwrap"><svg id="routed"></svg>
-{%- if shortcuts_json and not snapshot %}<div id="rshort" hidden></div>{% endif %}</div>
+{%- if shortcuts_json and not snapshot %}<div id="rshort" hidden></div>{% endif %}
+<p class="mapempty" id="rempty" hidden>No networks yet. The map fills in after a data source reports VLANs or subnets.</p></div>
 
 <script>
 // the whole renderer lives in one function scope: the snapshot puts this
@@ -473,6 +473,14 @@ const applyShortcuts = () => {};
 // a device whose polling is paused (the engine's disable flag) reads
 // "paused" on every page, never "disabled" (#552)
 const statusWord = status => status === "disabled" ? "paused" : status;
+// a network's tooltip says who reported it in the legend's and the products'
+// words, not the collectors' names
+const SOURCE_NAMES = { opnsense: "OPNsense", pfsense: "pfSense", librenms: "LibreNMS",
+  oxidized: "Oxidized", unifi: "UniFi", vsphere: "vSphere", phpipam: "phpIPAM",
+  "wan-interface": "the router's internet interface", route: "a tunnel route" };
+const EVIDENCE_NAMES = { firewall: "firewall", switch: "switch",
+  controller: "wireless controller", hypervisor: "hypervisor", ipam: "IPAM",
+  route: "tunnel route", other: "other" };
 // a ×N group's tooltip names what it stands for, capped so a 50-client
 // wifi group doesn't become a screen-length tooltip
 function nameList(names) {
@@ -537,7 +545,7 @@ function draw() {
   const colGap = HZ ? 16 : 12, chipW = 56, chipH = 30, hostH = 40;
   const chipAlong = HZ ? chipW : chipH;
   const labelW = 176;          // lanes: the left gutter holding lane tags
-  const tagAlong = 44;         // rails: the tag row along the bottom edge
+  const tagAlong = 54;         // rails: the tag row along the bottom edge
 
   // one logical wireless container: every AP folded together — the map
   // shows the wireless *network*; which AP saw a client is tooltip detail
@@ -582,7 +590,7 @@ function draw() {
     const off = hyps.flatMap(h => h.off || []);
     if (span.size) virt = {
       name, role: "hypervisor", rails: [...span], groups, legs, guests,
-      sub: (rg.virt_platform ? rg.virt_platform + " · " : "")
+      sub: (rg.virt_platform ? SOURCE_NAMES[rg.virt_platform] + " · " : "")
            + `${hyps.length} hypervisor${hyps.length > 1 ? "s" : ""}`,
       status: hyps.every(h => h.status && h.status !== "up") ? "down" : "up",
       members: [...hyps.map(h => h.name
@@ -745,7 +753,9 @@ function draw() {
     const unnamed = r.unnamed
       ? `+${r.unnamed} MAC${r.unnamed > 1 ? "s" : ""} seen only in a switch table, no address known`
       : "";
-    const tip = [`${r.name || "?"}${r.vid != null ? " · VLAN " + r.vid : ""}`,
+    // a network with no name of its own goes by its address, once
+    const name = r.subnets.includes(r.name) ? "" : r.name;
+    const tip = [[name, r.vid != null ? `VLAN ${r.vid}` : ""].filter(Boolean).join(" · "),
                  r.wan ? `internet uplink (${rg.wan_names[0] || "wan"})` : "",
                  viaTun ? `via tunnel ${r.via_tunnel.join(", ")}` : "",
                  ...(r.subnets.length ? r.subnets : ["no subnet recorded"]),
@@ -754,14 +764,15 @@ function draw() {
                    : [r.gateway ? `gateway ${r.gateway}`
                                 : (r.routed || r.wan || viaTun ? "" : "not routed")]),
                  r.gateway6 ? `gateway ${r.gateway6}` : "",
-                 `sources: ${r.sources.join(", ")}`,
-                 ev.length ? `evidence: ${ev.join(" > ")}` : "",
+                 `reported by: ${r.sources.map(s => SOURCE_NAMES[s] || s).join(", ")}`,
+                 ev.length ? `evidence, strongest first: ${ev.map(c => EVIDENCE_NAMES[c]).join(", ")}` : "",
                  unnamed].filter(Boolean).join("\n");
-    const label = (r.name || (r.vid != null ? "vlan" : r.key)).slice(0, 14)
-                  + ((r.name || "").length > 14 ? "…" : "");
-    const text = r.vid != null ? `${label} ${r.vid}` : label;
-    const sub = (r.subnets[0] || "")
-              + (r.subnets.length > 1 ? " +" + (r.subnets.length - 1) : "");
+    const byAddress = !name && r.vid == null && r.subnets.length > 0;
+    const label = (name || "VLAN").slice(0, 14) + ((name || "").length > 14 ? "…" : "");
+    const text = byAddress ? r.subnets[0] : r.vid != null ? `${label} ${r.vid}` : label;
+    const sub = [byAddress ? "" : r.subnets[0] || "",
+                 r.subnets.length > 1 ? "+" + (r.subnets.length - 1) : ""]
+                .filter(Boolean).join(" ");
     const tag = el("g", { class: "vtag" + (ev.length ? " ev-" + ev[0] : "") + famCls(r) });
     // evidence badges: one square per reporter, strongest first, tucked in
     // the tag's top-right corner (evidence view only, see CSS)
@@ -775,17 +786,16 @@ function draw() {
       badges(labelW - 6, v - 11);
     } else {
       // a tag as wide as the rail pitch allows, text clipped to fit
-      const tw = Math.min(pitch - 6, 164), maxCh = Math.floor((tw - 12) / 6.1);
+      const tw = Math.min(pitch - 6, 164), maxCh = Math.floor((tw - 9) / 6.02);
       const vid = r.vid != null ? ` ${r.vid}` : "";   // the id survives the clip
-      const nm = clip(r.name || (r.vid != null ? "vlan" : r.key),
+      const nm = clip(byAddress ? r.subnets[0] : name || "VLAN",
                       Math.max(3, maxCh - vid.length));
       const ty = flip - tagAlong;
       el("rect", { x: v - tw / 2, y: ty, width: tw, height: tagAlong - 6, rx: 4 }, tag);
       el("text", { x: v - tw / 2 + 6, y: ty + 15 }, tag, nm + vid);
-      // badges share the subnet row, which gives up the room they need
-      el("text", { x: v - tw / 2 + 6, y: ty + 29, class: "gwlabel" }, tag,
-         clip(sub, maxCh - Math.ceil(ev.length * 11 / 6.1)));
-      badges(v + tw / 2, ty + tagAlong - 16);
+      // the badges get a row of their own, so the address keeps its width
+      el("text", { x: v - tw / 2 + 6, y: ty + 29, class: "gwlabel" }, tag, clip(sub, maxCh));
+      badges(v + tw / 2, ty + 36);
     }
     title(tag, tip); title(line, tip);
     [line, tag].forEach(e => { track(e, [r.key]); wireHover(e, [r.key]); });
@@ -1088,11 +1098,7 @@ function redraw() {
   view = { x: 0, y: 0, k: 1 }; applyView();
   tapLayer = el("g", {});
   if (nR) draw();
-  else {
-    svg.setAttribute("viewBox", "0 0 600 80");
-    el("text", { x: 20, y: 44, class: "band" }, root,
-       "NO NETWORKS YET — a collector that reports VLANs or subnets fills this view");
-  }
+  document.getElementById("rempty").hidden = nR > 0;
 }
 
 // --- chips, focus, zoom/pan/fit --------------------------------------------
