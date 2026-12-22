@@ -662,18 +662,15 @@ class Known:
                                      "WHERE hostname IS NOT NULL AND hostname != ''"):
             self._hosts.setdefault(canonical_name(name), ip or "")
         self._ports: dict[str, set[str]] = {}
-        self._config_vlans: dict[tuple[str, str], set[int]] | None = None
 
     def config_vlans(self, device: str, port: str) -> set[int]:
         """The VLANs a port's backed-up config (or the firewall) says it
         carries, tagged or not, as the VLAN filter compares them. Empty:
-        nothing says."""
-        if self._config_vlans is None:
-            self._config_vlans = {}
-            for dev, iface, vid in self._conn.execute(
-                    "SELECT device, interface, vid FROM port_vlans WHERE source != 'vsphere'"):
-                self._config_vlans.setdefault((dev, iface), set()).add(vid)
-        return self._config_vlans.get((device, port), set())
+        nothing says. The port needn't be in `interfaces`: filters match
+        port_vlans by its names."""
+        return {r[0] for r in self._conn.execute(
+            "SELECT vid FROM port_vlans WHERE device = ? AND interface = ? "
+            "AND source != 'vsphere'", (device, port))}
 
     def own_name(self, name: str) -> str | None:
         """The name patchbay has for what someone calls `name`, or None."""
@@ -801,15 +798,13 @@ def vlan_text(ids) -> str:
 
 
 def _vlan_mark(e: Mapping[str, Any], known: Known) -> dict[str, str] | None:
-    """What a VLAN filter says about itself: whether the device and port are
-    known, and whether the row repeats the config's VLANs. Information only:
-    nothing here deletes a row."""
+    """What a VLAN filter says about itself: whether the row repeats the
+    config's VLANs. Information only: nothing here deletes a row. A name or
+    port that patchbay doesn't know gets the cell's tag, not a mark."""
     t = Port().fill(e.get("port"))
     own = known.own_name(t["device"])
     if own is None:
-        return {"kind": "gone", "text": "No such device"}
-    if known.ports(own) and t["port"] not in known.ports(own):
-        return {"kind": "gone", "text": "No such port"}
+        return None
     config = known.config_vlans(own, t["port"])
     if not config:
         return None
