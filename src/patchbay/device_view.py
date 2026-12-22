@@ -260,16 +260,23 @@ def config_backups(conn: sqlite3.Connection, dev_name: str) -> dict[str, dict]:
                             "age_min": max(0.0, (now - r["at"]) / 60),
                             "old": now - r["at"] > BACKUP_OLD_S, "unknown": False}
     # a node whose latest backup patchbay couldn't read keeps its earlier
-    # VLANs; say why they aren't newer (#613)
+    # VLANs; say why they aren't newer (#613). Matched by node, as the
+    # backup rows are, since normalize moves them to the canonical device.
+    # Of several, the node whose kept backup is oldest: the time shown is its.
     if "oxidized" in out:
         from . import config_view
 
-        for u in config_view.unread_nodes(conn):
-            if u["device"] == dev_name:
-                out["oxidized"] = {**out["oxidized"], "unread": {
-                    "why": u["why"], "at": u["at"], "when": u["when"],
-                    "note": config_view.unread_note(u["why"], u["when"])}}
-                break
+        times = {r["node"]: r["backed_up_at"] for r in conn.execute(
+            "SELECT node, backed_up_at FROM config_backups "
+            "WHERE device = ? AND source = 'oxidized'", (dev_name,))}
+        mine = [u for u in config_view.unread_nodes(conn) if u["node"] in times]
+        if mine:
+            u = min(mine, key=lambda u: (float("-inf") if times[u["node"]] is None
+                                         else times[u["node"]], u["node"]))
+            out["oxidized"] = {**out["oxidized"], "unread": {
+                "why": u["why"], "at": u["at"], "when": u["when"],
+                "note": config_view.unread_note(u["why"], u["when"]),
+                "reason": config_view.unread_reason(u["why"], u["when"])}}
     return out
 
 

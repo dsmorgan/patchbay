@@ -374,6 +374,16 @@ def unread_note(why: str | None, when: str | None = None) -> str | None:
     }.get(why or "")
 
 
+def unread_reason(why: str | None, when: str | None = None) -> str | None:
+    """The reason alone, to follow a backup's time on one line (#613)."""
+    at = f" ({when})" if when else ""
+    return {
+        UNREAD_FAILED: f"The last backup failed{at}.",
+        UNREAD_NOT_FETCHED: f"patchbay couldn't fetch the latest backup{at}.",
+        UNREAD_NO_VLANS: f"patchbay couldn't read VLANs from the latest backup{at}.",
+    }.get(why or "")
+
+
 def unread_nodes(conn: sqlite3.Connection) -> list[dict]:
     """The nodes patchbay couldn't read at the last poll of the config backup
     engine: {node, device, why, at (epoch or None), when (UTC text or None)}.

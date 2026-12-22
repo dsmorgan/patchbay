@@ -539,7 +539,7 @@ class OxidizedCollector:
         # names, reasons and times only, never a config (#613): the pages
         # say why a device's VLANs are old
         db.save_raw(conn, source=NAME, endpoint=UNREAD_NODES, payload=[
-            {"node": n, "device": unread_nodes[n], "why": w, "at": at}
+            {"node": n, "device": resolve(unread_nodes[n]), "why": w, "at": at}
             for n, (w, at) in sorted(unread_why.items())])
         # what the last poll left is under the name that normalize moved it
         # to, if `dev` is an alias (#284). Every delete comes before the first
@@ -646,8 +646,9 @@ class OxidizedCollector:
                 (NAME, *vids))
         said = "; ".join(parsed) if parsed else "no parseable configs"
         if unread_why:
-            said += "; unreadable: " + ", ".join(
-                f"{n} ({UNREAD_SHORT[w]})" for n, (w, _) in sorted(unread_why.items()))
+            items = [f"{n} ({UNREAD_SHORT[w]})" for n, (w, _) in sorted(unread_why.items())]
+            said += "; unreadable: " + ", ".join(items[:5]) + (
+                f" and {len(items) - 5} more" if len(items) > 5 else "")
         return said
 
 
