@@ -1,6 +1,6 @@
 # ADR-0008 — AP interface naming and Omada-to-SNMP port mapping
 
-*Status: accepted (2026-12-21) · Plan: [architecture](../architecture.md), [pluggability](../pluggability.md)*
+*Status: draft (2026-12-21)*
 
 ## Context
 
