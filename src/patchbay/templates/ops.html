@@ -28,243 +28,63 @@
     <span class="mono">1</span> or to a CA bundle path.</div>
 </div>
 {% endif %}
+{% if unreadable %}
+<div style="border: 1px solid var(--warn); border-radius: 8px; padding: 0.6rem 1rem;
+            margin-bottom: 0.8rem; max-width: 700px">
+  <div style="color: var(--warn); font-weight: 600; font-size: 0.85rem">
+    ⚠ Could not read the settings</div>
+  <div class="muted" style="font-size: 0.78rem; margin-top: 0.3rem">
+    The database is locked or damaged. Your settings aren't lost, but patchbay
+    doesn't poll until it can read them. If this lasts longer than a poll,
+    restore a backup.</div>
+</div>
+{% endif %}
+{% if warnings %}
+<div style="border: 1px solid var(--warn); border-radius: 8px; padding: 0.6rem 1rem;
+            margin-bottom: 0.8rem; max-width: 700px">
+  <div style="color: var(--warn); font-weight: 600; font-size: 0.85rem">
+    ⚠ Configuration that needs a fix</div>
+  {% for w in warnings %}<div class="mono" style="font-size: 0.8rem">{{ w | settings_link("internet") }}</div>{% endfor %}
+</div>
+{% endif %}
 
-{% if review_items %}
-<section id="review" style="margin: 0.8rem 0; max-width: 70ch">
-  <h2 style="margin-bottom: 0.2rem">To review</h2>
-  {% for it in review_items %}
-  <div class="reviewitem" style="border: 1px solid var(--line); border-radius: 8px;
-       padding: 0.5rem 1rem; margin: 0.5rem 0; background: var(--card)">
-    <div><strong>{{ it.title }}</strong>
-      <span class="muted" style="font-size: 0.75rem">
-        {{ {"decide": "choose", "outside": "outside patchbay", "confirm": "confirm", "report": "report"}.get(it.kind, it.kind) }}{% if it.release %} · {{ it.release }}{% endif %}</span></div>
-    <div style="font-size: 0.85rem; margin: 0.3rem 0; white-space: pre-wrap">{{ it.body }}</div>
-    {% if it.choice and it.options %}
-    <div style="display: flex; gap: 0.5rem; flex-wrap: wrap">
-      {% for o in it.options %}<button class="go reviewact" data-url="/ops/review/choose"
-        data-id="{{ it.id }}" data-option="{{ o.id }}">{{ o.label }}</button>{% endfor %}
-    </div>
-    {% else %}
-    <button class="go reviewact" data-url="/ops/review/dismiss" data-id="{{ it.id }}">Dismiss</button>
-    {% endif %}
-  </div>
-  {% endfor %}
-</section>
+<nav class="tabs" id="opstabs">
+  <a class="{{ 'on' if tab == 'status' }}" href="/ops">Status</a>
+  <a class="{{ 'on' if tab == 'collect' }}" href="/ops?tab=collect">Collect</a>
+  {% if pins %}<a class="{{ 'on' if tab == 'pins' }}" href="/ops?tab=pins">LibreNMS pins{% if pins.fix %}
+    <span class="tabn" title="{{ pins.fix }} to fix">{{ pins.fix }}</span>{% endif %}</a>{% endif %}
+  <a class="{{ 'on' if tab == 'env' }}" href="/ops?tab=env">Env file</a>
+</nav>
 <script>
-document.getElementById("review").addEventListener("click", async e => {
-  const b = e.target.closest("button.reviewact");
-  if (!b) return;
-  b.disabled = true;
-  const body = {id: Number(b.dataset.id)};
-  if (b.dataset.option) body.option = b.dataset.option;
-  try {
-    const r = await fetch(b.dataset.url, {method: "POST",
-      headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
-    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
-    b.closest(".reviewitem").remove();
-    if (!document.querySelector(".reviewitem")) document.getElementById("review").remove();
-  } catch (err) {
-    b.disabled = false;
-    alert(`Failed: ${err.message}`);
-  }
-});
+// A link from before the tabs, such as /ops#pins, lands on its tab (#587).
+(() => {
+  const h = location.hash.slice(1);
+  const tab = /^pin/.test(h) ? "pins" : /^(lastpoll|pollcost|remembered)$/.test(h) ? "collect"
+    : h === "effconfig" ? "env" : /^(review|version|stack|engine|backup)/.test(h) ? "status" : null;
+  if (tab && tab !== {{ tab | tojson }})
+    location.replace(`/ops${tab === "status" ? "" : "?tab=" + tab}${location.hash}`);
+})();
 </script>
-{% endif %}
 
-{% if backup and backup.mode == "on" and backup.tried and not backup.ok %}
-<div id="backup-failed" role="alert" style="margin: 0.8rem 0; max-width: 70ch; border: 1px solid var(--warn);
-     border-radius: 8px; padding: 0.5rem 1rem">
-  <strong style="color: var(--warn)">The last scheduled backup failed</strong>
-  <span class="muted">{{ backup.ago_text }} ago</span>
-  <div class="mono" style="font-size: 0.8rem">{{ backup.error }}</div>
-  <div class="muted" style="font-size: 0.78rem">patchbay tries again an hour later.
-    <a href="{{ settings_url('backups') }}">Backups on Settings</a></div>
-</div>
-{% endif %}
+<style>
+  .opsline { margin: 0.6rem 0; max-width: 70ch; }
+  .opsline summary { cursor: pointer; }
+  .reviewitem { border: 1px solid var(--line); border-radius: 8px; padding: 0.35rem 0.8rem;
+    margin: 0.4rem 0; background: var(--card); max-width: 70ch; }
+  .reviewitem summary { cursor: pointer; }
+  .engines { display: grid; gap: 0.7rem; align-items: start;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); margin: 0.6rem 0; }
+  .engines .card { min-width: 0; }
+  .eng-head { display: flex; align-items: baseline; gap: 0.2rem; }
+  .eng-head .eng-ver { margin-left: auto; color: var(--muted); font-size: 0.8rem; white-space: nowrap; }
+  .eng-details { margin-top: 0.4rem; }
+  .eng-details summary { cursor: pointer; color: var(--muted); font-size: 0.8rem; }
+  .eng-details pre { overflow-x: auto; }
+</style>
 
-{% if update %}
-<div id="version" style="margin: 0.8rem 0; max-width: 62ch">
-  <h2 style="margin-bottom: 0.2rem">Version</h2>
-  <div>patchbay <span class="mono">{{ update.running }}</span> is running.
-  {% if update.newer %}
-  <strong style="color: var(--warn)">Release <span class="mono">{{ update.latest }}</span> is available.</strong>
-  {% if update.guidance %}</div>
-  <div style="margin-top: 0.3rem">{{ update.guidance }}</div>
-  {% else %}
-  Read its release notes, then follow the steps for how you installed patchbay:</div>
-  {% for i in update.installs %}
-  <details class="install" data-install="{{ i.key }}"{% if i.open %} open{% endif %} style="margin-top: 0.3rem">
-    <summary>{{ i.title }}{% if i.tag %} <span class="muted">({{ i.tag }})</span>{% endif %}</summary>
-    <div class="muted" style="font-size: 0.78rem">{{ i.note }}{% if i.key == "podman" %} The <a href="{{ update.guide }}">Podman guide</a> has the rootful steps.{% endif %}</div>
-    <pre class="mono" style="background: var(--card); border: 1px solid var(--line);
-    border-radius: 8px; padding: 0.5rem 1rem; font-size: 0.8rem">{% if i.env %}{{ i.env }}
-{% endif %}{{ i.command }}</pre>
-  </details>
-  {% endfor %}
-  {% endif %}
-  {% else %}</div>{% endif %}
-  {% if update.enabled %}
-  <div class="muted" style="font-size: 0.78rem">
-    {% if update.checked_ago is none %}patchbay hasn't checked for a newer release yet.
-    {% else %}Last check for a newer release: {{ update.checked_ago }} min ago{% if update.error %},
-    <span style="color: var(--warn)">and it failed: {{ update.error }}</span>{% elif not update.newer %}: you run the latest release{% endif %}.
-    {% endif %}
-    {% if update.error and update.newer %}That check failed; the release above is from an earlier one.{% endif %}
-  </div>
-  {% endif %}
-</div>
-{% endif %}
-
-{% if stack %}
-<div id="stack-file" style="margin: 0.8rem 0; max-width: 62ch">
-  {% if stack.behind %}
-  <div><strong style="color: var(--warn)">Your stack file is behind.</strong>
-  It is revision <span class="mono">{{ stack.revision }}</span>, and this release ships
-  revision <span class="mono">{{ stack.ships }}</span>. It keeps working, but it lacks what
-  the later revisions add. {% if stack.podman %}To refresh the units, run these on the host:{% else %}To refresh it, run these where the file is:{% endif %}</div>
-  {% if stack.podman %}
-  <pre class="mono" style="background: var(--card); border: 1px solid var(--line);
-    border-radius: 8px; padding: 0.5rem 1rem; font-size: 0.8rem">{{ stack.commands_podman }}</pre>
-  <div class="muted" style="font-size: 0.78rem">These are for a rootless install. For a rootful
-    one, run them as root, use <span class="mono">/etc/containers/systemd</span>, and leave
-    out <span class="mono">--user</span>. If you keep your own copies of the units, remove and
-    extract in the folder that holds the release's units.</div>
-  {% else %}
-  <pre class="mono" style="background: var(--card); border: 1px solid var(--line);
-    border-radius: 8px; padding: 0.5rem 1rem; font-size: 0.8rem">{{ stack.commands }}</pre>
-  <div class="muted" style="font-size: 0.78rem">If you run patchbay alone, from
-    <span class="mono">compose.app.yaml</span>, run these instead:</div>
-  <pre class="mono" style="background: var(--card); border: 1px solid var(--line);
-    border-radius: 8px; padding: 0.5rem 1rem; font-size: 0.8rem">{{ stack.commands_app }}</pre>
-  {% endif %}
-  {% elif stack.newer %}
-  <div class="muted" style="font-size: 0.78rem">Stack file revision
-    <span class="mono">{{ stack.revision }}</span>, which is later than revision
-    <span class="mono">{{ stack.ships }}</span> that this release ships. That works: this
-    release ignores what the later revision adds.</div>
-  {% elif stack.unknown %}
-  <div class="muted" style="font-size: 0.78rem"><span class="mono">PATCHBAY_STACK</span> is
-    <span class="mono">{{ stack.revision }}</span>, which isn't a stack revision. The stack
-    file sets it: download the file again, and remove any value that you set yourself.</div>
-  {% else %}
-  <div class="muted" style="font-size: 0.78rem">Stack file revision
-    <span class="mono">{{ stack.revision }}</span>, the one this release ships.</div>
-  {% endif %}
-  {% if stack.no_backup_link %}
-  <div style="margin-top: 0.4rem"><strong style="color: var(--warn)">Your stack file lacks the
-  <span class="mono">link-config-backup</span> volume.</strong> Without it, patchbay doesn't
-  poll the stack's config backup engine (Oxidized), if you run it. Download the stack file (or the
-  Podman units) of this release again, as the deployment guide says.</div>
-  {% endif %}
-</div>
-{% endif %}
-
-{% if stack_health %}
-<div id="stack-health-panel" aria-live="polite"><p class="muted" style="font-size: 0.8rem">Asking the
-engines how they are...</p></div>
-<script>
-fetch("/ops/stack-health", {headers: {"Accept": "text/html"}}).then(r => r.ok ? r.text() : Promise.reject())
-  .then(h => { document.getElementById("stack-health-panel").innerHTML = h; })
-  .catch(() => { document.getElementById("stack-health-panel").innerHTML =
-    '<p class="muted" style="font-size: 0.8rem">patchbay couldn\'t load the stack health. Reload the page to try again.</p>'; });
-</script>
-{% endif %}
-
-{% macro rotation_state(r, kind) %}
-  {% if r is none %}<span class="muted">Not rotated from here yet.</span>
-  {% elif r.state == "requested" %}Requested{% if r.ago is not none %} {{ r.ago }} min ago{% endif %}.
-    {% if kind == "token" %}The engine picks the request up within a minute.
-    {% else %}It applies at the engine's next start: restart the engine with the command
-    below.{% endif %}
-  {% elif r.state == "in-progress" %}In progress.
-  {% elif r.state == "waiting" %}
-    {% if kind == "token" %}The engine made a new token{% if r.token_id %} (id <span class="mono">{{ r.token_id }}</span>){% endif %}
-    and waits for patchbay's poller to poll with it. The old token works until then.
-    If patchbay polls the engine through a LibreNMS entry on Settings, that entry keeps the
-    old token, so nothing confirms the new one: the engine keeps both until you remove the entry.
-    {% else %}<span style="color: var(--warn)">Waiting for a restart.</span> {{ r.reason }}
-    Restart the engine with the command below.{% endif %}
-  {% elif r.state == "done" %}<span style="color: var(--ok)">Rotated</span>{% if r.ago is not none %} {{ r.ago }} min ago{% endif %}{% if kind == "token" and r.token_id %}: the engine revoked the old token, and patchbay polls with token id <span class="mono">{{ r.token_id }}</span>{% endif %}.
-  {% elif r.state == "failed" %}<span style="color: var(--crit)">Failed</span>{% if r.ago is not none %} {{ r.ago }} min ago{% endif %}: {{ r.reason }}
-  {% endif %}
-{% endmacro %}
-
-{% if rotation or engine_db %}
-<h2 id="engine-credentials">Engine credentials</h2>
-{% endif %}
-{% if engine_db %}
-<div id="engine-db-refused" style="max-width: 62ch">
-  <p><strong style="color: var(--crit)">The monitoring engine can't sign in to its
-  database</strong>{% if engine_db.ago is not none %} (seen {{ engine_db.ago }} min ago){% endif %}.
-  The database refuses the password in the <span class="mono">engine-secrets</span> volume.
-  That happens when <span class="mono">dbdata</span> was restored without the
-  <span class="mono">engine-secrets</span> from the same time, or when
-  <span class="mono">engine-secrets</span> was removed and made again. To set the database's
-  password to the one in <span class="mono">engine-secrets</span>, run this where the stack file
-  is. It stops the engine and its database for a few seconds, reads the password inside the
-  database's container, and never prints it. If a step fails, the rest don't run, and the
-  engine and its database stay stopped: fix what it says, and run it again.</p>
-  <pre class="mono" id="engine-db-reset" style="background: var(--card); border: 1px solid var(--line);
-    border-radius: 8px; padding: 0.5rem 1rem; font-size: 0.8rem; overflow-x: auto">{{ engine_db.reset }}</pre>
-  <div class="muted" style="font-size: 0.78rem">With the Podman units, run this instead
-    (without <span class="mono">--user</span>, and as root, for a rootful install):</div>
-  <pre class="mono" id="engine-db-reset-units" style="background: var(--card); border: 1px solid var(--line);
-    border-radius: 8px; padding: 0.5rem 1rem; font-size: 0.8rem; overflow-x: auto">{{ engine_db.reset_units }}</pre>
-  <div class="muted" style="font-size: 0.78rem">If <span class="mono">engine-secrets</span> was
-    made again while <span class="mono">.env</span> set <span class="mono">MYSQL_PASSWORD</span>,
-    the database then takes that password, which <span class="mono">.env</span> holds in plain
-    text: remove it from <span class="mono">.env</span>, and once the engine is back, rotate the
-    database password.</div>
-</div>
-{% endif %}
-{% if rotation %}
-<p class="muted" style="max-width: 62ch; margin-top: 0.2rem">The monitoring engine that the
-stack file runs keeps an API token for patchbay and a password for its own database. patchbay
-never shows either. Rotating one replaces it in the engine and in the volumes that the stack
-shares, and the history records only that it happened.</p>
-{% if rotation_note %}<p role="status" style="color: var(--ok)">{{ rotation_note }}</p>{% endif %}
-<div style="max-width: 62ch">
-  <p><strong>API token</strong><br>
-  {{ rotation_state(rotation.token, "token") }}</p>
-  {% if rotation.signed_in %}
-  <form method="post" action="/ops/rotate" style="display:inline"
-        onsubmit="return confirm('Rotate the monitoring engine\'s API token? The old one works until patchbay has polled with the new one.')">
-    <input type="hidden" name="kind" value="monitor-token">
-    <button type="submit" class="go">Rotate the API token</button></form>
-  {% endif %}
-  <p><strong>Database password</strong><br>
-  {{ rotation_state(rotation.db, "db") }}</p>
-  {% if rotation.signed_in %}
-  <form method="post" action="/ops/rotate" style="display:inline"
-        onsubmit="return confirm('Rotate the monitoring engine\'s database password? It applies when you restart the engine.')">
-    <input type="hidden" name="kind" value="monitor-db-password">
-    <button type="submit" class="go">Rotate the database password</button></form>
-  <div class="muted" style="font-size: 0.78rem; margin-top: 0.4rem">The engine reads its
-    database password only when it starts. After you ask, run this where the stack file is:</div>
-  <pre class="mono" style="background: var(--card); border: 1px solid var(--line);
-    border-radius: 8px; padding: 0.5rem 1rem; font-size: 0.8rem">{{ rotation.restart }}</pre>
-  <div class="muted" style="font-size: 0.78rem">With the Podman units, run this instead
-    (without <span class="mono">--user</span> for a rootful install):</div>
-  <pre class="mono" style="background: var(--card); border: 1px solid var(--line);
-    border-radius: 8px; padding: 0.5rem 1rem; font-size: 0.8rem">{{ rotation.restart_units }}</pre>
-  {% else %}
-  <p class="muted" style="font-size: 0.78rem">Rotation takes a signed-in session.</p>
-  {% endif %}
-</div>
-{% endif %}
-
-{% if bundle_allowed and not stack_health %}
-<p class="muted" style="max-width: 62ch; font-size: 0.8rem">Asking for help? <a href="/ops/support-bundle" download>Download a support
-bundle</a>: versions, the stack revision, recent errors, and your settings as the export shows them.
-It holds no credential or config text that patchbay knows of; read it before you share it.</p>
-{% endif %}
-
-<h2>Collect now</h2>
-<p class="muted" style="max-width: 62ch; margin-top: 0.2rem">Run the collectors now
-instead of waiting for the next poll. Each source button runs that source alone.
-Rediscovery is slower: MAC tables and CDP/LLDP neighbors refresh only on LibreNMS's
-own discovery cycle, so that button queues one and the results arrive with a later
-poll.</p>
+{% if tab == 'collect' %}
+<p class="muted opsline" style="margin-bottom: 0.4rem"
+   title="Each source button runs that source alone. Rediscovery is slower: MAC tables and CDP/LLDP neighbors refresh only on LibreNMS's own discovery cycle, so it queues one and the results arrive with a later poll.">Run the collectors now instead of waiting for the next poll.</p>
 
 <p style="display: flex; gap: 0.6rem; flex-wrap: wrap">
   <button class="go act" data-url="/ops/poll">Poll all sources</button>
@@ -330,15 +150,13 @@ poll.</p>
 {% endif %}
 </div>
 
-{% if pins %}
+{% elif tab == 'pins' and pins %}
 {# #309: every LibreNMS device the last pin step saw. The buttons are inside
    the live region, so one listener on this static wrapper handles them #}
 <section id="pinpanel">
-<h2>LibreNMS pins</h2>
-<p class="muted" style="max-width: 70ch; margin-top: 0.2rem">patchbay sets each LibreNMS
-device's IP override to the address DNS gives for its name, so a DNS outage doesn't mark
-every device down. It never changes an override that it didn't set, and never writes a
-device marked Don't pin.</p>
+<p class="muted" style="margin: 0.2rem 0 0.4rem"
+   title="patchbay sets each LibreNMS device's IP override to the address DNS gives for its name, so a DNS outage doesn't mark every device down. It never changes an override that it didn't set, and never writes a device marked Don't pin.">Pins each LibreNMS device's IP override to its DNS address.</p>
+{% include "_actions.html" %}
 <div id="pins" data-live>
 <p style="font-size: 0.85rem; margin: 0.3rem 0">Mode:
   <a href="{{ settings_url('polling') }}" class="mono">{{ pins.mode }}</a>
@@ -444,29 +262,10 @@ device marked Don't pin.</p>
   });
 })();
 </script>
-{% endif %}
 
-{% if unreadable %}
-<div style="border: 1px solid var(--warn); border-radius: 8px; padding: 0.6rem 1rem;
-            margin-bottom: 0.8rem; max-width: 700px">
-  <div style="color: var(--warn); font-weight: 600; font-size: 0.85rem">
-    ⚠ Could not read the settings</div>
-  <div class="muted" style="font-size: 0.78rem; margin-top: 0.3rem">
-    The database is locked or damaged. Your settings aren't lost, but patchbay
-    doesn't poll until it can read them. If this lasts longer than a poll,
-    restore a backup.</div>
-</div>
-{% endif %}
-{% if warnings %}
-<div style="border: 1px solid var(--warn); border-radius: 8px; padding: 0.6rem 1rem;
-            margin-bottom: 0.8rem; max-width: 700px">
-  <div style="color: var(--warn); font-weight: 600; font-size: 0.85rem">
-    ⚠ Configuration that needs a fix</div>
-  {% for w in warnings %}<div class="mono" style="font-size: 0.8rem">{{ w | settings_link("internet") }}</div>{% endfor %}
-</div>
-{% endif %}
-<h2>Set in your env file</h2>
-<p class="muted" style="max-width: 62ch; margin-top: 0.2rem">To change one of these,
+{% elif tab == 'env' %}
+<p class="muted" style="margin: 0.2rem 0 0.4rem"
+   title="patchbay never writes to your env file. The settings you can change in patchbay are on Settings.">Change these in your env file and restart patchbay. <a href="/settings">Settings</a> has the rest.</p>
 edit your env file and restart patchbay. It never writes to that file. Your data
 sources and the settings you can change in patchbay are on
 <a href="/settings">Settings</a>.</p>
@@ -481,6 +280,157 @@ sources and the settings you can change in patchbay are on
 </table>
 {% endfor %}
 </div>
+
+
+{% else %}
+{% if review_items %}
+<section id="review" style="margin: 0.8rem 0">
+  <h2 style="margin-bottom: 0.2rem">To review</h2>
+  {% for it in review_items %}
+  <details class="reviewitem">
+    <summary><strong>{{ it.title }}</strong>
+      <span class="muted" style="font-size: 0.75rem">
+        {{ {"decide": "choose", "outside": "outside patchbay", "confirm": "confirm", "report": "report"}.get(it.kind, it.kind) }}{% if it.release %} · {{ it.release }}{% endif %}</span></summary>
+    <div style="font-size: 0.85rem; margin: 0.3rem 0; white-space: pre-wrap">{{ it.body }}</div>
+    {% if it.choice and it.options %}
+    <div style="display: flex; gap: 0.5rem; flex-wrap: wrap">
+      {% for o in it.options %}<button class="go reviewact" data-url="/ops/review/choose"
+        data-id="{{ it.id }}" data-option="{{ o.id }}">{{ o.label }}</button>{% endfor %}
+    </div>
+    {% else %}
+    <button class="go reviewact" data-url="/ops/review/dismiss" data-id="{{ it.id }}">Dismiss</button>
+    {% endif %}
+  </details>
+  {% endfor %}
+</section>
+<script>
+document.getElementById("review").addEventListener("click", async e => {
+  const b = e.target.closest("button.reviewact");
+  if (!b) return;
+  b.disabled = true;
+  const body = {id: Number(b.dataset.id)};
+  if (b.dataset.option) body.option = b.dataset.option;
+  try {
+    const r = await fetch(b.dataset.url, {method: "POST",
+      headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+    b.closest(".reviewitem").remove();
+    if (!document.querySelector(".reviewitem")) document.getElementById("review").remove();
+  } catch (err) {
+    b.disabled = false;
+    alert(`Failed: ${err.message}`);
+  }
+});
+</script>
+{% endif %}
+{% if backup and backup.mode == "on" and backup.tried and not backup.ok %}
+<div id="backup-failed" role="alert" style="margin: 0.8rem 0; max-width: 70ch; border: 1px solid var(--warn);
+     border-radius: 8px; padding: 0.5rem 1rem">
+  <strong style="color: var(--warn)">The last scheduled backup failed</strong>
+  <span class="muted">{{ backup.ago_text }} ago</span>
+  <div class="mono" style="font-size: 0.8rem">{{ backup.error }}</div>
+  <div class="muted" style="font-size: 0.78rem">patchbay tries again an hour later.
+    <a href="{{ settings_url('backups') }}">Backups on Settings</a></div>
+</div>
+{% endif %}
+{% if update %}
+<div id="version" style="margin: 0.8rem 0; max-width: 62ch">
+  <h2 style="margin-bottom: 0.2rem">Version</h2>
+  <div>patchbay <span class="mono">{{ update.running }}</span> is running.
+  {% if update.newer %}
+  <strong style="color: var(--warn)">Release <span class="mono">{{ update.latest }}</span> is available.</strong>
+  {% if update.guidance %}</div>
+  <div style="margin-top: 0.3rem">{{ update.guidance }}</div>
+  {% else %}
+  Read its release notes, then follow the steps for how you installed patchbay:</div>
+  {% for i in update.installs %}
+  <details class="install" data-install="{{ i.key }}"{% if i.open %} open{% endif %} style="margin-top: 0.3rem">
+    <summary>{{ i.title }}{% if i.tag %} <span class="muted">({{ i.tag }})</span>{% endif %}</summary>
+    <div class="muted" style="font-size: 0.78rem">{{ i.note }}{% if i.key == "podman" %} The <a href="{{ update.guide }}">Podman guide</a> has the rootful steps.{% endif %}</div>
+    <pre class="mono" style="background: var(--card); border: 1px solid var(--line);
+    border-radius: 8px; padding: 0.5rem 1rem; font-size: 0.8rem">{% if i.env %}{{ i.env }}
+{% endif %}{{ i.command }}</pre>
+  </details>
+  {% endfor %}
+  {% endif %}
+  {% else %}</div>{% endif %}
+  {% if update.enabled %}
+  <div class="muted" style="font-size: 0.78rem">
+    {% if update.checked_ago is none %}patchbay hasn't checked for a newer release yet.
+    {% else %}Last check for a newer release: {{ update.checked_ago }} min ago{% if update.error %},
+    <span style="color: var(--warn)">and it failed: {{ update.error }}</span>{% elif not update.newer %}: you run the latest release{% endif %}.
+    {% endif %}
+    {% if update.error and update.newer %}That check failed; the release above is from an earlier one.{% endif %}
+  </div>
+  {% endif %}
+</div>
+{% endif %}
+{% if stack %}
+<div id="stack-file" style="margin: 0.8rem 0; max-width: 62ch">
+  {% if stack.behind %}
+  <div><strong style="color: var(--warn)">Your stack file is behind.</strong>
+  It is revision <span class="mono">{{ stack.revision }}</span>, and this release ships
+  revision <span class="mono">{{ stack.ships }}</span>. It keeps working, but it lacks what
+  the later revisions add. {% if stack.podman %}To refresh the units, run these on the host:{% else %}To refresh it, run these where the file is:{% endif %}</div>
+  {% if stack.podman %}
+  <pre class="mono" style="background: var(--card); border: 1px solid var(--line);
+    border-radius: 8px; padding: 0.5rem 1rem; font-size: 0.8rem">{{ stack.commands_podman }}</pre>
+  <div class="muted" style="font-size: 0.78rem">These are for a rootless install. For a rootful
+    one, run them as root, use <span class="mono">/etc/containers/systemd</span>, and leave
+    out <span class="mono">--user</span>. If you keep your own copies of the units, remove and
+    extract in the folder that holds the release's units.</div>
+  {% else %}
+  <pre class="mono" style="background: var(--card); border: 1px solid var(--line);
+    border-radius: 8px; padding: 0.5rem 1rem; font-size: 0.8rem">{{ stack.commands }}</pre>
+  <div class="muted" style="font-size: 0.78rem">If you run patchbay alone, from
+    <span class="mono">compose.app.yaml</span>, run these instead:</div>
+  <pre class="mono" style="background: var(--card); border: 1px solid var(--line);
+    border-radius: 8px; padding: 0.5rem 1rem; font-size: 0.8rem">{{ stack.commands_app }}</pre>
+  {% endif %}
+  {% elif stack.newer %}
+  <div class="muted" style="font-size: 0.78rem">Stack file revision
+    <span class="mono">{{ stack.revision }}</span>, which is later than revision
+    <span class="mono">{{ stack.ships }}</span> that this release ships. That works: this
+    release ignores what the later revision adds.</div>
+  {% elif stack.unknown %}
+  <div class="muted" style="font-size: 0.78rem"><span class="mono">PATCHBAY_STACK</span> is
+    <span class="mono">{{ stack.revision }}</span>, which isn't a stack revision. The stack
+    file sets it: download the file again, and remove any value that you set yourself.</div>
+  {% else %}
+  <div class="muted" style="font-size: 0.78rem">Stack file revision
+    <span class="mono">{{ stack.revision }}</span>, the one this release ships.</div>
+  {% endif %}
+  {% if stack.no_backup_link %}
+  <div style="margin-top: 0.4rem"><strong style="color: var(--warn)">Your stack file lacks the
+  <span class="mono">link-config-backup</span> volume.</strong> Without it, patchbay doesn't
+  poll the stack's config backup engine (Oxidized), if you run it. Download the stack file (or the
+  Podman units) of this release again, as the deployment guide says.</div>
+  {% endif %}
+</div>
+{% endif %}
+{% if rotation_note %}<p role="status" style="color: var(--ok)">{{ rotation_note }}</p>{% endif %}
+{% if stack_health %}
+<div id="stack-health-panel" aria-live="polite"><p class="muted" style="font-size: 0.8rem">Asking the
+engines how they are...</p></div>
+<script>
+fetch("/ops/stack-health" + location.search, {headers: {"Accept": "text/html"}}).then(r => r.ok ? r.text() : Promise.reject())
+  .then(h => { document.getElementById("stack-health-panel").innerHTML = h;
+    if (location.hash) document.querySelector(location.hash)?.scrollIntoView(); })
+  .catch(() => { document.getElementById("stack-health-panel").innerHTML =
+    '<p class="muted" style="font-size: 0.8rem">patchbay couldn\'t load the engine health. Reload the page to try again.</p>'; });
+</script>
+{% elif rotation or engine_db %}
+<h2>Engine credentials</h2>
+{% include "_engine_credentials.html" %}
+{% endif %}
+{% if bundle_allowed %}
+<p class="opsline muted" style="font-size: 0.8rem">Asking for help? <a href="/ops/support-bundle" download
+  title="Versions, the stack revision, engine health, recent errors, and your settings as the export shows them. No credential or config text that patchbay knows of: read it before you share it.">Download a support bundle</a>.</p>
+{% elif stack_health %}
+<p class="opsline muted" style="font-size: 0.8rem">The support bundle takes a signed-in session.</p>
+{% endif %}
+
+{% endif %}
 
 <script>
 // action output on screen must not vanish mid-read — hold the poll-driven

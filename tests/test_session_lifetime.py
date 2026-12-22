@@ -118,7 +118,7 @@ def test_the_env_value_is_held_to_the_bounds(clean_env, caplog, raw, hours, says
 
 def test_a_clamped_value_warns_on_ops(password_env):
     password_env.setenv("PATCHBAY_SESSION_HOURS", "100000")
-    page = _client().get("/ops").text
+    page = _client().get("/ops?tab=env").text
     assert "PATCHBAY_SESSION_HOURS: 100000 is more than 1 year" in page
     assert "a sign-in lasts 1 year (PATCHBAY_SESSION_HOURS)" in page
 

@@ -543,7 +543,7 @@ def test_ops_names_the_source_reached_through_a_remembered_address(clean_env):
             SRC: {"ok": False, "ip": "192.0.2.5", "from": "remembered",
                   "at": pdb.now() - 120}}}))
         c.commit()
-    page = html.unescape(TestClient(web.app).get("/ops").text)
+    page = html.unescape(TestClient(web.app).get("/ops?tab=collect").text)
     assert "Reached through a remembered address" in page
     assert "LibreNMS: DNS didn't answer for" in page and "192.0.2.5" in page
     assert "the address it last resolved to" in page and "(2 min ago)" in page
@@ -556,7 +556,7 @@ def test_ops_says_nothing_while_dns_answers(clean_env):
 
     clean_env.setenv("LIBRENMS_URL", f"https://{SRC}")
     clean_env.setenv("LIBRENMS_TOKEN", "t")
-    assert "Reached through a remembered address" not in TestClient(web.app).get("/ops").text
+    assert "Reached through a remembered address" not in TestClient(web.app).get("/ops?tab=collect").text
 
 
 def test_a_poll_saves_the_answers(dns, clean_env, monkeypatch):
