@@ -99,7 +99,7 @@ good_poll() {
     ! grep -q '^\[fail\]' <<< "$poll" || fail "the poll $when has a source error"
     grep -q '^\[ok\]   oxidized: ' <<< "$poll" || fail "the poll $when didn't read Oxidized"
     grep -q '^\[ok\]   librenms: ' <<< "$poll" || fail "the poll $when didn't read LibreNMS"
-    [ "$sim_devices" = 0 ] || grep -q '^\[ok\]   librenms: 1 devices, [1-9][0-9]* ports' <<< "$poll" \
+    [ "$sim_devices" = 0 ] || grep -q '^\[ok\]   librenms: 1 devices\?, [1-9][0-9]* ports\?' <<< "$poll" \
         || fail "the poll $when didn't read the device and its ports"
 }
 

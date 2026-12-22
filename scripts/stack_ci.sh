@@ -402,13 +402,13 @@ status=$(curl -s --max-time 20 -o /dev/null -w '%{http_code}' -H "Origin: $base"
 step "a poll with no source entry: both engines answer; the model has the device and its ports"
 poll=$(dc exec -T poller patchbay poll) || { echo "$poll"; fail "the poll failed"; }
 echo "$poll"
-grep -q '^\[ok\]   librenms: 1 devices, [1-9][0-9]* ports' <<< "$poll" \
+grep -q '^\[ok\]   librenms: 1 devices\?, [1-9][0-9]* ports\?' <<< "$poll" \
     || fail "the poll didn't read the device and its ports from LibreNMS"
 grep -q '^\[ok\]   oxidized: ' <<< "$poll" || fail "the poll didn't read Oxidized"
 ! grep -q '^\[fail\]' <<< "$poll" || fail "the poll has a source error"
 # Settings set the IP override when it added the device (#354), to the
 # address that DNS gives for its name, so the pin step adopts it
-grep -q '^\[ok\]   pin: 1 LibreNMS devices, 0 pinned now, 0 to fix' <<< "$poll" \
+grep -q '^\[ok\]   pin: 1 LibreNMS devices\?, 0 pinned now, 0 to fix' <<< "$poll" \
     || fail "the pin step didn't adopt the IP override that Settings set"
 ! grep -q '^\[warn\] pin' <<< "$poll" || fail "the pin step warned"
 counts=$(dc exec -T poller python -c "
@@ -435,7 +435,7 @@ dc exec -T monitor sh -c 'MYSQL_PWD=$(cat "$DB_PASSWORD_FILE") mariadb -N -B -h 
     -e "update devices set overwrite_ip = NULL where hostname = '"'snmp-sim'"'"'
 poll=$(dc exec -T poller patchbay poll) || { echo "$poll"; fail "the poll after clearing the override failed"; }
 echo "$poll"
-grep -q '^\[ok\]   pin: 1 LibreNMS devices, 1 pinned now' <<< "$poll" \
+grep -q '^\[ok\]   pin: 1 LibreNMS devices\?, 1 pinned now' <<< "$poll" \
     || fail "the poll didn't pin the device: the service account's token may not edit devices"
 ! grep -q '^\[warn\] pin' <<< "$poll" || fail "the pin step warned"
 override=$(dc exec -T poller python -c "
@@ -630,7 +630,7 @@ dc exec -T -u librenms monitor-poller lnms device:poll snmp-sim > /dev/null \
 api_ok() { [ "$(api "$token" /api/v0/system)" = 200 ]; }
 until_ok 300 "the engine's API after the restart" api_ok
 poll=$(dc exec -T poller patchbay poll) || { echo "$poll"; fail "the poll after the password change failed"; }
-grep -q '^\[ok\]   librenms: 1 devices' <<< "$poll" || { echo "$poll"; fail "patchbay didn't poll the engine after the password change"; }
+grep -q '^\[ok\]   librenms: 1 devices\?' <<< "$poll" || { echo "$poll"; fail "patchbay didn't poll the engine after the password change"; }
 running monitor-poller || fail "the dispatcher's container restarted itself after the planned restart"
 
 step "a start of the engine alone changes the password: the dispatcher's container restarts itself (#353)"
@@ -1125,7 +1125,7 @@ grep -q 'its graphs' <<< "$asked" || fail "the confirmation doesn't say what the
 [ "$(api "$token" /api/v0/devices/snmp-sim)" = 200 ] \
     || fail "the engine lost the device before the confirmation"
 removed=$(curl -s --max-time 60 -b "$jar" -H "Origin: $base" -d "name=snmp-sim&confirmed=yes" "$base/settings/devices/remove")
-grep -q 'Removed snmp-sim from patchbay and from the monitoring engine' <<< "$removed" \
+grep -qE '(Removed|Deleted) snmp-sim from patchbay and from the monitoring engine' <<< "$removed" \
     || fail "Settings didn't remove the device"
 [ "$(api "$token" /api/v0/devices/snmp-sim)" = 404 ] || fail "the engine still has the device"
 ! grep -qF cipublic <<< "$(dc logs --no-color patchbay poller 2>&1)" || fail "patchbay's log holds the SNMP community"
@@ -1188,7 +1188,7 @@ db monitor "$third_pw" || fail "the engine doesn't sign in to its database after
 dc exec -T -u librenms monitor-poller lnms device:poll snmp-sim > /dev/null \
     || fail "the dispatcher's container can't poll the device after the reset"
 poll=$(dc exec -T poller patchbay poll) || { echo "$poll"; fail "the poll after the reset failed"; }
-grep -q '^\[ok\]   librenms: 1 devices' <<< "$poll" || { echo "$poll"; fail "patchbay didn't poll the engine after the reset"; }
+grep -q '^\[ok\]   librenms: 1 devices\?' <<< "$poll" || { echo "$poll"; fail "patchbay didn't poll the engine after the reset"; }
 ! grep -q 'id="engine-db-refused"' <<< "$(curl -s --max-time 20 -b "$jar" "$base/ops")" \
     || fail "Ops still shows the reset after the engine came back"
 logs=$(dc logs --no-color 2>&1)

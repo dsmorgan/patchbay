@@ -42,6 +42,7 @@ import httpx
 
 from . import db, dns_fallback, limits, pins, sources
 from .dns_fallback import AddressBook
+from .words import counted
 from .pins import (BY_ADDRESS, DIFFERS, DONT_PIN, FAILED, FOLLOW, NO_DNS, NOT_PINNED,
                    OPERATOR, PATCHBAY, PINNED, PINNED_NOW, REFUSED, Owned)
 
@@ -486,7 +487,7 @@ def poll_step(conn: sqlite3.Connection, settings: Any, since: float) -> Step:
     conn.commit()
     wrote = sum(r.ok for r in results)
     fix = pins.fix_list(r.state() for r in rows)
-    lines.insert(0, f"[ok]   pin: {len(rows)} LibreNMS devices, {wrote} pinned now, "
+    lines.insert(0, f"[ok]   pin: {counted(len(rows), 'LibreNMS device')}, {wrote} pinned now, "
                     f"{len(fix)} to fix (see Drift)")
     refusals = sorted({r.why for r in results if not r.ok and r.why})
     lines += [f"[warn] pin: {why}" + ("; patchbay tries again in a day (see Ops)"
