@@ -183,7 +183,7 @@ def test_snapshot_collapses_idle_runs_and_the_device_page_does_not(
 
 
 def _labels_in(section: str) -> list[str]:
-    return re.findall(r'<td class="mono"(?: title="[^"]*")?>([^<]+)</td>\s*<td><span class="dot',
+    return re.findall(r'<td class="mono"(?: title="[^"]*")?>([^<]+)</td>\s*<td[^>]*><span class="dot',
                       section)
 
 

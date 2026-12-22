@@ -17,7 +17,7 @@
     <td><a href="{{ it.href }}">{{ it.text }}</a></td>
     <td>{{ it.silence_what }}{% if it.silenced.reason %}
         <span class="muted">· {{ it.silenced.reason }}</span>{% endif %}</td>
-    <td class="muted mono">{{ it.silence_until }}</td>
+    <td class="muted mono" style="white-space: nowrap">{{ it.silence_until }}</td>
   </tr>
   {% endfor %}
 </table>
@@ -60,9 +60,9 @@ silence ends, an alert that still holds raises as new.</p>
   {% for s in silences %}
   <tr class="{{ '' if s.live else 'sil-old' }}">
     <td>{{ s.what }}</td>
-    <td class="mono">{{ s.until_text }}{% if not s.live %} <span class="muted">(expired)</span>{% endif %}</td>
-    <td>{{ s.reason or '' }}</td>
-    <td class="muted">{{ s.created_by or '' }}{% if s.created_text %}
+    <td class="mono nw">{{ s.until_text }}{% if not s.live %} <span class="muted">(expired)</span>{% endif %}</td>
+    <td class="sil-reason">{{ s.reason or '' }}</td>
+    <td class="muted nw">{{ s.created_by or '' }}{% if s.created_text %}
         <span class="mono">· {{ s.created_text }}</span>{% endif %}</td>
     <td><form method="post" action="/alerts/silences/{{ s.id }}/delete">
         <input type="hidden" name="back" value="silences">
@@ -78,6 +78,8 @@ silence ends, an alert that still holds raises as new.</p>
 <style>
   .sil { max-width: 900px; }
   .sil-old td { opacity: 0.55; }
+  .sil .nw { white-space: nowrap; }
+  .sil-reason { min-width: 14rem; }
   .sil-note { font-size: 0.82rem; max-width: 60ch; }
   .sil-add { display: flex; flex-wrap: wrap; gap: 0.6rem 1rem; align-items: end;
              margin: 0.6rem 0; }

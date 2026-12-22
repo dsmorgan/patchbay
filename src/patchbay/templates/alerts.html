@@ -50,7 +50,7 @@
   <tr class="row">
     <td><span class="dot {{ {'crit': 'down', 'info': 'info'}.get(ev.severity, 'unknown') }}"
              title="{{ {'crit': 'critical', 'info': 'information'}.get(ev.severity, 'warning') }}"></span></td>
-    <td class="muted mono" data-l="when">{{ ev.when }}</td>
+    <td class="muted mono" data-l="when" style="white-space: nowrap">{{ ev.when }}</td>
     <td class="ev-{{ ev.event }}" data-l="event"{% if ev.detail %} title="{{ ev.detail }}"{% endif %}>{{ ev.event }}</td>
     <td class="muted" data-l="category">{{ categories.get(ev.category, ev.category) }}</td>
     <td class="long">{% if ev.href %}<a href="{{ ev.href }}">{{ ev.text }}</a>{% else %}{{ ev.text }}{% endif %}</td>
