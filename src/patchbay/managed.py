@@ -33,7 +33,8 @@ file has no account and no token, because
 Oxidized has no authentication:
 
     {"format": 1, "role": "config-backup", "engine": "oxidized",
-     "address": "http://config-backup:8888", "created": "..."}
+     "address": "http://config-backup:8888", "version": "0.38.1",
+     "created": "..."}
 
 It counts as managed only when that file is valid. The checks are the same.
 
@@ -196,6 +197,20 @@ def read_link(link_dir: str | None = None) -> Link:
     if isinstance(token_id, bool) or not isinstance(token_id, (int, type(None))):
         token_id = None
     return Link(address, token, token_id)
+
+
+def read_config_backup_version(link_dir: str | None = None) -> str | None:
+    """The config backup engine's version, as its link file records it (the
+    image writes the version that it was built with), or None when the file
+    doesn't say, isn't readable, or holds anything but a plain version."""
+    try:
+        doc = _read_doc(link_dir or CONFIG_BACKUP_DIR, CONFIG_BACKUP_FILE, "config backup engine")
+    except LinkProblem:
+        return None
+    version = doc.get("version")
+    if isinstance(version, str) and re.fullmatch(r"\d+(?:\.\d+){1,3}(?:[-.][0-9A-Za-z.]{1,20})?", version):
+        return version
+    return None
 
 
 def read_config_backup_link(link_dir: str | None = None) -> str:

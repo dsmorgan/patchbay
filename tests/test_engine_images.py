@@ -3,6 +3,7 @@ the engine back until the device list is usable, and hands over to upstream's
 entrypoint with the original command. The monitor script starts the setup of
 #350 (tests/test_engine_setup.py) and hands over to upstream's /init."""
 
+import json
 import os
 import re
 import signal
@@ -54,6 +55,35 @@ def start(env, script):
 
 
 CSV = "source:\n  default: csv\n  csv:\n    file: router.db\n"
+
+
+def test_the_link_file_records_the_version_the_build_wrote(engine, tmp_path):
+    """#595: patchbay shows the engine's version from its link file."""
+    env, args, script, conf = engine
+    link_dir = tmp_path / "link-config-backup"
+    link_dir.mkdir()
+    version = tmp_path / "version"
+    text = script.read_text()
+    assert "link_dir=/run/patchbay/link-config-backup\n" in text
+    assert "version_file=/usr/local/lib/patchbay/version" in text
+    script.write_text(text.replace("link_dir=/run/patchbay/link-config-backup\n", f"link_dir={link_dir}\n")
+                      .replace("version_file=/usr/local/lib/patchbay/version", f"version_file={version}"))
+    for tool in ("chown",):                    # the test isn't root
+        fake = tmp_path / "bin" / tool
+        fake.write_text("#!/bin/sh\nexit 0\n")
+        fake.chmod(0o755)
+    (conf / "config").write_text(CSV)
+    (conf / "router.db").write_text("sw1.example.net:192.0.2.1:ios\n")
+    for written, shown in (("1.0.0\n", "1.0.0"), ("0.38.1\n", "0.38.1"), (None, ""), ("1.0; x $(y)\n", "1.0x"
+                                                                                       "y")):
+        if written is None:
+            version.unlink(missing_ok=True)
+        else:
+            version.write_text(written)
+        start(env, script).communicate(timeout=10)
+        doc = json.loads((link_dir / "config-backup.json").read_text())
+        assert doc["version"] == shown and doc["role"] == "config-backup"
+        assert doc["address"] == "http://config-backup:8888" and doc["format"] == 1
 
 
 def test_starts_the_engine_when_a_device_line_exists(engine):
@@ -492,9 +522,9 @@ def test_each_image_is_one_pinned_upstream_plus_its_scripts(name, upstream):
     # leaves it, so a new volume's first mount copies that owner (#438)
     mount = {"monitor": "/run/patchbay/link", "config-backup": "/run/patchbay/link-config-backup"}[name]
     runs = [ln for ln in text.replace("\\\n", " ").splitlines() if ln.startswith("RUN ")]
-    # config-backup has a second: the list of its models (#425), from
-    # Oxidized's own loader, which the build checks
-    assert len(runs) == {"monitor": 1, "config-backup": 2}[name]
+    # config-backup has two more: the list of its models (#425), from
+    # Oxidized's own loader, which the build checks, and its version (#595)
+    assert len(runs) == {"monitor": 1, "config-backup": 3}[name]
     if name == "config-backup":
         assert runs[1].startswith("RUN ruby /usr/local/lib/patchbay/models.rb > "
                                   "/usr/local/lib/patchbay/models ")

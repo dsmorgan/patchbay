@@ -1861,7 +1861,9 @@ them. The config backup engine writes its own file, `config-backup.json`,
 when it starts, into a volume of its own, `link-config-backup`, so that the
 engine that connects to your devices never mounts `link`, which holds the monitoring
 token. Format 1 has `format`, `role` (`config-backup`), `engine`
-(`oxidized`), `address` (`http://config-backup:8888`), and `created`. It has
+(`oxidized`), `address` (`http://config-backup:8888`), `version` (the Oxidized version that
+the image was built with, which Ops > Status shows on the engine's card; an
+older image has none), and `created`. It has
 no token, because Oxidized has no authentication. The file has the same
 owner and mode as `monitor.json`. It runs with `no-new-privileges` and only the
 capabilities that Oxidized's start needs (`CHOWN`, `DAC_OVERRIDE`, `SETUID`, `SETGID`). The engine writes it before it waits for a
