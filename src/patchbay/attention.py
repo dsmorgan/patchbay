@@ -224,7 +224,8 @@ def _stale_order(f: SourceFreshness) -> tuple:
 DEVICE_STALE_S = 2 * 3600
 
 # states that mean "not on the network right now" — the routed view's
-# _INACTIVE set, spelled out here so the rail and the map count alike
+# routed view's inactive set (routed.py uses this set too), so the rail and
+# the map count alike
 # "disconnected" is a vCenter host that vCenter cannot reach (#577)
 DOWN_STATES = {"down", "disabled", "off", "poweredoff", "notresponding", "disconnected"}
 
@@ -272,10 +273,7 @@ DOT_CLASS = {"up": "up", "down": "down", "paused": "disabled", "stale": "stale",
              "changing": "unknown", "off": "off"}
 
 
-def device_dot(d) -> str:
-    """The CSS class for a device's status dot, from the same state the rail
-    counts with. `d` is a devices row (or a dict with status, last_seen, role,
-    parent)."""
+def _dot_state(d) -> str:
     keys = d.keys() if hasattr(d, "keys") else ()
     role = d["role"] if "role" in keys else None
     parent = d["parent"] if "parent" in keys else None
@@ -284,8 +282,33 @@ def device_dot(d) -> str:
         seen = db.now() - d["seen"] * 60   # a map node carries minutes, not a time
     if role == "unmanaged-switch":
         seen = db.now()    # a guess, not polled: its status is derived, never aged
-    return DOT_CLASS[device_state(d["status"], seen, db.now() - DEVICE_STALE_S,
-                                  role not in DEVICE_ROLES and is_guest(role, parent))]
+    return device_state(d["status"], seen, db.now() - DEVICE_STALE_S,
+                        role not in DEVICE_ROLES and is_guest(role, parent))
+
+
+def device_dot(d) -> str:
+    """The CSS class for a device's status dot, from the same state the rail
+    counts with. `d` is a devices row (or a dict with status, last_seen, role,
+    parent)."""
+    return DOT_CLASS[_dot_state(d)]
+
+
+def device_dot_title(d) -> str:
+    """The dot's tooltip: the raw status word, and why the color differs from
+    it when the state is not that word's own (paused, stale)."""
+    word = d["status"] or "unknown"
+    state = _dot_state(d)
+    if state == "stale":
+        return f"{word} · not reported for {DEVICE_STALE_S // 3600} h"
+    if state == "paused":
+        return "polling paused"
+    return word
+
+
+def is_down_status(status: str | None) -> bool:
+    """Whether a raw status says the device is off the network: the rail's
+    down states, in any case (vCenter writes notResponding)."""
+    return (status or "").lower() in DOWN_STATES
 
 
 def device_totals(conn: sqlite3.Connection) -> dict:

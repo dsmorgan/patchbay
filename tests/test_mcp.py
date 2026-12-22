@@ -1332,7 +1332,7 @@ def test_an_unmanaged_switch_has_one_status_everywhere(
         edge = next(e for e in _call(mcp_client, "links")["links"]
                     if name in (e["a_device"], e["b_device"]))
         side = "a" if edge["a_device"] == name else "b"
-        dot = re.compile(r'<span class="dot (\w+)"(?: title="[^"]*")?></span>' + re.escape(name))
+        dot = re.compile(r'<span class="dot (\w+)" title="[^"]*"></span>' + re.escape(name))
         capsys.readouterr()
         assert cli.main(["show", "devices"]) == 0
         row = next(x for x in capsys.readouterr().out.splitlines()

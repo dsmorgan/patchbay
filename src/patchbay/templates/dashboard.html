@@ -93,7 +93,7 @@
   {% for d in fabric %}
   <div class="card {{ d.role }}">
     {{ ui.ricon(d.role) }}
-    <div class="name"><span class="dot {{ d | dot }}" title="{{ d.status or 'unknown' }}"></span><a href="/device/{{ d.name | urlencode }}">{{ d.name }}</a></div>
+    <div class="name"><span class="dot {{ d | dot }}" title="{{ d | dot_title }}"></span><a href="/device/{{ d.name | urlencode }}">{{ d.name }}</a></div>
     <div class="sub">{{ d | hw or d.role }} · {{ d.mgmt_ip or '?' }}</div>
   </div>
   {% endfor %}
@@ -107,7 +107,7 @@
   {% for d in aps %}
   <div class="card ap">
     {{ ui.ricon("ap") }}
-    <div class="name"><span class="dot {{ d | dot }}" title="{{ d.status or 'unknown' }}"></span><a href="/device/{{ d.name | urlencode }}">{{ d.name }}</a></div>
+    <div class="name"><span class="dot {{ d | dot }}" title="{{ d | dot_title }}"></span><a href="/device/{{ d.name | urlencode }}">{{ d.name }}</a></div>
     <div class="sub">{{ d | hw or 'AP' }} · {{ d.mgmt_ip or '?' }}</div>
   </div>
   {% endfor %}
@@ -120,10 +120,10 @@
 <div class="cards">
   {% for d in hypervisors %}
   {% set guests = vms_by_host.get(d.name, []) %}
-  {% set up = guests | selectattr('status', 'equalto', 'up') | list %}
+  {% set up = [] %}{% for g in guests %}{% if (g | dot) == 'up' %}{% set _ = up.append(g) %}{% endif %}{% endfor %}
   <div class="card hypervisor">
     {{ ui.ricon("hypervisor") }}
-    <div class="name"><span class="dot {{ d | dot }}" title="{{ d.status or 'unknown' }}"></span><a href="/device/{{ d.name | urlencode }}">{{ d.name }}</a></div>
+    <div class="name"><span class="dot {{ d | dot }}" title="{{ d | dot_title }}"></span><a href="/device/{{ d.name | urlencode }}">{{ d.name }}</a></div>
     <div class="sub">{{ d | hw or d.role }} · {{ d.mgmt_ip or '?' }}{% if d | specs %} · {{ d | specs }}{% endif %}</div>
     <details>
       <summary class="sub">{{ up | length }}/{{ guests | length }} VMs running</summary>
@@ -153,7 +153,7 @@
   <tr><th>VM</th><th>Host</th><th>IP</th><th>Guest OS</th><th>State</th></tr>
   {% for v in orphan_vms %}
   <tr>
-    <td><span class="dot {{ v | dot }}" title="{{ v.status or 'unknown' }}"></span><a href="/device/{{ v.name | urlencode }}">{{ v.name }}</a></td>
+    <td><span class="dot {{ v | dot }}" title="{{ v | dot_title }}"></span><a href="/device/{{ v.name | urlencode }}">{{ v.name }}</a></td>
     <td class="muted">{{ v.parent or '-' }}</td>
     <td class="mono">{{ v.mgmt_ip or '-' }}</td>
     <td class="muted">{{ v.os or '-' }}</td>
