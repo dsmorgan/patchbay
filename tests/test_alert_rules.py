@@ -875,6 +875,22 @@ def test_item_hrefs_encode_device_names(conn, settings):
     assert hrefs["config-changed"] == f"/configs/{ODD_Q}"
 
 
+def test_slow_link_uses_the_slowest_known_end_regardless_of_order(conn, settings):
+    """A link's speed is order-independent: if either end reports a slow
+    speed, the link is slow, even when that end sorts second in the row."""
+    _dev(conn, "ap1", "ap")
+    _dev(conn, "sw1", "switch")
+    _cable(conn, "ap1", "eth0", "sw1", "1/0/2")
+    conn.execute("UPDATE interfaces SET speed_bps = 1000000000 WHERE name = 'eth0'")
+    conn.execute("UPDATE interfaces SET speed_bps = 100000000 WHERE name = '1/0/2'")
+    [it] = _items(conn, settings, "slow-link")
+    assert it["text"] == "ap1 eth0 ↔ sw1 1/0/2 runs at 100M"
+    assert attention.link_speed_bps(100_000_000, 1_000_000_000) == 100_000_000
+    assert attention.link_speed_bps(1_000_000_000, 100_000_000) == 100_000_000
+    assert attention.link_speed_bps(None, 1_000_000_000) == 1_000_000_000
+    assert attention.link_speed_bps(0, None) is None
+
+
 def test_slow_link_href_encodes_device_name(conn, settings):
     _dev(conn, ODD, "switch")
     _dev(conn, "ap1", "ap")

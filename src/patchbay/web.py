@@ -45,7 +45,7 @@ from .attention import (CATEGORIES, DEVICE_ROLES, device_dot, device_dot_title, 
                         PORT_DOWN_STATES, STALE_MIN,
                         device_totals, drift_report,
                         gateway_state, human_age, human_speed, ip_sort_key, ipam_link,
-                        poll_age, source_ages, speed_tier)
+                        link_speed_bps, poll_age, source_ages, speed_tier)
 from .config import (POLL_INTERVAL_DEFAULT, UNREADABLE, environment, load_settings,
                      stored_settings)
 from .place import device_label, unmanaged_label
@@ -1182,7 +1182,7 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
         the story (amber ≤100M, red ≤10M), not a hairline stroke."""
         a = (e["a_device"], e["a_interface"])
         b = (e["b_device"], e["b_interface"])
-        bps = speed_of.get(a) or speed_of.get(b)
+        bps = link_speed_bps(speed_of.get(a), speed_of.get(b))
         if not bps:
             # a cable whose speed we can't read — a declared link to a
             # powered-off host, say — is still a cable: draw it at the same
@@ -1616,7 +1616,7 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
                     ev &= f
             evlans = sorted(ev) or no_vlans(a_key, b_key)
         mon = monitor_ports.get(a_key) or monitor_ports.get(b_key)
-        bps = speed_of.get(a_key) or speed_of.get(b_key)
+        bps = link_speed_bps(speed_of.get(a_key), speed_of.get(b_key))
         edges.append({
             "source": e["a_device"], "target": e["b_device"],
             "alab": lab(e["a_device"], e["a_interface"]),
