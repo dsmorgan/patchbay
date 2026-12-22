@@ -451,3 +451,39 @@ def test_mcp_freshness_lists_a_failing_and_a_never_succeeded_source(
            for s in out.sources}
     assert got == {"librenms": (False, False, False), "opnsense": (True, False, False),
                    "oxidized": (True, True, True)}
+
+
+# --- the header on every page (#597) -----------------------------------------
+
+def test_every_page_carries_the_poll_time_and_auto_refresh(clean_env, sources, tmp_path):
+    """The top bar's poll time, stale count and auto-refresh toggle come from
+    the shell context, so no page can leave them out. Walks every HTML page
+    route that takes no path parameter, plus one drill-down of each kind."""
+    import patchbay.web as web
+    from fastapi.responses import HTMLResponse
+    from fastapi.routing import APIRoute
+
+    sources(_Source("b-up"))
+    c = sqlite3.connect(tmp_path / "test.db")
+    c.row_factory = sqlite3.Row
+    db.init(c)
+    _succeeded(c, "b-up", db.now() - 60)
+    _polled(c, db.now() - 120)
+    db.upsert_device(c, name="sw1", source="b-up", role="switch", status="up")
+    c.commit()
+    c.close()
+    paths = sorted(r.path for r in web.app.routes
+                   if isinstance(r, APIRoute) and "GET" in r.methods
+                   and r.response_class is HTMLResponse and "{" not in r.path
+                   and r.path != web.wizard.BASE and not r.path.startswith("/ops/stack"))
+    assert {"/", "/configs", "/alerts", "/settings", "/backups"} <= set(paths)
+    client = TestClient(web.app)
+    seen = []
+    for path in paths + ["/configs/sw1", "/device/sw1", "/settings/sources"]:
+        r = client.get(path)
+        if r.status_code != 200 or "<header>" not in r.text:
+            continue
+        seen.append(path)
+        assert 'id="autoref"' in r.text, path
+        assert "polled" in _header(r.text), path
+    assert "/configs" in seen and len(seen) >= 12, seen
