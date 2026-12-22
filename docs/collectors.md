@@ -184,10 +184,12 @@ link-local (`fe80::/10`, `169.254.0.0/16`), loopback, multicast, and
 unspecified addresses, strips a prefix or an IPv6 zone, and stores the
 compressed form.
 
-The lists also take every [sighting](#address-sightings) and each endpoint
-row's address, by MAC, and name each address's sources as `<source> <kind>`
-(`vsphere guest`, `opnsense ndp`, `opnsense lease`). The built-in collectors
-report:
+The lists also take each [sighting](#address-sightings) and endpoint row's
+address, by MAC, under the MAC that holds the address as drift judges, so a
+Wi-Fi bridge that ARP shows at the addresses behind it doesn't list them.
+They name each address's sources as `<source> <kind>` (`vsphere guest`,
+`opnsense ndp`, `opnsense lease`) and say when a source last reported it.
+The built-in collectors report:
 
 | Source | What it adds |
 |---|---|

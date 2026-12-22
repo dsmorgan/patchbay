@@ -1010,12 +1010,17 @@ def test_clients_list_every_address_behind_a_pill(clean_env, tmp_path, client):
     body = client.get("/clients").text
     assert _pills(body) == ["+1"]
     cell = body.split('<td class="mono">192.0.2.50', 1)[1].split("</td>\n", 1)[0]
-    assert 'aria-label="1 more address: list every address"' in cell
-    assert 'popover="manual"' in cell and 'aria-expanded="false"' in cell
+    # the pill's name starts with what it shows; the popover is a labeled dialog
+    assert 'aria-label="+1, 1 more address">+1</button>' in cell
+    assert 'popover="manual" role="dialog" aria-label="Every address"' in cell
+    assert 'aria-expanded="false"' in cell
     rows = _re.findall(r"<tr[^>]*><td>(IPv[46])</td><td class=\"mono\">([^<]+)</td>"
-                       r"<td>([^<]+)</td><td>([^<]+)</td></tr>", _popup(body))
-    assert rows == [("IPv4", "192.0.2.50", "unifi", "-"),
-                    ("IPv6", "2001:db8::50", "opnsense ndp, unifi client", "-")]
+                       r"<td>([^<]+)</td><td>([^<]+)</td><td>([^<]+)</td></tr>",
+                       _popup(body))
+    assert [r[:4] for r in rows] == [("IPv4", "192.0.2.50", "unifi", "-"),
+                                     ("IPv6", "2001:db8::50", "opnsense ndp, unifi client", "-")]
+    # each address says how old it is
+    assert all(r[4].endswith(" ago") for r in rows), rows
     assert "Link-local addresses (fe80::/10, 169.254.0.0/16) aren't listed." in body
     # the script and its styles come with every page, once
     assert body.count('class="addrs-pop"') == 1 and body.count(".addrs-pop {") == 1

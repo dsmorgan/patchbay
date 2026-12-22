@@ -130,7 +130,7 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
     (the labels each map draws for it), and `notes` (why something isn't
     drawn, where the model says, and what rests on IPAM alone). Each device
     and endpoint carries `addresses`: every address a source reports for
-    its MACs (`addresses.Book`, #579).
+    its MACs (`addresses.Book`, #579), on a MAC's first endpoint entry only.
 
     A name finds each MAC that has it as its hostname or DHCP hostname, or
     whose address has it in IPAM. A device's name as DHCP hostname counts only
@@ -401,14 +401,19 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
     out["mac_table"] = _capped(fdb, out)
     out["devices"] = _capped(sorted(dev_hits.values(), key=lambda d: d["name"]), out)
     # every address that a source reports for each MAC (#579): listed, never
-    # judged, so nothing above reads them
+    # judged, so nothing above reads them. A MAC's list rides its first
+    # endpoint entry only, and each list stops at FIND_LIMIT
     if out["devices"] or out["endpoints"]:
         from .addresses import Book
         book = Book(conn)
+        listed: set[str] = set()
         for e in out["endpoints"]:
-            e["addresses"] = book.for_mac(e["mac"], e["ip"], e["source"])
+            m = canon_mac(e["mac"])
+            e["addresses"] = [] if m in listed else _shown_addresses(
+                book.for_mac(e["mac"], e["ip"], e["source"]), out)
+            listed.add(m)
         for d in out["devices"]:
-            d["addresses"] = book.for_device(d["name"], d["mgmt_ip"])
+            d["addresses"] = _shown_addresses(book.for_device(d["name"], d["mgmt_ip"]), out)
 
     from . import routed
     from .web import build_topology_graph
@@ -498,6 +503,12 @@ def find(conn: sqlite3.Connection, settings, query: str) -> dict:
             f"The topology map draws {what} named {name}, which is no device or "
             "host. Call links for its connections and status.")
     return out
+
+
+def _shown_addresses(items: list[dict], out: dict) -> list[dict]:
+    """An `addresses.listed` list as the answer gives it: each address's
+    newest sighting as UTC text, at most FIND_LIMIT of them."""
+    return [{**a, "last_seen": iso_utc(a["last_seen"])} for a in _capped(items, out)]
 
 
 def _bare_ip(stored: str | None) -> str | None:

@@ -121,6 +121,8 @@ def test_book_lists_every_source_of_each_address(conn):
     pdb.upsert_endpoint(conn, mac="02:00:00:00:0f:22", source="phpipam", ip="198.51.100.22")
     book = addresses.Book(conn)
     got = book.for_device("vm1", "192.0.2.21", "vsphere")
+    # each address says when a source last reported it
+    assert all(isinstance(a.pop("last_seen"), float) for a in got)
     assert got == [
         {"ip": "192.0.2.21", "family": "IPv4", "nic": "Network adapter 1", "shown": True,
          "sources": ["opnsense lease", "vsphere guest"]},
@@ -136,8 +138,41 @@ def test_book_lists_every_source_of_each_address(conn):
     # an address that the row shows and no source lists joins it
     assert book.for_mac("02:00:00:00:0f:99", "192.0.2.99", "unifi") == [
         {"ip": "192.0.2.99", "family": "IPv4", "nic": None, "shown": True,
-         "sources": ["unifi"]}]
+         "sources": ["unifi"], "last_seen": None}]
     assert book.for_mac(None) == []
+
+
+def test_a_sighted_address_is_listed_only_under_its_holder(conn):
+    """A Wi-Fi bridge's MAC that ARP shows at the addresses behind it lists
+    only its own, and a previous holder's lease doesn't put an address
+    under two hosts: the lists agree with `find` and drift."""
+    bridge, host, old, new = (
+        "02:00:00:00:0b:01", "02:00:00:00:0b:02", "02:00:00:00:0b:03", "02:00:00:00:0b:04")
+    pdb.save_sightings(conn, source="opnsense", kind="lease", rows=[
+        (bridge, "192.0.2.50"), (host, "192.0.2.51")])
+    pdb.save_sightings(conn, source="opnsense", kind="arp", rows=[
+        (bridge, "192.0.2.50"), (bridge, "192.0.2.51")])
+    # a lease from two days ago, since taken by another MAC
+    pdb.save_sightings(conn, source="opnsense", kind="lease", rows=[(old, "192.0.2.60")])
+    conn.execute("UPDATE address_sightings SET last_seen = last_seen - 2 * 86400 "
+                 "WHERE mac = ?", (old,))
+    pdb.save_sightings(conn, source="opnsense", kind="lease", rows=[(new, "192.0.2.60")])
+    book = addresses.Book(conn)
+    ips = lambda mac: [a["ip"] for a in book.for_mac(mac)]  # noqa: E731
+    assert ips(bridge) == ["192.0.2.50"]
+    assert ips(host) == ["192.0.2.51"]
+    assert ips(old) == []
+    assert ips(new) == ["192.0.2.60"]
+    # the MAC's own report is listed as it is
+    pdb.save_addresses(conn, source="vsphere", how="guest", rows=[(old, "2001:db8::60")])
+    assert [a["ip"] for a in addresses.Book(conn).for_mac(old)] == ["2001:db8::60"]
+
+
+def test_no_rows_reads_nothing(conn, monkeypatch):
+    """An empty table builds no Book."""
+    monkeypatch.setattr(addresses, "Book", lambda *_: pytest.fail("built a Book"))
+    assert addresses.for_guests(conn, []) == {}
+    assert addresses.for_endpoints(conn, []) == {}
 
 
 def test_a_database_without_the_table_lists_what_it_has(conn):

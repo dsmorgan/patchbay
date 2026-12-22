@@ -175,14 +175,23 @@ class Address(BaseModel):
     nic: str | None = Field(description="The NIC that has it: the VM adapter "
                             "the guest tools name, else the device's interface "
                             "with that MAC; null when unknown")
+    last_seen: str | None = Field(description="When a source last reported it "
+                                  "(UTC), the newest of its sources; an address "
+                                  "can linger up to 7 days after its host stops "
+                                  "using it, such as a powered-off VM's. Null "
+                                  "for the shown address when no source lists it")
 
 
 ADDRESSES = ("Every IPv4 and IPv6 address that a source reports for its MACs, "
              "IPv4 first: the one shown and any others, such as a VM's other "
              "addresses from its guest tools, a wireless client's IPv6 "
              "addresses from the controller, and the firewall's ARP, NDP, and "
-             "DHCP rows. Listed, never judged: drift and placement don't read "
-             "the others. Link-local addresses are left out")
+             "DHCP rows. A sighted or leased address is listed under the MAC "
+             "that holds it as drift judges. Listed, never judged: drift and "
+             "placement don't read the others. Link-local addresses are left "
+             f"out; at most {find_mod.FIND_LIMIT}, and truncated says when a list stopped")
+ADDRESSES_FIND = (ADDRESSES + ". Only the first endpoint entry of a MAC carries "
+                  "its list; the MAC's other entries have an empty one")
 
 
 class DeviceHit(BaseModel):
@@ -228,7 +237,7 @@ class EndpointHit(BaseModel):
                     "poll has recorded when it began, or no complete poll "
                     "has looked since it was last seen; or it has no "
                     "placement (device is null)")
-    addresses: list[Address] = Field(default_factory=list, description=ADDRESSES)
+    addresses: list[Address] = Field(default_factory=list, description=ADDRESSES_FIND)
 
 
 class MacTableHit(BaseModel):
@@ -719,11 +728,18 @@ def _port_vlans(vp: dict | None) -> PortVlans | None:
         config_backup_old=bool(vp["backup"] and vp["backup"]["old"]))
 
 
-def _endpoint(e, page: dict) -> dict:
+def _addresses(items: list[dict], flags: dict) -> list[dict]:
+    """An `addresses.listed` list as the answer gives it: each address's
+    newest sighting as UTC text, at most FIND_LIMIT of them."""
+    return [{**a, "last_seen": iso_utc(a["last_seen"])}
+            for a in _cap(items, find_mod.FIND_LIMIT, flags)]
+
+
+def _endpoint(e, page: dict, flags: dict) -> dict:
     return {"mac": e["mac"], "ip": e["ip"], "hostname": e["hostname"],
             "vlan": e["vlan"], "source": e["source"],
             "last_seen": iso_utc(e["last_seen"]),
-            "addresses": page.get("endpoint_addrs", {}).get(e["mac"], [])}
+            "addresses": _addresses(page.get("endpoint_addrs", {}).get(e["mac"], []), flags)}
 
 
 def _mgmt(stored: str | None) -> dict:
@@ -853,7 +869,7 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
             cables=[_cable(link, dev_name)
                     for link in page["links_by_port"].get(p["name"], [])],
             endpoint_count=len(eps),
-            endpoints=[PortEndpoint(**_endpoint(e, page)) for e in _cap(eps, ep_limit, out)],
+            endpoints=[PortEndpoint(**_endpoint(e, page, out)) for e in _cap(eps, ep_limit, out)],
             last_change=iso_utc(_col(p, "last_change")),
             counters=counters,
             last_seen=iso_utc(p["last_seen"]), stale=stale))
@@ -867,10 +883,10 @@ def device(name: str, show_all: bool = False, port: str | None = None) -> Device
     out["guests"] = [Guest(
         name=g["name"], status=g["status"], **_mgmt(g["mgmt_ip"]), os=g["os"],
         last_seen=iso_utc(g["last_seen"]),
-        addresses=page.get("guest_addrs", {}).get(g["name"], []))
+        addresses=_addresses(page.get("guest_addrs", {}).get(g["name"], []), out))
         for g in _cap(page["children"], find_mod.FIND_LIMIT, out)]
     out["endpoints_other"] = [
-        OtherEndpoint(**_endpoint(e, page), interface=e["interface"])
+        OtherEndpoint(**_endpoint(e, page, out), interface=e["interface"])
         for e in _cap(page["endpoints_other"], find_mod.FIND_LIMIT, out)]
     out["counts"] = DeviceCounts(
         ports=len(ports), links=len(page["links"]), tunnels=len(page["tunnels"]),

@@ -3,7 +3,8 @@
    popover in the top layer, placed under the pill, so neither a table nor
    its scroll box widens or clips it. A mouse opens it on hover, and it
    closes when the pointer leaves; a click, a tap, Enter, or Space opens it
-   until a second press, Escape, or a press elsewhere. Delegated, so rows
+   until a second press, Escape, a press elsewhere, or focus moving on.
+   Delegated, so rows
    that a live refresh swaps in work too. Included once, in the head, by
    base.html and by the snapshot. #}
 <style>
@@ -81,9 +82,13 @@
     if (!w || w.dataset.pinned || (e.relatedTarget && w.contains(e.relatedTarget))) return;
     w._addrsTimer = setTimeout(() => close(w), 250);
   });
+  // a press inside an open one (which takes focus off the pill) keeps it
+  let pressed = null;
   document.addEventListener("pointerdown", e => {
+    pressed = (e.target.closest && e.target.closest(".addrs")) || null;
     openOnes().forEach(w => { if (!w.contains(e.target)) close(w); });
   });
+  document.addEventListener("pointerup", () => { setTimeout(() => { pressed = null; }); });
   document.addEventListener("keydown", e => {
     if (e.key !== "Escape") return;
     openOnes().forEach(w => {
@@ -91,6 +96,14 @@
       close(w);
       if (inside) btnOf(w).focus();
     });
+  });
+  // a popup that keyboard focus leaves closes, so Tab never strands one
+  document.addEventListener("focusout", e => {
+    const w = e.target.closest && e.target.closest(".addrs");
+    if (!w || !w.classList.contains("open")) return;
+    if (e.relatedTarget && w.contains(e.relatedTarget)) return;
+    if (!e.relatedTarget && pressed === w) return;
+    close(w);
   });
   const follow = () => openOnes().forEach(place);
   addEventListener("scroll", follow, true);

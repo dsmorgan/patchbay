@@ -176,9 +176,9 @@ id = "opnsense-ndp-privilege"
 release = "0.47.0"
 kind = "outside"
 title = "Grant the OPNsense NDP privilege to list the IPv6 addresses the firewall sees"
-body = """The address lists on All AP clients, All guests, the Overview, and the device \
-pages now take the firewall's IPv6 neighbor (NDP) table. To list those addresses, give \
-patchbay's OPNsense API user the privilege Diagnostics: NDP Table, under System, Access, \
-Users. Until you do, each poll notes a 403 for `diagnostics/interface/get_ndp`, and \
-nothing else changes (#579)."""
+body = """The address lists on **All AP clients**, **All guests**, the Overview, and the \
+device pages now take the firewall's IPv6 neighbor (NDP) table. To list those addresses, \
+give patchbay's OPNsense API user the privilege **Diagnostics: NDP Table**, under \
+**System > Access > Users**. Until you do, each poll notes a 403 for \
+`diagnostics/interface/get_ndp`, and nothing else changes (#579)."""
 applies = "opnsense_source"
