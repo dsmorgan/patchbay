@@ -5016,7 +5016,7 @@ def configs(request: Request):
             error = sources.hide(str(ox["error"]), settings, "oxidized")  # httpx errors echo the full URL
     entries, truncated = config_view.merged_timeline(entries)
     return templates.TemplateResponse(request, "configs.html", {
-        "nodes": nodes, "error": error,
+        "devices": config_view.device_rows(nodes, held["canon"]), "error": error,
         # the managed engine's files have no address to name (#357)
         "oxidized_url": ("" if config_backup.reads_repo(settings)
                          else sources.split_login(settings.oxidized_url or "")[0]),

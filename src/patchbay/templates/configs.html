@@ -52,15 +52,22 @@ The timeline starts no new Oxidized read after {{ "%g" | format(budget) }} secon
 <h2>Devices and their last backup</h2>
 <div class="scroll"><table class="rows">
   {# "address" not "ip": API-sourced rows carry the configured management
-     host, which may be a hostname #}
-  <thead><tr><th></th><th>device</th><th>address</th><th>model</th><th>last backup</th></tr></thead>
-  {% for n in nodes %}
+     host, which may be a hostname. One row per device; each backup method
+     is a line of its own (#582) #}
+  <thead><tr><th></th><th>device</th><th>address</th><th>backups</th></tr></thead>
+  {% for d in devices %}
   <tr class="row">
-    <td><span class="dot {{ 'up' if n.status == 'success' else 'down' if n.status in ('no_connection', 'fail') else 'unknown' }}"></span></td>
-    <td><a href="{{ n.page }}">{{ n.label or n.name }}</a></td>
-    <td class="mono muted" data-l="address">{{ n.ip or "" }}</td>
-    <td class="muted" data-l="model">{{ n.model or "" }}</td>
-    <td class="muted" data-l="last backup">{{ n.time or "never" }} <span class="mono">({{ n.status }})</span></td>
+    <td><span class="dot {{ d.dot }}"></span></td>
+    <td><a href="{{ d.page }}">{{ d.label }}</a></td>
+    <td class="mono muted" data-l="address">{{ d.ip or "" }}</td>
+    <td class="muted" data-l="backups">
+      {% for b in d.backups %}
+      <div class="backup">{% if d.backups | length > 1 %}<span class="dot {{ b.dot }}"></span> {% endif %}
+        {{ b.method }} · {{ b.model or "unknown model" }} · {{ b.time or "never" }}
+        <span class="mono">({{ b.status }})</span>
+        · <a href="{{ b.page }}">history</a></div>
+      {% endfor %}
+    </td>
   </tr>
   {% endfor %}
 </table></div>

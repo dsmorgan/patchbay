@@ -1955,6 +1955,54 @@ def test_configs_links_oxidized_rows_of_a_stored_name(clean_env, tmp_path,
     assert '<a href="/configs/core1">core1</a>' in body
 
 
+def _device_rows(body):
+    import re
+    table = body.split("Devices and their last backup")[1]
+    return re.findall(r'<tr class="row">(.*?)</tr>', table, re.S)
+
+
+def test_configs_lists_a_device_once_when_two_methods_back_it_up(
+        clean_env, tmp_path, monkeypatch, client):
+    # #582: patchbay's firewall history ("fw1", config.xml) and the config
+    # backup engine ("fw1.example.net", OpnSense) read as two devices
+    import httpx
+
+    db_path = str(tmp_path / "test.db")
+    _seed_fw_history(db_path)
+    c = sqlite3.connect(db_path)
+    c.row_factory = sqlite3.Row
+    pdb.upsert_device(c, name="fw1", source="opnsense", role="firewall",
+                      mgmt_ip="192.0.2.1")
+    c.commit(); c.close()
+    clean_env.setenv("OXIDIZED_URL", "http://ox.invalid")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/nodes.json":
+            return httpx.Response(200, json=[
+                {"name": "fw1.example.net", "model": "OpnSense", "ip": "192.0.2.1",
+                 "last": {"status": "no_connection", "end": "2026-08-22 10:00:00 UTC"}},
+                {"name": "core1", "model": "ios", "ip": "192.0.2.2",
+                 "last": {"status": "success", "end": "2026-08-22 10:00:00 UTC"}}])
+        return httpx.Response(200, json=[])
+
+    _ox_mock(monkeypatch, handler)
+    rows = _device_rows(client.get("/configs").text)
+    fw = [r for r in rows if ">fw1<" in r]
+    assert len(fw) == 1 and len(rows) == 2
+    row = fw[0]
+    assert "firewall API" in row and "config.xml" in row
+    assert "config backup engine" in row and "OpnSense" in row
+    assert "(success)" in row and "(no_connection)" in row
+    assert row.index("firewall API") < row.index("config backup engine")
+    assert 'href="/configs/fw1"' in row
+    assert 'href="/configs/fw1.example.net"' in row
+    # the row's dot is the worse of the two
+    assert row.index('class="dot down"') < row.index("firewall API")
+    # a device with one method keeps a single backup line
+    core = next(r for r in rows if ">core1<" in r)
+    assert core.count('class="backup"') == 1 and "config backup engine" in core
+
+
 def test_confignode_stored_history_without_oxidized_twin(clean_env, tmp_path,
                                                          monkeypatch, client):
     import httpx

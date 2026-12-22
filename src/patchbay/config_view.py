@@ -478,6 +478,43 @@ def oxidized_overview(settings, canon: set[str],
     return out
 
 
+def backup_dot(status: str | None) -> str:
+    """The status dot class for a backup status."""
+    return ("up" if status == "success"
+            else "down" if status in ("no_connection", "fail") else "unknown")
+
+
+_DOT_RANK = {"up": 0, "unknown": 1, "down": 2}
+
+
+def device_rows(nodes: list[dict], canon: set[str]) -> list[dict]:
+    """/configs' device table: one row per device, however many things back
+    it up (#582). `nodes` are the held rows and the Oxidized rows; the ones
+    whose canonical name is the same device share a row, so a firewall that
+    patchbay holds history for as "fw1" and Oxidized lists as
+    "fw1.example.net" reads as one device. Each row lists its backups, the
+    firewall API first, each with its own time, status, and history page; the
+    row's dot is the worst status of them."""
+    rows: dict[str, dict] = {}
+    for n in nodes:
+        label = n.get("label") or canonical_label(n["name"], canon)
+        row = rows.setdefault(label.lower(), {"label": label, "ip": None,
+                                              "backups": []})
+        row["ip"] = row["ip"] or n.get("ip")
+        row["backups"].append({
+            "method": "firewall API" if n.get("group") == "api" else "config backup engine",
+            "api": n.get("group") == "api",
+            "model": n.get("model"), "time": n.get("time"),
+            "status": n.get("status"), "page": n["page"],
+            "dot": backup_dot(n.get("status"))})
+    out = list(rows.values())
+    for row in out:
+        row["backups"].sort(key=lambda b: not b["api"])    # stable: API first
+        row["dot"] = max((b["dot"] for b in row["backups"]), key=_DOT_RANK.get)
+        row["page"] = row["backups"][0]["page"]
+    return out
+
+
 def merged_timeline(entries: list[dict]) -> tuple[list[dict], bool]:
     """Both halves newest first, at most OX_TIMELINE_LIMIT: (entries, truncated)."""
     entries = sorted(entries, key=lambda e: e["ts"] or 0, reverse=True)
