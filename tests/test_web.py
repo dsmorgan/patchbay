@@ -3073,7 +3073,8 @@ def test_disconnected_host_is_down_for_the_alert_rule():
 def _rail(body):
     """The rail's totals: {href: (its text, its markup)}, spaces collapsed."""
     nav = body[body.index('<nav class="rail"'):body.index("</nav>", body.index('<nav class="rail"'))]
-    return {href: (" ".join(re.sub(r"<[^>]+>", " ", inner).split()), attrs + inner)
+    tag = '<span class="rail-tag">VM</span>'                  # collapsed-only, not a word of the line
+    return {href: (" ".join(re.sub(r"<[^>]+>", " ", inner.replace(tag, "")).split()), attrs + inner)
             for attrs, href, inner in re.findall(
                 r'<a (class="rail-totals[^"]*" href="([^"]+)"[^>]*>)(.*?)</a>', nav, re.S)}
 
@@ -3152,11 +3153,18 @@ def test_rail_totals_sit_under_overview_and_shrink_when_collapsed(
     seed(path)
     body = client.get("/").text
     at = [body.index(x) for x in ('data-name="Overview"', 'class="rail-totals"',
-                                  'class="rail-totals more"', 'data-name="Alerts"')]
+                                  'class="rail-totals vm"', 'data-name="Alerts"')]
     assert at == sorted(at)
     # .more is what the collapsed rail hides: all but the total and a nonzero down
     assert _rail(body)["/"][1].count('class="tot more"') == 2       # up, and 0 down
     assert body.count("--rail-tot-more: none") == 2                 # collapsed, and 640px
+    # the VM line stays collapsed (#596): its head is not .more, its states are, and a
+    # tag names it; the tag shows only where the labels are hidden
+    vm = _rail(body)["/guests?state=all"][1]
+    assert 'class="rail-totals vm"' in vm and "rail-totals more" not in vm
+    assert vm.count('class="tot more"') == 2 and 'class="tot"' not in vm
+    assert '<span class="rail-tag">VM</span>' in vm
+    assert body.count("--rail-tag: none") == 1 and body.count("--rail-tag: inline") == 2
     _add_devices(path, ("ap9", "ap", None, "down", 0))
     assert '<span class="tot"><i class="dot down"></i>1' in _rail(client.get("/").text)["/"][1]
     # no VMs, no VM line

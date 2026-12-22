@@ -93,8 +93,8 @@
     {# totals (#46, #567), under the page they sum up: the devices it shows
        as cards, then the VMs apart, because a VM that is off is no fault.
        Stale means no source has reported it for two hours, whatever its last
-       status said. Collapsed, only the device count and a nonzero down count
-       stay; each link's name says all of it either way. #}
+       status said. Collapsed, only the device count, a nonzero down count and the
+       VM count (tagged VM) stay; each link's name says all of it either way. #}
     {% set vms = totals.vms %}
     {% set dev_text %}{{ totals.total }} device{{ "s" if totals.total != 1 }} · {{ totals.up }} up · {{ totals.down }} down{% if totals.paused %} · {{ totals.paused }} paused (polling paused){% endif %}{% if totals.stale %} · {{ totals.stale }} stale (unreported for 2 h){% endif %}{% if totals.changing %} · {{ totals.changing }} changing (upgrading, provisioning, or unknown){% endif %}{% endset %}
     {% set vm_text %}{{ vms.total }} VM{{ "s" if vms.total != 1 }} · {{ vms.up }} up · {{ vms.off }} off{% if vms.paused %} · {{ vms.paused }} paused (polling paused){% endif %}{% if vms.stale %} · {{ vms.stale }} stale (unreported for 2 h){% endif %}{% if vms.changing %} · {{ vms.changing }} changing{% endif %}{% endset %}
@@ -109,14 +109,14 @@
       </span>
     </a>
     {% if vms.total %}
-    <a class="rail-totals more" href="/guests?state=all" title="{{ vm_text }}" aria-label="{{ vm_text }}">
-      <span class="rail-tot-head"><span class="n">{{ vms.total }}</span><span class="rail-label">VM{{ "s" if vms.total != 1 }}</span></span>
+    <a class="rail-totals vm" href="/guests?state=all" title="{{ vm_text }}" aria-label="{{ vm_text }}">
+      <span class="rail-tot-head"><span class="n">{{ vms.total }}</span><span class="rail-label">VM{{ "s" if vms.total != 1 }}</span><span class="rail-tag">VM</span></span>
       <span class="rail-tot-row">
-        <span class="tot"><i class="dot up"></i>{{ vms.up }}<span class="rail-label">up</span></span>
-        <span class="tot"><i class="dot off"></i>{{ vms.off }}<span class="rail-label">off</span></span>
-        {% if vms.paused %}<span class="tot"><i class="dot disabled"></i>{{ vms.paused }}<span class="rail-label">paused</span></span>{% endif %}
-        {% if vms.stale %}<span class="tot"><i class="dot stale"></i>{{ vms.stale }}<span class="rail-label">stale</span></span>{% endif %}
-        {% if vms.changing %}<span class="tot"><i class="dot unknown"></i>{{ vms.changing }}<span class="rail-label">changing</span></span>{% endif %}
+        <span class="tot more"><i class="dot up"></i>{{ vms.up }}<span class="rail-label">up</span></span>
+        <span class="tot more"><i class="dot off"></i>{{ vms.off }}<span class="rail-label">off</span></span>
+        {% if vms.paused %}<span class="tot more"><i class="dot disabled"></i>{{ vms.paused }}<span class="rail-label">paused</span></span>{% endif %}
+        {% if vms.stale %}<span class="tot more"><i class="dot stale"></i>{{ vms.stale }}<span class="rail-label">stale</span></span>{% endif %}
+        {% if vms.changing %}<span class="tot more"><i class="dot unknown"></i>{{ vms.changing }}<span class="rail-label">changing</span></span>{% endif %}
       </span>
     </a>
     {% endif %}
