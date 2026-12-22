@@ -327,3 +327,57 @@ def test_failed_evaluate_rolls_back_only_alerting(conn, monkeypatch):
         alerting.run(conn, None)
     assert conn.execute("SELECT COUNT(*) FROM alert_events").fetchone()[0] == 0
     assert conn.execute("SELECT name FROM devices").fetchone()[0] == "sw1"
+
+
+def _held_link(*devs):
+    return {"rule": "link-down", "key": "link-down:" + ":".join(devs),
+            "ports": [(d, "1/1") for d in devs]}
+
+
+def test_held_text_names_a_paused_device_as_paused(conn):
+    # a device whose polling is paused holds its cables as a down device
+    # does, and the tag says paused, as the rail and device page do (#575)
+    pdb.upsert_device(conn, name="sw1", source="librenms", status="disabled")
+    pdb.upsert_device(conn, name="sw2", source="librenms", status="down")
+    now = pdb.now()
+    down = alerting.down_devices(conn, now)
+    paused = alerting.paused_devices(conn, now)
+    assert down == {"sw1", "sw2"} and paused == {"sw1"}
+    assert alerting.held_text(_held_link("sw1", "sw3"), down, paused) == "held: sw1 is paused"
+    assert alerting.held_text(_held_link("sw2", "sw3"), down, paused) == "held: sw2 is down"
+    assert (alerting.held_text(_held_link("sw1", "sw2"), down, paused)
+            == "held: sw2 is down and sw1 is paused")
+    # without the paused set, the old wording
+    assert alerting.held_text(_held_link("sw1", "sw3"), down) == "held: sw1 is down"
+
+
+def test_held_text_groups_devices_in_one_state(conn):
+    for name in ("sw1", "sw2"):
+        pdb.upsert_device(conn, name=name, source="librenms", status="disabled")
+    now = pdb.now()
+    down = alerting.down_devices(conn, now)
+    paused = alerting.paused_devices(conn, now)
+    assert (alerting.held_text(_held_link("sw1", "sw2"), down, paused)
+            == "held: sw1, sw2 are paused")
+    assert alerting.held_text(_held_link("sw1", "sw2"), down) == "held: sw1, sw2 are down"
+
+
+def test_a_stale_paused_device_reads_as_down(conn):
+    # the rail counts a stale device as stale whatever its status said, and
+    # the hold has always called that down
+    pdb.upsert_device(conn, name="sw1", source="librenms", status="disabled")
+    conn.execute("UPDATE devices SET last_seen = ?", (pdb.now() - 3 * 3600,))
+    now = pdb.now()
+    assert alerting.paused_devices(conn, now) == set()
+    assert (alerting.held_text(_held_link("sw1", "sw3"), alerting.down_devices(conn, now),
+                               alerting.paused_devices(conn, now))
+            == "held: sw1 is down")
+
+
+def test_the_alerts_tab_tags_a_paused_device_as_paused(conn):
+    # the Active tab, Overview, and MCP alerts all tag through mark_held
+    from patchbay import alert_view
+    pdb.upsert_device(conn, name="sw1", source="librenms", status="disabled")
+    items = [_held_link("sw1", "sw3"), _held_link("sw3", "sw4")]
+    alert_view.mark_held(conn, items)
+    assert [it["held"] for it in items] == ["held: sw1 is paused", ""]
