@@ -24,9 +24,10 @@ Text isn't a document. It has too many forms to parse, and each one that a
 parser gets wrong is a secret on disk.
 
 So the rules hide too much, up to a whole object. The cost is a line that reads as
-a stamp, and a change still shows. Only _EXACT, _NO_NAMES, a firewall rule's
-`"type": "pass"`, a list's items before the name, and what is empty, None, True, or
-False stay readable. The rules are safe to apply twice: a stamp stays as it is.
+a stamp, and a change still shows. Only _EXACT, _NO_NAMES, what is beside a text in
+one of _HOLDERS or a firewall rule's `"type": "pass"`, a list's items before the
+name, and what is empty, None, True, or False stay readable. The rules are safe to
+apply twice: a stamp stays as it is.
 
 OPNsense's config.xml doesn't come through here, only through redact_xml. More
 rules would give each stored revision another hash, and every install one false
@@ -55,6 +56,9 @@ _WANTED = ("a config document must be a dict or a list, or text that holds a JSO
 # reader needs most first. `hostname` and `username` don't match
 _LABELS = ("name", "key", "field", "option", "param", "parameter", "property", "attribute",
            "attr", "variable", "var", "setting", "id", "label", "title", "type", "kind")
+# Labels that hold values, each with its own name, and not a name: NetBox's. Exact
+# strings, because any other label can be a schema: `{"fields": {"password": "text"}}`
+_HOLDERS = {"custom_fields"}
 # These are labels only with a text, or a list of them. A tree of `nodes` or a list
 # of `items` holds the config itself
 _TEXT_LABELS = ("tag", "element", "node", "path", "xpath", "prompt", "column", "item",
@@ -83,7 +87,7 @@ _MORE_NAMES = re.compile(r"communit(?:y|ies)|bearer|encrypted|sensitive|jwt|cook
 # Tokens that their form gives away: a JWT, GitHub's, an AWS key's ID, and a login in
 # base64. The word after `Basic` needs a capital inside, a digit, or a `=`, or it can
 # be any word
-_TOKEN = re.compile(r"\beyJ[\w-]+\.eyJ[\w-]+\.|\bgh[opsur]_[A-Za-z0-9]{16}|\bAKIA[A-Z0-9]{16}\b|"
+_TOKEN = re.compile(r"(?<![\w-])eyJ[\w-]+\.eyJ[\w-]+\.|\b(?:gh[opsur]|github_pat)_[A-Za-z0-9]{16}|\bAKIA[A-Z0-9]{16}\b|"
                     r"\b[Bb]asic\s+(?=[A-Za-z0-9+/]*(?:[a-z0-9+/][A-Z]|\d|=))[A-Za-z0-9+/]{8}")
 
 # Words that hold a secret's name by chance
@@ -259,8 +263,8 @@ class _Rules:
 
     def says(self, value: Any, own: bool = False) -> bool:
         """Whether a key or a text in `value`, at any depth, names a secret. With
-        `own`, a key that holds its own secret doesn't count, nor what is below it:
-        `{"password": "..."}` does not, and `{"password": true}` does."""
+        `own`, a key that holds a text of its own doesn't count: `{"password": "x"}`
+        does not, and `{"password": true}` and `{"password": {...}}` do."""
         if isinstance(value, str):
             return self.names(value)
         if not isinstance(value, (dict, list)):
@@ -269,11 +273,9 @@ class _Rules:
         if at not in self.known:            # each level asks about all that is below
             if isinstance(value, list):
                 found = any(self.says(v, own) for v in value)
-            elif own:
-                found = any(not v or isinstance(v, (bool, int, float)) if self.names(k)
-                            else self.says(v, own) for k, v in value.items())
             else:
-                found = any(self.names(k) or self.says(v) for k, v in value.items())
+                found = any(self.names(k) and not (own and v and isinstance(v, str))
+                            or self.says(v, own) for k, v in value.items())
             self.known[at] = value, found
         return self.known[at][1]
 
@@ -309,11 +311,11 @@ class _Rules:
 
     def beside(self, value: dict) -> tuple[bool, str | None]:
         """Whether something in this object says that the rest is a secret, and
-        the key of the one label that stays readable. A label in the plural, such
-        as an inventory's `custom_fields`, can hold a secret of its own."""
+        the key of the one label that stays readable. One of _HOLDERS can
+        hold a secret of its own, which says nothing about the rest."""
         labels = {k: (m[1] or m[2] or m[3]).lower() for k, v in value.items()
                   if (m := _LABEL.search(k) or (_flat(v) and _TEXT_LABEL.search(k)))}
-        named = any(self.says(value[k], own=k[-1] in "sS") for k in labels
+        named = any(self.says(value[k], own=k in _HOLDERS) for k in labels
                     if (k.lower(), value[k]) != ("type", "pass"))    # a firewall's rule
         naming = [k for k in value if self.names(k) or self.says(value[k])]
         named = named or any(k != v for v in value if _VALUE.search(v) for k in naming[:2])
