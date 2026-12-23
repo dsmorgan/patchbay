@@ -653,6 +653,7 @@ def test_the_poll_leaves_a_device_alone_that_settings_just_added(engine, signed_
 
 
 def test_the_poll_leaves_a_device_alone_that_settings_is_removing(engine, signed_in, clean_env):
+    ENGINE[:] = [engine]
     clean_env.setattr(poll, "_pin", lambda *a, **k: None)
     form_credential(signed_in, V2C)
     signed_in.post("/settings/devices/add", data=DEVICE, headers=SAME)
