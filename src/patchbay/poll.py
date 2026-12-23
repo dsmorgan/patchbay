@@ -340,10 +340,12 @@ def _run(conn, settings, collectors, report, configured, full, normalize) -> Cyc
     for name, collector in sorted(collectors.items()):
         started, began = time.monotonic(), db.now()
         try:
-            with db.writing_as(name):
+            # a server can echo what it was sent (#644)
+            mask = masker(settings, name) if name in settings.plugins else None
+            with db.writing_as(name, mask):
                 summary = collector.collect(settings, conn)
-            if name in settings.plugins:    # a server can echo what it was sent (#644)
-                db.mask_raw(conn, name, began, masker(settings, name))
+            if mask:
+                db.mask_raw(conn, name, began, mask)
             # with its rows, and before the normalize pass that ranks them
             source_kinds.record(conn, name, collector)
             # in the collection's own transaction (#183): freshness counts a

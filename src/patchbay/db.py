@@ -1863,17 +1863,21 @@ def snapshot_failures(conn: sqlite3.Connection) -> list[dict]:
 # --- who is writing, and what (#643) -------------------------------------------
 
 _WRITER: ContextVar[str | None] = ContextVar("patchbay_writer", default=None)
+# takes the writer's own declared secrets out of a text (sources.masker)
+_MASK: ContextVar[Callable[[str], str] | None] = ContextVar("patchbay_mask", default=None)
 
 
 @contextmanager
-def writing_as(name: str) -> Iterator[None]:
+def writing_as(name: str, mask: Callable[[str], str] | None = None) -> Iterator[None]:
     """The poll runs each collector's collect() in this, so that a helper can
-    refuse rows under another source's name."""
-    token = _WRITER.set(name)
+    refuse rows under another source's name, and save_config can find the
+    plugin's own secrets, which `mask` takes out of a text."""
+    tokens = _WRITER.set(name), _MASK.set(mask)
     try:
         yield
     finally:
-        _WRITER.reset(token)
+        _WRITER.reset(tokens[0])
+        _MASK.reset(tokens[1])
 
 
 def _own(source: Any, *also: str) -> None:
@@ -2875,10 +2879,10 @@ def save_config(conn: sqlite3.Connection, *, source: str, device: str, document:
     data = config_document.read(document)
     if not data:
         return False
-    key = redaction_key(conn)
+    key, mask = redaction_key(conn), _MASK.get()
     return store_revision(
-        conn, source=source, device=device, text=config_document.prepare(data, key, more),
-        keep=keep, **{what: config_document.prepare_text(value, key, more) if value else None
+        conn, source=source, device=device, text=config_document.prepare(data, key, more, mask),
+        keep=keep, **{what: config_document.prepare_text(value, key, more, mask) if value else None
                       for what, value in (("message", message), ("author", author))})
 
 

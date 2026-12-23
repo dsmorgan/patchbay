@@ -40,6 +40,7 @@ def install(monkeypatch, clean_env):
 
     def do(*plugins):
         monkeypatch.setattr(collectors, "_REGISTRY", dict(built_in))
+        monkeypatch.setattr(collectors, "_DECLARED", {})
         monkeypatch.setattr(collectors, "_PLUGINS", [])
         monkeypatch.setattr(collectors, "_discovered", False)
         monkeypatch.setattr(metadata, "entry_points", lambda group: [Ep(p) for p in plugins])
@@ -855,9 +856,10 @@ def test_the_examples_use_only_the_documented_contract():
         assert f"db.{name}(" in docs, name
 
 
-def test_no_example_holds_sql():
+@pytest.mark.parametrize("name", ["example_plugins", "example_settings_plugin"])
+def test_no_example_holds_sql(name):
     """The helpers are the contract, and the tables aren't (#643)."""
-    tree = ast.parse(Path(ex.__file__).read_text())
+    tree = ast.parse(Path(ex.__file__).with_name(f"{name}.py").read_text())
     assert not [n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)
                 and n.attr.startswith(("execute", "commit", "cursor"))]
     words = re.compile(r"\b(?:SELECT\s|INSERT\s|UPDATE\s|DELETE\s+FROM|REPLACE\s+INTO)")

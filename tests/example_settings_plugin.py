@@ -45,7 +45,6 @@ class ExampleIpam:
     def collect(self, settings, conn: sqlite3.Connection) -> str:
         subnets = self._subnets(settings)
         db.save_raw(conn, source=self.name, endpoint="subnets", payload=subnets)
-        for s in subnets:
-            db.upsert_subnet(conn, cidr=s["cidr"], source=self.name,
-                             description=s.get("description"))
+        db.save_subnets(conn, source=self.name, rows=[
+            {"cidr": s["cidr"], "description": s.get("description")} for s in subnets] or None)
         return f"{len(subnets)} subnets"
