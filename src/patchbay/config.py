@@ -312,6 +312,9 @@ class Settings:
     # counts as configured, and its poll fails. Read one with values_for.
     plugins: Mapping[str, plugin_settings.Values] = field(default_factory=dict)
     incomplete: Mapping[str, str] = field(default_factory=dict)
+    # The saved secrets of the plugins that aren't in use: incomplete, or not
+    # installed. Nothing connects with them. They are here to be hidden.
+    idle_secrets: tuple[str, ...] = field(default=(), repr=False)
     # The built-in engines that the stack manages and how each stands (#351).
     # Never holds the token: that is in `librenms_token`, like a typed one.
     managed: tuple[managed.Managed, ...] = ()
@@ -410,38 +413,45 @@ def _source_fields(stored: settings_store.Stored, doc: Mapping[str, Any],
     it owns them, or will with the first start, and else from the env file.
     The plugins' settings are only ever in the database."""
     out = _built_in_fields(stored, doc, env)
-    found, checks, unusable, incomplete = _plugin_values(stored, doc, env)
-    return {**out, "plugins": found, "incomplete": incomplete,
+    found, checks, unusable, incomplete, idle = _plugin_values(stored, doc, env)
+    return {**out, "plugins": found, "incomplete": incomplete, "idle_secrets": tuple(idle),
             "source_verify": {**out["source_verify"], **checks},
             "unusable": {**out.get("unusable", {}), **unusable}}
 
 
 def _plugin_values(stored: settings_store.Stored, doc: Mapping[str, Any],
-                   env: Mapping[str, str]) -> tuple[dict, dict, dict, dict]:
+                   env: Mapping[str, str]) -> tuple[dict, dict, dict, dict, list[str]]:
     """Settings.plugins for each installed plugin that has an entry, each
-    one's certificate check, and those that can't be polled, with why."""
+    one's certificate check, those that can't be polled, with why, and the
+    secrets that are saved and not in use."""
     values, checks, unusable, incomplete = {}, {}, {}, {}
+    idle: list[str] = []
     entries, vault = doc.get("plugins", ()), Vault(env)
     pending = {} if stored.seeded else settings_store.plugin_secrets_from_env(env, entries)[0]
     for e in entries:
         name, fields = e["source"], sources.plugin_fields(e["source"])
-        if not fields:
-            continue            # not in use: not installed, or it reads its own variables
-        if "verify_certificate" in e:
+        if fields and "verify_certificate" in e:
             checks[name] = e["verify_certificate"]
         credential = pending.get(name, {})
-        if name in stored.credentials and sources.plugin_secrets(name):
+        if name in stored.credentials:
             try:
                 credential = vault.open(sources.target(e), stored.credentials[name][0])
             except KeyProblem as problem:
-                unusable[name] = str(problem)
-                continue
+                if fields and sources.plugin_secrets(name):
+                    unusable[name] = str(problem)
+                    continue
+        # what it has beyond what the plugin declares now stays a secret
+        idle += [v for part, v in credential.items()
+                 if part not in sources.plugin_secrets(name)]
+        if not fields:
+            continue            # not in use: not installed, or it reads its own variables
         got, wrong = plugin_settings.resolve(fields, e["settings"], credential)
         if wrong:
+            idle += credential.values()
             incomplete[name] = f"Fill in these on Settings, under Data sources: {', '.join(wrong)}."
         else:
             values[name] = got
-    return values, checks, unusable, incomplete
+    return values, checks, unusable, incomplete, idle
 
 
 def _built_in_fields(stored: settings_store.Stored, doc: Mapping[str, Any],

@@ -603,7 +603,9 @@ plain text. patchbay doesn't load a plugin with a declaration that it can't use,
   and HTTP status, and shows nothing of its text. A `ValueError` means that something
   else answered. Without this method, there is no button.
 - **A secret that comes back from the server is masked** in the raw payloads that you save
-  and in a failed poll's error. Don't write one to any other table, or in your summary.
+  and in a failed poll's error, in the usual ways to spell it. A secret of fewer than 3
+  characters isn't, because that would remove ordinary text, and the support bundle leaves
+  one of fewer than 4 characters where it is. Don't write one to any other table, or in your summary.
 
 The stored values stay as they are when a later version of your plugin declares other
 fields:

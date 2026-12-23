@@ -14,6 +14,7 @@ import time
 import uuid
 from importlib import metadata
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 
@@ -803,3 +804,70 @@ def test_the_example_uses_only_the_documented_contract():
     for word in ("values_for(", "poll_client(", "settings_fields", "test_connection", "db.save_raw(",
                  "`Address`", "`Choice`", "`Secret`", "`Switch`", "`Text`", "secret_env"):
         assert word in docs, word
+
+
+# --- every other place that hides credentials -------------------------------------------------------------------
+
+PIN = 'FAKE-p"i/n\\ é-canary'       # each way to write it differs
+
+
+def bundle(client, path, text):
+    """The support bundle, with `text` in a source's note and in a poll line."""
+    import patchbay.web as web
+    with pdb.connect(path) as c:
+        store.change(c, environment(), "test", lambda doc: {
+            **doc, "capacities": [{"port": "sw1:1", "capacity": "1G", "note": text}]})
+        pdb.set_state(c, "last_poll", json.dumps({"ts": time.time(), "lines": [
+            f"[fail] librenms: {text}", f"[warn] {text}"]}))
+        c.commit()
+    client.app.dependency_overrides[web._backup_download_gate] = lambda: None
+    try:
+        r = client.get("/ops/support-bundle")
+    finally:
+        client.app.dependency_overrides.clear()
+    assert r.status_code == 200
+    return r.json()
+
+
+SPELLED = [PIN, quote(PIN, safe=""), json.dumps(PIN)[1:-1], json.dumps(PIN, ensure_ascii=False)[1:-1],
+           repr(PIN)[1:-1]]
+
+
+@pytest.mark.parametrize("state", ["in use", "incomplete", "removed"])
+@pytest.mark.parametrize("text", SPELLED)
+def test_the_support_bundle_removes_a_plugins_secret(opened, client, use, text, state):
+    """`pin` says nothing about what it is: only the declaration does."""
+    fields = Address("address", "Address"), Secret("pin", "PIN")
+    use(version(*fields))
+    assert save(client, address=URL, pin=PIN).status_code == 200
+    if state == "incomplete":
+        use(version(*fields, Text("site", "Site")))
+        assert NAME in load_settings().incomplete
+    elif state == "removed":
+        use()
+    doc = bundle(client, opened, f"see {text} here")
+    said = doc["poll_errors"] + [store.from_toml(doc["settings"])["capacities"][0]["note"]]
+    assert len(said) == 3 and all("see [removed] here" in s for s in said), said
+    assert "canary" not in json.dumps(doc)
+
+
+def test_a_backup_has_the_plugins_secret_encrypted_only_and_a_restore_checks_its_key(
+        opened, client, use, tmp_path, capsys):
+    use(version(Address("address", "Address"), Secret("pin", "PIN")))
+    assert save(client, address=URL, pin=PIN).status_code == 200
+    out = tmp_path / "copy.db"
+    assert cli.main(["backup", str(out)]) in (0, None)
+    text = out.read_bytes().decode("latin-1") + "".join(capsys.readouterr())
+    assert not [s for s in SPELLED if s in text] and "é-canary" not in text
+    key = (Path(opened).parent / "patchbay.key").read_bytes().strip()
+    with sqlite3.connect(out) as c:
+        assert vault.readable(c, key) == (1, 1)
+        assert vault.readable(c, vault.Fernet.generate_key()) == (0, 1)
+
+
+def test_the_settings_object_never_prints_an_idle_secret(opened, client, use):
+    use(ExampleIpam)
+    saved(client)
+    use()
+    s = load_settings()
+    assert s.idle_secrets == (TOKEN,) and TOKEN not in repr(s) and not s.plugins

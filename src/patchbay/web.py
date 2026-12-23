@@ -2868,7 +2868,9 @@ def ops_support_bundle(request: Request, _: None = Depends(_backup_download_gate
     except sqlite3.Error:
         raise HTTPException(503, db.BUSY_TEXT)
     # the engines answer after the database is closed
-    report = stack_health.bundle(settings, lines, env, settings_store.to_toml(doc))
+    # scrubbed before to_toml, which quotes what it writes, and again as a whole
+    report = stack_health.bundle(settings, lines, env, settings_store.to_toml(
+        stack_health.scrub(doc, settings)))
     name = time.strftime("patchbay-support-%Y%m%d-%H%M%S.json", time.gmtime())
     return Response(json.dumps(report, indent=2, ensure_ascii=False) + "\n",
                     media_type="application/json",
