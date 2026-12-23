@@ -161,7 +161,8 @@ requests_mount() {
 # in it. patchbay can't put a link in the folder's place: the folder is a
 # mount point in this container's own /run/patchbay, which is root's. The
 # check for a link is for a hand-made mount. An older stack file mounts the
-# volume read-only: then this only says what is wrong.
+# volume read-only: then this only says what is wrong. Five digits, because GNU
+# chmod keeps a folder's setuid and setgid bits with four.
 ensure_requests_dir() {
     how=$(requests_mount)
     [ -n "$how" ] && [ ! -L "$requests_dir" ] && [ -d "$requests_dir" ] || return 0
@@ -169,7 +170,7 @@ ensure_requests_dir() {
     [ "$was" != "$requester $requester 700" ] || return 0
     if [ "$how" != rw ]; then
         log "$requests_dir isn't patchbay's alone (it is: $was), and this container mounts it read-only: refresh the stack file"
-    elif chmod 0700 "$requests_dir" && chown -h "$requester:$requester" "$requests_dir"; then
+    elif chmod 00700 "$requests_dir" && chown -h "$requester:$requester" "$requests_dir"; then
         log "set the owner and mode of $requests_dir to $requester:$requester, 0700 (it was: $was)"
     else
         log "couldn't set the owner and mode of $requests_dir (it is: $was): patchbay can't ask for a rotation"

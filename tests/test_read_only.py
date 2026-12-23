@@ -817,7 +817,7 @@ def test_only_the_rotation_module_writes_the_requests_volume():
     # its one change to the folder: the folder's own owner and mode (#671)
     changes = [ln.strip() for ln in code.splitlines()
                if re.search(r"\b(chown|chmod|mv|mkdir|touch|ln|cp)\b.*requests_dir", ln)]
-    assert changes == ['elif chmod 0700 "$requests_dir" && chown -h "$requester:$requester" "$requests_dir"; then']
+    assert changes == ['elif chmod 00700 "$requests_dir" && chown -h "$requester:$requester" "$requests_dir"; then']
     assert 'req=$requests_dir/$kind.json' in code and "kind=monitor-snmp" in code
     # patchbay's own removal: that request, with the nonce it waits for
     tree = ast.parse((SRC / "rotation.py").read_text(encoding="utf-8"))

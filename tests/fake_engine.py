@@ -189,7 +189,7 @@ def stat(args):
     assert args[:2] == ["-c", "%u %g %a"], args
     st = os.stat(args[2])
     owner = s["owners"].get(str(st.st_ino), f"{st.st_uid} {st.st_gid}")
-    print(f"{owner} {st.st_mode & 0o777:o}")
+    print(f"{owner} {st.st_mode & 0o7777:o}")
     return 0
 
 
