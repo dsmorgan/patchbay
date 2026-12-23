@@ -654,7 +654,9 @@ def backup(src_path: str, dest_path: str, *, force: bool = False) -> int:
             src.backup(dst)
             verdict = dst.execute("PRAGMA quick_check").fetchone()[0]
             if verdict != "ok":
-                raise sqlite3.DatabaseError(f"backup failed its integrity check: {verdict}")
+                # one row can hold a hundred problems, under a "*** in database" line
+                first = next((x for x in verdict.splitlines() if x and x[0] != "*"), verdict)
+                raise sqlite3.DatabaseError(f"backup failed its integrity check: {first}")
         finally:
             dst.close()
             src.close()
