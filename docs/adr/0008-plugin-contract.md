@@ -1,6 +1,6 @@
 # ADR-0008 — The plugin contract
 
-*Status: proposed · Issue: [#645](https://github.com/dsmorgan/patchbay/issues/645)*
+*Status: accepted (2026-12-22) · Issue: [#645](https://github.com/dsmorgan/patchbay/issues/645)*
 
 ## Context
 
