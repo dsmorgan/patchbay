@@ -1,7 +1,9 @@
-"""What db.save_config stores: secrets stamped, and nothing twice (#643)."""
+"""What db.save_config stores: structured data, its secrets stamped, and
+nothing twice (#643)."""
 from __future__ import annotations
 
 import json
+import random
 
 import pytest
 
@@ -10,90 +12,254 @@ from patchbay.collectors import opnsense
 from patchbay.config import load_settings
 
 KEY = b"k" * 32
-S = "Sekret-7f3a"
+S = "Sekret-7f3a"           # a made-up secret; W has no digit, and L is long
+W = "Huntervwxyz"
+L = "Zq8Lm2Vt9Rw4Ks7Np3Xc"
+PEM = "-----BEGIN OPENSSH PRIVATE KEY-----\n%s\n-----END OPENSSH PRIVATE KEY-----"
 
 
-@pytest.mark.parametrize("document", [
-    {"admin": {"password": S}},
-    {"auth": {"servers": [{"address": S}, [S]]}},
-    {"tokens": [S, S + "b"]},
-    {"api_keys": {S + "1234567890": {"owner": "bob"}}},
-    {"name": "password", "value": S},
-    [{"value": [S], "key": "psk"}],
+def prepared(document, **kw) -> str:
+    return config_document.prepare(document, KEY, **kw)
+
+
+SECRET = [
+    # below a secret's name: every key and every value
+    {"admin": {"password": S}}, {"wifi": [{"ssid": "home", "passphrase": S}]},
+    {"auth": {"servers": [{"address": S}, [S]]}}, {"tokens": [S, S + "b"]},
+    {"api_keys": {S + "1234567890": {"owner": "bob"}}}, {"tokens": {L: {"owner": "bob"}}},
+    {"community": {S: {"authorization": "ro"}}}, {"community": {W: {"clients": ["192.0.2.1"]}}},
+    {"community": {W: True}}, {"community": {W: None}}, {"wpaPassphrase": S}, {"passcode": S},
+    {"secret": {"a": {"b": {"c": [{"d": S}]}}}}, {"psk": {"notes": f"{S}\n{S}"}},
+    {"headers": {"Authorization": f"Basic {S}"}}, {"password": "redacted:deadbeef", "psk": S},
+    # a key gets a value's rules
+    {"cmds": {f"enable password {S}": None}}, {"cmds": {f"snmp-server community {S} ro": None}},
+    {"cmds": {"interface Ethernet1": {}, f"username admin secret 0 {S}": None}},
+    {f"password={S}": 1}, {"cmds": {f"username a secret sha512 $6$abc$ {S}": None}},
+    {f"https://bob:{S}@h.example.net/": 1}, {f"psk: a\n{S}": 1},
+    {json.dumps({"name": "psk", "value": S}): 1}, {f"community-{W}": 1},
+    # a pair of a name and a value
+    {"name": "password", "value": S}, [{"value": [S], "key": "psk"}],
     {"options": [{"option": "wifi_psk", "data": {"v": S}}]},
-    {"name": "tsig", "key": S, "content": "x"},
-    ["password", S],
-    ["--password", S, "--user", "bob"],
-    {"args": f"psk={S} mode=ap"},
-    {"note": f"-----BEGIN PRIVATE KEY-----\n{S}\n-----END PRIVATE KEY-----"},
-    {"url": f"https://bob:{S}@h.example.net/x"},
-    {"extra": json.dumps({"password": S})},
-    json.dumps({"password": S}),
-    f"psk: {S}", f"psk = '{S}' # {S[:0]}note", f"psk: |\n  {S}\n  {S}\nhost: a",
-    f"tokens:\n- {S}\n- {S}\nhost: a", f"- name: psk\n  value: {S}\n- name: mtu\n  value: 1500",
-    f"value: {S}\nname: psk", f'<option name="psk" value="{S}"/>',
-    f"<o><name>psk</name><value>{S}</value></o>", f"<o>\n<name>psk</name>\n<value>{S}</value>\n</o>",
-    f'{{"name": "psk", "value": "{S}"}}\n{{"mtu": 1500}}', f"<o><psk>{S}</psk></o>",
-    f"username bob password {S}", f"enable secret 5 $1$ab$ {S}", f"psk='a''{S}'",
-    f"-----BEGIN RSA PRIVATE KEY-----\n{S}\n-----END RSA PRIVATE KEY-----\nhostname a",
-    f"-----BEGIN RSA PRIVATE KEY-----\n{S}",
-    # several labels, and digits inside a name
+    {"name": "tsig", "key": S, "content": "x"}, {"name": "tsig", "key": W, "value": "x"},
     {"key": "password", "type": "string", "value": S},
     {"name": "x", "key": "wpa2_psk", "type": "text", "content": S},
     {"name": "wpa2_psk", "is": S, "mtu": 1500}, {"id": "snmpv3_auth_password", "value": S},
-    {"title": "API key (prod)", "setting": S}, ["wpa2_psk", S], ["set", "password", "5", S],
-    f"- name: wpa2_psk\n  value: {S}", f'<option name="wpa2_psk" value="{S}"/>',
-    f"<o>\n<name>wpa2_psk</name>\n<value>\n{S}\n</value>\n</o>",
-    f"- value: |\n    {S}\n  type: x\n  name: wpa2_psk\n- name: mtu",
-    f"wpa2_psk: {S}", f"API key (prod): {S}",
-    # a value in more than one line
-    f"psk: | # the lab's\n  {S}\nhost: a", f"psk: !!str |\n  {S}\nhost: a",
-    f"psk: &x\n  {S}\nhost: a", f"tokens: [a,\n{S},\n{S}\n]\nhost: a",
-    f'psk: "a\n{S}\nb"\nhost: a', f'psk = """\n{S}\n"""\nhost = 1',
-    f"psk = <<EOF\n{S}\nEOF\nhost = 1", f"psk = a \\\n{S}\nhost = 1",
-    f"tls {{\n  a {S}\n}}\nhost a", f"- tokens:\n  - {S}\n  - {S}\n- host: a",
-    f"auth:\n\n  user: {S}\n\n  b: {S}\nhost: a", f"name: psk\nvalue: '\n{S}\n'\n",
-    # several values in one line
-    f'tokens = "a", "{S}"', f"psk = 'a' '{S}'", f"{{mtu: 1, tokens: ['a', '{S}'], x: {S}}}",
-], ids=lambda d: repr(d)[:60])
+    {"title": "API key (prod)", "setting": S}, {"name": "psk", "enabled": True, "value": S},
+    {"name": "password", "meta": {"value": S}}, {"name": {"text": "password"}, "value": S},
+    {"name": {"i18n": {"en": "password"}}, "value": S}, {"kind": "password", "value": S},
+    {"n": "password", "v": S}, {"purpose": "psk", "Value": S}, {"what": "psk", "currentValue": S},
+    {"name": "The pre-shared key which the remote site must use for its tunnel to us", "value": S},
+    {"labels": [{"name": "psk"}], "value": S}, {"path": ["wifi", "psk"], "value": S},
+    {"kind": "psk", "default": None, "current": S}, {"content": S, "setting": "password"},
+    {"name": "wan2", "secret": True, "value": S}, {"names": ["password", "mtu"], "values": [S, 1]},
+    {"name": "password", "type": "MyPassw0rd" + S, "value": "x"},
+    {"name": "tsig", "key": "MyPassword" + W, "value": "x"},
+    {"op": "replace", "path": "/system/password", "value": {"old": S}}, {"@name": "psk", "#text": S},
+    {"name": "db", "sensitive": True, "value": S},
+    # names that OPNsense's rules don't have
+    {"snmp": {"communities": [S]}}, {"communities": {S: "ro"}}, {"bearer": S}, {"wep_key_1": S},
+    # a name in a list
+    ["password", S], ["--password", S, "--user", "bob"], ["wpa2_psk", S],
+    ["set", "password", "5", S], ["set", "password", {"to": {S: 1}}],
+    [["snmp-community", S], ["mtu", 1500]], [[S, "password"]], [["MyPassword" + S, "password"]],
+    ["hostname r1", f"enable password {S}"],
+    # text in a value
+    {"args": f"psk={S} mode=ap"}, {"description": f"the password is {S}"},
+    {"header": f"Bearer {S}"}, {"hook": f"https://h.example.net/x?sig={S}"},
+    {"url": f"https://bob:{S}@h.example.net/x"}, {"dsn": f"postgres://u:{S}@h.example.net/db"},
+    {"x": f"value={S} name=psk"}, {"x": f'<option name="psk" value="{S}"/>'},
+    {"x": f"<c><password><value>{S}</value></password></c>"}, {"x": f"<o><psk>{S}</psk></o>"},
+    {"x": f"{{'value': '{S}', 'name': 'psk'}}"}, {"x": f"a, tokens: ['b', '{S}'], c: {S}"},
+    {"x": f"<license>\n{S}\n</license>"}, {"tacacs server T": {"cmds": {f"key {W}": None}}},
+    {"x": f"user bob pass {S}"}, {"x": f"password\t{S}"}, {"x": f"&lt;password&gt;{S}"},
+    {"x": f"value: {S}; name: the psk"}, {"x": f"cfg={json.dumps({'value': S, 'name': 'psk'})}"},
+    # several lines: whole, wherever the name is
+    {"note": PEM % S}, {"note": PEM[:40] + f"\n{S}"}, {"x": f"{S}\nis the password"},
+    {"x": f"[secret]\nvalue = {S}\n"}, {"x": f"user,password\nbob,{S}"},
+    {"x": f"password\r{S}"}, {"x": f"psk=\u2028{S}"}, {"x": f"a $6$ab$cdefgh\n{S}"},
+    # a document in a string
+    {"extra": json.dumps({"password": S})}, {"blob": json.dumps([{"name": "psk", "value": S}])},
+    {"blob": json.dumps({"a": json.dumps({"psk": S})})},
+    {"blob": f'{{"value": "{S}", "value": 1, "name": "psk"}}'},
+    json.dumps({"password": S}), "\ufeff" + json.dumps([{"password": S}]),
+]
+
+
+@pytest.mark.parametrize("document", SECRET, ids=lambda d: repr(d)[:60])
 def test_a_secret_is_stamped_and_a_changed_one_shows(document):
-    text = config_document.prepare(document, KEY)
-    assert "ekret" not in text and "redacted:" in text
-    assert config_document.prepare(text, KEY) == text        # safe to apply twice
-    as_text = json.dumps(document) if not isinstance(document, str) else document
-    changed = as_text.replace(S, "Other-9c")
-    changed = changed if isinstance(document, str) else json.loads(changed)
-    assert config_document.prepare(changed, KEY) != text
+    text = prepared(document)
+    assert not [s for s in ("ekret", W, L) if s in text] and "redacted:" in text
+    assert prepared(text) == text        # safe to apply twice
+    changed = document if isinstance(document, str) else json.dumps(document)
+    for old, new in ((S, "Other-9c"), (W, "Anothervwxyz"), (L, L[::-1])):
+        changed = changed.replace(old, new)
+    assert prepared(changed) != text
 
 
 def test_the_rest_stays_readable():
     doc = {"hostname": "fw1", "mtu": 1500, "up": True, "gone": None, "vlans": [10, 20],
-           "options": [{"name": "mode", "value": "trunk"}, {"key": "wan", "value": 1}], "password": "", "ratio": 0.5}
-    assert json.loads(config_document.prepare(doc, KEY)) == doc
-    text = "name: vm1\nmemory: 2048\nnet0: virtio=02:00:00:00:00:01,bridge=br0,tag=10\n\nboot: scsi0"
-    assert config_document.prepare(text, KEY) == text
+           "options": [{"name": "mode", "value": "trunk"}, {"key": "wan", "value": 1}],
+           "password": "", "ratio": 0.5, "cmds": {"interface Ethernet1": {"mtu 9000": None}},
+           "pf": "pass in on em0 from any", "keys": {}, "note": "key chain A",
+           "rules": [{"type": "pass", "interface": "wan", "port": 443}, ["permit", "any"]],
+           "motd": "Welcome\nto the lab\r\n", "url": "https://h.example.net/a",
+           "blob": "{\"a\": 1}", "psk": None, "token": False, "secret": [], "é": "ü"}
+    assert json.loads(prepared(doc)) == doc
 
 
-def test_text_after_a_secret_stays_readable():
-    text = config_document.prepare(
-        f"psk: |\n  {S}\nhost: a\nusers:\n- name: wpa2_psk\n  value: {S}\n- name: mtu\n"
-        f"  value: 1500\nowner: bob's\n", KEY)
-    assert text.startswith("psk: redacted:") and "host: a\nusers:\n- name: wpa2_psk\n" in text
-    assert text.endswith("- name: mtu\n  value: 1500\nowner: bob's")
+@pytest.mark.parametrize("document, readable", [
+    ({"name": "wpa2_psk", "value": S}, ["wpa2_psk"]), ({"key": "snmp_community", "value": S},
+                                                      ["snmp_community"]),
+    ({"username": "admin", "encrypted_password": S}, ["admin", "encrypted_password"]),
+    ({"users": [{"name": "bob", "passwordHash": S}]}, ["bob", "passwordHash"]),
+    ({"cmds": {f"enable password {S}": 1, "hostname r1": 1}}, ["enable password", "hostname r1"]),
+    ([["password", S], ["mtu", 1500]], ["password", "mtu", "1500"]),
+    ({"url": f"https://bob:{S}@h.example.net/x"}, ["h.example.net/x"]),
+])
+def test_the_names_around_a_secret_stay_readable(document, readable):
+    text = prepared(document)
+    assert [r for r in readable if r not in text] == []
 
 
-def test_every_name_that_the_xml_rules_know_is_a_secret_in_json():
+@pytest.mark.parametrize("document", [
+    {"note": S}, {"pin": S}, {"columns": ["user", "password"], "rows": [["bob", S]]},
+    [["user", "password"], ["bob", S]], [{"name": "password"}, {"value": S}],
+    [S, "password", "x"], {"x": f"{S} is the password"}, {"prompt": "Password:", "answer": S},
+    {"proxy": f"bob:{S}@h.example.net"}, {"argv": ["mysql", "-p", S]},
+])
+def test_what_nothing_names_stays_readable(document):
+    """docs/collectors.md says so. A case that a rule covers now moves to SECRET."""
+    assert S in prepared(document)
+
+
+def test_every_name_that_the_xml_rules_know_is_a_secret_here():
     for word in (*redact.SECRET_TAG_WORDS, *redact.SECRET_TAG_NAMES):
-        assert S not in config_document.prepare({f"x_{word}": S}, KEY), word
+        assert S not in prepared({f"x_{word}": S}), word
+
+
+def test_a_plugin_can_name_more_secrets():
+    doc = {"pin": 4711, "userPin": S, "door": [{"name": "PIN", "value": S}], "shipping": "fast",
+           "password": W, "list": ["pin", S], "x": f"pin: {S}"}
+    assert "4711" in prepared(doc) and W not in prepared(doc)
+    text = prepared(doc, secrets=["pin"])
+    assert not [s for s in ("4711", "ekret", W) if s in text] and '"shipping": "fast"' in text
+    assert prepared(text, secrets=["pin"]) == prepared(text) == text
+    assert S not in prepared({"door code": S}, secrets=("door code",))
+
+
+def test_two_keys_that_come_out_equal_both_stay():
+    stamp = redact.stamp(S, KEY)
+    for a, b in ((1, 2), (2, 1)):
+        text = prepared({"community": {S: a, stamp: b}, "mtu": 1})
+        assert text.count(stamp) == 2 and f'"{stamp} (2)"' in text
+        assert prepared(text) == text
+
+
+def nested(n, make):
+    d = 1
+    for _ in range(n):
+        d = make(d)
+    return d
+
+
+@pytest.mark.parametrize("make", [lambda d: {"a": d}, lambda d: [d]])
+def test_a_document_can_be_100_levels_deep(make):
+    prepared(nested(100, make))
+    prepared(json.dumps(nested(100, make)))
+    for n in (101, 5000):
+        with pytest.raises(ValueError, match="100"):
+            prepared(nested(n, make))
+    for n in (101, 200_000):
+        opened, closed = ('{"a":', "}") if isinstance(make(1), dict) else ("[", "]")
+        with pytest.raises(ValueError, match="100"):
+            prepared(opened * n + "1" + closed * n)
+
+
+def test_documents_in_strings_cant_go_too_deep_together():
+    doc = [{"psk": S}]
+    for _ in range(8):
+        doc = nested(90, lambda d, inner=json.dumps(doc): [inner if d == 1 else d])
+        assert "ekret" not in prepared(doc)
+
+
+def raised(document) -> BaseException:
+    with pytest.raises((TypeError, ValueError)) as e:
+        prepared(document)
+    return e.value
 
 
 @pytest.mark.parametrize("document, error", [
-    (b"x", TypeError), (5, TypeError), (iter(["x"]), TypeError), ({"a": {1, 2}}, TypeError),
-    ({"a": b"x"}, TypeError), ({"a": float("nan")}, ValueError)])
+    (f"psk: {S}", TypeError), (f"<psk>{S}</psk>", TypeError), ("", TypeError), (" \n", TypeError),
+    (f'"{S}"', TypeError), (f'{{"password": "{S}",}}', TypeError), (f"// c\n{{'a': '{S}'}}", TypeError),
+    (f'{{"psk": "{S}"}}\n{{"mtu": 1}}', TypeError), (f'{{"{S}": NaN}}', TypeError),
+    (S.encode(), TypeError), (5, TypeError), (iter([S]), TypeError), ({S: {1, 2}}, TypeError),
+    ({"a": S.encode()}, TypeError), ({S.encode(): 1}, TypeError), ({(S,): 1}, TypeError),
+    ({S: float("nan")}, ValueError), ({1: S, "1": "b"}, ValueError), ({S: {True: 1, "True": 2}}, ValueError),
+    (f'{{"a": "{S}", "a": 2}}', ValueError), (f'{{"{S}": 1e999}}', ValueError),
+])
 def test_what_no_config_can_hold_is_refused_before_a_write(conn, document, error):
     with pytest.raises(error):
         save(conn, document)
     assert count(conn) == 0
+    e = raised(document)
+    assert "ekret" not in str(e) and e.__cause__ is None and e.__context__ is None
+    if error is TypeError and isinstance(document, str):
+        assert "a dict or a list" in str(e)     # it says what to pass
+
+
+def test_text_that_cant_be_stored_is_still_stamped():
+    text = prepared({"psk": S + "\ud800", "a\udc00": "b\ud800"})
+    assert "ekret" not in text and text.encode()
+    assert prepared(json.dumps({"psk": S + "\ud800"}))
+    assert isinstance(raised({"a\ud800": 1, "a\udc00": 2}), ValueError)
+
+
+def random_document(rnd, secrets, depth=0):
+    """Any structure, with a secret in each place that a rule covers."""
+    def secret():
+        secrets.append(f"Zx{rnd.randrange(10 ** 9)}q")
+        return secrets[-1]
+    plain = rnd.choice(["trunk", "a b", 5, True, None, "", 0.5, "x\ny"])
+    if depth > 4:
+        return plain
+    kind = rnd.randrange(9)
+    if kind == 0:
+        return [random_document(rnd, secrets, depth + 1) for _ in range(rnd.randrange(4))]
+    if kind == 1:
+        return {rnd.choice(["psk", "userPassword", "api_key", "tls-auth"]): rnd.choice([
+            secret(), {secret(): 1}, [[secret()], {"a": {secret(): secret()}}], int("9" + secret()[2:-1])])}
+    if kind == 2:
+        d = [(rnd.choice(["name", "id", "purpose", "field"]), rnd.choice(["wifi_psk", "the password"])),
+             (rnd.choice(["value", "data", "content"]), rnd.choice([secret(), [secret()], {secret(): 1}])),
+             ("note", secret())]
+        rnd.shuffle(d)
+        return dict(d)
+    if kind == 3:
+        return rnd.choice([[["password", secret()]], [[secret(), "password"]], ["psk", "a", secret()]])
+    if kind == 4:
+        return {f"enable secret {secret()}": plain, f"psk={secret()}": plain}
+    if kind == 5:
+        return {"text": rnd.choice([f"{secret()}\nmy password", f"password: {secret()}", PEM % secret(),
+                                    f"https://u:{secret()}@h.example.net/"])}
+    if kind == 6:
+        return {"doc": json.dumps(random_document(rnd, secrets, depth + 1))}
+    return {f"k{i}": random_document(rnd, secrets, depth + 1) for i in range(rnd.randrange(4))}
+
+
+def test_random_documents():
+    for seed in range(1500):
+        rnd, secrets = random.Random(seed), []
+        doc = [random_document(rnd, secrets), 0, 0]
+        text = prepared(doc)
+        assert not [s for s in secrets if s in text or s[2:-1] in text], (seed, doc)
+        assert prepared(text) == text, (seed, doc)
+
+
+def test_the_work_grows_with_the_document(assert_linear):
+    for make in (lambda n: {"x": "a:" * n}, lambda n: {"x": "name=psk," * n}, lambda n: {"x": "'" * n},
+                 lambda n: {"x": "<a " * n}, lambda n: {"x": "a-" * n + ":"}, lambda n: {"a_" * n: 1},
+                 lambda n: [{"name": "psk", "value": "x"}] * (n // 10)):
+        assert_linear(prepared, make, 20_000)
 
 
 def save(conn, document, source="acme-fw", device="fw1", keep=0, **kw):
@@ -112,12 +278,26 @@ def test_only_a_change_is_stored(conn):
     assert count(conn) == 2
 
 
-@pytest.mark.parametrize("nothing", [None, "", " \n", {}, []])
+@pytest.mark.parametrize("nothing", [None, {}, [], "{}", " [] "])
 def test_a_failed_read_stores_nothing(conn, nothing):
     save(conn, {"a": 1})
     assert not save(conn, nothing)
     assert not save(conn, {"a": 1})     # and the next good one is no change
     assert count(conn) == 1
+
+
+def test_message_author_and_secrets(conn):
+    save(conn, {"pin": S}, secrets=["pin"], message=f"set password {S} for bob",
+         author=f"https://bob:{S}@h.example.net")
+    row = conn.execute("SELECT text, message, author FROM config_revisions").fetchone()
+    assert "ekret" not in "".join(row)
+    assert row[1].startswith("set password <redacted:") and row[2].endswith("@h.example.net")
+    save(conn, {"a": 1}, message=f"rotate\n{S} is the new psk", author="kay")
+    row = conn.execute("SELECT message, author FROM config_revisions ORDER BY id DESC").fetchone()
+    assert row[0].startswith("redacted:") and row[1] == "kay"
+    for wrong in ("pin", [""], [5], {"pin": 1}):
+        with pytest.raises(TypeError):
+            save(conn, {"a": 2}, secrets=wrong)
 
 
 def test_retention_is_per_device_and_source(conn):
@@ -156,22 +336,32 @@ def test_opnsense_keeps_its_own_text(conn):
     assert tuple(row) == (text, "opnsense")
 
 
-def test_new_rules_reach_every_kind_of_document(conn, monkeypatch):
-    save(conn, {"password": "x"})
-    save(conn, "psk: x\nhost: a", device="sw1")
-    before = [tuple(r) for r in conn.execute("SELECT text, sha FROM config_revisions")]
-    conn.execute("INSERT INTO config_revisions (device, fetched_at, sha, text, source) "
-                 "VALUES ('old', 1, 's', '{\"psk\": \"plain\"}', 'acme-fw')")
+def test_new_rules_reach_a_row_by_its_source(conn):
+    """OPNsense's rows keep redact_xml's rules, also one from before the
+    source column. A plugin's never get them, whatever its text looks like."""
+    save(conn, {"password": "x"}, message=f"psk {S}", author="kay")
+    before = [tuple(r) for r in conn.execute("SELECT text, sha, message FROM config_revisions")]
+    xml = f"<o>\n<name>psk</name>\n<value>{S}</value>\n<psk>{S}</psk>\n</o>"
+    for i, (source, text) in enumerate([
+            ("acme-fw", json.dumps({"community": {S: 1}})), ("acme-fw", xml),
+            ("acme-fw", f"name: psk\nvalue: {S}"), ("opnsense", xml), (None, xml)]):
+        conn.execute("INSERT INTO config_revisions (device, fetched_at, sha, text, source, message, "
+                     "author) VALUES (?, 1, 's', ?, ?, ?, 'x')", (f"d{i}", text, source, f"psk {S}"))
     db.set_state(conn, db.REDACTION_STATE, str(redact.REDACTION_VERSION - 1))
     conn.commit()
-    db.init(conn)
-    rows = conn.execute("SELECT text, sha FROM config_revisions ORDER BY id").fetchall()
-    assert [tuple(r) for r in rows[:2]] == before
-    assert "plain" not in rows[2][0]
+    for _ in range(2):
+        db._reredact_config_revisions(conn)
+        rows = conn.execute("SELECT text, sha, message FROM config_revisions ORDER BY id").fetchall()
+        assert [tuple(r) for r in rows[:1]] == before
+        assert not [1 for r in rows[1:4] if "ekret" in r[0] + r[2]]
+        want = redact.redact_xml(xml, db.redaction_key(conn))[0]
+        assert [tuple(r)[::2] for r in rows[4:]] == [(want, f"psk {S}")] * 2
+        db.set_state(conn, db.REDACTION_STATE, str(redact.REDACTION_VERSION - 1))
+        conn.commit()
 
 
 def test_two_histories_of_one_device_dont_mix(conn, clean_env):
-    save(conn, "<a>1</a>", source="opnsense")
+    opnsense.save_config_revision(conn, "fw1", "<a>1</a>")
     save(conn, {"a": 1})
     now = db.now()
     settings = load_settings()
@@ -195,7 +385,7 @@ def test_configs_names_a_plugins_history(conn, clean_env, tmp_path):
     with db.connect(str(tmp_path / "t.db")) as c:
         db.init(c)
         save(c, {"psk": S, "mtu": 1500}, device="plc-a", source="acme-plc")
-        save(c, "<a>1</a>", source="opnsense")
+        opnsense.save_config_revision(c, "fw1", "<a>1</a>")
         save(c, {"a": 1})
         c.commit()
     client = TestClient(web.app)

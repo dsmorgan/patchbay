@@ -167,6 +167,15 @@ def test_whose_vlan_name_wins(conn):
     assert conn.execute("SELECT name FROM vlans WHERE vid = 20").fetchone()[0] == "b's own"
 
 
+def test_a_name_from_before_the_holders_were_kept_stays(conn):
+    """0.49.0 stored no holder: whoever found the VLAN then has its name."""
+    poll_landed(conn, "ipam-a", "ipam-b")
+    db.save_vlans(conn, source="ipam-a", rows=[(10, "documented")])
+    conn.execute("DELETE FROM app_state WHERE key = ?", (db.VLAN_NAMES,))
+    db.save_vlans(conn, source="ipam-b", rows=[(10, "another")])
+    assert conn.execute("SELECT name FROM vlans").fetchone()[0] == "documented"
+
+
 def test_a_networks_stronger_source_owns_it(conn):
     poll_landed(conn, "ipam-a")
     db.save_configured_sources(conn, ["ipam-a", "opnsense"])
@@ -367,3 +376,293 @@ def test_a_start_on_the_same_release_writes_nothing(tmp_path, monkeypatch):
     db.init(conn)
     assert not [s for s in seen if s.startswith(("UPDATE ipam", "UPDATE config", "BEGIN IMM"))]
     other.rollback()
+
+
+# --- who writes, and what (#643) ----------------------------------------------------------------
+
+ALL = [(h, {}) for h in REPLACERS] + [
+    ("save_tunnels", {"device": "fw1", "type_": "ipsec"}), ("save_sightings", {"kind": "arp"}),
+    ("save_addresses", {"how": "ndp"})]
+
+
+def calls(conn, source):
+    """Every helper that takes a source, with nothing to store."""
+    for helper, more in ALL:
+        yield lambda h=helper, m=more: getattr(db, h)(conn, source=source, rows=[], **m)
+    yield lambda: db.save_config(conn, source=source, device="fw1", document={"a": 1}, keep=1)
+    yield lambda: db.retire_devices(conn, source=source, keep=[])
+    yield lambda: db.retire_interfaces(conn, source=source, device="fw1", prefix="p", keep=[])
+    yield lambda: db.retire_clients(conn, source=source, keep=[])
+    yield lambda: db.upsert_vm(conn, name="vm1", source=source, host="h1")
+
+
+@pytest.mark.parametrize("source", [None, "", 5, "trunk", "config", "lldp", "vsphere-hint", "My Fw",
+                                    "a_b"])
+def test_a_source_that_cant_be_one_is_refused(conn, source):
+    n = conn.total_changes
+    for call in calls(conn, source):
+        with pytest.raises((TypeError, ValueError), match="source must be"):
+            call()
+    assert conn.total_changes == n
+
+
+@pytest.mark.parametrize("source", ["librenms", "other-plugin", "acme-typo"])
+def test_a_plugin_writes_only_as_itself(conn, source):
+    dev = db.upsert_device(conn, name="sw1", source="librenms", role="switch")
+    upserts = [
+        lambda s: db.upsert_device(conn, name="sw1", source=s),
+        lambda s: db.upsert_interface(conn, device_id=dev, name="p", source=s),
+        lambda s: db.upsert_endpoint(conn, mac=MAC, source=s),
+        lambda s: db.upsert_subnet(conn, cidr="192.0.2.0/24", source=s),
+        lambda s: db.upsert_link(conn, a_device="a", a_interface="p", b_device="b", b_interface="p",
+                                 source=s)]
+    with db.writing_as("acme"):
+        n = conn.total_changes
+        for call in calls(conn, source):
+            with pytest.raises(ValueError, match="own name, acme"):
+                call()
+        for up in upserts:
+            with pytest.raises(ValueError, match="own name, acme"):
+                up(source)
+        assert conn.total_changes == n
+        for call in calls(conn, "acme"):
+            call()
+        for up in upserts:
+            up("acme")
+        upserts[-1]("lldp")     # what a device says about itself, whoever asked
+    with db.writing_as("vsphere"):      # a built-in source has words of its own
+        upserts[-1]("vsphere-hint")
+
+
+@pytest.mark.parametrize("up, known", [
+    (lambda c, **f: db.upsert_device(c, name="a", source="x", **f), db.DEVICE_FIELDS),
+    (lambda c, **f: db.upsert_interface(c, device_id=1, name="a", source="x", **f),
+     db.INTERFACE_FIELDS),
+    (lambda c, **f: db.upsert_endpoint(c, mac=MAC, source="x", **f), db.ENDPOINT_FIELDS),
+    (lambda c, **f: db.upsert_subnet(c, cidr="192.0.2.0/24", source="x", **f), db.SUBNET_FIELDS)])
+def test_an_upsert_takes_the_fields_it_lists(conn, up, known):
+    db.upsert_device(conn, name="a", source="x")
+    for f in known:
+        up(conn, **{f: 1})
+    for f in ("nonsense", "last_seen) VALUES ('x', 'y', 1) --", "id", "hostname_lent", "others_seen"):
+        with pytest.raises(TypeError, match="has no field"):
+            up(conn, **{f: 1})
+    with pytest.raises(TypeError, match="has no field"):
+        db.upsert_vm(conn, name="v", source="x", host="h", role="firewall")
+
+
+@pytest.mark.parametrize("helper", ["save_device_vlans", "save_port_vlans", "save_port_roles",
+                                    "save_mac_table", "save_routes"])
+def test_unread_is_never_none(conn, helper):
+    table, mine, _ = REPLACERS[helper]
+    getattr(db, helper)(conn, source="mine", rows=mine)
+    for given in ([], None):
+        with pytest.raises(TypeError, match="unread"):
+            getattr(db, helper)(conn, source="mine", rows=given, unread=None)
+    assert len(rows(conn, table, "mine")) == 2
+
+
+# each helper's row with a value that nothing can store, or that is no such thing
+BAD = "half a pair \ud800"
+WRONG = {
+    "save_vlans": [(4096, "x"), (-1, "x"), (0, "x"), (2 ** 70, "x"), (True, "x"), (10, BAD)],
+    "save_device_vlans": [("sw1", 4096), (BAD, 10)],
+    "save_port_vlans": [("sw1", "p1", 4096), ("sw1", BAD, 10)],
+    "save_port_roles": [("sw1", BAD, "routed"), ("sw1", "p", "routed", BAD)],
+    "save_adapter_vlans": [(MAC, 4096), (MAC, 10, BAD), (BAD, 10)],
+    "save_mac_table": [{"device": "sw1", "interface": "p", "mac": MAC, "vlan": 4096},
+                       {"device": "sw1", "interface": "p", "mac": MAC, "seen_at": BAD}],
+    "save_gateways": [{"name": BAD}, {"name": "A", "loss": 2 ** 70}],
+    "save_routes": [{"device": "sw1", "destination": "192.0.2.0/24", "gateway": BAD}],
+    "save_subnets": [{"cidr": "foo"}, {"cidr": "192.0.2.1"}, {"cidr": "192.0.2.0/33"},
+                     {"cidr": "192.0.2.0/24", "vlan": 4096}, {"cidr": "192.0.2.0/24", "vlan": "10"},
+                     {"cidr": "192.0.2.0/24", "description": BAD}],
+    "save_ipam_addresses": [{"ip": "foo"}, {"ip": "/24"}, {"ip": "192.0.2.1", "subnet": "lab"},
+                            {"ip": "192.0.2.1", "hostname": BAD}],
+    "save_passthroughs": [("a", "e", "b", BAD), (5, "e", "b", "e")],
+}
+
+
+@EACH
+def test_a_value_that_cant_be_right_changes_nothing(conn, helper):
+    """Also when the plugin catches the error, and the poll commits."""
+    table, mine, _ = REPLACERS[helper]
+    save = getattr(db, helper)
+    save(conn, source="mine", rows=mine)
+    before = rows(conn, table)
+    for wrong in WRONG[helper]:
+        with pytest.raises((TypeError, ValueError)):
+            save(conn, source="mine", rows=[*mine, wrong])
+        conn.commit()
+        assert rows(conn, table) == before
+
+
+@EACH
+@pytest.mark.parametrize("open_transaction", [True, False])
+def test_a_write_that_fails_halfway_leaves_the_rows(conn, helper, open_transaction):
+    table, mine, theirs = REPLACERS[helper]
+    save = getattr(db, helper)
+    save(conn, source="mine", rows=mine)
+    before = rows(conn, table)
+    conn.execute(f"CREATE TEMP TRIGGER full BEFORE INSERT ON {table} WHEN NEW.source = 'mine' "
+                 "BEGIN SELECT RAISE(ABORT, 'no room'); END")
+    if not open_transaction:
+        conn.commit()
+    with pytest.raises(sqlite3.Error):
+        save(conn, source="mine", rows=theirs)
+    assert rows(conn, table) == before
+    assert conn.in_transaction          # no helper commits
+    conn.rollback()
+
+
+def test_vlan_0_is_unknown_in_a_mac_table_and_in_a_network(conn):
+    db.save_mac_table(conn, source="x", rows=[
+        {"device": "sw1", "interface": "p", "mac": MAC, "vlan": 0}])
+    db.save_subnets(conn, source="x", rows=[{"cidr": "192.0.2.0/24", "vlan": 0}])
+    db.save_adapter_vlans(conn, source="x", rows=[(MAC, 4095)])
+    # phpIPAM can be set to allow numbers over 4095, and always could
+    db.save_vlans(conn, source="phpipam", rows=[(5000, "x")])
+    assert conn.execute("SELECT vid FROM vlans").fetchone()[0] == 5000
+
+
+def test_addresses_and_networks_get_one_form(conn):
+    db.save_subnets(conn, source="x", rows=[
+        {"cidr": "192.0.2.5/24"}, {"cidr": "2001:DB8:0::/64", "vlan": 5},
+        {"cidr": "198.51.100.0/255.255.255.0"}])
+    assert {r[0] for r in conn.execute("SELECT cidr FROM subnets")} == {
+        "192.0.2.0/24", "2001:db8::/64", "198.51.100.0/24"}
+    db.save_ipam_addresses(conn, source="x", rows=[
+        {"ip": "2001:DB8:0::1/64", "subnet": "2001:DB8::/64"}, {"ip": "192.0.2.1", "hostname": "a"},
+        {"ip": "192.0.2.1/24", "hostname": "b", "subnet": ""}])
+    assert sorted(tuple(r) for r in conn.execute(
+        "SELECT ip, hostname, subnet_cidr FROM ipam_addresses")) == [
+        ("192.0.2.1", "b", ""), ("2001:db8::1", None, "2001:db8::/64")]
+    # what phpIPAM has is stored as it's typed there
+    db.save_subnets(conn, source="phpipam", rows=[{"cidr": "None/None"}])
+    db.save_ipam_addresses(conn, source="phpipam", rows=[{"ip": "2001:DB8::9", "subnet": "/"}])
+    assert conn.execute("SELECT 1 FROM ipam_addresses WHERE ip = '2001:DB8::9'").fetchone()
+
+
+# --- a source that goes, or that breaks ---------------------------------------------------------
+
+DEVICE_KEYED = {
+    "save_port_vlans": ("port_vlans", lambda d, v: [(d, "em0", 10, v)], "tagged"),
+    "save_routes": ("routes", lambda d, v: [
+        {"device": d, "destination": "192.0.2.0/24", "gateway": str(v)}], "gateway"),
+    "save_port_roles": ("port_roles", lambda d, v: [(d, "em0", "routed", str(v))], "detail"),
+    "save_tunnels": ("tunnels", lambda d, v: [{"name": "t", "peer": str(v)}], "peer"),
+}
+
+
+@pytest.mark.parametrize("helper", DEVICE_KEYED)
+@pytest.mark.parametrize("before, after", [
+    ("fw1", "fw1.example.net"), ("fw1.example.net", "fw1"), ("fw1.example.net", "FW1.example.net"),
+    ("fw1", "edge"), ("edge", "fw1.example.net")])
+def test_a_removed_sources_row_goes_whatever_the_device_is_called(conn, helper, before, after):
+    """normalize stored the rows as `fw1`, and an alias makes `edge` the same."""
+    table, row, value = DEVICE_KEYED[helper]
+    poll_landed(conn, "first", "second")
+
+    def save(source, device, v):
+        more = {"device": device, "type_": "ipsec"} if helper == "save_tunnels" else {}
+        db.upsert_device(conn, name=device, source=source, role="firewall")
+        getattr(db, helper)(conn, source=source, rows=row(device, v), **more)
+        nm.normalize(conn, {"edge": "fw1"})
+    save("first", before, 0)
+    save("second", after, 1)
+    assert [r[0] for r in conn.execute(f"SELECT source FROM {table}")] == ["first"]
+    db.save_configured_sources(conn, ["second"])
+    for _ in range(2):
+        save("second", after, 1)
+        assert [(r[0], str(r[1]), r[2]) for r in conn.execute(
+            f"SELECT device, {value}, source FROM {table}")] == [("fw1", "1", "second")]
+
+
+@pytest.mark.parametrize("helper", ["save_port_vlans", "save_gateways", "save_ipam_addresses",
+                                    "save_routes"])
+def test_a_broken_plugin_keeps_its_rows(conn, helper):
+    table, mine, _ = REPLACERS[helper]
+    poll_landed(conn, "first", "second")
+    getattr(db, helper)(conn, source="first", rows=mine)
+    db.save_configured_sources(conn, ["second"], broken=["first"])
+    getattr(db, helper)(conn, source="second", rows=mine[:1])
+    assert len(rows(conn, table, "first")) == 2 and not rows(conn, table, "second")
+
+
+def test_a_built_in_source_never_takes_over_from_another(conn):
+    """As before #643: OPNsense's rows stay when pfSense takes its place."""
+    db.save_configured_sources(conn, ["pfsense"])
+    db.save_port_vlans(conn, source="opnsense", rows=[("fw1", "em0", 10)])
+    db.save_port_vlans(conn, source="pfsense", rows=[("fw1", "em0", 10)])
+    assert [r[0] for r in conn.execute("SELECT source FROM port_vlans")] == ["opnsense"]
+    poll_landed(conn, "acme")           # a plugin does take it
+    db.save_port_vlans(conn, source="acme", rows=[("fw1", "em0", 10)])
+    assert [r[0] for r in conn.execute("SELECT source FROM port_vlans")] == ["acme"]
+
+
+def test_two_address_managers_name_a_vlan_that_a_switch_has(conn):
+    def poll(*sources):
+        """The name after each of these sources' next poll."""
+        seen = []
+        for s in sources:
+            db.save_vlans(conn, source=s, rows=[(30, None if s == "librenms" else f"by {s}")])
+            seen.append(conn.execute("SELECT name FROM vlans").fetchone()[0])
+        return seen
+    poll_landed(conn, "ipam-a", "ipam-b")
+    db.save_configured_sources(conn, ["ipam-a", "ipam-b", "phpipam", "librenms"])
+    db.save_device_vlans(conn, source="librenms", rows=[("sw1", 30)])
+    assert poll("librenms", "ipam-b") == [None, "by ipam-b"]
+    assert set(poll(*["ipam-a", "ipam-b", "librenms", "phpipam"] * 3)) == {"by ipam-b"}
+    db.save_vlans(conn, source="ipam-b", rows=[])       # it drops the VLAN
+    assert poll("phpipam", "ipam-a", "ipam-b", "phpipam") == ["by phpipam"] * 4
+    db.save_configured_sources(conn, ["ipam-a", "ipam-b", "librenms"])      # phpIPAM goes
+    assert poll("ipam-a", "ipam-b", "ipam-a") == ["by ipam-a"] * 3
+    assert [r[1] for r in conn.execute("PRAGMA table_info(vlans)")] == [
+        "id", "vid", "name", "source", "last_seen"]
+
+
+# --- what the review's broken copies got past ----------------------------------------------------
+
+def test_a_stronger_source_takes_a_network_over(conn):
+    poll_landed(conn, "ipam-a")
+    db.save_configured_sources(conn, ["ipam-a", "opnsense"])
+    db.save_subnets(conn, source="ipam-a", rows=[{"cidr": "192.0.2.0/24", "description": "lab"}])
+    db.save_subnets(conn, source="opnsense", rows=[{"cidr": "192.0.2.0/24", "vlan": 7}])
+    assert [tuple(r) for r in conn.execute("SELECT source, vlan, description FROM subnets")] == [
+        ("opnsense", 7, "lab")]
+
+
+def test_only_an_access_points_clients_retire(conn):
+    """A wired place on a switch of the same controller isn't the call's."""
+    for name, role in (("ap1", "ap"), ("sw1", "switch")):
+        db.upsert_device(conn, name=name, source="mine", role=role)
+        db.upsert_endpoint(conn, mac=f"02:00:00:00:00:{name[0].encode().hex()}", source="x",
+                           device=name, interface="p")
+    assert db.retire_clients(conn, source="mine", keep=[]) == 1
+    assert [r[0] for r in conn.execute("SELECT device FROM endpoints WHERE device NOT NULL")] == [
+        "sw1"]
+
+
+def test_a_retired_ports_links_go_with_it(conn):
+    dev = db.upsert_device(conn, name="vm1", source="mine", role="vm")
+    for n in (1, 10):
+        db.upsert_interface(conn, device_id=dev, name=f"Network adapter {n}", source="mine")
+        for source in ("mine", "other"):
+            db.upsert_link(conn, a_device="vm1", a_interface=f"Network adapter {n}",
+                           b_device="sw1", b_interface=str(n), source=source)
+    gone = db.retire_interfaces(conn, source="mine", device="vm1", prefix="Network adapter 1", keep=[])
+    assert gone == ["Network adapter 1"]        # and not 10
+    assert sorted(tuple(r) for r in conn.execute("SELECT a_interface, source FROM links")) == [
+        ("1", "other"), ("10", "mine"), ("10", "other")]
+
+
+def test_a_keep_with_no_known_name_is_refused(conn):
+    assert db.retire_devices(conn, source="mine", keep=["sw1"]) == []       # nothing to lose yet
+    for n in range(3):
+        db.upsert_device(conn, name=f"sw{n}", source="mine", role="switch")
+    db.upsert_device(conn, name="fw1", source="other", role="firewall")
+    with pytest.raises(ValueError, match="keep"):
+        db.retire_devices(conn, source="mine", keep=["typo"])
+    assert conn.execute("SELECT COUNT(*) FROM devices").fetchone()[0] == 4
+    # a VM of this source can be another one's device
+    assert db.retire_devices(conn, source="mine", keep=["fw1.example.net"]) == ["sw0", "sw1", "sw2"]

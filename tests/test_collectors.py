@@ -3312,6 +3312,16 @@ def test_unifi_retires_devices_the_controller_forgot(conn, clean_env, monkeypatc
                         ).fetchone()[0] == 1
 
 
+def test_unifi_retires_only_access_points_and_switches(conn, clean_env, monkeypatch):
+    """The controller lists nothing else, so its silence says nothing about
+    another device of its own."""
+    from patchbay.collectors.unifi import UnifiCollector
+    pdb.upsert_device(conn, name="gw1", source="unifi", role="router")
+    monkeypatch.setattr(httpx, "Client", _UnifiClient)
+    UnifiCollector().collect(_unifi_settings(clean_env), conn)
+    assert conn.execute("SELECT 1 FROM devices WHERE name = 'gw1'").fetchone()
+
+
 class _LnmsFqdnClient(_LnmsClient):
     """ap1 plus a device LibreNMS names by FQDN."""
 
@@ -4094,6 +4104,17 @@ def test_oxidized_vlan_prune_claim_aware(conn, clean_env, monkeypatch):
     OxidizedCollector().collect(_ox_settings(clean_env), conn)
     left = {r[0] for r in conn.execute("SELECT vid FROM vlans")}
     assert left == {22, 31, 40}             # 30 pruned; claimed + foreign kept
+
+
+def test_oxidized_without_a_vlan_to_report_prunes_none(conn, clean_env, monkeypatch):
+    """No config parsed: that says nothing about the VLANs."""
+    from patchbay.collectors.oxidized import OxidizedCollector
+    conn.execute("INSERT INTO vlans (vid, name, source, last_seen) VALUES (30, 'x', 'oxidized', 1)")
+    monkeypatch.setattr(httpx, "Client", _OxClient)
+    monkeypatch.setattr(_OxClient, "nodes", [{**_OxClient.nodes[0], "last": {
+        "status": "no_connection"}}])
+    OxidizedCollector().collect(_ox_settings(clean_env), conn)
+    assert [r[0] for r in conn.execute("SELECT vid FROM vlans")] == [30]
 
 
 # --- VPN tunnels (#42) -------------------------------------------------------
@@ -5360,6 +5381,15 @@ def _vs_rows(conn, dev):
     return sorted(r[0] for r in conn.execute(
         "SELECT i.name FROM interfaces i JOIN devices d ON d.id = i.device_id "
         "WHERE d.name = ?", (dev,)))
+
+
+def test_vsphere_keeps_adapter_vlans_when_it_lists_nothing(conn, clean_env, monkeypatch):
+    """No host and no VM is a vCenter that didn't answer, not an empty one."""
+    pdb.save_adapter_vlans(conn, source="vsphere", rows=[("02:00:00:00:0e:01", 20, "pg")])
+    _vs_poll(monkeypatch, clean_env, conn, [], [])
+    assert conn.execute("SELECT COUNT(*) FROM vnic_vlans").fetchone()[0] == 1
+    _vs_poll(monkeypatch, clean_env, conn, [_vs_host("esx1")], [])
+    assert conn.execute("SELECT COUNT(*) FROM vnic_vlans").fetchone()[0] == 0
 
 
 @pytest.mark.parametrize("vc_name", ["vm-a", "vm-a.example.net"])

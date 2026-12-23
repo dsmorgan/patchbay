@@ -1583,12 +1583,14 @@ FRESH_MAC, OLD_MAC = "02:5e:00:00:0f:01", "02:5e:00:00:0f:02"
 
 
 class _Writes:
-    """A collector that reports one endpoint on sw1 port p1."""
+    """A collector that reports one endpoint on sw1 port p1, for a source that
+    has no poll of its own, so only a complete poll can judge its rows."""
     def collect(self, settings, conn):
         from patchbay import db
-        db.upsert_device(conn, name="sw1", source="stub", role="switch")
-        db.upsert_endpoint(conn, mac=FRESH_MAC, source="stub",
-                           device="sw1", interface="p1")
+        with db.writing_as("stub"):
+            db.upsert_device(conn, name="sw1", source="stub", role="switch")
+            db.upsert_endpoint(conn, mac=FRESH_MAC, source="stub",
+                               device="sw1", interface="p1")
         return "1 endpoint"
 
 
