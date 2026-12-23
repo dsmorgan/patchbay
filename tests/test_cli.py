@@ -6,8 +6,10 @@ misconfigured site, the guard that keeps `demo` off a polled database, and
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import types
+from pathlib import Path
 
 import pytest
 
@@ -153,3 +155,16 @@ def test_main_restores_the_umask_after_a_refusal(clean_env, no_serve, capsys):
         assert os.umask(0o022) == 0o022
     finally:
         os.umask(old)
+
+
+def test_snapshot_without_the_web_extra_names_it(clean_env, tmp_path):
+    """#657: it ended in a traceback. markupsafe comes with the extra's jinja2."""
+    code = ("import sys; sys.modules['markupsafe'] = None; "
+            "from patchbay import cli; sys.exit(cli.main(['snapshot']))")
+    r = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, capture_output=True, text=True,
+                       env={"PATH": os.environ.get("PATH", ""), "PATCHBAY_ENV": os.devnull,
+                            "PATCHBAY_DB": str(tmp_path / "patchbay.db"),
+                            "PYTHONPATH": str(Path(cli.__file__).parents[1])}, timeout=60)
+    assert r.returncode == 2, r.stderr
+    assert "needs the web extra" in r.stderr and "patchbay[web] @ git+" in r.stderr
+    assert "Traceback" not in r.stderr
