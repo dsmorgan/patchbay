@@ -37,10 +37,12 @@ def _pairs(rows: list[sqlite3.Row]) -> list[tuple[Port, Port]]:
 
 
 def far_ends(conn: sqlite3.Connection,
-             expired: Callable[[sqlite3.Row], bool]) -> dict[Port, Port]:
+             expired: Callable[[sqlite3.Row], bool],
+             link_expired: Callable[[sqlite3.Row], bool]) -> dict[Port, Port]:
     """{switch port: the far end of the pass-through cabled to it}, with each
     switch port named as its MAC table names it. Drops the pass-throughs that
-    `expired` says are over, and leaves them and expired cables out.
+    `expired` says are over, and leaves them out, and the cables that
+    `link_expired` says are.
 
     A Settings cable to an end outranks every other source's cable to that end,
     and another source's cable from the same switch to the other end. A
@@ -75,7 +77,7 @@ def far_ends(conn: sqlite3.Connection,
     # (end, other port, whether Settings states it), both directions
     cables: list[tuple[Port, Port, bool]] = []
     for r in conn.execute("SELECT * FROM links"):
-        if r["source"] in INFERRED or expired(r):
+        if r["source"] in INFERRED or link_expired(r):
             continue
         a, b = _ends(r)
         stated = r["source"] in DECLARED
