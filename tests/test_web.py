@@ -3283,10 +3283,42 @@ def test_disconnected_host_is_down_for_the_alert_rule():
 def _rail(body):
     """The rail's totals: {href: (its text, its markup)}, spaces collapsed."""
     nav = body[body.index('<nav class="rail"'):body.index("</nav>", body.index('<nav class="rail"'))]
-    tag = '<span class="rail-tag">VM</span>'                  # collapsed-only, not a word of the line
-    return {href: (" ".join(re.sub(r"<[^>]+>", " ", inner.replace(tag, "")).split()), attrs + inner)
+    worst = r'<span class="tot worst">.*?</span>'             # collapsed-only, not a word of the line
+    return {href: (" ".join(re.sub(r"<[^>]+>", " ", re.sub(worst, "", inner)).split()), attrs + inner)
             for attrs, href, inner in re.findall(
                 r'<a (class="rail-totals[^"]*" href="([^"]+)"[^>]*>)(.*?)</a>', nav, re.S)}
+
+
+def _worst(body):
+    """The collapsed rail's one status for each total: {href: (dot, count)}."""
+    out = {}
+    for href, (_, markup) in _rail(body).items():
+        dot, n = re.search(r'tot worst"><i class="dot (\w+)"></i>(\d+)</span>', markup).groups()
+        out[href] = (dot, int(n))
+    return out
+
+
+@pytest.mark.parametrize("counts,want", [
+    ({"up": 5, "down": 3, "stale": 1, "off": 2}, ("down", 3)),        # only the worst level
+    ({"up": 5, "stale": 1, "paused": 2, "changing": 4, "off": 6}, ("stale", 7)),
+    ({"up": 5, "paused": 2, "off": 6}, ("stale", 2)),
+    ({"up": 8, "off": 6}, ("off", 6)),
+    ({"up": 8, "down": 0, "off": 0}, ("up", 8)),
+    ({"up": 0, "down": 0}, None)])
+def test_worst_count_is_the_worst_level_only(counts, want):
+    from patchbay.attention import worst_count
+    assert worst_count(counts) == want
+
+
+def test_worst_count_levels_are_the_dots_colors(clean_env, tmp_path, client):
+    # one level is one color, so the collapsed rail's dot matches the dots elsewhere
+    from patchbay.attention import DOT_CLASS, worst_count
+    seed(str(tmp_path / "test.db"))
+    css = client.get("/").text
+    def color(cls):
+        return re.findall(r"\.%s\b[^{}]*\{[^}]*?background: (var\(--\w+\))" % cls, css)[-1]
+    for state, cls in DOT_CLASS.items():
+        assert color(worst_count({state: 1})[0]) == color(cls), state
 
 
 def test_rail_counts_devices_and_vms_apart(clean_env, tmp_path, client):
@@ -3365,18 +3397,26 @@ def test_rail_totals_sit_under_overview_and_shrink_when_collapsed(
     at = [body.index(x) for x in ('data-name="Overview"', 'class="rail-totals"',
                                   'class="rail-totals vm"', 'data-name="Alerts"')]
     assert at == sorted(at)
-    # .more is what the collapsed rail hides: all but the total and a nonzero down
+    # .more is what the collapsed rail hides: everything but the icon, the
+    # total, and .worst, which only it shows (#651)
     assert _rail(body)["/"][1].count('class="tot more"') == 2       # up, and 0 down
     assert body.count("--rail-tot-more: none") == 2                 # collapsed, and 640px
-    # the VM line stays collapsed (#596): its head is not .more, its states are, and a
-    # tag names it; the tag shows only where the labels are hidden
+    assert body.count("--rail-tot-worst: none") == 1 and body.count("--rail-tot-worst: flex") == 2
+    # the VM line stays collapsed (#596), and reads the same way as the devices'
     vm = _rail(body)["/guests?state=all"][1]
     assert 'class="rail-totals vm"' in vm and "rail-totals more" not in vm
     assert vm.count('class="tot more"') == 2 and 'class="tot"' not in vm
-    assert '<span class="rail-tag">VM</span>' in vm
-    assert body.count("--rail-tag: none") == 1 and body.count("--rail-tag: inline") == 2
+    for line in _rail(body).values():
+        assert line[1].index('class="rail-icon"') < line[1].index('class="n"')
+        assert line[1].count("tot worst") == 1
+    assert _worst(body) == {"/": ("up", 3), "/guests?state=all": ("up", 1)}   # all up: the totals
     _add_devices(path, ("ap9", "ap", None, "down", 0))
-    assert '<span class="tot"><i class="dot down"></i>1' in _rail(client.get("/").text)["/"][1]
+    assert _worst(client.get("/").text)["/"] == ("down", 1)
+    # a VM that is off counts grey, and one no source reports outranks it
+    _add_devices(path, ("vm-b", "vm", "hyp1", "down", 0), ("vm-c", "vm", "hyp1", "down", 0))
+    assert _worst(client.get("/").text)["/guests?state=all"] == ("off", 2)
+    _add_devices(path, ("vm-d", "vm", "hyp1", "up", 4 * 3600))
+    assert _worst(client.get("/").text)["/guests?state=all"] == ("stale", 1)
     # no VMs, no VM line
     c = sqlite3.connect(path)
     c.execute("DELETE FROM devices WHERE role = 'vm'")

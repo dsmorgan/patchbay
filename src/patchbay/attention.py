@@ -345,6 +345,19 @@ def device_totals(conn: sqlite3.Connection) -> dict:
     return {**tot, "vms": vms}
 
 
+def worst_count(counts: dict) -> tuple[str, int] | None:
+    """The collapsed rail's one status (#651): the dot class and the count of
+    the worst level present in one half of `device_totals`. The levels are the
+    dots' own colors: red is down, amber is stale, paused, or changing, grey
+    is off, and green means that everything is up. None when nothing counts."""
+    for dot, states in (("down", ("down",)), ("stale", ("stale", "paused", "changing")),
+                        ("off", ("off",)), ("up", ("up",))):
+        n = sum(counts.get(s, 0) for s in states)
+        if n:
+            return dot, n
+    return None
+
+
 def link_speed_bps(a: int | None, b: int | None) -> int | None:
     """A link's speed from its two ends, or None when neither reports one.
     The slowest known end wins: Ethernet negotiates one rate for the cable,

@@ -46,7 +46,7 @@ from .attention import (CATEGORIES, DEVICE_ROLES, default_routes, device_dot, de
                         PORT_DOWN_STATES, STALE_MIN,
                         device_totals, drift_report,
                         gateway_state, human_age, human_size, human_speed, ip_sort_key, ipam_link,
-                        link_speed_bps, poll_age, source_ages, speed_tier)
+                        link_speed_bps, poll_age, source_ages, speed_tier, worst_count)
 from .config import (POLL_INTERVAL_DEFAULT, UNREADABLE, environment, load_settings,
                      stored_settings)
 from .place import device_label, unmanaged_label
@@ -397,6 +397,7 @@ ICONS = {
     "neighbor": "M2 9a7 7 0 0014 0A7 7 0 002 9z M9 5.8v6.4 M5.8 9h6.4",
 }
 templates.env.globals["ICONS"] = ICONS
+templates.env.globals["worst_count"] = worst_count
 
 # The nav rail (base.html renders it). Groups are named for the question a
 # page answers, not the mechanism behind it — a rule borrowed from EQDeeps'
@@ -446,6 +447,9 @@ templates.env.globals["NAV_FOOT"] = NAV_FOOT
 # sign for drift, a file for configs, a gear for settings, a pulse for ops)
 NAV_ICONS = {
     "overview": "M2 2h5.5v5.5H2z M10.5 2H16v5.5h-5.5z M2 10.5h5.5V16H2z M10.5 10.5H16V16h-5.5z",
+    # the rail's totals, not pages (#651)
+    "devices": ICONS["switch"],
+    "vms": "M2 3h14v9H2z M9 12v3 M5.5 15h7",
     "topology": "M7.2 3.5a1.8 1.8 0 103.6 0 1.8 1.8 0 10-3.6 0 "
                 "M1.7 14.5a1.8 1.8 0 103.6 0 1.8 1.8 0 10-3.6 0 "
                 "M12.7 14.5a1.8 1.8 0 103.6 0 1.8 1.8 0 10-3.6 0 "
