@@ -309,6 +309,26 @@ To replace an exported file with a newer export, add `--force`.
 | `PATCHBAY_OPEN_SOURCE_EDITING` | `off` | `on` lets everyone who can open patchbay edit the data sources while sign-in is off. See [Who can edit data sources](#who-can-edit-data-sources) |
 | `PATCHBAY_BUILD` | — | Build identity shown in the page header, so "is this the version I think it is?" has an answer. The Dockerfile sets it from the `GIT_SHA` build argument; set it yourself only if you package patchbay some other way |
 
+### Variables for plugins and libraries
+
+patchbay copies the env file's other variables into its own environment, for
+[plugins that read their own](collectors.md) and for the libraries it uses: for example,
+`HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`, and `REQUESTS_CA_BUNDLE`. A variable
+that the container already sets keeps the container's value.
+
+It doesn't copy a variable that changes how programs run:
+
+- Python: `PYTHON...`, such as `PYTHONPATH`
+- the system's loader and C library: `LD_...`, `DYLD_...`, `GLIBC_TUNABLES`, `GCONV_PATH`
+- OpenSSL: `OPENSSL_...`, such as `OPENSSL_CONF`, and `SSLKEYLOGFILE`
+- the shell: `BASH_...`, `ENV`, `SHELLOPTS`, `BASHOPTS`, `IFS`, `PS4`, `ZDOTDIR`
+- where programs and their settings are: `PATH`, `HOME`, `XDG_CONFIG_HOME`
+- git: `GIT_EXEC_PATH`, `GIT_CONFIG...`, `GIT_DIR`, `GIT_COMMON_DIR`, `GIT_WORK_TREE`
+
+Both services name the ones they skip in the log when they start. If you need one,
+set it on the container, under `environment:` in `compose.override.yaml` or with
+`Environment=` in a Podman drop-in.
+
 ### Poll interval
 
 **Time between polls** on **Settings** is how long `patchbay poller` waits after a

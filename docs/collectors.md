@@ -800,7 +800,9 @@ fields:
 A plugin that declares nothing reads its own environment variables, in `configured()`
 and `collect()`, from `os.environ`. Document them in your package's README, and keep the
 naming convention: `<SOURCE>_URL`, `<SOURCE>_TOKEN`, …. patchbay copies the env file's
-variables into `os.environ`, except those of the built-in sources.
+variables into `os.environ`, except those of the built-in sources and
+[those that change how programs run](configuration.md#variables-for-plugins-and-libraries),
+such as `PATH`.
 
 For an install that is managed from files, the operator names a variable for each secret
 under `secret_env` in [the settings file](configuration.md#plugins-in-the-settings-file).

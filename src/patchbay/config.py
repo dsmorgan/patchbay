@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import sqlite3
 import ssl
 from collections import ChainMap
@@ -54,6 +55,32 @@ def environment() -> ChainMap:
     # env file leaves them unset (#335). Lowest, so the env file wins, and a
     # map of its own, so nothing can set its flags from outside.
     return ChainMap(process, file, access.derive(process, file))
+
+
+# Variables that change what code a program runs: patchbay's own processes
+# inherit what load_settings copies from the env file, and it copies none of
+# these (#664). In order: Python, the system's loader and C library, OpenSSL
+# (its config can load a module), a shell's start, where programs are found,
+# the home folder (Python's user packages and git's config), and git, which
+# the build label runs. Named one by one where a plugin's own variable could
+# start the same way (GIT_TOKEN, PYTHONANYWHERE_TOKEN). SSLKEYLOGFILE runs
+# nothing, but it writes the keys of every TLS connection to a file. Proxies,
+# certificate files, and TZ are the operator's to set, so they are copied.
+_RUNTIME = re.compile(
+    r"PYTHON[A-Z0-9]*|PYTHON_.*|__PYVENV_LAUNCHER__"
+    r"|LD_.*|DYLD_.*|GLIBC_TUNABLES|GCONV_PATH"
+    r"|OPENSSL_.*|SSLKEYLOGFILE"
+    r"|BASH_.*|ENV|SHELLOPTS|BASHOPTS|IFS|PS4|ZDOTDIR"
+    r"|PATH|HOME|XDG_CONFIG_HOME"
+    r"|GIT_(EXEC_PATH|CONFIG.*|DIR|COMMON_DIR|WORK_TREE)", re.S)
+
+
+def not_copied(env: ChainMap) -> list[str]:
+    """The names in the env file that load_settings doesn't copy into
+    os.environ because they change how programs run. One that the process
+    has too isn't listed: the process's own value counts, as for any other."""
+    process, file = env.maps[:2]
+    return [name for name in file if name not in process and _RUNTIME.fullmatch(name)]
 
 
 def read_poll_interval(env: ChainMap) -> float:
@@ -532,7 +559,8 @@ def load_settings(*, read_db: bool = True) -> Settings:
     environ = environment()
     for var, value in environ.maps[1].items():
         # a plugin that declares no settings reads its own from os.environ
-        if var not in settings_store.VARS and var not in sources.VARS:
+        if (var not in settings_store.VARS and var not in sources.VARS
+                and not _RUNTIME.fullmatch(var)):
             os.environ.setdefault(var, value)
     env = environ.get
     # malformed entries are skipped, never fatal — but recorded, because a
