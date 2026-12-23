@@ -3,11 +3,12 @@
 # the way its README and the install guides say:
 #
 # 1. Its tests run on a copy of the folder, with patchbay installed.
-# 2. Its image builds on a patchbay image of this checkout.
-# 3. patchbay starts with it and sign-in on. The made-up server starts beside
-#    it, and the plugin's settings go in through the routes that Settings uses:
-#    the connection test, a save, and a poll. The devices appear, and the token
-#    is in no log, page, or database file.
+# 2. A patchbay image builds from this checkout.
+# 3. patchbay starts with plugins.requirements mounting the folder, installing
+#    it at startup, and sign-in on. The made-up server starts beside it, and
+#    the plugin's settings go in through the routes that Settings uses: the
+#    connection test, a save, and a poll. The devices appear, and the token is
+#    in no log, page, or database file.
 #
 #   scripts/starter_plugin_ci.sh docker|podman [BASE_TAG]
 #
@@ -63,12 +64,10 @@ cleanup() {
     "$engine" rm -f "$server" > /dev/null 2>&1
     if [ "$engine" = docker ]; then
         [ -f "$work/compose.yaml" ] && compose down -v > /dev/null 2>&1
-        docker image rm "patchbay-plugins:$tag" > /dev/null 2>&1
     else
         podman rm -f "$run-web" > /dev/null 2>&1
         podman volume rm "$run-data" > /dev/null 2>&1
         podman network rm "$run" > /dev/null 2>&1
-        podman image rm "localhost/patchbay-plugins:$tag" > /dev/null 2>&1
     fi
     [ -n "${built:-}" ] && "$engine" image rm "ghcr.io/dsmorgan/patchbay:$tag" > /dev/null 2>&1
     rm -rf "$work"
@@ -93,7 +92,8 @@ if [ $# -lt 2 ]; then
     "$engine" build -q -t "ghcr.io/dsmorgan/patchbay:$tag" "$here"
 fi
 
-step "build the plugin's image and start patchbay with it"
+step "start patchbay with the plugin in plugins.requirements"
+printf '/plugins\n' > "$work/plugins.requirements"
 if [ "$engine" = docker ]; then
     # patchbay alone, with the guide's own override lines, and the folder as
     # plugins/ beside it, as the README says
@@ -102,19 +102,19 @@ if [ "$engine" = docker ]; then
     awk '/^### Install a plugin$/ { in_part = 1 } in_part && /^ *```yaml$/ { grab = 1; match($0, /^ */); cut = RLENGTH; next }
          grab && /^ *```$/ { exit } grab { print substr($0, cut + 1) }' \
         "$here/docs/deployment.md" > "$work/compose.override.yaml"
-    grep -q 'context: plugins' "$work/compose.override.yaml" \
-        || fail "no override block under Install a plugin in docs/deployment.md"
-    # not --pull: the base image is this checkout's, which no registry has
-    compose build -q
+    grep -q './plugins.requirements:/data/plugins.requirements:ro' "$work/compose.override.yaml" \
+        || fail "no requirements mount under Install a plugin in docs/deployment.md"
     compose up -d
 else
-    # docs/podman.md's build, then plain containers in place of the units
-    podman build -q --pull=never --build-arg "PATCHBAY_VERSION=$tag" \
-        -t "localhost/patchbay-plugins:$tag" "$plugin"
+    # plain containers in place of the units, with the same two mounts the
+    # Podman guide's drop-ins add
     podman network create "$run" > /dev/null
     # PATCHBAY_STACK as the units set it: a new install then asks for a password
     podman run -d --name "$run-web" --network "$run" -p "127.0.0.1:$port:8080" -e PATCHBAY_STACK=2 \
-        -v "$run-data:/data" "localhost/patchbay-plugins:$tag" > /dev/null
+        -v "$run-data:/data" \
+        -v "$work/plugins.requirements:/data/plugins.requirements:ro,z" \
+        -v "$plugin:/plugins:ro,z" \
+        "ghcr.io/dsmorgan/patchbay:$tag" > /dev/null
 fi
 
 step "start the made-up server"
@@ -127,7 +127,7 @@ if [ "$engine" = docker ]; then
 else
     podman run -d --name "$server" --network "$run" \
         -v "$plugin/made_up_server.py:/srv/made_up_server.py:ro,z" \
-        --entrypoint python "localhost/patchbay-plugins:$tag" \
+        --entrypoint python "ghcr.io/dsmorgan/patchbay:$tag" \
         /srv/made_up_server.py --host 0.0.0.0 --token "$token" > /dev/null
 fi
 

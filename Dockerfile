@@ -10,6 +10,13 @@
 FROM ghcr.io/astral-sh/uv:0.14.0 AS uv
 FROM python:3.13-slim
 
+# Plugins named by plugins.requirements are installed at startup with uv;
+# git lets a requirement name a git+https source. Without a compiler, a
+# plugin's own dependencies need wheels or a pure-Python source build.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates git \
+ && rm -rf /var/lib/apt/lists/*
+
 COPY --from=uv /uv /bin/uv
 WORKDIR /app
 ENV UV_COMPILE_BYTECODE=1 \
@@ -27,6 +34,10 @@ COPY README.md LICENSE ./
 COPY src ./src
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --extra web --no-editable
+# Freeze what the image shipped with before anything is added at runtime, so
+# a plugin at startup can't replace a library patchbay was tested with.
+RUN uv pip freeze --python /app/.venv/bin/python \
+    | grep -vE '^(patchbay([=@ ]|$)|-e )' > /app/patchbay-constraints.txt
 ENV PATH="/app/.venv/bin:$PATH"
 
 # Runs as a fixed unprivileged user and never chowns anything. /data is

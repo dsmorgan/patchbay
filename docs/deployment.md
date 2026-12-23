@@ -298,74 +298,128 @@ services:
 ### Install a plugin
 
 A plugin adds a data source that patchbay doesn't have
-([Writing a collector](collectors.md)). It's a Python package, and the image has
-no way to add one while it runs, so you build a small image on top of
-patchbay's.
+([Writing a collector](collectors.md)). It's a Python package, and the image
+installs it at startup from `plugins.requirements` in the data directory, so
+most installs need no image of their own.
 
 > **A plugin is trusted code.** It runs inside patchbay and can read
 > everything that patchbay can: the database, the key file, and the address and
 > credential of every source. Install only a plugin whose author you trust,
-> and pin its version.
+> and pin its version or commit.
 
-1. Beside `compose.yaml`, create `plugins/Dockerfile`. Replace the package and
-   version in the last `RUN` line with your plugin's:
+1. Beside `compose.yaml`, create `plugins.requirements` with one requirement
+   per line, in the format `uv pip` accepts: a package and version, a
+   `git+https` address with a commit, a wheel or source address, or a path in
+   the container. For example:
 
-   ```dockerfile
-   ARG PATCHBAY_VERSION=latest
-   FROM ghcr.io/dsmorgan/patchbay:${PATCHBAY_VERSION}
-   USER root
-   # keep every library that patchbay uses at the version it was tested with
-   RUN uv pip freeze --python /app/.venv/bin/python | grep -v '^patchbay' > /tmp/pins.txt
-   RUN uv pip install --python /app/.venv/bin/python --no-cache --constraints /tmp/pins.txt \
-       patchbay-example==1.2.3
-   USER 10001:10001
+   ```text
+   patchbay-example==1.2.3
+   # git+https://github.com/example/patchbay-acme.git@0123456789abcdef
+   # https://example.net/patchbay-acme-1.0.0-py3-none-any.whl
    ```
 
-   For a plugin that isn't on PyPI, copy its folder in (`COPY my-plugin
-   /tmp/my-plugin`) and install `/tmp/my-plugin`.
+   An unpinned branch or version can change the code that runs on the next
+   restart. The image has `git` for `git+https` sources; it has no compiler,
+   so a plugin's own dependencies need wheels or a pure-Python source build.
+   The image's own libraries are pinned as constraints, so a plugin cannot
+   replace them with another version.
 
 1. Add this to `compose.override.yaml`. Both services need the plugin: the
    poller runs it, and the web service lists it and runs the **Poll** button.
 
    ```yaml
-   x-plugins: &plugins
-     image: patchbay-plugins:${PATCHBAY_VERSION:-latest}
-     pull_policy: never
-     build:
-       context: plugins
-       args:
-         PATCHBAY_VERSION: ${PATCHBAY_VERSION:-latest}
-
    services:
-     patchbay: *plugins
-     poller: *plugins
+     patchbay:
+       volumes:
+         - ./plugins.requirements:/data/plugins.requirements:ro
+         - ./plugins:/plugins:ro
+     poller:
+       volumes:
+         - ./plugins.requirements:/data/plugins.requirements:ro
+         - ./plugins:/plugins:ro
    ```
 
-   Keep `pull_policy: never`. Without it, `docker compose pull` looks for an
-   image of that name on Docker Hub, where anyone could publish one.
+   If the plugin comes from PyPI, a wheel address, or a `git+https` address,
+   delete the two `./plugins:/plugins:ro` lines. To install from a folder,
+   put the plugin at `./plugins` and add `/plugins` on a line in
+   `plugins.requirements`. With a named data volume instead of an override,
+   put `plugins.requirements` in `/data` with the [one-off
+   container](#move-files-into-and-out-of-a-volume); both services see it.
 
-1. Build the image and start it:
+1. If the plugin's README lists environment variables, put them in
+   [`data/.env`](#patchbays-env-file-dataenv). Most plugins need none: you set them
+   up on **Settings**.
+
+1. Start it:
 
    ```sh
-   docker compose build --pull && docker compose up -d
+   docker compose up -d
    ```
+
+   On start, before the web UI or poller runs, each service installs the
+   requirements into the data volume if they changed. To watch that, run
+   `docker compose logs patchbay` and look for `patchbay: installing plugins`.
+   If installation fails, patchbay logs the error, keeps the previous plugin
+   set, and still starts.
 
 1. Open **Settings > Sources**. The plugin's row says whether it loaded, and if
    not, why. If it says that you haven't set it up, select **Add a source**.
    With sign-in off, [import its
    settings](configuration.md#plugins-in-the-settings-file) instead.
 
-At every upgrade, build the image again. `docker compose pull` updates only the
-other images, and patchbay stays on the old release until you build:
+At an upgrade, pull the new image and recreate the services; no build step is
+needed. A changed base image reinstalls the plugins under its new constraints:
 
 ```sh
-docker compose pull && docker compose build --pull && docker compose up -d
+docker compose pull && docker compose up -d
 ```
 
-To remove the plugin, delete those lines from `compose.override.yaml` and run
-`docker compose up -d`. Then delete its source on **Settings > Sources**, if you set
-it up there. Until you do, each poll says that the plugin isn't installed, and the source
-goes stale. What the plugin reported ages out, as with any source that you remove.
+After editing `plugins.requirements`, restart both services
+(`docker compose restart patchbay poller`). To remove a plugin, delete its
+line from `plugins.requirements` (or empty the file) and restart. What it
+reported ages out, as with any source that you remove; its settings stay on
+**Settings > Sources** until you delete them there.
+
+#### Build a plugin image instead
+
+If you prefer an immutable image with the plugin baked in, build a small one
+on top of patchbay's. Replace the package and version in the last `RUN` line
+with your plugin's:
+
+```dockerfile
+ARG PATCHBAY_VERSION=latest
+FROM ghcr.io/dsmorgan/patchbay:${PATCHBAY_VERSION}
+USER root
+# keep every library that patchbay uses at the version it was tested with
+RUN uv pip freeze --python /app/.venv/bin/python | grep -v '^patchbay' > /tmp/pins.txt
+RUN uv pip install --python /app/.venv/bin/python --no-cache --constraints /tmp/pins.txt \
+    patchbay-example==1.2.3
+USER 10001:10001
+```
+
+For a plugin that isn't on PyPI, copy its folder in (`COPY my-plugin
+/tmp/my-plugin`) and install `/tmp/my-plugin`. Put the Dockerfile in
+`plugins/Dockerfile` and use this override instead of the one above:
+
+```yaml
+x-plugins: &plugins
+  image: patchbay-plugins:${PATCHBAY_VERSION:-latest}
+  pull_policy: never
+  build:
+    context: plugins
+    args:
+      PATCHBAY_VERSION: ${PATCHBAY_VERSION:-latest}
+
+services:
+  patchbay: *plugins
+  poller: *plugins
+```
+
+Keep `pull_policy: never`. Without it, `docker compose pull` looks for an
+image of that name on Docker Hub, where anyone could publish one. Build and
+start with `docker compose build --pull && docker compose up -d`, and repeat
+the build at every upgrade with
+`docker compose pull && docker compose build --pull && docker compose up -d`.
 
 ### Refresh the stack file
 

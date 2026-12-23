@@ -338,6 +338,7 @@ ALLOWED_RAW_IMPORTS = {
     ("cli.py", "subprocess"),             # poller: runs `patchbay poll`
     ("healthcheck.py", "urllib.request"), # one GET of this container's own /healthz (#329)
     ("source_check.py", "subprocess"),    # runs itself, to end a connection test in time
+    ("plugin_install.py", "subprocess"),  # runs uv to install a container plugin
     ("web.py", "subprocess"),             # git rev-parse for the build label
     ("collectors/vsphere.py", "socket"),  # the default timeout for pyVmomi
     ("limits.py", "socket"),              # ends a request that takes too long

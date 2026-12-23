@@ -162,30 +162,36 @@ units create an empty `.env` and `init.env` on first start.
 A plugin adds a data source that patchbay doesn't have. Read what it can
 access first: a plugin is trusted code, which can read everything that patchbay
 can, including every source's credential
-([Install a plugin](deployment.md#install-a-plugin)).
+([Install a plugin](deployment.md#install-a-plugin)). The image installs it at
+startup from `plugins.requirements`, so no image of your own is needed.
 
-1. Create `~/patchbay-plugins/Dockerfile` as in step 1 there.
+1. Create `~/patchbay-plugins/requirements.txt` with one requirement per line:
 
-1. Build it on the release that your units run (set `VERSION` to it):
-
-   ```sh
-   VERSION=X.Y.Z
-   podman build --pull=newer --build-arg PATCHBAY_VERSION=$VERSION \
-     -t localhost/patchbay-plugins:$VERSION ~/patchbay-plugins
+   ```text
+   patchbay-example==1.2.3
    ```
 
-1. Set the image of `patchbay` and `patchbay-poller`; the other units keep
+   Pin versions or commit SHAs. A `git+https` address works because the image
+   has `git`; the image has no compiler, so dependencies need wheels or a
+   pure-Python source build. For a plugin shipped as a folder, put it at
+   `~/patchbay-plugins/plugin` and add `/plugins` on a line in the file.
+
+1. Mount the file in `patchbay` and `patchbay-poller`; the other units keep
    theirs. With Podman 5.0 and later, use a drop-in for each:
 
    ```sh
    for unit in patchbay patchbay-poller; do
      dropin=~/.config/containers/systemd/$unit.container.d
      mkdir -p $dropin
-     printf '[Container]\nImage=localhost/patchbay-plugins:%s\n' "$VERSION" > $dropin/plugins.conf
+     printf '[Container]\nVolume=%s/requirements.txt:/data/plugins.requirements:ro,z\n' \
+       "$HOME/patchbay-plugins" > $dropin/plugins.conf
    done
    ```
 
-   With Podman 4.9, edit the `Image=` line in a full copy of both units.
+   For a plugin folder, add
+   `Volume=%s/plugin:/plugins:ro,z` with the same path to those two files.
+   With Podman 4.9, add the same `Volume=` lines to full copies of both
+   units.
 
 1. Restart, and open **Settings > Sources** to see whether the plugin loaded, and
    to set it up:
@@ -195,10 +201,18 @@ can, including every source's credential
    systemctl --user restart patchbay
    ```
 
-The drop-ins pin patchbay to that release. At each [upgrade](#upgrade), repeat
-the build and the drop-ins with the new version after the download and before
-you stop the stack. Otherwise the two units stay on the old release. To
-[go back](#go-back), build on the earlier release and set the drop-ins to it.
+On restart, each service installs the requirements before starting. If
+installation fails, `journalctl --user -u patchbay` has the error, the previous
+plugin set stays, and patchbay still starts.
+
+At an [upgrade](#upgrade), no plugin image rebuild is needed: replace the
+units, reload, and restart as usual. After editing `requirements.txt`, restart
+both services. To remove a plugin, remove its line or empty the file and
+restart.
+
+If you prefer an image with the plugin baked in, follow [Build a plugin image
+instead](deployment.md#build-a-plugin-image-instead), and set `Image=` on the
+`patchbay` and `patchbay-poller` units to that image.
 
 ### Keep a volume in a host folder
 
