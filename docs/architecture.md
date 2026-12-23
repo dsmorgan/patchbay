@@ -43,8 +43,10 @@ flowchart LR
 Two boundaries make the sources replaceable. Differences between switch vendors end at LibreNMS and
 Oxidized, so a switch that they support needs no code here. And everything after the collectors
 reads only the shared model, so another IPAM needs one collector and no change to a page. The
-exceptions read a source while you wait: the traffic graphs, from LibreNMS, and Oxidized's config
-text on **Configs**.
+exceptions read a source while you wait: the traffic graphs, from LibreNMS or, when chosen
+under **Settings > Statistics**, from a registered statistics backend such as Grafana with a
+Prometheus-compatible datasource, and Oxidized's config text on **Configs**. A statistics
+backend is an adapter in `src/patchbay/stats/`; adding one takes no change to a page.
 
 No source is required. Each page shows what the evidence allows: without IPAM there is no drift
 report, and without config backup, VLAN membership comes from SNMP and your declarations.

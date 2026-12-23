@@ -19,6 +19,7 @@ searches all of them.
 | VLANs | Trunks that carry only some VLANs, and the order on **Routed** | [Cables and other facts](declarations.md) |
 | Panels | Patch panels | [Cables and other facts](declarations.md) |
 | Polling | The time between polls, LibreNMS options, and the release check | This page |
+| Statistics | Device graphs and optional port-rate polling | This page |
 | Backups | Database backups, snapshots, and config versions to keep | [Back up and restore](backup.md), [Snapshots](snapshots.md) |
 | Sign-in | The password, the sign-in lifetime, and the MCP token | [Sign-in](sign-in.md), [MCP](mcp.md) |
 | File | Import, export, and recent changes | [The settings file](settings-file.md) |
@@ -77,6 +78,36 @@ takes the daily backup and snapshot when they're due.
 | Collect discard rates from LibreNMS | Off | Stores discard rates, at the cost of one more request in each poll for each port on a known cable. No page or alert uses them yet |
 | Pin LibreNMS devices to their DNS addresses | Once | Keeps monitoring working while DNS is down. See [DNS outages](dns-outage.md) |
 | Check for new releases | On | Asks GitHub once a day. See [Upgrade](upgrade.md) |
+
+## Statistics backend
+
+The **Statistics** tab chooses where device graphs and optional port rates come from.
+**LibreNMS** is the default and keeps the current behavior. Choose **Grafana** to query a
+Prometheus-compatible datasource (for example VictoriaMetrics) through Grafana.
+
+- Add a **Grafana** data source with its address and a read-only service-account token,
+  then set **Grafana datasource UID** to the datasource's UID (such as `mimir`).
+- Graphs are rendered by Grafana's `/render/d-solo/<uid>/...` image endpoint (served by the
+  standalone `grafana-image-renderer` service that Grafana reaches through
+  `[rendering] server_url`). The dashboard named by **Grafana dashboard UID** (default
+  `patchbay`) needs four timeseries panels, each with a textbox variable `expr` as its
+  target expression and `title` as its title (`{{series}}` as the legend): `panelId=1`
+  for bits/s (`Bps`, port traffic), `panelId=2` for packets/s (`pps`, unicast packets,
+  errors, and discards), `panelId=3` for percent (CPU, memory, storage), and `panelId=4`
+  for Celsius (temperature). Import [grafana-dashboard.json](grafana-dashboard.json) for
+  this dashboard; its UID is `patchbay`. Patchbay passes the full PromQL in `var-expr`
+  and the device/interface name in `var-title`; TX/Out traffic is negated in the query so
+  it draws below the axis. If the backend is unreachable or has no data for a
+  device/interface, the graph or section is omitted; snapshots embed rendered images as
+  data URIs.
+- **Poll port rates from the statistics backend** is off by default. When on, the poll
+  writes per-port bit rates, errors, and discards from the `snmp` job into `rate_history`
+  and the ports' current rates (only interfaces already in patchbay; container/virtual
+  interfaces are ignored). Existing collectors keep writing their rates either way. The
+  poll shows as source `grafana` on `/ops`.
+- The backend is extensible: adapters register in `src/patchbay/stats/` and can declare
+  their own settings, data source, connection test, graphs, and optional rate polling,
+  so a direct Prometheus/VictoriaMetrics adapter can be added without core changes.
 
 ## Set the time zone
 

@@ -45,7 +45,10 @@ REQUIRED = {
     "docs/opnsense.md": ("dhcp-leases", "privileges"),
     "docs/pfsense.md": ("before-you-start",),
     "docs/plugins.md": ("install-it",),     # the starter plugin
-    "docs/settings.md": ("choose-how-often-patchbay-polls", "other-polling-options"),
+    "docs/settings.md": (
+        "choose-how-often-patchbay-polls", "other-polling-options",
+        "statistics-backend",
+    ),
     "docs/sign-in.md": ("set-how-long-a-sign-in-lasts",),
     "docs/snapshots.md": (
         "copy-snapshots-off-the-host", "retention", "take-a-snapshot",

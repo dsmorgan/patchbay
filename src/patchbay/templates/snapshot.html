@@ -113,7 +113,7 @@ network.{% endif %}</p>
     {% endfor %}
   </div>
   {% elif d.graphs_missing %}
-  <p class="muted snapnote">Traffic graphs unavailable: LibreNMS was unreachable when this snapshot was generated ({{ graphs_error }}).</p>
+  <p class="muted snapnote">Traffic graphs unavailable: {{ graphs_backend }} was unreachable when this snapshot was generated ({{ graphs_error }}).</p>
   {% endif %}
 </section>
 {% endfor %}

@@ -315,7 +315,7 @@ def _discover_entry_points() -> None:
 def built_in_collectors() -> dict[str, Collector]:
     """The collectors that ship with patchbay. Loads no plugin."""
     # import here so registration side effects run exactly once, lazily
-    from . import librenms, opnsense, oxidized, pfsense, phpipam, unifi, vsphere  # noqa: F401
+    from . import grafana, librenms, opnsense, oxidized, pfsense, phpipam, unifi, vsphere  # noqa: F401
 
     return {n: c for n, c in _REGISTRY.items()
             if type(c).__module__.startswith(f"{__name__}.")}
@@ -389,11 +389,15 @@ def failed_checks() -> frozenset[str]:
 
 
 def available(settings: Settings) -> dict[str, Collector]:
-    found = {n: c for n, c in all_collectors().items() if check_configured(n, c, settings)[0]}
-    return (found | {n: Unusable(n, UNREADABLE.format(why=why))
-                     for n, why in settings.unusable.items()}
-            | {n: Unusable(n, INCOMPLETE.format(why=why))
-               for n, why in settings.incomplete.items()})
+    collectors = all_collectors()
+    found = {n: c for n, c in collectors.items() if check_configured(n, c, settings)[0]}
+    blocked = {n: Unusable(n, UNREADABLE.format(why=why))
+               for n, why in settings.unusable.items()
+               if n in collectors
+               and getattr(collectors[n], "unusable_matters", lambda s: True)(settings)}
+    incomplete = {n: Unusable(n, INCOMPLETE.format(why=why))
+                  for n, why in settings.incomplete.items()}
+    return found | blocked | incomplete
 
 
 def poll_mode(collector: Collector, settings: Settings) -> str | None:
