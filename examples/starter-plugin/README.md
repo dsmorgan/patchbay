@@ -105,12 +105,13 @@ sign-in on, at 0.51.0 or later. Run the `docker compose` commands below in the
 folder with `compose.yaml`.
 
 1. Copy your plugin's folder to `plugins`, beside `compose.yaml`.
+1. Create `plugins.requirements`, containing `/plugins` on a line.
 1. Add the `compose.override.yaml` lines from [Install a
    plugin](https://github.com/dsmorgan/patchbay/blob/main/docs/deployment.md#install-a-plugin).
-1. Build the image and start it:
+1. Start it; the image installs the plugin at startup:
 
    ```sh
-   docker compose build --pull && docker compose up -d
+   docker compose up -d
    ```
 
 To try it with the made-up controller, start that beside patchbay:
@@ -127,17 +128,18 @@ Remove it with `docker rm -f starter-server`.
 
 You need patchbay [installed with the Podman
 units](https://github.com/dsmorgan/patchbay/blob/main/docs/podman.md), at 0.51.0
-or later. Follow
-[Install a plugin](https://github.com/dsmorgan/patchbay/blob/main/docs/podman.md#install-a-plugin),
-with your plugin's folder, `Dockerfile` included, as `~/patchbay-plugins`.
+or later. Put your plugin's folder at `~/patchbay-plugins/plugin`, create
+`~/patchbay-plugins/requirements.txt` containing `/plugins`, and follow
+[Install a plugin](https://github.com/dsmorgan/patchbay/blob/main/docs/podman.md#install-a-plugin)
+to mount both in the patchbay units.
 
-To try it with the made-up controller, start that on patchbay's network, with the
-image that you built:
+To try it with the made-up controller, start that on patchbay's network with
+patchbay's image:
 
 ```sh
 podman run -d --name starter-server --network patchbay-default \
-  -v "$HOME/patchbay-plugins/made_up_server.py:/srv/made_up_server.py:ro,z" \
-  --entrypoint python localhost/patchbay-plugins:$VERSION \
+  -v "$HOME/patchbay-plugins/plugin/made_up_server.py:/srv/made_up_server.py:ro,z" \
+  --entrypoint python "ghcr.io/dsmorgan/patchbay:${VERSION:-latest}" \
   /srv/made_up_server.py --host 0.0.0.0
 ```
 
