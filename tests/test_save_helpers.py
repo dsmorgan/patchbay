@@ -287,6 +287,108 @@ def test_retire_clients(conn):
     assert conn.execute("SELECT COUNT(*) FROM endpoints WHERE ip = '192.0.2.1'").fetchone()[0] == 3
 
 
+def _place(conn, mac="1"):
+    return conn.execute("SELECT device FROM endpoints WHERE mac = ?",
+                        (f"02:00:00:00:00:0{mac}",)).fetchone()[0]
+
+
+def _wifi_poll(conn, source, clients, *, ap=None):
+    """One poll of a controller: {last digit of the MAC: access point}, as it
+    spells the names. `ap` lists the access points that it owns."""
+    for name in ap or ():
+        db.upsert_device(conn, name=name, source=source, role="ap")
+    for i, dev in clients.items():
+        db.upsert_endpoint(conn, mac=f"02:00:00:00:00:0{i}", source=source, device=dev,
+                           interface="ssid")
+    taken = db.retire_clients(conn, source=source,
+                              keep=[f"02:00:00:00:00:0{i}" for i in clients])
+    nm.normalize(conn)
+    return taken
+
+
+def _arp(conn, mac="1"):
+    """A firewall still sees the client, and is the last to write its row."""
+    db.upsert_endpoint(conn, mac=f"02:00:00:00:00:0{mac}", source="fw", ip="192.0.2.1")
+
+
+@pytest.mark.parametrize("name, owner, role, spelled", [
+    ("ap1", "librenms", "ap", "AP1"),           # the controller spells it differently
+    ("ap1", "librenms", "ap", "ap1"),           # ...or forgets one that another source has
+    ("rtr1", "librenms", "router", "rtr1"),     # a router with Wi-Fi
+    ("rtr1", "mine", "router", "rtr1")])
+def test_a_client_leaves_the_place_that_its_source_gave_it(conn, name, owner, role, spelled):
+    db.upsert_device(conn, name=name, source=owner, role=role)
+    listed = [spelled] if spelled != name else []       # its own record, which is merged
+    for _ in range(2):
+        assert _wifi_poll(conn, "mine", {1: spelled, 2: spelled}, ap=listed) == 0
+    _arp(conn)
+    assert _place(conn) == name
+    assert _wifi_poll(conn, "mine", {2: spelled}, ap=listed) == 1
+    assert _place(conn) is None and _place(conn, "2") == name
+
+
+def test_a_client_that_another_source_has_keeps_its_place(conn):
+    db.upsert_device(conn, name="ap1", source="mine", role="ap")
+    _wifi_poll(conn, "mine", {1: "ap1"})
+    _wifi_poll(conn, "other", {1: "ap1"})
+    # also on its own access point, and poll after poll
+    for _ in range(2):
+        assert _wifi_poll(conn, "mine", {}) == 0 and _place(conn) == "ap1"
+    # the other source loses it too: the next poll of either takes it off
+    _wifi_poll(conn, "other", {})
+    _wifi_poll(conn, "mine", {})
+    assert _place(conn) is None
+
+
+def test_a_source_that_stopped_answering_holds_no_client_for_long(conn, monkeypatch):
+    db.upsert_device(conn, name="ap1", source="librenms", role="ap")
+    _wifi_poll(conn, "mine", {1: "ap1"})
+    _wifi_poll(conn, "other", {1: "ap1"})
+    assert _wifi_poll(conn, "mine", {}) == 0
+    later = db.now() + nm.EVIDENCE_TTL + 1
+    monkeypatch.setattr(db, "now", lambda: later)
+    assert _wifi_poll(conn, "mine", {}) == 1 and _place(conn) is None
+
+
+def test_a_client_that_moved_keeps_its_new_place(conn):
+    db.upsert_device(conn, name="ap1", source="librenms", role="ap")
+    db.upsert_device(conn, name="ap2", source="librenms", role="ap")
+    _wifi_poll(conn, "mine", {1: "ap1", 2: "ap1", 3: "ap1"})
+    _wifi_poll(conn, "other", {1: "ap2"})           # another controller has it now
+    # one is on a wire: the switch's table places it
+    db.save_mac_table(conn, source="sw", rows=[{"device": "sw1", "interface": "1/0/1",
+                                                "mac": "02:00:00:00:00:02"}])
+    db.upsert_endpoint(conn, mac="02:00:00:00:00:02", source="fdb", device="sw1",
+                       interface="1/0/1")
+    # one is connected, with an access point that the controller doesn't name
+    db.upsert_endpoint(conn, mac="02:00:00:00:00:03", source="mine")
+    assert db.retire_clients(conn, source="mine", keep=["02:00:00:00:00:03"]) == 0
+    assert [_place(conn, m) for m in "123"] == ["ap2", "sw1", "ap1"]
+
+
+def test_a_port_that_a_source_kept_for_a_client_is_no_wireless_place(conn):
+    """The controller lists a client and names no access point, so the row keeps
+    the switch port: leaving the controller's list doesn't take it off."""
+    db.save_mac_table(conn, source="sw", rows=[{"device": "sw1", "interface": "1/0/1",
+                                                "mac": "02:00:00:00:00:01"}])
+    db.upsert_endpoint(conn, mac="02:00:00:00:00:01", source="fdb", device="sw1",
+                       interface="1/0/1")
+    db.upsert_endpoint(conn, mac="02:00:00:00:00:01", source="mine")
+    db.retire_clients(conn, source="mine", keep=["02:00:00:00:00:01"])
+    assert db.retire_clients(conn, source="mine", keep=[]) == 0 and _place(conn) == "sw1"
+
+
+def test_the_wireless_clients_of_a_retired_router_leave_it(conn):
+    db.upsert_device(conn, name="rtr1", source="mine", role="router")
+    db.upsert_device(conn, name="ap1", source="mine", role="ap")
+    _wifi_poll(conn, "mine", {1: "rtr1"})
+    db.upsert_endpoint(conn, mac="02:00:00:00:00:02", source="fdb", device="rtr1",
+                       interface="lan1")
+    _arp(conn)
+    assert db.retire_devices(conn, source="mine", keep=["ap1"]) == ["rtr1"]
+    assert _place(conn) is None and _place(conn, "2") == "rtr1"
+
+
 def test_a_vm_that_is_another_sources_device(conn):
     db.upsert_device(conn, name="fw1", source="fw", role="firewall", os="exfw")
     assert db.upsert_vm(conn, name="fw1.example.net", source="virt", host="h1", os="linux") is None
