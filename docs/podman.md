@@ -137,6 +137,51 @@ drop-in, so that `patchbay` and the poller use the same zone. Don't put a secret
 The Compose file's other keys, such as `PATCHBAY_PORT`, do nothing here. The
 units create an empty `.env` and `init.env` on first start.
 
+### Install a plugin
+
+A plugin adds a data source that patchbay doesn't have. Read what it can
+access first: a plugin is trusted code, which can read everything that patchbay
+can, including every source's credential
+([Install a plugin](deployment.md#install-a-plugin)).
+
+1. Create `~/patchbay-plugins/Dockerfile` as in step 1 there.
+
+1. Build it on the release that your units run:
+
+   ```sh
+   VERSION=0.44.0
+   podman build --pull=newer --build-arg PATCHBAY_VERSION=$VERSION \
+     -t localhost/patchbay-plugins:$VERSION ~/patchbay-plugins
+   ```
+
+1. Set the image of `patchbay` and `patchbay-poller`; the other units keep
+   theirs. With Podman 5.0 and later, use a drop-in for each:
+
+   ```sh
+   cd ~/.config/containers/systemd
+   for unit in patchbay patchbay-poller; do
+     mkdir -p $unit.container.d
+     printf '[Container]\nImage=localhost/patchbay-plugins:%s\n' "$VERSION" > $unit.container.d/plugins.conf
+   done
+   ```
+
+   With Podman 4.9, edit the `Image=` line in a full copy of both units.
+
+1. Put the plugin's own variables in `/data/.env`, in the `patchbay-data` volume
+   ([Move files into and out of a volume](deployment.md#move-files-into-and-out-of-a-volume)).
+
+1. Restart, and open **Settings > Sources** to see whether the plugin loaded:
+
+   ```sh
+   systemctl --user daemon-reload
+   systemctl --user restart patchbay
+   ```
+
+The drop-ins pin patchbay to that release. At each [upgrade](#upgrade), after
+you replace the units and before you restart, repeat the build and the drop-ins
+with the new version. Otherwise the two units stay on the old release. To
+[go back](#go-back), build on the earlier release and set the drop-ins to it.
+
 ### Keep a volume in a host folder
 
 To put a volume in a host folder, make its unit a bind mount. This moves

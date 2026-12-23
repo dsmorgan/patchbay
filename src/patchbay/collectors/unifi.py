@@ -14,7 +14,8 @@ from typing import Any
 import httpx
 
 from ..config import Settings
-from .. import db, limits
+from .. import db, limits, source_kinds
+from ..sources import SOURCES
 from ..words import counted
 from . import register
 
@@ -155,6 +156,8 @@ def sign_in(client: httpx.Client, settings: Settings) -> None:
 
 class UnifiCollector:
     name = NAME
+    kind = source_kinds.CONTROLLER
+    title = SOURCES[NAME].title
 
     def configured(self, settings: Settings) -> bool:
         return bool(settings.unifi_url and settings.unifi_user and settings.unifi_pass)

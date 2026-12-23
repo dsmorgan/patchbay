@@ -28,6 +28,8 @@ from typing import Any, Mapping
 from . import settings_store as store
 from .attention import human_speed
 from .device_view import seen_stale
+from .link_sources import marks
+from .source_kinds import port_group_sources
 from .config import (ALERT_SNAPSHOT_COOLDOWN_DEFAULT, ALERT_SNAPSHOT_KEEP_DEFAULT,
                      CONFIG_KEEP_DEFAULT, POLL_INTERVAL_DEFAULT)
 from .normalize import canonical_name, declared_name_resolver
@@ -668,9 +670,10 @@ class Known:
         carries, tagged or not, as the VLAN filter compares them. Empty:
         nothing says. The port needn't be in `interfaces`: filters match
         port_vlans by its names."""
+        made = port_group_sources()
         return {r[0] for r in self._conn.execute(
             "SELECT vid FROM port_vlans WHERE device = ? AND interface = ? "
-            "AND source != 'vsphere'", (device, port))}
+            f"AND source NOT IN ({marks(made)})", (device, port, *made))}
 
     def own_name(self, name: str) -> str | None:
         """The name patchbay has for what someone calls `name`, or None."""

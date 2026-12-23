@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Mapping
 
-from . import alerting, db, dns_fallback, managed, settings_store
+from . import alerting, db, dns_fallback, managed, settings_store, source_kinds
 from .collectors import poll_mode
 from .config import Settings, environment, load_settings
 from .sources import hide
@@ -313,6 +313,8 @@ def _run(conn, settings, collectors, report, configured, full, normalize) -> Cyc
         started, began = time.monotonic(), db.now()
         try:
             summary = collector.collect(settings, conn)
+            # with its rows, and before the normalize pass that ranks them
+            source_kinds.record(conn, name, collector)
             # in the collection's own transaction (#183): freshness counts a
             # collection only once its data has landed
             db.record_source_success(conn, name, began)

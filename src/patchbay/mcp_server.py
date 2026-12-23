@@ -274,7 +274,7 @@ class LinkHit(BaseModel):
     peer: str
     peer_interface: str
     source: str = Field(description="Who reported the cable: lldp, unifi, "
-                        "declared, fdb-uplink, vsphere-hint")
+                        "declared, fdb-uplink, vsphere-hint, or a plugin's name")
 
 
 class IpamHit(BaseModel):
@@ -527,7 +527,7 @@ class Cable(BaseModel):
     peer: str = Field(description="The device at the far end")
     peer_interface: str
     source: str = Field(description="Who reported the cable: lldp, unifi, "
-                        "declared, fdb-uplink, vsphere-hint")
+                        "declared, fdb-uplink, vsphere-hint, or a plugin's name")
 
 
 class CounterHistory(BaseModel):
@@ -1129,7 +1129,7 @@ class TopologyLink(BaseModel):
     b_seen_minutes: int | None
     evidence: str = Field(
         description="Who reported the edge: lldp, unifi, declared, fdb-uplink, "
-                    "vsphere-hint, or fdb-inference for a cable; fdb-host for "
+                    "vsphere-hint, fdb-inference, or a plugin's name for a cable; fdb-host for "
                     "a wired host learned from a MAC table (declared when the "
                     "operator declared that cable); virtualized for a VM on "
                     "its hypervisor; wan, tunnel, or oob")
@@ -1577,7 +1577,7 @@ class Routed(BaseModel):
                                         "more networks")
     virtualization: str | None = Field(
         description="The platform the hypervisors' box stands for, such as "
-                    "vsphere; null when no guest-aware collector owns one")
+                    "vsphere; null when no hypervisor source owns one")
     hypervisors: list[Box]
     aps: list[Box]
     tunnels: list[RoutedTunnel]

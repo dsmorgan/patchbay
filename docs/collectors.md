@@ -9,6 +9,9 @@ one.
 ```python
 class Collector(Protocol):
     name: str                                              # unique slug
+    kind: str                                              # optional: what kind of source it is
+    title: str                                             # optional: what the pages call it
+    contract_version: int                                  # optional: the contract it needs
     def configured(self, settings) -> bool: ...            # env vars present?
     def collect(self, settings, conn) -> str: ...          # one poll cycle
 ```
@@ -50,6 +53,66 @@ class Collector(Protocol):
   server that keeps sending a little never reaches it. Unlike a plain
   `httpx.Client`, don't share this one between threads.
 
+### What kind of source it is
+
+patchbay ranks, labels, and colors a source by its `kind`, never by its name.
+A plugin that sets one gets the treatment of a built-in source of that kind,
+with no change in core:
+
+```python
+class ProxmoxCollector:
+    name = "proxmox"
+    kind = "hypervisor"
+    title = "Proxmox VE"
+    contract_version = 2
+```
+
+| `kind` | Built-in sources | What it decides |
+|---|---|---|
+| `monitoring` | LibreNMS, Oxidized | its device records are the strongest |
+| `controller` | UniFi | its links are a [controller's](#link-source-tiers); its hardware models win |
+| `firewall` | OPNsense, pfSense | a network that it reports counts as firewall evidence on the routed view |
+| `hypervisor` | vSphere | its links are [hints](#link-source-tiers); its hardware models win; its hosts get the cluster box on the maps |
+| `ipam` | phpIPAM | a network that it reports counts as documentation on the routed view |
+| `dhcp-dns` | none yet | as `ipam`, one rank lower |
+| `cable` | none yet | its links are [cables that count as real](#link-source-tiers) |
+| `other` | none | the kind of a plugin that sets none |
+
+When records of one device merge, the kinds rank in the table's order: a
+field comes from the strongest source that has it. In one kind, a built-in
+source is first, then plugins by name. Sources of kind `other` are last, the
+freshest record first.
+
+patchbay stores the kind and title with each successful poll, in the
+`source_kinds` table. So the pages, snapshots, and a copy of the database
+stay the same where the plugin isn't installed. A title is one line of up to
+40 characters. The map's **Evidence** view, the device page, **Ops**, and
+**Settings > Sources** show it; without one they show the name.
+
+### Names you can't use
+
+`name` must be your own. patchbay doesn't load a plugin whose name is a
+built-in source's, another plugin's, or a word that already says something
+about a row in the database, such as `lldp`, `declared`, `fdb-uplink`,
+`inference`, `subnet`, or `vsphere-hint` (`link_sources.RESERVED` has the
+list). A plugin may still *write* links with `source="lldp"`; see
+[Link source tiers](#link-source-tiers).
+
+### Contract versions
+
+`contract_version` is the lowest version of this contract that your plugin
+works with. Without it, patchbay assumes 1. If patchbay's own version
+(`collectors.CONTRACT_VERSION`) is lower than your plugin's, the plugin
+doesn't load, and **Settings > Sources** says why.
+
+| Version | Adds |
+|---|---|
+| 1 | `name`, `configured`, `collect`, and `poll_mode` |
+| 2 | `kind`, `title`, and `contract_version` ([#641](https://github.com/dsmorgan/patchbay/issues/641)) |
+
+Until patchbay 1.0, a minor release can change the contract, and the changelog
+says how. From 1.0, a minor release only adds to it.
+
 ## Four rules that keep the model honest
 
 1. **Own your rows.** Write with `source=<your name>`, and never touch another
@@ -61,8 +124,8 @@ class Collector(Protocol):
    is non-empty only when it is a list with rows: a truthy answer of another
    shape, such as a 200 error envelope, must not prune.
    `patchbay.collectors.listing()` returns the list, or `[]` and a note for
-   your summary. Link evidence also ages out on its own (a 2-hour TTL in the
-   normalizer), but same-poll pruning is more precise. When you delete device
+   your summary. Link evidence also ages out on its own (after 2 hours, or 24 for a
+   hint), but same-poll pruning is more precise. When you delete device
    rows, pass their names to `patchbay.normalize.forget_links` before you
    write this poll's links: a link row to a device that no longer exists
    can't be drawn, and a powered-off host at its other end would otherwise
@@ -113,41 +176,65 @@ each one (UTC, ISO 8601): without it, every row counts as seen now.
 
 ## Link source tiers
 
-Every link `source` belongs to a tier in `src/patchbay/link_sources.py`. The
-lists that filter by source are built from the tiers. Pick the tier by where
-your source learns of a cable:
+Every link `source` belongs to a tier, which `src/patchbay/link_sources.py`
+works out from the source's [kind](#what-kind-of-source-it-is). Choose what to
+write by where your source learns of a cable:
 
-| Tier | Pick it when your source | Today |
+| Your source | Write | Tier |
 |---|---|---|
-| `DEVICE` | asks the device itself for its discovery-protocol neighbors | `lldp` |
-| `CONTROLLER` | is a controller that relays what its devices discovered | `unifi` |
-| `HINT` | passes on a neighbor advertisement that comes and goes, as a hypervisor does for its NICs | `vsphere-hint` |
+| asks the device itself for its LLDP or CDP neighbors, whatever your kind | `source="lldp"` | device |
+| is a controller that relays what its devices discovered | `source=<your name>`, kind `controller` | controller |
+| knows its own cables, as a powerline or media-bridge manager does | `source=<your name>`, kind `cable` | cable |
+| passes on a neighbor advertisement that comes and goes, as a hypervisor does for its NICs | `source=<your name>`, kind `hypervisor` | hint |
 
-`DECLARED` is the operator's cable from Settings, and `INFERRED` holds the
-guesses that patchbay draws from MAC tables. A collector uses neither.
+There is nothing to add in core: the tier covers which row wins a port, cable
+memory, declaration checks, discovered neighbors, spare ports, and the map's
+label, color, and legend. A link that any other kind writes under its own name
+is drawn, in grey and with your title, but it's in no tier: it replaces no other
+link, and link-down doesn't watch it.
 
-- **You read LLDP or CDP from a device:** write `source="lldp"`. There is
-  nothing else to change.
-- **You add a controller:** write `source=<your name>` and add the name to
-  `CONTROLLER`. That one line covers supersede rules, cable memory,
-  declaration checks, discovered neighbors, spare ports, and the map's
-  "controller" label. Also add `.edge.<your name>` next to `.edge.unifi` in
-  `templates/_topomap.html`, without any hyphens in the name. Without that CSS
-  rule, the map draws your edges grey and they don't match the legend.
-- **You add a hint source:** add its name to `HINT`. A hint expires after 2
-  hours; if your source reports it less often, also give it a longer
-  `SOURCE_TTL` in `normalize.py`.
+When two rows claim one port:
 
-When two rows claim one port, `lldp` beats a controller, a controller beats a
-hint, and a hint beats `fdb-uplink`. A declared cable is the operator's word.
-Supersede matches on port. A controller's rows are also matched to `lldp` rows
-by device pair, because a controller reports the operator's port label where
-SNMP reports the ifName. One exception to the order: a discovery-protocol
-cable whose switch port is down yields to a fresher hint that places its host
-NIC on another port, because the cable moved (`normalize._find_moves`, #291).
+1. A declared cable, the operator's word from **Settings**, beats everything
+   except live evidence of the same cable, which then stands in for it. A
+   cable source never stands in: the declaration stays.
+1. `lldp` beats a controller, a controller beats a cable source, a cable source
+   beats a hint, and a hint beats `fdb-uplink`.
+1. Each of those beats a guess. On a port where one of them reports a cable,
+   patchbay doesn't draw the unmanaged switch that it inferred from the MAC
+   table.
 
-If your source fits no tier, discuss a new one before you add it. Some text
-still names the sources by hand: the MCP tool descriptions in `mcp_server.py`.
+Supersede matches on port. The rows of a controller or a cable source are also
+matched to `lldp` rows by device pair, because they report the operator's
+port label where SNMP reports the ifName. One exception to the order: a
+discovery-protocol cable whose switch port is down yields to a fresher hint
+that places its host NIC on another port, because the cable moved
+(`normalize._find_moves`, #291).
+
+A link that isn't reported again expires after 2 hours, or after 24 hours
+for a hint, because an advertisement comes and goes.
+
+vSphere writes its hints as `vsphere-hint`, from before kinds. Don't copy that:
+write your name. If your source fits no tier, discuss a new one before you add
+it.
+
+## VMs, their adapters, and their VLANs
+
+A hypervisor writes each host as a device with role `hypervisor`, and each VM
+as a device with role `vm` and its host as `parent`.
+
+- **A VM can be another source's device.** When the VM is a firewall that its
+  own collector reports, `upsert_device` would take its record over. Look the
+  name up first: if the row has a network role, such as `firewall`, `router`,
+  or `switch`, update only its `parent`. Sources are polled in order of
+  their names, so your poll can come before or after the other one.
+- **Name an adapter `Network adapter N`.** patchbay then knows that no cable
+  ends on it. A name such as `net0` reads as a physical port.
+- **Write each adapter's VLAN to `vnic_vlans`**, with its MAC. A guest can't
+  see its own tag, so the normalizer puts the VLAN on the guest's port with
+  that MAC, unless a switch or firewall config already says otherwise. Those
+  `port_vlans` rows carry the source `port-group`, not your name, and are
+  replaced on every pass. Your own `port_vlans` rows are left alone.
 
 ## Address sightings
 
@@ -449,11 +536,25 @@ follow redirects: they can carry the credential to another server.
 proxmox = "patchbay_proxmox:collector"       # instance or zero-arg factory
 ```
 
-`pip install patchbay-proxmox` next to patchbay and it is discovered at
-startup. A plugin that fails to import is reported and skipped — it can't
-take the poll down. **Settings > Sources** lists each plugin with its entry
-point, whether it loaded and is polled, and, for one that failed to load, a
-short error. The page is read-only: a plugin reads its own settings.
+The entry point names an instance, a class, or a function without arguments
+that returns the instance. Install the package next to patchbay, and it is
+discovered at startup: `pip install patchbay-proxmox` in the same Python
+environment, or a small image of your own with the container
+([Compose](deployment.md#install-a-plugin),
+[Podman](podman.md#install-a-plugin)). List what your package needs, but don't
+pin a library that patchbay uses to one version, or the two can't be installed
+together.
+
+**A plugin is trusted code.** It runs inside patchbay, with everything that
+patchbay can read: the database, the key file, and every other source's
+address and credential. Say in your README what it connects to.
+
+A plugin that fails to import is reported and skipped, so it can't stop the
+poll. patchbay also doesn't load one that takes a [name it can't
+have](#names-you-cant-use), sets a `kind` that isn't in the table, or
+[needs a newer contract](#contract-versions). **Settings > Sources** lists each
+plugin with its entry point, whether it loaded and is polled, and, for one that
+didn't load, why. The page is read-only: a plugin reads its own settings.
 
 In-tree collectors live in `src/patchbay/collectors/` and self-register with
 `register()` at import.
@@ -479,6 +580,8 @@ Capture a **sanitized** API payload (fake hostnames, RFC 5737/3849 addresses,
 scrubbed serials — never real site data; see the repo rule in README) as a
 JSON fixture, then drive `collect()` against an in-memory SQLite DB with the
 HTTP layer stubbed. Assert on the resulting model rows, not on internals.
-`tests/` has one of these per built-in collector to copy from. To check
+`tests/` has one of these per built-in collector to copy from.
+`tests/example_plugins.py` has a small plugin of each common kind, which use
+only what this file describes. To check
 fetch-then-write, have the stub assert `not conn.in_transaction` on every
 request, as `test_collectors_fetch_before_they_write` does.

@@ -13,8 +13,9 @@ import sqlite3
 from typing import Any, NamedTuple
 
 from ..config import CONFIG_KEEP_DEFAULT, Settings
-from .. import db, limits
+from .. import db, limits, source_kinds
 from ..redact import redact_xml
+from ..sources import SOURCES
 from ..words import counted
 from . import listing, register, type_listing
 
@@ -257,6 +258,8 @@ def _ndp(get, refused: dict[str, list[str]]) -> list | dict | None:
 
 class OpnsenseCollector:
     name = NAME
+    kind = source_kinds.FIREWALL
+    title = SOURCES[NAME].title
 
     def configured(self, settings: Settings) -> bool:
         return bool(settings.opnsense_host and settings.opnsense_api_key

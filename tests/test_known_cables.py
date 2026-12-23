@@ -651,7 +651,7 @@ def test_a_moved_uplink_stays_quiet_after_its_hint_lapses(conn, settings, clock)
     clock.t += 7 * HOUR
     assert _uplink_poll(conn, settings, clock, lldp=False, old="down") \
         == ([], [NEW_CABLE])
-    clock.t += normalize.SOURCE_TTL["vsphere-hint"]
+    clock.t += normalize.HINT_TTL
     assert _uplink_poll(conn, settings, clock, lldp=False, old="down") == ([], [])
     assert _known(conn) == [] and _open(conn) == {}
 

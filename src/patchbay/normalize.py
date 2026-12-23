@@ -24,10 +24,9 @@ from collections import Counter
 from collections.abc import Callable, Iterable
 from datetime import datetime
 
-from . import alerting, db, known_cables, passthroughs
+from . import alerting, db, known_cables, link_sources, passthroughs, source_kinds
 from .words import counted
-from .link_sources import (CONTROLLER, DEVICE, DISCOVERY, HINT, INFERRED, OBSERVED,
-                           OVER_INFERRED_SWITCH, OVER_UPLINK, STATED, marks)
+from .link_sources import DEVICE, INFERRED, LinkSources, marks
 
 log = logging.getLogger(__name__)
 
@@ -41,13 +40,13 @@ def _is_raw_model_code(value: str | None) -> bool:
     from .collectors.unifi import MODEL_NAMES
     return (value or "") in MODEL_NAMES
 
-# When duplicates merge, the record from the earliest-listed source wins a
-# field conflict; later sources only fill gaps. 'vm' role never overrides a
-# network role (a firewall that happens to be a VM is still a firewall).
-SOURCE_PRIORITY = ["librenms", "unifi", "opnsense", "vsphere", "phpipam"]
-# ...except the model: these sources describe the hardware itself, while
-# LibreNMS's model is its SNMP `hardware` string, the fallback
-MODEL_SOURCES = ("unifi", "vsphere")
+# When duplicates merge, the record from the strongest kind of source wins a
+# field conflict (source_kinds.KINDS); weaker ones only fill gaps. 'vm' role
+# never overrides a network role (a firewall that happens to be a VM is still
+# a firewall).
+# ...except the model: these kinds describe the hardware itself, while a
+# monitoring source's model is its SNMP `hardware` string, the fallback
+MODEL_KINDS = (source_kinds.CONTROLLER, source_kinds.HYPERVISOR)
 NETWORK_ROLES = {"switch", "router", "firewall", "ap", "hypervisor"}
 
 
@@ -307,7 +306,7 @@ def _retire_merge_survivors(conn: sqlite3.Connection) -> None:
 # mark the row as not seen recently (device_view.port_stale), so the wait
 # costs a muted row, not a wrong one.
 #
-# A day, from the run's first collection to its latest, as SOURCE_TTL
+# A day, from the run's first collection to its latest, as HINT_TTL
 # gives intermittent evidence. Only time that collections saw counts: a gap
 # between two of them longer than UNLISTED_GAP_MAX or two poll intervals
 # (patchbay stopped, LibreNMS failing, a clock that jumped forward), a
@@ -363,14 +362,15 @@ def _latest_listing(conn: sqlite3.Connection) -> tuple[float, set[str], float] |
 
 def _cable_ends(conn: sqlite3.Connection) -> set[tuple[str, str]]:
     """The ports at either end of a cable that link-down watches: a stated
-    links row (link_sources.STATED) or a known cable (#79) that
+    links row (LinkSources.stated) or a known cable (#79) that
     the operator hasn't retired."""
     ends: set[tuple[str, str]] = set()
+    stated = link_sources.read(conn).stated
     for r in conn.execute(
             "SELECT a_device, a_interface, b_device, b_interface FROM links "
-            f"WHERE source IN ({marks(STATED)}) UNION ALL "
+            f"WHERE source IN ({marks(stated)}) UNION ALL "
             "SELECT a_device, a_interface, b_device, b_interface FROM known_cables "
-            "WHERE retired_at IS NULL", STATED):
+            "WHERE retired_at IS NULL", stated):
         ends.update(((r[0], r[1]), (r[2], r[3])))
     return ends
 
@@ -570,13 +570,12 @@ def _last_speed_key(r) -> tuple[bool, float]:
 
 
 def _merge_group(conn: sqlite3.Connection, rows: list[sqlite3.Row],
-                 canon: str) -> None:
+                 canon: str, kinds: source_kinds.Kinds) -> None:
     # freshest row within a source wins ties — a stable sort on priority alone
     # would make the OLDEST row primary (rowid order), freezing every field at
     # its first-seen value for devices that re-duplicate each poll
     rows = sorted(rows, key=lambda r: (
-        SOURCE_PRIORITY.index(r["source"]) if r["source"] in SOURCE_PRIORITY else 99,
-        -(r["last_seen"] or 0)))
+        kinds.merge_rank(r["source"]), -(r["last_seen"] or 0)))
     primary, rest = rows[0], rows[1:]
 
     merged = dict(primary)
@@ -599,12 +598,11 @@ def _merge_group(conn: sqlite3.Connection, rows: list[sqlite3.Row],
                 continue
             if not merged.get(field) and r[field]:
                 merged[field] = r[field]
-    for src in MODEL_SOURCES:
-        r = next((r for r in rows if r["source"] == src and r["model"]
-                  and not _is_raw_model_code(r["model"])), None)
-        if r is not None:
-            merged["model"] = r["model"]
-            break
+    # `rows` is strongest first
+    r = next((r for r in rows if kinds.kind(r["source"]) in MODEL_KINDS and r["model"]
+              and not _is_raw_model_code(r["model"])), None)
+    if r is not None:
+        merged["model"] = r["model"]
     # a self-reported OS with a version ("opnsense 26.1.11") beats a bare
     # SNMP fingerprint ("freebsd") from a higher-priority source
     if merged.get("os") and not any(c.isdigit() for c in merged["os"]):
@@ -1713,13 +1711,18 @@ def _apply_vnic_vlans(conn: sqlite3.Connection) -> int:
     'Network adapter 1' and the firewall's 'vmx1' are one NIC.
 
     Config-derived membership always wins; this only fills silence.
+
+    The rows made here carry one of source_kinds.port_group_sources(), and
+    every pass replaces them all. A plugin's port group gets a source that is
+    no collector's name, so its own `port_vlans` rows are never among them.
     """
     from .collectors.vsphere import VGT_TRUNK
     from .ports import port_kind
 
+    made = source_kinds.port_group_sources()
+    conn.execute(f"DELETE FROM port_vlans WHERE source IN ({marks(made)})", made)
     have = {(r["device"], r["interface"]) for r in conn.execute(
-        "SELECT device, interface FROM port_vlans WHERE source != 'vsphere'")}
-    conn.execute("DELETE FROM port_vlans WHERE source = 'vsphere'")
+        "SELECT device, interface FROM port_vlans")}
     sharing: dict[str, list[tuple[str, str]]] = {}
     for r in conn.execute(
             "SELECT d.name AS dev, i.name AS iface, i.mac FROM interfaces i "
@@ -1747,7 +1750,7 @@ def _apply_vnic_vlans(conn: sqlite3.Connection) -> int:
         by_mac[m] = min(cands, key=lambda c: (rank.get(port_kind(c[1]), 2), c))
     known = {r["vid"] for r in conn.execute("SELECT vid FROM vlans")}
     n = 0
-    for r in conn.execute("SELECT mac, vid FROM vnic_vlans"):
+    for r in conn.execute("SELECT mac, vid, source FROM vnic_vlans"):
         target = by_mac.get(canon_mac(r["mac"]))
         if target is None or target in have:
             continue
@@ -1757,8 +1760,9 @@ def _apply_vnic_vlans(conn: sqlite3.Connection) -> int:
         for vid in vids:
             conn.execute(
                 "INSERT OR REPLACE INTO port_vlans (device, interface, vid, tagged, source) "
-                "VALUES (?, ?, ?, ?, 'vsphere')",
-                (*target, vid, int(r["vid"] == VGT_TRUNK)))
+                "VALUES (?, ?, ?, ?, ?)",
+                (*target, vid, int(r["vid"] == VGT_TRUNK),
+                 source_kinds.port_group_source(r["source"])))
         n += 1
     return n
 
@@ -1826,13 +1830,14 @@ def _drop_flooded_neighbors(conn: sqlite3.Connection) -> None:
     and a vmnic hears another host's vmnic. If a port has a discovery link
     to a managed switch, additional discovery neighbors on that same port
     are flood artifacts, not cables. Applies to switch-side (lldp) and
-    hypervisor-side (vsphere-hint) discovery alike."""
+    hypervisor-side (a hint) discovery alike."""
+    observed = link_sources.read(conn).observed
     switches = {r["name"] for r in conn.execute(
         "SELECT name FROM devices WHERE role = 'switch'")}
     by_port: dict[tuple[str, str], list[sqlite3.Row]] = {}
     for r in conn.execute(
-            f"SELECT * FROM links WHERE source IN ({marks(OBSERVED)})",
-            OBSERVED).fetchall():
+            f"SELECT * FROM links WHERE source IN ({marks(observed)})",
+            observed).fetchall():
         by_port.setdefault((r["a_device"], r["a_interface"]), []).append(r)
         by_port.setdefault((r["b_device"], r["b_interface"]), []).append(r)
     for (dev, iface), group in by_port.items():
@@ -1910,13 +1915,14 @@ def _find_moves(conn: sqlite3.Connection,
     A row whose NIC end is '?' (LLDP from a host whose port id is a MAC)
     is the cable that a record or `before` names for the same host and
     switch port."""
+    links = link_sources.read(conn)
     hyper = {r["name"] for r in conn.execute(
         "SELECT name FROM devices WHERE LOWER(role) = 'hypervisor'")}
     hints: dict[tuple[str, str], tuple[tuple[str, str], float]] = {}
     for h in conn.execute(
-            f"SELECT * FROM links WHERE source IN ({marks(HINT)}) "
-            "ORDER BY COALESCE(last_seen, 0) DESC, id DESC", HINT):
-        if _past_ttl(h):
+            f"SELECT * FROM links WHERE source IN ({marks(links.hint)}) "
+            "ORDER BY COALESCE(last_seen, 0) DESC, id DESC", links.hint):
+        if _past_ttl(h, links):
             continue
         a, b = (h["a_device"], h["a_interface"]), (h["b_device"], h["b_interface"])
         if "?" in (a[1], b[1]) or (a[0] in hyper) == (b[0] in hyper):
@@ -1938,7 +1944,7 @@ def _find_moves(conn: sqlite3.Connection,
     declared: set[Move] = set()
     claims: dict[tuple[str, str], set[tuple[str, str]]] = {}   # port -> far ends
     for r in conn.execute(
-            f"SELECT * FROM links WHERE source IN ({marks(STATED)})", STATED):
+            f"SELECT * FROM links WHERE source IN ({marks(links.stated)})", links.stated):
         a, b = (r["a_device"], r["a_interface"]), (r["b_device"], r["b_interface"])
         claims.setdefault(a, set()).add(b)
         claims.setdefault(b, set()).add(a)
@@ -1974,8 +1980,11 @@ def _find_moves(conn: sqlite3.Connection,
 
 def _drop_superseded_inference(conn: sqlite3.Connection) -> None:
     """A port has one cable: keep the strongest report of it. A discovery-
-    protocol link supersedes a hypervisor hint for the same port, and any
-    stated link supersedes FDB inference."""
+    protocol link supersedes a cable source's and a hypervisor hint for the
+    same port, a cable source's supersedes the hint, and any stated link
+    supersedes FDB inference."""
+    links = link_sources.read(conn)
+
     def port_set(sources: tuple[str, ...]) -> set[tuple[str, str]]:
         s = set()
         for r in conn.execute(
@@ -2006,15 +2015,15 @@ def _drop_superseded_inference(conn: sqlite3.Connection) -> None:
         is about to be dropped, so hand its pnic to that row's "?" end
         first; otherwise the cable loses its host-side port.
 
-        Hints outlive LLDP rows (SOURCE_TTL), so an old hint can describe
+        Hints outlive LLDP rows (HINT_TTL), so an old hint can describe
         a cable that has since moved. A port has one cable, so only the
         freshest hint for each end speaks, and a pnic that a stronger row
         already places is never placed a second time."""
         stronger = port_set(stronger_sources)
         spoken: set[tuple[str, str]] = set()
         for h in conn.execute(
-                f"SELECT * FROM links WHERE source IN ({marks(HINT)}) "
-                "ORDER BY COALESCE(last_seen, 0) DESC, id DESC", HINT).fetchall():
+                f"SELECT * FROM links WHERE source IN ({marks(links.hint)}) "
+                "ORDER BY COALESCE(last_seen, 0) DESC, id DESC", links.hint).fetchall():
             ends = [(h["a_device"], h["a_interface"]),
                     (h["b_device"], h["b_interface"])]
             if any(e[1] == "?" for e in ends):
@@ -2050,20 +2059,20 @@ def _drop_superseded_inference(conn: sqlite3.Connection) -> None:
     for (nic, old), new in moves.items():
         for host_end in (nic, (nic[0], "?")):
             conn.execute(
-                f"DELETE FROM links WHERE source IN ({marks(DISCOVERY)}) AND ("
+                f"DELETE FROM links WHERE source IN ({marks(links.reported)}) AND ("
                 "(a_device = ? AND a_interface = ? AND b_device = ? AND b_interface = ?) OR "
                 "(a_device = ? AND a_interface = ? AND b_device = ? AND b_interface = ?))",
-                (*DISCOVERY, *host_end, *old, *old, *host_end))
+                (*links.reported, *host_end, *old, *old, *host_end))
         # a controller labels the switch port its own way ("Port 7"): its row
         # of the cable joins the NIC to the old switch under another name.
         # Not when the NIC moved to another port of the same switch, where
         # such a row can be the new cable
         if new[0] != old[0]:
             conn.execute(
-                f"DELETE FROM links WHERE source IN ({marks(CONTROLLER)}) AND ("
+                f"DELETE FROM links WHERE source IN ({marks(links.controller)}) AND ("
                 "(a_device = ? AND a_interface = ? AND b_device = ?) OR "
                 "(b_device = ? AND b_interface = ? AND a_device = ?))",
-                (*CONTROLLER, *nic, old[0], *nic, old[0]))
+                (*links.controller, *nic, old[0], *nic, old[0]))
         for host_end in (nic, (nic[0], "?")):
             known_cables.forget(conn, known_cables.ends_of(*host_end, *old))
     db.set_state(conn, MOVED_STATE, json.dumps(sorted([*n, *o] for n, o in moves)))
@@ -2071,18 +2080,21 @@ def _drop_superseded_inference(conn: sqlite3.Connection) -> None:
     # a controller relays its own LLDP discovery: stronger than a
     # hypervisor's intermittent CDP hint, weaker than the device-level
     # protocol (when LibreNMS hears the same cable over LLDP, one cable wins)
-    drop_where(CONTROLLER, port_set(DEVICE))
+    drop_where(links.controller, port_set(DEVICE))
+    # a cable source knows its own ends, and the port at the other side only
+    # at second hand: what the devices on that port discovered wins
+    drop_where(links.cable, port_set(links.discovery))
 
-    keep_hint_port(DISCOVERY)
-    drop_where(HINT, port_set(DISCOVERY))
-    drop_where(("fdb-uplink",), port_set(OVER_UPLINK))
+    keep_hint_port(links.reported)
+    drop_where(links.hint, port_set(links.reported))
+    drop_where(("fdb-uplink",), port_set(links.over_uplink))
 
     # an INFERRED unmanaged switch can't share a port with a real link: once
     # lldp/hint/declared/uplink claims the port (e.g. a hypervisor came up and
     # its VM MACs, briefly ownerless, had spawned a ghost switch), retire the
     # inferred device and its link. Operator-declared unmanaged switches are
     # exempt — the settings are their authority.
-    real = port_set(OVER_INFERRED_SWITCH)
+    real = port_set(links.over_inferred_switch)
     for r in conn.execute(
             "SELECT * FROM links WHERE source = 'fdb-inference'").fetchall():
         a, b = (r["a_device"], r["a_interface"]), (r["b_device"], r["b_interface"])
@@ -2114,10 +2126,12 @@ def _drop_superseded_inference(conn: sqlite3.Connection) -> None:
         (r["a_device"], r["b_device"]) for r in conn.execute(
             f"SELECT a_device, b_device FROM links WHERE source IN ({marks(DEVICE)})",
             DEVICE))
+    # a cable source words the port at the other side its own way too
+    relays = links.controller + links.cable
     relayed: dict[tuple[str, str, str], list[int]] = {}
     for r in conn.execute(
-            f"SELECT id, source, a_device, b_device FROM links WHERE source IN ({marks(CONTROLLER)})",
-            CONTROLLER):
+            f"SELECT id, source, a_device, b_device FROM links WHERE source IN ({marks(relays)})",
+            relays):
         relayed.setdefault((r["source"], r["a_device"], r["b_device"]), []).append(r["id"])
     for (_, *pair), ids in relayed.items():
         if lldp_pairs[tuple(pair)] >= len(ids):
@@ -2125,12 +2139,13 @@ def _drop_superseded_inference(conn: sqlite3.Connection) -> None:
 
 
 EVIDENCE_TTL = 2 * 3600  # ~24 missed 5-minute polls
-# ...but a source is only allowed to expire evidence it actually re-reports.
+# ...but a source is only allowed to expire evidence it actually re-reports,
+# and a hypervisor's hint comes and goes.
 # An ESXi CDP hint is valid for ~60s after each advertisement, so vSphere
 # legitimately returns nothing for a live uplink on most polls; holding it to
 # the same clock as LLDP made real links blink out and back every couple of
 # hours. Absence of an intermittent report is not evidence of absence.
-SOURCE_TTL = {"vsphere-hint": 24 * 3600}
+HINT_TTL = 24 * 3600
 
 
 QUIET_STATUS = ("down", "notresponding", "disconnected", "disabled")
@@ -2156,6 +2171,7 @@ class Quiet:
     can draw (#549)."""
 
     def __init__(self, conn: sqlite3.Connection):
+        self.links = link_sources.read(conn)    # for each row's TTL
         self.quiet = _quiet_devices(conn)
         self.names = {r[0] for r in conn.execute("SELECT name FROM devices")}
 
@@ -2168,16 +2184,17 @@ class Quiet:
         return bool(self.quiet.intersection(ends)) and self.names.issuperset(ends)
 
 
-def _past_ttl(row: sqlite3.Row) -> bool:
+def _past_ttl(row: sqlite3.Row, links: LinkSources) -> bool:
     """Whether a discovered link row has gone unreported for longer than
     its source's TTL."""
-    return (row["last_seen"] or 0) < db.now() - SOURCE_TTL.get(row["source"], EVIDENCE_TTL)
+    ttl = HINT_TTL if row["source"] in links.hint else EVIDENCE_TTL
+    return (row["last_seen"] or 0) < db.now() - ttl
 
 
 def _outlived(row: sqlite3.Row, quiet: Quiet) -> bool:
     """Whether a discovered link row is past its source's TTL, and no end
     is a quiet device whose silence explains it: the row expires."""
-    return _past_ttl(row) and not quiet.keeps(row)
+    return _past_ttl(row, quiet.links) and not quiet.keeps(row)
 
 
 def _expire_stale_evidence(conn: sqlite3.Connection) -> int:
@@ -2203,7 +2220,7 @@ def _expire_stale_evidence(conn: sqlite3.Connection) -> int:
     for r in conn.execute(
             "SELECT id, a_device, b_device, source, last_seen FROM links "
             "WHERE source != 'declared' AND COALESCE(last_seen, 0) < ?",
-            (db.now() - min(EVIDENCE_TTL, *SOURCE_TTL.values()),)).fetchall():
+            (db.now() - min(EVIDENCE_TTL, HINT_TTL),)).fetchall():
         if not _outlived(r, quiet):
             continue
         conn.execute("DELETE FROM links WHERE id = ?", (r["id"],))
@@ -2409,7 +2426,7 @@ def _fill_unknown_port(conn: sqlite3.Connection,
                        quiet: Quiet) -> tuple[str, str, str, str]:
     """A name-only declaration ("edge1:e1/1/24=tv") with its '?' end
     replaced by the port discovery reported for that cable: from a live
-    LLDP, UniFi or hint row, else from the cable's known-cables record.
+    LLDP, controller, cable source or hint row, else from the cable's known-cables record.
     Without it, the declaration that stands in when discovery goes quiet
     (a pulled cable) would be a different cable to link-down, `tv:?`
     instead of `tv:eth0`, and an open alert would resolve and fire again
@@ -2421,6 +2438,7 @@ def _fill_unknown_port(conn: sqlite3.Connection,
         b, b_if, a, a_if = _fill_unknown_port(conn, (bd, bi, ad, ai), quiet)
         return a, a_if, b, b_if
     pa, pb = sorted([ad, bd])
+    live_sources = quiet.links.reported + quiet.links.hint
 
     def far_port(a_device, a_interface, b_device, b_interface) -> str | None:
         if (a_device, a_interface, b_device) == (ad, ai, bd):
@@ -2432,7 +2450,7 @@ def _fill_unknown_port(conn: sqlite3.Connection,
     live = {far_port(r["a_device"], r["a_interface"], r["b_device"], r["b_interface"])
             for r in conn.execute(
                 "SELECT * FROM links WHERE a_device=? AND b_device=? "
-                f"AND source IN ({marks(OBSERVED)})", (pa, pb, *OBSERVED))
+                f"AND source IN ({marks(live_sources)})", (pa, pb, *live_sources))
             if not _outlived(r, quiet)} - {None, "?"}
     known = {far_port(*r) for r in conn.execute(
         "SELECT a_device, a_interface, b_device, b_interface FROM known_cables "
@@ -2442,7 +2460,7 @@ def _fill_unknown_port(conn: sqlite3.Connection,
     # one's: the declaration falls back to '?' rather than claim it twice
     for r in conn.execute(
             "SELECT * FROM links WHERE (a_device=? OR b_device=?) "
-            f"AND source IN ({marks(OBSERVED)})", (bd, bd, *OBSERVED)):
+            f"AND source IN ({marks(live_sources)})", (bd, bd, *live_sources)):
         if _outlived(r, quiet):
             continue
         a, b = (r["a_device"], r["a_interface"]), (r["b_device"], r["b_interface"])
@@ -2459,6 +2477,7 @@ def _apply_declared_links(conn: sqlite3.Connection,
     """Operator-stated cabling wins: insert it, and drop weaker evidence rows
     ('?' ends) for the same device pair that it supersedes."""
     quiet = Quiet(conn)
+    links = quiet.links
     declared = [_fill_unknown_port(conn, d, quiet) for d in declared]
     # undeclaring must actually undeclare: retire rows whose declaration
     # has been removed from the settings — but only when we're sure we have
@@ -2480,14 +2499,24 @@ def _apply_declared_links(conn: sqlite3.Connection,
                 ends = known_cables.ends_of(r["a_device"], r["a_interface"],
                                             r["b_device"], r["b_interface"])
                 if not conn.execute(
-                        f"SELECT 1 FROM links WHERE source IN ({marks(DISCOVERY)}) AND "
+                        f"SELECT 1 FROM links WHERE source IN ({marks(links.reported)}) AND "
                         "((a_device=? AND a_interface=? AND b_device=? AND b_interface=?) "
                         "OR (a_device=? AND a_interface=? AND b_device=? AND b_interface=?))",
-                        (*DISCOVERY, *ends[0], *ends[1], *ends[1], *ends[0])).fetchone():
+                        (*links.reported, *ends[0], *ends[1], *ends[1], *ends[0])).fetchone():
                     known_cables.forget(conn, ends)
     for ad, ai, bd, bi in declared:
         db.upsert_link(conn, a_device=ad, a_interface=ai,
                        b_device=bd, b_interface=bi, source="declared")
+        # a cable source's row on either port goes, whatever it says is at the
+        # other end: the operator's word wins over it. Even when a live row
+        # below stands in for the declaration, or the port would then draw
+        # the cable that the operator contradicts
+        for port in ((ad, ai), (bd, bi)):
+            if port[1] != "?":
+                conn.execute(
+                    f"DELETE FROM links WHERE source IN ({marks(links.cable)}) AND "
+                    "((a_device=? AND a_interface=?) OR (b_device=? AND b_interface=?))",
+                    (*links.cable, *port, *port))
         pa, pb = sorted([ad, bd])
         # '?'-ended evidence of this cable is superseded, by the rule
         # _fuse_links fuses halves with; a second cable between the same
@@ -2511,7 +2540,7 @@ def _apply_declared_links(conn: sqlite3.Connection,
         # must still be standing when it does, or link-down loses the cable.
         live = conn.execute(
             "SELECT * FROM links WHERE a_device=? AND b_device=? "
-            f"AND source IN ({marks(OBSERVED)})", (pa, pb, *OBSERVED)).fetchall()
+            f"AND source IN ({marks(links.observed)})", (pa, pb, *links.observed)).fetchall()
         if any(_joins(r, ad, ai, bd, bi, lambda x, y: y == "?" or x == y)
                and not _outlived(r, quiet) for r in live):
             a, b = sorted([(ad, ai), (bd, bi)])
@@ -2547,14 +2576,15 @@ def _check_declarations(conn: sqlite3.Connection,
 
     notes: list[str] = []
     quiet = Quiet(conn)
+    links = quiet.links
     known = quiet.names
     observed: dict[tuple[str, str], tuple[str, str]] = {}
     # rows that only the quiet-end exemption keeps: port -> (row id, far device)
     remembered: dict[tuple[str, str], list[tuple[int, str]]] = {}
     for r in conn.execute(
-            f"SELECT * FROM links WHERE source IN ({marks(OBSERVED)})", OBSERVED):
+            f"SELECT * FROM links WHERE source IN ({marks(links.observed)})", links.observed):
         a, b = (r["a_device"], r["a_interface"]), (r["b_device"], r["b_interface"])
-        if not _past_ttl(r):
+        if not _past_ttl(r, links):
             if a[0] in known or b[0] in known:
                 observed[a], observed[b] = b, a
         elif quiet.keeps(r):
@@ -2619,8 +2649,9 @@ def normalize(conn: sqlite3.Connection, seed_aliases: dict[str, str] | None = No
     groups: dict[str, list[sqlite3.Row]] = {}
     for r in conn.execute("SELECT * FROM devices").fetchall():
         groups.setdefault(_identity_key(r), []).append(r)
+    kinds = source_kinds.read(conn)
     for key, rows in groups.items():
-        _merge_group(conn, rows, key)
+        _merge_group(conn, rows, key, kinds)
     _rename_refs(conn)
     _demote_kernel_link_ends(conn)
     _fuse_links(conn)

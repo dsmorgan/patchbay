@@ -1609,10 +1609,10 @@ def test_unifi_cables_are_kept_when_lldp_sees_fewer(conn):
     assert _sources(conn) == ["lldp", "unifi", "unifi"]
 
 
-def test_each_controller_is_paired_with_lldp_on_its_own(conn, monkeypatch):
+def test_each_controller_is_paired_with_lldp_on_its_own(conn):
     # two controllers report the one cable lldp sees: counted together they
     # would outnumber it and both would stay
-    monkeypatch.setattr("patchbay.normalize.CONTROLLER", ("unifi", "other-ctl"))
+    conn.execute("INSERT INTO source_kinds VALUES ('other-ctl', 'controller', NULL)")
     dev(conn, "sw-a", "librenms", last_seen=NOW, role="switch")
     dev(conn, "sw-b", "unifi", last_seen=NOW, role="switch")
     for source, label in (("unifi", "Port 1"), ("other-ctl", "uplink 1")):

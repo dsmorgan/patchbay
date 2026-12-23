@@ -103,7 +103,7 @@ CREATE TABLE IF NOT EXISTS links (
     a_interface TEXT NOT NULL,
     b_device TEXT NOT NULL,
     b_interface TEXT NOT NULL,
-    -- source: lldp | unifi | fdb-inference | vsphere-hint | …
+    -- source: lldp | unifi | fdb-inference | vsphere-hint | … (link_sources.py)
     source TEXT NOT NULL,
     last_seen REAL,
     UNIQUE (a_device, a_interface, b_device, b_interface, source)
@@ -127,6 +127,15 @@ CREATE TABLE IF NOT EXISTS passthrough_hosts (
     interface TEXT NOT NULL,
     switch TEXT NOT NULL,
     port TEXT NOT NULL
+);
+-- what each source says it is, stored by each of its polls that lands
+-- (#641, source_kinds.py): a page or a snapshot of this database goes by a
+-- plugin's kind and title without the plugin. `title` is null when it has
+-- none.
+CREATE TABLE IF NOT EXISTS source_kinds (
+    source TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    title TEXT
 );
 CREATE TABLE IF NOT EXISTS known_cables (
     a_device TEXT NOT NULL,    -- stated cables (lldp, unifi, declared) kept

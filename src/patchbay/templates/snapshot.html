@@ -126,7 +126,7 @@ network.{% endif %}</p>
   <tr>
     <td>{{ l.a_device | devlabel }}</td><td class="mono">{{ "-" if l.a_interface == "?" and l.a_device | devlabel != l.a_device else l.a_interface }}</td>
     <td>{{ l.b_device | devlabel }}</td><td class="mono">{{ "-" if l.b_interface == "?" and l.b_device | devlabel != l.b_device else l.b_interface }}</td>
-    <td class="muted">{{ l.source | link_label }}</td>
+    <td class="muted">{{ link_label(l.source) }}</td>
   </tr>
   {% endfor %}
 </table>

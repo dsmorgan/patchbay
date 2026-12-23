@@ -14,12 +14,13 @@ import re
 import sqlite3
 
 from ..config import Settings
-from .. import db
+from .. import db, source_kinds
 from . import register
 from ..config_view import (UNREAD_FAILED, UNREAD_NO_VLANS, UNREAD_NODES, UNREAD_NOT_FETCHED,
                            UNREAD_SHORT, ox_current, ox_node_time, ox_ts, poll_reader)
 from ..normalize import canonical_name, retire_source_names, stored_name_resolver
 from ..ports import port_kind
+from ..sources import SOURCES
 from ..words import counted
 
 NAME = "oxidized"
@@ -442,6 +443,9 @@ PARSERS = {"ironware": parse_ironware, "netgear": parse_netgear}
 
 class OxidizedCollector:
     name = NAME
+    # it reads what the switches themselves are configured to do
+    kind = source_kinds.MONITORING
+    title = SOURCES[NAME].title
 
     def configured(self, settings: Settings) -> bool:
         return bool(settings.oxidized_url)

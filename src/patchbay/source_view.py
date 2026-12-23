@@ -18,6 +18,7 @@ import httpx
 
 from . import attention, db, managed as eng, settings_store as store, sources as src
 from .collectors import all_collectors, log_plugin_error, plugins as found_plugins
+from .source_kinds import title_of
 from .config import Settings
 from .settings_view import FIX, TEXT_MAX, Refused, _hash
 from .sources import LOGIN, SOURCES
@@ -368,6 +369,7 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
                     _CHECK_LOGGED.add(p["name"])
                     log_plugin_error("collector plugin %r: configured() failed", p["name"], e)
         plugs.append({"name": p["name"], "target": p["target"], "error": error,
+                      "title": title_of(all_collectors()[n]) if n else None,
                       "failed_check": bool(error) and bool(n),
                       "configured": configured,
                       "poll": last_poll(n, fresh, failed) if configured else None})

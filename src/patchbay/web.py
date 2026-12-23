@@ -32,7 +32,7 @@ from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Res
 from fastapi.templating import Jinja2Templates
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import addresses, alert_view, alerting, db, expected_tunnels, known_cables, link_sources, silences, transports
+from . import addresses, alert_view, alerting, db, expected_tunnels, known_cables, link_sources, silences, source_kinds, transports
 from . import access, config, mcp_token, rotation
 from . import devices as managed_devices
 from . import neighbors, snmp_rotation, wizard
@@ -312,8 +312,9 @@ def code(text: str) -> Markup:
 templates.env.filters["code"] = code
 templates.env.filters["role_label"] = role_label
 templates.env.filters["counted"] = counted
-templates.env.filters["link_label"] = link_sources.label
-templates.env.filters["source_title"] = lambda name: getattr(sources.SOURCES.get(name), "title", name)
+# `titles` has the plugins' titles, by source (source_kinds.Kinds.titles)
+templates.env.filters["source_title"] = lambda name, titles=None: (titles or {}).get(name) or getattr(
+    sources.SOURCES.get(name), "title", name)
 templates.env.filters["silence_detail"] = lambda detail, key: silences.shown_detail(detail, key, CATEGORIES)
 # the address of a part of Settings, by the anchor that the single page had (#447)
 templates.env.globals["settings_url"] = settings_nav.url
@@ -545,11 +546,11 @@ templates.env.globals["HELD_WHY"] = (
     "The alert engine holds this while a device at it is down or its polling "
     "is paused, or while its source is stale. The Alerts count on the rail "
     "doesn't include it.")
-# the map's source lists (_topomap.html, pages and snapshots), as edge classes
+# the map's source lists (_topomap.html, pages and snapshots), as edge classes.
+# What depends on the sources comes with each page: LinkSources.for_map
 templates.env.globals.update(
     MAP_NOT_CABLE=[link_sources.map_class(s) for s in link_sources.MAP_NOT_CABLE],
-    MAP_INFERRED=[link_sources.map_class(s) for s in link_sources.MAP_INFERRED],
-    MAP_LABELS={link_sources.map_class(s): t for s, t in link_sources.MAP_LABELS.items()})
+    MAP_INFERRED=[link_sources.map_class(s) for s in link_sources.MAP_INFERRED])
 templates.env.globals["STALE_MIN"] = STALE_MIN   # the top bar uses the same threshold
 templates.env.globals["EVENT_WINDOW_H"] = EVENT_WINDOW_S // 3600
 
@@ -1764,8 +1765,8 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
     vlan_opts = [{"vid": v, "name": vlan_names.get(v)} for v in present_vlans]
     # derived group containers (#47): a hypervisor with the guests that are
     # nodes here (a virtualized firewall, a router VM), and — when the
-    # hypervisors belong to one vSphere — a cluster zone around them all,
-    # named after the vSphere server like the routed view's box. Computed
+    # hypervisors belong to one platform — a cluster zone around them all,
+    # named after the vSphere server, if any, like the routed view's box. Computed
     # from devices.parent, never drawn by hand; the client draws a padded
     # hull behind the members and pulls them together. A hypervisor with
     # no guest on the map has nothing to contain and gets no zone.
@@ -1779,9 +1780,10 @@ def build_topology_graph(conn: sqlite3.Connection, settings, *,
         if kids:
             zones.append({"id": f"hyp:{hy['name']}", "kind": "hyp",
                           "label": hy["name"], "members": [hy["name"], *kids]})
-    if len(hyps) > 1 and any((d["source"] or "") == "vsphere" for d in hyps):
+    platform, platform_name = routed.virtualization(hyps, source_kinds.read(conn), settings)
+    if len(hyps) > 1 and platform:
         zones.append({"id": "cluster", "kind": "cluster",
-                      "label": routed.virt_label(settings) or "virtualization",
+                      "label": platform_name or "virtualization",
                       "members": [m for hy in hyps
                                   for m in (hy["name"], *hyp_kids[hy["name"]])]})
     return {"nodes": nodes, "links": edges, "vlans": vlan_opts, "zones": zones,
@@ -1821,6 +1823,7 @@ def routed_page(request: Request):
         return templates.TemplateResponse(request, "routed.html", {
             "graph_json": _script_safe_json(graph),
             "shortcuts_json": _script_safe_json(links and links.routed(graph)),
+            "source_titles": source_kinds.read(conn).titles,
         })
     finally:
         conn.close()
@@ -1838,6 +1841,7 @@ def topology(request: Request):
             "graph_json": topology_json(graph),
             "shortcuts_json": _script_safe_json(links and links.topology(graph)),
             "peak_ready": graph["peak_ready"],
+            **link_sources.read(conn).for_map(conn),
         })
     finally:
         conn.close()
@@ -2687,6 +2691,7 @@ def ops(request: Request):
     header: dict = {"ages": {}}
     poll_cost: list = []
     reached: list = []
+    titles: dict[str, str] = {}
     pin_panel = None
     update = None
     backup = None
@@ -2717,6 +2722,7 @@ def ops(request: Request):
                 last_poll = None
         header = _header(conn, settings)
         poll_cost = _poll_cost(conn, sorted(available(settings)))
+        titles = source_kinds.read(conn).titles
         pin_panel = _pins_view(conn, settings)
     except sqlite3.Error:
         # corrupt or locked past the timeout: still render
@@ -2739,6 +2745,7 @@ def ops(request: Request):
         "unreadable": not readable,
         "last_poll": last_poll,
         "poll_cost": poll_cost,
+        "source_titles": titles,
         "reached": reached,
         "pins": pin_panel,
         "update": update,
@@ -5572,7 +5579,7 @@ def device(request: Request, name: str):
         here = "/device/" + quote(page["d"]["name"], safe="")
         return templates.TemplateResponse(request, "device.html", {
             **page, "shortcuts": links and links.device(page), "tunnel_labels": TUNNEL_TYPE_LABEL, "now": db.now(),
-            "spares": spares,
+            "spares": spares, "link_label": link_sources.read(conn).label,
             "filter_chips": device_view.port_filter_chips(
                 here, {"all": "1"} if show_all else {}, hide_down, hide_unseen),
             # relative: the query string alone, on whichever path got here

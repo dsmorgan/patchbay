@@ -11,7 +11,8 @@ import sqlite3
 from typing import Any
 
 from ..config import Settings
-from .. import db, limits
+from .. import db, limits, source_kinds
+from ..sources import SOURCES
 from ..words import counted
 from . import listing, register, type_listing
 
@@ -59,6 +60,8 @@ def _is_tunnel(iface_id: str, iface_type: str | None = None) -> bool:
 
 class PfsenseCollector:
     name = NAME
+    kind = source_kinds.FIREWALL
+    title = SOURCES[NAME].title
 
     def configured(self, settings: Settings) -> bool:
         return bool(settings.pfsense_host and settings.pfsense_api_key)

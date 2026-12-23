@@ -9,7 +9,7 @@ import sqlite3
 
 import pytest
 
-from patchbay import db, device_view, spare_ports
+from patchbay import db, device_view, link_sources, spare_ports
 from patchbay.collectors.oxidized import parse_ironware, parse_netgear
 from patchbay.spare_ports import Spares, covers
 
@@ -832,7 +832,7 @@ def test_a_remembered_stated_cable_outranks_a_mac_table_guess(net):
     db.upsert_link(c, a_device="sw-b", a_interface="1/0/9", b_device="hv1",
                    b_interface="vmnic1", source="fdb-uplink")
     assert _found(c, "hv1", "vmnic1")[0]["target"] == ("sw-a", "1/0/2")
-    assert spare_ports._SOURCE_ORDER.index(spare_ports.KNOWN_CABLE) == 3
+    assert link_sources.read(c).by_trust.index(link_sources.KNOWN_CABLE) == 3
 
 
 def test_the_vlan_filter_narrows_a_spare(net, clean_env):

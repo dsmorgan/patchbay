@@ -98,6 +98,11 @@ positions, deleting a snapshot or stored config history, sign-in, and
 - `collectors/` — one module per source (librenms, opnsense, pfsense, unifi,
   vsphere, phpipam, oxidized), writing raw observations through `db.py`'s
   upserts. docs/collectors.md is the contract.
+- `source_kinds.py` — what kind of source each one is (#641, ADR-0008): from
+  the collector, stored in `source_kinds` by the poll. `link_sources.py` — the
+  link tiers, map labels, and colors, worked out from the kinds. Core never
+  compares a source with a collector's name: go by the kind, or add the place
+  and the reason to `ALLOWED` in `tests/test_plugin_contract.py`.
 - `normalize.py` — one real device = one record: merges duplicates, fuses
   half-links, applies declarations, places endpoints, infers unmanaged
   switches, and expires stale evidence.
@@ -242,7 +247,7 @@ positions, deleting a snapshot or stored config history, sign-in, and
   recorded release and the pre-upgrade backup cover the rest. After 0.90.0,
   ADR-0006 applies.
 - **Evidence ages out**: non-declared links and inferred switches expire after
-  `EVIDENCE_TTL` (2h; `SOURCE_TTL` gives the intermittent `vsphere-hint`
+  `EVIDENCE_TTL` (2h; `HINT_TTL` gives a hypervisor's intermittent hints
   24h) without a refresh, except a link touching a down or notresponding
   device, whose silence explains it (`normalize._outlived`); live evidence is re-upserted every
   poll/normalize. Declared rows live and die by the stored declaration only.
@@ -403,7 +408,8 @@ positions, deleting a snapshot or stored config history, sign-in, and
   interfaces; MAC is the join between vCenter's "Network adapter 1" and the
   firewall's `vmx1`. Config-parsed membership always wins; this fills silence.
 - **Link evidence model**: `source` on a link records *who reported it* — `lldp` >
-  `unifi` > `vsphere-hint` > `fdb-uplink` supersede per port (one cable per port); `declared`
+  a controller (`unifi`) > a cable source > a hypervisor's hint
+  (`vsphere-hint`) > `fdb-uplink` supersede per port (one cable per port); `declared`
   comes from the `cables` setting and is pruned when undeclared; `fdb-inference`
   links lead to inferred unmanaged switches, whose device rows carry
   `source = 'inference'`. Nothing reports an unmanaged switch, so its stored

@@ -56,9 +56,9 @@ from __future__ import annotations
 
 import sqlite3
 
-from . import db, device_view
+from . import db, device_view, link_sources
 from .attention import DEVICE_STALE_S, PORT_DOWN_STATES, human_age, human_speed
-from .link_sources import BY_TRUST as _SOURCE_ORDER, KNOWN_CABLE, STATED_OR_REMEMBERED
+from .link_sources import KNOWN_CABLE
 from .ports import best_speed, is_management, natural, port_kind
 
 # the roles whose ports a cable moves to, whose VLANs say what a port
@@ -152,7 +152,8 @@ class Spares:
         self.filters = resolve_declarations(conn, None, None, filters)[2] if filters else {}
         self.busy = device_view.busy_ports(conn)
         # each port's far ends, most trusted first
-        rank = {s: i for i, s in enumerate(_SOURCE_ORDER)}
+        sources = link_sources.read(conn)
+        rank = {s: i for i, s in enumerate(sources.by_trust)}
         rows = [(rank.get(r["source"], len(rank)), r) for r in conn.execute(
             "SELECT a_device, a_interface, b_device, b_interface, source FROM links")]
         rows += [(rank[KNOWN_CABLE], r) for r in conn.execute(
@@ -160,7 +161,7 @@ class Spares:
             "WHERE retired_at IS NULL")]
         self.cables: dict[tuple[str, str], list[tuple[str, str]]] = {}
         self.stated: dict[tuple[str, str], list[tuple[str, str]]] = {}
-        stated = {rank[s] for s in STATED_OR_REMEMBERED}
+        stated = {rank[s] for s in sources.stated_or_remembered}
         for i, r in sorted(rows, key=lambda x: x[0]):
             a, b = (r["a_device"], r["a_interface"]), (r["b_device"], r["b_interface"])
             for near, far in ((a, b), (b, a)):

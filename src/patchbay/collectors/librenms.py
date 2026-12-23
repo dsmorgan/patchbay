@@ -17,8 +17,9 @@ from typing import Any
 import httpx
 
 from ..config import Settings
-from .. import db, limits
+from .. import db, limits, source_kinds
 from ..ports import link_rate, rated_speed
+from ..sources import SOURCES
 from ..words import counted
 from . import register
 
@@ -120,7 +121,7 @@ HARDWARE_ALIASES: dict[str, str] = {
 
 # `hardware` on a host LibreNMS polls as a generic server is its CPU arch or
 # a placeholder, not a model: kept, it would outrank a hypervisor's real
-# model in a merge (LibreNMS is the first source in SOURCE_PRIORITY)
+# model in a merge (a monitoring source ranks first, source_kinds.KINDS)
 HARDWARE_JUNK = {"amd64", "x86_64", "i386", "generic"}
 
 
@@ -367,17 +368,18 @@ def _discard_targets(conn: sqlite3.Connection, devices: list, ports: dict,
     it runs in the fetch phase, before the first write. The stored links
     and devices carry the normalized name, so every name resolves through
     stored_name_resolver before it compares."""
-    from ..link_sources import STATED, marks
+    from ..link_sources import marks, read
     from ..normalize import stored_name_resolver
 
     resolve = stored_name_resolver(conn)
     role = {resolve(r["name"]): (r["role"] or "").lower()
             for r in conn.execute("SELECT name, role FROM devices")}
     ends: set[tuple[str, str]] = set()
+    stated = read(conn).stated
     for r in conn.execute(
             "SELECT a_device, a_interface, b_device, b_interface FROM links "
-            f"WHERE source IN ({marks(STATED)})",
-            STATED):
+            f"WHERE source IN ({marks(stated)})",
+            stated):
         a, b = resolve(r["a_device"]), resolve(r["b_device"])
         if role.get(b) in DISCARD_PEER_ROLES:
             ends.add((a, r["a_interface"]))
@@ -495,6 +497,8 @@ def _descr(raw: str | None, ifname: str = "") -> str:
 
 class LibreNmsCollector:
     name = NAME
+    kind = source_kinds.MONITORING
+    title = SOURCES[NAME].title
 
     def configured(self, settings: Settings) -> bool:
         return bool(settings.librenms_url and settings.librenms_token)

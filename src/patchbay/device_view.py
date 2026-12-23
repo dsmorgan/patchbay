@@ -19,6 +19,7 @@ import sqlite3
 
 from .normalize import no_vlan_ports
 from .ports import port_kind
+from .source_kinds import port_group_source, port_group_sources
 from .timefmt import local_time
 
 # the roles the topology map draws as nodes
@@ -353,8 +354,7 @@ def port_vlan_views(conn: sqlite3.Connection, dev_name: str,
     came from can say how old they are (#297)."""
     WHERE = {
         "oxidized": "from the device's backed-up running-config",
-        "vsphere": "from the hypervisor port group carrying this NIC — "
-                   "the vSwitch adds the tag, so the guest OS can't see it",
+        **dict.fromkeys(port_group_sources(), WHERE_PORT_GROUP),
     }
     backups = config_backups(conn, dev_name)
     pvrows: dict[str, dict] = {}
@@ -442,7 +442,7 @@ def vnic_vlan_views(conn: sqlite3.Connection, vnics: list,
     from .routed import _learned_vlans
 
     groups = {(r["mac"] or "").lower(): r for r in conn.execute(
-        "SELECT mac, vid, portgroup FROM vnic_vlans")}
+        "SELECT mac, vid, portgroup, source FROM vnic_vlans")}
     learned = None
     for p in vnics:
         mac = (p["mac"] or "").lower()
@@ -458,9 +458,9 @@ def vnic_vlan_views(conn: sqlite3.Connection, vnics: list,
             else:
                 mode, text = "access", f"VLAN {vid}{tag}"
             port_vlans[p["name"]] = {
-                **{"untagged": [], "tagged": [], "source": "vsphere",
+                **{"untagged": [], "tagged": [], "source": port_group_source(g["source"]),
                    "backup": None}, **old, "mode": mode, "text": text,
-                "why": WHERE_VSPHERE}
+                "why": WHERE_PORT_GROUP}
             if vid not in (0, 4095):
                 port_vlans[p["name"]].update(
                     untagged=[vid], tagged=[], mode="access")
@@ -484,8 +484,8 @@ def vnic_vlan_views(conn: sqlite3.Connection, vnics: list,
                 "source": "fdb", "backup": None}
 
 
-WHERE_VSPHERE = ("from the hypervisor port group carrying this NIC — "
-                 "the vSwitch adds the tag, so the guest OS can't see it")
+WHERE_PORT_GROUP = ("from the hypervisor port group carrying this NIC — "
+                    "the vSwitch adds the tag, so the guest OS can't see it")
 
 
 def device_page(conn: sqlite3.Connection, name: str, capacities: dict,
