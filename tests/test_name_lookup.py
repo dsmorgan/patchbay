@@ -656,10 +656,44 @@ def test_which_addresses_are_usable_and_public():
 @pytest.mark.parametrize("name,own", [
     ("monitor", True), ("Monitor-DB.", True), ("patchbay", True), ("patchbay-monitor-1", True),
     ("patchbay-config-backup", True), ("monitor.patchbay_engines", True),
+    ("monitor.patchbay-engines", True), ("librenms.patchbay-default", True),
+    ("oxidized.dns.podman", True), ("librenms", True), ("librenms.example.net", False),
     ("host.docker.internal", True), ("monitor.example.net", False), ("monitor-1", False),
     ("sw1", False), ("patchbay-sw1", False)])
 def test_the_stacks_own_names(name, own):
     assert name_lookup.own_name(name) is own
+
+
+def test_the_stacks_own_names_are_all_the_names_in_its_files():
+    """Read from the shipped files, so a new service or alias can't be missed."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    names, networks = set(), set()
+    for f in ("compose.yaml", "compose.app.yaml"):
+        # the generated file's own layout: PyYAML isn't a dependency
+        text = (root / f).read_text()
+        parts = dict(re.findall(r"^(services|networks):\n((?:(?:[ #].*)?\n)+)", text, re.M))
+        services = re.findall(r"^  ([\w-]+):", parts["services"], re.M)
+        assert {"patchbay", "poller"} <= set(services)
+        names |= {n for s in services for n in (s, f"patchbay-{s}-1")}
+        assert "aliases:\n" not in text      # a list over several lines would be missed
+        for listed in re.findall(r"aliases: \[([^\]]+)\]", text):
+            names |= {a.strip() for a in listed.split(",")}
+        names |= set(re.findall(r"^    (?:container_name|hostname): (\S+)", text, re.M))
+        networks |= {f"patchbay_{n}" for n in
+                     ("default", *re.findall(r"^  ([\w-]+):", parts.get("networks", ""), re.M))}
+    for unit in sorted((root / "quadlet").iterdir()):
+        text = unit.read_text()
+        names |= set(re.findall(r"^(?:ContainerName|HostName|NetworkAlias)=(\S+)", text, re.M))
+        names |= {a for line in re.findall(r"^Network=(\S+)", text, re.M)
+                  for a in re.findall(r"alias=([^,\s]+)", line)}
+        networks |= set(re.findall(r"^NetworkName=(\S+)", text, re.M))
+    assert {"librenms", "oxidized", "patchbay-monitor", "debug-proxy"} <= names
+    assert {"patchbay_engines", "patchbay-engines"} <= networks
+    missed = [n for name in names for n in (name, *(f"{name}.{net}" for net in networks))
+              if not name_lookup.own_name(n)]
+    assert missed == []
 
 
 def test_a_container_name_fills_in_nothing(engine, signed_in, dns, monkeypatch):
