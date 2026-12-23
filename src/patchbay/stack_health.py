@@ -299,30 +299,33 @@ def bundle(settings: Any, lines: list[str], env: dict, settings_toml: str | None
     return scrub(doc, settings)
 
 
+SECRET_MIN = 4      # a shorter one would take words out of the bundle
+
+
 def _secrets(settings: Any) -> set[str]:
-    """Every credential value that the loaded settings hold, and the link
-    file's token: the bundle replaces each wherever it turns up."""
-    found: set[str] = set()
+    """Every credential value that the loaded settings hold, the plugins'
+    included, and the link file's token: the bundle replaces each wherever it
+    turns up."""
+    found = sources.plugin_secret_values(settings)      # by declaration (#644)
     for name, value in vars(settings).items():
         low = name.lower()
-        if isinstance(value, str) and len(value) >= 4 and not low.endswith(("_file", "_path")) \
+        if isinstance(value, str) and not low.endswith(("_file", "_path")) \
                 and any(w in low for w in ("token", "pass", "secret", "key", "hash", "community")):
             found.add(value)
     try:
         found.add(managed.read_link().token)
     except managed.LinkProblem:
         pass
-    return {s for s in found if len(s) >= 4}
+    return found
 
 
 def scrub(value: Any, settings: Any) -> Any:
     """`value` with every known credential replaced, in every string."""
-    secrets = sorted(_secrets(settings), key=len, reverse=True)
+    secrets = _secrets(settings)
 
     def walk(v: Any) -> Any:
         if isinstance(v, str):
-            for s in secrets:
-                v = v.replace(s, "[removed]")
+            v = sources.cover(v, secrets, "[removed]", SECRET_MIN)
             return redact.hide_userinfo(v) or v
         if isinstance(v, dict):
             return {k: walk(x) for k, x in v.items()}

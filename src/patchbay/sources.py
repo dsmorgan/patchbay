@@ -385,6 +385,29 @@ def fields(entry: Mapping[str, Any], credential: Mapping[str, str]) -> dict[str,
     return {**out, "ipam_app_id": entry.get("app_id")} if "ipam_app_id" in s.vars else out
 
 
+def plugin_secret_values(settings: Any, name: str | None = None) -> set[str]:
+    """The secrets of a plugin, or of every one, by what it declares and not by
+    what a setting is called. With every one come those of the plugins that
+    aren't in use (Settings.idle_secrets)."""
+    have = vars(settings)
+    out = {v for n, mine in (have.get("plugins") or {}).items() if name in (None, n)
+           for f in mine.secrets if isinstance(v := mine.values.get(f), str)}
+    return out | set((have.get("idle_secrets") or ()) if name is None else ())
+
+
+def cover(text: str, secrets: Iterable[str], mark: str, least: int) -> str:
+    """`text` with `mark` in place of each secret of at least that many
+    characters: as it is, as a URL spells it, and as Python and JSON quote it.
+    The one way to hide a known secret in a text."""
+    forms = {f for v in secrets for f in (
+        v, v.strip(), unquote(v), quote(v, safe="", errors="surrogateescape"),
+        repr(v)[1:-1], repr(v.encode(errors="surrogateescape"))[2:-1],
+        json.dumps(v)[1:-1], json.dumps(v, ensure_ascii=False)[1:-1])}
+    for f in sorted((f for f in forms if len(f) >= least), key=len, reverse=True):
+        text = text.replace(f, mark)
+    return text
+
+
 def mask(text: str, settings: Any, name: str) -> str:
     """`text` without the credential of the source called `name`. Only that
     source's: the server can choose the text, and masking another one's
@@ -396,18 +419,9 @@ def mask(text: str, settings: Any, name: str) -> str:
         password = login.partition(":")[2]
         secrets = {login, password, *re.split("[/?#@:]", password),     # of a bad address
                    *(have.get(f) or "" for part, f in s.parts.items() if part != "user")}
-    elif mine := (have.get("plugins") or {}).get(name):
-        secrets = {mine.values.get(f) or "" for f in mine.secrets}
     else:
-        return text
-    # as they are, as a URL spells them, and as Python and JSON quote them
-    forms = {f for v in secrets for f in (
-        v, v.strip(), unquote(v), quote(v, safe="", errors="surrogateescape"),
-        repr(v)[1:-1], repr(v.encode(errors="surrogateescape"))[2:-1],
-        json.dumps(v)[1:-1], json.dumps(v, ensure_ascii=False)[1:-1])}
-    for f in sorted((f for f in forms if len(f) > 2), key=len, reverse=True):
-        text = text.replace(f, "•••")
-    return text
+        secrets = plugin_secret_values(settings, name)
+    return cover(text, secrets, "•••", 3)
 
 
 def hide(text: str, settings: Any, name: str) -> str:
