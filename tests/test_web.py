@@ -3390,6 +3390,30 @@ def test_overview_roles_are_the_network_roles():
     assert DEVICE_ROLES == NETWORK_ROLES
 
 
+def _rules(body, part, prop):
+    """{selector: value} of the style rules that set `prop` for `part`."""
+    css = _re.sub(r"/\*.*?\*/", "", " ".join(_re.findall(r"<style>(.*?)</style>", body, _re.S)),
+                  flags=_re.S)
+    return {s.strip(): v.strip() for sel, rule in _re.findall(r"([^{}]+)\{([^{}]*)\}", css)
+            for s in sel.split(",") if part in s
+            for k, _, v in (d.partition(":") for d in rule.split(";")) if k.strip() == prop}
+
+
+def test_the_expanded_rail_hides_the_worst_count(client):
+    """Its rule must be more specific than the one that shows each count."""
+    rules = _rules(client.get("/").text, ".tot", "display")
+    assert rules[".rail-totals .tot"] == "flex"
+    assert {s: v for s, v in rules.items() if "worst" in s} == {
+        ".rail-totals .tot.worst": "var(--rail-tot-worst)"}
+
+
+def test_only_the_totals_have_small_rail_icons(client):
+    body = client.get("/").text
+    for side in ("width", "height"):
+        assert _rules(body, ".rail-icon", side) == {
+            ".rail-icon": "16px", ".rail-totals .rail-icon": "13px"}
+
+
 def test_rail_totals_sit_under_overview_and_shrink_when_collapsed(
         clean_env, tmp_path, client):
     path = str(tmp_path / "test.db")

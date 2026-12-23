@@ -975,6 +975,34 @@ def test_every_way_that_httpx_spells_a_secret_is_masked(opened, client, use, ask
     assert "401 Unauthorized" in said and "[removed]" in said and "FAKE" not in said
 
 
+QUOTED = "FAKE%41 50%+é\"q\\z'"
+
+
+@pytest.mark.parametrize("echo", [
+    lambda s: repr(json.dumps({"why": s}).encode()),
+    lambda s: repr(json.dumps({"why": s}, ensure_ascii=False).encode()),
+    lambda s: repr(json.dumps({"why": s})),
+    lambda s: json.dumps({"why": json.dumps({"sent": s})}),
+    lambda s: repr(json.dumps({"why": s}).replace("/", "\\/").encode()),
+    lambda s: repr(repr({"why": s})),
+    lambda s: json.dumps(repr(f"it's \"{s}")),
+    lambda s: repr(f'say "{s}'.encode()),
+    lambda s: repr(f'say "{s}'),
+], ids=["bytes of JSON", "bytes of UTF-8 JSON", "str of JSON", "JSON in JSON", "bytes of PHP's JSON",
+        "repr of repr", "JSON of repr", "bytes", "str"])
+@pytest.mark.parametrize("secret", [QUOTED, "FAKE'o/x", 'FAKE"o\\x', "FAKEéx"])
+def test_a_secret_that_is_quoted_twice_is_masked(opened, client, use, echo, secret):
+    def collect(self, settings, conn):
+        raise ValueError(f"got {echo(settings.values_for(NAME)['token'])}")
+    use(version(*F.values(), collect=collect))
+    saved(client, token=secret)
+    line = next(x for x in poll(opened).splitlines() if "[fail]" in x)
+    assert "•••" in line and "FAKE" not in line
+    assert not re.search(r"•••[^\"'\\}]", line), line      # nor is a part of it left
+    said = json.dumps(bundle(client, opened, f"got {echo(secret)}"))
+    assert "[removed]" in said and "FAKE" not in said
+
+
 @pytest.mark.parametrize("user", ["", "a", "root@pam", "svc:x"])
 @pytest.mark.parametrize("secret", ["FAKE-basic-canary", "s3cr~t?>é"])
 def test_a_basic_header_is_masked_whatever_the_user_name(opened, client, use, user, secret):
@@ -1067,12 +1095,12 @@ def test_a_second_collectors_failed_poll_shows_on_its_row(opened, client, really
     assert ">failed<" in shown(client)["example-second"]["row"]
 
 
-def build_in(monkeypatch):
+def build_in(monkeypatch, like="pfsense"):
     """A later release has a built-in source with the example's name."""
     monkeypatch.setitem(sources.SOURCES, NAME, dataclasses.replace(
-        sources.SOURCES["pfsense"], title="Example IPAM"))
+        sources.SOURCES[like], title="Example IPAM"))
     for table in (source_view.PARTS, source_view.EXAMPLES, source_view.HINTS):
-        monkeypatch.setitem(table, NAME, table["pfsense"])
+        monkeypatch.setitem(table, NAME, table[like])
 
 
 def test_a_plugins_entry_is_readable_once_patchbay_builds_it_in(
@@ -1142,6 +1170,19 @@ def test_the_env_files_source_takes_the_plugins_place(opened, client, use, monke
         assert "ipam.example.net" in str([h for h in store.history(c, 50) if h["setting"] == "plugins"])
 
 
+def test_a_source_without_a_login_doesnt_inherit_the_plugins_credential(
+        opened, client, use, monkeypatch, clean_env):
+    use(ExampleIpam)
+    saved(client)
+    assert NAME in stored(opened).credentials
+    use()
+    build_in(monkeypatch, "oxidized")
+    clean_env.setenv("OXIDIZED_URL", "http://ox.example.net")
+    start(opened)
+    s = stored(opened)
+    assert NAME in [e["source"] for e in s.doc["sources"]] and NAME not in s.credentials
+
+
 def test_a_short_secret_leaves_a_raw_payload_as_json(opened, client, use, stub):
     use(ExampleIpam)
     saved(client, address=stub.url, token="1234")
@@ -1194,3 +1235,95 @@ def test_the_settings_file_view_offers_no_plugin_while_sources_are_locked(path, 
     assert "can't import them here while" in page
     r = client.post("/settings/import", json={"picks": [html.unescape(p) for p in picks]})
     assert r.status_code >= 400 and entry(path) is None
+
+
+# --- while the built-in sources are held in the env file -----------------------------------
+
+@pytest.fixture()
+def held(opened, clean_env):
+    """This service lacks a source that patchbay polled, so none can move."""
+    clean_env.setenv("LIBRENMS_URL", "https://librenms.example.net")
+    clean_env.setenv("LIBRENMS_TOKEN", "FAKE-librenms")
+    with pdb.connect(opened) as c:
+        pdb.init(c)
+        pdb.save_configured_sources(c, ["librenms", "unifi"])
+    start(opened)
+    assert "sources" not in stored(opened).doc
+    return opened
+
+
+def forms(page):
+    return re.findall(r'<template data-kind="([^"]+)"', page)
+
+
+def test_a_plugin_can_be_set_up_while_the_sources_are_held(held, client, use, stub):
+    use(ExampleIpam)
+    before = load_settings()
+
+    def same():
+        now, doc = load_settings(), stored(held)
+        assert (now.librenms_url, now.librenms_token, now.unifi_url) == (
+            before.librenms_url, before.librenms_token, before.unifi_url)
+        assert "sources" not in doc.doc and set(doc.credentials) <= {NAME}
+        with pdb.connect(held) as c:
+            assert pdb.get_state(c, store.SOURCES_MOVED) is None
+            assert not [h for h in store.history(c, 50) if h["setting"] == "sources"]
+        page = client.get("/settings/sources").text
+        assert "still in your env file" in page and "Go on without UniFi" in page
+        row = page.split('id="row-librenms"')[1].split("</tr>")[0]
+        assert "data-inputs" not in row and "<button" not in row
+        assert forms(page) == [NAME] and "You can still set up a plugin" in page
+        return page
+
+    page = same()
+    assert 'data-do="add"' in page and re.findall(r'<option value="([a-z-]+)">[^<]*</option>',
+        page.split("data-kinds")[1].split("</select>")[0]) == [NAME]
+    r = save(client, "/settings/source/test", address=stub.url, token=TOKEN, family="all")
+    assert r.status_code == 200, r.text
+    same()
+    saved(client, address=stub.url)
+    page = same()
+    row = page.split(f'id="row-{NAME}"')[1].split("</tr>")[0]
+    assert "data-inputs" in row and 'data-do="edit"' in row and 'data-do="delete"' in row
+    assert 'data-do="add"' not in page and "Every source that patchbay knows" not in page
+    saved(client, address=stub.url, tenant="red")
+    assert same() and values()["tenant"] == "red"
+    # the built-in ones stay refused, whatever the page shows
+    for name, secret in (("librenms", "token"), ("pfsense", "key")):
+        r = client.post("/settings/source", json={"source": name, "id": None, "inputs": {
+            "address": "https://fw1.example.net", secret: "k"}})
+        assert r.status_code == 403, r.text
+        same()
+    r = client.post("/settings/source/delete", json={
+        "source": NAME, "id": shown(client)[NAME]["id"]})
+    assert r.status_code == 200 and same() and entry(held) is None
+    assert not stored(held).credentials
+
+
+def test_a_plugin_that_is_gone_can_be_deleted_while_the_sources_are_held(held, client, use):
+    use(ExampleIpam)
+    saved(client)
+    use()
+    page = client.get("/settings/sources").text
+    row = page.split(f'id="row-{NAME}"')[1].split("</tr>")[0]
+    assert 'data-do="delete"' in row and 'data-do="edit"' not in row and not forms(page)
+    r = client.post("/settings/source/delete", json={
+        "source": NAME, "id": re.search(r'data-id="([^"]*)"', row)[1]})
+    assert r.status_code == 200 and entry(held) is None and "sources" not in stored(held).doc
+
+
+def test_held_sources_without_a_plugin_show_no_form(held, client, use, clean_env):
+    use()
+    page = client.get("/settings/sources").text
+    assert "still in your env file" in page and not forms(page)
+    assert 'data-do="add"' not in page and "set up a plugin" not in page
+    # and without sign-in or the override, a plugin has none either
+    use(ExampleIpam)
+    clean_env.delenv(sources.OVERRIDE)
+    page = client.get("/settings/sources").text
+    assert not forms(page) and 'data-do="add"' not in page
+
+
+def test_everyone_may_edit_a_plugin_so_the_page_says_so(held, client, use):
+    use(ExampleIpam)
+    assert "Anyone who can open patchbay can change these" in client.get("/settings/sources").text

@@ -497,7 +497,7 @@ def test_a_trailing_dot_is_the_same_host():
 # --- third-party collector plugins (#610) ----------------------------------------------------
 
 # built at run time, so no stack frame's source line holds it
-_SECRET = "https://user:" + "hunter2" + "@example.net/api?token=" + "abc123"
+_SECRET = "https://user:" + "hunter2" + "@example.net/api?token=" + "FAKE-in-query"
 
 
 class _Ep:
@@ -569,11 +569,11 @@ def test_a_plugin_error_with_a_secret_shows_only_its_class(plugins, opened, clie
                 exc=RuntimeError("cannot reach " + _SECRET)))
     page = client.get("/settings/sources").text
     assert "RuntimeError (the server log has more)" in page
-    assert "hunter2" not in page and "abc123" not in page
+    assert "hunter2" not in page and "FAKE-in-query" not in page
     logged = "\n".join(r.getMessage() for r in caplog.records)
     assert "leaky" in logged and "Traceback" in logged
     assert "RuntimeError" in logged and "File " in logged
-    assert "hunter2" not in logged and "abc123" not in logged and "example.net" not in logged
+    assert "hunter2" not in logged and "FAKE-in-query" not in logged and "example.net" not in logged
 
 
 def test_settings_shows_no_plugin_table_without_plugins(plugins, opened, client):
