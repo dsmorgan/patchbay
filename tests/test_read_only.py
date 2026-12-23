@@ -315,8 +315,8 @@ ALLOWED_RAW_IMPORTS = {
     ("collectors/vsphere.py", "socket"),  # the default timeout for pyVmomi
     ("limits.py", "socket"),              # ends a request that takes too long
     ("dns_fallback.py", "socket"),        # name lookups: the sources' remembered
-                                          # addresses (#307), and DNS's answer to
-                                          # compare with IPAM
+                                          # addresses (#307), DNS's answer to compare
+                                          # with IPAM, and reverse DNS (#673)
 }
 
 

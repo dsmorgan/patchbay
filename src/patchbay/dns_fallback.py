@@ -201,6 +201,18 @@ def lookup(name: str) -> frozenset[str]:
     return frozenset(a for info in infos if (a := ip_text(str(info[4][0]))))
 
 
+def reverse(ip: str) -> str:
+    """The name that reverse DNS (or /etc/hosts) gives `ip`, or "" when it
+    has none. It blocks as long as the resolver does: bound it
+    (name_lookup)."""
+    try:
+        addr = ipaddress.ip_address(ip)
+        sockaddr = (str(addr), 0) if addr.version == 4 else (str(addr), 0, 0, 0)
+        return socket.getnameinfo(sockaddr, socket.NI_NAMEREQD)[0]
+    except (OSError, UnicodeError, ValueError):
+        return ""
+
+
 # --- what this process knows ----------------------------------------------------------
 
 _SYSTEM = socket.getaddrinfo        # as this module found it

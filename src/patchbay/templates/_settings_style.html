@@ -68,6 +68,27 @@
      state under each. A button that works without a script; role=switch says on or paused */
   .rows .swf { display: block; margin: 0; }
   .devform fieldset.backup { margin-top: 0.8rem; }
+  /* Add a device (#673): the one main field and its Look up, then what it fills in */
+  .devform .ins.host { align-items: flex-end; max-width: 34rem; margin-bottom: 0.4rem; }
+  .devform .ins.host .in { flex-basis: 16rem; }
+  .devform .picks label { display: flex; gap: 0.3rem; align-items: center; }
+  .edbox .hint.said.no { color: var(--warn); }
+  /* a discovered neighbor: its add form in a row of its own under it (#673) */
+  .rows.nbs tr.nbrow:has(+ tr.nbadd) td { border-bottom: 0; }
+  .rows.nbs tr.nbadd td { padding-top: 0; padding-bottom: 0.8rem; }
+  .nbadd form.devform { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.4rem 0.8rem; margin: 0; }
+  .nbadd .devform .ins { flex: 1 1 100%; max-width: 46rem; margin: 0; }
+  .nbadd .in.nm { flex: 2 1 15rem; }
+  .nbadd .in.ad { flex: 2 1 14rem; }
+  .nbadd .in.cr { flex: 1 1 10rem; }
+  .nbadd .devform > .sub { flex-basis: 100%; margin: 0; }
+  .rows.nbs td .sub { font-family: var(--font-ui); }
+  .nbgo { display: flex; gap: 0.8rem; align-items: center; }
+  .nbadd .nbdismiss { margin: 0; }
+  @media (max-width: 760px) {
+    .rows.nbs tr.nbrow:has(+ tr.nbadd) { border-bottom: 0; }
+    .rows.nbs tr.nbadd { border-top: 0; }
+  }
   .devform [hidden] { display: none; }
   .sw { display: inline-flex; align-items: center; gap: 0.4rem; background: none; border: 0;
         padding: 0.1rem 0; font: inherit; font-size: 0.8rem; color: var(--ink); cursor: pointer; }

@@ -27,6 +27,7 @@ from __future__ import annotations
 import html
 import json
 import logging
+import re
 import sqlite3
 from typing import Any, Mapping
 from urllib.parse import quote
@@ -133,6 +134,35 @@ def _no_answer(e: httpx.HTTPError) -> str:
         return ("The monitoring engine didn't answer in time. It may still have done this, so "
                 "check its device list before you try again.")
     return "The monitoring engine didn't answer. Check on Ops that it is running, and try again."
+
+
+# LibreNMS 26.12's words for a check that failed (lang/en/poller.php)
+UNREACHABLE = re.compile(r"Could not connect to (\S+) using (ICMP|SNMP)\.")
+
+
+def refusal(e: EngineError, device: Mapping[str, Any], credential: Mapping[str, Any]) -> str:
+    """What to say when the engine refused an add from Settings (#673): the
+    address and the SNMP credential that were tried, and, for a device that it
+    couldn't reach, which check failed and what to look at. Any other answer
+    is the engine's own text."""
+    if e.status is None:        # no answer at all: it says so itself
+        return str(e)
+    address, name = device["address"], credential["name"]
+    version = "SNMPv2c" if credential["version"] == "v2c" else "SNMPv3"
+    tried = f"patchbay tried {address} with the SNMP credential {name} ({version})."
+    found = UNREACHABLE.search(str(e))
+    if not found or name_key(found[1]) != name_key(device["name"]):
+        return f"{e} {tried}"
+    if found[2] == "ICMP":
+        return (f"{address} didn't answer a ping, so the monitoring engine didn't try SNMP with "
+                f"the SNMP credential {name} ({version}). Check that the address is right, that "
+                "the device is on, and that no firewall or access list drops ping from the "
+                "patchbay host.")
+    what = ("community matches" if credential["version"] == "v2c" else
+            "user, level, and passwords match")
+    return (f"{address} answered a ping, but not SNMP with the SNMP credential {name} ({version}). "
+            f"Check that SNMP is on, that the {what} what the device has, and that the "
+            "device's SNMP access list allows the patchbay host.")
 
 
 def add(settings: Any, device: Mapping[str, Any], credential: Mapping[str, Any],

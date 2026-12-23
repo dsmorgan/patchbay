@@ -5,7 +5,8 @@ those reports in its `links` table. A neighbor that matches no device
 patchbay knows is a candidate for the monitoring engine: Settings > Devices
 lists it, and a signed-in session can add it with the existing add route, or
 dismiss it. The list comes only from data that earlier polls stored: nothing
-here scans, and nothing is sent to a neighbor or to a device.
+here scans, and nothing is sent to a neighbor or to a device. Where nothing
+stored gives an address, the page may ask DNS for the name's (#673, look_up).
 
 A neighbor is *known* when it matches a device by any of:
 
@@ -32,9 +33,9 @@ import json
 import re
 import sqlite3
 from dataclasses import dataclass, field
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
-from . import db, link_sources
+from . import db, link_sources, name_lookup
 from .dns_fallback import ip_text, name_key
 from .find import classify
 from .link_sources import marks
@@ -77,6 +78,8 @@ class Known:
     # name -> addresses and MACs that IPAM, ARP, and DHCP tie to the name
     named_ips: dict[str, set[str]] = field(default_factory=dict)
     named_macs: dict[str, set[str]] = field(default_factory=dict)
+    # MAC -> the addresses that ARP, DHCP, and IPAM saw it at
+    mac_ips: dict[str, set[str]] = field(default_factory=dict)
 
     def add_name(self, name: Any) -> None:
         key = name_key(name)
@@ -94,6 +97,8 @@ class Known:
 
     def tie(self, name: Any, ip: Any = None, mac: Any = None) -> None:
         """Record that `name` has had this address and this MAC."""
+        if (a := ip_text(ip)) is not None and (m := _mac(mac)) is not None:
+            self.mac_ips.setdefault(m, set()).add(a)
         key = canonical_name(name_key(name))
         if not key:
             return
@@ -301,7 +306,9 @@ def suggestions(conn: sqlite3.Connection, settings_devices: Iterable[dict] = ())
         item["cables"] = list({(c["device"], c["port"]): c for c in item["cables"]}.values())
         item["slug"] = re.sub(r"[^a-z0-9._:-]", "-", key)
         item["address"] = _address(have, item)
+        item["esxi"] = bool(ESXI.search(item.get("platform", "")))
         (hidden if key in gone else shown).append(item)
+    _hints(shown)
     order = lambda i: (i["kind"] != "name", i["name"])
     return {"shown": sorted(shown, key=order),
             "dismissed": [{**gone[i["key"]], "name": i["name"]} for i in sorted(hidden, key=order)],
@@ -318,12 +325,77 @@ def _distinct(seen: list[dict[str, str]]) -> list[dict[str, str]]:
 
 
 def _address(have: Known, item: dict[str, Any]) -> str:
-    """The address to prefill: the neighbor's own, when it names itself by
-    one, or the one address that IPAM or ARP ties to its name."""
+    """The address to prefill from what patchbay stored: the neighbor's own,
+    when it names itself by one, or the one address that IPAM, ARP, or DHCP
+    ties to its name or its MAC. A loopback or link-local one is left out."""
     if item["kind"] == "ip":
-        return item["key"]
-    ips = have.named_ips.get(item["key"], set())
-    return str(next(iter(ips))) if len(ips) == 1 else ""
+        ips = {item["key"]}
+    elif item["kind"] == "mac":
+        ips = have.mac_ips.get(item["key"], set())
+    else:
+        ips = have.named_ips.get(item["key"], set())
+    ips = {a for a in ips if name_lookup.usable(a)}
+    return next(iter(ips)) if len(ips) == 1 else ""
+
+
+# --- hints ------------------------------------------------------------------------
+
+# what an ESXi host says of itself over CDP or LLDP
+ESXI = re.compile(r"\besxi\b|vmware\s+esx", re.IGNORECASE)
+
+
+def _same_port(a: Mapping[str, Any], b: Mapping[str, Any], heard: int) -> bool:
+    """Whether two neighbors on one port look like one device under two
+    names: one address, one far-end port, or, when they are the only two
+    there, one by name and the other by MAC or address."""
+    if a["address"] and a["address"] == b["address"]:
+        return True
+    theirs = {(c["device"], c["port"]): c["remote_port"] for c in b["cables"]}
+    for c in a["cables"]:
+        other = theirs.get((c["device"], c["port"]))
+        if other is None:
+            continue
+        if other and other == c["remote_port"]:
+            return True
+    return heard == 2 and (a["kind"] == "name") != (b["kind"] == "name")
+
+
+def _hints(items: list[dict[str, Any]]) -> None:
+    """Mark the entries heard on one port that may be the same device (`same`,
+    the others' names): a hint only, nothing is merged."""
+    ports: dict[tuple[str, str], list[dict]] = {}
+    for item in items:
+        for c in item["cables"]:
+            ports.setdefault((c["device"], c["port"]), []).append(item)
+    same: dict[str, set[str]] = {}
+    for there in ports.values():
+        for i, a in enumerate(there):
+            for b in there[i + 1:]:
+                if _same_port(a, b, len(there)):
+                    same.setdefault(a["key"], set()).add(b["name"])
+                    same.setdefault(b["key"], set()).add(a["name"])
+    for item in items:
+        item["same"] = sorted(same.get(item["key"], ()))
+
+
+def look_up(page: Mapping[str, Any]) -> None:
+    """Ask DNS for the addresses that patchbay stored none for (#673), within
+    one time limit for the whole list (name_lookup.many). An address is filled
+    in only when DNS gives exactly one, and it isn't on the internet: any
+    device can give itself any name, and the SNMP credential goes to the
+    address you add. For the others, the row's **Look up** shows the answer."""
+    wanted = {i["key"]: name for i in page["shown"] if i["kind"] == "name" and not i["address"]
+              and (name := name_lookup.hostname(i["name"]))}
+    found = name_lookup.many(wanted.values())
+    for item in page["shown"]:
+        answer = found.get(wanted.get(item["key"], ""))
+        if answer is None:
+            continue
+        if len(answer.addresses) == 1 and not name_lookup.public(answer.addresses[0]):
+            item["address"], item["address_from"] = answer.addresses[0], "dns"
+        else:
+            item["dns"] = len(answer.addresses)
+    _hints(page["shown"])
 
 
 def drawn(conn: sqlite3.Connection, settings_devices: Iterable[dict] = ()) -> list[dict[str, Any]]:
@@ -334,7 +406,11 @@ def drawn(conn: sqlite3.Connection, settings_devices: Iterable[dict] = ()) -> li
     return suggestions(conn, settings_devices)["shown"]
 
 
-def page(conn: sqlite3.Connection, doc: dict[str, Any]) -> dict[str, Any]:
+def page(conn: sqlite3.Connection, doc: dict[str, Any],
+         esxi_covered: bool = False) -> dict[str, Any]:
+    """`esxi_covered`: the vSphere data source is set up, so no ESXi host
+    suggests it."""
     out = suggestions(conn, doc.get("devices", ()))
     out["max_seen"] = MAX_SEEN
+    out["esxi_covered"] = esxi_covered
     return out
