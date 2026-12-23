@@ -560,7 +560,10 @@ Open http://<this host>:8113/setup and enter the setup code 4F7K-92QM
 (That is the stack file's port. If you changed it, with PATCHBAY_PORT in Compose or PublishPort= in the Podman unit, use yours.)
 ```
 
-In the stack, the address shows the port that the stack file publishes, 8113.
+In the stack, the address shows the port that the stack file publishes, 8113,
+and so does the web server's last start line. The app listens on 8080 inside
+its container, which no browser can open. Under Podman, the log names the
+Podman commands instead of the Compose ones.
 When you run `patchbay web` from a checkout, it shows the port that it listens
 on. The address uses the scheme that patchbay serves. The code uses letters and
 digits that don't look alike, appears nowhere else, and is stored only as a
@@ -1465,7 +1468,9 @@ If the env file has no sources, the database takes over when you add or import t
 one.
 
 patchbay moves your sources only if it can move every one it has polled. Otherwise they
-all stay in the env file and work as before, and **Settings** and the log say why:
+all stay in the env file and work as before, and **Settings** and the log say why. An
+engine that the stack file runs doesn't count as one of yours, unless patchbay also polled
+that source from your env file:
 
 - **The service doesn't have a source's variables,** as when compose gives them only to the
   poller with `environment:`. Give both services the same variables, or give the poller the

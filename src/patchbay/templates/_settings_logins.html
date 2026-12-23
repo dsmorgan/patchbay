@@ -108,6 +108,10 @@
   {% elif request.query_params.get("hostkey") == "expecting" %}<p role="status" style="color: var(--ok)">Asked the engine to forget the key. It records the next key only if its fingerprint is the one that you confirmed.</p>{% endif %}
   {% for p in K.problems %}<p role="status" style="color: var(--warn)">{{ p }}</p>{% endfor %}
   {% if not K.ready %}<p class="help">The engine hasn't said which keys it has recorded yet.</p>
+  {% elif not K.can_forget and under_podman() %}<p class="help">To forget a key here, install the Podman units of this release
+    again (see Upgrade in the <a href="https://github.com/dsmorgan/patchbay/blob/main/docs/podman.md#upgrade">Podman guide</a>), then run
+    <span class="mono">systemctl --user daemon-reload</span> and <span class="mono">systemctl --user restart patchbay</span>
+    (without <span class="mono">--user</span> for a rootful install): they let the engine read patchbay's requests.</p>
   {% elif not K.can_forget %}<p class="help">To forget a key here, download the stack file of this release again, then run
     <span class="mono">docker compose up -d</span>: it lets the engine read patchbay's requests.</p>{% endif %}
   <div class="tbl"><table class="rows fit" aria-label="SSH host keys">

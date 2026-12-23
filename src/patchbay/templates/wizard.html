@@ -122,11 +122,15 @@ here, and everything on these screens is on Settings too.</p>
   <h3 id="h-keyfile">Save the key file</h3>
   <p class="help">The key file, <span class="mono">{{ key.path }}</span> in the container, decrypts the
     credentials and webhook URLs in the database. A backup doesn't hold it. Without it, a restore brings
-    back everything except those, and you enter them again. Copy it now, on the host, in the folder of
+    back everything except those, and you enter them again. Copy it now, on the host{% if under_podman() %}
+    (add <span class="mono">sudo</span> for a rootful install):</p>
+  <pre class="mono">{{ key.podman }}</pre>
+  {% else %}, in the folder of
     your <span class="mono">compose.yaml</span>:</p>
   <pre class="mono">{{ key.docker }}</pre>
   <p class="help">With Podman (add <span class="mono">sudo</span> for a rootful install):</p>
   <pre class="mono">{{ key.podman }}</pre>
+  {% endif %}
   <p class="help">Then run <span class="mono">chmod 600 patchbay.key</span>, and keep the copy away
     from the database backups, for example in a password manager: someone who has both can read every
     credential. patchbay never offers the key file for download, because a download would send it

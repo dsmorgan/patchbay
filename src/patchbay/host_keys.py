@@ -97,7 +97,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import config_backup, config_repo, rotation, settings_store
+from . import config_backup, config_repo, rotation, settings_store, stack
 from .timefmt import local_time
 
 STATE_FILE, KNOWN_FILE = "state.json", "known_hosts"     # in hostkeys/
@@ -507,12 +507,10 @@ def forget(conn: sqlite3.Connection, settings: Any, name: str, who: str,
                           "engine checks no host key.")
     if not view.writable:
         raise Unavailable("patchbay can't write to the config backup engine's requests volume. "
-                          "Download the stack file of this release again, then run "
-                          "`docker compose up -d`.")
+                          + stack.update_again(os.environ))
     if not view.requests:
-        raise Unavailable("the config backup engine doesn't see its requests volume. Download "
-                          "the stack file of this release again, then run "
-                          "`docker compose up -d`.")
+        raise Unavailable("the config backup engine doesn't see its requests volume. "
+                          + stack.update_again(os.environ))
     device = next((d for d in view.devices if d.name == name), None)
     if device is None:
         raise Unavailable(f"{name} isn't in the engine's device list. Reload the page.")

@@ -6,8 +6,8 @@
 <div class="engines" id="stack-health" role="list">
 {% for r in rows %}
 {% set state = "fail" if (r.role == "monitor" and engine_db) else r.state %}
-{% set light = {"ok": "up", "warn": "unknown", "unknown": "off"}.get(state, "down") %}
-{% set words = {"ok": "healthy", "warn": "needs a look", "unknown": "not checked"}.get(state, "unhealthy") %}
+{% set light = {"ok": "up", "warn": "unknown", "unknown": "off", "waiting": "off"}.get(state, "down") %}
+{% set words = {"ok": "healthy", "warn": "needs a look", "unknown": "not checked", "waiting": "waiting"}.get(state, "unhealthy") %}
 <div class="card stack-engine" role="listitem" data-role="{{ r.role }}" data-state="{{ state }}">
   <div class="eng-head">
     <span class="dot {{ light }}" role="img" title="{{ words }}" aria-label="{{ words }}"></span>
@@ -15,17 +15,23 @@
     <span class="eng-ver mono">{% if r.version %}{{ r.version }}{% else %}version unknown{% endif %}</span>
   </div>
   <div class="sub">{{ r.source | source_title }} · last work {{ r.last_work_ago ~ " ago" if r.last_work_ago else "not known" }}</div>
-  <details class="eng-details"{% if state in ("warn", "fail") or (r.role == "monitor" and (rotated or (rotation and (rotation.db.state == "failed" or rotation.token.state == "failed")))) %} open{% endif %}>
+  <details class="eng-details"{% if state in ("warn", "fail", "waiting") or (r.role == "monitor" and (rotated or (rotation and (rotation.db.state == "failed" or rotation.token.state == "failed")))) %} open{% endif %}>
     <summary>Details</summary>
-    {% for p in r.parts if p.state in ("ok", "unknown") or not r.errors %}
+    {% for p in r.parts if p.state in ("ok", "unknown", "waiting") or not r.errors %}
     <div style="font-size: 0.85rem"><span class="muted">{{ p.name }}:</span>
-      <span style="color: var(--{{ {"fail": "crit", "unknown": "muted"}.get(p.state, p.state) }})">{{ p.text }}</span></div>
+      <span style="color: var(--{{ {"fail": "crit", "unknown": "muted", "waiting": "muted"}.get(p.state, p.state) }})">{{ p.text }}</span>
+      {%- if p.state == "waiting" %} <a href="{{ settings_url('logins') }}">Settings &gt; Logins</a>{% endif %}</div>
     {% endfor %}
     {% for e in r.errors %}
     <div class="mono" style="font-size: 0.78rem; color: var(--crit)">{{ e }}</div>
     {% endfor %}
     {% if not r.parts and not r.errors %}<div class="muted" style="font-size: 0.8rem">Nothing to report.</div>{% endif %}
-    {% if r.next %}
+    {% if r.next and under_podman() %}
+    <div class="muted" style="font-size: 0.78rem; margin-top: 0.4rem">Next, on the host (without
+      <span class="mono">--user</span> for a rootful install):</div>
+    <pre class="mono" style="background: var(--card); border: 1px solid var(--line);
+      border-radius: 8px; padding: 0.5rem 1rem; font-size: 0.8rem">{{ r.next.podman }}</pre>
+    {% elif r.next %}
     <div class="muted" style="font-size: 0.78rem; margin-top: 0.4rem">Next, where the stack file is:</div>
     <pre class="mono" style="background: var(--card); border: 1px solid var(--line);
       border-radius: 8px; padding: 0.5rem 1rem; font-size: 0.8rem">{{ r.next.docker }}</pre>

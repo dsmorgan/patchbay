@@ -898,7 +898,7 @@ def test_a_key_that_cant_be_made_leaves_everything_as_it_was(path, clean_env, cl
                   "('k', 'kuma', 'https://kuma.example.net/push/x')")
     cli._start_settings()
     err = capsys.readouterr().err
-    assert "the data sources stay in the env file" in err and "stay unencrypted" in err
+    assert "Your built-in sources are still in your env file" in err and "stay unencrypted" in err
     assert stored(path).seeded and "sources" not in stored(path).doc
     assert load_settings().librenms_token == TOKEN          # still polled from there
     assert rows(path, "SELECT url FROM alert_transports") == [("https://kuma.example.net/push/x",)]

@@ -174,12 +174,17 @@ def source_freshness(conn: sqlite3.Connection, settings=None, *,
     names = configured_sources(settings) if settings is not None else []
     if not names:
         names = db.saved_configured_sources(conn) or sorted(set(recorded) | set(raw))
+    # one that waits for something on Settings and has never had data isn't
+    # stale (#672). One that did have data stays, so its age still shows
+    waiting = db.waiting_sources(conn)
     out = {}
     for name in names:
         rec = recorded.get(name, {})
         started, finished = rec.get("started"), rec.get("finished")
         if raw.get(name) is not None and (finished is None or raw[name] > finished):
             started, finished = None, raw[name]
+        if finished is None and name in waiting:
+            continue
         # a record from ahead of a clock stepped back reads as just now
         age = None if finished is None else round(max(0.0, now - finished) / 60, 1)
         out[name] = SourceFreshness(source=name, started=started, finished=finished,

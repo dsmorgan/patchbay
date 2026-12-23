@@ -1813,6 +1813,19 @@ def saved_configured_sources(conn: sqlite3.Connection) -> list[str] | None:
     return sorted({n for n in names if isinstance(n, str)})
 
 
+# the sources the last poll found waiting, and for what (#672): not a failure
+WAITING_SOURCES = "waiting_sources"
+
+
+def waiting_sources(conn: sqlite3.Connection) -> dict[str, str]:
+    """{source: what it waits for}, from the last poll that ran it."""
+    try:
+        found = json.loads(get_state(conn, WAITING_SOURCES) or "{}")
+    except (ValueError, sqlite3.Error):
+        return {}
+    return {str(k): str(v) for k, v in found.items()} if isinstance(found, dict) else {}
+
+
 def record_source_success(conn: sqlite3.Connection, source: str,
                           started: float, finished: float | None = None) -> None:
     """Record one successful collection of `source`, begun at `started`.

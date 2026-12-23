@@ -53,6 +53,7 @@ error: `Status` and the problems name logins and devices, never values.
 from __future__ import annotations
 
 import contextlib
+import errno
 import fcntl
 import hashlib
 import json
@@ -64,7 +65,7 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Mapping
 
-from . import settings_store as store
+from . import settings_store as store, stack
 from .vault import KeyProblem, Vault
 
 CONFIGS_DIR = "/run/patchbay/configs"   # where the stack file mounts the engine's folder
@@ -323,10 +324,9 @@ def _open_folder(configs_dir: str) -> int:
     return os.open(configs_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
 
 
-UNREACHABLE = ("patchbay can't reach the config backup engine's folder at {path}: {what}. "
-               "Download the stack file of this release again (it mounts the folder in "
-               "patchbay and adds patchbay to the engine's group), then run "
-               "`docker compose up -d`.")
+UNREACHABLE = "patchbay can't reach the config backup engine's folder at {path}: {what}. {fix}"
+# what a newer stack file, or unit bundle, does about it
+MOUNTS = " (it mounts the folder in patchbay and adds patchbay to the engine's group)"
 
 
 NOT_READABLE = ("patchbay can't read the config backup engine's {name} at {where}: the "
@@ -365,7 +365,13 @@ NOT_WRITABLE = ("patchbay can't write in the config backup engine's folder at {p
                 "each time it starts: pull its image again, and restart it.")
 
 
-def _unreadable(folder: int, configs_dir: str, name: str, e: OSError) -> str:
+def _unreachable(env: Mapping[str, str], configs_dir: str, what: str) -> str:
+    return UNREACHABLE.format(path=configs_dir, what=what,
+                              fix=stack.update_again(env, MOUNTS))
+
+
+def _unreadable(env: Mapping[str, str], folder: int, configs_dir: str, name: str,
+                e: OSError) -> str:
     """Why patchbay can't read one of the engine's files, and what fixes it
     (#480), from the file's owner and mode, never from what it holds. The
     stack file is the fix only when patchbay isn't in the folder's group."""
@@ -378,8 +384,7 @@ def _unreadable(folder: int, configs_dir: str, name: str, e: OSError) -> str:
         st = None
     if isinstance(e, PermissionError):
         if at.st_gid not in (os.getegid(), *os.getgroups()):
-            return UNREACHABLE.format(path=configs_dir,
-                                      what="patchbay isn't in the group that owns it")
+            return _unreachable(env, configs_dir, "patchbay isn't in the group that owns it")
         if st is None:      # the folder's group can't open the names in it
             return NOT_SEARCHABLE.format(path=configs_dir, mode=f"{stat.S_IMODE(at.st_mode):o}")
         if stat.S_ISREG(st.st_mode) and (st.st_uid, st.st_gid) != (at.st_uid, at.st_gid):
@@ -478,7 +483,7 @@ def _sync(conn: sqlite3.Connection, env: Mapping[str, str], settings: Any,
     except OSError as e:
         what = "it isn't there" if isinstance(e, FileNotFoundError) else (
             e.strerror or type(e).__name__)
-        return Status("unreachable", UNREACHABLE.format(path=configs_dir, what=what),
+        return Status("unreachable", _unreachable(env, configs_dir, what),
                       quiet=not store.read(conn).doc.get("logins"))
     try:
         if apply:
@@ -495,7 +500,7 @@ def _sync(conn: sqlite3.Connection, env: Mapping[str, str], settings: Any,
             try:
                 have[n] = _read(folder, n)
             except OSError as e:
-                return Status("unreachable", _unreadable(folder, configs_dir, n, e),
+                return Status("unreachable", _unreadable(env, folder, configs_dir, n, e),
                               len(found), left)
         foreign = [n for n in (CONFIG, LIST) if not _ours(have[n])]
         # the switch, once confirmed: patchbay's files take the place of the
@@ -536,22 +541,84 @@ def _sync(conn: sqlite3.Connection, env: Mapping[str, str], settings: Any,
                     _put(folder, n, want[n].decode(), group)
         except PermissionError:
             if group not in (os.getegid(), *os.getgroups()):
-                return Status("unreachable", UNREACHABLE.format(
-                    path=configs_dir, what="patchbay isn't in the group that owns it"),
+                return Status("unreachable", _unreachable(
+                    env, configs_dir, "patchbay isn't in the group that owns it"),
                     len(found), left, kept=tuple(kept))
             return Status("unreachable", NOT_WRITABLE.format(
                 path=configs_dir, mode=f"{stat.S_IMODE(st.st_mode):o}"), len(found), left,
                 kept=tuple(kept))
         except OSError as e:
             what = e.strerror or type(e).__name__
-            return Status("unreachable", UNREACHABLE.format(
-                path=configs_dir, what=f"it can't write there ({what})"), len(found), left,
+            return Status("unreachable", _unreachable(
+                env, configs_dir, f"it can't write there ({what})"), len(found), left,
                 kept=tuple(kept))
         if keep:
             _done_keeping(conn)
         return Status("written", None, len(found), left, kept=tuple(kept))
     finally:
         os.close(folder)
+
+
+@dataclass(frozen=True)
+class Waiting:
+    """What a managed engine with nothing to back up waits for. `login`:
+    devices exist, and none has a login that works, so someone has to act on
+    Settings > Logins. Without it, there is no device yet, which is normal."""
+    text: str
+    login: bool
+
+
+def _names(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def waiting(conn: sqlite3.Connection, env: Mapping[str, str], settings: Any,
+            configs_dir: str | None = None) -> Waiting | None:
+    """Why the managed engine can't have started yet: no device has a usable
+    login, and patchbay has written it nothing, so it waits with no listener
+    (images/config-backup/entrypoint.sh). None when it has something to run
+    on, or when patchbay can't tell, such as a folder it can't reach: a real
+    failure is never taken for waiting. Only what patchbay itself knows: a
+    caller still has to see the connection refused (`refused`)."""
+    try:
+        now = status(conn, env, settings, configs_dir)
+        if now.state != "idle":
+            return None
+        stored = store.read(conn)
+    except (sqlite3.Error, store.DeclarationReadError):
+        return None
+    if not stored.doc.get("devices"):
+        return Waiting("Waiting for your first device", login=False)
+    used = [e for e in stored.doc.get("device_logins", ()) if not e.get("paused")]
+    if not used:
+        why = ("backups are paused for every device that has a login"
+               if stored.doc.get("device_logins") else "no device has a config backup login yet")
+    else:
+        known = {e["name"] for e in stored.doc.get("logins", ())}
+        unsaved = sorted({e["login"] for e in used
+                          if e["login"] in known and e["login"] not in stored.login_secrets})
+        if unsaved:
+            why = f"{_names(unsaved)} {'has' if len(unsaved) == 1 else 'have'} no saved password"
+        elif now.left_out:
+            device, reason = sorted(now.left_out.items())[0]
+            more = len(now.left_out) - 1
+            why = f"{device}: {reason}" + (f" (and {more} more)" if more else "")
+        else:
+            why = "no device has a login that works"
+    return Waiting(f"Waiting for a login: {why}", login=True)
+
+
+def refused(error: BaseException | None) -> bool:
+    """Whether a request failed because nothing listens at the address. A name
+    that doesn't resolve, a timeout, or an answer that is an error isn't it."""
+    seen: set[int] = set()
+    while error is not None and id(error) not in seen:
+        if isinstance(error, ConnectionRefusedError) \
+                or getattr(error, "errno", None) == errno.ECONNREFUSED:
+            return True
+        seen.add(id(error))
+        error = error.__cause__ or error.__context__
+    return False
 
 
 def status(conn: sqlite3.Connection, env: Mapping[str, str], settings: Any,
