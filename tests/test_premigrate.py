@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import multiprocessing
@@ -1794,11 +1795,10 @@ def test_a_failed_start_with_a_damaged_record_puts_the_backup_back_and_reuses_it
 
 
 def test_restore_pre_upgrade_says_when_the_backup_had_a_damaged_record(home, capsys):
-    """The newest backup may be from after the upgrade: it goes back, and the
-    command names the one before it."""
+    """With no backup of the upgrade to this release, the `unrecorded` one
+    goes back, and the command names the one before it."""
     tmp, path = home
-    now = ".".join(map(str, release.parse(release.__version__)))
-    upgrade = _old_backup(tmp, "0.49.0", now, "20260101T000000Z")
+    upgrade = _old_backup(tmp, "0.49.0", "0.49.1", "20260101T000000Z")
     make(path, "garbage")
     assert premigrate.prepare(path, "web") is None
     newest = backups(tmp)[0]
@@ -1808,10 +1808,84 @@ def test_restore_pre_upgrade_says_when_the_backup_had_a_damaged_record(home, cap
     out = capsys.readouterr().out
     assert f"restored {path} from {newest}" in out and "with a damaged release record" in out
     assert f"`patchbay restore {upgrade}`" in out and "release unrecorded" not in out
+    assert "passed over" not in out
     assert premigrate.prepare(path, "web") is None      # and it starts
     assert premigrate.run_restore(path, upgrade, False) == 0
     assert "as release 0.49.0 left it" in capsys.readouterr().out
     assert release.assess(path).recorded == "0.49.0"
+
+
+@pytest.mark.parametrize("live", ["repaired", "damaged", "gone"])
+def test_restore_pre_upgrade_prefers_the_upgrades_backup_to_an_unrecorded_one(home, capsys, live):
+    tmp, path = home
+    now = premigrate._label(release.__version__)
+    older = _old_backup(tmp, "0.49.0", "0.49.1", "20250101T000000Z")
+    upgrade = _old_backup(tmp, "0.49.1", now, "20260101T000000Z")
+    make(path, "garbage")
+    assert premigrate.prepare(path, "web") is None
+    unrecorded = backups(tmp)[0]
+    assert unrecorded not in (older, upgrade)
+    if live == "gone":
+        os.remove(path)
+    elif live == "damaged":
+        with db.connect(path) as conn:
+            db.set_state(conn, release.STATE_KEY, "garbage")
+    capsys.readouterr()
+    assert premigrate.run_restore(path, None, True, live == "gone") == 0
+    out = capsys.readouterr().out
+    assert f"restored {path} from {upgrade}" in out and "as release 0.49.1 left it" in out
+    assert f"passed over the newer {unrecorded}" in out
+    assert f"`patchbay restore {unrecorded}`" in out
+    assert premigrate.run_restore(path, unrecorded, False) == 0     # the printed command
+    assert "with a damaged release record" in capsys.readouterr().out
+
+
+def test_a_new_backup_sorts_after_an_unrecorded_one_with_a_later_time(home):
+    tmp, path = home
+    now = premigrate._label(release.__version__)
+    _old_backup(tmp, "0.49.1", now, "20260101T000000Z")
+    ahead = _old_backup(tmp, "unrecorded", now, "20990101T000000Z")     # the clock was wrong
+    make(path, "0.49.1")
+    assert premigrate.prepare(path, "web") is None
+    assert backups(tmp)[1] == ahead and "-20990101T000001Z" in backups(tmp)[0]
+
+
+def test_unrecorded_backups_and_the_upgrades_never_push_each_other_out(home):
+    tmp, path = home
+    real = [_old_backup(tmp, f"0.49.{n}", "0.49.9", f"2026010{n + 1}T000000Z") for n in range(3)]
+    make(path, "garbage")
+    for _ in range(5):                                  # damaged again and again
+        with db.connect(path) as conn:
+            db.set_state(conn, release.STATE_KEY, "garbage")
+        assert premigrate.prepare(path, "web") is None
+    left = backups(tmp)
+    mine = [b for b in left if "-unrecorded-to-" in b]
+    assert len(mine) == premigrate.KEEP_UNRECORDED == 2 and set(real) < set(left)
+    with db.connect(path) as conn:
+        db.set_state(conn, release.STATE_KEY, "0.49.9")
+    assert premigrate.prepare(path, "web") is None      # an upgrade: its own kind goes
+    left = backups(tmp)
+    assert set(mine) < set(left) and len(left) == premigrate.KEEP + 2 and real[0] not in left
+
+
+def test_the_warning_for_a_corrupt_database_gives_the_first_problem_only(home, capsys):
+    tmp, path = home
+    make(path, "garbage")
+    with db.connect(path) as conn:
+        conn.execute("CREATE TABLE filler (a TEXT)")
+        conn.executemany("INSERT INTO filler VALUES (?)", [("x" * 900,)] * 200)
+        conn.execute("DROP TABLE filler")
+        conn.commit()
+    with open(path, "r+b") as f:        # lose the list of free pages: "never used", each
+        f.seek(32)
+        f.write(bytes(8))
+    with contextlib.closing(sqlite3.connect(path)) as conn:
+        problems = conn.execute("PRAGMA quick_check").fetchone()[0].splitlines()
+    assert len(problems) > 2 and problems[0].startswith("***")
+    assert premigrate.prepare(path, "web") is None
+    [line] = [x for x in capsys.readouterr().err.splitlines() if "[warn] web" in x]
+    assert problems[1] in line and problems[2] not in line and "***" not in line
+    assert "Starting without that backup" in line       # on one line, to its end
 
 
 def test_a_command_that_makes_no_database_waits_for_a_peer_that_makes_one(home, capsys,

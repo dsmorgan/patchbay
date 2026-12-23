@@ -105,8 +105,10 @@ database from before the record; `<to>` is the release that took the backup;
 the time is UTC. Use `newest(directory, recorded)` to find the one to
 restore, and `restore(backup, database)` to put it back. Only files with this
 name are ever removed: after a success, the oldest beyond `KEEP`; after a
-failure, the oldest beyond `KEEP` of the same `<from>` and `<to>`. A backup
-that `patchbay backup` or a schedule wrote never matches.
+failure, the oldest beyond `KEEP` of the same `<from>` and `<to>`. The
+`unrecorded` ones count apart, up to `KEEP_UNRECORDED`, so a record that is
+damaged again and again never costs an upgrade its backup. A backup that
+`patchbay backup` or a schedule wrote never matches.
 """
 from __future__ import annotations
 
@@ -135,6 +137,7 @@ except ImportError:     # Windows: a development run, never the image
 from . import access, db, mcp_token, release, wizard
 
 KEEP = 3
+KEEP_UNRECORDED = 2         # of the backups taken for a damaged release record
 LOCK_WAIT = 120.0           # seconds a waiting start tolerates no sign of life from the holder
 LOCK_CEILING = 3600.0       # seconds a waiting start waits in all, however alive the holder looks
 BEAT = 2.0                  # seconds between the holder's heartbeats (#372)
@@ -198,34 +201,61 @@ def newest(directory: str, recorded: str | None = None) -> str | None:
     """The pre-upgrade backup to go back to, or None. For #328. With
     `recorded`, the release the database records, the newest backup taken by
     that release comes first: a host clock that was wrong at the upgrade gave
-    that backup a time older than the backups of earlier upgrades."""
+    that backup a time older than the backups of earlier upgrades. An
+    `unrecorded` backup may be from after the upgrade, so a real one to the
+    same release comes before it (see `_passed_over`)."""
     found = listing(directory)
     if recorded is not None:
         mine = [p for p in found
                 if _NAME.match(os.path.basename(p))["to"] == _label(recorded)]
         found = mine or found
-    return found[0] if found else None
+    if not found:
+        return None
+    to = _NAME.match(os.path.basename(found[0]))["to"]
+    return next((p for p in found if not _unrecorded(p)
+                 and _NAME.match(os.path.basename(p))["to"] == to), found[0])
 
 
-def prune(directory: str, keep: int = KEEP, *, spare: str | None = None,
+def _unrecorded(backup: str) -> bool:
+    """Whether the name of this pre-upgrade backup gives no release it is from."""
+    return _NAME.match(os.path.basename(backup))["frm"] == "unrecorded"
+
+
+def _passed_over(backup: str) -> str | None:
+    """The newest `unrecorded` backup to the same release that `newest`
+    passed over for `backup`, or None."""
+    if _unrecorded(backup):
+        return None
+    mine = _NAME.match(os.path.basename(backup))
+    for p in listing(os.path.dirname(backup)):
+        m = _NAME.match(os.path.basename(p))
+        if _unrecorded(p) and m["to"] == mine["to"] and m["at"] > mine["at"]:
+            return p
+    return None
+
+
+def prune(directory: str, *, spare: str | None = None,
           pair: tuple[str, str] | None = None) -> list[str]:
-    """Remove all but the newest `keep` pre-upgrade backups, never `spare`
-    (the one just taken, whatever a wrong clock put in its name), and with
-    `pair`, only among those of that (from, to); returns what it removed."""
+    """Remove all but the newest `KEEP` pre-upgrade backups, and all but the
+    newest `KEEP_UNRECORDED` of the `unrecorded` ones; never `spare` (the one
+    just taken, whatever a wrong clock put in its name), and with `pair`, only
+    among those of that (from, to). Returns what it removed."""
     found = listing(directory)
     if pair is not None:
         found = [p for p in found
                  if (m := _NAME.match(os.path.basename(p))) and (m["frm"], m["to"]) == pair]
-    if spare in found:
-        found.remove(spare)
-        keep -= 1
     gone = []
-    for path in found[max(keep, 0):]:
-        try:
-            os.remove(path)
-            gone.append(path)
-        except OSError:
-            pass
+    for unrecorded, keep in ((False, KEEP), (True, KEEP_UNRECORDED)):
+        kind = [p for p in found if _unrecorded(p) == unrecorded]
+        if spare in kind:
+            kind.remove(spare)
+            keep -= 1
+        for path in kind[keep:]:
+            try:
+                os.remove(path)
+                gone.append(path)
+            except OSError:
+                pass
     return gone
 
 
@@ -1086,8 +1116,8 @@ def _write_backup(path: str, what: str, start: release.Start,
     # names sort in the order the backups were taken, even when the clock
     # stepped back or a same-second restart already took the next second
     now = time.time()
-    if (last := newest(directory)) is not None:
-        stamp = _NAME.match(os.path.basename(last))["at"]
+    if taken := listing(directory):
+        stamp = _NAME.match(os.path.basename(taken[0]))["at"]
         now = max(now, datetime.strptime(stamp, "%Y%m%dT%H%M%SZ")
                   .replace(tzinfo=timezone.utc).timestamp() + 1)
     while os.path.exists(dest := os.path.join(
@@ -1243,6 +1273,10 @@ def run_restore(db_path: str, file: str | None, pre_upgrade: bool,
                   f"Nothing was changed. To go back one more upgrade, run "
                   f"`patchbay restore {backup}`.")
             return 0
+        if passed := _passed_over(backup):
+            print(f"passed over the newer {passed}: its release record is damaged or missing, "
+                  f"so it may be from after the upgrade. To restore that one instead, run "
+                  f"`patchbay restore {shlex.quote(passed)}`")
     else:
         backup = os.path.abspath(file)
     problem = not_a_database(backup)

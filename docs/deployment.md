@@ -1561,10 +1561,12 @@ open `/mcp` again.
 `--pre-upgrade` picks the newest backup that the release your database
 records took, so it goes back over the upgrade to that release. If you run
 it a second time before anything writes to the database, it changes nothing,
-and prints the command that goes back one more upgrade. If the newest backup is
-one that patchbay took because the release record was damaged, the database in
-it may be from after the upgrade: the command restores it, says so, and prints
-the command for the backup before it.
+and prints the command that goes back one more upgrade. A backup that patchbay
+took because the release record was damaged (`unrecorded` in its name) may be
+from after the upgrade. So the command prefers the backup that the upgrade to
+the same release took, and prints how to restore the newer one that it passed
+over. If there is only the `unrecorded` one, the command restores it, says so,
+and prints the command for the backup before it, if there is one.
 
 Either image can run it: the release that you go back to, or the release that
 you leave. A release from before this command doesn't have it, and 0.35.0
@@ -1725,7 +1727,9 @@ upgrade of a database from before 0.35.0.
 
 If the clock is behind the newest backup's time, the name takes the second after it, so the
 names sort in the order the backups were taken. patchbay keeps the last three
-of these after a migration succeeds, and removes older ones. It never removes
+of these after a migration succeeds, and removes older ones. It counts the
+`unrecorded` ones apart and keeps the last two, so they never push out the
+backup of an upgrade. It never removes
 a file that `patchbay backup` or the daily schedule wrote: only names that
 start with `pre-upgrade-` and match this pattern.
 
@@ -1738,7 +1742,7 @@ hasn't stopped yet can't damage it, but what that service wrote while the
 migration ran is lost. A restart then tries the migration again, and reuses
 the same backup while nothing has written to the database since. When
 something does keep writing, each attempt takes a new backup, and patchbay
-keeps the last three of that upgrade.
+keeps the last three of that upgrade, or the last two `unrecorded` ones.
 
 A migration can also be cut off: `docker compose stop` that outlasts its
 grace period, the out-of-memory killer, or a power loss. Before it migrates,
@@ -1808,7 +1812,8 @@ record is there but damaged, patchbay treats the database as one of the running
 release. It takes [the automatic backup](#the-automatic-backup) first, in case
 the database is older, then writes the record again, and says so in the log and
 in the **To review** panel on **Ops**. If it can't write that backup, it logs
-`[warn]` and starts anyway.
+`[warn]` and starts anyway. A backup that you upload on the setup page gets no
+such copy, because you have the file.
 
 ### When patchbay refuses
 
