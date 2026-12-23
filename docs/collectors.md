@@ -124,7 +124,7 @@ needs an upgrade.
 | Version | Adds |
 |---|---|
 | 1 | `name`, `configured`, `collect`, and `poll_mode` |
-| 2 | `kind`, `title`, and `contract_version` ([#641](https://github.com/dsmorgan/patchbay/issues/641)), and [`db.save_passthroughs`](#pass-throughs) ([#642](https://github.com/dsmorgan/patchbay/issues/642)) |
+| 2 | `kind`, `title`, and `contract_version` ([#641](https://github.com/dsmorgan/patchbay/issues/641)), [`db.save_passthroughs`](#pass-throughs) ([#642](https://github.com/dsmorgan/patchbay/issues/642)), and a [helper](#writing-into-the-model) for everything else that a collector stores ([#643](https://github.com/dsmorgan/patchbay/issues/643)) |
 | 3 | `settings_fields`, `settings.values_for`, and `test_connection` ([#644](https://github.com/dsmorgan/patchbay/issues/644)) |
 
 Until patchbay 1.0, a minor release can change the contract, and the changelog
@@ -133,20 +133,15 @@ says how. From 1.0, a minor release only adds to it.
 ## Four rules that keep the model honest
 
 1. **Own your rows.** Write with `source=<your name>`, and never touch another
-   collector's rows.
+   collector's rows. The `db` helpers see to both.
 2. **Prune what your source stops reporting**, but never on an empty or failed
    response. An upsert-only store rots: no row lies, rows just never leave.
-   Copy the pattern from the vsphere collector's VM retirement — prune only
-   after a successful, non-empty listing, scoped to your source. A listing
-   is non-empty only when it is a list with rows: a truthy answer of another
-   shape, such as a 200 error envelope, must not prune.
-   `patchbay.collectors.listing()` returns the list, or `[]` and a note for
-   your summary. Link evidence also ages out on its own (after 2 hours, or 24 for a
-   hint), but same-poll pruning is more precise. When you delete device
-   rows, pass their names to `patchbay.normalize.forget_links` before you
-   write this poll's links: a link row to a device that no longer exists
-   can't be drawn, and a powered-off host at its other end would otherwise
-   keep it (#549).
+   Pass what you read to the helpers that [replace your
+   rows](#replace-what-you-reported), and `None` for what you couldn't read.
+   A truthy answer of another shape, such as a 200 error envelope, is no
+   listing. For devices, call `db.retire_devices` before you write this
+   poll's links. Link evidence also ages out on its own, after 2 hours, or 24
+   for a hint.
 3. **Retract what a better source supersedes.** Rule 2 covers your source
    changing its mind. This rule covers a row that was right when you wrote it
    and became wrong once another collector arrived — for example, generic
@@ -162,7 +157,17 @@ says how. From 1.0, a minor release only adds to it.
 
 ## Writing into the model
 
-Use the `db` helpers — they upsert by natural key so repeated polls converge:
+**Write with the `db` helpers, and never with SQL.** The helpers on this page
+are the contract: from 1.0, their arguments only grow. The tables behind them
+aren't part of it, and any release can change them. Don't read the tables
+either.
+
+No helper commits. A wrong type or an unknown field raises `TypeError` or
+`ValueError` before the helper writes anything.
+
+### Add or update
+
+These upsert by natural key, so repeated polls converge:
 
 | Helper | Key | Notes |
 |---|---|---|
@@ -170,26 +175,128 @@ Use the `db` helpers — they upsert by natural key so repeated polls converge:
 | `db.upsert_interface(conn, device_id=…, name=…, **fields)` | (device, name) | speeds in bps; use `""` (not `None`) to clear a text field. An `up` port's `speed_bps`, if it can be a link's rate (`ports.link_rate`), also sets `last_speed_bps`, which a down port keeps. Pass `last_speed_bps` for a down port only when your source reports the speed it ran at: it fills only a gap, and what patchbay saw wins. Pass `rated_speed_bps` when the port's name states its class (`ports.rated_speed`), `0` to clear it |
 | `db.upsert_link(conn, a_device=…, a_interface=…, b_device=…, b_interface=…, source=…)` | whole row | stored direction-normalized; `"?"` = unknown port |
 | `db.upsert_endpoint(conn, mac=…, source=…, **fields)` | mac | MAC lowercased; `None` fields never overwrite; a `hostname` you pass replaces a name IPAM lent, and IPAM stops refreshing it |
+| `db.upsert_vm(conn, name=…, source=…, host=…, status=…, **fields)` | name | a VM on `host`; returns `None` when the VM is another source's device; see [VMs](#vms-their-adapters-and-their-vlans) |
 | `db.save_sightings(conn, source=…, kind=…, rows=[(mac, ip, hostname), …])` | (mac, ip, kind, source) | one call per listing; `hostname` is optional; see [Address sightings](#address-sightings) |
 | `db.save_addresses(conn, source=…, how=…, rows=[(mac, ip, nic), …], macs=[…])` | (mac, ip, how, source) | addresses that the pages list and nothing judges; see [Further addresses](#further-addresses) |
-| `db.save_passthroughs(conn, source=…, rows=[(device, interface, device, interface), …])` | replaces your source's rows | the two ports of gear that no switch can see; see [Pass-throughs](#pass-throughs) |
-| `db.upsert_subnet(conn, cidr=…, source=…, **fields)` | cidr | |
+| `db.upsert_subnet(conn, cidr=…, source=…, **fields)` | cidr | takes the network over from any other source, and never removes it. Use `db.save_subnets` instead |
+| `db.save_config(conn, source=…, device=…, document=…, keep=settings.config_keep)` | adds a revision when the config changed | see [Config history](#config-history) |
 | `db.save_raw(conn, source=…, endpoint=…, payload=…)` | — | raw API payload for debugging; kept for an hour, and the newest of each `(source, endpoint)` for up to 7 days |
 | `db.record_rates(conn, device, iface, in_bps=…, out_bps=…, in_errors=…, …)` | appends one sample | a port's rates for the load view and the port canaries; see [Reporting port rates](#reporting-port-rates) |
+
+### Replace what you reported
+
+Each of these replaces everything that your source reported before with `rows`,
+so pass the full list on every poll, in one call:
+
+| Helper | A row | What it stores |
+|---|---|---|
+| `db.save_vlans(conn, source=…, rows=…)` | `(number, name)` | the VLANs you know. The name can be `None`. An `ipam` source's name wins, and any other only fills a gap |
+| `db.save_device_vlans(conn, source=…, rows=…, unread=…)` | `(device, number)` | the VLANs that a device carries, when you can't tell the ports |
+| `db.save_port_vlans(conn, source=…, rows=…, unread=…)` | `(device, interface, number, tagged)` | the VLANs of each port; `tagged` is optional, `False` without it |
+| `db.save_port_roles(conn, source=…, rows=…, unread=…)` | `(device, interface, role, detail)` | ports with a special purpose; see [Port roles](#port-roles) |
+| `db.save_adapter_vlans(conn, source=…, rows=…)` | `(mac, number, network)` | the VLAN of each VM's or host's virtual adapter; `network`, the port group or bridge, is optional |
+| `db.save_mac_table(conn, source=…, rows=…, unread=…)` | dict: `device`, `interface`, `mac`; optional `vlan`, `seen_at`, `aged` | which switch port learned each MAC; see [MAC tables](#mac-tables) |
+| `db.save_gateways(conn, source=…, rows=…)` | dict: `name`; optional `address`, `status`, `loss`, `delay` | a firewall's gateways. `down` and `offline` raise an alert |
+| `db.save_routes(conn, source=…, rows=…, unread=…)` | dict: `device`, `destination`; optional `gateway`, `interface`, `proto`, `flags` | a router's routes. A `default` destination needs its `proto`, `ipv4` or `ipv6` |
+| `db.save_tunnels(conn, device=…, source=…, type_=…, rows=…)` | dict: `name`; optional `peer`, `interface`, `status`, `last_handshake`, `detail`, `allowed_ips` | the VPN tunnels of one type on one device: `wireguard`, `openvpn`, `ipsec`, or `vpn`. Never pass key material |
+| `db.save_subnets(conn, source=…, rows=…)` | dict: `cidr`; optional `description`, `vlan` | the networks you know. The source whose [kind](#what-kind-of-source-it-is) ranks higher owns a shared one, and yours then only fills in what it leaves out |
+| `db.save_ipam_addresses(conn, source=…, rows=…)` | dict: `ip`; optional `hostname`, `mac`, `subnet`, `description`, `state` | an address manager's records, which drift compares with the network. `state` is `offline`, `used`, `reserved`, or `dhcp` |
+| `db.save_passthroughs(conn, source=…, rows=…)` | `(device, interface, device, interface)` | the two ports of gear that no switch can see; see [Pass-throughs](#pass-throughs) |
+
+These remove what your source no longer lists. `keep` is what it lists now:
+
+| Helper | What it removes |
+|---|---|
+| `db.retire_devices(conn, source=…, keep=[name, …], roles=[…])` | your devices, with their ports, links, and pass-throughs. `roles` limits it, for a source that lists its hosts and its VMs apart. Returns the names |
+| `db.retire_interfaces(conn, source=…, device=…, prefix=…, keep=[port, …])` | the device's ports whose names start with `prefix`, such as `Network adapter `. A port that LibreNMS reports stays |
+| `db.retire_clients(conn, source=…, keep=[mac, …])` | nothing: it takes a wireless client that left off your access points. The client keeps its name and address |
+
+**`None` and an empty list differ.** `None` means that you couldn't read it:
+nothing changes. An empty list means that the source answered and has none:
+
+| Helper | `None` | An empty list |
+|---|---|---|
+| each `db.save_…` helper in the first table | rows stay | your rows go |
+| `db.retire_interfaces` | ports stay | every port with the prefix goes |
+| `db.retire_clients` | clients stay | no client is on your access points |
+| `db.retire_devices` | devices stay | **devices stay too**: a source that fails can answer with an empty list, and a device takes its ports, map place, and history with it. So your last device never goes this way |
+| `db.save_config` | nothing is stored | nothing is stored: a device always has some config |
+
+If your source can answer with an empty list when it fails, pass `rows or None`.
+
+`unread` names the devices that you couldn't read this time, when you read each
+one apart. Their rows stay, and everyone else's are replaced. Pass a list.
+
+**When two sources report the same thing.** The first one keeps the row until
+it drops it, and the next poll of the other one then writes it. A source that
+someone removed or renamed no longer holds its rows: the next source that
+reports one takes it over. So your poll never deletes or changes another
+source's row.
+
+Call `db.save_vlans` last of the VLAN helpers. A VLAN that you no longer list
+goes only when no device, port, or adapter has it.
 
 Link `source` values decide which row wins a port and how the map draws it.
 If your collector reports links, see [Link source tiers](#link-source-tiers).
 
-The `fdb` table carries a `source` column: each collector that writes MAC-table
-rows owns them and refreshes with `DELETE FROM fdb WHERE source = '<name>'`
-followed by inserts — never an unscoped delete, and never when the fetch that
-feeds them failed or came back empty. It also carries `vlan`, the VLAN the MAC
-was learned in, and that is part of the key: a MAC on a trunk is one row per
-VLAN it talks in. Write the VLAN number when your platform reports it (the
-routed view places trunked hosts by it) and leave the default `0` when it
-doesn't — the view then falls back to the port's access VLAN. If your platform
-keeps entries after the switch drops them, write `seen_at`, the time it last saw
-each one (UTC, ISO 8601): without it, every row counts as seen now.
+### MAC tables
+
+`vlan` is the VLAN that the MAC was learned in: a MAC on a trunk is one row per
+VLAN it talks in. Pass it when your platform reports it, because the routed view
+places trunked hosts by it. Without it, the view falls back to the port's access
+VLAN. If your platform keeps entries after the switch drops them, pass
+`seen_at`, the time it last saw each one (UTC, ISO 8601), and `aged=True` for
+one that the switch no longer has. Without `seen_at`, every row counts as seen
+now.
+
+### Port roles
+
+| `role` | The port |
+|---|---|
+| `monitor-dst` | gets mirrored traffic, so its MAC table and neighbors aren't its cable's |
+| `monitor-src` | is mirrored to another port |
+| `routed` | has an address of its own and no VLAN |
+| `no-vlan` | is a trunk that allows no VLAN |
+| `lag-member` | is part of a link aggregation |
+| `stacking` | connects a stack |
+| `vlans-hidden` | has VLANs that your source can't list |
+
+`detail` is a few words for the pages, such as `member of lag 1`, and optional.
+
+## Config history
+
+`db.save_config` adds a device's config to the history on **Configs**, if it
+changed, and returns whether it did:
+
+```python
+db.save_config(conn, source=NAME, device="fw1", document=config,
+               keep=settings.config_keep)
+```
+
+- `document` is text, or JSON-like data: a dict or a list of text, numbers,
+  dicts, and lists. Text that holds JSON counts as JSON. In JSON, the order of an
+  object's keys and the spacing aren't a change; the order of a list is.
+- **patchbay replaces each secret that it recognizes with a keyed stamp** before
+  it stores anything, so a changed password still shows as a change. **Pass a
+  dict or a list if your source has one**, because patchbay can follow its
+  structure: everything below a key such as `password`, `psk`, or `api_key` is a
+  secret, and so is everything beside a name that says so, as in
+  `{"name": "password", "value": "…"}`.
+- Text has no structure to follow, so patchbay hides more than it has to: after a
+  secret's name and a `:`, `=`, or `{`, everything up to the next line that is
+  indented no deeper. The keywords, key blocks, hashes, and logins in URLs that it
+  knows from switch configs go too.
+- A secret that nothing names stays readable, such as a password under the key
+  `note`. Remove it before the call.
+- Leave out what changes on its own, such as a counter, a lease, or the time of
+  the export. Each revision after the first raises the **config-changed** alert.
+- `None` means that you couldn't read the config, and stores nothing.
+- `keep` is the setting **Config versions to keep**. The call deletes your older
+  revisions of that device past it.
+- `message` and `author` are optional: what the change was, and who made it.
+
+A device can have a history from more than one source. Each one is compared only
+with its own last revision. When someone removes your plugin, its history stays.
 
 ## Link source tiers
 
@@ -245,17 +352,18 @@ A hypervisor writes each host as a device with role `hypervisor`, and each VM
 as a device with role `vm` and its host as `parent`.
 
 - **A VM can be another source's device.** When the VM is a firewall that its
-  own collector reports, `upsert_device` would take its record over. Look the
-  name up first: if the row has a network role, such as `firewall`, `router`,
-  or `switch`, update only its `parent`. Sources are polled in order of
-  their names, so your poll can come before or after the other one.
+  own collector reports, `upsert_device` would take its record over. Use
+  `db.upsert_vm(conn, name=…, source=…, host=…)` instead. For such a device it
+  only sets where the VM runs, and returns `None`. Write no ports for it then,
+  and call `db.retire_interfaces` with an empty `keep` for the ones from before
+  the firewall's collector came. Sources are polled in order of their names, so
+  your poll can come before or after the other one.
 - **Name an adapter `Network adapter N`.** patchbay then knows that no cable
   ends on it. A name such as `net0` reads as a physical port.
-- **Write each adapter's VLAN to `vnic_vlans`**, with its MAC. A guest can't
+- **Report each adapter's VLAN** with `db.save_adapter_vlans`. A guest can't
   see its own tag, so the normalizer puts the VLAN on the guest's port with
-  that MAC, unless a switch or firewall config already says otherwise. Those
-  `port_vlans` rows carry the source `port-group`, not your name, and are
-  replaced on every pass. Your own `port_vlans` rows are left alone.
+  that MAC, unless a switch or firewall config already says otherwise. What you
+  report with `db.save_port_vlans` is left alone.
 
 ## Address sightings
 
@@ -660,8 +768,13 @@ address and credential. Say in your README what it connects to.
 A plugin that raises when it's imported or created is reported and skipped, so
 it can't stop the poll. One whose `configured()` raises, or calls `sys.exit()`,
 isn't polled until the check works again. A `collect()` that calls `sys.exit()`
-counts as a failed poll of your source, like any other exception. The log and the page name the
-exception's class and never its message, which can hold a credential.
+counts as a failed poll of your source, like any other exception. For an error
+while your plugin loads, one in `configured()`, and a `sys.exit()`, the log and
+the page name the exception's class and never its message, which can hold a
+credential. **The message of an exception that `collect()` raises does show**, in
+the log and on **Ops**. Keep credentials out of it: an HTTP library's own message
+can have the whole URL, with a token in its query.
+
 patchbay also doesn't load a plugin that has no `collect` method, or no `configured`
 and no declared settings, takes a [name it can't
 have](#names-you-cant-use), sets a `kind` that isn't in the table, or
@@ -696,6 +809,6 @@ JSON fixture, then drive `collect()` against an in-memory SQLite DB with the
 HTTP layer stubbed. Assert on the resulting model rows, not on internals.
 `tests/` has one of these per built-in collector to copy from.
 `tests/example_plugins.py` has a small plugin of each common kind, which use
-only what this file describes. To check
+only what this file describes and hold no SQL. To check
 fetch-then-write, have the stub assert `not conn.in_transaction` on every
 request, as `test_collectors_fetch_before_they_write` does.

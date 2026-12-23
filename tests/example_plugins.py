@@ -1,8 +1,8 @@
 """Example collector plugins (#641), written as someone outside this repository
 would write them: only what docs/collectors.md documents, on made-up data.
 
-`tests/test_plugin_contract.py` runs them, and checks what they import. A
-`#643` comment marks each place that writes SQL because no helper exists yet.
+`tests/test_plugin_contract.py` runs them, and checks that they import nothing
+else and hold no SQL: patchbay's tables aren't part of the contract (#643).
 """
 from __future__ import annotations
 
@@ -47,9 +47,9 @@ class ExampleController(Plugin):
                            hostname="phone", device="ap1", interface="home", vlan=30)
         db.save_sightings(conn, source=self.name, kind="client",
                           rows=[("02:00:00:00:30:01", "198.51.100.40", "phone")])
-        # #643: no helper for a VLAN's name
-        conn.execute("INSERT INTO vlans (vid, name, source, last_seen) VALUES (30, 'home', ?, ?) "
-                     "ON CONFLICT (vid) DO NOTHING", (self.name, db.now()))
+        db.save_vlans(conn, source=self.name, rows=[(30, "home")])
+        # a phone that left the Wi-Fi leaves the access point too
+        db.retire_clients(conn, source=self.name, keep=["02:00:00:00:30:01"])
         return "1 access point, 1 client"
 
 
@@ -69,24 +69,19 @@ class ExampleHypervisor(Plugin):
         # the switch port that the host's NIC last heard
         db.upsert_link(conn, a_device="vmhost1", a_interface="nic0",
                        b_device="sw1", b_interface="1/0/4", source=self.name)
-        for vm, mac, vlan in (("fw1", FW_NIC, 20), ("app1", APP_NIC, 30)):
-            row = conn.execute("SELECT id, role FROM devices WHERE name = ?", (vm,)).fetchone()
-            if row and row["role"] in ("firewall", "router", "switch"):
-                # another source's device that happens to be a VM: say where
-                # it runs, and leave its name, role, and ports to that source.
-                # The adapter from a poll before that source came goes.
-                # #643: no helper for a fact about another source's device
-                conn.execute("UPDATE devices SET parent = 'vmhost1' WHERE name = ?", (vm,))
-                conn.execute("DELETE FROM interfaces WHERE device_id = ? "
-                             "AND name = 'Network adapter 1'", (row["id"],))
-            else:
-                vm_id = db.upsert_device(conn, name=vm, source=self.name, role="vm",
-                                         status="up", parent="vmhost1")
+        for vm, mac in (("fw1", FW_NIC), ("app1", APP_NIC)):
+            # None: the VM is a device that another source reports, such as a
+            # firewall. This poll only says where it runs, and the adapter from
+            # a poll before that source came goes
+            vm_id = db.upsert_vm(conn, name=vm, source=self.name, host="vmhost1", status="up")
+            if vm_id is not None:
                 db.upsert_interface(conn, device_id=vm_id, name="Network adapter 1",
                                     source=self.name, mac=mac, oper_status="up")
-            # #643: no helper for the VLAN of a VM's adapter
-            conn.execute("INSERT OR REPLACE INTO vnic_vlans (mac, vid, portgroup, source) "
-                         "VALUES (?, ?, ?, ?)", (mac, vlan, f"pg-{vlan}", self.name))
+            db.retire_interfaces(conn, source=self.name, device=vm, prefix="Network adapter ",
+                                 keep=["Network adapter 1"] if vm_id is not None else [])
+        db.save_adapter_vlans(conn, source=self.name,
+                              rows=[(FW_NIC, 20, "pg-20"), (APP_NIC, 30, "pg-30")])
+        db.retire_devices(conn, source=self.name, keep=["vmhost1", "vmhost2", "fw1", "app1"])
         return "2 hosts, 2 VMs"
 
 
@@ -104,9 +99,34 @@ class ExampleFirewall(Plugin):
                               ("em1", "203.0.113.2/30", "02:00:00:00:22:01")):
             db.upsert_interface(conn, device_id=fw, name=port, source=self.name, ip=ip,
                                 mac=mac, oper_status="up", speed_bps=1_000_000_000)
-        db.upsert_subnet(conn, cidr="192.0.2.0/24", source=self.name, vlan=20,
-                         description="servers")
+        db.save_subnets(conn, source=self.name, rows=[
+            {"cidr": "192.0.2.0/24", "vlan": 20, "description": "servers"}])
+        db.save_port_roles(conn, source=self.name,
+                           rows=[("fw1.example.net", "em1", "routed", "WAN")])
+        # patchbay stamps the secrets, and stores a config only when it changed
+        db.save_config(conn, source=self.name, device="fw1.example.net", keep=settings.config_keep,
+                       document={"hostname": "fw1", "users": [
+                           {"name": "admin", "password": "made-up"}], "options": [
+                           {"name": "snmp_community", "value": "made-up"}]})
         return "1 firewall"
+
+
+class ExampleIpam(Plugin):
+    """An address manager: the networks, VLANs, and addresses it documents."""
+    name = "example-ipam"
+    kind = "ipam"
+    title = "Example IPAM"
+    addresses = ({"ip": "198.51.100.40", "hostname": "kays-phone", "mac": "02-00-00-00-30-01",
+                  "subnet": "198.51.100.0/24", "state": "dhcp"},
+                 {"ip": "198.51.100.41", "hostname": "printer", "subnet": "198.51.100.0/24",
+                  "description": "second floor", "state": "used"})
+
+    def collect(self, settings, conn: sqlite3.Connection) -> str:
+        db.save_vlans(conn, source=self.name, rows=[(30, "users")])
+        db.save_subnets(conn, source=self.name, rows=[
+            {"cidr": "198.51.100.0/24", "vlan": 30, "description": "users"}])
+        db.save_ipam_addresses(conn, source=self.name, rows=self.addresses)
+        return f"1 network, {len(self.addresses)} addresses"
 
 
 class ExampleCable(Plugin):

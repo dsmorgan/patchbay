@@ -186,7 +186,8 @@ positions, deleting a snapshot or stored config history, sign-in, and
   database), and `upgrade_notes.py` (the notes in `upgrade_notes.toml`).
 - `snapshot.py` (break-glass HTML, `scrub_config`), `retention.py` (tiered
   keep), `redact.py` (secret redaction for config history, snapshots, and
-  the UI), `auth.py`, `demo.py`, `ports.py` (`port_kind`).
+  the UI), `config_document.py` (the stored form of a config that a plugin
+  hands to `db.save_config`), `auth.py`, `demo.py`, `ports.py` (`port_kind`).
 
 ## Architecture invariants
 
@@ -365,7 +366,8 @@ positions, deleting a snapshot or stored config history, sign-in, and
   alert, so it opens nothing and notifies no one.
 - **Each collector owns its rows** and must both prune what its source stops
   reporting (see vsphere VM retirement) *and* retract what a better source
-  supersedes — a row that was right when written goes wrong the moment another
+  supersedes. It writes through the `db` helpers, which are the plugin
+  contract; the tables aren't (#643). A row that was right when written goes wrong the moment another
   collector is configured (vsphere's `Network adapter N` vs the firewall's
   `vmx0`). Upsert-only stores rot: nothing lies, things just never leave. The
   add-an-integration-later path is the only way to catch this; CONTRIBUTING.md
