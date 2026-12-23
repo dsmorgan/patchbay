@@ -139,15 +139,10 @@ def configured_sources(settings) -> list[str]:
     """The collectors `settings` configures, sorted: the sources freshness
     is judged for. A collector whose own check raises (a broken plugin) is
     left out rather than failing every page and the alert rules."""
-    from .collectors import all_collectors
+    from .collectors import all_collectors, check_configured
 
-    out = []
-    for name, collector in all_collectors().items():
-        try:
-            if collector.configured(settings):
-                out.append(name)
-        except Exception:
-            continue
+    out = [name for name, collector in all_collectors().items()
+           if check_configured(name, collector, settings)[0]]
     # one whose credential can't be read is failing, not removed
     return sorted({*out, *getattr(settings, "unusable", ())})
 

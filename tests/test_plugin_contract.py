@@ -146,6 +146,11 @@ def picture(conn, own: str, link: str) -> dict:
     for name in {own, link}:
         text = text.replace(f'"{name}"', '"OWN"').replace(f"'{name}'", "'OWN'")
     out = json.loads(text)
+    # vSphere's box has its server's name, and a plugin's has its title
+    assert out["routed"].pop("virt_name") in (None, "Example Virt")
+    for zone in out["zones"]:
+        if zone["kind"] == "cluster":
+            assert zone.pop("label") in ("virtualization", "Example Virt")
     for rail in out["routed"]["rails"]:
         rail["sources"].sort()      # by name, so the order follows the name
     return out
@@ -218,7 +223,7 @@ def test_a_hypervisor_plugin_gives_its_guests_their_vlans(install, conn):
     fw = conn.execute("SELECT * FROM devices WHERE name = 'fw1'").fetchone()
     assert (fw["role"], fw["parent"], fw["os"]) == ("firewall", "vmhost1", "exfw 4.2")
     g = routed.build_routed_graph(conn, load_settings())
-    assert (g["virt_platform"], g["virt_name"]) == ("example-virt", None)
+    assert (g["virt_platform"], g["virt_name"]) == ("example-virt", "Example Virt")
 
 
 def test_a_hypervisor_plugins_own_port_vlans_survive(install, conn):
@@ -349,6 +354,45 @@ def test_the_map_names_and_colors_a_cable_source(install, clean_env, tmp_path):
     assert "Example Powerline" in client.get("/ops?tab=collect").text
 
 
+def test_the_legend_leaves_out_a_cable_source_without_links(install, conn):
+    network(conn)
+    install(ex.ExampleCable())
+    poll_installed(conn)
+    assert link_sources.read(conn).for_map(conn)["MAP_CABLE_TITLES"] == ["Example Powerline"]
+    conn.execute("DELETE FROM links WHERE source = 'example-plc'")
+    assert link_sources.read(conn).for_map(conn)["MAP_CABLE_TITLES"] == []
+
+
+@pytest.mark.parametrize("sources_, label, platform", [
+    (("vsphere", "vsphere"), "vc", "vsphere"),
+    (("example-virt", "example-virt"), "Example Virt", "example-virt"),
+    (("vsphere", "example-virt"), "virtualization", None)])
+def test_the_virtualization_box_names_no_platform_when_there_are_two(
+        conn, clean_env, sources_, label, platform):
+    from patchbay import web
+
+    clean_env.setenv("VSPHERE_HOST", "vc.example.net")
+    conn.execute("INSERT INTO source_kinds VALUES ('example-virt', 'hypervisor', 'Example Virt')")
+    for n, source in enumerate(sources_):
+        pdb.upsert_device(conn, name=f"h{n}", source=source, role="hypervisor", status="up")
+    settings = load_settings()
+    g = routed.build_routed_graph(conn, settings)
+    assert (g["virt_name"] or "virtualization", g["virt_platform"]) == (label, platform)
+    zones = web.build_topology_graph(conn, settings)["zones"]
+    assert [z["label"] for z in zones if z["kind"] == "cluster"] == [label]
+
+
+def test_two_cable_sources_on_one_port_both_stay(conn):
+    """As documented: patchbay has no way to tell which one is right."""
+    class Other(ex.ExampleCable):
+        name = "example-bridge"
+        near = ("bridge-a", "eth0")
+
+    network(conn)
+    cycle(conn, ex.ExampleCable(), Other())
+    assert sources_at(conn, "sw1", "1/0/5") == {"example-plc", "example-bridge"}
+
+
 # --- the database without the plugin --------------------------------------------------
 
 def test_everything_reads_the_same_without_the_plugins(install, still, clean_env, tmp_path,
@@ -464,7 +508,10 @@ def plugin(**attrs):
 
 @pytest.mark.parametrize("attrs, why", [
     *(({"name": n}, "is a built-in source's") for n in BUILT_IN),
-    ({"name": "UniFi"}, "is a built-in source's"),
+    *(({"name": n}, "lowercase letters") for n in (
+        "UniFi", "a b", " plc", "plc\n", "9plc", "-plc", "p_lc", "plç", "a" * 41, "p<c>")),
+    ({"configured": None}, "it has no configured() method"),
+    ({"collect": "x"}, "it has no collect() method"),
     *(({"name": n}, "means something else") for n in sorted(link_sources.RESERVED)),
     ({"name": "vsphere-hint"}, "means something else"),
     ({"contract_version": collectors.CONTRACT_VERSION + 1},
@@ -483,6 +530,65 @@ def test_a_plugin_that_must_not_load(install, attrs, why):
     assert why in found[0]["error"] and found[0]["collector"] == ""
     # the built-in sources and the other plugin stay
     assert collectors.all_collectors() == before | {"example-wifi": collectors.all_collectors()["example-wifi"]}
+
+
+def test_every_word_that_patchbay_stores_as_a_source_is_reserved():
+    """`source = 'config'` in SQL, or source="fdb" in a call: no plugin may
+    have such a name."""
+    words = set()
+    for path in ROOT.rglob("*.py"):
+        words |= set(re.findall(r"""source\s*(?:=|!=)\s*['"]([a-z][a-z0-9-]*)['"]""",
+                                path.read_text()))
+    assert {"config", "patchbay", "trunk", "lldp"} <= words
+    assert words <= link_sources.RESERVED | NAMES
+
+
+@pytest.mark.parametrize("error", [RuntimeError("token hunter2"), SystemExit("token hunter2")])
+@pytest.mark.parametrize("where", ["configured", "factory", "import"])
+def test_a_plugin_that_raises_stops_nothing(install, clean_env, tmp_path, monkeypatch, caplog,
+                                            capsys, error, where):
+    from patchbay import cli, web
+
+    monkeypatch.setattr(collectors, "_CHECK_LOGGED", set())
+
+    def fail(*args):
+        raise error
+    bad = plugin(configured=lambda self, settings: fail()) if where == "configured" else fail
+    conn = fresh(tmp_path / "test.db")
+    install(bad, ex.ExampleController())
+    if where == "import":
+        monkeypatch.setattr(Ep, "load", lambda self: fail() if self.obj is bad else self.obj)
+    assert list(collectors.available(load_settings())) == ["example-wifi"]
+    assert attention.configured_sources(load_settings()) == ["example-wifi"]
+    monkeypatch.setattr("sys.argv", ["patchbay", "poll"])
+    assert not cli.main()
+    assert conn.execute("SELECT 1 FROM devices WHERE name = 'ap1'").fetchone()
+    client = TestClient(web.app)
+    texts = [client.get(p) for p in ("/", "/ops", "/settings/sources")]
+    assert [r.status_code for r in texts] == [200] * 3
+    assert type(error).__name__ in texts[-1].text
+    seen = caplog.text + "".join(capsys.readouterr()) + "".join(r.text for r in texts)
+    assert "hunter2" not in seen
+    assert caplog.text.count(type(error).__name__ + "\n") == 1     # once, not per page
+
+
+def test_a_check_that_works_again_is_logged_again_when_it_fails(monkeypatch, caplog):
+    monkeypatch.setattr(collectors, "_CHECK_LOGGED", set())
+    ok = [False, False, True, False]
+    p = plugin(configured=lambda self, settings: ok.pop(0) or 1 / 0)
+    got = [collectors.check_configured("example-plc", p, None)[0] for _ in range(4)]
+    assert got == [False, False, True, False]
+    assert caplog.text.count("configured() failed") == 2
+
+
+def test_ctrl_c_in_a_plugin_still_stops_patchbay(install):
+    def stop(*args):
+        raise KeyboardInterrupt
+    with pytest.raises(KeyboardInterrupt):
+        install(stop)
+    install(plugin(configured=stop))
+    with pytest.raises(KeyboardInterrupt):
+        collectors.available(load_settings())
 
 
 def test_a_newer_contract_is_the_reason_given_first(install):
@@ -606,7 +712,12 @@ NAMES = {*BUILT_IN, "vsphere-hint"}
 # addresses, credentials, and forms) and the demo's made-up network.
 ABOUT_BUILT_INS = {"sources.py", "source_view.py", "source_check.py", "settings_nav.py", "demo.py"}
 _NAMED = "|".join(sorted(NAMES))
-_SQL = re.compile(rf"source\s*(?:=|!=|<>|(?:NOT\s+)?IN\s*\()[^()]*'(?:{_NAMED})'", re.I)
+# a quoted name in SQL, whatever the operator (=, IN, LIKE, IS, COALESCE, CASE):
+# a string literal that holds both one and an SQL keyword
+_SQL_NAME = re.compile(rf"'%?(?:{_NAMED})[%_]*'")
+_SQL_WORD = re.compile(r"\b(?:SELECT|WHERE|AND|OR|LIKE|IS|IN|CASE|WHEN|COALESCE|SET|VALUES|JOIN)\b")
+# methods that look a source up, or compare it, by a name
+_BY_NAME = {"get", "pop", "setdefault", "startswith", "endswith", "removeprefix", "__eq__"}
 
 
 def _constants() -> dict[str, set[str]]:
@@ -644,7 +755,11 @@ def named_sources(text: str, constants: set[str]) -> list[tuple[str, int]]:
                or isinstance(n, (ast.Tuple, ast.List, ast.Set)) and any(map(is_name, n.elts))
                and not isinstance(getattr(n, "ctx", None), ast.Store)
                or isinstance(n, ast.Dict) and any(k is not None and is_name(k) for k in n.keys)
-               or isinstance(n, ast.Constant) and isinstance(n.value, str) and _SQL.search(n.value)
+               or isinstance(n, ast.Subscript) and is_name(n.slice)
+               or isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+               and n.func.attr in _BY_NAME and any(map(is_name, n.args[:1]))
+               or isinstance(n, ast.Constant) and isinstance(n.value, str)
+               and _SQL_NAME.search(n.value) and _SQL_WORD.search(n.value)
                or isinstance(n, ast.MatchValue) and is_name(n.value))
         if hit:
             found.append((where, n.lineno))
@@ -664,6 +779,8 @@ _PRODUCT = "about the products themselves, not about what a source reported"
 ALLOWED = {
     "adopt.py:stored_rows": _PAYLOAD,
     "config_view.py:unread_nodes": _BACKUP,
+    "db.py:SCHEMA": "the fdb table's default, from when only LibreNMS wrote it",
+    "db.py:init": "the fdb table's default, in a migration",
     "db.py:upsert_interface": _PORTS,
     "debug_proxy.py:ROUTES": _ENGINE,
     "device_view.py:BACKED_UP_SOURCES": _BACKUP,
@@ -737,6 +854,13 @@ def test_no_map_or_page_goes_by_a_built_in_name():
     'x = s != db.LIBRENMS', '''q("SELECT 1 FROM links WHERE source = 'vsphere-hint'")''',
     '''q("DELETE FROM x WHERE source NOT IN ('a', 'unifi')")''',
     '''q("SELECT 1 FROM t WHERE t.source != 'vsphere'")''',
+    'x = RANK["unifi"]', 'x = RANK.get("unifi", 9)', 'x = s.startswith("unifi")',
+    'x = s.startswith(("a", "unifi"))',
+    '''q("SELECT 1 FROM t WHERE source LIKE 'unifi%'")''',
+    '''q("SELECT 1 FROM t WHERE source IS 'unifi'")''',
+    '''q("SELECT 1 FROM t WHERE source IS NOT 'unifi'")''',
+    '''q("SELECT COALESCE(source, 'unifi') FROM t")''',
+    '''q("SELECT CASE source WHEN 'unifi' THEN 1 END FROM t")''',
 ])
 def test_the_guard_sees(line):
     assert named_sources(f"def f():\n    {line}\n", {"LIBRENMS"})[0][0] == "f"

@@ -53,12 +53,15 @@ _LABELS = {
 # Names that mean something other than a collector wherever the database
 # stores a source, so no plugin may take one (collectors.register). Beside
 # the values above: a MAC table's placements, the devices that patchbay
-# infers, a VLAN that a trunk or a subnet implies, the two that only the
-# routed view uses, and the poll's own report line.
+# infers, a VLAN that a trunk, a config, or a subnet implies, the two that only
+# the routed view uses, patchbay's own config history, and the lines of the
+# poll's report that name no source. A new word goes by the rule at
+# collectors._NAME instead.
 RESERVED = frozenset({
     *DEVICE, *DECLARED, *INFERRED, KNOWN_CABLE, *MAP_NOT_CABLE, *MAP_INFERRED,
     source_kinds.PORT_GROUP, "fdb", "inference", "trunk", "subnet", "route",
-    "wan-interface", "normalize"})
+    "wan-interface", "config", "patchbay", "normalize", "alerting", "backup",
+    "devices", "notify", "pin", "poll", "poller", "settings", "snapshot"})
 
 
 class LinkSources:
@@ -132,7 +135,9 @@ class LinkSources:
     def for_map(self, conn: sqlite3.Connection | None = None) -> dict:
         """What _topomap.html needs to color, label, and explain an edge by its
         reporter: the template's MAP_* variables. With `conn`, a plugin that
-        hasn't polled since patchbay stored kinds still gets its name."""
+        hasn't polled since patchbay stored kinds still gets its name, and the
+        legend leaves out a cable source without links: a source's row outlives
+        a plugin that was removed."""
         found = [] if conn is None else [r[0] for r in conn.execute(
             "SELECT DISTINCT source FROM links ORDER BY source")]
         labels = {**self.labels, **{s: s for s in found if s not in self.labels}}
@@ -142,7 +147,8 @@ class LinkSources:
             "MAP_COLORS": [(map_class(s), color) for sources, color in (
                 (self.hint, "--r-hyp"), (self.controller, "--r-ap"),
                 (self.cable, "--r-router")) for s in sources],
-            "MAP_CABLE_TITLES": [self.label(s) for s in self.cable]}
+            "MAP_CABLE_TITLES": [self.label(s) for s in self.cable
+                                 if conn is None or s in found]}
 
 
 def read(conn: sqlite3.Connection) -> LinkSources:

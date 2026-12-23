@@ -585,11 +585,13 @@ function draw() {
                          .filter(k => k in pos));
     const name = rg.virt_name
       || (hyps.length === 1 ? hyps[0].name : "virtualization");
+    // a plugin's box has the platform's title, which is no device's name
+    const titled = !!rg.virt_platform && rg.virt_name === SOURCE_NAMES[rg.virt_platform];
     // powered-off guests don't count on the map; the box still knows them
     const off = hyps.flatMap(h => h.off || []);
     if (span.size) virt = {
       name, role: "hypervisor", rails: [...span], groups, legs, guests,
-      sub: (rg.virt_platform ? SOURCE_NAMES[rg.virt_platform] + " · " : "")
+      sub: (rg.virt_platform && !titled ? SOURCE_NAMES[rg.virt_platform] + " · " : "")
            + `${hyps.length} hypervisor${hyps.length > 1 ? "s" : ""}`,
       status: hyps.every(h => h.status && h.status !== "up") ? "down" : "up",
       members: [...hyps.map(h => h.name
@@ -597,7 +599,7 @@ function draw() {
                 ...(off.length
                   ? [`${off.length} VM${off.length > 1 ? "s" : ""} powered off, not counted: `
                      + nameList(off).replace(/\n/g, ", ")] : [])],
-      noclick: !rg.virt_name && hyps.length > 1 };
+      noclick: titled || (!rg.virt_name && hyps.length > 1) };
   }
   const hypNames = new Set(hyps.map(h => h.name));
   // the whole tier draws inside the virtualization box only when every

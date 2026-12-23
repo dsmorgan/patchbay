@@ -17,7 +17,7 @@ from urllib.parse import quote
 import httpx
 
 from . import attention, db, managed as eng, settings_store as store, sources as src
-from .collectors import all_collectors, log_plugin_error, plugins as found_plugins
+from .collectors import all_collectors, check_configured, plugins as found_plugins
 from .source_kinds import title_of
 from .config import Settings
 from .settings_view import FIX, TEXT_MAX, Refused, _hash
@@ -257,11 +257,6 @@ def candidate(stored: store.Stored, env: Mapping[str, str], name: str, rid: str,
 POLL_ERROR_MAX = 140        # characters of a failed poll's error on Settings
 
 
-# plugins whose configured() failure is already in the log, so a page render
-# doesn't log it again
-_CHECK_LOGGED: set[str] = set()
-
-
 def failed_polls(conn: sqlite3.Connection, settings: Settings,
                  plugins: Iterable[str] = ()) -> dict[str, str]:
     """The sources that the last poll said failed, each with what it said, in
@@ -361,13 +356,10 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
     for p in sorted(found, key=lambda p: p["name"]):
         n, error, configured = p["collector"], p["error"], False
         if n:
-            try:
-                configured = bool(all_collectors()[n].configured(settings)) or n in unusable
-            except Exception as e:
+            configured, e = check_configured(n, all_collectors()[n], settings)
+            configured = configured or n in unusable
+            if e is not None:
                 error = f"not configured: {type(e).__name__} (the server log has more)"
-                if p["name"] not in _CHECK_LOGGED:
-                    _CHECK_LOGGED.add(p["name"])
-                    log_plugin_error("collector plugin %r: configured() failed", p["name"], e)
         plugs.append({"name": p["name"], "target": p["target"], "error": error,
                       "title": title_of(all_collectors()[n]) if n else None,
                       "failed_check": bool(error) and bool(n),
