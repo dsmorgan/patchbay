@@ -157,8 +157,10 @@ done
 [ "$(form /setup "code=$code&password=$password&again=$password")" = 303 ] || fail "setup failed"
 [ "$(status /settings/sources)" = 200 ] || fail "the password didn't sign in"
 [ "$(curl -s -o /dev/null -w '%{http_code}' "$base/ops")" != 200 ] || fail "sign-in isn't on"
-get /settings/sources | grep -q '<template data-kind="starter"' \
-    || fail "Settings doesn't offer the plugin: $(get /settings/sources | grep -i starter | head -5)"
+# has PATH TEXT: the whole page first, then the search. `get | grep -q` would end
+# at the first match, and curl's write to the closed pipe fails the line
+has() { local body; body=$(get "$1") && grep -qF -- "$2" <<< "$body"; }
+has /settings/sources '<template data-kind="starter"' || fail "Settings doesn't offer the plugin"
 
 step "the connection test"
 # every answer and output goes into this file, which is searched for the token below
@@ -184,8 +186,8 @@ grep -q '3 devices, 2 clients' <<< "$answer" || fail "the poll didn't read the s
 for device in starter-sw1 starter-ap1 starter-ap2; do
     [ "$(status "/device/$device")" = 200 ] || fail "no page for $device"
 done
-get /topology | grep -q starter-ap2 || fail "the map lacks starter-ap2"
-get /clients | grep -q starter-laptop || fail "the clients page lacks starter-laptop"
+has /topology starter-ap2 || fail "the map lacks starter-ap2"
+has /clients starter-laptop || fail "the clients page lacks starter-laptop"
 if [ "$engine" = docker ]; then
     step "the poller has the plugin too"
     answer=$(compose exec -T poller patchbay poll --source starter 2>&1) || fail "$(hide <<< "$answer")"
