@@ -1898,8 +1898,10 @@ def save_passthroughs(conn: sqlite3.Connection, *, source: str,
         return 0
     pairs = set()
     for ad, ai, bd, bi in rows:
+        if not all((ad, ai, bd, bi)) or "?" in (ai, bi):
+            continue
         a, b = sorted([(ad, ai), (bd, bi)])
-        if all((*a, *b)) and "?" not in (a[1], b[1]) and a != b:
+        if a != b:
             pairs.add((*a, *b))
     conn.execute("DELETE FROM passthroughs WHERE source = ?", (source,))
     conn.executemany(
