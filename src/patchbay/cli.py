@@ -119,6 +119,7 @@ def cmd_poll(args: argparse.Namespace) -> int:
         return 1
     report = poll.Report(echo=poll.print_line)
     say = report.say
+    service = getattr(args, "service", settings_store.COMMAND)     # only the poller gives one
     owner = db.lease_owner("cli")
     with db.connect(settings.db_path) as conn, _poll_lease(conn, settings.db_path, owner) as leased:
         if leased == "stopped":
@@ -128,14 +129,14 @@ def cmd_poll(args: argparse.Namespace) -> int:
             print(f"[fail] poll: another poll held the lease for over "
                   f"{POLL_LEASE_WAIT:.0f}s; skipped this cycle", file=sys.stderr)
             return 1
-        settings = poll.current_settings(conn, report)
+        settings = poll.current_settings(conn, report, service)
         # a source added, changed, or removed during the wait
         collectors = {n: c for n, c in available(settings).items()
                       if not args.source or n in args.source}
         # one cycle, shared with the web app's Poll button (#206)
         cycle = poll.run_cycle(conn, settings, collectors, report,
                                configured=list(available(settings)),
-                               full=not args.source)
+                               full=not args.source, service=service)
         if not cycle.ran:
             return 1
         rc = 0 if cycle.ok else 1
@@ -292,8 +293,9 @@ def _managed_now(env) -> set[str]:
     return {m.source for m in managed.resolve(typed)[1] if m.state == "polled"}
 
 
-def _start_settings() -> None:
-    """What both services do before they serve or poll: seed the settings on
+def _start_settings(service: str = settings_store.COMMAND) -> None:
+    """What both services do before they serve or poll: note which sources
+    `service` has in its environment (#672), seed the settings on
     the first start (ADR-0005), make the key file, encrypt what an earlier
     release stored as text, and say once what no longer does anything or
     can't be read. Names only, never values. Never fatal: until the database
@@ -307,7 +309,7 @@ def _start_settings() -> None:
     try:
         with db.connect(env.get("PATCHBAY_DB", "patchbay.db")) as conn:
             db.init(conn)
-            settings_store.ensure(conn, env)
+            settings_store.ensure(conn, env, service)
             stored = settings_store.read(conn)
             skipped, owned = stored.skipped, "sources" in stored.doc
             if not owned and sources.editable(env):
@@ -433,7 +435,7 @@ def cmd_poller(args: argparse.Namespace) -> int:
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
     _warn_not_copied()
-    _start_settings()
+    _start_settings(settings_store.POLLER)
     targets = list(args.wait or [])
     try:
         lnms = _librenms_target(load_settings())
@@ -448,7 +450,7 @@ def cmd_poller(args: argparse.Namespace) -> int:
     while not stop.is_set():
         try:
             child = subprocess.Popen(
-                [sys.executable, "-m", "patchbay", "poll"],
+                [sys.executable, "-m", "patchbay", "poll", "--service", settings_store.POLLER],
                 start_new_session=True)  # a terminal's ^C is ours to handle
             child.wait()
         except OSError as e:
@@ -513,7 +515,8 @@ def _announce_setup(settings, port: int) -> None:
             print("(That is the stack file's port. If you changed it, with PATCHBAY_PORT "
                   "in Compose or PublishPort= in the Podman unit, use yours.)", flush=True)
         print("Or set the password from the host: " + (
-            "podman exec -it patchbay " if in_stack and podman else "")
+            "" if not in_stack else "podman exec -it patchbay " if podman
+            else "docker compose exec patchbay ")
             + "patchbay access set-password", flush=True)
 
 
@@ -526,7 +529,9 @@ class _PublishedPort(logging.Filter):
         if isinstance(record.msg, str) and record.msg.startswith("Uvicorn running on") \
                 and isinstance(record.args, tuple) and len(record.args) == 3:
             _, _, port = record.args
-            record.msg = "patchbay is ready on port %d (%d is only inside the container)"
+            # the container can't see which port the host gives it
+            record.msg = ("patchbay is ready on port %d, unless you changed it "
+                          "(%d is only inside the container)")
             record.args = (stack.PUBLISHED_PORT, port)
             record.__dict__.pop("color_message", None)   # the terminal's copy of the old line
         return True
@@ -589,7 +594,7 @@ def cmd_web(args: argparse.Namespace) -> int:
               "silences replaced it in 0.24.0", file=sys.stderr)
     _announce_setup(settings, args.port)
     _warn_not_copied()
-    _start_settings()
+    _start_settings(settings_store.WEB)
     dns_fallback.install()      # the /graph proxy, /configs, and the Poll button (#307)
     _name_the_published_port()
 
@@ -1153,6 +1158,10 @@ def main(argv: list[str] | None = None) -> int:
 
     p_poll = sub.add_parser("poll", help="run collectors")
     p_poll.add_argument("--source", action="append", help="only this collector (repeatable)")
+    # which service's environment this poll has: the poller names itself, and
+    # anyone else's poll is a command's (settings_store.note_env_sources)
+    p_poll.add_argument("--service", default=settings_store.COMMAND, help=argparse.SUPPRESS,
+                        choices=(settings_store.POLLER, settings_store.COMMAND))
     p_poll.set_defaults(func=cmd_poll)
 
     p_poller = sub.add_parser(

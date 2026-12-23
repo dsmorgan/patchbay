@@ -188,6 +188,9 @@ network.{% endif %}</p>
 {% if configs_waiting %}
 <p class="muted snapnote">No Oxidized configs when this snapshot was generated. {{ configs_waiting }}.</p>
 {% endif %}
+{% if configs_broken %}
+<p class="muted snapnote">Oxidized configs unavailable when this snapshot was generated. {{ configs_broken }}</p>
+{% endif %}
 {% if configs_error %}
 <p class="muted snapnote">Oxidized configs unavailable: {{ configs_error }} when this snapshot was generated.</p>
 {% endif %}

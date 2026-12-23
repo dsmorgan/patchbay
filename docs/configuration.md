@@ -1467,20 +1467,35 @@ You don't need to do anything, and polling continues. From then on:
 If the env file has no sources, the database takes over when you add or import the first
 one.
 
-patchbay moves your sources only if it can move every one it has polled. Otherwise they
-all stay in the env file and work as before, and **Settings** and the log say why. An
-engine that the stack file runs doesn't count as one of yours, unless patchbay also polled
-that source from your env file. Each service also notes which sources its own environment
-gives, so one service never moves the sources without what the other one has:
+The web service and the poller each have their own environment, so each one notes which
+sources it has there, at every start and poll. A service moves your sources only if it can
+move every source that is noted. Otherwise they all stay in the env file and work as
+before, and **Settings** and the log say why. An engine that the stack file runs isn't
+noted, unless you also set its variables. A `patchbay poll` that you or a timer run notes
+its sources too.
 
 - **The service doesn't have a source's variables,** as when compose gives them only to the
-  poller with `environment:`. Give both services the same variables, or give the poller the
-  sign-in variable or the override too, and it moves the sources when it starts.
+  poller with `environment:`. Give both services the same variables. If only the poller has
+  sources, you can give it the sign-in variable or the override instead, and it moves them
+  when it starts.
 - **A value can't be moved,** such as an address with a `?` in it. Fix the line in the env
   file.
+- **You removed a source's variables,** and a service that had them still runs. Restart both
+  services. For a source that only a `patchbay poll` of your own had, run that command again.
 
 If you don't need the sources that **Settings** names anymore, select the **Go on without**
 button there. Meanwhile, you can still set up a plugin that declares its settings.
+
+After an upgrade from a release that didn't note this, what the last poll used counts until both
+services have started.
+
+A service that has never started has noted nothing, and a variable that you add counts only
+once its service has started with it. If the web service moves the sources before that, at its
+own start or when you add a source, a source that only the poller's environment has isn't
+moved, and patchbay doesn't poll it. The poller's log then names the variables that no longer
+do anything: add that source on **Settings**. To avoid this, give both services the same
+environment. If both have a source, but with different values, the service that moves the
+sources uses its own. A settings file that lists sources at the first start replaces them all.
 
 **A plugin that declares its settings** is set up on **Settings** too, under the same rules.
 Its settings are always in the database. So while sign-in and the override are off, **Settings**

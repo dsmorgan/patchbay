@@ -205,6 +205,23 @@ def test_a_restore_brings_back_the_install_and_its_engines(tmp_path, new, caplog
             assert secret not in text
 
 
+def test_a_restore_keeps_what_the_running_poller_has(tmp_path, new):
+    """The poller doesn't start again for a restore. What it noted in the
+    replaced database still keeps the web service from moving the sources."""
+    backup, key = _old_install(tmp_path, new.env)
+    code = new.start()
+    with db.connect(new.db) as c:
+        store.note_env_sources(c, {"UNIFI_URL": "https://unifi.example.net", "UNIFI_USER": "u",
+                                   "UNIFI_PASS": "p"}, store.POLLER)
+    for name, value in (("URL", "https://ipam.example.net"), ("APP_ID", "x"), ("TOKEN", "t")):
+        new.env.setenv(f"IPAM_{name}", value)
+    with _client() as c:
+        assert _post(c, code, backup.read_bytes(), key).status_code == 200
+    with db.connect(new.db) as c:
+        assert store.env_lists(c) == {store.WEB: {"phpipam": True}, store.POLLER: {"unifi": True}}
+        assert "sources" not in store.read(c).doc
+
+
 def test_an_older_backup_is_migrated_on_the_way_in(tmp_path, new):
     backup, key = _old_install(tmp_path, new.env)
     with sqlite3.connect(backup) as c:

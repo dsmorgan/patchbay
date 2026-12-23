@@ -58,8 +58,8 @@ CREDENTIAL = "source_credential"    # history's name for a credential that chang
 SOURCE_SETTINGS = ("sources", "plugins")    # only change_sources may change these
 LOGIN_SECRET = "login_password"     # ... and for a config backup login's password (#356)
 HOST_KEY = "host_key"               # ... and for a device's SSH host key that was forgotten (#425)
-MANAGED_ONLY = "sources_only_managed"   # app_state: see record_managed_only (#672)
-ENV_SOURCES = "sources_from_env"   # app_state: see note_env_sources (#672)
+ENV_SOURCES = "sources_in_env:"     # app_state: one row for each of these (#672, note_env_sources)
+WEB, POLLER, COMMAND, EARLIER = "web", "poller", "command", "earlier"
 HISTORY_KEEP = 1000             # changes kept, newest first
 POLL_INTERVAL_MAX = 86400       # a longer one would overflow the poller's timers
 
@@ -1385,79 +1385,130 @@ def _polled(conn: sqlite3.Connection) -> Iterable[str]:
     return sorted(raw | set(db.source_successes(conn)))
 
 
-def _names_in(conn: sqlite3.Connection, key: str) -> set[str]:
-    """The source names that app_state keeps under `key`."""
+def env_lists(conn: sqlite3.Connection) -> dict[str, dict[str, bool]]:
+    """{service: {source: whether its environment gives all of it}}, as each
+    one last noted (note_env_sources). A row that can't be read names nothing."""
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-    if "app_state" not in tables:
-        return set()
-    try:
-        names = json.loads(db.get_state(conn, key) or "[]")
-    except ValueError:
-        return set()
-    return {n for n in names if isinstance(n, str)} if isinstance(names, list) else set()
+    out: dict[str, dict[str, bool]] = {}
+    for key, value in conn.execute(
+            "SELECT key, value FROM app_state WHERE substr(key, 1, ?) = ?",
+            (len(ENV_SOURCES), ENV_SOURCES)) if "app_state" in tables else ():
+        try:
+            names = json.loads(value)
+        except ValueError:
+            names = None
+        out[key[len(ENV_SOURCES):]] = {
+            n: bool(full) for n, full in names.items() if n in SOURCES
+        } if isinstance(names, dict) else {}
+    return out
 
 
-def _managed_only(conn: sqlite3.Connection) -> set[str]:
-    """The sources that only the stack's own engines have given (#672): an
-    env file never held them, so there is nothing in one to lose. A source
-    that any service's environment gave is never one, whatever a later poll
-    saw."""
-    return _names_in(conn, MANAGED_ONLY) - _names_in(conn, ENV_SOURCES)
+def _known(conn: sqlite3.Connection) -> dict[str, dict[str, bool]]:
+    """The sources that must not get lost in a move, by who has them. Before
+    any service noted its own, as right after an upgrade, that is what the
+    last poll used."""
+    return env_lists(conn) or {EARLIER: {n: True for n in _polled(conn) if n in SOURCES}}
 
 
 def note_env_sources(conn: sqlite3.Connection, env: Mapping[str, str],
-                     also: Iterable[str] = ()) -> None:
-    """Add to the sources that some service's environment gave an address,
-    until the database owns the sources. Each service has its own
-    environment, and one poll shows only one of them, so this set only grows:
-    what clears it is the move itself, which a person can force by going on
-    without a source. Never commits."""
-    if conn.execute("SELECT 1 FROM app_state WHERE key = ?", (SOURCES_MOVED,)).fetchone():
+                     service: str = COMMAND) -> None:
+    """Note which built-in sources this service's environment gives an
+    address, until the database owns the sources: the other service can't see
+    this environment, and must not move the sources without them (#672).
+
+    Each service has a row of its own and replaces only that one, at each start
+    and poll. So no service erases what another one has, a variable that
+    someone removed goes with that service's next start, and what the stack's
+    own engines give is never in a row. A command run by hand or by cron has
+    a row too, never a service's.
+
+    The first note after an upgrade also keeps what the last poll used, whose
+    environment nobody noted, until both services have noted theirs. Commits
+    any open transaction first, then its own write, under the write lock."""
+    if conn.in_transaction:
+        conn.commit()
+    if not _note_is_due(conn, env, service):
         return
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        write_env_sources(conn, env, service)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def _has_moved(conn: sqlite3.Connection) -> bool:
+    return bool(conn.execute("SELECT 1 FROM app_state WHERE key = ?", (SOURCES_MOVED,)).fetchone())
+
+
+def _in_env(env: Mapping[str, str]) -> dict[str, bool]:
     fields = src.env_fields(env)
-    before = _names_in(conn, ENV_SOURCES)
-    after = before | {n for n, s in SOURCES.items() if fields.get(s.address)} | set(also)
-    if after != before:
-        db.set_state(conn, ENV_SOURCES, json.dumps(sorted(after)))
+    return {n: src.complete(n, fields) for n, s in SOURCES.items() if fields[s.address]}
 
 
-def record_managed_only(conn: sqlite3.Connection, settings: Any) -> None:
-    """Note, as a poll starts, which of its sources are managed engines that
-    no env file or environment ever gave. One that was polled before without
-    this note may have come from one, so it never gets the note, and neither
-    does one that a typed entry points at. Never commits."""
-    found = getattr(settings, "managed", ())
-    note_env_sources(conn, {}, (m.source for m in found if m.typed))
-    managed = {m.source for m in found if m.state == "polled" and not m.typed}
-    only, polled = _managed_only(conn), set(_polled(conn))
-    db.set_state(conn, MANAGED_ONLY, json.dumps(
-        sorted(n for n in managed if n in only or n not in polled)))
+def _note_is_due(conn: sqlite3.Connection, env: Mapping[str, str], service: str) -> bool:
+    return not _has_moved(conn) and env_lists(conn).get(service) != _in_env(env)
+
+
+def write_env_sources(conn: sqlite3.Connection, env: Mapping[str, str], service: str) -> None:
+    """note_env_sources for a caller that holds the write lock. Never commits."""
+    if not _note_is_due(conn, env, service):
+        return
+    lists = env_lists(conn)
+    if not lists and (before := _known(conn)[EARLIER]):
+        db.set_state(conn, ENV_SOURCES + EARLIER, json.dumps(before))
+    db.set_state(conn, ENV_SOURCES + service, json.dumps(_in_env(env)))
+    if {WEB, POLLER} <= {*lists, service}:
+        conn.execute("DELETE FROM app_state WHERE key = ?", (ENV_SOURCES + EARLIER,))
+
+
+HOLDERS = {WEB: "the web service", POLLER: "the poller",
+           COMMAND: "a patchbay poll that someone or a timer ran"}
+
+
+def _who_has(known: Mapping[str, Mapping[str, bool]], gone: list[str]) -> str:
+    """The sentences of why_not_moved about sources that this service lacks."""
+    having = {who: [n for n in gone if n in known.get(who, ())] for who in HOLDERS}
+    having = {who: names for who, names in having.items() if names}
+    polled = [n for n in gone if not any(n in names for names in having.values())]
+    has = [f"patchbay has polled {src.titles(polled)}"] if polled else []
+    has += [f"{HOLDERS[who]} has {src.titles(names)} in its environment"
+            for who, names in having.items()]
+    text = ", and ".join(has)
+    it = "it" if len(gone) == 1 else "them"
+    text = (f"{text[:1] if polled else text[:1].upper()}{text[1:]}, but this service has no "
+            f"address or credential for {it}. Give both services the same environment.")
+    restart = [HOLDERS[who] for who in having if who != COMMAND]
+    if restart:
+        text += (f" If you already removed {it} there, restart {' and '.join(restart)}.")
+    return text
 
 
 def why_not_moved(conn: sqlite3.Connection, env: Mapping[str, str],
                   run: Iterable[str] = ()) -> Held | None:
     """Why the sources must stay in the env file for now, although someone
     may edit them. Both services read the env file, but each has its own
-    environment too, and one that lacks a source that patchbay polled must not
-    declare it gone. Nor does one in use go because it can't be moved.
+    environment too, and one that lacks a source that another one noted
+    (note_env_sources) must not declare it gone. Nor does one in use go because
+    it can't be moved. Every move asks this under the write lock (_change).
 
     `run` names the sources whose engine patchbay runs and polls now. It
     changes only the words, which then don't offer to go on without such a
     source (#657): what holds, and what `without` lists, stay the same."""
     fields, problems = src.env_fields(env), src.from_env(env)[2]
     stuck = {n: why for n, why in problems.items() if src.complete(n, fields)}
-    ours = _managed_only(conn)
-    gone = [n for n in _polled(conn)
-            if n in SOURCES and n not in ours and not src.complete(n, fields)]
+    known = _known(conn)
+    # one that is complete elsewhere must be complete here, too. One that isn't
+    # was never polled, but it moves as far as it is filled in
+    gone = sorted({n for names in known.values() for n, full in names.items()
+                   if not (src.complete(n, fields) if full else fields[SOURCES[n].address])})
     if (stuck or gone) and not _file_decides(conn, env):
         why = []
         if stuck:
             why.append(f"{'. '.join(stuck.values())}. Fix that in your env file.")
         if gone:
-            why.append(f"patchbay has polled {src.titles(gone)}, but this "
-                       "service has no address or credential for "
-                       f"{'it' if len(gone) == 1 else 'them'}. Give both services the same "
-                       "environment.")
+            why.append(_who_has(known, gone))
         without = tuple(sorted({*stuck, *gone}))
         kept = [n for n in without if n in run and n not in stuck]
         dropped = [n for n in without if n not in kept]
@@ -1561,7 +1612,8 @@ def _take_over(conn: sqlite3.Connection, env: Mapping[str, str],
         if credentials.get(e["source"]):
             _save_credential(conn, vault, e, credentials[e["source"]])
     db.set_state(conn, SOURCES_MOVED, "1")
-    conn.execute("DELETE FROM app_state WHERE key = ?", (ENV_SOURCES,))
+    conn.execute("DELETE FROM app_state WHERE substr(key, 1, ?) = ?",
+                 (len(ENV_SOURCES), ENV_SOURCES))
     return entries, list(problems.values())
 
 
@@ -2341,7 +2393,7 @@ def left_out_of(line: str) -> str | None:
     return "sources" if var in src.VARS else VARS.get(var)
 
 
-def ensure(conn: sqlite3.Connection, env: Mapping[str, str]) -> None:
+def ensure(conn: sqlite3.Connection, env: Mapping[str, str], service: str = COMMAND) -> None:
     """Seed the database on the first start, once, and take the sources over
     once someone may edit them. The web UI and the poller start together: the
     second to get the write lock finds it done. Raises BadSettings on a
@@ -2350,13 +2402,12 @@ def ensure(conn: sqlite3.Connection, env: Mapping[str, str]) -> None:
     can't be used, but that raises nothing: until then, every reader works out
     the same settings. Never call it from a read-only caller.
 
-    First it notes which sources this service's environment gives, so that
-    the other service never moves the sources without them (#672). Where the
-    database is too busy for that, this raises and moves nothing."""
-    note_env_sources(conn, env)
-    if conn.in_transaction:
-        conn.commit()
+    Unless the stored settings can't be read, it first notes which sources
+    this `service`'s environment gives, so that the other one never moves the
+    sources without them (#672). Where the database is too busy for that,
+    this raises and moves nothing."""
     stored = read(conn)
+    note_env_sources(conn, env, service)
     if not stored.seeded or stored.loose or history_is_loose(conn) or (
             "sources" not in stored.doc and src.editable(env)
             and src.from_env(env)[0] and not why_not_moved(conn, env)):

@@ -1572,11 +1572,11 @@ def test_a_change_applies_to_the_next_poll_without_a_restart(opened, client, stu
 def test_a_source_removed_while_a_poll_waited_isnt_polled(librenms, client, monkeypatch):
     real = cli.poll.current_settings
 
-    def meanwhile(conn, report):
+    def meanwhile(conn, report, service):
         conn.commit()
         client.post("/settings/source/delete", json={
             "source": "librenms", "id": shown(client)["librenms"]["id"]})
-        return real(conn, report)
+        return real(conn, report, service)
     monkeypatch.setattr(cli.poll, "current_settings", meanwhile)
     assert cli.main(["poll"]) == 0
 
