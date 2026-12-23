@@ -825,26 +825,11 @@ class LibreNmsCollector:
         # Retire devices removed from LibreNMS — they stayed on every page
         # with frozen status forever (disabled devices still appear in the
         # listing, so this only fires on real deletion). Scoped to rows
-        # this collector owns; guarded on a non-empty listing. Stored
-        # names are post-normalize canonical, so match both forms.
+        # this collector owns; guarded on a non-empty listing.
         if devices:
-            from ..normalize import canonical_name
-            seen_names: set[str] = set()
-            for d in devices:
-                n = d.get("sysName") or d.get("hostname")
-                if n:
-                    seen_names |= {n, canonical_name(n)}
-            if seen_names:
-                where = (f"source = ? AND name NOT IN "
-                         f"({','.join('?' * len(seen_names))})")
-                args = (NAME, *sorted(seen_names))
-                gone = [r[0] for r in conn.execute(
-                    f"SELECT name FROM devices WHERE {where}", args)]
-                conn.execute(f"DELETE FROM devices WHERE {where}", args)
-                # ...and their link rows (#549); the links below bring back
-                # any that a switch still reports
-                from ..normalize import forget_links
-                forget_links(conn, gone)
+            # the links below bring back any that a switch still reports
+            db.retire_devices(conn, source=NAME, keep=[
+                n for d in devices if (n := d.get("sysName") or d.get("hostname"))])
 
         links = fetched["links"]
         db.save_raw(conn, source=NAME, endpoint="resources/links", payload=links)
@@ -875,80 +860,44 @@ class LibreNmsCollector:
             n_links += 1
         vlans = fetched["vlans"]
         db.save_raw(conn, source=NAME, endpoint="resources/vlans", payload=vlans)
+        found = [(dev, vid, v.get("vlan_name")) for v in vlans
+                 if (dev := id_to_name.get(v.get("device_id")))
+                 and (vid := int(v.get("vlan_vlan") or 0))]
+        n_vlans = len(found)
         # refresh-by-replace, but never on an empty response: a transient
         # empty payload must not wipe the table until the next good poll
-        if vlans:
-            conn.execute("DELETE FROM device_vlans WHERE source = ?", (NAME,))
-        n_vlans = 0
-        for v in vlans:
-            dev = id_to_name.get(v.get("device_id"))
-            vid = int(v.get("vlan_vlan") or 0)
-            if not dev or not vid:
-                continue
-            # phpIPAM names win; Q-BRIDGE only fills gaps and proves presence
-            conn.execute(
-                "INSERT INTO vlans (vid, name, source, last_seen) VALUES (?, ?, ?, ?) "
-                "ON CONFLICT(vid) DO UPDATE SET last_seen=excluded.last_seen, "
-                "name=COALESCE(vlans.name, excluded.name)",
-                (vid, v.get("vlan_name"), NAME, db.now()),
-            )
-            conn.execute(
-                "INSERT OR IGNORE INTO device_vlans (device, vid, source) VALUES (?, ?, ?)",
-                (dev, vid, NAME),
-            )
-            n_vlans += 1
-        # prune VLANs Q-BRIDGE no longer reports anywhere: this source's
-        # rows only, and never one something still claims (same
-        # claim-aware guard as the phpipam prune — `source` records the
-        # first creator, so a claimed row may belong to a live VLAN
-        # another source still reports). Guarded on a non-empty listing.
-        seen_vids = sorted({int(v.get("vlan_vlan") or 0) for v in vlans} - {0})
-        if seen_vids:
-            conn.execute(
-                "DELETE FROM vlans WHERE source = ? "
-                f"AND vid NOT IN ({','.join('?' * len(seen_vids))}) "
-                "AND vid NOT IN (SELECT vid FROM device_vlans) "
-                "AND vid NOT IN (SELECT vid FROM port_vlans) "
-                "AND vid NOT IN (SELECT vid FROM vnic_vlans)",
-                (NAME, *seen_vids))
+        db.save_device_vlans(conn, source=NAME,
+                             rows=[(dev, vid) for dev, vid, _ in found] if vlans else None)
+        # Q-BRIDGE only fills gaps in the names, and proves presence. A VLAN
+        # that only a device without a name reports adds no row, but keeps one
+        seen = {int(v.get("vlan_vlan") or 0) for v in vlans} - {0}
+        named = {vid for _, vid, _ in found}
+        kept = [(r[0], None) for r in conn.execute("SELECT vid FROM vlans")
+                if r[0] in seen - named]
+        db.save_vlans(conn, source=NAME, rows=[
+            (vid, name) for _, vid, name in found] + kept if seen else None)
 
         fdb = fetched["fdb"]
-        if fdb:  # same empty-response guard as device_vlans above
-            # replace-all, except a device whose ports request failed: its
-            # rows resolve through port_map, which lacks its ports this poll,
-            # so they stay until it answers again (#207)
-            keep: set[str] = set()
-            if failed_names:
-                from ..normalize import canonical_name, stored_name_resolver
-                resolve = stored_name_resolver(conn)
-                for n in failed_names:
-                    keep |= {n, canonical_name(n), resolve(n)}
-            if keep:
-                conn.execute(
-                    "DELETE FROM fdb WHERE source = 'librenms' "
-                    f"AND device NOT IN ({','.join('?' * len(keep))})",
-                    tuple(sorted(keep)))
-            else:
-                conn.execute("DELETE FROM fdb WHERE source = 'librenms'")
         # each MAC-table entry names the VLAN it was learned in (_fdb_vlan).
         # Not every platform reports it (0 = unknown) — on those the routed
         # view falls back to the port's access VLAN.
         vlan_num = {v.get("vlan_id"): int(v.get("vlan_vlan") or 0)
                     for v in vlans if v.get("vlan_id") is not None}
-        n_fdb = 0
+        entries = []
         for e, vid, at, aged in _current_fdb(fdb, vlan_num, port_map):
             where = port_map.get(e.get("port_id"))
             mac = e.get("mac_address") or ""
             if not where or len(mac) != 12:
                 continue
-            mac = ":".join(mac[i:i + 2] for i in range(0, 12, 2)).lower()
-            conn.execute(
-                "INSERT OR IGNORE INTO fdb "
-                "(device, interface, mac, source, vlan, seen_at, aged) "
-                "VALUES (?, ?, ?, 'librenms', ?, ?, ?)",
-                (*where, mac, vid, at and at.isoformat(), int(aged)),
-            )
-            n_fdb += 1
+            entries.append({"device": where[0], "interface": where[1],
+                            "mac": ":".join(mac[i:i + 2] for i in range(0, 12, 2)),
+                            "vlan": vid, "seen_at": at and at.isoformat(), "aged": aged})
+        n_fdb = len(entries)
+        # the same empty-response guard. A device whose ports request failed
+        # keeps its rows: they resolve through port_map, which lacks its ports
+        # this poll (#207)
+        db.save_mac_table(conn, source=NAME, rows=entries if fdb else None,
+                          unread=list(failed_names))
         summary = (f"{counted(n_devices, 'device')}, {counted(n_ports, 'port')}, "
                    f"{counted(n_links, 'lldp link')}, "
                    f"{counted(n_vlans, 'vlan membership')}, {n_fdb} fdb")
