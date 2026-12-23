@@ -84,11 +84,13 @@ _MORE_NAMES = re.compile(r"communit(?:y|ies)|bearer|encrypted|sensitive|jwt|cook
                          r"csrf|phrase|activation[-_]?code|session[-_]?ids?(?-i:(?![a-z]))|"
                          r"(?:^|[-_\d]|(?-i:(?<=[a-z])(?=[A-Z])))(?:wep|creds?|pmk|sae|wpa|sid|ticket)"
                          r"(?:$|[-_\d]|(?-i:(?=[A-Z])))", re.I)
-# Tokens that their form gives away: a JWT, GitHub's, an AWS key's ID, and a login in
-# base64. The word after `Basic` needs a capital inside, a digit, or a `=`, or it can
-# be any word
-_TOKEN = re.compile(r"(?<![\w-])eyJ[\w-]+\.eyJ[\w-]+\.|\b(?:gh[opsur]|github_pat)_[A-Za-z0-9]{16}|\bAKIA[A-Z0-9]{16}\b|"
-                    r"\b[Bb]asic\s+(?=[A-Za-z0-9+/]*(?:[a-z0-9+/][A-Z]|\d|=))[A-Za-z0-9+/]{8}")
+# Tokens that their form gives away, whatever is before them: a JWT, GitHub's, an AWS
+# key's ID, and a login in base64. The word after `Basic` needs a capital inside, a
+# digit, or a `=`, or it can be any word. A JWT is looked for once in each run of word
+# characters, or a long run would take quadratic time
+_TOKEN = re.compile(r"(?<![\w-])(?=[\w-]*?eyJ)[\w-]++\.eyJ[\w-]+\.|(?:gh[opsur]|github_pat)_[A-Za-z0-9]{16}|"
+                    r"AKIA[A-Z0-9]{16}|"
+                    r"[Bb]asic\s+(?=[A-Za-z0-9+/]*(?:[a-z0-9+/][A-Z]|\d|=))[A-Za-z0-9+/]{8}")
 
 # Words that hold a secret's name by chance
 _NO_NAMES = {"authoritative"}

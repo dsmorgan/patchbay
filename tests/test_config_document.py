@@ -251,7 +251,7 @@ def generated():
     rnd = random.Random(643)
     for token in TOKENS:
         for shape in SHAPES:
-            for line in ("{t}", "a {t}", "x: {t} b", "'{t}'"):
+            for line in ("{t}", "a {t}", "x: {t} b", "'{t}'", "a-{t}", "x_{t}", "9{t}", "Z{t}", "{t}_x"):
                 secret = "".join(rnd.choices("gjqxz", k=12))
                 yield {"x": shape(line.format(t=token.format(s=secret))), "mtu": 1}, secret
     for name in NAMES:
@@ -290,6 +290,12 @@ def generated():
                     secret = "".join(rnd.choices("gjqxz", k=12))
                     yield {"name": "db", marker: on, value: shape(secret)}, secret
                     yield {"name": "db", "meta": {marker: on}, value: shape(secret)}, secret
+
+
+@pytest.mark.parametrize("prefix", ["a-", "x_", "9", "Z", "a.b-", "-", "a eyJ-"])
+@pytest.mark.parametrize("token", TOKENS)
+def test_a_token_is_one_behind_any_prefix(token, prefix):
+    assert "gjqxz" not in prepared({"x": prefix + token.format(s="gjqxzgjqxzgj")})
 
 
 def test_no_way_to_name_a_secret_lets_it_through():
@@ -413,6 +419,8 @@ def test_random_documents():
 def test_the_work_grows_with_the_document(assert_linear):
     for make in (lambda n: {"x": "a:" * n}, lambda n: {"x": "name=psk," * n}, lambda n: {"x": "'" * n},
                  lambda n: {"x": "<a " * n}, lambda n: {"x": "a-" * n + ":"}, lambda n: {"a_" * n: 1},
+                 lambda n: {"x": "a" * n}, lambda n: {"x": "a-eyJ" * n}, lambda n: {"x": "ghp_" * n},
+                 lambda n: {"x": "AKIA" * n}, lambda n: {"x": "a." * n}, lambda n: {"x": "basic" + " " * n},
                  lambda n: {"x": "eyJ-" * n}, lambda n: {"x": "eyJa.eyJ-" * n}, lambda n: {"x": "Basic a" * n},
                  lambda n: {"x": "basic " + "a" * n}, lambda n: {"x": "session-" * n},
                  lambda n: [{"fields": {"a": 1}}] * (n // 10),
