@@ -61,6 +61,17 @@ def under_podman(env: Mapping[str, str]) -> bool:
     return (env.get("container") or "").strip() == "podman"
 
 
+def update_again(env: Mapping[str, str], adds: str = "") -> str:
+    """What to do about an install whose stack file lacks what this release
+    needs. `adds`: what the newer one brings."""
+    if under_podman(env):
+        return (f"Install the Podman units of this release again{adds} (see Upgrade in the "
+                "Podman guide), then run `systemctl --user daemon-reload` and `systemctl --user "
+                "restart patchbay` (for a rootful install, without --user).")
+    return (f"Download the stack file of this release again{adds}, then run "
+            "`docker compose up -d`.")
+
+
 def refresh_podman() -> str:
     """The steps that refresh the Podman units to the running release's bundle,
     for a rootless install: the old units go first, because a later release can

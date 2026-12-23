@@ -20,7 +20,7 @@ from urllib.parse import quote
 
 import httpx
 
-from . import (attention, db, managed as eng, plugin_settings as declared, settings_store as store,
+from . import (attention, config_backup, db, managed as eng, plugin_settings as declared, settings_store as store,
                source_kinds, sources as src)
 from .collectors import all_collectors, check_configured, plugins as found_plugins, tests_itself
 from .source_kinds import title_of
@@ -374,14 +374,19 @@ def failed_polls(conn: sqlite3.Connection, settings: Settings,
     return out
 
 
-def last_poll(name: str, fresh: Mapping[str, Any], failed: Mapping[str, str]) -> dict[str, Any]:
+def last_poll(name: str, fresh: Mapping[str, Any], failed: Mapping[str, str],
+              waits: config_backup.Waiting | None = None) -> dict[str, Any]:
     """What a source's last poll came to, for its row: `state` is "ok",
-    "failed", or "never". `ago` is how long since the last success, which a
-    failed poll keeps, so the row says how old the data is."""
+    "failed", "never", or for the config backup engine "waiting" (#672).
+    `ago` is how long since the last success, which a failed poll keeps, so
+    the row says how old the data is."""
     f = fresh.get(name)
     ago = None if f is None or f.age_minutes is None else attention.human_age(f.age_minutes)
     if name in failed:
         return {"state": "failed", "ago": ago, "error": failed[name]}
+    if waits and name == "oxidized":
+        return {"state": "waiting", "ago": ago, "error": "", "text": waits.text,
+                "login": waits.login}
     return {"state": "never" if ago is None else "ok", "ago": ago, "error": ""}
 
 
@@ -526,9 +531,12 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
     found = found_plugins()
     fresh = attention.source_freshness(conn, settings)
     failed = failed_polls(conn, settings, set(all_collectors()) - set(SOURCES))
+    # the last poll found the engine waiting, and it still is (#672)
+    waits = (config_backup.waiting(conn, env, settings)
+             if "oxidized" in db.waiting_sources(conn) else None)
     for r in rows:
         r["editable"] = r["deletable"] = editable
-        r["poll"] = last_poll(r["name"], fresh, failed) if r["state"] in ("saved", "none") else None
+        r["poll"] = last_poll(r["name"], fresh, failed, waits) if r["state"] in ("saved", "none") else None
     plugin_rows = _plugin_rows(conn, stored, doc, settings, failed)
     for r in plugin_rows:
         r["editable"] = plugins_editable and r["editable"]
@@ -563,7 +571,7 @@ def page(conn: sqlite3.Connection, stored: store.Stored, doc: Mapping[str, Any],
         "managed": [{"role": m.role, "title": m.title, "engine": SOURCES[m.source].title,
                      "address": m.address, "state": m.state, "why": m.why,
                      "typed": m.typed,
-                     "poll": last_poll(m.source, fresh, failed) if m.state == "polled" else None}
+                     "poll": last_poll(m.source, fresh, failed, waits) if m.state == "polled" else None}
                     for m in settings.managed],
         "failed": sorted(failed),
         "rows": rows, "unlisted": unlisted, "owned": owned, "editable": editable,

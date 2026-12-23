@@ -116,6 +116,8 @@
 {%- elif p.state == "failed" %}<span class="tag warn">failed</span> <span class="muted" title="{{ p.error }}{% if p.ago %} (last ok {{ p.ago }} ago){% endif %}">{{ p.error[:60] }}{{ "…" if p.error | length > 60 }}</span>
   <a href="/ops?tab=collect#lastpoll">Ops</a>
 {%- elif p.state == "ok" %}<span class="tag ok">ok</span> <span class="muted">{{ p.ago }} ago</span>
+{%- elif p.state == "waiting" %}<span class="muted">{{ p.text }}</span>
+  {%- if p.login %} <a href="{{ settings_url('logins') }}">Settings &gt; Logins</a>{% endif %}
 {%- else %}<span class="muted">never polled</span>{% endif %}
 {% endmacro %}
 

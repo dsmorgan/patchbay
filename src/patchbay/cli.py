@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import logging
 import os
 import signal
 import socket
@@ -15,7 +16,7 @@ import time
 from contextlib import contextmanager
 from typing import Iterator
 
-from . import (__version__, access, db, debug_proxy, device_view, dns_fallback, pins, poll, premigrate,
+from . import (__version__, access, db, debug_proxy, device_view, dns_fallback, managed, pins, poll, premigrate,
                scheduled_backup, settings_store, stack, update_check, upgrade_report)
 from .collectors import all_collectors, available
 from . import sources
@@ -282,6 +283,15 @@ def _warn_not_copied() -> None:
               "set it in the environment that patchbay starts in", file=sys.stderr, flush=True)
 
 
+def _managed_now(env) -> set[str]:
+    """The sources whose engine patchbay runs and polls while the env file
+    still owns the sources. From the link files, so not load_settings."""
+    fields = sources.env_fields(env)
+    typed = {n: sources.split_login(fields[s.address])[0]
+             for n, s in sources.SOURCES.items() if fields[s.address]}
+    return {m.source for m in managed.resolve(typed)[1] if m.state == "polled"}
+
+
 def _start_settings() -> None:
     """What both services do before they serve or poll: seed the settings on
     the first start (ADR-0005), make the key file, encrypt what an earlier
@@ -301,7 +311,7 @@ def _start_settings() -> None:
             stored = settings_store.read(conn)
             skipped, owned = stored.skipped, "sources" in stored.doc
             if not owned and sources.editable(env):
-                held = settings_store.why_not_moved(conn, env)
+                held = settings_store.why_not_moved(conn, env, _managed_now(env))
             try:
                 protect_webhooks(conn, env)
                 clean_up(conn)
@@ -339,8 +349,11 @@ def _start_settings() -> None:
                   f"`patchbay settings import` reads these lines in {source}: "
                   f"{', '.join(names)}", file=sys.stderr, flush=True)
     if held:
-        print(f"[warn] the data sources stay in the env file for now. {held}",
-              file=sys.stderr, flush=True)
+        # the words of the box on Settings > Sources (#672)
+        title = ("Your built-in sources are still in your env file"
+                 if held.without or sources.from_env(env)[0]
+                 else "You can't add a built-in source yet")
+        print(f"[warn] {title}. {held}", file=sys.stderr, flush=True)
     if locked or webhooks:
         why = next(iter({**locked, **webhooks}.values()))
         names = [*(sources.title(n) for n in locked),
@@ -492,10 +505,40 @@ def _announce_setup(settings, port: int) -> None:
         shown = stack.PUBLISHED_PORT if in_stack else port
         print(f"Open {scheme}://<this host>:{shown}/setup and enter the setup code {code}",
               flush=True)
-        if in_stack:
+        podman = stack.under_podman(environment())
+        if in_stack and podman:
+            print("(That is the Podman unit's port. If you changed PublishPort=, use yours.)",
+                  flush=True)
+        elif in_stack:
             print("(That is the stack file's port. If you changed it, with PATCHBAY_PORT "
                   "in Compose or PublishPort= in the Podman unit, use yours.)", flush=True)
-        print("Or set the password from the host: patchbay access set-password", flush=True)
+        print("Or set the password from the host: " + (
+            "podman exec -it patchbay " if in_stack and podman else "")
+            + "patchbay access set-password", flush=True)
+
+
+class _PublishedPort(logging.Filter):
+    """In the stack, Uvicorn's "running on" line names the port inside the
+    container, which no browser can open (#672). Say the one to open instead.
+    Every other line passes as it is."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.msg, str) and record.msg.startswith("Uvicorn running on") \
+                and isinstance(record.args, tuple) and len(record.args) == 3:
+            scheme, _, port = record.args
+            record.msg = ("patchbay is listening. Open %s://<this host>:%d (%d is only inside "
+                          "the container; if you published another port than %d, use yours)")
+            record.args = (scheme, stack.PUBLISHED_PORT, port, stack.PUBLISHED_PORT)
+            record.__dict__.pop("color_message", None)   # the terminal's copy of the old line
+        return True
+
+
+def _name_the_published_port() -> None:
+    if stack.revision(environment()) is None:       # outside the stack, the port is the real one
+        return
+    logger = logging.getLogger("uvicorn.error")
+    if not any(isinstance(f, _PublishedPort) for f in logger.filters):
+        logger.addFilter(_PublishedPort())
 
 
 def cmd_web(args: argparse.Namespace) -> int:
@@ -549,6 +592,7 @@ def cmd_web(args: argparse.Namespace) -> int:
     _warn_not_copied()
     _start_settings()
     dns_fallback.install()      # the /graph proxy, /configs, and the Poll button (#307)
+    _name_the_published_port()
 
     if settings.tls_mode == "off":
         uvicorn.run("patchbay.web:app", host=args.host, port=args.port)
@@ -1213,8 +1257,9 @@ def main(argv: list[str] | None = None) -> int:
                              "forgotten one). Ends every session")
     p_setpw.add_argument("--stdin", action="store_true",
                          help="read the password from the first line of standard input, "
-                              "for scripts: docker compose exec -T patchbay patchbay access "
-                              "set-password --stdin")
+                              "for scripts: " + ("podman exec -i patchbay" if stack.under_podman(os.environ)
+                                                 else "docker compose exec -T patchbay")
+                              + " patchbay access set-password --stdin")
     p_setpw.set_defaults(func=cmd_access_set_password)
 
     p_stack = sub.add_parser("stack", help="the stack file's own steps")

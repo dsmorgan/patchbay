@@ -54,7 +54,12 @@ drop-ins and the rootful install.
    podman logs patchbay
    ```
 
-   After a restart, use `journalctl --user -u patchbay`.
+   After a restart, use `journalctl --user -u patchbay`. To set the password
+   from the host, or to reset a forgotten one, run:
+
+   ```sh
+   podman exec -it patchbay patchbay access set-password
+   ```
 
 1. The setup wizard ends with the key file. Copy it off the host (add `sudo`
    for a rootful install), store it apart from your backups, and delete the
@@ -90,6 +95,20 @@ stack comes back by itself in about half a minute.
 systemctl --user list-units 'patchbay*'
 podman ps
 podman healthcheck run patchbay    # prints nothing and exits 0 when healthy
+```
+
+**Ops** shows each engine's health. To read an engine's log:
+
+```sh
+journalctl --user -u patchbay-monitor -u patchbay-monitor-poller -e
+journalctl --user -u patchbay-config-backup -e
+```
+
+To rotate the monitoring engine's database password, ask on **Ops**, then
+restart the engine with the command that it shows:
+
+```sh
+systemctl --user restart patchbay-monitor patchbay-monitor-poller
 ```
 
 ## Local changes

@@ -417,7 +417,7 @@ document.getElementById("review").addEventListener("click", async e => {
   <div style="margin-top: 0.4rem"><strong style="color: var(--warn)">Your {{ bundle }} lacks the
   <span class="mono">link-config-backup</span> volume.</strong> Without it, patchbay doesn't
   poll the stack's config backup engine (Oxidized), if you run it. Download the {{ bundle }}
-  of this release again, as the deployment guide says.</div>
+  of this release again, as the {{ "Podman" if stack.podman else "deployment" }} guide says.</div>
   {% endif %}
 </div>
 {% endif %}

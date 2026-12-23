@@ -22,7 +22,7 @@
   {% include "_setup_restored.html" %}
   {% else %}
   <p class="help" style="margin-top: 0">This install has no password yet. Enter the setup code from the
-  container log (<span class="mono">docker compose logs patchbay</span>) and choose a password.</p>
+  container log (<span class="mono">{{ "podman" if under_podman() else "docker compose" }} logs patchbay</span>) and choose a password.</p>
   {% endif %}
   {% if error %}<p role="alert" style="color: var(--crit); font-size: 0.85rem">{{ error }}</p>{% endif %}
   <form method="post" action="/setup" autocomplete="off">

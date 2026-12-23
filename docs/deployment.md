@@ -24,6 +24,9 @@ patchbay  | Open http://<this host>:8113/setup and enter the setup code 4F7K-92Q
 patchbay  | (That is the stack file's port. If you changed it, with PATCHBAY_PORT in Compose or PublishPort= in the Podman unit, use yours.)
 ```
 
+Lines from the web server follow, and end with
+`patchbay is listening. Open http://<this host>:8113 (8080 is only inside the container; ...)`.
+
 The browser takes it from there, on `http://<this host>:8113/setup`, the port
 that the stack file publishes. A new install takes 7 actions in all: the 4
 commands above, and then 3 screens.
@@ -1923,6 +1926,13 @@ the `config` beside it is missing (a new install), or has a `default: csv`
 line under `source:`, as in [Write Oxidized's files by
 hand](#write-oxidizeds-files-by-hand). If your `config` selects
 another source, such as `http` or `sql`, the image starts Oxidized at once.
+
+While the engine waits, nothing listens at its address. With the managed engine,
+**Ops** and **Settings > Sources** say what it waits for, such as a login that
+has no saved password, with a link to **Settings > Logins**, and the poll logs
+it as `[wait]` instead of a failure. With no device yet, that's the normal state
+of a new install. Any other problem with the engine, such as a name that doesn't
+resolve or an error answer, still shows as a failure.
 
 At each start, before it waits, the image makes the folder Oxidized's own,
 writable by Oxidized's group (mode 2770), so that patchbay, which is in that

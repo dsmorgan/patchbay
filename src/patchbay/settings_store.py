@@ -58,6 +58,7 @@ CREDENTIAL = "source_credential"    # history's name for a credential that chang
 SOURCE_SETTINGS = ("sources", "plugins")    # only change_sources may change these
 LOGIN_SECRET = "login_password"     # ... and for a config backup login's password (#356)
 HOST_KEY = "host_key"               # ... and for a device's SSH host key that was forgotten (#425)
+MANAGED_ONLY = "sources_only_managed"   # app_state: see record_managed_only (#672)
 HISTORY_KEEP = 1000             # changes kept, newest first
 POLL_INTERVAL_MAX = 86400       # a longer one would overflow the poller's timers
 
@@ -1383,6 +1384,31 @@ def _polled(conn: sqlite3.Connection) -> Iterable[str]:
     return sorted(raw | set(db.source_successes(conn)))
 
 
+def _managed_only(conn: sqlite3.Connection) -> set[str]:
+    """The sources that only the stack's own engines have given (#672): an
+    env file never held them, so there is nothing in one to lose."""
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if "app_state" not in tables:
+        return set()
+    try:
+        names = json.loads(db.get_state(conn, MANAGED_ONLY) or "[]")
+    except ValueError:
+        return set()
+    return {n for n in names if isinstance(n, str)} if isinstance(names, list) else set()
+
+
+def record_managed_only(conn: sqlite3.Connection, settings: Any) -> None:
+    """Note, as a poll starts, which of its sources are managed engines that
+    no env file or environment ever gave. One that was polled before without
+    this note may have come from one, so it never gets the note, and neither
+    does one that a typed entry points at. Never commits."""
+    managed = {m.source for m in getattr(settings, "managed", ())
+               if m.state == "polled" and not m.typed}
+    only, polled = _managed_only(conn), set(_polled(conn))
+    db.set_state(conn, MANAGED_ONLY, json.dumps(
+        sorted(n for n in managed if n in only or n not in polled)))
+
+
 def why_not_moved(conn: sqlite3.Connection, env: Mapping[str, str],
                   run: Iterable[str] = ()) -> Held | None:
     """Why the sources must stay in the env file for now, although someone
@@ -1395,7 +1421,9 @@ def why_not_moved(conn: sqlite3.Connection, env: Mapping[str, str],
     source (#657): what holds, and what `without` lists, stay the same."""
     fields, problems = src.env_fields(env), src.from_env(env)[2]
     stuck = {n: why for n, why in problems.items() if src.complete(n, fields)}
-    gone = [n for n in _polled(conn) if n in SOURCES and not src.complete(n, fields)]
+    ours = _managed_only(conn)
+    gone = [n for n in _polled(conn)
+            if n in SOURCES and n not in ours and not src.complete(n, fields)]
     if (stuck or gone) and not _file_decides(conn, env):
         why = []
         if stuck:

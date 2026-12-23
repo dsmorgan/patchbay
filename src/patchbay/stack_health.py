@@ -159,7 +159,8 @@ def _monitor(settings: Any, now: float) -> dict:
     return out
 
 
-def _config_backup(settings: Any, now: float) -> dict:
+def _config_backup(settings: Any, now: float,
+                   waiting: config_backup.Waiting | None = None) -> dict:
     """The config backup engine, through Oxidized's REST API: its version and
     its nodes, whose newest successful run is its last work. When patchbay
     writes the engine's config, its web listener is off, and the nodes come
@@ -189,6 +190,14 @@ def _config_backup(settings: Any, now: float) -> dict:
             except httpx.HTTPError:
                 pass                                     # older builds have no /version
     except Exception as e:
+        # with no device to back up, the engine waits with no listener (#672)
+        if waiting and config_backup.refused(e):
+            out["version"] = managed.read_config_backup_version()
+            if not waiting.login:
+                return _config_backup_nodes(out, [])
+            out["waiting"] = True
+            out["parts"].append(_part("Nodes", "waiting", waiting.text))
+            return out
         out["problems"].append(_problem(e, settings, "oxidized"))
         out["parts"].append(_part("Nodes", "fail", "not known: the API didn't answer"))
         return out
@@ -237,9 +246,11 @@ def _poll_errors(lines: list[str], source: str) -> list[str]:
 
 
 def rows(settings: Any, lines: list[str] | None = None, now: float | None = None,
-         probe: bool = True) -> list[dict]:
+         probe: bool = True, waiting: config_backup.Waiting | None = None) -> list[dict]:
     """One row for each engine that the stack file runs, or [] when it runs
-    none. Calls each engine's API once (`probe=False` skips that)."""
+    none. Calls each engine's API once (`probe=False` skips that). `waiting`:
+    config_backup.waiting, so that an engine with nothing to do yet doesn't
+    read as broken."""
     now = time.time() if now is None else now
     out = []
     for m in getattr(settings, "managed", ()):
@@ -253,8 +264,12 @@ def rows(settings: Any, lines: list[str] | None = None, now: float | None = None
                 "Connection", "unknown", "patchbay polls the source entry that you typed, so it doesn't "
                 "check this engine")])
         elif probe:
-            found = (_monitor if m.role == "monitor" else _config_backup)(settings, now)
+            found = (_monitor(settings, now) if m.role == "monitor"
+                     else _config_backup(settings, now, waiting))
             polled = _poll_errors(lines or [], m.source)
+            if waiting and m.role == "config-backup" and not found["problems"]:
+                # what the last poll said while the engine had no listener
+                polled = [l for l in polled if "Connection refused" not in l]
             row.update(version=found["version"], parts=found["parts"], last_work=found["last_work"],
                        last_work_ago=_ago(found["last_work"], now),
                        errors=[*found["problems"], *polled])
@@ -262,6 +277,8 @@ def rows(settings: Any, lines: list[str] | None = None, now: float | None = None
             if polled:
                 worst = max(worst, 1)
             row["state"] = {0: "ok", 1: "warn", 2: "fail"}[worst]
+            if found.get("waiting") and not worst:
+                row["state"] = "waiting"
         if row["state"] in ("warn", "fail"):
             docker, podman = NEXT[m.role]
             row["next"] = {"docker": docker, "podman": podman}
@@ -270,7 +287,8 @@ def rows(settings: Any, lines: list[str] | None = None, now: float | None = None
 
 
 def bundle(settings: Any, lines: list[str], env: dict, settings_toml: str | None,
-           now: float | None = None, probe: bool = True) -> dict:
+           now: float | None = None, probe: bool = True,
+           waiting: config_backup.Waiting | None = None) -> dict:
     """The support bundle: what someone needs to help, and nothing that
     grants access. It holds versions, the stack revision, the health rows,
     recent errors, and the settings as the Settings export shows them
@@ -280,7 +298,7 @@ def bundle(settings: Any, lines: list[str], env: dict, settings_toml: str | None
     remove what it knows as a credential: a note that you typed into a
     setting ships as it is, so read the file before you share it."""
     now = time.time() if now is None else now
-    health = rows(settings, lines, now, probe)
+    health = rows(settings, lines, now, probe, waiting)
     state = stack.view(env)
     doc = {
         "format": BUNDLE_FORMAT,

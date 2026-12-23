@@ -296,6 +296,8 @@ def _build_version() -> str:
 
 BUILD = _build_version()
 templates.env.globals["BUILD"] = BUILD
+# which commands a page shows: the Podman units' or Compose's (#672)
+templates.env.globals["under_podman"] = lambda: stack.under_podman(os.environ)
 
 
 def settings_link(text: str, section: str) -> Markup:
@@ -2840,13 +2842,14 @@ def ops_stack_health(request: Request):
     page: each engine's API answers in its own time. Empty without managed
     engines."""
     settings = load_settings()
-    lines = None
+    lines = waiting = None
     try:
         with contextlib.closing(_conn()) as conn:
             lines = stack_health.poll_lines(conn)
+            waiting = config_backup.waiting(conn, environment(), settings)
     except sqlite3.Error:
         pass
-    found = stack_health.rows(settings, lines)
+    found = stack_health.rows(settings, lines, waiting=waiting)
     response = templates.TemplateResponse(request, "_stack_health.html", {
         "rows": found, "bundle_allowed": sources.signed_in(environment()),
         # the monitoring engine's card holds its credentials (#587)
@@ -2871,12 +2874,13 @@ def ops_support_bundle(request: Request, _: None = Depends(_backup_download_gate
             db.init(conn)
             doc, _notes = settings_store.effective(settings_store.read(conn), env)
             lines = stack_health.poll_lines(conn)
+            waiting = config_backup.waiting(conn, env, settings)
     except sqlite3.Error:
         raise HTTPException(503, db.BUSY_TEXT)
     # the engines answer after the database is closed
     # scrubbed before to_toml, which quotes what it writes, and again as a whole
     report = stack_health.bundle(settings, lines, env, settings_store.to_toml(
-        stack_health.scrub(doc, settings)))
+        stack_health.scrub(doc, settings)), waiting=waiting)
     name = time.strftime("patchbay-support-%Y%m%d-%H%M%S.json", time.gmtime())
     return Response(json.dumps(report, indent=2, ensure_ascii=False) + "\n",
                     media_type="application/json",

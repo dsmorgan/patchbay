@@ -10,8 +10,10 @@
   <p class="help">Changing the password signs out every other session. Settings never turns sign-in off.
   If you forget the password, run this on the host:</p>
   <pre>patchbay access set-password</pre>
-  <p class="help">With Docker Compose, run it in the container:</p>
-  <pre>docker compose exec patchbay patchbay access set-password</pre>
+  {% if under_podman() %}<p class="help">With Podman, run it in the container (add <span class="mono">sudo</span> for a rootful install):</p>
+  <pre>podman exec -it patchbay patchbay access set-password</pre>
+  {% else %}<p class="help">With Docker Compose, run it in the container:</p>
+  <pre>docker compose exec patchbay patchbay access set-password</pre>{% endif %}
   <form method="post" action="/settings/password" autocomplete="off" class="devform">
     <div class="ins">
       <label class="in">Current password <input type="password" name="current" required autocomplete="current-password"></label>
@@ -23,8 +25,10 @@
   {% else %}
   <p class="help">Sign-in is off. To set a password and turn it on, run this on the host:</p>
   <pre>patchbay access set-password</pre>
-  <p class="help">With Docker Compose, run it in the container:</p>
-  <pre>docker compose exec patchbay patchbay access set-password</pre>
+  {% if under_podman() %}<p class="help">With Podman, run it in the container (add <span class="mono">sudo</span> for a rootful install):</p>
+  <pre>podman exec -it patchbay patchbay access set-password</pre>
+  {% else %}<p class="help">With Docker Compose, run it in the container:</p>
+  <pre>docker compose exec patchbay patchbay access set-password</pre>{% endif %}
   {% endif %}
 </section>
 

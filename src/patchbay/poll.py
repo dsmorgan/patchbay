@@ -232,6 +232,19 @@ def _acknowledge(settings, report: Report) -> None:
         report.say(f"[ok]   librenms: acknowledged the engine's API token (id {token_id})")
 
 
+def _waits(conn: sqlite3.Connection, settings, name: str, error: BaseException) -> str | None:
+    """What the source waits for, when its failure is the expected one of a
+    managed config backup engine that has no device to back up (#672)."""
+    from . import config_backup
+
+    backup = any(m.role == "config-backup" and m.source == name and m.state == "polled"
+                 for m in getattr(settings, "managed", ()))
+    if not backup or not config_backup.refused(error):
+        return None
+    found = config_backup.waiting(conn, environment(), settings)
+    return found.text if found else None
+
+
 def _config_backup(conn: sqlite3.Connection, settings, report: Report) -> None:
     """Write the managed config backup engine's device list and config from
     the logins on Settings (#356). Never fails the poll, and never quotes a
@@ -323,6 +336,15 @@ def _run(conn, settings, collectors, report, configured, full, normalize) -> Cyc
     # every row this poll refreshes has a last_seen at or after this, so a
     # reader can tell what the poll didn't see again
     poll_started = db.now()
+    waiting: dict[str, str] = {}
+    # before anything is collected: which sources only the stack's own engines
+    # have ever given, so they never count as lost from an env file (#672)
+    try:
+        settings_store.record_managed_only(conn, settings)
+        conn.commit()
+    except sqlite3.Error as e:
+        _rollback(conn)
+        report.say(f"[warn] managed engines: {e}", err=True)
 
     def run_normalize() -> str:
         return normalize(conn, settings.aliases, settings.unmanaged,
@@ -355,6 +377,10 @@ def _run(conn, settings, collectors, report, configured, full, normalize) -> Cyc
                                 mode=poll_mode(collector, settings))
         except PLUGIN_ERRORS as e:  # one failing source must not block the others
             _rollback(conn)  # ...and must not commit half a collection
+            if waits := _waits(conn, settings, name, e):
+                waiting[name] = waits
+                report.say(f"[wait] {name}: {waits}")
+                continue
             if isinstance(e, SystemExit):
                 # only a plugin exits. Its message can hold a credential that
                 # `hide` doesn't know, so nothing shows it
@@ -443,6 +469,10 @@ def _run(conn, settings, collectors, report, configured, full, normalize) -> Cyc
     notes: list[alerting.Notification] = []
     try:
         db.save_configured_sources(conn, configured, _broken(conn))
+        # a source that this poll didn't run keeps what the last one said
+        db.set_state(conn, db.WAITING_SOURCES, json.dumps(
+            {**{n: w for n, w in db.waiting_sources(conn).items() if n not in collectors},
+             **waiting}))
         _record_rotations(conn, report)
         if pinned is not None:
             db.set_state(conn, db.PIN_STATE_KEY, json.dumps(pinned))
