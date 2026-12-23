@@ -185,3 +185,9 @@ def test_a_device_that_is_down_reports_no_port_state(stored, server):
 def test_clients_without_a_vlan_field_keep_the_stored_vlans(stored, server):
     change(server, "/api/clients", without("vlan"))
     assert stored().save_vlans.call_args.kwargs["rows"] is None
+
+
+def test_a_vlan_field_on_only_some_clients_keeps_the_stored_vlans(stored, server):
+    first, *rest = server.lists["/api/clients"]
+    server.lists["/api/clients"] = [first, *(without("vlan")(c) for c in rest)]
+    assert rest and stored().save_vlans.call_args.kwargs["rows"] is None

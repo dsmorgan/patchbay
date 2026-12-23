@@ -967,13 +967,54 @@ def test_the_release_guard_sees(line):
     assert copies_the_examples(line)
 
 
+# a command that installs from PyPI, also split over lines, and its arguments
+_INSTALLS = re.compile(r"\b(?:pip3?(?:\.\d+)?\s+install|uvx|uv\s+(?:add|tool\s+(?:install|run))"
+                       r"|pipx\s+(?:install|run|inject))(?![-\w])")
+_ARGUMENT = r"""(?:'[^'\n]*'|"[^"\n]*"|[^\s'"`;&|<>()]+)"""
+_ARGUMENTS = re.compile(rf"(?:\s+{_ARGUMENT}(?:[ \t]+{_ARGUMENT})*)?")
+_BARE = re.compile(r"""patchbay(?:\[[\w,.-]+\])?(?:\s*[<>=!~@]=?[\d.*]+[\w.*]*)?[.,:]?""")
+
+
+def installs_from_pypi(text: str) -> bool:
+    """Whether a command installs the bare name, which is another project's."""
+    text = re.sub(r"\\[ \t]*\n", " ", text)               # a shell's line continuation
+    text = re.sub(r"""(["'])[ \t]*\n[ \t]*[rfb]{0,2}\1""", "", text)     # a split Python string
+    for command in _INSTALLS.finditer(text):
+        words = re.findall(_ARGUMENT, _ARGUMENTS.match(text, command.end())[0])
+        for i, word in enumerate(words):
+            # `patchbay @ git+...` names where it comes from
+            if _BARE.fullmatch(word.strip("'\"")) and words[i + 1:i + 2] != ["@"]:
+                return True
+    return False
+
+
+@pytest.mark.parametrize("line", [
+    "pip install patchbay", "pip3 install -U 'patchbay[web]'", "python3 -m pip install patchbay==1.0",
+    ".venv/bin/pip install pytest patchbay", "pip install \\\n  patchbay", "pip install\npatchbay.",
+    "pip install --index-url https://example.net/simple \\\n  patchbay", "uv add patchbay",
+    "uv pip install patchbay", "uv tool install patchbay", "uvx patchbay", "pipx install patchbay",
+    "pipx run patchbay web", 'print("pip install "\n      "patchbay[web]")'])
+def test_the_install_guard_sees(line):
+    assert installs_from_pypi(line)
+
+
+@pytest.mark.parametrize("line", [
+    'pip install "patchbay @ git+https://github.com/dsmorgan/patchbay"',
+    "pip install 'patchbay[web] @ git+https://github.com/dsmorgan/patchbay'",
+    "pip install patchbay @ git+https://github.com/dsmorgan/patchbay",
+    'print("pip install "\n      "\'patchbay[web] @ git+https://github.com/dsmorgan/patchbay\'")',
+    "uv add git+https://github.com/dsmorgan/patchbay", "pip install patchbay-acme",
+    'pip install -e ".[test]"', "`pip install` puts patchbay in a venv"])
+def test_the_install_guard_allows(line):
+    assert not installs_from_pypi(line)
+
+
 def test_no_message_says_to_install_patchbay_from_pypi():
     """The package named patchbay on PyPI is another project's."""
     root = ROOT.parent.parent
     files = [*ROOT.rglob("*.py"), *ROOT.rglob("*.html"), *root.glob("docs/*.md"),
              root / "README.md", *STARTER.glob("*.md")]
-    bad = re.compile(r"""pip install (?:-\S+ )*['"]?patchbay(?![-\w])(?!(?:\[[\w,]+\])? @ git)""")
-    assert [str(f) for f in files if bad.search(f.read_text())] == []
+    assert [str(f) for f in files if installs_from_pypi(f.read_text())] == []
 
 
 def test_every_helper_in_the_docs_exists():

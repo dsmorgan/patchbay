@@ -102,8 +102,9 @@ class StarterCollector:
                                interface=c.get("ssid"), vlan=c.get("vlan"))
         db.save_sightings(conn, source=self.name, kind="client",
                           rows=[(c["mac"], c.get("ip"), c.get("hostname")) for c in clients])
-        # None if the clients come without the field: your VLANs stay as they are
-        known = not clients or any("vlan" in c for c in clients)
+        # None unless every client comes with the field: a client without it says
+        # nothing about its VLAN, so your VLANs stay as they are
+        known = all("vlan" in c for c in clients)
         db.save_vlans(conn, source=self.name, rows=[
             (c["vlan"], c.get("ssid")) for c in clients if c.get("vlan")] if known else None)
         # A client that left the Wi-Fi leaves its access point too. An empty list
